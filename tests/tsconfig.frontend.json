@@ -1,0 +1,16 @@
+{
+  "extends": "../frontend/tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "composite": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true
+  },
+  "include": [
+    "../frontend/vite-env.d.ts",
+    "../frontend/vite.config.ts",
+    "../frontend/**/__tests__/**/*.ts",
+    "../frontend/**/__tests__/**/*.tsx"
+  ],
+  "exclude": ["../frontend/node_modules", "../frontend/dist", "../frontend/dist-types"]
+}

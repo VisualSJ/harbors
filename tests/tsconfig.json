@@ -1,0 +1,19 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "noEmit": true
+  },
+  "include": [
+    "../contracts/**/__tests__/**/*.ts",
+    "../pty/**/__tests__/**/*.ts",
+    "../agent-adapters/**/__tests__/**/*.ts",
+    "../core/**/__tests__/**/*.ts",
+    "../server/**/__tests__/**/*.ts",
+    "../cli/**/__tests__/**/*.ts",
+    "./e2e/**/*.ts",
+    "./real-cli/**/*.ts",
+    "../vitest.config.ts"
+  ],
+  "exclude": ["**/node_modules", "**/dist"]
+}
