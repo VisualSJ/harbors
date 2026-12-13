@@ -14,6 +14,7 @@ import {
   useI18n,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
+import { botConversationStatus } from './app-shell-helpers.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
 
 export interface BotSidebarSectionProps {
@@ -75,10 +76,10 @@ export function BotSidebarSection({
         ) : (
           bots.map((bot) => {
             const botChats = conversations(bot.botId)
-            const botSessionRecord =
+            const detailsSession =
               botChats.find((s) => s.sessionId === focusedSessionId) ??
               sessionsById.get(bot.mainSessionId)
-            const status = botSessionRecord?.status ?? 'idle'
+            const status = botConversationStatus(botChats)
             const dot = agentStatusIndicator(status)
             const statusTitle = agentStatusLabel(status, t)
             const managedCount = managedCountByBot.get(bot.botId) ?? 0
@@ -152,12 +153,12 @@ export function BotSidebarSection({
                       label: t('bot.memoryButton'),
                       onSelect: () => onOpenSettings(bot, 'memory')
                     },
-                    ...(botSessionRecord
+                    ...(detailsSession
                       ? [
                           {
                             id: 'details',
                             label: t('session.details'),
-                            onSelect: () => onInspectSession(botSessionRecord.sessionId)
+                            onSelect: () => onInspectSession(detailsSession.sessionId)
                           } satisfies DropdownMenuItemSpec
                         ]
                       : []),

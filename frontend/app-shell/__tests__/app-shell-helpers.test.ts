@@ -1,6 +1,7 @@
 import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
 import { describe, expect, it } from 'vitest'
 import {
+  botConversationStatus,
   canLaunchAgentSelection,
   formatRelativeTime,
   formatSessionSubtitle,
@@ -140,4 +141,26 @@ it('keeps shell identity through CLI detection, distinguishes PTY agents and gro
       agent: [agent], terminal: [detected], archived: [archived]
     })
   }
+})
+
+describe('Bot sidebar status', () => {
+  it('keeps background work visible regardless of conversation order', () => {
+    const main = { status: 'dormant' } as const
+    const task = { status: 'running' } as const
+    expect(botConversationStatus([main, task])).toBe('running')
+    expect(botConversationStatus([task, main])).toBe('running')
+    expect(botConversationStatus([main, { ...task, management: 'archived' }])).toBe('dormant')
+    expect(botConversationStatus([main, { status: 'idle' }])).toBe('idle')
+    expect(botConversationStatus([])).toBe('idle')
+  })
+
+  it('prioritizes approvals and input over running work and errors', () => {
+    const ordered = ['waiting_approval', 'waiting_input', 'running', 'error', 'idle', 'dormant', 'exited'] as const
+    ordered.forEach((expected, i) => {
+      const chats = ordered.slice(i).map(status => ({ status }))
+      expect(botConversationStatus(chats)).toBe(expected)
+      expect(botConversationStatus(chats.reverse())).toBe(expected)
+    })
+    expect(botConversationStatus([{ status: 'running', pendingApprovalCount: 1 }])).toBe('waiting_approval')
+  })
 })
