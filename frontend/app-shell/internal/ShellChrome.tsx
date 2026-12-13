@@ -1,35 +1,24 @@
 import type { WorkspaceInfo } from '@harbor/contracts'
-import type { ReactNode } from 'react'
 import {
   Badge,
   Banner,
   Button,
   EmptyState,
   Panel,
+  ServerIcon,
   SidebarIcon,
   StatusDot,
-  useI18n,
-  type StatusDotTone
+  useI18n
 } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
 import { LanManager } from './LanManager.js'
 import { connectionTone, HarborMark } from './shell-status.js'
-
-export interface MobileHeaderDot {
-  readonly tone: StatusDotTone
-  readonly pulse: boolean
-  readonly label: string
-}
 
 export interface AppTopbarProps {
   readonly collapsed: boolean
   readonly pendingTotal: number
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
-  readonly mobileTitle?: string
-  readonly mobileSubtitle?: string
-  readonly mobileDot?: MobileHeaderDot
-  readonly mobileActions?: ReactNode
   readonly onToggleSidebar: () => void
   readonly onOpenConnection: () => void
 }
@@ -39,25 +28,30 @@ export function AppTopbar({
   pendingTotal,
   remote,
   conn,
-  mobileTitle,
-  mobileSubtitle,
-  mobileDot,
-  mobileActions,
   onToggleSidebar,
   onOpenConnection
 }: AppTopbarProps) {
   const { t } = useI18n()
   const connMeta = connectionTone(conn.state, t)
+  const isConnected = conn.state === 'connected'
 
   return (
     <header className="hb-topbar">
-      <div className="hb-topbar__brand">
+      <div className="hb-topbar__brand" data-sidebar-open={!collapsed}>
+        <span className="hb-topbar__identity">
+          <span className="hb-topbar__logo">
+            <HarborMark />
+          </span>
+          <span className="hb-topbar__name">Harbors</span>
+        </span>
         <Button
           size="sm"
           variant="ghost"
+          className="hb-topbar__sidebar-btn"
           aria-expanded={!collapsed}
           aria-controls="hb-sidebar"
           aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
+          title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
           onClick={onToggleSidebar}
         >
           <SidebarIcon size={16} aria-hidden />
@@ -67,45 +61,49 @@ export function AppTopbar({
             </span>
           )}
         </Button>
-        <span className="hb-topbar__logo">
-          <HarborMark />
-        </span>
-        <span className="hb-topbar__name">Harbors</span>
-        {mobileTitle && (
-          <div className="hb-topbar__mobile-title">
-            {mobileDot && (
-              <StatusDot tone={mobileDot.tone} pulse={mobileDot.pulse} title={mobileDot.label} />
-            )}
-            <div className="hb-topbar__mobile-text">
-              <span className="hb-topbar__mobile-name">{mobileTitle}</span>
-              {mobileSubtitle && (
-                <span className="hb-topbar__mobile-sub">{mobileSubtitle}</span>
-              )}
-            </div>
-          </div>
-        )}
       </div>
 
       <div className="hb-topbar__right">
-        {mobileActions && <div className="hb-topbar__mobile-actions">{mobileActions}</div>}
-        {!remote && conn.state === 'connected' && conn.serverInfo?.canManageLan === true && (
+        {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
           <LanManager />
         )}
         {remote ? (
-          <span className="hb-topbar__status" role="status" aria-label={connMeta.label}>
-            <StatusDot tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label} />
-            <span className="hb-topbar__status-label">{connMeta.label}</span>
+          <span
+            className="hb-topbar__status hb-topbar__icon-status"
+            role="status"
+            aria-label={connMeta.label}
+            title={connMeta.label}
+          >
+            <span className="hb-topbar__icon-wrap">
+              <ServerIcon size={15} aria-hidden />
+              <StatusDot
+                className="hb-topbar__icon-dot"
+                tone={connMeta.tone}
+                pulse={connMeta.pulse}
+                title={connMeta.label}
+              />
+            </span>
+            {!isConnected && <span>{connMeta.label}</span>}
           </span>
         ) : (
           <Button
             size="sm"
-            variant="secondary"
-            className="hb-topbar__conn-btn"
+            variant={isConnected ? 'ghost' : 'secondary'}
+            className={isConnected ? 'hb-topbar__icon-btn' : 'hb-topbar__conn-btn'}
             aria-label={connMeta.label}
+            title={connMeta.label}
             onClick={onOpenConnection}
           >
-            <StatusDot tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label} />
-            <span className="hb-topbar__status-label">{connMeta.label}</span>
+            <span className="hb-topbar__icon-wrap">
+              <ServerIcon size={15} aria-hidden />
+              <StatusDot
+                className="hb-topbar__icon-dot"
+                tone={connMeta.tone}
+                pulse={connMeta.pulse}
+                title={connMeta.label}
+              />
+            </span>
+            {!isConnected && <span>{connMeta.label}</span>}
           </Button>
         )}
       </div>

@@ -28,6 +28,7 @@ export function BotHeaderActions({
   onOpenSession
 }: BotHeaderActionsProps) {
   const { t } = useI18n()
+  if (managedSessions.length === 0) return null
 
   return (
     <>

@@ -67,13 +67,22 @@ export function LanManager() {
 
   return (
     <>
-      <Button size="sm" variant={pending ? 'primary' : 'secondary'} title={t('lan.title')}
-        onClick={() => { setOpen(true); void run(RPC_METHOD.LAN_STATUS) }}>
-        {status?.enabled && <StatusDot tone="idle" title={t('lan.enabled')} />}
-        <SmartphoneIcon size={15} aria-hidden />
-        <span>{t('lan.title')}</span>
+      <Button
+        size="sm"
+        variant={pending ? 'primary' : 'ghost'}
+        className="hb-topbar__icon-btn"
+        aria-label={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
+        title={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
+        onClick={() => { setOpen(true); void run(RPC_METHOD.LAN_STATUS) }}
+      >
+        <span className="hb-topbar__icon-wrap">
+          <SmartphoneIcon size={15} aria-hidden />
+          {status?.enabled && (
+            <StatusDot className="hb-topbar__icon-dot" tone="idle" title={t('lan.enabled')} />
+          )}
+        </span>
         <span className="hb-lan-notice" aria-live="polite">
-          {pending > 0 && <Badge variant="warning">{t('lan.pending', { count: pending })}</Badge>}
+          {pending > 0 && <Badge variant="warning">{pending}</Badge>}
         </span>
       </Button>
       <Modal open={open} title={t('lan.title')} size="lg" className="hb-lan-manager"

@@ -80,21 +80,53 @@
 }
 
 .hb-dock-tab [role="tab"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   flex: 1;
   height: 100%;
   min-width: 0;
   border: 0;
   background: transparent;
-  padding: 0 8px 0 12px;
+  padding: 0 10px 0 12px;
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font: 500 12px var(--font-sans);
   color: inherit;
   touch-action: none;
   user-select: none;
   cursor: grab;
+}
+
+.hb-dock-tab__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-dock-tabs__trailing {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  flex-shrink: 0;
+}
+
+.hb-dock-bar__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+  flex-shrink: 0;
+}
+
+.hb-dock-bar__slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hb-dock-bar__slot:empty {
+  display: none;
 }
 
 .hb-dock-tab [role="tab"]:focus-visible {
@@ -107,9 +139,14 @@
 }
 
 .hb-dock-bar .hb-btn {
-  width: 25px;
-  padding: 0;
   flex-shrink: 0;
+}
+
+.hb-dock-bar > .hb-btn,
+.hb-dock-tabs__trailing .hb-btn,
+.hb-dock-bar__right > .hb-btn {
+  width: 26px;
+  padding: 0;
 }
 
 .hb-dock-tab .hb-btn {

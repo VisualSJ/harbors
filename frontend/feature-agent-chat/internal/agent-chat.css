@@ -1165,12 +1165,6 @@
   font-size: 12px;
 }
 
-@media (max-width: 760px) {
-  .hb-chat-panel > .hb-panel__header {
-    display: none;
-  }
-}
-
 /* Leave room for the transcript while a soft keyboard or approvals are visible. */
 @container (max-width: 510px) or (max-height: 430px) {
   .hb-chat__feed { padding: 10px 10px 14px; }

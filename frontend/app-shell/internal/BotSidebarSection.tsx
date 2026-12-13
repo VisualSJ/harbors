@@ -6,6 +6,7 @@ import {
   Disclosure,
   DropdownMenu,
   EmptyState,
+  MoreIcon,
   SettingsIcon,
   StatusDot,
   useI18n,
@@ -129,7 +130,7 @@ export function BotSidebarSection({
                       aria-label={t('session.manage', { title: bot.name })}
                       title={t('session.manage', { title: bot.name })}
                     >
-                      •••
+                      <MoreIcon size={15} aria-hidden />
                     </button>
                   }
                   items={[

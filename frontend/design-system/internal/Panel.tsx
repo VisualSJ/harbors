@@ -1,4 +1,12 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+
+export interface PanelHeaderSlot {
+  readonly container: HTMLElement | null
+  readonly active: boolean
+}
+
+export const PanelHeaderSlotContext = createContext<PanelHeaderSlot | null>(null)
 
 export interface PanelProps {
   readonly title?: ReactNode
@@ -17,9 +25,14 @@ export function Panel({
   className = '',
   children
 }: PanelProps) {
-  const hasHeader = title !== undefined || subtitle !== undefined || actions !== undefined
+  const slot = useContext(PanelHeaderSlotContext)
+  const hasHeader =
+    slot === null && (title !== undefined || subtitle !== undefined || actions !== undefined)
   return (
     <section className={`hb-panel${className ? ` ${className}` : ''}`}>
+      {slot !== null && slot.active && slot.container && actions !== undefined
+        ? createPortal(actions, slot.container)
+        : null}
       {hasHeader ? (
         <header className="hb-panel__header">
           <div className="hb-panel__title-group">

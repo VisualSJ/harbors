@@ -1,8 +1,10 @@
 import type { DiagnosticBuffer } from '@harbor/contracts'
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { Button, DropdownMenu, EmptyState, SlidersIcon, useT } from '../../design-system/index.js'
+import {
+  Button, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
+} from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
-import { LayoutSurface } from './LayoutSurface.js'
+import { LayoutSurface, type ExtraScopeTab } from './LayoutSurface.js'
 
 class PanelBoundary extends Component<{
   children: ReactNode
@@ -17,6 +19,8 @@ class PanelBoundary extends Component<{
 
 interface Context {
   readonly tabActions?: (resource: Resource) => ReactNode
+  readonly tabTrailing?: (resource: Resource) => ReactNode
+  readonly tabMenuItems?: (resource: Resource) => readonly DropdownMenuItemSpec[]
   readonly tabScope?: string
   readonly workspaceId: string | null
   readonly resources: readonly Resource[]
@@ -115,6 +119,33 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       onChange={host.change}
       onClose={host.close}
       scope={id => views.get(id)?.resource?.tabScope}
+      statusDot={id => views.get(id)?.resource?.statusDot}
+      closable={id => views.get(id)?.resource?.closable !== false}
+      extraTabs={(activeId, openTabIds): readonly ExtraScopeTab[] => {
+        const activeResource = views.get(activeId)?.resource
+        const activeScope = activeResource?.tabScope
+        if (!activeScope) return []
+        const openSessionIds = new Set(
+          openTabIds.map((id) => views.get(id)?.resource?.sessionId).filter((s): s is string => Boolean(s))
+        )
+        return resources
+          .filter((r) => r.tabScope === activeScope && r.sessionId && !openSessionIds.has(r.sessionId))
+          .map((r) => ({
+            id: r.sessionId!,
+            title: r.title,
+            fullTitle: r.scopeLabel ? r.scopeLabel + ' · ' + r.title : r.title,
+            statusDot: r.statusDot,
+            onSelect: () => host.openSession(r.sessionId!)
+          }))
+      }}
+      tabTrailing={id => {
+        const resource = views.get(id)?.resource
+        return resource && context.tabTrailing?.(resource)
+      }}
+      menuItems={id => {
+        const resource = views.get(id)?.resource
+        return resource ? (context.tabMenuItems?.(resource) ?? []) : []
+      }}
       fullTitle={id => {
         const resource = views.get(id)?.resource
         return resource?.scopeLabel ? resource.scopeLabel + ' · ' + resource.title : undefined

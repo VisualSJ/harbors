@@ -2,6 +2,7 @@ import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   Badge,
   DropdownMenu,
+  MoreIcon,
   SplitRightIcon,
   StatusDot,
   Tooltip,
@@ -100,7 +101,7 @@ export function ProjectSessionRow({
             aria-label={t('session.manage', { title: sessionTitle })}
             title={t('session.manage', { title: sessionTitle })}
           >
-            •••
+            <MoreIcon size={15} aria-hidden />
           </button>
         }
         items={[

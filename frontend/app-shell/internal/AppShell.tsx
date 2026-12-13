@@ -2,7 +2,6 @@ import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button,
-  DropdownMenu,
   PlusIcon,
   TooltipProvider,
   useI18n,
@@ -287,15 +286,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       const bot = botsBySession.get(sessionId)
       const workspace = workspacesById.get(workspaceId)
       if (!workspace && !bot) continue
+      const dot = agentStatusIndicator(session.status)
       list.push({
         kind: session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty'),
         workspaceId,
         sessionId,
-        tabScope: bot?.botId,
-        scopeLabel: bot?.name,
+        tabScope: bot ? bot.botId : workspaceId,
+        scopeLabel: bot ? bot.name : workspace!.name,
         title: bot
           ? conversationLabel(session, bot)
-          : workspace!.name + ' · ' + (session.title || session.agentKind || sessionId)
+          : session.title || session.agentKind || sessionId,
+        statusDot: { ...dot, label: agentStatusLabel(session.status, t) },
+        closable: false
       })
     }
     // Several PTYs can have the default title "Terminal". Disambiguate only collisions.
@@ -313,12 +315,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     trustedLocal: !remote && conn.serverInfo?.canManageLan === true,
     diagnostics: clientDiagnostics,
     resources,
-    tabScope: activeBotId ?? undefined,
-    tabActions: (resource) => {
-      const bot = resource.sessionId && botsBySession.get(resource.sessionId)
-      if (!bot) return null
-      return (
-        <>
+    tabScope: activeBotId ?? activeWorkspace?.workspaceId ?? undefined,
+    tabTrailing: (resource) => {
+      const bot = resource.sessionId ? botsBySession.get(resource.sessionId) : undefined
+      if (bot) {
+        return (
           <Button
             size="sm"
             variant="ghost"
@@ -329,35 +330,34 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
               setConversationBot(bot.botId)
             }}
           >
-            <PlusIcon size={15} />
+            <PlusIcon size={14} />
           </Button>
-          <DropdownMenu
-            trigger={
-              <Button size="sm" variant="ghost">
-                {t('bot.chats')}
-              </Button>
-            }
-            items={conversations(bot.botId).map((s) => ({
-              id: s.sessionId,
-              label: conversationLabel(s, bot) + ' · ' + agentStatusLabel(s.status, t),
-              onSelect: () => {
-                setActiveBot(bot.botId)
-                tools.openSession(s.sessionId)
-              }
-            }))}
-          />
-          <Button
-            size="sm"
-            variant="ghost"
-            title={t('session.details')}
-            aria-label={t('session.details')}
-            onClick={() => setDetailsId(resource.sessionId!)}
-          >
-            •••
-          </Button>
-        </>
+        )
+      }
+      const ws = workspacesById.get(resource.workspaceId)
+      if (!ws) return null
+      return (
+        <Button
+          size="sm"
+          variant="ghost"
+          title={t('sidebar.addAgent')}
+          aria-label={t('sidebar.addAgent')}
+          onClick={() => handleOpenAgentModal(ws.workspaceId)}
+        >
+          <PlusIcon size={14} />
+        </Button>
       )
     },
+    tabMenuItems: (resource) =>
+      resource.sessionId
+        ? [
+            {
+              id: 'details',
+              label: t('session.details'),
+              onSelect: () => setDetailsId(resource.sessionId!)
+            }
+          ]
+        : [],
     workspaceId: activeBotId ? BOT_INTERNAL_WORKSPACE_ID : activeWorkspace?.workspaceId ?? null,
     storageKey: connectionKey ? layoutStorageKey(conn) : null,
     connectionKey
@@ -553,41 +553,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     : undefined
   const editingBot = bots.find((bot) => bot.botId === botSettings?.id)
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
-  const focusedSession = tools.focusedSessionId ? sessionsById.get(tools.focusedSessionId) : undefined
-  const focusedBot = tools.focusedSessionId ? botsBySession.get(tools.focusedSessionId) : undefined
-  const mobileDot = focusedSession
-    ? {
-        ...agentStatusIndicator(focusedSession.status),
-        label: agentStatusLabel(focusedSession.status, t)
-      }
-    : undefined
-  const mobileTitle = focusedBot
-    ? focusedBot.name
-    : focusedSession
-      ? focusedSession.title || focusedSession.agentKind || focusedSession.sessionId
-      : undefined
-  const mobileSubtitle = focusedBot
-    ? focusedSession?.title
-    : focusedSession
-      ? workspacesById.get(focusedSession.workspaceId)?.name
-      : undefined
-  const focusedBotManaged = focusedBot && focusedSession
-    ? projectSessions
-        .filter((s) => s.createdBySessionId === focusedSession.sessionId && s.management !== 'archived')
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-    : undefined
-  const mobileActions =
-    focusedBot && focusedSession && focusedBotManaged ? (
-      <BotHeaderActions
-        bot={focusedBot}
-        managedSessions={focusedBotManaged}
-        workspacesById={workspacesById}
-        open={managedSession === focusedSession.sessionId}
-        onOpenChange={(open) => setManagedSession(open ? focusedSession.sessionId : null)}
-        onHibernateSession={(id) => void hibernateSession(id)}
-        onOpenSession={(id) => handleSelectSession(id)}
-      />
-    ) : undefined
 
   return (
     <TooltipProvider>
@@ -597,10 +562,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           pendingTotal={pendingTotal}
           remote={remote}
           conn={conn}
-          mobileTitle={mobileTitle}
-          mobileSubtitle={mobileSubtitle}
-          mobileDot={mobileDot}
-          mobileActions={mobileActions}
           onToggleSidebar={() => setCollapsed((value) => !value)}
           onOpenConnection={() => setShowConnModal(true)}
         />

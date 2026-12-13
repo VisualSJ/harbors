@@ -1,10 +1,16 @@
 import type { DiagnosticBuffer, DiagnosticInput, TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
-import type { I18nKey } from '../../design-system/index.js'
+import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
 import { activate, emptyLayout, panelIds, place, remove, visibleIds, type Layout } from './layout.js'
 import { loadLayout, saveLayout, type PanelRef } from './persistence.js'
 import { checkDeclarations, follow, MessageRouter, span, WorkbenchRequestError,
   type Binding, type MessageDeclarations, type WorkbenchMessages } from './messages.js'
+
+export interface ResourceStatusDot {
+  readonly tone: StatusDotTone
+  readonly pulse?: boolean
+  readonly label?: string
+}
 
 export interface Resource {
   readonly kind: 'workbench' | 'workspace' | 'structured' | 'pty'
@@ -13,6 +19,8 @@ export interface Resource {
   readonly tabScope?: string
   readonly scopeLabel?: string
   readonly title: string
+  readonly statusDot?: ResourceStatusDot
+  readonly closable?: boolean
 }
 
 // A global view never borrows the project currently selected in the sidebar.

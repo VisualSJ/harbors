@@ -4,7 +4,12 @@ import './internal/primitives.css'
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './internal/Button.js'
 export { Badge, type BadgeProps, type BadgeVariant } from './internal/Badge.js'
 export { StatusDot, type StatusDotProps, type StatusDotTone } from './internal/StatusDot.js'
-export { Panel, type PanelProps } from './internal/Panel.js'
+export {
+  Panel,
+  PanelHeaderSlotContext,
+  type PanelHeaderSlot,
+  type PanelProps
+} from './internal/Panel.js'
 export { SplitPane, type SplitPaneProps } from './internal/SplitPane.js'
 export { ThemeToggle, type ThemeToggleProps } from './internal/ThemeToggle.js'
 export { LocaleToggle, type LocaleToggleProps } from './internal/LocaleToggle.js'

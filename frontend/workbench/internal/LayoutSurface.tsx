@@ -1,12 +1,22 @@
-import { useId, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import {
-  Button, CloseIcon, DropdownMenu, LayersIcon, MaximizeIcon, MinimizeIcon, SplitRightIcon, useT
+  Button, CloseIcon, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
+  type DropdownMenuItemSpec
 } from '../../design-system/index.js'
+import type { ResourceStatusDot } from './host.js'
 import {
   activate, focusedGroup, maximize, place, resize,
   type Layout, type LayoutNode, type Placement, type Split, type TabGroup
 } from './layout.js'
 import './layout.css'
+
+export interface ExtraScopeTab {
+  readonly id: string
+  readonly title: string
+  readonly fullTitle?: string
+  readonly statusDot?: ResourceStatusDot
+  readonly onSelect: () => void
+}
 
 interface LayoutSurfaceProps {
   readonly layout: Layout
@@ -14,6 +24,11 @@ interface LayoutSurfaceProps {
   readonly onClose: (id: string) => void
   readonly fullTitle?: (id: string) => string | undefined
   readonly scope?: (id: string) => string | undefined
+  readonly statusDot?: (id: string) => ResourceStatusDot | undefined
+  readonly closable?: (id: string) => boolean
+  readonly extraTabs?: (activeId: string, openTabIds: readonly string[]) => readonly ExtraScopeTab[]
+  readonly tabTrailing?: (id: string) => ReactNode
+  readonly menuItems?: (id: string) => readonly DropdownMenuItemSpec[]
   readonly actions?: (id: string) => ReactNode
   readonly title: (id: string) => string
   readonly renderPanel: (id: string, visible: boolean, focused: boolean) => ReactNode
@@ -118,15 +133,34 @@ function dropTarget(
   return { target, side, preview }
 }
 
-export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, scope, actions, renderPanel }: LayoutSurfaceProps) {
+export function LayoutSurface({
+  layout,
+  onChange,
+  onClose,
+  title,
+  fullTitle,
+  scope,
+  statusDot,
+  closable,
+  extraTabs,
+  tabTrailing,
+  menuItems,
+  actions,
+  renderPanel
+}: LayoutSurfaceProps) {
   const t = useT()
   const prefix = useId()
   const viewport = useRef<HTMLDivElement>(null)
   const surface = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState<Size>({ width: 0, height: 0 })
   const [preview, setPreview] = useState<Rect | null>(null)
+  const [slotNodes, setSlotNodes] = useState<Readonly<Record<string, HTMLDivElement | null>>>({})
   const drag = useRef<{ id: string; x: number; y: number; moving: boolean } | null>(null)
   const skipClick = useRef(false)
+
+  const bindSlot = useCallback((groupId: string) => (node: HTMLDivElement | null) => {
+    setSlotNodes((current) => (current[groupId] === node ? current : { ...current, [groupId]: node }))
+  }, [])
 
   useLayoutEffect(() => {
     const element = viewport.current
@@ -181,11 +215,32 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
     const move = (side: Placement, position?: number) => onChange(place(layout, active, group.id, side, position))
     const toggle = () => onChange(maximize(layout, layout.maximized ? null : group.id))
     const expandLabel = t(layout.maximized ? 'layout.restore' : 'layout.maximize')
+    const extra = extraTabs?.(active, tabs) ?? []
+    const customItems = menuItems?.(active) ?? []
+    const layoutItems: DropdownMenuItemSpec[] = [
+      ...group.tabs.filter(id => !tabs.includes(id)).map(id => ({
+        id: 'focus-' + id, label: fullTitle?.(id) ?? title(id), onSelect: () => focus(id)
+      })),
+      ...(canSplit ? [
+        { id: 'right', label: t('layout.splitRight'), onSelect: () => move('right') },
+        { id: 'below', label: t('layout.splitBelow'), onSelect: () => move('bottom') }
+      ] : []),
+      ...(groups.length > 1 ? [
+        { id: 'maximize', label: expandLabel, onSelect: toggle },
+        { id: 'merge', label: t('layout.merge'), onSelect: () => onChange(place(layout, active, peer?.group.id)) }
+      ] : []),
+      ...(index >= 1 ? [{ id: 'earlier', label: t('layout.moveLeft'), onSelect: () => move('center', index - 1) }] : []),
+      ...(index < group.tabs.length - 1 ? [{ id: 'later', label: t('layout.moveRight'), onSelect: () => move('center', index + 1) }] : [])
+    ]
+    const allMenuItems = [...customItems, ...layoutItems]
+
     return (
       <div key={group.id} className="hb-dock-bar" style={{ ...rect, height: BAR }} data-focused={active === layout.focused}>
         <div role="tablist" className="hb-dock-tabs" aria-label={title(active)}>
           {tabs.map((id, i) => {
             const name = title(id)
+            const dot = statusDot?.(id)
+            const canClose = closable ? closable(id) : true
             const closeLabel = t('workbench.close', { label: name })
             return (
               <div key={id} className="hb-dock-tab" data-tab-index={group.tabs.indexOf(id)} data-active={id === active}>
@@ -208,7 +263,7 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
                   onPointerUp={e => track(e, true)}
                   onLostPointerCapture={resetDrag}
                   onKeyDown={e => {
-                    if (e.key === 'Delete') return onClose(id)
+                    if (e.key === 'Delete' && canClose) return onClose(id)
                     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
                     e.preventDefault()
                     const next = (i + (e.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length
@@ -217,47 +272,56 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
                   }}
                 >
                   <span className="hb-dock-grip" aria-hidden="true" />
-                  {name}
+                  {dot ? <StatusDot tone={dot.tone} pulse={dot.pulse} title={dot.label} /> : null}
+                  <span className="hb-dock-tab__label">{name}</span>
                 </button>
-                <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={() => onClose(id)}>
-                  <CloseIcon size={13} />
-                </Button>
+                {canClose && (
+                  <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={() => onClose(id)}>
+                    <CloseIcon size={13} />
+                  </Button>
+                )}
               </div>
             )
           })}
+          {extra.map((item) => (
+            <div key={'extra-' + item.id} className="hb-dock-tab" data-active="false">
+              <button
+                role="tab"
+                type="button"
+                title={item.fullTitle ?? item.title}
+                aria-selected={false}
+                tabIndex={-1}
+                onClick={item.onSelect}
+              >
+                {item.statusDot ? (
+                  <StatusDot
+                    tone={item.statusDot.tone}
+                    pulse={item.statusDot.pulse}
+                    title={item.statusDot.label}
+                  />
+                ) : null}
+                <span className="hb-dock-tab__label">{item.title}</span>
+              </button>
+            </div>
+          ))}
+          {tabTrailing?.(active) ? (
+            <div className="hb-dock-tabs__trailing">{tabTrailing(active)}</div>
+          ) : null}
         </div>
-        {actions?.(active)}
-        {canSplit && (
-          <Button size="sm" variant="ghost" title={t('layout.splitRight')} aria-label={t('layout.splitRight')}
-            onClick={() => move('right')}>
-            <SplitRightIcon size={14} />
-          </Button>
-        )}
-        {groups.length > 1 && (
-          <Button size="sm" variant="ghost" title={expandLabel} aria-label={expandLabel} onClick={toggle}>
-            {layout.maximized ? <MinimizeIcon size={14} /> : <MaximizeIcon size={14} />}
-          </Button>
-        )}
-        {(canSplit || groups.length > 1) && (
-          <DropdownMenu
-            trigger={
-              <Button size="sm" variant="ghost" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
-                <LayersIcon size={14} />
-              </Button>
-            }
-            items={[
-              ...group.tabs.filter(id => !tabs.includes(id)).map(id => ({
-                id: 'focus-' + id, label: fullTitle?.(id) ?? title(id), onSelect: () => focus(id)
-              })),
-              { id: 'right', label: t('layout.splitRight'), disabled: !canSplit, onSelect: () => move('right') },
-              { id: 'below', label: t('layout.splitBelow'), disabled: !canSplit, onSelect: () => move('bottom') },
-              { id: 'earlier', label: t('layout.moveLeft'), disabled: index < 1, onSelect: () => move('center', index - 1) },
-              { id: 'later', label: t('layout.moveRight'), disabled: index >= group.tabs.length - 1, onSelect: () => move('center', index + 1) },
-              { id: 'merge', label: t('layout.merge'), disabled: groups.length < 2,
-                onSelect: () => onChange(place(layout, active, peer?.group.id)) }
-            ]}
-          />
-        )}
+        <div className="hb-dock-bar__right">
+          {actions?.(active)}
+          <div className="hb-dock-bar__slot" ref={bindSlot(group.id)} />
+          {allMenuItems.length > 0 && (
+            <DropdownMenu
+              trigger={
+                <Button size="sm" variant="ghost" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
+                  <MoreIcon size={15} aria-hidden />
+                </Button>
+              }
+              items={allMenuItems}
+            />
+          )}
+        </div>
       </div>
     )
   }
@@ -294,9 +358,6 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
   }
 
   // All bodies are direct siblings in stable order. A tree edit only changes their geometry.
-  const hideSingleBar =
-    size.width > 0 && size.width <= 760 && groups.length === 1 && groups[0]!.group.tabs.length <= 1
-  const barHeight = hideSingleBar ? 0 : BAR
   const panels = groups.flatMap(({ group, rect }) => group.tabs.map(id => ({ id, group, rect })))
   panels.sort((a, b) => a.id.localeCompare(b.id))
   return (
@@ -308,14 +369,16 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
             <div
               key={id} id={prefix + '-view-' + id} role="tabpanel" aria-labelledby={prefix + '-tab-' + id}
               inert={!visible} className="hb-dock-panel"
-              style={{ ...rect, top: rect.top + barHeight, height: rect.height - barHeight }}
+              style={{ ...rect, top: rect.top + BAR, height: rect.height - BAR }}
               onFocusCapture={() => focus(id)} onPointerDownCapture={() => focus(id)}
             >
-              {renderPanel(id, visible, layout.focused === id)}
+              <PanelHeaderSlotContext.Provider value={{ container: slotNodes[group.id] ?? null, active: visible }}>
+                {renderPanel(id, visible, layout.focused === id)}
+              </PanelHeaderSlotContext.Provider>
             </div>
           )
         })}
-        {!hideSingleBar && shown.map(header)}
+        {shown.map(header)}
         {dividers.map(separator)}
         {preview && <div className="hb-dock-target" style={preview} />}
       </div>
