@@ -1,5 +1,5 @@
 .hb-modal.hb-tasks {
-  font-size: 13px;
+  font-size: var(--font-size-body);
   background: var(--overlay-fill);
   backdrop-filter: var(--overlay-filter);
   -webkit-backdrop-filter: var(--overlay-filter);
@@ -12,7 +12,7 @@
   min-height: 0;
   background: var(--bg-panel);
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--font-size-body);
 }
 .task-page-header,
 .task-page-footer {
@@ -33,7 +33,7 @@
 .task-page-header .task-title {
   flex: 1;
   font-weight: 600;
-  font-size: 15px;
+  font-size: var(--font-size-title);
 }
 .task-page-header .hb-btn {
   width: 30px;
@@ -65,7 +65,7 @@
   flex: 1;
 }
 .hb-tasks .hb-modal__header .hb-modal__title {
-  font-size: 14px;
+  font-size: var(--font-size-title);
 }
 .task-title > .hb-btn:last-child {
   margin-left: auto;
@@ -75,7 +75,7 @@
 .task-number,
 .task-owner,
 .task-blank {
-  font-size: 12px;
+  font-size: var(--font-size-meta);
   font-weight: 400;
   color: var(--text-secondary);
 }
@@ -84,39 +84,35 @@
 }
 .hb-tasks p {
   white-space: pre-wrap;
-  line-height: 1.65;
+  line-height: 1.55;
 }
 .hb-tasks label {
   display: grid;
   gap: 6px;
   min-width: 0;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--font-size-control);
 }
 .hb-tasks :is(input:not([type='checkbox']), textarea, .hb-radix-select__trigger--default) {
   color: var(--text-primary);
   background: var(--bg-input);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
+  font-weight: 400;
   padding: 7px 10px;
   width: 100%;
   min-width: 0;
   max-width: 100%;
   min-height: 34px;
-  font-size: 13px;
+  font-size: var(--font-size-body);
   box-sizing: border-box;
 }
 .hb-tasks textarea {
   resize: vertical;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 .hb-tasks :is(input, textarea)::placeholder {
   color: var(--text-muted);
-}
-.task-entry:focus-visible,
-.hb-tasks :is(button, input, textarea, summary):focus-visible {
-  outline: 2px solid var(--accent-fg);
-  outline-offset: 1px;
 }
 .task-bar,
 .task-heading,
@@ -150,7 +146,7 @@
   padding: 6px 10px;
   flex: none;
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--font-size-title);
   font-weight: 500;
   border: 0;
   border-radius: 7px;
@@ -216,7 +212,10 @@
   border: none;
   min-width: 0;
   flex: 1;
-  height: 34px;
+  height: 32px;
+  min-height: 0;
+  outline: none;
+  box-shadow: none;
 }
 .task-search input::placeholder {
   color: var(--text-muted);
@@ -226,8 +225,8 @@
   gap: 8px;
 }
 .task-actions .hb-btn {
-  min-height: 36px;
-  width: 36px;
+  min-height: 34px;
+  width: 34px;
   padding: 0;
   position: relative;
 }
@@ -269,7 +268,7 @@
 }
 .task-shortcuts button span {
   margin-left: 3px;
-  font-size: 12px;
+  font-size: var(--font-size-control);
   opacity: 1;
 }
 .task-shortcuts button[aria-pressed='true'] {
@@ -307,7 +306,7 @@
   padding: 9px 10px;
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
-  font-size: 13px;
+  font-size: var(--font-size-body);
   font-weight: 550;
 }
 .task-board h3 span {
@@ -328,7 +327,7 @@
   width: 100%;
   border: 0;
   border-bottom: 1px solid var(--border-subtle);
-  padding: 13px 10px;
+  padding: 10px;
   color: var(--text-primary);
   background: transparent;
   font: inherit;
@@ -347,7 +346,7 @@
   gap: 4px;
 }
 .task-copy b {
-  font-size: 14px;
+  font-size: var(--font-size-body);
   line-height: 1.4;
   font-weight: 550;
 }
@@ -376,7 +375,7 @@
   display: none;
 }
 .task-progress {
-  font-size: 12px;
+  font-size: var(--font-size-meta);
   color: var(--text-secondary);
 }
 .task-progress progress {
@@ -389,11 +388,11 @@
 .task-status {
   display: inline-flex;
   gap: 5px;
-  font-size: 12px;
+  font-size: var(--font-size-meta);
   color: var(--text-secondary);
   font-weight: 500;
   border-radius: 20px;
-  padding: 5px 9px;
+  padding: 3px 8px;
   background: color-mix(in srgb, currentColor 10%, transparent);
 }
 .task-status::before {
@@ -430,7 +429,7 @@
   color: var(--text-secondary);
 }
 .task-empty strong {
-  font-size: 16px;
+  font-size: var(--font-size-title);
   color: var(--text-primary);
 }
 
@@ -450,12 +449,13 @@
 }
 .task-heading {
   justify-content: space-between;
-  padding: 22px 24px 0;
+  padding: 16px 20px 0;
 }
 .task-heading h2 {
-  font-size: 18px;
-  line-height: 1.4;
-  letter-spacing: -0.02em;
+  font-size: var(--font-size-title);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
 }
 .task-heading .hb-btn {
   flex: none;
@@ -463,21 +463,21 @@
 .task-writing {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 24px;
+  gap: 14px;
+  padding: 16px 20px;
   min-width: 0;
 }
 .task-detail .task-writing {
-  padding-top: 14px;
+  padding-top: 10px;
 }
 .task-writing h3 {
-  font-size: 13px;
+  font-size: var(--font-size-body);
   font-weight: 600;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 .task-writing ul {
   padding-left: 18px;
-  line-height: 1.9;
+  line-height: 1.55;
   white-space: pre-wrap;
 }
 .task-writing li::marker {
@@ -507,16 +507,16 @@
   grid-column: 2;
   display: grid;
   align-content: start;
-  padding: 22px 18px;
-  gap: 14px;
+  padding: 16px;
+  gap: 12px;
   background: var(--bg-subtle);
   border-left: 1px solid var(--border-subtle);
 }
 .task-detail .task-fields {
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  font-size: 12px;
-  gap: 18px 16px;
+  font-size: var(--font-size-control);
+  gap: 12px;
 }
 .task-fields dt {
   color: var(--text-secondary);
@@ -534,7 +534,7 @@
 }
 .task-history {
   border-top: 1px solid var(--border-subtle);
-  padding-top: 18px;
+  padding-top: 12px;
 }
 .task-event {
   display: grid;
@@ -542,7 +542,7 @@
   padding: 7px 0 7px 16px;
   color: var(--text-secondary);
   position: relative;
-  font-size: 12px;
+  font-size: var(--font-size-meta);
 }
 .task-event::before {
   content: '';
@@ -561,7 +561,7 @@
 .task-event p {
   grid-column: 1/-1;
   color: var(--text-primary);
-  font-size: 13px;
+  font-size: var(--font-size-body);
 }
 .task-comment {
   display: flex;
@@ -569,14 +569,17 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--bg-input);
   gap: 4px;
-  padding: 5px;
+  padding: 3px;
 }
 .hb-tasks .task-comment textarea {
   flex: 1 1 120px;
-  padding: 6px;
+  padding: 4px 6px;
+  min-height: 26px;
+  line-height: 18px;
+  box-shadow: none;
   field-sizing: content;
   max-height: 180px;
   resize: none;
@@ -584,17 +587,14 @@
   background: transparent;
   outline: none;
 }
+.task-search:focus-within,
 .task-comment:focus-within {
-  border-color: var(--accent-fg);
+  border-color: var(--border-focus);
 }
 .task-comment .hb-btn--secondary {
   background: none;
   border: none;
   box-shadow: none;
-}
-.hb-tasks .task-name input {
-  font-size: 17px;
-  font-weight: 550;
 }
 .task-deps summary {
   width: fit-content;
@@ -662,7 +662,7 @@
   }
   .task-writing {
     padding: 16px;
-    gap: 16px;
+    gap: 12px;
   }
   .task-heading {
     padding: 16px 16px 0;
@@ -683,7 +683,7 @@
     display: none;
   }
   .task-shortcuts button {
-    font-size: 12px;
+    font-size: var(--font-size-control);
   }
   .task-shortcuts button span {
     display: block;
@@ -714,9 +714,6 @@
   .task-grid .task-fields {
     background: transparent;
   }
-  .task-heading h2 {
-    font-size: 17px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .task-entry,
@@ -733,7 +730,7 @@
   align-items: center;
   gap: 6px;
   padding: 3px 14px;
-  font-size: 12px;
+  font-size: var(--font-size-control);
   color: var(--text-secondary);
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border-subtle);
@@ -788,11 +785,11 @@
 
 .task-review {
   border-block: 1px solid var(--border-subtle);
-  padding: 16px 0;
+  padding: 12px 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  line-height: 1.65;
+  gap: 8px;
+  line-height: 1.55;
 }
 .task-review h3 {
   margin: 0;
@@ -817,13 +814,13 @@
   padding: 12px;
   background: var(--bg-subtle);
   border-radius: var(--radius-md);
-  font-size: 13px;
+  font-size: var(--font-size-body);
 }
 .task-document .hb-chat-md {
   font-size: inherit;
 }
 .task-patch {
-  font-size: 12px;
+  font-size: var(--font-size-control);
 }
 .task-patch [data-op='+'] {
   color: var(--material-green);

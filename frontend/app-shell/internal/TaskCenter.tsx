@@ -433,7 +433,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
             }}
           >
             <div className="task-writing">
-              <label className="task-name">
+              <label>
                 {l('任务标题', 'Title')}
                 <input
                   placeholder={l('要完成什么？', 'What needs to be done?')}

@@ -88,6 +88,10 @@
   --radius-lg: 14px;
   --radius-pill: 999px;
 
+  --font-size-title: 14px;
+  --font-size-body: 13px;
+  --font-size-control: 12px;
+  --font-size-meta: 11px;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', 'Berkeley Mono', Menlo, Monaco, Consolas, monospace;
   --ease-ui: cubic-bezier(0.2, 0, 0, 1);
