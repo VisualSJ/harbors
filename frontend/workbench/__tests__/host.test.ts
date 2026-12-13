@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { WorkbenchHost, type PanelDefinition, type Resource, type WorkbenchPlugin } from '../internal/host.js'
-import { emptyLayout, maximize, panelIds, place, visibleIds } from '../internal/layout.js'
+import { emptyLayout, panelIds, place, visibleIds } from '../internal/layout.js'
 
 const a: Resource = { kind: 'workspace', workspaceId: 'a', title: 'A' }
 const b: Resource = { kind: 'workspace', workspaceId: 'b', title: 'B' }
@@ -50,8 +50,8 @@ it('deduplicates in-flight opens, reuses one writer across plugins and preserves
   expect(host.openSession('shell')).toBe(terminal)
   expect(host.execute(alternate!, 'shell.open', pty)).toBe(terminal)
   expect(load).toHaveBeenCalledOnce()
-  const agent = host.openSession('agent', true)!
-  expect(visibleIds(host.getSnapshot().layout)).toEqual([terminal, agent])
+  const agent = host.openSession('agent')!
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([agent])
   const one = host.execute(views!, 'diff.open', a)!
   const two = host.execute(views!, 'diff.open', b)!
   host.sync('daemon', [b, a, chat, pty])
@@ -165,8 +165,9 @@ it('retains moved views and isolates broken cleanups when stopping a plugin with
   const terminal = host.openSession('shell')!
   host.change(place(host.getSnapshot().layout, one, undefined, 'right'))
   const layout = host.getSnapshot().layout
-  if (layout.root?.kind !== 'split') throw Error('Expected split')
-  host.change(maximize(layout, layout.root.second.id))
+  expect(layout.root?.kind).toBe('group')
+  expect(visibleIds(layout)).toEqual([one])
+  expect(panelIds(layout)).toHaveLength(3)
   expect(released).toEqual([])
   stop()
   stop()
@@ -223,4 +224,29 @@ it('restores multiple views of the same session while retaining only one PTY wri
   } finally {
     vi.unstubAllGlobals()
   }
+})
+
+it('remembers each scope, focuses existing Workers and parks unrelated tabs in empty projects', () => {
+  const host = new WorkbenchHost()
+  host.start(plugin('views', panel('chat', 'structured')))
+  const worker = { ...chat, tabScope: 'project:b' }
+  const main = { ...chat, workspaceId: 'internal', sessionId: 'main', tabScope: 'bot:b' }
+  const second = { ...main, sessionId: 'second' }
+  const other = { ...main, sessionId: 'other', tabScope: 'bot:c' }
+  host.sync('daemon', [worker, main, second, other])
+  const id = host.openSession('agent')!
+  host.selectScope('bot:b', 'main')
+  const selected = host.openSession('second')!
+  host.selectScope('bot:c')
+  expect(host.openSession('agent')).toBe(id)
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([id])
+  host.selectScope('project:empty')
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([])
+  host.selectScope('bot:b', 'main')
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([selected])
+  expect(host.getSnapshot().instances).toHaveLength(4)
+  host.sync('daemon', [worker, other])
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([])
+  host.selectScope('project:b')
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([id])
 })

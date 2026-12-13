@@ -1,8 +1,8 @@
 import { resolveDefaults } from '@harbor/contracts'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useLayoutEffect, useState } from 'react'
 import {
-  Button,
+  Button, EmptyState,
   PlusIcon, SettingsIcon,
   TooltipProvider,
   useI18n,
@@ -50,6 +50,9 @@ const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
 const BOT_STARTER_KEYS: readonly I18nKey[] = ['bot.starter1', 'bot.starter2', 'bot.starter3']
 const NO_PLUGINS: readonly WorkbenchPlugin[] = []
 
+const botScope = (id: string) => 'bot:' + id
+const projectScope = (id: string) => 'project:' + id
+
 export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly WorkbenchPlugin[] }) {
   const { t } = useI18n()
   const remote = isLanClient()
@@ -72,7 +75,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const [agentTargetId, setAgentTargetId] = useState<string | null>(null)
   const [showBotModal, setShowBotModal] = useState(false)
   const [botToRemove, setBotToRemove] = useState<BotRecord | null>(null)
-  const lastConversation = useRef(new Map<string, string>())
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
   const [managedSession, setManagedSession] = useState<string | null>(null)
@@ -143,7 +145,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
         useWorkspacesStore.getState().reset()
         useBotsStore.getState().reset()
         openSettings(null)
-        lastConversation.current.clear()
         setConversationBot(undefined)
         setWorkerParent(undefined)
         setShowAgentModal(false)
@@ -278,6 +279,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const resources = useMemo<readonly Resource[]>(() => {
     const list: Resource[] = workspaces.map((ws) => ({
       kind: 'workspace',
+      tabScope: projectScope(ws.workspaceId),
       workspaceId: ws.workspaceId,
       title: ws.name
     }))
@@ -292,7 +294,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
         kind: session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty'),
         workspaceId,
         sessionId,
-        tabScope: bot ? bot.botId : workspaceId,
+        tabScope: bot ? botScope(bot.botId) : projectScope(workspaceId),
         scopeLabel: bot ? bot.name : workspace!.name,
         title: bot
           ? conversationLabel(session, bot)
@@ -325,7 +327,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     trustedLocal: !remote && conn.serverInfo?.canManageLan === true,
     diagnostics: clientDiagnostics,
     resources,
-    tabScope: activeBotId ?? activeWorkspace?.workspaceId ?? undefined,
+    tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
     tabTrailing: (resource) => {
       const bot = resource.sessionId ? botsBySession.get(resource.sessionId) : undefined
       if (bot) {
@@ -377,11 +379,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     connectionKey
   })
 
-  useEffect(() => {
-    const id = tools.focusedSessionId
-    const bot = id && botsBySession.get(id)
-    if (bot && id) lastConversation.current.set(bot.botId, id)
-  }, [tools.focusedSessionId, botsBySession])
+  // Restoring a tab or following a link also selects its owner in the sidebar.
+  const focusedScope = tools.focusedResource?.tabScope
+  useLayoutEffect(() => {
+    if (!connectionKey || !focusedScope) return
+    if (focusedScope.startsWith('bot:')) setActiveBot(focusedScope.slice(4))
+    else {
+      setActiveBot(null)
+      setActiveWorkspace(focusedScope.slice('project:'.length))
+    }
+  }, [connectionKey, focusedScope, setActiveBot, setActiveWorkspace])
 
   // A create RPC and its session.created notification may be delivered in either order.
   useEffect(() => {
@@ -412,13 +419,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const handleSelectBot = (botId: string) => {
     setManagedSession(null)
     setActiveBot(botId)
-    const bot = botsById.get(botId)
-    if (bot) {
-      const last = conversations(botId).find(
-        (s) => s.sessionId === lastConversation.current.get(botId)
-      )
-      tools.openSession(last?.sessionId ?? bot.mainSessionId)
-    }
+    tools.selectScope(botScope(botId), botsById.get(botId)?.mainSessionId)
     if (window.innerWidth < 760) setCollapsed(true)
   }
 
@@ -442,7 +443,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
 
   const handleSelectWorkspace = (workspaceId: string) => {
     setActiveBot(null)
+    setManagedSession(null)
     setActiveWorkspace(workspaceId)
+    const worker = projectSessions.find(s => s.workspaceId === workspaceId &&
+      s.management !== 'archived' && (s.runtimeKind === 'structured' || s.agentMode === 'structured'))
+    tools.selectScope(projectScope(workspaceId), worker?.sessionId)
   }
 
   const handleOpenAgentModal = (target = activeWorkspaceId, parentId?: string) => {
@@ -451,7 +456,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     setWorkerParent(parentId)
     setAgentTargetId(target)
     setShowAgentModal(true)
-    if (!parentId) handleSelectWorkspace(target)
     void loadCatalog()
   }
 
@@ -464,9 +468,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     setAgentTargetId(null)
   }
 
-  const handleSelectSession = (sessionId: string, beside = false) => {
+  const handleSelectSession = (sessionId: string) => {
     setActiveBot(null)
-    tools.openSession(sessionId, beside)
+    setManagedSession(null)
+    tools.openSession(sessionId)
     if (window.innerWidth < 760) setCollapsed(true)
     const found = projectSessions.find((s) => s.sessionId === sessionId)
     if (found) {
@@ -679,7 +684,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
 
           <main className="hb-main" inert={!connectionKey}>
             <SessionPresentation.Provider value={presentation}>
-              {tools.panel ?? (
+              {tools.panel}
+              {!tools.hasSelection && (activeBotId ? <EmptyState title={t('layout.noSessions')} /> :
                 <WorkspaceEmptyState
                   hasWorkspaces={workspaces.length > 0}
                   activeWorkspace={activeWorkspace}
@@ -735,7 +741,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           canBrowse={!remote && conn.serverInfo?.canManageLan === true}
           onClose={() => setShowWsModal(false)}
           onCreated={() => {
-            setActiveBot(null)
+            const id = useWorkspacesStore.getState().activeWorkspaceId
+            if (id) handleSelectWorkspace(id)
             setShowWsModal(false)
           }}
         />

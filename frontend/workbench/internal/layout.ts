@@ -31,7 +31,7 @@ function leaves(node: LayoutNode | null): TabGroup[] {
 }
 
 export const panelIds = (layout: Layout) => leaves(layout.root).flatMap(g => g.tabs)
-export const visibleIds = (layout: Layout) => leaves(layout.root)
+export const visibleIds = (layout: Layout) => !layout.focused ? [] : leaves(layout.root)
   .filter(g => !layout.maximized || g.id === layout.maximized).map(g => g.active)
 export const focusedGroup = (layout: Layout) => leaves(layout.root).find(g => g.active === layout.focused)?.id
 
@@ -58,6 +58,14 @@ function replace(node: LayoutNode, id: string, value: LayoutNode | null): Layout
   const second = replace(node.second, id, value)
   if (!first || !second) return first ?? second
   return first === node.first && second === node.second ? node : { ...node, first, second }
+}
+
+// Older sessionStorage entries may contain nested splits. Preserve their reading order and focus.
+export function singlePane(layout: Layout): Layout {
+  if (layout.root?.kind !== 'split') return layout
+  const tabs = panelIds(layout)
+  const active = layout.focused ?? tabs[0]!
+  return { root: { kind: 'group', id: layout.root.id, tabs, active }, focused: active, maximized: null }
 }
 
 export function activate(layout: Layout, id: string): Layout {
@@ -97,7 +105,7 @@ export function place(
     const root: TabGroup = { kind: 'group', id: nextId(null), active: id, tabs: [id] }
     return { root, focused: id, maximized: null }
   }
-  const target = leaves(layout.root).find(g => g.id === groupId)
+  const target = layout.root.kind === 'group' && !groupId ? layout.root : leaves(layout.root).find(g => g.id === groupId)
   if (!target) return layout
   const sameGroup = target.tabs.includes(id)
   if (sameGroup && (target.tabs.length === 1 || (side === 'center' && index === undefined))) {

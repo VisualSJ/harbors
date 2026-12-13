@@ -3,11 +3,9 @@ import {
   Badge,
   DropdownMenu,
   MoreIcon,
-  SplitRightIcon,
   StatusDot,
   Tooltip,
-  useI18n,
-  type DropdownMenuItemSpec
+  useI18n
 } from '../../design-system/index.js'
 import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
@@ -19,7 +17,7 @@ export interface ProjectSessionRowProps {
   readonly nowMs: number
   readonly sessionsById: ReadonlyMap<string, SessionRecord>
   readonly botsById: ReadonlyMap<string, BotRecord>
-  readonly onSelect: (sessionId: string, beside?: boolean) => void
+  readonly onSelect: (sessionId: string) => void
   readonly onInspect: (sessionId: string) => void
 }
 
@@ -57,8 +55,8 @@ export function ProjectSessionRow({
         className="hb-sidebar__item"
         title={sessionTitle + ' · ' + subtitle + ' · ' + statusTitle}
         disabled={!archived && !available}
-        onClick={(event) =>
-          archived ? onInspect(session.sessionId) : onSelect(session.sessionId, event.shiftKey)
+        onClick={() =>
+          archived ? onInspect(session.sessionId) : onSelect(session.sessionId)
         }
       >
         <div className="hb-sidebar__item-main">
@@ -105,17 +103,6 @@ export function ProjectSessionRow({
           </button>
         }
         items={[
-          ...(!archived
-            ? [
-                {
-                  id: 'beside',
-                  label: t('layout.beside'),
-                  icon: <SplitRightIcon size={14} aria-hidden />,
-                  disabled: !available,
-                  onSelect: () => onSelect(session.sessionId, true)
-                } satisfies DropdownMenuItemSpec
-              ]
-            : []),
           {
             id: 'details',
             label: t('session.details'),

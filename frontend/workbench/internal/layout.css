@@ -3,25 +3,16 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
+  position: relative;
+  --bar-height: 34px;
   overscroll-behavior: contain;
   background: var(--bg-app);
 }
 
-.hb-dock-space {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-}
-
-.hb-dock-panel,
-.hb-dock-bar,
-.hb-dock-divider,
-.hb-dock-target {
-  position: absolute;
-}
-
 .hb-dock-panel {
+  position: absolute;
+  inset: var(--bar-height) 0 0;
   container-type: size;
   display: flex;
   flex-direction: column;
@@ -37,6 +28,7 @@
 }
 
 .hb-dock-bar {
+  height: var(--bar-height);
   display: flex;
   align-items: center;
   padding-right: 4px;
@@ -92,7 +84,7 @@
   text-align: left;
   font: 500 12px var(--font-sans);
   color: inherit;
-  touch-action: none;
+  touch-action: pan-x pinch-zoom;
   user-select: none;
   cursor: grab;
 }
@@ -154,56 +146,17 @@
   height: 21px;
 }
 
-.hb-dock-divider {
-  z-index: 1;
-  background: var(--border-subtle);
-  touch-action: none;
-  cursor: col-resize;
-}
-
-.hb-dock-divider[aria-orientation="horizontal"] {
-  cursor: row-resize;
-}
-
-.hb-dock-divider:hover,
-.hb-dock-divider:active,
-.hb-dock-divider:focus-visible {
-  background: var(--border-focus);
-}
-
-.hb-dock-target {
-  z-index: 2;
-  background: var(--accent-soft);
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-  border-radius: var(--radius-sm);
-  pointer-events: none;
-}
-
-.hb-dock-grip { display: none; }
-
 @media (any-pointer: coarse) {
+  .hb-dock { --bar-height: 36px; }
   .hb-dock-tab {
     flex-shrink: 0;
     max-width: min(210px, 100%);
   }
 
   .hb-dock-tab [role="tab"] {
-    padding-left: 0;
+    padding-left: 8px;
     font-size: 12px;
     touch-action: pan-x pinch-zoom;
-  }
-
-  .hb-dock-grip {
-    display: inline-block;
-    vertical-align: middle;
-    width: 22px;
-    height: 30px;
-    touch-action: none;
-    background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 5px 5px;
-    background-clip: content-box;
-    padding: 8px 6px;
-    color: var(--text-muted);
   }
 
   .hb-dock-bar .hb-btn { width: 30px; height: 30px; }
@@ -222,7 +175,7 @@
   }
 }
 
-/* Tab frames keep the same measured drag targets as the dock layout. */
+/* Single workspace tab strip. */
 .hb-dock-bar {
   background: var(--bg-panel);
   border: 0;

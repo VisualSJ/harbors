@@ -418,11 +418,11 @@
 }
 
 .hb-chat-md__h1 {
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .hb-chat-md__h2 {
-  font-size: 14.5px;
+  font-size: 14px;
 }
 
 .hb-chat-md__h3 {
@@ -957,6 +957,7 @@
 }
 
 .hb-chat__textarea::placeholder {
+  font-size: var(--chat-text-sm);
   color: var(--chat-fg-faint);
 }
 
@@ -1223,7 +1224,7 @@
     flex: 1;
     min-width: 0;
     padding: 3px 2px;
-    font-size: 13.5px;
+    font-size: var(--chat-text-sm);
     line-height: 1.35;
     min-height: 24px;
     max-height: min(22dvh, 120px);
@@ -1248,7 +1249,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .hb-chat__textarea { font-size: 14px; line-height: 1.35; }
+  .hb-chat__textarea { font-size: var(--chat-text-sm); line-height: 1.35; }
   .hb-chat__approval-actions .hb-btn,
   .hb-chat__starter-pill { min-height: 30px; }
 }

@@ -1,7 +1,7 @@
 import type { DiagnosticBuffer, DiagnosticInput, TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
 import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
-import { activate, emptyLayout, panelIds, place, remove, visibleIds, type Layout } from './layout.js'
+import { activate, emptyLayout, panelIds, place, remove, singlePane, visibleIds, type Layout } from './layout.js'
 import { loadLayout, saveLayout, type PanelRef } from './persistence.js'
 import { checkDeclarations, follow, MessageRouter, span, WorkbenchRequestError,
   type Binding, type MessageDeclarations, type WorkbenchMessages } from './messages.js'
@@ -185,6 +185,8 @@ export class WorkbenchHost {
   private readonly stopping = new Set<Owner>()
   private readonly registering = new Set<string>()
   private resources: readonly Resource[] = []
+  private readonly lastSession = new Map<string, string>()
+  private selectedScope: string | undefined
   private storageKey: string | null = null
   private online = false
   private revision = 0
@@ -257,6 +259,15 @@ export class WorkbenchHost {
 
   private publish(next: Snapshot) {
     const prev = this.snapshot
+    next = { ...next, layout: singlePane(next.layout) }
+    if (prev.layout.focused !== next.layout.focused) {
+      const item = next.instances.find(i => i.id === next.layout.focused)
+      const resource = item && this.resources.find(r => matches(item, r) && r.kind === item.definition.kind)
+      if (resource?.tabScope) {
+        this.selectedScope = resource.tabScope
+        if (resource.sessionId) this.lastSession.set(resource.tabScope, resource.sessionId)
+      }
+    }
     this.snapshot = next
     if (prev.layout !== next.layout) {
       if (this.storageKey && this.online) saveLayout(this.storageKey, next.layout, next.instances)
@@ -348,11 +359,17 @@ export class WorkbenchHost {
     const { layout, instances } = this.snapshot
     const retiring = instances.filter(predicate)
     if (!retiring.length) return
-    this.publish({
-      ...this.snapshot,
-      instances: instances.filter(item => !predicate(item)),
-      layout: retiring.reduce((tree, item) => remove(tree, item.id), layout)
-    })
+    const kept = instances.filter(item => !predicate(item))
+    let remaining = retiring.reduce((tree, item) => remove(tree, item.id), layout)
+    // Closing a tool or archiving a session must not expose a neighboring Bot or project.
+    const scope = this.selectedScope
+    if (scope && remaining.root && retiring.some(item => item.id === layout.focused)) {
+      const candidates = kept.filter(item => this.resources.some(r => r.tabScope === scope && matches(item, r)))
+      const last = this.lastSession.get(scope)
+      const target = candidates.find(item => last && item.sessionId === last) ?? candidates[0]
+      remaining = target ? activate(remaining, target.id) : { ...remaining, focused: null }
+    }
+    this.publish({ ...this.snapshot, instances: kept, layout: remaining })
     for (const item of retiring) {
       item.lifetime.dispose()
       this.lifecycle('panel.dispose', 'completed', item.binding.caller)
@@ -435,7 +452,7 @@ export class WorkbenchHost {
     const owner = this.snapshot.owners.find(o => o.binding === provider)
     const resource = this.resources.find(r => r.kind === 'workspace' && r.workspaceId === workspaceId)
     if (!owner || !resource) throw new WorkbenchRequestError('UNAVAILABLE')
-    const id = this.execute(owner, command, resource, false, trace)
+    const id = this.execute(owner, command, resource, trace)
     const item = this.snapshot.instances.find(i => i.id === id)
     if (!item) throw new WorkbenchRequestError('UNAVAILABLE')
     await new Promise<void>((resolve, reject) => {
@@ -459,7 +476,7 @@ export class WorkbenchHost {
     return item.id
   }
 
-  execute(owner: Owner, commandId: string, resource: Resource, beside = false, trace?: TraceContext) {
+  execute(owner: Owner, commandId: string, resource: Resource, trace?: TraceContext) {
     if (!this.online || !this.snapshot.owners.includes(owner) || this.stopping.has(owner)) return
     const def = owner.plugin.panels.find(p => p.commandId === commandId)
     if (!def || def.kind !== resource.kind) return
@@ -469,7 +486,7 @@ export class WorkbenchHost {
     const found = instances.find(i => matches(i, resource) &&
       (i.panelId === def.id || (def.kind === 'pty' && i.definition.kind === 'pty')))
     if (found) {
-      const next = beside ? place(layout, found.id, undefined, 'right') : activate(layout, found.id)
+      const next = activate(layout, found.id)
       if (trace) this.publish({ ...this.snapshot, layout: next,
         instances: instances.map(i => i === found ? { ...i, trace } : i) })
       else this.change(next)
@@ -480,18 +497,31 @@ export class WorkbenchHost {
       id, panelId: def.id, workspaceId: resource.workspaceId, sessionId: resource.sessionId
     }, trace)
     this.publish({ ...this.snapshot, instances: [...instances, item],
-      layout: place(layout, id, undefined, beside ? 'right' : 'center') })
+      layout: place(layout, id) })
     void this.load(item)
     return id
   }
 
-  openSession = (sessionId: string, beside = false) => {
+  openSession = (sessionId: string) => {
     const resource = this.resources.find(r => r.sessionId === sessionId)
     if (!resource) return
     for (const owner of this.snapshot.owners) {
       const panel = owner.plugin.panels.find(p => p.kind === resource.kind)
-      if (panel) return this.execute(owner, panel.commandId, resource, beside)
+      if (panel) return this.execute(owner, panel.commandId, resource)
     }
+  }
+
+  selectScope = (scope: string, preferred?: string) => {
+    if (!this.online) return
+    this.selectedScope = scope
+    const sessions = this.resources.filter(r => r.tabScope === scope && r.sessionId)
+    const choices = [this.lastSession.get(scope), preferred, ...sessions.map(r => r.sessionId)]
+    for (const id of new Set(choices)) {
+      if (id && sessions.some(r => r.sessionId === id) && this.openSession(id)) return
+    }
+    // Keep tabs mounted but hide the previous selection while the shell displays its empty state.
+    const { layout } = this.snapshot
+    if (layout.focused) this.change({ ...layout, focused: null })
   }
 
   // null means disconnected or still validating the new connection. Never prune on partial lists.
@@ -511,6 +541,8 @@ export class WorkbenchHost {
       return
     }
     this.reset()
+    this.lastSession.clear()
+    this.selectedScope = undefined
     this.storageKey = key
     this.online = true
     const definitions = new Map(this.snapshot.owners.flatMap(owner =>

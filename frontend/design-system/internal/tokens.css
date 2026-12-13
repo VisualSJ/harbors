@@ -94,10 +94,10 @@
 
   /* Orca-aligned Agent Chat layout & typography scale */
   --chat-content-max-width: 960px;
-  --chat-text-sm: 15px;
+  --chat-text-sm: 13px;
   --chat-text-xs: 12px;
   --chat-text-2xs: 11px;
-  --chat-text-3xs: 10px;
+  --chat-text-3xs: 11px;
   --chat-text-code: 12px;
 
   /* Orca-aligned Agent Chat color tokens (Harbor Dark) */
@@ -689,9 +689,7 @@ body,
   :root,
   [data-theme='dark'],
   [data-theme='warm'] {
-    --chat-text-sm: 14px;
     --chat-text-xs: 11.5px;
-    --chat-text-2xs: 10.5px;
     --chat-text-code: 11.5px;
   }
 }

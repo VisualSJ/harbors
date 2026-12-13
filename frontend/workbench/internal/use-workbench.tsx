@@ -82,14 +82,14 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
             resources.filter(r => r.workspaceId === workspaceId && r.kind === def.kind &&
               (!context.tabScope || r.tabScope === context.tabScope))
           const label = t(menu.label)
-          const open = (resource: Resource, beside = false) => {
+          const open = (resource: Resource) => {
             setViewsOpen(false)
-            host.execute(owner, def.commandId, resource, beside)
+            host.execute(owner, def.commandId, resource)
           }
           const target = candidates[0]
           return def.kind === 'workspace' || def.kind === 'workbench' ? (
             <Button key={menu.id} size="sm" disabled={!target || !storageKey}
-              onClick={e => target && open(target, e.shiftKey)} aria-label={label} title={label}>
+              onClick={() => target && open(target)} aria-label={label} title={label}>
               {menu.icon}<span>{label}</span>
             </Button>
           ) : (
@@ -193,7 +193,10 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     />
   )
   return {
-    menu, panel, requestSettings: host.requestSettings,
+    menu, panel, hasSelection: Boolean(layout.focused),
+    selectScope: host.selectScope,
+    focusedResource: views.get(layout.focused ?? '')?.resource,
+    requestSettings: host.requestSettings,
     activePlugins: owners.map(owner => owner.plugin),
     settings: owners.flatMap(owner => owner.plugin.settings ?? []),
     focusedSessionId: views.get(layout.focused ?? '')?.resource?.sessionId,
