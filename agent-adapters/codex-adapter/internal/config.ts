@@ -1,0 +1,65 @@
+import { readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { AgentConfigOption } from '@harbor/contracts'
+import { asRecord } from '../../event-normalizer/index.js'
+
+const fallback = 'cli-default'
+
+// Use only names and effort identifiers from the CLI's own catalog. Never send
+// model instructions, account data or arbitrary config keys to clients.
+export async function codexConfig(home: string | undefined, initial?: string) {
+  const file = join(home || join(homedir(), '.codex'), 'models_cache.json')
+  const models = new Map<string, string[]>()
+  try {
+    if ((await stat(file)).size > 16 * 1024 * 1024) return
+    const data = asRecord(JSON.parse(await readFile(file, 'utf8')))
+    if (!Array.isArray(data?.models)) return
+    for (const item of data.models) {
+      const entry = asRecord(item)
+      const slug = entry?.slug
+      if (entry?.visibility !== 'list' || typeof slug !== 'string' ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(slug) || slug === fallback) continue
+      const levels = new Set<string>()
+      if (Array.isArray(entry.supported_reasoning_levels)) {
+        for (const level of entry.supported_reasoning_levels) {
+          const effort = asRecord(level)?.effort
+          if (typeof effort === 'string' && /^[a-z_]{1,32}$/.test(effort)) levels.add(effort)
+        }
+      }
+      models.set(slug, [...levels])
+      if (models.size >= 128) break
+    }
+  } catch { return }
+  if (!models.size) return
+  if (initial && !models.has(initial)) models.set(initial, [])
+  let model = initial || fallback
+  let effort = fallback
+  function options(): AgentConfigOption[] {
+    const levels = models.get(model) ?? []
+    const select = (id: string, name: string, currentValue: string, values: string[]): AgentConfigOption => ({
+      id, name, currentValue, category: id, type: 'select',
+      options: [{ value: fallback, name: 'CLI default' }, ...values.map(value => ({ value, name: value }))]
+    })
+    const result = [select('model', 'Model', model, [...models.keys()])]
+    if (levels.length) result.push(select('thought_level', 'Reasoning', effort, levels))
+    return result
+  }
+  return {
+    options,
+    update(id: string, value: string) {
+      if (!options().find(opt => opt.id === id)?.options.some(choice => choice.value === value)) return false
+      if (id === 'model') {
+        model = value
+        if (!models.get(model)?.includes(effort)) effort = fallback
+      } else effort = value
+      return true
+    },
+    args() {
+      const args: string[] = []
+      if (model !== fallback) args.push('--model', model)
+      if (effort !== fallback) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+      return args
+    }
+  }
+}

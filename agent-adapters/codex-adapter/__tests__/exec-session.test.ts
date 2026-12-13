@@ -1,0 +1,120 @@
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { AgentEvent, IStructuredAgentSession } from '@harbor/contracts'
+import { createCodexAdapter } from '../index.js'
+
+let live: IStructuredAgentSession | undefined
+let dir: string
+afterEach(async () => {
+  await live?.stop()
+  live = undefined
+  rmSync(dir, { recursive: true, force: true })
+})
+
+async function fixture(initialPrompt?: string, models?: unknown[], isBotHome = false) {
+  dir = mkdtempSync(join(tmpdir(), 'harbor-exec-'))
+  if (models) writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models }))
+  const command = join(dir, 'codex')
+  writeFileSync(command, '#!' + process.execPath + '\n' + `
+const fs = require('fs')
+fs.appendFileSync('started', JSON.stringify(process.argv.slice(2))+'\\n')
+const prompt = fs.readFileSync(0, 'utf8')
+const emit = value => console.log(JSON.stringify(value))
+console.error('Reading prompt from stdin...')
+if (prompt === 'fail') { console.error('offline failure'); process.exit(2) }
+emit({type:'thread.started',thread_id:'thread-42'})
+emit({type:'turn.started'})
+if (prompt === 'hang') setInterval(() => {}, 1000)
+else {
+  emit({type:'item.completed',item:{type:'agent_message',id:'repeat',text:prompt}})
+  emit({type:'turn.completed',usage:{input_tokens:1,output_tokens:2}})
+}
+`, { mode: 0o700 })
+  const result = await createCodexAdapter().spawnStructured({
+    commandOverride: command, isBotHome, env: { CODEX_HOME: dir }, sessionId: 's', workspaceId: 'w', cwd: dir, initialPrompt
+  })
+  if (!result.ok) throw new Error(result.error.message)
+  live = result.value
+  const events: AgentEvent[] = []
+  live.onEvent(e => events.push(e))
+  const finished = () => events.filter(e => e.type === 'turn.finished')
+  const wait = (n: number) => vi.waitFor(() => expect(finished()).toHaveLength(n), { timeout: 3500 })
+  return { session: live, events, finished, wait }
+}
+
+it('starts blank sessions lazily, sends exactly one raw prompt through EOF and resumes the bound thread', async () => {
+  const { session, events, wait } = await fixture()
+  expect(existsSync(join(dir, 'started'))).toBe(false)
+  const prompt = '--leading flag\n中文 and "quotes"'
+  const first = session.sendTurn(prompt)
+  expect((await session.sendTurn('duplicate')).ok).toBe(false)
+  expect((await first).ok).toBe(true)
+  await wait(1)
+  expect((await session.sendTurn('next')).ok).toBe(true)
+  await wait(2)
+  const commands = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect(commands).toEqual([['exec', '--json', '-'], ['exec', 'resume', '--json', '--', 'thread-42', '-']])
+  expect(events.filter(e => e.type === 'turn.started').map(e => e.userPrompt)).toEqual([prompt, 'next'])
+  expect(events.filter(e => e.type === 'message.delta').map(e => e.delta)).toEqual([prompt, 'next'])
+  expect(events.filter(e => e.type === 'agent.exited')).toHaveLength(0)
+  expect(events.at(-1)).toMatchObject({ type: 'session.status', status: 'idle' })
+})
+
+it('finishes early exits and interrupts without an endless pending turn or an automatic retry', async () => {
+  const { session, wait, finished } = await fixture('fail')
+  await wait(1)
+  expect(finished()[0]).toMatchObject({ outcome: 'failed', errorMessage: expect.stringContaining('offline failure') })
+  expect((await session.sendTurn('hang')).ok).toBe(true)
+  expect((await session.sendTurn('', { interrupt: true })).ok).toBe(true)
+  await wait(2)
+  expect(finished()[1]).toMatchObject({ outcome: 'interrupted' })
+  expect((await session.sendTurn('after-interrupt')).ok).toBe(true)
+  await wait(3)
+  expect(finished()[2]).toMatchObject({ outcome: 'completed' })
+  await session.stop()
+  expect((await session.sendTurn('after-stop')).ok).toBe(false)
+})
+
+it('applies catalog choices on exec and resume, resetting incompatible effort on model change', async () => {
+  const { session, events, wait } = await fixture(undefined, [
+    { slug: 'first', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] },
+    { slug: 'second', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }] },
+    { slug: 'private', visibility: 'hide' }
+  ])
+  expect(events.find(e => e.type === 'config.updated')).toBeDefined()
+  const set = session.setConfigOption!
+  expect((await set('model', 'private')).ok).toBe(false)
+  expect((await set('model', 'first')).ok).toBe(true)
+  expect((await set('thought_level', 'high')).ok).toBe(true)
+  await session.sendTurn('one')
+  expect((await set('model', 'second')).ok).toBe(false)
+  await wait(1)
+  await session.sendTurn('two')
+  await wait(2)
+  expect((await set('model', 'second')).ok).toBe(true)
+  expect((await set('thought_level', 'high')).ok).toBe(false)
+  await session.sendTurn('three')
+  await wait(3)
+  const calls = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const flags = ['--model', 'first', '-c', 'model_reasoning_effort="high"']
+  expect(calls).toEqual([
+    ['exec', '--json', ...flags, '-'],
+    ['exec', 'resume', '--json', ...flags, '--', 'thread-42', '-'],
+    ['exec', 'resume', '--json', '--model', 'second', '--', 'thread-42', '-']
+  ])
+})
+
+it('allows the managed bot home outside Git for both initial and resumed turns', async () => {
+  const { session, wait } = await fixture(undefined, undefined, true)
+  await session.sendTurn('first')
+  await wait(1)
+  await session.sendTurn('second')
+  await wait(2)
+  const calls = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect(calls).toEqual([
+    ['exec', '--json', '--skip-git-repo-check', '-'],
+    ['exec', 'resume', '--json', '--skip-git-repo-check', '--', 'thread-42', '-']
+  ])
+})

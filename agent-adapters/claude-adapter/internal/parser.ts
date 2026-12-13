@@ -1,0 +1,307 @@
+import type { AgentEvent, TurnId } from '@harbor/contracts'
+import { asNumber, asRecord, asString, summarizeOutput } from '../../event-normalizer/index.js'
+
+export interface ClaudeParserState {
+  turnId: TurnId
+  messageCounter: number
+  readonly toolStartTimes: Map<string, number>
+}
+
+export function createClaudeParserState(initialTurnId: TurnId = 'turn-1'): ClaudeParserState {
+  return {
+    turnId: initialTurnId,
+    messageCounter: 0,
+    toolStartTimes: new Map<string, number>()
+  }
+}
+
+function nextMessageId(state: ClaudeParserState, explicit?: string): string {
+  if (explicit !== undefined && explicit.length > 0) {
+    return explicit
+  }
+  state.messageCounter += 1
+  return `claude-msg-${state.messageCounter}`
+}
+
+function parseContentBlocks(
+  blocks: readonly unknown[],
+  messageId: string,
+  state: ClaudeParserState
+): AgentEvent[] {
+  const events: AgentEvent[] = []
+  for (const rawBlock of blocks) {
+    const block = asRecord(rawBlock)
+    if (block === null) continue
+    const blockType = asString(block.type)
+
+    if (blockType === 'text') {
+      const text = asString(block.text)
+      if (text !== undefined && text.length > 0) {
+        events.push({
+          type: 'message.delta',
+          turnId: state.turnId,
+          messageId,
+          role: 'assistant',
+          delta: text
+        })
+      }
+    } else if (blockType === 'thinking') {
+      const thinking = asString(block.thinking) ?? asString(block.text)
+      if (thinking !== undefined && thinking.length > 0) {
+        events.push({
+          type: 'message.delta',
+          turnId: state.turnId,
+          messageId,
+          role: 'thinking',
+          delta: thinking
+        })
+      }
+    } else if (blockType === 'tool_use') {
+      const toolCallId = asString(block.id) ?? `tool-${Date.now()}`
+      const toolName = asString(block.name) ?? 'unknown'
+      state.toolStartTimes.set(toolCallId, Date.now())
+      events.push({
+        type: 'tool.started',
+        turnId: state.turnId,
+        toolCallId,
+        toolName,
+        input: block.input ?? {}
+      })
+    } else if (blockType === 'tool_result') {
+      const toolCallId = asString(block.tool_use_id) ?? asString(block.id) ?? 'unknown'
+      const startedAt = state.toolStartTimes.get(toolCallId)
+      state.toolStartTimes.delete(toolCallId)
+      const durationMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined
+      events.push({
+        type: 'tool.finished',
+        turnId: state.turnId,
+        toolCallId,
+        ok: block.is_error !== true,
+        outputSummary: summarizeOutput(block.content ?? block.output ?? block.result),
+        ...(durationMs !== undefined ? { durationMs } : {})
+      })
+    }
+  }
+  return events
+}
+
+function parseStreamDelta(
+  deltaRecord: Record<string, unknown>,
+  messageId: string,
+  state: ClaudeParserState
+): AgentEvent[] {
+  const deltaType = asString(deltaRecord.type)
+  if (deltaType === 'text_delta') {
+    const text = asString(deltaRecord.text)
+    if (text !== undefined && text.length > 0) {
+      return [
+        {
+          type: 'message.delta',
+          turnId: state.turnId,
+          messageId,
+          role: 'assistant',
+          delta: text
+        }
+      ]
+    }
+  } else if (deltaType === 'thinking_delta') {
+    const thinking = asString(deltaRecord.thinking) ?? asString(deltaRecord.text)
+    if (thinking !== undefined && thinking.length > 0) {
+      return [
+        {
+          type: 'message.delta',
+          turnId: state.turnId,
+          messageId,
+          role: 'thinking',
+          delta: thinking
+        }
+      ]
+    }
+  }
+  return []
+}
+
+export function parseClaudeStreamMessage(
+  raw: unknown,
+  state: ClaudeParserState
+): readonly AgentEvent[] {
+  const msg = asRecord(raw)
+  if (msg === null) {
+    return []
+  }
+
+  const type = asString(msg.type)
+  if (type === undefined) {
+    return []
+  }
+
+  switch (type) {
+    case 'system': {
+      const subtype = asString(msg.subtype)
+      const claudeSessionId = asString(msg.session_id)?.trim()
+      const events: AgentEvent[] = []
+      if (claudeSessionId && claudeSessionId.length > 0) {
+        events.push({
+          type: 'agent.session_bound',
+          externalSessionId: claudeSessionId,
+          resumable: true
+        })
+      }
+      if (subtype === 'init') {
+        events.push({ type: 'session.status', status: 'idle', reason: 'Claude initialized' })
+        return events
+      }
+      const text = asString(msg.message)
+      if (text !== undefined && text.length > 0) {
+        events.push({
+          type: 'message.delta',
+          turnId: state.turnId,
+          messageId: nextMessageId(state, asString(msg.id)),
+          role: 'system',
+          delta: text
+        })
+      }
+      return events
+    }
+
+    case 'assistant': {
+      const messageObj = asRecord(msg.message)
+      const messageId = nextMessageId(
+        state,
+        asString(messageObj?.id) ?? asString(msg.uuid) ?? asString(msg.id)
+      )
+      const content = messageObj?.content ?? msg.content
+      if (Array.isArray(content)) {
+        return parseContentBlocks(content, messageId, state)
+      }
+      const text = asString(content) ?? asString(msg.text)
+      if (text !== undefined && text.length > 0) {
+        return [
+          {
+            type: 'message.delta',
+            turnId: state.turnId,
+            messageId,
+            role: 'assistant',
+            delta: text
+          }
+        ]
+      }
+      return []
+    }
+
+    case 'stream_event': {
+      const inner = asRecord(msg.event)
+      if (inner === null) return []
+      const innerType = asString(inner.type)
+      if (innerType === 'content_block_delta') {
+        const delta = asRecord(inner.delta)
+        if (delta === null) return []
+        const messageId = nextMessageId(state, asString(msg.uuid) ?? asString(inner.id))
+        return parseStreamDelta(delta, messageId, state)
+      }
+      return []
+    }
+
+    case 'content_block_delta': {
+      const delta = asRecord(msg.delta)
+      if (delta === null) return []
+      const messageId = nextMessageId(state, asString(msg.id))
+      return parseStreamDelta(delta, messageId, state)
+    }
+
+    case 'tool_use': {
+      return parseContentBlocks([msg], nextMessageId(state), state)
+    }
+
+    case 'user': {
+      const messageObj = asRecord(msg.message)
+      const content = messageObj?.content ?? msg.content
+      if (Array.isArray(content)) {
+        return parseContentBlocks(content, nextMessageId(state), state)
+      }
+      return []
+    }
+
+    case 'tool_result': {
+      return parseContentBlocks([msg], nextMessageId(state), state)
+    }
+
+    case 'control_request':
+    case 'permission_request': {
+      const req = asRecord(msg.request) ?? msg
+      const requestId =
+        asString(msg.request_id) ??
+        asString(req.request_id) ??
+        asString(req.id) ??
+        `claude-req-${Date.now()}`
+      const action =
+        asString(req.tool_name) ??
+        asString(req.toolName) ??
+        asString(req.subtype) ??
+        'permission'
+      const title =
+        asString(req.title) ??
+        asString(req.message) ??
+        `Claude requests permission: ${action}`
+      const detail = req.input ?? req.tool_input ?? req
+      return [
+        { type: 'session.status', status: 'waiting_approval', reason: title },
+        {
+          type: 'approval.requested',
+          requestId,
+          turnId: state.turnId,
+          action,
+          title,
+          detail
+        }
+      ]
+    }
+
+    case 'result': {
+      const subtype = asString(msg.subtype) ?? 'success'
+      const isError = msg.is_error === true || subtype.startsWith('error')
+      const outcome: 'completed' | 'interrupted' | 'failed' = isError
+        ? 'failed'
+        : subtype === 'interrupted'
+          ? 'interrupted'
+          : 'completed'
+
+      const usageRec = asRecord(msg.usage)
+      const inputTokens = asNumber(usageRec?.input_tokens)
+      const outputTokens = asNumber(usageRec?.output_tokens)
+      const cacheReadTokens = asNumber(usageRec?.cache_read_input_tokens)
+      const usage =
+        inputTokens !== undefined && outputTokens !== undefined
+          ? {
+              inputTokens,
+              outputTokens,
+              ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {})
+            }
+          : undefined
+
+      const errorMessage = isError
+        ? asString(msg.error) ??
+          asString(msg.result) ??
+          (Array.isArray(msg.errors) ? summarizeOutput(msg.errors) : subtype)
+        : undefined
+
+      return [
+        {
+          type: 'turn.finished',
+          turnId: state.turnId,
+          outcome,
+          ...(errorMessage !== undefined ? { errorMessage } : {}),
+          ...(usage !== undefined ? { usage } : {})
+        },
+        {
+          type: 'session.status',
+          status: outcome === 'failed' ? 'error' : 'idle',
+          ...(errorMessage !== undefined ? { reason: errorMessage } : {})
+        }
+      ]
+    }
+
+    default:
+      return []
+  }
+}

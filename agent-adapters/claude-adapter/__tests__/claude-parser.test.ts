@@ -1,0 +1,309 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { AgentEvent } from '@harbor/contracts'
+import {
+  createClaudeAdapter,
+  createClaudeParserState,
+  parseClaudeStreamMessage
+} from '../index.js'
+
+describe('claude-adapter stream-json parser', () => {
+  it('maps assistant text/thinking, tool_use, tool_result, and result usage', () => {
+    const state = createClaudeParserState('turn-1')
+
+    const assistantEvents = parseClaudeStreamMessage(
+      {
+        type: 'assistant',
+        message: {
+          id: 'msg_1',
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Checking repo state' },
+            { type: 'text', text: 'Running tests now.' },
+            { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'pnpm test' } }
+          ]
+        }
+      },
+      state
+    )
+
+    expect(assistantEvents).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'turn-1',
+        messageId: 'msg_1',
+        role: 'thinking',
+        delta: 'Checking repo state'
+      },
+      {
+        type: 'message.delta',
+        turnId: 'turn-1',
+        messageId: 'msg_1',
+        role: 'assistant',
+        delta: 'Running tests now.'
+      },
+      {
+        type: 'tool.started',
+        turnId: 'turn-1',
+        toolCallId: 'toolu_1',
+        toolName: 'Bash',
+        input: { command: 'pnpm test' }
+      }
+    ])
+
+    const toolResultEvents = parseClaudeStreamMessage(
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_1', content: '3 passed', is_error: false }
+          ]
+        }
+      },
+      state
+    )
+
+    expect(toolResultEvents).toHaveLength(1)
+    expect(toolResultEvents[0]).toMatchObject({
+      type: 'tool.finished',
+      turnId: 'turn-1',
+      toolCallId: 'toolu_1',
+      ok: true,
+      outputSummary: '3 passed'
+    })
+
+    const resultEvents = parseClaudeStreamMessage(
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        usage: { input_tokens: 120, output_tokens: 45, cache_read_input_tokens: 30 }
+      },
+      state
+    )
+
+    expect(resultEvents).toEqual([
+      {
+        type: 'turn.finished',
+        turnId: 'turn-1',
+        outcome: 'completed',
+        usage: { inputTokens: 120, outputTokens: 45, cacheReadTokens: 30 }
+      },
+      {
+        type: 'session.status',
+        status: 'idle'
+      }
+    ])
+  })
+})
+
+describe('claude-adapter structured session lifecycle', () => {
+  it('spawns a real child process via commandOverride, exchanges turns & approvals, and stops cleanly', async () => {
+    const adapter = createClaudeAdapter()
+    expect(adapter.kind).toBe('claude')
+    expect(adapter.supportsStructured).toBe(true)
+
+    const script = [
+      'const readline = require("node:readline");',
+      'const rl = readline.createInterface({ input: process.stdin });',
+      'rl.on("line", (line) => {',
+      '  const msg = JSON.parse(line);',
+      '  if (msg.type === "user") {',
+      '    console.log(JSON.stringify({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "echo hi" } } }));',
+      '  } else if (msg.type === "control_response") {',
+      '    console.log(JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Approved: " + msg.response.response.behavior }] } }));',
+      '    console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 10, output_tokens: 5 } }));',
+      '  }',
+      '});'
+    ].join('\n')
+
+    const spawnRes = await adapter.spawnStructured({
+      sessionId: 'sess-claude-test',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: process.execPath,
+      argsOverride: ['-e', script]
+    })
+
+    expect(spawnRes.ok).toBe(true)
+    if (!spawnRes.ok) return
+
+    const session = spawnRes.value
+    const events: AgentEvent[] = []
+    let resolveApprovalSeen: (() => void) | null = null
+    let resolveTurnFinished: (() => void) | null = null
+
+    const approvalSeen = new Promise<void>((r) => {
+      resolveApprovalSeen = r
+    })
+    const turnFinished = new Promise<void>((r) => {
+      resolveTurnFinished = r
+    })
+
+    session.onEvent((event) => {
+      events.push(event)
+      if (event.type === 'approval.requested') {
+        resolveApprovalSeen?.()
+      }
+      if (event.type === 'turn.finished') {
+        resolveTurnFinished?.()
+      }
+    })
+
+    const turnRes = await session.sendTurn('Say hello')
+    expect(turnRes.ok).toBe(true)
+
+    await approvalSeen
+
+    const approveRes = await session.resolveApproval('req-1', 'allow')
+    expect(approveRes.ok).toBe(true)
+
+    await turnFinished
+
+    const stopRes = await session.stop()
+    expect(stopRes.ok).toBe(true)
+
+    expect(events.some((e) => e.type === 'agent.detected' && e.agentKind === 'claude')).toBe(true)
+    expect(events.some((e) => e.type === 'turn.started' && e.userPrompt === 'Say hello')).toBe(true)
+    expect(events.some((e) => e.type === 'approval.requested' && e.requestId === 'req-1')).toBe(true)
+    expect(events.some((e) => e.type === 'approval.resolved' && e.decision === 'allow')).toBe(true)
+    expect(
+      events.some((e) => e.type === 'message.delta' && e.role === 'assistant' && e.delta === 'Approved: allow')
+    ).toBe(true)
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'turn.finished' &&
+          e.outcome === 'completed' &&
+          e.usage?.inputTokens === 10 &&
+          e.usage?.outputTokens === 5
+      )
+    ).toBe(true)
+    expect(events.some((e) => e.type === 'agent.exited' && e.confirmed)).toBe(true)
+  })
+
+  it('sends only control_request interrupt when sendTurn has empty content and interrupt: true', async () => {
+    const adapter = createClaudeAdapter()
+    const script = [
+      'const readline = require("node:readline");',
+      'const rl = readline.createInterface({ input: process.stdin });',
+      'const received = [];',
+      'rl.on("line", (line) => {',
+      '  const msg = JSON.parse(line);',
+      '  received.push(msg);',
+      '  if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {',
+      '    console.log(JSON.stringify({ type: "result", subtype: "interrupted", is_error: false }));',
+      '  }',
+      '});'
+    ].join('\n')
+
+    const spawnRes = await adapter.spawnStructured({
+      sessionId: 'sess-claude-interrupt',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: process.execPath,
+      argsOverride: ['-e', script]
+    })
+
+    expect(spawnRes.ok).toBe(true)
+    if (!spawnRes.ok) return
+
+    const session = spawnRes.value
+    const events: AgentEvent[] = []
+    let resolveInterrupted: (() => void) | null = null
+    const interrupted = new Promise<void>((r) => {
+      resolveInterrupted = r
+    })
+
+    session.onEvent((event) => {
+      events.push(event)
+      if (event.type === 'turn.finished' && event.outcome === 'interrupted') {
+        resolveInterrupted?.()
+      }
+    })
+
+    const turnRes = await session.sendTurn('Long running task')
+    expect(turnRes.ok).toBe(true)
+
+    const interruptRes = await session.sendTurn('   ', { interrupt: true })
+    expect(interruptRes.ok).toBe(true)
+
+    await interrupted
+    await session.stop()
+
+    const startedTurns = events.filter((e) => e.type === 'turn.started')
+    expect(startedTurns).toHaveLength(1)
+    expect(startedTurns[0]).toMatchObject({
+      type: 'turn.started',
+      turnId: 'turn-1',
+      userPrompt: 'Long running task'
+    })
+    expect(
+      events.some(
+        (e) => e.type === 'turn.finished' && e.turnId === 'turn-1' && e.outcome === 'interrupted'
+      )
+    ).toBe(true)
+  })
+
+  it('returns UNAVAILABLE immediately when the executable does not exist', async () => {
+    const adapter = createClaudeAdapter()
+    const spawnRes = await adapter.spawnStructured({
+      sessionId: 'sess-claude-missing',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: 'harbors-nonexistent-claude-bin-xyz'
+    })
+
+    expect(spawnRes.ok).toBe(false)
+    if (!spawnRes.ok) {
+      expect(spawnRes.error.code).toBe('UNAVAILABLE')
+      expect(spawnRes.error.message).toContain('harbors-nonexistent-claude-bin-xyz')
+    }
+  })
+
+  it('reports stderr and UNAVAILABLE when the child exits before startup settles', async () => {
+    // Keep real spawn, stderr and close events. A busy runner may need longer than the settle window to start Node.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const result = await createClaudeAdapter().spawnStructured({
+        sessionId: 'sess-claude-crash',
+        workspaceId: 'ws-1',
+        cwd: process.cwd(),
+        commandOverride: process.execPath,
+        argsOverride: ['-e', 'console.error("claude bad flag"); process.exit(2)']
+      })
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'UNAVAILABLE', message: expect.stringMatching(/code 2.*claude bad flag/) }
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a confirmed exit after startup when the child fails on its first input', async () => {
+    const result = await createClaudeAdapter().spawnStructured({
+      sessionId: 'sess-claude-late-exit',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: process.execPath,
+      argsOverride: ['-e', 'process.stdin.once("data", () => process.exit(2))']
+    })
+    if (!result.ok) throw new Error(result.error.message)
+    const session = result.value
+    const exits: AgentEvent[] = []
+    const unsubscribe = session.onEvent(event => {
+      if (event.type === 'agent.exited') exits.push(event)
+    })
+    try {
+      expect((await session.sendTurn('start')).ok).toBe(true)
+      await vi.waitFor(() => expect(exits).toEqual([
+        { type: 'agent.exited', agentKind: 'claude', confirmed: true, exitCode: 2 }
+      ]), { timeout: 3000 })
+      expect(await session.sendTurn('again')).toMatchObject({ ok: false, error: { code: 'CONFLICT' } })
+    } finally {
+      unsubscribe()
+      await session.stop()
+    }
+  })
+})
