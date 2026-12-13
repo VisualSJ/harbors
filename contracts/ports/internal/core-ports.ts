@@ -1,0 +1,70 @@
+import type {
+  AgentEvent,
+  AgentEventEnvelope,
+  AgentHistoryPage,
+  AgentHistoryQuery,
+  BotRecord,
+  ServerEvent,
+  SessionRecord,
+  WorkspaceDiffFile,
+  WorkspaceInfo
+} from '../../events/index.js'
+import type { BotId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
+
+export interface WorktreeCreateInput {
+  readonly repoPath: string
+  readonly name: string
+  readonly baseRef?: string
+}
+
+export interface WorktreeRemoveInput {
+  readonly workspaceId: WorkspaceId
+  readonly destroy?: boolean
+  readonly deleteBranch?: boolean
+  readonly force?: boolean
+}
+
+export interface ISessionStorage {
+  upsertWorkspace(workspace: WorkspaceInfo): void
+  getWorkspace(workspaceId: WorkspaceId): WorkspaceInfo | undefined
+  listWorkspaces(): readonly WorkspaceInfo[]
+  deleteWorkspace(workspaceId: WorkspaceId): void
+
+  upsertSession(session: SessionRecord): void
+  getSession(sessionId: SessionId): SessionRecord | undefined
+  listSessions(): readonly SessionRecord[]
+  deleteSession(sessionId: SessionId): void
+
+  appendAgentEvent(envelope: AgentEventEnvelope): void
+  listAgentEvents(sessionId: SessionId, afterSeq?: number): readonly AgentEventEnvelope[]
+  /** Physical high-water mark, including unreadable events. Empty sessions return 0. */
+  lastAgentSeq(sessionId: SessionId): number
+  /** Without a type, inspect only the physical tail. With a type, find the latest valid match. */
+  latestAgentEvent(sessionId: SessionId, type?: AgentEvent['type'], throughSeq?: number): AgentEventEnvelope | undefined
+  readAgentHistory(sessionId: SessionId, query: AgentHistoryQuery): AgentHistoryPage
+  /** Atomically append to the active session and optionally update its projection. Throws on failure. */
+  commitAgentEvent(envelope: AgentEventEnvelope, session?: SessionRecord): void
+
+  upsertBot?(bot: BotRecord): void
+  getBot?(botId: BotId): BotRecord | undefined
+  listBots?(): readonly BotRecord[]
+  isBotMain?(sessionId: SessionId): boolean
+  deleteBot?(botId: BotId): void
+  archiveBotMain?(botId: BotId, main: SessionRecord): void
+
+  close(): void
+}
+
+export interface IWorkspaceService {
+  list(): readonly WorkspaceInfo[]
+  get(workspaceId: WorkspaceId): WorkspaceInfo | undefined
+  registerExisting(repoPath: string, name?: string): Promise<Result<WorkspaceInfo>>
+  create(input: WorktreeCreateInput): Promise<Result<WorkspaceInfo>>
+  remove(input: WorktreeRemoveInput): Promise<Result<void>>
+  diff(workspaceId: WorkspaceId): Promise<Result<readonly WorkspaceDiffFile[]>>
+}
+
+export interface IEventBus {
+  publish(event: ServerEvent): void
+  subscribe(listener: (event: ServerEvent) => void): () => void
+}

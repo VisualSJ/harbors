@@ -1,0 +1,32 @@
+export interface LanAccess {
+  readonly state: 'unpaired' | 'pending' | 'denied' | 'expired' | 'authorized'
+  readonly code?: string
+  readonly expiresAtMs?: number
+}
+
+export interface LanRequest {
+  readonly requestId: string
+  readonly name: string
+  readonly ip: string
+  readonly userAgent: string
+  readonly code: string
+  readonly expiresAtMs: number
+}
+
+export interface LanDevice {
+  readonly deviceId: string
+  readonly name: string
+  readonly ip: string
+  readonly approvedAtMs: number
+  readonly expiresAtMs: number
+}
+
+export interface LanStatus {
+  readonly enabled: boolean
+  readonly hosts: readonly string[]
+  readonly url?: string
+  readonly fingerprint?: string
+  readonly certificatePath?: string
+  readonly pending: readonly LanRequest[]
+  readonly devices: readonly LanDevice[]
+}

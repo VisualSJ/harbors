@@ -1,0 +1,135 @@
+import type { TraceContext } from '../../primitives/index.js'
+import type { AgentKind, AgentMode, BotId, SessionId, WorkspaceId } from '../../primitives/index.js'
+import type { AgentEventEnvelope, AgentStatus } from './agent-events.js'
+
+export interface ForegroundProcessSnapshot {
+  readonly pid: number
+  readonly fgPgid: number
+  readonly processName: string
+  readonly argv: readonly string[]
+  readonly cwd: string
+}
+
+export interface TerminalControlState {
+  readonly sessionId: SessionId
+  readonly writable: boolean
+  readonly remoteControlled: boolean
+  readonly revision: number
+}
+
+export interface TerminalSnapshot {
+  readonly control?: TerminalControlState
+  readonly sessionId: SessionId
+  readonly snapshotAnsi: string
+  readonly seq: number
+  readonly cols: number
+  readonly rows: number
+  readonly fgPgid: number
+  readonly title: string
+  readonly cwd: string
+}
+
+export interface TerminalExitEvent {
+  readonly sessionId: SessionId
+  readonly exitCode: number | null
+  readonly signal: string | null
+}
+
+export interface WorkspaceInfo {
+  readonly workspaceId: WorkspaceId
+  readonly repoPath: string
+  readonly path: string
+  readonly name: string
+  readonly branch: string
+  readonly isMainWorktree: boolean
+  readonly createdAtMs: number
+}
+
+export interface WorkspaceDiffFile {
+  readonly path: string
+  readonly status: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked'
+  readonly additions: number
+  readonly deletions: number
+  readonly patch?: string
+}
+
+export type SessionKind = 'terminal' | 'agent'
+export type RuntimeKind = 'pty' | 'structured'
+export type SessionManagement = 'active' | 'archived'
+export type RuntimeState = 'starting' | 'online' | 'dormant' | 'stopped' | 'exited' | 'failed'
+export type SessionActivity = 'idle' | 'running' | 'waiting_approval' | 'waiting_input'
+export type SessionAction =
+  | 'rename' | 'archive' | 'restore' | 'delete' | 'stop' | 'hibernate'
+  | 'interrupt' | 'send' | 'approve' | 'configure' | 'attach'
+
+export interface SessionRecord {
+  // Optional for v1 peers and legacy records. New service responses include all six.
+  readonly sessionKind?: SessionKind
+  readonly runtimeKind?: RuntimeKind
+  readonly management?: SessionManagement
+  readonly runtimeState?: RuntimeState
+  readonly activity?: SessionActivity
+  readonly pendingApprovalCount?: number
+  readonly capabilities?: readonly SessionAction[]
+  readonly sessionId: SessionId
+  readonly workspaceId: WorkspaceId
+  readonly cwd: string
+  readonly title: string
+  readonly agentMode: AgentMode
+  readonly agentKind: AgentKind | null
+  readonly status: AgentStatus
+  readonly externalSessionId?: string | null
+  readonly resumable?: boolean
+  readonly botId?: BotId | null
+  readonly createdBySessionId?: SessionId | null
+  readonly createdByBotId?: BotId | null
+  readonly cols: number
+  readonly rows: number
+  readonly createdAtMs: number
+  readonly updatedAtMs: number
+}
+
+export interface BotRecord {
+  readonly botId: BotId
+  readonly name: string
+  readonly purpose: string
+  readonly agentKind: AgentKind
+  readonly homePath: string
+  readonly mainSessionId: SessionId
+  readonly createdAtMs: number
+  readonly updatedAtMs: number
+}
+
+export interface BotMemorySnapshot {
+  readonly botId: BotId
+  readonly soulMarkdown: string
+  readonly memoryMarkdown: string
+  readonly noteFiles: readonly string[]
+}
+
+export type BotEvent =
+  | { readonly type: 'bot.created'; readonly bot: BotRecord }
+  | { readonly type: 'bot.updated'; readonly bot: BotRecord }
+  | { readonly type: 'bot.removed'; readonly botId: BotId }
+
+export type WorkspaceEvent =
+  | { readonly type: 'workspace.created'; readonly workspace: WorkspaceInfo }
+  | { readonly type: 'workspace.removed'; readonly workspaceId: WorkspaceId }
+
+export type SessionLifecycleEvent =
+  | { readonly type: 'session.created'; readonly session: SessionRecord }
+  | { readonly type: 'session.updated'; readonly session: SessionRecord }
+  | { readonly type: 'session.archived'; readonly session: SessionRecord }
+  | { readonly type: 'session.restored'; readonly session: SessionRecord }
+  | { readonly type: 'session.exited'; readonly sessionId: SessionId; readonly exitCode: number | null }
+  | { readonly type: 'session.removed'; readonly sessionId: SessionId }
+
+export type ServerEvent = { readonly trace?: TraceContext } & (
+  | { readonly kind: 'lan'; readonly payload: { readonly type: 'lan.changed' } }
+  | { readonly kind: 'terminal'; readonly payload: TerminalControlState & { readonly type: 'terminal.control' } }
+  | { readonly kind: 'agent'; readonly payload: AgentEventEnvelope }
+  | { readonly kind: 'agent.historyGap'; readonly payload: { readonly sessionId: SessionId; readonly seq: number } }
+  | { readonly kind: 'workspace'; readonly payload: WorkspaceEvent }
+  | { readonly kind: 'session'; readonly payload: SessionLifecycleEvent }
+  | { readonly kind: 'bot'; readonly payload: BotEvent }
+)

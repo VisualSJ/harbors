@@ -1,0 +1,110 @@
+import type {
+  AgentConfigOption,
+  AgentEvent,
+  ForegroundProcessSnapshot
+} from '../../events/index.js'
+import type { AgentKind, RequestId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
+
+export interface StructuredAgentSpawnOptions {
+  /** Set by the supervisor only for a bot's managed home, never its project sessions. */
+  readonly isBotHome?: boolean
+  readonly sessionId: SessionId
+  readonly workspaceId: WorkspaceId
+  readonly cwd: string
+  readonly model?: string
+  readonly initialPrompt?: string
+  readonly resumeExternalSessionId?: string
+  readonly resumeMode?: 'resume' | 'load'
+  readonly env?: Readonly<Record<string, string>>
+  readonly commandOverride?: string
+  readonly argsOverride?: readonly string[]
+}
+
+export interface ExternalAgentSessionSummary {
+  readonly externalSessionId: string
+  readonly agentKind: AgentKind
+  readonly cwd: string
+  readonly title: string
+  readonly updatedAtMs?: number
+}
+
+export interface IStructuredAgentSession {
+  readonly sessionId: SessionId
+  readonly agentKind: AgentKind
+  sendTurn(content: string, options?: { readonly interrupt?: boolean }): Promise<Result<void>>
+  resolveApproval(requestId: RequestId, decision: 'allow' | 'deny', reason?: string): Promise<Result<void>>
+  setConfigOption?(configId: string, value: string): Promise<Result<readonly AgentConfigOption[]>>
+  stop(): Promise<Result<void>>
+  onEvent(listener: (event: AgentEvent) => void): () => void
+}
+
+export interface AgentAdapterManifest {
+  readonly kind: AgentKind
+  readonly displayName: string
+  readonly description: string
+  readonly defaultCommand: string
+  readonly supportsStructured: boolean
+  readonly supportsPty: boolean
+  readonly supportsResume?: boolean
+  readonly supportsInterrupt?: boolean
+  readonly supportsConfig?: boolean
+  readonly supportsExternalDiscovery?: boolean
+  readonly installHint?: string
+  readonly homepage?: string
+  readonly source: 'builtin' | 'plugin'
+}
+
+export interface AgentCatalogEntry extends AgentAdapterManifest {
+  readonly installed: boolean
+  readonly resolvedBinaryPath: string | null
+}
+
+export interface AgentAdapterPlugin {
+  readonly apiVersion: 1
+  readonly manifest: Omit<AgentAdapterManifest, 'source'>
+  createAdapter(): IAgentAdapter
+}
+
+export interface IAgentAdapter {
+  readonly kind: AgentKind
+  readonly supportsStructured: boolean
+  readonly manifest: AgentAdapterManifest
+  spawnStructured(options: StructuredAgentSpawnOptions): Promise<Result<IStructuredAgentSession>>
+  listExternalSessions?(options: {
+    readonly cwd: string
+    readonly env?: Readonly<Record<string, string>>
+    readonly commandOverride?: string
+  }): Promise<Result<readonly ExternalAgentSessionSummary[]>>
+}
+
+export interface AgentDetectionResult {
+  readonly agentKind: AgentKind
+  readonly confidence: number
+  readonly detectedBy: 'process' | 'hook'
+}
+
+export interface IAgentDetector {
+  detectFromProcess(snapshot: ForegroundProcessSnapshot): AgentDetectionResult | null
+}
+
+export interface AgentHookPayload {
+  readonly sessionId: SessionId
+  readonly agentKind: AgentKind
+  readonly hookName: string
+  readonly payload: unknown
+}
+
+export interface IHookBridge {
+  parseHook(raw: AgentHookPayload): readonly AgentEvent[]
+}
+
+export interface IAgentRegistry {
+  getAdapter(kind: AgentKind): IAgentAdapter | undefined
+  listKinds(): readonly AgentKind[]
+  listManifests(): readonly AgentAdapterManifest[]
+  catalog(): Promise<readonly AgentCatalogEntry[]>
+  register(adapter: IAgentAdapter): void
+  unregister(kind: AgentKind): boolean
+  readonly detector: IAgentDetector
+  readonly hookBridge: IHookBridge
+}

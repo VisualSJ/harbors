@@ -1,0 +1,116 @@
+import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
+
+export type AgentStatus =
+  | 'idle'
+  | 'dormant'
+  | 'running'
+  | 'waiting_approval'
+  | 'waiting_input'
+  | 'error'
+  | 'exited'
+
+export interface AgentConfigChoice {
+  readonly value: string
+  readonly name: string
+  readonly description?: string
+}
+
+export interface AgentConfigOption {
+  readonly id: string
+  readonly name: string
+  readonly category?: string
+  readonly type: 'select'
+  readonly currentValue: string
+  readonly options: readonly AgentConfigChoice[]
+  readonly description?: string
+}
+
+export type AgentEvent =
+  | {
+      readonly type: 'agent.detected'
+      readonly agentKind: AgentKind
+      readonly mode: 'structured' | 'pty'
+      readonly confidence: number
+      readonly detectedBy: 'adapter' | 'process' | 'hook'
+    }
+  | {
+      readonly type: 'agent.exited'
+      readonly agentKind: AgentKind
+      readonly exitCode: number | null
+      readonly confirmed: boolean
+    }
+  | {
+      readonly type: 'session.status'
+      readonly status: AgentStatus
+      readonly reason?: string
+    }
+  | {
+      readonly type: 'turn.started'
+      readonly turnId: TurnId
+      readonly userPrompt?: string
+    }
+  | {
+      readonly type: 'message.delta'
+      readonly turnId: TurnId
+      readonly messageId: string
+      readonly role: 'assistant' | 'thinking' | 'system'
+      readonly delta: string
+    }
+  | {
+      readonly type: 'tool.started'
+      readonly turnId: TurnId
+      readonly toolCallId: string
+      readonly toolName: string
+      readonly input: unknown
+    }
+  | {
+      readonly type: 'tool.finished'
+      readonly turnId: TurnId
+      readonly toolCallId: string
+      readonly ok: boolean
+      readonly outputSummary: string
+      readonly durationMs?: number
+    }
+  | {
+      readonly type: 'approval.requested'
+      readonly requestId: RequestId
+      readonly turnId?: TurnId
+      readonly action: string
+      readonly title: string
+      readonly detail: unknown
+    }
+  | {
+      readonly type: 'approval.resolved'
+      readonly requestId: RequestId
+      readonly decision: 'allow' | 'deny'
+      readonly resolvedBy: 'user' | 'policy' | 'timeout'
+    }
+  | {
+      readonly type: 'turn.finished'
+      readonly turnId: TurnId
+      readonly outcome: 'completed' | 'interrupted' | 'failed'
+      readonly errorMessage?: string
+      readonly usage?: {
+        readonly inputTokens: number
+        readonly outputTokens: number
+        readonly cacheReadTokens?: number
+      }
+    }
+  | {
+      readonly type: 'config.updated'
+      readonly options: readonly AgentConfigOption[]
+    }
+  | {
+      readonly type: 'agent.session_bound'
+      readonly externalSessionId: string
+      readonly resumable: boolean
+      readonly title?: string
+    }
+
+export interface AgentEventEnvelope {
+  readonly seq: number
+  readonly timestampMs: number
+  readonly sessionId: SessionId
+  readonly workspaceId: WorkspaceId
+  readonly event: AgentEvent
+}
