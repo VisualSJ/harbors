@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, CloseIcon, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
+  Button, CloseIcon, DropdownMenu, HomeIcon, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -12,6 +12,9 @@ export interface ExtraScopeTab {
   readonly title: string
   readonly fullTitle?: string
   readonly statusDot?: ResourceStatusDot
+  readonly home?: boolean
+  readonly dismissed?: boolean
+  readonly onClose?: () => void
   readonly onSelect: () => void
 }
 
@@ -22,6 +25,7 @@ interface LayoutSurfaceProps {
   readonly fullTitle?: (id: string) => string | undefined
   readonly scope?: (id: string) => string | undefined
   readonly statusDot?: (id: string) => ResourceStatusDot | undefined
+  readonly home?: (id: string) => boolean
   readonly closable?: (id: string) => boolean
   readonly extraTabs?: (activeId: string, openTabIds: readonly string[]) => readonly ExtraScopeTab[]
   readonly tabTrailing?: (id: string) => ReactNode
@@ -40,6 +44,7 @@ export function LayoutSurface({
   scope,
   statusDot,
   closable,
+  home,
   extraTabs,
   tabTrailing,
   menuItems,
@@ -62,47 +67,68 @@ export function LayoutSurface({
   function header(group: TabGroup) {
     const active = group.active
     const current = scope?.(active)
-    const tabs = group.tabs.filter(id => scope?.(id) === current)
-    const index = tabs.indexOf(active)
+    const opened = group.tabs.filter(id => scope?.(id) === current)
+    const extra = extraTabs?.(active, opened) ?? []
+    const tabs: ExtraScopeTab[] = opened.map(id => ({
+      id,
+      title: title(id),
+      fullTitle: fullTitle?.(id),
+      home: home?.(id),
+      statusDot: statusDot?.(id),
+      onSelect: () => focus(id),
+      onClose: !closable || closable(id) ? () => onClose(id) : undefined
+    }))
+    tabs.push(...extra.filter(tab => !tab.dismissed))
+    tabs.sort((a, b) => Number(!!b.home) - Number(!!a.home))
+    const movable = opened.filter(id => !home?.(id))
+    const index = movable.indexOf(active)
     const move = (id: string, target: string) => {
-      if (tabs.includes(id) && id !== target) {
+      if (movable.includes(id) && movable.includes(target) && id !== target) {
         onChange(place(layout, id, group.id, 'center', group.tabs.indexOf(target)))
       }
     }
-    const extra = extraTabs?.(active, tabs) ?? []
     const customItems = menuItems?.(active) ?? []
     const layoutItems: DropdownMenuItemSpec[] = []
-    const earlier = tabs[index - 1]
-    const later = tabs[index + 1]
+    const earlier = movable[index - 1]
+    const later = index >= 0 && movable[index + 1]
     if (earlier) layoutItems.push({
       id: 'earlier', label: t('layout.moveLeft'), onSelect: () => move(active, earlier)
     })
     if (later) layoutItems.push({
       id: 'later', label: t('layout.moveRight'), onSelect: () => move(active, later)
     })
+    if (!home?.(active) && (!closable || closable(active))) {
+      layoutItems.push({ id: 'close', label: t('layout.closeTab'), onSelect: () => onClose(active) })
+    }
+    for (const tab of extra) {
+      if (tab.dismissed) layoutItems.push({
+        id: 'reopen-' + tab.id, label: t('layout.reopenTab', { label: tab.title }), onSelect: tab.onSelect
+      })
+    }
     const allMenuItems = [...customItems, ...layoutItems]
 
     return (
       <div key={group.id} className="hb-dock-bar" data-focused="true">
         <div role="tablist" className="hb-dock-tabs" aria-label={title(active)}>
-          {tabs.map((id, i) => {
-            const name = title(id)
-            const dot = statusDot?.(id)
-            const canClose = closable ? closable(id) : true
+          {tabs.map((tab, i) => {
+            const { id, title: name, statusDot: dot } = tab
             const closeLabel = t('workbench.close', { label: name })
+            const indicator = dot && <StatusDot tone={dot.tone} pulse={dot.pulse} title={dot.label} />
+            const label = tab.home ? t('bot.mainChat') + ' · ' + name : name
             return (
-              <div key={id} className="hb-dock-tab" data-active={id === active}>
+              <div key={id} className="hb-dock-tab" data-active={id === active} data-home={tab.home}>
                 <button
-                  role="tab" type="button" title={fullTitle?.(id) ?? name}
-                  id={prefix + '-tab-' + id} aria-controls={prefix + '-view-' + id}
+                  role="tab" type="button" title={tab.home ? label : tab.fullTitle ?? name}
+                  aria-label={tab.home ? label : undefined}
+                  id={prefix + '-tab-' + id} aria-controls={opened.includes(id) ? prefix + '-view-' + id : undefined}
                   aria-selected={id === active} tabIndex={id === active ? 0 : -1}
-                  onClick={() => focus(id)}
-                  draggable
+                  onClick={tab.onSelect}
+                  draggable={movable.includes(id)}
                   onDragStart={e => {
                     dragging.current = id
                     e.dataTransfer.effectAllowed = 'move'
                   }}
-                  onDragOver={e => { if (dragging.current) e.preventDefault() }}
+                  onDragOver={e => { if (dragging.current && movable.includes(id)) e.preventDefault() }}
                   onDrop={e => {
                     if (!dragging.current) return
                     e.preventDefault()
@@ -111,46 +137,31 @@ export function LayoutSurface({
                   }}
                   onDragEnd={() => { dragging.current = null }}
                   onKeyDown={e => {
-                    if (e.key === 'Delete' && canClose) return onClose(id)
+                    if (e.key === 'Delete') return tab.onClose?.()
                     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
                     e.preventDefault()
-                    const next = (i + (e.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length
-                    focus(tabs[next]!)
-                    e.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+                    const next = tabs[(i + (e.key === 'ArrowLeft' ? -1 : 1) + tabs.length) % tabs.length]!
+                    next.onSelect()
+                    requestAnimationFrame(() => surface.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus())
                   }}
                 >
-                  {dot ? <StatusDot tone={dot.tone} pulse={dot.pulse} title={dot.label} /> : null}
-                  <span className="hb-dock-tab__label">{name}</span>
+                  {tab.home ? (
+                    <>
+                      <HomeIcon size={15} aria-hidden />
+                      <span className="hb-home-status">{indicator}</span>
+                    </>
+                  ) : (
+                    <>{indicator}<span className="hb-dock-tab__label">{name}</span></>
+                  )}
                 </button>
-                {canClose && (
-                  <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={() => onClose(id)}>
+                {tab.onClose && (
+                  <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={tab.onClose}>
                     <CloseIcon size={13} />
                   </Button>
                 )}
               </div>
             )
           })}
-          {extra.map((item) => (
-            <div key={'extra-' + item.id} className="hb-dock-tab" data-active="false">
-              <button
-                role="tab"
-                type="button"
-                title={item.fullTitle ?? item.title}
-                aria-selected={false}
-                tabIndex={-1}
-                onClick={item.onSelect}
-              >
-                {item.statusDot ? (
-                  <StatusDot
-                    tone={item.statusDot.tone}
-                    pulse={item.statusDot.pulse}
-                    title={item.statusDot.label}
-                  />
-                ) : null}
-                <span className="hb-dock-tab__label">{item.title}</span>
-              </button>
-            </div>
-          ))}
           {tabTrailing?.(active) ? (
             <div className="hb-dock-tabs__trailing">{tabTrailing(active)}</div>
           ) : null}

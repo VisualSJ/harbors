@@ -20,6 +20,7 @@ export interface Resource {
   readonly scopeLabel?: string
   readonly title: string
   readonly statusDot?: ResourceStatusDot
+  readonly home?: boolean
   readonly closable?: boolean
 }
 
@@ -377,6 +378,20 @@ export class WorkbenchHost {
   }
 
   close = (id: string) => this.release(item => item.id === id)
+  // Close a view only. Its backing session remains available to openSession.
+  closeTab = (id: string) => {
+    const item = this.snapshot.instances.find(view => view.id === id)
+    if (!item) return
+    const resource = this.resources.find(r => matches(item, r))
+    if (resource?.home || resource?.closable === false) return
+    const active = this.snapshot.layout.focused === id
+    this.close(id)
+    if (active && !this.snapshot.layout.focused && resource?.tabScope) {
+      const home = this.resources.find(r => r.tabScope === resource.tabScope && r.home)
+      if (home?.sessionId) this.openSession(home.sessionId)
+    }
+  }
+
   reset = () => this.release(() => true)
 
   change = (layout: Layout) => {

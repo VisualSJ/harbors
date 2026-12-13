@@ -39,9 +39,15 @@ export function BotHeaderActions({
         side="bottom"
         className="hb-bot-managed-popover"
         trigger={
-          <Button size="sm" variant="secondary">
-            <LayersIcon size={12} strokeWidth={1.8} />
-            <span>{t('bot.managedButton', { count: managedSessions.length })}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="hb-worker-trigger"
+            title={t('bot.managedButton', { count: managedSessions.length })}
+            aria-label={t('bot.managedButton', { count: managedSessions.length })}
+          >
+            <LayersIcon size={16} strokeWidth={1.8} aria-hidden />
+            <span aria-hidden>{managedSessions.length}</span>
           </Button>
         }
       >

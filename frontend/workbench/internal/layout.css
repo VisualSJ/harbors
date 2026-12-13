@@ -49,8 +49,8 @@
   display: flex;
   align-items: center;
   flex: 0 1 auto;
-  min-width: min(122px, 100%);
-  max-width: 240px;
+  min-width: min(92px, 100%);
+  max-width: 160px;
   padding-right: 3px;
   border-right: 1px solid var(--border-default);
   color: var(--text-muted);
@@ -80,7 +80,7 @@
   min-width: 0;
   border: 0;
   background: transparent;
-  padding: 0 10px 0 12px;
+  padding: 0 5px 0 8px;
   text-align: left;
   font: 500 12px var(--font-sans);
   color: inherit;
@@ -150,7 +150,7 @@
   .hb-dock { --bar-height: 36px; }
   .hb-dock-tab {
     flex-shrink: 0;
-    max-width: min(210px, 100%);
+    max-width: min(160px, 100%);
   }
 
   .hb-dock-tab [role="tab"] {
@@ -196,9 +196,40 @@
   box-shadow: none;
 }
 .hb-dock-tab [role='tab'] {
-  font-size: 13px;
-  font-weight: 550;
+  font-size: var(--font-size-control);
+  font-weight: 500;
   border-radius: inherit;
+}
+.hb-dock-tab[data-home='true'] {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  min-width: 32px;
+  padding: 0;
+}
+.hb-dock-tab[data-home='true'][data-active='false']:not(:hover) {
+  background: var(--bg-subtle);
+}
+.hb-dock-tab[data-home='true'] [role='tab'] {
+  position: relative;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.hb-home-status {
+  position: absolute;
+  display: flex;
+  bottom: 4px;
+  right: 3px;
+}
+.hb-dock-tab .hb-btn {
+  padding: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .hb-dock-tab:not(:hover):not(:focus-within) .hb-btn {
+    opacity: 0;
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .hb-dock-tab {

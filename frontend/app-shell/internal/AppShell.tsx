@@ -305,7 +305,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           ? conversationLabel(session, bot)
           : session.title || session.agentKind || sessionId,
         statusDot: { ...dot, label: agentStatusLabel(session.status, t) },
-        closable: false
+        home: sessionId === bot?.mainSessionId,
+        closable: !!bot && sessionId !== bot.mainSessionId
       })
     }
     // Several PTYs can have the default title "Terminal". Disambiguate only collisions.
@@ -613,7 +614,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   return (
     <TooltipProvider>
       <div className="hb-shell">
-        {!inlineNavigation && <header className="hb-topbar">{brand}{connectionActions}</header>}
+        <header className="hb-topbar" inert={inlineNavigation} data-folded={inlineNavigation}>
+          {brand}{connectionActions}
+        </header>
         <ShellBanners
           remote={remote}
           conn={conn}
@@ -635,8 +638,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
               onClick={() => setCollapsed(true)}
             />
           )}
-          <aside id="hb-sidebar" className="hb-sidebar" hidden={collapsed} inert={!connectionKey}>
-            {inlineNavigation && brand}
+          <aside id="hb-sidebar" className="hb-sidebar" data-folded={collapsed} inert={collapsed || !connectionKey}>
+            {connectionKey && brand}
             {connectionKey && <TaskEntry active={tasksActive} onSelect={() => showTasks()} />}
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
@@ -696,7 +699,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
                 <SettingsIcon size={16} aria-hidden /><span className="hb-settings-label">{t('settings.title')}</span>
               </Button>
               {tools.menu}
-              {inlineNavigation && connectionActions}
+              {connectionKey && connectionActions}
             </div>
           </aside>
 

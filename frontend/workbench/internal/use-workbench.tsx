@@ -125,11 +125,22 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       r.sessionId === item.sessionId && r.kind === item.definition.kind)
     return [item.id, { item, resource }] as const
   }))
+  // Unmounted sessions normally appear as lazy tabs. Keep dismissed ones in
+  // the menu instead, scoped to the current connection and browser tab.
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set())
+  const keyFor = (session: string) => JSON.stringify([connectionKey, session])
+  const dismiss = (session: string) =>
+    setDismissed(previous => new Set(previous).add(keyFor(session)))
   const panel = layout.root && (
     <LayoutSurface
       layout={context.hidden ? { ...layout, focused: null } : layout}
       onChange={host.change}
-      onClose={host.close}
+      onClose={id => {
+        const session = views.get(id)?.resource?.sessionId
+        if (session) dismiss(session)
+        host.closeTab(id)
+      }}
+      home={id => views.get(id)?.resource?.home === true}
       scope={id => views.get(id)?.resource?.tabScope}
       statusDot={id => views.get(id)?.resource?.statusDot}
       closable={id => views.get(id)?.resource?.closable !== false}
@@ -144,6 +155,9 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           .filter((r) => r.tabScope === activeScope && r.sessionId && !openSessionIds.has(r.sessionId))
           .map((r) => ({
             id: r.sessionId!,
+            home: r.home,
+            dismissed: !r.home && dismissed.has(keyFor(r.sessionId!)),
+            onClose: r.closable ? () => dismiss(r.sessionId!) : undefined,
             title: r.title,
             fullTitle: r.scopeLabel ? r.scopeLabel + ' · ' + r.title : r.title,
             statusDot: r.statusDot,

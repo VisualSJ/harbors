@@ -16,6 +16,7 @@ export {
   Cpu as CpuIcon,
   Ellipsis as MoreIcon,
   GitCompareArrows as DiffIcon,
+  House as HomeIcon,
   Layers as LayersIcon,
   Maximize2 as MaximizeIcon,
   Minimize2 as MinimizeIcon,

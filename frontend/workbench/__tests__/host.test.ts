@@ -250,3 +250,21 @@ it('remembers each scope, focuses existing Workers and parks unrelated tabs in e
   host.selectScope('project:b')
   expect(visibleIds(host.getSnapshot().layout)).toEqual([id])
 })
+
+it('closes only the conversation view and returns to the same Bot home', () => {
+  const host = new WorkbenchHost()
+  host.start(plugin('views', panel('chat', 'structured')))
+  const main = { ...chat, tabScope: 'bot:a', sessionId: 'main', home: true }
+  const second = { ...chat, tabScope: 'bot:a', sessionId: 'second' }
+  const other = { ...chat, tabScope: 'bot:b', sessionId: 'other', home: true }
+  host.sync('daemon', [other, main, second])
+  host.openSession('other')
+  const id = host.openSession('second')!
+  host.closeTab(id)
+  const home = host.getSnapshot().layout.focused!
+  expect(host.openSession('main')).toBe(home)
+  host.closeTab(home)
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([home])
+  expect(host.openSession('second')).toBeTruthy()
+  expect(host.getSnapshot().instances).toHaveLength(3)
+})

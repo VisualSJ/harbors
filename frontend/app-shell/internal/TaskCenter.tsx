@@ -351,53 +351,53 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
       }
     >
       <header className="task-page-header">
-        <span className="task-title" ref={backBar}>
-          {draft || task ? (
-            <>
-              <Button
-                variant="ghost"
-                size="sm"
-                title={l('返回', 'Back')}
-                aria-label={l('返回', 'Back')}
-                disabled={busy}
-                onClick={() => view(draft ? selected : undefined)}
-              >
-                <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
-              </Button>
-              <span className="task-path">{title} /</span>
-              {draft ? draftTitle : '#' + task?.id}
-              {!draft && (
-                <DropdownMenu
-                  items={menu}
-                  trigger={
-                    <Button
-                      variant="ghost"
-                      disabled={busy}
-                      aria-label={l('更多操作', 'More actions')}
-                      title={l('更多操作', 'More actions')}
-                    >
-                      <MoreIcon size={18} />
-                    </Button>
-                  }
-                />
-              )}
-            </>
-          ) : (
-            <>
-              <TaskIcon size={17} />
-              {title}
-            </>
-          )}
-        </span>
-        {!draft && !task && (
-          <Button
-            variant="primary"
-            aria-label={l('新建任务', 'New task')}
-            title={l('新建任务', 'New task')}
-            onClick={() => edit({ project, bot })}
+        {draft || task ? (
+          <span className="task-title" ref={backBar}>
+            <Button
+              variant="ghost"
+              size="sm"
+              title={l('返回', 'Back')}
+              aria-label={l('返回', 'Back')}
+              disabled={busy}
+              onClick={() => view(draft ? selected : undefined)}
+            >
+              <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
+            </Button>
+            <span className="task-path">{title} /</span>
+            {draft ? draftTitle : '#' + task?.id}
+            {!draft && (
+              <DropdownMenu
+                items={menu}
+                trigger={
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={l('更多操作', 'More actions')}
+                    title={l('更多操作', 'More actions')}
+                  >
+                    <MoreIcon size={18} />
+                  </Button>
+                }
+              />
+            )}
+          </span>
+        ) : (
+          <div
+            className="task-shortcuts"
+            role="group"
+            aria-label={l('快速筛选', 'Quick filters')}
           >
-            <PlusIcon size={17} aria-hidden />
-          </Button>
+            {shortcuts.map(([key, label, count]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+              >
+                {label} <span>{count}</span>
+              </button>
+            ))}
+          </div>
         )}
       </header>
       <div className="task-page-body" ref={body}>
@@ -886,23 +886,6 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   onChange={(e) => search(e.target.value)}
                 />
               </div>
-              <div
-                className="task-shortcuts"
-                role="group"
-                aria-label={l('快速筛选', 'Quick filters')}
-              >
-                {shortcuts.map(([key, label, count]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-pressed={filter === key}
-                    onClick={() => setFilter(key)}
-                  >
-                    {label} <span>{count}</span>
-                  </button>
-                ))}
-              </div>
-
               <div className="task-actions">
                 <Button
                   variant="ghost"
@@ -926,6 +909,14 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   ) : (
                     <SplitRightIcon size={17} aria-hidden />
                   )}
+                </Button>
+                <Button
+                  variant="primary"
+                  aria-label={l('新建任务', 'New task')}
+                  title={l('新建任务', 'New task')}
+                  onClick={() => edit({ project, bot })}
+                >
+                  <PlusIcon size={17} aria-hidden />
                 </Button>
               </div>
             </div>
@@ -1019,32 +1010,23 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                         >
                           <span className="task-number">#{t.id}</span>
                           <span className="task-copy">
-                            <b>{t.title}</b>
-                            <small>
-                              {[
-                                'P' + t.priority,
-                                projects.find((p) => p.workspaceId === t.project)?.name,
-                                ...t.tags
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
+                            <b title={t.title}>{t.title}</b>
+                            <small className="task-meta">
+                              <span>
+                                {[
+                                  'P' + t.priority,
+                                  projects.find((p) => p.workspaceId === t.project)?.name,
+                                  ...t.tags,
+                                  t.schedule && ((t.schedule.minutes ? '↻' : l('定时', 'Scheduled')) + ' ' + date(t.schedule.at)),
+                                  t.due && (l('截止', 'Due') + ' ' + date(t.due))
+                                ].filter(Boolean).join(' · ')}
+                              </span>
+                              {(t.pending || t.stage) && (
+                                <span title={t.pending || t.stage} className={t.pending ? 'task-question' : ''}>
+                                  {t.pending || t.stage}
+                                </span>
+                              )}
                             </small>
-                            {t.schedule && (
-                              <small>
-                                {t.schedule.minutes ? '↻' : l('定时', 'Scheduled')}{' '}
-                                {date(t.schedule.at)}
-                              </small>
-                            )}
-                            {t.due && (
-                              <small>
-                                {l('截止', 'Due')} {date(t.due)}
-                              </small>
-                            )}
-                            {(t.stage || t.pending) && (
-                              <small className={t.pending ? 'task-question' : ''}>
-                                {t.pending || t.stage}
-                              </small>
-                            )}
                             {childProgress(t.id)}
                           </span>
                           <span className="task-owner">

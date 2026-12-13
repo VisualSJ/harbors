@@ -1,6 +1,7 @@
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   Badge,
+  BotIcon,
   DropdownMenu,
   MoreIcon,
   StatusDot,
@@ -78,8 +79,8 @@ export function ProjectSessionRow({
                   (origin ? origin.title : session.createdBySessionId ?? t('bot.unknownOrigin'))
               })}
             >
-              <span>
-                <Badge variant="accent">{t('sidebar.createdByBotBadge')}</Badge>
+              <span className="hb-session-origin" role="img" aria-label={t('sidebar.createdByBotBadge')}>
+                <BotIcon size={13} aria-hidden />
               </span>
             </Tooltip>
           ) : null}
