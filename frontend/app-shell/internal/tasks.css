@@ -584,9 +584,6 @@
   background: transparent;
   outline: none;
 }
-.task-comment:has(textarea:placeholder-shown):not(:focus-within) .hb-btn--secondary {
-  display: none;
-}
 .task-comment:focus-within {
   border-color: var(--accent-fg);
 }
@@ -787,4 +784,61 @@
   max-width: 100%;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.task-review {
+  border-block: 1px solid var(--border-subtle);
+  padding: 16px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  line-height: 1.65;
+}
+.task-review h3 {
+  margin: 0;
+}
+.task-review > .hb-btn {
+  justify-self: end;
+}
+.task-review-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.task-review-tabs .hb-btn {
+  max-width: 100%;
+  overflow: hidden;
+}
+.task-document,
+.task-patch {
+  margin: 0;
+  max-height: 44vh;
+  overflow: auto;
+  padding: 12px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+}
+.task-document .hb-chat-md {
+  font-size: inherit;
+}
+.task-patch {
+  font-size: 12px;
+}
+.task-patch [data-op='+'] {
+  color: var(--material-green);
+}
+.task-patch [data-op='-'] {
+  color: var(--material-red);
+}
+.task-proof {
+  margin-top: 8px;
+}
+.task-proof p {
+  color: var(--text-secondary);
+}
+.task-writing details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 6px;
 }

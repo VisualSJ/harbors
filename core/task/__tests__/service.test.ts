@@ -8,7 +8,17 @@ const cleanups: (() => void)[] = []
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!()
 })
-function setup() {
+function report(summary: string, commit?: string) {
+  return JSON.stringify({
+    summary,
+    artifact: 'report',
+    evidence: ['checked'],
+    verification: 'tested',
+    risks: 'none',
+    commit
+  })
+}
+function setup(extra: Partial<TaskExecutor> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hb-task-'))
   const path = join(dir, 'tasks.db')
   const messages: string[] = []
@@ -23,7 +33,8 @@ function setup() {
     },
     project: (id) => id,
     inspect: (id) => outcomes.get(id) ?? { status: 'running' },
-    async release() {}
+    async release() {},
+    ...extra
   }
   let db = createTaskService(path, executor)
   cleanups.push(() => {
@@ -51,6 +62,76 @@ function setup() {
   }
 }
 describe('Task ownership and workflows', () => {
+  it('never treats a status reply, partial evidence or an executor error as delivery', async () => {
+    for (const text of [
+      '现在进展如何？正在等待 Worker',
+      '',
+      report('partial'),
+      '⚠ agent executor error: disconnected'
+    ]) {
+      const f = setup()
+      const id = f.make('progress')
+      f.db.command({ action: 'edit', id, fields: { acceptance: 'first\nsecond' } })
+      f.db.command({ action: 'start', id })
+      await f.tick()
+      f.outcomes.set('a1', { status: 'finished', text })
+      await f.tick()
+      expect(f.db.list()[0]?.status).toBe(text.includes('executor error') ? 'failed' : 'tracking')
+      expect(() => f.db.command({ action: 'accept', id })).toThrow()
+      await f.tick()
+      expect(f.messages).toHaveLength(1)
+    }
+  })
+  it('binds human approval to the reviewed revision and never merges on inquiry or failure', async () => {
+    const commit = '1'.repeat(40)
+    let merges = 0
+    let dirty = true
+    const f = setup({
+      review: () => ({ base: '2'.repeat(40), diff: '+ delivered' }),
+      merge: () => {
+        if (dirty) throw Error('dirty')
+        merges++
+      }
+    })
+    const id = f.make('review')
+    f.db.command({ action: 'edit', id, fields: { project: 'repo' } })
+    f.db.command({ action: 'start', id })
+    await f.tick()
+    f.outcomes.set('a1', { status: 'finished', text: report('ready', commit) })
+    await f.tick()
+    const version = f.db.list()[0]!.version
+    const request = { action: 'acceptMerge', id, commit, version } as const
+    f.db.command({ action: 'comment', id, note: '现在什么情况？' })
+    expect(() => f.db.command(request)).toThrow()
+    const current = { ...request, version: version + 1 }
+    expect(() => f.db.command({ ...current, author: 'a', session: 'a1' })).toThrow()
+    expect(() => f.db.command({ ...current, commit: '3'.repeat(40) })).toThrow()
+    expect(() => f.db.command({ action: 'accept', id })).toThrow()
+    expect(() => f.db.command(current)).toThrow('dirty')
+    expect(f.db.list()[0]?.status).toBe('review')
+    expect(merges).toBe(0)
+    dirty = false
+    expect(f.db.command(current).status).toBe('done')
+    expect(() => f.db.command(current)).toThrow()
+    expect(merges).toBe(1)
+  })
+
+  it('requires a linked Bot to submit actual evidence after an incomplete turn', async () => {
+    const f = setup()
+    const id = f.make('proof')
+    f.db.command({ action: 'start', id })
+    await f.tick()
+    f.outcomes.set('a1', { status: 'finished', text: 'waiting for Worker' })
+    await f.tick()
+    const submit = { action: 'submit', id, author: 'a', session: 'a1' } as const
+    expect(() => f.db.command({ ...submit, note: 'all done' })).toThrow()
+    expect(f.db.command({ ...submit, note: report('ready') }).status).toBe('review')
+    f.restart()
+    expect(f.db.material(id)?.artifact).toBe('report')
+    f.db.command({ action: 'reject', id, note: 'more detail' })
+    expect(f.db.material(id)).toBeUndefined()
+    expect(f.messages).toHaveLength(1)
+  })
   it('plans without executing, then passes accepted results across bots and waits for review', async () => {
     const f = setup()
     const id = f.make('parent')
@@ -69,19 +150,19 @@ describe('Task ownership and workflows', () => {
     f.outcomes.set('a2', { status: 'waiting' })
     await f.tick()
     expect(f.db.list()[1]?.status).toBe('waiting')
-    f.outcomes.set('a2', { status: 'finished', text: 'artifact-1' })
+    f.outcomes.set('a2', { status: 'finished', text: report('artifact-1') })
     await f.tick()
     expect(f.messages).toHaveLength(2)
     f.db.command({ action: 'accept', id: 2 })
     await f.tick()
     expect(f.messages[2]).toContain('artifact-1')
-    f.outcomes.set('b3', { status: 'finished', text: 'artifact-2' })
+    f.outcomes.set('b3', { status: 'finished', text: report('artifact-2') })
     await f.tick()
     f.db.command({ action: 'reject', id: 3, note: 'add tests' })
     f.db.command({ action: 'start', id: 3 })
     await f.tick()
     expect(f.messages[3]).toContain('add tests')
-    f.outcomes.set('b4', { status: 'finished', text: 'tested' })
+    f.outcomes.set('b4', { status: 'finished', text: report('tested') })
     await f.tick()
     f.db.command({ action: 'accept', id: 3 })
     await f.tick()
@@ -182,7 +263,7 @@ describe('conversation goals', () => {
       event: 'deliverable',
       note: '测试通过，见 docs/search'
     })
-    f.db.command({ action: 'submit', id, author, session: 'next', note: '已交付' })
+    f.db.command({ action: 'submit', id, author, session: 'next', note: report('已交付') })
     expect(() => f.db.command({ action: 'accept', id, author, session: 'next' })).toThrow()
     f.db.command({ action: 'accept', id })
     await f.tick()

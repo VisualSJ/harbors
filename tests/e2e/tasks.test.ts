@@ -18,7 +18,7 @@ export default {apiVersion:1,manifest,createAdapter(){
  async sendTurn(userPrompt){
  const turnId='turn-1'
  emit({type:'turn.started',turnId,userPrompt})
- emit({type:'message.delta',turnId,messageId:'1',role:'assistant',delta:userPrompt.includes('fixture goal')?'delivered':'missing goal'})
+ emit({type:'message.delta',turnId,messageId:'1',role:'assistant',delta:userPrompt.includes('fixture goal')?JSON.stringify({summary:'delivered',artifact:'report',evidence:['example'],verification:'checked',risks:'none'}):'missing goal'})
  emit({type:'turn.finished',turnId,outcome:'completed'})
  emit({type:'session.status',status:'idle'})
  return {ok:true}

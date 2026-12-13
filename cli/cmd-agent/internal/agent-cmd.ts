@@ -194,7 +194,7 @@ export async function runAgentCommand(
     }
 
     const envBotId = process.env.HARBOR_BOT_ID?.trim()
-    const createdByBotId = stringFlag(input.flags, 'bot') ?? (envBotId || undefined)
+    const createdByBotId = envBotId || stringFlag(input.flags, 'bot')
     const createdBySessionId = envBotId && envBotId === createdByBotId
       ? process.env.HARBOR_BOT_SESSION_ID?.trim() : undefined
     const defaultKind = createdByBotId ? 'antigravity' : 'claude'
@@ -309,6 +309,7 @@ export async function runAgentCommand(
         {
           sessionId,
           content,
+          ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),
           ...(interrupt ? { interrupt: true } : {})
         },
         60_000

@@ -77,6 +77,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     getSavedConfig: (sessionId) => history.config(sessionId),
     harborHome,
     harborBinDir,
+    protectedRoots: options.protectedRoots,
     beforeSessionSpawn: options.beforeSessionSpawn,
     isDisposed
   })
@@ -191,7 +192,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           effort: !input.model && !input.commandOverride && !input.argsOverride ? defaults.effort : undefined,
           initialPrompt: deferPromptForSafetyConfig ? undefined : input.initialPrompt,
           isBotHome: Boolean(input.botId),
-          env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir),
+          env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir, input.createdByBotId, options.protectedRoots),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride
         })

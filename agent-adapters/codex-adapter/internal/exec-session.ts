@@ -1,3 +1,4 @@
+import { guardedCommand } from '../../review-guard/index.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
@@ -87,7 +88,7 @@ export async function createExecSession(options: StructuredAgentSpawnOptions): P
   async function launch(prompt?: string): Promise<Result<void>> {
     let child: ChildProcess
     try {
-      child = spawn(command, execArgs(options, thread, config?.args()), {
+      child = spawn(...guardedCommand(command, execArgs(options, thread, config?.args()), options.env), {
         cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'
       })
     } catch (error) {

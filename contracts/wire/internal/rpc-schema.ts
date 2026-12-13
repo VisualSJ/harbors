@@ -88,6 +88,7 @@ export const RPC_METHOD = {
   AGENT_HOOK: 'agent.hook',
   TASK_CONTEXT: 'task.context',
   TASK_LIST: 'task.list',
+  TASK_MATERIAL: 'task.material',
   TASK_CHANGE: 'task.change',
   BOT_LIST: 'bot.list',
   BOT_CREATE_SESSION: 'bot.createSession',

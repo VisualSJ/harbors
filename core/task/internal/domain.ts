@@ -235,8 +235,21 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       requireState(editable(t) && !!c.note?.trim() && !blockers(rows, t).length && !t.schedule)
       t.status = 'review'
       break
+    case 'acceptMerge':
     case 'accept':
       requireState(t.status === 'review' && !blockers(rows, t).length)
+      if (!t.delivery) throw Error('缺少交付材料，请补充后再验收')
+      if (c.action === 'acceptMerge') {
+        if (
+          !t.delivery.change ||
+          !c.commit ||
+          c.commit !== t.delivery.commit ||
+          c.version !== t.version
+        )
+          throw Error('请确认当前交付版本后再合入')
+      } else if (t.delivery.historical) {
+        if (c.commit !== t.delivery.commit || c.version !== t.version) throw Error('请核对历史提交')
+      } else if (t.delivery.commit) throw Error('请明确确认验收并合入当前提交')
       t.status = 'done'
       break
     case 'reject':
@@ -247,9 +260,16 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       requireState(!!c.note?.trim())
       break
   }
-  if (['cancel', 'accept', 'archive'].includes(c.action)) t.linked = []
-  if (['cancel', 'submit', 'accept'].includes(c.action)) delete t.pending
-  log(t, c.action === 'update' ? c.event! : c.action, c.note, author)
+  if (['reject', 'cancel', 'edit', 'start', 'workflow', 'plan'].includes(c.action))
+    delete t.delivery
+  if (['cancel', 'accept', 'acceptMerge', 'archive'].includes(c.action)) t.linked = []
+  if (['cancel', 'submit', 'accept', 'acceptMerge'].includes(c.action)) delete t.pending
+  log(
+    t,
+    c.action === 'update' ? c.event! : c.action,
+    c.action === 'acceptMerge' ? c.commit : c.note,
+    author
+  )
   const event = t.history.at(-1)!
   if (c.session) event.session = c.session
   if (c.action === 'update' && c.worker) event.worker = c.worker

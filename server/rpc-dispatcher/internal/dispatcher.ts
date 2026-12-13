@@ -117,13 +117,27 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '操作失败'))
       }
     },
-    [RPC_METHOD.TASK_LIST]: ({ id }) => rpcOk(id, ctx.deps.tasks?.list() ?? []),
-    [RPC_METHOD.TASK_CHANGE]: ({ id, params }) => {
+    [RPC_METHOD.TASK_MATERIAL]: ({ id, params }) => {
+      try {
+        if (typeof params.id !== 'number') throw Error()
+        return rpcOk(id, deps.tasks?.material(params.id) ?? null)
+      } catch {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无法核实交付版本，请查看关联会话'))
+      }
+    },
+    [RPC_METHOD.TASK_LIST]: ({ id }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
+      if (!t.delivery?.change) return t
+      const { change: _, ...delivery } = t.delivery
+      return { ...t, delivery }
+    })),
+    [RPC_METHOD.TASK_CHANGE]: ({ id, params, conn }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       try {
         const input = parsed.data
+        if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
+          throw Error('请由用户在任务中心确认合入')
         if (input.author || ['track', 'link', 'unlink', 'update'].includes(input.action)) {
           const session = input.session && sessionService.getSession(input.session)
           const owner = input.action === 'track' ? input.fields?.bot :

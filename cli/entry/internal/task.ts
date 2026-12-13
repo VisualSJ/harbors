@@ -21,6 +21,8 @@ export async function runTask(
     exitCode: 2,
     error: createHarborError('INVALID_ARGUMENT', message)
   })
+  if (process.env.HARBOR_WORKER_OWNER && !['list', 'get'].includes(sub))
+    return invalid('Workers cannot change task state')
   if (sub === 'delete' && !input.flags.confirm)
     return invalid('Use --confirm to permanently delete an archived task')
   const fields: Record<string, unknown> = {}

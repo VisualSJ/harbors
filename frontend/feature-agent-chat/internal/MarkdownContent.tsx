@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, Fragment, useMemo, useState, type ReactNode } from 'react'
 import { Button, CopyButton, Modal, useT } from '../../design-system/index.js'
 import {
   collectPreviewableImages,
@@ -10,7 +10,9 @@ import {
   type PreviewableImageRef
 } from './markdown-parser.js'
 
+const ImageLoading = createContext(true)
 export interface MarkdownContentProps {
+  readonly loadImages?: boolean
   readonly content: string
   readonly streaming?: boolean
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
@@ -74,7 +76,9 @@ function ImagePreviewCard({
 }) {
   const t = useT()
   const [failed, setFailed] = useState(false)
+  const enabled = useContext(ImageLoading)
   const { url, pathLabel } = resolveImageUrl(image.src, resolveLocalImageUrl)
+  if (!enabled) return <span>{image.alt || pathLabel}</span>
   const displayName = image.alt || pathLabel.split('/').pop() || 'image'
 
   if (!url || failed) {
@@ -407,6 +411,7 @@ function renderBlocks(
 }
 
 export function MarkdownContent({
+  loadImages = true,
   content,
   streaming,
   resolveLocalImageUrl
@@ -426,7 +431,9 @@ export function MarkdownContent({
   return (
     <>
       <div className="hb-chat-md">
-        {renderBlocks(blocks, 'md', resolveLocalImageUrl, setLightboxImage, streaming)}
+        <ImageLoading.Provider value={loadImages}>
+          {renderBlocks(blocks, 'md', resolveLocalImageUrl, setLightboxImage, streaming)}
+        </ImageLoading.Provider>
       </div>
 
       <Modal

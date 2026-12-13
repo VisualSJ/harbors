@@ -11,3 +11,4 @@ export {
   type AgentPluginLoadResult
 } from './plugin-loader/index.js'
 export { codexConfig } from './codex-adapter/index.js'
+export { guardedCommand } from './review-guard/index.js'

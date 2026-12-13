@@ -1,3 +1,4 @@
+import { historicalDelivery, mergeChange, reviewChange } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createLanService } from './lan.js'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -7,6 +8,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  guardedCommand,
   codexConfig,
   createAgentRegistry,
   loadAgentPluginsIntoRegistry
@@ -240,6 +242,7 @@ export async function startHarborDaemon(
     agentRegistry,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
+    protectedRoots: (): string[] => workspaceService.list().map(w => w.path),
     beforeSessionSpawn: botSync.beforeSessionSpawn
   })
   sessionService.registerRuntime({
@@ -291,7 +294,19 @@ export async function startHarborDaemon(
   let shutdownPromise: Promise<void> | null = null
 
   let lan: ReturnType<typeof createLanService>
+  function projectRoot(id: string) {
+    const workspace = workspaceService.get(id)
+    if (!workspace) throw Error('项目已移除')
+    return workspace.path
+  }
   const tasks = createTaskService(paths.dbPath, {
+    historical(id, session) {
+      const summary = agentSupervisor.readLatestSummary(session)
+      if (!summary.ok || summary.value.errorMessage || summary.value.historyIncomplete) return
+      return historicalDelivery(projectRoot(id), summary.value.assistantReply)
+    },
+    review: (id, commit) => reviewChange(projectRoot(id), commit),
+    merge: (id, commit, base) => mergeChange(projectRoot(id), commit, base),
     async start(bot, title) {
       const result = await botService.createSession(bot, title)
       if (!result.ok) throw Error(result.error.message)
@@ -334,6 +349,9 @@ export async function startHarborDaemon(
     defaults: storage.defaults,
     codexModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
     tasks,
+    guardWorker: (command, args) => guardedCommand(command, args, {
+      HARBOR_REVIEW_ROOTS: JSON.stringify(workspaceService.list().map(w => w.path))
+    }),
     diagnostics,
     onLanRequest: (method, params) => lan.request(method, params),
     ptyRuntime,

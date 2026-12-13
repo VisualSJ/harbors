@@ -1,3 +1,4 @@
+import { guardedCommand } from '../../review-guard/index.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -112,7 +113,7 @@ export function spawnAntigravityProcess(options: {
 }): Result<ManagedAntigravityProcess> {
   let child: ChildProcess
   try {
-    child = spawn(options.command, options.args, {
+    child = spawn(...guardedCommand(options.command, options.args, options.env), {
       cwd: options.cwd,
       env: buildEnhancedEnv(options.env),
       stdio: ['pipe', 'pipe', 'pipe']

@@ -42,6 +42,7 @@ export interface AgentSupervisorOptions {
   readonly idleHibernateMs?: number
   readonly harborHome?: string
   readonly harborBinDir?: string
+  readonly protectedRoots?: () => string[]
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
 }
 
@@ -213,10 +214,14 @@ export function buildSessionEnv(
   baseEnv: Readonly<Record<string, string>> | undefined,
   botId: BotId | null | undefined,
   harborHome: string | undefined,
-  harborBinDir: string | undefined
+  harborBinDir: string | undefined,
+  worker?: string | null,
+  protectedRoots?: () => string[]
 ): Readonly<Record<string, string>> | undefined {
-  if (!botId) return baseEnv
+  if (!botId && !worker) return baseEnv
   const merged: Record<string, string> = baseEnv ? { ...baseEnv } : {}
+  if (protectedRoots) merged.HARBOR_REVIEW_ROOTS = JSON.stringify(protectedRoots())
+  if (!botId) return { ...merged, HARBOR_WORKER_OWNER: worker! }
   merged.HARBOR_BOT_SESSION_ID = sessionId
   merged.HARBOR_BOT_ID = botId
   if (harborHome) {

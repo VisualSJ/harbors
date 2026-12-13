@@ -2,6 +2,12 @@
 
 在侧栏打开「任务中心」，按项目、Bot、状态或关键词筛选。看板和列表共享数据。「等待我处理」汇总等待输入、待验收和失败的任务。
 
+## 如何验收
+
+询问进度、Bot 自检和会话结束均不授予合入权限。打开任务详情，核对报告、每条验收标准的证据、验证结果和风险。Bot 的验证说明是自述。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，在评论框填写原因，点「打回修改」。验收时再次确认提交号，只快进本地 main，不推送、不清理分支。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
+
+Bot 交付报告中 evidence 按非空验收标准逐行排列，无标准时至少提供一条证据。文件改动另加 commit 字段，值为完整的 40 位提交号。工作轮次直接返回 JSON，跟踪中使用下方 submit 命令。不完整报告保持跟踪，执行异常显示失败。
+
 ## 把讨论转为长期目标
 
 在 Bot 会话顶部选择「转为任务」，填写目标，从已经加载的历史轮次中逐条加入相关讨论。确认前可删减无关内容、补充调研结论和决策。只保存最终确认的文本，不收集思考过程或工具输出。普通问答、单次操作和 Worker 不会自动建任务。Bot 提议时可选「暂不」，当前工作照常继续。
@@ -17,7 +23,7 @@ harbor task update 12 --event execution --worker sess_example --note "索引已�
 harbor task update 12 --event question --note "请确认部署位置"
 harbor task update 12 --event resolved --note "本地部署"
 harbor task update 12 --event deliverable --note "使用文档见 docs/search.md"
-harbor task submit 12 --note "已完成检索验证，等待验收"
+harbor task submit 12 --note '{"summary":"完成检索验证","artifact":"检索报告与样本见 docs/search","evidence":["样本 A 首条结果匹配"],"verification":"已运行检索测试","risks":"未覆盖并发"}'
 ```
 
 用户也可用 CLI 执行 `task track --session ID --bot BOT --title TITLE`、`task link 12 --session ID` 和 `task unlink 12 --session ID`。会话归档不归档目标。跟踪中只表示持续关注，没有自动运行的含义。手动创建的待处理任务仍可按下面的方式显式启动。

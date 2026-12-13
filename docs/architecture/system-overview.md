@@ -136,3 +136,7 @@ Core 的 task 模块在本地 SQLite 的 tasks 表中保存目标、依赖、计
 ## 5. 请求、事实和观测
 
 工作台使用清单限定本地请求和事实订阅。守护进程保留 JSON-RPC、Core EventBus、按会话的 Agent 事件流与独立 PTY 数据通道。请求只回复调用者。领域提交后，分发器逐个连接检查授权和订阅，隔离监听器、编码和发送错误。可选的 trace 贯穿调用边界，诊断通过本机权限检查后独立增量读取。详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [开发者指南](../guides/messages-and-diagnostics.md)。
+
+### 交付与主分支保护
+
+任务服务校验交付报告，通过 TaskExecutor 读取 Git 材料和执行用户确认的本地快进。只读查看材料不调度 Bot。待验收期间拒绝关联 Bot 会话创建或继续派发 Worker。macOS 上，内置结构化适配器和 Bot 创建的 PTY Worker 在进程启动时通过 sandbox-exec 限制已登记 Git 主目录的写入，保留外部 worktree 开发所需的对象、分支和工作树元数据权限。新增项目应重启已有 Agent 进程以刷新目录范围。其他系统、自定义插件、进程外服务及远端推送不在此文件保护范围内。客户端声明的身份沿用本地可信模型，不能用于对抗恶意同用户进程。

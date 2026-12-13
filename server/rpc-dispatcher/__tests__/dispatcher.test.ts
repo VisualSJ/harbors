@@ -10,7 +10,7 @@ import type {
   SessionId,
   SessionRecord
 } from '@harbor/contracts'
-import { createSqliteStorage, createAgentSupervisor, createBotService, createEventBus, createSessionService, type IAgentSupervisor } from '@harbor/core'
+import { createTaskService, createSqliteStorage, createAgentSupervisor, createBotService, createEventBus, createSessionService, type IAgentSupervisor } from '@harbor/core'
 import { createRpcDispatcher, type DispatcherConnection } from '../index.js'
 
 function createMemoryStorage() {
@@ -499,8 +499,12 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     sessionId: 'chat', workspaceId: '__harbor_bots__', botId: 'bot', agentKind: 'codex',
     agentMode: 'structured', cwd: '/unused', status: 'exited'
   })
+  const tasks = createTaskService(':memory:', {
+    start: vi.fn(), send: vi.fn(), project: vi.fn(), release: vi.fn(), inspect: vi.fn()
+  })
+  onTestFinished(() => tasks.close())
   const dispatcher = createRpcDispatcher({
-    ptyRuntime, sessionService, agentSupervisor, botService, eventBus,
+    tasks, ptyRuntime, sessionService, agentSupervisor, botService, eventBus,
     workspaceService: { get: () => ({ path: '/project' }) } as unknown as IWorkspaceService,
     getMetadata: () => { throw new Error('Unexpected metadata request') }, onShutdown: () => {}
   })
@@ -519,6 +523,18 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     expect((await create()).result).toMatchObject({
       createdByBotId: 'bot', createdBySessionId: chat.sessionId, workspaceId: 'project'
     })
+    const task = tasks.command({action:'track', session:chat.sessionId, fields:{title:'README',bot:'bot'}})
+    tasks.command({action:'submit',id:task.id,note:'README report'})
+    tasks.command({action:'comment',id:task.id,note:'现在情况如何？'})
+    expect((await create()).error?.code).toBe('CONFLICT')
+    const send = await dispatcher.handler.onRpcRequest(client, {
+      id:'send', method: RPC_METHOD.AGENT_SEND_TURN, params:{
+        sessionId:sessionService.listSessions('project')[0]!.sessionId,
+        fromBotSession:chat.sessionId, content:'已验收，请合入'
+      }
+    })
+    expect(send.error?.code).toBe('CONFLICT')
+    expect(tasks.list()[0]?.status).toBe('review')
     expect((await sessionService.archiveSession(chat.sessionId)).ok).toBe(true)
     expect((await create()).error?.code).toBe('INVALID_ARGUMENT')
     expect(sessionService.listSessions('project')).toHaveLength(1)

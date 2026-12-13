@@ -1,3 +1,4 @@
+import { guardedCommand } from '../../review-guard/index.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import {
   createHarborError,
@@ -118,7 +119,7 @@ export function createAcpAdapter(): IAgentAdapter {
 
       let child: ChildProcess
       try {
-        child = spawn(command, args, {
+        child = spawn(...guardedCommand(command, args, options.env), {
           cwd: options.cwd,
           env,
           stdio: ['pipe', 'pipe', 'pipe']

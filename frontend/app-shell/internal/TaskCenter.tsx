@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import {
   RPC_METHOD,
   type TaskCommand,
@@ -35,6 +35,7 @@ import {
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { lanes, taskView } from './task-view.js'
 import './tasks.css'
+const TaskReview = lazy(() => import('./TaskReview.js'))
 
 interface Props {
   active: boolean
@@ -226,6 +227,9 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
       ]
     : [[l('任务列表', 'Task list'), Object.keys(labels) as TaskStatus[], TaskListIcon]]
   const lastRun = task?.runs.at(-1)
+  const hasReview =
+    task &&
+    (task.status === 'review' || task.delivery || (task.status === 'done' && lastRun?.session))
   const children = rows.filter((t) => t.parent === selected)
   const action = (
     key: TaskCommand['action'],
@@ -318,6 +322,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
     plan: l('请求拆分任务', 'requested a plan'),
     workflow: l('启动了任务组', 'started the workflow'),
     comment: l('添加了评论', 'commented'),
+    acceptMerge: l('通过验收并合入 main', 'approved and merged into main'),
     accept: l('通过了验收', 'approved the task'),
     submit: l('提交了验收', 'submitted for review'),
     reject: l('要求修改', 'requested changes'),
@@ -546,9 +551,6 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                 (children.length
                   ? action('workflow', l('启动任务组', 'Start workflow'), true)
                   : action('start', l('交给 Bot', 'Start'), true))}
-              {task.status === 'review' &&
-                !task.archived &&
-                action('accept', l('验收通过', 'Accept'), true)}
               {task.status === 'waiting' && lastRun?.session && (
                 <Button
                   variant="primary"
@@ -637,7 +639,20 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               )}
               {task.source && <small>{task.source}</small>}
               {task.description && <p>{task.description}</p>}
-              {task.acceptance && (
+              {hasReview && (
+                <Suspense fallback={null}>
+                  <TaskReview
+                    key={task.id + '-' + task.version}
+                    task={task}
+                    active={active}
+                    busy={busy}
+                    approve={(merge, commit) =>
+                      void send(merge ? 'acceptMerge' : 'accept', { commit })
+                    }
+                  />
+                </Suspense>
+              )}
+              {task.acceptance && !hasReview && (
                 <section>
                   <h3>{l('验收标准', 'Acceptance criteria')}</h3>
                   <ul>
@@ -687,36 +702,42 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   </Button>
                 )}
               </div>
-              {!!task.runs.length && <h3>{l('执行记录', 'Run history')}</h3>}
-              {task.runs
-                .slice()
-                .reverse()
-                .map((r, i) => (
-                  <section key={r.start}>
-                    <div className="task-bar">
-                      <strong>
-                        {r.kind === 'plan' ? l('拆分', 'Plan') : l('执行', 'Run')}{' '}
-                        {task.runs.length - i}
-                      </strong>
-                      <small>
-                        {date(r.start)}{' '}
-                        {r.end && ' · ' + Math.round((r.end - r.start) / 1000) + ' s'}
-                      </small>
-                      {r.session && (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            openSession(r.bot, r.session!)
-                          }}
-                        >
-                          {l('查看对话', 'Open chat')}
-                        </Button>
-                      )}
-                    </div>
-                    {r.error && <p role="alert">{r.error}</p>}
-                    {r.result && <p>{r.result}</p>}
-                  </section>
-                ))}
+              {!!task.runs.length && (
+                <details open={!hasReview}>
+                  <summary>
+                    {l('执行记录', 'Run history')} · {task.runs.length}
+                  </summary>
+                  {task.runs
+                    .slice()
+                    .reverse()
+                    .map((r, i) => (
+                      <section key={r.start}>
+                        <div className="task-bar">
+                          <strong>
+                            {r.kind === 'plan' ? l('拆分', 'Plan') : l('执行', 'Run')}{' '}
+                            {task.runs.length - i}
+                          </strong>
+                          <small>
+                            {date(r.start)}{' '}
+                            {r.end && ' · ' + Math.round((r.end - r.start) / 1000) + ' s'}
+                          </small>
+                          {r.session && (
+                            <Button
+                              size="sm"
+                              onClick={() => {
+                                openSession(r.bot, r.session!)
+                              }}
+                            >
+                              {l('查看对话', 'Open chat')}
+                            </Button>
+                          )}
+                        </div>
+                        {r.error && <p role="alert">{r.error}</p>}
+                        {r.result && <p>{r.result}</p>}
+                      </section>
+                    ))}
+                </details>
+              )}
               {!!task.history.length && (
                 <section className="task-history">
                   <h3>{l('任务动态', 'Activity')}</h3>
@@ -757,7 +778,9 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                             </Button>
                           )
                         })}
-                        {h.note && h.action !== 'session' && <p>{h.note}</p>}
+                        {h.note &&
+                          h.action !== 'session' &&
+                          !(h.action === 'submit' && task.delivery) && <p>{h.note}</p>}
                       </div>
                     ))}
                 </section>
@@ -767,7 +790,11 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   <textarea
                     rows={1}
                     aria-label={l('备注', 'Note')}
-                    placeholder={l('添加评论…', 'Add a comment…')}
+                    placeholder={
+                      task.status === 'review'
+                        ? l('填写打回原因或评论…', 'Reason for changes or comment…')
+                        : l('添加评论…', 'Add a comment…')
+                    }
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                   />

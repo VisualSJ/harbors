@@ -34,6 +34,7 @@ export interface RpcDispatcherDeps {
   readonly workspaceService: IWorkspaceService
   readonly sessionService: ISessionService
   readonly agentSupervisor: IAgentSupervisor
+  readonly guardWorker?: (command: string, args: readonly string[]) => [string, readonly string[]]
   readonly tasks?: ReturnType<typeof import('@harbor/core').createTaskService>
   readonly botService?: IBotService
   readonly eventBus: IEventBus

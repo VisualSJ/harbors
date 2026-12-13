@@ -60,6 +60,7 @@ export const TaskCommandSchema = z
       'plan',
       'workflow',
       'accept',
+      'acceptMerge',
       'reject',
       'comment',
       'schedule',
@@ -72,6 +73,7 @@ export const TaskCommandSchema = z
     worker: sessionRef.optional(),
     event: GoalEventSchema.optional(),
     version: ref.optional(),
+    commit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
     fields: TaskFieldsSchema.partial().optional(),
     note: body.optional(),
     at: ref.max(8640000000000000).optional(),
@@ -103,6 +105,20 @@ export type TaskStatus =
   | 'done'
   | 'failed'
   | 'cancelled'
+const requiredText = z.string().trim().min(1).max(8000)
+export const TaskReportSchema = z.object({
+  summary: requiredText,
+  artifact: requiredText,
+  evidence: z.array(requiredText).min(1).max(100),
+  verification: requiredText,
+  risks: requiredText,
+  commit: z.string().regex(/^[a-f0-9]{40}$/).optional()
+}).strict()
+export type TaskReport = z.infer<typeof TaskReportSchema>
+export interface TaskDelivery extends TaskReport {
+  historical?: boolean
+  change?: { base: string; diff: string; preview?: string; file?: string }
+}
 export interface TaskRun {
   kind: 'plan' | 'work'
   bot: string
@@ -120,6 +136,7 @@ export interface TaskRecord extends TaskFields {
   created: number
   author: string
   schedule?: { at: number; minutes?: number }
+  delivery?: TaskDelivery
   runs: TaskRun[]
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]
