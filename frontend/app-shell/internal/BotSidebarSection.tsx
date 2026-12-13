@@ -111,7 +111,7 @@ export function BotSidebarSection({
                 >
                   <div className="hb-sidebar__item-main">
                     <span className="hb-bot-avatar">
-                      <BotIcon size={18} aria-hidden />
+                      <span aria-hidden="true">{Array.from(bot.name.trim())[0]?.toUpperCase()}</span>
                       <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusTitle} />
                     </span>
                     <div className="hb-sidebar__item-text" title={bot.purpose}>

@@ -388,7 +388,8 @@ function SessionChat({
             focused={focused}
             draft={draft}
             modeKey={agentSession?.mode}
-            placeholder={composerPlaceholder}
+            placeholder={isExited || isRunning ? composerPlaceholder : t(isDormant ? 'chat.resumePrompt' : 'chat.prompt')}
+            hint={composerPlaceholder}
             busy={busy}
             canSend={canSend}
             canInterrupt={canInterrupt}

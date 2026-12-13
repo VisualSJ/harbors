@@ -165,6 +165,7 @@ export interface ComposerDockProps {
   readonly draft: string
   readonly modeKey?: string
   readonly placeholder: string
+  readonly hint?: string
   readonly busy: boolean
   readonly canSend: boolean
   readonly canInterrupt: boolean
@@ -195,6 +196,7 @@ export function ComposerDock({
   draft,
   modeKey,
   placeholder,
+  hint,
   busy,
   canSend,
   canInterrupt,
@@ -337,6 +339,8 @@ export function ComposerDock({
             enterKeyHint="send"
             className="hb-chat__textarea"
             placeholder={placeholder}
+            aria-label={hint ?? placeholder}
+            title={hint}
             value={draft}
             onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={handleKeyDown}

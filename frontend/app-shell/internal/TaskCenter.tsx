@@ -221,7 +221,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
         title={
           <span className="task-title">
             <span className="task-emblem">
-              <TaskIcon size={24} aria-hidden />
+              <TaskIcon size={18} aria-hidden />
             </span>
             {title}
           </span>
@@ -297,13 +297,13 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                 onValueChange={(v) => edit({ ...draft, project: v === '-' ? '' : v })}
               />
             </label>
-            <label className="wide">
+            <label>
               {l('需求描述', 'Description')}
               <textarea rows={4} name="description" defaultValue={draft.description} />
             </label>
-            <label className="wide">
+            <label>
               {l('验收标准', 'Acceptance criteria')}
-              <textarea name="acceptance" defaultValue={draft.acceptance} />
+              <textarea rows={4} name="acceptance" defaultValue={draft.acceptance} />
             </label>
             <label>
               {l('优先级', 'Priority')}
@@ -353,9 +353,11 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                   </div>
                 ))}
             </details>
-            <Button variant="primary" type="submit" disabled={busy}>
-              {l('保存任务', 'Save task')}
-            </Button>
+            <div className="wide task-save">
+              <Button variant="primary" type="submit" disabled={busy}>
+                {l('保存任务', 'Save task')}
+              </Button>
+            </div>
           </form>
         ) : task ? (
           <article key={task.id}>
@@ -572,11 +574,9 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
               </div>
               <div
                 className="task-shortcuts"
-                data-selected={shortcutIndex}
                 role="group"
                 aria-label={l('快速筛选', 'Quick filters')}
               >
-                <span className="task-lens" aria-hidden />
                 {shortcuts.map(([key, label, count]) => (
                   <button
                     key={key}
@@ -613,9 +613,9 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                     <SplitRightIcon size={17} aria-hidden />
                   )}
                 </Button>
-                <Button variant="primary" onClick={() => edit({ project, bot })}>
+                <Button variant="primary" aria-label={l('新建任务', 'New task')}
+                  title={l('新建任务', 'New task')} onClick={() => edit({ project, bot })}>
                   <PlusIcon size={17} aria-hidden />
-                  {l('新建任务', 'New task')}
                 </Button>
               </div>
             </div>

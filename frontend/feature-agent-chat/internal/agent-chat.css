@@ -392,9 +392,9 @@
 .hb-chat-md {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   font-size: var(--chat-text-sm);
-  line-height: 1.62;
+  line-height: 1.72;
   color: var(--chat-fg);
 }
 
@@ -410,7 +410,7 @@
 .hb-chat-md__h2,
 .hb-chat-md__h3,
 .hb-chat-md__h4 {
-  margin: 6px 0 0;
+  margin: 10px 0 0;
   color: var(--chat-fg-strong);
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -1317,7 +1317,7 @@
     box-shadow: var(--focus-ring);
   }
   .hb-chat__textarea {
-    flex: 1 0 240px;
+    flex: 1 0 180px;
     min-width: 0;
   }
   .hb-chat__composer-toolbar {

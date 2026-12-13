@@ -83,9 +83,9 @@
 
   /* Radii & typography scale */
   --radius-xs: 4px;
-  --radius-sm: 9px;
-  --radius-md: 13px;
-  --radius-lg: 19px;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --radius-lg: 14px;
   --radius-pill: 999px;
 
   --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
@@ -283,7 +283,7 @@ body,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   font-family: inherit;
   font-weight: 500;

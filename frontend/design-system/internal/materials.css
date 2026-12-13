@@ -10,7 +10,7 @@
   --overlay-filter: none;
   --glass-shadow: var(--glass-edge), var(--glass-lift);
   --surface-halo: none;
-  --window-radius: 24px;
+  --window-radius: var(--radius-lg);
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root,
@@ -38,38 +38,31 @@
     -webkit-backdrop-filter: none;
   }
 }
-.hb-btn--primary {
-  box-shadow: var(--glass-edge), var(--shadow-sm);
-}
-.hb-btn--secondary {
-  border-color: transparent;
-  box-shadow: var(--glass-edge), var(--shadow-sm);
-}
-.hb-modal:not(.hb-tasks, .hb-modal--security) {
+.hb-modal:not(.hb-modal--security) {
   background: var(--bg-panel);
-  border: 0;
+  border: 1px solid var(--border-default);
   border-radius: var(--window-radius);
-  box-shadow: var(--glass-edge), var(--shadow-modal);
+  box-shadow: var(--shadow-modal);
 }
-.hb-modal:not(.hb-tasks, .hb-modal--security) .hb-modal__header {
-  background: var(--surface-halo), var(--bg-subtle);
-  padding: 18px 22px;
-  border-bottom: 0;
+.hb-modal:not(.hb-modal--security) .hb-modal__header {
+  background: var(--bg-panel);
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-subtle);
 }
-.hb-modal:not(.hb-tasks) .hb-modal__title {
-  font-size: 18px;
-  letter-spacing: -0.03em;
+.hb-modal .hb-modal__title {
+  font-size: 17px;
+  letter-spacing: -0.02em;
 }
-.hb-modal:not(.hb-tasks) .hb-modal__header .hb-btn {
-  background: var(--glass-sheen), var(--glass-fill);
-  box-shadow: var(--glass-shadow);
-  color: var(--text-primary);
-  min-height: 32px;
-  padding-inline: 14px;
+.hb-modal .hb-modal__header .hb-btn {
+  color: var(--text-secondary);
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  flex: none;
 }
 .hb-modal:not(.hb-modal--security) .hb-modal__footer {
-  background: var(--bg-subtle);
-  border: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
 }
 .hb-modal :is(.hb-input, .hb-radix-select__trigger--default) {
   min-height: 36px;
@@ -82,7 +75,7 @@
   -webkit-backdrop-filter: var(--overlay-filter);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
-  box-shadow: var(--glass-edge), var(--shadow-md);
+  box-shadow: var(--shadow-md);
 }
 .hb-menu__item,
 .hb-radix-select__item {
@@ -91,13 +84,13 @@
 }
 .hb-theme-toggle,
 .hb-segmented {
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   padding: 4px;
   background: var(--bg-subtle);
 }
 .hb-theme-toggle__btn,
 .hb-segmented__option {
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   min-height: 30px;
   padding-inline: 14px;
   font-size: 13px;
@@ -126,7 +119,7 @@
   gap: 8px;
   padding: 7px 7px 12px;
   height: auto;
-  border-radius: 18px;
+  border-radius: var(--radius-md);
   background: var(--bg-subtle);
   color: var(--text-primary);
   border: 2px solid transparent;
@@ -141,7 +134,7 @@
   flex-basis: 100%;
   aspect-ratio: 1.75;
   background: var(--surface-halo), var(--bg-app);
-  border-radius: 11px;
+  border-radius: var(--radius-sm);
   box-shadow: var(--glass-edge);
 }
 .hb-theme-preview::before,
@@ -166,7 +159,7 @@
   outline-offset: -2px;
 }
 @media (max-width: 720px) {
-  .hb-modal:not(.hb-tasks, .hb-modal--security) .hb-modal__header {
+  .hb-modal:not(.hb-modal--security) .hb-modal__header {
     padding: 10px 14px;
   }
   .hb-menu__item,

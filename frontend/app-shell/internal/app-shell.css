@@ -297,9 +297,9 @@
 }
 
 .hb-sidebar__item-sub {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -774,22 +774,17 @@
   overflow-y: auto;
 }
 
-.hb-sidebar .hb-projects,
-.hb-sidebar:has(.hb-projects[data-collapsed='true']) > .hb-sidebar__section:not(.hb-projects) {
+.hb-sidebar .hb-projects {
   flex: 1;
-  max-height: none;
 }
-
-.hb-projects > .hb-sidebar__list,
-.hb-sidebar:has(.hb-projects[data-collapsed='true']) .hb-sidebar__list {
+.hb-projects > .hb-sidebar__list {
   max-height: none;
   flex: 1;
 }
-
 .hb-sidebar .hb-projects[data-collapsed='true'] {
   flex: none;
-  margin-top: auto;
 }
+.hb-sidebar__footer { margin-top: auto; }
 
 .hb-projects [hidden] { display: none; }
 
@@ -989,15 +984,19 @@
 .hb-sidebar__row { border-radius: 7px; }
 .hb-sidebar__row--active { box-shadow: none; }
 .hb-project__sessions .hb-sidebar__item-time { display: none; }
-.hb-sidebar__item-sub { font-family: var(--font-sans); }
+
 .hb-sidebar__item-title { font-weight: 500; }
 .hb-bot-avatar {
   display: grid;
   place-items: center;
   position: relative;
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 13px;
+  font-weight: 600;
 }
 .hb-bot-avatar .hb-status-dot {
   position: absolute;
@@ -1020,8 +1019,7 @@
 }
 .hb-welcome {
   overflow: auto;
-  background:
-    radial-gradient(ellipse 42% 36% at 50% 41%, var(--accent-soft), transparent), var(--bg-panel);
+  background: var(--bg-panel);
 }
 .hb-welcome .hb-empty-state {
   height: auto;
@@ -1031,13 +1029,13 @@
   max-width: 540px;
 }
 .hb-welcome .hb-empty-state__icon {
-  width: 82px;
-  height: 82px;
-  border-radius: 26px;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-lg);
   margin-bottom: 6px;
 }
 .hb-welcome .hb-empty-state__title {
-  font-size: clamp(23px, 3vw, 34px);
+  font-size: clamp(20px, 2.4vw, 26px);
   font-weight: 700;
   letter-spacing: -0.045em;
 }

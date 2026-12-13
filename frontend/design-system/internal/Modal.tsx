@@ -1,5 +1,6 @@
 import { Dialog as RadixDialog } from 'radix-ui'
 import type { FormEvent, ReactNode } from 'react'
+import { CloseIcon } from './Icons.js'
 import { Button } from './Button.js'
 import { useT } from './i18n.js'
 
@@ -68,8 +69,8 @@ export function Modal({
           ) : null}
         </div>
         <RadixDialog.Close asChild>
-          <Button size="sm" variant="ghost" aria-label={resolvedCloseLabel}>
-            {resolvedCloseLabel}
+          <Button size="sm" variant="ghost" aria-label={resolvedCloseLabel} title={resolvedCloseLabel}>
+            <CloseIcon size={17} aria-hidden />
           </Button>
         </RadixDialog.Close>
       </div>

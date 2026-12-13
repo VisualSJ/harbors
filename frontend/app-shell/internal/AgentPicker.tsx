@@ -1,6 +1,14 @@
 import type { AgentCatalogEntry } from '@harbor/contracts'
-import { Badge, Button, EmptyState, useT } from '../../design-system/index.js'
+import { Badge, Button, EmptyState, useI18n } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
+
+const descriptionsZh = new Map([
+  ['antigravity', 'Google 编程助手，支持多轮对话和工具审批'],
+  ['claude', 'Anthropic 编程助手，用于分析和修改代码'],
+  ['codex', 'OpenAI 编程助手，可编辑代码并执行终端命令'],
+  ['acp', '连接兼容 ACP 的本地编程助手'],
+  ['generic', '在交互式终端中运行命令行编程工具']
+])
 
 interface Props {
   readonly catalog: readonly AgentCatalogEntry[]
@@ -11,7 +19,7 @@ interface Props {
 
 // The Bot form supplies only structured entries. Both forms use the same discovery and retry UI.
 export function AgentPicker({ catalog, selected, label, onSelect }: Props) {
-  const t = useT()
+  const { locale, t } = useI18n()
   const loading = useAgentsStore(s => s.loadingCatalog)
   const loadCatalog = useAgentsStore(s => s.loadCatalog)
   if (!catalog.length) {
@@ -59,7 +67,8 @@ export function AgentPicker({ catalog, selected, label, onSelect }: Props) {
                 )}
               </div>
             </div>
-            <span className="hb-agent-option__desc">{entry.description}</span>
+            <span className="hb-agent-option__desc">{locale === 'zh' && entry.source !== 'plugin'
+              ? descriptionsZh.get(entry.kind) ?? entry.description : entry.description}</span>
           </button>
         )
       })}
