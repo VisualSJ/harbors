@@ -97,6 +97,8 @@ function buildAgentInstructionDoc(
     '## 2. Orchestrating Project Sessions via `harbor` CLI',
     'Do NOT modify project repositories directly from your Bot Home without checking projects first. Use the `harbor` CLI (already on your `PATH`) to inspect projects and start, message, inspect, or hibernate project sessions:',
     '',
+    '> **Sandbox note**: `harbor` lives in `~/.harbor/bin/harbor` and connects to `~/.harbor/run/daemon.sock` outside your Bot Home directory. If your shell tool executes inside a workspace-restricted sandbox (for example, `run_command` with `BypassSandbox`), **always run `harbor` commands with `BypassSandbox: true` on the first try** so they do not fail with `operation not permitted: harbor` (exit code 127) and require a retry.',
+    '',
     '1. **List registered projects**:',
     '   ```sh',
     '   harbor project list --json',
