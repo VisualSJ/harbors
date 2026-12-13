@@ -98,3 +98,78 @@ it('rejects incomplete bot records and ignores a previous connection after recon
   expect(await old).toBe(false)
   expect(useBotsStore.getState()).toMatchObject({ bots: [bot], loadingBots: false })
 })
+
+it('parses memory hashes and overriddenInstructionFiles, sends only dirty fields, and tracks BOT_MEMORY_CONFLICT', async () => {
+  const snapshot = {
+    botId: bot.botId,
+    soulMarkdown: '# Soul',
+    memoryMarkdown: '# Memory',
+    soulHash: 'hash_soul_1',
+    memoryHash: 'hash_mem_1',
+    overriddenInstructionFiles: ['GEMINI.md'],
+    noteFiles: ['arch.md'],
+    noteSummaries: [{ fileName: 'arch.md', title: 'Architecture', updatedAtMs: 1234 }]
+  }
+  const updatedSnapshot = {
+    ...snapshot,
+    memoryMarkdown: '# Memory v2',
+    memoryHash: 'hash_mem_2'
+  }
+  const call = vi.spyOn(sharedProtocolClient, 'call')
+    .mockResolvedValueOnce(ok(snapshot))
+    .mockResolvedValueOnce(
+      err(
+        createHarborError('BOT_MEMORY_CONFLICT', 'Bot memory changed on disk (memory)', {
+          botId: bot.botId,
+          conflictedFields: ['memory'],
+          currentSoulHash: 'hash_soul_1',
+          currentMemoryHash: 'hash_mem_disk'
+        })
+      )
+    )
+    .mockResolvedValueOnce(ok(updatedSnapshot))
+
+  const { loadMemory, saveMemory, applyBotEvent } = useBotsStore.getState()
+  const loaded = await loadMemory(bot.botId)
+  expect(loaded).toEqual(snapshot)
+  expect(useBotsStore.getState().memoryByBot[bot.botId]).toEqual(snapshot)
+
+  // Save only dirty MEMORY.md with expectedMemoryHash -> triggers BOT_MEMORY_CONFLICT
+  const conflictSave = await saveMemory({
+    botId: bot.botId,
+    memoryMarkdown: '# Memory v2',
+    expectedMemoryHash: 'hash_mem_1'
+  })
+  expect(conflictSave).toBeNull()
+  expect(call).toHaveBeenNthCalledWith(2, RPC_METHOD.BOT_SET_MEMORY, {
+    botId: bot.botId,
+    memoryMarkdown: '# Memory v2',
+    expectedMemoryHash: 'hash_mem_1'
+  })
+  expect(useBotsStore.getState().error).toBeNull()
+  expect(useBotsStore.getState().memoryConflictByBot[bot.botId]).toEqual({
+    botId: bot.botId,
+    message: 'Bot memory changed on disk (memory)',
+    conflictedFields: ['memory'],
+    currentSoulHash: 'hash_soul_1',
+    currentMemoryHash: 'hash_mem_disk'
+  })
+
+  // Explicit overwrite with updated hash succeeds and clears conflict
+  const forced = await saveMemory({
+    botId: bot.botId,
+    memoryMarkdown: '# Memory v2',
+    expectedMemoryHash: 'hash_mem_disk'
+  })
+  expect(forced).toEqual(updatedSnapshot)
+  expect(useBotsStore.getState().memoryConflictByBot[bot.botId]).toBeNull()
+
+  // Removing bot also clears conflict state cleanly
+  useBotsStore.setState({
+    memoryConflictByBot: {
+      [bot.botId]: { botId: bot.botId, message: 'conflict', conflictedFields: ['soul'] }
+    }
+  })
+  applyBotEvent({ type: 'bot.removed', botId: bot.botId })
+  expect(useBotsStore.getState().memoryConflictByBot[bot.botId]).toBeUndefined()
+})

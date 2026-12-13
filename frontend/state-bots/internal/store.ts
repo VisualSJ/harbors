@@ -29,10 +29,19 @@ export interface UpdateBotMemoryParams {
   readonly expectedMemoryHash?: string
 }
 
+export interface BotMemoryConflictState {
+  readonly botId: BotId
+  readonly message: string
+  readonly conflictedFields: readonly ('soul' | 'memory')[]
+  readonly currentSoulHash?: string
+  readonly currentMemoryHash?: string
+}
+
 export interface BotsState {
   readonly bots: readonly BotRecord[]
   readonly activeBotId: BotId | null
   readonly memoryByBot: Readonly<Record<BotId, BotMemorySnapshot>>
+  readonly memoryConflictByBot: Readonly<Record<BotId, BotMemoryConflictState | null>>
   readonly loadingBots: boolean
   readonly creatingBot: boolean
   readonly updatingByBot: Readonly<Record<BotId, boolean>>
@@ -48,6 +57,7 @@ export interface BotsState {
   removeBot: (botId: BotId) => Promise<boolean>
   loadMemory: (botId: BotId) => Promise<BotMemorySnapshot | null>
   saveMemory: (input: UpdateBotMemoryParams) => Promise<BotMemorySnapshot | null>
+  clearMemoryConflict: (botId: BotId) => void
   applyBotEvent: (event: BotEvent) => void
   clearError: () => void
   reset: () => void
@@ -130,10 +140,37 @@ function upsertBot(list: readonly BotRecord[], bot: BotRecord): readonly BotReco
   return list.map((item, idx) => (idx === index ? bot : item))
 }
 
+function parseMemoryConflict(
+  botId: BotId,
+  message: string,
+  details?: Record<string, unknown>
+): BotMemoryConflictState {
+  const rawFields = Array.isArray(details?.conflictedFields) ? details.conflictedFields : []
+  const conflictedFields = rawFields.filter(
+    (field): field is 'soul' | 'memory' => field === 'soul' || field === 'memory'
+  )
+  const currentSoulHash =
+    typeof details?.currentSoulHash === 'string' && details.currentSoulHash.length > 0
+      ? details.currentSoulHash
+      : undefined
+  const currentMemoryHash =
+    typeof details?.currentMemoryHash === 'string' && details.currentMemoryHash.length > 0
+      ? details.currentMemoryHash
+      : undefined
+  return {
+    botId,
+    message,
+    conflictedFields,
+    ...(currentSoulHash ? { currentSoulHash } : {}),
+    ...(currentMemoryHash ? { currentMemoryHash } : {})
+  }
+}
+
 const initialState = {
   bots: [] as readonly BotRecord[],
   activeBotId: null as BotId | null,
   memoryByBot: {} as Readonly<Record<BotId, BotMemorySnapshot>>,
+  memoryConflictByBot: {} as Readonly<Record<BotId, BotMemoryConflictState | null>>,
   loadingBots: false,
   creatingBot: false,
   updatingByBot: {} as Readonly<Record<BotId, boolean>>,
@@ -165,13 +202,27 @@ async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
   pending.set(botId, token)
   const connection = sharedProtocolClient.getConnectionSnapshot()
   const set = useBotsStore.setState
-  set(s => ({ [flag]: { ...s[flag], [botId]: true }, error: null }))
+  const isMemoryRequest = flag === 'loadingMemoryByBot' || flag === 'savingMemoryByBot'
+  set(s => ({
+    [flag]: { ...s[flag], [botId]: true },
+    ...(isMemoryRequest ? { memoryConflictByBot: { ...s.memoryConflictByBot, [botId]: null } } : {}),
+    error: null
+  }))
   const res = await sharedProtocolClient.call<unknown>(method, params)
   if (pending.get(botId) !== token) return null
   pending.delete(botId)
   const current = connection === sharedProtocolClient.getConnectionSnapshot()
   const detail = current && res.ok ? parse(res.value) : null
   if (!detail || detail.botId !== botId) {
+    if (current && !res.ok && flag === 'savingMemoryByBot' && res.error.code === 'BOT_MEMORY_CONFLICT') {
+      const conflict = parseMemoryConflict(botId, res.error.message, res.error.details)
+      set(s => ({
+        [flag]: { ...s[flag], [botId]: false },
+        memoryConflictByBot: { ...s.memoryConflictByBot, [botId]: conflict },
+        error: null
+      }))
+      return null
+    }
     const error = res.ok ? 'Invalid ' + method + ' response' : res.error.message
     set(s => ({ [flag]: { ...s[flag], [botId]: false }, error: current ? error : s.error }))
     return null
@@ -182,7 +233,8 @@ async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
   } else {
     set(s => ({
       [flag]: { ...s[flag], [botId]: false },
-      memoryByBot: { ...s.memoryByBot, [botId]: detail }
+      memoryByBot: { ...s.memoryByBot, [botId]: detail },
+      memoryConflictByBot: { ...s.memoryConflictByBot, [botId]: null }
     }))
   }
   return detail
@@ -294,8 +346,21 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   loadMemory: (botId) =>
     requestDetail('loadingMemoryByBot', RPC_METHOD.BOT_GET_MEMORY, { botId }, extractMemorySnapshot),
 
-  saveMemory: (input) =>
-    requestDetail('savingMemoryByBot', RPC_METHOD.BOT_SET_MEMORY, input, extractMemorySnapshot),
+  saveMemory: (input) => {
+    const params: UpdateBotMemoryParams = {
+      botId: input.botId,
+      ...(input.soulMarkdown !== undefined ? { soulMarkdown: input.soulMarkdown } : {}),
+      ...(input.memoryMarkdown !== undefined ? { memoryMarkdown: input.memoryMarkdown } : {}),
+      ...(input.expectedSoulHash !== undefined ? { expectedSoulHash: input.expectedSoulHash } : {}),
+      ...(input.expectedMemoryHash !== undefined ? { expectedMemoryHash: input.expectedMemoryHash } : {})
+    }
+    return requestDetail('savingMemoryByBot', RPC_METHOD.BOT_SET_MEMORY, params, extractMemorySnapshot)
+  },
+
+  clearMemoryConflict: (botId) =>
+    set((state) => ({
+      memoryConflictByBot: { ...state.memoryConflictByBot, [botId]: null }
+    })),
 
   applyBotEvent: (event) => {
     if (event.type === 'bot.created' || event.type === 'bot.updated') {
@@ -314,9 +379,12 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         const nextBots = state.bots.filter((b) => b.botId !== event.botId)
         const nextMemory = { ...state.memoryByBot }
         delete nextMemory[event.botId]
+        const nextConflicts = { ...state.memoryConflictByBot }
+        delete nextConflicts[event.botId]
         return {
           bots: nextBots,
           memoryByBot: nextMemory,
+          memoryConflictByBot: nextConflicts,
           updatingByBot: { ...state.updatingByBot, [event.botId]: false },
           loadingMemoryByBot: { ...state.loadingMemoryByBot, [event.botId]: false },
           savingMemoryByBot: { ...state.savingMemoryByBot, [event.botId]: false },

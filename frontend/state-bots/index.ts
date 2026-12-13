@@ -1,5 +1,6 @@
 export {
   useBotsStore,
+  type BotMemoryConflictState,
   type BotsState,
   type CreateBotParams,
   type UpdateBotParams,

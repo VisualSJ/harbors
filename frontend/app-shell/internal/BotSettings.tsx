@@ -1,9 +1,15 @@
 import type { BotMemorySnapshot, BotRecord } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
-  Badge, Banner, Button, Field, Input, Modal, SegmentedControl, Textarea, useT
+  Badge, Banner, Button, Field, Input, Modal, SegmentedControl, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
+import {
+  buildDirtyMemorySaveParams,
+  getBotMemoryActionLabels,
+  getBotMemoryConflictMessage,
+  getOverriddenInstructionsNotice
+} from './bot-settings-helpers.js'
 
 export type BotTab = 'profile' | 'soul' | 'memory'
 interface Props {
@@ -14,6 +20,7 @@ interface Props {
 
 export function BotSettings({ bot, initialTab, onClose }: Props) {
   const t = useT()
+  const { locale } = useHarborLocale()
   const [tab, setTab] = useState(initialTab)
   const [original, setOriginal] = useState(bot)
   const [name, setName] = useState(bot.name)
@@ -27,15 +34,19 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
   const { botId } = bot
   const error = useBotsStore(s => s.error)
   const loading = useBotsStore(s => s.loadingMemoryByBot[botId])
+  const memoryConflict = useBotsStore(s => s.memoryConflictByBot[botId] ?? null)
   const load = useBotsStore(s => s.loadMemory)
   const update = useBotsStore(s => s.updateBot)
   const saveMemory = useBotsStore(s => s.saveMemory)
+  const clearMemoryConflict = useBotsStore(s => s.clearMemoryConflict)
   const profileChanged = name.trim() !== original.name || purpose.trim() !== original.purpose
   const profileConflict = bot.name !== original.name || bot.purpose !== original.purpose
   const soulChanged = !!files && soul !== files.soulMarkdown
   const memoryChanged = !!files && memory !== files.memoryMarkdown
   const dirty = profileChanged || soulChanged || memoryChanged
   const needsFiles = tab !== 'profile' && !files
+
+  useEffect(() => () => { clearMemoryConflict(botId) }, [botId, clearMemoryConflict])
 
   useEffect(() => {
     if (!needsFiles) return
@@ -50,6 +61,7 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
   }, [botId, needsFiles, load, revision])
 
   function refresh() {
+    clearMemoryConflict(botId)
     setOriginal(bot)
     setName(bot.name)
     setPurpose(bot.purpose)
@@ -57,25 +69,57 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
     setRevision(v => v + 1)
   }
 
-  const valid = !!name.trim() && !saving && !loading && dirty && !(profileChanged && profileConflict)
-  async function save() {
-    if (!valid) return
+  async function reloadLatestMemory() {
+    if (saving) return
+    clearMemoryConflict(botId)
+    const latest = await load(botId)
+    if (!latest) return
+    setFiles(latest)
+    setSoul(latest.soulMarkdown)
+    setMemory(latest.memoryMarkdown)
+  }
+
+  const valid =
+    !!name.trim() &&
+    !saving &&
+    !loading &&
+    dirty &&
+    !(profileChanged && profileConflict) &&
+    !memoryConflict
+
+  async function commitSave(forceOverwrite = false) {
+    if (saving || loading || !dirty) return
+    if (!forceOverwrite && (!valid || memoryConflict)) return
     setSaving(true)
     try {
-      if (profileChanged) {
+      if (profileChanged && !profileConflict) {
         const saved = await update({ botId, name: name.trim(), purpose: purpose.trim() })
         if (!saved) return
         setOriginal(saved)
         setName(saved.name)
         setPurpose(saved.purpose)
       }
-      if (soulChanged || memoryChanged) {
-        const saved = await saveMemory({
+      if (files) {
+        const payload = buildDirtyMemorySaveParams({
           botId,
-          ...(soulChanged ? { soulMarkdown: soul } : {}),
-          ...(memoryChanged ? { memoryMarkdown: memory } : {})
+          baseline: files,
+          soul,
+          memory,
+          forceOverwrite,
+          overrideHashes: memoryConflict
+            ? {
+                currentSoulHash: memoryConflict.currentSoulHash,
+                currentMemoryHash: memoryConflict.currentMemoryHash
+              }
+            : undefined
         })
-        if (!saved) return
+        if (payload) {
+          const saved = await saveMemory(payload)
+          if (!saved) return
+          setFiles(saved)
+          setSoul(saved.soulMarkdown)
+          setMemory(saved.memoryMarkdown)
+        }
       }
       onClose()
     } finally { setSaving(false) }
@@ -86,11 +130,17 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
     if (dirty) setDiscard(true)
     else onClose()
   }
+
   const editingSoul = tab === 'soul'
+  const actionLabels = getBotMemoryActionLabels(locale)
+  const overriddenNotice = files
+    ? getOverriddenInstructionsNotice(locale, files.overriddenInstructionFiles)
+    : null
+
   return (
     <Modal open size="lg" title={t('bot.settingsTitle', { name: bot.name })} onClose={close}
       subtitle={bot.homePath} closeOnBackdrop={!dirty}
-      onSubmit={event => { event.preventDefault(); if (!discard) void save() }}
+      onSubmit={event => { event.preventDefault(); if (!discard) void commitSave(false) }}
       footer={discard ? <>
         <Button onClick={() => setDiscard(false)}>{t('bot.keepEditing')}</Button>
         <Button variant="danger" onClick={onClose}>{t('bot.discard')}</Button>
@@ -129,8 +179,28 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
           value={editingSoul ? soul : memory} disabled={saving}
           onChange={event => (editingSoul ? setSoul : setMemory)(event.target.value)} />
         <p className="hb-modal-mode-hint">{t(editingSoul ? 'botMemoryModal.soulHint' : 'botMemoryModal.memoryHint')}</p>
+        {overriddenNotice && (
+          <Banner variant="info" layout="strip">{overriddenNotice}</Banner>
+        )}
       </>}
       {error && <Banner variant="danger">{error}</Banner>}
+      {memoryConflict && !saving && (
+        <Banner
+          variant="warning"
+          action={
+            <>
+              <Button size="sm" disabled={!!loading} onClick={() => void reloadLatestMemory()}>
+                {actionLabels.reloadLatest}
+              </Button>
+              <Button size="sm" variant="danger" disabled={!!loading} onClick={() => void commitSave(true)}>
+                {actionLabels.overwriteAnyway}
+              </Button>
+            </>
+          }
+        >
+          {getBotMemoryConflictMessage(locale, memoryConflict)}
+        </Banner>
+      )}
       {profileConflict && !saving && <Banner variant="warning" action={
         <Button size="sm" onClick={() => { setName(bot.name); setPurpose(bot.purpose); setOriginal(bot) }}>
           {t('bot.useLatest')}
