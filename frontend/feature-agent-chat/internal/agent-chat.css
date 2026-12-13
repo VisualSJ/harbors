@@ -1258,3 +1258,133 @@
     .hb-chat__textarea { font-size: 16px; line-height: 1.35; }
   }
 }
+
+/* Leave the transcript opaque. The composer samples only the last strip of
+   the scrollport, with equal end padding so the final reply is never covered. */
+.hb-chat__turn {
+  gap: 18px;
+}
+.hb-chat__user-bubble {
+  padding: 12px 18px;
+  border: 0;
+  border-radius: 22px 22px 7px 22px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: var(--shadow-sm);
+}
+.hb-chat__prose {
+  position: relative;
+  padding-left: 48px;
+  line-height: 1.72;
+}
+.hb-chat__author {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: var(--accent-fg);
+  background: var(--accent-soft);
+  box-shadow: var(--glass-edge);
+}
+.hb-chat__reply-meta {
+  padding-left: 48px;
+}
+.hb-chat__starter-pill {
+  padding: 10px 15px;
+  border: none;
+  box-shadow: var(--glass-lift);
+  font-size: 13px;
+}
+.hb-chat .hb-empty-state__title {
+  font-size: 22px;
+}
+.hb-chat .hb-empty-state__icon {
+  border-radius: 50%;
+  width: 54px;
+  height: 54px;
+  color: var(--accent-fg);
+  background: var(--accent-soft);
+}
+.hb-chat__dock {
+  position: relative;
+  background: transparent;
+  pointer-events: none;
+}
+.hb-chat__dock-inner {
+  pointer-events: auto;
+}
+.hb-chat__composer-card {
+  background: var(--glass-sheen), var(--overlay-fill);
+  backdrop-filter: var(--overlay-filter);
+  -webkit-backdrop-filter: var(--overlay-filter);
+  box-shadow: var(--glass-edge), var(--chat-composer-shadow);
+  border: 1px solid var(--border-default);
+  border-radius: 26px;
+}
+.hb-chat__composer-card:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: var(--glass-edge), var(--glass-lift), var(--focus-ring);
+  background-color: var(--chat-composer-surface);
+}
+.hb-chat__primary-btn,
+.hb-chat__mode-pill {
+  border-radius: var(--radius-pill);
+}
+.hb-chat__primary-btn--send:not(:disabled) {
+  box-shadow: var(--glass-edge);
+}
+.hb-chat__textarea::placeholder {
+  color: var(--text-primary);
+}
+.hb-chat__jump-btn {
+  background: var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+}
+@media (min-width: 761px) and (min-height: 540px) {
+  .hb-chat__viewport:has(+ .hb-chat__dock .hb-chat__composer-card:only-child) {
+    --overlap: 84px;
+    margin-bottom: calc(-1 * var(--overlap));
+  }
+  .hb-chat__feed {
+    padding: 32px 24px calc(28px + var(--overlap, 0px));
+    scroll-padding-bottom: calc(16px + var(--overlap, 0px));
+  }
+  .hb-chat__jump-btn {
+    bottom: calc(12px + var(--overlap, 0px));
+  }
+  .hb-chat__dock {
+    padding: 6px 24px 22px;
+  }
+  .hb-chat__composer-card {
+    padding: 16px 18px 12px;
+  }
+  .hb-chat__primary-btn {
+    height: 34px;
+    padding-inline: 16px;
+  }
+}
+@media (max-width: 760px) {
+  .hb-chat__turn {
+    gap: 12px;
+  }
+  .hb-chat__prose,
+  .hb-chat__reply-meta {
+    padding-left: 0;
+  }
+  .hb-chat__author {
+    position: static;
+    width: 28px;
+    height: 28px;
+    margin-bottom: 6px;
+  }
+  .hb-chat__composer-card {
+    border-radius: 21px;
+  }
+  .hb-chat__user-bubble {
+    padding: 10px 14px;
+  }
+}

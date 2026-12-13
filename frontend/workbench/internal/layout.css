@@ -221,3 +221,36 @@
     .hb-dock-panel .hb-panel__actions > * { flex-shrink: 0; }
   }
 }
+
+/* Tab frames keep the same measured drag targets as the dock layout. */
+.hb-dock-bar {
+  background: var(--surface-halo), var(--bg-subtle);
+  border: 0;
+  padding-inline: 6px;
+}
+.hb-dock-tabs {
+  gap: 5px;
+}
+.hb-dock-tab {
+  border: 0;
+  border-radius: var(--radius-pill);
+  margin-block: 3px;
+}
+.hb-dock-tab[data-active='true'],
+.hb-dock-bar[data-focused='true'] .hb-dock-tab[data-active='true'] {
+  background: var(--glass-sheen), var(--glass-fill);
+  color: var(--text-primary);
+  box-shadow: var(--glass-edge), var(--shadow-sm);
+}
+.hb-dock-tab [role='tab'] {
+  font-size: 13px;
+  font-weight: 550;
+  border-radius: inherit;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hb-dock-tab {
+    transition:
+      background-color 160ms var(--ease-ui),
+      box-shadow 180ms var(--ease-ui);
+  }
+}

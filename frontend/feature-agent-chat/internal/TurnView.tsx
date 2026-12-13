@@ -1,4 +1,4 @@
-import { Badge, CopyButton, useT } from '../../design-system/index.js'
+import { Badge, BotIcon, CopyButton, useT } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
 import { MarkdownContent } from './MarkdownContent.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
@@ -116,6 +116,7 @@ export function TurnView({ active, turn, resolveLocalImageUrl }: TurnViewProps) 
         const isStreaming = isTurnRunning && idx === assistantMessages.length - 1
         return (
           <div key={msg.messageId} className="hb-chat__prose">
+            {idx === 0 && <span className="hb-chat__author" aria-hidden="true"><BotIcon size={18} /></span>}
             <MarkdownContent
               content={msg.text}
               streaming={isStreaming}

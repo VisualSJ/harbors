@@ -7,7 +7,7 @@
   padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
     max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   overflow: auto;
-  background: var(--bg-app);
+  background: var(--surface-halo), var(--bg-app);
 }
 
 .hb-pair__panel {
@@ -15,9 +15,9 @@
   margin: auto;
   padding: clamp(16px, 5vw, 28px);
   border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
+  border-radius: var(--window-radius);
   background: var(--bg-panel);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--glass-edge), var(--shadow-md);
   overflow-wrap: anywhere;
   color: var(--text-secondary);
   font-size: 14px;

@@ -4,6 +4,9 @@ import {
   Banner,
   Button,
   EmptyState,
+  FolderIcon,
+  BotIcon,
+  TerminalIcon,
   Panel,
   ServerIcon,
   SidebarIcon,
@@ -42,7 +45,7 @@ export function AppTopbar({
       <div className="hb-topbar__brand" data-sidebar-open={!collapsed}>
         <span className="hb-topbar__identity">
           <span className="hb-topbar__logo">
-            <HarborMark />
+            <HarborMark size={22} />
           </span>
           <span className="hb-topbar__name">Harbors</span>
         </span>
@@ -56,7 +59,7 @@ export function AppTopbar({
           title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
           onClick={onToggleSidebar}
         >
-          <SidebarIcon size={16} aria-hidden />
+          <SidebarIcon size={18} aria-hidden />
           {collapsed && pendingTotal > 0 && (
             <span title={t('history.pendingCount', { count: pendingTotal })}>
               <Badge variant="warning">{pendingTotal}</Badge>
@@ -85,7 +88,7 @@ export function AppTopbar({
                 title={connMeta.label}
               />
             </span>
-            {!isConnected && <span>{connMeta.label}</span>}
+            <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
           </span>
         ) : (
           <Button
@@ -105,7 +108,7 @@ export function AppTopbar({
                 title={connMeta.label}
               />
             </span>
-            {!isConnected && <span>{connMeta.label}</span>}
+            <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
           </Button>
         )}
       </div>
@@ -249,13 +252,13 @@ export function WorkspaceEmptyState({
     return (
       <div className="hb-welcome">
         <EmptyState
-          icon={<HarborMark />}
+          icon={<HarborMark size={48} />}
           title={t('welcome.title')}
           description={t('welcome.desc')}
           actions={
             <div className="hb-welcome__actions">
               <Button size="md" variant="primary" disabled={!connected} onClick={onOpenProject}>
-                {t('welcome.openProject')}
+                <FolderIcon size={18} aria-hidden /> {t('welcome.openProject')}
               </Button>
               <Button
                 size="md"
@@ -263,7 +266,7 @@ export function WorkspaceEmptyState({
                 disabled={!hasConnectionKey || !supportsStructured}
                 onClick={onCreateBot}
               >
-                {t('welcome.createBot')}
+                <BotIcon size={18} aria-hidden /> {t('welcome.createBot')}
               </Button>
             </div>
           }
@@ -279,7 +282,7 @@ export function WorkspaceEmptyState({
     >
       <div className="hb-welcome">
         <EmptyState
-          icon={<HarborMark />}
+          icon={<HarborMark size={48} />}
           title={t('projectEmpty.noSessionTitle')}
           description={t('projectEmpty.noSessionDesc', {
             name: activeWorkspace?.name ?? ''
@@ -292,7 +295,7 @@ export function WorkspaceEmptyState({
                 disabled={!activeWorkspace || !hasConnectionKey || !supportsStructured}
                 onClick={onAddAgent}
               >
-                {t('sidebar.addAgent')}
+                <BotIcon size={18} aria-hidden /> {t('sidebar.addAgent')}
               </Button>
               <Button
                 size="sm"
@@ -300,7 +303,7 @@ export function WorkspaceEmptyState({
                 disabled={!activeWorkspace || !hasConnectionKey || !supportsPty}
                 onClick={onAddTerminal}
               >
-                {t('sidebar.addTerm')}
+                <TerminalIcon size={18} aria-hidden /> {t('sidebar.addTerm')}
               </Button>
             </div>
           }

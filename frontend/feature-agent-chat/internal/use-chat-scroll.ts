@@ -28,7 +28,7 @@ export function useChatScroll(visible: boolean, lastSeq: number | undefined) {
     if (!el) return
     isPinnedRef.current = true
     setShowJumpButton(false)
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
   }, [])
 
   const pinToBottom = useCallback(() => {

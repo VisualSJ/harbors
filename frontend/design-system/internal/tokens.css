@@ -2,36 +2,36 @@
 [data-theme='dark'] {
   color-scheme: dark;
 
-  /* Surface elevation ladder (Harbor Dark) */
-  --bg-app: #0c1017;
-  --bg-sidebar: #111620;
-  --bg-panel: #151b26;
-  --bg-subtle: #121822;
-  --bg-elevated: #1c2433;
-  --bg-hover: #232d40;
-  --bg-active: #29364d;
-  --bg-input: #0a0e14;
+  /* Graphite */
+  --bg-app: #19191c;
+  --bg-sidebar: #232326;
+  --bg-panel: #202023;
+  --bg-subtle: #262629;
+  --bg-elevated: #343438;
+  --bg-hover: #3a3a3f;
+  --bg-active: #424249;
+  --bg-input: #19191c;
   --backdrop-scrim: rgba(6, 9, 14, 0.74);
 
   /* Hairline borders & focus */
-  --border-subtle: #1f2838;
-  --border-default: #2a364b;
-  --border-strong: #384761;
-  --border-focus: #58a6ff;
-  --focus-ring: 0 0 0 2px rgba(88, 166, 255, 0.32);
+  --border-subtle: #343438;
+  --border-default: #414147;
+  --border-strong: #56565e;
+  --border-focus: #75b8ff;
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--border-focus) 42%, transparent);
 
   /* Typography colors */
-  --text-primary: #e6edf6;
-  --text-secondary: #99a7bd;
-  --text-muted: #6c7b93;
-  --text-on-accent: #f8fbff;
+  --text-primary: #f7f7fa;
+  --text-secondary: #c3c3ca;
+  --text-muted: #a8a8b2;
+  --text-on-accent: #ffffff;
 
   /* Brand & primary accent */
-  --accent: #2c7be5;
-  --accent-hover: #3b89f0;
-  --accent-fg: #78b4ff;
-  --accent-soft: rgba(76, 141, 246, 0.14);
-  --accent-border: rgba(76, 141, 246, 0.34);
+  --accent: #0067dc;
+  --accent-hover: #005ec9;
+  --accent-fg: #89c2ff;
+  --accent-soft: color-mix(in srgb, var(--accent-fg) 14%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
   --logo-gradient: linear-gradient(135deg, #38bdf8 0%, #2c7be5 100%);
   --logo-fg: #09131d;
 
@@ -83,79 +83,79 @@
 
   /* Radii & typography scale */
   --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-sm: 9px;
+  --radius-md: 13px;
+  --radius-lg: 19px;
   --radius-pill: 999px;
 
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', 'Berkeley Mono', Menlo, Monaco, Consolas, monospace;
   --ease-ui: cubic-bezier(0.2, 0, 0, 1);
 
   /* Orca-aligned Agent Chat layout & typography scale */
   --chat-content-max-width: 760px;
-  --chat-text-sm: 13px;
+  --chat-text-sm: 15px;
   --chat-text-xs: 12px;
   --chat-text-2xs: 11px;
   --chat-text-3xs: 10px;
   --chat-text-code: 12px;
 
   /* Orca-aligned Agent Chat color tokens (Harbor Dark) */
-  --chat-canvas: #151b26;
-  --chat-fg: #dce4f0;
-  --chat-fg-strong: #eef3fa;
-  --chat-fg-faint: #8a99b1;
-  --chat-user-surface: #1d2637;
-  --chat-user-border: #2c3952;
+  --chat-canvas: var(--bg-panel);
+  --chat-fg: var(--text-primary);
+  --chat-fg-strong: var(--text-primary);
+  --chat-fg-faint: var(--text-muted);
+  --chat-user-surface: #253f63;
+  --chat-user-border: #345379;
   --chat-inline-code-surface: rgba(148, 163, 184, 0.14);
-  --chat-inline-code-fg: #e2e8f0;
-  --chat-code-surface: #0e131b;
-  --chat-code-border: #232d40;
-  --chat-code-header: #131a26;
+  --chat-inline-code-fg: var(--text-primary);
+  --chat-code-surface: #18181a;
+  --chat-code-border: var(--border-subtle);
+  --chat-code-header: #29292c;
   --chat-row-hover: rgba(153, 167, 189, 0.08);
   --chat-focus-ring: inset 0 0 0 1.5px rgba(88, 166, 255, 0.55);
-  --chat-approval-surface: #1c2029;
+  --chat-approval-surface: #302a21;
   --chat-approval-border: rgba(245, 158, 11, 0.42);
-  --chat-composer-surface: #1a2130;
-  --chat-composer-border: #2c384e;
+  --chat-composer-surface: #303035;
+  --chat-composer-border: var(--border-default);
   --chat-composer-shadow: 0 10px 28px rgba(4, 7, 12, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --chat-jump-bg: rgba(28, 36, 51, 0.84);
+  --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(153, 167, 189, 0.24);
 }
 
 [data-theme='warm'] {
   color-scheme: light;
 
-  /* Surface elevation ladder (Harbor Warm / archival paper & linen) */
-  --bg-app: #f8f5ec;
-  --bg-sidebar: #f1ede1;
-  --bg-panel: #fbf8f1;
-  --bg-subtle: #f3efe4;
-  --bg-elevated: #f4efe2;
-  --bg-hover: #ebe5d6;
-  --bg-active: #e2dac7;
-  --bg-input: #fdfbf5;
+  /* Pearl */
+  --bg-app: #eceef2;
+  --bg-sidebar: #e4e6ec;
+  --bg-panel: #ffffff;
+  --bg-subtle: #f4f5f8;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e6e8ef;
+  --bg-active: #dadfe9;
+  --bg-input: #f4f5f8;
   --backdrop-scrim: rgba(31, 27, 22, 0.42);
 
-  /* Warm stone hairline borders & focus */
-  --border-subtle: #e4ddcd;
-  --border-default: #d6cebc;
-  --border-strong: #c4baa5;
-  --border-focus: #1f6f6d;
-  --focus-ring: 0 0 0 2px rgba(31, 111, 109, 0.24);
+  /* Hairline borders & focus */
+  --border-subtle: #e7e8ee;
+  --border-default: #d8dae3;
+  --border-strong: #b7bac6;
+  --border-focus: #0067d5;
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--border-focus) 42%, transparent);
 
-  /* Warm ink typography */
-  --text-primary: #1f1b16;
-  --text-secondary: #574f45;
-  --text-muted: #7c7264;
-  --text-on-accent: #fdfbf5;
+  /* Typography */
+  --text-primary: #19191d;
+  --text-secondary: #494950;
+  --text-muted: #60616a;
+  --text-on-accent: #ffffff;
 
-  /* Deep Harbor Teal primary accent */
-  --accent: #1f6f6d;
-  --accent-hover: #185c5a;
-  --accent-fg: #175957;
-  --accent-soft: rgba(31, 111, 109, 0.11);
-  --accent-border: rgba(31, 111, 109, 0.28);
+  /* Primary accent */
+  --accent: #0067dc;
+  --accent-hover: #005ec9;
+  --accent-fg: #005cbf;
+  --accent-soft: color-mix(in srgb, var(--accent-fg) 14%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent-fg) 34%, transparent);
   --logo-gradient: linear-gradient(135deg, #27857d 0%, #175957 100%);
   --logo-fg: #fdfbf5;
 
@@ -205,26 +205,26 @@
   --scrollbar-thumb: rgba(87, 79, 69, 0.2);
   --scrollbar-thumb-hover: rgba(87, 79, 69, 0.36);
 
-  /* Orca-aligned Agent Chat color tokens (Harbor Warm) */
-  --chat-canvas: #fbf8f1;
-  --chat-fg: #26211b;
-  --chat-fg-strong: #171410;
-  --chat-fg-faint: #6b6256;
-  --chat-user-surface: #f1ece0;
-  --chat-user-border: #ded6c3;
+  /* Pearl chat surfaces */
+  --chat-canvas: var(--bg-panel);
+  --chat-fg: var(--text-primary);
+  --chat-fg-strong: var(--text-primary);
+  --chat-fg-faint: var(--text-muted);
+  --chat-user-surface: #e2efff;
+  --chat-user-border: #d6e6fb;
   --chat-inline-code-surface: rgba(87, 79, 69, 0.1);
-  --chat-inline-code-fg: #2c251d;
-  --chat-code-surface: #f4f0e5;
-  --chat-code-border: #dfd8c7;
-  --chat-code-header: #ece6d8;
+  --chat-inline-code-fg: var(--text-primary);
+  --chat-code-surface: #f5f6f9;
+  --chat-code-border: var(--border-subtle);
+  --chat-code-header: #e9ebf0;
   --chat-row-hover: rgba(87, 79, 69, 0.07);
-  --chat-focus-ring: inset 0 0 0 1.5px rgba(31, 111, 109, 0.5);
-  --chat-approval-surface: #fbf5e6;
+  --chat-focus-ring: inset 0 0 0 1.5px rgba(0, 103, 220, 0.5);
+  --chat-approval-surface: #fffaed;
   --chat-approval-border: rgba(184, 107, 9, 0.38);
-  --chat-composer-surface: #fdfbf5;
-  --chat-composer-border: #d8d0be;
+  --chat-composer-surface: #f8f9fb;
+  --chat-composer-border: var(--border-default);
   --chat-composer-shadow: 0 8px 24px rgba(31, 27, 22, 0.08), 0 1px 2px rgba(31, 27, 22, 0.05);
-  --chat-jump-bg: rgba(253, 251, 245, 0.88);
+  --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(87, 79, 69, 0.22);
 }
 
@@ -283,7 +283,7 @@ body,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-pill);
   border: 1px solid transparent;
   font-family: inherit;
   font-weight: 500;
@@ -689,7 +689,7 @@ body,
   :root,
   [data-theme='dark'],
   [data-theme='warm'] {
-    --chat-text-sm: 12.5px;
+    --chat-text-sm: 14px;
     --chat-text-xs: 11.5px;
     --chat-text-2xs: 10.5px;
     --chat-text-code: 11.5px;
@@ -711,35 +711,35 @@ body,
   }
 }
 
-/* Neutral materials for the task window and its navigation control. */
+/* Shared graphite and pearl material palette. The stored warm theme key stays compatible. */
 :root, [data-theme='dark'] {
-  --task-canvas: #1c1c1f;
-  --task-paper: #2c2c2f;
-  --task-ink: #fcfcff;
-  --task-muted: #c3c3ca;
-  --task-lens: #51545b;
-  --task-blue: #78baff;
-  --task-purple: #c9afff;
-  --task-green: #60e297;
-  --task-orange: #ffbf63;
-  --task-red: #ff908a;
-  --task-glint: #fff;
-  --task-depth: #000;
-  --task-action: #0067dc;
-  --task-sky: #326697;
-  --task-iris: #725790;
+  --material-canvas: #1c1c1f;
+  --material-paper: #2c2c2f;
+  --material-ink: #fcfcff;
+  --material-muted: #c3c3ca;
+  --material-lens: #51545b;
+  --material-blue: #78baff;
+  --material-purple: #c9afff;
+  --material-green: #60e297;
+  --material-orange: #ffbf63;
+  --material-red: #ff908a;
+  --material-glint: #fff;
+  --material-depth: #000;
+  --material-action: #0067dc;
+  --material-sky: #326697;
+  --material-iris: #725790;
 }
 [data-theme='warm'] {
-  --task-canvas: #eceef2;
-  --task-paper: #fff;
-  --task-ink: #19191d;
-  --task-muted: #55565e;
-  --task-lens: #fff;
-  --task-blue: #005ec4;
-  --task-purple: #7341be;
-  --task-green: #107744;
-  --task-orange: #994900;
-  --task-red: #be2c29;
-  --task-sky: #9dceff;
-  --task-iris: #cbb8fa;
+  --material-canvas: #eceef2;
+  --material-paper: #fff;
+  --material-ink: #19191d;
+  --material-muted: #55565e;
+  --material-lens: #fff;
+  --material-blue: #005ec4;
+  --material-purple: #7341be;
+  --material-green: #107744;
+  --material-orange: #994900;
+  --material-red: #be2c29;
+  --material-sky: #9dceff;
+  --material-iris: #cbb8fa;
 }

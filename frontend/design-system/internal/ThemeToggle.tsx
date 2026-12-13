@@ -64,8 +64,9 @@ export function ThemeToggle({ value, onChange, className = '' }: ThemeToggleProp
         onClick={() => handleSelect('dark')}
         title={t('theme.darkTitle')}
       >
+        <span aria-hidden="true" className="hb-theme-preview" data-theme="dark" />
         <MoonIcon />
-        <span>{t('theme.dark')}</span>
+        <span>{t('theme.graphite')}</span>
       </button>
       <button
         type="button"
@@ -75,8 +76,9 @@ export function ThemeToggle({ value, onChange, className = '' }: ThemeToggleProp
         onClick={() => handleSelect('warm')}
         title={t('theme.warmTitle')}
       >
+        <span aria-hidden="true" className="hb-theme-preview" data-theme="warm" />
         <SunIcon />
-        <span>{t('theme.warm')}</span>
+        <span>{t('theme.pearl')}</span>
       </button>
     </div>
   )

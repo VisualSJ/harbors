@@ -68,25 +68,17 @@
 }
 .task-entry,
 .hb-modal.hb-tasks {
-  --text-primary: var(--task-ink);
-  --text-secondary: var(--task-muted);
-  --bg-input: color-mix(in srgb, var(--task-paper), var(--task-ink) 6%);
+  --text-primary: var(--material-ink);
+  --text-secondary: var(--material-muted);
+  --bg-input: color-mix(in srgb, var(--material-paper), var(--material-ink) 6%);
   --bg-elevated: var(--bg-input);
-  --bg-hover: color-mix(in srgb, var(--task-paper), var(--task-ink) 11%);
-  --border-default: color-mix(in srgb, var(--task-ink) 12%, transparent);
-  --rim:
-    inset 0 1px 1px color-mix(in srgb, var(--task-glint) 41%, transparent),
-    inset 0 -1px 1px color-mix(in srgb, var(--task-glint) 13%, transparent);
-  --lift: 0 4px 12px color-mix(in srgb, var(--task-depth) 12%, transparent);
-  --polish: linear-gradient(
-    155deg,
-    color-mix(in srgb, var(--task-glint) 19%, transparent),
-    transparent 42%,
-    transparent 72%,
-    color-mix(in srgb, var(--task-glint) 8%, transparent)
-  );
+  --bg-hover: color-mix(in srgb, var(--material-paper), var(--material-ink) 11%);
+  --border-default: color-mix(in srgb, var(--material-ink) 12%, transparent);
+  --rim: var(--glass-edge);
+  --lift: var(--glass-lift);
+  --polish: var(--glass-sheen);
   font-family: -apple-system, BlinkMacSystemFont, var(--font-sans);
-  color: var(--task-ink);
+  color: var(--material-ink);
   font-variant-numeric: tabular-nums;
 }
 .task-entry,
@@ -114,12 +106,11 @@
   border-radius: 24px;
   background:
     var(--polish),
-    linear-gradient(
-      110deg,
-      color-mix(in srgb, var(--task-sky), var(--task-paper) 44%),
-      var(--task-paper) 52%,
-      color-mix(in srgb, var(--task-iris) 30%, var(--task-paper))
-    );
+    linear-gradient(110deg, color-mix(in srgb, var(--material-sky) 38%, transparent),
+      transparent 52%,color-mix(in srgb, var(--material-iris) 24%, transparent)),
+    var(--overlay-fill);
+  backdrop-filter: var(--overlay-filter);
+  -webkit-backdrop-filter: var(--overlay-filter);
   box-shadow: var(--rim), var(--lift);
   transition:
     transform 200ms,
@@ -144,8 +135,8 @@
   border-radius: 50%;
   background:
     var(--polish),
-    linear-gradient(135deg, var(--task-sky), var(--task-action) 65%, var(--task-iris));
-  color: var(--task-glint);
+    linear-gradient(135deg, var(--material-sky), var(--material-action) 65%, var(--material-iris));
+  color: var(--material-glint);
   box-shadow: var(--rim), var(--lift);
 }
 .hb-modal.hb-tasks {
@@ -154,11 +145,11 @@
   background:
     radial-gradient(
       ellipse 32% 33% at 45% -17%,
-      color-mix(in srgb, var(--task-glint) 50%, transparent),
+      color-mix(in srgb, var(--material-glint) 50%, transparent),
       transparent
     ),
-    radial-gradient(ellipse 65% 45% at 8% -14%, var(--task-sky), transparent),
-    radial-gradient(ellipse 54% 42% at 86% -18%, var(--task-iris), transparent), var(--task-canvas);
+    radial-gradient(ellipse 65% 45% at 8% -14%, var(--material-sky), transparent),
+    radial-gradient(ellipse 54% 42% at 86% -18%, var(--material-iris), transparent), var(--material-canvas);
   box-shadow: var(--rim), var(--shadow-modal);
 }
 .hb-tasks .hb-modal__header {
@@ -187,22 +178,22 @@
   border-color: transparent;
 }
 .hb-tasks .hb-btn--primary {
-  background: var(--task-action);
-  color: var(--task-glint);
+  background: var(--material-action);
+  color: var(--material-glint);
   box-shadow: var(--rim), var(--lift);
 }
 .hb-tasks .hb-btn--primary:hover:not(:disabled) {
-  background: var(--task-action);
+  background: var(--material-action);
   filter: brightness(0.92);
 }
 .hb-tasks .hb-modal__header .hb-btn,
 .task-actions .hb-btn--ghost,
 .task-shortcuts,
 .task-search {
-  background: var(--polish), var(--task-paper);
+  background: var(--polish), var(--material-paper);
   box-shadow: var(--rim), var(--lift);
   border-radius: 40px;
-  color: var(--task-ink);
+  color: var(--material-ink);
 }
 .hb-tasks .hb-modal__header .hb-btn,
 .task-actions .hb-btn--ghost {
@@ -222,7 +213,7 @@
 .task-tools {
   justify-content: space-between;
   position: sticky;
-  top: 0;
+  top: 8px;
   z-index: 1;
   padding-block: 4px;
 }
@@ -235,7 +226,7 @@
   gap: 0;
   max-width: 294px;
   padding-left: 14px;
-  color: var(--task-ink);
+  color: var(--material-ink);
 }
 .task-search svg {
   flex: none;
@@ -248,7 +239,7 @@
   height: 40px;
 }
 .task-search input::placeholder {
-  color: var(--task-muted);
+  color: var(--material-ink);
 }
 .task-actions {
   justify-content: flex-end;
@@ -258,8 +249,8 @@
   min-height: 38px;
 }
 .task-actions .hb-btn[data-active='true'] {
-  color: var(--task-blue);
-  background: var(--task-paper);
+  color: var(--material-blue);
+  background: var(--material-paper);
 }
 .task-filter-dot {
   position: absolute;
@@ -288,7 +279,7 @@
   cursor: pointer;
   background: none;
   border: none;
-  color: var(--task-ink);
+  color: var(--material-ink);
   font: inherit;
   font-weight: 550;
   border-radius: 24px;
@@ -305,7 +296,7 @@
   bottom: 4px;
   width: calc(25% - 2px);
   border-radius: inherit;
-  background: var(--polish), var(--task-lens);
+  background: var(--polish), var(--material-lens);
   pointer-events: none;
   box-shadow: var(--rim), var(--lift);
   transition:
@@ -324,15 +315,13 @@
 .task-shortcuts[data-selected='-1'] .task-lens {
   opacity: 0;
 }
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .hb-tasks .hb-modal__header .hb-btn,
-  .task-actions .hb-btn--ghost,
-  .task-shortcuts,
-  .task-search {
-    background: var(--polish), color-mix(in srgb, var(--task-paper) 68%, transparent);
-    backdrop-filter: blur(24px) saturate(165%);
-    -webkit-backdrop-filter: blur(24px) saturate(165%);
-  }
+.hb-tasks .hb-modal__header .hb-btn,
+.task-actions .hb-btn--ghost,
+.task-shortcuts,
+.task-search {
+  background: var(--polish), var(--overlay-fill);
+  backdrop-filter: var(--overlay-filter);
+  -webkit-backdrop-filter: var(--overlay-filter);
 }
 .task-board {
   display: grid;
@@ -350,22 +339,22 @@
 .task-empty {
   padding: 22px 26px;
   border-radius: 24px;
-  background: var(--task-paper);
-  box-shadow: 0 4px 20px color-mix(in srgb, var(--task-depth) 6%, transparent);
+  background: var(--material-paper);
+  box-shadow: 0 4px 20px color-mix(in srgb, var(--material-depth) 6%, transparent);
 }
 .task-board section {
-  --lane: var(--task-blue);
+  --lane: var(--material-blue);
 
   padding-block: 18px 8px;
 }
 .task-board [data-lane='running'] {
-  --lane: var(--task-purple);
+  --lane: var(--material-purple);
 }
 .task-board [data-lane='waiting'] {
-  --lane: var(--task-orange);
+  --lane: var(--material-orange);
 }
 .task-board [data-lane='done'] {
-  --lane: var(--task-green);
+  --lane: var(--material-green);
 }
 .task-board h3 {
   font-size: 18px;
@@ -374,7 +363,7 @@
 }
 .task-board h3 span {
   color: var(--lane);
-  background: color-mix(in srgb, var(--lane) 15%, transparent);
+  background: color-mix(in srgb, var(--lane) 20%, transparent);
   box-shadow: none;
 }
 .task-board h3 b {
@@ -391,7 +380,7 @@
   background: none;
   text-align: left;
   padding: 14px 0;
-  color: var(--task-ink);
+  color: var(--material-ink);
   font: inherit;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -400,7 +389,7 @@
   border-top: 1px solid var(--border-default);
 }
 .task-card > svg {
-  color: var(--task-muted);
+  color: var(--material-muted);
   flex: none;
 }
 .task-copy {
@@ -415,24 +404,24 @@
   font-weight: 550;
 }
 .task-card:hover .task-copy b {
-  color: var(--task-blue);
+  color: var(--material-blue);
 }
 .task-progress {
   font-size: 12px;
-  color: var(--task-muted);
+  color: var(--material-muted);
 }
 .task-progress progress {
   min-width: 0;
   max-width: 100px;
   height: 6px;
   flex: 1;
-  accent-color: var(--task-blue);
+  accent-color: var(--material-blue);
 }
 .task-status {
   display: inline-flex;
   gap: 5px;
   font-size: 12px;
-  color: var(--task-muted);
+  color: var(--material-muted);
   font-weight: 550;
   border-radius: 20px;
   padding: 5px 9px;
@@ -446,20 +435,20 @@
   background: currentColor;
 }
 .task-status[data-status='running'] {
-  color: var(--task-purple);
+  color: var(--material-purple);
 }
 .task-status[data-status='queued'] {
-  color: var(--task-blue);
+  color: var(--material-blue);
 }
 .task-status[data-status='done'] {
-  color: var(--task-green);
+  color: var(--material-green);
 }
 .task-status:is([data-status='waiting'], [data-status='review']) {
-  color: var(--task-orange);
+  color: var(--material-orange);
 }
 .task-status[data-status='failed'],
 .hb-tasks [role='alert'] {
-  color: var(--task-red);
+  color: var(--material-red);
   overflow-wrap: anywhere;
 }
 .task-empty {
@@ -468,11 +457,11 @@
   gap: 14px;
   padding: 60px 16px;
   text-align: center;
-  color: var(--task-muted);
+  color: var(--material-muted);
 }
 .task-empty strong {
   font-size: 18px;
-  color: var(--task-ink);
+  color: var(--material-ink);
 }
 .hb-tasks article,
 .task-grid {
@@ -508,7 +497,7 @@
 }
 .task-entry:focus-visible,
 .hb-tasks :is(button, input, textarea, summary):focus-visible {
-  outline: 3px solid var(--task-blue);
+  outline: 3px solid var(--material-blue);
   outline-offset: 2px;
 }
 .hb-modal.task-inspector {
@@ -518,29 +507,19 @@
   scroll-padding-top: 8px;
 }
 .task-inspector .task-back .hb-btn {
-  background: var(--task-paper);
-  color: var(--task-ink);
+  background: var(--material-paper);
+  color: var(--material-ink);
   padding-inline: 16px;
 }
 .hb-tasks textarea::placeholder {
-  color: var(--task-muted);
+  color: var(--material-muted);
 }
 .task-shortcuts button:hover {
-  background: color-mix(in srgb, var(--task-ink) 7%, transparent);
+  background: color-mix(in srgb, var(--material-ink) 7%, transparent);
 }
 .hb-tasks .hb-modal__header .hb-btn:hover,
 .task-actions .hb-btn--ghost:hover {
   background-color: var(--bg-hover);
-}
-@media (prefers-reduced-transparency: reduce) {
-  .hb-tasks .hb-modal__header .hb-btn,
-  .task-actions .hb-btn--ghost,
-  .task-shortcuts,
-  .task-search {
-    background: var(--task-paper);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
 }
 @media (max-width: 960px) {
   .task-tools {

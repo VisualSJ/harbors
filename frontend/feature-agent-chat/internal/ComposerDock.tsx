@@ -357,6 +357,7 @@ export function ComposerDock({
             {canInterrupt && !canSend ? (
               <button
                 type="button"
+                aria-label={t('chat.stop')}
                 className="hb-chat__primary-btn hb-chat__primary-btn--stop"
                 disabled={busy}
                 onClick={onStop}
@@ -367,6 +368,7 @@ export function ComposerDock({
             ) : (
               <button
                 type="button"
+                aria-label={t('chat.send')}
                 className="hb-chat__primary-btn hb-chat__primary-btn--send"
                 disabled={busy || !canSend || !draft.trim()}
                 onClick={() => onSubmit(draft)}

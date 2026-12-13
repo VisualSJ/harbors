@@ -1,5 +1,6 @@
 import './internal/tokens.css'
 import './internal/primitives.css'
+import './internal/materials.css'
 
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './internal/Button.js'
 export { Badge, type BadgeProps, type BadgeVariant } from './internal/Badge.js'

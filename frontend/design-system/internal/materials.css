@@ -1,0 +1,243 @@
+/* One optical treatment for floating controls. Default to solid surfaces. */
+:root,
+[data-theme] {
+  --glass-edge:
+    inset 0 1px 1px color-mix(in srgb, var(--material-glint) 36%, transparent),
+    inset 0 -1px 1px color-mix(in srgb, var(--material-glint) 10%, transparent);
+  --glass-lift: 0 5px 18px color-mix(in srgb, var(--material-depth) 10%, transparent);
+  --glass-sheen: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--material-glint) 13%, transparent),
+    transparent 38%,
+    transparent 78%,
+    color-mix(in srgb, var(--material-glint) 6%, transparent)
+  );
+  --glass-fill: var(--bg-elevated);
+  --glass-filter: none;
+  --overlay-fill: var(--bg-elevated);
+  --overlay-filter: none;
+  --glass-shadow: var(--glass-edge), var(--glass-lift);
+  --surface-halo:
+    radial-gradient(
+      ellipse 55% 82% at 0% -10%,
+      color-mix(in srgb, var(--material-sky) 64%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 55% 65% at 90% -22%,
+      color-mix(in srgb, var(--material-iris) 68%, transparent),
+      transparent
+    ),
+    radial-gradient(
+      ellipse 64% 55% at 0% 118%,
+      color-mix(in srgb, var(--material-iris) 46%, transparent),
+      transparent
+    );
+  --brand-glaze:
+    var(--glass-sheen),
+    linear-gradient(140deg, var(--material-sky), var(--accent) 62%, var(--material-iris));
+  --window-radius: 24px;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root,
+  [data-theme] {
+    --glass-fill: color-mix(in srgb, var(--bg-elevated) 76%, transparent);
+    --glass-filter: blur(15px) saturate(150%);
+    --overlay-fill: color-mix(in srgb, var(--bg-panel) 42%, transparent);
+    --overlay-filter: blur(5px) saturate(190%);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  :root,
+  [data-theme] {
+    --glass-fill: var(--bg-elevated);
+    --glass-filter: none;
+    --overlay-fill: var(--bg-elevated);
+    --overlay-filter: none;
+    --glass-sheen: none;
+    --surface-halo: none;
+    --text-muted: var(--text-primary);
+    --text-secondary: var(--text-primary);
+  }
+  .hb-modal-backdrop {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+.hb-btn--primary {
+  box-shadow: var(--glass-edge), var(--shadow-sm);
+}
+.hb-btn--secondary {
+  border-color: transparent;
+  box-shadow: var(--glass-edge), var(--shadow-sm);
+}
+.hb-modal:not(.hb-tasks, .hb-modal--security) {
+  background: var(--bg-panel);
+  border: 0;
+  border-radius: var(--window-radius);
+  box-shadow: var(--glass-edge), var(--shadow-modal);
+}
+.hb-modal:not(.hb-tasks, .hb-modal--security) .hb-modal__header {
+  background: var(--surface-halo), var(--bg-subtle);
+  padding: 18px 22px;
+  border-bottom: 0;
+}
+.hb-modal:not(.hb-tasks) .hb-modal__title {
+  font-size: 18px;
+  letter-spacing: -0.03em;
+}
+.hb-modal:not(.hb-tasks) .hb-modal__header .hb-btn {
+  background: var(--glass-sheen), var(--glass-fill);
+  box-shadow: var(--glass-shadow);
+  color: var(--text-primary);
+  min-height: 32px;
+  padding-inline: 14px;
+}
+.hb-modal:not(.hb-modal--security) .hb-modal__footer {
+  background: var(--bg-subtle);
+  border: 0;
+}
+.hb-modal :is(.hb-input, .hb-radix-select__trigger--default) {
+  min-height: 36px;
+}
+.hb-menu__content,
+.hb-popover__content,
+.hb-radix-select__content {
+  background: var(--glass-sheen), var(--overlay-fill);
+  backdrop-filter: var(--overlay-filter);
+  -webkit-backdrop-filter: var(--overlay-filter);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--glass-edge), var(--shadow-md);
+}
+.hb-menu__item,
+.hb-radix-select__item {
+  border-radius: var(--radius-md);
+  min-height: 34px;
+}
+.hb-theme-toggle,
+.hb-segmented {
+  border-radius: var(--radius-pill);
+  padding: 4px;
+  background: var(--bg-subtle);
+}
+.hb-theme-toggle__btn,
+.hb-segmented__option {
+  border-radius: var(--radius-pill);
+  min-height: 30px;
+  padding-inline: 14px;
+  font-size: 13px;
+}
+.hb-theme-toggle__btn--active,
+.hb-segmented__option--active {
+  background: var(--bg-elevated);
+  box-shadow: var(--glass-shadow);
+}
+.hb-theme-preview {
+  display: none;
+}
+.hb-theme-samples {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(100%, 390px);
+  gap: 14px;
+  background: none;
+  padding: 0;
+  border: 0;
+}
+.hb-theme-samples .hb-theme-toggle__btn {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 7px 12px;
+  height: auto;
+  border-radius: 18px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 2px solid transparent;
+}
+.hb-theme-samples [aria-checked='true'] {
+  border-color: var(--border-focus);
+}
+.hb-theme-samples .hb-theme-preview {
+  display: flex;
+  gap: 6%;
+  padding: 9%;
+  flex-basis: 100%;
+  aspect-ratio: 1.75;
+  background: var(--surface-halo), var(--bg-app);
+  border-radius: 11px;
+  box-shadow: var(--glass-edge);
+}
+.hb-theme-preview::before,
+.hb-theme-preview::after {
+  content: '';
+  border-radius: 6px;
+  box-shadow: var(--glass-edge);
+}
+.hb-theme-preview::before {
+  width: 28%;
+  background: var(--glass-fill);
+}
+.hb-theme-preview::after {
+  flex: 1;
+  background:
+    linear-gradient(var(--accent), var(--accent)) 85% 26%/45% 17% no-repeat,
+    linear-gradient(var(--border-default), var(--border-default)) 16% 65%/62% 8% no-repeat,
+    var(--bg-panel);
+}
+:is(button, a, summary, [role='menuitem'], [role='tab']):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+@media (max-width: 720px) {
+  .hb-modal:not(.hb-tasks, .hb-modal--security) .hb-modal__header {
+    padding: 10px 14px;
+  }
+  .hb-menu__item,
+  .hb-radix-select__item {
+    min-height: 42px;
+  }
+  .hb-modal.hb-prefs:not(.hb-tasks) {
+    border-radius: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hb-shell *,
+  .hb-modal *,
+  .hb-menu__content,
+  .hb-popover__content,
+  .hb-radix-select__content {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+.hb-menu__content {
+  min-width: min(250px, calc(100vw - 24px));
+  padding: 6px;
+}
+.hb-menu__item {
+  align-items: center;
+  min-height: 40px;
+  padding-inline: 14px;
+  font-weight: 500;
+}
+.hb-menu__item:not(.hb-menu__item--danger) .hb-menu__item-label {
+  color: var(--text-primary);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .hb-modal,
+  .hb-sidebar,
+  .hb-menu__content,
+  .hb-radix-select__content,
+  .hb-popover__content,
+  .hb-chat__composer-card,
+  .hb-sidebar__row--active,
+  .hb-dock-tab[data-active='true'],
+  .task-shortcuts [aria-pressed='true'] {
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
+  }
+}

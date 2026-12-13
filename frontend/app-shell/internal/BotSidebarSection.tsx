@@ -106,7 +106,10 @@ export function BotSidebarSection({
                   onClick={() => onSelectBot(bot.botId)}
                 >
                   <div className="hb-sidebar__item-main">
-                    <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusTitle} />
+                    <span className="hb-bot-avatar">
+                      <span aria-hidden="true">{Array.from(bot.name.trim())[0]?.toUpperCase()}</span>
+                      <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusTitle} />
+                    </span>
                     <div className="hb-sidebar__item-text" title={bot.purpose}>
                       <span className="hb-sidebar__item-title">{bot.name}</span>
                       <span className="hb-sidebar__item-sub">
