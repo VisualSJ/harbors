@@ -131,7 +131,7 @@
   scroll-padding-top: 64px;
 }
 .task-overview .hb-modal__body {
-  min-height: min(320px, 50dvh);
+  min-height: min(230px, 44dvh);
 }
 .task-search,
 .task-shortcuts {
@@ -530,10 +530,13 @@
   padding: 6px;
   field-sizing: content;
   max-height: 180px;
-  resize: vertical;
+  resize: none;
   border: none;
   background: transparent;
   outline: none;
+}
+.task-comment:has(textarea:placeholder-shown):not(:focus-within) .hb-btn--secondary {
+  display: none;
 }
 .task-comment:focus-within {
   border-color: var(--accent-fg);
@@ -566,6 +569,10 @@
 .task-deps input {
   accent-color: var(--accent-fg);
 }
+/* Let the second backdrop cover the underlying task, below the schedule dialog. */
+.hb-modal-backdrop:has(+ .hb-modal-positioner > .task-schedule) {
+  z-index: 41;
+}
 .task-schedule .hb-modal__body {
   gap: 18px;
 }
@@ -586,6 +593,7 @@
   }
 }
 @media (max-width: 740px) {
+  .hb-modal-positioner:has(> .hb-tasks:not(.task-schedule)),
   .hb-modal.hb-tasks:not(.task-schedule) {
     width: calc(100vw - 24px);
   }
@@ -646,14 +654,11 @@
 @media (max-width: 520px) {
   .task-board[data-list='true'] .task-card {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
   }
   .task-board[data-list='true'] .task-copy {
     grid-column: 1/-1;
     grid-row: 1;
-  }
-  .task-board[data-list='true'] .task-number {
-    display: none;
   }
   .task-search {
     padding-left: 6px;
