@@ -18,6 +18,8 @@ class PanelBoundary extends Component<{
 }
 
 interface Context {
+  readonly hidden?: boolean
+  readonly onOpenView?: () => void
   readonly tabActions?: (resource: Resource) => ReactNode
   readonly tabTrailing?: (resource: Resource) => ReactNode
   readonly tabMenuItems?: (resource: Resource) => readonly DropdownMenuItemSpec[]
@@ -84,7 +86,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           const label = t(menu.label)
           const open = (resource: Resource) => {
             setViewsOpen(false)
-            host.execute(owner, def.commandId, resource)
+            if (host.execute(owner, def.commandId, resource)) context.onOpenView?.()
           }
           const target = candidates[0]
           return def.kind === 'workspace' || def.kind === 'workbench' ? (
@@ -125,7 +127,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
   }))
   const panel = layout.root && (
     <LayoutSurface
-      layout={layout}
+      layout={context.hidden ? { ...layout, focused: null } : layout}
       onChange={host.change}
       onClose={host.close}
       scope={id => views.get(id)?.resource?.tabScope}
@@ -199,7 +201,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     requestSettings: host.requestSettings,
     activePlugins: owners.map(owner => owner.plugin),
     settings: owners.flatMap(owner => owner.plugin.settings ?? []),
-    focusedSessionId: views.get(layout.focused ?? '')?.resource?.sessionId,
+    focusedSessionId: context.hidden ? undefined : views.get(layout.focused ?? '')?.resource?.sessionId,
     openSession: host.openSession,
     supports: (kind: Resource['kind']) => owners.some(o => o.plugin.panels.some(p => p.kind === kind))
   }

@@ -37,6 +37,7 @@ import { lanes, taskView } from './task-view.js'
 import './tasks.css'
 
 interface Props {
+  active: boolean
   request?: { id: number }
   sessions: readonly SessionRecord[]
   bots: readonly BotRecord[]
@@ -58,7 +59,25 @@ function local(value?: number | null) {
   if (!value) return ''
   return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
-export function TaskCenter({ bots, projects, openSession, request, sessions }: Props) {
+export function TaskEntry({ active, onSelect }: { active: boolean; onSelect: () => void }) {
+  const { locale } = useI18n()
+  return (
+    <button
+      type="button"
+      className="task-entry"
+      aria-current={active ? 'page' : undefined}
+      onClick={onSelect}
+    >
+      <span className="task-emblem">
+        <TaskIcon size={19} aria-hidden />
+      </span>
+      {locale === 'zh' ? '任务中心' : 'Tasks'}
+      <ChevronRightIcon size={15} aria-hidden />
+    </button>
+  )
+}
+
+export function TaskCenter({ active, bots, projects, openSession, request, sessions }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const labels: Record<TaskStatus, string> = {
@@ -73,9 +92,8 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
     cancelled: l('已取消', 'Cancelled')
   }
   const formId = useId()
-  const entry = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLDivElement>(null)
   const [loaded, setLoaded] = useState(false)
-  const [open, setOpen] = useState(false)
   const [rows, setRows] = useState<TaskRecord[]>([])
   const [selected, select] = useState<number>()
   const [draft, edit] = useState<Partial<TaskRecord>>()
@@ -103,18 +121,17 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
     }
   }
   useEffect(() => {
-    if (!open) return
+    if (!active) return
     void refresh()
     const timer = setInterval(() => void refresh(), 4000)
     return () => {
       clearInterval(timer)
       seq.current++
     }
-  }, [open])
+  }, [active])
   useEffect(() => {
     if (!request) return
     view(request.id)
-    setOpen(true)
   }, [request])
   const backBar = useRef<HTMLSpanElement>(null)
   const boardRoot = useRef<HTMLDivElement>(null)
@@ -122,10 +139,9 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
   const task = rows.find((t) => t.id === selected)
   const editing = !!draft
   useEffect(() => {
-    if (!open) {
-      origin.current = null
-    } else if (editing || selected !== undefined) {
-      backBar.current?.closest('.hb-modal')?.querySelector('.hb-modal__body')?.scrollTo(0, 0)
+    if (!active) return
+    if (editing || selected !== undefined) {
+      body.current?.scrollTo(0, 0)
       backBar.current?.querySelector('button')?.focus({ preventScroll: true })
     } else if (origin.current !== null) {
       boardRoot.current
@@ -133,7 +149,7 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
         ?.focus()
       origin.current = null
     }
-  }, [open, editing, selected])
+  }, [active, editing, selected])
   const editable =
     task && !task.archived && ['todo', 'tracking', 'failed', 'cancelled'].includes(task.status)
   function view(id?: number) {
@@ -321,88 +337,64 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
     cancelled: l('取消了执行', 'cancelled the run')
   }
   return (
-    <>
-      <button
-        className="task-entry"
-        ref={entry}
-        type="button"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => {
-          setLoaded(false)
-          setOpen(true)
-        }}
-      >
-        <span className="task-emblem">
-          <TaskIcon size={19} aria-hidden />
-        </span>
-        {title}
-        <ChevronRightIcon size={15} aria-hidden />
-      </button>
-      <Modal
-        open={open}
-        size="lg"
-        title={
-          <span className="task-title" ref={backBar}>
-            {draft || task ? (
-              <>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  title={l('返回', 'Back')}
-                  aria-label={l('返回', 'Back')}
-                  disabled={busy}
-                  onClick={() => view(draft ? selected : undefined)}
-                >
-                  <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
-                </Button>
-                <span className="task-path">{title} /</span>
-                {draft ? draftTitle : '#' + task?.id}
-                {!draft && (
-                  <DropdownMenu
-                    items={menu}
-                    trigger={
-                      <Button
-                        variant="ghost"
-                        disabled={busy}
-                        aria-label={l('更多操作', 'More actions')}
-                        title={l('更多操作', 'More actions')}
-                      >
-                        <MoreIcon size={18} />
-                      </Button>
-                    }
-                  />
-                )}
-              </>
-            ) : (
-              <>
-                <TaskIcon size={17} />
-                {title}
-              </>
-            )}
-          </span>
-        }
-        footer={
-          draft ? (
+    <section
+      hidden={!active}
+      aria-label={title}
+      className={
+        draft || task ? 'hb-tasks task-page task-inspector' : 'hb-tasks task-page task-overview'
+      }
+    >
+      <header className="task-page-header">
+        <span className="task-title" ref={backBar}>
+          {draft || task ? (
             <>
-              <Button variant="ghost" disabled={busy} onClick={() => view(selected)}>
-                {l('取消', 'Cancel')}
+              <Button
+                variant="ghost"
+                size="sm"
+                title={l('返回', 'Back')}
+                aria-label={l('返回', 'Back')}
+                disabled={busy}
+                onClick={() => view(draft ? selected : undefined)}
+              >
+                <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
               </Button>
-              <Button variant="primary" type="submit" form={formId} disabled={busy}>
-                {draft.id ? l('保存更改', 'Save changes') : l('创建任务', 'Create task')}
-              </Button>
+              <span className="task-path">{title} /</span>
+              {draft ? draftTitle : '#' + task?.id}
+              {!draft && (
+                <DropdownMenu
+                  items={menu}
+                  trigger={
+                    <Button
+                      variant="ghost"
+                      disabled={busy}
+                      aria-label={l('更多操作', 'More actions')}
+                      title={l('更多操作', 'More actions')}
+                    >
+                      <MoreIcon size={18} />
+                    </Button>
+                  }
+                />
+              )}
             </>
-          ) : undefined
-        }
-        className={draft || task ? 'hb-tasks task-inspector' : 'hb-tasks task-overview'}
-        onClose={() => {
-          if (!busy) {
-            setOpen(false)
-            view()
-            requestAnimationFrame(() => entry.current?.focus())
-          }
-        }}
-      >
+          ) : (
+            <>
+              <TaskIcon size={17} />
+              {title}
+            </>
+          )}
+        </span>
+        {!draft && !task && (
+          <Button
+            variant="primary"
+            aria-label={l('新建任务', 'New task')}
+            title={l('新建任务', 'New task')}
+            onClick={() => edit({ project, bot })}
+          >
+            <PlusIcon size={17} aria-hidden />
+          </Button>
+        )}
+      </header>
+      <div className="task-page-body" ref={body}>
         {loadError && <div role="alert">{loadError}</div>}
         {error && !scheduling && <div role="alert">{error}</div>}
         {draft ? (
@@ -562,8 +554,6 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
                   variant="primary"
                   size="sm"
                   onClick={() => {
-                    view()
-                    setOpen(false)
                     openSession(lastRun.bot, lastRun.session!)
                   }}
                 >
@@ -716,8 +706,6 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
                         <Button
                           size="sm"
                           onClick={() => {
-                            view()
-                            setOpen(false)
                             openSession(r.bot, r.session!)
                           }}
                         >
@@ -761,8 +749,6 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
                               disabled={!source}
                               title={id}
                               onClick={() => {
-                                view()
-                                setOpen(false)
                                 openSession(source?.botId || '', id)
                               }}
                             >
@@ -803,7 +789,7 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
             </div>
             {canSchedule && (
               <Modal
-                open={scheduling}
+                open={active && scheduling}
                 className="hb-tasks task-schedule"
                 size="sm"
                 title={l('设置定时', 'Schedule task')}
@@ -912,14 +898,6 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
                   ) : (
                     <SplitRightIcon size={17} aria-hidden />
                   )}
-                </Button>
-                <Button
-                  variant="primary"
-                  aria-label={l('新建任务', 'New task')}
-                  title={l('新建任务', 'New task')}
-                  onClick={() => edit({ project, bot })}
-                >
-                  <PlusIcon size={17} aria-hidden />
                 </Button>
               </div>
             </div>
@@ -1056,7 +1034,17 @@ export function TaskCenter({ bots, projects, openSession, request, sessions }: P
             )}
           </>
         )}
-      </Modal>
-    </>
+      </div>
+      {draft && (
+        <footer className="task-page-footer">
+          <Button variant="ghost" disabled={busy} onClick={() => view(selected)}>
+            {l('取消', 'Cancel')}
+          </Button>
+          <Button variant="primary" type="submit" form={formId} disabled={busy}>
+            {draft.id ? l('保存更改', 'Save changes') : l('创建任务', 'Create task')}
+          </Button>
+        </footer>
+      )}
+    </section>
   )
 }
