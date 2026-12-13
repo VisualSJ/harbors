@@ -1,0 +1,195 @@
+# 双平面通信协议规范 (Wire Protocol v1)
+
+本文定义 `cli` / `frontend` 客户端与后台守护服务 `server` 之间的统一通信协议，对应源码契约目录 `contracts/wire/`。
+
+---
+
+## 1. 传输通道与鉴权
+
+| 通道 | 适用客户端 | 端点与权限 | 鉴权方式 |
+| :--- | :--- | :--- | :--- |
+| **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
+| **回环 WebSocket** | 本机 Web 工作台 | `ws://127.0.0.1:<port>/ws`（限定回环） | `hello` 握手帧携带本机 `token` 与 `capabilities` |
+| **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:<端口>/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
+
+### 1.1 能力协商 (`hello` 握手)
+客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级：
+```json
+{
+  "op": "hello",
+  "protocolVersion": 1,
+  "token": "<64-hex-bearer-token>",
+  "clientKind": "frontend",
+  "capabilities": ["binary-frames", "agent-events-v1", "staged-reply"]
+}
+```
+
+---
+
+## 2. 双平面帧格式设计
+
+为避免终端高吞吐原始输出（如构建刷屏）阻塞 JSON-RPC 控制指令，协议采用**统一封装头 + 双平面负载**：
+
+```text
+[u32 BE payload_len][u8 kind][payload]
+```
+- 单帧最大负载上限：**16 MiB**。WebSocket 与 Unix 通道对超长响应返回带原请求 ID 的 `BACKPRESSURE` 错误。
+
+| `kind` | 名称 | 方向 | 负载说明 |
+| :--- | :--- | :--- | :--- |
+| `0x01` | `CTRL_RPC_REQ` | Client → Server | UTF-8 JSON-RPC 2.0 请求帧 `{ id, method, params }` |
+| `0x02` | `CTRL_RPC_RES` | Server → Client | UTF-8 JSON-RPC 2.0 响应帧 `{ id, result | error }` |
+| `0x03` | `CTRL_EVENT` | Server → Client | UTF-8 JSON 服务端主动推送事件（`AgentEvent`, `WorkspaceEvent`, `SessionEvent`, `BotEvent`、本机 `lan.changed`、定向 `terminal.control`） |
+| `0x11` | `PTY_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][raw_bytes]`（终端按键输入） |
+| `0x12` | `PTY_FENCED_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][i32 BE expected_fg_pgid][raw_bytes]`（**前台进程组围栏写入**） |
+| `0x13` | `PTY_FLOW` | Client → Server | `[u16 BE sid_len][sid_utf8][u8 action: 0=pause, 1=resume]`（背压流控，服务端自带 5s 超时防死锁） |
+| `0x81` | `PTY_DATA` | Server → Client | `[u16 BE sid_len][sid_utf8][u64 BE seq][i32 BE fg_pgid][raw_bytes]`（带递增序号与前台 pgid 的终端字节流） |
+
+---
+
+## 3. 核心控制面 RPC 方法清单（v1）
+
+### 3.1 守护进程与健康检查
+- `daemon.status`：返回 `pid`, `bootId`, `protocolVersion`, `uptimeMs`, `activeSessions`。
+- `daemon.shutdown`：触发优雅停机（落盘状态并按策略清理/保留会话）。
+
+### 3.2 Workspace / Worktree 管理
+- `workspace.list`：列出已纳管仓库与所有 Worktree。
+- `workspace.create`：`{ repoPath, name, baseRef?, runSetupHook? }` → 创建隔离 Worktree 并返回元数据。
+- `workspace.remove`：`{ workspaceId, destroy?, deleteBranch?, force? }` → 默认关闭会话并取消注册，保留磁盘文件。仅 destroy=true 时销毁无活动会话的干净受管 Git 工作树。deleteBranch 仅可用于销毁，force 仅允许强制删除对应分支。
+- `workspace.diff` 接受 `{ workspaceId }`，返回 `WorkspaceDiffFile[]`。服务端只查询已注册目录，按文件返回路径、状态、增删行数及可选的统一补丁 `patch`。默认对比 HEAD，尚无提交时分别读取暂存和工作区改动。未跟踪文件、二进制、符号链接或无法安全匹配时省略正文。单文件正文上限为 128 KiB 和 2500 行，总正文预算 1 MiB，按 JSON 编码计量。单次 Git 补丁输出超过 4 MiB 时仅保留该轮统计。文件列表序列化超过 4 MiB 返回 `BACKPRESSURE`。
+
+### 3.3 持久会话与终端
+
+协议 v1 增量扩展，保留原有 status、agentMode、agentKind、externalSessionId、resumable 字段。SessionRecord 额外返回以下信息，旧客户端可忽略未知字段。新客户端对缺失能力的记录禁用破坏性操作。
+
+| 字段 | 取值 |
+| --- | --- |
+| sessionKind / runtimeKind | terminal 或 agent / pty 或 structured |
+| management | active、archived |
+| runtimeState | starting、online、dormant、stopped、exited、failed |
+| activity | idle、running、waiting_approval、waiting_input |
+| capabilities | 允许操作的数组，取自 rename、archive、restore、delete、stop、hibernate、interrupt、send、approve、configure、attach |
+
+除列表外下列命令都需要 sessionId。服务端始终复核，冲突返回 CONFLICT，失效 ID 返回 NOT_FOUND。
+
+| 请求 | 附加参数和结果 |
+| --- | --- |
+| session.list | 可选 workspaceId、includeArchived，默认仅正常会话，返回记录数组 |
+| session.get / session.capabilities | 分别返回完整记录和操作数组 |
+| session.rename | title，返回更新后的记录 |
+| session.stop | 显式结束进程，返回记录。中断当前轮仍用 agent.sendTurn 的 interrupt |
+| session.archive / session.restore | 返回记录。归档按需先安全休眠，恢复不启动进程 |
+| session.delete | 仅允许已归档记录且 confirm 必须为 true，返回 { sessionId } |
+
+session.archived 和 session.restored 广播携带 session，session.removed 携带 sessionId。请求响应只回原连接。重复归档或恢复当前状态不重复通知。本地历史由 agent.history 独立读取。详见 [ADR-0008](../adr/ADR-0008-session-lifecycle.md)。
+
+
+- `terminal.create`：`{ workspaceId, cols, rows, command?, env? }` → 启动受管 PTY + Headless VT 仿真器。
+- `terminal.attach`：`{ sessionId, cols, rows }` → 返回 `{ snapshotAnsi, seq, fgPgid }` 并订阅后续 `PTY_DATA`。
+- `terminal.detach`：`{ sessionId }` → 取消当前客户端订阅，后台进程保持运行。
+- `terminal.resize`：`{ sessionId, cols, rows }` → 同步调整 PTY 与 Headless VT 尺寸。
+- `terminal.kill`：`{ sessionId, signal? }` → 显式结束进程。旧 remove=true 请求被拒绝，须改用归档和确认删除。
+
+### 3.4 Agent 原生会话、配置与唤醒导入
+- `agent.catalog`：列出已注册内置/插件 Agent 适配器及本机 CLI 安装探测结果。
+- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, commandOverride?, argsOverride? }`
+- `agent.sendTurn`：`{ sessionId, content, interrupt? }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送）。
+- `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`
+- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式、安全审核策略。
+- `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
+- `agent.readSummary`：`{ sessionId }` → 读取会话最新一轮回复摘要、工具调用计数与状态（供 Bot 与 `harbor session read` 使用）。
+- `agent.waitTurn`：`{ sessionId, afterSeq?, timeoutMs? }` → 等待目标会话当前轮次收束（`turn.finished` / `waiting_approval` / `error`）并返回结构化摘要（供 `harbor session start|send --wait` 使用）。
+- `agent.listExternal`：`{ workspaceId, agentKind? }` → 扫描当前工作区下外部 CLI（如 `agy acp session/list`、`~/.codex/sessions`）尚未导入的已有历史会话。
+- `agent.importExternal`：`{ workspaceId, agentKind, externalSessionId, title? }` → 导入外部历史会话并拉取完整对话记录无缝续聊。
+- `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
+- `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
+- `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
+- **HTTP 本地图片安全预览**：守护进程同端口提供 `GET /api/local-image?path=<absPath>&token=<bearerToken>`（仅限图片白名单后缀、`<= 25 MiB`、`nosniff`）。
+
+### 3.5 多 Bot 与长期记忆管理（ADR-0005）
+- `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `agentKind`, `homePath`, `mainSessionId`）。
+- `bot.create`：`{ name, purpose?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），注入 `HARBOR_BOT_ID` 与 `~/.harbor/bin/harbor` 并以 `auto` 安全模式启动主会话。
+- `bot.update` 接受 `{ botId, name, purpose }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。主会话和驱动保持绑定，用户编写的角色和记忆文件保持原样。
+- `bot.createSession`：`{ botId, title? }` → 新建独立结构化对话并返回 SessionRecord。通过 `session.created` 同步，默认会话仍由 mainSessionId 指向。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
+- `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
+- `bot.remove` 要求先归档其他对话，默认会话按原有运行时规则安全归档，移除 Bot 及其主目录，项目 Worker 保留。
+- `bot.getMemory`：`{ botId }` → 读取磁盘最新 `SOUL.md`、`MEMORY.md` 与 `memory/*.md` 列表并同步 CLI 指令文件。
+- `bot.setMemory`：`{ botId, soulMarkdown?, memoryMarkdown? }` → 仅更新显式提交的源文件，并刷新由 Harbors 管理的 CLI 指令副本。无法确认由系统生成或已经手动修改的指令副本保留原文。
+
+---
+
+## 4. 关键协议不变量
+1. **快照与实时流严格衔接**：`terminal.attach` 返回的 `snapshotAnsi` 必然对应确定的 `seq`，客户端丢弃 `<= seq` 的历史帧并从 `seq + 1` 起按序应用。
+2. **自动化写入必须使用围栏**：编排器或 CLI 自动注入命令时必须优先使用 `PTY_FENCED_WRITE`，当 `fg_pgid` 不匹配时服务端拒绝写入并返回冲突错误。
+3. **背压防雪崩**：服务端对每个客户端连接维护有界发送队列；慢客户端未及时消费时触发丢弃/降级或保护性断连，绝不拖慢后台 PTY 进程与其他正常客户端。
+
+## 5. 局域网接入与重连（v1 增量）
+
+- 本机经认证执行 `lan.status`、`lan.enable {host}`、`lan.disable`、`lan.decide {requestId,allow}`、`lan.revoke {deviceId}`，均返回 LanStatus。仅本机收到 `kind=lan` 的 `lan.changed`，重新查询取得设备和待核对列表。管理身份取自服务端连接，客户端自报的 clientKind 不授予权限。
+- 手机同源 JSON POST `/api/access`，action 为 request（可带 name）或 status。返回 state（unpaired、pending、denied、expired、authorized），等待时附 code 与 expiresAtMs。120 秒内在电脑核对并批准，原浏览器一次领取 30 天授权。凭据仅经 Secure、HttpOnly、SameSite=Strict Cookie 传输。二维码和网页地址都不携带凭据。
+- 同源 `/ws` 升级校验有效授权。沿用 hello，token 字段固定为无权限的协议标志 `paired-browser`。本机和设备入口不互认凭据。远程不能使用 daemon.*、lan.* 或 agent.hook。撤销按设备使全部连接失效。
+- 工作台按可见会话恢复，先取 session.list 和有效的 pendingApprovalCount，再补齐各自连续序号后的记录。只重发读取和订阅，写操作不自动重发。手机禁止订阅 all。
+- 兼容旧版非分页 agent.subscribe 数组响应。最多 500 条且总计不超过 2 MiB，内容不全或过大明确返回 BACKPRESSURE。本机 all 支持 afterSeqBySession 映射和 liveOnly。新版 CLI 的 `session events` 全局模式先开 liveOnly，再按 ID 逐页合并，按时间和序号输出，缺口写入标准错误。
+- `terminal.attach` 的快照附本连接的 control。已附着的连接可请求 `terminal.control {sessionId,action}`，action 为 take 或 release。状态包含 sessionId、writable、remoteControlled 和 revision。仅相关连接收到 `kind=terminal`、`type=terminal.control` 的控制状态。服务端按连接复核输入、流控和尺寸调整。
+
+本机 `hello` 的结果增加 `canManageLan: true`。远端返回 `clientKind: "remote"`、`bootId` 和公开的 `deviceId`，不返回本机 Socket 路径。既有客户端可以忽略新增字段。局域网监听不支持使用本机凭据的旧客户端。
+
+| 管理结果 | 字段与含义 |
+| --- | --- |
+| `LanStatus` | `enabled`、候选地址 `hosts`、`pending` 和 `devices`。开启时附 `url` 与 `fingerprint`。自动模式另附 `certificatePath`，指纹为公开根证书的 SHA-256。自备模式显示服务器证书的 SHA-256。 |
+| `pending[]` | `requestId`、`name`、`ip`、`userAgent`、`code`、`expiresAtMs`。名称和浏览器信息由申请方提供。短码仅用于人眼比对。 |
+| `devices[]` | `deviceId`、`name`、配对时的 `ip`、`approvedAtMs`、`expiresAtMs`。设备 ID 无鉴权能力。 |
+
+`lan.decide` 仅记录一次决定。原申请端持短期 Cookie 轮询状态并领取授权，其他浏览器无法凭申请 ID 或核对码领取。过期或已处理的决定返回 `CONFLICT`。静态网页不含业务数据，图片请求 `GET /api/local-image?path=…` 需要有效设备 Cookie，路径必须位于已注册工作区内。
+
+应用关闭码 `4003` 表示设备授权结束，`4004` 表示电脑主动停用入口。收到任一关闭码后清理前端业务状态并停止重连。普通断线保留视图，先查授权再重连。网关定期发送 WebSocket Ping 并清理未响应的连接，以释放悬挂的终端控制权。
+
+
+## 6. 历史页与实时流
+
+| 字段 | 解释 |
+| --- | --- |
+| sessionId、throughSeq | 会话和快照末序号。翻页和补齐沿用该上界 |
+| fromSeq、toSeq | 本页覆盖的闭区间，包含确认的缺口。空页两端均为 0 |
+| events、gaps | 升序事件和区间缺口。原因是 missing、invalid 或 oversized |
+| hasOlder、hasNewer | 同一快照中是否还有前页或后页 |
+| partialStart、partialEnd | 边界切进同一轮次，跨页按 ID 和序号拼接 |
+
+事件预算默认 160 条和 512 KiB，最高 500 条和 2 MiB，按序列化 UTF-8 字节计量。页头和订阅附带的运行时快照单独计量，待办和配置合计上限 2 MiB，超限时返回 BACKPRESSURE，仍可通过 agent.history 查阅。优先在轮次间分页。单条超过本页预算时给出缺口并保留数据库原文。实时单条过大时用 `kind=agent.historyGap` 通知 sessionId 和 seq，客户端按区间补读并显示缺失。当前轮有缺口时摘要标注 historyIncomplete=true。单轮摘要过大返回 BACKPRESSURE，可改读分页历史。
+
+订阅者先暂存早于响应到达的实时事件，按序去重。只有已收到的连续事件和服务端明确确认的缺口能推进连续水位。遇到跳号定向读取缺段，向前翻旧页使用独立游标。跨连接、切换主机、撤销授权或会话删除后丢弃旧请求。查看历史不会触发消息、工具或审批动作。参见 [ADR-0010](../adr/ADR-0010-agent-history.md)。
+
+## 7. 消息语义和只读诊断（v1 增量）
+
+RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法表以 `contracts/wire/internal/policies.ts` 为准。workspace.directories、workspace.diff、agent.approve、diagnostics.read 共用请求类型和运行时参数校验，其余方法保留 v1 分发器校验。授权以连接实际来源为准，客户端传入的 trace、设备声明或插件 ID 均不能授予权限。
+
+| 请求 | 参数与结果 | 范围与限制 |
+| --- | --- | --- |
+| workspace.directories | { path?, offset? } → { path, parent, directories, nextOffset } | 仅可信本机。默认用户主目录，接受绝对路径或 ~/。每页最多 200 个直接子目录名，忽略隐藏项、符号链接与文件，不读取内容。 |
+| workspace.diff | workspaceId → WorkspaceDiffFile[] | 已认证，限定已登记工作区。只读 |
+| agent.approve | sessionId、requestId、decision、可选 reason → sessionId、requestId、decision | 已认证，后台复核会话能力、有效待办和提交占用。写入 |
+| diagnostics.read | 可选 after、limit → records、cursor、hasMore、dropped、runtime | 本机 Web 或 Unix CLI，只读。拒绝手机和 hook，不转发、不追踪本方法 |
+
+所有 RPC 默认等待 15 秒。agent.create、agent.sendTurn、workspace.create 和 bot.create 默认 60 秒，agent.waitTurn 默认 185 秒，调用者可以显式覆盖。查询可以主动取消等待，显式开启重试时仅可在原连接就 TIMEOUT 或 UNAVAILABLE 再尝试一次。浏览器与 CLI 不自动重发写入。CANCELLED 仅表示停止本次等待。已发送写入超时、等待响应期间断线或无法确认提交时报告 OUTCOME_UNKNOWN，先核对状态，不能据此判断执行失败。中断任务仍须调用现有业务命令。
+
+### 7.1 关联与阶段
+
+RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 traceId、spanId 和可选 parentSpanId。旧客户端可忽略，缺失时由接收端生成。RPC id、业务审批 requestId、会话、轮次、事件序号各自独立。诊断中前两者分别表示为 rpcId 和 approvalId。非 UUID 的外部标识使用关联标签，可能碰撞，禁止用作业务身份判断。每条诊断带时间、来源和目标，可附耗时、结果、错误码、连接或面板实例标识。无正文和原始错误。
+
+| 阶段 | 观测边界 |
+| --- | --- |
+| request / received / dispatched | 发起、收到、分发到处理者 |
+| committed | 本地状态变更成功或后台事务已成功后发布事实 |
+| sent | 当前发送端已写出响应或接受事件入队，无法据此判断客户端收到 |
+| applied | 客户端已将对应事件纳入状态 |
+| completed / failed / dropped | 本次调用完成、报错或未送达 |
+| stream | 高频数据计数，保留最近一条的关联信息 |
+
+审批请求成功与否取决于后台和适配器。单次提交期间及结果不明时，后续请求不能再次提交同一待办。提交后持久化 approval.resolved，再更新轻量状态和订阅者，不依赖响应和广播先后。外部工具执行结果由后续独立事件描述。断连或超时重新取得有效待办快照和缺失事件，不从已保存的审批记录推导执行权限。
+
+### 7.2 增量读取
+
+每个浏览器与守护进程各保留最近 1,000 条内存记录，重启后清空。after 为已读游标，limit 默认 200，最多 500。只取大于 after 的条目，下一次沿用返回的 cursor。hasMore 表示仍有后页。dropped 是累计淘汰和采集失败计数。高频聚合更新沿用 bucket 和累计 count，游标推进，展示按来源及 bucket 替换，不能按游标缺口推断业务丢失。runtime 仅提供 connections、sessions 和 subscriptions 计数。订阅按连接和会话去重，另计 PTY 挂接，兼容 all 计一个订阅。各客户端保留自己的视图、过滤和清空位置。
+
+详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [接入指南](../guides/messages-and-diagnostics.md)。

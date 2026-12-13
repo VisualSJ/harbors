@@ -1,0 +1,78 @@
+# 运行时磁盘物理布局与安全边界 (Runtime Layout)
+
+本文规定 Harbors 在用户本机运行时的磁盘目录结构、权限模型、Unix Socket 原子发布策略以及 Worktree 安全销毁边界。
+
+---
+
+## 1. 磁盘目录物理分区
+
+运行时文件按生命周期和敏感度严格划分为 4 个独立目录（默认根路径 `~/.harbor`，支持环境变量 `HARBOR_HOME` 覆盖；Linux 运行态目录优先支持 `$XDG_RUNTIME_DIR/harbor`）：
+
+```text
+~/.harbor/
+├── run/                               # [运行态] 权限 0o700，仅当前用户可读写，重启可重建
+│   ├── daemon.sock                    # 主控制面/数据面 Unix Domain Socket (0o600)
+│   ├── daemon.pid                     # JSON 元数据: pid, bootId, protocolVersion, wsUrl
+│   ├── daemon.token                   # 随机 32 字节 Bearer Token (0o600)
+│   ├── hook.sock                      # 专供外部 CLI Agent Hooks 上报状态的轻量入口 (0o600)
+│   └── pty-host.sock                  # [演进预留] 独立 Rust PTY 宿主 Socket (0o600)
+│
+├── data/                              # [持久态] 权限 0o700，跨重启保留
+│   ├── state.db                       # SQLite (WAL 模式): Workspaces, Sessions, AgentEvents
+│   ├── state.db-wal / state.db-shm
+│   ├── devices.db                     # 设备授权摘要、名称、配对 IP 和时间，不含明文凭据
+│   ├── lan-certificates/<IPv4>/       # 自动签发模式的私有目录 (0o700)
+│   │   ├── Harbors.crt               # 可传给手机的公有根证书
+│   │   ├── server.pem                # 服务器证书
+│   │   └── server.key                # 服务器私钥 (0o600)，不得分享
+│   ├── removals/                      # 未完成 Worktree 删除意图记录（崩溃恢复用）
+│   └── logs/
+│       ├── daemon.log                 # 守护进程滚动日志
+│       └── sessions/<session-id>.log  # 可选会话审计日志
+│
+├── config/                            # [配置态] 用户可版本化/备份的配置
+│   ├── config.toml                    # 全局配置（默认 Shell、Agent 路径、端口、遥测开关）
+│   └── agents/                        # 自定义 Agent 探测规则与 Hook 模板
+│
+└── worktrees/                         # [隔离工作树] 与控制数据物理分离，便于空间管理
+    └── <repo-slug>/
+        └── <workspace-name>/          # 独立 Git Worktree 目录
+```
+
+---
+
+## 2. 关键安全与稳定性不变量
+
+### 2.1 Socket 目录属主校验
+- 严禁将带鉴权的 Unix Socket 裸放于全局共享 `/tmp`。
+- CLI 与前端在连接 `daemon.sock` 并发送 Bearer Token 之前，必须校验其父目录属主为当前 UID 且权限为 `0o700`（Windows 对应仅当前用户 SID-DACL 的 Named Pipe），防止同机恶意占位监听器窃取凭证。
+
+### 2.2 Daemon Socket 原子发布协议（零间隙切换）
+借鉴 `stablyai/orca` 经过多轮并发评审沉淀的 Socket 所有权不变量（见 [orca-and-tmux-benchmark.md](../research/orca-and-tmux-benchmark.md)）：
+1. 仅正在发布自身的 Daemon 可修改规范 `daemon.sock` 条目；任何外部调用方不得主动删除他人的 Socket 文件。
+2. 发布流程：`bind` 私有临时名 `.p<random-hex>` → 尝试排他 `link` 至 `daemon.sock` → 若遇 `EEXIST`，通过实际 `connect` 探测旧进程存活（**仅 `ECONNREFUSED` / `ENOENT` 证明死亡**，超时或 `EPERM` 一律视为不可判定并安全退出）→ 再次确认后以单次 `rename` 原子替换。
+3. Daemon 优雅退出时**不主动 `unlink` 规范路径**，避免误删已接管的新实例端点。
+
+### 2.3 取消注册与工作树销毁
+
+界面移除和 `harbor ws rm <id>` 默认关闭关联会话、保留会话记录并取消注册。保留磁盘文件、分支和 Git 工作树，可按原路径重新添加项目。
+
+仅 `harbor ws rm <id> --destroy` 请求物理删除。执行前检查以下条件：
+
+1. 目标为受管目录下的关联工作树，并由 Git 独立确认注册。拒绝主工作树、敏感路径、嵌套已注册工作树和分支不匹配的目录。
+2. 没有活动会话、已修改、未跟踪或忽略的文件。Git 检查失败时终止。
+3. 持久化删除意图，交由 Git 执行非强制 worktree remove，成功后清理数据库与意图记录。显式传入 `--delete-branch` 才删除对应分支，`--force` 只作用于分支。
+4. 启动时在会话恢复前核对未完成记录。原目录存在时保留注册，已消失时清理对应注册。恢复不会重放目录或分支删除，旧版本 .trash 中的文件保留供人工找回。
+
+### 2.4 隔离边界说明
+> Git Worktree 仅提供**代码工作目录与分支层面的隔离**，不构成容器级或虚拟机级的操作系统权限沙箱。本地受管 Agent 执行的 Shell 命令继承当前用户权限；高敏场景需配合 Agent 审批机制、容器运行时或独立远程主机使用。
+
+
+### 2.5 局域网入口
+
+守护进程启动时仅有本机控制通道。设备库在查询或管理设备时按需创建，与会话库分开。签发根私钥只在临时签发目录使用，发布证书前删除。端口、待批申请、终端控制权与监听状态不落盘。设备到期或被撤销后，摘要失效并关闭对应连接。关闭入口保留有效设备记录，重启守护进程也须重新手动开启。参见[配对及证书指南](../guides/lan-access.md)。
+
+
+## Agent 工作历史
+
+agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务内追加事件和受影响的会话投影、外部绑定。agent_event_types 与 agent_event_suffix 为可重建的类型索引和已索引后缀，旧库首次按类型查询时从尾部按 128 条一批补建，不在启动时加载全文。物理尾号独立于 JSON 完整性，重启不会复用损坏记录的序号。永久删除同步清理本会话的索引。见 [ADR-0010](../adr/ADR-0010-agent-history.md)。

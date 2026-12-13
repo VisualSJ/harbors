@@ -1,0 +1,189 @@
+# 层级隔离与单向模块依赖规范 (Module Boundaries)
+
+本文是 Harbors 源码物理组织结构与静态依赖边界的**强制性权威规范**（对应决策见 [ADR-0001](../adr/ADR-0001-layered-dag-isolation.md)）。
+
+---
+
+## 1. 两条核心铁律
+
+1. **顶层物理隔离**：底层 `pty`、底层 `agent-adapters`、核心 `core`、命令行 `cli`、前端 `frontend` 分别位于独立顶层文件夹与独立 Workspace 包中，**严禁互相静态引用**。
+2. **一文件夹一逻辑模块 + 严格单向 DAG**：每一层内部按“一个文件夹 = 一个逻辑模块”划分；外部只能从模块根 `index.ts` 导入公有接口，严禁穿透 `internal/`、严禁同级模块互引、严禁任何循环依赖。
+
+---
+
+## 2. 顶层 7 大物理隔离目录与依赖矩阵
+
+```mermaid
+flowchart TD
+    Contracts["contracts (L0 契约层)"]
+    Pty["pty (L1-A 底层 PTY 引擎)"]
+    Agents["agent-adapters (L1-B 底层 Agent 适配)"]
+    Core["core (L2 核心领域服务)"]
+    Server["server (L3 唯一组合根 & 后台守护进程)"]
+    CLI["cli (L4-A 命令行客户端)"]
+    Frontend["frontend (L4-B 前端界面)"]
+
+    Pty --> Contracts
+    Agents --> Contracts
+    Core --> Contracts
+
+    Server --> Contracts
+    Server --> Core
+    Server --> Pty
+    Server --> Agents
+
+    CLI --> Contracts
+    Frontend --> Contracts
+
+    CLI -. "Unix Socket (运行时协议)" .-> Server
+    Frontend -. "WebSocket (运行时协议)" .-> Server
+```
+
+| 当前层级 | 允许静态 `import` | 严格禁止静态 `import` |
+| :--- | :--- | :--- |
+| **`contracts/`** | 无（零内部依赖） | 其他全部 6 层 |
+| **`pty/`** | 仅 `contracts/` | `agent-adapters/`, `core/`, `server/`, `cli/`, `frontend/` |
+| **`agent-adapters/`** | 仅 `contracts/` | `pty/`, `core/`, `server/`, `cli/`, `frontend/` |
+| **`core/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `server/`, `cli/`, `frontend/` |
+| **`server/`** | `contracts/`, `core/`, `pty/`, `agent-adapters/` | `cli/`, `frontend/`（且任何层不可反向依赖 `server/`） |
+| **`cli/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `core/`, `server/`, `frontend/` |
+| **`frontend/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `core/`, `server/`, `cli/` |
+
+---
+
+## 3. 单模块物理结构标准
+
+所有层级内的每一个逻辑模块目录均统一采用如下结构：
+
+```text
+<module-name>/
+├── index.ts          # 唯一合法对外导出入口 (Public API Barrel)
+├── types.ts          # （可选）模块公有/局部类型
+├── internal/         # 私有实现文件（外部禁止深层引用）
+└── __tests__/        # 该模块的独立单元测试
+```
+
+---
+
+## 4. 各层级内部逻辑模块与单向 DAG 清单
+
+规则约定：只允许较高 Level 单向依赖较低 Level；同一 Level 的平铺模块之间默认禁止互相引用。
+
+### 4.1 `contracts/`（L0 契约层）
+```text
+contracts/
+├── primitives/          # [Level 0] 基础 ID、错误码、Result、时间戳
+├── events/              # [Level 1] TerminalEvent / AgentEvent / WorkspaceEvent -> primitives
+├── ports/               # [Level 2] IPtyRuntime / IAgentRegistry / IStorage -> primitives, events
+├── wire/                # [Level 2] JSON-RPC Schema / Binary Frame / Capabilities -> primitives, events
+└── index.ts
+```
+
+### 4.2 `pty/`（L1-A 底层 PTY 引擎层）
+```text
+pty/
+├── process-spawn/       # [Level 0] OS PTY 启动封装 (node-pty / tmux / Rust bridge)
+├── foreground-probe/    # [Level 0] 前台进程组 fg_pgid 与 argv 探测
+├── flow-control/        # [Level 0] 有界队列与 pause/resume 背压控制
+├── vt-emulator/         # [Level 0] @xterm/headless + SerializeAddon 快照与 OSC 扫描
+├── session-runtime/     # [Level 1] 组合以上 4 个原子模块，实现 IPtyRuntime
+└── index.ts             # 仅导出 createPtyRuntime
+```
+
+### 4.3 `agent-adapters/`（L1-B 底层 Agent 适配层）
+```text
+agent-adapters/
+├── event-normalizer/    # [Level 0] 流式解析与标准 AgentEvent 归一化工具
+├── process-detector/    # [Level 0] 基于纯进程快照识别 Agent 类型（不引用 pty/）
+├── hook-bridge/         # [Level 0] 外部 CLI Hook 回调信号解析
+├── plugin-loader/       # [Level 0] 动态插件目录发现、校验与本机 PATH 二进制探测
+├── antigravity-adapter/ # [Level 1] Antigravity CLI (agy) 适配 -> event-normalizer
+├── codex-adapter/       # [Level 1] Codex CLI 适配 -> event-normalizer
+├── claude-adapter/      # [Level 1] Claude Code 适配 -> event-normalizer
+├── acp-adapter/         # [Level 1] 通用 ACP 协议适配 -> event-normalizer
+├── generic-pty-adapter/ # [Level 1] 未知 CLI 兜底适配 -> event-normalizer
+├── adapter-registry/    # [Level 2] 动态注册表 (register/unregister/catalog) -> Level 0 & 1
+└── index.ts             # 仅导出 createAgentRegistry 与 loadAgentPluginsIntoRegistry
+```
+> 每个 `*-adapter/` 文件夹都是完全孤立的模块，禁止互相引用。
+
+### 4.4 `core/`（L2 核心领域服务层）
+```text
+core/
+├── event-bus/           # [Level 0] 强类型进程内事件总线与每个守护进程独立的诊断上下文
+├── storage/             # [Level 0] SQLite WAL 持久化、物理尾序号、历史分页与原子事件提交
+├── workspace/           # [Level 1] Git Worktree 创建、Hooks 与四重防误删状态机 -> storage, event-bus
+├── session/             # [Level 1] 持久会话、能力复核与归档，通过注入的 Runtime 调用执行层
+├── agent-supervisor/    # [Level 2] 双轨 Agent 生命周期协调、休眠唤醒与摘要等待 -> session, event-bus
+├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与主会话编排 -> agent-supervisor, session
+└── index.ts             # 导出领域服务构造器（由外部注入 contracts/ports 实现）
+```
+
+### 4.5 `server/`（L3 后台隐藏守护服务 & 唯一组合根）
+```text
+server/
+├── auth/                # [Level 0] 本机 Token 与目录安全、配对凭据、设备授权及证书
+├── socket-publisher/    # [Level 0] 原子 Unix Socket 发布 (bind .p -> link -> probe -> rename)
+├── transport-common/    # [Level 0] 鉴权后帧路由、连接契约、回包编码与送达观察 -> contracts
+├── transport-unix/      # [Level 1] 本地 Unix Socket / Named Pipe 传输 -> auth, socket-publisher, transport-common
+├── transport-ws/        # [Level 1] 回环 WS 与独立局域网 HTTPS/WSS 入口、只读静态资源 -> auth, transport-common
+├── rpc-dispatcher/      # [Level 1] 协议路由、订阅分发与二进制帧转发 -> core
+├── bootstrap/           # [Level 2] 唯一组合根：注入 pty + agent-adapters -> core + transports
+└── index.ts
+```
+
+### 4.6 `cli/`（L4-A 命令行管理工具）
+```text
+cli/
+├── daemon-launcher/     # [Level 0] 探测并无界面拉起后台 server
+├── rpc-client/          # [Level 1] 本地 Socket 连接、重试与错误处理 -> daemon-launcher
+├── cmd-daemon/          # [Level 2] harbor daemon start|stop|status -> rpc-client
+├── cmd-workspace/       # [Level 2] harbor ws create|ls|rm -> rpc-client
+├── cmd-terminal/        # [Level 2] harbor term new|attach|ls|send -> rpc-client
+├── cmd-agent/           # [Level 2] harbor session 管理、Agent 编排和历史读取 -> rpc-client
+├── entry/               # [Level 3] 参数解析与子命令注册 -> cmd-*
+└── index.ts
+```
+
+### 4.7 `frontend/`（L4-B 前端界面层）
+```text
+frontend/
+├── design-system/       # [Level 0] 无业务基础 UI 组件与样式 Token（唯一允许引用 radix-ui / lucide-react）
+├── protocol-client/     # [Level 0] 回环 WS 与同源 HTTPS 配对、WSS 客户端、RPC/Binary 编解码 -> contracts
+├── workbench/           # [Level 1] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system
+├── state-workspaces/    # [Level 1] Worktree 状态与按调用方返回的 Diff 查询 -> protocol-client
+├── state-terminals/     # [Level 1] 会话列表、管理操作、PTY 序号与控制权 -> protocol-client
+├── state-agents/        # [Level 1] 按需历史、AgentEvent 流与审批状态 -> protocol-client
+├── state-bots/          # [Level 1] 多 Bot 实体与 SOUL.md/MEMORY.md 长期记忆 Store -> protocol-client
+├── feature-terminal/    # [Level 2] xterm.js 终端视图 -> design-system, state-terminals
+├── feature-agent-chat/  # [Level 2] 原生 Agent / Bot 聊天视图 -> design-system, state-agents
+├── feature-diff/        # [Level 2] Git Diff 审阅视图（按需挂载）-> design-system, state-workspaces
+├── feature-developer/   # [Level 2] 本机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
+├── app-shell/           # [Level 3] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-*, state-*
+├── main.tsx             # [Level 4] 内置插件清单与 React 组合入口
+└── index.ts
+```
+
+#### 内置工作台插件
+
+按 [ADR-0006](../adr/ADR-0006-workbench-plugins.md) 及 [ADR-0007](../adr/ADR-0007-panel-lifecycle.md)，`main.tsx` 装配内置清单，按需导入 Chat、Terminal、Diff 和本机开发者工具的公开入口。每个插件可贡献零至多个面板定义。所有插件、面板、命令和菜单 ID 唯一，注册冲突按插件隔离。feature 通过公开状态层、设计系统与组合入口注入的业务回调协作，不能依赖宿主、其他 feature、protocol-client、页面壳或组合入口。
+
+- 宿主验证启用归属和资源后执行本地命令。布局树只引用实例 ID，标签移动和分割改变几何位置。同一结构化会话允许不同定义的视图，单个 PTY 跨定义只保留一个可写视图，Diff 按工作区固定。左栏选中项只作为新操作的上下文。
+- 面板通过实例绑定的工作区或会话 ID 请求业务数据。以 `workspace.diff` 为例，查询只答复对应面板，刷新或卸载使旧请求失效。工作区和会话事实继续由原有广播分发，按 ID 更新资源。宿主本地事件只在快照更新后发出，拖放无需后端布局服务。
+- `sessionStorage` 按浏览器标签页及认证后端 bootId 隔离。版本 1 仅保存分组、比例、焦点、激活标签及资源引用，恢复前核对工作区、会话和 Bot 清单。关闭、停用和重置只清理本地资源，服务端归档或删除会话会反向移除对应实例。恢复会话仅更新列表。
+
+---
+
+## 5. 三层机器强制门禁
+
+1. **包边界**由各层的 `package.json` 和工作区依赖声明约束。跨层调用使用包入口，同层跨模块调用使用模块的 `index.ts`。
+2. **编译检查**由 `pnpm build` 按七个 TypeScript 项目引用顺序执行。随后 `pnpm check:tests` 分别按 NodeNext 与浏览器 Bundler 环境检查测试代码。两者均检查未使用的局部变量与参数。
+3. **源码巡检**由 `pnpm check:arch` 执行。专用的 `tsconfig.arch.json` 将 `@harbor/*` 指回源码入口，让跨包依赖和类型导入都进入检查。跳过生成的 `dist`、`dist-types` 和测试目录。修改解析规则时可临时在 feature 中导入 `@harbor/core`，验证能触发跨层错误，然后移除该导入。
+
+| 规则 | 检查范围 |
+| --- | --- |
+| `no-unresolved`、`no-circular` | 无法解析的导入和循环依赖 |
+| `no-deep-internal-import` | 穿透其他模块的私有目录 |
+| `isolated-layers-only-contracts` | PTY、适配器、Core、CLI、前端之间的违规引用 |
+| `agents-adapters-isolated` | 适配器互引 |
+| `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
