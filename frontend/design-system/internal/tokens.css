@@ -710,3 +710,36 @@ body,
     transition: none;
   }
 }
+
+/* Neutral materials for the task window and its navigation control. */
+:root, [data-theme='dark'] {
+  --task-canvas: #1c1c1f;
+  --task-paper: #2c2c2f;
+  --task-ink: #fcfcff;
+  --task-muted: #c3c3ca;
+  --task-lens: #51545b;
+  --task-blue: #78baff;
+  --task-purple: #c9afff;
+  --task-green: #60e297;
+  --task-orange: #ffbf63;
+  --task-red: #ff908a;
+  --task-glint: #fff;
+  --task-depth: #000;
+  --task-action: #0067dc;
+  --task-sky: #326697;
+  --task-iris: #725790;
+}
+[data-theme='warm'] {
+  --task-canvas: #eceef2;
+  --task-paper: #fff;
+  --task-ink: #19191d;
+  --task-muted: #55565e;
+  --task-lens: #fff;
+  --task-blue: #005ec4;
+  --task-purple: #7341be;
+  --task-green: #107744;
+  --task-orange: #994900;
+  --task-red: #be2c29;
+  --task-sky: #9dceff;
+  --task-iris: #cbb8fa;
+}

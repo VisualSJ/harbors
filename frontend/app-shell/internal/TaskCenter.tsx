@@ -13,6 +13,14 @@ import {
   Select,
   useI18n,
   LayersIcon,
+  SearchIcon,
+  SlidersIcon,
+  TaskIcon,
+  TaskListIcon,
+  ClockIcon,
+  CircleAlertIcon,
+  CheckIcon,
+  SplitRightIcon,
   ChevronRightIcon,
   PlusIcon
 } from '../../design-system/index.js'
@@ -53,6 +61,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
   const [filter, setFilter] = useState('')
   const [bot, setBot] = useState('')
   const [project, setProject] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
   const [board, setBoard] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -78,7 +87,24 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
       seq.current++
     }
   }, [open])
+  const backBar = useRef<HTMLDivElement>(null)
+  const boardRoot = useRef<HTMLDivElement>(null)
+  const origin = useRef<number | null>(null)
   const task = rows.find((t) => t.id === selected)
+  const editing = !!draft
+  useEffect(() => {
+    if (!open) {
+      origin.current = null
+    } else if (editing || selected !== undefined) {
+      backBar.current?.scrollIntoView({ block: 'start' })
+      backBar.current?.querySelector('button')?.focus({ preventScroll: true })
+    } else if (origin.current !== null) {
+      boardRoot.current
+        ?.querySelector<HTMLButtonElement>(`[data-task-id="${origin.current}"]`)
+        ?.focus()
+      origin.current = null
+    }
+  }, [open, editing, selected])
   const editable = task && !task.archived && ['todo', 'failed', 'cancelled'].includes(task.status)
   function view(id?: number) {
     select(id)
@@ -142,14 +168,14 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
   const projectOptions = projects.map((p) => ({ value: p.workspaceId, label: p.name }))
   const person = (t: TaskRecord) =>
     bots.find((b) => b.botId === t.bot)?.name || t.bot || l('未分配', 'Unassigned')
-  const groups: [string, TaskStatus[]][] = board
+  const groups: [string, TaskStatus[], typeof ClockIcon][] = board
     ? [
-        [l('待启动', 'Pending'), lanes.pending],
-        [labels.running, lanes.active],
-        [attentionLabel, lanes.attention],
-        [l('已结束', 'Closed'), lanes.closed]
+        [l('待启动', 'Pending'), lanes.pending, ClockIcon],
+        [attentionLabel, lanes.attention, CircleAlertIcon],
+        [labels.running, lanes.active, LayersIcon],
+        [l('已结束', 'Closed'), lanes.closed, CheckIcon]
       ]
-    : [[l('任务列表', 'Task list'), Object.keys(labels) as TaskStatus[]]]
+    : [[l('任务列表', 'Task list'), Object.keys(labels) as TaskStatus[], TaskListIcon]]
   const lastRun = task?.runs.at(-1)
   const children = rows.filter((t) => t.parent === selected)
   const action = (
@@ -167,6 +193,8 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
       {label}
     </Button>
   )
+  const shortcutIndex = shortcuts.findIndex(([key]) => key === filter)
+  const filtered = project || bot || shortcutIndex < 0
   const title = l('任务中心', 'Tasks')
   return (
     <>
@@ -181,7 +209,9 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
           setOpen(true)
         }}
       >
-        <LayersIcon size={17} aria-hidden />
+        <span className="task-emblem">
+          <TaskIcon size={19} aria-hidden />
+        </span>
         {title}
         <ChevronRightIcon size={15} aria-hidden />
       </button>
@@ -190,11 +220,13 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
         size="lg"
         title={
           <span className="task-title">
-            <LayersIcon size={18} aria-hidden />
+            <span className="task-emblem">
+              <TaskIcon size={24} aria-hidden />
+            </span>
             {title}
           </span>
         }
-        className="hb-tasks"
+        className={draft || task ? 'hb-tasks task-inspector' : 'hb-tasks'}
         onClose={() => {
           if (!busy) {
             setOpen(false)
@@ -206,7 +238,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
         {loadError && <div role="alert">{loadError}</div>}
         {error && <div role="alert">{error}</div>}
         {(draft || task) && (
-          <div className="task-bar">
+          <div ref={backBar} className="task-bar task-back">
             <Button
               size="sm"
               variant="ghost"
@@ -528,11 +560,23 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
         ) : (
           <>
             <div className="task-tools">
+              <div className="task-search">
+                <SearchIcon size={17} aria-hidden />{' '}
+                <input
+                  type="search"
+                  aria-label={l('搜索', 'Search')}
+                  placeholder={l('搜索编号、标题、标签', 'Search tasks')}
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                />
+              </div>
               <div
                 className="task-shortcuts"
+                data-selected={shortcutIndex}
                 role="group"
                 aria-label={l('快速筛选', 'Quick filters')}
               >
+                <span className="task-lens" aria-hidden />
                 {shortcuts.map(([key, label, count]) => (
                   <button
                     key={key}
@@ -544,44 +588,69 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                   </button>
                 ))}
               </div>
-              <Button variant="ghost" onClick={() => setBoard(!board)}>
-                {board ? l('列表', 'List') : l('看板', 'Board')}
-              </Button>
-              <Button variant="primary" onClick={() => edit({ project, bot })}>
-                <PlusIcon size={15} aria-hidden /> {l('新建任务', 'New task')}
-              </Button>
+
+              <div className="task-actions">
+                <Button
+                  variant="ghost"
+                  aria-expanded={filtersOpen}
+                  aria-label={l('筛选', 'Filters')}
+                  title={l('筛选', 'Filters')}
+                  onClick={() => setFiltersOpen(!filtersOpen)}
+                  data-active={!!filtered || filtersOpen}
+                >
+                  <SlidersIcon size={17} aria-hidden />
+                  {filtered && <span className="task-filter-dot" />}
+                </Button>
+                <Button
+                  variant="ghost"
+                  aria-label={board ? l('列表', 'List') : l('看板', 'Board')}
+                  title={board ? l('列表', 'List') : l('看板', 'Board')}
+                  onClick={() => setBoard(!board)}
+                >
+                  {board ? (
+                    <TaskListIcon size={18} aria-hidden />
+                  ) : (
+                    <SplitRightIcon size={17} aria-hidden />
+                  )}
+                </Button>
+                <Button variant="primary" onClick={() => edit({ project, bot })}>
+                  <PlusIcon size={17} aria-hidden />
+                  {l('新建任务', 'New task')}
+                </Button>
+              </div>
             </div>
-            <div className="task-filters">
-              <input
-                type="search"
-                aria-label={l('搜索', 'Search')}
-                placeholder={l('搜索编号、标题、标签', 'Search tasks')}
-                value={query}
-                onChange={(e) => search(e.target.value)}
-              />
-              <Select
-                ariaLabel="Project"
-                value={project || '-'}
-                options={[{ value: '-', label: l('所有项目', 'All projects') }, ...projectOptions]}
-                onValueChange={(v) => setProject(v === '-' ? '' : v)}
-              />
-              <Select
-                ariaLabel="Bot"
-                value={bot || '-'}
-                options={[{ value: '-', label: l('所有负责人', 'All owners') }, ...botOptions]}
-                onValueChange={(v) => setBot(v === '-' ? '' : v)}
-              />
-              <Select
-                ariaLabel={l('按状态查看', 'View by status')}
-                value={filter || '-'}
-                options={[
-                  { value: '-', label: l('全部状态', 'All statuses') },
-                  ...shortcuts.slice(1).map(([value, label]) => ({ value, label })),
-                  ...Object.entries(labels).map(([value, label]) => ({ value, label }))
-                ]}
-                onValueChange={(v) => setFilter(v === '-' ? '' : v)}
-              />
-            </div>
+            {filtersOpen && (
+              <div className="task-filters">
+                <Select
+                  ariaLabel={l('项目', 'Project')}
+                  value={project || '-'}
+                  options={[
+                    { value: '-', label: l('所有项目', 'All projects') },
+                    ...projectOptions
+                  ]}
+                  onValueChange={(v) => setProject(v === '-' ? '' : v)}
+                />
+                <Select
+                  ariaLabel={l('负责人', 'Owner')}
+                  value={bot || '-'}
+                  options={[{ value: '-', label: l('所有负责人', 'All owners') }, ...botOptions]}
+                  onValueChange={(v) => setBot(v === '-' ? '' : v)}
+                />
+                <Select
+                  ariaLabel={l('按状态查看', 'View by status')}
+                  value={filter || '-'}
+                  options={[
+                    { value: '-', label: l('全部状态', 'All statuses') },
+                    ...shortcuts.slice(1).map(([value, label]) => ({ value, label })),
+                    ...Object.entries(labels).map(([value, label]) => ({ value, label }))
+                  ]}
+                  onValueChange={(v) => setFilter(v === '-' ? '' : v)}
+                />
+                <Button variant="ghost" onClick={resetFilters}>
+                  {l('清除筛选', 'Clear filters')}
+                </Button>
+              </div>
+            )}
             {!loaded ? (
               !loadError && <p role="status">{l('正在加载任务…', 'Loading tasks…')}</p>
             ) : !visible.length ? (
@@ -604,50 +673,61 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                 )}
               </div>
             ) : (
-              <div className="task-board" data-list={!board}>
-                {groups.map(([name, states]) => {
+              <div ref={boardRoot} className="task-board" data-list={!board}>
+                {groups.map(([name, states, LaneIcon]) => {
                   const items = visible.filter((t) => states.includes(t.status))
                   if (!items.length && filter) return null
                   return (
-                    <section key={name} data-empty={!items.length}>
-                      <strong>
-                        {name} · {items.length}
-                      </strong>
+                    <section
+                      key={name}
+                      data-lane={board ? states[0] : 'list'}
+                      data-empty={!items.length}
+                    >
+                      <h3>
+                        <span>
+                          <LaneIcon size={18} strokeWidth={2.4} aria-hidden />
+                        </span>
+                        {name} <b>{items.length}</b>
+                      </h3>
                       {items.map((t) => (
                         <button
                           type="button"
                           className="task-card"
+                          data-task-id={t.id}
                           key={t.id}
-                          onClick={() => view(t.id)}
+                          onClick={() => {
+                            origin.current = t.id
+                            view(t.id)
+                          }}
                         >
-                          <small className="task-meta">
-                            {status(t)}
-                            <span>
-                              #{t.id} · P{t.priority}
-                            </span>
-                          </small>
-                          <b>{t.title}</b>
-                          {childProgress(t.id)}
-                          <small>
-                            {[
-                              person(t),
-                              projects.find((p) => p.workspaceId === t.project)?.name,
-                              ...t.tags
-                            ]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </small>
-                          {t.schedule && (
+                          <span className="task-copy">
+                            <b>{t.title}</b>
                             <small>
-                              {t.schedule.minutes ? '↻' : l('定时', 'Scheduled')}{' '}
-                              {date(t.schedule.at)}
+                              {[
+                                '#' + t.id,
+                                person(t),
+                                'P' + t.priority,
+                                projects.find((p) => p.workspaceId === t.project)?.name,
+                                ...t.tags
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </small>
-                          )}
-                          {t.due && (
-                            <small>
-                              {l('截止', 'Due')} {date(t.due)}
-                            </small>
-                          )}
+                            {t.schedule && (
+                              <small>
+                                {t.schedule.minutes ? '↻' : l('定时', 'Scheduled')}{' '}
+                                {date(t.schedule.at)}
+                              </small>
+                            )}
+                            {t.due && (
+                              <small>
+                                {l('截止', 'Due')} {date(t.due)}
+                              </small>
+                            )}
+                            {childProgress(t.id)}
+                          </span>
+                          {status(t)}
+                          <ChevronRightIcon size={15} aria-hidden />
                         </button>
                       ))}
                     </section>
