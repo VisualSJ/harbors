@@ -505,4 +505,47 @@ describe('antigravity-adapter', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('marks tool.finished as failed when completed tool_call_update carries a non-zero exit_code', () => {
+    const state = createAntigravityAcpState('turn-exit', 'acp-1')
+    const failed = parseAntigravityAcpMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'acp-1',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc-fail',
+            status: 'completed',
+            rawOutput: { output: 'zsh:1: operation not permitted: harbor', exit_code: 127 }
+          }
+        }
+      },
+      state
+    )
+    expect(failed).toEqual([
+      expect.objectContaining({ type: 'tool.finished', toolCallId: 'tc-fail', ok: false })
+    ])
+
+    const okRes = parseAntigravityAcpMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'acp-1',
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc-ok',
+            status: 'completed',
+            rawOutput: { output: '{"ok":true}', exit_code: 0 }
+          }
+        }
+      },
+      state
+    )
+    expect(okRes).toEqual([
+      expect.objectContaining({ type: 'tool.finished', toolCallId: 'tc-ok', ok: true })
+    ])
+  })
 })

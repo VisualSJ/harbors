@@ -65,6 +65,13 @@ export function finalizeLoadedTurns(state: AntigravityAcpState): readonly AgentE
   ]
 }
 
+function hasNonZeroExitCode(output: unknown): boolean {
+  const record = asRecord(output)
+  if (!record) return false
+  const code = asNumber(record.exit_code) ?? asNumber(record.exitCode)
+  return code !== undefined && code !== 0
+}
+
 export function resetActiveMessageStreams(state: AntigravityAcpState): void {
   state.activeAssistantMessageId = null
   state.activeThoughtMessageId = null
@@ -345,20 +352,20 @@ function handleSessionUpdate(
       }
 
       if (isAlreadySettled) {
+        const rawOutput =
+          update.rawOutput ??
+          update.raw_output ??
+          update.content ??
+          update.output ??
+          update.result
         return [
           startedEvent,
           {
             type: 'tool.finished',
             turnId: state.turnId,
             toolCallId,
-            ok: status === 'completed',
-            outputSummary: summarizeOutput(
-              update.rawOutput ??
-                update.raw_output ??
-                update.content ??
-                update.output ??
-                update.result
-            )
+            ok: status === 'completed' && !hasNonZeroExitCode(rawOutput),
+            outputSummary: summarizeOutput(rawOutput)
           }
         ]
       }
@@ -388,23 +395,23 @@ function handleSessionUpdate(
       const startedAt = state.toolStartTimes.get(toolCallId)
       state.toolStartTimes.delete(toolCallId)
       const durationMs = startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined
+      const rawOutput =
+        update.rawOutput ?? update.raw_output ?? update.content ?? update.output ?? update.result
       const isOk =
-        kind === 'tool_end'
+        (kind === 'tool_end'
           ? update.ok !== false &&
             update.is_error !== true &&
             status !== 'failed' &&
             status !== 'error' &&
             status !== 'cancelled'
-          : status === 'completed'
+          : status === 'completed') && !hasNonZeroExitCode(rawOutput)
       return [
         {
           type: 'tool.finished',
           turnId: state.turnId,
           toolCallId,
           ok: isOk,
-          outputSummary: summarizeOutput(
-            update.rawOutput ?? update.raw_output ?? update.content ?? update.output ?? update.result
-          ),
+          outputSummary: summarizeOutput(rawOutput),
           ...(durationMs !== undefined ? { durationMs } : {})
         }
       ]
