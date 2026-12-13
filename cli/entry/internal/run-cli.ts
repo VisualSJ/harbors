@@ -1,0 +1,150 @@
+import { createHarborError, type HarborError } from '@harbor/contracts'
+import { runDaemonCommand } from '../../cmd-daemon/index.js'
+import { runWorkspaceCommand } from '../../cmd-workspace/index.js'
+import { runTerminalCommand } from '../../cmd-terminal/index.js'
+import { runAgentCommand } from '../../cmd-agent/index.js'
+import {
+  parseArgv,
+  resolveCommandRoute,
+  type CommandGroup,
+  type ParsedArgv
+} from './argv-parser.js'
+
+export interface CliCommandResult {
+  readonly exitCode: number
+  readonly data?: unknown
+  readonly text?: string
+  readonly error?: HarborError
+  readonly streamed?: boolean
+}
+
+export interface CliCommandDispatchInput {
+  readonly subcommand?: string
+  readonly positionals: readonly string[]
+  readonly flags: Readonly<Record<string, string | boolean>>
+  readonly json: boolean
+  readonly harborHome?: string
+  readonly stdout?: (line: string) => void
+}
+
+export type CommandHandlers = Readonly<
+  Record<CommandGroup, (input: CliCommandDispatchInput) => Promise<CliCommandResult>>
+>
+
+export interface CliRunOptions {
+  readonly stdout?: (line: string) => void
+  readonly stderr?: (line: string) => void
+  readonly handlers?: Partial<CommandHandlers>
+}
+
+const CLI_VERSION = '0.1.0'
+
+const HELP_TEXT = [
+  'Usage: harbor <command> <subcommand> [options]',
+  '',
+  'Commands:',
+  '  daemon   start | stop | status                               Manage the background Harbor daemon',
+  '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
+  '  ws       list | create | rm | diff                           Manage Git worktree projects (alias: project)',
+  '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
+  '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
+  '  session  list [--include-archived] | get | capabilities',
+  '  session  rename <id> --title <name> | archive <id> | restore <id>',
+  '  session  delete <id> --confirm                              Permanently delete an archived session',
+  '  agent    start | send | list | read | hibernate | approve | events',
+  '',
+  'Global Options:',
+  '  --json                                       Output machine-readable JSON',
+  '  --home <path>                                Override HARBOR_HOME directory',
+  '  -h, --help                                   Show this help message',
+  '  -v, --version                                Show CLI version'
+].join('\n')
+
+const DEFAULT_HANDLERS: CommandHandlers = {
+  daemon: (input) => runDaemonCommand(input),
+  ws: (input) => runWorkspaceCommand(input),
+  term: (input) => runTerminalCommand(input),
+  agent: (input) => runAgentCommand(input)
+}
+
+function renderOutput(
+  parsed: ParsedArgv,
+  result: CliCommandResult,
+  stdout: (line: string) => void,
+  stderr: (line: string) => void
+): void {
+  if (result.streamed && !result.error) {
+    return
+  }
+
+  if (parsed.json) {
+    if (result.error) {
+      stderr(JSON.stringify({ ok: false, error: result.error }))
+      return
+    }
+    stdout(JSON.stringify({ ok: true, data: result.data ?? null }))
+    return
+  }
+
+  if (result.error) {
+    stderr(`Error [${result.error.code}]: ${result.error.message}`)
+    return
+  }
+
+  if (result.text !== undefined) {
+    stdout(result.text)
+  } else if (result.data !== undefined) {
+    stdout(JSON.stringify(result.data, null, 2))
+  }
+}
+
+export async function runCli(
+  argv: readonly string[],
+  options: CliRunOptions = {}
+): Promise<number> {
+  const stdout = options.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
+  const stderr = options.stderr ?? ((line: string) => process.stderr.write(`${line}\n`))
+
+  const parsed = parseArgv(argv)
+  const route = resolveCommandRoute(parsed)
+
+  if (route.kind === 'version') {
+    if (parsed.json) {
+      stdout(JSON.stringify({ ok: true, data: { version: CLI_VERSION } }))
+    } else {
+      stdout(`harbor ${CLI_VERSION}`)
+    }
+    return 0
+  }
+
+  if (route.kind === 'help') {
+    if (parsed.json) {
+      stdout(JSON.stringify({ ok: true, data: { usage: HELP_TEXT } }))
+    } else {
+      stdout(HELP_TEXT)
+    }
+    return 0
+  }
+
+  if (route.kind === 'unknown') {
+    const error = createHarborError(
+      'INVALID_ARGUMENT',
+      `Unknown command "${route.command}". Run "harbor --help" for usage.`
+    )
+    renderOutput(parsed, { exitCode: 2, error }, stdout, stderr)
+    return 2
+  }
+
+  const handler = options.handlers?.[route.group] ?? DEFAULT_HANDLERS[route.group]
+  const result = await handler({
+    subcommand: route.subcommand,
+    positionals: parsed.positionals,
+    flags: parsed.flags,
+    json: parsed.json,
+    harborHome: parsed.harborHome,
+    stdout
+  })
+
+  renderOutput(parsed, result, stdout, stderr)
+  return result.exitCode
+}

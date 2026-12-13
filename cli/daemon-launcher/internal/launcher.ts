@@ -1,0 +1,316 @@
+import { spawn } from 'node:child_process'
+import { existsSync, openSync, closeSync } from 'node:fs'
+import { chmod, mkdir, readFile } from 'node:fs/promises'
+import { createConnection } from 'node:net'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  createHarborError,
+  err,
+  ok,
+  type DaemonPidMetadata,
+  type Result
+} from '@harbor/contracts'
+import { verifySocketDirTrust } from './socket-dir-trust.js'
+
+export interface DaemonPaths {
+  readonly harborHome: string
+  readonly runDir: string
+  readonly dataDir: string
+  readonly logsDir: string
+  readonly socketPath: string
+  readonly pidPath: string
+  readonly tokenPath: string
+  readonly daemonLogPath: string
+}
+
+export type SocketProbeState = 'alive' | 'dead' | 'indeterminate'
+
+export interface SpawnDaemonOptions {
+  readonly harborHome?: string
+  readonly serverEntry?: string
+  readonly env?: NodeJS.ProcessEnv
+  readonly waitTimeoutMs?: number
+  readonly pollIntervalMs?: number
+}
+
+export interface DaemonLaunchInfo {
+  readonly started: boolean
+  readonly pid?: number
+  readonly paths: DaemonPaths
+  readonly metadata?: DaemonPidMetadata
+}
+
+export function resolveHarborHome(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.HARBOR_HOME?.trim()
+  if (override && override.length > 0) {
+    return resolve(override)
+  }
+  return join(homedir(), '.harbor')
+}
+
+export function resolveDaemonPaths(
+  harborHome: string = resolveHarborHome()
+): DaemonPaths {
+  const root = resolve(harborHome)
+  const runDir = join(root, 'run')
+  const dataDir = join(root, 'data')
+  const logsDir = join(dataDir, 'logs')
+  return {
+    harborHome: root,
+    runDir,
+    dataDir,
+    logsDir,
+    socketPath: join(runDir, 'daemon.sock'),
+    pidPath: join(runDir, 'daemon.pid'),
+    tokenPath: join(runDir, 'daemon.token'),
+    daemonLogPath: join(logsDir, 'daemon.log')
+  }
+}
+
+export async function readDaemonPid(pidPath: string): Promise<Result<DaemonPidMetadata>> {
+  let raw: string
+  try {
+    raw = await readFile(pidPath, 'utf8')
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code
+    return err(
+      createHarborError(
+        code === 'ENOENT' ? 'NOT_FOUND' : 'UNAVAILABLE',
+        `Unable to read daemon pid file ${pidPath}: ${(cause as Error).message}`
+      )
+    )
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<DaemonPidMetadata>
+    if (
+      typeof parsed.pid !== 'number' ||
+      typeof parsed.bootId !== 'string' ||
+      typeof parsed.protocolVersion !== 'number' ||
+      typeof parsed.socketPath !== 'string' ||
+      typeof parsed.wsUrl !== 'string' ||
+      typeof parsed.startedAtMs !== 'number'
+    ) {
+      return err(createHarborError('INVALID_ARGUMENT', `Malformed daemon pid metadata in ${pidPath}`))
+    }
+    return ok(parsed as DaemonPidMetadata)
+  } catch (cause) {
+    return err(
+      createHarborError(
+        'INVALID_ARGUMENT',
+        `Invalid JSON in daemon pid file ${pidPath}: ${(cause as Error).message}`
+      )
+    )
+  }
+}
+
+export async function readDaemonToken(tokenPath: string): Promise<Result<string>> {
+  try {
+    const token = (await readFile(tokenPath, 'utf8')).trim()
+    if (token.length === 0) {
+      return err(createHarborError('UNAUTHORIZED', `Daemon token file ${tokenPath} is empty`))
+    }
+    return ok(token)
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code
+    return err(
+      createHarborError(
+        code === 'ENOENT' ? 'NOT_FOUND' : 'UNAUTHORIZED',
+        `Unable to read daemon token file ${tokenPath}: ${(cause as Error).message}`
+      )
+    )
+  }
+}
+
+export async function probeDaemonSocket(
+  socketPath: string,
+  timeoutMs = 1000
+): Promise<SocketProbeState> {
+  return new Promise<SocketProbeState>((resolveProbe) => {
+    let settled = false
+    const finish = (state: SocketProbeState): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolveProbe(state)
+    }
+
+    const socket = createConnection({ path: socketPath })
+    const timer = setTimeout(() => finish('indeterminate'), timeoutMs)
+
+    socket.once('connect', () => finish('alive'))
+    socket.once('error', (cause: NodeJS.ErrnoException) => {
+      if (cause.code === 'ECONNREFUSED' || cause.code === 'ENOENT') {
+        finish('dead')
+        return
+      }
+      finish('indeterminate')
+    })
+  })
+}
+
+export function resolveServerEntry(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.HARBOR_SERVER_ENTRY?.trim()
+  if (override && override.length > 0) {
+    return resolve(override)
+  }
+
+  let current = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = join(current, 'server', 'dist', 'index.js')
+    if (existsSync(candidate)) {
+      return candidate
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+
+  return resolve(dirname(fileURLToPath(import.meta.url)), '../../../../server/dist/index.js')
+}
+
+async function ensureSecureRuntimeDirs(paths: DaemonPaths): Promise<Result<void>> {
+  if (existsSync(paths.runDir)) {
+    const trust = await verifySocketDirTrust(paths.runDir)
+    if (!trust.ok) return trust
+  } else {
+    try {
+      await mkdir(paths.harborHome, { recursive: true, mode: 0o700 })
+      await mkdir(paths.runDir, { recursive: true, mode: 0o700 })
+      if (process.platform !== 'win32') {
+        await chmod(paths.runDir, 0o700)
+      }
+    } catch (cause) {
+      return err(
+        createHarborError(
+          'INTERNAL',
+          `Failed to prepare runtime directory ${paths.runDir}: ${(cause as Error).message}`
+        )
+      )
+    }
+    const trust = await verifySocketDirTrust(paths.runDir)
+    if (!trust.ok) return trust
+  }
+
+  try {
+    await mkdir(paths.logsDir, { recursive: true, mode: 0o700 })
+  } catch {
+    // Non-fatal: daemon can still launch with stdio ignored if log directory is unavailable
+  }
+
+  return ok(undefined)
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
+}
+
+export async function spawnDaemon(
+  options: SpawnDaemonOptions = {}
+): Promise<Result<DaemonLaunchInfo>> {
+  const env = options.env ?? process.env
+  const paths = resolveDaemonPaths(options.harborHome ?? resolveHarborHome(env))
+
+  const dirCheck = await ensureSecureRuntimeDirs(paths)
+  if (!dirCheck.ok) return dirCheck
+
+  const initialProbe = await probeDaemonSocket(paths.socketPath)
+  if (initialProbe === 'alive') {
+    const pidRes = await readDaemonPid(paths.pidPath)
+    return ok({
+      started: false,
+      pid: pidRes.ok ? pidRes.value.pid : undefined,
+      paths,
+      metadata: pidRes.ok ? pidRes.value : undefined
+    })
+  }
+  if (initialProbe === 'indeterminate') {
+    return err(
+      createHarborError(
+        'UNAVAILABLE',
+        `Cannot determine daemon liveness at ${paths.socketPath}; refusing to spawn duplicate daemon`
+      )
+    )
+  }
+
+  const serverEntry = options.serverEntry ?? resolveServerEntry(env)
+  if (!existsSync(serverEntry)) {
+    return err(
+      createHarborError(
+        'NOT_FOUND',
+        `Daemon server entrypoint not found at ${serverEntry}. Build @harbor/server or set HARBOR_SERVER_ENTRY.`
+      )
+    )
+  }
+
+  let logFd: number | undefined
+  try {
+    logFd = openSync(paths.daemonLogPath, 'a', 0o600)
+  } catch {
+    logFd = undefined
+  }
+
+  let childPid: number | undefined
+  try {
+    const child = spawn(process.execPath, [serverEntry], {
+      detached: true,
+      stdio: logFd !== undefined ? ['ignore', logFd, logFd] : 'ignore',
+      env: {
+        ...env,
+        HARBOR_HOME: paths.harborHome
+      }
+    })
+    childPid = child.pid
+    child.unref()
+  } catch (cause) {
+    if (logFd !== undefined) closeSync(logFd)
+    return err(
+      createHarborError('INTERNAL', `Failed to spawn daemon process: ${(cause as Error).message}`)
+    )
+  } finally {
+    if (logFd !== undefined) {
+      try {
+        closeSync(logFd)
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  const waitTimeoutMs = options.waitTimeoutMs ?? 5000
+  const pollIntervalMs = options.pollIntervalMs ?? 50
+  const deadline = Date.now() + waitTimeoutMs
+
+  while (Date.now() < deadline) {
+    const state = await probeDaemonSocket(paths.socketPath, 500)
+    if (state === 'alive') {
+      const tokenRes = await readDaemonToken(paths.tokenPath)
+      if (tokenRes.ok) {
+        const pidRes = await readDaemonPid(paths.pidPath)
+        return ok({
+          started: true,
+          pid: pidRes.ok ? pidRes.value.pid : childPid,
+          paths,
+          metadata: pidRes.ok ? pidRes.value : undefined
+        })
+      }
+    }
+    await delay(pollIntervalMs)
+  }
+
+  return err(
+    createHarborError(
+      'TIMEOUT',
+      `Timed out after ${waitTimeoutMs}ms waiting for daemon at ${paths.socketPath}`
+    )
+  )
+}
+
+export async function ensureDaemonRunning(
+  options: SpawnDaemonOptions = {}
+): Promise<Result<DaemonLaunchInfo>> {
+  return spawnDaemon(options)
+}

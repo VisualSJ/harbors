@@ -1,0 +1,634 @@
+import { replayHistory } from './replay.js'
+import {
+  createHarborError,
+  decodeJsonPayload,
+  FRAME_KIND,
+  RPC_METHOD,
+  type AgentEventEnvelope,
+  type HarborError,
+  type ServerEvent,
+  type SessionRecord,
+  type WorkspaceInfo
+} from '@harbor/contracts'
+import { connectRpcClient, type HarborRpcClient } from '../../rpc-client/index.js'
+
+const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
+const DEFAULT_WAIT_TIMEOUT_MS = 180_000
+
+interface CliTurnSummary {
+  readonly sessionId: string
+  readonly workspaceId: string
+  readonly title: string
+  readonly agentKind: string | null
+  readonly status: string
+  readonly createdBySessionId?: string | null
+  readonly createdByBotId: string | null
+  readonly turnId: string | null
+  readonly userPrompt: string | null
+  readonly assistantReply: string
+  readonly toolCount: number
+  readonly pendingApprovals: number
+  readonly errorMessage?: string
+  readonly lastSeq: number
+}
+
+export interface AgentCommandInput {
+  readonly subcommand?: string
+  readonly positionals: readonly string[]
+  readonly flags: Readonly<Record<string, string | boolean>>
+  readonly json: boolean
+  readonly harborHome?: string
+  readonly stdout?: (line: string) => void
+}
+
+export interface AgentCommandResult {
+  readonly exitCode: number
+  readonly data?: unknown
+  readonly text?: string
+  readonly error?: HarborError
+  readonly streamed?: boolean
+}
+
+function stringFlag(
+  flags: Readonly<Record<string, string | boolean>>,
+  ...names: string[]
+): string | undefined {
+  for (const name of names) {
+    const value = flags[name]
+    if (typeof value === 'string' && value.length > 0) {
+      return value
+    }
+  }
+  return undefined
+}
+
+function formatAgentEventLine(envelope: AgentEventEnvelope): string {
+  const { seq, sessionId, event } = envelope
+  switch (event.type) {
+    case 'message.delta':
+      return `[#${seq}] ${sessionId} ${event.type} (${event.role}): ${event.delta}`
+    case 'tool.started':
+      return `[#${seq}] ${sessionId} ${event.type}: ${event.toolName} (${event.toolCallId})`
+    case 'tool.finished':
+      return `[#${seq}] ${sessionId} ${event.type}: ${event.toolCallId} ok=${event.ok} ${event.outputSummary}`
+    case 'approval.requested':
+      return `[#${seq}] ${sessionId} ${event.type}: ${event.requestId} ${event.action} - ${event.title}`
+    case 'approval.resolved':
+      return `[#${seq}] ${sessionId} ${event.type}: ${event.requestId} -> ${event.decision} (${event.resolvedBy})`
+    case 'session.status':
+      return `[#${seq}] ${sessionId} ${event.type}: ${event.status}${event.reason ? ` (${event.reason})` : ''}`
+    case 'turn.finished':
+      return `[#${seq}] ${sessionId} ${event.type}: ${event.turnId} ${event.outcome}`
+    default:
+      return `[#${seq}] ${sessionId} ${event.type}`
+  }
+}
+
+function parsePositiveIntFlag(
+  flags: Readonly<Record<string, string | boolean>>,
+  name: string
+): number | undefined {
+  const raw = stringFlag(flags, name)
+  if (!raw) return undefined
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+async function resolveWorkspaceTarget(
+  client: HarborRpcClient,
+  rawTarget: string
+): Promise<string> {
+  const listRes = await client.call<readonly WorkspaceInfo[]>(RPC_METHOD.WORKSPACE_LIST)
+  if (!listRes.ok || !Array.isArray(listRes.value)) {
+    return rawTarget
+  }
+  const exactId = listRes.value.find((ws) => ws.workspaceId === rawTarget)
+  if (exactId) {
+    return exactId.workspaceId
+  }
+  const exactName = listRes.value.find((ws) => ws.name === rawTarget)
+  if (exactName) {
+    return exactName.workspaceId
+  }
+  const lower = rawTarget.toLowerCase()
+  const caseInsensitive = listRes.value.find((ws) => ws.name.toLowerCase() === lower)
+  if (caseInsensitive) {
+    return caseInsensitive.workspaceId
+  }
+  return rawTarget
+}
+
+function formatSessionList(sessions: readonly SessionRecord[]): string {
+  if (sessions.length === 0) {
+    return 'No sessions found.'
+  }
+  return sessions
+    .map((s) => {
+      const kind = s.sessionKind === 'terminal' ? 'terminal' : s.agentKind ?? 'terminal'
+      const archived = s.management === 'archived' ? ' [archived]' : ''
+      const origin = s.createdBySessionId ? ' from:' + s.createdBySessionId : ''
+      const botTag = s.createdByBotId ? ` [bot:${s.createdByBotId}${origin}]` : ''
+      return `${s.sessionId}\t${s.workspaceId}\t${kind}\t${s.status}\t${s.title}${botTag}${archived}`
+    })
+    .join('\n')
+}
+
+function formatTurnSummary(summary: CliTurnSummary): string {
+  const header = `[${summary.sessionId}] ${summary.title} (${summary.agentKind ?? 'agent'} · ${summary.status}, tools=${summary.toolCount})`
+  if (summary.errorMessage) {
+    return `${header}\nError: ${summary.errorMessage}`
+  }
+  if (summary.assistantReply) {
+    return `${header}\n${summary.assistantReply}`
+  }
+  return header
+}
+
+const SESSION_METHODS = new Map([
+  ['get', RPC_METHOD.SESSION_GET],
+  ['capabilities', RPC_METHOD.SESSION_CAPABILITIES],
+  ['rename', RPC_METHOD.SESSION_RENAME],
+  ['archive', RPC_METHOD.SESSION_ARCHIVE],
+  ['restore', RPC_METHOD.SESSION_RESTORE],
+  ['delete', RPC_METHOD.SESSION_DELETE],
+  ['stop', RPC_METHOD.SESSION_STOP],
+  ['kill', RPC_METHOD.SESSION_STOP]
+])
+
+export async function runAgentCommand(
+  input: AgentCommandInput
+): Promise<AgentCommandResult> {
+  const sub = input.subcommand
+  const validSubs = [
+    'start',
+    'send',
+    'list',
+    'ls',
+    'read',
+    'status',
+    'hibernate',
+    ...SESSION_METHODS.keys(),
+    'approve',
+    'events'
+  ]
+  if (!sub || !validSubs.includes(sub)) {
+    return {
+      exitCode: 2,
+      error: createHarborError(
+        'INVALID_ARGUMENT',
+        `Unknown agent/session subcommand "${sub ?? ''}". Usage: harbor session <${validSubs.join('|')}> [--json]`
+      )
+    }
+  }
+
+  if (sub === 'start') {
+    const rawWorkspace = stringFlag(input.flags, 'project', 'ws', 'workspace')
+    if (!rawWorkspace) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Missing --project <nameOrId> (or --ws <workspaceId>). Usage: harbor session start --project <nameOrId> [--kind <antigravity|codex|claude>] [--title <title>] [--prompt <text>] [--wait]'
+        )
+      }
+    }
+
+    const envBotId = process.env.HARBOR_BOT_ID?.trim()
+    const createdByBotId = stringFlag(input.flags, 'bot') ?? (envBotId || undefined)
+    const createdBySessionId = envBotId && envBotId === createdByBotId
+      ? process.env.HARBOR_BOT_SESSION_ID?.trim() : undefined
+    const defaultKind = createdByBotId ? 'antigravity' : 'claude'
+    const agentKind = stringFlag(input.flags, 'kind') ?? input.positionals[0] ?? defaultKind
+    const modeFlag = stringFlag(input.flags, 'mode') ?? 'structured'
+    if (modeFlag !== 'structured' && modeFlag !== 'pty') {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          `Invalid --mode "${modeFlag}". Expected "structured" or "pty".`
+        )
+      }
+    }
+
+    const title = stringFlag(input.flags, 'title')
+    const initialPrompt = stringFlag(input.flags, 'prompt')
+    const model = stringFlag(input.flags, 'model')
+    const shouldWait = Boolean(input.flags.wait)
+    const waitTimeoutMs =
+      parsePositiveIntFlag(input.flags, 'timeout-ms') ?? DEFAULT_WAIT_TIMEOUT_MS
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const workspaceId = await resolveWorkspaceTarget(clientRes.value, rawWorkspace)
+      const res = await clientRes.value.call<SessionRecord>(
+        RPC_METHOD.AGENT_CREATE,
+        {
+          workspaceId,
+          agentKind,
+          mode: modeFlag,
+          ...(title ? { title } : {}),
+          ...(initialPrompt ? { initialPrompt } : {}),
+          ...(model ? { model } : {}),
+          ...(createdBySessionId ? { createdBySessionId } : {}),
+          ...(createdByBotId ? { createdByBotId, defaultSafetyMode: 'auto' } : {})
+        },
+        60_000
+      )
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      const session = res.value
+
+      if (shouldWait && modeFlag === 'structured') {
+        const waitRes = await clientRes.value.call<CliTurnSummary>(
+          RPC_METHOD.AGENT_WAIT_TURN,
+          {
+            sessionId: session.sessionId,
+            afterSeq: 0,
+            timeoutMs: waitTimeoutMs
+          },
+          waitTimeoutMs + 10_000
+        )
+        if (!waitRes.ok) return { exitCode: 1, error: waitRes.error }
+        return {
+          exitCode: 0,
+          data: {
+            sessionId: session.sessionId,
+            workspaceId: session.workspaceId,
+            session,
+            summary: waitRes.value
+          },
+          text: formatTurnSummary(waitRes.value)
+        }
+      }
+
+      return {
+        exitCode: 0,
+        data: session,
+        text: `Started ${agentKind} agent session ${session.sessionId} in workspace ${session.workspaceId} (${session.agentMode})`
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  if (sub === 'send') {
+    const sessionId = stringFlag(input.flags, 'id', 'session') ?? input.positionals[0]
+    const content =
+      stringFlag(input.flags, 'prompt', 'message', 'text') ??
+      (typeof input.flags.id === 'string' || typeof input.flags.session === 'string'
+        ? input.positionals[0]
+        : input.positionals[1])
+
+    if (!sessionId || !content) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Missing --id <sessionId> or --prompt <text>. Usage: harbor session send --id <sessionId> --prompt <text> [--wait]'
+        )
+      }
+    }
+
+    const shouldWait = Boolean(input.flags.wait)
+    const interrupt = Boolean(input.flags.interrupt)
+    const waitTimeoutMs =
+      parsePositiveIntFlag(input.flags, 'timeout-ms') ?? DEFAULT_WAIT_TIMEOUT_MS
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const sendRes = await clientRes.value.call<{
+        readonly sessionId: string
+        readonly sent: boolean
+        readonly beforeSeq?: number
+      }>(
+        RPC_METHOD.AGENT_SEND_TURN,
+        {
+          sessionId,
+          content,
+          ...(interrupt ? { interrupt: true } : {})
+        },
+        60_000
+      )
+      if (!sendRes.ok) return { exitCode: 1, error: sendRes.error }
+
+      if (shouldWait) {
+        const waitRes = await clientRes.value.call<CliTurnSummary>(
+          RPC_METHOD.AGENT_WAIT_TURN,
+          {
+            sessionId,
+            afterSeq: sendRes.value.beforeSeq ?? 0,
+            timeoutMs: waitTimeoutMs
+          },
+          waitTimeoutMs + 10_000
+        )
+        if (!waitRes.ok) return { exitCode: 1, error: waitRes.error }
+        return {
+          exitCode: 0,
+          data: waitRes.value,
+          text: formatTurnSummary(waitRes.value)
+        }
+      }
+
+      return {
+        exitCode: 0,
+        data: sendRes.value,
+        text: `Sent prompt to session ${sessionId}`
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  if (sub === 'list' || sub === 'ls') {
+    const rawWorkspace = stringFlag(input.flags, 'project', 'ws', 'workspace')
+    const includeInternal = Boolean(input.flags.all)
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const workspaceId = rawWorkspace
+        ? await resolveWorkspaceTarget(clientRes.value, rawWorkspace)
+        : undefined
+      const res = await clientRes.value.call<readonly SessionRecord[]>(
+        RPC_METHOD.SESSION_LIST,
+        {
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(input.flags['include-archived'] === true ? { includeArchived: true } : {})
+        }
+      )
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      const filtered = includeInternal
+        ? res.value
+        : res.value.filter((s) => s.workspaceId !== BOT_INTERNAL_WORKSPACE_ID && !s.botId)
+      return {
+        exitCode: 0,
+        data: filtered,
+        text: formatSessionList(filtered)
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  if (sub === 'read' || sub === 'status') {
+    const sessionId = stringFlag(input.flags, 'id', 'session') ?? input.positionals[0]
+    if (!sessionId) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Missing --id <sessionId>. Usage: harbor session read --id <sessionId> [--json]'
+        )
+      }
+    }
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const res = await clientRes.value.call<CliTurnSummary>(RPC_METHOD.AGENT_READ_SUMMARY, {
+        sessionId
+      })
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      return {
+        exitCode: 0,
+        data: res.value,
+        text: formatTurnSummary(res.value)
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  if (sub === 'hibernate') {
+    const sessionId = stringFlag(input.flags, 'id', 'session') ?? input.positionals[0]
+    if (!sessionId) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Missing --id <sessionId>. Usage: harbor session hibernate --id <sessionId> [--json]'
+        )
+      }
+    }
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const res = await clientRes.value.call<{ readonly session: SessionRecord }>(
+        RPC_METHOD.AGENT_HIBERNATE,
+        { sessionId }
+      )
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      return {
+        exitCode: 0,
+        data: {
+          sessionId,
+          status: res.value.session.status,
+          session: res.value.session
+        },
+        text: `Hibernated session ${sessionId} (status=${res.value.session.status})`
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  const method = SESSION_METHODS.get(sub)
+  if (method) {
+    const invalid = (message: string) => ({
+      exitCode: 2, error: createHarborError('INVALID_ARGUMENT', message)
+    })
+    if (input.flags.remove !== undefined) {
+      return invalid('The --remove option was retired. Archive first, then use session delete <id> --confirm.')
+    }
+    const ids = [stringFlag(input.flags, 'id'), stringFlag(input.flags, 'session'), ...input.positionals]
+      .filter(Boolean)
+    const sessionId = ids[0]
+    if (!sessionId?.trim() || ids.length !== 1) return invalid('Specify exactly one session ID.')
+    const title = stringFlag(input.flags, 'title')?.trim()
+    if (sub === 'rename' && !title) return invalid('Specify the new session name with --title <name>.')
+    if (sub === 'delete' && input.flags.confirm !== true) {
+      return invalid('Permanent deletion of an archived session requires --confirm.')
+    }
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const res = await clientRes.value.call(method, {
+        sessionId,
+        ...(sub === 'rename' ? { title } : {}),
+        ...(sub === 'delete' ? { confirm: true } : {})
+      })
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      return {
+        exitCode: 0,
+        data: res.value,
+        text: method === RPC_METHOD.SESSION_STOP ? `Stopped session ${sessionId}` : undefined
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  if (sub === 'approve') {
+    const sessionId = stringFlag(input.flags, 'session') ?? input.positionals[0]
+    const requestId =
+      stringFlag(input.flags, 'request') ??
+      (typeof input.flags.session === 'string' ? input.positionals[0] : input.positionals[1])
+
+    if (!sessionId || !requestId) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Missing sessionId or requestId. Usage: harbor agent approve <sessionId> <requestId> [--decision <allow|deny>|--deny] [--reason <text>]'
+        )
+      }
+    }
+
+    const decisionFlag = stringFlag(input.flags, 'decision')
+    const decision = input.flags.deny ? 'deny' : (decisionFlag ?? 'allow')
+    if (decision !== 'allow' && decision !== 'deny') {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          `Invalid decision "${decision}". Expected "allow" or "deny".`
+        )
+      }
+    }
+
+    const reason = stringFlag(input.flags, 'reason')
+
+    const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+    if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+
+    try {
+      const res = await clientRes.value.call(RPC_METHOD.AGENT_APPROVE, {
+        sessionId,
+        requestId,
+        decision,
+        ...(reason ? { reason } : {})
+      })
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      return {
+        exitCode: 0,
+        data: { sessionId, requestId, decision, ...(reason ? { reason } : {}) },
+        text: `Resolved approval ${requestId} on ${sessionId} with decision "${decision}"`
+      }
+    } finally {
+      await clientRes.value.close()
+    }
+  }
+
+  // events
+  const sessionId = stringFlag(input.flags, 'session') ?? input.positionals[0] ?? 'all'
+  const afterRaw = stringFlag(input.flags, 'after')
+  let afterSeq: number | undefined
+  if (afterRaw !== undefined) {
+    afterSeq = Number.parseInt(afterRaw, 10)
+    if (Number.isNaN(afterSeq) || afterSeq < 0) {
+      return {
+        exitCode: 2,
+        error: createHarborError('INVALID_ARGUMENT', `Invalid --after value: ${afterRaw}`)
+      }
+    }
+  }
+
+  const limitRaw = stringFlag(input.flags, 'limit')
+  let limit: number | undefined
+  if (limitRaw !== undefined) {
+    limit = Number.parseInt(limitRaw, 10)
+    if (Number.isNaN(limit) || limit <= 0) {
+      return {
+        exitCode: 2,
+        error: createHarborError('INVALID_ARGUMENT', `Invalid --limit value: ${limitRaw}`)
+      }
+    }
+  }
+
+  const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+  if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+  const client = clientRes.value
+
+  const writeOut = input.stdout ?? ((line: string) => process.stdout.write(`${line}\n`))
+
+  return new Promise<AgentCommandResult>((resolveEvents) => {
+    let count = 0
+    let finished = false
+
+    const finish = async (result: AgentCommandResult): Promise<void> => {
+      if (finished) return
+      finished = true
+      process.removeListener('SIGINT', onSignal)
+      process.removeListener('SIGTERM', onSignal)
+      unsubFrame()
+      unsubClose()
+      await client.close()
+      resolveEvents(result)
+    }
+
+    const onSignal = (): void => {
+      void finish({ exitCode: 0, streamed: true })
+    }
+
+    const cursors = new Map<string, number>()
+    const pending: AgentEventEnvelope[] = []
+    let pendingBytes = 0
+    let replaying = true
+    const emitEnvelope = (envelope: AgentEventEnvelope): void => {
+      if (finished || envelope.seq <= (cursors.get(envelope.sessionId) ?? afterSeq ?? 0)) return
+      cursors.set(envelope.sessionId, envelope.seq)
+      if (sessionId !== 'all' && envelope.sessionId !== sessionId) return
+      if (input.json) {
+        writeOut(JSON.stringify(envelope))
+      } else {
+        writeOut(formatAgentEventLine(envelope))
+      }
+      count += 1
+      if (limit !== undefined && count >= limit) {
+        void finish({ exitCode: 0, streamed: true })
+      }
+    }
+
+    const unsubFrame = client.onFrame((frame) => {
+      if (frame.kind !== FRAME_KIND.CTRL_EVENT) return
+      const decoded = decodeJsonPayload<ServerEvent | AgentEventEnvelope>(frame.payload)
+      if (!decoded.ok) return
+      const payload = decoded.value
+      if ('kind' in payload && payload.kind === 'agent.historyGap') {
+        process.stderr.write(`Incomplete live event ${payload.payload.sessionId} #${payload.payload.seq}\n`)
+        return
+      }
+      const envelope = 'kind' in payload && payload.kind === 'agent' ? payload.payload
+        : 'event' in payload && 'sessionId' in payload ? payload : undefined
+      if (!envelope || (sessionId !== 'all' && envelope.sessionId !== sessionId)) return
+      if (!replaying) emitEnvelope(envelope)
+      else if ((pendingBytes += frame.payload.byteLength) <= 8 * 1024 * 1024) pending.push(envelope)
+      else void finish({ exitCode: 1, error: createHarborError('BACKPRESSURE', 'Live events overtook replay. Resume with --after.') })
+    })
+
+    const unsubClose = client.onClose(() => {
+      void finish({ exitCode: 0, streamed: true })
+    })
+
+    process.once('SIGINT', onSignal)
+    process.once('SIGTERM', onSignal)
+
+    void replayHistory(client, sessionId, afterSeq ?? 0, emitEnvelope, () => finished)
+      .then(error => {
+        if (error) return finish({ exitCode: 1, error })
+        replaying = false
+        for (const event of pending) emitEnvelope(event)
+        pending.length = 0
+      })
+      .catch(() => finish({ exitCode: 1, error: createHarborError('INTERNAL', 'Agent history replay failed') }))
+  })
+}
