@@ -614,7 +614,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   return (
     <TooltipProvider>
       <div className="hb-shell">
-        <header className="hb-topbar" inert={inlineNavigation} data-folded={inlineNavigation}>
+        <header className="hb-topbar" inert={inlineNavigation} aria-hidden={inlineNavigation} data-folded={inlineNavigation}>
           {brand}{connectionActions}
         </header>
         <ShellBanners
@@ -638,7 +638,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
               onClick={() => setCollapsed(true)}
             />
           )}
-          <aside id="hb-sidebar" className="hb-sidebar" data-folded={collapsed} inert={collapsed || !connectionKey}>
+          <aside id="hb-sidebar" className="hb-sidebar" data-folded={collapsed} aria-hidden={collapsed || !connectionKey} inert={collapsed || !connectionKey}>
             {connectionKey && brand}
             {connectionKey && <TaskEntry active={tasksActive} onSelect={() => showTasks()} />}
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
