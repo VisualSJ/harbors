@@ -294,7 +294,7 @@ export const EN_MESSAGES = {
   'bot.managedButton': 'Worker ({count})',
   'bot.managedTitle': 'Managed Project Sessions',
   'bot.managedEmpty':
-    'No Workers in this conversation. Choose a project with + Worker.',
+    'No Workers in this conversation yet. Workers are started automatically by the Bot.',
   'bot.emptyDesc':
     'This Bot keeps durable memory in MEMORY.md and can start, message, and hibernate sessions in your projects.',
   'bot.starter1':
@@ -869,7 +869,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'bot.archiveOthers': '请先归档该 Bot 的其他会话。项目 Worker 将独立保留。',
   'bot.managedButton': 'Worker ({count})',
   'bot.managedTitle': '当前会话的 Worker',
-  'bot.managedEmpty': '当前会话还没有 Worker。点击「+ Worker」选择项目。',
+  'bot.managedEmpty': '当前会话还没有 Worker，Bot 执行项目任务时会自动创建。',
   'bot.emptyDesc': '该 Bot 拥有持久化的 MEMORY.md 长期记忆，可按需在任意项目中开启、跟进并休眠会话。',
   'bot.starter1': '在 MEMORY.md 中记住：我们偏好简洁的 TypeScript 与严格的模块边界隔离',
   'bot.starter2': '列出当前已注册的所有项目，并汇总各项目下的会话状态',

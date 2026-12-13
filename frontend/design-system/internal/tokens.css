@@ -425,6 +425,7 @@ body,
 
 /* StatusDot */
 .hb-status-dot {
+  position: relative;
   display: inline-block;
   width: 7px;
   height: 7px;
@@ -457,7 +458,18 @@ body,
 }
 
 .hb-status-dot--pulse {
-  animation: hb-pulse 1.8s ease-in-out infinite;
+  animation: hb-pulse 1.4s ease-in-out infinite;
+}
+
+.hb-status-dot--pulse::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: inherit;
+  opacity: 0.75;
+  pointer-events: none;
+  animation: hb-pulse-ring 1.4s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
 }
 
 @keyframes hb-pulse {
@@ -467,8 +479,20 @@ body,
     transform: scale(1);
   }
   50% {
-    opacity: 0.42;
-    transform: scale(0.84);
+    opacity: 0.55;
+    transform: scale(0.82);
+  }
+}
+
+@keyframes hb-pulse-ring {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  75%,
+  100% {
+    transform: scale(2.6);
+    opacity: 0;
   }
 }
 
@@ -549,6 +573,10 @@ body,
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-primary);
+  padding-left: 6px;
+  margin-left: -6px;
+  padding-block: 4px;
+  margin-block: -4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -647,18 +675,34 @@ body,
 }
 
 @media (pointer: coarse), (max-width: 760px) {
-  .hb-theme-toggle__btn { min-height: 34px; }
-  .hb-panel__header { padding: 4px 8px; gap: 6px; }
+  .hb-theme-toggle__btn { min-height: 30px; }
+  .hb-panel__header { min-height: 35px; padding: 3px 8px; gap: 6px; }
+  .hb-panel__title { font-size: 12.5px; }
   .hb-panel__actions { max-width: 72%; overflow-x: auto; }
   .hb-panel__actions > * { flex-shrink: 0; }
-  .hb-panel__actions .hb-btn { min-height: 34px; }
+  .hb-panel__actions .hb-btn { min-height: 29px; height: 29px; padding: 0 7px; }
   .hb-split--vertical > .hb-split__divider { height: 8px; }
   .hb-split--horizontal > .hb-split__divider { width: 8px; }
 }
 
+@media (max-width: 600px) {
+  :root,
+  [data-theme='dark'],
+  [data-theme='warm'] {
+    --chat-text-sm: 12.5px;
+    --chat-text-xs: 11.5px;
+    --chat-text-2xs: 10.5px;
+    --chat-text-code: 11.5px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .hb-status-dot--pulse {
+  .hb-status-dot--pulse,
+  .hb-status-dot--pulse::after {
     animation: none;
+  }
+  .hb-status-dot--pulse::after {
+    display: none;
   }
   .hb-btn,
   .hb-theme-toggle__btn,

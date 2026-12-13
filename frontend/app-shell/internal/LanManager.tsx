@@ -69,9 +69,9 @@ export function LanManager() {
     <>
       <Button size="sm" variant={pending ? 'primary' : 'secondary'} title={t('lan.title')}
         onClick={() => { setOpen(true); void run(RPC_METHOD.LAN_STATUS) }}>
+        {status?.enabled && <StatusDot tone="idle" title={t('lan.enabled')} />}
         <SmartphoneIcon size={15} aria-hidden />
         <span>{t('lan.title')}</span>
-        {status?.enabled && <StatusDot tone="idle" title={t('lan.enabled')} />}
         <span className="hb-lan-notice" aria-live="polite">
           {pending > 0 && <Badge variant="warning">{t('lan.pending', { count: pending })}</Badge>}
         </span>

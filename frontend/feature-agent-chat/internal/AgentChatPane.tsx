@@ -208,6 +208,7 @@ function SessionChat({
 
   return (
     <Panel
+      className="hb-chat-panel"
       title={
         <span className="hb-chat__title-row">
           <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label} />

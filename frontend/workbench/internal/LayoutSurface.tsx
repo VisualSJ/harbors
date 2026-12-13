@@ -26,8 +26,8 @@ type Divider = { split: Split; parent: Rect; rect: Rect }
 type Drop = { target: string; side: Placement; index?: number; preview: Rect }
 
 const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(any-pointer: coarse)').matches
-const BAR = TOUCH ? 44 : 34
-const GAP = TOUCH ? 10 : 5
+const BAR = TOUCH ? 36 : 34
+const GAP = TOUCH ? 8 : 5
 const MINIMUM: Size = { width: 260, height: 180 }
 
 // Clamp the drawn size, never the saved ratios, when a narrow window needs scrolling.
@@ -294,6 +294,9 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
   }
 
   // All bodies are direct siblings in stable order. A tree edit only changes their geometry.
+  const hideSingleBar =
+    size.width > 0 && size.width <= 760 && groups.length === 1 && groups[0]!.group.tabs.length <= 1
+  const barHeight = hideSingleBar ? 0 : BAR
   const panels = groups.flatMap(({ group, rect }) => group.tabs.map(id => ({ id, group, rect })))
   panels.sort((a, b) => a.id.localeCompare(b.id))
   return (
@@ -305,14 +308,14 @@ export function LayoutSurface({ layout, onChange, onClose, title, fullTitle, sco
             <div
               key={id} id={prefix + '-view-' + id} role="tabpanel" aria-labelledby={prefix + '-tab-' + id}
               inert={!visible} className="hb-dock-panel"
-              style={{ ...rect, top: rect.top + BAR, height: rect.height - BAR }}
+              style={{ ...rect, top: rect.top + barHeight, height: rect.height - barHeight }}
               onFocusCapture={() => focus(id)} onPointerDownCapture={() => focus(id)}
             >
               {renderPanel(id, visible, layout.focused === id)}
             </div>
           )
         })}
-        {shown.map(header)}
+        {!hideSingleBar && shown.map(header)}
         {dividers.map(separator)}
         {preview && <div className="hb-dock-target" style={preview} />}
       </div>

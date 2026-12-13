@@ -866,15 +866,21 @@
 }
 
 @media (pointer: coarse), (max-width: 760px) {
-  .hb-input, .hb-textarea { font-size: 16px; }
+  .hb-input, .hb-textarea { font-size: 14px; }
   .hb-input, .hb-modal .hb-btn, .hb-radix-select__trigger--default,
-  .hb-menu__item, .hb-radix-select__item { min-height: 38px; }
-  .hb-modal__body { padding: 12px; }
+  .hb-menu__item, .hb-radix-select__item { min-height: 34px; }
+  .hb-modal__body { padding: 10px 12px; }
   .hb-modal__body > * { flex-shrink: 0; }
   .hb-modal__header, .hb-modal__footer { padding: 8px 12px; }
   .hb-modal__subtitle { overflow-wrap: anywhere; }
   .hb-banner, .hb-banner__action { flex-wrap: wrap; }
   .hb-banner__content { min-width: min(140px, 70%); }
+}
+
+@supports (-webkit-touch-callout: none) {
+  @media (pointer: coarse), (max-width: 760px) {
+    .hb-input, .hb-textarea { font-size: 16px; }
+  }
 }
 
 @media (max-height: 440px) {

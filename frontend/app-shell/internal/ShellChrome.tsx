@@ -8,19 +8,28 @@ import {
   Panel,
   SidebarIcon,
   StatusDot,
-  useI18n
+  useI18n,
+  type StatusDotTone
 } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
 import { LanManager } from './LanManager.js'
-import { SettingsPanel } from './SettingsPanel.js'
 import { connectionTone, HarborMark } from './shell-status.js'
+
+export interface MobileHeaderDot {
+  readonly tone: StatusDotTone
+  readonly pulse: boolean
+  readonly label: string
+}
 
 export interface AppTopbarProps {
   readonly collapsed: boolean
   readonly pendingTotal: number
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
-  readonly menu: ReactNode
+  readonly mobileTitle?: string
+  readonly mobileSubtitle?: string
+  readonly mobileDot?: MobileHeaderDot
+  readonly mobileActions?: ReactNode
   readonly onToggleSidebar: () => void
   readonly onOpenConnection: () => void
 }
@@ -30,7 +39,10 @@ export function AppTopbar({
   pendingTotal,
   remote,
   conn,
-  menu,
+  mobileTitle,
+  mobileSubtitle,
+  mobileDot,
+  mobileActions,
   onToggleSidebar,
   onOpenConnection
 }: AppTopbarProps) {
@@ -59,28 +71,41 @@ export function AppTopbar({
           <HarborMark />
         </span>
         <span className="hb-topbar__name">Harbors</span>
+        {mobileTitle && (
+          <div className="hb-topbar__mobile-title">
+            {mobileDot && (
+              <StatusDot tone={mobileDot.tone} pulse={mobileDot.pulse} title={mobileDot.label} />
+            )}
+            <div className="hb-topbar__mobile-text">
+              <span className="hb-topbar__mobile-name">{mobileTitle}</span>
+              {mobileSubtitle && (
+                <span className="hb-topbar__mobile-sub">{mobileSubtitle}</span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="hb-topbar__right">
-        {menu}
-        <SettingsPanel onConnection={remote ? undefined : onOpenConnection} />
+        {mobileActions && <div className="hb-topbar__mobile-actions">{mobileActions}</div>}
         {!remote && conn.state === 'connected' && conn.serverInfo?.canManageLan === true && (
           <LanManager />
         )}
         {remote ? (
           <span className="hb-topbar__status" role="status" aria-label={connMeta.label}>
             <StatusDot tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label} />
-            <span>{connMeta.label}</span>
+            <span className="hb-topbar__status-label">{connMeta.label}</span>
           </span>
         ) : (
           <Button
             size="sm"
             variant="secondary"
+            className="hb-topbar__conn-btn"
             aria-label={connMeta.label}
             onClick={onOpenConnection}
           >
             <StatusDot tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label} />
-            <span>{connMeta.label}</span>
+            <span className="hb-topbar__status-label">{connMeta.label}</span>
           </Button>
         )}
       </div>

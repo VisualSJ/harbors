@@ -4,10 +4,12 @@ import {
   BotIcon,
   Button,
   Disclosure,
+  DropdownMenu,
   EmptyState,
   SettingsIcon,
   StatusDot,
-  useI18n
+  useI18n,
+  type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
 
@@ -118,36 +120,42 @@ export function BotSidebarSection({
                     </div>
                   </div>
                 </button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="hb-bot-settings-button"
-                  aria-label={t('bot.settingsTitle', { name: bot.name })}
-                  title={t('bot.settings')}
-                  onClick={() => onOpenSettings(bot)}
-                >
-                  <SettingsIcon size={15} aria-hidden />
-                </Button>
-                {botSessionRecord && (
-                  <button
-                    type="button"
-                    className="hb-sidebar__remove-btn hb-sidebar__details"
-                    aria-label={t('session.manage', { title: bot.name })}
-                    title={t('session.details')}
-                    onClick={() => onInspectSession(botSessionRecord.sessionId)}
-                  >
-                    •••
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="hb-sidebar__remove-btn"
-                  aria-label={t('sidebar.removeBotAria', { name: bot.name })}
-                  title={t('sidebar.removeBotTitle', { name: bot.name })}
-                  onClick={() => onRemoveBot(bot)}
-                >
-                  ×
-                </button>
+                <DropdownMenu
+                  align="end"
+                  trigger={
+                    <button
+                      type="button"
+                      className="hb-sidebar__remove-btn hb-sidebar__details"
+                      aria-label={t('session.manage', { title: bot.name })}
+                      title={t('session.manage', { title: bot.name })}
+                    >
+                      •••
+                    </button>
+                  }
+                  items={[
+                    {
+                      id: 'settings',
+                      label: t('bot.settings'),
+                      icon: <SettingsIcon size={14} aria-hidden />,
+                      onSelect: () => onOpenSettings(bot)
+                    },
+                    ...(botSessionRecord
+                      ? [
+                          {
+                            id: 'details',
+                            label: t('session.details'),
+                            onSelect: () => onInspectSession(botSessionRecord.sessionId)
+                          } satisfies DropdownMenuItemSpec
+                        ]
+                      : []),
+                    {
+                      id: 'remove',
+                      label: t('common.remove'),
+                      danger: true,
+                      onSelect: () => onRemoveBot(bot)
+                    }
+                  ]}
+                />
               </div>
             )
           })

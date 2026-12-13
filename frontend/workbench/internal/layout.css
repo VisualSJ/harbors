@@ -148,27 +148,29 @@
 @media (any-pointer: coarse) {
   .hb-dock-tab {
     flex-shrink: 0;
-    max-width: min(230px, 100%);
+    max-width: min(210px, 100%);
   }
 
   .hb-dock-tab [role="tab"] {
     padding-left: 0;
+    font-size: 12px;
     touch-action: pan-x pinch-zoom;
   }
 
   .hb-dock-grip {
     display: inline-block;
     vertical-align: middle;
-    width: 28px;
-    height: 40px;
+    width: 22px;
+    height: 30px;
     touch-action: none;
     background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 5px 5px;
     background-clip: content-box;
-    padding: 12px 9px 13px;
+    padding: 8px 6px;
     color: var(--text-muted);
   }
 
-  .hb-dock-bar .hb-btn { width: 36px; height: 36px; }
+  .hb-dock-bar .hb-btn { width: 30px; height: 30px; }
+  .hb-dock-tab .hb-btn { width: 28px; height: 28px; }
 }
 
 @container (max-width: 510px) {

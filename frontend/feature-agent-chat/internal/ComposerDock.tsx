@@ -1,9 +1,10 @@
 import type { AgentConfigChoice, AgentConfigOption } from '@harbor/contracts'
-import { useEffect, useRef, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   Banner,
   Button,
   CpuIcon,
+  Popover,
   Select,
   ShieldIcon as LucideShieldIcon,
   SlidersIcon,
@@ -217,6 +218,7 @@ export function ComposerDock({
 }: ComposerDockProps) {
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const [mobileConfigOpen, setMobileConfigOpen] = useState(false)
 
   // Auto-resize composer textarea cleanly
   useEffect(() => {
@@ -283,6 +285,39 @@ export function ComposerDock({
             isExited ? ' hb-chat__composer-card--disabled' : ''
           }`}
         >
+          {configOptions.length > 0 ? (
+            <div className="hb-chat__mobile-config">
+              <Popover
+                open={mobileConfigOpen}
+                onOpenChange={setMobileConfigOpen}
+                side="top"
+                align="start"
+                className="hb-chat__mobile-config-popover"
+                trigger={
+                  <button
+                    type="button"
+                    className="hb-chat__mobile-config-btn"
+                    aria-label={t('chat.configToolbarAria')}
+                    title={t('chat.configToolbarAria')}
+                    disabled={!canConfigure || updatingConfig}
+                  >
+                    <SlidersIcon size={14} aria-hidden />
+                  </button>
+                }
+              >
+                <div className="hb-chat__mobile-config-sheet">
+                  <div className="hb-chat__mobile-config-title">{t('chat.configToolbarAria')}</div>
+                  <ComposerConfigBar
+                    options={configOptions}
+                    disabled={!canConfigure}
+                    updating={updatingConfig}
+                    onChange={onConfigChange}
+                  />
+                </div>
+              </Popover>
+            </div>
+          ) : null}
+
           <textarea
             ref={textareaRef}
             rows={1}

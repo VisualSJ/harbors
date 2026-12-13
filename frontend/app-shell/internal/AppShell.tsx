@@ -40,10 +40,11 @@ import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { ProjectTree } from './ProjectTree.js'
 import { SessionDetails } from './SessionDetails.js'
+import { SettingsPanel } from './SettingsPanel.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { AppTopbar, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
-import { agentStatusLabel } from './shell-status.js'
+import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
@@ -536,7 +537,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           onOpenChange={(open) => setManagedSession(open ? sessionId : null)}
           onHibernateSession={(id) => void hibernateSession(id)}
           onOpenSession={(id) => handleSelectSession(id)}
-          onOpenMemory={() => openBotSettings(selectedBot, 'memory')}
         />
       )
     }
@@ -553,6 +553,41 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     : undefined
   const editingBot = bots.find((bot) => bot.botId === botSettings?.id)
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
+  const focusedSession = tools.focusedSessionId ? sessionsById.get(tools.focusedSessionId) : undefined
+  const focusedBot = tools.focusedSessionId ? botsBySession.get(tools.focusedSessionId) : undefined
+  const mobileDot = focusedSession
+    ? {
+        ...agentStatusIndicator(focusedSession.status),
+        label: agentStatusLabel(focusedSession.status, t)
+      }
+    : undefined
+  const mobileTitle = focusedBot
+    ? focusedBot.name
+    : focusedSession
+      ? focusedSession.title || focusedSession.agentKind || focusedSession.sessionId
+      : undefined
+  const mobileSubtitle = focusedBot
+    ? focusedSession?.title
+    : focusedSession
+      ? workspacesById.get(focusedSession.workspaceId)?.name
+      : undefined
+  const focusedBotManaged = focusedBot && focusedSession
+    ? projectSessions
+        .filter((s) => s.createdBySessionId === focusedSession.sessionId && s.management !== 'archived')
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+    : undefined
+  const mobileActions =
+    focusedBot && focusedSession && focusedBotManaged ? (
+      <BotHeaderActions
+        bot={focusedBot}
+        managedSessions={focusedBotManaged}
+        workspacesById={workspacesById}
+        open={managedSession === focusedSession.sessionId}
+        onOpenChange={(open) => setManagedSession(open ? focusedSession.sessionId : null)}
+        onHibernateSession={(id) => void hibernateSession(id)}
+        onOpenSession={(id) => handleSelectSession(id)}
+      />
+    ) : undefined
 
   return (
     <TooltipProvider>
@@ -562,7 +597,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           pendingTotal={pendingTotal}
           remote={remote}
           conn={conn}
-          menu={tools.menu}
+          mobileTitle={mobileTitle}
+          mobileSubtitle={mobileSubtitle}
+          mobileDot={mobileDot}
+          mobileActions={mobileActions}
           onToggleSidebar={() => setCollapsed((value) => !value)}
           onOpenConnection={() => setShowConnModal(true)}
         />
@@ -637,6 +675,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
                 />
               )}
             />
+
+            <div className="hb-sidebar__footer">
+              {tools.menu}
+              <SettingsPanel onConnection={remote ? undefined : () => setShowConnModal(true)} />
+            </div>
           </aside>
 
           <main className="hb-main" inert={!connectionKey}>

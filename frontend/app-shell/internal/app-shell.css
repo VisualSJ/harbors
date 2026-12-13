@@ -37,11 +37,12 @@
   width: 24px;
   height: 24px;
   border-radius: var(--radius-sm);
-  background: var(--logo-gradient);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--logo-fg);
+  color: var(--text-primary);
   box-shadow: var(--shadow-sm);
   flex-shrink: 0;
 }
@@ -318,6 +319,37 @@
   border-right: 1px solid var(--border-subtle);
 }
 
+.hb-sidebar__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.hb-sidebar__footer .hb-workspace-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 0;
+  border-right: 0;
+  min-width: 0;
+  flex: 1;
+}
+
+.hb-sidebar__footer .hb-workspace-tools .hb-btn > span,
+.hb-sidebar__footer .hb-settings-label {
+  display: none;
+}
+
+.hb-sidebar__footer .hb-btn {
+  padding: 0 7px;
+  min-width: 28px;
+}
+
 .hb-main {
   position: relative;
   flex: 1;
@@ -343,11 +375,16 @@
   .hb-shell .hb-topbar__compact { display: inline-flex; }
 }
 
+.hb-topbar__mobile-title,
+.hb-topbar__mobile-actions {
+  display: none;
+}
+
 @media (max-width: 760px) {
   .hb-sidebar {
     position: absolute;
     inset: 0 auto 0 0;
-    width: min(90vw, 340px);
+    width: min(82vw, 290px);
     overflow-y: auto;
     overscroll-behavior: contain;
     z-index: 10;
@@ -363,13 +400,54 @@
   }
   .hb-sidebar__section { flex: none; }
   .hb-sidebar__list { max-height: none; overflow: visible; }
+  .hb-sidebar__item-time { display: none; }
+  .hb-sidebar__footer {
+    padding: 6px 8px max(6px, env(safe-area-inset-bottom));
+  }
   .hb-workspace-body { position: relative; }
   .hb-topbar__name, .hb-topbar__logo { display: none; }
-  .hb-topbar { gap: 4px; padding: 0 6px; }
-  .hb-topbar__right { flex: 1; gap: 4px; justify-content: flex-start; overflow-x: auto; }
+  .hb-topbar { height: 42px; gap: 6px; padding: 0 8px; }
+  .hb-topbar__brand { flex: 1; min-width: 0; gap: 6px; }
+  .hb-topbar__mobile-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+    padding-left: 4px;
+  }
+  .hb-topbar__mobile-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    line-height: 1.15;
+  }
+  .hb-topbar__mobile-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hb-topbar__mobile-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hb-topbar__mobile-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .hb-topbar__right { flex: none; gap: 4px; justify-content: flex-end; }
   .hb-topbar__right > * { flex-shrink: 0; }
+  .hb-topbar__status-label { display: none; }
+  .hb-topbar__conn-btn { min-width: 28px; padding: 0 8px; }
   .hb-workspace-tools { gap: 4px; padding-right: 4px; }
-  .hb-topbar .hb-btn { min-height: 38px; min-width: 38px; padding: 0 6px; }
+  .hb-topbar .hb-btn { min-height: 30px; min-width: 30px; padding: 0 7px; }
   .hb-shell .hb-welcome { padding: 12px; overflow-y: auto; }
   .hb-welcome__actions { flex-wrap: wrap; justify-content: center; }
 }
@@ -379,11 +457,11 @@
 }
 
 @media (pointer: coarse), (max-width: 760px) {
-  .hb-sidebar .hb-sidebar__remove-btn { opacity: 1; width: 36px; height: 40px; }
+  .hb-sidebar .hb-sidebar__remove-btn { opacity: 1; width: 30px; height: 32px; }
   .hb-sidebar .hb-btn,
-  .hb-sidebar .hb-disclosure__trigger { min-height: 36px; }
-  .hb-sidebar__item { min-height: 44px; font-size: 14px; }
-  .hb-welcome__actions .hb-btn { min-height: 40px; }
+  .hb-sidebar .hb-disclosure__trigger { min-height: 32px; }
+  .hb-sidebar__item { min-height: 36px; padding: 5px 6px 5px 8px; font-size: 13px; }
+  .hb-welcome__actions .hb-btn { min-height: 36px; }
 }
 
 .hb-welcome {
@@ -766,8 +844,8 @@
 .hb-project__sessions .hb-sidebar__item-main { gap: 6px; }
 @media (pointer: coarse), (max-width: 760px) {
   .hb-projects__toggle,
-  .hb-projects .hb-project .hb-sidebar__item { min-height: 40px; }
-  .hb-project__actions .hb-btn { width: 38px; min-height: 40px; }
+  .hb-projects .hb-project .hb-sidebar__item { min-height: 34px; }
+  .hb-project__actions .hb-btn { width: 30px; min-height: 32px; }
   .hb-project__sessions { margin-left: 7px; padding-left: 4px; }
 }
 

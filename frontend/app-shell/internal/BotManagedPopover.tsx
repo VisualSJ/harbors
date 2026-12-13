@@ -1,12 +1,10 @@
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
-  BrainIcon,
   Button,
   LayersIcon,
   Popover,
   StatusDot,
-  Tooltip,
   useI18n
 } from '../../design-system/index.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
@@ -19,7 +17,6 @@ export interface BotHeaderActionsProps {
   readonly onOpenChange: (open: boolean) => void
   readonly onHibernateSession: (sessionId: string) => void
   readonly onOpenSession: (sessionId: string) => void
-  readonly onOpenMemory: () => void
 }
 
 export function BotHeaderActions({
@@ -28,8 +25,7 @@ export function BotHeaderActions({
   open,
   onOpenChange,
   onHibernateSession,
-  onOpenSession,
-  onOpenMemory
+  onOpenSession
 }: BotHeaderActionsProps) {
   const { t } = useI18n()
 
@@ -104,13 +100,6 @@ export function BotHeaderActions({
           )}
         </div>
       </Popover>
-
-      <Tooltip content={t('bot.memoryButtonTitle')}>
-        <Button size="sm" variant="secondary" onClick={onOpenMemory}>
-          <BrainIcon size={12} strokeWidth={1.8} />
-          <span>{t('bot.memoryButton')}</span>
-        </Button>
-      </Tooltip>
     </>
   )
 }

@@ -44,6 +44,7 @@ docs/
 ├── research/                                  # 外部调研与技术对标
 │   └── orca-and-tmux-benchmark.md             # stablyai/orca 源码架构拆解与 tmux 方案对标
 ├── guides/                                    # 工程实践与维护规范
+│   ├── development-workflow.md                # 标准研发流程（先讨论、独立 worktree 开发测试提交、主工作区更新）
 │   ├── adding-a-module.md                     # 新增逻辑模块 / Agent 适配器的标准流程
 │   ├── messages-and-diagnostics.md           # 请求、订阅与开发者工具接入
 │   ├── agent-plugin-system.md                 # 动态可插拔 Agent Adapter 插件契约与自动发现指南
@@ -59,7 +60,7 @@ docs/
 
 ## 按角色快速阅读路径
 
-- **首次加入项目 / 启动新任务前**：先读 [system-overview.md](./architecture/system-overview.md) → [module-boundaries.md](./architecture/module-boundaries.md) → [ADR-0001](./adr/ADR-0001-layered-dag-isolation.md)。
+- **首次加入项目 / 启动新任务前**：先读 [AGENTS.md](../AGENTS.md) → [development-workflow.md](./guides/development-workflow.md) → [system-overview.md](./architecture/system-overview.md) → [module-boundaries.md](./architecture/module-boundaries.md) → [ADR-0001](./adr/ADR-0001-layered-dag-isolation.md)。
 - **开发底层 PTY / Daemon / 通信协议**：重点看 [runtime-layout.md](./architecture/runtime-layout.md)、[wire-protocol.md](./protocol/wire-protocol.md)、[ADR-0002](./adr/ADR-0002-headless-pty-daemon.md)。
 - **接入新的 AI Agent CLI 或开发原生 Agent UI**：重点看 [agent-event-schema.md](./protocol/agent-event-schema.md)、[ADR-0003](./adr/ADR-0003-dual-track-agent-runtime.md)、[adding-a-module.md](./guides/adding-a-module.md)。
 - **开发前端界面与主题组件**：重点看 [design-system.md](./design/design-system.md) 与 [module-boundaries.md](./architecture/module-boundaries.md)。

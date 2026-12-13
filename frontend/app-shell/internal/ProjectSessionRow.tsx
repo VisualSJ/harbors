@@ -1,10 +1,12 @@
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   Badge,
+  DropdownMenu,
   SplitRightIcon,
   StatusDot,
   Tooltip,
-  useI18n
+  useI18n,
+  type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
@@ -89,27 +91,37 @@ export function ProjectSessionRow({
           ) : null}
         </div>
       </button>
-      {!archived && (
-        <button
-          type="button"
-          className="hb-sidebar__remove-btn hb-sidebar__beside"
-          aria-label={t('layout.beside') + ' · ' + sessionTitle}
-          disabled={!available}
-          title={t('layout.beside')}
-          onClick={() => onSelect(session.sessionId, true)}
-        >
-          <SplitRightIcon size={14} aria-hidden />
-        </button>
-      )}
-      <button
-        type="button"
-        className="hb-sidebar__remove-btn hb-sidebar__details"
-        aria-label={t('session.manage', { title: sessionTitle })}
-        title={t('session.details')}
-        onClick={() => onInspect(session.sessionId)}
-      >
-        •••
-      </button>
+      <DropdownMenu
+        align="end"
+        trigger={
+          <button
+            type="button"
+            className="hb-sidebar__remove-btn hb-sidebar__details"
+            aria-label={t('session.manage', { title: sessionTitle })}
+            title={t('session.manage', { title: sessionTitle })}
+          >
+            •••
+          </button>
+        }
+        items={[
+          ...(!archived
+            ? [
+                {
+                  id: 'beside',
+                  label: t('layout.beside'),
+                  icon: <SplitRightIcon size={14} aria-hidden />,
+                  disabled: !available,
+                  onSelect: () => onSelect(session.sessionId, true)
+                } satisfies DropdownMenuItemSpec
+              ]
+            : []),
+          {
+            id: 'details',
+            label: t('session.details'),
+            onSelect: () => onInspect(session.sessionId)
+          }
+        ]}
+      />
     </div>
   )
 }
