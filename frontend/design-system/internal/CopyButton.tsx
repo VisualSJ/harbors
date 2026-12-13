@@ -1,0 +1,145 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, type ButtonSize, type ButtonVariant } from './Button.js'
+import { useT } from './i18n.js'
+
+export interface CopyButtonProps {
+  readonly text: string
+  readonly label?: string
+  readonly copiedLabel?: string
+  readonly size?: ButtonSize
+  readonly variant?: ButtonVariant
+  readonly resetMs?: number
+  readonly ariaLabel?: string
+  readonly disabled?: boolean
+  readonly className?: string
+  readonly onCopied?: () => void
+}
+
+export function resolveCopyButtonLabel(
+  copied: boolean,
+  label = 'Copy',
+  copiedLabel = 'Copied'
+): string {
+  return copied ? copiedLabel : label
+}
+
+function CopyGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.75" />
+      <path d="M3.25 10.75H2.75a1.5 1.5 0 0 1-1.5-1.5v-6.5a1.5 1.5 0 0 1 1.5-1.5h6.5a1.5 1.5 0 0 1 1.5 1.5v.5" />
+    </svg>
+  )
+}
+
+function CheckGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+    </svg>
+  )
+}
+
+export function CopyButton({
+  text,
+  label,
+  copiedLabel,
+  size = 'sm',
+  variant = 'ghost',
+  resetMs = 1600,
+  ariaLabel,
+  disabled = false,
+  className = '',
+  onCopied
+}: CopyButtonProps) {
+  const t = useT()
+  const resolvedLabel = label ?? t('common.copy')
+  const resolvedCopiedLabel = copiedLabel ?? t('common.copied')
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (!text || disabled) return
+
+    const markCopied = () => {
+      setCopied(true)
+      onCopied?.()
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        timerRef.current = null
+      }, resetMs)
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(markCopied, markCopied)
+      return
+    }
+    markCopied()
+  }
+
+  const classes = ['hb-copy-btn', copied ? 'hb-copy-btn--copied' : '', className]
+    .filter(Boolean)
+    .join(' ')
+
+  const computedAriaLabel =
+    ariaLabel ?? resolveCopyButtonLabel(copied, resolvedLabel, resolvedCopiedLabel)
+
+  return (
+    <Button
+      size={size}
+      variant={variant}
+      disabled={disabled || !text}
+      className={classes}
+      aria-label={computedAriaLabel}
+      onClick={handleCopy}
+    >
+      <span className="hb-copy-btn__grid">
+        <span
+          className={`hb-copy-btn__layer${copied ? ' hb-copy-btn__layer--hidden' : ''}`}
+          aria-hidden={copied || undefined}
+        >
+          <CopyGlyph />
+          <span>{resolvedLabel}</span>
+        </span>
+        <span
+          className={`hb-copy-btn__layer${copied ? '' : ' hb-copy-btn__layer--hidden'}`}
+          aria-hidden={!copied || undefined}
+        >
+          <CheckGlyph />
+          <span>{resolvedCopiedLabel}</span>
+        </span>
+      </span>
+    </Button>
+  )
+}

@@ -1,0 +1,416 @@
+import type {
+  AgentConfigOption,
+  AgentEventEnvelope,
+  AgentKind,
+  AgentMode,
+  AgentStatus,
+  RequestId,
+  SessionId,
+  TurnId,
+  WorkspaceId
+} from '@harbor/contracts'
+
+export interface AgentMessageModel {
+  readonly messageId: string
+  readonly role: 'assistant' | 'thinking' | 'system'
+  readonly text: string
+  readonly startedAtMs?: number
+  readonly updatedAtMs: number
+}
+
+export interface AgentToolCallModel {
+  readonly toolCallId: string
+  readonly toolName: string
+  readonly input: unknown
+  readonly status: 'running' | 'completed' | 'failed'
+  readonly outputSummary?: string
+  readonly durationMs?: number
+  readonly startedAtMs: number
+  readonly finishedAtMs?: number
+}
+
+export interface AgentApprovalModel {
+  readonly requestId: RequestId
+  readonly turnId?: TurnId
+  readonly action: string
+  readonly title: string
+  readonly detail: unknown
+  readonly status: 'pending' | 'allowed' | 'denied'
+  readonly resolvedBy?: 'user' | 'policy' | 'timeout'
+  readonly requestedAtMs: number
+  readonly resolvedAtMs?: number
+}
+
+export interface AgentTurnUsage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly cacheReadTokens?: number
+}
+
+export interface AgentTurnModel {
+  readonly turnId: TurnId
+  readonly userPrompt?: string
+  readonly messages: readonly AgentMessageModel[]
+  readonly tools: readonly AgentToolCallModel[]
+  readonly status: 'running' | 'completed' | 'interrupted' | 'failed'
+  readonly errorMessage?: string
+  readonly usage?: AgentTurnUsage
+  readonly startedAtMs: number
+  readonly finishedAtMs?: number
+  readonly thinkingStartedAtMs?: number
+  readonly thinkingDurationMs?: number
+}
+
+export interface AgentSessionModel {
+  readonly sessionId: SessionId
+  readonly workspaceId: WorkspaceId
+  readonly agentKind: AgentKind | null
+  readonly mode: AgentMode
+  readonly status: AgentStatus
+  readonly statusReason?: string
+  readonly externalSessionId: string | null
+  readonly resumable: boolean
+  readonly lastSeq: number
+  readonly turns: readonly AgentTurnModel[]
+  readonly approvals: readonly AgentApprovalModel[]
+  readonly configOptions: readonly AgentConfigOption[]
+}
+
+export function createEmptyAgentSession(
+  sessionId: SessionId,
+  workspaceId: WorkspaceId,
+  options?: {
+    readonly agentKind?: AgentKind | null
+    readonly mode?: AgentMode
+    readonly status?: AgentStatus
+    readonly externalSessionId?: string | null
+    readonly resumable?: boolean
+  }
+): AgentSessionModel {
+  return {
+    sessionId,
+    workspaceId,
+    agentKind: options?.agentKind ?? null,
+    mode: options?.mode ?? 'none',
+    status: options?.status ?? 'idle',
+    externalSessionId: options?.externalSessionId ?? null,
+    resumable: options?.resumable ?? false,
+    lastSeq: 0,
+    turns: [],
+    approvals: [],
+    configOptions: []
+  }
+}
+
+function finalizeThinking(turn: AgentTurnModel, timestampMs: number): AgentTurnModel {
+  if (turn.thinkingStartedAtMs === undefined || turn.thinkingDurationMs !== undefined) {
+    return turn
+  }
+  return {
+    ...turn,
+    thinkingDurationMs: Math.max(0, timestampMs - turn.thinkingStartedAtMs)
+  }
+}
+
+function updateTurn(
+  turns: readonly AgentTurnModel[],
+  turnId: TurnId,
+  timestampMs: number,
+  updater: (turn: AgentTurnModel) => AgentTurnModel
+): readonly AgentTurnModel[] {
+  const index = turns.findIndex((t) => t.turnId === turnId)
+  if (index === -1) {
+    const created: AgentTurnModel = {
+      turnId,
+      messages: [],
+      tools: [],
+      status: 'running',
+      startedAtMs: timestampMs
+    }
+    return [...turns, updater(created)]
+  }
+  return turns.map((turn, idx) => (idx === index ? updater(turn) : turn))
+}
+
+export function reduceAgentEvent(
+  current: AgentSessionModel | undefined,
+  envelope: AgentEventEnvelope
+): AgentSessionModel {
+  if (current && envelope.seq <= current.lastSeq) {
+    return current
+  }
+
+  const base =
+    current ?? createEmptyAgentSession(envelope.sessionId, envelope.workspaceId)
+  const ev = envelope.event
+
+  switch (ev.type) {
+    case 'agent.detected':
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        agentKind: ev.agentKind,
+        mode: ev.mode
+      }
+
+    case 'agent.exited':
+    case 'session.status': {
+      if (ev.type === 'agent.exited' && !ev.confirmed) {
+        return { ...base, lastSeq: envelope.seq, statusReason: 'Unverified disconnect' }
+      }
+      const status = ev.type === 'agent.exited' ? 'exited' : ev.status
+      const statusReason = ev.type === 'agent.exited'
+        ? `Exited${ev.exitCode !== null ? ` (code ${ev.exitCode})` : ''}`
+        : ev.reason
+      const next = { ...base, lastSeq: envelope.seq, status, statusReason }
+      if (status !== 'exited' && status !== 'dormant') return next
+
+      const nextTurns = base.turns.map((turn) =>
+        turn.status === 'running'
+          ? {
+              ...finalizeThinking(turn, envelope.timestampMs),
+              status: 'interrupted' as const,
+              finishedAtMs: envelope.timestampMs
+            }
+          : turn
+      )
+      const nextApprovals = base.approvals.map((a) =>
+        a.status === 'pending'
+          ? {
+              ...a,
+              status: 'denied' as const,
+              resolvedBy: 'timeout' as const,
+              resolvedAtMs: envelope.timestampMs
+            }
+          : a
+      )
+      return { ...next, turns: nextTurns, approvals: nextApprovals }
+    }
+
+    case 'turn.started':
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        status: 'running',
+        turns: updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
+          ...turn,
+          userPrompt: ev.userPrompt ?? turn.userPrompt,
+          status: 'running'
+        }))
+      }
+
+    case 'message.delta': {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => {
+        // CLI startup diagnostics can arrive before any user turn. They do
+        // not indicate that an idle agent started a task.
+        if (ev.role === 'system' && base.status === 'idle' &&
+            !base.turns.some(t => t.turnId === ev.turnId)) {
+          turn = { ...turn, status: 'completed', finishedAtMs: envelope.timestampMs }
+        }
+        const prepared =
+          ev.role === 'thinking'
+            ? {
+                ...turn,
+                thinkingStartedAtMs: turn.thinkingStartedAtMs ?? envelope.timestampMs
+              }
+            : finalizeThinking(turn, envelope.timestampMs)
+
+        const msgIdx = prepared.messages.findIndex((m) => m.messageId === ev.messageId)
+        if (msgIdx === -1) {
+          return {
+            ...prepared,
+            messages: [
+              ...prepared.messages,
+              {
+                messageId: ev.messageId,
+                role: ev.role,
+                text: ev.delta,
+                startedAtMs: envelope.timestampMs,
+                updatedAtMs: envelope.timestampMs
+              }
+            ]
+          }
+        }
+        return {
+          ...prepared,
+          messages: prepared.messages.map((msg, idx) =>
+            idx === msgIdx
+              ? {
+                  ...msg,
+                  text: msg.text + ev.delta,
+                  updatedAtMs: envelope.timestampMs
+                }
+              : msg
+          )
+        }
+      })
+
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        turns: nextTurns
+      }
+    }
+
+    case 'tool.started': {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => {
+        const prepared = finalizeThinking(turn, envelope.timestampMs)
+        const toolIdx = prepared.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
+        const nextTool: AgentToolCallModel = {
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          input: ev.input,
+          status: 'running',
+          startedAtMs: envelope.timestampMs
+        }
+        if (toolIdx === -1) {
+          return { ...prepared, tools: [...prepared.tools, nextTool] }
+        }
+        return {
+          ...prepared,
+          tools: prepared.tools.map((tool, idx) => (idx === toolIdx ? nextTool : tool))
+        }
+      })
+
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        turns: nextTurns
+      }
+    }
+
+    case 'tool.finished': {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => {
+        const toolIdx = turn.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
+        if (toolIdx === -1) {
+          return {
+            ...turn,
+            tools: [
+              ...turn.tools,
+              {
+                toolCallId: ev.toolCallId,
+                toolName: 'unknown',
+                input: null,
+                status: ev.ok ? 'completed' : 'failed',
+                outputSummary: ev.outputSummary,
+                durationMs: ev.durationMs,
+                startedAtMs: envelope.timestampMs,
+                finishedAtMs: envelope.timestampMs
+              }
+            ]
+          }
+        }
+        return {
+          ...turn,
+          tools: turn.tools.map((tool, idx) =>
+            idx === toolIdx
+              ? {
+                  ...tool,
+                  status: ev.ok ? 'completed' : 'failed',
+                  outputSummary: ev.outputSummary,
+                  durationMs: ev.durationMs,
+                  finishedAtMs: envelope.timestampMs
+                }
+              : tool
+          )
+        }
+      })
+
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        turns: nextTurns
+      }
+    }
+
+    case 'approval.requested': {
+      const existingIdx = base.approvals.findIndex((a) => a.requestId === ev.requestId)
+      const nextApproval: AgentApprovalModel = {
+        requestId: ev.requestId,
+        turnId: ev.turnId,
+        action: ev.action,
+        title: ev.title,
+        detail: ev.detail,
+        status: 'pending',
+        requestedAtMs: envelope.timestampMs
+      }
+      const nextApprovals =
+        existingIdx === -1
+          ? [...base.approvals, nextApproval]
+          : base.approvals.map((a, idx) => (idx === existingIdx ? nextApproval : a))
+
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        status: 'waiting_approval',
+        approvals: nextApprovals
+      }
+    }
+
+    case 'approval.resolved': {
+      const nextApprovals = base.approvals.map((approval) =>
+        approval.requestId === ev.requestId
+          ? {
+              ...approval,
+              status: ev.decision === 'allow' ? ('allowed' as const) : ('denied' as const),
+              resolvedBy: ev.resolvedBy,
+              resolvedAtMs: envelope.timestampMs
+            }
+          : approval
+      )
+
+      const hasPendingApproval = nextApprovals.some((a) => a.status === 'pending')
+      const hasRunningTurn = base.turns.some((t) => t.status === 'running')
+      const nextStatus: AgentStatus = hasPendingApproval
+        ? 'waiting_approval'
+        : base.status === 'waiting_approval'
+          ? hasRunningTurn
+            ? 'running'
+            : 'idle'
+          : base.status
+
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        status: nextStatus,
+        approvals: nextApprovals
+      }
+    }
+
+    case 'turn.finished': {
+      const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
+        ...finalizeThinking(turn, envelope.timestampMs),
+        status: ev.outcome,
+        errorMessage: ev.errorMessage,
+        usage: ev.usage,
+        finishedAtMs: envelope.timestampMs
+      }))
+
+      const hasPendingApproval = base.approvals.some((a) => a.status === 'pending')
+      // A failed turn is recorded above. The runtime can remain healthy.
+      const nextStatus: AgentStatus = hasPendingApproval ? 'waiting_approval' : 'idle'
+
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        status: nextStatus,
+        turns: nextTurns
+      }
+    }
+
+    case 'config.updated':
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        configOptions: ev.options
+      }
+
+    case 'agent.session_bound':
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        externalSessionId: ev.externalSessionId,
+        resumable: ev.resumable
+      }
+  }
+}

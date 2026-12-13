@@ -1,0 +1,255 @@
+import type { AgentEventEnvelope } from '@harbor/contracts'
+import { describe, expect, it } from 'vitest'
+import { reduceAgentEvent, type AgentSessionModel } from '../index.js'
+
+function env(
+  seq: number,
+  event: AgentEventEnvelope['event'],
+  timestampMs = 1000 + seq * 100
+): AgentEventEnvelope {
+  return {
+    seq,
+    timestampMs,
+    sessionId: 'sess-1',
+    workspaceId: 'ws-1',
+    event
+  }
+}
+
+describe('reduceAgentEvent', () => {
+  it('reduces a full turn lifecycle with streaming deltas, tools, approvals, and deduplicates replayed seqs', () => {
+    const stream: AgentEventEnvelope[] = [
+      env(1, {
+        type: 'agent.detected',
+        agentKind: 'claude',
+        mode: 'structured',
+        confidence: 1,
+        detectedBy: 'adapter'
+      }),
+      env(2, {
+        type: 'turn.started',
+        turnId: 'turn-1',
+        userPrompt: 'Fix the failing test'
+      }),
+      env(3, {
+        type: 'message.delta',
+        turnId: 'turn-1',
+        messageId: 'think-1',
+        role: 'thinking',
+        delta: 'Inspecting '
+      }),
+      env(4, {
+        type: 'message.delta',
+        turnId: 'turn-1',
+        messageId: 'think-1',
+        role: 'thinking',
+        delta: 'test suite...'
+      }),
+      env(5, {
+        type: 'tool.started',
+        turnId: 'turn-1',
+        toolCallId: 'tool-1',
+        toolName: 'bash.exec',
+        input: { cmd: 'pnpm test' }
+      }),
+      env(6, {
+        type: 'approval.requested',
+        requestId: 'req-1',
+        turnId: 'turn-1',
+        action: 'bash.exec',
+        title: 'Run pnpm test',
+        detail: { cmd: 'pnpm test' }
+      }),
+      env(7, {
+        type: 'approval.resolved',
+        requestId: 'req-1',
+        decision: 'allow',
+        resolvedBy: 'user'
+      }),
+      env(8, {
+        type: 'tool.finished',
+        turnId: 'turn-1',
+        toolCallId: 'tool-1',
+        ok: true,
+        outputSummary: 'All 12 tests passed',
+        durationMs: 420
+      }),
+      env(9, {
+        type: 'message.delta',
+        turnId: 'turn-1',
+        messageId: 'msg-1',
+        role: 'assistant',
+        delta: 'Fixed and verified.'
+      }),
+      env(10, {
+        type: 'turn.finished',
+        turnId: 'turn-1',
+        outcome: 'completed',
+        usage: { inputTokens: 1200, outputTokens: 250, cacheReadTokens: 800 }
+      })
+    ]
+
+    let state: AgentSessionModel | undefined
+    for (const item of stream) {
+      state = reduceAgentEvent(state, item)
+    }
+
+    expect(state).toBeDefined()
+    expect(state!.agentKind).toBe('claude')
+    expect(state!.mode).toBe('structured')
+    expect(state!.status).toBe('idle')
+    expect(state!.lastSeq).toBe(10)
+    expect(state!.turns).toHaveLength(1)
+
+    const turn = state!.turns[0]!
+    expect(turn.turnId).toBe('turn-1')
+    expect(turn.userPrompt).toBe('Fix the failing test')
+    expect(turn.status).toBe('completed')
+    expect(turn.usage).toEqual({ inputTokens: 1200, outputTokens: 250, cacheReadTokens: 800 })
+    expect(turn.messages).toHaveLength(2)
+    expect(turn.messages[0]).toMatchObject({
+      messageId: 'think-1',
+      role: 'thinking',
+      text: 'Inspecting test suite...'
+    })
+    expect(turn.messages[1]).toMatchObject({
+      messageId: 'msg-1',
+      role: 'assistant',
+      text: 'Fixed and verified.'
+    })
+
+    expect(turn.tools).toHaveLength(1)
+    expect(turn.tools[0]).toMatchObject({
+      toolCallId: 'tool-1',
+      toolName: 'bash.exec',
+      status: 'completed',
+      outputSummary: 'All 12 tests passed',
+      durationMs: 420
+    })
+
+    expect(state!.approvals).toHaveLength(1)
+    expect(state!.approvals[0]).toMatchObject({
+      requestId: 'req-1',
+      status: 'allowed',
+      resolvedBy: 'user'
+    })
+
+    // Duplicate & out-of-order seq envelopes must be ignored without duplicating deltas or turns
+    const afterDuplicateDelta = reduceAgentEvent(state, stream[8]!)
+    const afterOldSeq = reduceAgentEvent(afterDuplicateDelta, stream[1]!)
+    expect(afterDuplicateDelta).toBe(state)
+    expect(afterOldSeq).toBe(state)
+    expect(afterOldSeq.turns[0]!.messages[1]!.text).toBe('Fixed and verified.')
+  })
+
+  it('tracks waiting_approval status until pending approvals are resolved', () => {
+    let state = reduceAgentEvent(
+      undefined,
+      env(1, { type: 'turn.started', turnId: 'turn-2', userPrompt: 'Deploy' })
+    )
+    state = reduceAgentEvent(
+      state,
+      env(2, {
+        type: 'approval.requested',
+        requestId: 'req-2',
+        turnId: 'turn-2',
+        action: 'fs.write',
+        title: 'Write config',
+        detail: { path: 'config.json' }
+      })
+    )
+    expect(state.status).toBe('waiting_approval')
+
+    state = reduceAgentEvent(
+      state,
+      env(3, {
+        type: 'approval.resolved',
+        requestId: 'req-2',
+        decision: 'deny',
+        resolvedBy: 'user'
+      })
+    )
+    expect(state.status).toBe('running')
+    expect(state.approvals[0]!.status).toBe('denied')
+  })
+
+  it('interrupts pending work on a confirmed exit or dormancy, never a tentative disconnect', () => {
+    const running = reduceAgentEvent(undefined, env(1, { type: 'turn.started', turnId: 't' }))
+    const pending = reduceAgentEvent(running, env(2, {
+      type: 'approval.requested', requestId: 'a', turnId: 't', action: 'read', title: 'Check', detail: {}
+    }))
+    const exit = { type: 'agent.exited', agentKind: 'codex', exitCode: 1 } as const
+    const uncertain = reduceAgentEvent(pending, env(3, { ...exit, confirmed: false }))
+    expect(uncertain.status).toBe('waiting_approval')
+    expect(uncertain.turns[0]?.status).toBe('running')
+    expect(uncertain.approvals[0]?.status).toBe('pending')
+    const exited = reduceAgentEvent(uncertain, env(4, { ...exit, confirmed: true }))
+    const dormant = reduceAgentEvent(uncertain, env(4, { type: 'session.status', status: 'dormant' }))
+    expect(exited).toMatchObject({ status: 'exited', statusReason: 'Exited (code 1)' })
+    expect(dormant.status).toBe('dormant')
+    for (const state of [exited, dormant]) {
+      expect(state.turns[0]).toMatchObject({ status: 'interrupted', finishedAtMs: 1400 })
+      expect(state.approvals[0]).toMatchObject({ status: 'denied', resolvedBy: 'timeout', resolvedAtMs: 1400 })
+    }
+  })
+
+  it('tracks turn startedAtMs, finishedAtMs, thinkingStartedAtMs, and thinkingDurationMs deterministically', () => {
+    let state = reduceAgentEvent(
+      undefined,
+      env(1, { type: 'turn.started', turnId: 'turn-t', userPrompt: 'Explain' }, 5000)
+    )
+    state = reduceAgentEvent(
+      state,
+      env(
+        2,
+        {
+          type: 'message.delta',
+          turnId: 'turn-t',
+          messageId: 'think-t',
+          role: 'thinking',
+          delta: 'Analyzing...'
+        },
+        5200
+      )
+    )
+    expect(state.turns[0]!.startedAtMs).toBe(5000)
+    expect(state.turns[0]!.thinkingStartedAtMs).toBe(5200)
+    expect(state.turns[0]!.thinkingDurationMs).toBeUndefined()
+
+    state = reduceAgentEvent(
+      state,
+      env(
+        3,
+        {
+          type: 'message.delta',
+          turnId: 'turn-t',
+          messageId: 'msg-t',
+          role: 'assistant',
+          delta: 'Here is the summary.'
+        },
+        6050
+      )
+    )
+    expect(state.turns[0]!.thinkingDurationMs).toBe(850)
+
+    state = reduceAgentEvent(
+      state,
+      env(4, { type: 'turn.finished', turnId: 'turn-t', outcome: 'completed' }, 6500)
+    )
+    expect(state.turns[0]!.finishedAtMs).toBe(6500)
+    expect(state.turns[0]!.thinkingDurationMs).toBe(850)
+  })
+})
+
+it('does not treat a startup notice in an idle Codex session as a pending reply', () => {
+  let model = reduceAgentEvent(undefined, env(1, {
+    type: 'agent.detected', agentKind: 'codex', mode: 'structured', confidence: 1, detectedBy: 'adapter'
+  }))
+  model = reduceAgentEvent(model, env(2, {
+    type: 'message.delta', turnId: 'startup', role: 'system', messageId: 's', delta: 'Reading prompt from stdin...'
+  }))
+  expect(model.status).toBe('idle')
+  expect(model.turns[0]?.status).toBe('completed')
+  model = reduceAgentEvent(model, env(3, { type: 'turn.started', turnId: 'real', userPrompt: 'hello' }))
+  expect(model.turns[1]?.status).toBe('running')
+})

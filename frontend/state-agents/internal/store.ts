@@ -1,0 +1,514 @@
+import {
+  RPC_METHOD,
+  type AgentCatalogEntry,
+  type AgentConfigOption,
+  type AgentKind,
+  type ExternalAgentSessionSummary,
+  type HarborError,
+  type RequestId,
+  type SessionId,
+  type SessionRecord,
+  type TraceContext,
+  type WorkspaceId
+} from '@harbor/contracts'
+import { create } from 'zustand'
+import { clientTrace, recordClientDiagnostic, sessionFromReply, sharedProtocolClient } from '../../protocol-client/index.js'
+import {
+  createEmptyAgentSession,
+  type AgentSessionModel
+} from './agent-reducer.js'
+import { createAgentHistory, type AgentHistoryActions, type AgentHistoryState } from './history.js'
+
+export interface CreateAgentParams {
+  readonly createdBySessionId?: string
+  readonly workspaceId: WorkspaceId
+  readonly agentKind: AgentKind
+  readonly mode?: 'structured' | 'pty'
+  readonly initialPrompt?: string
+  readonly model?: string
+  readonly commandOverride?: string
+  readonly argsOverride?: readonly string[]
+}
+
+export interface ImportExternalParams {
+  readonly workspaceId: WorkspaceId
+  readonly agentKind: AgentKind
+  readonly externalSessionId: string
+  readonly title?: string
+}
+
+export interface AgentsState extends AgentHistoryActions {
+  readonly historyBySession: Readonly<Record<SessionId, AgentHistoryState>>
+  readonly bySession: Readonly<Record<SessionId, AgentSessionModel>>
+  readonly busyBySession: Readonly<Record<SessionId, boolean>>
+  readonly updatingConfigBySession: Readonly<Record<SessionId, boolean>>
+  readonly errorBySession: Readonly<Record<SessionId, string | null>>
+  readonly outcomeUnknownBySession: Readonly<Record<SessionId, boolean>>
+  readonly catalog: readonly AgentCatalogEntry[]
+  readonly loadingCatalog: boolean
+  readonly externalWorkspaceId: WorkspaceId | null
+  readonly externalSessions: readonly ExternalAgentSessionSummary[]
+  readonly loadingExternal: boolean
+  readonly error: string | null
+
+  loadCatalog: () => Promise<void>
+  loadExternalSessions: (workspaceId: WorkspaceId, agentKind?: AgentKind) => Promise<void>
+  importExternalSession: (input: ImportExternalParams) => Promise<SessionRecord | null>
+  seedFromSession: (session: SessionRecord) => void
+  seedFromSessions: (sessions: readonly SessionRecord[]) => void
+  removeAgentSession: (sessionId: SessionId) => void
+  createAgent: (input: CreateAgentParams) => Promise<SessionRecord | null>
+  sendTurn: (
+    sessionId: SessionId,
+    content: string,
+    options?: { readonly interrupt?: boolean; readonly parent?: TraceContext }
+  ) => Promise<boolean>
+  approve: (
+    sessionId: SessionId,
+    requestId: RequestId,
+    decision: 'allow' | 'deny',
+    reason?: string,
+    parent?: TraceContext
+  ) => Promise<boolean>
+  setConfigOption: (sessionId: SessionId, configId: string, value: string) => Promise<boolean>
+  hibernateSession: (sessionId: SessionId) => Promise<boolean>
+  clearSessionError: (sessionId: SessionId) => void
+  clearError: () => void
+  reset: () => void
+}
+
+function extractCatalogEntries(raw: unknown): readonly AgentCatalogEntry[] {
+  if (Array.isArray(raw)) return raw as AgentCatalogEntry[]
+  if (raw && typeof raw === 'object') {
+    if ('catalog' in raw && Array.isArray((raw as { catalog?: unknown }).catalog)) {
+      return (raw as { catalog: AgentCatalogEntry[] }).catalog
+    }
+    if ('agents' in raw && Array.isArray((raw as { agents?: unknown }).agents)) {
+      return (raw as { agents: AgentCatalogEntry[] }).agents
+    }
+  }
+  return []
+}
+
+function extractExternalSessions(raw: unknown): readonly ExternalAgentSessionSummary[] {
+  if (Array.isArray(raw)) return raw as ExternalAgentSessionSummary[]
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'sessions' in raw &&
+    Array.isArray((raw as { sessions?: unknown }).sessions)
+  ) {
+    return (raw as { sessions: ExternalAgentSessionSummary[] }).sessions
+  }
+  return []
+}
+
+// Subscribers may receive a replay response after session.removed. Session IDs
+// are unique until the shell resets this store for a different daemon.
+const removed = new Set<SessionId>()
+let generation = 0
+let catalogRequest = 0
+let externalListRequest = 0
+const history = createAgentHistory({
+  current: id => useAgentsStore.getState().bySession[id],
+  removed: id => removed.has(id),
+  publish: (id, view, model) => useAgentsStore.setState(state => ({
+    historyBySession: { ...state.historyBySession, [id]: view },
+    ...(model ? { bySession: { ...state.bySession, [id]: model } } : {})
+  }))
+})
+
+function seedModel(session: SessionRecord, existing?: AgentSessionModel): AgentSessionModel {
+  const { sessionId, workspaceId, agentMode: mode, agentKind } = session
+  const externalSessionId = session.externalSessionId === undefined
+    ? existing?.externalSessionId ?? null : session.externalSessionId
+  const resumable = session.resumable ?? existing?.resumable ?? false
+  // Older daemons lack capabilities. Prefer an already replayed live status
+  // unless the list confirms the runtime has exited or gone dormant.
+  const status = existing?.lastSeq && !session.capabilities &&
+    session.status !== 'exited' && session.status !== 'dormant' ? existing.status : session.status
+  if (existing && existing.workspaceId === workspaceId && existing.mode === mode &&
+      existing.agentKind === agentKind && existing.externalSessionId === externalSessionId &&
+      existing.resumable === resumable && existing.status === status) return existing
+  const fields = { mode, agentKind, externalSessionId, resumable, status }
+  return existing ? { ...existing, workspaceId, ...fields } : createEmptyAgentSession(sessionId, workspaceId, fields)
+}
+
+function operationStatus(state: AgentsState, id: SessionId, error?: HarborError) {
+  return {
+    errorBySession: { ...state.errorBySession, [id]: error?.message ?? null },
+    outcomeUnknownBySession: { ...state.outcomeUnknownBySession, [id]: error?.code === 'OUTCOME_UNKNOWN' }
+  }
+}
+
+const initialState = {
+  historyBySession: {} as Readonly<Record<SessionId, AgentHistoryState>>,
+  bySession: {} as Readonly<Record<SessionId, AgentSessionModel>>,
+  busyBySession: {} as Readonly<Record<SessionId, boolean>>,
+  updatingConfigBySession: {} as Readonly<Record<SessionId, boolean>>,
+  errorBySession: {} as Readonly<Record<SessionId, string | null>>,
+  outcomeUnknownBySession: {} as Readonly<Record<SessionId, boolean>>,
+  catalog: [] as readonly AgentCatalogEntry[],
+  loadingCatalog: false,
+  externalWorkspaceId: null as WorkspaceId | null,
+  externalSessions: [] as readonly ExternalAgentSessionSummary[],
+  loadingExternal: false,
+  error: null as string | null
+}
+
+export const useAgentsStore = create<AgentsState>((set, get) => ({
+  ...initialState,
+
+  loadCatalog: async () => {
+    const request = ++catalogRequest
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ loadingCatalog: true })
+    const res = await sharedProtocolClient.call<readonly AgentCatalogEntry[]>(
+      RPC_METHOD.AGENT_CATALOG
+    )
+    if (request !== catalogRequest) return
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) {
+      set({ loadingCatalog: false })
+      return
+    }
+    if (!res.ok) {
+      set({ loadingCatalog: false, error: res.error.message })
+      return
+    }
+    set({
+      catalog: extractCatalogEntries(res.value),
+      loadingCatalog: false
+    })
+  },
+
+  loadExternalSessions: async (workspaceId, agentKind) => {
+    const request = ++externalListRequest
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    // The import dialog has one owner. Do not offer the last project's entries
+    // while waiting for a response, even if the replacement request fails.
+    set({ externalWorkspaceId: workspaceId, externalSessions: [], loadingExternal: true, error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.AGENT_LIST_EXTERNAL, {
+      workspaceId,
+      ...(agentKind ? { agentKind } : {})
+    })
+    if (request !== externalListRequest) return
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) {
+      set({ externalWorkspaceId: null, loadingExternal: false })
+      return
+    }
+    if (!res.ok) {
+      set({ externalWorkspaceId: null, loadingExternal: false, error: res.error.message })
+      return
+    }
+    set({
+      externalSessions: extractExternalSessions(res.value),
+      loadingExternal: false
+    })
+  },
+
+  importExternalSession: async (input) => {
+    const current = generation
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.AGENT_IMPORT_EXTERNAL, input)
+    if (current !== generation || connection !== sharedProtocolClient.getConnectionSnapshot()) return null
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return null
+    }
+    const session = sessionFromReply(res.value, input.workspaceId)
+    if (!session) {
+      set({ error: 'Invalid agent.importExternal response' })
+      return null
+    }
+    if (removed.has(session.sessionId)) return null
+    set((state) => ({
+      externalSessions: state.externalWorkspaceId === input.workspaceId
+        ? state.externalSessions.filter(item =>
+          item.agentKind !== input.agentKind || item.externalSessionId !== input.externalSessionId)
+        : state.externalSessions,
+      bySession: {
+        ...state.bySession,
+        [session.sessionId]:
+          state.bySession[session.sessionId] ??
+          createEmptyAgentSession(session.sessionId, session.workspaceId, {
+            agentKind: session.agentKind,
+            mode: session.agentMode,
+            status: session.status,
+            externalSessionId: session.externalSessionId ?? input.externalSessionId,
+            resumable: session.resumable ?? true
+          })
+      }
+    }))
+    return session
+  },
+
+  seedFromSession: (session) => get().seedFromSessions([session]),
+
+  seedFromSessions: (sessions) => {
+    // An archive transition can release a live channel and clear approvals.
+    // Merge only after those changes have reached the store.
+    for (const session of sessions) {
+      if (!removed.has(session.sessionId)) history.seed(session)
+    }
+    set((state) => {
+      let bySession: Record<SessionId, AgentSessionModel> | undefined
+      for (const session of sessions) {
+        const id = session.sessionId
+        if (removed.has(id)) continue
+        const existing = (bySession ?? state.bySession)[id]
+        const next = seedModel(session, existing)
+        if (existing === next) continue
+        bySession ??= { ...state.bySession }
+        bySession[id] = next
+      }
+      return bySession ? { bySession } : state
+    })
+  },
+
+  removeAgentSession: (sessionId) => {
+    removed.add(sessionId)
+    history.remove(sessionId)
+    set((state) => {
+      if (
+        !(sessionId in state.historyBySession) &&
+        !(sessionId in state.bySession) &&
+        !(sessionId in state.busyBySession) &&
+        !(sessionId in state.updatingConfigBySession) &&
+        !(sessionId in state.errorBySession) &&
+        !(sessionId in state.outcomeUnknownBySession)
+      ) {
+        return state
+      }
+      const nextHistory = { ...state.historyBySession }
+      delete nextHistory[sessionId]
+      const nextBySession = { ...state.bySession }
+      delete nextBySession[sessionId]
+      const nextBusy = { ...state.busyBySession }
+      delete nextBusy[sessionId]
+      const nextUpdatingConfig = { ...state.updatingConfigBySession }
+      delete nextUpdatingConfig[sessionId]
+      const nextErrors = { ...state.errorBySession }
+      delete nextErrors[sessionId]
+      const nextUnknown = { ...state.outcomeUnknownBySession }
+      delete nextUnknown[sessionId]
+      return {
+        historyBySession: nextHistory,
+        bySession: nextBySession,
+        busyBySession: nextBusy,
+        updatingConfigBySession: nextUpdatingConfig,
+        errorBySession: nextErrors,
+        outcomeUnknownBySession: nextUnknown
+      }
+    })
+  },
+
+  retainHistory: history.retainHistory,
+  loadOlder: history.loadOlder,
+  retryHistory: history.retryHistory,
+  setHistoryConnected: history.setHistoryConnected,
+  applyAgentEvent: history.applyAgentEvent,
+  notifyHistoryGap: history.notifyHistoryGap,
+
+  createAgent: async (input) => {
+    const current = generation
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.AGENT_CREATE, {
+      workspaceId: input.workspaceId,
+      createdBySessionId: input.createdBySessionId,
+      agentKind: input.agentKind,
+      mode: input.mode ?? 'structured',
+      initialPrompt: input.initialPrompt,
+      model: input.model,
+      commandOverride: input.commandOverride,
+      argsOverride: input.argsOverride
+    })
+    if (current !== generation || connection !== sharedProtocolClient.getConnectionSnapshot()) return null
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return null
+    }
+    const session = sessionFromReply(res.value, input.workspaceId)
+    if (!session) {
+      set({ error: 'Invalid agent.create response' })
+      return null
+    }
+    if (removed.has(session.sessionId)) return null
+    // An unopened session may already have a newer lifecycle notification
+    // even though its history cursor is still zero.
+    if (!get().bySession[session.sessionId]) get().seedFromSession(session)
+    return session
+  },
+
+  sendTurn: async (sessionId, content, options) => {
+    if (removed.has(sessionId) || get().busyBySession[sessionId]) return false
+    const current = generation
+    const trace = clientTrace(options?.parent)
+    const name = RPC_METHOD.AGENT_SEND_TURN
+    recordClientDiagnostic({ trace, name, sessionId, phase: 'request', source: 'state', target: 'client' })
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [sessionId]: true },
+      ...operationStatus(state, sessionId),
+      error: null
+    }))
+    const res = await sharedProtocolClient.call<unknown>(name, {
+      sessionId,
+      content,
+      interrupt: options?.interrupt
+    }, undefined, { parent: trace })
+    if (generation !== current || removed.has(sessionId)) return false
+    if (!res.ok) {
+      set((state) => ({
+        busyBySession: { ...state.busyBySession, [sessionId]: false },
+        error: res.error.message,
+        ...operationStatus(state, sessionId, res.error)
+      }))
+      recordClientDiagnostic({
+        trace, name, sessionId, phase: 'failed', source: 'client', target: 'state', code: res.error.code,
+        outcome: res.error.code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'error'
+      })
+      return false
+    }
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [sessionId]: false },
+      ...operationStatus(state, sessionId)
+    }))
+    recordClientDiagnostic({ trace, name, sessionId, phase: 'completed', source: 'client', target: 'state', outcome: 'ok' })
+    return true
+  },
+
+  approve: async (sessionId, requestId, decision, reason, parent) => {
+    const pending = get().bySession[sessionId]?.approvals
+    if (removed.has(sessionId) || get().busyBySession[sessionId] || !history.approvalsReady(sessionId) ||
+        !pending?.some(item => item.requestId === requestId && item.status === 'pending')) return false
+    const current = generation
+    const trace = clientTrace(parent ?? history.approvalTrace(sessionId, requestId))
+    const action = { trace, name: RPC_METHOD.AGENT_APPROVE, sessionId, approvalId: requestId }
+    recordClientDiagnostic({ ...action, phase: 'request', source: 'state', target: 'client' })
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [sessionId]: true },
+      ...operationStatus(state, sessionId),
+      error: null
+    }))
+    const res = await sharedProtocolClient.request(RPC_METHOD.AGENT_APPROVE, {
+      sessionId,
+      requestId,
+      decision,
+      reason
+    }, { parent: trace })
+    if (generation !== current || removed.has(sessionId)) return false
+    const error = res.ok ? undefined : res.error
+    // A request in-flight at disconnect must never regain authority just
+    // because its local wait ended. Require a new server snapshot first.
+    if (get().bySession[sessionId]?.approvals.some(item => item.requestId === requestId) &&
+        (!error || ['OUTCOME_UNKNOWN', 'TIMEOUT', 'NOT_FOUND', 'CONFLICT'].includes(error.code))) {
+      history.recheckApprovals(sessionId)
+    }
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [sessionId]: false },
+      ...(error ? { error: error.message } : {}),
+      ...operationStatus(state, sessionId, error)
+    }))
+    recordClientDiagnostic({
+      ...action, phase: error ? 'failed' : 'completed', source: 'client', target: 'state',
+      code: error?.code, outcome: !error ? 'ok' : error.code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'error'
+    })
+    return res.ok
+  },
+
+  setConfigOption: async (sessionId, configId, value) => {
+    if (removed.has(sessionId)) return false
+    const current = generation
+    const previousOptions = get().bySession[sessionId]?.configOptions
+    set((state) => ({
+      updatingConfigBySession: { ...state.updatingConfigBySession, [sessionId]: true },
+      ...operationStatus(state, sessionId),
+      error: null
+    }))
+    const res = await sharedProtocolClient.call<{
+      readonly sessionId?: SessionId
+      readonly options?: readonly AgentConfigOption[]
+    }>(RPC_METHOD.AGENT_SET_CONFIG, {
+      sessionId,
+      configId,
+      value
+    })
+    if (generation !== current || removed.has(sessionId)) return false
+    if (!res.ok) {
+      set((state) => ({
+        updatingConfigBySession: { ...state.updatingConfigBySession, [sessionId]: false },
+        error: res.error.message,
+        ...operationStatus(state, sessionId, res.error)
+      }))
+      return false
+    }
+    const returnedOptions = Array.isArray(res.value?.options) ? res.value.options : null
+    set((state) => {
+      const existing = state.bySession[sessionId]
+      return {
+        updatingConfigBySession: { ...state.updatingConfigBySession, [sessionId]: false },
+        ...operationStatus(state, sessionId),
+        ...(existing && existing.configOptions === previousOptions && returnedOptions
+          ? {
+              bySession: {
+                ...state.bySession,
+                [sessionId]: {
+                  ...existing,
+                  configOptions: returnedOptions
+                }
+              }
+            }
+          : {})
+      }
+    })
+    return true
+  },
+
+  hibernateSession: async (sessionId) => {
+    if (removed.has(sessionId)) return false
+    const current = generation
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [sessionId]: true },
+      ...operationStatus(state, sessionId),
+      error: null
+    }))
+    const res = await sharedProtocolClient.call<{ readonly session?: SessionRecord }>(
+      RPC_METHOD.AGENT_HIBERNATE,
+      { sessionId }
+    )
+    if (generation !== current || removed.has(sessionId)) return false
+    if (!res.ok) {
+      set((state) => ({
+        busyBySession: { ...state.busyBySession, [sessionId]: false },
+        error: res.error.message,
+        ...operationStatus(state, sessionId, res.error)
+      }))
+      return false
+    }
+    // The lifecycle notification carries the authoritative state. A delayed
+    // acknowledgement must not turn a session that has since resumed dormant.
+    set((state) => ({
+      busyBySession: { ...state.busyBySession, [sessionId]: false }
+    }))
+    return true
+  },
+
+  clearSessionError: (sessionId) =>
+    set((state) => {
+      const current = state.errorBySession[sessionId] ?? null
+      return {
+        error: current && state.error === current ? null : state.error,
+        ...operationStatus(state, sessionId)
+      }
+    }),
+  clearError: () => set({ error: null }),
+  reset: () => {
+    generation++
+    catalogRequest++
+    externalListRequest++
+    history.reset()
+    removed.clear()
+    set(initialState)
+  }
+}))

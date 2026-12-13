@@ -1,0 +1,483 @@
+import { useEffect, useRef, useState } from 'react'
+import { useT, type TranslatorFn } from '../../design-system/index.js'
+import type { AgentToolCallModel } from '../../state-agents/index.js'
+
+export interface ToolActivityRunProps {
+  readonly tools: readonly AgentToolCallModel[]
+  readonly turnRunning: boolean
+}
+
+type ToolCategory = 'command' | 'read' | 'edit' | 'search' | 'generic'
+
+interface ToolDescriptor {
+  readonly category: ToolCategory
+  readonly verb: string
+  readonly target: string
+  readonly commandText?: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function pickString(record: Record<string, unknown> | null, keys: readonly string[]): string | undefined {
+  if (!record) return undefined
+  for (const key of keys) {
+    const val = record[key]
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim()
+    }
+  }
+  return undefined
+}
+
+function compactPath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/')
+  const parts = normalized.split('/').filter(Boolean)
+  if (parts.length <= 2) return normalized
+  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
+}
+
+function compactLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function formatInputPayload(value: unknown): string {
+  if (value === undefined || value === null) return ''
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+}
+
+function formatDuration(durationMs?: number): string | null {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return null
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`
+  const secs = durationMs / 1000
+  if (secs < 60) return `${secs.toFixed(1)}s`
+  const mins = Math.floor(secs / 60)
+  const rem = Math.round(secs % 60)
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
+}
+
+function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescriptor {
+  const name = tool.toolName.toLowerCase()
+  const input = asRecord(tool.input)
+
+  if (
+    name.includes('bash') ||
+    name.includes('shell') ||
+    name.includes('runcommand') ||
+    name.includes('run_command') ||
+    name.includes('exec') ||
+    name.includes('terminal')
+  ) {
+    const cmd =
+      pickString(input, ['command', 'cmd', 'script', 'commandLine', 'command_line']) ??
+      (typeof tool.input === 'string' ? tool.input.trim() : undefined)
+    return {
+      category: 'command',
+      verb: t('tool.verbRan'),
+      target: cmd ? compactLine(cmd) : tool.toolName,
+      commandText: cmd
+    }
+  }
+
+  if (
+    name === 'read' ||
+    name.includes('readfile') ||
+    name.includes('read_file') ||
+    name.includes('fs.read') ||
+    name.includes('view_file')
+  ) {
+    const filePath = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename'])
+    return {
+      category: 'read',
+      verb: t('tool.verbRead'),
+      target: filePath ? compactPath(filePath) : tool.toolName
+    }
+  }
+
+  if (
+    name.includes('write') ||
+    name.includes('edit') ||
+    name.includes('replace') ||
+    name.includes('patch')
+  ) {
+    const filePath = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename'])
+    const isWrite = name.includes('write') && !name.includes('edit') && !name.includes('replace')
+    return {
+      category: 'edit',
+      verb: isWrite ? t('tool.verbWrote') : t('tool.verbEdited'),
+      target: filePath ? compactPath(filePath) : tool.toolName
+    }
+  }
+
+  if (
+    name.includes('grep') ||
+    name.includes('search') ||
+    name.includes('glob') ||
+    name.includes('find')
+  ) {
+    const query = pickString(input, ['pattern', 'query', 'glob', 'q', 'regex', 'path'])
+    return {
+      category: 'search',
+      verb: t('tool.verbSearched'),
+      target: query ? compactLine(query) : tool.toolName
+    }
+  }
+
+  const fallbackTarget = pickString(input, ['path', 'file_path', 'command', 'query', 'url', 'name'])
+  return {
+    category: 'generic',
+    verb: t('tool.verbUsed'),
+    target: fallbackTarget ? `${tool.toolName} · ${compactLine(fallbackTarget)}` : tool.toolName
+  }
+}
+
+function summarizeRunBreakdown(tools: readonly AgentToolCallModel[], t: TranslatorFn): string {
+  const counts: Record<ToolCategory, number> = {
+    read: 0,
+    search: 0,
+    edit: 0,
+    command: 0,
+    generic: 0
+  }
+
+  for (const tool of tools) {
+    counts[describeToolCall(tool, t).category] += 1
+  }
+
+  const parts: string[] = []
+  if (counts.read > 0) {
+    parts.push(
+      t(counts.read === 1 ? 'tool.countReadSingular' : 'tool.countReadPlural', {
+        count: counts.read
+      })
+    )
+  }
+  if (counts.search > 0) {
+    parts.push(
+      t(counts.search === 1 ? 'tool.countSearchSingular' : 'tool.countSearchPlural', {
+        count: counts.search
+      })
+    )
+  }
+  if (counts.edit > 0) {
+    parts.push(
+      t(counts.edit === 1 ? 'tool.countEditSingular' : 'tool.countEditPlural', {
+        count: counts.edit
+      })
+    )
+  }
+  if (counts.command > 0) {
+    parts.push(
+      t(counts.command === 1 ? 'tool.countCommandSingular' : 'tool.countCommandPlural', {
+        count: counts.command
+      })
+    )
+  }
+  if (counts.generic > 0) {
+    parts.push(
+      t(counts.generic === 1 ? 'tool.countGenericSingular' : 'tool.countGenericPlural', {
+        count: counts.generic
+      })
+    )
+  }
+  return parts.join(', ')
+}
+
+function computeTotalDurationMs(tools: readonly AgentToolCallModel[]): number | undefined {
+  let summed = 0
+  let hasAnyDuration = false
+  for (const tool of tools) {
+    if (tool.durationMs !== undefined) {
+      summed += tool.durationMs
+      hasAnyDuration = true
+    } else if (tool.finishedAtMs !== undefined) {
+      summed += Math.max(0, tool.finishedAtMs - tool.startedAtMs)
+      hasAnyDuration = true
+    }
+  }
+  return hasAnyDuration ? summed : undefined
+}
+
+function ChevronIcon({ open }: { readonly open: boolean }) {
+  return (
+    <svg
+      className={`hb-chat-row__chevron${open ? ' hb-chat-row__chevron--open' : ''}`}
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.25 2.75 7.5 6l-3.25 3.25" />
+    </svg>
+  )
+}
+
+function CategoryIcon({ category }: { readonly category: ToolCategory }) {
+  switch (category) {
+    case 'command':
+      return (
+        <svg
+          className="hb-chat-tool__icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m3.5 4.5 3.5 3.5-3.5 3.5" />
+          <path d="M8.5 11.5h4" />
+        </svg>
+      )
+    case 'read':
+      return (
+        <svg
+          className="hb-chat-tool__icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 2.5h5.25L12.5 5.75V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1Z" />
+          <path d="M9 2.5v3.5h3.5" />
+        </svg>
+      )
+    case 'edit':
+      return (
+        <svg
+          className="hb-chat-tool__icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M11.2 2.8a1.55 1.55 0 0 1 2.2 2.2L6.2 12.2 3 13l.8-3.2 7.4-7Z" />
+        </svg>
+      )
+    case 'search':
+      return (
+        <svg
+          className="hb-chat-tool__icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="7.25" cy="7.25" r="4.25" />
+          <path d="m10.5 10.5 2.75 2.75" />
+        </svg>
+      )
+    case 'generic':
+    default:
+      return (
+        <svg
+          className="hb-chat-tool__icon"
+          width="13"
+          height="13"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M10.4 3.1a3.2 3.2 0 0 0-4.1 4.1L2.9 10.6a1.4 1.4 0 1 0 2 2l3.4-3.4a3.2 3.2 0 0 0 4.1-4.1l-1.8 1.8-1.5-1.5 1.3-2.3Z" />
+        </svg>
+      )
+  }
+}
+
+function StatusGlyph({ status }: { readonly status: AgentToolCallModel['status'] }) {
+  const t = useT()
+  if (status === 'running') {
+    const runningLabel = t('tool.statusRunning')
+    return <span className="hb-chat-tool__spinner" title={runningLabel} aria-label={runningLabel} />
+  }
+  if (status === 'failed') {
+    return (
+      <svg
+        className="hb-chat-tool__glyph hb-chat-tool__glyph--failed"
+        width="12"
+        height="12"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        aria-label={t('tool.statusFailed')}
+      >
+        <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" />
+      </svg>
+    )
+  }
+  return (
+    <svg
+      className="hb-chat-tool__glyph hb-chat-tool__glyph--ok"
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-label={t('tool.statusCompleted')}
+    >
+      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+    </svg>
+  )
+}
+
+function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const descriptor = describeToolCall(tool, t)
+  const durationLabel = formatDuration(
+    tool.durationMs ??
+      (tool.finishedAtMs !== undefined ? Math.max(0, tool.finishedAtMs - tool.startedAtMs) : undefined)
+  )
+  const inputLabel = descriptor.commandText ? t('tool.inputCommand') : t('tool.inputLabel')
+  const inputText = descriptor.commandText ?? formatInputPayload(tool.input)
+
+  return (
+    <div className="hb-chat-tool">
+      <button
+        type="button"
+        className={`hb-chat-row hb-chat-tool__trigger${open ? ' hb-chat-row--open' : ''}${
+          tool.status === 'failed' ? ' hb-chat-tool__trigger--failed' : ''
+        }`}
+        aria-expanded={open}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <ChevronIcon open={open} />
+        <CategoryIcon category={descriptor.category} />
+        <span className="hb-chat-tool__verb">{descriptor.verb}</span>
+        <span className="hb-chat-tool__target" title={descriptor.target}>
+          {descriptor.target}
+        </span>
+        <span className="hb-chat-tool__meta hb-tabular">
+          {tool.status === 'running' ? (
+            <span className="hb-chat-tool__running-text">{t('tool.runningEllipsis')}</span>
+          ) : durationLabel ? (
+            <span className="hb-chat-tool__duration">{durationLabel}</span>
+          ) : null}
+          <StatusGlyph status={tool.status} />
+        </span>
+      </button>
+
+      {open ? (
+        <div className="hb-chat-tool__details">
+          {inputText ? (
+            <div className="hb-chat-tool__section">
+              <div className="hb-chat-tool__section-label">{inputLabel}</div>
+              <pre className="hb-chat-tool__pre">{inputText}</pre>
+            </div>
+          ) : null}
+          {tool.outputSummary ? (
+            <div className="hb-chat-tool__section">
+              <div className="hb-chat-tool__section-label">{t('tool.outputLabel')}</div>
+              <pre className="hb-chat-tool__pre hb-chat-tool__pre--output">{tool.outputSummary}</pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+export function ToolActivityRun({ tools, turnRunning }: ToolActivityRunProps) {
+  const t = useT()
+  const hasRunningTool = tools.some((tool) => tool.status === 'running')
+  const hasFailedTool = tools.some((tool) => tool.status === 'failed')
+  const isActive = turnRunning || hasRunningTool
+
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
+  const prevActiveRef = useRef(isActive)
+
+  useEffect(() => {
+    if (isActive && !prevActiveRef.current) {
+      setManualOpen(null)
+    }
+    prevActiveRef.current = isActive
+  }, [isActive])
+
+  if (tools.length === 0) return null
+
+  if (tools.length === 1) {
+    return (
+      <div className="hb-chat-activity">
+        <ToolRow tool={tools[0]!} />
+      </div>
+    )
+  }
+
+  const expanded = manualOpen !== null ? manualOpen : true
+  const totalDuration = formatDuration(computeTotalDurationMs(tools))
+  const breakdown = summarizeRunBreakdown(tools, t)
+
+  return (
+    <div className="hb-chat-activity hb-chat-activity--group">
+      <button
+        type="button"
+        className={`hb-chat-row hb-chat-activity__summary${expanded ? ' hb-chat-row--open' : ''}`}
+        aria-expanded={expanded}
+        onClick={() => setManualOpen(!expanded)}
+      >
+        <ChevronIcon open={expanded} />
+        <span className="hb-chat-activity__lead hb-tabular">
+          {t('tool.stepsCount', { count: tools.length })}
+          {totalDuration ? ` · ${totalDuration}` : ''}
+        </span>
+        {breakdown ? <span className="hb-chat-activity__breakdown">{breakdown}</span> : null}
+        <span className="hb-chat-tool__meta">
+          {hasRunningTool ? (
+            <StatusGlyph status="running" />
+          ) : hasFailedTool ? (
+            <StatusGlyph status="failed" />
+          ) : (
+            <StatusGlyph status="completed" />
+          )}
+        </span>
+      </button>
+
+      {expanded ? (
+        <div className="hb-chat-activity__list">
+          {tools.map((tool) => (
+            <ToolRow key={tool.toolCallId} tool={tool} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}

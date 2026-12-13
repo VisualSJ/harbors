@@ -1,0 +1,86 @@
+.hb-terminal {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-app);
+}
+
+.hb-terminal__title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hb-terminal__canvas {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  /* FitAddon measures this element as the grid's content box. */
+  margin: 10px 12px;
+  overflow: hidden;
+  background: inherit;
+}
+
+.hb-terminal__canvas .xterm {
+  height: 100%;
+}
+
+.hb-terminal__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.hb-terminal__control,
+.hb-terminal__keys {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 10px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.hb-terminal__control .hb-btn,
+.hb-terminal__keys .hb-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  min-width: 36px;
+}
+
+.hb-terminal__keys {
+  overflow-x: auto;
+  padding: 2px 4px;
+  border-bottom: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hb-terminal__canvas[data-readonly="true"] {
+  overflow: auto;
+}
+
+.hb-terminal__canvas[data-readonly="true"] .xterm {
+  width: max-content;
+  height: max-content;
+  min-width: 100%;
+}
+
+@container (max-width: 510px) {
+  .hb-terminal__canvas { margin: 5px; }
+  .hb-terminal__control { padding: 2px 8px; }
+  .hb-terminal__canvas .xterm-helper-textarea { font-size: 16px; }
+}
+
+@container (max-height: 220px) {
+  .hb-terminal { min-height: 160px; }
+}

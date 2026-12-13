@@ -1,0 +1,487 @@
+import type { DiagnosticBuffer, DiagnosticInput, TraceContext } from '@harbor/contracts'
+import type { ComponentType, ReactNode } from 'react'
+import type { I18nKey } from '../../design-system/index.js'
+import { activate, emptyLayout, panelIds, place, remove, visibleIds, type Layout } from './layout.js'
+import { loadLayout, saveLayout, type PanelRef } from './persistence.js'
+import { checkDeclarations, follow, MessageRouter, span, WorkbenchRequestError,
+  type Binding, type MessageDeclarations, type WorkbenchMessages } from './messages.js'
+
+export interface Resource {
+  readonly kind: 'workbench' | 'workspace' | 'structured' | 'pty'
+  readonly workspaceId: string
+  readonly sessionId?: string
+  readonly tabScope?: string
+  readonly scopeLabel?: string
+  readonly title: string
+}
+
+// A global view never borrows the project currently selected in the sidebar.
+export const workbenchResource: Resource = Object.freeze({ kind: 'workbench', workspaceId: '@workbench', title: '' })
+
+export interface WorkbenchInspection {
+  readonly plugins: readonly { readonly id: string; readonly subscriptions: number }[]
+  readonly panels: readonly {
+    readonly id: string; readonly pluginId: string; readonly visible: boolean; readonly subscriptions: number
+  }[]
+}
+
+export interface PanelContext {
+  readonly instanceId: string
+  readonly resource: Resource
+  readonly visible: boolean
+  readonly focused: boolean
+  readonly connectionKey: string
+  readonly messages: WorkbenchMessages
+  readonly trace?: TraceContext
+  readonly inspect?: () => WorkbenchInspection
+}
+
+export interface Scope {
+  readonly onDispose: (cleanup: () => void) => void
+  readonly messages: WorkbenchMessages
+}
+
+export interface PanelDefinition {
+  readonly id: string
+  readonly kind: Resource['kind']
+  readonly commandId: string
+  readonly menu: { readonly id: string; readonly label: I18nKey; readonly icon?: ReactNode }
+  readonly load: (scope: Scope) => Promise<ComponentType<PanelContext>>
+}
+
+export interface WorkbenchPlugin extends MessageDeclarations {
+  readonly id: string
+  readonly label: I18nKey
+  readonly panels: readonly PanelDefinition[]
+  readonly localOnly?: boolean
+  readonly inspect?: boolean
+  readonly activate?: (scope: Scope & { onFact(listener: (event: Fact) => void): void }) => void
+}
+
+type Fact =
+  | { type: 'opened' | 'activated' | 'closed'; id: string }
+  | { type: 'visibilityChanged'; id: string; visible: boolean }
+  | { type: 'layout.changed' }
+
+interface Diagnostic {
+  readonly pluginId: string
+  readonly phase: 'register' | 'load' | 'render' | 'dispose' | 'listener'
+  readonly error: unknown
+}
+
+// A void callback can still be an async function. Observe its rejection
+// without delaying the next listener, cleanup, or registration.
+function safely(action: () => unknown, failed: (error: unknown) => void = () => {}) {
+  try {
+    const result = action()
+    if (result && typeof result === 'object' && 'then' in result) void Promise.resolve(result).catch(failed)
+  } catch (error) { failed(error) }
+}
+
+function defaultObserver(event: Diagnostic) {
+  const denied = event.error instanceof WorkbenchRequestError && event.error.code === 'FORBIDDEN'
+  console.error('Workbench', event.phase, denied ? 'UNAUTHORIZED' : 'INTERNAL')
+}
+
+class Lifetime {
+  readonly controller = new AbortController()
+  private cleanups: Array<() => void> | null = []
+  constructor(private readonly failed: (error: unknown) => void) {}
+
+  onDispose = (fn: () => void) => {
+    if (this.cleanups) this.cleanups.push(fn)
+    else this.run(fn)
+  }
+
+  private run(fn: () => void) {
+    safely(fn, this.failed)
+  }
+
+  dispose() {
+    this.controller.abort()
+    const cleanups = this.cleanups
+    this.cleanups = null
+    cleanups?.reverse().forEach(fn => this.run(fn))
+  }
+}
+
+interface Owner {
+  readonly plugin: WorkbenchPlugin
+  readonly lifetime: Lifetime
+  readonly binding: Binding
+  facts: number
+}
+
+interface Instance extends PanelRef {
+  readonly owner: Owner
+  readonly definition: PanelDefinition
+  readonly lifetime: Lifetime
+  readonly binding: Binding
+  readonly messages: WorkbenchMessages
+  readonly inspect?: () => WorkbenchInspection
+  readonly trace?: TraceContext
+  readonly revision: number
+  readonly phase: 'loading' | 'failed' | 'ready'
+  readonly Panel?: ComponentType<PanelContext>
+}
+
+interface Snapshot {
+  readonly owners: readonly Owner[]
+  readonly instances: readonly Instance[]
+  readonly layout: Layout
+}
+
+function ids(plugin: WorkbenchPlugin) {
+  const extra = Object.keys(plugin.handlers ?? {}).filter(key => !plugin.panels.some(p => p.commandId === key))
+  return [plugin.id, ...plugin.panels.flatMap(p => [p.id, p.commandId, p.menu.id]), ...extra]
+}
+
+function matches(ref: Pick<PanelRef, 'workspaceId' | 'sessionId'>, resource: Resource) {
+  return ref.workspaceId === resource.workspaceId && ref.sessionId === resource.sessionId
+}
+
+export class WorkbenchHost {
+  private snapshot: Snapshot = { owners: [], instances: [], layout: emptyLayout() }
+  private readonly listeners = new Set<() => void>()
+  private readonly facts = new Set<(event: Fact) => void>()
+  private readonly stopping = new Set<Owner>()
+  private readonly registering = new Set<string>()
+  private resources: readonly Resource[] = []
+  private storageKey: string | null = null
+  private online = false
+  private revision = 0
+  private connection = new AbortController()
+  private trustedLocal = false
+  private diagnostics?: DiagnosticBuffer
+  private readonly router = new MessageRouter({
+    connection: () => this.online ? this.connection.signal : undefined,
+    active: binding => binding.caller.instanceId ?
+      this.snapshot.instances.some(i => i.binding === binding) : this.snapshot.owners.some(o => o.binding === binding),
+    provider: method => this.snapshot.owners.find(o => !this.stopping.has(o) && o.plugin.handlers?.[method])?.binding,
+    open: (...args) => this.openTarget(...args),
+    owns: (provider, method, event) => this.snapshot.instances.some(item =>
+      item.owner.plugin === provider.manifest && item.phase === 'ready' && item.id === event.instanceId &&
+      item.definition.commandId === method && item.workspaceId === event.workspaceId),
+    report: (pluginId, error) => this.report({ pluginId, phase: 'listener', error }),
+    record: entry => this.record(entry)
+  })
+
+  constructor(private readonly observe: (event: Diagnostic) => void = defaultObserver) {}
+
+  configure(trustedLocal: boolean, diagnostics?: DiagnosticBuffer) {
+    this.trustedLocal = trustedLocal
+    this.diagnostics = diagnostics
+    if (!trustedLocal) {
+      for (const owner of this.snapshot.owners) if (owner.plugin.localOnly) this.stop(owner)
+    }
+  }
+
+  private record(event: DiagnosticInput) {
+    safely(() => this.diagnostics?.record(event))
+  }
+
+  private lifecycle(name: string, phase: 'completed' | 'failed', caller: Binding['caller'], trace = span()) {
+    if (trace) this.record({ trace, name, ...caller, source: 'workbench',
+      target: name.startsWith('plugin.') ? 'plugin' : 'panel', phase })
+  }
+
+  report(event: Diagnostic) {
+    if (event.phase === 'render') this.lifecycle('panel.render', 'failed', { pluginId: event.pluginId })
+    safely(() => this.observe(event))
+  }
+
+  getSnapshot = () => this.snapshot
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  onFact(listener: (event: Fact) => void) {
+    this.facts.add(listener)
+    return () => this.facts.delete(listener)
+  }
+
+  private emit(event: Fact) {
+    for (const listener of [...this.facts]) {
+      if (this.facts.has(listener)) this.notify(() => listener(event))
+    }
+  }
+
+  private notify(listener: () => void, pluginId = 'workbench') {
+    safely(listener, error => this.report({ pluginId, phase: 'listener', error }))
+  }
+
+  private publish(next: Snapshot) {
+    const prev = this.snapshot
+    this.snapshot = next
+    if (prev.layout !== next.layout) {
+      if (this.storageKey && this.online) saveLayout(this.storageKey, next.layout, next.instances)
+      const before = new Set(panelIds(prev.layout))
+      const after = new Set(panelIds(next.layout))
+      for (const id of before) if (!after.has(id)) this.emit({ type: 'closed', id })
+      for (const id of after) if (!before.has(id)) this.emit({ type: 'opened', id })
+      if (next.layout.focused && prev.layout.focused !== next.layout.focused) {
+        this.emit({ type: 'activated', id: next.layout.focused })
+      }
+      const was = new Set(visibleIds(prev.layout))
+      const now = new Set(visibleIds(next.layout))
+      for (const id of new Set([...was, ...now])) {
+        if (was.has(id) !== now.has(id)) this.emit({ type: 'visibilityChanged', id, visible: now.has(id) })
+      }
+      this.emit({ type: 'layout.changed' })
+    }
+    for (const listener of [...this.listeners]) if (this.listeners.has(listener)) this.notify(listener)
+  }
+
+  private scope(pluginId: string) {
+    return new Lifetime(error => this.report({ pluginId, phase: 'dispose', error }))
+  }
+
+  start(plugin: WorkbenchPlugin): (() => void) | undefined {
+    const taken = new Set(this.snapshot.owners.flatMap(o => ids(o.plugin)))
+    const keys = ids(plugin)
+    const invalid = keys.find(key => !key.trim() || taken.has(key) || this.registering.has(key))
+    const lifetime = this.scope(plugin.id)
+    const binding = { caller: Object.freeze({ pluginId: plugin.id }), manifest: plugin, signal: lifetime.controller.signal }
+    const owner: Owner = { plugin, lifetime, binding, facts: 0 }
+    try {
+      if ((plugin.localOnly && !this.trustedLocal) || (plugin.inspect && !plugin.localOnly)) {
+        throw new WorkbenchRequestError('FORBIDDEN')
+      }
+      checkDeclarations(plugin)
+      if (invalid !== undefined || new Set(keys).size !== keys.length) {
+        throw new Error('Invalid or duplicate contribution ID: ' + (invalid ?? plugin.id))
+      }
+      for (const key of keys) this.registering.add(key)
+      plugin.activate?.({
+        messages: this.router.bind(binding),
+        onDispose: lifetime.onDispose,
+        onFact: listener => {
+          if (binding.signal.aborted) return
+          owner.facts++
+          lifetime.onDispose(this.onFact(event => {
+            if (!binding.signal.aborted) this.notify(() => listener(event), plugin.id)
+          }))
+        }
+      })
+    } catch (error) {
+      lifetime.dispose()
+      this.lifecycle('plugin.activate', 'failed', binding.caller)
+      this.report({ pluginId: plugin.id, phase: 'register', error })
+      return
+    } finally {
+      if (invalid === undefined) for (const key of keys) this.registering.delete(key)
+    }
+    this.publish({ ...this.snapshot, owners: [...this.snapshot.owners, owner] })
+    this.lifecycle('plugin.activate', 'completed', binding.caller)
+    return () => this.stop(owner)
+  }
+
+  private stop(owner: Owner) {
+    if (!this.snapshot.owners.includes(owner) || this.stopping.has(owner)) return
+    this.stopping.add(owner)
+    owner.lifetime.controller.abort()
+    this.release(item => item.owner === owner)
+    this.publish({ ...this.snapshot, owners: this.snapshot.owners.filter(o => o !== owner) })
+    owner.lifetime.dispose()
+    this.lifecycle('plugin.deactivate', 'completed', owner.binding.caller)
+    this.stopping.delete(owner)
+  }
+
+  private release(predicate: (item: Instance) => boolean) {
+    const { layout, instances } = this.snapshot
+    const retiring = instances.filter(predicate)
+    if (!retiring.length) return
+    this.publish({
+      ...this.snapshot,
+      instances: instances.filter(item => !predicate(item)),
+      layout: retiring.reduce((tree, item) => remove(tree, item.id), layout)
+    })
+    for (const item of retiring) {
+      item.lifetime.dispose()
+      this.lifecycle('panel.dispose', 'completed', item.binding.caller)
+    }
+  }
+
+  close = (id: string) => this.release(item => item.id === id)
+  reset = () => this.release(() => true)
+
+  change = (layout: Layout) => {
+    const tabs = panelIds(layout)
+    const ids = new Set(tabs)
+    if (layout === this.snapshot.layout || ids.size !== tabs.length || ids.size !== this.snapshot.instances.length ||
+        !this.snapshot.instances.every(item => ids.has(item.id))) return
+    this.publish({ ...this.snapshot, layout })
+  }
+
+  private inspect(binding: Binding): WorkbenchInspection {
+    if (binding.signal.aborted || !this.trustedLocal || !this.online ||
+        !this.snapshot.instances.some(item => item.binding === binding && item.owner.plugin.inspect)) {
+      throw new WorkbenchRequestError('FORBIDDEN')
+    }
+    const { owners, instances, layout } = this.snapshot
+    const visible = new Set(visibleIds(layout))
+    return {
+      plugins: owners.map(o => ({ id: o.plugin.id, subscriptions: o.facts + this.router.count(o.binding) })),
+      panels: instances.map(i => ({
+        id: i.id, pluginId: i.owner.plugin.id, visible: visible.has(i.id), subscriptions: this.router.count(i.binding)
+      }))
+    }
+  }
+
+  private create(owner: Owner, definition: PanelDefinition, ref: PanelRef, trace?: TraceContext): Instance {
+    const { id, panelId, workspaceId, sessionId } = ref
+    const lifetime = this.scope(owner.plugin.id)
+    follow(lifetime.controller, owner.binding.signal)
+    const binding: Binding = {
+      caller: Object.freeze({ pluginId: owner.plugin.id, instanceId: id }),
+      signal: lifetime.controller.signal,
+      manifest: owner.plugin, sessionId, workspaceId: definition.kind === 'workbench' ? undefined : workspaceId
+    }
+    return {
+      id, panelId, workspaceId, sessionId, owner, definition, trace,
+      binding, lifetime, messages: this.router.bind(binding), revision: ++this.revision, phase: 'loading',
+      inspect: definition.kind === 'workbench' && owner.plugin.inspect ? () => this.inspect(binding) : undefined
+    }
+  }
+
+  private async load(item: Instance) {
+    // Simultaneous opens can update the trace while the same load is pending.
+    // The binding changes only on close, retry or a new activation.
+    const current = () => !item.binding.signal.aborted && this.snapshot.instances.some(i => i.binding === item.binding)
+    if (!current()) return
+    let Panel: ComponentType<PanelContext> | undefined
+    try {
+      Panel = await item.definition.load({ onDispose: item.lifetime.onDispose, messages: item.messages })
+    } catch (error) {
+      if (!current()) return
+      this.report({ pluginId: item.owner.plugin.id, phase: 'load', error })
+    }
+    if (!current()) return
+    this.lifecycle('panel.load', Panel ? 'completed' : 'failed', item.binding.caller, span(item.trace))
+    this.publish({ ...this.snapshot, instances: this.snapshot.instances.map(i => i.binding === item.binding ?
+      { ...i, phase: Panel ? 'ready' : 'failed', Panel } : i) })
+    if (!Panel) item.lifetime.dispose()
+  }
+
+  retry(item: Instance) {
+    if (!this.snapshot.instances.includes(item) || this.stopping.has(item.owner)) return
+    const next = this.create(item.owner, item.definition, item)
+    this.publish({ ...this.snapshot, instances: this.snapshot.instances.map(i => i === item ? next : i) })
+    item.lifetime.dispose()
+    void this.load(next)
+  }
+
+  private async openTarget(
+    provider: Binding, command: string, workspaceId: string, controller: AbortController, trace?: TraceContext
+  ): Promise<string> {
+    const { signal } = controller
+    const owner = this.snapshot.owners.find(o => o.binding === provider)
+    const resource = this.resources.find(r => r.kind === 'workspace' && r.workspaceId === workspaceId)
+    if (!owner || !resource) throw new WorkbenchRequestError('UNAVAILABLE')
+    const id = this.execute(owner, command, resource, false, trace)
+    const item = this.snapshot.instances.find(i => i.id === id)
+    if (!item) throw new WorkbenchRequestError('UNAVAILABLE')
+    await new Promise<void>((resolve, reject) => {
+      const check = () => {
+        const current = this.snapshot.instances.find(i => i.binding === item.binding)
+        if (!signal.aborted && current?.phase === 'loading') return
+        off()
+        signal.removeEventListener('abort', check)
+        if (signal.aborted || !current) reject(new WorkbenchRequestError('CANCELLED'))
+        else if (current.phase === 'failed') reject(new WorkbenchRequestError('HANDLER_FAILED'))
+        else resolve()
+      }
+      const off = this.subscribe(check)
+      signal.addEventListener('abort', check, { once: true })
+      check()
+    })
+    follow(controller, item.binding.signal)
+    if (signal.aborted) throw new WorkbenchRequestError('CANCELLED')
+    if (trace) this.record({ name: command, trace, ...item.binding.caller,
+      workspaceId, source: 'plugin', target: 'panel', phase: 'committed' })
+    return item.id
+  }
+
+  execute(owner: Owner, commandId: string, resource: Resource, beside = false, trace?: TraceContext) {
+    if (!this.online || !this.snapshot.owners.includes(owner) || this.stopping.has(owner)) return
+    const def = owner.plugin.panels.find(p => p.commandId === commandId)
+    if (!def || def.kind !== resource.kind) return
+    if (def.kind === 'workbench' ? !matches(workbenchResource, resource) :
+        !this.resources.some(r => r.kind === def.kind && matches(r, resource))) return
+    const { layout, instances } = this.snapshot
+    const found = instances.find(i => matches(i, resource) &&
+      (i.panelId === def.id || (def.kind === 'pty' && i.definition.kind === 'pty')))
+    if (found) {
+      const next = beside ? place(layout, found.id, undefined, 'right') : activate(layout, found.id)
+      if (trace) this.publish({ ...this.snapshot, layout: next,
+        instances: instances.map(i => i === found ? { ...i, trace } : i) })
+      else this.change(next)
+      return found.id
+    }
+    const id = crypto.randomUUID()
+    const item = this.create(owner, def, {
+      id, panelId: def.id, workspaceId: resource.workspaceId, sessionId: resource.sessionId
+    }, trace)
+    this.publish({ ...this.snapshot, instances: [...instances, item],
+      layout: place(layout, id, undefined, beside ? 'right' : 'center') })
+    void this.load(item)
+    return id
+  }
+
+  openSession = (sessionId: string, beside = false) => {
+    const resource = this.resources.find(r => r.sessionId === sessionId)
+    if (!resource) return
+    for (const owner of this.snapshot.owners) {
+      const panel = owner.plugin.panels.find(p => p.kind === resource.kind)
+      if (panel) return this.execute(owner, panel.commandId, resource, beside)
+    }
+  }
+
+  // null means disconnected or still validating the new connection. Never prune on partial lists.
+  sync(key: string | null, resources: readonly Resource[]) {
+    this.online = false
+    if (!key || key !== this.storageKey) {
+      this.connection.abort()
+      this.connection = new AbortController()
+    }
+    if (!key) return
+    this.resources = resources
+    const valid = (ref: PanelRef, def: PanelDefinition) =>
+      def.kind === 'workbench' ? matches(ref, workbenchResource) : resources.some(r => r.kind === def.kind && matches(ref, r))
+    if (key === this.storageKey) {
+      this.online = true
+      this.release(item => !valid(item, item.definition))
+      return
+    }
+    this.reset()
+    this.storageKey = key
+    this.online = true
+    const definitions = new Map(this.snapshot.owners.flatMap(owner =>
+      owner.plugin.panels.map(def => [def.id, { owner, def }] as const)))
+    const restored = loadLayout(key,
+      ref => {
+        const entry = definitions.get(ref.panelId)
+        return !!entry && valid(ref, entry.def)
+      },
+      ref => definitions.get(ref.panelId)?.def.kind === 'pty'
+    )
+    if (!restored) return
+    const instances = restored.instances.map(ref => {
+      const entry = definitions.get(ref.panelId)!
+      return this.create(entry.owner, entry.def, ref)
+    })
+    this.publish({ ...this.snapshot, instances, layout: restored.layout })
+    for (const item of instances) void this.load(item)
+  }
+
+  dispose() {
+    this.online = false
+    this.connection.abort()
+    this.storageKey = null
+    for (const owner of this.snapshot.owners) this.stop(owner)
+    this.facts.clear()
+    this.listeners.clear()
+  }
+}

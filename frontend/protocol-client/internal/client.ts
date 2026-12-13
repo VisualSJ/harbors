@@ -1,0 +1,661 @@
+import {
+  CLIENT_CAPABILITIES,
+  FRAME_KIND,
+  FrameDecoder,
+  PROTOCOL_VERSION,
+  RPC_METHOD,
+  RPC_POLICIES,
+  createHarborError,
+  decodeJsonPayload,
+  decodePtyDataPayload,
+  encodeFrame,
+  encodeJsonFrame,
+  encodePtyFencedWritePayload,
+  encodePtyFlowPayload,
+  encodePtyWritePayload,
+  err,
+  ok,
+  type FrameKind,
+  type HarborError,
+  type LanAccess,
+  type Result,
+  validateRpcParams,
+  type RequestParams,
+  type RequestResults,
+  type RpcMethod,
+  type RpcRequest,
+  type RpcResponse,
+  type ServerEvent,
+  type SessionId,
+  type TraceContext
+} from '@harbor/contracts'
+import { clientTrace, notify, recordClientDiagnostic, recordDelivery } from './diagnostics.js'
+
+export type ConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'authenticating'
+  | 'connected'
+  | 'error'
+
+export interface ProtocolClientConfig {
+  readonly wsUrl: string
+  readonly token: string
+}
+
+export interface ConnectionSnapshot {
+  readonly revoked?: boolean
+  readonly lanStopped?: boolean
+  readonly state: ConnectionState
+  readonly wsUrl: string
+  readonly error: string | null
+  readonly serverInfo: Readonly<Record<string, unknown>> | null
+}
+
+export interface PtyDataMessage {
+  readonly sessionId: SessionId
+  readonly seq: number
+  readonly fgPgid: number
+  readonly data: Uint8Array
+}
+
+export interface RpcCallOptions {
+  readonly parent?: TraceContext
+  /** Only reads can cancel a pending wait or request a single retry. */
+  readonly signal?: AbortSignal
+  readonly retry?: boolean
+}
+
+interface PendingRpc {
+  finish(result: Result<unknown>, lost?: boolean, responseTrace?: TraceContext): void
+}
+
+function policy(method: string) {
+  return Object.hasOwn(RPC_POLICIES, method) ? RPC_POLICIES[method as RpcMethod] : undefined
+}
+
+const STORAGE_WS_KEY = 'harbor.wsUrl'
+const STORAGE_TOKEN_KEY = 'harbor.token'
+const DEFAULT_WS_URL = 'ws://127.0.0.1:4310/ws'
+const DEFAULT_RPC_TIMEOUT_MS = 15_000
+
+const textEncoder = new TextEncoder()
+
+export function isLanClient(): boolean {
+  return typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-access"][content="lan"]')
+}
+
+function localEndpoint(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return ['ws:', 'wss:'].includes(parsed.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
+      && !parsed.username && !parsed.password
+  } catch { return false }
+}
+
+export async function lanAccess(action: 'status' | 'request', name?: string): Promise<LanAccess> {
+  if (!isLanClient() || !window.isSecureContext || location.protocol !== 'https:') {
+    throw new Error('Trusted HTTPS required')
+  }
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), 8000)
+  try {
+    const res = await fetch('/api/access', {
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error', signal: abort.signal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, name })
+    })
+    if (!res.ok) throw new Error('Access status unavailable (' + res.status + ')')
+    const status = await res.json() as LanAccess
+    if (!['unpaired', 'pending', 'authorized', 'denied', 'expired'].includes(status?.state)) {
+      throw new Error('Invalid pairing response')
+    }
+    return status
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function readInitialConnectionConfig(): ProtocolClientConfig {
+  if (isLanClient()) return { wsUrl: 'wss://' + location.host + '/ws', token: 'paired-browser' }
+  let wsUrl = DEFAULT_WS_URL
+  let token = ''
+  if (typeof localStorage !== 'undefined') {
+    const storedWs = localStorage.getItem(STORAGE_WS_KEY)
+    if (storedWs && localEndpoint(storedWs)) wsUrl = storedWs
+    token = localStorage.getItem(STORAGE_TOKEN_KEY) ?? ''
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const params = new URLSearchParams(window.location.search)
+    const queryWs = params.get('ws')
+    const queryToken = params.get('token')
+    // Never forward saved administrator credentials to a target supplied by a link.
+    if (queryWs && queryWs !== wsUrl && localEndpoint(queryWs)) {
+      wsUrl = queryWs
+      token = ''
+    }
+    if (queryToken && (!queryWs || localEndpoint(queryWs))) {
+      token = queryToken
+      saveConnectionConfig({ wsUrl, token })
+      params.delete('token')
+      window.history.replaceState(null, '', window.location.pathname + (params.size ? '?' + params : '') + window.location.hash)
+    }
+  }
+  return { wsUrl, token }
+}
+
+export function saveConnectionConfig(config: ProtocolClientConfig): void {
+  if (isLanClient() || !localEndpoint(config.wsUrl) || typeof localStorage === 'undefined') return
+  localStorage.setItem(STORAGE_WS_KEY, config.wsUrl)
+  localStorage.setItem(STORAGE_TOKEN_KEY, config.token)
+}
+
+export class HarborProtocolClient {
+  private config: ProtocolClientConfig
+  private socket: WebSocket | null = null
+  private readonly decoder = new FrameDecoder()
+  private cancelConnect?: () => void
+  private nextRpcId = 1
+  private readonly pending = new Map<string, PendingRpc>()
+  private readonly ptyListeners = new Set<(msg: PtyDataMessage) => void>()
+  private readonly eventListeners = new Set<(event: ServerEvent) => void>()
+  private readonly stateListeners = new Set<(snapshot: ConnectionSnapshot) => void>()
+  private snapshot: ConnectionSnapshot
+
+  constructor(initialConfig?: Partial<ProtocolClientConfig>) {
+    const defaults = readInitialConnectionConfig()
+    this.config = {
+      wsUrl: initialConfig?.wsUrl ?? defaults.wsUrl,
+      token: initialConfig?.token ?? defaults.token
+    }
+    this.snapshot = {
+      state: 'disconnected',
+      wsUrl: this.config.wsUrl,
+      error: null,
+      serverInfo: null
+    }
+  }
+
+  getConfig(): ProtocolClientConfig {
+    return this.config
+  }
+
+  getConnectionSnapshot(): ConnectionSnapshot {
+    return this.snapshot
+  }
+
+  async connect(override?: Partial<ProtocolClientConfig>): Promise<Result<ConnectionSnapshot>> {
+    if (isLanClient()) {
+      this.config = readInitialConnectionConfig()
+      if (location.protocol !== 'https:' || !window.isSecureContext) {
+        return err(createHarborError('UNAUTHORIZED', 'Trusted HTTPS required'))
+      }
+    } else if (override) {
+      this.config = {
+        wsUrl: override.wsUrl?.trim() || this.config.wsUrl,
+        token: override.token ?? this.config.token
+      }
+      saveConnectionConfig(this.config)
+    }
+
+    this.closeSocket(false)
+
+    if (!isLanClient() && !localEndpoint(this.config.wsUrl)) {
+      const message = 'Daemon credentials require a loopback WebSocket'
+      this.updateSnapshot({ state: 'error', wsUrl: '', error: message, serverInfo: null })
+      return err(createHarborError('UNAUTHORIZED', message))
+    }
+    if (!this.config.wsUrl) {
+      const errorMsg = 'WebSocket URL is required'
+      this.updateSnapshot({ state: 'error', wsUrl: '', error: errorMsg, serverInfo: null })
+      return err(createHarborError('INVALID_ARGUMENT', errorMsg))
+    }
+
+    if (!this.config.token) {
+      const errorMsg = 'Bearer token is required to authenticate with Harbor daemon'
+      this.updateSnapshot({
+        state: 'disconnected',
+        wsUrl: this.config.wsUrl,
+        error: errorMsg,
+        serverInfo: null
+      })
+      return err(createHarborError('UNAUTHORIZED', errorMsg))
+    }
+
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(this.config.wsUrl)
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Failed to open WebSocket'
+      this.updateSnapshot({
+        state: 'error',
+        wsUrl: this.config.wsUrl,
+        error: message,
+        serverInfo: null
+      })
+      return err(createHarborError('UNAVAILABLE', message))
+    }
+
+    ws.binaryType = 'arraybuffer'
+    this.socket = ws
+
+    return new Promise<Result<ConnectionSnapshot>>((resolve) => {
+      // Before onopen there is no pending hello RPC to reject. Own the
+      // connection attempt until it settles, including replacement and teardown.
+      const cancel = () => settle(err(createHarborError('UNAVAILABLE', 'Connection closed')))
+      const settle = (result: Result<ConnectionSnapshot>) => {
+        if (this.cancelConnect !== cancel) return
+        this.cancelConnect = undefined
+        clearTimeout(openTimer)
+        resolve(result)
+      }
+      const openTimer = setTimeout(() => {
+        if (this.socket !== ws) return
+        const error = createHarborError('TIMEOUT', 'WebSocket connection timed out')
+        settle(err(error))
+        this.closeSocket(false)
+        this.updateSnapshot({ state: 'error', wsUrl: this.config.wsUrl, error: error.message, serverInfo: null })
+      }, DEFAULT_RPC_TIMEOUT_MS)
+      this.cancelConnect = cancel
+
+      ws.onopen = () => {
+        if (this.socket !== ws) return
+        clearTimeout(openTimer)
+        this.updateSnapshot({
+          state: 'authenticating',
+          wsUrl: this.config.wsUrl,
+          error: null,
+          serverInfo: null
+        })
+
+        if (this.socket !== ws) return
+        void this.sendRpcInternal<Record<string, unknown>>(
+          RPC_METHOD.HELLO,
+          {
+            protocolVersion: PROTOCOL_VERSION,
+            token: this.config.token,
+            clientKind: 'frontend',
+            capabilities: [...CLIENT_CAPABILITIES]
+          },
+          DEFAULT_RPC_TIMEOUT_MS,
+          true
+        ).then((helloRes) => {
+          if (this.socket !== ws) return
+          if (!helloRes.ok) {
+            const msg = helloRes.error.message || 'Authentication failed'
+            this.updateSnapshot({
+              state: 'error',
+              wsUrl: this.config.wsUrl,
+              error: msg,
+              serverInfo: null
+            })
+            settle(err(helloRes.error))
+            ws.close(4001, 'hello failed')
+            return
+          }
+          const serverInfo =
+            helloRes.value && typeof helloRes.value === 'object' ? helloRes.value : null
+          this.updateSnapshot({
+            state: 'connected',
+            wsUrl: this.config.wsUrl,
+            error: null,
+            serverInfo
+          })
+          settle(ok(this.snapshot))
+        })
+      }
+
+      ws.onmessage = (event: MessageEvent) => {
+        if (this.socket !== ws) return
+        void this.handleIncomingMessage(event.data, ws)
+      }
+
+      ws.onerror = () => {
+        if (this.socket !== ws) return
+        const msg = `Unable to connect to ${this.config.wsUrl}`
+        this.rejectAllPending(createHarborError('UNAVAILABLE', 'WebSocket error'))
+        this.updateSnapshot({
+          state: 'error',
+          wsUrl: this.config.wsUrl,
+          error: msg,
+          serverInfo: null
+        })
+        settle(err(createHarborError('UNAVAILABLE', msg)))
+      }
+
+      ws.onclose = (event: CloseEvent) => {
+        if (this.socket !== ws) return
+        this.socket = null
+        this.decoder.reset()
+        const reason =
+          event.reason || (this.snapshot.error ?? `Disconnected (code ${event.code})`)
+        this.rejectAllPending(createHarborError('UNAVAILABLE', reason))
+        if (this.snapshot.state !== 'error' || event.code === 4003 || event.code === 4004) {
+          this.updateSnapshot({
+            state: 'disconnected',
+            wsUrl: this.config.wsUrl,
+            revoked: event.code === 4003,
+            lanStopped: event.code === 4004,
+            error: event.wasClean ? null : reason,
+            serverInfo: null
+          })
+        }
+        settle(err(createHarborError('UNAVAILABLE', reason)))
+      }
+
+      // Listeners may synchronously cancel or replace this connection.
+      this.updateSnapshot({ state: 'connecting', wsUrl: this.config.wsUrl, error: null, serverInfo: null })
+    })
+  }
+
+  disconnect(): void {
+    this.closeSocket(true)
+  }
+
+  /** Migrated v1 methods bind the argument and response to the method name. */
+  request<M extends keyof RequestResults>(
+    method: M, params: RequestParams<M>, options?: RpcCallOptions & { timeoutMs?: number }
+  ): Promise<Result<RequestResults[M]>> {
+    if (!validateRpcParams(method, params)) {
+      return Promise.resolve(err(createHarborError('INVALID_ARGUMENT', 'Invalid RPC parameters')))
+    }
+    const { timeoutMs, ...rest } = options ?? {}
+    return this.call<RequestResults[M]>(method, params, timeoutMs, rest)
+  }
+
+  async call<TResult = unknown>(
+    method: RpcMethod | string,
+    params?: unknown,
+    timeoutMs = policy(method)?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
+    options?: RpcCallOptions
+  ): Promise<Result<TResult>> {
+    const socket = this.socket
+    const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
+    const parent = options?.parent ?? (retry ? clientTrace() : undefined)
+    const send = () => this.sendRpcInternal<TResult>(method, params, timeoutMs, false, parent, options?.signal)
+    const first = await send()
+    if (!first.ok && retry && !options?.signal?.aborted && this.socket === socket && this.isSocketWritable() &&
+        (first.error.code === 'TIMEOUT' || first.error.code === 'UNAVAILABLE')) return send()
+    return first
+  }
+
+  private sendPty(sessionId: SessionId, kind: FrameKind, name: string, payload: () => Uint8Array): Result<void> {
+    if (!this.isSocketWritable()) {
+      return err(createHarborError('UNAVAILABLE', 'WebSocket is not connected'))
+    }
+    let framed
+    try {
+      framed = encodeFrame(kind, payload())
+    } catch {
+      return err(createHarborError('INVALID_ARGUMENT', 'Invalid PTY payload'))
+    }
+    if (!framed.ok) return framed
+    try {
+      this.socket!.send(framed.value)
+    } catch {
+      return err(createHarborError('UNAVAILABLE', 'Failed to enqueue PTY frame'))
+    }
+    recordClientDiagnostic({ source: 'client', target: 'server', name, phase: 'stream', sessionId })
+    return ok(undefined)
+  }
+
+  sendPtyWrite(sessionId: SessionId, data: Uint8Array | string): Result<void> {
+    return this.sendPty(sessionId, FRAME_KIND.PTY_WRITE, 'pty.write', () =>
+      encodePtyWritePayload(sessionId, typeof data === 'string' ? textEncoder.encode(data) : data))
+  }
+
+  sendPtyFencedWrite(
+    sessionId: SessionId,
+    expectedFgPgid: number,
+    data: Uint8Array | string
+  ): Result<void> {
+    return this.sendPty(sessionId, FRAME_KIND.PTY_FENCED_WRITE, 'pty.fencedWrite', () =>
+      encodePtyFencedWritePayload(sessionId, expectedFgPgid, typeof data === 'string' ? textEncoder.encode(data) : data))
+  }
+
+  sendPtyFlow(sessionId: SessionId, action: 'pause' | 'resume'): Result<void> {
+    return this.sendPty(sessionId, FRAME_KIND.PTY_FLOW, 'pty.flow', () => encodePtyFlowPayload(sessionId, action))
+  }
+
+  onPtyData(listener: (msg: PtyDataMessage) => void): () => void {
+    this.ptyListeners.add(listener)
+    return () => {
+      this.ptyListeners.delete(listener)
+    }
+  }
+
+  onServerEvent(listener: (event: ServerEvent) => void): () => void {
+    this.eventListeners.add(listener)
+    return () => {
+      this.eventListeners.delete(listener)
+    }
+  }
+
+  onConnectionState(listener: (snapshot: ConnectionSnapshot) => void): () => void {
+    this.stateListeners.add(listener)
+    notify(listener, this.snapshot, 'connection')
+    return () => {
+      this.stateListeners.delete(listener)
+    }
+  }
+
+  private isSocketWritable(): boolean {
+    return (
+      this.socket !== null &&
+      this.socket.readyState === WebSocket.OPEN &&
+      this.snapshot.state === 'connected'
+    )
+  }
+
+  private sendRpcInternal<TResult>(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+    allowDuringAuth: boolean,
+    parent?: TraceContext,
+    signal?: AbortSignal
+  ): Promise<Result<TResult>> {
+    const read = policy(method)?.readonly === true
+    const cancel = read ? signal : undefined
+    const id = `rpc-${this.nextRpcId++}`
+    const trace = method === RPC_METHOD.DIAGNOSTICS_READ ? undefined : clientTrace(parent)
+    const start = Date.now()
+    const record = (phase: 'request' | 'sent' | 'received' | 'completed' | 'failed', error?: HarborError,
+      responseTrace?: TraceContext) => {
+      if (!trace) return
+      try {
+        const keys = params as Record<string, unknown> | undefined
+        recordClientDiagnostic({
+          trace: responseTrace ?? trace, name: method, rpcId: id, phase,
+          source: phase === 'received' ? 'server' : 'client',
+          target: phase === 'received' ? 'client' : 'server',
+          sessionId: typeof keys?.sessionId === 'string' ? keys.sessionId : undefined,
+          workspaceId: typeof keys?.workspaceId === 'string' ? keys.workspaceId : undefined,
+          approvalId: method === RPC_METHOD.AGENT_APPROVE && typeof keys?.requestId === 'string' ? keys.requestId : undefined,
+          ...(phase === 'failed' || phase === 'completed' ? {
+            durationMs: Date.now() - start, code: error?.code,
+            outcome: !error ? 'ok' : error.code === 'OUTCOME_UNKNOWN' ? 'unknown' :
+              error.code === 'CANCELLED' ? 'cancelled' : 'error'
+          } : {})
+        })
+      } catch {
+        // Application-supplied parameter accessors are not trusted observers.
+      }
+    }
+    const reject = (error: HarborError) => {
+      record('failed', error)
+      return Promise.resolve(err(error))
+    }
+    record('request')
+    if (cancel?.aborted) return reject(createHarborError('CANCELLED', 'Read cancelled'))
+    const ws = this.socket
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      return reject(createHarborError('UNAVAILABLE', 'Not connected to daemon'))
+    }
+    if (!allowDuringAuth && this.snapshot.state !== 'connected') {
+      return reject(createHarborError('UNAVAILABLE', 'Daemon handshake not yet complete'))
+    }
+
+    const request: RpcRequest = { id, method, params, trace }
+    let encoded
+    try {
+      encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, request)
+    } catch {
+      return reject(createHarborError('INVALID_ARGUMENT', 'RPC request is not serializable'))
+    }
+    if (!encoded.ok) return reject(encoded.error)
+
+    return new Promise<Result<TResult>>((resolve) => {
+      const finish: PendingRpc['finish'] = (result, lost, responseTrace) => {
+        if (!this.pending.delete(id)) return
+        clearTimeout(timer)
+        cancel?.removeEventListener('abort', abort)
+        if (responseTrace) record('received', undefined, responseTrace)
+        if (!result.ok && !read && (lost || result.error.code === 'TIMEOUT')) {
+          result = err(createHarborError('OUTCOME_UNKNOWN',
+            'Result unknown. Check the latest state before trying again.'))
+        }
+        if (result.ok) record('completed')
+        else record('failed', result.error)
+        resolve(result as Result<TResult>)
+      }
+      const abort = () => finish(err(createHarborError('CANCELLED', 'Read cancelled')))
+      const timer = setTimeout(() => finish(err(createHarborError('TIMEOUT', `RPC ${method} timed out`)), true), timeoutMs)
+      this.pending.set(id, { finish })
+      cancel?.addEventListener('abort', abort, { once: true })
+      if (cancel?.aborted) return abort()
+
+      try {
+        ws.send(encoded.value)
+        record('sent')
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : 'Failed to send RPC frame'
+        finish(err(createHarborError('UNAVAILABLE', message)))
+      }
+    })
+  }
+
+  private async handleIncomingMessage(raw: unknown, source: WebSocket): Promise<void> {
+    let bytes: Uint8Array
+    if (raw instanceof ArrayBuffer) {
+      bytes = new Uint8Array(raw)
+    } else if (raw instanceof Uint8Array) {
+      bytes = raw
+    } else if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+      bytes = new Uint8Array(await raw.arrayBuffer())
+    } else {
+      return
+    }
+
+    if (this.socket !== source) return
+    const decoded = this.decoder.push(bytes)
+    if (!decoded.ok) {
+      this.closeSocket(false, decoded.error)
+      this.updateSnapshot({
+        state: 'error',
+        wsUrl: this.config.wsUrl,
+        error: decoded.error.message,
+        serverInfo: null
+      })
+      return
+    }
+
+    for (const frame of decoded.value) {
+      if (this.socket !== source) break
+      switch (frame.kind) {
+        case FRAME_KIND.CTRL_RPC_RES: {
+          const parsed = decodeJsonPayload<RpcResponse>(frame.payload)
+          if (!parsed.ok || !parsed.value || typeof parsed.value.id !== 'string') continue
+          const pending = this.pending.get(parsed.value.id)
+          if (!pending) continue
+          pending.finish(parsed.value.error ? err(parsed.value.error) : ok(parsed.value.result), false, parsed.value.trace)
+          break
+        }
+        case FRAME_KIND.CTRL_EVENT: {
+          const parsed = decodeJsonPayload<ServerEvent>(frame.payload)
+          if (!parsed.ok) continue
+          recordDelivery(parsed.value)
+          for (const listener of [...this.eventListeners]) {
+            if (this.socket !== source) break
+            if (this.eventListeners.has(listener)) notify(listener, parsed.value, 'event.listener', parsed.value?.trace)
+          }
+          break
+        }
+        case FRAME_KIND.PTY_DATA: {
+          const parsed = decodePtyDataPayload(frame.payload)
+          if (!parsed.ok) continue
+          recordClientDiagnostic({
+            source: 'server', target: 'client', name: 'pty.data', phase: 'stream',
+            sessionId: parsed.value.sessionId, seq: parsed.value.seq
+          })
+          for (const listener of [...this.ptyListeners]) {
+            if (this.socket !== source) break
+            if (this.ptyListeners.has(listener)) notify(listener, parsed.value, 'pty.data')
+          }
+          break
+        }
+        default:
+          break
+      }
+    }
+  }
+
+  private closeSocket(emitDisconnected: boolean, error?: HarborError): void {
+    const prev = this.socket
+    this.socket = null
+    this.cancelConnect?.()
+    this.decoder.reset()
+    this.rejectAllPending(error ?? createHarborError('UNAVAILABLE', 'Connection closed'))
+    if (prev && (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)) {
+      prev.close(1000, 'client disconnect')
+    }
+    if (emitDisconnected) {
+      this.updateSnapshot({
+        state: 'disconnected',
+        wsUrl: this.config.wsUrl,
+        error: null,
+        serverInfo: null
+      })
+    }
+  }
+
+  private rejectAllPending(error: HarborError): void {
+    for (const entry of [...this.pending.values()]) entry.finish(err(error), true)
+  }
+
+  private updateSnapshot(next: ConnectionSnapshot): void {
+    this.snapshot = next
+    for (const listener of [...this.stateListeners]) {
+      if (this.snapshot !== next) break
+      if (this.stateListeners.has(listener)) notify(listener, next, 'connection')
+    }
+  }
+}
+
+export function buildLocalImagePreviewUrl(
+  config: ProtocolClientConfig,
+  localPath: string
+): string | null {
+  const wsUrl = config.wsUrl.trim()
+  const token = config.token.trim()
+  const trimmedPath = localPath.trim()
+  if (!wsUrl || !token || !trimmedPath || (!isLanClient() && !localEndpoint(wsUrl))) return null
+  try {
+    const parsed = new URL(wsUrl)
+    const protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
+    const httpUrl = new URL('/api/local-image', `${protocol}//${parsed.host}`)
+    httpUrl.searchParams.set('path', trimmedPath)
+    if (!isLanClient()) httpUrl.searchParams.set('token', token)
+    else if (httpUrl.origin !== location.origin) return null
+    return httpUrl.toString()
+  } catch {
+    return null
+  }
+}
+
+export function createProtocolClient(
+  initialConfig?: Partial<ProtocolClientConfig>
+): HarborProtocolClient {
+  return new HarborProtocolClient(initialConfig)
+}
+
+export const sharedProtocolClient = new HarborProtocolClient()

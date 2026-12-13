@@ -1,0 +1,122 @@
+import { Dialog as RadixDialog } from 'radix-ui'
+import type { FormEvent, ReactNode } from 'react'
+import { Button } from './Button.js'
+import { useT } from './i18n.js'
+
+export type ModalSize = 'sm' | 'md' | 'lg'
+export type ModalSurface = 'default' | 'security'
+
+export interface ModalProps {
+  readonly open: boolean
+  readonly onClose: () => void
+  readonly title: ReactNode
+  readonly subtitle?: ReactNode
+  readonly footer?: ReactNode
+  readonly size?: ModalSize
+  readonly surface?: ModalSurface
+  readonly closeOnBackdrop?: boolean
+  readonly closeOnEscape?: boolean
+  readonly closeLabel?: string
+  readonly onSubmit?: (event: FormEvent<HTMLFormElement>) => void
+  readonly className?: string
+  readonly children: ReactNode
+}
+
+export function getModalClassName(
+  size: ModalSize = 'md',
+  surface: ModalSurface = 'default',
+  className = ''
+): string {
+  const parts = ['hb-modal', `hb-modal--${size}`]
+  if (surface === 'security') {
+    parts.push('hb-modal--security')
+  }
+  if (className) {
+    parts.push(className)
+  }
+  return parts.join(' ')
+}
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  footer,
+  size = 'md',
+  surface = 'default',
+  closeOnBackdrop = true,
+  closeOnEscape = true,
+  closeLabel,
+  onSubmit,
+  className = '',
+  children
+}: ModalProps) {
+  const t = useT()
+  const resolvedCloseLabel = closeLabel ?? t('common.close')
+  const dialogClass = getModalClassName(size, surface, className)
+
+  const content = (
+    <>
+      <div className="hb-modal__header">
+        <div className="hb-modal__title-group">
+          <RadixDialog.Title className="hb-modal__title">{title}</RadixDialog.Title>
+          {subtitle !== undefined ? (
+            <RadixDialog.Description className="hb-modal__subtitle">
+              {subtitle}
+            </RadixDialog.Description>
+          ) : null}
+        </div>
+        <RadixDialog.Close asChild>
+          <Button size="sm" variant="ghost" aria-label={resolvedCloseLabel}>
+            {resolvedCloseLabel}
+          </Button>
+        </RadixDialog.Close>
+      </div>
+      <div className="hb-modal__body">{children}</div>
+      {footer !== undefined ? <div className="hb-modal__footer">{footer}</div> : null}
+    </>
+  )
+
+  return (
+    <RadixDialog.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          onClose()
+        }
+      }}
+    >
+      <RadixDialog.Portal>
+        <RadixDialog.Overlay className="hb-modal-backdrop" />
+        <RadixDialog.Content
+          className="hb-modal-positioner"
+          aria-describedby={subtitle !== undefined ? undefined : undefined}
+          onEscapeKeyDown={(event) => {
+            if (!closeOnEscape) {
+              event.preventDefault()
+            }
+          }}
+          onPointerDownOutside={(event) => {
+            if (!closeOnBackdrop) {
+              event.preventDefault()
+            }
+          }}
+          onInteractOutside={(event) => {
+            if (!closeOnBackdrop) {
+              event.preventDefault()
+            }
+          }}
+        >
+          {onSubmit ? (
+            <form className={dialogClass} onSubmit={onSubmit}>
+              {content}
+            </form>
+          ) : (
+            <div className={dialogClass}>{content}</div>
+          )}
+        </RadixDialog.Content>
+      </RadixDialog.Portal>
+    </RadixDialog.Root>
+  )
+}

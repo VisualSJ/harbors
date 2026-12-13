@@ -1,0 +1,397 @@
+import type { AgentStatus, SessionId } from '@harbor/contracts'
+import { FitAddon } from '@xterm/addon-fit'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Panel,
+  StatusDot,
+  useHarborTheme,
+  useTerminalPreferences,
+  useT,
+  type StatusDotTone,
+  type TranslatorFn
+} from '../../design-system/index.js'
+import {
+  subscribePtyChunks,
+  useTerminalsStore
+} from '../../state-terminals/index.js'
+import { terminalAppearance, updateTerminalAppearance } from './appearance.js'
+import './terminal.css'
+
+export interface TerminalPaneProps {
+  readonly sessionId: SessionId | null
+  readonly visible?: boolean
+  readonly focused?: boolean
+  readonly connectionKey?: string
+}
+
+function statusLabel(status: AgentStatus, t: TranslatorFn): string {
+  switch (status) {
+    case 'running':
+      return t('status.running')
+    case 'waiting_approval':
+      return t('status.waitingApproval')
+    case 'waiting_input':
+      return t('status.waitingInput')
+    case 'dormant':
+      return t('status.dormant')
+    case 'error':
+      return t('status.error')
+    case 'exited':
+      return t('status.exited')
+    case 'idle':
+    default:
+      return t('status.idle')
+  }
+}
+
+function statusToTone(status: AgentStatus): { readonly tone: StatusDotTone; readonly pulse: boolean } {
+  switch (status) {
+    case 'running':
+      return { tone: 'running', pulse: true }
+    case 'waiting_approval':
+      return { tone: 'warning', pulse: true }
+    case 'waiting_input':
+    case 'dormant':
+      return { tone: 'waiting', pulse: false }
+    case 'error':
+      return { tone: 'error', pulse: false }
+    case 'exited':
+      return { tone: 'muted', pulse: false }
+    case 'idle':
+    default:
+      return { tone: 'idle', pulse: false }
+  }
+}
+
+function safeFitTerminal(
+  terminal: Terminal,
+  fitAddon: FitAddon,
+  container: HTMLDivElement
+): boolean {
+  if (!container.isConnected || container.clientWidth <= 0 || container.clientHeight <= 0) {
+    return false
+  }
+  if (!terminal.element || !terminal.element.isConnected) {
+    return false
+  }
+  try {
+    const proposed = fitAddon.proposeDimensions()
+    if (!proposed || proposed.cols <= 0 || proposed.rows <= 0) {
+      return false
+    }
+    fitAddon.fit()
+    return true
+  } catch {
+    return false
+  }
+}
+
+const touchKeys = [
+  ['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl+C', '\x03'],
+  ['←', '\x1b[D'], ['↓', '\x1b[B'], ['↑', '\x1b[A'], ['→', '\x1b[C']
+] as const
+
+function setInputMode(term: Terminal, writable: boolean) {
+  term.options.disableStdin = !writable
+  term.options.cursorBlink = writable
+  // disableStdin alone still allows the hidden textarea to summon a phone keyboard.
+  if (term.textarea) {
+    term.textarea.readOnly = !writable
+    term.textarea.inputMode = writable ? 'text' : 'none'
+    term.textarea.tabIndex = writable ? 0 : -1
+  }
+}
+
+export function TerminalPane({
+  sessionId,
+  visible = true,
+  focused = true,
+  connectionKey = 'default'
+}: TerminalPaneProps) {
+  const t = useT()
+  const { theme } = useHarborTheme()
+  const preferences = useTerminalPreferences()
+  const appearance = useMemo(() => terminalAppearance(preferences, theme), [preferences, theme])
+  const appearanceRef = useRef(appearance)
+
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const termRef = useRef<Terminal | null>(null)
+  const syncRef = useRef<(() => void) | null>(null)
+  const ownerRef = useRef<symbol | null>(null)
+  const [dims, setDims] = useState<{ readonly cols: number; readonly rows: number } | null>(null)
+
+  const session = useTerminalsStore((s) =>
+    sessionId ? s.sessions.find((item) => item.sessionId === sessionId) : undefined
+  )
+  const canAttach = session?.capabilities?.includes('attach') ?? session?.status !== 'exited'
+  const fgPgid = useTerminalsStore((s) =>
+    sessionId ? s.fgPgidBySession[sessionId] : undefined
+  )
+  const control = useTerminalsStore(s => sessionId ? s.controlBySession[sessionId] : undefined)
+  const remote = useTerminalsStore(s => s.isRemote())
+  const writable = control?.writable === true
+  const view = useRef({ visible, focused, control, cols: session?.cols, rows: session?.rows })
+  const changeTerminalControl = useTerminalsStore(s => s.changeTerminalControl)
+  const attachSession = useTerminalsStore((s) => s.attachSession)
+  const detachSession = useTerminalsStore((s) => s.detachSession)
+  const sendInput = useTerminalsStore((s) => s.sendInput)
+  const resizeTerminal = useTerminalsStore((s) => s.resizeTerminal)
+
+  // Update the existing xterm without detaching, replaying output or taking
+  // focus. The existing sizing path only sends PTY sizes for visible writers.
+  useLayoutEffect(() => {
+    appearanceRef.current = appearance
+    const term = termRef.current
+    if (term) updateTerminalAppearance(term, appearance, () => syncRef.current?.())
+  }, [appearance])
+
+  // Tab switches and movement only affect measurement and focus. Keep the
+  // xterm instance, scrollback, event stream and input binding alive.
+  useLayoutEffect(() => {
+    const previous = view.current
+    view.current = { visible, focused, control, cols: session?.cols, rows: session?.rows }
+    if (visible) syncRef.current?.()
+    const term = termRef.current
+    if (!term) return
+    setInputMode(term, writable)
+    if (!visible || !focused || !writable) term.blur()
+    // Returning control from another device must never move local focus.
+    else if (!remote && (!previous.control || !previous.focused || !previous.visible) &&
+        document.activeElement === document.body) term.focus()
+  }, [visible, focused, remote, writable, control, session?.cols, session?.rows])
+
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    if (!sessionId || !container || !connectionKey || !canAttach) return
+
+    const owner = Symbol(sessionId)
+    ownerRef.current = owner
+    let sizedRevision: number | undefined
+    let disposed = false
+    let terminal: Terminal | null = null
+    let fitAddon: FitAddon | null = null
+    let dataDisposable: { dispose: () => void } | null = null
+    let unsubChunks: (() => void) | null = null
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null
+    let frame = 0
+
+    function mount(canvas: HTMLDivElement, id: SessionId) {
+      const term = new Terminal({
+        disableStdin: true,
+        ...appearanceRef.current,
+        lineHeight: 1.28,
+        scrollback: 5000
+      })
+      const fit = new FitAddon()
+      term.loadAddon(fit)
+      term.open(canvas)
+      setInputMode(term, false)
+      if (!safeFitTerminal(term, fit, canvas)) {
+        term.dispose()
+        return
+      }
+      terminal = term
+      fitAddon = fit
+      termRef.current = term
+      setDims({ cols: term.cols, rows: term.rows })
+
+      const buffered: { seq: number; data: Uint8Array }[] = []
+      let attached = false
+      unsubChunks = subscribePtyChunks(id, chunk => {
+        if (disposed) return
+        if (attached) term.write(chunk.data)
+        else buffered.push(chunk)
+      })
+      dataDisposable = term.onData(data => {
+        if (!disposed && view.current.visible && view.current.focused && view.current.control?.writable) {
+          sendInput(id, data, owner)
+        }
+      })
+      void attachSession(id, term.cols, term.rows, owner).then(snapshot => {
+        if (disposed) return
+        if (snapshot && snapshot.cols > 0 && snapshot.rows > 0) {
+          term.resize(snapshot.cols, snapshot.rows)
+          setDims({ cols: term.cols, rows: term.rows })
+          if (snapshot.control?.writable) sizedRevision = snapshot.control.revision
+        }
+        if (snapshot?.snapshotAnsi) term.write(snapshot.snapshotAnsi)
+        attached = true
+        for (const chunk of buffered) {
+          if (!snapshot || chunk.seq > snapshot.seq) term.write(chunk.data)
+        }
+        buffered.length = 0
+      })
+    }
+
+    const syncSize = () => {
+      if (disposed || !view.current.visible || !container.isConnected ||
+          container.clientWidth <= 0 || container.clientHeight <= 0) return
+      if (!terminal || !fitAddon) {
+        mount(container, sessionId)
+        return
+      }
+      const { control, cols, rows } = view.current
+      if (!control) return
+      if (!control.writable) {
+        // Read-only mirrors keep the PTY's actual grid. Overflow scrolls locally.
+        if (cols && rows && (terminal.cols !== cols || terminal.rows !== rows)) {
+          terminal.resize(cols, rows)
+          setDims({ cols, rows })
+        }
+        return
+      }
+      const before = { cols: terminal.cols, rows: terminal.rows }
+      if (!safeFitTerminal(terminal, fitAddon, container)) return
+      // Reclaiming control must re-publish our size even if the local box
+      // has not moved since the other device took control.
+      if (sizedRevision === control.revision && terminal.cols === before.cols && terminal.rows === before.rows) return
+      sizedRevision = control.revision
+      setDims({ cols: terminal.cols, rows: terminal.rows })
+      void resizeTerminal(sessionId, terminal.cols, terminal.rows, owner)
+    }
+
+    const schedule = () => {
+      if (frame || disposed) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        syncSize()
+      })
+    }
+    syncRef.current = schedule
+    const observer = new ResizeObserver(() => {
+      if (disposed || !view.current.visible) return
+      if (resizeTimer) clearTimeout(resizeTimer)
+      resizeTimer = setTimeout(schedule, 60)
+    })
+    observer.observe(container)
+    // StrictMode's probe unmounts before the first frame.
+    schedule()
+
+    return () => {
+      disposed = true
+      syncRef.current = null
+      termRef.current = null
+      ownerRef.current = null
+      window.cancelAnimationFrame(frame)
+      if (resizeTimer) clearTimeout(resizeTimer)
+      observer.disconnect()
+      unsubChunks?.()
+      if (terminal) void detachSession(sessionId, owner)
+      for (const resource of [dataDisposable, terminal]) {
+        try {
+          resource?.dispose()
+        } catch (error) {
+          console.error('Terminal disposal failed', sessionId, error)
+        }
+      }
+    }
+  }, [attachSession, canAttach, connectionKey, detachSession, resizeTerminal, sendInput, sessionId])
+
+  if (!sessionId) {
+    return (
+      <Panel title={t('terminal.title')}>
+        <EmptyState
+          icon=">_"
+          title={t('terminal.noSessionTitle')}
+          description={t('terminal.noSessionDesc')}
+        />
+      </Panel>
+    )
+  }
+
+  if (!canAttach) {
+    return (
+      <Panel title={session?.title || sessionId} subtitle={session?.cwd}>
+        <EmptyState icon=">_" title={t('session.terminalOffline')} description={t('session.terminalHistory')} />
+      </Panel>
+    )
+  }
+
+  const currentStatus = session?.status ?? 'idle'
+  const indicator = statusToTone(currentStatus)
+  const currentStatusLabel = statusLabel(currentStatus, t)
+
+  const handleFitNow = () => {
+    if (!visible) return
+    syncRef.current?.()
+    if (focused && writable) termRef.current?.focus()
+  }
+
+  const handleControl = () => {
+    const owner = ownerRef.current
+    if (!owner || !visible || !control) return
+    void changeTerminalControl(sessionId, writable ? 'release' : 'take', owner)
+  }
+
+  const modeBadgeLabel =
+    session?.agentMode === 'structured' ? t('mode.chat') : t('mode.terminal')
+
+  return (
+    <Panel
+      title={
+        <span className="hb-terminal__title-row">
+          <StatusDot tone={indicator.tone} pulse={indicator.pulse} title={currentStatusLabel} />
+          <span>{session?.title || sessionId}</span>
+        </span>
+      }
+      subtitle={session?.cwd}
+      actions={
+        <>
+          <div
+            className="hb-terminal__meta hb-tabular"
+            title={fgPgid ? t('terminal.fgPgidTitle', { pgid: fgPgid }) : undefined}
+          >
+            {dims ? (
+              <span>
+                {dims.cols}×{dims.rows}
+              </span>
+            ) : null}
+          </div>
+          {session?.agentKind ? (
+            <Badge variant="accent">
+              {session.agentKind} ({modeBadgeLabel})
+            </Badge>
+          ) : null}
+          {writable && (
+            <Button size="sm" variant="ghost" onClick={handleFitNow}>
+              {t('terminal.fit')}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="hb-terminal" style={{ backgroundColor: appearance.theme.background }}>
+        {(remote || control?.remoteControlled) && (
+          <div className="hb-terminal__control">
+            <span role="status">
+              {t(writable ? 'terminal.inputHint' : control?.remoteControlled ? 'terminal.controlledRemotely' : 'terminal.viewOnly')}
+            </span>
+            <Button size="sm" variant="secondary" disabled={!control || (remote && !writable && control.remoteControlled)}
+              onClick={handleControl}>
+              {t(!remote ? 'terminal.reclaimControl' : writable ? 'terminal.releaseControl' : 'terminal.takeControl')}
+            </Button>
+          </div>
+        )}
+        <div ref={containerRef} className="hb-terminal__canvas" data-readonly={!!control && !writable} />
+        {remote && writable && (
+          <div className="hb-terminal__keys">
+            {touchKeys.map(([key, data]) => (
+              <Button key={key} size="sm" variant="ghost"
+                onPointerDown={e => e.preventDefault()}
+                onClick={() => {
+                  if (visible && ownerRef.current) sendInput(sessionId, data, ownerRef.current)
+                }}>
+                {key}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+    </Panel>
+  )
+}

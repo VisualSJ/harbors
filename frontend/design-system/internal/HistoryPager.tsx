@@ -1,0 +1,99 @@
+import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { Banner } from './Banner.js'
+import { Button } from './Button.js'
+import { useT } from './i18n.js'
+
+interface PageInfo {
+  readonly loading: boolean
+  readonly loadingOlder: boolean
+  readonly hasOlder: boolean
+  readonly error: string | null
+  readonly incomplete: boolean
+  readonly partialStart: boolean
+}
+
+interface Props {
+  readonly page?: PageInfo
+  readonly onEarlier: () => Promise<void>
+  readonly onRetry: () => void
+  readonly viewport: RefObject<HTMLElement | null>
+  readonly visible?: boolean
+  readonly unpin?: () => void
+}
+
+// Keep the first visible row anchored across a prepend, even when output
+// also arrives below it. A split first row can itself grow upwards.
+export function HistoryPager({ page, onEarlier, onRetry, viewport, visible = true, unpin }: Props) {
+  const t = useT()
+  const anchor = useRef<{ row?: HTMLElement; bottom: number; height: number; top: number } | null>(null)
+  const generation = useRef(0)
+  const busy = !!page?.loadingOlder || !!page?.loading
+  const load = () => {
+    const el = viewport.current
+    if (!el || !visible || !page?.hasOlder || busy || anchor.current) return
+    const top = el.getBoundingClientRect().top
+    const row = Array.from(el.querySelectorAll<HTMLElement>('[data-history-row]'))
+      .find(item => item.getBoundingClientRect().bottom >= top)
+    anchor.current = { row, bottom: row?.getBoundingClientRect().bottom ?? 0, height: el.scrollHeight, top: el.scrollTop }
+    unpin?.()
+    const ticket = ++generation.current
+    void onEarlier().finally(() => {
+      // A second consumer may already have requested this page.
+      requestAnimationFrame(() => { if (ticket === generation.current) restore() })
+    })
+  }
+  function restore() {
+    const el = viewport.current
+    const prior = anchor.current
+    if (!prior || !el || !el.clientHeight) return
+    anchor.current = null
+    generation.current++
+    el.scrollTop = prior.row && el.contains(prior.row)
+      ? el.scrollTop + prior.row.getBoundingClientRect().bottom - prior.bottom
+      : prior.top + el.scrollHeight - prior.height
+  }
+  useLayoutEffect(() => {
+    if (visible && !busy) restore()
+  }, [page, visible, busy])
+  useLayoutEffect(() => {
+    const el = viewport.current
+    if (!el || !visible || !page?.hasOlder || busy || page.error) return
+    let previous = el.scrollTop
+    function scroll() {
+      const next = el!.scrollTop
+      if (next <= 12 && next < previous) load()
+      previous = next
+    }
+    el.addEventListener('scroll', scroll, { passive: true })
+    return () => el.removeEventListener('scroll', scroll)
+  }, [viewport, visible, page, busy, onEarlier])
+
+  if (!page || (page.loading && !page.hasOlder)) return <div role="status" className="hb-history-state">{t('history.loading')}</div>
+  return <>
+    {page.error && <Banner variant="warning" action={<Button size="sm" disabled={busy} onClick={onRetry}>
+      {t('workbench.retry')}
+    </Button>}>{t('history.failed')} {page.error}</Banner>}
+    {page.incomplete && <Banner variant="warning">{t('history.incomplete')}</Banner>}
+    {page.hasOlder && (
+      <div className="hb-history-state">
+        <Button size="sm" variant="ghost" disabled={busy} onClick={load}>
+          {t(busy ? 'history.loading' : 'history.earlier')}
+        </Button>
+        {page.partialStart && <span>{t('history.partial')}</span>}
+      </div>
+    )}
+  </>
+}
+
+export function PastApprovals({ entries }: {
+  entries: readonly { requestId: string; title: string; status: 'allowed' | 'denied' | 'pending' }[]
+}) {
+  const t = useT()
+  if (!entries.length) return null
+  return (
+    <details className="hb-history-approvals">
+      <summary>{t('history.approvals', { count: entries.length })}</summary>
+      {entries.map(entry => <p key={entry.requestId}>{entry.title} · {t(`history.${entry.status}`)}</p>)}
+    </details>
+  )
+}

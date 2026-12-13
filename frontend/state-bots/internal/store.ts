@@ -1,0 +1,298 @@
+import {
+  RPC_METHOD,
+  type AgentKind,
+  type BotEvent,
+  type BotId,
+  type BotMemorySnapshot,
+  type BotRecord,
+  type SessionRecord,
+  type RpcMethod
+} from '@harbor/contracts'
+import { create } from 'zustand'
+import { sharedProtocolClient } from '../../protocol-client/index.js'
+
+export interface CreateBotParams {
+  readonly name: string
+  readonly purpose?: string
+  readonly agentKind: AgentKind
+  readonly model?: string
+}
+
+export type UpdateBotParams = Pick<BotRecord, 'botId' | 'name' | 'purpose'>
+
+export interface UpdateBotMemoryParams {
+  readonly botId: BotId
+  readonly soulMarkdown?: string
+  readonly memoryMarkdown?: string
+}
+
+export interface BotsState {
+  readonly bots: readonly BotRecord[]
+  readonly activeBotId: BotId | null
+  readonly memoryByBot: Readonly<Record<BotId, BotMemorySnapshot>>
+  readonly loadingBots: boolean
+  readonly creatingBot: boolean
+  readonly updatingByBot: Readonly<Record<BotId, boolean>>
+  readonly loadingMemoryByBot: Readonly<Record<BotId, boolean>>
+  readonly savingMemoryByBot: Readonly<Record<BotId, boolean>>
+  readonly error: string | null
+
+  setActiveBot: (botId: BotId | null) => void
+  loadBots: () => Promise<boolean>
+  createConversation: (botId: BotId, title: string) => Promise<SessionRecord | null>
+  createBot: (input: CreateBotParams) => Promise<BotRecord | null>
+  updateBot: (input: UpdateBotParams) => Promise<BotRecord | null>
+  removeBot: (botId: BotId) => Promise<boolean>
+  loadMemory: (botId: BotId) => Promise<BotMemorySnapshot | null>
+  saveMemory: (input: UpdateBotMemoryParams) => Promise<BotMemorySnapshot | null>
+  applyBotEvent: (event: BotEvent) => void
+  clearError: () => void
+  reset: () => void
+}
+
+function isBotRecord(raw: unknown): raw is BotRecord {
+  if (!raw || typeof raw !== 'object') return false
+  const item = raw as Partial<BotRecord>
+  return typeof item.botId === 'string' && !!item.botId.trim() &&
+    typeof item.mainSessionId === 'string' && !!item.mainSessionId.trim() &&
+    typeof item.name === 'string' && typeof item.agentKind === 'string' &&
+    typeof item.purpose === 'string' && typeof item.homePath === 'string' &&
+    Number.isFinite(item.createdAtMs) && Number.isFinite(item.updatedAtMs)
+}
+
+function extractBotList(raw: unknown): Map<BotId, BotRecord> | null {
+  const list = raw && typeof raw === 'object' && 'bots' in raw ? raw.bots : raw
+  if (!Array.isArray(list)) return null
+  const records = new Map<BotId, BotRecord>()
+  for (const item of list) {
+    if (!isBotRecord(item) || records.has(item.botId)) return null
+    records.set(item.botId, item)
+  }
+  return records
+}
+
+function extractBotRecord(raw: unknown): BotRecord | null {
+  if (!raw || typeof raw !== 'object') return null
+  const bot = 'bot' in raw ? raw.bot : raw
+  return isBotRecord(bot) ? bot : null
+}
+
+function extractMemorySnapshot(raw: unknown): BotMemorySnapshot | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { botId, soulMarkdown, memoryMarkdown, noteFiles } = raw as Partial<BotMemorySnapshot>
+  if (typeof botId !== 'string' || typeof soulMarkdown !== 'string' || typeof memoryMarkdown !== 'string' ||
+      !Array.isArray(noteFiles) || !noteFiles.every(name => typeof name === 'string')) return null
+  return { botId, soulMarkdown, memoryMarkdown, noteFiles }
+}
+
+function upsertBot(list: readonly BotRecord[], bot: BotRecord): readonly BotRecord[] {
+  const index = list.findIndex((item) => item.botId === bot.botId)
+  if (index === -1) {
+    return [...list, bot]
+  }
+  return list.map((item, idx) => (idx === index ? bot : item))
+}
+
+const initialState = {
+  bots: [] as readonly BotRecord[],
+  activeBotId: null as BotId | null,
+  memoryByBot: {} as Readonly<Record<BotId, BotMemorySnapshot>>,
+  loadingBots: false,
+  creatingBot: false,
+  updatingByBot: {} as Readonly<Record<BotId, boolean>>,
+  loadingMemoryByBot: {} as Readonly<Record<BotId, boolean>>,
+  savingMemoryByBot: {} as Readonly<Record<BotId, boolean>>,
+  error: null as string | null
+}
+
+// Latest list request owns its event overlay, including removals before the first list.
+let pendingList: Map<BotId, BotRecord | null> | null = null
+
+const pendingDetails = {
+  updatingByBot: new Map<BotId, symbol>(),
+  loadingMemoryByBot: new Map<BotId, symbol>(),
+  savingMemoryByBot: new Map<BotId, symbol>()
+}
+
+// Replies belong to a particular Bot, connection, and request. A removal or
+// reset invalidates all three operations before late replies can repopulate data.
+async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
+  flag: keyof typeof pendingDetails,
+  method: RpcMethod,
+  params: UpdateBotParams | UpdateBotMemoryParams,
+  parse: (raw: unknown) => T | null
+): Promise<T | null> {
+  const { botId } = params
+  const token = Symbol()
+  const pending = pendingDetails[flag]
+  pending.set(botId, token)
+  const connection = sharedProtocolClient.getConnectionSnapshot()
+  const set = useBotsStore.setState
+  set(s => ({ [flag]: { ...s[flag], [botId]: true }, error: null }))
+  const res = await sharedProtocolClient.call<unknown>(method, params)
+  if (pending.get(botId) !== token) return null
+  pending.delete(botId)
+  const current = connection === sharedProtocolClient.getConnectionSnapshot()
+  const detail = current && res.ok ? parse(res.value) : null
+  if (!detail || detail.botId !== botId) {
+    const error = res.ok ? 'Invalid ' + method + ' response' : res.error.message
+    set(s => ({ [flag]: { ...s[flag], [botId]: false }, error: current ? error : s.error }))
+    return null
+  }
+  if ('mainSessionId' in detail) {
+    useBotsStore.getState().applyBotEvent({ type: 'bot.updated', bot: detail })
+    set(s => ({ updatingByBot: { ...s.updatingByBot, [botId]: false } }))
+  } else {
+    set(s => ({
+      [flag]: { ...s[flag], [botId]: false },
+      memoryByBot: { ...s.memoryByBot, [botId]: detail }
+    }))
+  }
+  return detail
+}
+
+export const useBotsStore = create<BotsState>((set, get) => ({
+  ...initialState,
+
+  setActiveBot: (botId) => {
+    set({ activeBotId: botId })
+  },
+
+  loadBots: async () => {
+    const changes = new Map<BotId, BotRecord | null>()
+    pendingList = changes
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ loadingBots: true, error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.BOT_LIST)
+    if (pendingList !== changes) return false
+    pendingList = null
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) {
+      set({ loadingBots: false })
+      return false
+    }
+    const records = res.ok ? extractBotList(res.value) : null
+    if (!records) {
+      set({ loadingBots: false, error: res.ok ? 'Invalid bot.list response' : res.error.message })
+      return false
+    }
+    for (const [id, bot] of changes) {
+      if (bot) records.set(id, bot)
+      else records.delete(id)
+    }
+    const list = [...records.values()]
+    const currentActive = get().activeBotId
+    const activeStillExists =
+      currentActive !== null && list.some((b) => b.botId === currentActive)
+    set({
+      bots: list,
+      activeBotId: activeStillExists ? currentActive : null,
+      loadingBots: false
+    })
+    return true
+  },
+
+  createConversation: async (botId, title) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const result = await sharedProtocolClient.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, { botId, title }, 60000)
+    if (connection !== sharedProtocolClient.getConnectionSnapshot() || !get().bots.some(b => b.botId === botId)) return null
+    if (!result.ok || result.value?.botId !== botId || !result.value.sessionId) {
+      set({ error: result.ok ? 'Invalid Bot session' : result.error.message })
+      return null
+    }
+    return result.value
+  },
+
+  createBot: async (input) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ creatingBot: true, error: null })
+    const res = await sharedProtocolClient.call<unknown>(
+      RPC_METHOD.BOT_CREATE,
+      {
+        name: input.name,
+        purpose: input.purpose,
+        agentKind: input.agentKind,
+        model: input.model
+      },
+      60_000
+    )
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) {
+      set({ creatingBot: false })
+      return null
+    }
+    if (!res.ok) {
+      set({ creatingBot: false, error: res.error.message })
+      return null
+    }
+    const created = extractBotRecord(res.value)
+    if (created) {
+      pendingList?.set(created.botId, created)
+      set((state) => ({
+        bots: upsertBot(state.bots, created),
+        activeBotId: created.botId,
+        creatingBot: false
+      }))
+    } else {
+      set({ creatingBot: false })
+    }
+    return created
+  },
+
+  updateBot: ({ botId, name, purpose }) =>
+    requestDetail('updatingByBot', RPC_METHOD.BOT_UPDATE, { botId, name, purpose }, extractBotRecord),
+
+  removeBot: async (botId) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.BOT_REMOVE, { botId })
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) return false
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return false
+    }
+    get().applyBotEvent({ type: 'bot.removed', botId })
+    return true
+  },
+
+  loadMemory: (botId) =>
+    requestDetail('loadingMemoryByBot', RPC_METHOD.BOT_GET_MEMORY, { botId }, extractMemorySnapshot),
+
+  saveMemory: (input) =>
+    requestDetail('savingMemoryByBot', RPC_METHOD.BOT_SET_MEMORY, input, extractMemorySnapshot),
+
+  applyBotEvent: (event) => {
+    if (event.type === 'bot.created' || event.type === 'bot.updated') {
+      const current = get().bots.find(bot => bot.botId === event.bot.botId)
+      if (current && current.updatedAtMs > event.bot.updatedAtMs) return
+      pendingList?.set(event.bot.botId, event.bot)
+      set((state) => ({
+        bots: upsertBot(state.bots, event.bot)
+      }))
+      return
+    }
+    if (event.type === 'bot.removed') {
+      pendingList?.set(event.botId, null)
+      for (const pending of Object.values(pendingDetails)) pending.delete(event.botId)
+      set((state) => {
+        const nextBots = state.bots.filter((b) => b.botId !== event.botId)
+        const nextMemory = { ...state.memoryByBot }
+        delete nextMemory[event.botId]
+        return {
+          bots: nextBots,
+          memoryByBot: nextMemory,
+          updatingByBot: { ...state.updatingByBot, [event.botId]: false },
+          loadingMemoryByBot: { ...state.loadingMemoryByBot, [event.botId]: false },
+          savingMemoryByBot: { ...state.savingMemoryByBot, [event.botId]: false },
+          activeBotId: state.activeBotId === event.botId ? null : state.activeBotId
+        }
+      })
+    }
+  },
+
+  clearError: () => set({ error: null }),
+  reset: () => {
+    pendingList = null
+    for (const pending of Object.values(pendingDetails)) pending.clear()
+    set(initialState)
+  }
+}))

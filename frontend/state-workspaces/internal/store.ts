@@ -1,0 +1,260 @@
+import {
+  RPC_METHOD,
+  createHarborError,
+  err,
+  ok,
+  type Result,
+  type RequestResults,
+  type TraceContext,
+  type WorkspaceDiffFile,
+  type WorkspaceEvent,
+  type WorkspaceId,
+  type WorkspaceInfo
+} from '@harbor/contracts'
+import { create } from 'zustand'
+import { clientTrace, recordClientDiagnostic, sharedProtocolClient } from '../../protocol-client/index.js'
+
+export interface RegisterWorkspaceParams {
+  readonly repoPath: string
+  readonly name?: string
+}
+
+export interface CreateWorkspaceParams {
+  readonly repoPath: string
+  readonly name: string
+  readonly baseRef?: string
+}
+
+export interface WorkspacesState {
+  readonly workspaces: readonly WorkspaceInfo[]
+  readonly activeWorkspaceId: WorkspaceId | null
+  readonly loadingWorkspaces: boolean
+  readonly error: string | null
+
+  setActiveWorkspace: (workspaceId: WorkspaceId | null) => void
+  loadWorkspaces: () => Promise<boolean>
+  registerWorkspace: (input: RegisterWorkspaceParams) => Promise<WorkspaceInfo | null>
+  createWorkspace: (input: CreateWorkspaceParams) => Promise<WorkspaceInfo | null>
+  removeWorkspace: (
+    workspaceId: WorkspaceId,
+    options?: { readonly deleteBranch?: boolean; readonly force?: boolean }
+  ) => Promise<boolean>
+  listDirectories: (path?: string, offset?: number, signal?: AbortSignal) =>
+    Promise<Result<RequestResults['workspace.directories']>>
+  loadDiff: (workspaceId: WorkspaceId, parent?: TraceContext, signal?: AbortSignal) =>
+    Promise<Result<readonly WorkspaceDiffFile[]>>
+  applyWorkspaceEvent: (event: WorkspaceEvent) => void
+  clearError: () => void
+  reset: () => void
+}
+
+function extractWorkspaceList(raw: unknown): Map<WorkspaceId, WorkspaceInfo> | null {
+  const list = raw && typeof raw === 'object' && 'workspaces' in raw ? raw.workspaces : raw
+  if (!Array.isArray(list)) return null
+  const records = new Map<WorkspaceId, WorkspaceInfo>()
+  for (const item of list) {
+    if (!item || typeof item.workspaceId !== 'string' || !item.workspaceId.trim() ||
+        records.has(item.workspaceId) || typeof item.name !== 'string' ||
+        typeof item.path !== 'string' || typeof item.repoPath !== 'string' ||
+        typeof item.branch !== 'string' || typeof item.isMainWorktree !== 'boolean' ||
+        !Number.isFinite(item.createdAtMs)) return null
+    records.set(item.workspaceId, item)
+  }
+  return records
+}
+
+function extractWorkspaceInfo(raw: unknown): WorkspaceInfo | null {
+  if (!raw || typeof raw !== 'object') return null
+  if ('workspaceId' in raw) return raw as WorkspaceInfo
+  if ('workspace' in raw && (raw as { workspace?: unknown }).workspace) {
+    return (raw as { workspace: WorkspaceInfo }).workspace
+  }
+  return null
+}
+
+function extractDiffFiles(raw: unknown): readonly WorkspaceDiffFile[] | null {
+  const files = raw && typeof raw === 'object' && 'files' in raw ? raw.files
+    : raw && typeof raw === 'object' && 'diffs' in raw ? raw.diffs : raw
+  if (!Array.isArray(files) || files.some(file => !file || typeof file.path !== 'string' ||
+      !['added', 'modified', 'deleted', 'renamed', 'untracked'].includes(file.status) ||
+      !Number.isFinite(file.additions) || !Number.isFinite(file.deletions) ||
+      (file.patch !== undefined && typeof file.patch !== 'string'))) return null
+  return files
+}
+
+function upsertWorkspace(
+  list: readonly WorkspaceInfo[],
+  workspace: WorkspaceInfo
+): readonly WorkspaceInfo[] {
+  const index = list.findIndex((item) => item.workspaceId === workspace.workspaceId)
+  if (index === -1) {
+    return [...list, workspace]
+  }
+  return list.map((item, idx) => (idx === index ? workspace : item))
+}
+
+const initialState = {
+  workspaces: [] as readonly WorkspaceInfo[],
+  activeWorkspaceId: null as WorkspaceId | null,
+  loadingWorkspaces: false,
+  error: null as string | null
+}
+
+// Latest list request owns its event overlay, including removals before the first list.
+let pendingList: Map<WorkspaceId, WorkspaceInfo | null> | null = null
+
+export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
+  ...initialState,
+
+  setActiveWorkspace: (workspaceId) => {
+    set({ activeWorkspaceId: workspaceId })
+  },
+
+  loadWorkspaces: async () => {
+    const changes = new Map<WorkspaceId, WorkspaceInfo | null>()
+    pendingList = changes
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ loadingWorkspaces: true, error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_LIST)
+    if (pendingList !== changes) return false
+    pendingList = null
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) {
+      set({ loadingWorkspaces: false })
+      return false
+    }
+    const records = res.ok ? extractWorkspaceList(res.value) : null
+    if (!records) {
+      set({ loadingWorkspaces: false, error: res.ok ? 'Invalid workspace.list response' : res.error.message })
+      return false
+    }
+    for (const [id, workspace] of changes) {
+      if (workspace) records.set(id, workspace)
+      else records.delete(id)
+    }
+    const list = [...records.values()]
+    const currentActive = get().activeWorkspaceId
+    const activeStillExists =
+      currentActive !== null && list.some((w) => w.workspaceId === currentActive)
+    set({
+      workspaces: list,
+      activeWorkspaceId: activeStillExists ? currentActive : (list[0]?.workspaceId ?? null),
+      loadingWorkspaces: false
+    })
+    return true
+  },
+
+  registerWorkspace: async (input) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_REGISTER, {
+      repoPath: input.repoPath,
+      name: input.name
+    })
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) return null
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return null
+    }
+    const created = extractWorkspaceInfo(res.value)
+    if (created) {
+      pendingList?.set(created.workspaceId, created)
+      set((state) => ({
+        workspaces: upsertWorkspace(state.workspaces, created),
+        activeWorkspaceId: created.workspaceId
+      }))
+    }
+    return created
+  },
+
+  createWorkspace: async (input) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_CREATE, input)
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) return null
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return null
+    }
+    const created = extractWorkspaceInfo(res.value)
+    if (created) {
+      pendingList?.set(created.workspaceId, created)
+      set((state) => ({
+        workspaces: upsertWorkspace(state.workspaces, created),
+        activeWorkspaceId: created.workspaceId
+      }))
+    }
+    return created
+  },
+
+  removeWorkspace: async (workspaceId, options) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_REMOVE, {
+      workspaceId,
+      ...options
+    })
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) return false
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return false
+    }
+    get().applyWorkspaceEvent({ type: 'workspace.removed', workspaceId })
+    return true
+  },
+
+  listDirectories: (path, offset, signal) =>
+    sharedProtocolClient.request(RPC_METHOD.WORKSPACE_DIRECTORIES, { path, offset }, { signal }),
+
+  loadDiff: async (workspaceId, parent, signal) => {
+    const trace = clientTrace(parent)
+    const name = RPC_METHOD.WORKSPACE_DIFF
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    recordClientDiagnostic({ trace, name, workspaceId, source: 'state', target: 'client', phase: 'request' })
+    const res = await sharedProtocolClient.request(name, { workspaceId }, {
+      parent: trace, signal, retry: true
+    })
+    // Queries belong to their caller. Only workspace facts update shared state.
+    const stale = signal?.aborted || connection !== sharedProtocolClient.getConnectionSnapshot()
+    const files = !stale && res.ok ? extractDiffFiles(res.value) : null
+    const result = stale ? err(createHarborError('CANCELLED', 'Diff read cancelled'))
+      : !res.ok ? res : files ? ok(files) : err(createHarborError('INTERNAL', 'Invalid workspace.diff response'))
+    recordClientDiagnostic({
+      trace, name, workspaceId, source: 'state', target: 'panel',
+      phase: result.ok ? 'completed' : stale ? 'dropped' : 'failed',
+      outcome: result.ok ? 'ok' : stale ? 'cancelled' : 'error', code: result.ok ? undefined : result.error.code
+    })
+    return result
+  },
+
+  applyWorkspaceEvent: (event) => {
+    if (event.type === 'workspace.created') {
+      pendingList?.set(event.workspace.workspaceId, event.workspace)
+      set((state) => ({
+        workspaces: upsertWorkspace(state.workspaces, event.workspace),
+        activeWorkspaceId: state.activeWorkspaceId ?? event.workspace.workspaceId
+      }))
+      return
+    }
+
+    if (event.type === 'workspace.removed') {
+      pendingList?.set(event.workspaceId, null)
+      set((state) => {
+        const nextList = state.workspaces.filter((w) => w.workspaceId !== event.workspaceId)
+        const nextActive =
+          state.activeWorkspaceId === event.workspaceId
+            ? (nextList[0]?.workspaceId ?? null)
+            : state.activeWorkspaceId
+        return {
+          workspaces: nextList,
+          activeWorkspaceId: nextActive
+        }
+      })
+    }
+  },
+
+  clearError: () => set({ error: null }),
+  reset: () => {
+    pendingList = null
+    set(initialState)
+  }
+}))
