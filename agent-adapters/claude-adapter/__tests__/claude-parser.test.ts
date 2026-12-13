@@ -306,4 +306,95 @@ describe('claude-adapter structured session lifecycle', () => {
       await session.stop()
     }
   })
+
+  it('resolves startup readiness immediately on first stdout frame without waiting for fallback timeout', async () => {
+    const adapter = createClaudeAdapter({ startupFallbackTimeoutMs: 5000 })
+    const script = [
+      'console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "claude-ext-42" }));',
+      'process.stdin.resume();'
+    ].join('\n')
+
+    const startMs = Date.now()
+    const spawnRes = await adapter.spawnStructured({
+      sessionId: 'sess-claude-fast-ready',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: process.execPath,
+      argsOverride: ['-e', script]
+    })
+    const elapsedMs = Date.now() - startMs
+
+    expect(spawnRes.ok).toBe(true)
+    if (!spawnRes.ok) return
+    expect(elapsedMs).toBeLessThan(2000)
+
+    const session = spawnRes.value
+    const events: AgentEvent[] = []
+    const unsub = session.onEvent((ev) => events.push(ev))
+    try {
+      expect(events).toContainEqual({
+        type: 'agent.session_bound',
+        externalSessionId: 'claude-ext-42',
+        resumable: true
+      })
+    } finally {
+      unsub()
+      await session.stop()
+    }
+  })
+
+  it('fails immediately on early startup exit even when fallback timeout is long', async () => {
+    const adapter = createClaudeAdapter({ startupFallbackTimeoutMs: 5000 })
+    const startMs = Date.now()
+    const spawnRes = await adapter.spawnStructured({
+      sessionId: 'sess-claude-fast-crash',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: process.execPath,
+      argsOverride: ['-e', 'console.error("fatal startup error"); process.exit(3)']
+    })
+    const elapsedMs = Date.now() - startMs
+
+    expect(elapsedMs).toBeLessThan(2000)
+    expect(spawnRes).toMatchObject({
+      ok: false,
+      error: { code: 'UNAVAILABLE', message: expect.stringMatching(/code 3.*fatal startup error/) }
+    })
+  })
+
+  it('preserves non-fatal startup stderr warnings when the child stays alive', async () => {
+    const adapter = createClaudeAdapter({ startupFallbackTimeoutMs: 5000 })
+    const script = [
+      'console.error("non-fatal startup notice");',
+      'console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "claude-warn-1" }));',
+      'process.stdin.resume();'
+    ].join('\n')
+
+    const spawnRes = await adapter.spawnStructured({
+      sessionId: 'sess-claude-stderr-warn',
+      workspaceId: 'ws-1',
+      cwd: process.cwd(),
+      commandOverride: process.execPath,
+      argsOverride: ['-e', script]
+    })
+    expect(spawnRes.ok).toBe(true)
+    if (!spawnRes.ok) return
+
+    const session = spawnRes.value
+    const events: AgentEvent[] = []
+    const unsub = session.onEvent((ev) => events.push(ev))
+    try {
+      expect(
+        events.some(
+          (ev) =>
+            ev.type === 'message.delta' &&
+            ev.role === 'system' &&
+            ev.delta.includes('non-fatal startup notice')
+        )
+      ).toBe(true)
+    } finally {
+      unsub()
+      await session.stop()
+    }
+  })
 })

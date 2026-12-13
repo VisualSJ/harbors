@@ -109,3 +109,117 @@ it('refuses ambiguous CLI name lookup before starting a resumed conversation', a
   })
   expect(result).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } })
 })
+
+describe('codex-adapter discovery robustness and boundaries', () => {
+  const thread = (n: number) => '019acde0-7d05-711d-a006-' + String(n).padStart(12, '0')
+
+  it('exits early after the first chunk when cwd mismatches or header metadata is already complete', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-codex-early-'))
+    const dir = path.join(home, 'sessions', '2026', '12', '13')
+    const cwd = path.join(home, 'target-project')
+    const otherCwd = path.join(home, 'other-project')
+    const padding = `\n${JSON.stringify({ type: 'event_msg', payload: { blob: 'x'.repeat(300 * 1024) } })}\n`
+    const open = fs.promises.open
+    const handles = new Map<string, fs.promises.FileHandle>()
+
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const matchedFile = path.join(dir, 'matched.jsonl')
+      fs.writeFileSync(
+        matchedFile,
+        JSON.stringify({ type: 'session_meta', payload: { id: thread(10), cwd } }) +
+          '\n' +
+          JSON.stringify({ prompt: 'Quick summary prompt' }) +
+          padding
+      )
+      const foreignFile = path.join(dir, 'foreign.jsonl')
+      fs.writeFileSync(
+        foreignFile,
+        JSON.stringify({ type: 'session_meta', payload: { id: thread(11), cwd: otherCwd } }) +
+          padding
+      )
+      const emptyFile = path.join(dir, 'empty.jsonl')
+      fs.writeFileSync(emptyFile, '')
+
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const handle = await open(...args)
+        handles.set(String(args[0]), handle)
+        vi.spyOn(handle, 'read')
+        return handle
+      })
+
+      const result = await createCodexAdapter().listExternalSessions!({
+        cwd,
+        env: { CODEX_HOME: home }
+      })
+      expect(result).toMatchObject({
+        ok: true,
+        value: [{ externalSessionId: thread(10), cwd, title: 'Quick summary prompt' }]
+      })
+      expect(handles.has(emptyFile)).toBe(false)
+      expect(vi.mocked(handles.get(matchedFile)!.read).mock.calls.length).toBe(1)
+      expect(vi.mocked(handles.get(foreignFile)!.read).mock.calls.length).toBe(1)
+    } finally {
+      vi.restoreAllMocks()
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('supports configurable discovery limits and parses BOM, CRLF, and multi-part user prompts', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-codex-cfg-'))
+    const dir = path.join(home, 'sessions', '2026', '12', '13')
+    const cwd = path.join(home, 'project')
+
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const bomCrlf = path.join(dir, 'bom-crlf.jsonl')
+      fs.writeFileSync(
+        bomCrlf,
+        '\uFEFF' +
+          JSON.stringify({ type: 'session_meta', payload: { id: thread(21), cwd } }) +
+          '\r\n' +
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              role: 'user',
+              content: [
+                { type: 'input_image', url: 'data:image/png;base64,AAA' },
+                { type: 'input_text', text: 'Inspect   multi-part\nprompt' }
+              ]
+            }
+          }) +
+          '\r\n'
+      )
+      fs.utimesSync(bomCrlf, 20, 20)
+
+      const older = path.join(dir, 'older.jsonl')
+      fs.writeFileSync(
+        older,
+        JSON.stringify({ type: 'session_meta', payload: { id: thread(22), cwd } }) +
+          '\n' +
+          JSON.stringify({ prompt: 'Older prompt' }) +
+          '\n'
+      )
+      fs.utimesSync(older, 10, 10)
+
+      const limited = await createCodexAdapter({
+        discovery: { maxCandidates: 1 }
+      }).listExternalSessions!({ cwd, env: { CODEX_HOME: home } })
+
+      expect(limited).toMatchObject({
+        ok: true,
+        value: [{ externalSessionId: thread(21), cwd, title: 'Inspect multi-part prompt' }]
+      })
+
+      const both = await createCodexAdapter({
+        discovery: { maxCandidates: 5 }
+      }).listExternalSessions!({ cwd, env: { CODEX_HOME: home } })
+      expect(both.ok && both.value.map((s) => s.externalSessionId)).toEqual([
+        thread(21),
+        thread(22)
+      ])
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+})

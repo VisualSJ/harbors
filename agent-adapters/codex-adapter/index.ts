@@ -1,4 +1,8 @@
-export { createCodexAdapter } from './internal/adapter.js'
+export {
+  createCodexAdapter,
+  type CodexAdapterOptions,
+  type CodexDiscoveryLimits
+} from './internal/adapter.js'
 export {
   createCodexParserState,
   parseCodexJsonLine,
