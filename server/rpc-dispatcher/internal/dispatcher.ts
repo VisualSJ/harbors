@@ -2,6 +2,7 @@ import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
   TaskCommandSchema,
+  TaskContextSchema,
   RPC_METHOD,
   type RpcRequest,
   type RpcResponse,
@@ -102,13 +103,38 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
     ...createAgentHandlers(ctx),
+    [RPC_METHOD.TASK_CONTEXT]: ({ id, params }) => {
+      const parsed = TaskContextSchema.safeParse(params)
+      if (!deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
+      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效会话参数'))
+      const input = parsed.data
+      const session = sessionService.getSession(input.session)
+      if (!session?.botId || session.management === 'archived' || (input.author && session.botId !== input.author))
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '需要有效的负责人会话'))
+      try {
+        return rpcOk(id, deps.tasks.context(input))
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '操作失败'))
+      }
+    },
     [RPC_METHOD.TASK_LIST]: ({ id }) => rpcOk(id, ctx.deps.tasks?.list() ?? []),
     [RPC_METHOD.TASK_CHANGE]: ({ id, params }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       try {
-        return rpcOk(id, ctx.deps.tasks.command(parsed.data))
+        const input = parsed.data
+        if (input.author || ['track', 'link', 'unlink', 'update'].includes(input.action)) {
+          const session = input.session && sessionService.getSession(input.session)
+          const owner = input.action === 'track' ? input.fields?.bot :
+            ctx.deps.tasks.list().find(t => t.id === input.id)?.bot
+          if (!session || !owner || session.botId !== owner ||
+            (input.action !== 'unlink' && session.management === 'archived') ||
+            (input.author && input.author !== owner)) throw Error('需要同一负责人的有效会话')
+          if (input.worker && sessionService.getSession(input.worker)?.createdByBotId !== owner)
+            throw Error('Worker 不属于此负责人')
+        } else if (input.session || input.worker) throw Error('无效会话引用')
+        return rpcOk(id, ctx.deps.tasks.command(input))
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
       }

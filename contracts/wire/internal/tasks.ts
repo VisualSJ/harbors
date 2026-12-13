@@ -19,9 +19,38 @@ export const TaskFieldsSchema = z
   })
   .strict()
 export type TaskFields = z.infer<typeof TaskFieldsSchema>
+const sessionRef = z.string().trim().min(1).max(256)
+export const TaskContextSchema = z
+  .object({
+    session: sessionRef,
+    action: z.enum(['read', 'suggest', 'dismiss']),
+    title: title.optional(),
+    note: body.optional(),
+    author: sessionRef.optional()
+  })
+  .strict()
+export type TaskContextRequest = z.infer<typeof TaskContextSchema>
+export interface TaskContext {
+  task?: TaskRecord
+  suggestion?: { title: string; note: string }
+}
+export const GoalEventSchema = z.enum([
+  'stage',
+  'progress',
+  'decision',
+  'execution',
+  'question',
+  'resolved',
+  'deliverable'
+])
+export type GoalEvent = z.infer<typeof GoalEventSchema>
 export const TaskCommandSchema = z
   .object({
     action: z.enum([
+      'track',
+      'link',
+      'unlink',
+      'update',
       'create',
       'edit',
       'archive',
@@ -39,6 +68,9 @@ export const TaskCommandSchema = z
       'delete'
     ]),
     id: ref.optional(),
+    session: sessionRef.optional(),
+    worker: sessionRef.optional(),
+    event: GoalEventSchema.optional(),
     version: ref.optional(),
     fields: TaskFieldsSchema.partial().optional(),
     note: body.optional(),
@@ -62,6 +94,7 @@ export const TaskPlanSchema = z
   .min(1)
   .max(20)
 export type TaskStatus =
+  | 'tracking'
   | 'todo'
   | 'queued'
   | 'running'
@@ -88,5 +121,16 @@ export interface TaskRecord extends TaskFields {
   author: string
   schedule?: { at: number; minutes?: number }
   runs: TaskRun[]
-  history: { time: number; action: string; note: string; author: string }[]
+  // Active bindings are separate from permanent provenance in history.
+  linked?: string[]
+  stage?: string
+  pending?: string
+  history: {
+    time: number
+    action: string
+    note: string
+    author: string
+    session?: string
+    worker?: string
+  }[]
 }

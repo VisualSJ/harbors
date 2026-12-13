@@ -2,7 +2,7 @@ import type { TaskRecord, TaskStatus } from '@harbor/contracts'
 
 export const lanes = {
   pending: ['todo', 'queued'],
-  active: ['running'],
+  active: ['tracking', 'running'],
   attention: ['waiting', 'review', 'failed'],
   closed: ['done', 'cancelled']
 } satisfies Record<string, TaskStatus[]>
@@ -31,20 +31,26 @@ export function taskView(
     )
   })
   const active = matches.filter((t) => !t.archived)
-  const attention = active.filter((t) => lanes.attention.some((s) => s === t.status))
+  const attention = active.filter((t) => t.pending || lanes.attention.some((s) => s === t.status))
+  const advancing = active.filter((t) => !t.pending && lanes.active.some((s) => s === t.status))
+  const completed = active.filter((t) => t.status === 'done')
   const scheduled = active.filter((t) => t.schedule)
   const archive = matches.filter((t) => t.archived)
-  const views = { all: active, attention, scheduled, archive }
+  const views = { all: active, attention, advancing, completed, scheduled, archive }
   const visible = (
     filter === 'archive'
       ? archive
       : filter === 'attention'
         ? attention
-        : filter === 'scheduled'
-          ? scheduled
-          : filter
-            ? active.filter((t) => t.status === filter)
-            : active
+        : filter === 'advancing'
+          ? advancing
+          : filter === 'completed'
+            ? completed
+            : filter === 'scheduled'
+              ? scheduled
+              : filter
+                ? active.filter((t) => t.status === filter)
+                : active
   ).sort((a, b) => a.priority - b.priority || b.id - a.id)
   return { views, visible, progress }
 }

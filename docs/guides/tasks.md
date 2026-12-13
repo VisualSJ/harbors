@@ -2,6 +2,26 @@
 
 在侧栏打开「任务中心」，按项目、Bot、状态或关键词筛选。看板和列表共享数据。「等待我处理」汇总等待输入、待验收和失败的任务。
 
+## 把讨论转为长期目标
+
+在 Bot 会话顶部选择「转为任务」，填写目标，从已经加载的历史轮次中逐条加入相关讨论。确认前可删减无关内容、补充调研结论和决策。只保存最终确认的文本，不收集思考过程或工具输出。普通问答、单次操作和 Worker 不会自动建任务。Bot 提议时可选「暂不」，当前工作照常继续。
+
+例如先调研 RAG，决定建设知识库后，把调研结论加入同一个目标。后续设计、索引和前端 Worker、验证、交付分别记入该目标的动态。通过任务栏打开详情，查看阶段、待决问题、来源会话和 Worker。要在另一个会话继续，打开同一负责人的会话，选「关联任务」并选择已有目标。也可切换或解除关联。关联本身不发送消息。下一次讨论时，Bot 按指令用以下命令读取上下文并主动记录相关里程碑。
+
+```sh
+harbor task current --json
+harbor task suggest --title "建设知识库" --note "调研结论与备选方案"
+harbor task update 12 --event stage --note "检索设计"
+harbor task update 12 --event decision --note "采用混合检索"
+harbor task update 12 --event execution --worker sess_example --note "索引已构建"
+harbor task update 12 --event question --note "请确认部署位置"
+harbor task update 12 --event resolved --note "本地部署"
+harbor task update 12 --event deliverable --note "使用文档见 docs/search.md"
+harbor task submit 12 --note "已完成检索验证，等待验收"
+```
+
+用户也可用 CLI 执行 `task track --session ID --bot BOT --title TITLE`、`task link 12 --session ID` 和 `task unlink 12 --session ID`。会话归档不归档目标。跟踪中只表示持续关注，没有自动运行的含义。手动创建的待处理任务仍可按下面的方式显式启动。
+
 ## 从目标到验收
 
 1. 新建任务，填写目标、验收标准和优先级。项目、负责人和截止时间均可留空。手动工作可以在备注中填写结果后提交验收。
@@ -12,7 +32,7 @@
 
 ## 自动化与 CLI
 
-用实际 ID 替换以下示例值。所有命令支持 `--json`。Bot 也能用 CLI 建立、编辑、拆分和评论任务。带 Bot 身份的验收请求会被拒绝。
+用实际 ID 替换以下示例值。所有命令支持 `--json`。Bot 可在获授权的会话中更新目标、评论和提交验收。创建、关联和验收由用户确认。
 
 ```sh
 harbor task create --title "检查构建" --bot bot_example --priority 1 --tags ci,review

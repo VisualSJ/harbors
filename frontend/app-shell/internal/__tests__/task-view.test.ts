@@ -49,6 +49,7 @@ it('separates queue from schedules and scopes counts to search, project and owne
     'review',
     'running',
     'todo',
+    'tracking',
     'waiting'
   ])
 })
@@ -60,4 +61,9 @@ it('counts only done children, independent of filters and archive', () => {
     task(4, { parent: 1, status: 'review' })
   ]
   expect(taskView(rows, '#1', '', '', '').progress.get(1)).toEqual({ done: 1, total: 3 })
+})
+
+it('surfaces a pending decision without creating another task', () => {
+  const goal = task(1, { status: 'tracking', pending: 'Choose an index' })
+  expect(taskView([goal], '', '', '', 'attention').visible).toEqual([goal])
 })

@@ -30,6 +30,7 @@ export interface AgentChatPaneProps {
   readonly sessionTitle?: string
   readonly sessionSubtitle?: string
   readonly workspaceName?: string
+  readonly conversationGoal?: ReactNode
   readonly extraHeaderActions?: ReactNode
   readonly emptyDescription?: string
   readonly starterPromptKeys?: readonly I18nKey[]
@@ -58,6 +59,7 @@ function SessionChat({
   sessionTitle,
   sessionSubtitle,
   workspaceName,
+  conversationGoal,
   extraHeaderActions,
   onOpenDiff,
   emptyDescription,
@@ -257,6 +259,7 @@ function SessionChat({
       }
     >
       <div className="hb-chat">
+        {visible && conversationGoal}
         {!isStructured && turns.length > 0 ? (
           <Banner layout="strip" variant="info">
             {t('chat.classicTerminalBanner')}

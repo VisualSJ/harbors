@@ -43,6 +43,7 @@ import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
+import { ConversationGoal } from './ConversationGoal.js'
 import { TaskCenter } from './TaskCenter.js'
 import './app-shell.css'
 
@@ -78,6 +79,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
   const [managedSession, setManagedSession] = useState<string | null>(null)
+  const [goalRequest, requestGoal] = useState<{ id: number }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [archiving, setArchiving] = useState(false)
@@ -130,6 +132,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       setConnectionKey('')
       setSyncFailed(false)
       setPendingSession(null)
+      requestGoal(undefined)
       setDetailsId(null)
       setBulkFailure(0)
       if (snapshot.state !== 'connected') return
@@ -550,6 +553,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       emptyDescription: t('bot.emptyDesc'),
       starterPromptKeys: BOT_STARTER_KEYS,
       resolveLocalImageUrl,
+      conversationGoal: <ConversationGoal key={sessionId} session={sessionId} bot={selectedBot.botId}
+        show={id => requestGoal({ id })} />,
       extraHeaderActions: (
         <BotHeaderActions
           bot={selectedBot}
@@ -618,7 +623,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           <aside id="hb-sidebar" className="hb-sidebar" hidden={collapsed} inert={!connectionKey}>
             {inlineNavigation && brand}
             {connectionKey && <TaskCenter key={connectionKey} bots={bots} projects={workspaces}
+              request={goalRequest} sessions={sessions}
               openSession={(bot, id) => {
+                if (sessionsById.get(id)?.management === 'archived') {
+                  setDetailsId(id)
+                  return
+                }
+                if (!bot) return handleSelectSession(id)
                 setActiveBot(bot)
                 tools.openSession(id)
                 if (window.innerWidth < 760) setCollapsed(true)

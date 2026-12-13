@@ -4,6 +4,7 @@ import {
   type TaskCommand,
   type TaskRecord,
   type TaskStatus,
+  type SessionRecord,
   type BotRecord,
   type WorkspaceInfo
 } from '@harbor/contracts'
@@ -36,6 +37,8 @@ import { lanes, taskView } from './task-view.js'
 import './tasks.css'
 
 interface Props {
+  request?: { id: number }
+  sessions: readonly SessionRecord[]
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
   openSession: (bot: string, id: string) => void
@@ -55,10 +58,11 @@ function local(value?: number | null) {
   if (!value) return ''
   return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
-export function TaskCenter({ bots, projects, openSession }: Props) {
+export function TaskCenter({ bots, projects, openSession, request, sessions }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const labels: Record<TaskStatus, string> = {
+    tracking: l('跟踪中', 'Tracking'),
     todo: l('待处理', 'To do'),
     queued: l('排队中', 'Queued'),
     running: l('执行中', 'Running'),
@@ -107,6 +111,11 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
       seq.current++
     }
   }, [open])
+  useEffect(() => {
+    if (!request) return
+    view(request.id)
+    setOpen(true)
+  }, [request])
   const backBar = useRef<HTMLSpanElement>(null)
   const boardRoot = useRef<HTMLDivElement>(null)
   const origin = useRef<number | null>(null)
@@ -125,7 +134,8 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
       origin.current = null
     }
   }, [open, editing, selected])
-  const editable = task && !task.archived && ['todo', 'failed', 'cancelled'].includes(task.status)
+  const editable =
+    task && !task.archived && ['todo', 'tracking', 'failed', 'cancelled'].includes(task.status)
   function view(id?: number) {
     setScheduling(false)
     select(id)
@@ -154,6 +164,8 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
   const shortcuts = [
     ['', l('全部', 'All'), views.all.length],
     ['attention', attentionLabel, views.attention.length],
+    ['advancing', l('推进中', 'In progress'), views.advancing.length],
+    ['completed', l('已完成', 'Completed'), views.completed.length],
     ['scheduled', l('定时', 'Scheduled'), views.scheduled.length],
     ['archive', l('归档', 'Archived'), views.archive.length]
   ] as const
@@ -193,7 +205,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
     ? [
         [l('待启动', 'Pending'), lanes.pending, ClockIcon],
         [attentionLabel, lanes.attention, CircleAlertIcon],
-        [labels.running, lanes.active, LayersIcon],
+        [l('推进中', 'In progress'), lanes.active, LayersIcon],
         [l('已结束', 'Closed'), lanes.closed, CheckIcon]
       ]
     : [[l('任务列表', 'Task list'), Object.keys(labels) as TaskStatus[], TaskListIcon]]
@@ -218,12 +230,13 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
   const filtered = project || bot || shortcutIndex < 0
   const title = l('任务中心', 'Tasks')
   const canEdit = editable && !task.schedule
-  const canSchedule = canEdit && task.bot && !task.parent && !children.length
+  const canSchedule =
+    canEdit && task.status !== 'tracking' && task.bot && !task.parent && !children.length
   const menu: DropdownMenuItemSpec[] = []
   if (task) {
     if (canEdit) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
-      if (task.bot)
+      if (task.bot && task.status !== 'tracking')
         menu.push(
           children.length
             ? {
@@ -273,6 +286,16 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
       ? l('添加子任务', 'New subtask')
       : l('新建任务', 'New task')
   const events: Record<string, string> = {
+    track: l('从讨论转为任务', 'tracked the conversation'),
+    link: l('关联了会话', 'linked a conversation'),
+    unlink: l('解除了关联', 'unlinked a conversation'),
+    stage: l('更新了阶段', 'changed stage'),
+    progress: l('更新了进展', 'reported progress'),
+    decision: l('记录了决策', 'recorded a decision'),
+    execution: l('记录了执行过程', 'recorded work'),
+    question: l('需要你确认', 'needs your input'),
+    resolved: l('解决了待决事项', 'resolved a question'),
+    deliverable: l('提交了交付物', 'provided a deliverable'),
     create: l('创建了任务', 'created the task'),
     edit: l('修改了任务', 'edited the task'),
     start: l('启动了任务', 'started the task'),
@@ -476,6 +499,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
               <label>
                 {l('负责人', 'Owner')}
                 <Select
+                  disabled={!!draft.id && !!draft.linked?.length}
                   value={draft.bot || '-'}
                   options={[{ value: '-', label: l('未分配', 'Unassigned') }, ...botOptions]}
                   onValueChange={(v) => edit({ ...draft, bot: v === '-' ? '' : v })}
@@ -525,6 +549,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
             <div className="task-heading">
               <h2>{task.title}</h2>
               {canEdit &&
+                task.status !== 'tracking' &&
                 task.bot &&
                 (children.length
                   ? action('workflow', l('启动任务组', 'Start workflow'), true)
@@ -552,6 +577,12 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                 {status(task)}
                 {task.archived && l('已归档', 'Archived')}
               </dd>
+              {task.stage && (
+                <>
+                  <dt>{l('阶段', 'Stage')}</dt>
+                  <dd>{task.stage}</dd>
+                </>
+              )}
               <dt>{l('优先级', 'Priority')}</dt>
               <dd>P{task.priority}</dd>
               <dt>{l('负责人', 'Owner')}</dt>
@@ -609,6 +640,11 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
               )}
             </dl>
             <div className="task-writing">
+              {task.pending && (
+                <p className="task-question">
+                  {l('待确认', 'Needs input')} · {task.pending}
+                </p>
+              )}
               {task.source && <small>{task.source}</small>}
               {task.description && <p>{task.description}</p>}
               {task.acceptance && (
@@ -714,6 +750,27 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                             l('更新了任务', 'updated the task')}
                         </div>
                         <small>{date(h.time)}</small>
+                        {[h.session, h.worker].map((id) => {
+                          if (!id) return null
+                          const source = sessions.find((s) => s.sessionId === id)
+                          return (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              key={id}
+                              disabled={!source}
+                              title={id}
+                              onClick={() => {
+                                view()
+                                setOpen(false)
+                                openSession(source?.botId || '', id)
+                              }}
+                            >
+                              {id === h.worker ? 'Worker' : l('会话', 'Chat')} ·{' '}
+                              {source?.title || id}
+                            </Button>
+                          )
+                        })}
                         {h.note && h.action !== 'session' && <p>{h.note}</p>}
                       </div>
                     ))}
@@ -889,7 +946,9 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                   options={[
                     { value: '-', label: l('全部状态', 'All statuses') },
                     ...shortcuts.slice(1).map(([value, label]) => ({ value, label })),
-                    ...Object.entries(labels).map(([value, label]) => ({ value, label }))
+                    ...Object.entries(labels)
+                      .filter(([value]) => value !== 'done')
+                      .map(([value, label]) => ({ value, label }))
                   ]}
                   onValueChange={(v) => setFilter(v === '-' ? '' : v)}
                 />
@@ -922,7 +981,9 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
             ) : (
               <div ref={boardRoot} className="task-board" data-list={!board}>
                 {groups.map(([name, states, LaneIcon]) => {
-                  const items = visible.filter((t) => states.includes(t.status))
+                  const items = visible.filter((t) =>
+                    board && t.pending ? states === lanes.attention : states.includes(t.status)
+                  )
                   if (!items.length && filter) return null
                   return (
                     <section
@@ -971,6 +1032,11 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                             {t.due && (
                               <small>
                                 {l('截止', 'Due')} {date(t.due)}
+                              </small>
+                            )}
+                            {(t.stage || t.pending) && (
+                              <small className={t.pending ? 'task-question' : ''}>
+                                {t.pending || t.stage}
                               </small>
                             )}
                             {childProgress(t.id)}

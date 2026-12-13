@@ -9,7 +9,7 @@ import {
 
 export const active = (t: TaskRecord) => t.status === 'running' || t.status === 'waiting'
 export const editable = (t: TaskRecord) =>
-  !t.archived && !t.schedule && ['todo', 'failed', 'cancelled'].includes(t.status)
+  !t.archived && !t.schedule && ['todo', 'tracking', 'failed', 'cancelled'].includes(t.status)
 export function requireTask(rows: TaskRecord[], id?: number) {
   const task = rows.find((t) => t.id === id)
   if (!task) throw Error('任务不存在')
@@ -121,7 +121,29 @@ export function split(rows: TaskRecord[], parent: TaskRecord, result: string, ne
 export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number) {
   const c = TaskCommandSchema.parse(raw)
   const author = c.author || 'user'
-  if (c.action === 'accept' && c.author) throw Error('请由用户验收')
+  if (c.author && !['update', 'submit', 'comment'].includes(c.action))
+    throw Error('请由用户确认此操作')
+  if (c.action === 'track') {
+    if (!c.session || !c.fields?.bot || c.fields.parent) throw Error('需要负责人和来源会话')
+    const title = c.fields.title?.trim().toLowerCase()
+    if (
+      rows.some(
+        (x) =>
+          !x.archived &&
+          x.bot === c.fields?.bot &&
+          x.title.toLowerCase() === title &&
+          !['done', 'cancelled'].includes(x.status)
+      )
+    )
+      throw Error('已有同名目标，请关联已有任务')
+    const t = add(rows, next(), c.fields, author)
+    validateGraph(rows)
+    t.status = 'tracking'
+    t.linked = [c.session]
+    log(t, 'track', '', author)
+    t.history.at(-1)!.session = c.session
+    return t
+  }
   if (c.action === 'create') {
     const t = add(rows, next(), c.fields ?? {}, author)
     if (t.parent && !editable(requireTask(rows, t.parent))) throw Error('父任务不可编辑')
@@ -134,9 +156,37 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   const requireState = (ok: boolean) => {
     if (!ok) throw Error('当前状态不允许此操作')
   }
+  if (c.author && (c.author !== t.bot || !c.session || !t.linked?.includes(c.session)))
+    throw Error('此会话未获授权')
   switch (c.action) {
+    case 'link':
+    case 'unlink': {
+      if (!c.session) throw Error('缺少会话')
+      const session = c.session
+      if (c.action === 'link') {
+        requireState(!t.schedule && !['cancelled', 'done'].includes(t.status) && !!t.bot)
+        if (t.linked?.includes(session)) return t
+        t.linked = [...(t.linked ?? []), session]
+        if (['todo', 'failed'].includes(t.status)) t.status = 'tracking'
+      } else {
+        if (!t.linked?.includes(session)) return t
+        t.linked = t.linked.filter((id) => id !== session)
+      }
+      break
+    }
+    case 'update': {
+      if (!c.note?.trim() || !c.event || !c.session || !t.linked?.includes(c.session))
+        throw Error('请关联目标并填写进度')
+      requireState(['tracking', 'waiting', 'running'].includes(t.status))
+      if (c.event === 'stage') t.stage = c.note
+      if (c.event === 'question') t.pending = c.note
+      if (c.event === 'resolved') delete t.pending
+      break
+    }
     case 'edit': {
       requireState(editable(t))
+      if (t.linked?.length && c.fields?.bot !== undefined && t.bot !== c.fields.bot)
+        throw Error('请先解除已有会话关联')
       const oldParent = t.parent
       Object.assign(t, c.fields)
       if (t.parent && t.parent !== oldParent && !editable(requireTask(rows, t.parent)))
@@ -191,12 +241,17 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     case 'reject':
       requireState(t.status === 'review' && !!c.note?.trim())
-      t.status = 'todo'
+      t.status = t.linked?.length ? 'tracking' : 'todo'
       break
     case 'comment':
       requireState(!!c.note?.trim())
       break
   }
-  log(t, c.action, c.note, author)
+  if (['cancel', 'accept', 'archive'].includes(c.action)) t.linked = []
+  if (['cancel', 'submit', 'accept'].includes(c.action)) delete t.pending
+  log(t, c.action === 'update' ? c.event! : c.action, c.note, author)
+  const event = t.history.at(-1)!
+  if (c.session) event.session = c.session
+  if (c.action === 'update' && c.worker) event.worker = c.worker
   return t
 }

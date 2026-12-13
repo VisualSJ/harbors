@@ -4,6 +4,7 @@ import {
   createHarborError,
   RPC_METHOD,
   TaskCommandSchema,
+  type TaskContext,
   type TaskRecord
 } from '@harbor/contracts'
 import { connectRpcClient } from '../../rpc-client/index.js'
@@ -48,20 +49,38 @@ export async function runTask(
       return invalid('Cannot read issue. Check gh installation, authentication and URL.')
     }
   }
+  const context = ['current', 'suggest', 'dismiss'].includes(sub)
+  const author = process.env.HARBOR_BOT_ID || undefined
+  const session = author ? process.env.HARBOR_BOT_SESSION_ID : flag('session')
+  if (context && !session) return invalid('Provide --session or run in a Bot conversation')
   const read = sub === 'list' || sub === 'get'
   const parsed = TaskCommandSchema.safeParse({
     action: sub === 'import' ? 'create' : sub,
     id: arg && sub !== 'import' ? Number(arg) : undefined,
     fields,
     note: flag('note'),
-    author: process.env.HARBOR_BOT_ID,
+    author,
+    session,
+    event: flag('event'),
+    worker: flag('worker'),
     at: flag('at') ? Date.parse(flag('at')!) : undefined,
     minutes: flag('minutes') ? Number(flag('minutes')) : undefined
   })
-  if (!read && !parsed.success) return invalid('Invalid task command or fields. See harbor --help')
+  if (!read && !context && !parsed.success)
+    return invalid('Invalid task command or fields. See harbor --help')
   const client = await connectRpcClient({ harborHome: input.harborHome })
   if (!client.ok) return { exitCode: 1, error: client.error }
   try {
+    if (context) {
+      const res = await client.value.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, {
+        action: sub === 'current' ? 'read' : sub,
+        session,
+        author,
+        title: flag('title'),
+        note: flag('note')
+      })
+      return res.ok ? { exitCode: 0, data: res.value } : { exitCode: 1, error: res.error }
+    }
     if (read) {
       const result = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!result.ok) return { exitCode: 1, error: result.error }

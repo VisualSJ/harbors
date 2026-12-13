@@ -134,3 +134,85 @@ describe('Task ownership and workflows', () => {
     expect(f.messages).toHaveLength(1)
   })
 })
+
+describe('conversation goals', () => {
+  it('keeps one goal through research, multiple workers, restart, recovery and review without dispatch', async () => {
+    const f = setup()
+    const author = 'bot'
+    const session = 'research'
+    const suggest = { action: 'suggest', session, author, title: 'RAG' } as const
+    expect(f.db.context(suggest).suggestion?.title).toBe('RAG')
+    f.db.context({ action: 'dismiss', session })
+    expect(f.db.context(suggest).suggestion).toBeUndefined()
+    expect(f.db.list()).toHaveLength(0)
+    const fields = { title: '知识库', description: 'RAG 调研：混合检索', bot: author }
+    expect(() => f.db.command({ action: 'create', author, fields })).toThrow()
+    const { id } = f.db.command({ action: 'track', session, fields })
+    expect(() => f.db.command({ action: 'track', session, fields })).toThrow()
+    const update = {
+      action: 'update',
+      event: 'decision',
+      id,
+      author,
+      session,
+      note: '混合索引'
+    } as const
+    expect(() => f.db.command({ ...update, author: 'other' })).toThrow()
+    f.db.command(update)
+    f.db.command({ ...update, event: 'stage', note: '设计' })
+    f.db.command({ ...update, event: 'question', note: '部署位置？' })
+    f.db.command({ ...update, event: 'resolved', note: '本地' })
+    f.db.command({ ...update, event: 'execution', worker: 'index', note: '构建索引' })
+    f.db.command({ ...update, event: 'execution', worker: 'web', note: '实现搜索' })
+    f.restart()
+    await f.tick()
+    const resume = { action: 'link', id, session: 'next' } as const
+    const goal = f.db.command(resume)
+    expect(goal).toMatchObject({
+      description: fields.description,
+      stage: '设计',
+      status: 'tracking'
+    })
+    expect(goal.pending).toBeUndefined()
+    expect(goal.history.flatMap((h) => h.worker ?? [])).toEqual(['index', 'web'])
+    expect(f.db.command(resume).version).toBe(goal.version)
+    f.db.command({
+      ...update,
+      session: 'next',
+      event: 'deliverable',
+      note: '测试通过，见 docs/search'
+    })
+    f.db.command({ action: 'submit', id, author, session: 'next', note: '已交付' })
+    expect(() => f.db.command({ action: 'accept', id, author, session: 'next' })).toThrow()
+    f.db.command({ action: 'accept', id })
+    await f.tick()
+    expect(f.db.context({ action: 'read', session }).task).toBeUndefined()
+    expect(f.db.list()).toHaveLength(1)
+    expect(f.messages).toHaveLength(0)
+    expect(f.outcomes.size).toBe(0)
+  })
+  it('switches atomically and revokes updates from detached sessions', async () => {
+    const f = setup()
+    const session = 'chat'
+    const id = f.make('first')
+    const other = f.make('second')
+    f.db.command({ action: 'link', session, id })
+    expect(() => f.db.command({ action: 'link', session, id: other, version: 0 })).toThrow()
+    expect(f.db.context({ action: 'read', session }).task?.id).toBe(id)
+    f.db.command({ action: 'link', session, id: other })
+    const update = {
+      action: 'update',
+      event: 'progress',
+      session,
+      author: 'a',
+      note: 'test'
+    } as const
+    expect(() => f.db.command({ ...update, id })).toThrow()
+    f.db.command({ action: 'unlink', session, id: other })
+    expect(() => f.db.command({ ...update, id: other })).toThrow()
+    f.restart()
+    await f.tick()
+    expect(f.db.context({ action: 'read', session }).task).toBeUndefined()
+    expect(f.messages).toEqual([])
+  })
+})

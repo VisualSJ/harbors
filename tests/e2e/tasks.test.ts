@@ -1,6 +1,12 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
-import { RPC_METHOD, type BotRecord, type TaskRecord } from '../../contracts/index.js'
+import {
+  RPC_METHOD,
+  type BotRecord,
+  type TaskRecord,
+  type TaskContext,
+  type SessionRecord
+} from '../../contracts/index.js'
 import { vi } from 'vitest'
 
 const plugin = `
@@ -93,6 +99,80 @@ it('manages tasks through real CLI, daemon and persistent storage', async () => 
     daemon = await start()
     expect((await task('list', '--status', 'review'))[0].id).toBe(created.id)
     expect((await task('accept', String(created.id))).status).toBe('done')
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+})
+
+it('persists selected research across real Bot conversations and ignores unrelated turns', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-goal-'))
+  const dir = join(harborHome, 'config', 'agents')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  try {
+    const client = await connectRpcClient({ harborHome, autoStart: false })
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
+      const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+        name: 'RAG',
+        agentKind: 'task-fixture'
+      })
+      if (!owner.ok) throw Error(owner.error.message)
+      const { botId, mainSessionId } = owner.value
+      const chat = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+        botId,
+        title: 'Research'
+      })
+      if (!chat.ok) throw Error(chat.error.message)
+      const session = chat.value.sessionId
+      const goal = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'track',
+        session,
+        fields: { title: 'Knowledge base', description: 'RAG findings', bot: botId }
+      })
+      if (!goal.ok) throw Error(goal.error.message)
+      const id = goal.value.id
+      const update = {
+        action: 'update',
+        id,
+        event: 'decision',
+        note: 'hybrid',
+        author: botId,
+        session
+      }
+      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, { ...update, worker: 'missing' })).ok).toBe(
+        false
+      )
+      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, update)).ok).toBe(true)
+      expect(
+        (await rpc.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: session, content: 'weather?' })).ok
+      ).toBe(true)
+      const idle = await rpc.call(RPC_METHOD.SESSION_STOP, { sessionId: session })
+      if (!idle.ok) throw Error(idle.error.message)
+      const archive = await rpc.call(RPC_METHOD.SESSION_ARCHIVE, { sessionId: session })
+      if (!archive.ok) throw Error(archive.error.message)
+      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, update)).ok).toBe(false)
+      expect(
+        (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'link', session: mainSessionId, id })).ok
+      ).toBe(true)
+      const result = await rpc.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, {
+        action: 'read',
+        session: mainSessionId
+      })
+      if (!result.ok) throw Error(result.error.message)
+      expect(result.value.task).toMatchObject({
+        id,
+        description: 'RAG findings',
+        runs: [],
+        status: 'tracking'
+      })
+      expect(result.value.task?.history.map((h) => h.note)).toEqual(['', '', 'hybrid', ''])
+    } finally {
+      await rpc.close()
+    }
   } finally {
     await daemon.shutdown()
     await rm(harborHome, { recursive: true, force: true })

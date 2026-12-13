@@ -86,6 +86,7 @@ export const RPC_METHOD = {
   AGENT_HISTORY: 'agent.history',
   AGENT_UNSUBSCRIBE: 'agent.unsubscribe',
   AGENT_HOOK: 'agent.hook',
+  TASK_CONTEXT: 'task.context',
   TASK_LIST: 'task.list',
   TASK_CHANGE: 'task.change',
   BOT_LIST: 'bot.list',

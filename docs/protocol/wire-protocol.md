@@ -198,7 +198,9 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。旧客户端可忽略新方法。旧守护进程需要升级才能接受任务请求。
 
+- `task.context` 接收 session 和 action。read 读取当前 task 与 suggestion，suggest 接收 Bot 的 author、title 和可选 note，dismiss 由用户拒绝。建议和同名拒绝记录只在守护进程内存中保留，均不触发调度。
+- `task.change` 的 track 从用户确认的 fields 和 session 创建 tracking 目标，同一 Bot 下同名未结束目标拒绝重复创建。link 和 unlink 按 id 与 session 幂等关联或解除，切换保留来源历史。关联待处理或失败任务转为 tracking，既有执行不会重启。update 按 event 追加 stage、progress、decision、execution、question、resolved 或 deliverable，需 note，可带同一 Bot 的 worker 会话编号。Bot 通过环境提供 author 与 session，只能在当前关联下更新、评论或提交。linked、stage、pending 以及 history 的 session 和 worker 均可选，旧数据无需迁移。pending 显示最近一个未解决问题，完整记录保留在 history。
 - `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
 - `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
-- create 和 edit 管理内容。plan、start、workflow 进入 queued，前置条件满足后转 running。plan 成功后写入待处理子任务并回到 todo。workflow 一次提交父任务和未完成子任务的启动意图。waiting 表示等待输入或审批。执行失败进入 failed，成功进入 review。submit 支持手动交付。accept 转 done，reject 记录反馈并回到 todo。
+- create 和 edit 管理内容。plan、start、workflow 进入 queued，前置条件满足后转 running。plan 成功后写入待处理子任务并回到 todo。workflow 一次提交父任务和未完成子任务的启动意图。waiting 表示等待输入或审批。执行失败进入 failed，成功进入 review。submit 支持手动交付。accept 转 done，reject 记录反馈，已关联目标回到 tracking，未关联任务回到 todo。
 - schedule 和 unschedule 管理一次或周期触发。comment 追加历史，cancel 撤销未运行任务，archive 和 restore 控制可见性，delete 仅允许无引用的归档记录。用法见[任务中心](../guides/tasks.md)。

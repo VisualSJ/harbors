@@ -1,5 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { TaskCommand, TaskRecord, TaskRun } from '@harbor/contracts'
+import type {
+  TaskCommand,
+  TaskRecord,
+  TaskRun,
+  TaskContext,
+  TaskContextRequest
+} from '@harbor/contracts'
 import { active, add, blockers, change, log, requireTask, split } from './domain.js'
 
 export interface TaskExecutor {
@@ -27,6 +33,16 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
       project,
       due: t.due,
       source: t.source,
+      stage: t.stage,
+      pending: t.pending,
+      checkpoints: t.history
+        .filter((h) => h.session && h.note)
+        .slice(-20)
+        .map((h) => ({
+          action: h.action,
+          note: h.note.slice(0, 2000),
+          worker: h.worker
+        })),
       feedback: t.history
         .filter((h) => ['comment', 'reject'].includes(h.action))
         .slice(-10)
@@ -74,6 +90,25 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       else rows[i] = t
     }
   }
+  const suggestions = new Map<string, NonNullable<TaskContext['suggestion']>>()
+  const dismissed = new Map<string, string>()
+  const current = (session: string) => rows.find((t) => t.linked?.includes(session))
+  function context(input: TaskContextRequest): TaskContext {
+    const { session, action } = input
+    const task = current(session)
+    if (action === 'suggest') {
+      if (!input.title || !input.author) throw Error('需要 Bot 和目标标题')
+      if (!task && dismissed.get(session) !== input.title)
+        suggestions.set(session, { title: input.title, note: input.note ?? '' })
+    }
+    if (action === 'dismiss') {
+      if (input.author) throw Error('请由用户确认')
+      const proposal = suggestions.get(session)
+      if (proposal) dismissed.set(session, proposal.title)
+      suggestions.delete(session)
+    }
+    return { task, suggestion: suggestions.get(session) }
+  }
   function command(input: TaskCommand) {
     const copy = rows.slice()
     if (input.id) {
@@ -81,13 +116,33 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       copy[copy.indexOf(t)] = structuredClone(t)
     }
     const t = change(copy, input, next)
+    if ((input.action === 'track' || input.action === 'link') && input.session) {
+      const previous = current(input.session)
+      const updates = [t]
+      if (previous && previous.id !== t.id) {
+        const old = structuredClone(previous)
+        old.linked = old.linked!.filter((id) => id !== input.session)
+        log(old, 'unlink', '', 'user')
+        old.history.at(-1)!.session = input.session
+        updates.push(old)
+      }
+      save(...updates)
+      suggestions.delete(input.session)
+      return t
+    }
     if (input.action === 'workflow') {
       const ids = new Set([t.id])
       const updates = [t]
       for (const parent of ids) {
         for (const child of copy.filter((x) => x.parent === parent && x.status !== 'done')) {
           ids.add(child.id)
-          if (child.status === 'queued' || active(child) || child.status === 'review') continue
+          if (
+            child.status === 'tracking' ||
+            child.status === 'queued' ||
+            active(child) ||
+            child.status === 'review'
+          )
+            continue
           if (child.archived || child.status === 'cancelled')
             throw Error('请先处理已归档或取消的子任务')
           copy[copy.indexOf(child)] = structuredClone(child)
@@ -140,6 +195,7 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       if (closed) return
       const current = structuredClone(requireTask(rows, t.id))
       current.runs.at(-1)!.session = session
+      current.linked = [...(current.linked ?? []), session]
       log(current, 'session', session, t.bot)
       save(current)
       await executor.send(session, message)
@@ -207,6 +263,7 @@ export function createTaskService(path: string, executor: TaskExecutor) {
   }
   return {
     list: () => rows,
+    context,
     command,
     tick,
     close() {

@@ -202,8 +202,8 @@
 .task-shortcuts {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  width: min(47%, 480px);
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  width: min(57%, 570px);
   padding: 2px;
 }
 .task-shortcuts button {
@@ -576,7 +576,7 @@
 .task-schedule .hb-modal__body {
   gap: 18px;
 }
-@media (max-width: 850px) {
+@media (max-width: 960px) {
   .task-tools {
     flex-wrap: wrap;
     position: static;
@@ -652,6 +652,9 @@
   }
 }
 @media (max-width: 520px) {
+  .task-shortcuts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .task-board[data-list='true'] .task-card {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -681,4 +684,62 @@
     animation: none !important;
     transition: none !important;
   }
+}
+
+.goal-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.goal-strip > svg {
+  flex: none;
+}
+.goal-summary,
+.goal-summary > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.goal-summary {
+  flex: 1;
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.goal-summary strong {
+  color: var(--text-primary);
+  font-weight: 550;
+}
+.goal-summary:hover strong {
+  color: var(--accent-fg);
+}
+.goal-dialog .hb-modal__body .hb-btn {
+  height: auto;
+  flex: none;
+  white-space: pre-wrap;
+  text-align: left;
+  justify-content: start;
+  overflow-wrap: anywhere;
+}
+.task-status[data-status='tracking'] {
+  color: var(--accent-fg);
+}
+.task-question {
+  color: var(--material-orange);
+}
+.task-event .hb-btn {
+  justify-self: start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
