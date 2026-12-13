@@ -1,0 +1,490 @@
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { createEventIndex } from './event-index.js'
+import { createHistoryReader } from './history-page.js'
+import type {
+  AgentEventEnvelope,
+  AgentKind,
+  AgentMode,
+  AgentStatus,
+  BotId,
+  BotRecord,
+  ISessionStorage,
+  RuntimeState,
+  SessionId,
+  SessionRecord,
+  WorkspaceId,
+  WorkspaceInfo
+} from '@harbor/contracts'
+
+type SqlRow = Record<string, unknown>
+
+function transaction(db: DatabaseSync, write: () => void): void {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    write()
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+function migrateSessions(db: DatabaseSync): void {
+  const columns = new Set(db.prepare('PRAGMA table_info(sessions)').all().map(col => col.name))
+  function add(name: string, definition: string, backfill?: string) {
+    if (columns.has(name)) return
+    db.exec(`ALTER TABLE sessions ADD COLUMN ${name} ${definition}`)
+    if (backfill) db.exec(`UPDATE sessions SET ${name} = ${backfill}`)
+  }
+
+  add('external_session_id', 'TEXT')
+  add('resumable', 'INTEGER NOT NULL DEFAULT 0')
+  add('bot_id', 'TEXT')
+  add('created_by_bot_id', 'TEXT')
+  add('created_by_session_id', 'TEXT')
+  // Historical PTY detection cannot tell an intended agent from a shell running a CLI.
+  add('session_kind', "TEXT NOT NULL DEFAULT 'terminal'",
+    "CASE WHEN agent_mode = 'structured' THEN 'agent' ELSE 'terminal' END")
+  add('runtime_kind', "TEXT NOT NULL DEFAULT 'pty'",
+    "CASE WHEN agent_mode = 'structured' THEN 'structured' ELSE 'pty' END")
+  add('management', "TEXT NOT NULL DEFAULT 'active'")
+  add('runtime_state', "TEXT NOT NULL DEFAULT 'online'", `
+    CASE status WHEN 'dormant' THEN 'dormant' WHEN 'exited' THEN 'exited'
+      WHEN 'error' THEN 'failed' ELSE 'online' END
+  `)
+}
+
+function legacyRuntimeState(status: AgentStatus): RuntimeState {
+  if (status === 'exited' || status === 'dormant') return status
+  return status === 'error' ? 'failed' : 'online'
+}
+
+function toWorkspaceInfo(row: SqlRow): WorkspaceInfo {
+  return {
+    workspaceId: String(row.workspace_id),
+    repoPath: String(row.repo_path),
+    path: String(row.path),
+    name: String(row.name),
+    branch: String(row.branch),
+    isMainWorktree: Number(row.is_main_worktree) !== 0,
+    createdAtMs: Number(row.created_at_ms)
+  }
+}
+
+function toSessionRecord(row: SqlRow): SessionRecord {
+  return {
+    sessionId: String(row.session_id),
+    workspaceId: String(row.workspace_id),
+    cwd: String(row.cwd),
+    title: String(row.title),
+    sessionKind: row.session_kind as SessionRecord['sessionKind'],
+    runtimeKind: row.runtime_kind as SessionRecord['runtimeKind'],
+    management: row.management as SessionRecord['management'],
+    runtimeState: row.runtime_state as SessionRecord['runtimeState'],
+    agentMode: String(row.agent_mode) as AgentMode,
+    agentKind: row.agent_kind === null || row.agent_kind === undefined ? null : (String(row.agent_kind) as AgentKind),
+    status: String(row.status) as AgentStatus,
+    externalSessionId:
+      row.external_session_id === null || row.external_session_id === undefined
+        ? null
+        : String(row.external_session_id),
+    resumable: Number(row.resumable ?? 0) !== 0,
+    botId: row.bot_id === null || row.bot_id === undefined ? null : String(row.bot_id),
+    createdBySessionId: row.created_by_session_id == null ? null : String(row.created_by_session_id),
+    createdByBotId:
+      row.created_by_bot_id === null || row.created_by_bot_id === undefined
+        ? null
+        : String(row.created_by_bot_id),
+    cols: Number(row.cols),
+    rows: Number(row.rows),
+    createdAtMs: Number(row.created_at_ms),
+    updatedAtMs: Number(row.updated_at_ms)
+  }
+}
+
+function toBotRecord(row: SqlRow): BotRecord {
+  return {
+    botId: String(row.bot_id),
+    name: String(row.name),
+    purpose: String(row.purpose),
+    agentKind: String(row.agent_kind) as AgentKind,
+    homePath: String(row.home_path),
+    mainSessionId: String(row.main_session_id),
+    createdAtMs: Number(row.created_at_ms),
+    updatedAtMs: Number(row.updated_at_ms)
+  }
+}
+
+export function createSqliteStorage(dbPath: string): ISessionStorage {
+  if (dbPath !== ':memory:') {
+    mkdirSync(dirname(dbPath), { recursive: true })
+  }
+
+  const db = new DatabaseSync(dbPath)
+  db.exec('PRAGMA journal_mode = WAL;')
+  db.exec('PRAGMA busy_timeout = 5000;')
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS workspaces (
+      workspace_id TEXT PRIMARY KEY,
+      repo_path TEXT NOT NULL,
+      path TEXT NOT NULL,
+      name TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      is_main_worktree INTEGER NOT NULL,
+      created_at_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      session_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      cwd TEXT NOT NULL,
+      title TEXT NOT NULL,
+      session_kind TEXT NOT NULL DEFAULT 'terminal',
+      runtime_kind TEXT NOT NULL DEFAULT 'pty',
+      management TEXT NOT NULL DEFAULT 'active',
+      runtime_state TEXT NOT NULL DEFAULT 'online',
+      agent_mode TEXT NOT NULL,
+      agent_kind TEXT,
+      status TEXT NOT NULL,
+      external_session_id TEXT,
+      resumable INTEGER NOT NULL DEFAULT 0,
+      bot_id TEXT,
+      created_by_bot_id TEXT,
+      created_by_session_id TEXT,
+      cols INTEGER NOT NULL,
+      rows INTEGER NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_workspace_id ON sessions(workspace_id);
+
+    CREATE TABLE IF NOT EXISTS agent_events (
+      session_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      timestamp_ms INTEGER NOT NULL,
+      workspace_id TEXT NOT NULL,
+      event_json TEXT NOT NULL,
+      PRIMARY KEY (session_id, seq)
+    );
+
+    CREATE TABLE IF NOT EXISTS bots (
+      bot_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      agent_kind TEXT NOT NULL,
+      home_path TEXT NOT NULL,
+      main_session_id TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bots_main_session_id ON bots(main_session_id);
+  `)
+
+  try {
+    transaction(db, () => migrateSessions(db))
+  } catch (error) {
+    db.close()
+    throw error
+  }
+
+  const upsertWorkspaceStmt = db.prepare(`
+    INSERT INTO workspaces (
+      workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(workspace_id) DO UPDATE SET
+      repo_path = excluded.repo_path,
+      path = excluded.path,
+      name = excluded.name,
+      branch = excluded.branch,
+      is_main_worktree = excluded.is_main_worktree,
+      created_at_ms = excluded.created_at_ms
+  `)
+
+  const getWorkspaceStmt = db.prepare(`
+    SELECT workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
+    FROM workspaces
+    WHERE workspace_id = ?
+  `)
+
+  const listWorkspacesStmt = db.prepare(`
+    SELECT workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
+    FROM workspaces
+    ORDER BY created_at_ms ASC, workspace_id ASC
+  `)
+
+  const deleteWorkspaceStmt = db.prepare(`
+    DELETE FROM workspaces WHERE workspace_id = ?
+  `)
+
+  // A later foreground probe may change agent_mode/agent_kind, never the creation
+  // purpose or runtime binding. A legacy writer must not implicitly restore an archive.
+  const upsertSessionStmt = db.prepare(`
+    INSERT INTO sessions (
+      session_id, workspace_id, cwd, title, agent_mode, agent_kind, status,
+      session_kind, runtime_kind, management, runtime_state,
+      external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(session_id) DO UPDATE SET
+      workspace_id = excluded.workspace_id,
+      cwd = excluded.cwd,
+      title = excluded.title,
+      agent_mode = excluded.agent_mode,
+      agent_kind = excluded.agent_kind,
+      status = excluded.status,
+      management = COALESCE(?, sessions.management),
+      runtime_state = excluded.runtime_state,
+      external_session_id = excluded.external_session_id,
+      resumable = excluded.resumable,
+      bot_id = excluded.bot_id,
+      created_by_bot_id = excluded.created_by_bot_id,
+      cols = excluded.cols,
+      rows = excluded.rows,
+      created_at_ms = excluded.created_at_ms,
+      updated_at_ms = excluded.updated_at_ms
+  `)
+
+  const getSessionStmt = db.prepare(`
+    SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, status,
+           session_kind, runtime_kind, management, runtime_state,
+           external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+    FROM sessions
+    WHERE session_id = ?
+  `)
+
+  const listSessionsStmt = db.prepare(`
+    SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, status,
+           session_kind, runtime_kind, management, runtime_state,
+           external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+    FROM sessions
+    ORDER BY created_at_ms ASC, session_id ASC
+  `)
+
+  const upsertBotStmt = db.prepare(`
+    INSERT INTO bots (
+      bot_id, name, purpose, agent_kind, home_path, main_session_id, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(bot_id) DO UPDATE SET
+      name = excluded.name,
+      purpose = excluded.purpose,
+      agent_kind = excluded.agent_kind,
+      home_path = excluded.home_path,
+      main_session_id = excluded.main_session_id,
+      created_at_ms = excluded.created_at_ms,
+      updated_at_ms = excluded.updated_at_ms
+  `)
+
+  const getBotStmt = db.prepare(`
+    SELECT bot_id, name, purpose, agent_kind, home_path, main_session_id, created_at_ms, updated_at_ms
+    FROM bots
+    WHERE bot_id = ?
+  `)
+
+  const listBotsStmt = db.prepare(`
+    SELECT bot_id, name, purpose, agent_kind, home_path, main_session_id, created_at_ms, updated_at_ms
+    FROM bots
+    ORDER BY created_at_ms ASC, bot_id ASC
+  `)
+
+  const deleteBotStmt = db.prepare(`
+    DELETE FROM bots WHERE bot_id = ?
+  `)
+
+  const mainSessionOwnerStmt = db.prepare(`
+    SELECT bot_id FROM bots WHERE main_session_id = ?
+  `)
+
+  const deleteSessionStmt = db.prepare(`
+    DELETE FROM sessions WHERE session_id = ?
+  `)
+
+  const deleteSessionEventsStmt = db.prepare(`
+    DELETE FROM agent_events WHERE session_id = ?
+  `)
+
+  const appendAgentEventStmt = db.prepare(`
+    INSERT INTO agent_events (session_id, seq, timestamp_ms, workspace_id, event_json)
+    SELECT session_id, ?, ?, workspace_id, ?
+    FROM sessions WHERE session_id = ? AND workspace_id = ? AND management = 'active'
+  `)
+
+  const history = createHistoryReader(db)
+  const index = createEventIndex(db, write => transaction(db, write))
+
+  let closed = false
+
+  function upsertSession(session: SessionRecord): void {
+    if (session.management === 'archived' && mainSessionOwnerStmt.get(session.sessionId)) {
+      throw new Error('Cannot archive a registered Bot main session')
+    }
+    const structured = session.agentMode === 'structured'
+    const result = upsertSessionStmt.run(
+      session.sessionId,
+      session.workspaceId,
+      session.cwd,
+      session.title,
+      session.agentMode,
+      session.agentKind,
+      session.status,
+      session.sessionKind ?? (structured ? 'agent' : 'terminal'),
+      session.runtimeKind ?? (structured ? 'structured' : 'pty'),
+      session.management ?? null,
+      session.runtimeState ?? legacyRuntimeState(session.status),
+      session.externalSessionId ?? null,
+      session.resumable ? 1 : 0,
+      session.botId ?? null,
+      session.createdByBotId ?? null,
+      session.createdBySessionId ?? null,
+      session.cols,
+      session.rows,
+      session.createdAtMs,
+      session.updatedAtMs,
+      session.management ?? null
+    )
+    if (result.changes !== 1) throw new Error('Session update not applied')
+  }
+
+  function append(envelope: AgentEventEnvelope, strict: boolean, session?: SessionRecord) {
+    const { seq, sessionId, timestampMs, workspaceId, event } = envelope
+    if (!Number.isSafeInteger(seq) || seq <= 0 || !Number.isSafeInteger(timestampMs) ||
+        timestampMs < 0 || (session && (session.sessionId !== sessionId ||
+          session.workspaceId !== workspaceId || session.management === 'archived'))) {
+      throw new Error('Invalid agent event or session projection')
+    }
+    const json = JSON.stringify(event)
+    transaction(db, () => {
+      if (strict && seq !== history.lastAgentSeq(sessionId) + 1) throw new Error('Agent event sequence conflict')
+      const result = appendAgentEventStmt.run(seq, timestampMs, json, sessionId, workspaceId)
+      if (result.changes !== 1) {
+        if (strict) throw new Error('Agent event not appended')
+        return // Legacy append ignores a late event for a removed or archived session.
+      }
+      index.append(envelope)
+      if (session) upsertSession(session)
+    })
+  }
+
+  return {
+    upsertWorkspace(workspace: WorkspaceInfo): void {
+      upsertWorkspaceStmt.run(
+        workspace.workspaceId,
+        workspace.repoPath,
+        workspace.path,
+        workspace.name,
+        workspace.branch,
+        workspace.isMainWorktree ? 1 : 0,
+        workspace.createdAtMs
+      )
+    },
+
+    getWorkspace(workspaceId: WorkspaceId): WorkspaceInfo | undefined {
+      const row = getWorkspaceStmt.get(workspaceId) as SqlRow | undefined
+      return row ? toWorkspaceInfo(row) : undefined
+    },
+
+    listWorkspaces(): readonly WorkspaceInfo[] {
+      const rows = listWorkspacesStmt.all() as SqlRow[]
+      return rows.map(toWorkspaceInfo)
+    },
+
+    deleteWorkspace(workspaceId: WorkspaceId): void {
+      deleteWorkspaceStmt.run(workspaceId)
+    },
+
+    upsertSession,
+
+    getSession(sessionId: SessionId): SessionRecord | undefined {
+      const row = getSessionStmt.get(sessionId) as SqlRow | undefined
+      return row ? toSessionRecord(row) : undefined
+    },
+
+    listSessions(): readonly SessionRecord[] {
+      const rows = listSessionsStmt.all() as SqlRow[]
+      return rows.map(toSessionRecord)
+    },
+
+    deleteSession(sessionId: SessionId): void {
+      transaction(db, () => {
+        if (mainSessionOwnerStmt.get(sessionId)) throw new Error('Cannot delete a registered Bot main session')
+        const row = getSessionStmt.get(sessionId)
+        if (!row) return
+        if (row.management !== 'archived') throw new Error('Cannot delete an active session')
+        index.remove(sessionId)
+        deleteSessionEventsStmt.run(sessionId)
+        deleteSessionStmt.run(sessionId)
+      })
+    },
+
+    appendAgentEvent(envelope) {
+      append(envelope, false)
+    },
+
+    commitAgentEvent(envelope, session) {
+      append(envelope, true, session)
+    },
+
+    lastAgentSeq: history.lastAgentSeq,
+    listAgentEvents: history.listAgentEvents,
+    readAgentHistory: history.readAgentHistory,
+    latestAgentEvent(sessionId, type, throughSeq = Number.MAX_SAFE_INTEGER) {
+      if (!type) return history.atOrBefore(sessionId, throughSeq)
+      const tail = history.lastAgentSeq(sessionId)
+      return index.find(sessionId, type, tail, Math.min(tail, throughSeq),
+        seq => history.atOrBefore(sessionId, seq))
+    },
+
+    upsertBot(bot: BotRecord): void {
+      upsertBotStmt.run(
+        bot.botId,
+        bot.name,
+        bot.purpose,
+        bot.agentKind,
+        bot.homePath,
+        bot.mainSessionId,
+        bot.createdAtMs,
+        bot.updatedAtMs
+      )
+    },
+
+    getBot(botId: BotId): BotRecord | undefined {
+      const row = getBotStmt.get(botId) as SqlRow | undefined
+      return row ? toBotRecord(row) : undefined
+    },
+
+    isBotMain(sessionId: SessionId): boolean {
+      return !!mainSessionOwnerStmt.get(sessionId)
+    },
+
+    listBots(): readonly BotRecord[] {
+      const rows = listBotsStmt.all() as SqlRow[]
+      return rows.map(toBotRecord)
+    },
+
+    deleteBot(botId: BotId): void {
+      deleteBotStmt.run(botId)
+    },
+
+    archiveBotMain(botId: BotId, main: SessionRecord): void {
+      transaction(db, () => {
+        const owner = mainSessionOwnerStmt.get(main.sessionId)
+        const current = getSessionStmt.get(main.sessionId)
+        if (owner?.bot_id !== botId || current?.workspace_id !== main.workspaceId ||
+            main.management !== 'archived') {
+          throw new Error('Cannot archive a missing or mismatched Bot main session')
+        }
+        deleteBotStmt.run(botId)
+        upsertSession(main)
+      })
+    },
+
+    close(): void {
+      if (closed) return
+      closed = true
+      db.close()
+    }
+  }
+}

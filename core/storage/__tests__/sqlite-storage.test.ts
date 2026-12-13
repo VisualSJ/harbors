@@ -1,0 +1,358 @@
+import * as fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { AgentEventEnvelope, BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import { createSqliteStorage } from '../index.js'
+
+describe('sqlite storage round-trip invariants', () => {
+  const tempDirs: string[] = []
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('round-trips workspaces, sessions, and agent events with afterSeq filtering', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harbor-storage-test-'))
+    tempDirs.push(tmpDir)
+    const dbPath = path.join(tmpDir, 'state.db')
+
+    const storage = createSqliteStorage(dbPath)
+    try {
+      const ws: WorkspaceInfo = {
+        workspaceId: 'ws_1',
+        repoPath: '/tmp/repo',
+        path: '/tmp/worktrees/repo/feat-1',
+        name: 'feat-1',
+        branch: 'harbor/feat-1',
+        isMainWorktree: false,
+        createdAtMs: 1000
+      }
+      storage.upsertWorkspace(ws)
+      expect(storage.getWorkspace('ws_1')).toEqual(ws)
+      expect(storage.listWorkspaces()).toEqual([ws])
+
+      const session: SessionRecord = {
+        sessionId: 'sess_1',
+        workspaceId: 'ws_1',
+        cwd: ws.path,
+        title: 'Claude',
+        sessionKind: 'agent',
+        runtimeKind: 'structured',
+        runtimeState: 'online',
+        management: 'active',
+        agentMode: 'structured',
+        agentKind: 'claude',
+        status: 'running',
+        externalSessionId: 'claude-ext-1',
+        resumable: true,
+        botId: null,
+        createdByBotId: 'bot_alpha',
+        createdBySessionId: 'parent',
+        cols: 120,
+        rows: 36,
+        createdAtMs: 1100,
+        updatedAtMs: 1200
+      }
+      storage.upsertSession(session)
+      expect(storage.getSession('sess_1')).toEqual(session)
+      expect(storage.listSessions()).toEqual([session])
+
+      const bot: BotRecord = {
+        botId: 'bot_alpha',
+        name: 'Alpha Steward',
+        purpose: 'Retain repo conventions and coordinate sessions',
+        agentKind: 'antigravity',
+        homePath: path.join(tmpDir, 'bots/bot_alpha'),
+        mainSessionId: 'sess_bot_main',
+        createdAtMs: 1050,
+        updatedAtMs: 1050
+      }
+      storage.upsertBot?.(bot)
+      expect(storage.getBot?.('bot_alpha')).toEqual(bot)
+      expect(storage.listBots?.()).toEqual([bot])
+      storage.deleteBot?.('bot_alpha')
+      expect(storage.getBot?.('bot_alpha')).toBeUndefined()
+
+      const events: AgentEventEnvelope[] = [
+        {
+          seq: 1,
+          timestampMs: 1201,
+          sessionId: 'sess_1',
+          workspaceId: 'ws_1',
+          event: {
+            type: 'agent.detected',
+            agentKind: 'claude',
+            mode: 'structured',
+            confidence: 1,
+            detectedBy: 'adapter'
+          }
+        },
+        {
+          seq: 2,
+          timestampMs: 1202,
+          sessionId: 'sess_1',
+          workspaceId: 'ws_1',
+          event: {
+            type: 'turn.started',
+            turnId: 'turn_1',
+            userPrompt: 'Fix bug'
+          }
+        },
+        {
+          seq: 3,
+          timestampMs: 1203,
+          sessionId: 'sess_1',
+          workspaceId: 'ws_1',
+          event: {
+            type: 'turn.finished',
+            turnId: 'turn_1',
+            outcome: 'completed'
+          }
+        }
+      ]
+      for (const envelope of events) {
+        storage.appendAgentEvent(envelope)
+      }
+
+      expect(storage.listAgentEvents('sess_1')).toEqual(events)
+      expect(storage.listAgentEvents('sess_1', 1)).toEqual(events.slice(1))
+      expect(storage.listAgentEvents('sess_1', 3)).toEqual([])
+
+      expect(() => storage.deleteSession('sess_1')).toThrow('active session')
+      expect(storage.listAgentEvents('sess_1')).toEqual(events)
+      storage.upsertSession({ ...session, management: 'archived' })
+      storage.deleteSession('sess_1')
+      expect(storage.getSession('sess_1')).toBeUndefined()
+      expect(storage.listAgentEvents('sess_1')).toEqual([])
+
+      storage.deleteWorkspace('ws_1')
+      expect(storage.getWorkspace('ws_1')).toBeUndefined()
+    } finally {
+      storage.close()
+    }
+  })
+
+  it('migrates legacy pre-ADR-0004 sessions table smoothly via ALTER TABLE without data loss', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'harbor-storage-migrate-'))
+    tempDirs.push(tmpDir)
+    const dbPath = path.join(tmpDir, 'legacy.db')
+
+    const legacyDb = new DatabaseSync(dbPath)
+    legacyDb.exec(`
+      CREATE TABLE sessions (
+        session_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        title TEXT NOT NULL,
+        agent_mode TEXT NOT NULL,
+        agent_kind TEXT,
+        status TEXT NOT NULL,
+        cols INTEGER NOT NULL,
+        rows INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      INSERT INTO sessions VALUES (
+        'sess_legacy', 'ws_1', '/tmp/ws', 'Legacy Agent', 'structured', 'antigravity', 'idle', 120, 36, 1000, 1000
+      );
+      INSERT INTO sessions VALUES (
+        'sess_pty', 'ws_1', '/tmp/ws', 'Shell', 'pty', 'claude', 'exited', 80, 24, 1000, 1000
+      );
+      CREATE TABLE agent_events (
+        session_id TEXT NOT NULL, seq INTEGER NOT NULL, timestamp_ms INTEGER NOT NULL,
+        workspace_id TEXT NOT NULL, event_json TEXT NOT NULL, PRIMARY KEY (session_id, seq)
+      );
+      INSERT INTO agent_events VALUES (
+        'sess_legacy', 8, 1001, 'ws_1', '{"type":"turn.finished","turnId":"t8","outcome":"completed"}'
+      );
+    `)
+    legacyDb.close()
+
+    const storage = createSqliteStorage(dbPath)
+    try {
+      const loaded = storage.getSession('sess_legacy')
+      expect(loaded).toMatchObject({
+        sessionKind: 'agent', runtimeKind: 'structured', runtimeState: 'online', management: 'active'
+      })
+      expect(storage.getSession('sess_pty')).toMatchObject({
+        sessionKind: 'terminal', runtimeKind: 'pty', runtimeState: 'exited', management: 'active',
+        agentMode: 'pty', agentKind: 'claude', cols: 80, rows: 24
+      })
+      expect(loaded?.externalSessionId).toBeNull()
+      expect(loaded?.resumable).toBe(false)
+      expect(loaded?.botId).toBeNull()
+      expect(loaded?.createdByBotId).toBeNull()
+      expect(loaded?.createdBySessionId).toBeNull()
+
+      storage.upsertSession({
+        ...loaded!,
+        externalSessionId: 'agy-uuid-999',
+        resumable: true,
+        management: 'archived',
+        runtimeState: 'dormant',
+        status: 'dormant'
+      })
+    } finally {
+      storage.close()
+    }
+
+    const reopened = createSqliteStorage(dbPath)
+    try {
+      expect(reopened.getSession('sess_legacy')).toMatchObject({
+        sessionKind: 'agent', runtimeKind: 'structured', runtimeState: 'dormant', management: 'archived',
+        externalSessionId: 'agy-uuid-999',
+        resumable: true,
+        status: 'dormant'
+      })
+      expect(reopened.listAgentEvents('sess_legacy')).toEqual([{
+        sessionId: 'sess_legacy', workspaceId: 'ws_1', seq: 8, timestampMs: 1001,
+        event: { type: 'turn.finished', turnId: 't8', outcome: 'completed' }
+      }])
+    } finally {
+      reopened.close()
+    }
+  })
+
+  const main: SessionRecord = {
+    sessionId: 'main', workspaceId: 'bots', cwd: '/bots', title: 'Bot',
+    sessionKind: 'agent', runtimeKind: 'structured', runtimeState: 'dormant',
+    management: 'active', agentMode: 'structured', agentKind: 'claude',
+    externalSessionId: 'ext', resumable: true, botId: 'bot', status: 'dormant',
+    cols: 120, rows: 36, createdAtMs: 1000, updatedAtMs: 1001
+  }
+  const child: SessionRecord = {
+    ...main, sessionId: 'child', workspaceId: 'project', createdByBotId: 'bot', botId: null,
+    runtimeKind: 'pty', runtimeState: 'stopped', agentMode: 'pty', status: 'exited',
+    externalSessionId: null, resumable: false
+  }
+  const history: AgentEventEnvelope = {
+    sessionId: 'main', workspaceId: 'bots', seq: 1, timestampMs: 1000,
+    event: { type: 'turn.finished', turnId: 'turn_1', outcome: 'completed' }
+  }
+
+  it('rolls back a failed upgrade and retries without losing legacy Bot and resume metadata', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'harbor-storage-upgrade-'))
+    tempDirs.push(dir)
+    const dbPath = path.join(dir, 'state.db')
+    const legacy = new DatabaseSync(dbPath)
+    try {
+      legacy.exec(`
+        CREATE TABLE sessions (
+          session_id TEXT PRIMARY KEY, workspace_id TEXT, cwd TEXT, title TEXT, agent_mode TEXT,
+          agent_kind TEXT, status TEXT, external_session_id TEXT, resumable INTEGER, bot_id TEXT,
+          created_by_bot_id TEXT, cols INTEGER, rows INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER
+        );
+        INSERT INTO sessions VALUES (
+          'child', 'ws', '/tmp/ws', 'Task', 'structured', 'claude', 'dormant',
+          'external-id', 1, NULL, 'bot', 80, 24, 1010, 2000
+        );
+        CREATE TRIGGER interrupt_upgrade BEFORE UPDATE ON sessions
+          BEGIN SELECT RAISE(ABORT, 'migration failure'); END
+      `)
+      expect(() => createSqliteStorage(dbPath)).toThrow('migration failure')
+      expect(legacy.prepare('PRAGMA table_info(sessions)').all().map(row => row.name)).not.toContain('session_kind')
+      legacy.exec('DROP TRIGGER interrupt_upgrade')
+    } finally {
+      legacy.close()
+    }
+    const storage = createSqliteStorage(dbPath)
+    try {
+      expect(storage.getSession('child')).toMatchObject({
+        sessionKind: 'agent', runtimeKind: 'structured', management: 'active', runtimeState: 'dormant',
+        createdByBotId: 'bot', externalSessionId: 'external-id', resumable: true, updatedAtMs: 2000
+      })
+    } finally {
+      storage.close()
+    }
+  })
+
+  it('keeps PTY purpose stable through new probes and rejects events for another workspace', () => {
+    const storage = createSqliteStorage(':memory:')
+    try {
+      storage.upsertSession(child)
+      storage.upsertSession({ ...child, sessionKind: undefined, agentKind: 'codex' })
+      expect(storage.getSession('child')).toMatchObject({
+        sessionKind: 'agent', runtimeKind: 'pty', runtimeState: 'stopped', agentKind: 'codex'
+      })
+      storage.appendAgentEvent({ ...history, sessionId: 'child' })
+      expect(storage.listAgentEvents('child')).toEqual([])
+    } finally {
+      storage.close()
+    }
+  })
+
+  it('rolls back history on delete failure, isolates sibling sessions and drops late events', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'harbor-storage-delete-'))
+    tempDirs.push(dir)
+    const dbPath = path.join(dir, 'state.db')
+    const storage = createSqliteStorage(dbPath)
+    const fault = new DatabaseSync(dbPath)
+    const sibling = { ...main, sessionId: 'sibling', botId: null }
+    const siblingEvent = { ...history, sessionId: sibling.sessionId }
+    try {
+      storage.upsertSession(main)
+      storage.upsertSession(sibling)
+      storage.appendAgentEvent(history)
+      storage.appendAgentEvent(siblingEvent)
+      storage.upsertSession({ ...main, management: 'archived' })
+      storage.appendAgentEvent({ ...history, seq: 2 })
+      expect(storage.listAgentEvents('main')).toEqual([history])
+      fault.exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON sessions
+        BEGIN SELECT RAISE(ABORT, 'delete failure'); END`)
+      expect(() => storage.deleteSession('main')).toThrow('delete failure')
+      expect(storage.getSession('main')?.management).toBe('archived')
+      expect(storage.listAgentEvents('main')).toEqual([history])
+      fault.exec('DROP TRIGGER fail_delete')
+      storage.deleteSession('main')
+      storage.appendAgentEvent({ ...history, seq: 3 })
+      expect(storage.getSession('main')).toBeUndefined()
+      expect(storage.listAgentEvents('main')).toEqual([])
+      storage.deleteSession('main')
+      expect(storage.getSession('sibling')).toMatchObject(sibling)
+      expect(storage.listAgentEvents('sibling')).toEqual([siblingEvent])
+    } finally {
+      fault.close()
+      storage.close()
+    }
+  })
+
+  it('protects Bot main references and archives them atomically without affecting project sessions', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'harbor-storage-bot-'))
+    tempDirs.push(dir)
+    const dbPath = path.join(dir, 'state.db')
+    const storage = createSqliteStorage(dbPath)
+    const fault = new DatabaseSync(dbPath)
+    const archived: SessionRecord = { ...main, management: 'archived' }
+    const bot: BotRecord = {
+      botId: 'bot', name: 'Bot', purpose: 'Testing', agentKind: 'claude',
+      homePath: '/bots', mainSessionId: main.sessionId, createdAtMs: 1000, updatedAtMs: 1000
+    }
+    try {
+      storage.upsertSession(main)
+      storage.upsertSession(child)
+      storage.appendAgentEvent(history)
+      storage.upsertBot!(bot)
+      expect(() => storage.deleteSession('main')).toThrow('registered Bot')
+      expect(() => storage.upsertSession(archived)).toThrow('registered Bot')
+      expect(() => storage.archiveBotMain!('bot', { ...child, management: 'archived' })).toThrow('mismatched')
+      fault.exec(`CREATE TRIGGER fail_archive BEFORE UPDATE ON sessions
+        BEGIN SELECT RAISE(ABORT, 'archive failure'); END`)
+      expect(() => storage.archiveBotMain!('bot', archived)).toThrow('archive failure')
+      expect(storage.getBot!('bot')).toEqual(bot)
+      expect(storage.getSession('main')?.management).toBe('active')
+      fault.exec('DROP TRIGGER fail_archive')
+      storage.archiveBotMain!('bot', archived)
+      expect(storage.getBot!('bot')).toBeUndefined()
+      expect(storage.getSession('main')).toMatchObject(archived)
+      expect(storage.listAgentEvents('main')).toEqual([history])
+      expect(storage.getSession('child')).toMatchObject(child)
+    } finally {
+      fault.close()
+      storage.close()
+    }
+  })
+})

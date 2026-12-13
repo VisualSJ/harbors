@@ -1,0 +1,374 @@
+import {
+  builtInSessionTypes, createLifecycle, stateFor, type SessionLifecycle, type SessionTypeDefinition
+} from './lifecycle.js'
+import { randomUUID } from 'node:crypto'
+import { createHarborError, err, ok } from '@harbor/contracts'
+import type {
+  AgentEventEnvelope,
+  AgentKind,
+  AgentMode,
+  AgentStatus,
+  BotId,
+  IEventBus,
+  IPtyRuntime,
+  ISessionStorage,
+  Result,
+  SessionId,
+  SessionRecord,
+  TerminalSnapshot,
+  WorkspaceId
+} from '@harbor/contracts'
+
+export interface SessionServiceOptions {
+  readonly storage: ISessionStorage
+  readonly eventBus: IEventBus
+  readonly ptyRuntime: IPtyRuntime
+  readonly types?: readonly SessionTypeDefinition[]
+}
+
+export interface CreateTerminalSessionInput {
+  readonly agentKind?: AgentKind
+  readonly createdBySessionId?: SessionId | null
+  readonly createdByBotId?: BotId
+  readonly workspaceId: WorkspaceId
+  readonly cwd: string
+  readonly cols?: number
+  readonly rows?: number
+  readonly title?: string
+  readonly command?: string
+  readonly args?: readonly string[]
+  readonly env?: Readonly<Record<string, string>>
+}
+
+export interface CreateSessionRecordInput {
+  readonly sessionId?: SessionId
+  readonly workspaceId: WorkspaceId
+  readonly cwd: string
+  readonly title?: string
+  readonly agentMode: AgentMode
+  readonly agentKind: AgentKind | null
+  readonly status?: AgentStatus
+  readonly externalSessionId?: string | null
+  readonly resumable?: boolean
+  readonly botId?: BotId | null
+  readonly createdBySessionId?: SessionId | null
+  readonly createdByBotId?: BotId | null
+  readonly cols?: number
+  readonly rows?: number
+}
+
+export interface UpdateAgentStateInput {
+  readonly agentMode?: AgentMode
+  readonly agentKind?: AgentKind | null
+  readonly status?: AgentStatus
+  readonly title?: string
+  readonly externalSessionId?: string | null
+  readonly resumable?: boolean
+  readonly botId?: BotId | null
+  readonly createdByBotId?: BotId | null
+}
+
+export interface TerminalSessionCreated {
+  readonly session: SessionRecord
+  readonly snapshot: TerminalSnapshot
+}
+
+export interface ISessionService extends SessionLifecycle {
+  createTerminalSession(input: CreateTerminalSessionInput): Promise<Result<TerminalSessionCreated>>
+  createAgentSessionRecord(input: CreateSessionRecordInput): SessionRecord
+  attachTerminal(sessionId: SessionId, cols?: number, rows?: number): Promise<Result<TerminalSnapshot>>
+  detachTerminal(sessionId: SessionId): Result<void>
+  resizeTerminal(sessionId: SessionId, cols: number, rows: number): Result<void>
+  markStaleSessionsExited(): number
+  listSessions(workspaceId?: WorkspaceId): readonly SessionRecord[]
+  getSession(sessionId: SessionId): SessionRecord | undefined
+  updateAgentState(sessionId: SessionId, patch: UpdateAgentStateInput): Result<SessionRecord>
+  /** Commits without publishing. The supervisor owns post-commit notifications. */
+  commitAgentEvent(envelope: AgentEventEnvelope, patch: UpdateAgentStateInput | null): Result<SessionRecord>
+  dispose(): void
+}
+
+const DEFAULT_COLS = 120
+const DEFAULT_ROWS = 36
+
+export function createSessionService(options: SessionServiceOptions): ISessionService {
+  const { storage, eventBus, ptyRuntime } = options
+
+  const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes)
+  lifecycle.registerRuntime({
+    kind: 'pty',
+    isLive: id => ptyRuntime.listSessionIds().includes(id),
+    stop: (id, signal) => ptyRuntime.kill(id, signal)
+  })
+  const unsubscribeExit = ptyRuntime.onExit((exitEvent) => {
+    const existing = storage.getSession(exitEvent.sessionId)
+    if (!existing || existing.management === 'archived' || existing.status === 'exited') return
+    save({ ...existing, status: 'exited', runtimeState: 'exited', updatedAtMs: Date.now() }, 'session.updated')
+
+    eventBus.publish({
+      kind: 'session',
+      payload: {
+        type: 'session.exited',
+        sessionId: exitEvent.sessionId,
+        exitCode: exitEvent.exitCode
+      }
+    })
+  })
+
+  function prepareAgentState(sessionId: SessionId, patch: UpdateAgentStateInput | null): Result<SessionRecord> {
+    const existing = storage.getSession(sessionId)
+    if (!existing) {
+      return err(createHarborError('NOT_FOUND', `Session not found: ${sessionId}`))
+    }
+
+    if (existing.management === 'archived' || existing.runtimeState === 'stopped') {
+      return err(createHarborError('CONFLICT', 'Cannot update an archived or stopped session'))
+    }
+    if (!patch) return ok(existing)
+    const updated: SessionRecord = {
+      ...existing,
+      runtimeState: stateFor(patch.status ?? existing.status),
+      agentMode: patch.agentMode !== undefined ? patch.agentMode : existing.agentMode,
+      agentKind: patch.agentKind !== undefined ? patch.agentKind : existing.agentKind,
+      status: patch.status !== undefined ? patch.status : existing.status,
+      title: patch.title !== undefined ? patch.title : existing.title,
+      externalSessionId:
+        patch.externalSessionId !== undefined
+          ? patch.externalSessionId
+          : existing.externalSessionId,
+      resumable: patch.resumable !== undefined ? patch.resumable : existing.resumable,
+      botId: patch.botId !== undefined ? patch.botId : existing.botId,
+      createdByBotId:
+        patch.createdByBotId !== undefined ? patch.createdByBotId : existing.createdByBotId,
+      updatedAtMs: Date.now()
+    }
+    return ok(updated)
+  }
+
+  return {
+    ...lifecycle,
+    async createTerminalSession(
+      input: CreateTerminalSessionInput
+    ): Promise<Result<TerminalSessionCreated>> {
+      if (!input.workspaceId || input.workspaceId.trim() === '') {
+        return err(createHarborError('INVALID_ARGUMENT', 'workspaceId must not be empty'))
+      }
+      if (!input.cwd || input.cwd.trim() === '') {
+        return err(createHarborError('INVALID_ARGUMENT', 'cwd must not be empty'))
+      }
+
+      const sessionKind = input.agentKind ? 'agent' : 'terminal'
+      if (!lifecycle.canStartRuntime(sessionKind, 'pty')) {
+        return err(createHarborError('UNAVAILABLE', 'PTY runtime unavailable'))
+      }
+      const cols = input.cols ?? DEFAULT_COLS
+      const rows = input.rows ?? DEFAULT_ROWS
+      if (!Number.isInteger(cols) || cols <= 0 || !Number.isInteger(rows) || rows <= 0) {
+        return err(createHarborError('INVALID_ARGUMENT', 'cols and rows must be positive integers'))
+      }
+
+      const sessionId: SessionId = `sess_${randomUUID()}`
+      const created = await ptyRuntime.create({
+        sessionId,
+        cwd: input.cwd,
+        cols,
+        rows,
+        command: input.command,
+        args: input.args,
+        env: input.env
+      })
+
+      if (!created.ok) {
+        return created
+      }
+
+      const now = Date.now()
+      const live = ptyRuntime.listSessionIds().includes(sessionId)
+      const session: SessionRecord = {
+        sessionId, sessionKind, runtimeKind: 'pty', management: 'active',
+        runtimeState: live ? 'online' : 'exited',
+        workspaceId: input.workspaceId,
+        cwd: created.value.cwd || input.cwd,
+        title: input.title?.trim() || created.value.title || 'Terminal',
+        agentMode: input.agentKind ? 'pty' : 'none',
+        agentKind: input.agentKind ?? null,
+        createdBySessionId: input.createdBySessionId ?? null,
+        createdByBotId: input.createdByBotId ?? null,
+        status: live ? 'idle' : 'exited',
+        cols: created.value.cols,
+        rows: created.value.rows,
+        createdAtMs: now,
+        updatedAtMs: now
+      }
+
+      return ok({ session: save(session, 'session.created'), snapshot: created.value })
+    },
+
+    createAgentSessionRecord(input: CreateSessionRecordInput): SessionRecord {
+      const now = Date.now()
+      const session: SessionRecord = {
+        sessionKind: 'agent', runtimeKind: input.agentMode === 'structured' ? 'structured' : 'pty',
+        management: 'active',
+        runtimeState: input.status === 'exited' || input.status === 'dormant' ? input.status : 'starting',
+        sessionId: input.sessionId ?? `sess_${randomUUID()}`,
+        workspaceId: input.workspaceId,
+        cwd: input.cwd,
+        title: input.title?.trim() || (input.agentKind ? `${input.agentKind} agent` : 'Agent'),
+        agentMode: input.agentMode,
+        agentKind: input.agentKind,
+        status: input.status ?? 'running',
+        externalSessionId: input.externalSessionId ?? null,
+        resumable: input.resumable ?? false,
+        botId: input.botId ?? null,
+        createdBySessionId: input.createdBySessionId ?? null,
+        createdByBotId: input.createdByBotId ?? null,
+        cols: input.cols ?? DEFAULT_COLS,
+        rows: input.rows ?? DEFAULT_ROWS,
+        createdAtMs: now,
+        updatedAtMs: now
+      }
+
+      if (storage.getSession(session.sessionId)) throw new Error('Duplicate session identity')
+      return save(session, 'session.created')
+    },
+
+    async attachTerminal(
+      sessionId: SessionId,
+      cols?: number,
+      rows?: number
+    ): Promise<Result<TerminalSnapshot>> {
+      return lifecycle.withRuntimeUse(sessionId, async () => {
+        const initial = storage.getSession(sessionId)
+        if (!initial || !project(initial).capabilities?.includes('attach')) {
+          return err(createHarborError('CONFLICT', 'No live PTY to attach'))
+        }
+        const res = await ptyRuntime.attach(sessionId, cols, rows)
+        if (!res.ok) return res
+        const current = storage.getSession(sessionId)
+        if (!current || !project(current).capabilities?.includes('attach')) {
+          return err(createHarborError('CONFLICT', 'PTY ended during attachment'))
+        }
+        if (res.value.cols !== current.cols || res.value.rows !== current.rows) {
+          save({ ...current, cols: res.value.cols, rows: res.value.rows, updatedAtMs: Date.now() }, 'session.updated')
+        }
+        return res
+      })
+    },
+
+    detachTerminal(sessionId: SessionId): Result<void> {
+      const existing = storage.getSession(sessionId)
+      if (!existing) {
+        return err(createHarborError('NOT_FOUND', `Session not found: ${sessionId}`))
+      }
+      ptyRuntime.detach(sessionId)
+      return ok(undefined)
+    },
+
+    resizeTerminal(sessionId: SessionId, cols: number, rows: number): Result<void> {
+      const existing = storage.getSession(sessionId)
+      if (!existing) {
+        return err(createHarborError('NOT_FOUND', `Session not found: ${sessionId}`))
+      }
+      if (!Number.isInteger(cols) || cols <= 0 || !Number.isInteger(rows) || rows <= 0) {
+        return err(createHarborError('INVALID_ARGUMENT', 'cols and rows must be positive integers'))
+      }
+
+      if (!lifecycle.acceptsRuntimeInput(sessionId) || !project(existing).capabilities?.includes('attach')) {
+        return err(createHarborError('CONFLICT', 'No live PTY to resize'))
+      }
+      const res = ptyRuntime.resize(sessionId, cols, rows)
+      if (!res.ok) {
+        return res
+      }
+
+      const updated: SessionRecord = {
+        ...existing,
+        cols,
+        rows,
+        updatedAtMs: Date.now()
+      }
+      save(updated, 'session.updated')
+      return ok(undefined)
+    },
+
+    markStaleSessionsExited(): number {
+      const livePtyIds = new Set(ptyRuntime.listSessionIds())
+      let updatedCount = 0
+      const now = Date.now()
+      for (const session of storage.listSessions()) {
+        if (livePtyIds.has(session.sessionId) || session.management === 'archived' ||
+            session.runtimeState === 'stopped') continue
+        const { sessionId, workspaceId } = session
+        const seq = session.agentMode === 'none' ? 0 : storage.lastAgentSeq(sessionId)
+        // An exhausted history remains readable, but cannot record a resume or another event.
+        const exhausted = seq === Number.MAX_SAFE_INTEGER
+        const canHibernate = !exhausted && session.status !== 'exited' && canResume(session)
+        const targetStatus: AgentStatus = canHibernate ? 'dormant' : 'exited'
+
+        const updated = session.status !== targetStatus
+          ? { ...session, status: targetStatus, runtimeState: stateFor(targetStatus), updatedAtMs: now }
+          : undefined
+        let reconciliation: AgentEventEnvelope | undefined
+        if (seq && !exhausted) {
+          const event = storage.latestAgentEvent(sessionId)?.event
+          const matched = (event?.type === 'session.status' && event.status === targetStatus) ||
+            (!canHibernate && event?.type === 'agent.exited' && event.confirmed)
+          if (!matched) {
+            reconciliation = {
+              sessionId, workspaceId, timestampMs: now, seq: seq + 1,
+              event: {
+                type: 'session.status', status: targetStatus,
+                reason: canHibernate ? 'Session hibernated' : 'Session ended'
+              }
+            }
+          }
+        }
+        if (reconciliation) storage.commitAgentEvent(reconciliation, updated)
+        else if (updated) storage.upsertSession(updated)
+        if (updated) updatedCount++
+      }
+      return updatedCount
+    },
+
+    listSessions(workspaceId?: WorkspaceId): readonly SessionRecord[] {
+      const sessions = storage.listSessions().filter(s => !workspaceId || s.workspaceId === workspaceId)
+      if (!sessions.length) return []
+      const bots = storage.listBots?.()
+      const ownership = {
+        livePtys: new Set(ptyRuntime.listSessionIds()),
+        botIds: bots && new Set(bots.map(b => b.botId)),
+        mainIds: bots && new Set(bots.map(b => b.mainSessionId))
+      }
+      return sessions.map(s => project(s, ownership))
+    },
+
+    getSession(sessionId: SessionId): SessionRecord | undefined {
+      const s = storage.getSession(sessionId)
+      return s && project(s)
+    },
+
+    updateAgentState(sessionId, patch) {
+      const prepared = prepareAgentState(sessionId, patch)
+      return prepared.ok ? ok(save(prepared.value, 'session.updated')) : prepared
+    },
+
+    commitAgentEvent(envelope, patch) {
+      try {
+        const prepared = prepareAgentState(envelope.sessionId, patch)
+        if (!prepared.ok) return prepared
+        if (prepared.value.workspaceId !== envelope.workspaceId) {
+          return err(createHarborError('CONFLICT', 'Event outside its workspace'))
+        }
+        const session = project(prepared.value)
+        storage.commitAgentEvent(envelope, patch ? prepared.value : undefined)
+        return ok(session)
+      } catch {
+        return err(createHarborError('INTERNAL', 'Could not persist agent event'))
+      }
+    },
+
+    dispose(): void {
+      unsubscribeExit()
+    }
+  }
+}
