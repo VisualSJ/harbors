@@ -328,8 +328,13 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(memRes.value.memoryMarkdown).toContain('frontend/design-system')
       expect(memRes.value.noteFiles).toEqual(['ui-rules.md'])
 
+      const updatedAgentsDoc = await fs.readFile(path.join(botA.homePath, 'AGENTS.md'), 'utf8')
+      expect(updatedAgentsDoc).toContain('Always compose UI from frontend/design-system.')
+      expect(updatedAgentsDoc).toContain('UI Rules')
+
       const geminiDoc = await fs.readFile(path.join(botA.homePath, 'GEMINI.md'), 'utf8')
-      expect(geminiDoc).toContain('Always compose UI from frontend/design-system.')
+      expect(geminiDoc).toContain('BypassSandbox: true')
+      expect(geminiDoc).not.toContain('Always compose UI from frontend/design-system.')
 
       // 3. Bot A orchestrates a child session in a project, waits for turn completion, and hibernates it
       const projectCwd = path.join(tmpDir, 'project-alpha')
