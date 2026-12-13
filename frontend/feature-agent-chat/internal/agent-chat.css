@@ -1020,10 +1020,10 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  min-width: 76px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
   border: 1px solid transparent;
   font-family: inherit;
   font-size: var(--chat-text-xs);
@@ -1045,13 +1045,12 @@
 }
 
 .hb-chat__primary-btn--send {
-  background: var(--accent);
-  color: var(--text-on-accent);
-  box-shadow: var(--shadow-sm);
+  background: var(--text-primary);
+  color: var(--bg-panel);
 }
 
 .hb-chat__primary-btn--send:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--text-secondary);
 }
 
 .hb-chat__primary-btn--stop {
@@ -1238,9 +1237,7 @@
     padding: 0;
     border-radius: 999px;
   }
-  .hb-chat__primary-btn > span {
-    display: none;
-  }
+
 }
 
 @media (any-pointer: coarse) {
@@ -1259,22 +1256,18 @@
   }
 }
 
-/* Leave the transcript opaque. The composer samples only the last strip of
-   the scrollport, with equal end padding so the final reply is never covered. */
-.hb-chat__turn {
-  gap: 18px;
-}
+/* Keep message text on an opaque canvas. */
+.hb-chat__turn { gap: 16px; }
 .hb-chat__user-bubble {
-  padding: 12px 18px;
-  border: 0;
-  border-radius: 22px 22px 7px 22px;
-  background: var(--accent);
-  color: var(--text-on-accent);
-  box-shadow: var(--shadow-sm);
+  padding: 9px 14px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 .hb-chat__prose {
   position: relative;
-  padding-left: 48px;
+  padding-left: 34px;
   line-height: 1.72;
 }
 .hb-chat__author {
@@ -1283,15 +1276,12 @@
   top: 0;
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  color: var(--accent-fg);
-  background: var(--accent-soft);
-  box-shadow: var(--glass-edge);
+  width: 24px;
+  height: 24px;
+  color: var(--text-secondary);
 }
 .hb-chat__reply-meta {
-  padding-left: 48px;
+  padding-left: 34px;
 }
 .hb-chat__starter-pill {
   padding: 10px 15px;
@@ -1309,62 +1299,40 @@
   color: var(--accent-fg);
   background: var(--accent-soft);
 }
-.hb-chat__dock {
-  position: relative;
-  background: transparent;
-  pointer-events: none;
-}
-.hb-chat__dock-inner {
-  pointer-events: auto;
-}
-.hb-chat__composer-card {
-  background: var(--glass-sheen), var(--overlay-fill);
-  backdrop-filter: var(--overlay-filter);
-  -webkit-backdrop-filter: var(--overlay-filter);
-  box-shadow: var(--glass-edge), var(--chat-composer-shadow);
-  border: 1px solid var(--border-default);
-  border-radius: 26px;
-}
-.hb-chat__composer-card:focus-within {
-  border-color: var(--border-focus);
-  box-shadow: var(--glass-edge), var(--glass-lift), var(--focus-ring);
-  background-color: var(--chat-composer-surface);
-}
-.hb-chat__primary-btn,
-.hb-chat__mode-pill {
-  border-radius: var(--radius-pill);
-}
-.hb-chat__primary-btn--send:not(:disabled) {
-  box-shadow: var(--glass-edge);
-}
-.hb-chat__textarea::placeholder {
-  color: var(--text-primary);
-}
-.hb-chat__jump-btn {
-  background: var(--glass-fill);
-  box-shadow: var(--glass-shadow);
-}
-@media (min-width: 761px) and (min-height: 540px) {
-  .hb-chat__viewport:has(+ .hb-chat__dock .hb-chat__composer-card:only-child) {
-    --overlap: 84px;
-    margin-bottom: calc(-1 * var(--overlap));
-  }
-  .hb-chat__feed {
-    padding: 32px 24px calc(28px + var(--overlap, 0px));
-    scroll-padding-bottom: calc(16px + var(--overlap, 0px));
-  }
-  .hb-chat__jump-btn {
-    bottom: calc(12px + var(--overlap, 0px));
-  }
-  .hb-chat__dock {
-    padding: 6px 24px 22px;
-  }
+/* Let the toolbar wrap as a unit before it crowds the draft. */
+@container (min-width: 511px) and (min-height: 431px) {
+  .hb-chat__dock { padding: 4px 14px 14px; }
+  .hb-chat__feed { padding: 18px 18px 16px; }
   .hb-chat__composer-card {
-    padding: 16px 18px 12px;
+    flex-flow: row wrap;
+    align-items: center;
+    padding: 8px 10px 8px 14px;
+    border-radius: 14px;
+    background: var(--glass-fill);
+    backdrop-filter: var(--glass-filter);
+    -webkit-backdrop-filter: var(--glass-filter);
+    box-shadow: none;
   }
-  .hb-chat__primary-btn {
-    height: 34px;
-    padding-inline: 16px;
+  .hb-chat__composer-card:focus-within {
+    box-shadow: var(--focus-ring);
+  }
+  .hb-chat__textarea {
+    flex: 1 0 240px;
+    min-width: 0;
+  }
+  .hb-chat__composer-toolbar {
+    margin-left: auto;
+    max-width: 100%;
+    padding-top: 0;
+  }
+  .hb-chat__workspace-label { max-width: 10em; }
+  .hb-chat__config-bar .hb-radix-select__trigger--pill {
+    border-radius: 6px;
+    padding-inline: 6px;
+  }
+  .hb-chat__config-bar .hb-radix-select__trigger--pill:not(:hover, [data-state='open'], .hb-radix-select__trigger--warning, .hb-radix-select__trigger--accent) {
+    background: transparent;
+    border-color: transparent;
   }
 }
 @media (max-width: 760px) {

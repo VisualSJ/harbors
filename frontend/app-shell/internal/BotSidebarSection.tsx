@@ -2,6 +2,8 @@ import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   Badge,
   BotIcon,
+  Tooltip,
+  PlusIcon,
   Button,
   Disclosure,
   DropdownMenu,
@@ -57,9 +59,11 @@ export function BotSidebarSection({
           <span>{t('sidebar.bots')}</span>
           <span className="hb-sidebar__count hb-tabular">{bots.length}</span>
         </span>
-        <Button size="sm" variant="ghost" disabled={!canCreateBot} onClick={onAddBot}>
-          {t('sidebar.addBot')}
-        </Button>
+        <Tooltip content={t('sidebar.addBot')}>
+          <Button aria-label={t('sidebar.addBot')} size="sm" variant="ghost" disabled={!canCreateBot} onClick={onAddBot}>
+            <PlusIcon size={16} aria-hidden />
+          </Button>
+        </Tooltip>
       </div>
       <div className="hb-sidebar__list">
         {bots.length === 0 && !botArchives.length ? (
@@ -107,7 +111,7 @@ export function BotSidebarSection({
                 >
                   <div className="hb-sidebar__item-main">
                     <span className="hb-bot-avatar">
-                      <span aria-hidden="true">{Array.from(bot.name.trim())[0]?.toUpperCase()}</span>
+                      <BotIcon size={18} aria-hidden />
                       <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusTitle} />
                     </span>
                     <div className="hb-sidebar__item-text" title={bot.purpose}>

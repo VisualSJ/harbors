@@ -170,7 +170,7 @@ export const EN_MESSAGES = {
 
   // Sidebar
   'sidebar.bots': 'Bots',
-  'sidebar.addBot': '+ Bot',
+  'sidebar.addBot': 'Add bot',
   'sidebar.noBotsTitle': 'No bots yet',
   'sidebar.noBotsDesc': 'Create a Bot with long-term memory to orchestrate project sessions.',
   'sidebar.removeBotAria': 'Remove bot {name}',
@@ -183,7 +183,7 @@ export const EN_MESSAGES = {
   'sidebar.projectNewSession': 'New session in {name}',
   'sidebar.projectExpand': 'Show sessions in {name}',
   'sidebar.projectCollapse': 'Hide sessions in {name}',
-  'sidebar.addProject': '+ Project',
+  'sidebar.addProject': 'Add project',
   'sidebar.noProjectsTitle': 'No projects yet',
   'sidebar.noProjectsDesc': 'Open a folder or create a Git branch worktree.',
   'sidebar.mainBadge': 'main',
@@ -778,7 +778,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
 
   // Sidebar
   'sidebar.bots': 'Bots',
-  'sidebar.addBot': '+ Bot',
+  'sidebar.addBot': '添加 Bot',
   'sidebar.noBotsTitle': '暂无 Bot',
   'sidebar.noBotsDesc': '创建拥有长期记忆的 Bot，跨项目开关和调度会话。',
   'sidebar.removeBotAria': '移除 Bot {name}',
@@ -791,7 +791,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'sidebar.projectNewSession': '在 {name} 中新建会话',
   'sidebar.projectExpand': '展开 {name} 的会话',
   'sidebar.projectCollapse': '收起 {name} 的会话',
-  'sidebar.addProject': '+ 项目',
+  'sidebar.addProject': '添加项目',
   'sidebar.noProjectsTitle': '暂无项目',
   'sidebar.noProjectsDesc': '打开本地目录或创建 Git 分支工作树。',
   'sidebar.mainBadge': '主目录',

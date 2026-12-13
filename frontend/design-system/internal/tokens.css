@@ -93,7 +93,7 @@
   --ease-ui: cubic-bezier(0.2, 0, 0, 1);
 
   /* Orca-aligned Agent Chat layout & typography scale */
-  --chat-content-max-width: 760px;
+  --chat-content-max-width: 960px;
   --chat-text-sm: 15px;
   --chat-text-xs: 12px;
   --chat-text-2xs: 11px;

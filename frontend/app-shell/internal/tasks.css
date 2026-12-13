@@ -95,38 +95,27 @@
   gap: 10px;
 }
 .task-entry {
-  margin: 10px 12px 6px;
-  min-height: 48px;
-  padding: 6px 14px 6px 8px;
+  margin: 8px;
+  min-height: 36px;
+  padding: 6px 10px;
   flex: none;
   cursor: pointer;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   border: 0;
-  border-radius: 24px;
-  background:
-    var(--polish),
-    linear-gradient(110deg, color-mix(in srgb, var(--material-sky) 38%, transparent),
-      transparent 52%,color-mix(in srgb, var(--material-iris) 24%, transparent)),
-    var(--overlay-fill);
-  backdrop-filter: var(--overlay-filter);
-  -webkit-backdrop-filter: var(--overlay-filter);
-  box-shadow: var(--rim), var(--lift);
-  transition:
-    transform 200ms,
-    filter 200ms;
+  border-radius: 7px;
+  background: transparent;
 }
-.task-entry:hover {
-  filter: brightness(1.12);
-  transform: scale(1.015);
-}
-.task-entry:active {
-  transform: scale(0.98);
+.task-entry:hover { background: var(--bg-hover); }
+.task-entry:active { background: var(--bg-active); }
+.task-entry .task-emblem {
+  display: grid;
+  place-items: center;
+  width: 20px;
 }
 .task-entry > svg {
   margin-left: auto;
 }
-.task-emblem,
 .task-board h3 span {
   display: grid;
   place-items: center;

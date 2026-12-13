@@ -27,92 +27,90 @@ export interface AppTopbarProps {
   readonly onOpenConnection: () => void
 }
 
-export function AppTopbar({
-  collapsed,
-  pendingTotal,
-  remote,
-  conn,
-  onOpenLan,
-  onToggleSidebar,
-  onOpenConnection
-}: AppTopbarProps) {
+export function SidebarBrand({
+  collapsed, pendingTotal, onToggleSidebar
+}: Pick<AppTopbarProps, 'collapsed' | 'pendingTotal' | 'onToggleSidebar'>) {
+  const { t } = useI18n()
+  return (
+    <div className="hb-topbar__brand" data-sidebar-open={!collapsed}>
+      <span className="hb-topbar__identity">
+        <span className="hb-topbar__logo">
+          <HarborMark size={22} />
+        </span>
+        <span className="hb-topbar__name">Harbors</span>
+      </span>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="hb-topbar__sidebar-btn"
+        aria-expanded={!collapsed}
+        aria-controls="hb-sidebar"
+        aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
+        title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
+        onClick={onToggleSidebar}
+      >
+        <SidebarIcon size={18} aria-hidden />
+        {collapsed && pendingTotal > 0 && (
+          <span title={t('history.pendingCount', { count: pendingTotal })}>
+            <Badge variant="warning">{pendingTotal}</Badge>
+          </span>
+        )}
+      </Button>
+    </div>
+  )
+}
+
+export function ConnectionActions({
+  conn, remote, onOpenLan, onOpenConnection
+}: Pick<AppTopbarProps, 'conn' | 'remote' | 'onOpenLan' | 'onOpenConnection'>) {
   const { t } = useI18n()
   const connMeta = connectionTone(conn.state, t)
   const isConnected = conn.state === 'connected'
-
   return (
-    <header className="hb-topbar">
-      <div className="hb-topbar__brand" data-sidebar-open={!collapsed}>
-        <span className="hb-topbar__identity">
-          <span className="hb-topbar__logo">
-            <HarborMark size={22} />
+    <div className="hb-topbar__right">
+      {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
+        <LanManager onOpen={onOpenLan} />
+      )}
+      {remote ? (
+        <span
+          className="hb-topbar__status hb-topbar__icon-status"
+          role="status"
+          aria-label={connMeta.label}
+          title={connMeta.label}
+        >
+          <span className="hb-topbar__icon-wrap">
+            <ServerIcon size={15} aria-hidden />
+            <StatusDot
+              className="hb-topbar__icon-dot"
+              tone={connMeta.tone}
+              pulse={connMeta.pulse}
+              title={connMeta.label}
+            />
           </span>
-          <span className="hb-topbar__name">Harbors</span>
+          <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
         </span>
+      ) : (
         <Button
           size="sm"
-          variant="ghost"
-          className="hb-topbar__sidebar-btn"
-          aria-expanded={!collapsed}
-          aria-controls="hb-sidebar"
-          aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
-          title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
-          onClick={onToggleSidebar}
+          variant={isConnected ? 'ghost' : 'secondary'}
+          className={isConnected ? 'hb-topbar__icon-btn' : 'hb-topbar__conn-btn'}
+          aria-label={connMeta.label}
+          title={connMeta.label}
+          onClick={onOpenConnection}
         >
-          <SidebarIcon size={18} aria-hidden />
-          {collapsed && pendingTotal > 0 && (
-            <span title={t('history.pendingCount', { count: pendingTotal })}>
-              <Badge variant="warning">{pendingTotal}</Badge>
-            </span>
-          )}
-        </Button>
-      </div>
-
-      <div className="hb-topbar__right">
-        {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
-          <LanManager onOpen={onOpenLan} />
-        )}
-        {remote ? (
-          <span
-            className="hb-topbar__status hb-topbar__icon-status"
-            role="status"
-            aria-label={connMeta.label}
-            title={connMeta.label}
-          >
-            <span className="hb-topbar__icon-wrap">
-              <ServerIcon size={15} aria-hidden />
-              <StatusDot
-                className="hb-topbar__icon-dot"
-                tone={connMeta.tone}
-                pulse={connMeta.pulse}
-                title={connMeta.label}
-              />
-            </span>
-            <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
+          <span className="hb-topbar__icon-wrap">
+            <ServerIcon size={15} aria-hidden />
+            <StatusDot
+              className="hb-topbar__icon-dot"
+              tone={connMeta.tone}
+              pulse={connMeta.pulse}
+              title={connMeta.label}
+            />
           </span>
-        ) : (
-          <Button
-            size="sm"
-            variant={isConnected ? 'ghost' : 'secondary'}
-            className={isConnected ? 'hb-topbar__icon-btn' : 'hb-topbar__conn-btn'}
-            aria-label={connMeta.label}
-            title={connMeta.label}
-            onClick={onOpenConnection}
-          >
-            <span className="hb-topbar__icon-wrap">
-              <ServerIcon size={15} aria-hidden />
-              <StatusDot
-                className="hb-topbar__icon-dot"
-                tone={connMeta.tone}
-                pulse={connMeta.pulse}
-                title={connMeta.label}
-              />
-            </span>
-            <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
-          </Button>
-        )}
-      </div>
-    </header>
+          <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
+        </Button>
+      )}
+    </div>
   )
 }
 

@@ -1,50 +1,24 @@
 /* One optical treatment for floating controls. Default to solid surfaces. */
 :root,
 [data-theme] {
-  --glass-edge:
-    inset 0 1px 1px color-mix(in srgb, var(--material-glint) 36%, transparent),
-    inset 0 -1px 1px color-mix(in srgb, var(--material-glint) 10%, transparent);
-  --glass-lift: 0 5px 18px color-mix(in srgb, var(--material-depth) 10%, transparent);
-  --glass-sheen: linear-gradient(
-    150deg,
-    color-mix(in srgb, var(--material-glint) 13%, transparent),
-    transparent 38%,
-    transparent 78%,
-    color-mix(in srgb, var(--material-glint) 6%, transparent)
-  );
+  --glass-edge: inset 0 0 0 1px var(--border-subtle);
+  --glass-lift: var(--shadow-sm);
+  --glass-sheen: none;
   --glass-fill: var(--bg-elevated);
   --glass-filter: none;
   --overlay-fill: var(--bg-elevated);
   --overlay-filter: none;
   --glass-shadow: var(--glass-edge), var(--glass-lift);
-  --surface-halo:
-    radial-gradient(
-      ellipse 55% 82% at 0% -10%,
-      color-mix(in srgb, var(--material-sky) 64%, transparent),
-      transparent
-    ),
-    radial-gradient(
-      ellipse 55% 65% at 90% -22%,
-      color-mix(in srgb, var(--material-iris) 68%, transparent),
-      transparent
-    ),
-    radial-gradient(
-      ellipse 64% 55% at 0% 118%,
-      color-mix(in srgb, var(--material-iris) 46%, transparent),
-      transparent
-    );
-  --brand-glaze:
-    var(--glass-sheen),
-    linear-gradient(140deg, var(--material-sky), var(--accent) 62%, var(--material-iris));
+  --surface-halo: none;
   --window-radius: 24px;
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root,
   [data-theme] {
-    --glass-fill: color-mix(in srgb, var(--bg-elevated) 76%, transparent);
-    --glass-filter: blur(15px) saturate(150%);
-    --overlay-fill: color-mix(in srgb, var(--bg-panel) 42%, transparent);
-    --overlay-filter: blur(5px) saturate(190%);
+    --glass-fill: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+    --glass-filter: blur(18px);
+    --overlay-fill: color-mix(in srgb, var(--bg-panel) 92%, transparent);
+    --overlay-filter: blur(16px);
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {

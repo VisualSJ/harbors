@@ -2,7 +2,7 @@ import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { t } from '../../design-system/index.js'
+import { t, TooltipProvider } from '../../design-system/index.js'
 import { ProjectTree, projectMenu, projectSessionsByWorkspace } from '../internal/ProjectTree.js'
 
 const alpha: WorkspaceInfo = {
@@ -48,25 +48,26 @@ describe('project session tree', () => {
   })
 
   it('keeps empty projects on one line with metadata and creation still accessible', () => {
-    const html = renderToStaticMarkup(createElement(ProjectTree, {
+    const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
       workspaces: [alpha], sessions: [], selectedId: 'a', archiving: false,
       canCreateAgent: true, canCreateTerminal: true,
       onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn(),
       onArchive: vi.fn(), renderSession: () => null
-    }))
+    }) }))
     expect(html).toContain('title="Alpha · main · ')
+    expect(html).toContain('aria-label="Add project"')
     expect(html).toContain('New session in Alpha')
     expect(html).not.toContain('Hide sessions in Alpha')
     expect(html).not.toContain('No sessions yet')
   })
 
   it('renders the selected project expanded and independent controls on both rows', () => {
-    const html = renderToStaticMarkup(createElement(ProjectTree, {
+    const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
       workspaces: [alpha, beta], sessions: [shell, { ...shell, sessionId: 'shell-b', workspaceId: 'b' }],
       selectedId: 'a', archiving: false, canCreateAgent: true, canCreateTerminal: true,
       onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn(),
       onArchive: vi.fn(), renderSession: session => session.sessionId
-    }))
+    }) }))
     expect(html).toContain('Hide sessions in Alpha')
     expect(html).toContain('Show sessions in Beta')
     expect(html).toContain('New session in Alpha')

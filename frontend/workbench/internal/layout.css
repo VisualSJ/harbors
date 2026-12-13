@@ -224,7 +224,7 @@
 
 /* Tab frames keep the same measured drag targets as the dock layout. */
 .hb-dock-bar {
-  background: var(--surface-halo), var(--bg-subtle);
+  background: var(--bg-panel);
   border: 0;
   padding-inline: 6px;
 }
@@ -233,14 +233,14 @@
 }
 .hb-dock-tab {
   border: 0;
-  border-radius: var(--radius-pill);
+  border-radius: 6px;
   margin-block: 3px;
 }
 .hb-dock-tab[data-active='true'],
 .hb-dock-bar[data-focused='true'] .hb-dock-tab[data-active='true'] {
-  background: var(--glass-sheen), var(--glass-fill);
+  background: var(--bg-elevated);
   color: var(--text-primary);
-  box-shadow: var(--glass-edge), var(--shadow-sm);
+  box-shadow: none;
 }
 .hb-dock-tab [role='tab'] {
   font-size: 13px;

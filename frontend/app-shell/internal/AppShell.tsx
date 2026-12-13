@@ -41,7 +41,7 @@ import { ProjectTree } from './ProjectTree.js'
 import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
-import { AppTopbar, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
+import { SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
 import { TaskCenter } from './TaskCenter.js'
 import './app-shell.css'
@@ -573,19 +573,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   })
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
 
+  // Keep connection controls outside the inert sidebar during sign-in.
+  const inlineNavigation = !collapsed && Boolean(connectionKey)
+  const brand = (
+    <SidebarBrand collapsed={collapsed} pendingTotal={pendingTotal}
+      onToggleSidebar={() => setCollapsed(value => !value)} />
+  )
+  const connectionActions = (
+    <ConnectionActions remote={remote} conn={conn}
+      onOpenLan={() => openSettings({ section: 'lan' })}
+      onOpenConnection={() => openSettings({ section: 'connection' })} />
+  )
+
   return (
     <TooltipProvider>
       <div className="hb-shell">
-        <AppTopbar
-          collapsed={collapsed}
-          pendingTotal={pendingTotal}
-          remote={remote}
-          conn={conn}
-          onOpenLan={() => openSettings({ section: 'lan' })}
-          onToggleSidebar={() => setCollapsed((value) => !value)}
-          onOpenConnection={() => openSettings({ section: 'connection' })}
-        />
-
+        {!inlineNavigation && <header className="hb-topbar">{brand}{connectionActions}</header>}
         <ShellBanners
           remote={remote}
           conn={conn}
@@ -608,6 +611,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
             />
           )}
           <aside id="hb-sidebar" className="hb-sidebar" hidden={collapsed} inert={!connectionKey}>
+            {inlineNavigation && brand}
             {connectionKey && <TaskCenter key={connectionKey} bots={bots} projects={workspaces}
               openSession={(bot, id) => {
                 setActiveBot(bot)
@@ -664,11 +668,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
             />
 
             <div className="hb-sidebar__footer">
-              {tools.menu}
               <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
                 onClick={() => openSettings({section: 'appearance'})}>
                 <SettingsIcon size={16} aria-hidden /><span className="hb-settings-label">{t('settings.title')}</span>
               </Button>
+              {tools.menu}
+              {inlineNavigation && connectionActions}
             </div>
           </aside>
 

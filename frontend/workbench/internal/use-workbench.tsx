@@ -1,7 +1,7 @@
 import type { DiagnosticBuffer } from '@harbor/contracts'
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  Button, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
+  Button, Popover, LayersIcon, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
 import { LayoutSurface, type ExtraScopeTab } from './LayoutSurface.js'
@@ -68,44 +68,54 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     registrations.clear()
   }, [host, registrations])
 
+  const [viewsOpen, setViewsOpen] = useState(false)
   const menu = (
-    <nav className="hb-workspace-tools" aria-label={t('nav.workspaceViews')}>
-      {owners.flatMap(owner => owner.plugin.localOnly && !trustedLocal ? [] : owner.plugin.panels.map(def => {
-        const { menu } = def
-        const candidates = def.kind === 'workbench' ? [workbenchResource] :
-          resources.filter(r => r.workspaceId === workspaceId && r.kind === def.kind &&
-            (!context.tabScope || r.tabScope === context.tabScope))
-        const label = t(menu.label)
-        const open = (resource: Resource, beside = false) => host.execute(owner, def.commandId, resource, beside)
-        const target = candidates[0]
-        return def.kind === 'workspace' || def.kind === 'workbench' ? (
-          <Button key={menu.id} size="sm" disabled={!target || !storageKey}
-            onClick={e => target && open(target, e.shiftKey)} aria-label={label} title={label}>
-            {menu.icon}<span>{label}</span>
-          </Button>
-        ) : (
-          <DropdownMenu key={menu.id} trigger={
-            <Button size="sm" disabled={!storageKey} aria-label={label} title={label}>
+    <Popover open={viewsOpen} onOpenChange={setViewsOpen} side="top" trigger={
+      <Button variant="ghost" size="sm" aria-label={t('nav.workspaceViews')} title={t('nav.workspaceViews')}>
+        <LayersIcon size={16} aria-hidden />
+      </Button>
+    }>
+      <nav className="hb-workspace-tools" aria-label={t('nav.workspaceViews')}>
+        {owners.flatMap(owner => owner.plugin.localOnly && !trustedLocal ? [] : owner.plugin.panels.map(def => {
+          const { menu } = def
+          const candidates = def.kind === 'workbench' ? [workbenchResource] :
+            resources.filter(r => r.workspaceId === workspaceId && r.kind === def.kind &&
+              (!context.tabScope || r.tabScope === context.tabScope))
+          const label = t(menu.label)
+          const open = (resource: Resource, beside = false) => {
+            setViewsOpen(false)
+            host.execute(owner, def.commandId, resource, beside)
+          }
+          const target = candidates[0]
+          return def.kind === 'workspace' || def.kind === 'workbench' ? (
+            <Button key={menu.id} size="sm" disabled={!target || !storageKey}
+              onClick={e => target && open(target, e.shiftKey)} aria-label={label} title={label}>
               {menu.icon}<span>{label}</span>
             </Button>
-          } items={candidates.length ? candidates.map(r => ({
-            id: r.sessionId!, label: r.title, onSelect: () => open(r)
-          })) : [{ id: 'empty', label: t('layout.noSessions'), disabled: true, onSelect: () => {} }]} />
-        )
-      }))}
-      <DropdownMenu trigger={
-        <Button size="sm" variant="ghost" aria-label={t('layout.tools')} title={t('layout.tools')}>
-          <SlidersIcon size={15} aria-hidden />
-        </Button>
-      } items={[
-        { id: 'reset', label: t('layout.reset'), onSelect: host.reset, disabled: !layout.root || !storageKey },
-        ...plugins.filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly)).map((plugin, index) => ({
-          id: String(index),
-          label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
-          onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
-        }))
-      ]} />
-    </nav>
+          ) : (
+            <DropdownMenu key={menu.id} trigger={
+              <Button size="sm" disabled={!storageKey} aria-label={label} title={label}>
+                {menu.icon}<span>{label}</span>
+              </Button>
+            } items={candidates.length ? candidates.map(r => ({
+              id: r.sessionId!, label: r.title, onSelect: () => open(r)
+            })) : [{ id: 'empty', label: t('layout.noSessions'), disabled: true, onSelect: () => {} }]} />
+          )
+        }))}
+        <DropdownMenu trigger={
+          <Button size="sm" variant="ghost" aria-label={t('layout.tools')} title={t('layout.tools')}>
+            <SlidersIcon size={15} aria-hidden /><span>{t('layout.tools')}</span>
+          </Button>
+        } items={[
+          { id: 'reset', label: t('layout.reset'), onSelect: host.reset, disabled: !layout.root || !storageKey },
+          ...plugins.filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly)).map((plugin, index) => ({
+            id: String(index),
+            label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
+            onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
+          }))
+        ]} />
+      </nav>
+    </Popover>
   )
 
   const views = new Map(instances.map(item => {

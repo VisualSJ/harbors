@@ -24,6 +24,13 @@
 
 ---
 
+### 工作台布局与控件
+
+- 展开侧栏时，将品牌、折叠开关和连接状态放入侧栏，会话标签承担主区域导航。折叠或尚未取得连接时，在顶栏保留连接入口。
+- 侧栏与输入区使用轻磨砂材质，正文使用不透明底色。开启减少透明度或高对比度后使用实色。参考 [Apple HIG Materials](https://developer.apple.com/design/human-interface-guidelines/materials)。
+- 创建按钮以分组为上下文，使用加号、可访问名称与悬停或聚焦提示。低频工作区操作收进带文字的视图菜单。参考 [Material 3 Icon buttons](https://m3.material.io/components/icon-buttons/overview)。
+- 输入区优先单行，空间不足时工具栏整体换行。窄分屏将配置收进弹层，保留发送或停止操作。
+
 ## 2. 双主题视觉人格
 
 | 主题标识 | 中文名称 | 视觉意象与适用场景 | 核心配色策略 |

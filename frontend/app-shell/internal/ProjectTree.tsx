@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
   BotIcon,
+  Tooltip,
   Button,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -86,9 +87,11 @@ export function ProjectTree(props: ProjectTreeProps) {
           <span className="hb-sidebar__count hb-tabular">{props.workspaces.length}</span>
           {collapsed && pending > 0 && <Badge variant="warning">{t('history.pendingCount', { count: pending })}</Badge>}
         </button>
-        <Button size="sm" variant="ghost" onClick={() => { setCollapsed(false); props.onAdd() }}>
-          {t('sidebar.addProject')}
-        </Button>
+        <Tooltip content={t('sidebar.addProject')}>
+          <Button aria-label={t('sidebar.addProject')} size="sm" variant="ghost" onClick={() => { setCollapsed(false); props.onAdd() }}>
+            <PlusIcon size={16} aria-hidden />
+          </Button>
+        </Tooltip>
       </div>
       <div id={listId} className="hb-sidebar__list" hidden={collapsed}>
         {props.workspaces.length === 0 && (

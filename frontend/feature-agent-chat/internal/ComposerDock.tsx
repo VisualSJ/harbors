@@ -225,9 +225,19 @@ export function ComposerDock({
   useEffect(() => {
     const textarea = textareaRef.current
     if (!visible || !textarea) return
-    textarea.style.height = 'auto'
-    const nextHeight = Math.min(textarea.scrollHeight, 180)
-    textarea.style.height = `${Math.max(nextHeight, 24)}px`
+    const resize = () => {
+      textarea.style.height = 'auto'
+      textarea.style.height = `${Math.min(180, Math.max(textarea.scrollHeight, 24))}px`
+    }
+    resize()
+    let width = textarea.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (width === textarea.clientWidth) return
+      width = textarea.clientWidth
+      resize()
+    })
+    observer.observe(textarea)
+    return () => observer.disconnect()
   }, [draft, visible, modeKey])
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -357,24 +367,24 @@ export function ComposerDock({
             {canInterrupt && !canSend ? (
               <button
                 type="button"
+                title={t('chat.stop')}
                 aria-label={t('chat.stop')}
                 className="hb-chat__primary-btn hb-chat__primary-btn--stop"
                 disabled={busy}
                 onClick={onStop}
               >
                 <StopSquareIcon />
-                <span>{t('chat.stop')}</span>
               </button>
             ) : (
               <button
                 type="button"
+                title={t('chat.send')}
                 aria-label={t('chat.send')}
                 className="hb-chat__primary-btn hb-chat__primary-btn--send"
                 disabled={busy || !canSend || !draft.trim()}
                 onClick={() => onSubmit(draft)}
               >
                 <ArrowUpIcon />
-                <span>{t('chat.send')}</span>
               </button>
             )}
           </div>
