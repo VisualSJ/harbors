@@ -1,0 +1,462 @@
+import { randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { isIPv4, type AddressInfo } from 'node:net'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  createHarborError,
+  decodeJsonPayload,
+  err,
+  FRAME_KIND,
+  FrameDecoder,
+  HelloParamsSchema,
+  MAX_FRAME_PAYLOAD_BYTES,
+  ok,
+  PROTOCOL_VERSION,
+  RPC_METHOD,
+  RpcRequestSchema,
+  type Result,
+  type RpcResponse,
+  type WireFrame
+} from '@harbor/contracts'
+import { WebSocket, WebSocketServer, type RawData } from 'ws'
+import { verifyBearerToken } from '../../auth/index.js'
+import {
+  createTransportRouter, frameSender, writeRpcResponse,
+  type RpcDeliveryObserver, type TransportConnection, type TransportHandler
+} from '../../transport-common/index.js'
+
+export type WsClientKind = TransportConnection['clientKind']
+export type WsTransportConnection = TransportConnection
+export type WsTransportHandler = TransportHandler
+
+export interface WsTransportOptions {
+  readonly host?: string
+  readonly port?: number
+  readonly token: string
+  readonly handler: WsTransportHandler
+  readonly getServerInfo?: () => Readonly<Record<string, unknown>>
+  readonly authTimeoutMs?: number
+}
+
+export interface WsTransportServer {
+  readonly host: string
+  readonly port: number
+  readonly wsUrl: string
+  close(): Promise<void>
+}
+
+function rawDataToUint8Array(raw: RawData): Uint8Array {
+  if (Buffer.isBuffer(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+  }
+  if (raw instanceof ArrayBuffer) {
+    return new Uint8Array(raw)
+  }
+  if (Array.isArray(raw)) {
+    const joined = Buffer.concat(raw)
+    return new Uint8Array(joined.buffer, joined.byteOffset, joined.byteLength)
+  }
+  return new Uint8Array(0)
+}
+
+function sendWsRpcResponse(
+  ws: WebSocket, response: RpcResponse, closeCode?: number, closeReason?: string,
+  observer?: RpcDeliveryObserver, active = () => ws.readyState === WebSocket.OPEN
+): void {
+  writeRpcResponse(response, {
+    active,
+    write(bytes, done) {
+      ws.send(bytes, error => {
+        done(error)
+        if (!error && closeCode !== undefined && ws.readyState === WebSocket.OPEN) ws.close(closeCode, closeReason)
+      })
+    },
+    abort: () => ws.terminate()
+  }, observer)
+}
+
+export const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024
+
+export const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml'
+}
+
+function normalizeLocalImagePath(rawPath: string): string | null {
+  const trimmed = rawPath.trim()
+  if (trimmed.length === 0) return null
+  let resolved = trimmed
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      resolved = fileURLToPath(trimmed)
+    } catch {
+      return null
+    }
+  }
+  if (!path.isAbsolute(resolved)) {
+    return null
+  }
+  return path.normalize(resolved)
+}
+
+async function handleLocalMediaHttpRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  expectedToken: string
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Method Not Allowed')
+    return
+  }
+
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Invalid URL')
+    return
+  }
+
+  if (parsedUrl.pathname !== '/api/local-image') {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Not Found')
+    return
+  }
+
+  const authHeader = req.headers.authorization
+  const headerToken =
+    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : ''
+  const queryToken = parsedUrl.searchParams.get('token') ?? ''
+  const providedToken = headerToken || queryToken
+  if (!verifyBearerToken(providedToken, expectedToken)) {
+    res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Unauthorized')
+    return
+  }
+
+  const rawPath = parsedUrl.searchParams.get('path') ?? ''
+  const filePath = normalizeLocalImagePath(rawPath)
+  if (!filePath) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Absolute image path is required')
+    return
+  }
+
+  const ext = path.extname(filePath).toLowerCase()
+  const mime = IMAGE_MIME_BY_EXT[ext]
+  if (!mime) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Only image files may be previewed')
+    return
+  }
+
+  let fileStat: Awaited<ReturnType<typeof stat>>
+  try {
+    fileStat = await stat(filePath)
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Image not found')
+    return
+  }
+
+  if (!fileStat.isFile()) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Not a regular file')
+    return
+  }
+
+  if (fileStat.size > MAX_LOCAL_IMAGE_BYTES) {
+    res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('Image exceeds 25 MiB preview limit')
+    return
+  }
+
+  const headers: Record<string, string | number> = {
+    'Content-Type': mime,
+    'Content-Length': fileStat.size,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, max-age=30'
+  }
+  if (ext === '.svg') {
+    headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+  }
+
+  res.writeHead(200, headers)
+  if (req.method === 'HEAD') {
+    res.end()
+    return
+  }
+
+  const stream = createReadStream(filePath)
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+    }
+    res.end()
+  })
+  stream.pipe(res)
+}
+
+function loopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || host === '[::1]' || (isIPv4(host) && host.startsWith('127.'))
+}
+
+// The legacy bearer transport must stay on the computer. Native CLI clients have no Origin.
+function localRequest(req: IncomingMessage): boolean {
+  try {
+    const host = new URL('http://' + req.headers.host)
+    if (host.host !== req.headers.host || !loopback(host.hostname)) return false
+    if (req.headers.origin === undefined) return true
+    const origin = new URL(req.headers.origin)
+    return origin.origin === req.headers.origin && ['http:', 'https:'].includes(origin.protocol) &&
+      loopback(origin.hostname)
+  } catch {
+    return false
+  }
+}
+
+export async function startWsTransport(
+  options: WsTransportOptions
+): Promise<Result<WsTransportServer>> {
+  const host = options.host === 'localhost' ? '127.0.0.1' : options.host ?? '127.0.0.1'
+  if (!loopback(host)) return err(createHarborError('INVALID_ARGUMENT', 'Local WS requires a loopback address'))
+  const port = options.port ?? 0
+
+  const httpServer = createServer((req, res) => {
+    if (!localRequest(req)) return void res.writeHead(403).end()
+    void handleLocalMediaHttpRequest(req, res, options.token)
+  })
+  const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {
+    const onError = (cause: Error): void => {
+      httpServer.removeListener('listening', onListening)
+      resolveListen(
+        err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Failed to start WebSocket transport on ${host}:${port}: ${cause.message}`
+          )
+        )
+      )
+    }
+
+    const onListening = (): void => {
+      httpServer.removeListener('error', onError)
+      const addr = httpServer.address()
+      if (!addr || typeof addr === 'string') {
+        resolveListen(
+          err(createHarborError('INTERNAL', 'WebSocket server did not return a TCP address'))
+        )
+        return
+      }
+      resolveListen(ok(addr))
+    }
+
+    httpServer.once('error', onError)
+    httpServer.once('listening', onListening)
+    httpServer.listen(port, host)
+  })
+
+  if (!listenRes.ok) {
+    await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()))
+    return listenRes
+  }
+
+  // ws forwards HTTP 'error' events. Bind first so a busy port is returned
+  // through listenRes instead of becoming an unhandled WebSocketServer error.
+  const wss = new WebSocketServer({
+    server: httpServer, maxPayload: MAX_FRAME_PAYLOAD_BYTES + 5,
+    verifyClient: ({ req }: { req: IncomingMessage }) => localRequest(req)
+  })
+
+  const boundAddr = listenRes.value
+  const actualHost = host
+  const actualPort = boundAddr.port
+  const formattedHost = actualHost.includes(':') ? `[${actualHost}]` : actualHost
+  const wsUrl = `ws://${formattedHost}:${actualPort}/ws`
+
+  wss.on('connection', ws => bindWsConnection(ws, options))
+
+  return ok({
+    host: actualHost,
+    port: actualPort,
+    wsUrl,
+    async close(): Promise<void> {
+      for (const client of wss.clients) {
+        client.terminate()
+      }
+      await new Promise<void>((resolveClose) => {
+        wss.close(() => resolveClose())
+      })
+      await new Promise<void>((resolveClose) => {
+        httpServer.close(() => resolveClose())
+      })
+    }
+  })
+}
+
+// Both listeners share framing, authentication sequencing and dispatcher cleanup.
+// Device identity comes only from the HTTPS upgrade and can expire mid-connection.
+export function bindWsConnection(
+  ws: WebSocket,
+  options: WsTransportOptions,
+  device?: { readonly id: string; authorized(): boolean }
+): void {
+  const { token } = options
+  const authTimeoutMs = options.authTimeoutMs ?? 10_000
+
+  function active() {
+    if (ws.readyState !== WebSocket.OPEN) return false
+    if (device && !device.authorized()) return false
+    if (ws.bufferedAmount > MAX_FRAME_PAYLOAD_BYTES) {
+      ws.terminate()
+      return false
+    }
+    return true
+  }
+
+  const decoder = new FrameDecoder()
+  let router: ReturnType<typeof createTransportRouter> | undefined
+
+  const authTimer = setTimeout(() => {
+    if (!router && ws.readyState === WebSocket.OPEN) {
+      ws.close(4001, 'authentication timeout')
+    }
+  }, authTimeoutMs)
+  authTimer.unref?.()
+
+  const cleanupConnection = (): void => {
+    clearTimeout(authTimer)
+    router?.onDisconnect()
+  }
+
+  const handleFrame = (frame: WireFrame): void => {
+    if (!router) {
+      if (frame.kind !== FRAME_KIND.CTRL_RPC_REQ) {
+        ws.close(4001, 'authentication required')
+        return
+      }
+
+      const jsonRes = decodeJsonPayload<unknown>(frame.payload)
+      if (!jsonRes.ok) {
+        ws.close(4002, 'invalid json')
+        return
+      }
+
+      const parsedReq = RpcRequestSchema.safeParse(jsonRes.value)
+      if (!parsedReq.success) {
+        ws.close(4002, 'invalid rpc request')
+        return
+      }
+
+      const req = parsedReq.data
+      if (req.method !== RPC_METHOD.HELLO) {
+        sendWsRpcResponse(
+          ws,
+          {
+            id: req.id,
+            error: createHarborError('UNAUTHORIZED', 'Must authenticate with hello first')
+          },
+          4001,
+          'hello required'
+        )
+        return
+      }
+
+      const parsedHello = HelloParamsSchema.safeParse(req.params)
+      if (!parsedHello.success) {
+        sendWsRpcResponse(
+          ws,
+          {
+            id: req.id,
+            error: createHarborError('INVALID_ARGUMENT', 'Invalid hello parameters')
+          },
+          4002,
+          'invalid hello'
+        )
+        return
+      }
+
+      if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+        sendWsRpcResponse(
+          ws,
+          {
+            id: req.id,
+            error: createHarborError(
+              'INVALID_ARGUMENT',
+              `Unsupported protocolVersion ${parsedHello.data.protocolVersion}; expected ${PROTOCOL_VERSION}`
+            )
+          },
+          4002,
+          'unsupported protocol'
+        )
+        return
+      }
+
+      if (!verifyBearerToken(token, parsedHello.data.token)) {
+        sendWsRpcResponse(
+          ws,
+          {
+            id: req.id,
+            error: createHarborError('UNAUTHORIZED', 'Invalid bearer token')
+          },
+          4001,
+          'unauthorized'
+        )
+        return
+      }
+
+      clearTimeout(authTimer)
+
+      const conn: WsTransportConnection = {
+        id: `ws_${randomUUID()}`,
+        transport: 'ws',
+        clientKind: device ? 'remote' : parsedHello.data.clientKind,
+        deviceId: device?.id,
+        capabilities: parsedHello.data.capabilities,
+        ...frameSender(active, bytes => ws.send(bytes)),
+        close(reason?: string): void {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close(1000, reason ?? 'closing')
+          }
+        }
+      }
+
+      router = createTransportRouter(conn, options, (response, observer) =>
+        sendWsRpcResponse(ws, response, undefined, undefined, observer, active))
+      router.onConnect(req.id)
+      return
+    }
+
+    router.onFrame(frame)
+  }
+
+  ws.on('message', (data: RawData) => {
+    const bytes = rawDataToUint8Array(data)
+    const decoded = decoder.push(bytes)
+    if (!decoded.ok) {
+      ws.close(1002, 'invalid frame')
+      return
+    }
+    for (const frame of decoded.value) {
+      if (!active()) break
+      handleFrame(frame)
+    }
+  })
+
+  ws.on('error', cleanupConnection)
+  ws.on('close', cleanupConnection)
+}

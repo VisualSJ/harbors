@@ -1,0 +1,394 @@
+import { createLanService } from './lan.js'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  createAgentRegistry,
+  loadAgentPluginsIntoRegistry
+} from '@harbor/agent-adapters'
+import { PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
+import {
+  builtInSessionTypes,
+  createAgentSupervisor,
+  createBotService,
+  createEventBus,
+  createSessionService,
+  createSqliteStorage,
+  createWorkspaceService,
+  RuntimeDiagnostics,
+  recoverWorkspaceRemovals
+} from '@harbor/core'
+import { createPtyRuntime } from '@harbor/pty'
+import { ensurePrivateDir, loadOrCreateToken } from '../../auth/index.js'
+import { createRpcDispatcher } from '../../rpc-dispatcher/index.js'
+import { startUnixTransport, type UnixTransportServer } from '../../transport-unix/index.js'
+import { startWsTransport, type WsTransportServer } from '../../transport-ws/index.js'
+
+export interface StartHarborDaemonOptions {
+  readonly harborHome?: string
+  readonly wsHost?: string
+  readonly wsPort?: number
+  /** Isolated integration tests may restrict the secondary listener to loopback. */
+  readonly lanLoopbackOnly?: boolean
+  readonly frontendDistDir?: string
+}
+
+export interface HarborRuntimePaths {
+  readonly harborHome: string
+  readonly runDir: string
+  readonly dataDir: string
+  readonly logsDir: string
+  readonly removalsDir: string
+  readonly configDir: string
+  readonly agentsConfigDir: string
+  readonly worktreesDir: string
+  readonly botsDir: string
+  readonly binDir: string
+  readonly socketPath: string
+  readonly pidPath: string
+  readonly tokenPath: string
+  readonly dbPath: string
+}
+
+export interface HarborDaemonHandle {
+  readonly metadata: DaemonPidMetadata
+  readonly token: string
+  readonly paths: HarborRuntimePaths
+  shutdown(): Promise<void>
+}
+
+function resolveHarborHome(override?: string): string {
+  const raw = override?.trim() || process.env.HARBOR_HOME?.trim()
+  if (raw && raw.length > 0) {
+    return resolve(raw)
+  }
+  return join(homedir(), '.harbor')
+}
+
+function resolveRuntimePaths(harborHome: string): HarborRuntimePaths {
+  const root = resolve(harborHome)
+  const runDir = join(root, 'run')
+  const dataDir = join(root, 'data')
+  const logsDir = join(dataDir, 'logs')
+  const removalsDir = join(dataDir, 'removals')
+  const configDir = join(root, 'config')
+  const agentsConfigDir = join(configDir, 'agents')
+  const worktreesDir = join(root, 'worktrees')
+  const botsDir = join(root, 'bots')
+  const binDir = join(root, 'bin')
+
+  return {
+    harborHome: root,
+    runDir,
+    dataDir,
+    logsDir,
+    removalsDir,
+    configDir,
+    agentsConfigDir,
+    worktreesDir,
+    botsDir,
+    binDir,
+    socketPath: join(runDir, 'daemon.sock'),
+    pidPath: join(runDir, 'daemon.pid'),
+    tokenPath: join(runDir, 'daemon.token'),
+    dbPath: join(dataDir, 'state.db')
+  }
+}
+
+function resolveWsPort(override?: number): number {
+  if (override !== undefined) {
+    return override
+  }
+  const envRaw = process.env.HARBOR_WS_PORT?.trim()
+  if (envRaw && envRaw.length > 0) {
+    const parsed = Number.parseInt(envRaw, 10)
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
+      return parsed
+    }
+  }
+  return 0
+}
+
+async function writePidMetadataAtomic(
+  runDir: string,
+  pidPath: string,
+  metadata: DaemonPidMetadata
+): Promise<void> {
+  const tempPath = join(runDir, `.pid-${randomBytes(6).toString('hex')}`)
+  const content = `${JSON.stringify(metadata, null, 2)}\n`
+  try {
+    await writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 })
+    if (process.platform !== 'win32') {
+      await chmod(tempPath, 0o600)
+    }
+    await rename(tempPath, pidPath)
+  } catch (cause) {
+    await unlink(tempPath).catch(() => {})
+    throw cause
+  }
+}
+
+async function removeOwnPidFile(pidPath: string, bootId: string): Promise<void> {
+  try {
+    const raw = await readFile(pidPath, 'utf8')
+    const parsed = JSON.parse(raw) as Partial<DaemonPidMetadata>
+    if (parsed.bootId === bootId) {
+      await unlink(pidPath).catch(() => {})
+    }
+  } catch {
+    // Ignore if already removed or replaced
+  }
+}
+
+async function installHarborCliShim(binDir: string): Promise<void> {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const candidates = [
+    process.env.HARBOR_CLI_ENTRY?.trim(),
+    resolve(here, '../../../cli/dist/index.js'),
+    resolve(here, '../../../../cli/dist/index.js')
+  ].filter((item): item is string => Boolean(item && item.length > 0))
+
+  const cliEntry = candidates.find((candidate) => existsSync(candidate))
+  if (!cliEntry) {
+    return
+  }
+
+  const shimPath = join(binDir, 'harbor')
+  const escapedNode = process.execPath.replace(/"/g, '\\"')
+  const escapedEntry = cliEntry.replace(/"/g, '\\"')
+  const content = `#!/bin/sh\nexec "${escapedNode}" "${escapedEntry}" "$@"\n`
+  await writeFile(shimPath, content, { encoding: 'utf8', mode: 0o755 })
+  if (process.platform !== 'win32') {
+    await chmod(shimPath, 0o755)
+  }
+}
+
+export async function startHarborDaemon(
+  options: StartHarborDaemonOptions = {}
+): Promise<HarborDaemonHandle> {
+  const harborHome = resolveHarborHome(options.harborHome)
+  const paths = resolveRuntimePaths(harborHome)
+
+  const dirsToPrepare = [
+    paths.harborHome,
+    paths.runDir,
+    paths.dataDir,
+    paths.logsDir,
+    paths.removalsDir,
+    paths.configDir,
+    paths.agentsConfigDir,
+    paths.worktreesDir,
+    paths.botsDir,
+    paths.binDir
+  ]
+  for (const dir of dirsToPrepare) {
+    const dirRes = await ensurePrivateDir(dir)
+    if (!dirRes.ok) {
+      throw new Error(`Failed to prepare directory ${dir}: ${dirRes.error.message}`)
+    }
+  }
+
+  await installHarborCliShim(paths.binDir).catch(() => {})
+
+  const tokenRes = await loadOrCreateToken(paths.tokenPath)
+  if (!tokenRes.ok) {
+    throw new Error(`Failed to prepare daemon token: ${tokenRes.error.message}`)
+  }
+  const token = tokenRes.value
+
+  const storage = createSqliteStorage(paths.dbPath)
+  try {
+    await recoverWorkspaceRemovals({ storage, removalsDir: paths.removalsDir })
+  } catch (error) {
+    storage.close()
+    throw error
+  }
+  const diagnostics = new RuntimeDiagnostics()
+  const eventBus = createEventBus({ diagnostics })
+  const ptyRuntime = createPtyRuntime()
+  const agentRegistry = createAgentRegistry()
+  const pluginLoadResult = await loadAgentPluginsIntoRegistry(
+    agentRegistry,
+    paths.agentsConfigDir
+  )
+  for (const pluginErr of pluginLoadResult.errors) {
+    process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
+  }
+  const sessionService = createSessionService({
+    types: builtInSessionTypes,
+    storage,
+    eventBus,
+    ptyRuntime
+  })
+  const agentSupervisor = createAgentSupervisor({
+    diagnostics,
+    storage,
+    eventBus,
+    sessionService,
+    ptyRuntime,
+    agentRegistry,
+    harborHome: paths.harborHome,
+    harborBinDir: paths.binDir
+  })
+  sessionService.registerRuntime({
+    kind: 'structured',
+    hasPending: agentSupervisor.hasPendingCreations,
+    isLive: agentSupervisor.hasLiveSession,
+    supportsResume: agentSupervisor.supportsResume,
+    supportsInterrupt: agentSupervisor.supportsInterrupt,
+    supportsConfigure: agentSupervisor.supportsConfigure,
+    hibernate: id => agentSupervisor.hibernate(id),
+    stop: id => agentSupervisor.stop(id)
+  })
+  sessionService.markStaleSessionsExited()
+  const workspaceService = createWorkspaceService({
+    diagnostics,
+    storage,
+    eventBus,
+    worktreesRoot: paths.worktreesDir,
+    removalsDir: paths.removalsDir,
+    async closeSession(id) {
+      const stopped = await sessionService.stopSession(id)
+      return stopped.ok ? { ok: true, value: undefined } : stopped
+    }
+  })
+  const botService = createBotService({
+    storage,
+    eventBus,
+    sessionService,
+    agentSupervisor,
+    botsRootDir: paths.botsDir
+  })
+
+  const bootId = randomUUID()
+  const startedAtMs = Date.now()
+
+  let metadata: DaemonPidMetadata = {
+    pid: process.pid,
+    bootId,
+    protocolVersion: PROTOCOL_VERSION,
+    socketPath: paths.socketPath,
+    wsUrl: '',
+    startedAtMs
+  }
+
+  let wsServer: WsTransportServer | null = null
+  let unixServer: UnixTransportServer | null = null
+  let shutdownPromise: Promise<void> | null = null
+
+  let lan: ReturnType<typeof createLanService>
+  const dispatcher = createRpcDispatcher({
+    diagnostics,
+    onLanRequest: (method, params) => lan.request(method, params),
+    ptyRuntime,
+    workspaceService,
+    sessionService,
+    agentSupervisor,
+    botService,
+    eventBus,
+    getMetadata: () => metadata,
+    onShutdown: () => shutdown()
+  })
+
+  lan = createLanService({
+    dataDir: paths.dataDir, bootId, handler: dispatcher.handler,
+    workspaceRoots: () => workspaceService.list().map(ws => ws.path),
+    changed: () => eventBus.publish({ kind: 'lan', payload: { type: 'lan.changed' } }),
+    loopbackOnly: options.lanLoopbackOnly, distDir: options.frontendDistDir
+  })
+
+  const shutdown = (): Promise<void> => {
+    if (shutdownPromise) {
+      return shutdownPromise
+    }
+
+    shutdownPromise = (async () => {
+      const activeWs = wsServer
+      const activeUnix = unixServer
+      wsServer = null
+      unixServer = null
+
+      await Promise.allSettled([
+        lan.close(),
+        activeWs ? activeWs.close() : Promise.resolve(),
+        activeUnix ? activeUnix.close() : Promise.resolve()
+      ])
+
+      dispatcher.dispose()
+      await agentSupervisor.dispose().catch(() => {})
+      sessionService.dispose()
+      await ptyRuntime.dispose().catch(() => {})
+      diagnostics.dispose()
+      storage.close()
+      await removeOwnPidFile(paths.pidPath, bootId)
+    })()
+
+    return shutdownPromise
+  }
+
+  const getServerInfo = (): Readonly<Record<string, unknown>> => ({
+    canManageLan: true,
+    pid: metadata.pid,
+    bootId: metadata.bootId,
+    wsUrl: metadata.wsUrl,
+    socketPath: metadata.socketPath,
+    startedAtMs: metadata.startedAtMs
+  })
+
+  try {
+    const wsHost = options.wsHost ?? process.env.HARBOR_WS_HOST?.trim() ?? '127.0.0.1'
+    const wsPort = resolveWsPort(options.wsPort)
+
+    const wsRes = await startWsTransport({
+      host: wsHost,
+      port: wsPort,
+      token,
+      handler: dispatcher.handler,
+      getServerInfo
+    })
+    if (!wsRes.ok) {
+      throw new Error(`Failed to start WebSocket transport: ${wsRes.error.message}`)
+    }
+    wsServer = wsRes.value
+
+    metadata = {
+      pid: process.pid,
+      bootId,
+      protocolVersion: PROTOCOL_VERSION,
+      socketPath: paths.socketPath,
+      wsUrl: wsServer.wsUrl,
+      startedAtMs
+    }
+
+    const unixRes = await startUnixTransport({
+      socketPath: paths.socketPath,
+      token,
+      handler: dispatcher.handler,
+      getServerInfo
+    })
+    if (!unixRes.ok) {
+      throw new Error(`Failed to start Unix transport: ${unixRes.error.message}`)
+    }
+    unixServer = unixRes.value
+
+    metadata = {
+      ...metadata,
+      socketPath: unixServer.socketPath
+    }
+
+    await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)
+  } catch (cause) {
+    await shutdown().catch(() => {})
+    throw cause
+  }
+
+  return {
+    metadata,
+    token,
+    paths,
+    shutdown
+  }
+}

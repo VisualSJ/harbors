@@ -1,0 +1,128 @@
+import { networkInterfaces } from 'node:os'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { RPC_METHOD, createHarborError, err, ok, type LanStatus, type Result } from '@harbor/contracts'
+import { createDeviceRegistry, prepareLanCertificate } from '../../auth/index.js'
+import { startLanGateway, type LanGateway, type WsTransportHandler } from '../../transport-ws/index.js'
+
+interface Options {
+  readonly dataDir: string
+  readonly bootId: string
+  readonly handler: WsTransportHandler
+  readonly workspaceRoots: () => readonly string[]
+  readonly changed: () => void
+  readonly loopbackOnly?: boolean
+  readonly distDir?: string
+}
+
+function privateHosts() {
+  return [...new Set(Object.values(networkInterfaces()).flatMap(list => list ?? [])
+    .filter(i => i.family === 'IPv4' && !i.internal && /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(i.address))
+    .map(i => i.address))]
+}
+
+function productionApp() {
+  const candidates = ['../../../../frontend/dist/', '../../../frontend/dist/']
+    .map(p => fileURLToPath(new URL(p, import.meta.url)))
+  const dist = candidates.find(p => existsSync(join(p, 'index.html')))
+  if (!dist) throw new Error('Missing frontend/dist. Run pnpm build:frontend first.')
+  return dist
+}
+
+export function createLanService(options: Options) {
+  const hosts = () => options.loopbackOnly ? ['127.0.0.1'] : privateHosts()
+  let active: { gateway: LanGateway; fingerprint: string; certificatePath?: string } | undefined
+  let stopped = false
+  let registry: ReturnType<typeof createDeviceRegistry> | undefined
+  let timer: ReturnType<typeof setInterval> | undefined
+  function devices() {
+    if (!registry) {
+      registry = createDeviceRegistry(join(options.dataDir, 'devices.db'), options.changed,
+        id => active?.gateway.disconnect(id))
+    }
+    return registry
+  }
+  function status(): LanStatus {
+    return {
+      enabled: !!active, hosts: hosts(), url: active?.gateway.url,
+      fingerprint: active?.fingerprint, certificatePath: active?.certificatePath,
+      devices: devices().list(), pending: devices().pending()
+    }
+  }
+  async function disable() {
+    const old = active
+    active = undefined
+    clearInterval(timer)
+    registry?.cancelAll()
+    await old?.gateway.close()
+    registry?.cancelAll()
+    if (old && !stopped) options.changed()
+  }
+
+  async function manage(method: string, params: Record<string, unknown>): Promise<Result<LanStatus>> {
+    if (stopped) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
+    try {
+      switch (method) {
+        case RPC_METHOD.LAN_ENABLE: {
+          const host = params.host
+          if (typeof host !== 'string' || !hosts().includes(host)) {
+            return err(createHarborError('INVALID_ARGUMENT', 'Select a current private network address'))
+          }
+          if (active) return err(createHarborError('CONFLICT', 'Disable the current listener before changing address'))
+          const distDir = options.distDir ?? productionApp()
+          const { cert, key, fingerprint, certificatePath } = await prepareLanCertificate(
+            join(options.dataDir, 'lan-certificates'), host)
+          if (stopped) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
+          const gateway = await startLanGateway({
+            host, port: 0, cert, key, distDir, bootId: options.bootId,
+            handler: options.handler, workspaceRoots: options.workspaceRoots, devices: devices()
+          })
+          active = { gateway, fingerprint, certificatePath }
+          timer = setInterval(() => {
+            // A storage error must not crash the local daemon or keep remote access open.
+            try { registry?.sweep() } catch { void disable() }
+          }, 1000)
+          timer.unref()
+          options.changed()
+          break
+        }
+        case RPC_METHOD.LAN_DISABLE:
+          await disable()
+          break
+        case RPC_METHOD.LAN_DECIDE:
+          if (!active || typeof params.requestId !== 'string' || typeof params.allow !== 'boolean' ||
+              !devices().decide(params.requestId, params.allow)) {
+            return err(createHarborError('CONFLICT', 'Pairing request is no longer pending'))
+          }
+          break
+        case RPC_METHOD.LAN_REVOKE:
+          if (typeof params.deviceId !== 'string' || !devices().revoke(params.deviceId)) {
+            return err(createHarborError('NOT_FOUND', 'Unknown device'))
+          }
+          break
+        case RPC_METHOD.LAN_STATUS: break
+        default: return err(createHarborError('NOT_FOUND', 'Unknown LAN operation'))
+      }
+      return ok(status())
+    } catch (cause) {
+      return err(createHarborError('UNAVAILABLE', cause instanceof Error ? cause.message : 'LAN access unavailable'))
+    }
+  }
+
+  // Order local requests even if certificate generation and listener close overlap.
+  let queue = Promise.resolve()
+  return {
+    request(method: string, params: Record<string, unknown>) {
+      const result = queue.then(() => manage(method, params))
+      queue = result.then(() => undefined, () => undefined)
+      return result
+    },
+    async close() {
+      stopped = true
+      await queue
+      await disable()
+      registry?.close()
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    { "path": "../contracts" },
+    { "path": "../core" },
+    { "path": "../pty" },
+    { "path": "../agent-adapters" }
+  ],
+  "include": ["./**/*.ts"],
+  "exclude": ["./dist", "./node_modules", "./**/__tests__/**"]
+}

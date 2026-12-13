@@ -1,0 +1,109 @@
+import { randomBytes } from 'node:crypto'
+import { constants } from 'node:fs'
+import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
+import type { ServerResponse } from 'node:http'
+import path from 'node:path'
+import { IMAGE_MIME_BY_EXT, MAX_LOCAL_IMAGE_BYTES } from './ws-transport.js'
+
+const ASSET_TYPES: Record<string, string> = {
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.woff2': 'font/woff2'
+}
+
+async function readFileUnder(root: string, file: string, maxBytes: number) {
+  const canonical = await realpath(file)
+  const relative = path.relative(root, canonical)
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid resource')
+  const fd = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await fd.stat()
+    if (!info.isFile() || info.size > maxBytes || info.nlink !== 1) throw new Error('Invalid file')
+    // Recheck the opened object after resolving the parent chain, including directory symlinks.
+    const current = await stat(canonical)
+    if (current.dev !== info.dev || current.ino !== info.ino || await realpath(canonical) !== canonical) {
+      throw new Error('Resource changed')
+    }
+    const data = Buffer.alloc(info.size)
+    const { bytesRead } = await fd.read(data, 0, data.length, 0)
+    if (bytesRead !== info.size) throw new Error('Resource truncated')
+    return data
+  } finally {
+    await fd.close()
+  }
+}
+
+// Snapshot a bounded set of regular production assets at enable time. Never resolve
+// paths supplied by unauthenticated requests against the host file system.
+export async function loadLanApp(distDir: string) {
+  if (!(await lstat(distDir)).isDirectory()) throw new Error('Not a production build')
+  const root = await realpath(distDir)
+  const index = path.join(root, 'index.html')
+  const assets = path.join(root, 'assets')
+  if (!(await lstat(index)).isFile() || !(await lstat(assets)).isDirectory()) {
+    throw new Error('Production build missing')
+  }
+  const html = (await readFileUnder(root, index, 1024 * 1024)).toString('utf8')
+    .replace('<head>', '<head><meta name="harbor-access" content="lan">')
+  if (!html.includes('name="harbor-access"') || html.includes('/@vite/client') || html.includes('/main.tsx')) {
+    throw new Error('Invalid production index')
+  }
+  const files = new Map<string, { type: string; data: Buffer }>()
+  let available = 64 * 1024 * 1024
+  for (const entry of await readdir(assets, { withFileTypes: true })) {
+    if (!entry.isFile() || !/^[a-zA-Z0-9_-]+\.(?:js|css|woff2)$/.test(entry.name)) continue
+    const type = ASSET_TYPES[path.extname(entry.name)]!
+    const data = await readFileUnder(assets, path.join(assets, entry.name), available)
+    files.set('/assets/' + entry.name, { type, data })
+    available -= data.length
+  }
+  const scripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)]
+  if (!scripts.length || scripts.some(m => !files.has(m[1]!))) throw new Error('Missing production script')
+
+  return (res: ServerResponse, url: string, origin: string) => {
+    if (url === '/' || url === '/index.html') {
+      const nonce = randomBytes(16).toString('base64')
+      const csp = [
+        "default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
+        "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "img-src 'self' data: blob:",
+        "script-src 'self' 'nonce-" + nonce + "'", "connect-src 'self' " + origin.replace('https:', 'wss:')
+      ]
+      res.setHeader('Content-Security-Policy', csp.join('; '))
+      res.setHeader('Content-Type', 'text/html; charset=utf-8')
+      res.end(html.replaceAll('<script>', '<script nonce="' + nonce + '">'))
+      return
+    }
+    const file = files.get(url)
+    if (!file) return void res.writeHead(404).end()
+    res.setHeader('Content-Type', file.type)
+    res.end(file.data)
+  }
+}
+
+export async function sendWorkspaceImage(
+  res: ServerResponse, url: URL, roots: readonly string[], authorized: () => boolean
+) {
+  const file = url.searchParams.get('path') ?? ''
+  const type = IMAGE_MIME_BY_EXT[path.extname(file).toLowerCase()]
+  if (type && path.isAbsolute(file) && url.searchParams.size === 1) {
+    for (const root of roots) {
+      if (!path.isAbsolute(root)) continue
+      const relative = path.relative(root, file)
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
+      try {
+        if (!(await lstat(root)).isDirectory()) continue
+        const canonical = await realpath(root)
+        if (canonical === path.parse(canonical).root) continue
+        const data = await readFileUnder(canonical, file, MAX_LOCAL_IMAGE_BYTES)
+        if (!authorized()) return void res.writeHead(401).end()
+        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+        res.setHeader('Content-Type', type)
+        res.end(data)
+        return
+      } catch {
+        // Do not distinguish missing files from denied files.
+      }
+    }
+  }
+  res.writeHead(404).end()
+}
