@@ -524,6 +524,21 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
       createdByBotId: 'bot', createdBySessionId: chat.sessionId, workspaceId: 'project'
     })
     const task = tasks.command({action:'track', session:chat.sessionId, fields:{title:'README',bot:'bot'}})
+    const waiting = tasks.command({action:'update',event:'question',session:chat.sessionId,
+      id:task.id,author:'bot',note:'Deploy?'})
+    expect((await create()).error?.code).toBe('CONFLICT')
+    const discussion = tasks.command({action:'discuss',session:chat.sessionId,
+      id:task.id,version:waiting.version})
+    expect((await create()).error?.code).toBe('CONFLICT')
+    const blocked = await dispatcher.handler.onRpcRequest(client, {
+      id:'blocked', method:RPC_METHOD.AGENT_SEND_TURN, params:{
+        sessionId:sessionService.listSessions('project')[0]!.sessionId,
+        fromBotSession:chat.sessionId, content:'start'
+      }
+    })
+    expect(blocked.error?.code).toBe('CONFLICT')
+    tasks.command({action:'update',event:'resolved',session:chat.sessionId,id:task.id,
+      version:discussion.version,decision:'D1',revision:1,note:'local'})
     tasks.command({action:'submit',id:task.id,note:'README report'})
     tasks.command({action:'comment',id:task.id,note:'现在情况如何？'})
     expect((await create()).error?.code).toBe('CONFLICT')

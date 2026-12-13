@@ -253,12 +253,22 @@ it('keeps versioned attachments outside SQLite across restart and feedback', asy
   }
 })
 
-it('syncs a frontend chat decision through the real Bot CLI without starting a second turn', async () => {
+it.each([false, true])('syncs a chat decision via Bot CLI without replay (interrupt: %s)', async (interrupt) => {
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-decision-'))
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
   const capture = join(harborHome, 'turn')
-  await writeFile(join(dir, 'fixture.mjs'), plugin.replace(" emit({type:'message.delta'",
+  await writeFile(join(dir, 'fixture.mjs'), plugin
+    .replace('supportsPty:false','supportsPty:false,supportsInterrupt:true')
+    .replace('async sendTurn(userPrompt){', [
+      'async sendTurn(userPrompt, options){',
+      'if (options?.interrupt && !userPrompt) {',
+      "emit({type:'turn.finished',turnId:'turn-1',outcome:'interrupted'})",
+      "emit({type:'session.status',status:'idle'})",
+      'return {ok:true} }',
+      "emit({type:'session.status',status:'running'})"
+    ].join('\n'))
+    .replace(" emit({type:'message.delta'",
     " await (await import('node:fs/promises')).appendFile(" + JSON.stringify(capture) +
     ",userPrompt); return {ok:true}; emit({type:'message.delta'"))
   const daemon = await startHarborDaemon({ harborHome, wsHost:'127.0.0.1', wsPort:0 })
@@ -311,12 +321,25 @@ it('syncs a frontend chat decision through the real Bot CLI without starting a s
       expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session, content:'确定本地部署'})).error).toBeUndefined()
       const summary = await rpc.call(RPC_METHOD.AGENT_READ_SUMMARY,{sessionId:session})
       expect(summary).toMatchObject({ok:true, value:{userPrompt:'确定本地部署'}})
-      const prompt = await readFile(capture,'utf8')
-      const message = prompt.match(/--message (\S+)/)![1]!
+      let prompt = await readFile(capture,'utf8')
+      const message = prompt.match(/Harbors decision context ([a-f0-9-]+)/)![1]!
+      if (interrupt) {
+        const stop = await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'',interrupt:true})
+        expect(stop.error).toBeUndefined()
+        const context = await call(RPC_METHOD.TASK_CONTEXT,{session,action:'read'})
+        expect(context.result).toMatchObject({canDiscuss:true,task:{discussion:'部署位置？'}})
+        expect(await readFile(capture,'utf8')).toBe(prompt)
+        expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'为什么还在等待？'})).error).toBeUndefined()
+        const both = await readFile(capture,'utf8')
+        expect(both.slice(prompt.length)).toContain(message)
+        prompt = both
+      }
       const result = await cli('resolve','--decision','D1','--revision','1','--message',message,
         '--quote','确定本地部署','--note','本地')
       expect(result.history.at(-1).sourceSeq).toBeGreaterThan(0)
       expect(result.pending).toBeUndefined()
+      expect(result.discussion).toBeUndefined()
+      expect(result.history.filter((h:{action:string})=>h.action === 'discuss')).toHaveLength(interrupt ? 1 : 0)
       expect(await cli('list')).toEqual([])
       expect(await readFile(capture,'utf8')).toBe(prompt)
     } finally {

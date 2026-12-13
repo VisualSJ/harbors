@@ -274,7 +274,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   function status(t: TaskRecord) {
     return (
       <span className="task-status" data-status={t.pending ? 'waiting' : t.status}>
-        {t.pending ? l('待决策', 'Decision needed') : labels[t.status]}
+        {t.pending ? l('待决策', 'Decision needed') : t.discussion ? l('讨论中', 'Discussing') : labels[t.status]}
       </span>
     )
   }
@@ -318,7 +318,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const shortcutIndex = shortcuts.findIndex(([key]) => key === filter)
   const filtered = project || bot || shortcutIndex < 0
   const title = l('任务中心', 'Tasks')
-  const canEdit = editable && !task.schedule && !task.pending
+  const canEdit = editable && !task.schedule && !task.pending && !task.discussion
   const canSchedule =
     canEdit && task.status !== 'tracking' && task.bot && !task.parent && !children.length
   const menu: DropdownMenuItemSpec[] = []
@@ -384,6 +384,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
     decision: l('记录了决策', 'recorded a decision'),
     execution: l('记录了执行过程', 'recorded work'),
     question: l('提出了待决事项', 'asked for a decision'),
+    discuss: l('取消了本次等待，回到会话讨论', 'dismissed the wait to discuss in chat'),
     revised: l('调整了方案', 'revised a proposal'),
     resolved: l('在原会话确认了方案', 'recorded a chat decision'),
     deliverable: l('提交了交付物', 'provided a deliverable'),
@@ -1101,9 +1102,9 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                                   t.due && (l('截止', 'Due') + ' ' + date(t.due))
                                 ].filter(Boolean).join(' · ')}
                               </span>
-                              {(t.pending || t.stage) && (
-                                <span title={t.pending || t.stage} className={t.pending ? 'task-question' : ''}>
-                                  {t.pending || t.stage}
+                              {(t.pending || t.discussion || t.stage) && (
+                                <span title={t.pending || t.discussion || t.stage} className={t.pending ? 'task-question' : ''}>
+                                  {t.pending || t.discussion || t.stage}
                                 </span>
                               )}
                             </small>

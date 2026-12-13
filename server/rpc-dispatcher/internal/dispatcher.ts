@@ -148,11 +148,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (input.action === 'update' && input.event === 'resolved' && !input.author &&
           (conn.transport !== 'ws' || conn.clientKind !== 'frontend'))
           throw Error('请由用户在原会话确认')
-        if (input.action === 'answer' && (conn.transport !== 'ws' || conn.clientKind !== 'frontend' || input.author !== undefined))
+        if (['answer', 'discuss'].includes(input.action) && (conn.transport !== 'ws' || conn.clientKind !== 'frontend' || input.author !== undefined))
           throw Error('请由用户在任务中心确认方案')
         if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
           throw Error('请由用户在任务中心确认合入')
-        if (input.author || ['track', 'link', 'unlink', 'update'].includes(input.action)) {
+        if (input.author || ['track', 'link', 'unlink', 'update', 'discuss'].includes(input.action)) {
           const session = input.session && sessionService.getSession(input.session)
           const owner = input.action === 'track' ? input.fields?.bot :
             ctx.deps.tasks.list().find(t => t.id === input.id)?.bot

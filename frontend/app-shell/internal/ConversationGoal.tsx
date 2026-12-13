@@ -29,7 +29,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
   const turns = useAgentsStore((s) => s.bySession[session]?.turns)
   const { task, suggestion } = context
   const progress =
-    task?.pending ||
+    task?.pending || task?.discussion ||
     task?.history.findLast((h) =>
       ['progress', 'stage', 'answer', 'resolved', 'decision', 'execution', 'deliverable', 'submit'].includes(h.action)
     )?.note ||
@@ -103,6 +103,19 @@ export function ConversationGoal({ session, bot, show }: Props) {
     }
     setBusy(false)
   }
+  async function discuss(target: TaskRecord) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    const result = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'discuss', id: target.id, version: target.version, session
+    })
+    if (result.ok) {
+      setContext({task: result.value})
+      setSnapshot(undefined)
+    } else setError(result.error.message)
+    setBusy(false)
+  }
   async function sync() {
     if (busy || !snapshot || !item || !note.trim()) return
     setBusy(true)
@@ -138,18 +151,22 @@ export function ConversationGoal({ session, bot, show }: Props) {
                 ? l('待验收', 'Review')
                 : task.pending
                   ? l('待确认', 'Needs input')
-                  : task.stage}{' '}
+                  : task.discussion ? l('讨论中', 'Discussing') : task.stage}{' '}
               {progress !== task.stage && progress}
             </span>
           </button>
-          {task.pending && pendingDecisions(task).some(d => d.session === session) && (
+          {task.pending && context.canDiscuss &&
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void discuss(task)}>
+              {l('继续讨论', 'Discuss')}
+            </Button>}
+          {(task.pending || task.discussion) && pendingDecisions(task).some(d => d.session === session) && (
             <Button variant="ghost" size="sm" onClick={() => {
               setSnapshot(task)
               setDecision(pendingDecisions(task)[0]!.id)
               setNote('')
               setError('')
             }}>
-              {context.needsSync ? l('同步决定', 'Sync decision') : l('待决事项', 'Decisions')}
+              {task.discussion || context.needsSync ? l('同步决定', 'Sync decision') : l('待决事项', 'Decisions')}
             </Button>
           )}
           <Button variant="ghost" size="sm" onClick={choose}>
@@ -183,15 +200,18 @@ export function ConversationGoal({ session, bot, show }: Props) {
           if (!busy) { setSnapshot(undefined); setError('') }
         }}
         footer={<>
-          <Button variant="ghost" disabled={busy} onClick={() => { setSnapshot(undefined); setError('') }}>
-            {l('继续讨论', 'Keep discussing')}
+          <Button variant="ghost" disabled={busy} onClick={() => {
+            if (snapshot?.pending && context.canDiscuss) void discuss(snapshot)
+            else { setSnapshot(undefined); setError('') }
+          }}>
+            {snapshot?.pending && context.canDiscuss ? l('继续讨论', 'Keep discussing') : l('取消', 'Cancel')}
           </Button>
           <Button variant="primary" disabled={busy || !note.trim()} onClick={() => void sync()}>
             {l('确认同步', 'Confirm sync')}
           </Button>
         </>}>
-        <small>{l('仅记录已达成的决定，不会重复发送指令。若需唤醒 Bot，请在任务中心确认并继续。',
-          'Records one decision without sending another turn. To resume the Bot, confirm in Task Center.')}</small>
+        <small>{l('仅记录已达成的决定，不会重复发送指令。若需继续执行，请在原会话告诉 Bot。',
+          'Records one decision without sending another turn. To resume, ask the Bot in this conversation.')}</small>
         {items.map(d => <Button key={d.id} variant={d === item ? 'primary' : 'ghost'}
           disabled={busy} onClick={() => { setDecision(d.id); setNote('') }}>
           {d.id} · {d.question}

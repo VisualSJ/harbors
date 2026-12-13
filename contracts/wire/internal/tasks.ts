@@ -32,6 +32,7 @@ export const TaskContextSchema = z
 export type TaskContextRequest = z.infer<typeof TaskContextSchema>
 export interface TaskContext {
   task?: TaskRecord
+  canDiscuss?: boolean
   needsSync?: boolean
   suggestion?: { title: string; note: string }
 }
@@ -54,6 +55,7 @@ export const TaskCommandSchema = z
       'unlink',
       'update',
       'answer',
+      'discuss',
       'create',
       'edit',
       'archive',
@@ -204,6 +206,7 @@ export interface TaskRecord extends TaskFields {
   linked?: string[]
   stage?: string
   pending?: string
+  discussion?: string
   openDecisions?: { id: string; revision: number; event: number; index: number }[]
   history: {
     decisions?: string[]
@@ -222,7 +225,7 @@ export interface TaskRecord extends TaskFields {
 
 /** Project question text from history, including pre-decision task records. */
 export function pendingDecisions(t: TaskRecord) {
-  if (!t.pending) return []
+  if (!t.pending && !t.discussion) return []
   const event = t.history.findLastIndex(h => h.action === 'question')
   const question = t.history[event]
   if (!question) return []

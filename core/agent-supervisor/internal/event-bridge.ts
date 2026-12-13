@@ -211,7 +211,7 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       const decision = handle.decision
       if (decision && event.type === 'turn.started' && event.userPrompt?.endsWith(decision.suffix)) {
         event = { ...event, userPrompt: event.userPrompt.slice(0, -decision.suffix.length),
-          decisionMessage: decision.message }
+          decisionMessage: decision.message, decisionScope: decision.scope }
         handle.decision = undefined
       }
       if (prefix && 'turnId' in event && event.turnId) {

@@ -428,7 +428,7 @@ it('binds each decision to one current user turn, revision and session without d
   expect(() => f.db.command(ask)).toThrow()
   expect(f.db.prepareTurn('elsewhere', 'a', 'hi')).toBeUndefined()
   turn.prompt = '选本地'
-  turn.message = f.db.prepareTurn(session,'a',turn.prompt)!.message
+  Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
   const resolve = { ...base, event:'resolved', decision:'D1', revision:1, note:'本地',
     message:turn.message, quote:'选本地' } as const
   expect(() => f.db.command({ ...resolve, author:'b' })).toThrow()
@@ -464,7 +464,7 @@ it('keeps interrupted decisions until a new explicit reply, never replays chat t
   const base = { action:'update', session, id, author:'a' } as const
   f.db.command({...base,event:'question',note:'部署位置？'})
   turn.prompt = '先讨论'
-  turn.message = f.db.prepareTurn(session,'a',turn.prompt)!.message
+  Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
   const old = turn.message
   turn.finished = true
   const answer = { ...base, event:'resolved', decision:'D1', revision:1, note:'本地', message:old, quote:'先讨论' } as const
@@ -472,7 +472,7 @@ it('keeps interrupted decisions until a new explicit reply, never replays chat t
   f.restart()
   turn.finished = false
   turn.prompt = '定了，本地'
-  turn.message = f.db.prepareTurn(session,'a',turn.prompt)!.message
+  Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
   expect(turn.message).not.toBe(old)
   expect(() => f.db.command({...answer, quote:'本地'})).toThrow()
   const task = f.db.command({...answer, quote:'本地',message:turn.message})
@@ -481,4 +481,75 @@ it('keeps interrupted decisions until a new explicit reply, never replays chat t
   expect(task.runs).toEqual([])
   expect(f.messages).toEqual([])
   expect(f.db.prepareTurn(session,'a','hi')).toBeUndefined()
+})
+
+it('dismisses a wait without deciding, then reconciles an interrupted reply across restart', async () => {
+  const turns: {seq:number; prompt:string; message:string; scope:string[]; finished:boolean}[] = []
+  const f = setup({latestTurn: (_, through = Infinity) => turns.findLast(t => t.seq <= through)})
+  const session = 'rd'
+  const {id} = f.db.command({action:'track', session, fields:{bot:'a',title:'Hub'}})
+  const base = {action:'update',id,session,author:'a'} as const
+  const q = f.db.command({...base,event:'question',note:'采用 Hub？'})
+  function chat(prompt:string) {
+    const context = f.db.prepareTurn(session,'a',prompt)!
+    turns.push({seq:turns.length+1, prompt, ...context, finished:false})
+    return context
+  }
+  const first = chat('确定采用 Hub')
+  turns[0]!.finished = true
+  expect(f.db.prepareTurn(session,'a','')).toBeUndefined()
+  const dismiss = {action:'discuss',session,id,version:q.version} as const
+  expect(() => f.db.command({...dismiss,author:'a'})).toThrow()
+  const discussion = f.db.command(dismiss)
+  expect(discussion.pending).toBeUndefined()
+  expect(discussion.discussion).toBe('采用 Hub？')
+  expect(() => f.db.command({...base,event:'stage',note:'开工'})).toThrow()
+  expect(() => f.db.command({...base,action:'submit',note:report('done')})).toThrow()
+  expect(() => f.db.command({action:'answer',id,version:discussion.version,note:'yes'})).toThrow()
+  f.restart()
+  expect(f.db.list()[0]?.discussion).toBe('采用 Hub？')
+  expect(chat('怎么还在等待？').suffix).toContain(first.message)
+  const resolve = {...base,event:'resolved',decision:'D1',revision:1,message:first.message,
+    quote:'确定采用 Hub',note:'选择 Hub'} as const
+  expect(() => f.db.command({...resolve,quote:'怎么还在等待？'})).toThrow()
+  const result = f.db.command(resolve)
+  expect(result.history.at(-1)?.sourceSeq).toBe(1)
+  expect(result.discussion).toBeUndefined()
+  expect(result.pending).toBeUndefined()
+  expect(() => f.db.command(resolve)).toThrow()
+  f.db.command({...base,event:'stage',note:'开工'})
+  await f.tick()
+  expect(f.messages).toEqual([])
+  expect(result.runs).toEqual([])
+})
+
+it('invalidates prior sources on unlink and on proposal revision', () => {
+  const session = 'rd'
+  const turn = {seq: 1, prompt:'同意', finished:false, message:''}
+  const f = setup({latestTurn:()=>turn})
+  const {id} = f.db.command({action:'track',session,fields:{bot:'a',title:'Hub'}})
+  const base = {action:'update',id,session,author:'a'} as const
+  f.db.command({...base,event:'question',note:'布局？'})
+  Object.assign(turn,f.db.prepareTurn(session,'a',turn.prompt))
+  const resolve = {...base,event:'resolved',message:turn.message,decision:'D1',revision:1,quote:'同意',note:'确认'} as const
+  f.db.command({action:'unlink',id,session})
+  f.db.command({action:'link',id,session})
+  expect(() => f.db.command(resolve)).toThrow()
+  Object.assign(turn,f.db.prepareTurn(session,'a',turn.prompt))
+  f.db.command({...base,event:'revised',decision:'D1',revision:1,note:'改为分组？'})
+  expect(() => f.db.command({...resolve,revision:2,message:turn.message})).toThrow()
+})
+
+it('recovers pre-upgrade stamped messages only after the original question', () => {
+  const session = 'rd'
+  const legacy = {seq: 443, prompt:'继续吧', message:'00000000-0000-4000-8000-000000000001', time:0, finished:true}
+  const now = {seq:457,prompt:'怎么还在等待？',message:'current',time:Date.now()+100,finished:false}
+  const f = setup({latestTurn:(_, through = Infinity)=>through>=457 ? now : through>=443 ? legacy : undefined})
+  const {id} = f.db.command({action:'track',session,fields:{bot:'a',title:'LAN'}})
+  const base = {action:'update',id,session,author:'a'} as const
+  const q = f.db.command({...base,event:'question',note:'按原方案执行？'})
+  const answer = {...base,event:'resolved',message:legacy.message,decision:'D1',revision:1,quote:'继续吧',note:'原方案'} as const
+  expect(() => f.db.command(answer)).toThrow()
+  legacy.time = q.history.at(-1)!.time+1
+  expect(f.db.command(answer).history.at(-1)?.sourceSeq).toBe(443)
 })

@@ -161,7 +161,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   }
   if (c.author && (c.author !== t.bot || !c.session || !t.linked?.includes(c.session)))
     throw Error('此会话未获授权')
-  if (t.pending && ['plan', 'start', 'workflow', 'schedule'].includes(c.action)) throw Error('请先处理待决事项')
+  if ((t.pending || t.discussion) && ['plan', 'start', 'workflow', 'schedule'].includes(c.action)) throw Error('请先处理待决事项')
   switch (c.action) {
     case 'link':
     case 'unlink': {
@@ -176,6 +176,14 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         if (!t.linked?.includes(session)) return t
         t.linked = t.linked.filter((id) => id !== session)
       }
+      break
+    }
+    case 'discuss': {
+      requireState(!!t.pending && c.version === t.version && !!c.session && !c.worker &&
+        !!t.linked?.includes(c.session) && pendingDecisions(t).some(d => d.session === c.session))
+      t.discussion = t.pending
+      delete t.pending
+      if (t.status === 'failed') t.status = 'tracking'
       break
     }
     case 'answer': {
@@ -210,9 +218,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         throw Error('请关联目标并填写进度')
       const decision = c.event === 'resolved' || c.event === 'revised'
       requireState(['tracking', 'waiting', 'running'].includes(t.status) || (decision && t.status === 'failed'))
+      if (c.author && (t.pending || t.discussion) && ['stage','execution'].includes(c.event))
+        throw Error('请先用 decision.resolve 同步决定，成功后再推进。讨论进展可用 progress 记录')
       if (c.event === 'stage') t.stage = c.note
       if (c.event === 'question') {
-        if (t.pending) throw Error('已有待决事项，请逐项修改或确认')
+        if (t.pending || t.discussion) throw Error('已有待决事项，请逐项修改或确认')
         const start = t.history.reduce((n, h) => h.action === 'question' ? n + (h.choices?.length ?? 1) : n, 1)
         t.openDecisions = Array.from({length: c.choices?.length ?? 1}, (_, index) => ({
           id: 'D' + (start + index), revision: 1, event: t.history.length, index
@@ -235,8 +245,13 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         t.openDecisions = open.filter(d => revise || d !== item).map(({id, revision, event, index}) =>
           id === item.id ? {id, revision: revision + 1, event: t.history.length - 1, index: 0}
             : {id, revision, event, index})
-        t.pending = pendingDecisions(t).map(d => d.question).join(' · ') || undefined
-        if (!t.pending) {
+        const remaining = pendingDecisions(t).map(d => d.question).join(' · ')
+        if (t.discussion && !revise) t.discussion = remaining || undefined
+        else {
+          delete t.discussion
+          t.pending = remaining || undefined
+        }
+        if (!remaining) {
           delete t.openDecisions
           if (t.status === 'failed') t.status = 'tracking'
         }
@@ -293,7 +308,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       t.status = 'queued'
       break
     case 'submit':
-      requireState(!t.pending)
+      requireState(!t.pending && !t.discussion)
       if (active(t)) {
         const run = t.runs.at(-1)
         requireState(!!c.author && run?.kind === 'work' && run.session === c.session)
@@ -332,7 +347,10 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     delete t.deliveryVersion
   }
   if (['cancel', 'accept', 'acceptMerge', 'archive'].includes(c.action)) t.linked = []
-  if (['cancel', 'submit', 'accept', 'acceptMerge'].includes(c.action)) delete t.pending
+  if (['cancel', 'submit', 'accept', 'acceptMerge'].includes(c.action)) {
+    delete t.pending
+    delete t.discussion
+  }
   log(
     t,
     c.action === 'update' ? c.event! : c.action,
@@ -340,7 +358,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     author
   )
   const event = t.history.at(-1)!
-  if (!t.pending) delete t.openDecisions
+  if (!t.pending && !t.discussion) delete t.openDecisions
   if (event.action === 'question') event.decisions = t.openDecisions?.map(d => d.id)
   if (c.session) event.session = c.session
   if (c.choices) event.choices = c.choices
