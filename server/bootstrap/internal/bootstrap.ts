@@ -1,3 +1,4 @@
+import { createBotInstructionSyncController } from './bot-sync.js'
 import { createLanService } from './lan.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -223,6 +224,10 @@ export async function startHarborDaemon(
     eventBus,
     ptyRuntime
   })
+  const botSync = createBotInstructionSyncController({
+    eventBus,
+    sessionService
+  })
   const agentSupervisor = createAgentSupervisor({
     diagnostics,
     storage,
@@ -231,7 +236,8 @@ export async function startHarborDaemon(
     ptyRuntime,
     agentRegistry,
     harborHome: paths.harborHome,
-    harborBinDir: paths.binDir
+    harborBinDir: paths.binDir,
+    beforeSessionSpawn: botSync.beforeSessionSpawn
   })
   sessionService.registerRuntime({
     kind: 'structured',
@@ -262,6 +268,8 @@ export async function startHarborDaemon(
     agentSupervisor,
     botsRootDir: paths.botsDir
   })
+  botSync.attachBotService(botService)
+  await botSync.syncAllExistingBots()
 
   const bootId = randomUUID()
   const startedAtMs = Date.now()
@@ -318,6 +326,7 @@ export async function startHarborDaemon(
       ])
 
       dispatcher.dispose()
+      botSync.dispose()
       await agentSupervisor.dispose().catch(() => {})
       sessionService.dispose()
       await ptyRuntime.dispose().catch(() => {})

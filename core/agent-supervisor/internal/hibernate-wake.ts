@@ -21,6 +21,7 @@ export interface HibernateWakeDeps {
   readonly getSavedConfig: (sessionId: SessionId) => readonly AgentConfigOption[]
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
+  readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
   readonly isDisposed: () => boolean
 }
 
@@ -39,6 +40,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     getSavedConfig,
     harborHome,
     harborBinDir,
+    beforeSessionSpawn,
     isDisposed
   } = deps
   const inFlightResumes = new Map<SessionId, Promise<Result<ActiveStructuredHandle>>>()
@@ -124,6 +126,10 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       const savedConfigSelections = new Map<string, string>()
       for (const opt of priorConfigOptions) {
         savedConfigSelections.set(opt.id, opt.currentValue)
+      }
+
+      if (beforeSessionSpawn) {
+        await beforeSessionSpawn(session).catch(() => {})
       }
 
       const spawned = await adapter.spawnStructured({

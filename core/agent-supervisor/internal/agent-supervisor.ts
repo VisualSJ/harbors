@@ -76,6 +76,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     getSavedConfig: (sessionId) => history.config(sessionId),
     harborHome,
     harborBinDir,
+    beforeSessionSpawn: options.beforeSessionSpawn,
     isDisposed
   })
 
@@ -156,6 +157,27 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       pendingCreations.add(sessionId)
       try {
+        if (options.beforeSessionSpawn) {
+          const now = Date.now()
+          const pendingRecord: SessionRecord = {
+            sessionId,
+            workspaceId: input.workspaceId,
+            cwd: input.cwd,
+            title: derivedInitialTitle ?? `${input.kind} agent`,
+            agentMode: 'structured',
+            agentKind: input.kind,
+            status: hasPrompt ? 'running' : 'idle',
+            botId: input.botId ?? null,
+            createdBySessionId: input.createdBySessionId ?? null,
+            createdByBotId: input.createdByBotId ?? null,
+            cols: 0,
+            rows: 0,
+            createdAtMs: now,
+            updatedAtMs: now
+          }
+          await options.beforeSessionSpawn(pendingRecord).catch(() => {})
+        }
+
         const spawned = await adapter.spawnStructured({
           sessionId,
           workspaceId: input.workspaceId,

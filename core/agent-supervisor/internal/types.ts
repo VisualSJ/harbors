@@ -41,6 +41,7 @@ export interface AgentSupervisorOptions {
   readonly idleHibernateMs?: number
   readonly harborHome?: string
   readonly harborBinDir?: string
+  readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
 }
 
 export interface CreateStructuredAgentInput {
