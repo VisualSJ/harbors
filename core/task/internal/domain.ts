@@ -120,6 +120,8 @@ export function split(rows: TaskRecord[], parent: TaskRecord, result: string, ne
 }
 export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number) {
   const c = TaskCommandSchema.parse(raw)
+  if (c.choices && !(c.action === 'update' && c.event === 'question')) throw Error('仅提问可以附带选项')
+  if (c.selections && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
   const author = c.author || 'user'
   if (c.author && !['update', 'submit', 'comment'].includes(c.action))
     throw Error('请由用户确认此操作')
@@ -158,6 +160,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   }
   if (c.author && (c.author !== t.bot || !c.session || !t.linked?.includes(c.session)))
     throw Error('此会话未获授权')
+  if (t.pending && ['plan', 'start', 'workflow', 'schedule'].includes(c.action)) throw Error('请先处理待决事项')
   switch (c.action) {
     case 'link':
     case 'unlink': {
@@ -173,6 +176,30 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         t.linked = t.linked.filter((id) => id !== session)
       }
       break
+    }
+    case 'answer': {
+      requireState(c.version === t.version && !!t.pending && !!t.bot && !t.schedule &&
+        (t.status === 'tracking' || t.status === 'failed') && !blockers(rows, t).length)
+      const question = t.history.findLast(h => h.action === 'question')
+      const session = question?.session
+      if (!session || !t.linked?.includes(session) || c.session || c.worker)
+        throw Error('提问会话未关联，请先恢复关联')
+      const choices = question.choices ?? []
+      const selections = c.selections ?? []
+      if (choices.length !== selections.length) throw Error('请确认全部选项')
+      const answers = choices.map((item, i) => {
+        const selected = item.options[selections[i]!]
+        if (!selected) throw Error('选项已变更')
+        return item.question + ' → ' + selected
+      })
+      const decision = [...answers, c.note?.trim()].filter(Boolean).join('\n')
+      if (!decision || decision.length > 8000) throw Error('请填写决定（最多 8000 字）')
+      delete t.pending
+      t.status = 'running'
+      t.runs.push({ kind: 'work', start: Date.now(), bot: t.bot, session })
+      log(t, 'answer', decision, 'user')
+      t.history.at(-1)!.session = session
+      return t
     }
     case 'update': {
       if (!c.note?.trim() || !c.event || !c.session || !t.linked?.includes(c.session))
@@ -232,9 +259,10 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       t.status = 'queued'
       break
     case 'submit':
+      requireState(!t.pending)
       if (active(t)) {
         const run = t.runs.at(-1)
-        requireState(!!c.author && run?.kind === 'work' && run.session === c.session && !t.pending)
+        requireState(!!c.author && run?.kind === 'work' && run.session === c.session)
         run!.end = Date.now()
       } else requireState(editable(t))
       requireState(!!c.note?.trim() && !blockers(rows, t).length && !t.schedule)
@@ -279,6 +307,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   )
   const event = t.history.at(-1)!
   if (c.session) event.session = c.session
+  if (c.choices) event.choices = c.choices
   if (c.action === 'update' && c.worker) event.worker = c.worker
   return t
 }

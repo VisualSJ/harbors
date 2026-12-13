@@ -78,6 +78,64 @@ export function TaskEntry({ active, onSelect }: { active: boolean; onSelect: () 
   )
 }
 
+function DecisionPanel({ task, owner, busy, openSession, confirm }: {
+  task: TaskRecord
+  owner: string
+  busy: boolean
+  openSession: Props['openSession']
+  confirm: (note: string, selections: number[]) => void
+}) {
+  const { locale } = useI18n()
+  const l = (zh: string, en: string) => locale === 'zh' ? zh : en
+  const question = task.history.findLast(h => h.action === 'question')
+  const session = question?.session
+  const choices = question?.choices ?? []
+  const [note, setNote] = useState('')
+  const [selected, setSelected] = useState(() => choices.map(() => 0))
+  const linked = session && task.linked?.includes(session)
+  const ready = task.status === 'tracking' || task.status === 'failed'
+  return (
+    <section className="task-decision" tabIndex={-1}>
+      <div className="task-bar">
+        <strong>{owner} · {l('需要你确认', 'Needs your decision')}</strong>
+        {question && <small>{date(question.time)}</small>}
+        {session && <Button variant="ghost" size="sm" onClick={() => openSession(task.bot, session)}>
+          {l('查看原对话', 'Open conversation')} <ChevronRightIcon size={13} />
+        </Button>}
+      </div>
+      <p>{question?.note ?? task.pending}</p>
+      {choices.map((choice, index) => (
+        <fieldset key={index}>
+          <legend>{choice.question}</legend>
+          {choice.options.map((option, n) => (
+            <label key={n}>
+              <input type="radio" name={'choice-' + index} checked={selected[index] === n}
+                onChange={() => setSelected(previous => previous.map((v, i) => i === index ? n : v))} />
+              {option}
+              {n === 0 && <small>{l('推荐', 'Recommended')}</small>}
+            </label>
+          ))}
+          {choice.reason && <small>{choice.reason}</small>}
+        </fieldset>
+      ))}
+      <textarea rows={2} value={note} maxLength={4000} aria-label={l('方案决定', 'Decision')}
+        placeholder={choices.length ? l('补充要求（可选）', 'Additional requirements (optional)') :
+          l('写下你的决定或调整要求…', 'Enter your decision or adjustments…')}
+        onChange={e => setNote(e.target.value)} />
+      {task.status === 'failed' && <p role="alert">{task.runs.at(-1)?.error}</p>}
+      <div className="task-bar">
+        <small>{!linked ? l('请先关联原提问会话', 'Reconnect the original conversation') :
+          !ready ? l('请等待原会话结束当前轮次或处理审批', 'Finish the current turn or approval first') :
+          l(owner + ' 将在原会话继续，不代表验收或合入。', owner + ' will continue in the same chat. No acceptance or merge.')}</small>
+        <Button size="sm" variant="primary" disabled={busy || !linked || !ready || (!choices.length && !note.trim())}
+          onClick={() => confirm(note.trim(), selected)}>
+          {l('确认方案并继续', 'Confirm & continue')}
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 export function TaskCenter({ active, bots, projects, openSession, request, sessions }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -172,8 +230,11 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
     })
     if (res.ok) {
       await refresh()
-      view(action === 'delete' ? undefined : res.value.id)
-    } else setError(res.error.message)
+      if (action !== 'answer') view(action === 'delete' ? undefined : res.value.id)
+    } else {
+      setError(res.error.message)
+      if (action === 'answer') await refresh()
+    }
     setBusy(false)
   }
   const { views, visible, progress } = taskView(rows, query, project, bot, filter)
@@ -209,8 +270,8 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   }
   function status(t: TaskRecord) {
     return (
-      <span className="task-status" data-status={t.status}>
-        {labels[t.status]}
+      <span className="task-status" data-status={t.pending ? 'waiting' : t.status}>
+        {t.pending ? l('待决策', 'Decision needed') : labels[t.status]}
       </span>
     )
   }
@@ -226,6 +287,10 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
         [l('已结束', 'Closed'), lanes.closed, CheckIcon]
       ]
     : [[l('任务列表', 'Task list'), Object.keys(labels) as TaskStatus[], TaskListIcon]]
+  const pendingQuestion = task?.pending && !task.archived
+    ? task.history.findLast(h => h.action === 'question')
+    : undefined
+  const questionNotes = new Set(task?.history.filter(h => h.action === 'question').map(h => h.note))
   const lastRun = task?.runs.at(-1)
   const hasReview =
     task &&
@@ -250,7 +315,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const shortcutIndex = shortcuts.findIndex(([key]) => key === filter)
   const filtered = project || bot || shortcutIndex < 0
   const title = l('任务中心', 'Tasks')
-  const canEdit = editable && !task.schedule
+  const canEdit = editable && !task.schedule && !task.pending
   const canSchedule =
     canEdit && task.status !== 'tracking' && task.bot && !task.parent && !children.length
   const menu: DropdownMenuItemSpec[] = []
@@ -312,9 +377,10 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
     unlink: l('解除了关联', 'unlinked a conversation'),
     stage: l('更新了阶段', 'changed stage'),
     progress: l('更新了进展', 'reported progress'),
+    answer: l('确认了方案并请求继续', 'confirmed a decision and requested continuation'),
     decision: l('记录了决策', 'recorded a decision'),
     execution: l('记录了执行过程', 'recorded work'),
-    question: l('需要你确认', 'needs your input'),
+    question: l('提出了待决事项', 'asked for a decision'),
     resolved: l('解决了待决事项', 'resolved a question'),
     deliverable: l('提交了交付物', 'provided a deliverable'),
     create: l('创建了任务', 'created the task'),
@@ -402,7 +468,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
       </header>
       <div className="task-page-body" ref={body}>
         {loadError && <div role="alert">{loadError}</div>}
-        {error && !scheduling && <div role="alert">{error}</div>}
+        {error && !scheduling && (!pendingQuestion || draft) && <div role="alert">{error}</div>}
         {draft ? (
           <form
             id={formId}
@@ -567,7 +633,13 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
             <dl className="task-fields">
               <dt>{l('状态', 'Status')}</dt>
               <dd>
-                {status(task)}
+                {pendingQuestion ? (
+                  <Button size="sm" variant="ghost" onClick={() =>
+                    body.current?.querySelector<HTMLElement>('.task-decision')?.focus()
+                  }>
+                    {status(task)} <ChevronDownIcon size={12} />
+                  </Button>
+                ) : status(task)}
                 {task.archived && l('已归档', 'Archived')}
               </dd>
               {task.stage && (
@@ -633,11 +705,6 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               )}
             </dl>
             <div className="task-writing">
-              {task.pending && (
-                <p className="task-question">
-                  {l('待确认', 'Needs input')} · {task.pending}
-                </p>
-              )}
               {task.source && <small>{task.source}</small>}
               {task.description && <p>{task.description}</p>}
               {(hasReview || past) && (
@@ -704,7 +771,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                 )}
               </div>
               {!!task.runs.length && (
-                <details open={!hasReview}>
+                <details open={!hasReview && !task.pending && !task.history.some(h => h.action === 'answer')}>
                   <summary>
                     {l('执行记录', 'Run history')} · {task.runs.length}
                   </summary>
@@ -742,11 +809,19 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               {!!task.history.length && (
                 <section className="task-history">
                   <h3>{l('任务动态', 'Activity')}</h3>
+                  {pendingQuestion && error && <p role="alert">{error}</p>}
+                  {pendingQuestion && (
+                    <DecisionPanel key={'question-' + task.history.indexOf(pendingQuestion)}
+                      task={task} owner={person(task)} busy={busy} openSession={openSession}
+                      confirm={(note, selections) => void send('answer', { note, selections })} />
+                  )}
                   {task.history
-                    .slice()
+                    .map((h, index) => ({ h, index }))
+                    .filter(({ h }) => h !== pendingQuestion &&
+                      !(h.action === 'tracking' && h.note && questionNotes.has(h.note)))
                     .reverse()
-                    .map((h, i) => (
-                      <div className="task-event" key={i}>
+                    .map(({ h, index }) => (
+                      <div className="task-event" key={index}>
                         <div>
                           <strong>
                             {h.author === 'user'

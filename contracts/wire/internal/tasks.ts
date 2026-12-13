@@ -51,6 +51,7 @@ export const TaskCommandSchema = z
       'link',
       'unlink',
       'update',
+      'answer',
       'create',
       'edit',
       'archive',
@@ -72,6 +73,12 @@ export const TaskCommandSchema = z
     session: sessionRef.optional(),
     worker: sessionRef.optional(),
     event: GoalEventSchema.optional(),
+    choices: z.array(z.object({
+      question: title,
+      options: z.array(title).min(2).max(6).refine(items => new Set(items).size === items.length),
+      reason: z.string().trim().min(1).max(500).optional()
+    }).strict()).min(1).max(6).optional(),
+    selections: z.array(z.number().int().min(0).max(5)).max(6).optional(),
     version: ref.optional(),
     commit: z
       .string()
@@ -192,6 +199,7 @@ export interface TaskRecord extends TaskFields {
   stage?: string
   pending?: string
   history: {
+    choices?: TaskCommand['choices']
     deliveryVersion?: number
     time: number
     action: string

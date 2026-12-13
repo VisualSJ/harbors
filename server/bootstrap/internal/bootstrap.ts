@@ -316,6 +316,14 @@ export async function startHarborDaemon(
       if (!result.ok) throw Error(result.error.message)
       return result.value.sessionId
     },
+    checkResume(id, bot) {
+      const session = sessionService.getSession(id)
+      if (!session || session.management === 'archived' || session.botId !== bot)
+        throw Error('提问会话不可用，请先恢复原会话')
+      if (!['idle', 'dormant'].includes(session.status))
+        throw Error('原会话忙碌或正在等待授权，请先查看对话')
+    },
+    turnSequence: id => storage.latestAgentEvent(id, 'turn.started')?.seq ?? 0,
     async send(session, message) {
       const result = await agentSupervisor.sendTurn(session, message)
       if (!result.ok) throw Error(result.error.message)

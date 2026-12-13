@@ -145,6 +145,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       try {
         const input = parsed.data
+        if (input.action === 'answer' && (conn.transport !== 'ws' || conn.clientKind !== 'frontend' || input.author !== undefined))
+          throw Error('请由用户在任务中心确认方案')
         if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
           throw Error('请由用户在任务中心确认合入')
         if (input.author || ['track', 'link', 'unlink', 'update'].includes(input.action)) {

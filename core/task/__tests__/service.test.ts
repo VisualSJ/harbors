@@ -340,3 +340,73 @@ describe('conversation goals', () => {
     expect(f.messages).toEqual([])
   })
 })
+
+describe('Decision continuation', () => {
+  it('resumes the asking session exactly once, not the newest binding or previous turn', async () => {
+    let seq = 10
+    const turns: [string, string][] = []
+    const f = setup({
+      turnSequence: () => seq,
+      async send(session, text) { turns.push([session, text]) }
+    })
+    const { id } = f.db.command({ action: 'track', fields: { title: 'Design', bot: 'a' }, session: 'first' })
+    f.db.command({ action: 'link', id, session: 'second' })
+    const q = f.db.command({ action: 'update', event: 'question', session: 'first', author: 'a',
+      id, note: 'Choose', choices: [{ question: 'Layout', options: ['Tabs', 'List'] }] })
+    f.restart()
+    expect(f.db.list()[0]?.pending).toBe('Choose')
+    const decide = { action: 'answer' as const, id, selections: [1], version: q.version }
+    expect(() => f.db.command({ ...decide, author: 'a' })).toThrow()
+    expect(() => f.db.command({ ...decide, selections: [] })).toThrow()
+    expect(() => f.db.command({ ...decide, session: 'second' })).toThrow()
+    expect(() => f.db.command({ action: 'submit', id, note: 'ok' })).toThrow()
+    const v = f.db.command({ action: 'comment', id, note: 'progress?' }).version
+    expect(turns).toHaveLength(0)
+    expect(() => f.db.command(decide)).toThrow()
+    f.outcomes.set('first', { status: 'finished', text: 'previous' })
+    f.db.command({ ...decide, version: v })
+    expect(() => f.db.command({ ...decide, version: v })).toThrow()
+    await f.tick()
+    await f.tick()
+    expect(f.db.list()[0]?.status).toBe('running')
+    expect(turns).toHaveLength(1)
+    expect(turns[0]?.[0]).toBe('first')
+    expect(turns[0]?.[1]).toContain('Layout → List')
+    seq++
+    f.outcomes.set('first', { status: 'finished', text: 'continued' })
+    await f.tick()
+    f.restart()
+    await f.tick()
+    expect(turns).toHaveLength(1)
+    expect(f.db.list()[0]).toMatchObject({ status: 'tracking', runs: [{ session: 'first', result: 'continued' }] })
+    expect(f.db.list()[0]?.pending).toBeUndefined()
+  })
+
+  it('retains the original text question on failed send and permits explicit retry', async () => {
+    let fail = true
+    const f = setup({ async send() { if (fail) throw Error('offline') } })
+    const { id } = f.db.command({ action: 'track', fields: { title: 'Design', bot: 'a' }, session: 'ask' })
+    const q = f.db.command({ action: 'update', event: 'question', session: 'ask', id, note: 'Where?' })
+    const answer = { action: 'answer', id, note: 'Here', version: q.version } as const
+    f.db.command(answer)
+    await f.tick()
+    await f.tick()
+    expect(f.db.list()[0]).toMatchObject({ status: 'failed', pending: 'Where?' })
+    fail = false
+    f.db.command({ ...answer, version: f.db.list()[0]!.version })
+    expect(f.db.list()[0]?.pending).toBeUndefined()
+    expect(f.db.list()[0]?.runs.at(-1)?.session).toBe('ask')
+  })
+
+  it('rejects busy or unlinked sessions without consuming the decision', () => {
+    const f = setup({ checkResume() { throw Error('busy') } })
+    const { id } = f.db.command({ action: 'track', fields: { title: 'Design', bot: 'a' }, session: 'ask' })
+    const q = f.db.command({ action: 'update', event: 'question', session: 'ask', id, note: 'Where?' })
+    const answer = { action: 'answer', id, note: 'Here', version: q.version } as const
+    expect(() => f.db.command(answer)).toThrow('busy')
+    const unlinked = f.db.command({ action: 'unlink', id, session: 'ask' })
+    expect(() => f.db.command({ ...answer, version: unlinked.version })).toThrow('关联')
+    expect(f.db.list()[0]?.pending).toBe('Where?')
+    expect(f.messages).toHaveLength(0)
+  })
+})

@@ -27,7 +27,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
   const progress =
     task?.pending ||
     task?.history.findLast((h) =>
-      ['progress', 'stage', 'decision', 'execution', 'deliverable', 'submit'].includes(h.action)
+      ['progress', 'stage', 'answer', 'decision', 'execution', 'deliverable', 'submit'].includes(h.action)
     )?.note ||
     task?.stage
 

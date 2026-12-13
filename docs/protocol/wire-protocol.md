@@ -206,3 +206,9 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 - task.material 按 id、可选交付 version 和可选变更 file 获取交付详情。task.list 省略 change，compact 为 true 时仅 selected 任务返回正文、执行与历史。task.change 的 submit 通过 note 接收 TaskPackageSchema JSON，保留旧 TaskReportSchema 与用户手动备注。summary 必填，artifacts、reviewGuide、limitations、commit 可选。上传的本地文件由 CLI 编为 uploads（SHA-256 到 Base64），清单中替换为 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。历史会话中唯一且可核实已在 main 历史里的完整 SHA 仅用于回看。客户端应提示用户核对关联性。
 - acceptMerge 仅供 WebSocket 任务中心显式提交 id、version、commit。校验无阻塞、未归档、提交与基线匹配、工作区干净且能快进。失败保留 review。已合入的历史材料由用户用 accept 确认版本，不再合入。Git 与 SQLite 不共享事务，响应丢失时先检查 main 和任务状态。
 - schedule 和 unschedule 管理一次或周期触发。comment 追加历史，cancel 撤销未运行任务，archive 和 restore 控制可见性，delete 仅允许无引用的归档记录。用法见[任务中心](../guides/tasks.md)。
+
+### 任务决策续跑
+
+负责人通过 task.change 的 update/question 写入 note，可附 choices 数组（1–6 个问题，每项有 question、2–6 个互异的 options 和可选 reason，第一项推荐）。提问正文与选项保存在任务动态中。SQLite 新记录的 pendingEvent 指向追加式历史里的提问下标，读取时投影为 pending 摘要并兼容旧版纯文本 pending。等待决策时不另存本轮回复，完整讨论保留在会话中。
+
+前端通过 WebSocket 提交 action=answer、id、version、selections（每题一个从零开始的下标）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本、重复请求、待授权及忙碌会话。服务先保存用户决定并进入 running，再向原会话发送一轮。未收到新轮次时不能用上一轮结果结算。发送失败恢复待决问题，服务重启或结果不明确时不自动重发。仅确认方案，不授予权限，不验收或合入。

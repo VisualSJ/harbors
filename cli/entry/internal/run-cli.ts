@@ -46,7 +46,7 @@ const HELP_TEXT = [
   'Commands:',
   '  task current | suggest --title ... [--note ...] | dismiss [--session ID]',
   '  task track --session ID --bot ID --title ... | link <id> --session ID | unlink <id> --session ID',
-  '  task update <id> --event stage|progress|decision|execution|question|resolved|deliverable --note ... [--worker ID]',
+  '  task update <id> --event stage|progress|decision|execution|question|resolved|deliverable --note ... [--worker ID] [--choices JSON]',
   '  task list [--all] | get <id> | import <GitHub Issue URL>',
   '  task create | edit <id> --title ... [--bot ID --project ID --priority 0..3 --parent ID --depends 1,2]',
   '  task submit <id> --delivery JSON  (summary, artifacts, reviewGuide, limitations, commit)',

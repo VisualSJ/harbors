@@ -90,7 +90,16 @@ export async function runTask(
       return invalid((e as Error).message)
     }
   }
+  let choices: unknown
+  if (flag('choices') !== undefined) {
+    try {
+      choices = JSON.parse(flag('choices')!)
+    } catch {
+      return invalid('Expected JSON array for --choices')
+    }
+  }
   const parsed = TaskCommandSchema.safeParse({
+    choices,
     action: sub === 'import' ? 'create' : sub,
     id: arg && sub !== 'import' ? Number(arg) : undefined,
     fields,
