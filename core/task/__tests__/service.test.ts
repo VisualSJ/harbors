@@ -97,7 +97,13 @@ describe('Task ownership and workflows', () => {
     f.db.command({ action: 'edit', id, fields: { project: 'repo' } })
     f.db.command({ action: 'start', id })
     await f.tick()
-    f.outcomes.set('a1', { status: 'finished', text: report('ready', commit) })
+    f.db.command({
+      action: 'submit',
+      id: 1,
+      author: 'a',
+      session: 'a1',
+      note: report('ready', commit)
+    })
     await f.tick()
     const version = f.db.list()[0]!.version
     const request = { action: 'acceptMerge', id, commit, version } as const
@@ -132,6 +138,31 @@ describe('Task ownership and workflows', () => {
     expect(f.db.material(id)).toBeUndefined()
     expect(f.messages).toHaveLength(1)
   })
+  it('rejects unsafe links and forged file references and accepts a summary alone', async () => {
+    const f = setup()
+    const id = f.make('simple')
+    f.db.command({ action: 'start', id })
+    await f.tick()
+    const submit = (payload: unknown) =>
+      f.db.command({
+        action: 'submit',
+        id,
+        session: 'a1',
+        author: 'a',
+        note: JSON.stringify(payload)
+      })
+    for (const artifact of [
+      { type: 'browser', title: 'bad', url: 'javascript:alert(1)' },
+      { type: 'link', title: 'bad', url: 'file:///private' },
+      { type: 'image', title: 'bad', ref: '../../private' },
+      { type: 'markdown', title: 'bad', ref: 'artifact://' + '1'.repeat(64) }
+    ])
+      expect(() => submit({ summary: 'test', artifacts: [artifact] })).toThrow()
+    expect(f.db.list()[0]?.status).toBe('running')
+    expect(submit({ summary: 'Completed' }).status).toBe('review')
+    expect(() => submit({ summary: 'duplicate' })).toThrow()
+    expect(f.db.material(id)?.summary).toBe('Completed')
+  })
   it('plans without executing, then passes accepted results across bots and waits for review', async () => {
     const f = setup()
     const id = f.make('parent')
@@ -150,19 +181,31 @@ describe('Task ownership and workflows', () => {
     f.outcomes.set('a2', { status: 'waiting' })
     await f.tick()
     expect(f.db.list()[1]?.status).toBe('waiting')
-    f.outcomes.set('a2', { status: 'finished', text: report('artifact-1') })
+    f.db.command({
+      action: 'submit',
+      id: 2,
+      author: 'a',
+      session: 'a2',
+      note: report('artifact-1')
+    })
     await f.tick()
     expect(f.messages).toHaveLength(2)
     f.db.command({ action: 'accept', id: 2 })
     await f.tick()
     expect(f.messages[2]).toContain('artifact-1')
-    f.outcomes.set('b3', { status: 'finished', text: report('artifact-2') })
+    f.db.command({
+      action: 'submit',
+      id: 3,
+      author: 'b',
+      session: 'b3',
+      note: report('artifact-2')
+    })
     await f.tick()
     f.db.command({ action: 'reject', id: 3, note: 'add tests' })
     f.db.command({ action: 'start', id: 3 })
     await f.tick()
     expect(f.messages[3]).toContain('add tests')
-    f.outcomes.set('b4', { status: 'finished', text: report('tested') })
+    f.db.command({ action: 'submit', id: 3, author: 'b', session: 'b4', note: report('tested') })
     await f.tick()
     f.db.command({ action: 'accept', id: 3 })
     await f.tick()

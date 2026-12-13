@@ -56,12 +56,29 @@ it('executes through a Bot conversation and preserves evidence before approval',
           const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
           if (!list.ok) throw Error(list.error.message)
           expect(list.value[0]).toMatchObject({
-            status: 'review',
-            runs: [{ bot: bot.value.botId, result: 'delivered' }]
+            status: 'tracking',
+            runs: [{ bot: bot.value.botId }]
           })
         },
         { timeout: 6500, interval: 200 }
       )
+      const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+      if (!list.ok) throw Error(list.error.message)
+      const submitted = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'submit',
+        id: res.value.id,
+        author: bot.value.botId,
+        session: list.value[0]?.runs[0]?.session,
+        note: JSON.stringify({
+          summary: 'delivered',
+          reviewGuide: ['open preview'],
+          artifacts: [{ type: 'browser', title: 'UI', url: 'http://localhost:5174' }]
+        })
+      })
+      expect(submitted).toMatchObject({
+        ok: true,
+        value: { status: 'review', delivery: { summary: 'delivered' } }
+      })
     } finally {
       await rpc.close()
     }
@@ -172,6 +189,62 @@ it('persists selected research across real Bot conversations and ignores unrelat
       expect(result.value.task?.history.map((h) => h.note)).toEqual(['', '', 'hybrid', ''])
     } finally {
       await rpc.close()
+    }
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+})
+
+it('keeps versioned attachments outside SQLite across restart and feedback', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-asset-'))
+  const start = () => startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  let daemon = await start()
+  async function task(...args: string[]) {
+    let out = ''
+    const code = await runCli(['task', ...args, '--home', harborHome, '--json'], {
+      stdout: (s) => (out = s),
+      stderr: (s) => (out = s)
+    })
+    expect(code, out).toBe(0)
+    return JSON.parse(out).data
+  }
+  try {
+    const file = join(harborHome, 'report.md')
+    const content = '# Design\n' + 'large report'.repeat(10000)
+    await writeFile(file, content)
+    const id = String((await task('create', '--title', 'UI')).id)
+    const pack = {
+      summary: 'redesign',
+      reviewGuide: ['check navigation'],
+      limitations: ['desktop'],
+      artifacts: [
+        { type: 'markdown', title: 'Report', ref: file },
+        { type: 'browser', title: 'Preview', url: 'http://localhost:5174' }
+      ]
+    }
+    const first = await task('submit', id, '--delivery', JSON.stringify(pack))
+    const ref = first.delivery.artifacts[0].ref
+    expect(ref).toMatch(/^artifact:\/\//)
+    expect(JSON.stringify(first)).not.toContain('large report')
+    await task('reject', id, '--note', 'more detail')
+    await writeFile(file, 'updated')
+    const next = await task('submit', id, '--delivery', JSON.stringify(pack))
+    await daemon.shutdown()
+    daemon = await start()
+    const conn = await connectRpcClient({ harborHome, autoStart: false })
+    if (!conn.ok) throw Error(conn.error.message)
+    try {
+      const get = (version: number) =>
+        conn.value.call<{ data: string }>(RPC_METHOD.TASK_ASSET, { id: Number(id), version, ref })
+      const old = await get(first.deliveryVersion)
+      if (!old.ok) throw Error(old.error.message)
+      expect(Buffer.from(old.value.data, 'base64').toString()).toBe(content)
+      expect((await get(next.deliveryVersion)).ok).toBe(false)
+      const compact = await conn.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
+      expect(compact.ok && compact.value[0]?.delivery).toBeUndefined()
+    } finally {
+      await conn.value.close()
     }
   } finally {
     await daemon.shutdown()

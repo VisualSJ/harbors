@@ -232,7 +232,12 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       t.status = 'queued'
       break
     case 'submit':
-      requireState(editable(t) && !!c.note?.trim() && !blockers(rows, t).length && !t.schedule)
+      if (active(t)) {
+        const run = t.runs.at(-1)
+        requireState(!!c.author && run?.kind === 'work' && run.session === c.session && !t.pending)
+        run!.end = Date.now()
+      } else requireState(editable(t))
+      requireState(!!c.note?.trim() && !blockers(rows, t).length && !t.schedule)
       t.status = 'review'
       break
     case 'acceptMerge':
@@ -260,8 +265,10 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       requireState(!!c.note?.trim())
       break
   }
-  if (['reject', 'cancel', 'edit', 'start', 'workflow', 'plan'].includes(c.action))
+  if (['reject', 'cancel', 'edit', 'start', 'workflow', 'plan'].includes(c.action)) {
     delete t.delivery
+    delete t.deliveryVersion
+  }
   if (['cancel', 'accept', 'acceptMerge', 'archive'].includes(c.action)) t.linked = []
   if (['cancel', 'submit', 'accept', 'acceptMerge'].includes(c.action)) delete t.pending
   log(

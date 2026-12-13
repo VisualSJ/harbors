@@ -40,7 +40,11 @@ function validate(cwd: string, commit: string) {
 }
 
 export function reviewChange(cwd: string, commit: string): NonNullable<TaskDelivery['change']> {
-  return material(cwd, validate(cwd, commit), commit)
+  const base = validate(cwd, commit)
+  if (git(cwd, 'rev-parse', base + '^{tree}') === git(cwd, 'rev-parse', commit + '^{tree}'))
+    throw Error('提交没有变更')
+  git(cwd, 'update-ref', 'refs/harbors/deliveries/' + commit, commit)
+  return { base }
 }
 
 // Historical evidence is read-only. Never use a chat-provided revision as a merge target.
@@ -62,18 +66,48 @@ export function historicalDelivery(cwd: string, text: string): TaskDelivery | un
   }
 }
 
-function material(cwd: string, base: string, commit: string) {
-  const diff = git(cwd, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', base, commit, '--')
-  if (!diff.trim() || diff.length > 64000) throw Error('变更为空或超过预览上限，请拆分交付')
-  const docs = git(cwd, 'diff', '--name-only', '-z', '--diff-filter=AM', base, commit, '--')
+export function material(
+  cwd: string,
+  base: string,
+  commit: string,
+  selected?: string
+): NonNullable<TaskDelivery['change']> {
+  const files = git(cwd, 'diff', '--no-renames', '--name-only', '-z', base, commit, '--')
     .split('\0')
-    .filter((name) => /\.(md|txt)$/i.test(name))
-  const file = docs.find((name) => /^readme\.md$/i.test(name)) ?? docs[0]
-  const preview =
-    file && Number(git(cwd, 'cat-file', '-s', commit + ':' + file)) <= 48000
-      ? git(cwd, 'cat-file', 'blob', commit + ':' + file)
-      : undefined
-  return { base, diff, file, preview }
+    .filter(Boolean)
+  if (selected && !files.includes(selected)) throw Error('未知变更文件')
+  const file = selected ?? files.find((f) => /^readme\.md$/i.test(f)) ?? files[0]
+  if (!file) throw Error('没有变更')
+  let preview: string | undefined
+  if (/\.(md|txt)$/i.test(file)) {
+    try {
+      if (Number(git(cwd, 'cat-file', '-s', commit + ':' + file)) <= 48000)
+        preview = git(cwd, 'cat-file', 'blob', commit + ':' + file)
+    } catch {
+      /* deleted or unavailable file */
+    }
+  }
+  let diff: string | undefined
+  if (selected || files.length === 1) {
+    try {
+      diff = git(
+        cwd,
+        '--literal-pathspecs',
+        'diff',
+        '--no-renames',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        base,
+        commit,
+        '--',
+        file
+      )
+    } catch {
+      diff = undefined
+    }
+  }
+  return { base, files, file, preview, diff }
 }
 
 export function mergeChange(cwd: string, commit: string, base: string) {

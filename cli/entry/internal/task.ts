@@ -1,8 +1,11 @@
+import { readFile, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import {
   createHarborError,
   RPC_METHOD,
+  TaskPackageSchema,
   TaskCommandSchema,
   type TaskContext,
   type TaskRecord
@@ -56,11 +59,43 @@ export async function runTask(
   const session = author ? process.env.HARBOR_BOT_SESSION_ID : flag('session')
   if (context && !session) return invalid('Provide --session or run in a Bot conversation')
   const read = sub === 'list' || sub === 'get'
+  let note = flag('note')
+  const uploads: Record<string, string> = {}
+  if (flag('delivery') !== undefined) {
+    if (sub !== 'submit' || note !== undefined)
+      return invalid('Use task submit <id> --delivery JSON')
+    try {
+      const delivery = TaskPackageSchema.parse(JSON.parse(flag('delivery')!))
+      let total = 0
+      async function attach(file: string) {
+        const meta = await stat(file)
+        if (!meta.isFile() || !meta.size || meta.size > 4 * 1024 * 1024)
+          throw Error('附件应为 4 MiB 以内的非空文件')
+        const bytes = await readFile(file)
+        const hash = createHash('sha256').update(bytes).digest('hex')
+        if (!uploads[hash]) total += bytes.length
+        if (total > 8 * 1024 * 1024) throw Error('附件总计不能超过 8 MiB')
+        uploads[hash] = bytes.toString('base64')
+        return 'artifact://' + hash
+      }
+      for (const item of delivery.artifacts ?? []) {
+        if ('ref' in item) item.ref = await attach(item.ref)
+        if (item.type === 'comparison') {
+          item.before = await attach(item.before)
+          item.after = await attach(item.after)
+        }
+      }
+      note = JSON.stringify(delivery)
+    } catch (e) {
+      return invalid((e as Error).message)
+    }
+  }
   const parsed = TaskCommandSchema.safeParse({
     action: sub === 'import' ? 'create' : sub,
     id: arg && sub !== 'import' ? Number(arg) : undefined,
     fields,
-    note: flag('note'),
+    note,
+    uploads: Object.keys(uploads).length ? uploads : undefined,
     author,
     session,
     event: flag('event'),

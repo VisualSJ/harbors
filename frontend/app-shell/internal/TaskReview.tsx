@@ -4,6 +4,7 @@ import { Button, Modal, useI18n } from '../../design-system/index.js'
 import { MarkdownContent } from '../../feature-agent-chat/index.js'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
+import { TaskAssets, TaskPatch } from './TaskAssets.js'
 import { taskMarkdown } from './task-view.js'
 
 interface Props {
@@ -13,7 +14,47 @@ interface Props {
   approve: (merge: boolean, commit?: string) => void
 }
 
-export default function TaskReview({ task, busy, active, approve }: Props) {
+export default function TaskReview(props: Props) {
+  const { task } = props
+  const { locale } = useI18n()
+  const [prior, setPrior] = useState<number>()
+  const versions = task.history.filter((h) => h.deliveryVersion)
+  return (
+    <>
+      {versions.some((h) => h.deliveryVersion !== task.deliveryVersion) && (
+        <div className="task-review-tabs">
+          <Button
+            size="sm"
+            variant={!prior ? 'secondary' : 'ghost'}
+            onClick={() => setPrior(undefined)}
+          >
+            {locale === 'zh' ? '当前' : 'Current'}
+          </Button>
+          {versions.map(
+            (h, i) =>
+              h.deliveryVersion !== task.deliveryVersion && (
+                <Button
+                  key={i}
+                  size="sm"
+                  variant={prior === h.deliveryVersion ? 'secondary' : 'ghost'}
+                  onClick={() => setPrior(h.deliveryVersion)}
+                >
+                  {locale === 'zh' ? '历史交付' : 'Past delivery'} {i + 1}
+                </Button>
+              )
+          )}
+        </div>
+      )}
+      {(prior || task.status === 'review' || task.status === 'done' || task.delivery) && (
+        <Review key={prior ?? 'current'} {...props} prior={prior} />
+      )}
+    </>
+  )
+}
+
+function Review({ task, busy, active, approve, prior }: Props & { prior?: number }) {
+  const version = prior ?? task.deliveryVersion
+  const source = { id: task.id, version }
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [delivery, setDelivery] = useState<TaskDelivery | null>()
@@ -29,10 +70,18 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
     let live = true
     async function load() {
       const reply = await client.call<TaskDelivery | null>(RPC_METHOD.TASK_MATERIAL, {
-        id: task.id
+        id: task.id,
+        version
       })
       if (!live) return
       setDelivery(reply.ok ? reply.value : null)
+      if (
+        reply.ok &&
+        reply.value?.change &&
+        !reply.value.artifact &&
+        !reply.value.artifacts?.length
+      )
+        setTab(reply.value.change.preview ? 'preview' : 'diff')
       if ((!reply.ok || !reply.value) && sessionId) {
         const summary = await client.call<{ assistantReply: string }>(
           RPC_METHOD.AGENT_READ_SUMMARY,
@@ -45,7 +94,7 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
     return () => {
       live = false
     }
-  }, [active, task.id, sessionId])
+  }, [active, task.id, sessionId, version])
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
   if (!delivery)
     return (
@@ -70,7 +119,9 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
     )
   const { historical, commit, change, summary, artifact, verification, evidence, risks } = delivery
   const merge = !!commit && !historical
-  const criteria = task.acceptance.split(/\r?\n/).filter((line) => line.trim())
+  const criteria = (delivery.criteria ?? task.acceptance)
+    .split(/\r?\n/)
+    .filter((line) => line.trim())
   const label = merge
     ? l('验收通过并合入', 'Accept and merge')
     : historical
@@ -93,18 +144,41 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
       ) : (
         <p>{summary}</p>
       )}
+      {!!delivery.artifacts?.length && <TaskAssets items={delivery.artifacts} source={source} />}
+      {!!delivery.reviewGuide?.length && (
+        <section>
+          <h3>{l('建议这样验收', 'How to review')}</h3>
+          <ol>
+            {delivery.reviewGuide.map((step, i) => (
+              <li key={i}>{step}</li>
+            ))}
+          </ol>
+        </section>
+      )}
+      {!!delivery.limitations?.length && (
+        <section>
+          <h3>{l('已知限制', 'Limitations')}</h3>
+          <ul>
+            {delivery.limitations.map((step, i) => (
+              <li key={i}>{step}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       {commit && (
         <code title={commit}>
           {commit.slice(0, 12)} ·{' '}
-          {task.status === 'done' || historical
-            ? 'main'
-            : l('等待合入 main', 'Pending merge into main')}
+          {prior
+            ? l('历史版本', 'Previous version')
+            : task.status === 'done' || historical
+              ? 'main'
+              : l('等待合入 main', 'Pending merge into main')}
         </code>
       )}
       {change && (
         <div className="task-review-tabs">
           {(['report', 'preview', 'diff'] as const).map((key) =>
-            key === 'preview' && !change.preview ? null : (
+            (key === 'preview' && !change.preview) || (key === 'report' && !artifact) ? null : (
               <Button
                 key={key}
                 size="sm"
@@ -123,14 +197,7 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
         </div>
       )}
       {tab === 'diff' && change ? (
-        <pre className="task-patch">
-          {change.diff.split('\n').map((line, i) => (
-            <span key={i} data-op={line[0]}>
-              {line}
-              {'\n'}
-            </span>
-          ))}
-        </pre>
+        <TaskPatch source={source} change={change} />
       ) : tab === 'preview' && change?.preview ? (
         <div className="task-document" key="preview">
           {change.file?.toLowerCase().endsWith('.md') ? (
@@ -140,11 +207,13 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
           )}
         </div>
       ) : (
-        <div className="task-document" key="report">
-          <MarkdownContent loadImages={false} content={artifact} />
-        </div>
+        artifact && (
+          <div className="task-document" key="report">
+            <MarkdownContent loadImages={false} content={artifact} />
+          </div>
+        )
       )}
-      {!historical && (
+      {!historical && (verification || risks) && (
         <>
           <h3>{l('验证结果 · 提交人自述', 'Verification · reported')}</h3>
           <p>{verification}</p>
@@ -169,7 +238,7 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
           ))}
         </section>
       )}
-      {task.status === 'review' && !task.archived && (
+      {!prior && task.status === 'review' && !task.archived && (
         <>
           <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
             {label}

@@ -113,7 +113,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const seq = useRef(0)
   async function refresh() {
     const n = ++seq.current
-    const res = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+    const res = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true, selected })
     if (n !== seq.current) return
     setLoadError(res.ok ? '' : res.error.message)
     if (res.ok) {
@@ -129,7 +129,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
       clearInterval(timer)
       seq.current++
     }
-  }, [active])
+  }, [active, selected])
   useEffect(() => {
     if (!request) return
     view(request.id)
@@ -137,7 +137,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const backBar = useRef<HTMLSpanElement>(null)
   const boardRoot = useRef<HTMLDivElement>(null)
   const origin = useRef<number | null>(null)
-  const task = rows.find((t) => t.id === selected)
+  const task = rows.find((t) => t.id === selected && t.history.length > 0)
   const editing = !!draft
   useEffect(() => {
     if (!active) return
@@ -150,7 +150,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
         ?.focus()
       origin.current = null
     }
-  }, [active, editing, selected])
+  }, [active, editing, selected, task?.id])
   const editable =
     task && !task.archived && ['todo', 'tracking', 'failed', 'cancelled'].includes(task.status)
   function view(id?: number) {
@@ -230,6 +230,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const hasReview =
     task &&
     (task.status === 'review' || task.delivery || (task.status === 'done' && lastRun?.session))
+  const past = task?.history.some((h) => h.deliveryVersion)
   const children = rows.filter((t) => t.parent === selected)
   const action = (
     key: TaskCommand['action'],
@@ -639,7 +640,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               )}
               {task.source && <small>{task.source}</small>}
               {task.description && <p>{task.description}</p>}
-              {hasReview && (
+              {(hasReview || past) && (
                 <Suspense fallback={null}>
                   <TaskReview
                     key={task.id + '-' + task.version}

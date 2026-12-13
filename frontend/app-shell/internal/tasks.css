@@ -842,3 +842,53 @@
   font-weight: 600;
   padding-block: 6px;
 }
+
+.task-assets {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.task-assets > button {
+  justify-self: start;
+}
+.task-assets a {
+  color: var(--accent-fg);
+}
+.task-assets iframe {
+  background: var(--bg-panel);
+  width: 100%;
+  height: min(58vh, 660px);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+}
+.task-assets figure {
+  margin: 0;
+  min-width: 0;
+}
+.task-assets figcaption {
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+}
+.task-assets img {
+  width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+  object-position: top;
+  border-radius: var(--radius-md);
+}
+.task-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.task-review ol {
+  padding-left: 20px;
+}
+.task-review > code {
+  color: var(--text-secondary);
+}
+@container tasks (max-width:520px) {
+  .task-compare {
+    grid-template-columns: 1fr;
+  }
+}

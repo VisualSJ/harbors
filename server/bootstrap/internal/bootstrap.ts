@@ -1,4 +1,4 @@
-import { historicalDelivery, mergeChange, reviewChange } from './task-git.js'
+import { material, historicalDelivery, mergeChange, reviewChange } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createLanService } from './lan.js'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -13,7 +13,7 @@ import {
   createAgentRegistry,
   loadAgentPluginsIntoRegistry
 } from '@harbor/agent-adapters'
-import { PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
+import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
 import {
   builtInSessionTypes,
   createAgentSupervisor,
@@ -245,6 +245,7 @@ export async function startHarborDaemon(
     protectedRoots: (): string[] => workspaceService.list().map(w => w.path),
     beforeSessionSpawn: botSync.beforeSessionSpawn
   })
+  let previewActive = (_id:string) => false
   sessionService.registerRuntime({
     kind: 'structured',
     hasPending: agentSupervisor.hasPendingCreations,
@@ -252,7 +253,9 @@ export async function startHarborDaemon(
     supportsResume: agentSupervisor.supportsResume,
     supportsInterrupt: agentSupervisor.supportsInterrupt,
     supportsConfigure: agentSupervisor.supportsConfigure,
-    hibernate: id => agentSupervisor.hibernate(id),
+    hibernate: async id => previewActive(id)
+      ? err(createHarborError('CONFLICT', '待验收的预览仍在使用此会话'))
+      : agentSupervisor.hibernate(id),
     stop: id => agentSupervisor.stop(id)
   })
   sessionService.markStaleSessionsExited()
@@ -305,6 +308,7 @@ export async function startHarborDaemon(
       if (!summary.ok || summary.value.errorMessage || summary.value.historyIncomplete) return
       return historicalDelivery(projectRoot(id), summary.value.assistantReply)
     },
+    inspectChange: (id,base,commit,file) => material(projectRoot(id),base,commit,file),
     review: (id, commit) => reviewChange(projectRoot(id), commit),
     merge: (id, commit, base) => mergeChange(projectRoot(id), commit, base),
     async start(bot, title) {
@@ -341,6 +345,13 @@ export async function startHarborDaemon(
       if (sessionService.getSession(id)?.status === 'idle') await agentSupervisor.hibernate(id)
     }
   })
+  previewActive = id => {
+    const parent = sessionService.getSession(id)?.createdBySessionId
+    return tasks.list().some(t => !t.archived && t.status === 'review' &&
+      t.delivery?.artifacts?.some(a => a.type === 'browser') &&
+      (t.linked?.includes(id) || (!!parent && t.linked?.includes(parent)) ||
+        t.history.some(h => h.worker === id || (h.deliveryVersion === t.deliveryVersion && (h.session === id || (!!parent && h.session === parent))))))
+  }
   const taskTimer = setInterval(() => {
     try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
   }, 1500)

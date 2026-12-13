@@ -6,7 +6,16 @@
 
 询问进度、Bot 自检和会话结束均不授予合入权限。打开任务详情，核对报告、每条验收标准的证据、验证结果和风险。Bot 的验证说明是自述。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，在评论框填写原因，点「打回修改」。验收时再次确认提交号，只快进本地 main，不推送、不清理分支。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
 
-Bot 交付报告中 evidence 按非空验收标准逐行排列，无标准时至少提供一条证据。文件改动另加 commit 字段，值为完整的 40 位提交号。工作轮次直接返回 JSON，跟踪中使用下方 submit 命令。不完整报告保持跟踪，执行异常显示失败。
+### 由负责人选择验收材料
+
+Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入待验收。普通回复即使包含完整报告也只会回到跟踪中。执行异常显示失败。简单工作填写 summary 即可，复杂工作可附验收步骤、限制与多份材料。以下示例中的附件路径相对于 CLI 当前目录。
+
+```sh
+harbor task submit 12 --delivery '{"summary":"完成任务中心改版","reviewGuide":["打开预览并切换看板"],"limitations":["仅验证桌面布局"],"artifacts":[{"type":"browser","title":"体验新版","url":"http://localhost:5174"},{"type":"comparison","title":"前后对比","before":"before.png","after":"after.png"},{"type":"markdown","title":"设计说明","ref":"design.md"}]}'
+```
+
+browser 允许点选后嵌入，link 仅提供外链，二者仅接受 HTTP(S)。不允许嵌入时可直接打开链接。localhost 指浏览器所在设备。请让负责人保持预览进程运行，避免验收前删除工作区。报告、截图与下载附件分别使用 markdown、image、file 和本机路径 ref。单件最多 4 MiB，每次提交合计最多 8 MiB，支持 PNG、JPEG、WebP、GIF。交付版本独立保存，打回后仍可查看上版。若需将 Git 成果合入 main，在交付对象中附 commit 字段，值为完整 40 位提交号。未提供提交号的验收不执行 Git 操作。
+
 
 ## 把讨论转为长期目标
 
@@ -23,7 +32,7 @@ harbor task update 12 --event execution --worker sess_example --note "索引已�
 harbor task update 12 --event question --note "请确认部署位置"
 harbor task update 12 --event resolved --note "本地部署"
 harbor task update 12 --event deliverable --note "使用文档见 docs/search.md"
-harbor task submit 12 --note '{"summary":"完成检索验证","artifact":"检索报告与样本见 docs/search","evidence":["样本 A 首条结果匹配"],"verification":"已运行检索测试","risks":"未覆盖并发"}'
+harbor task submit 12 --delivery '{"summary":"完成检索验证","reviewGuide":["查看样本 A 首条匹配结果"],"limitations":["未覆盖并发"]}'
 ```
 
 用户也可用 CLI 执行 `task track --session ID --bot BOT --title TITLE`、`task link 12 --session ID` 和 `task unlink 12 --session ID`。会话归档不归档目标。跟踪中只表示持续关注，没有自动运行的含义。手动创建的待处理任务仍可按下面的方式显式启动。

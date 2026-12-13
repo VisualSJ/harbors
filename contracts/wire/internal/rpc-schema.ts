@@ -89,6 +89,7 @@ export const RPC_METHOD = {
   TASK_CONTEXT: 'task.context',
   TASK_LIST: 'task.list',
   TASK_MATERIAL: 'task.material',
+  TASK_ASSET: 'task.asset',
   TASK_CHANGE: 'task.change',
   BOT_LIST: 'bot.list',
   BOT_CREATE_SESSION: 'bot.createSession',

@@ -73,9 +73,13 @@ export const TaskCommandSchema = z
     worker: sessionRef.optional(),
     event: GoalEventSchema.optional(),
     version: ref.optional(),
-    commit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+    commit: z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .optional(),
     fields: TaskFieldsSchema.partial().optional(),
     note: body.optional(),
+    uploads: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().max(5600000)).optional(),
     at: ref.max(8640000000000000).optional(),
     minutes: ref.max(525600).optional(),
     author: z.string().max(256).optional()
@@ -106,18 +110,62 @@ export type TaskStatus =
   | 'failed'
   | 'cancelled'
 const requiredText = z.string().trim().min(1).max(8000)
-export const TaskReportSchema = z.object({
-  summary: requiredText,
-  artifact: requiredText,
-  evidence: z.array(requiredText).min(1).max(100),
-  verification: requiredText,
-  risks: requiredText,
-  commit: z.string().regex(/^[a-f0-9]{40}$/).optional()
-}).strict()
+const resource = z.string().min(1).max(1024)
+const web = z
+  .string()
+  .max(2048)
+  .url()
+  .refine((raw) => {
+    try {
+      const u = new URL(raw)
+      return ['http:', 'https:'].includes(u.protocol) && !u.username && !u.password
+    } catch {
+      return false
+    }
+  })
+export const TaskArtifactSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('browser'), title, url: web }).strict(),
+  z.object({ type: z.literal('link'), title, url: web }).strict(),
+  z.object({ type: z.literal('image'), title, ref: resource }).strict(),
+  z.object({ type: z.literal('markdown'), title, ref: resource }).strict(),
+  z.object({ type: z.literal('file'), title, ref: resource }).strict(),
+  z.object({ type: z.literal('comparison'), title, before: resource, after: resource }).strict()
+])
+export type TaskArtifact = z.infer<typeof TaskArtifactSchema>
+export const TaskPackageSchema = z
+  .object({
+    summary: requiredText,
+    artifacts: z.array(TaskArtifactSchema).max(20).optional(),
+    reviewGuide: z.array(requiredText).max(50).optional(),
+    limitations: z.array(requiredText).max(50).optional(),
+    commit: z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .optional()
+  })
+  .strict()
+export const TaskReportSchema = z
+  .object({
+    summary: requiredText,
+    artifact: requiredText,
+    evidence: z.array(requiredText).min(1).max(100),
+    verification: requiredText,
+    risks: requiredText,
+    commit: z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .optional()
+  })
+  .strict()
 export type TaskReport = z.infer<typeof TaskReportSchema>
 export interface TaskDelivery extends TaskReport {
+  artifacts?: TaskArtifact[]
+  reviewGuide?: string[]
+  limitations?: string[]
+  criteria?: string
+  projectId?: string
   historical?: boolean
-  change?: { base: string; diff: string; preview?: string; file?: string }
+  change?: { base: string; files?: string[]; diff?: string; preview?: string; file?: string }
 }
 export interface TaskRun {
   kind: 'plan' | 'work'
@@ -137,12 +185,14 @@ export interface TaskRecord extends TaskFields {
   author: string
   schedule?: { at: number; minutes?: number }
   delivery?: TaskDelivery
+  deliveryVersion?: number
   runs: TaskRun[]
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]
   stage?: string
   pending?: string
   history: {
+    deliveryVersion?: number
     time: number
     action: string
     note: string

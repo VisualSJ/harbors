@@ -117,15 +117,24 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '操作失败'))
       }
     },
+    [RPC_METHOD.TASK_ASSET]: ({ id, params }) => {
+      try {
+        if (typeof params.id !== 'number' || typeof params.ref !== 'string') throw Error()
+        return rpcOk(id, deps.tasks?.asset(params.id,params.ref,typeof params.version === 'number' ? params.version : undefined))
+      } catch {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '附件不可用'))
+      }
+    },
     [RPC_METHOD.TASK_MATERIAL]: ({ id, params }) => {
       try {
         if (typeof params.id !== 'number') throw Error()
-        return rpcOk(id, deps.tasks?.material(params.id) ?? null)
+        return rpcOk(id, deps.tasks?.material(params.id,typeof params.file === 'string' ? params.file : undefined,typeof params.version === 'number' ? params.version : undefined) ?? null)
       } catch {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无法核实交付版本，请查看关联会话'))
       }
     },
-    [RPC_METHOD.TASK_LIST]: ({ id }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
+    [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
+      if (params.compact === true && params.selected !== t.id) return { ...t, description:'', acceptance:'', history:[], runs:[], delivery:undefined }
       if (!t.delivery?.change) return t
       const { change: _, ...delivery } = t.delivery
       return { ...t, delivery }

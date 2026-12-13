@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 import { guardedCommand } from '../../agent-adapters/review-guard/index.js'
 import {
   reviewChange,
+  material,
   mergeChange,
   historicalDelivery
 } from '../../server/bootstrap/internal/task-git.js'
@@ -43,8 +44,10 @@ it('lets a Worker deliver a worktree commit but keeps main intact until explicit
     run(wt, true, 'commit', '-am', 'feature')
     const commit = run(wt, true, 'rev-parse', 'HEAD')
     const change = reviewChange(repo, commit)
-    expect(change.preview).toBe('after')
-    expect(change.diff).toContain('+after')
+    expect(change.diff).toBeUndefined()
+    const preview = material(repo, change.base, commit)
+    expect(preview.preview).toBe('after')
+    expect(preview.diff).toContain('+after')
     if (process.platform === 'darwin') {
       expect(() => run(repo, true, 'merge', '--ff-only', commit)).toThrow()
       expect(() => run(wt, true, 'update-ref', 'refs/heads/main', commit)).toThrow()
@@ -58,6 +61,17 @@ it('lets a Worker deliver a worktree commit but keeps main intact until explicit
     mergeChange(repo, commit, change.base)
     expect(run(repo, false, 'rev-parse', 'HEAD')).toBe(commit)
     expect(historicalDelivery(repo, 'delivered ' + commit)?.change?.preview).toBe('after')
+    for (let i = 0; i < 500; i++) writeFileSync(join(wt, 'item-' + i), String(i) + 'x'.repeat(800))
+    run(wt, false, 'add', '.')
+    run(wt, false, 'commit', '-m', 'large')
+    const large = run(wt, false, 'rev-parse', 'HEAD')
+    const snapshot = reviewChange(repo, large)
+    const initial = material(repo, snapshot.base, large)
+    expect(initial.files).toHaveLength(500)
+    expect(initial.diff).toBeUndefined()
+    expect(material(repo, snapshot.base, large, 'item-260').diff).toContain('+260')
+    expect(() => material(repo, snapshot.base, large, 'README.md')).toThrow()
+    expect(run(repo, false, 'rev-parse', 'refs/harbors/deliveries/' + large)).toBe(large)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

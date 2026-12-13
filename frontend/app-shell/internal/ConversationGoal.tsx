@@ -59,7 +59,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
   async function choose() {
     setMode('choose')
     setError('')
-    const result = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+    const result = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST,{compact:true})
     if (!result.ok) return setError(result.error.message)
     setTasks(
       result.value.filter(

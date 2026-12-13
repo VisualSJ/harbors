@@ -49,6 +49,7 @@ const HELP_TEXT = [
   '  task update <id> --event stage|progress|decision|execution|question|resolved|deliverable --note ... [--worker ID]',
   '  task list [--all] | get <id> | import <GitHub Issue URL>',
   '  task create | edit <id> --title ... [--bot ID --project ID --priority 0..3 --parent ID --depends 1,2]',
+  '  task submit <id> --delivery JSON  (summary, artifacts, reviewGuide, limitations, commit)',
   '  task plan | workflow | start | submit | accept | reject | comment | cancel | archive | restore | delete <id> [--note ...]',
   '  task schedule <id> --at ISO_DATE [--minutes N] | unschedule <id>',
   '  daemon   start | stop | status                               Manage the background Harbor daemon',
