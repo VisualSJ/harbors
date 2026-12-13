@@ -35,7 +35,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  width: min(680px, 100%);
+  width: min(760px, 100%);
   margin: auto;
 }
 .task-grid .wide {
@@ -120,15 +120,6 @@
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-}
-.task-save {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  justify-content: flex-end;
-  padding-block: 12px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-panel);
 }
 .task-grid > details > div {
   margin-top: 8px;
@@ -232,15 +223,11 @@
   grid-template-columns: minmax(0, 1fr);
 }
 .task-board section {
-  padding: 16px;
+  --lane: var(--accent-fg);
+  padding: 18px 16px 8px;
   border-radius: var(--radius-md);
   background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
-}
-.task-board section {
-  --lane: var(--accent-fg);
-
-  padding-block: 18px 8px;
 }
 .task-board [data-lane='running'] {
   --lane: var(--material-purple);

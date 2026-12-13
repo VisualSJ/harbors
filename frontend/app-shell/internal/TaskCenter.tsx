@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   RPC_METHOD,
   type TaskCommand,
@@ -51,6 +51,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
     failed: l('失败', 'Failed'),
     cancelled: l('已取消', 'Cancelled')
   }
+  const formId = useId()
   const entry = useRef<HTMLButtonElement>(null)
   const [loaded, setLoaded] = useState(false)
   const [open, setOpen] = useState(false)
@@ -226,6 +227,11 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
             {title}
           </span>
         }
+        footer={draft && (
+          <Button variant="primary" type="submit" form={formId} disabled={busy}>
+            {l('保存任务', 'Save task')}
+          </Button>
+        )}
         className={draft || task ? 'hb-tasks task-inspector' : 'hb-tasks'}
         onClose={() => {
           if (!busy) {
@@ -251,6 +257,7 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
         )}
         {draft ? (
           <form
+            id={formId}
             className="task-grid"
             onSubmit={(e) => {
               e.preventDefault()
@@ -353,11 +360,6 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                   </div>
                 ))}
             </details>
-            <div className="wide task-save">
-              <Button variant="primary" type="submit" disabled={busy}>
-                {l('保存任务', 'Save task')}
-              </Button>
-            </div>
           </form>
         ) : task ? (
           <article key={task.id}>
@@ -666,8 +668,8 @@ export function TaskCenter({ bots, projects, openSession }: Props) {
                 ) : (
                   <span>
                     {l(
-                      '选择「新建任务」，写下目标并分配给 Bot。',
-                      'Choose New task to set a goal and assign a bot.'
+                      '点击右上角的「＋」，写下目标并分配给 Bot。',
+                      'Use + to set a goal and assign a bot.'
                     )}
                   </span>
                 )}
