@@ -158,8 +158,16 @@ export function LayoutSurface({
   const drag = useRef<{ id: string; x: number; y: number; moving: boolean } | null>(null)
   const skipClick = useRef(false)
 
-  const bindSlot = useCallback((groupId: string) => (node: HTMLDivElement | null) => {
-    setSlotNodes((current) => (current[groupId] === node ? current : { ...current, [groupId]: node }))
+  const slotRefs = useRef(new Map<string, (node: HTMLDivElement | null) => void>())
+  const bindSlot = useCallback((groupId: string) => {
+    let callback = slotRefs.current.get(groupId)
+    if (!callback) {
+      callback = (node: HTMLDivElement | null) => {
+        setSlotNodes((current) => (current[groupId] === node ? current : { ...current, [groupId]: node }))
+      }
+      slotRefs.current.set(groupId, callback)
+    }
+    return callback
   }, [])
 
   useLayoutEffect(() => {
