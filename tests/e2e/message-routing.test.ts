@@ -52,7 +52,7 @@ function fixture() {
     }
   })
   const agentSupervisor = createAgentSupervisor({
-    diagnostics, storage, eventBus, ptyRuntime, sessionService, agentRegistry
+    defaults: storage.defaults, diagnostics, storage, eventBus, ptyRuntime, sessionService, agentRegistry
   })
   sessionService.registerRuntime({
     kind: 'structured', isLive: agentSupervisor.hasLiveSession, stop: agentSupervisor.stop
@@ -61,6 +61,7 @@ function fixture() {
     diagnostics, storage, eventBus, worktreesRoot: '/unused', removalsDir: '/unused'
   })
   const dispatcher = createRpcDispatcher({
+    defaults: storage.defaults, codexModels: async () => [{ name: 'test', levels: ['high'] }],
     diagnostics, eventBus, ptyRuntime, sessionService, agentSupervisor, workspaceService,
     getMetadata: () => { throw new Error('Unexpected metadata request') }, onShutdown: () => {}
   })
@@ -221,4 +222,31 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
   } finally {
     await f.close()
   }
+})
+
+it('validates scoped settings, publishes after commit and rejects stale device changes', async () => {
+  const f = fixture()
+  const desk = f.peer('frontend')
+  const phone = f.peer('remote', secret)
+  try {
+    const row = { scope: 'global', id: '', version: 0, values: { modelAgent: 'codex', model: 'test', effort: 'high' } }
+    const observed: number[] = []
+    f.eventBus.subscribe(e => {
+      if (e.kind === 'settings') observed.push(f.storage.defaults.list()[0]!.version)
+    })
+    expect((await desk.call('settings.save', row)).result).toEqual({ ...row, version: 1 })
+    expect((await phone.call('settings.read')).result).toMatchObject({ rows: [{ ...row, version: 1 }] })
+    expect((await phone.call('settings.save', row)).error?.code).toBe('CONFLICT')
+    expect((await desk.call('settings.save', { ...row, scope: 'bot', id: 'missing' })).error?.code).toBe('NOT_FOUND')
+    for (const values of [{ model: '-bad' }, { token: secret }, { ...row.values, effort: 'unavailable' },
+      { modelAgent: 'codex', model: 'missing' }, { agent: 'claude', ...row.values }]) {
+      expect((await phone.call('settings.save', { ...row, values })).error?.code).toBe('INVALID_ARGUMENT')
+    }
+    expect(observed).toEqual([1])
+    expect(phone.events.filter(e => e.kind === 'settings')).toEqual([
+      expect.objectContaining({ payload: { type: 'settings.changed' } })
+    ])
+    expect((await phone.call('settings.save', { ...row, version: 1, values: {} })).result).toMatchObject({ version: 2 })
+    expect(observed).toEqual([1, 2])
+  } finally { await f.close() }
 })

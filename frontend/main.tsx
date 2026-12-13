@@ -1,12 +1,13 @@
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { AppShell, LanGate, SessionPresentation } from './app-shell/index.js'
+import { settingsPlugin, botPlugin, terminalSection, AppShell, LanGate, SessionPresentation } from './app-shell/index.js'
 import { CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import type { WorkbenchPlugin } from './workbench/index.js'
 
 const plugins: readonly WorkbenchPlugin[] = [
+  settingsPlugin, botPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
     panels: [{
@@ -26,7 +27,7 @@ const plugins: readonly WorkbenchPlugin[] = [
     }]
   },
   {
-    id: 'harbor.terminal', label: 'nav.terminal',
+    id: 'harbor.terminal', requests: ['settings.open'], settings: [terminalSection], label: 'nav.terminal',
     panels: [{
       id: 'terminal.viewer', kind: 'pty', commandId: 'terminal.open',
       menu: { id: 'terminal.sessions', label: 'nav.terminal', icon: <TerminalIcon size={15} aria-hidden /> },

@@ -227,6 +227,7 @@ export async function runAgentCommand(
         {
           workspaceId,
           agentKind,
+          ...(!stringFlag(input.flags, 'kind') && !input.positionals[0] ? { useDefaultAgent: true } : {}),
           mode: modeFlag,
           ...(title ? { title } : {}),
           ...(initialPrompt ? { initialPrompt } : {}),
@@ -265,7 +266,7 @@ export async function runAgentCommand(
       return {
         exitCode: 0,
         data: session,
-        text: `Started ${agentKind} agent session ${session.sessionId} in workspace ${session.workspaceId} (${session.agentMode})`
+        text: `Started ${session.agentKind ?? agentKind} agent session ${session.sessionId} in workspace ${session.workspaceId} (${session.agentMode})`
       }
     } finally {
       await clientRes.value.close()

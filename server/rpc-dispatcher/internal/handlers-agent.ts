@@ -1,4 +1,4 @@
-import { createHarborError, RPC_METHOD, type AgentKind } from '@harbor/contracts'
+import { resolveDefaults, createHarborError, RPC_METHOD, type AgentKind } from '@harbor/contracts'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -111,7 +111,9 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const res = await agentSupervisor.createStructuredAgent({
         workspaceId,
         cwd,
-        kind,
+        kind: params.useDefaultAgent === true
+          ? resolveDefaults(ctx.deps.defaults?.list() ?? [], { workspaceId, createdByBotId }).agent ?? kind
+          : kind,
         title,
         model,
         initialPrompt,

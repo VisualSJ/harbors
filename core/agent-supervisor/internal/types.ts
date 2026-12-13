@@ -32,6 +32,7 @@ export type { AgentTurnSummary } from './history.js'
 export const DEFAULT_IDLE_HIBERNATE_MS = 30 * 60 * 1000
 
 export interface AgentSupervisorOptions {
+  readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly diagnostics?: RuntimeDiagnostics
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus

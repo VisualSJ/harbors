@@ -1,8 +1,9 @@
+import { resolveDefaults } from '@harbor/contracts'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Button,
-  PlusIcon,
+  PlusIcon, SettingsIcon,
   TooltipProvider,
   useI18n,
   type I18nKey
@@ -32,14 +33,12 @@ import {
   NewBotConversationModal,
   RemoveBotModal
 } from './BotModals.js'
-import { BotSettings, type BotTab } from './BotSettings.js'
-import { BotSidebarSection } from './BotSidebarSection.js'
-import { ConnectionModal } from './ConnectionModal.js'
+import { settingsPlugin, botPlugin, type SettingsLocation } from './SettingsCenter.js'
+import { DefaultsContext, useDefaults } from './RunDefaults.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { ProjectTree } from './ProjectTree.js'
 import { SessionDetails } from './SessionDetails.js'
-import { SettingsPanel } from './SettingsPanel.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { AppTopbar, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
@@ -63,14 +62,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   // Modal & Popover UI state
-  const [showConnModal, setShowConnModal] = useState(false)
+  const [settings, openSettings] = useState<SettingsLocation | null>(null)
+  const defaults = useDefaults(connectionKey)
+  const rows = defaults.data?.rows ?? []
   const [showWsModal, setShowWsModal] = useState(false)
   const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceInfo | null>(null)
   const [showAgentModal, setShowAgentModal] = useState(false)
   const [agentTargetId, setAgentTargetId] = useState<string | null>(null)
   const [showBotModal, setShowBotModal] = useState(false)
   const [botToRemove, setBotToRemove] = useState<BotRecord | null>(null)
-  const [botSettings, setBotSettings] = useState<{ id: string; tab: BotTab } | null>(null)
   const lastConversation = useRef(new Map<string, string>())
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
@@ -141,7 +141,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
         useTerminalsStore.getState().reset()
         useWorkspacesStore.getState().reset()
         useBotsStore.getState().reset()
-        setBotSettings(null)
+        openSettings(null)
         lastConversation.current.clear()
         setConversationBot(undefined)
         setWorkerParent(undefined)
@@ -209,7 +209,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       if (sharedProtocolClient.getConfig().token) {
         void sharedProtocolClient.connect()
       } else {
-        setShowConnModal(true)
+        openSettings({ section: 'connection' })
       }
     }
 
@@ -311,7 +311,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     )
   }, [sessions, workspaces, workspacesById, botsBySession, t])
 
-  const tools = useWorkbench(plugins, {
+  const configuredPlugins = useMemo(() => plugins.map<WorkbenchPlugin>(plugin =>
+    plugin.id === settingsPlugin.id ? {
+      ...plugin,
+      allowedCallers: { 'settings.open': plugins.filter(p => p.settings?.length).map(p => p.id) },
+      handlers: { 'settings.open': input => {
+        openSettings(input)
+        return { instanceId: settingsPlugin.id }
+      } }
+    } : plugin), [plugins])
+  const tools = useWorkbench(configuredPlugins, {
     trustedLocal: !remote && conn.serverInfo?.canManageLan === true,
     diagnostics: clientDiagnostics,
     resources,
@@ -355,7 +364,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
               id: 'details',
               label: t('session.details'),
               onSelect: () => setDetailsId(resource.sessionId!)
-            }
+            },
+            ...(resource.kind === 'pty' ? [{
+              id: 'preferences', label: t('settings.title')+' · '+t('nav.terminal'),
+              onSelect: () => { void tools.requestSettings('harbor.terminal', { section: 'terminal' }).catch(() => {}) }
+            }] : [])
           ]
         : [],
     workspaceId: activeBotId ? BOT_INTERNAL_WORKSPACE_ID : activeWorkspace?.workspaceId ?? null,
@@ -421,9 +434,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     }
   }
 
-  function openBotSettings(bot: BotRecord, tab: BotTab = 'profile') {
+  function openBotSettings(bot: BotRecord, tab = 'profile') {
     clearBotError()
-    setBotSettings({ id: bot.botId, tab })
+    void tools.requestSettings(botPlugin.id, { section: 'bot', target: bot.botId, tab }).catch(() => {})
   }
 
   const handleSelectWorkspace = (workspaceId: string) => {
@@ -508,10 +521,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const presentation = (sessionId: string): Partial<AgentChatPaneProps> => {
     const selectedBot = botsBySession.get(sessionId)
     const session = sessionsById.get(sessionId)
+    const runDefaults = session && defaults.data && resolveDefaults(rows, {
+      ...session, selected: session.agentKind ?? undefined
+    })
     if (!selectedBot) {
       const ws = session && workspacesById.get(session.workspaceId)
       return {
-        record: session,
+        record: session, runDefaults,
         sessionTitle: session?.title,
         workspaceName: ws?.name,
         resolveLocalImageUrl,
@@ -522,9 +538,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       .filter((s) => s.createdBySessionId === sessionId && s.management !== 'archived')
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     return {
-      record: session,
+      record: session, runDefaults,
       sessionTitle: selectedBot.name,
-      sessionSubtitle: selectedBot.agentKind + ' · ' + session?.title,
+      sessionSubtitle: (session?.agentKind ?? selectedBot.agentKind) + ' · ' + session?.title,
       emptyDescription: t('bot.emptyDesc'),
       starterPromptKeys: BOT_STARTER_KEYS,
       resolveLocalImageUrl,
@@ -551,7 +567,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const extraChat = botToRemove
     ? conversations(botToRemove.botId).find((s) => s.sessionId !== botToRemove.mainSessionId)
     : undefined
-  const editingBot = bots.find((bot) => bot.botId === botSettings?.id)
+  const preferred = resolveDefaults(rows, {
+    workspaceId: agentTarget?.workspaceId, createdByBotId: workerParent ? sessionsById.get(workerParent)?.botId : undefined
+  })
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
 
   return (
@@ -562,8 +580,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           pendingTotal={pendingTotal}
           remote={remote}
           conn={conn}
+          onOpenLan={() => openSettings({ section: 'lan' })}
           onToggleSidebar={() => setCollapsed((value) => !value)}
-          onOpenConnection={() => setShowConnModal(true)}
+          onOpenConnection={() => openSettings({ section: 'connection' })}
         />
 
         <ShellBanners
@@ -573,7 +592,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           syncFailed={syncFailed}
           terminalError={terminalError}
           bulkFailure={bulkFailure}
-          onOpenConnection={() => setShowConnModal(true)}
+          onOpenConnection={() => openSettings({ section: 'connection' })}
           onClearTerminalError={clearTerminalError}
           onClearBulkFailure={() => setBulkFailure(0)}
         />
@@ -588,7 +607,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
             />
           )}
           <aside id="hb-sidebar" className="hb-sidebar" hidden={collapsed} inert={!connectionKey}>
-            <BotSidebarSection
+            {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
               botArchives={botArchives}
               sessionsById={sessionsById}
@@ -600,10 +619,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
               conversations={conversations}
               onAddBot={handleOpenCreateBotModal}
               onSelectBot={handleSelectBot}
-              onOpenSettings={(bot) => openBotSettings(bot)}
+              onOpenSettings={openBotSettings}
               onInspectSession={setDetailsId}
               onRemoveBot={handleRequestRemoveBot}
-            />
+            />}
 
             <div className="hb-sidebar__divider" />
 
@@ -639,7 +658,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
 
             <div className="hb-sidebar__footer">
               {tools.menu}
-              <SettingsPanel onConnection={remote ? undefined : () => setShowConnModal(true)} />
+              <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
+                onClick={() => openSettings({section: 'appearance'})}>
+                <SettingsIcon size={16} aria-hidden /><span className="hb-settings-label">{t('settings.title')}</span>
+              </Button>
             </div>
           </aside>
 
@@ -690,11 +712,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           />
         )}
 
-        <ConnectionModal
-          open={!remote && showConnModal}
-          conn={conn}
-          onClose={() => setShowConnModal(false)}
-        />
+        {settings && <DefaultsContext.Provider value={defaults}>
+          <settingsPlugin.Center initial={settings} sections={tools.settings}
+            conn={conn} remote={remote} workspace={activeWorkspaceId ?? undefined} bot={activeBotId ?? undefined}
+            onClose={() => { clearBotError(); openSettings(null) }} />
+        </DefaultsContext.Provider>}
 
         <AddProjectModal
           open={showWsModal}
@@ -718,6 +740,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
 
         <CreateBotModal
           open={showBotModal}
+          preferred={resolveDefaults(rows, {}).agent}
           structuredCatalog={structuredCatalog}
           onClose={() => setShowBotModal(false)}
           onCreated={(created) => {
@@ -740,18 +763,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           onInspectSession={setDetailsId}
         />
 
-        {editingBot && botSettings && (
-          <BotSettings
-            key={editingBot.botId}
-            bot={editingBot}
-            initialTab={botSettings.tab}
-            onClose={() => {
-              clearBotError()
-              setBotSettings(null)
-            }}
-          />
-        )}
-
         {conversationTargetBot && (
           <NewBotConversationModal
             key={conversationTargetBot.botId}
@@ -769,6 +780,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
         {agentTarget && (
           <AgentLauncher
             key={agentTarget.workspaceId + ':' + (workerParent ?? '')}
+            preferred={preferred.agent}
             parentId={workerParent}
             workspace={agentTarget}
             open={showAgentModal}

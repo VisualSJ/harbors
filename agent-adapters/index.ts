@@ -10,3 +10,4 @@ export {
   type AgentPluginLoadError,
   type AgentPluginLoadResult
 } from './plugin-loader/index.js'
+export { codexConfig } from './codex-adapter/index.js'

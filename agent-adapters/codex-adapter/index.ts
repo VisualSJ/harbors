@@ -8,3 +8,4 @@ export {
   parseCodexJsonLine,
   type CodexParserState
 } from './internal/parser.js'
+export { codexConfig } from './internal/config.js'

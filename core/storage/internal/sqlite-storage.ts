@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { createEventIndex } from './event-index.js'
 import { createHistoryReader } from './history-page.js'
 import type {
+  DefaultScope,
+  DefaultsStore,
   AgentEventEnvelope,
   AgentKind,
   AgentMode,
@@ -117,7 +119,7 @@ function toBotRecord(row: SqlRow): BotRecord {
   }
 }
 
-export function createSqliteStorage(dbPath: string): ISessionStorage {
+export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore } {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true })
   }
@@ -125,6 +127,26 @@ export function createSqliteStorage(dbPath: string): ISessionStorage {
   const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA journal_mode = WAL;')
   db.exec('PRAGMA busy_timeout = 5000;')
+  db.exec(`CREATE TABLE IF NOT EXISTS run_defaults (
+    scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY(scope, id)
+  )`)
+  const defaults: DefaultsStore = {
+    list: () => db.prepare('SELECT * FROM run_defaults').all().map(row => ({
+      scope: row.scope as DefaultScope, id: String(row.id),
+      version: Number(row.version), values: JSON.parse(String(row.data))
+    })),
+    save({ scope, id, version, values }) {
+      const data = JSON.stringify(values)
+      const result = version === 0
+        ? db.prepare('INSERT OR IGNORE INTO run_defaults VALUES (?, ?, 1, ?)').run(scope, id, data)
+        : db.prepare('UPDATE run_defaults SET data=?, version=version+1 WHERE scope=? AND id=? AND version=?')
+          .run(data, scope, id, version)
+      return result.changes === 1
+    }
+  }
+  const forgetWorkspaceDefaults = db.prepare("DELETE FROM run_defaults WHERE id=? AND scope='workspace'")
+  const forgetBotDefaults = db.prepare("DELETE FROM run_defaults WHERE id=? AND scope IN ('bot', 'worker')")
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS workspaces (
@@ -369,6 +391,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage {
   }
 
   return {
+    defaults,
     upsertWorkspace(workspace: WorkspaceInfo): void {
       upsertWorkspaceStmt.run(
         workspace.workspaceId,
@@ -392,7 +415,10 @@ export function createSqliteStorage(dbPath: string): ISessionStorage {
     },
 
     deleteWorkspace(workspaceId: WorkspaceId): void {
-      deleteWorkspaceStmt.run(workspaceId)
+      transaction(db, () => {
+        deleteWorkspaceStmt.run(workspaceId)
+        forgetWorkspaceDefaults.run(workspaceId)
+      })
     },
 
     upsertSession,
@@ -465,7 +491,10 @@ export function createSqliteStorage(dbPath: string): ISessionStorage {
     },
 
     deleteBot(botId: BotId): void {
-      deleteBotStmt.run(botId)
+      transaction(db, () => {
+        deleteBotStmt.run(botId)
+        forgetBotDefaults.run(botId)
+      })
     },
 
     archiveBotMain(botId: BotId, main: SessionRecord): void {
@@ -477,6 +506,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage {
           throw new Error('Cannot archive a missing or mismatched Bot main session')
         }
         deleteBotStmt.run(botId)
+        forgetBotDefaults.run(botId)
         upsertSession(main)
       })
     },

@@ -82,6 +82,7 @@ export async function createExecSession(options: StructuredAgentSpawnOptions): P
   }
 
   const config = options.argsOverride ? undefined : await codexConfig(env.CODEX_HOME, options.model)
+  if (options.effort) config?.update('thought_level', options.effort)
 
   async function launch(prompt?: string): Promise<Result<void>> {
     let child: ChildProcess

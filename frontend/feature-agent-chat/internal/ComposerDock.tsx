@@ -183,6 +183,7 @@ export interface ComposerDockProps {
   readonly onSubmit: (rawText: string) => void
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
+  readonly onResetConfig?: () => Promise<void>
   readonly onConfigChange: (configId: string, value: string) => void
   readonly onDismissError: () => void
   readonly onLaunchAgent?: () => void
@@ -212,7 +213,7 @@ export function ComposerDock({
   onSubmit,
   onStop,
   onApprove,
-  onConfigChange,
+  onResetConfig, onConfigChange,
   onDismissError,
   onLaunchAgent
 }: ComposerDockProps) {
@@ -313,6 +314,8 @@ export function ComposerDock({
                     updating={updatingConfig}
                     onChange={onConfigChange}
                   />
+                  {onResetConfig && <Button size="sm" disabled={!canConfigure || updatingConfig}
+                    onClick={() => void onResetConfig()}>{t('prefs.restore')}</Button>}
                 </div>
               </Popover>
             </div>
@@ -342,6 +345,8 @@ export function ComposerDock({
               ) : (
                 <span className="hb-chat__mode-pill">{agentModeLabel}</span>
               )}
+              {onResetConfig && <Button variant="ghost" size="sm" title={t('prefs.resetHint')}
+                disabled={!canConfigure || updatingConfig} onClick={() => void onResetConfig()}>{t('prefs.restore')}</Button>}
               {workspaceName ? (
                 <span className="hb-chat__workspace-label" title={workspaceName}>
                   {workspaceName}

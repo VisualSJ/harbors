@@ -14,6 +14,7 @@ import {
 type Mode = 'structured' | 'pty'
 type Tab = 'new' | 'import'
 interface Props {
+  readonly preferred?: string
   readonly parentId?: string
   readonly workspace: WorkspaceInfo
   readonly open: boolean
@@ -25,7 +26,7 @@ interface Props {
 }
 
 // Keyed by workspace in AppShell. A cancelled draft belongs to this project alone.
-export function AgentLauncher({ parentId, workspace, open, connected, nowMs, supports, onClose, onCreated }: Props) {
+export function AgentLauncher({ preferred, parentId, workspace, open, connected, nowMs, supports, onClose, onCreated }: Props) {
   const { t, locale } = useI18n()
   const { workspaceId } = workspace
   const [tab, setTab] = useState<Tab>('new')
@@ -45,7 +46,7 @@ export function AgentLauncher({ parentId, workspace, open, connected, nowMs, sup
 
   const busy = launchingAgent || importing !== null
   const externalSessions = externalRows ?? []
-  const selectedAgentEntry = pickDefaultCatalogEntry(catalog, picked)
+  const selectedAgentEntry = pickDefaultCatalogEntry(catalog, picked ?? preferred)
   const defaultMode = selectedAgentEntry ? resolveDefaultAgentMode(selectedAgentEntry) : 'structured'
   const mode = chosenMode === 'pty' && selectedAgentEntry?.supportsPty ? 'pty'
     : chosenMode === 'structured' && selectedAgentEntry?.supportsStructured ? 'structured' : defaultMode

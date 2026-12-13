@@ -4,7 +4,9 @@ import { createTrace, type DiagnosticBuffer, type TraceContext } from '@harbor/c
 // forwarding or wildcard subscription is available through this interface.
 type WorkspaceTarget = { readonly workspaceId: string }
 type Opened = { readonly instanceId: string }
+export interface SettingsTarget { section: string; target?: string; tab?: string }
 interface Requests {
+  'settings.open': { input: SettingsTarget; output: Opened }
   'diff.open': { input: WorkspaceTarget; output: Opened }
 }
 interface Events {
@@ -71,7 +73,7 @@ function requireAccess(ok: unknown, code: Failure = 'FORBIDDEN'): asserts ok {
 
 // Keep the runtime allowlist alongside the TS contract. A plugin cannot
 // register a protocol method by casting its manifest to WorkbenchPlugin.
-const methods: readonly Method[] = ['diff.open']
+const methods: readonly Method[] = ['diff.open', 'settings.open']
 const producers: Record<Topic, Method> = { 'diff.opened': 'diff.open' }
 
 export function checkDeclarations(plugin: MessageDeclarations) {
@@ -128,6 +130,7 @@ export function follow(controller: AbortController, parent: AbortSignal) {
 }
 
 interface Hooks {
+  settings?(source: Binding, target: SettingsTarget): boolean
   connection(): AbortSignal | undefined
   active(binding: Binding): boolean
   provider(method: Method): Binding | undefined
@@ -170,7 +173,7 @@ export class MessageRouter {
     }
   }
 
-  private async request(source: Binding, method: Method, input: WorkspaceTarget): Promise<Opened> {
+  private async request(source: Binding, method: Method, input: WorkspaceTarget | SettingsTarget): Promise<Opened> {
     const trace = span()
     const caller = source.caller
     const origin = caller.instanceId ? 'panel' : 'plugin'
@@ -184,7 +187,27 @@ export class MessageRouter {
     try {
       requireAccess(!source.signal.aborted && this.hooks.active(source), 'CANCELLED')
       requireAccess(methods.includes(method) && source.manifest.requests?.includes(method))
-      requireAccess(valid(input, ['workspaceId']), 'INVALID_ARGUMENT')
+      if (method === 'settings.open') {
+        const keys = ['section', ...['target', 'tab'].filter(key => Object.hasOwn(input ?? {}, key))]
+        requireAccess(valid(input, keys) && 'section' in input, 'INVALID_ARGUMENT')
+        const provider = this.hooks.provider(method)
+        const handle = provider?.manifest.handlers?.['settings.open']
+        requireAccess(provider && handle && !provider.signal.aborted, 'UNAVAILABLE')
+        requireAccess(provider.manifest.allowedCallers?.[method]?.includes(caller.pluginId) &&
+          this.hooks.settings?.(source, input))
+        follow(finished, source.signal)
+        follow(finished, provider.signal)
+        deadline = setTimeout(() => { timedOut = true; finished.abort() }, REQUEST_TIMEOUT_MS)
+        const reject = (): never => { throw new WorkbenchRequestError('FORBIDDEN') }
+        const result = await untilCancelled(Promise.resolve(handle(Object.freeze({ ...input }), {
+          signal: finished.signal, caller, trace, open: reject, publish: reject
+        })), finished.signal)
+        requireAccess(valid(result, ['instanceId']) && result.instanceId === 'harbor.settings', 'INVALID_RESULT')
+        this.record(trace, { ...detail, source: 'workbench', target: origin, phase: 'completed',
+          outcome: 'ok', durationMs: performance.now() - start })
+        return result
+      }
+      requireAccess(valid(input, ['workspaceId']) && 'workspaceId' in input, 'INVALID_ARGUMENT')
       const workspaceId = input.workspaceId
       requireAccess(!source.workspaceId || workspaceId === source.workspaceId)
       const provider = this.hooks.provider(method)

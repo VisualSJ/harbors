@@ -20,6 +20,7 @@ export interface AppTopbarProps {
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
   readonly onToggleSidebar: () => void
+  readonly onOpenLan: () => void
   readonly onOpenConnection: () => void
 }
 
@@ -28,6 +29,7 @@ export function AppTopbar({
   pendingTotal,
   remote,
   conn,
+  onOpenLan,
   onToggleSidebar,
   onOpenConnection
 }: AppTopbarProps) {
@@ -65,7 +67,7 @@ export function AppTopbar({
 
       <div className="hb-topbar__right">
         {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
-          <LanManager />
+          <LanManager onOpen={onOpenLan} />
         )}
         {remote ? (
           <span

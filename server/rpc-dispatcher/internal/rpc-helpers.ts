@@ -23,6 +23,8 @@ import type { createAgentSubscriptions } from './agent-history.js'
 import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
+  readonly defaults?: import('@harbor/contracts').DefaultsStore
+  readonly codexModels?: () => Promise<{ name: string; levels: string[] }[]>
   readonly diagnostics?: Readonly<RuntimeDiagnostics>
   readonly onLanRequest?: (
     method: string,

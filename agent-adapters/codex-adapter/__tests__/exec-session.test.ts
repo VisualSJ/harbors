@@ -13,7 +13,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-async function fixture(initialPrompt?: string, models?: unknown[], isBotHome = false) {
+async function fixture(initialPrompt?: string, models?: unknown[], isBotHome = false, defaults?: { model: string; effort: string }) {
   dir = mkdtempSync(join(tmpdir(), 'harbor-exec-'))
   if (models) writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models }))
   const command = join(dir, 'codex')
@@ -33,7 +33,7 @@ else {
 }
 `, { mode: 0o700 })
   const result = await createCodexAdapter().spawnStructured({
-    commandOverride: command, isBotHome, env: { CODEX_HOME: dir }, sessionId: 's', workspaceId: 'w', cwd: dir, initialPrompt
+    ...defaults, commandOverride: command, isBotHome, env: { CODEX_HOME: dir }, sessionId: 's', workspaceId: 'w', cwd: dir, initialPrompt
   })
   if (!result.ok) throw new Error(result.error.message)
   live = result.value
@@ -116,5 +116,15 @@ it('allows the managed bot home outside Git for both initial and resumed turns',
   expect(calls).toEqual([
     ['exec', '--json', '--skip-git-repo-check', '-'],
     ['exec', 'resume', '--json', '--skip-git-repo-check', '--', 'thread-42', '-']
+  ])
+})
+
+it('applies the configured model and reasoning level before the first prompt', async () => {
+  const { wait } = await fixture('first', [
+    { slug: 'chosen', visibility: 'list', supported_reasoning_levels: [{ effort: 'high' }] }
+  ], false, { model: 'chosen', effort: 'high' })
+  await wait(1)
+  expect(JSON.parse(readFileSync(join(dir, 'started'), 'utf8'))).toEqual([
+    'exec', '--json', '--model', 'chosen', '-c', 'model_reasoning_effort="high"', '-'
   ])
 })

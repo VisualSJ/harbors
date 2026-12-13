@@ -1,3 +1,4 @@
+import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
   RPC_METHOD,
@@ -93,6 +94,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   }
 
   const methods: RpcMethodTable = {
+    ...createSettingsHandlers(ctx),
     ...createSystemHandlers(ctx),
     ...createWorkspaceHandlers(ctx),
     ...createSessionHandlers(ctx),
@@ -139,7 +141,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         payload: { ...event.payload, session: withApprovals(event.payload.session) }
       }
     }
-    if (event.kind === 'workspace' || event.kind === 'session' || event.kind === 'bot') {
+    if (event.kind === 'settings' || event.kind === 'workspace' || event.kind === 'session' || event.kind === 'bot') {
       for (const state of connections.values()) {
         if (event.kind === 'session') {
           const fact = event.payload

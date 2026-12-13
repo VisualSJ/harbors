@@ -1,14 +1,13 @@
 import { useState, type FormEvent } from 'react'
-import { Banner, Button, Field, Input, Modal, useI18n } from '../../design-system/index.js'
+import { Banner, Button, Field, Input, useI18n } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
 
 export interface ConnectionModalProps {
-  readonly open: boolean
   readonly conn: ConnectionSnapshot
   readonly onClose: () => void
 }
 
-export function ConnectionModal({ open, conn, onClose }: ConnectionModalProps) {
+export function ConnectionPage({ conn, onClose }: ConnectionModalProps) {
   const { t } = useI18n()
   const [wsUrlInput, setWsUrlInput] = useState(() => sharedProtocolClient.getConfig().wsUrl)
   const [tokenInput, setTokenInput] = useState(() => sharedProtocolClient.getConfig().token)
@@ -25,34 +24,7 @@ export function ConnectionModal({ open, conn, onClose }: ConnectionModalProps) {
   }
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={t('conn.modalTitle')}
-      size="sm"
-      onSubmit={(e) => void handleConnectSubmit(e)}
-      footer={
-        <>
-          {conn.state === 'connected' ? (
-            <Button
-              variant="danger"
-              onClick={() => {
-                sharedProtocolClient.disconnect()
-                onClose()
-              }}
-            >
-              {t('conn.disconnect')}
-            </Button>
-          ) : null}
-          <Button variant="ghost" onClick={onClose}>
-            {t('common.cancel')}
-          </Button>
-          <Button variant="primary" type="submit">
-            {t('conn.connect')}
-          </Button>
-        </>
-      }
-    >
+    <form className="hb-pref-form" onSubmit={e => void handleConnectSubmit(e)}>
       <Field label={t('conn.wsUrlLabel')} htmlFor="hb-conn-ws-url" required>
         <Input
           id="hb-conn-ws-url"
@@ -80,6 +52,25 @@ export function ConnectionModal({ open, conn, onClose }: ConnectionModalProps) {
         />
       </Field>
       {conn.error ? <Banner variant="danger">{conn.error}</Banner> : null}
-    </Modal>
+      <div className="hb-pref-actions">
+          {conn.state === 'connected' ? (
+            <Button
+              variant="danger"
+              onClick={() => {
+                sharedProtocolClient.disconnect()
+                onClose()
+              }}
+            >
+              {t('conn.disconnect')}
+            </Button>
+          ) : null}
+          <Button variant="ghost" onClick={onClose}>
+            {t('common.cancel')}
+          </Button>
+          <Button variant="primary" type="submit">
+            {t('conn.connect')}
+          </Button>
+      </div>
+    </form>
   )
 }

@@ -14,6 +14,7 @@ import { AgentPicker } from './AgentPicker.js'
 import { pickDefaultCatalogEntry } from './app-shell-helpers.js'
 
 export interface CreateBotModalProps {
+  readonly preferred?: string
   readonly open: boolean
   readonly structuredCatalog: readonly AgentCatalogEntry[]
   readonly onClose: () => void
@@ -22,7 +23,7 @@ export interface CreateBotModalProps {
 
 export function CreateBotModal({
   open,
-  structuredCatalog,
+  structuredCatalog, preferred,
   onClose,
   onCreated
 }: CreateBotModalProps) {
@@ -42,7 +43,7 @@ export function CreateBotModal({
     }
   }, [open])
 
-  const selectedBotAgentEntry = pickDefaultCatalogEntry(structuredCatalog, pickedBotAgent)
+  const selectedBotAgentEntry = pickDefaultCatalogEntry(structuredCatalog, pickedBotAgent ?? preferred)
   const botAgentKindInput = selectedBotAgentEntry?.kind
   const canCreateBot =
     botNameInput.trim().length > 0 &&

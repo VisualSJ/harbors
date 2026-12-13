@@ -99,7 +99,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
         </Button>
       } items={[
         { id: 'reset', label: t('layout.reset'), onSelect: host.reset, disabled: !layout.root || !storageKey },
-        ...plugins.filter(plugin => trustedLocal || !plugin.localOnly).map((plugin, index) => ({
+        ...plugins.filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly)).map((plugin, index) => ({
           id: String(index),
           label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
           onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
@@ -183,7 +183,9 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     />
   )
   return {
-    menu, panel,
+    menu, panel, requestSettings: host.requestSettings,
+    activePlugins: owners.map(owner => owner.plugin),
+    settings: owners.flatMap(owner => owner.plugin.settings ?? []),
     focusedSessionId: views.get(layout.focused ?? '')?.resource?.sessionId,
     openSession: host.openSession,
     supports: (kind: Resource['kind']) => owners.some(o => o.plugin.panels.some(p => p.kind === kind))

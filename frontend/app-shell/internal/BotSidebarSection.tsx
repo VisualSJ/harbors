@@ -26,7 +26,7 @@ export interface BotSidebarSectionProps {
   readonly conversations: (botId: string) => readonly SessionRecord[]
   readonly onAddBot: () => void
   readonly onSelectBot: (botId: string) => void
-  readonly onOpenSettings: (bot: BotRecord) => void
+  readonly onOpenSettings: (bot: BotRecord, tab?: string) => void
   readonly onInspectSession: (sessionId: string) => void
   readonly onRemoveBot: (bot: BotRecord) => void
 }
@@ -139,6 +139,11 @@ export function BotSidebarSection({
                       label: t('bot.settings'),
                       icon: <SettingsIcon size={14} aria-hidden />,
                       onSelect: () => onOpenSettings(bot)
+                    },
+                    {
+                      id: 'memory',
+                      label: t('bot.memoryButton'),
+                      onSelect: () => onOpenSettings(bot, 'memory')
                     },
                     ...(botSessionRecord
                       ? [

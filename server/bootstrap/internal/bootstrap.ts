@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  codexConfig,
   createAgentRegistry,
   loadAgentPluginsIntoRegistry
 } from '@harbor/agent-adapters'
@@ -229,6 +230,7 @@ export async function startHarborDaemon(
     sessionService
   })
   const agentSupervisor = createAgentSupervisor({
+    defaults: storage.defaults,
     diagnostics,
     storage,
     eventBus,
@@ -289,6 +291,8 @@ export async function startHarborDaemon(
 
   let lan: ReturnType<typeof createLanService>
   const dispatcher = createRpcDispatcher({
+    defaults: storage.defaults,
+    codexModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
     diagnostics,
     onLanRequest: (method, params) => lan.request(method, params),
     ptyRuntime,

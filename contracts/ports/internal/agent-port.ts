@@ -12,6 +12,7 @@ export interface StructuredAgentSpawnOptions {
   readonly workspaceId: WorkspaceId
   readonly cwd: string
   readonly model?: string
+  readonly effort?: string
   readonly initialPrompt?: string
   readonly resumeExternalSessionId?: string
   readonly resumeMode?: 'resume' | 'load'

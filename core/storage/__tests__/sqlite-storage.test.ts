@@ -356,3 +356,26 @@ describe('sqlite storage round-trip invariants', () => {
     }
   })
 })
+
+it('retains scoped defaults across restart and clears only the removed resource', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-defaults-'))
+  const file = path.join(dir, 'settings.db')
+  let storage = createSqliteStorage(file)
+  try {
+    for (const scope of ['global', 'workspace', 'bot', 'worker'] as const) {
+      const row = { scope, id: scope === 'global' ? '' : 'shared', version: 0, values: { agent: 'codex' } }
+      expect(storage.defaults.save(row)).toBe(true)
+      expect(storage.defaults.save(row)).toBe(false)
+    }
+    storage.close()
+    storage = createSqliteStorage(file)
+    expect(storage.defaults.list()).toHaveLength(4)
+    storage.deleteWorkspace('shared')
+    expect(storage.defaults.list()).toHaveLength(3)
+    storage.deleteBot!('shared')
+    expect(storage.defaults.list()).toEqual([{ scope: 'global', id: '', values: { agent: 'codex' }, version: 1 }])
+  } finally {
+    storage.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  }
+})

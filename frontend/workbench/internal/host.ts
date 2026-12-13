@@ -57,10 +57,40 @@ export interface PanelDefinition {
   readonly load: (scope: Scope) => Promise<ComponentType<PanelContext>>
 }
 
+export type SettingField = {
+  key: string
+  label: I18nKey
+  type: 'text' | 'number' | 'boolean' | 'select'
+  min?: number
+  max?: number
+  choices?: readonly { label: string; value: string }[]
+  value: string | number | boolean
+  change: (value: string) => void
+}
+export interface SettingsPageProps {
+  target: string
+  tab?: string
+  close: () => void
+  status: (dirty: boolean, busy: boolean) => void
+}
+export interface SettingSection {
+  id: string
+  label: I18nKey
+  group: 'device' | 'runtime' | 'service'
+  keywords?: string
+  target?: 'workspace' | 'bot'
+  localOnly?: boolean
+  offline?: boolean
+  Page?: ComponentType<SettingsPageProps>
+  useFields?: () => SettingField[]
+}
+
 export interface WorkbenchPlugin extends MessageDeclarations {
   readonly id: string
   readonly label: I18nKey
   readonly panels: readonly PanelDefinition[]
+  readonly settings?: readonly SettingSection[]
+  readonly required?: boolean
   readonly localOnly?: boolean
   readonly inspect?: boolean
   readonly activate?: (scope: Scope & { onFact(listener: (event: Fact) => void): void }) => void
@@ -141,7 +171,7 @@ interface Snapshot {
 
 function ids(plugin: WorkbenchPlugin) {
   const extra = Object.keys(plugin.handlers ?? {}).filter(key => !plugin.panels.some(p => p.commandId === key))
-  return [plugin.id, ...plugin.panels.flatMap(p => [p.id, p.commandId, p.menu.id]), ...extra]
+  return [plugin.id, ...(plugin.settings ?? []).map(s => 'settings/' + s.id), ...plugin.panels.flatMap(p => [p.id, p.commandId, p.menu.id]), ...extra]
 }
 
 function matches(ref: Pick<PanelRef, 'workspaceId' | 'sessionId'>, resource: Resource) {
@@ -162,6 +192,11 @@ export class WorkbenchHost {
   private trustedLocal = false
   private diagnostics?: DiagnosticBuffer
   private readonly router = new MessageRouter({
+    settings: (source, target) => {
+      const plugin = this.snapshot.owners.find(o => o.plugin === source.manifest)?.plugin
+      const section = plugin?.settings?.find(s => s.id === target.section)
+      return !!section && (!section.localOnly || this.trustedLocal) && (!!section.offline || this.online)
+    },
     connection: () => this.online ? this.connection.signal : undefined,
     active: binding => binding.caller.instanceId ?
       this.snapshot.instances.some(i => i.binding === binding) : this.snapshot.owners.some(o => o.binding === binding),
@@ -258,6 +293,12 @@ export class WorkbenchHost {
         throw new WorkbenchRequestError('FORBIDDEN')
       }
       checkDeclarations(plugin)
+      if (plugin.handlers?.['settings.open'] && plugin.id !== 'harbor.settings') {
+        throw new WorkbenchRequestError('FORBIDDEN')
+      }
+      for (const section of plugin.settings ?? []) {
+        if (!section.id.trim() || (!section.Page && !section.useFields)) throw new Error('Invalid settings section')
+      }
       if (invalid !== undefined || new Set(keys).size !== keys.length) {
         throw new Error('Invalid or duplicate contribution ID: ' + (invalid ?? plugin.id))
       }
@@ -284,6 +325,12 @@ export class WorkbenchHost {
     this.publish({ ...this.snapshot, owners: [...this.snapshot.owners, owner] })
     this.lifecycle('plugin.activate', 'completed', binding.caller)
     return () => this.stop(owner)
+  }
+
+  requestSettings = (pluginId: string, target: import('./messages.js').SettingsTarget) => {
+    const source = this.snapshot.owners.find(owner => owner.plugin.id === pluginId)
+    if (!source) return Promise.reject(new WorkbenchRequestError('UNAVAILABLE'))
+    return this.router.bind(source.binding).request('settings.open', target)
   }
 
   private stop(owner: Owner) {

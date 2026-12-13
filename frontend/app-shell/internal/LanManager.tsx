@@ -1,7 +1,7 @@
 import { RPC_METHOD, type LanStatus, type RpcMethod } from '@harbor/contracts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Badge, Banner, Button, CopyButton, Field, Modal, Select, SmartphoneIcon, StatusDot, useT
+  Badge, Banner, Button, CopyButton, Field, Select, SmartphoneIcon, StatusDot, useT
 } from '../../design-system/index.js'
 import { sharedProtocolClient } from '../../protocol-client/index.js'
 
@@ -29,9 +29,8 @@ function LanAddress({ url }: { url: string }) {
   )
 }
 
-export function LanManager() {
+export function LanManager({ onOpen }: { onOpen?: () => void }) {
   const t = useT()
-  const [open, setOpen] = useState(false)
   const [status, setStatus] = useState<LanStatus>()
   const [selectedHost, setSelectedHost] = useState('')
   const [error, setError] = useState('')
@@ -65,15 +64,14 @@ export function LanManager() {
     }
   }, [run])
 
-  return (
-    <>
+  if (onOpen) return (
       <Button
         size="sm"
         variant={pending ? 'primary' : 'ghost'}
         className="hb-topbar__icon-btn"
         aria-label={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
         title={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
-        onClick={() => { setOpen(true); void run(RPC_METHOD.LAN_STATUS) }}
+        onClick={onOpen}
       >
         <span className="hb-topbar__icon-wrap">
           <SmartphoneIcon size={15} aria-hidden />
@@ -85,23 +83,9 @@ export function LanManager() {
           {pending > 0 && <Badge variant="warning">{pending}</Badge>}
         </span>
       </Button>
-      <Modal open={open} title={t('lan.title')} size="lg" className="hb-lan-manager"
-        onClose={() => setOpen(false)} footer={
-          <>
-            <Button variant="ghost" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_STATUS)}>
-              {t('common.refresh')}
-            </Button>
-            {status && (status.enabled ? (
-              <Button variant="danger" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_DISABLE)}>
-                {t('lan.disable')}
-              </Button>
-            ) : (
-              <Button variant="primary" disabled={busy || !host} onClick={() => void run(RPC_METHOD.LAN_ENABLE, { host })}>
-                {t('lan.enable')}
-              </Button>
-            ))}
-          </>
-        }>
+  )
+  return (
+    <section className="hb-pref-form hb-lan-manager">
         <Banner variant="warning">{t('lan.risk')}</Banner>
         {error && <Banner variant="danger">{error}</Banner>}
         {!status && !error && <p role="status">{t('common.refreshing')}</p>}
@@ -171,7 +155,20 @@ export function LanManager() {
             ))}
           </section>
         )}
-      </Modal>
-    </>
+      <div className="hb-pref-actions">
+            <Button variant="ghost" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_STATUS)}>
+              {t('common.refresh')}
+            </Button>
+            {status && (status.enabled ? (
+              <Button variant="danger" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_DISABLE)}>
+                {t('lan.disable')}
+              </Button>
+            ) : (
+              <Button variant="primary" disabled={busy || !host} onClick={() => void run(RPC_METHOD.LAN_ENABLE, { host })}>
+                {t('lan.enable')}
+              </Button>
+            ))}
+      </div>
+    </section>
   )
 }

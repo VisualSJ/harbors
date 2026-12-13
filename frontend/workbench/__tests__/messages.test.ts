@@ -381,3 +381,22 @@ it('isolates rejected observer and cleanup promises without blocking other relea
   expect(observe).toHaveBeenCalledWith(expect.objectContaining({ phase: 'dispose' }))
   expect(host.getSnapshot().owners).toHaveLength(0)
 })
+
+it('binds settings pages to their registered owner and releases them on disable', async () => {
+  const host = new WorkbenchHost(() => {})
+  const open = vi.fn(() => ({ instanceId: 'harbor.settings' }))
+  host.start(plugin('harbor.settings', {
+    allowedCallers: { 'settings.open': ['terminal', 'other'] }, handlers: { 'settings.open': open }
+  }))
+  const section = { id: 'terminal', offline: true, label: 'nav.terminal', group: 'device', Page: () => null } as const
+  const stop = host.start(plugin('terminal', { settings: [section], requests: ['settings.open'] }))
+  expect(host.start(plugin('duplicate', { settings: [section] }))).toBeUndefined()
+  host.start(plugin('other', { requests: ['settings.open'] }))
+  await expect(host.requestSettings('other', { section: 'terminal' })).rejects.toMatchObject({code:'FORBIDDEN'})
+  await host.requestSettings('terminal', { section: 'terminal' })
+  expect(open).toHaveBeenCalledOnce()
+  stop!()
+  await expect(host.requestSettings('terminal', { section: 'terminal' })).rejects.toMatchObject({code:'UNAVAILABLE'})
+  expect(host.start(plugin('new-owner', { settings: [section] }))).toBeTypeOf('function')
+  host.dispose()
+})

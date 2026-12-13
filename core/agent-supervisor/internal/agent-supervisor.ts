@@ -1,3 +1,4 @@
+import { resolveDefaults } from '@harbor/contracts'
 import { randomUUID } from 'node:crypto'
 import {
   createHarborError,
@@ -126,6 +127,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         return err(createHarborError('INVALID_ARGUMENT', 'cwd must not be empty'))
       }
 
+      const defaults = resolveDefaults(options.defaults?.list() ?? [], {
+        ...input, botAgent: input.botId ? input.kind : undefined, selected: input.botId ? undefined : input.kind
+      })
+      if (defaults.agent) input = { ...input, kind: defaults.agent }
       const adapter = agentRegistry.getAdapter(input.kind)
       if (!adapter) {
         return err(
@@ -182,7 +187,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           sessionId,
           workspaceId: input.workspaceId,
           cwd: input.cwd,
-          model: input.model,
+          model: input.model ?? (input.argsOverride || input.commandOverride ? undefined : defaults.model),
+          effort: !input.model && !input.commandOverride && !input.argsOverride ? defaults.effort : undefined,
           initialPrompt: deferPromptForSafetyConfig ? undefined : input.initialPrompt,
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir),

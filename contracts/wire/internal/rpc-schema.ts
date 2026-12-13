@@ -42,6 +42,8 @@ export interface RpcResponse<T = unknown> {
 
 export const RPC_METHOD = {
   HELLO: 'hello',
+  SETTINGS_READ: 'settings.read',
+  SETTINGS_SAVE: 'settings.save',
   DIAGNOSTICS_READ: 'diagnostics.read',
   LAN_STATUS: 'lan.status',
   LAN_ENABLE: 'lan.enable',

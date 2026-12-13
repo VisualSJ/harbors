@@ -46,6 +46,7 @@ export async function codexConfig(home: string | undefined, initial?: string) {
     return result
   }
   return {
+    catalog: [...models].map(([name, levels]) => ({ name, levels })),
     options,
     update(id: string, value: string) {
       if (!options().find(opt => opt.id === id)?.options.some(choice => choice.value === value)) return false

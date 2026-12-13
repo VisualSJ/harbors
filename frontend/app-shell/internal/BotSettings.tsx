@@ -1,7 +1,7 @@
 import type { BotMemorySnapshot, BotRecord } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
-  Badge, Banner, Button, Field, Input, Modal, SegmentedControl, Textarea, useHarborLocale, useT
+  Badge, Banner, Button, Field, Input, SegmentedControl, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import {
@@ -15,10 +15,10 @@ export type BotTab = 'profile' | 'soul' | 'memory'
 interface Props {
   readonly bot: BotRecord
   readonly initialTab: BotTab
-  readonly onClose: () => void
+  readonly status: (dirty: boolean, busy: boolean) => void
 }
 
-export function BotSettings({ bot, initialTab, onClose }: Props) {
+export function BotSettings({ bot, initialTab, status }: Props) {
   const t = useT()
   const { locale } = useHarborLocale()
   const [tab, setTab] = useState(initialTab)
@@ -30,7 +30,6 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
   const [soul, setSoul] = useState('')
   const [revision, setRevision] = useState(0)
   const [saving, setSaving] = useState(false)
-  const [discard, setDiscard] = useState(false)
   const { botId } = bot
   const error = useBotsStore(s => s.error)
   const loading = useBotsStore(s => s.loadingMemoryByBot[botId])
@@ -121,15 +120,10 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
           setMemory(saved.memoryMarkdown)
         }
       }
-      onClose()
     } finally { setSaving(false) }
   }
 
-  function close() {
-    if (saving) return
-    if (dirty) setDiscard(true)
-    else onClose()
-  }
+  useEffect(() => { status(dirty, saving) }, [status, dirty, saving])
 
   const editingSoul = tab === 'soul'
   const actionLabels = getBotMemoryActionLabels(locale)
@@ -138,17 +132,7 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
     : null
 
   return (
-    <Modal open size="lg" title={t('bot.settingsTitle', { name: bot.name })} onClose={close}
-      subtitle={bot.homePath} closeOnBackdrop={!dirty}
-      onSubmit={event => { event.preventDefault(); if (!discard) void commitSave(false) }}
-      footer={discard ? <>
-        <Button onClick={() => setDiscard(false)}>{t('bot.keepEditing')}</Button>
-        <Button variant="danger" onClick={onClose}>{t('bot.discard')}</Button>
-      </> : <>
-        <Button variant="ghost" disabled={!!loading || saving || dirty} onClick={refresh}>{t('common.refresh')}</Button>
-        <Button disabled={saving} onClick={close}>{t('common.cancel')}</Button>
-        <Button type="submit" variant="primary" disabled={!valid}>{t(saving ? 'common.saving' : 'common.save')}</Button>
-      </>}>
+    <form className="hb-pref-form" onSubmit={event => { event.preventDefault(); void commitSave(false) }}>
       <SegmentedControl<BotTab> fullWidth ariaLabel={t('bot.settings')} value={tab} onChange={setTab}
         options={[
           { value: 'profile', label: t('bot.profile') },
@@ -206,7 +190,12 @@ export function BotSettings({ bot, initialTab, onClose }: Props) {
           {t('bot.useLatest')}
         </Button>
       }>{t('bot.profileConflict')}</Banner>}
-      {discard && <Banner variant="warning">{t('bot.confirmDiscard')}</Banner>}
-    </Modal>
+      <div className="hb-pref-actions">
+        <Button type="button" variant="ghost" disabled={!!loading || saving} onClick={refresh}>
+          {dirty ? t('common.cancel') : t('common.refresh')}
+        </Button>
+        <Button type="submit" variant="primary" disabled={!valid}>{t(saving ? 'common.saving' : 'common.save')}</Button>
+      </div>
+    </form>
   )
 }

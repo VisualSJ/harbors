@@ -1,72 +1,43 @@
-import { useState } from 'react'
 import {
-  Button, DEFAULT_TERMINAL_PREFERENCES, Field, LocaleToggle, Modal, PaletteIcon,
-  SegmentedControl, Select, SettingsIcon, TERMINAL_FONTS, TerminalIcon, ThemeToggle,
+  Button, DEFAULT_TERMINAL_PREFERENCES, LocaleToggle, TERMINAL_FONTS, ThemeToggle,
   getTerminalTheme, setTerminalPreferences, useHarborTheme, useT, useTerminalPreferences
 } from '../../design-system/index.js'
-import './settings.css'
+import type { SettingField } from '../../workbench/index.js'
 
-interface Props {
-  readonly onConnection?: () => void
+export function Appearance() {
+  const t = useT()
+  return <section className="hb-settings-group">
+    <p>{t('settings.scope')}</p>
+    <h3>{t('locale.ariaLabel')}</h3><LocaleToggle />
+    <h3>{t('theme.ariaLabel')}</h3><ThemeToggle />
+  </section>
 }
 
-export function SettingsPanel({ onConnection }: Props) {
-  const [open, setOpen] = useState(false)
+export function useTerminalFields(): SettingField[] {
+  const terminal = useTerminalPreferences()
+  const t = useT()
+  return [
+    { key: 'font', type: 'select', label: 'settings.font', value: terminal.fontFamily,
+      choices: Object.entries(TERMINAL_FONTS).map(([key, value]) => ({
+        label: key === 'default' ? t('settings.defaultFont') : key, value
+      })), change: fontFamily => setTerminalPreferences({ fontFamily }) },
+    { key: 'size', type: 'select', label: 'settings.size', value: terminal.fontSize,
+      choices: Array.from({ length: 15 }, (_, i) => ({ label: (10+i)+' px', value: String(10+i) })),
+      change: size => setTerminalPreferences({ fontSize: Number(size) }) },
+    { key: 'palette', type: 'select', label: 'settings.palette', value: terminal.palette,
+      choices: [
+        { value: 'auto', label: t('settings.auto') }, { value: 'dark', label: t('theme.dark') },
+        { value: 'warm', label: t('theme.warm') }
+      ], change: palette => setTerminalPreferences({ palette: palette === 'dark' || palette === 'warm' ? palette : 'auto' }) }
+  ]
+}
+
+export function TerminalPreview() {
   const t = useT()
   const { theme } = useHarborTheme()
   const terminal = useTerminalPreferences()
   const colors = getTerminalTheme(terminal.palette === 'auto' ? theme : terminal.palette)
-  const fonts = Object.entries(TERMINAL_FONTS).map(([key, value]) => ({
-    label: key === 'default' ? t('settings.defaultFont') : key, value
-  }))
-
-  return <>
-    <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
-      onClick={() => setOpen(true)}>
-      <SettingsIcon size={16} aria-hidden />
-      <span className="hb-settings-label">{t('settings.title')}</span>
-    </Button>
-    <Modal open={open} title={t('settings.title')} subtitle={t('settings.scope')}
-      size="md" onClose={() => setOpen(false)} footer={<>
-        {onConnection && <Button variant="ghost" onClick={() => { setOpen(false); onConnection() }}>
-          {t('conn.settings')}
-        </Button>}
-        <Button variant="primary" onClick={() => setOpen(false)}>{t('common.close')}</Button>
-      </>}>
-      <section className="hb-settings-group">
-        <h3><PaletteIcon size={16} aria-hidden />{t('settings.appearance')}</h3>
-        <div className="hb-settings-grid">
-          <Field label={t('locale.ariaLabel')}><LocaleToggle /></Field>
-          <Field label={t('theme.ariaLabel')}><ThemeToggle /></Field>
-        </div>
-      </section>
-      <section className="hb-settings-group">
-        <div className="hb-settings-heading">
-          <h3><TerminalIcon size={16} aria-hidden />{t('nav.terminal')}</h3>
-          <Button variant="ghost" size="sm" onClick={() => setTerminalPreferences(DEFAULT_TERMINAL_PREFERENCES)}>
-            {t('settings.resetTerminal')}
-          </Button>
-        </div>
-        <div className="hb-settings-grid">
-          <Field label={t('settings.font')} htmlFor="terminal-font">
-            <Select id="terminal-font" ariaLabel={t('settings.font')} options={fonts}
-              value={terminal.fontFamily} onValueChange={fontFamily => setTerminalPreferences({ fontFamily })} />
-          </Field>
-          <Field label={t('settings.size')} htmlFor="terminal-size">
-            <Select id="terminal-size" ariaLabel={t('settings.size')} value={String(terminal.fontSize)}
-              options={Array.from({ length: 15 }, (_, i) => ({ label: (10 + i) + ' px', value: String(10 + i) }))}
-              onValueChange={value => setTerminalPreferences({ fontSize: Number(value) })} />
-          </Field>
-        </div>
-        <Field label={t('settings.palette')}>
-          <SegmentedControl fullWidth ariaLabel={t('settings.palette')} value={terminal.palette}
-            onChange={palette => setTerminalPreferences({ palette })}
-            options={[
-              { value: 'auto', label: t('settings.auto') },
-              { value: 'dark', label: t('theme.dark') },
-              { value: 'warm', label: t('theme.warm') }
-            ]} />
-        </Field>
+  return <section className="hb-settings-group">
         <div className="hb-terminal-sample" aria-label={t('settings.preview')} style={{
           fontFamily: terminal.fontFamily, fontSize: terminal.fontSize, background: colors.background,
           color: colors.foreground
@@ -77,7 +48,10 @@ export function SettingsPanel({ onConnection }: Props) {
           <span aria-hidden style={{ color: colors.cursor }}> ▍</span>
         </div>
         <p>{t('settings.fontHint')}</p>
-      </section>
-    </Modal>
-  </>
+    <div className="hb-pref-actions">
+      <Button variant="ghost" onClick={() => setTerminalPreferences(DEFAULT_TERMINAL_PREFERENCES)}>
+        {t('settings.resetTerminal')}
+      </Button>
+    </div>
+  </section>
 }

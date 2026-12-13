@@ -10,7 +10,7 @@ const codes = new Set(['INVALID_ARGUMENT', 'UNAUTHORIZED', 'NOT_FOUND', 'CONFLIC
   'UNSAFE_PATH', 'BACKPRESSURE', 'TIMEOUT', 'UNAVAILABLE', 'INTERNAL', 'OUTCOME_UNKNOWN', 'CANCELLED'])
 const streams = new Set(['message.delta', 'pty.data', 'pty.write', 'pty.fencedWrite', 'pty.flow', 'terminal.resize'])
 const names = new Set<string>([
-  ...Object.values(RPC_METHOD), ...streams, 'diff.open', 'diff.opened', 'event.listener', 'event.reporter', 'event', 'workbench.request',
+  ...Object.values(RPC_METHOD), ...streams, 'settings.open', 'settings.changed', 'diff.open', 'diff.opened', 'event.listener', 'event.reporter', 'event', 'workbench.request',
   'agent.detected', 'agent.exited', 'agent.historyGap', 'agent.session_bound', 'session.status',
   'session.created', 'session.updated', 'session.archived', 'session.restored', 'session.removed',
   'session.exited', 'workspace.created', 'workspace.removed', 'bot.created', 'bot.updated', 'bot.removed',

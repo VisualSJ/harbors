@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { WorkspaceDiffFile } from '../../events/index.js'
+import type { DefaultsRow, WorkspaceDiffFile } from '../../events/index.js'
 import type { DiagnosticsSnapshot } from './diagnostics.js'
 import { RPC_METHOD, type RpcMethod } from './rpc-schema.js'
 
@@ -7,7 +7,17 @@ const id = z.string().trim().min(1).max(1024)
 const approval = z.object({
   sessionId: id, requestId: id, decision: z.enum(['allow', 'deny']), reason: z.string().optional()
 })
+const token = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/)
 const schemas = {
+  'settings.read': z.object({}).strict(),
+  'settings.save': z.object({
+    scope: z.enum(['global', 'workspace', 'bot', 'worker']), id: z.string().max(256),
+    version: z.number().int().nonnegative().safe(),
+    values: z.object({
+      agent: token.optional(), modelAgent: token.optional(), model: token.optional(),
+      effort: z.string().regex(/^[a-z_]{1,32}$/).optional()
+    }).strict()
+  }).strict(),
   'workspace.directories': z.object({
     path: z.string().min(1).max(4096).optional(),
     offset: z.number().int().nonnegative().safe().optional()
@@ -21,6 +31,8 @@ const schemas = {
 }
 
 export interface RequestResults {
+  'settings.read': { rows: DefaultsRow[]; codex: { name: string; levels: string[] }[] }
+  'settings.save': DefaultsRow
   'workspace.directories': {
     path: string
     parent: string | null
@@ -46,7 +58,7 @@ export interface RequestPolicy {
   readonly route: 'daemon'
 }
 const reads = new Set<RpcMethod>([
-  'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'workspace.directories', 'workspace.list', 'workspace.diff',
+  'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'workspace.directories', 'workspace.list', 'workspace.diff',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'bot.list', 'bot.getMemory'

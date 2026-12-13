@@ -22,6 +22,7 @@ import { useChatScroll } from './use-chat-scroll.js'
 import './agent-chat.css'
 
 export interface AgentChatPaneProps {
+  readonly runDefaults?: { model?: string; effort?: string }
   readonly sessionId: SessionId | null
   readonly visible?: boolean
   readonly focused?: boolean
@@ -49,6 +50,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 }
 
 function SessionChat({
+  runDefaults,
   sessionId,
   visible = true,
   focused = true,
@@ -407,6 +409,14 @@ function SessionChat({
             onApprove={(requestId, decision) => {
               if (visible && canApprove) void approve(sessionId, requestId, decision)
             }}
+            onResetConfig={runDefaults && agentSession?.configOptions.some(o => o.id === 'model' &&
+              o.options.some(c => c.value === (runDefaults.model ?? 'cli-default'))) ? async () => {
+                if (!visible || !canConfigure || updatingConfig) return
+                if (!await setConfigOption(sessionId, 'model', runDefaults.model ?? 'cli-default')) return
+                const level = useAgentsStore.getState().bySession[sessionId]?.configOptions.find(o => o.id === 'thought_level')
+                const value = runDefaults.effort ?? 'cli-default'
+                if (level?.options.some(c => c.value === value)) await setConfigOption(sessionId, level.id, value)
+              } : undefined}
             onConfigChange={(configId, value) => {
               if (visible && canConfigure) void setConfigOption(sessionId, configId, value)
             }}
