@@ -68,6 +68,11 @@ export function TurnView({ active, turn, resolveLocalImageUrl }: TurnViewProps) 
 
   return (
     <article data-history-row className="hb-chat__turn">
+      {turn.workerNotice && (
+        <div className="hb-chat__system" title={turn.workerNotice.worker}>
+          {t(`chat.worker.${turn.workerNotice.outcome}`, {title: turn.workerNotice.title})}
+        </div>
+      )}
       {turn.userPrompt ? <div className="hb-chat__user-bubble">{turn.userPrompt}</div> : null}
 
       {thinkingMessages.length > 0 ? (

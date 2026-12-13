@@ -1,5 +1,12 @@
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
 
+export interface WorkerNotice {
+  readonly worker: SessionId
+  readonly title: string
+  readonly seq: number
+  readonly outcome: 'completed' | 'failed' | 'waiting_input'
+}
+
 export type AgentStatus =
   | 'idle'
   | 'dormant'
@@ -48,6 +55,7 @@ export type AgentEvent =
       readonly type: 'turn.started'
       readonly turnId: TurnId
       readonly userPrompt?: string
+      readonly workerNotice?: WorkerNotice
       readonly decisionMessage?: string
       readonly decisionScope?: readonly string[]
     }

@@ -207,6 +207,11 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       if (isDisposed() || handle.stopping || registry.activeStructured.get(sessionId) !== handle) {
         return
       }
+      const notification = handle.notification
+      if (notification && event.type === 'turn.started' && event.userPrompt === notification.content) {
+        event = {type: 'turn.started', turnId: event.turnId, workerNotice: notification.notice}
+        handle.notification = undefined
+      }
       // The injected decision instructions belong to the adapter only.
       const decision = handle.decision
       if (decision && event.type === 'turn.started' && event.userPrompt?.endsWith(decision.suffix)) {

@@ -25,8 +25,12 @@ export function isAgentEvent(event: unknown): event is AgentEvent {
     case 'session.status':
       return oneOf(event.status, 'idle', 'running', 'dormant', 'waiting_approval', 'waiting_input', 'error', 'exited') &&
         optionalText(event.reason)
-    case 'turn.started':
-      return id(event.turnId) && optionalText(event.userPrompt)
+    case 'turn.started': {
+      const notice = event.workerNotice
+      return id(event.turnId) && optionalText(event.userPrompt) &&
+        (notice === undefined || (object(notice) && id(notice.worker) && text(notice.title) &&
+          Number.isSafeInteger(notice.seq) && oneOf(notice.outcome, 'completed', 'failed', 'waiting_input')))
+    }
     case 'message.delta':
       return id(event.turnId) && id(event.messageId) && text(event.delta) &&
         oneOf(event.role, 'assistant', 'thinking', 'system')

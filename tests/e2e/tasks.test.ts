@@ -3,6 +3,7 @@ import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
   FRAME_KIND, FrameDecoder, PROTOCOL_VERSION, decodeJsonPayload, encodeJsonFrame, type RpcResponse,
   RPC_METHOD,
+  type AgentEventEnvelope,
   type BotRecord,
   type TaskRecord,
   type TaskContext,
@@ -352,3 +353,60 @@ it.each([false, true])('syncs a chat decision via Bot CLI without replay (interr
     await rm(harborHome,{recursive:true,force:true})
   }
 })
+
+it('delivers an asynchronous Worker result to the original Bot after --wait times out', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-wn-'))
+  const dir = join(harborHome, 'config', 'agents')
+  const project = join(harborHome, 'work')
+  await mkdir(dir, {recursive:true})
+  await mkdir(project)
+  const delayed = plugin
+    .replace('supportsPty:false','supportsPty:false,supportsResume:true')
+    .replace('emit=listener;', "emit=listener;emit({type:'agent.session_bound',externalSessionId:sessionId,resumable:true});")
+    .replace(" emit({type:'message.delta'",
+    " if (userPrompt.includes('slow-fixture')) {setTimeout(()=>{emit({type:'turn.finished',turnId,outcome:'completed'});emit({type:'session.status',status:'idle'})},200);return {ok:true}}\n emit({type:'message.delta'")
+  await writeFile(join(dir,'fixture.mjs'), delayed)
+  const daemon = await startHarborDaemon({harborHome,wsHost:'127.0.0.1',wsPort:0})
+  try {
+    const client = await connectRpcClient({harborHome,autoStart:false})
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
+      const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
+      if (!owner.ok) throw Error(owner.error.message)
+      const parent = owner.value.mainSessionId
+      const workspace = await rpc.call<{workspaceId:string}>(RPC_METHOD.WORKSPACE_REGISTER,
+        {repoPath:project,name:'notifications'})
+      if (!workspace.ok) throw Error(workspace.error.message)
+      const start = async (initialPrompt:string) => {
+        const worker = await rpc.call<SessionRecord>(RPC_METHOD.AGENT_CREATE,{
+          workspaceId:workspace.value.workspaceId, agentKind:'task-fixture',
+          createdBySessionId:parent, initialPrompt
+        })
+        if (!worker.ok) throw Error(worker.error.message)
+        return worker.value.sessionId
+      }
+      const fast = await start('fast')
+      const consumed = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
+        {sessionId:fast,fromBotSession:parent,afterSeq:0,timeoutMs:500})
+      expect(consumed.ok).toBe(true)
+      const asleep = await rpc.call(RPC_METHOD.AGENT_HIBERNATE,{sessionId:parent})
+      expect(asleep).toMatchObject({ok:true,value:{session:{status:'dormant'}}})
+      const slow = await start('slow-fixture')
+      const timeout = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
+        {sessionId:slow,fromBotSession:parent,afterSeq:0,timeoutMs:10})
+      expect(timeout).toMatchObject({ok:false,error:{code:'TIMEOUT'}})
+      await vi.waitFor(async () => {
+        const result = await rpc.call<{events:AgentEventEnvelope[]}>(RPC_METHOD.AGENT_HISTORY,{sessionId:parent})
+        if (!result.ok) throw Error(result.error.message)
+        const turns = result.value.events.flatMap(({event}) => event.type === 'turn.started' ? [event] : [])
+        expect(turns).toHaveLength(1)
+        expect(turns[0]?.workerNotice).toMatchObject({worker:slow,outcome:'completed'})
+        expect(turns[0]?.userPrompt).toBeUndefined()
+      },{timeout:4500,interval:100})
+    } finally { await rpc.close() }
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome,{recursive:true,force:true})
+  }
+},8000)

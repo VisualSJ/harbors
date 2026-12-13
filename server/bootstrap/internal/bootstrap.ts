@@ -1,5 +1,6 @@
 import { material, historicalDelivery, mergeChange, reviewChange } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
+import { createWorkerNotifications } from './worker-notifications.js'
 import { createLanService } from './lan.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -367,7 +368,14 @@ export async function startHarborDaemon(
       (t.linked?.includes(id) || (!!parent && t.linked?.includes(parent)) ||
         t.history.some(h => h.worker === id || (h.deliveryVersion === t.deliveryVersion && (h.session === id || (!!parent && h.session === parent))))))
   }
+  const notifications = createWorkerNotifications({
+    path: paths.dbPath, eventBus, storage,
+    session: id => sessionService.getSession(id),
+    task: parent => tasks.list().find(t => t.linked?.includes(parent)),
+    send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
+  })
   const taskTimer = setInterval(() => {
+    try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
     try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
   }, 1500)
   taskTimer.unref()
@@ -375,6 +383,7 @@ export async function startHarborDaemon(
     defaults: storage.defaults,
     codexModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
     tasks,
+    notifications,
     guardWorker: (command, args) => guardedCommand(command, args, {
       HARBOR_REVIEW_ROOTS: JSON.stringify(workspaceService.list().map(w => w.path))
     }),
@@ -403,6 +412,7 @@ export async function startHarborDaemon(
     }
 
     shutdownPromise = (async () => {
+      notifications.close()
       const activeWs = wsServer
       const activeUnix = unixServer
       wsServer = null

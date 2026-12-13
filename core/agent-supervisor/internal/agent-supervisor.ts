@@ -289,15 +289,22 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         if (registry.activeStructured.get(sessionId) !== handle.value) {
           return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
         }
+        if (turnOptions?.beforeSend && !turnOptions.beforeSend()) {
+          registry.refreshIdleTimer(sessionId)
+          return err(createHarborError('CONFLICT', 'Background notification is no longer ready'))
+        }
         registry.clearIdleTimer(sessionId)
         const send = async (trace?: TraceContext) => {
           if (trace) handle.value.nextTurn = trace
+          const notice = turnOptions?.workerNotice
+          if (notice) handle.value.notification = {content, notice}
           const decision = turnOptions?.decision
           if (decision) handle.value.decision = decision
           const sent = await handle.value.liveSession.sendTurn(
             content + (decision?.suffix ?? ''),
             turnOptions && { interrupt: turnOptions.interrupt }
           )
+          if (!sent.ok && handle.value.notification?.notice === notice) handle.value.notification = undefined
           if (!sent.ok && handle.value.decision === decision) handle.value.decision = undefined
           if (!sent.ok && handle.value.nextTurn === trace) handle.value.nextTurn = undefined
           return sent

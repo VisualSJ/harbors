@@ -245,6 +245,7 @@ export async function runAgentCommand(
           RPC_METHOD.AGENT_WAIT_TURN,
           {
             sessionId: session.sessionId,
+            fromBotSession: createdBySessionId,
             afterSeq: 0,
             timeoutMs: waitTimeoutMs
           },
@@ -321,6 +322,7 @@ export async function runAgentCommand(
           RPC_METHOD.AGENT_WAIT_TURN,
           {
             sessionId,
+            fromBotSession: process.env.HARBOR_BOT_SESSION_ID,
             afterSeq: sendRes.value.beforeSeq ?? 0,
             timeoutMs: waitTimeoutMs
           },
@@ -393,6 +395,7 @@ export async function runAgentCommand(
 
     try {
       const res = await clientRes.value.call<CliTurnSummary>(RPC_METHOD.AGENT_READ_SUMMARY, {
+        fromBotSession: process.env.HARBOR_BOT_SESSION_ID,
         sessionId
       })
       if (!res.ok) return { exitCode: 1, error: res.error }

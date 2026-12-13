@@ -99,3 +99,9 @@ harbor task update 12 --event question --note '请选择界面布局' --choices 
 harbor task decision.revise 12 --decision D1 --revision 1 --note "部署到哪台主机？"
 harbor task decision.resolve 12 --decision D1 --revision 2 --message "$MESSAGE" --quote "部署用本地" --note "本地部署"
 ```
+
+### Worker 返回结果
+
+Bot 在项目中异步派发结构化 Worker 后，可以结束当前轮。Worker 完成本轮、失败或等待输入时，Harbors 会在原 Bot 会话显示系统通知并让 Bot 读取结果。忙碌时排队，可恢复的休眠会话自动唤醒。多个 Worker 同时返回时按会话串行处理。等待工具授权仍由用户处理，Worker 完成本轮不代表任务验收。
+
+原 Bot 使用 harbor session read 读过本轮结果，或使用 --wait 成功取得结果，就不会重复收到对应通知。等待超时不会取消 Worker，也无需重新派发。用户中断对应轮次、归档会话或切换任务后不会用旧结果唤醒会话。普通终端和未由 Bot 派发的会话不触发通知。

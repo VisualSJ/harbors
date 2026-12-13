@@ -1,4 +1,5 @@
 export type {
+  WorkerNotice,
   AgentStatus,
   AgentConfigChoice,
   AgentConfigOption,

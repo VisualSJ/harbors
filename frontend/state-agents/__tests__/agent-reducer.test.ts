@@ -253,3 +253,12 @@ it('does not treat a startup notice in an idle Codex session as a pending reply'
   model = reduceAgentEvent(model, env(3, { type: 'turn.started', turnId: 'real', userPrompt: 'hello' }))
   expect(model.turns[1]?.status).toBe('running')
 })
+
+it('keeps a Worker notification separate from user messages on replay', () => {
+  const workerNotice = {worker:'sess_1',title:'Backend',seq:13,outcome:'completed'} as const
+  const start = env(1,{type:'turn.started',turnId:'t',workerNotice})
+  const model = reduceAgentEvent(reduceAgentEvent(undefined,start),start)
+  expect(model.turns).toHaveLength(1)
+  expect(model.turns[0]?.workerNotice).toEqual(workerNotice)
+  expect(model.turns[0]?.userPrompt).toBeUndefined()
+})

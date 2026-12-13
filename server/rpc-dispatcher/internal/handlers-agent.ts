@@ -139,6 +139,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         commandOverride,
         argsOverride
       })
+      if (res.ok && createdBySessionId && initialPrompt)
+        ctx.deps.notifications?.watch(res.value.sessionId, createdBySessionId, 0)
       return fromResult(id, res, withApprovals)
     },
 
@@ -176,6 +178,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         !stopping && worker?.createdByBotId ? workerPolicy + content : content,
         decision ? { interrupt, decision } : interrupt !== undefined ? { interrupt } : undefined
       )
+      if (res.ok && source && !stopping)
+        ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
       if (res.ok && waiting) {
         try {
           ctx.deps.tasks?.command({action:'discuss', id:waiting.id, version:waiting.version, session:sessionId})
@@ -236,7 +240,10 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       if (!sessionId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId is required'))
       }
-      return fromResult(id, agentSupervisor.readLatestSummary(sessionId))
+      const res = agentSupervisor.readLatestSummary(sessionId)
+      const parent = asNonEmptyString(params.fromBotSession)
+      if (res.ok && parent) ctx.deps.notifications?.acknowledge(sessionId, parent, res.value.lastSeq)
+      return fromResult(id, res)
     },
 
     [RPC_METHOD.AGENT_WAIT_TURN]: async ({ id, params }) => {
@@ -250,6 +257,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         ...(afterSeq !== undefined ? { afterSeq } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {})
       })
+      const parent = asNonEmptyString(params.fromBotSession)
+      if (res.ok && parent) ctx.deps.notifications?.acknowledge(sessionId, parent, res.value.lastSeq)
       return fromResult(id, res)
     },
 

@@ -220,3 +220,11 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 前端可用 task.change 的 discuss 操作提交 id、version 和原 session，或发送空内容的 interrupt。停止请求不追加决策提示。适配器成功接收停止请求后，服务只撤销对应版本的等待，将 pending 转为 discussion，保留问题引用和历史。只浏览会话、拒绝工具权限、断线和重启均不触发该操作。revised 可重新征询，resolved 逐项补记，最后一项解决后清除讨论状态。存在阻塞问题时可记 progress，拒绝 Bot 推进 stage、execution、创建或指派 Worker，以及提交验收。
 
 前端通过 WebSocket 向原 Bot 发言时，适配器收到临时说明。turn.started 保留用户原文、decisionMessage 和 decisionScope。每项作用域包含任务编号、连续关联起点、问题事件、题号与版本。回写发生在用户发起的对话轮次内，可引用最近 64 轮内符合条件的历史消息，自动提示最近 6 条的编号与短摘录。旧版仅带消息编号的记录须晚于提问且未改版或中途解绑。后台校验原会话、负责人、消息编号、问题版本和逐字引用，意图和后续修正由 Bot 核对。任务动态引用 sourceSeq，不另存完整对话。重启不重放已有指令。task.context 的 canDiscuss 表示当前会话支持转入讨论，needsSync 在轮次结束后提示补记。此机制不授予验收、合入或工具审批权限。
+
+### Worker 结果通知
+
+结构化 agent.create 带 createdBySessionId 和初始指令，或 agent.sendTurn 带原会话 fromBotSession 时，后台登记本轮结果。agent.waitTurn 和 agent.readSummary 可带 fromBotSession，成功后按返回的 lastSeq 确认原会话已读到的位置。超时和其他会话读取不消费结果。
+
+通知触发的 turn.started 带可选 workerNotice，包含 worker、title、seq 和 outcome（completed、failed、waiting_input）。前端将其呈现为系统消息。内部提示不写入 userPrompt，不产生 decisionMessage，不具备用户决定、审批、验收或合入效力。
+
+worker_notifications 表按 Worker 保存当前派发的游标、来源、关联和重试状态。事件触发后由调度器核对历史与会话状态，重启时重新检查未发送项。用户待决、讨论中、忙碌或等待授权时暂缓。原任务进入验收或关闭、关联变化及显式中断时丢弃旧通知。发送前再次检查并先认领，明确被拒时退避重试。发送结果不明时不自动重放，以免重复执行。未登记的旧轮次不回放。

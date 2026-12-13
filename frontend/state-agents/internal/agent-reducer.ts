@@ -1,6 +1,7 @@
 import type {
   AgentConfigOption,
   AgentEventEnvelope,
+  WorkerNotice,
   AgentKind,
   AgentMode,
   AgentStatus,
@@ -50,6 +51,7 @@ export interface AgentTurnUsage {
 export interface AgentTurnModel {
   readonly turnId: TurnId
   readonly userPrompt?: string
+  readonly workerNotice?: WorkerNotice
   readonly messages: readonly AgentMessageModel[]
   readonly tools: readonly AgentToolCallModel[]
   readonly status: 'running' | 'completed' | 'interrupted' | 'failed'
@@ -195,6 +197,7 @@ export function reduceAgentEvent(
         turns: updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
           ...turn,
           userPrompt: ev.userPrompt ?? turn.userPrompt,
+          workerNotice: ev.workerNotice ?? turn.workerNotice,
           status: 'running'
         }))
       }
