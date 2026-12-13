@@ -20,7 +20,7 @@
 **目标**：打通第 1 层与第 2 层完整闭环，替代日常多终端窗口切换。
 
 - **交付物**：
-  - `pty/`：基于 `node-pty` + `@xterm/headless` + `SerializeAddon` 实现多 PTY 会话、快照序列化、背压流控与 `fg_pgid` 探测；
+  - `pty/`：基于 `python-pty-bridge`（macOS/Linux 依赖本机 Python 3 分配原生 PTY，支持窗口尺寸调整与 `fg_pgid` 探测）+ `pipe-fallback`（Windows 或缺失 `python3` 时自动降级为 Pipe 模式）结合 `@xterm/headless` + `SerializeAddon`，实现多 PTY 会话、快照序列化、背压流控与 `fg_pgid` 围栏写入；
   - `server/`：后台无界面守护进程、原子 Unix Socket 发布、`0o600` Token 鉴权、Unix Socket + WebSocket 双传输；
   - `cli/`：`harbor daemon start|stop|status` 与 `harbor term new|ls|attach|send`；
   - `frontend/`：纯本地 Web 应用，通过 `xterm.js` 显示多终端分屏，刷新浏览器后 1 秒内无损恢复当前终端画面。

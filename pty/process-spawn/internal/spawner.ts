@@ -9,7 +9,12 @@ export async function spawnPtyProcess(options: SpawnPtyOptions): Promise<Spawned
 
   try {
     return await spawnPythonPtyProcess(options)
-  } catch {
+  } catch (error) {
+    const pythonBin = options.pythonBinary ?? 'python3'
+    const reason = error instanceof Error ? error.message : String(error)
+    console.warn(
+      `[harbor/pty] Failed to start PTY via "${pythonBin}" (${reason}); falling back to pipe mode (no TTY resize or foreground PGID tracking). Install Python 3 for full PTY support.`
+    )
     return spawnPipeFallbackProcess(options)
   }
 }

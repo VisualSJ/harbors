@@ -38,7 +38,8 @@ docs/
 │   ├── ADR-0008-session-lifecycle.md   # 会话归档与运行时所有权
 │   ├── ADR-0009-lan-access.md         # 手机局域网访问
 │   ├── ADR-0010-agent-history.md      # 工作历史按需读取和恢复
-│   └── ADR-0011-messages-and-diagnostics.md   # 定向请求、事实通知与诊断
+│   ├── ADR-0011-messages-and-diagnostics.md   # 定向请求、事实通知与诊断
+│   └── ADR-0012-bot-conversations.md          # Bot 多会话和项目 Worker 的归属
 ├── research/                                  # 外部调研与技术对标
 │   └── orca-and-tmux-benchmark.md             # stablyai/orca 源码架构拆解与 tmux 方案对标
 ├── guides/                                    # 工程实践与维护规范
