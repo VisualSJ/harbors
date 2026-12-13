@@ -100,11 +100,21 @@ export interface BotRecord {
   readonly updatedAtMs: number
 }
 
+export interface BotMemoryNoteSummary {
+  readonly fileName: string
+  readonly title: string
+  readonly updatedAtMs: number
+}
+
 export interface BotMemorySnapshot {
   readonly botId: BotId
   readonly soulMarkdown: string
   readonly memoryMarkdown: string
+  readonly soulHash: string
+  readonly memoryHash: string
+  readonly overriddenInstructionFiles: readonly string[]
   readonly noteFiles: readonly string[]
+  readonly noteSummaries?: readonly BotMemoryNoteSummary[]
 }
 
 export type BotEvent =

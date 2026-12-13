@@ -3,13 +3,14 @@ import type {
   AgentEventEnvelope,
   AgentHistoryPage,
   AgentHistoryQuery,
+  BotMemorySnapshot,
   BotRecord,
   ServerEvent,
   SessionRecord,
   WorkspaceDiffFile,
   WorkspaceInfo
 } from '../../events/index.js'
-import type { BotId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
+import type { AgentKind, BotId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
 
 export interface WorktreeCreateInput {
   readonly repoPath: string
@@ -67,4 +68,37 @@ export interface IWorkspaceService {
 export interface IEventBus {
   publish(event: ServerEvent): void
   subscribe(listener: (event: ServerEvent) => void): () => void
+}
+
+export interface CreateBotInput {
+  readonly name: string
+  readonly purpose?: string
+  readonly agentKind: AgentKind
+  readonly model?: string
+}
+
+export type UpdateBotInput = Pick<BotRecord, 'botId' | 'name' | 'purpose'>
+
+export interface UpdateBotMemoryInput {
+  readonly botId: BotId
+  readonly soulMarkdown?: string
+  readonly memoryMarkdown?: string
+  readonly expectedSoulHash?: string
+  readonly expectedMemoryHash?: string
+}
+
+export interface SyncBotInstructionsOptions {
+  readonly onlyIfModified?: boolean
+}
+
+export interface IBotService {
+  list(): readonly BotRecord[]
+  get(botId: BotId): BotRecord | undefined
+  create(input: CreateBotInput): Promise<Result<BotRecord>>
+  createSession(botId: BotId, title?: string): Promise<Result<SessionRecord>>
+  update(input: UpdateBotInput): Promise<Result<BotRecord>>
+  remove(botId: BotId): Promise<Result<void>>
+  getMemory(botId: BotId): Promise<Result<BotMemorySnapshot>>
+  setMemory(input: UpdateBotMemoryInput): Promise<Result<BotMemorySnapshot>>
+  syncInstructions(botId: BotId, options?: SyncBotInstructionsOptions): Promise<void>
 }

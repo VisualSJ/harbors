@@ -22,5 +22,10 @@ export type {
   WorktreeRemoveInput,
   ISessionStorage,
   IWorkspaceService,
-  IEventBus
+  IEventBus,
+  CreateBotInput,
+  UpdateBotInput,
+  UpdateBotMemoryInput,
+  SyncBotInstructionsOptions,
+  IBotService
 } from './internal/core-ports.js'

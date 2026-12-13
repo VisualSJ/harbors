@@ -20,3 +20,4 @@
 | [ADR-0010](./ADR-0010-agent-history.md) | 工作历史按需读取和恢复 | Accepted | 2026-12-13 |
 | [ADR-0011](./ADR-0011-messages-and-diagnostics.md) | 定向调用、事实通知和可观测性 | Accepted | 2026-12-13 |
 | [ADR-0012](./ADR-0012-bot-conversations.md) | Bot 多会话和项目 Worker 的归属 | Accepted | 2026-12-13 |
+| [ADR-0013](./ADR-0013-bot-instruction-assembly-and-memory-sync.md) | Bot 分层提示词拼装、差异化规则文件与记忆同步机制 | Accepted | 2026-12-13 |

@@ -95,6 +95,16 @@ export const RPC_METHOD = {
 
 export type RpcMethod = (typeof RPC_METHOD)[keyof typeof RPC_METHOD]
 
+export const BotSetMemoryParamsSchema = z.object({
+  botId: z.string().trim().min(1),
+  soulMarkdown: z.string().optional(),
+  memoryMarkdown: z.string().optional(),
+  expectedSoulHash: z.string().trim().min(1).optional(),
+  expectedMemoryHash: z.string().trim().min(1).optional()
+})
+
+export type BotSetMemoryParams = z.infer<typeof BotSetMemoryParamsSchema>
+
 export interface DaemonPidMetadata {
   readonly pid: number
   readonly bootId: string

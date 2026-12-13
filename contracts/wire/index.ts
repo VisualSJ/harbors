@@ -22,12 +22,14 @@ export {
   CLIENT_CAPABILITIES,
   HelloParamsSchema,
   RpcRequestSchema,
+  BotSetMemoryParamsSchema,
   RPC_METHOD,
   type ClientCapability,
   type HelloParams,
   type RpcRequest,
   type RpcResponse,
   type RpcMethod,
+  type BotSetMemoryParams,
   type DaemonPidMetadata
 } from './internal/rpc-schema.js'
 export {

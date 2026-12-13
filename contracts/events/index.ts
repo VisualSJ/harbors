@@ -20,6 +20,7 @@ export type {
   SessionAction,
   SessionRecord,
   BotRecord,
+  BotMemoryNoteSummary,
   BotMemorySnapshot,
   WorkspaceEvent,
   SessionLifecycleEvent,

@@ -3,6 +3,7 @@ import {
   type AgentKind,
   type BotEvent,
   type BotId,
+  type BotMemoryNoteSummary,
   type BotMemorySnapshot,
   type BotRecord,
   type SessionRecord,
@@ -24,6 +25,8 @@ export interface UpdateBotMemoryParams {
   readonly botId: BotId
   readonly soulMarkdown?: string
   readonly memoryMarkdown?: string
+  readonly expectedSoulHash?: string
+  readonly expectedMemoryHash?: string
 }
 
 export interface BotsState {
@@ -77,12 +80,46 @@ function extractBotRecord(raw: unknown): BotRecord | null {
   return isBotRecord(bot) ? bot : null
 }
 
+function isBotMemoryNoteSummary(raw: unknown): raw is BotMemoryNoteSummary {
+  if (!raw || typeof raw !== 'object') return false
+  const item = raw as Partial<BotMemoryNoteSummary>
+  return typeof item.fileName === 'string' && typeof item.title === 'string' && Number.isFinite(item.updatedAtMs)
+}
+
 function extractMemorySnapshot(raw: unknown): BotMemorySnapshot | null {
   if (!raw || typeof raw !== 'object') return null
-  const { botId, soulMarkdown, memoryMarkdown, noteFiles } = raw as Partial<BotMemorySnapshot>
+  const {
+    botId,
+    soulMarkdown,
+    memoryMarkdown,
+    soulHash,
+    memoryHash,
+    overriddenInstructionFiles,
+    noteFiles,
+    noteSummaries
+  } = raw as Partial<BotMemorySnapshot>
   if (typeof botId !== 'string' || typeof soulMarkdown !== 'string' || typeof memoryMarkdown !== 'string' ||
       !Array.isArray(noteFiles) || !noteFiles.every(name => typeof name === 'string')) return null
-  return { botId, soulMarkdown, memoryMarkdown, noteFiles }
+  if (soulHash !== undefined && typeof soulHash !== 'string') return null
+  if (memoryHash !== undefined && typeof memoryHash !== 'string') return null
+  if (overriddenInstructionFiles !== undefined &&
+      (!Array.isArray(overriddenInstructionFiles) || !overriddenInstructionFiles.every(name => typeof name === 'string'))) {
+    return null
+  }
+  if (noteSummaries !== undefined &&
+      (!Array.isArray(noteSummaries) || !noteSummaries.every(isBotMemoryNoteSummary))) {
+    return null
+  }
+  return {
+    botId,
+    soulMarkdown,
+    memoryMarkdown,
+    soulHash: soulHash ?? '',
+    memoryHash: memoryHash ?? '',
+    overriddenInstructionFiles: overriddenInstructionFiles ?? [],
+    noteFiles,
+    ...(noteSummaries ? { noteSummaries } : {})
+  }
 }
 
 function upsertBot(list: readonly BotRecord[], bot: BotRecord): readonly BotRecord[] {

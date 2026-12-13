@@ -6,7 +6,7 @@ const sources = ['workbench', 'plugin', 'panel', 'client', 'server', 'service', 
 const phases = ['request', 'received', 'dispatched', 'committed', 'sent', 'applied', 'completed',
   'failed', 'dropped', 'stream'] as const
 const outcomes = ['ok', 'error', 'unknown', 'cancelled'] as const
-const codes = new Set(['INVALID_ARGUMENT', 'UNAUTHORIZED', 'NOT_FOUND', 'CONFLICT', 'FENCE_MISMATCH',
+const codes = new Set(['INVALID_ARGUMENT', 'UNAUTHORIZED', 'NOT_FOUND', 'CONFLICT', 'BOT_MEMORY_CONFLICT', 'FENCE_MISMATCH',
   'UNSAFE_PATH', 'BACKPRESSURE', 'TIMEOUT', 'UNAVAILABLE', 'INTERNAL', 'OUTCOME_UNKNOWN', 'CANCELLED'])
 const streams = new Set(['message.delta', 'pty.data', 'pty.write', 'pty.fencedWrite', 'pty.flow', 'terminal.resize'])
 const names = new Set<string>([

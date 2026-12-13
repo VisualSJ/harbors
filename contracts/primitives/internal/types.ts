@@ -24,6 +24,7 @@ export type HarborErrorCode =
   | 'UNAUTHORIZED'
   | 'NOT_FOUND'
   | 'CONFLICT'
+  | 'BOT_MEMORY_CONFLICT'
   | 'FENCE_MISMATCH'
   | 'UNSAFE_PATH'
   | 'BACKPRESSURE'

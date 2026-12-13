@@ -102,7 +102,31 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       const soulMarkdown = asOptionalString(params.soulMarkdown)
       const memoryMarkdown = asOptionalString(params.memoryMarkdown)
-      const res = await botService.setMemory({ botId, soulMarkdown, memoryMarkdown })
+      const expectedSoulHash =
+        params.expectedSoulHash === undefined ? undefined : asNonEmptyString(params.expectedSoulHash)
+      if (params.expectedSoulHash !== undefined && !expectedSoulHash) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'expectedSoulHash must be a non-empty string')
+        )
+      }
+      const expectedMemoryHash =
+        params.expectedMemoryHash === undefined
+          ? undefined
+          : asNonEmptyString(params.expectedMemoryHash)
+      if (params.expectedMemoryHash !== undefined && !expectedMemoryHash) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'expectedMemoryHash must be a non-empty string')
+        )
+      }
+      const res = await botService.setMemory({
+        botId,
+        soulMarkdown,
+        memoryMarkdown,
+        expectedSoulHash,
+        expectedMemoryHash
+      })
       return fromResult(id, res)
     }
   }

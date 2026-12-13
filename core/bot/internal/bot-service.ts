@@ -3,14 +3,17 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createHarborError, err, ok } from '@harbor/contracts'
 import type {
-  AgentKind,
   BotId,
   BotMemorySnapshot,
   BotRecord,
+  CreateBotInput,
+  IBotService,
   IEventBus,
   ISessionStorage,
-  SessionRecord,
-  Result
+  Result,
+  SyncBotInstructionsOptions,
+  UpdateBotInput,
+  UpdateBotMemoryInput
 } from '@harbor/contracts'
 import type { IAgentSupervisor } from '../../agent-supervisor/index.js'
 import type { ISessionService } from '../../session/index.js'
@@ -25,30 +28,12 @@ export interface BotServiceOptions {
   readonly botsRootDir: string
 }
 
-export interface CreateBotInput {
-  readonly name: string
-  readonly purpose?: string
-  readonly agentKind: AgentKind
-  readonly model?: string
-}
-
-export type UpdateBotInput = Pick<BotRecord, 'botId' | 'name' | 'purpose'>
-
-export interface UpdateBotMemoryInput {
-  readonly botId: BotId
-  readonly soulMarkdown?: string
-  readonly memoryMarkdown?: string
-}
-
-export interface IBotService {
-  list(): readonly BotRecord[]
-  get(botId: BotId): BotRecord | undefined
-  create(input: CreateBotInput): Promise<Result<BotRecord>>
-  createSession(botId: BotId, title?: string): Promise<Result<SessionRecord>>
-  update(input: UpdateBotInput): Promise<Result<BotRecord>>
-  remove(botId: BotId): Promise<Result<void>>
-  getMemory(botId: BotId): Promise<Result<BotMemorySnapshot>>
-  setMemory(input: UpdateBotMemoryInput): Promise<Result<BotMemorySnapshot>>
+export type {
+  CreateBotInput,
+  IBotService,
+  SyncBotInstructionsOptions,
+  UpdateBotInput,
+  UpdateBotMemoryInput
 }
 
 function buildStarterSoul(name: string, purpose: string): string {
@@ -167,14 +152,25 @@ async function syncInstructions(homePath: string, doc: string, previous = doc) {
   }
 }
 
+function sha256(content: string): string {
+  return createHash('sha256').update(content, 'utf8').digest('hex')
+}
+
 async function readMemory(bot: BotRecord): Promise<BotMemorySnapshot> {
   const [soul, memory, notes] = await Promise.all([
     readOptional(path.join(bot.homePath, 'SOUL.md')),
     readOptional(path.join(bot.homePath, 'MEMORY.md')),
     readdir(path.join(bot.homePath, 'memory')).catch(() => [] as string[])
   ])
+  const soulMarkdown = soul ?? ''
+  const memoryMarkdown = memory ?? ''
   return {
-    botId: bot.botId, soulMarkdown: soul ?? '', memoryMarkdown: memory ?? '',
+    botId: bot.botId,
+    soulMarkdown,
+    memoryMarkdown,
+    soulHash: sha256(soulMarkdown),
+    memoryHash: sha256(memoryMarkdown),
+    overriddenInstructionFiles: [],
     noteFiles: notes.filter(f => f.endsWith('.md')).sort()
   }
 }
@@ -363,6 +359,14 @@ export function createBotService(options: BotServiceOptions): IBotService {
         await syncInstructions(bot.homePath, instructions(bot, after), instructions(bot, before))
         publishUpdate(bot)
         return ok(after)
+      })
+    },
+
+    async syncInstructions(botId: BotId, _options?: SyncBotInstructionsOptions): Promise<void> {
+      await withBot(botId, async bot => {
+        const snapshot = await readMemory(bot)
+        await syncInstructions(bot.homePath, instructions(bot, snapshot))
+        return ok(undefined)
       })
     }
   }
