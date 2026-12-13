@@ -1,0 +1,288 @@
+import { createHarborError, RPC_METHOD, type AgentKind } from '@harbor/contracts'
+import {
+  asNonEmptyString,
+  asOptionalBoolean,
+  asOptionalInt,
+  asOptionalString,
+  asOptionalStringArray,
+  asOptionalStringRecord,
+  fromResult,
+  rpcErr,
+  rpcOk,
+  type DispatcherContext,
+  type RpcCallContext,
+  type RpcMethodTable
+} from './rpc-helpers.js'
+
+export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
+  const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
+  const { withApprovals, denied } = ctx
+
+  const handleSubscription = ({ id, method, params, state, remote }: RpcCallContext) =>
+    state.agentSubscriptions.handle(id, method, params, remote)
+
+  return {
+    [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
+
+    [RPC_METHOD.AGENT_CREATE]: async ({ id, params }) => {
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      const kind = (asNonEmptyString(params.agentKind) ??
+        asNonEmptyString(params.kind)) as AgentKind | undefined
+      if (!workspaceId || !kind) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'workspaceId and agentKind are required')
+        )
+      }
+
+      const mode =
+        params.mode === 'pty'
+          ? 'pty'
+          : params.mode === undefined || params.mode === 'structured'
+            ? 'structured'
+            : null
+      if (mode === null) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'mode must be "structured" or "pty"')
+        )
+      }
+
+      let cwd = asNonEmptyString(params.cwd)
+      if (!cwd) {
+        const ws = workspaceService.get(workspaceId)
+        if (!ws) {
+          return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`))
+        }
+        cwd = ws.path
+      }
+
+      const title = asOptionalString(params.title)
+      const model = asNonEmptyString(params.model)
+      const initialPrompt = asOptionalString(params.initialPrompt)
+      const createdBySessionId = asNonEmptyString(params.createdBySessionId)
+      const parent = createdBySessionId ? sessionService.getSession(createdBySessionId) : undefined
+      const createdByBotId = asNonEmptyString(params.createdByBotId) ?? parent?.botId ?? undefined
+      if (params.createdBySessionId !== undefined) {
+        const project = workspaceService.get(workspaceId)
+        if (
+          !parent?.botId ||
+          parent.botId !== createdByBotId ||
+          parent.management !== 'active' ||
+          !botService?.get(parent.botId) ||
+          !project ||
+          project.path !== cwd
+        ) {
+          return rpcErr(
+            id,
+            createHarborError('INVALID_ARGUMENT', 'Invalid Worker origin or project')
+          )
+        }
+      }
+      const defaultSafetyMode = asNonEmptyString(params.defaultSafetyMode)
+      const env = asOptionalStringRecord(params.env)
+      const commandOverride = asNonEmptyString(params.commandOverride)
+      const argsOverride = asOptionalStringArray(params.argsOverride)
+
+      if (mode === 'pty') {
+        let ptyCommand = commandOverride
+        if (!ptyCommand) {
+          const catalog = await agentSupervisor.catalog()
+          const entry = catalog.find((item) => item.kind === kind)
+          ptyCommand = entry?.resolvedBinaryPath ?? entry?.defaultCommand ?? kind
+        }
+        const termRes = await sessionService.createTerminalSession({
+          workspaceId,
+          cwd,
+          title: title ?? `${kind} (pty)`,
+          command: ptyCommand,
+          agentKind: kind,
+          createdBySessionId,
+          createdByBotId,
+          args: argsOverride,
+          env
+        })
+        if (!termRes.ok) {
+          return rpcErr(id, termRes.error)
+        }
+        return rpcOk(id, withApprovals(termRes.value.session))
+      }
+
+      const res = await agentSupervisor.createStructuredAgent({
+        workspaceId,
+        cwd,
+        kind,
+        title,
+        model,
+        initialPrompt,
+        createdBySessionId,
+        createdByBotId,
+        defaultSafetyMode,
+        env,
+        commandOverride,
+        argsOverride
+      })
+      return fromResult(id, res, withApprovals)
+    },
+
+    [RPC_METHOD.AGENT_SEND_TURN]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      const content = asOptionalString(params.content)
+      if (!sessionId || content === undefined) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'sessionId and content are required')
+        )
+      }
+      const interrupt = asOptionalBoolean(params.interrupt)
+      const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
+      if (rejected) return rejected
+      const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
+      const res = await agentSupervisor.sendTurn(
+        sessionId,
+        content,
+        interrupt !== undefined ? { interrupt } : undefined
+      )
+      return fromResult(id, res, () => ({ sessionId, sent: true, beforeSeq }))
+    },
+
+    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      const requestId = asNonEmptyString(params.requestId)
+      const decision = params.decision
+      if (!sessionId || !requestId || (decision !== 'allow' && decision !== 'deny')) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            'sessionId, requestId, and decision ("allow" | "deny") are required'
+          )
+        )
+      }
+      const reason = asOptionalString(params.reason)
+      const rejected = denied(id, sessionId, 'approve')
+      if (rejected) return rejected
+      const res = await agentSupervisor.approve(sessionId, requestId, decision, reason)
+      return fromResult(id, res, () => ({ sessionId, requestId, decision }))
+    },
+
+    [RPC_METHOD.AGENT_SET_CONFIG]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      const configId = asNonEmptyString(params.configId)
+      const value = asNonEmptyString(params.value)
+      if (!sessionId || !configId || !value) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'sessionId, configId, and value are required')
+        )
+      }
+      const rejected = denied(id, sessionId, 'configure')
+      if (rejected) return rejected
+      const res = await agentSupervisor.setConfigOption(sessionId, configId, value)
+      return fromResult(id, res, (options) => ({ sessionId, options }))
+    },
+
+    [RPC_METHOD.AGENT_HIBERNATE]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      if (!sessionId) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId is required'))
+      }
+      const res = await sessionService.hibernateSession(sessionId)
+      return fromResult(id, res, (session) => ({ session: withApprovals(session) }))
+    },
+
+    [RPC_METHOD.AGENT_READ_SUMMARY]: ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      if (!sessionId) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId is required'))
+      }
+      return fromResult(id, agentSupervisor.readLatestSummary(sessionId))
+    },
+
+    [RPC_METHOD.AGENT_WAIT_TURN]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      if (!sessionId) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId is required'))
+      }
+      const afterSeq = asOptionalInt(params.afterSeq)
+      const timeoutMs = asOptionalInt(params.timeoutMs)
+      const res = await agentSupervisor.waitForIdle(sessionId, {
+        ...(afterSeq !== undefined ? { afterSeq } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {})
+      })
+      return fromResult(id, res)
+    },
+
+    [RPC_METHOD.AGENT_LIST_EXTERNAL]: async ({ id, params }) => {
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      if (!workspaceId) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'workspaceId is required'))
+      }
+      const ws = workspaceService.get(workspaceId)
+      if (!ws) {
+        return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`))
+      }
+      const kind = asNonEmptyString(params.agentKind) as AgentKind | undefined
+      const res = await agentSupervisor.listExternalSessions({
+        workspaceId,
+        cwd: ws.path,
+        kind
+      })
+      return fromResult(id, res, (sessions) => ({ sessions }))
+    },
+
+    [RPC_METHOD.AGENT_IMPORT_EXTERNAL]: async ({ id, params }) => {
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      const kind = asNonEmptyString(params.agentKind) as AgentKind | undefined
+      const externalSessionId = asNonEmptyString(params.externalSessionId)
+      if (!workspaceId || !kind || !externalSessionId) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            'workspaceId, agentKind, and externalSessionId are required'
+          )
+        )
+      }
+      const ws = workspaceService.get(workspaceId)
+      if (!ws) {
+        return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`))
+      }
+      const title = asOptionalString(params.title)
+      const res = await agentSupervisor.importExternalSession({
+        workspaceId,
+        cwd: ws.path,
+        kind,
+        externalSessionId,
+        title
+      })
+      return fromResult(id, res, withApprovals)
+    },
+
+    [RPC_METHOD.AGENT_SUBSCRIBE]: handleSubscription,
+    [RPC_METHOD.AGENT_UNSUBSCRIBE]: handleSubscription,
+    [RPC_METHOD.AGENT_HISTORY]: handleSubscription,
+
+    [RPC_METHOD.AGENT_HOOK]: ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      const agentKind = asNonEmptyString(params.agentKind) as AgentKind | undefined
+      const hookName = asNonEmptyString(params.hookName)
+      if (!sessionId || !agentKind || !hookName) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            'sessionId, agentKind, and hookName are required'
+          )
+        )
+      }
+      const res = agentSupervisor.ingestHook({
+        sessionId,
+        agentKind,
+        hookName,
+        payload: params.payload
+      })
+      return fromResult(id, res)
+    }
+  }
+}

@@ -1,0 +1,71 @@
+import { createHarborError, RPC_METHOD } from '@harbor/contracts'
+import {
+  asNonEmptyString,
+  asOptionalString,
+  fromResult,
+  rpcErr,
+  rpcOk,
+  type DispatcherContext,
+  type RpcCallContext,
+  type RpcMethodTable
+} from './rpc-helpers.js'
+
+export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
+  const { sessionService } = ctx.deps
+  const { withApprovals } = ctx
+
+  const handleSessionMutationOrLookup = async ({ id, method, params }: RpcCallContext) => {
+    const sessionId = asNonEmptyString(params.sessionId)
+    if (!sessionId) {
+      return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId is required'))
+    }
+    switch (method) {
+      case RPC_METHOD.SESSION_RENAME:
+        return fromResult(
+          id,
+          await sessionService.renameSession(sessionId, asOptionalString(params.title) ?? ''),
+          withApprovals
+        )
+      case RPC_METHOD.SESSION_STOP:
+        return fromResult(id, await sessionService.stopSession(sessionId), withApprovals)
+      case RPC_METHOD.SESSION_ARCHIVE:
+        return fromResult(id, await sessionService.archiveSession(sessionId), withApprovals)
+      case RPC_METHOD.SESSION_RESTORE:
+        return fromResult(id, await sessionService.restoreSession(sessionId), withApprovals)
+      case RPC_METHOD.SESSION_DELETE:
+        return fromResult(
+          id,
+          await sessionService.deleteSession(sessionId, params.confirm === true),
+          () => ({ sessionId })
+        )
+      default: {
+        const session = sessionService.getSession(sessionId)
+        if (!session) return rpcErr(id, createHarborError('NOT_FOUND', 'Session not found'))
+        return rpcOk(
+          id,
+          method === RPC_METHOD.SESSION_GET ? withApprovals(session) : session.capabilities
+        )
+      }
+    }
+  }
+
+  return {
+    [RPC_METHOD.SESSION_LIST]: ({ id, params }) => {
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      const sessions = sessionService.listSessions(workspaceId).map(withApprovals)
+      return rpcOk(
+        id,
+        params.includeArchived === true
+          ? sessions
+          : sessions.filter((s) => s.management !== 'archived')
+      )
+    },
+    [RPC_METHOD.SESSION_GET]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_CAPABILITIES]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_RENAME]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_ARCHIVE]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_RESTORE]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_STOP]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_DELETE]: handleSessionMutationOrLookup
+  }
+}
