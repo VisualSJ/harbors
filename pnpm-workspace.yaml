@@ -1,0 +1,13 @@
+packages:
+  - contracts
+  - pty
+  - agent-adapters
+  - core
+  - server
+  - cli
+  - frontend
+
+shamefullyHoist: false
+strictPeerDependencies: false
+allowBuilds:
+  esbuild: true

@@ -1,0 +1,23 @@
+{
+  "name": "harbors",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "build:frontend": "pnpm --filter @harbor/frontend build",
+    "clean": "tsc -b --clean",
+    "check:tests": "tsc -p tests/tsconfig.json && tsc -p tests/tsconfig.frontend.json",
+    "check:arch": "depcruise --config .dependency-cruiser.cjs contracts pty agent-adapters core server cli frontend",
+    "test": "vitest run",
+    "test:real-cli": "vitest run --config tests/real-cli/vitest.config.ts",
+    "test:watch": "vitest",
+    "check": "pnpm build && pnpm check:tests && pnpm check:arch && pnpm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "dependency-cruiser": "^17.0.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

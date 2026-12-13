@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./contracts" },
+    { "path": "./pty" },
+    { "path": "./agent-adapters" },
+    { "path": "./core" },
+    { "path": "./server" },
+    { "path": "./cli" },
+    { "path": "./frontend" }
+  ]
+}

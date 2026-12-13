@@ -1,0 +1,256 @@
+/** @type {import('dependency-cruiser').IConfiguration} */
+module.exports = {
+  forbidden: [
+    {
+      name: 'no-unresolved',
+      severity: 'error',
+      from: {},
+      to: { couldNotResolve: true }
+    },
+
+    // 1. 全仓禁止任何循环依赖
+    {
+      name: 'no-circular',
+      severity: 'error',
+      comment: 'Circular dependencies are strictly forbidden across all layers and modules.',
+      from: {},
+      to: { circular: true }
+    },
+
+    // 2. 禁止跨模块穿透 internal/ 私有目录
+    {
+      name: 'no-deep-internal-import',
+      severity: 'error',
+      comment: 'Modules may only be imported through their public index.ts barrel, never internal/.',
+      from: { path: '^([^/]+/[^/]+)/' },
+      to: { path: '^[^/]+/[^/]+/internal/', pathNot: '^$1/' }
+    },
+
+    // 3. 顶层契约层零内部依赖
+    {
+      name: 'contracts-zero-layer-deps',
+      severity: 'error',
+      comment: 'contracts/ must not depend on any other top-level layer.',
+      from: { path: '^contracts/' },
+      to: { path: '^(pty|agent-adapters|core|server|cli|frontend)/' }
+    },
+
+    // 4. 顶层物理隔离：pty / agent-adapters / core / cli / frontend 互不引用且不引用 server
+    {
+      name: 'isolated-layers-only-contracts',
+      severity: 'error',
+      comment: 'pty, agent-adapters, core, cli, and frontend must never import each other or server.',
+      from: { path: '^(pty|agent-adapters|core|cli|frontend)/' },
+      to: {
+        path: '^(pty|agent-adapters|core|server|cli|frontend)/',
+        pathNot: '^$1/'
+      }
+    },
+
+    // 5. server 严禁引用客户端层 (cli / frontend)
+    {
+      name: 'server-no-client-imports',
+      severity: 'error',
+      comment: 'server/ must not import cli/ or frontend/.',
+      from: { path: '^server/' },
+      to: { path: '^(cli|frontend)/' }
+    },
+
+    // 6. server 内部：只有 bootstrap/（唯一组合根）允许直接装配 pty/ 与 agent-adapters/
+    {
+      name: 'server-only-bootstrap-wires-adapters-and-pty',
+      severity: 'error',
+      comment: 'Only server/bootstrap/ may import pty/ or agent-adapters/.',
+      from: { path: '^server/', pathNot: '^server/(bootstrap/|index\\.ts$)' },
+      to: { path: '^(pty|agent-adapters)/' }
+    },
+
+    // 7. contracts/ 内部单向 DAG
+    {
+      name: 'contracts-primitives-leaf',
+      severity: 'error',
+      from: { path: '^contracts/primitives/' },
+      to: { path: '^contracts/(events|ports|wire)/' }
+    },
+    {
+      name: 'contracts-events-no-upward',
+      severity: 'error',
+      from: { path: '^contracts/events/' },
+      to: { path: '^contracts/(ports|wire)/' }
+    },
+    {
+      name: 'contracts-ports-wire-isolated',
+      severity: 'error',
+      from: { path: '^contracts/(ports|wire)/' },
+      to: { path: '^contracts/(ports|wire)/', pathNot: '^contracts/$1/' }
+    },
+
+    // 8. pty/ 内部单向 DAG：4 个 Level 0 原子模块互不引用且不反向引用 session-runtime
+    {
+      name: 'pty-level0-isolated',
+      severity: 'error',
+      from: { path: '^pty/(process-spawn|foreground-probe|flow-control|vt-emulator)/' },
+      to: {
+        path: '^pty/(process-spawn|foreground-probe|flow-control|vt-emulator|session-runtime)/',
+        pathNot: '^pty/$1/'
+      }
+    },
+
+    // 9. agent-adapters/ 内部单向 DAG：Level 0 隔离、各 *-adapter/ 互相完全隔离
+    {
+      name: 'agents-level0-isolated',
+      severity: 'error',
+      from: { path: '^agent-adapters/(event-normalizer|process-detector|hook-bridge|plugin-loader)/' },
+      to: {
+        path: '^agent-adapters/([^/]+)/',
+        pathNot: '^agent-adapters/$1/'
+      }
+    },
+    {
+      name: 'agents-adapters-isolated',
+      severity: 'error',
+      from: { path: '^agent-adapters/([^/]+-adapter)/' },
+      to: {
+        path: '^agent-adapters/(process-detector|hook-bridge|plugin-loader|adapter-registry|[^/]+-adapter)/',
+        pathNot: '^agent-adapters/$1/'
+      }
+    },
+
+    // 10. core/ 内部单向 DAG
+    {
+      name: 'core-level0-isolated',
+      severity: 'error',
+      from: { path: '^core/(event-bus|storage)/' },
+      to: {
+        path: '^core/(event-bus|storage|workspace|session|agent-supervisor|bot)/',
+        pathNot: '^core/$1/'
+      }
+    },
+    {
+      name: 'core-level1-isolated',
+      severity: 'error',
+      from: { path: '^core/(workspace|session)/' },
+      to: {
+        path: '^core/(workspace|session|agent-supervisor|bot)/',
+        pathNot: '^core/$1/'
+      }
+    },
+    {
+      name: 'core-level2-isolated',
+      severity: 'error',
+      from: { path: '^core/agent-supervisor/' },
+      to: { path: '^core/bot/' }
+    },
+
+    // 11. server/ 内部单向 DAG
+    {
+      name: 'server-level0-isolated',
+      severity: 'error',
+      from: { path: '^server/(auth|transport-common|socket-publisher)/' },
+      to: {
+        path: '^server/(auth|transport-common|socket-publisher|transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
+        pathNot: '^server/$1/'
+      }
+    },
+    {
+      name: 'server-level1-isolated',
+      severity: 'error',
+      from: { path: '^server/(transport-unix|transport-ws|rpc-dispatcher)/' },
+      to: {
+        path: '^server/(transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
+        pathNot: '^server/$1/'
+      }
+    },
+
+    // 12. cli/ 内部单向 DAG
+    {
+      name: 'cli-daemon-launcher-leaf',
+      severity: 'error',
+      from: { path: '^cli/daemon-launcher/' },
+      to: { path: '^cli/(rpc-client|cmd-[^/]+|entry)/' }
+    },
+    {
+      name: 'cli-rpc-client-no-upward',
+      severity: 'error',
+      from: { path: '^cli/rpc-client/' },
+      to: { path: '^cli/(cmd-[^/]+|entry)/' }
+    },
+    {
+      name: 'cli-commands-isolated',
+      severity: 'error',
+      from: { path: '^cli/(cmd-[^/]+)/' },
+      to: { path: '^cli/(cmd-[^/]+|entry)/', pathNot: '^cli/$1/' }
+    },
+
+    // 13. frontend/ 内部单向 DAG
+    {
+      name: 'frontend-no-composition-backdoor',
+      severity: 'error',
+      from: { path: '^frontend/[^/]+/' },
+      to: { path: '^frontend/(index|main)\\.tsx?$' }
+    },
+    {
+      name: 'frontend-workbench-isolated',
+      severity: 'error',
+      from: { path: '^frontend/workbench/' },
+      to: { path: '^frontend/', pathNot: '^frontend/(workbench|design-system|node_modules)/' }
+    },
+    {
+      name: 'frontend-only-shell-uses-workbench',
+      severity: 'error',
+      from: { path: '^frontend/[^/]+/', pathNot: '^frontend/(app-shell|workbench)/' },
+      to: { path: '^frontend/workbench/' }
+    },
+    {
+      name: 'frontend-level0-isolated',
+      severity: 'error',
+      from: { path: '^frontend/(design-system|protocol-client)/' },
+      to: {
+        path: '^frontend/(design-system|protocol-client|state-[^/]+|feature-[^/]+|app-shell)/',
+        pathNot: '^frontend/$1/'
+      }
+    },
+    {
+      name: 'frontend-states-isolated',
+      severity: 'error',
+      from: { path: '^frontend/(state-[^/]+)/' },
+      to: {
+        path: '^frontend/(design-system|state-[^/]+|feature-[^/]+|app-shell)/',
+        pathNot: '^frontend/$1/'
+      }
+    },
+    {
+      name: 'frontend-features-isolated',
+      severity: 'error',
+      from: { path: '^frontend/(feature-[^/]+)/' },
+      to: {
+        path: '^frontend/(protocol-client|feature-[^/]+|app-shell)/',
+        pathNot: '^frontend/$1/'
+      }
+    },
+    {
+      name: 'frontend-only-design-system-imports-ui-framework',
+      severity: 'error',
+      comment:
+        'Only frontend/design-system/ may import radix-ui or lucide-react; feature modules must compose primitives from frontend/design-system/.',
+      from: { path: '^frontend/', pathNot: '^frontend/design-system/' },
+      to: { path: '(^|/)(radix-ui|lucide-react)(/|$)' }
+    }
+  ],
+  options: {
+    doNotFollow: {
+      path: 'node_modules'
+    },
+    exclude: {
+      path: '(^|/)dist(-types)?(/|$)|__tests__'
+    },
+    tsPreCompilationDeps: true,
+    tsConfig: {
+      fileName: 'tsconfig.arch.json'
+    },
+    enhancedResolveOptions: {
+      exportsFields: ['exports'],
+      conditionNames: ['types', 'import', 'default']
+    }
+  }
+}
