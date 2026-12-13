@@ -4,6 +4,8 @@ import { Button, Modal, useI18n } from '../../design-system/index.js'
 import { MarkdownContent } from '../../feature-agent-chat/index.js'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
+import { taskMarkdown } from './task-view.js'
+
 interface Props {
   task: TaskRecord
   busy: boolean
@@ -130,11 +132,15 @@ export default function TaskReview({ task, busy, active, approve }: Props) {
           ))}
         </pre>
       ) : tab === 'preview' && change?.preview ? (
-        <div className="task-document">
-          <MarkdownContent loadImages={false} content={change.preview} />
+        <div className="task-document" key="preview">
+          {change.file?.toLowerCase().endsWith('.md') ? (
+            <MarkdownContent loadImages={false} content={taskMarkdown(change.preview)} />
+          ) : (
+            <pre>{change.preview}</pre>
+          )}
         </div>
       ) : (
-        <div className="task-document">
+        <div className="task-document" key="report">
           <MarkdownContent loadImages={false} content={artifact} />
         </div>
       )}

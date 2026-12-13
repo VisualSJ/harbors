@@ -54,3 +54,25 @@ export function taskView(
   ).sort((a, b) => a.priority - b.priority || b.id - a.id)
   return { views, visible, progress }
 }
+
+// The lightweight Markdown renderer escapes HTML. Adapt common README layout
+// tags for display only, without loading remote images or touching code blocks.
+export function taskMarkdown(source: string) {
+  let fence = ''
+  return source
+    .split(/\r?\n/)
+    .map((line) => {
+      const marker = line.match(/^ {0,3}(\x60{3,}|~{3,})/)?.[1]
+      if (fence) {
+        if (marker?.startsWith(fence) && line.trim() === marker) fence = ''
+        return line
+      }
+      if (marker) fence = marker
+      if (marker || /^(?: {4}|\t)/.test(line)) return line
+      if (/^\s*<\/?(?:div|details)(?:\s[^>]*)?>\s*$/i.test(line)) return ''
+      const image = line.match(/^\s*<img\s+([^>]*)>\s*$/i)
+      if (image) return image[1]?.match(/\balt=["']([^"']*)["']/i)?.[1] ?? ''
+      return line.replace(/^<summary>(?:<strong>)?([^<]+)(?:<\/strong>)?<\/summary>$/i, '**$1**')
+    })
+    .join('\n')
+}
