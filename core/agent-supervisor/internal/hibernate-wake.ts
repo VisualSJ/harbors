@@ -1,0 +1,215 @@
+import {
+  createHarborError,
+  err,
+  ok,
+  type AgentConfigOption,
+  type IAgentRegistry,
+  type Result,
+  type SessionId,
+  type SessionRecord
+} from '@harbor/contracts'
+import type { ISessionService } from '../../session/index.js'
+import type { AgentEventBridge } from './event-bridge.js'
+import type { RuntimeRegistry } from './runtime-registry.js'
+import { buildSessionEnv, type ActiveStructuredHandle } from './types.js'
+
+export interface HibernateWakeDeps {
+  readonly sessionService: ISessionService
+  readonly agentRegistry: IAgentRegistry
+  readonly registry: RuntimeRegistry
+  readonly eventBridge: AgentEventBridge
+  readonly getSavedConfig: (sessionId: SessionId) => readonly AgentConfigOption[]
+  readonly harborHome: string | undefined
+  readonly harborBinDir: string | undefined
+  readonly isDisposed: () => boolean
+}
+
+export interface HibernateWakeController {
+  hasInFlightResume(sessionId: SessionId): boolean
+  hibernate(sessionId: SessionId): Promise<Result<SessionRecord>>
+  ensureLiveHandle(sessionId: SessionId): Promise<Result<ActiveStructuredHandle>>
+}
+
+export function createHibernateWakeController(deps: HibernateWakeDeps): HibernateWakeController {
+  const {
+    sessionService,
+    agentRegistry,
+    registry,
+    eventBridge,
+    getSavedConfig,
+    harborHome,
+    harborBinDir,
+    isDisposed
+  } = deps
+  const inFlightResumes = new Map<SessionId, Promise<Result<ActiveStructuredHandle>>>()
+
+  async function hibernate(sessionId: SessionId): Promise<Result<SessionRecord>> {
+    const session = sessionService.getSession(sessionId)
+    if (!session) {
+      return err(createHarborError('NOT_FOUND', `Session not found: ${sessionId}`))
+    }
+    if (
+      session.management === 'archived' ||
+      !registry.canResume(session) ||
+      inFlightResumes.has(sessionId)
+    ) {
+      return err(createHarborError('CONFLICT', `Session ${sessionId} cannot be hibernated`))
+    }
+    const handle = registry.activeStructured.get(sessionId)
+    if (!handle && session.status === 'dormant') return ok(session)
+    if (!handle || handle.approvals.size > 0 || session.status !== 'idle') {
+      return err(createHarborError('CONFLICT', 'Only idle live agents can hibernate'))
+    }
+
+    const stopped = await registry.stopHandle(sessionId, handle)
+    if (!stopped.ok) return stopped
+    const recorded = eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+      type: 'session.status',
+      status: 'dormant',
+      reason: 'Session hibernated'
+    })
+    if (!recorded.ok) return recorded
+    const updated = sessionService.getSession(sessionId)
+    return updated?.status === 'dormant'
+      ? ok(updated)
+      : err(createHarborError('CONFLICT', 'Session changed during hibernation'))
+  }
+
+  async function ensureLiveHandle(
+    sessionId: SessionId
+  ): Promise<Result<ActiveStructuredHandle>> {
+    if (isDisposed() || !sessionService.canStartRuntime('agent', 'structured')) {
+      return err(createHarborError('UNAVAILABLE', 'Structured runtime unavailable'))
+    }
+    const inflight = inFlightResumes.get(sessionId)
+    if (inflight) return inflight
+
+    const existingHandle = registry.activeStructured.get(sessionId)
+    if (existingHandle) {
+      return existingHandle.stopping
+        ? err(createHarborError('CONFLICT', 'Agent is stopping'))
+        : ok(existingHandle)
+    }
+
+    const session = sessionService.getSession(sessionId)
+    if (
+      !session ||
+      session.agentMode !== 'structured' ||
+      !session.agentKind ||
+      !session.resumable ||
+      !session.externalSessionId ||
+      session.management === 'archived' ||
+      session.status !== 'dormant'
+    ) {
+      return err(
+        createHarborError('NOT_FOUND', `Active structured agent not found: ${sessionId}`)
+      )
+    }
+
+    const adapter = agentRegistry.getAdapter(session.agentKind)
+    if (!adapter || !registry.supportsResume(session.agentKind)) {
+      return err(
+        createHarborError(
+          'UNAVAILABLE',
+          `Agent adapter "${session.agentKind}" is not available to resume session`
+        )
+      )
+    }
+
+    const externalId = session.externalSessionId
+
+    const resumePromise = (async (): Promise<Result<ActiveStructuredHandle>> => {
+      // Snapshot previously selected config values before spawning the fresh process
+      const priorConfigOptions = getSavedConfig(sessionId)
+      const savedConfigSelections = new Map<string, string>()
+      for (const opt of priorConfigOptions) {
+        savedConfigSelections.set(opt.id, opt.currentValue)
+      }
+
+      const spawned = await adapter.spawnStructured({
+        sessionId,
+        workspaceId: session.workspaceId,
+        cwd: session.cwd,
+        resumeExternalSessionId: externalId,
+        resumeMode: 'resume',
+        isBotHome: Boolean(session.botId),
+        env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir)
+      })
+
+      if (!spawned.ok) {
+        if (spawned.error.code === 'NOT_FOUND') {
+          eventBridge.recordAndPublishEvent(
+            sessionId,
+            session.workspaceId,
+            {
+              type: 'session.status',
+              status: 'exited',
+              reason: spawned.error.message
+            },
+            { permanentExit: true }
+          )
+        }
+        return spawned
+      }
+
+      const liveSession = spawned.value
+      if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
+        await liveSession.stop()
+        return err(createHarborError('CONFLICT', 'Resume is no longer current'))
+      }
+      const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
+
+      // Replay saved runtime config selections (model first so dependent options update cleanly)
+      if (savedConfigSelections.size > 0 && liveSession.setConfigOption) {
+        const orderedEntries = [...savedConfigSelections.entries()].sort(([a], [b]) =>
+          a === 'model' ? -1 : b === 'model' ? 1 : 0
+        )
+        for (const [cfgId, desiredVal] of orderedEntries) {
+          const currentOpts = getSavedConfig(sessionId)
+          const currentOpt = currentOpts.find((o) => o.id === cfgId)
+          const valueStillSupported =
+            currentOpt === undefined ||
+            currentOpt.options.some((choice) => choice.value === desiredVal)
+          if (valueStillSupported && currentOpt?.currentValue !== desiredVal) {
+            await liveSession.setConfigOption(cfgId, desiredVal).catch(() => {})
+          }
+        }
+      }
+
+      if (isDisposed() || registry.activeStructured.get(sessionId) !== handle) {
+        return err(createHarborError('CONFLICT', 'Agent exited during resume'))
+      }
+      const current = sessionService.getSession(sessionId)
+      if (current?.status === 'dormant') {
+        eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+          type: 'session.status',
+          status: 'idle',
+          reason: 'Session resumed'
+        })
+      }
+
+      return ok(handle)
+    })()
+
+    inFlightResumes.set(sessionId, resumePromise)
+    try {
+      return await resumePromise
+    } finally {
+      inFlightResumes.delete(sessionId)
+      if (
+        !isDisposed() &&
+        !registry.activeStructured.has(sessionId) &&
+        sessionService.acceptsRuntimeInput(sessionId)
+      ) {
+        // Publish the post-resume capabilities after an early exit or failed spawn.
+        sessionService.updateAgentState(sessionId, {})
+      }
+    }
+  }
+
+  return {
+    hasInFlightResume: (sessionId) => inFlightResumes.has(sessionId),
+    hibernate,
+    ensureLiveHandle
+  }
+}

@@ -1,0 +1,174 @@
+import {
+  createHarborError,
+  err,
+  ok,
+  type AgentKind,
+  type IAgentRegistry,
+  type Result,
+  type SessionId,
+  type SessionRecord
+} from '@harbor/contracts'
+import type { ISessionService } from '../../session/index.js'
+import type { ActiveStructuredHandle, PendingApprovalEntry } from './types.js'
+
+export interface RuntimeRegistryDeps {
+  readonly sessionService: ISessionService
+  readonly agentRegistry: IAgentRegistry
+  readonly idleHibernateMs: number
+  readonly isDisposed: () => boolean
+}
+
+export interface RuntimeRegistry {
+  readonly activeStructured: Map<SessionId, ActiveStructuredHandle>
+  pendingApprovals(id: SessionId): readonly PendingApprovalEntry[]
+  pendingApprovalCount(id: SessionId): number
+  supportsResume(kind: AgentKind): boolean
+  supportsInterrupt(kind: AgentKind): boolean
+  canResume(session: SessionRecord): boolean
+  supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
+  clearIdleTimer(sessionId: SessionId): void
+  refreshIdleTimer(sessionId: SessionId): void
+  detachActiveHandle(sessionId: SessionId): void
+  stopHandle(sessionId: SessionId, handle: ActiveStructuredHandle): Promise<Result<void>>
+  disposeAll(): Promise<void>
+}
+
+export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistry {
+  const { sessionService, agentRegistry, idleHibernateMs, isDisposed } = deps
+  const activeStructured = new Map<SessionId, ActiveStructuredHandle>()
+  const idleTimers = new Map<SessionId, ReturnType<typeof setTimeout>>()
+
+  function pendingApprovals(id: SessionId): readonly PendingApprovalEntry[] {
+    const approvals = activeStructured.get(id)?.approvals
+    return approvals ? [...approvals.values()].filter((request) => !request.resolving) : []
+  }
+
+  function pendingApprovalCount(id: SessionId): number {
+    return pendingApprovals(id).length
+  }
+
+  function supportsResume(kind: AgentKind): boolean {
+    const adapter = agentRegistry.getAdapter(kind)
+    return !!adapter?.supportsStructured && adapter.manifest.supportsResume === true
+  }
+
+  function supportsInterrupt(kind: AgentKind): boolean {
+    const adapter = agentRegistry.getAdapter(kind)
+    return !!adapter?.supportsStructured && adapter.manifest.supportsInterrupt === true
+  }
+
+  function canResume(session: SessionRecord): boolean {
+    return (
+      session.agentMode === 'structured' &&
+      !!session.agentKind &&
+      supportsResume(session.agentKind) &&
+      !!session.resumable &&
+      !!session.externalSessionId?.trim()
+    )
+  }
+
+  function supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean {
+    const handle = activeStructured.get(sessionId)
+    return handle
+      ? !!handle.liveSession.setConfigOption
+      : agentRegistry.getAdapter(kind)?.manifest.supportsConfig === true
+  }
+
+  function clearIdleTimer(sessionId: SessionId): void {
+    const timer = idleTimers.get(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      idleTimers.delete(sessionId)
+    }
+  }
+
+  function refreshIdleTimer(sessionId: SessionId): void {
+    clearIdleTimer(sessionId)
+    if (isDisposed() || idleHibernateMs <= 0) return
+    const session = sessionService.getSession(sessionId)
+    if (
+      !session ||
+      !activeStructured.has(sessionId) ||
+      session.status !== 'idle' ||
+      !canResume(session)
+    ) {
+      return
+    }
+    const timer = setTimeout(() => {
+      idleTimers.delete(sessionId)
+      const latest = sessionService.getSession(sessionId)
+      if (
+        !isDisposed() &&
+        latest &&
+        latest.status === 'idle' &&
+        canResume(latest) &&
+        activeStructured.has(sessionId)
+      ) {
+        void sessionService.hibernateSession(sessionId).then((result) => {
+          if (!result.ok) refreshIdleTimer(sessionId)
+        })
+      }
+    }, idleHibernateMs)
+    timer.unref?.()
+    idleTimers.set(sessionId, timer)
+  }
+
+  function detachActiveHandle(sessionId: SessionId): void {
+    clearIdleTimer(sessionId)
+    const handle = activeStructured.get(sessionId)
+    if (handle) {
+      activeStructured.delete(sessionId)
+      try {
+        handle.unsubscribe()
+      } catch (error) {
+        console.error('Agent listener cleanup failed', error)
+      }
+    }
+  }
+
+  async function stopHandle(
+    sessionId: SessionId,
+    handle: ActiveStructuredHandle
+  ): Promise<Result<void>> {
+    if (handle.stopping) return err(createHarborError('CONFLICT', 'Agent is already stopping'))
+    handle.stopping = true
+    clearIdleTimer(sessionId)
+    try {
+      const result = await handle.liveSession.stop()
+      if (!result.ok) return result
+      detachActiveHandle(sessionId)
+      return ok(undefined)
+    } catch (error) {
+      return err(createHarborError('INTERNAL', 'Failed to stop agent: ' + String(error)))
+    } finally {
+      handle.stopping = false
+      if (activeStructured.get(sessionId) === handle) refreshIdleTimer(sessionId)
+    }
+  }
+
+  async function disposeAll(): Promise<void> {
+    for (const timer of idleTimers.values()) {
+      clearTimeout(timer)
+    }
+    idleTimers.clear()
+    for (const [id, handle] of activeStructured) {
+      const result = await stopHandle(id, handle)
+      if (!result.ok) console.error('Agent cleanup failed', id, result.error)
+    }
+  }
+
+  return {
+    activeStructured,
+    pendingApprovals,
+    pendingApprovalCount,
+    supportsResume,
+    supportsInterrupt,
+    canResume,
+    supportsConfigure,
+    clearIdleTimer,
+    refreshIdleTimer,
+    detachActiveHandle,
+    stopHandle,
+    disposeAll
+  }
+}

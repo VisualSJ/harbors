@@ -1,0 +1,250 @@
+import { randomUUID } from 'node:crypto'
+import {
+  createTrace,
+  ok,
+  type AgentEvent,
+  type AgentEventEnvelope,
+  type IEventBus,
+  type ISessionStorage,
+  type IStructuredAgentSession,
+  type Result,
+  type SessionId,
+  type WorkspaceId
+} from '@harbor/contracts'
+import { eventMetadata, type RuntimeDiagnostics } from '../../event-bus/index.js'
+import type { ISessionService } from '../../session/index.js'
+import type { RuntimeRegistry } from './runtime-registry.js'
+import { deriveSessionPatch, type ActiveStructuredHandle, type RecordEventOptions } from './types.js'
+
+export interface AgentEventBridgeDeps {
+  readonly storage: ISessionStorage
+  readonly eventBus: IEventBus
+  readonly sessionService: ISessionService
+  readonly diagnostics?: RuntimeDiagnostics
+  readonly registry: RuntimeRegistry
+  readonly isDisposed: () => boolean
+}
+
+export interface AgentEventBridge {
+  bindLiveSession(
+    sessionId: SessionId,
+    liveSession: IStructuredAgentSession,
+    workspaceId: WorkspaceId,
+    resumed?: boolean
+  ): ActiveStructuredHandle
+  recordAndPublishEvent(
+    sessionId: SessionId,
+    workspaceId: WorkspaceId,
+    rawEvent: AgentEvent,
+    options?: RecordEventOptions
+  ): Result<AgentEventEnvelope | null>
+  forgetSession(sessionId: SessionId): void
+  clear(): void
+}
+
+export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBridge {
+  const { storage, eventBus, sessionService, diagnostics, registry, isDisposed } = deps
+  const lastBySession = new Map<
+    SessionId,
+    {
+      seq: number
+      failedTurn?: { reason?: string }
+    }
+  >()
+
+  function recordAndPublishEvent(
+    sessionId: SessionId,
+    workspaceId: WorkspaceId,
+    rawEvent: AgentEvent,
+    { permanentExit, localId, detectedKind }: RecordEventOptions = {}
+  ): Result<AgentEventEnvelope | null> {
+    if (isDisposed()) return ok(null)
+    const currentSession = sessionService.getSession(sessionId)
+    if (!currentSession || currentSession.management === 'archived') return ok(null)
+
+    let event: AgentEvent = rawEvent
+    const previous = lastBySession.get(sessionId)
+    // Older adapters mirror a failed Turn into an adjacent status error. The process is still usable.
+    if (
+      rawEvent.type === 'session.status' &&
+      rawEvent.status === 'error' &&
+      previous?.failedTurn &&
+      previous.failedTurn.reason === rawEvent.reason
+    ) {
+      event = { type: 'session.status', status: 'idle' }
+    }
+    if (rawEvent.type === 'agent.session_bound') {
+      if (currentSession.agentMode !== 'structured' || !currentSession.agentKind) return ok(null)
+      if (!registry.supportsResume(currentSession.agentKind)) {
+        event = { ...rawEvent, resumable: false }
+      }
+    }
+
+    const exiting =
+      (rawEvent.type === 'agent.exited' && rawEvent.confirmed) ||
+      (rawEvent.type === 'session.status' && rawEvent.status === 'exited')
+    if (exiting) {
+      if (!permanentExit && registry.canResume(currentSession)) {
+        if (currentSession.status === 'dormant') {
+          registry.detachActiveHandle(sessionId)
+          return ok(null)
+        }
+        event = {
+          type: 'session.status',
+          status: 'dormant',
+          reason: 'Process exited (resumable)'
+        }
+      }
+    }
+
+    const envelope: AgentEventEnvelope = {
+      seq: (previous?.seq ?? storage.lastAgentSeq(sessionId)) + 1,
+      timestampMs: Date.now(),
+      sessionId,
+      workspaceId,
+      event
+    }
+
+    const active = registry.activeStructured.get(sessionId)
+    const approvals = active?.approvals
+    if (event.type === 'approval.requested' && approvals?.get(event.requestId)?.resolving) {
+      return ok(null)
+    }
+    const clearsApprovals =
+      exiting ||
+      event.type === 'turn.finished' ||
+      (event.type === 'session.status' && event.status === 'dormant')
+    const resolving = event.type === 'approval.resolved' && approvals?.has(event.requestId)
+    const remaining = clearsApprovals ? 0 : (approvals?.size ?? 0) - Number(!!resolving)
+    let patch = permanentExit
+      ? { status: 'exited' as const, resumable: false }
+      : deriveSessionPatch(event, currentSession)
+    if (detectedKind) patch = { ...patch, agentMode: 'pty', agentKind: detectedKind }
+    if (patch?.status && remaining > 0) patch = { ...patch, status: 'waiting_approval' }
+
+    const committed = sessionService.commitAgentEvent(envelope, patch)
+    if (!committed.ok) {
+      diagnostics?.record({
+        name: event.type,
+        sessionId,
+        workspaceId,
+        source: 'service',
+        target: 'state',
+        phase: 'failed',
+        code: committed.error.code,
+        outcome: 'error'
+      })
+      return committed
+    }
+
+    const trace = diagnostics?.current()
+    if (active && trace && event.type === 'turn.started') {
+      active.turn = { id: event.turnId, trace }
+      active.nextTurn = undefined
+    }
+    if (active && event.type === 'turn.finished' && active.turn?.id === event.turnId) {
+      active.turn = undefined
+    }
+    if (
+      event.type === 'approval.requested' ||
+      event.type === 'approval.resolved' ||
+      event.type === 'tool.started' ||
+      event.type === 'tool.finished'
+    ) {
+      diagnostics?.record({
+        ...eventMetadata({ kind: 'agent', payload: envelope }),
+        source: 'adapter',
+        target: 'service',
+        phase: 'received'
+      })
+    }
+
+    lastBySession.set(sessionId, {
+      seq: envelope.seq,
+      failedTurn:
+        event.type === 'turn.finished' && event.outcome === 'failed'
+          ? { reason: event.errorMessage }
+          : undefined
+    })
+    if (clearsApprovals) approvals?.clear()
+    else if (event.type === 'approval.requested' && localId !== undefined) {
+      approvals?.set(event.requestId, { localId, envelope, resolving: false })
+    } else if (event.type === 'approval.resolved') approvals?.delete(event.requestId)
+
+    if (exiting) registry.detachActiveHandle(sessionId)
+    if (patch) {
+      // Exit changes live ownership. Re-project capabilities after releasing it.
+      const session = exiting
+        ? (sessionService.getSession(sessionId) ?? committed.value)
+        : committed.value
+      if (session.status === 'idle') registry.refreshIdleTimer(sessionId)
+      else registry.clearIdleTimer(sessionId)
+      eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
+    }
+    eventBus.publish({ kind: 'agent', payload: envelope })
+    return ok(envelope)
+  }
+
+  function bindLiveSession(
+    sessionId: SessionId,
+    liveSession: IStructuredAgentSession,
+    workspaceId: WorkspaceId,
+    resumed = false
+  ): ActiveStructuredHandle {
+    // Local counters (including approval IDs) can restart at 1 in a resumed CLI.
+    const prefix = resumed ? randomUUID() + '/' : ''
+    // Some adapters synchronously replay buffered events (including exit) in onEvent.
+    let unsubscribe = (): void => {}
+    const handle: ActiveStructuredHandle = {
+      liveSession,
+      stopping: false,
+      approvals: new Map(),
+      unsubscribe: () => unsubscribe(),
+      nextTurn: diagnostics?.current()
+    }
+    registry.activeStructured.set(sessionId, handle)
+    unsubscribe = liveSession.onEvent((event) => {
+      if (isDisposed() || handle.stopping || registry.activeStructured.get(sessionId) !== handle) {
+        return
+      }
+      if (prefix && 'turnId' in event && event.turnId) {
+        event = { ...event, turnId: prefix + event.turnId }
+      }
+      const localId = event.type === 'approval.requested' ? event.requestId : undefined
+      if (event.type === 'approval.requested' || event.type === 'approval.resolved') {
+        event = { ...event, requestId: prefix + event.requestId }
+      }
+      // A subprocess callback can run on a stream created long before the
+      // current request. Link by the known Turn or approval, not its socket.
+      const approval =
+        event.type === 'approval.resolved' ? handle.approvals.get(event.requestId) : undefined
+      const parent =
+        event.type === 'turn.started'
+          ? handle.nextTurn
+          : (approval?.submission ??
+            ('turnId' in event && event.turnId && handle.turn?.id === event.turnId
+              ? handle.turn.trace
+              : undefined))
+      const trace = diagnostics && createTrace(parent ?? diagnostics.current())
+      const commit = () => recordAndPublishEvent(sessionId, workspaceId, event, { localId })
+      const recorded = diagnostics && trace ? diagnostics.run(trace, commit) : commit()
+      if (!recorded.ok) {
+        if (approval) approval.commitFailed = true
+        console.error('Agent event not committed', sessionId, recorded.error.code)
+      }
+    })
+    if (registry.activeStructured.get(sessionId) !== handle) unsubscribe()
+    return handle
+  }
+
+  return {
+    bindLiveSession,
+    recordAndPublishEvent,
+    forgetSession: (sessionId) => {
+      lastBySession.delete(sessionId)
+    },
+    clear: () => {
+      lastBySession.clear()
+    }
+  }
+}
