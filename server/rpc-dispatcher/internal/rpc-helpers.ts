@@ -34,6 +34,7 @@ export interface RpcDispatcherDeps {
   readonly workspaceService: IWorkspaceService
   readonly sessionService: ISessionService
   readonly agentSupervisor: IAgentSupervisor
+  readonly tasks?: ReturnType<typeof import('@harbor/core').createTaskService>
   readonly botService?: IBotService
   readonly eventBus: IEventBus
   readonly getMetadata: () => DaemonPidMetadata

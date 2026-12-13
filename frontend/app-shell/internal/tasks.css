@@ -1,0 +1,119 @@
+.hb-modal.hb-tasks {
+  width: min(1140px, 96vw);
+  height: min(800px, 92dvh);
+  font-size: 13px;
+}
+.hb-tasks article {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.hb-tasks p {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.hb-tasks small {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.hb-tasks h2 {
+  font-size: 20px;
+}
+.hb-tasks summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.task-bar .hb-radix-select__trigger {
+  width: auto;
+  max-width: 220px;
+}
+.task-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.task-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  width: min(680px, 100%);
+  margin: auto;
+}
+.task-grid .wide {
+  grid-column: 1/-1;
+}
+.hb-tasks label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+.hb-tasks :is(input:not([type='checkbox']), textarea, select) {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
+  padding: 8px;
+  border-radius: var(--radius-md);
+  font: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+.hb-tasks textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 72px;
+  box-sizing: border-box;
+}
+.hb-tasks article section {
+  border-top: 1px solid var(--border-default);
+  padding: 12px 0;
+}
+.task-board {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(212px, 1fr);
+  overflow: auto;
+  gap: 12px;
+  flex: 1;
+}
+.task-board section {
+  background: var(--bg-subtle);
+  padding: 12px;
+  border-radius: var(--radius-md);
+}
+.task-card {
+  display: grid;
+  width: 100%;
+  text-align: left;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--border-default);
+  overflow-wrap: anywhere;
+}
+.task-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+.hb-tasks [role='alert'] {
+  color: var(--text-danger, var(--text-primary));
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .task-grid {
+    grid-template-columns: 1fr;
+  }
+  .task-board {
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+    flex: none;
+  }
+}

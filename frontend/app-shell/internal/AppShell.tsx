@@ -43,6 +43,7 @@ import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { AppTopbar, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
+import { TaskCenter } from './TaskCenter.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
@@ -607,6 +608,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
             />
           )}
           <aside id="hb-sidebar" className="hb-sidebar" hidden={collapsed} inert={!connectionKey}>
+            {connectionKey && <TaskCenter key={connectionKey} bots={bots} projects={workspaces}
+              openSession={(bot, id) => {
+                setActiveBot(bot)
+                tools.openSession(id)
+                if (window.innerWidth < 760) setCollapsed(true)
+              }} />}
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
               botArchives={botArchives}

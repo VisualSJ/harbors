@@ -121,6 +121,10 @@ sequenceDiagram
 
 工作台首连加载会话和待办摘要，按可见面板订阅正文。Bot 对话与普通 Chat 共用状态层。归档和会话详情可单独查询本地记录，无需挂接 PTY。切 Tab 或关闭最后一个使用者时释放实时订阅。重新可见时用连续游标补齐。详情见 [历史恢复协议](../protocol/wire-protocol.md#6-历史页与实时流)。
 
+### 3.4 任务与 Bot
+
+Core 的 task 模块在本地 SQLite 的 tasks 表中保存目标、依赖、计划、状态、历史及每次执行记录。父任务等待子任务，前置依赖等待验收，两种关系合并校验环路。拆分方案和任务组启动各自在一个事务中提交。守护进程装配 TaskExecutor，将每次工作交给负责人 Bot 的独立对话。Bot 负责 Worker 与 Worktree 决策。调度器限制并发并在重启后核对遗留状态。详见[任务协议](../protocol/wire-protocol.md#任务管理)。
+
 ## 4. 相关文档
 - 层级物理隔离与模块单向 DAG 规则：[module-boundaries.md](./module-boundaries.md)
 - 运行时磁盘布局与安全边界：[runtime-layout.md](./runtime-layout.md)

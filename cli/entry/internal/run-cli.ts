@@ -1,3 +1,4 @@
+import { runTask } from './task.js'
 import { createHarborError, type HarborError } from '@harbor/contracts'
 import { runDaemonCommand } from '../../cmd-daemon/index.js'
 import { runWorkspaceCommand } from '../../cmd-workspace/index.js'
@@ -43,6 +44,10 @@ const HELP_TEXT = [
   'Usage: harbor <command> <subcommand> [options]',
   '',
   'Commands:',
+  '  task list [--all] | get <id> | import <GitHub Issue URL>',
+  '  task create | edit <id> --title ... [--bot ID --project ID --priority 0..3 --parent ID --depends 1,2]',
+  '  task plan | workflow | start | submit | accept | reject | comment | cancel | archive | restore | delete <id> [--note ...]',
+  '  task schedule <id> --at ISO_DATE [--minutes N] | unschedule <id>',
   '  daemon   start | stop | status                               Manage the background Harbor daemon',
   '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
   '  ws       list | create | rm | diff                           Manage Git worktree projects (alias: project)',
@@ -61,6 +66,7 @@ const HELP_TEXT = [
 ].join('\n')
 
 const DEFAULT_HANDLERS: CommandHandlers = {
+  task: runTask,
   daemon: (input) => runDaemonCommand(input),
   ws: (input) => runWorkspaceCommand(input),
   term: (input) => runTerminalCommand(input),

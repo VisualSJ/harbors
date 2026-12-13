@@ -1,4 +1,4 @@
-export type CommandGroup = 'daemon' | 'ws' | 'term' | 'agent'
+export type CommandGroup = 'daemon' | 'ws' | 'term' | 'agent' | 'task'
 
 export interface ParsedArgv {
   readonly command?: string
@@ -36,6 +36,7 @@ const BOOLEAN_FLAGS = new Set([
 ])
 
 const COMMAND_ALIASES: Readonly<Record<string, CommandGroup>> = {
+  task: 'task',
   daemon: 'daemon',
   ws: 'ws',
   workspace: 'ws',

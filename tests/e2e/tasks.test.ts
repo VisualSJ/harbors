@@ -1,0 +1,100 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { connectRpcClient } from '../../cli/rpc-client/index.js'
+import { RPC_METHOD, type BotRecord, type TaskRecord } from '../../contracts/index.js'
+import { vi } from 'vitest'
+
+const plugin = `
+const manifest={kind:'task-fixture',displayName:'Fixture',description:'offline',defaultCommand:'node',supportsStructured:true,supportsPty:false}
+export default {apiVersion:1,manifest,createAdapter(){
+ return {kind:manifest.kind,manifest,supportsStructured:true,async spawnStructured({sessionId}){
+ let emit
+ return {ok:true,value:{sessionId,agentKind:manifest.kind,stop:async()=>({ok:true}),onEvent(listener){emit=listener;return ()=>{}},
+ async sendTurn(userPrompt){
+ const turnId='turn-1'
+ emit({type:'turn.started',turnId,userPrompt})
+ emit({type:'message.delta',turnId,messageId:'1',role:'assistant',delta:userPrompt.includes('fixture goal')?'delivered':'missing goal'})
+ emit({type:'turn.finished',turnId,outcome:'completed'})
+ emit({type:'session.status',status:'idle'})
+ return {ok:true}
+ }}}
+ }}
+}}
+`
+
+it('executes through a Bot conversation and preserves evidence before approval', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-bt-'))
+  const dir = join(harborHome, 'config', 'agents')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0 })
+  try {
+    const client = await connectRpcClient({ harborHome, autoStart: false })
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
+      const bot = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+        name: 'Owner',
+        agentKind: 'task-fixture'
+      })
+      if (!bot.ok) throw Error(bot.error.message)
+      const res = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'create',
+        fields: { title: 'fixture goal', bot: bot.value.botId }
+      })
+      if (!res.ok) throw Error(res.error.message)
+      expect(
+        (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: res.value.id })).ok
+      ).toBe(true)
+      await vi.waitFor(
+        async () => {
+          const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+          if (!list.ok) throw Error(list.error.message)
+          expect(list.value[0]).toMatchObject({
+            status: 'review',
+            runs: [{ bot: bot.value.botId, result: 'delivered' }]
+          })
+        },
+        { timeout: 6500, interval: 200 }
+      )
+    } finally {
+      await rpc.close()
+    }
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+}, 10000)
+
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { expect, it } from 'vitest'
+import { runCli } from '../../cli/entry/index.js'
+import { startHarborDaemon } from '../../server/index.js'
+
+it('manages tasks through real CLI, daemon and persistent storage', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-t-'))
+  const start = () => startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  let daemon = await start()
+  async function task(...args: string[]) {
+    let line = ''
+    const code = await runCli(['task', ...args, '--home', harborHome, '--json'], {
+      stdout: (s) => (line = s),
+      stderr: (s) => (line = s)
+    })
+    expect(code, line).toBe(0)
+    return JSON.parse(line).data
+  }
+  try {
+    const created = await task('create', '--title', 'Audit', '--tags', 'a,b')
+    expect(created.tags).toEqual(['a', 'b'])
+    await task('submit', String(created.id), '--note', 'test report')
+    await daemon.shutdown()
+    daemon = await start()
+    expect((await task('list', '--status', 'review'))[0].id).toBe(created.id)
+    expect((await task('accept', String(created.id))).status).toBe('done')
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+})

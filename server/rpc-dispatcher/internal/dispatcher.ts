@@ -1,6 +1,7 @@
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
+  TaskCommandSchema,
   RPC_METHOD,
   type RpcRequest,
   type RpcResponse,
@@ -27,6 +28,7 @@ import {
   asRecord,
   checkSessionAction,
   fromResult,
+  rpcOk,
   rpcErr,
   type ConnectionState,
   type DispatcherContext,
@@ -100,6 +102,17 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
     ...createAgentHandlers(ctx),
+    [RPC_METHOD.TASK_LIST]: ({ id }) => rpcOk(id, ctx.deps.tasks?.list() ?? []),
+    [RPC_METHOD.TASK_CHANGE]: ({ id, params }) => {
+      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
+      const parsed = TaskCommandSchema.safeParse(params)
+      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
+      try {
+        return rpcOk(id, ctx.deps.tasks.command(parsed.data))
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
+      }
+    },
     ...createBotHandlers(ctx)
   }
 

@@ -193,3 +193,12 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 每个浏览器与守护进程各保留最近 1,000 条内存记录，重启后清空。after 为已读游标，limit 默认 200，最多 500。只取大于 after 的条目，下一次沿用返回的 cursor。hasMore 表示仍有后页。dropped 是累计淘汰和采集失败计数。高频聚合更新沿用 bucket 和累计 count，游标推进，展示按来源及 bucket 替换，不能按游标缺口推断业务丢失。runtime 仅提供 connections、sessions 和 subscriptions 计数。订阅按连接和会话去重，另计 PTY 挂接，兼容 all 计一个订阅。各客户端保留自己的视图、过滤和清空位置。
 
 详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [接入指南](../guides/messages-and-diagnostics.md)。
+
+## 任务管理
+
+v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。旧客户端可忽略新方法。旧守护进程需要升级才能接受任务请求。
+
+- `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
+- `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
+- create 和 edit 管理内容。plan、start、workflow 进入 queued，前置条件满足后转 running。plan 成功后写入待处理子任务并回到 todo。workflow 一次提交父任务和未完成子任务的启动意图。waiting 表示等待输入或审批。执行失败进入 failed，成功进入 review。submit 支持手动交付。accept 转 done，reject 记录反馈并回到 todo。
+- schedule 和 unschedule 管理一次或周期触发。comment 追加历史，cancel 撤销未运行任务，archive 和 restore 控制可见性，delete 仅允许无引用的归档记录。用法见[任务中心](../guides/tasks.md)。

@@ -1,3 +1,4 @@
+export * from './task/index.js'
 export * from './event-bus/index.js'
 export * from './storage/index.js'
 export * from './workspace/index.js'

@@ -162,7 +162,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       pendingCreations.add(sessionId)
       try {
-        if (options.beforeSessionSpawn) {
+        if (options.beforeSessionSpawn && !input.botInstructionsPrepared) {
           const now = Date.now()
           const pendingRecord: SessionRecord = {
             sessionId,

@@ -1,0 +1,550 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  RPC_METHOD,
+  type TaskCommand,
+  type TaskRecord,
+  type TaskStatus,
+  type BotRecord,
+  type WorkspaceInfo
+} from '@harbor/contracts'
+import { Button, Modal, Select, useI18n } from '../../design-system/index.js'
+import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import './tasks.css'
+
+interface Props {
+  bots: readonly BotRecord[]
+  projects: readonly WorkspaceInfo[]
+  openSession: (bot: string, id: string) => void
+}
+const date = (value: number) => new Date(value).toLocaleString()
+function local(value?: number | null) {
+  if (!value) return ''
+  return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+export function TaskCenter({ bots, projects, openSession }: Props) {
+  const { locale } = useI18n()
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  const labels: Record<TaskStatus, string> = {
+    todo: l('待处理', 'To do'),
+    queued: l('已安排', 'Scheduled'),
+    running: l('执行中', 'Running'),
+    waiting: l('等待输入', 'Waiting'),
+    review: l('待验收', 'Review'),
+    done: l('已完成', 'Done'),
+    failed: l('失败', 'Failed'),
+    cancelled: l('已取消', 'Cancelled')
+  }
+  const [open, setOpen] = useState(false)
+  const [rows, setRows] = useState<TaskRecord[]>([])
+  const [selected, select] = useState<number>()
+  const [draft, edit] = useState<Partial<TaskRecord>>()
+  const [query, search] = useState('')
+  const [filter, setFilter] = useState('')
+  const [bot, setBot] = useState('')
+  const [project, setProject] = useState('')
+  const [board, setBoard] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const seq = useRef(0)
+  async function refresh() {
+    const n = ++seq.current
+    const res = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+    if (n !== seq.current) return
+    if (res.ok) setRows(res.value)
+    else setError(res.error.message)
+  }
+  useEffect(() => {
+    if (!open) return
+    void refresh()
+    const timer = setInterval(() => void refresh(), 4000)
+    return () => {
+      clearInterval(timer)
+      seq.current++
+    }
+  }, [open])
+  const task = rows.find((t) => t.id === selected)
+  const editable = task && !task.archived && ['todo', 'failed', 'cancelled'].includes(task.status)
+  function view(id?: number) {
+    select(id)
+    edit(undefined)
+    setNote('')
+    setError('')
+  }
+  async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}) {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    const res = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action,
+      id: task?.id,
+      version: task?.version,
+      ...extra
+    })
+    if (res.ok) {
+      await refresh()
+      view(action === 'delete' ? undefined : res.value.id)
+    } else setError(res.error.message)
+    setBusy(false)
+  }
+  const attention = (t: TaskRecord) => ['waiting', 'review', 'failed'].includes(t.status)
+  const visible = rows
+    .filter(
+      (t) =>
+        t.archived === (filter === 'archive') &&
+        (!project || project === t.project) &&
+        (!bot || bot === t.bot) &&
+        (filter === 'attention'
+          ? attention(t)
+          : filter === 'schedule'
+            ? !!t.schedule
+            : !filter || filter === 'archive' || t.status === filter) &&
+        ['#' + t.id, t.title, t.description, ...t.tags]
+          .join(' ')
+          .toLowerCase()
+          .includes(query.trim().toLowerCase())
+    )
+    .sort((a, b) => a.priority - b.priority || b.id - a.id)
+  const botOptions = bots.map((b) => ({ value: b.botId, label: b.name }))
+  const projectOptions = projects.map((p) => ({ value: p.workspaceId, label: p.name }))
+  const person = (t: TaskRecord) =>
+    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('未分配', 'Unassigned')
+  const groups: [string, TaskStatus[]][] = board
+    ? [
+        [labels.todo, ['todo', 'queued']],
+        [labels.running, ['running', 'waiting', 'failed']],
+        [labels.review, ['review']],
+        [labels.done, ['done', 'cancelled']]
+      ]
+    : [[l('全部', 'All'), Object.keys(labels) as TaskStatus[]]]
+  const children = rows.filter((t) => t.parent === selected)
+  const action = (
+    key: TaskCommand['action'],
+    label: string,
+    primary = false,
+    needsNote = false
+  ) => (
+    <Button
+      size="sm"
+      variant={primary ? 'primary' : 'secondary'}
+      disabled={busy || (needsNote && !note.trim())}
+      onClick={() => void send(key, needsNote ? { note } : {})}
+    >
+      {label}
+    </Button>
+  )
+  const title = l('任务中心', 'Tasks')
+  return (
+    <>
+      <Button variant="ghost" onClick={() => setOpen(true)}>
+        {title}
+      </Button>
+      <Modal
+        open={open}
+        size="lg"
+        title={title}
+        className="hb-tasks"
+        onClose={() => {
+          if (!busy) {
+            setOpen(false)
+            view()
+          }
+        }}
+      >
+        {error && <div role="alert">{error}</div>}
+        {(draft || task) && (
+          <div className="task-bar">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => view(draft ? selected : undefined)}
+            >
+              ← {l('返回', 'Back')}
+            </Button>
+          </div>
+        )}
+        {draft ? (
+          <form
+            className="task-grid"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const data = new FormData(e.currentTarget)
+              const value = (k: string) => String(data.get(k) ?? '').trim()
+              void send(draft.id ? 'edit' : 'create', {
+                id: draft.id,
+                version: draft.version,
+                fields: {
+                  title: value('title'),
+                  description: value('description'),
+                  acceptance: value('acceptance'),
+                  bot: draft.bot ?? '',
+                  project: draft.project ?? '',
+                  priority: draft.priority ?? 2,
+                  tags: value('tags')
+                    .split(/[,，]/)
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                  due: value('due') ? Date.parse(value('due')) : null,
+                  parent: draft.parent ?? null,
+                  depends: data.getAll('depends').map(Number)
+                }
+              })
+            }}
+          >
+            <label className="wide">
+              {l('任务标题', 'Title')}
+              <input name="title" required maxLength={160} defaultValue={draft.title} />
+            </label>
+            <label>
+              {l('负责人', 'Owner')}
+              <Select
+                value={draft.bot || '-'}
+                options={[{ value: '-', label: l('未分配', 'Unassigned') }, ...botOptions]}
+                onValueChange={(v) => edit({ ...draft, bot: v === '-' ? '' : v })}
+              />
+            </label>
+            <label>
+              {l('项目', 'Project')}
+              <Select
+                value={draft.project || '-'}
+                options={[{ value: '-', label: l('无项目', 'None') }, ...projectOptions]}
+                onValueChange={(v) => edit({ ...draft, project: v === '-' ? '' : v })}
+              />
+            </label>
+            <label className="wide">
+              {l('需求描述', 'Description')}
+              <textarea rows={4} name="description" defaultValue={draft.description} />
+            </label>
+            <label className="wide">
+              {l('验收标准', 'Acceptance criteria')}
+              <textarea name="acceptance" defaultValue={draft.acceptance} />
+            </label>
+            <label>
+              {l('优先级', 'Priority')}
+              <Select
+                value={String(draft.priority ?? 2)}
+                options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: 'P' + n }))}
+                onValueChange={(v) => edit({ ...draft, priority: Number(v) })}
+              />
+            </label>
+            <label>
+              {l('截止时间', 'Due')}
+              <input name="due" type="datetime-local" defaultValue={local(draft.due)} />
+            </label>
+            <label>
+              {l('标签，逗号分隔', 'Tags, comma separated')}
+              <input name="tags" defaultValue={draft.tags?.join(', ')} />
+            </label>
+            <label>
+              {l('父任务', 'Parent')}
+              <Select
+                value={String(draft.parent ?? '-')}
+                options={[
+                  { value: '-', label: '—' },
+                  ...rows
+                    .filter((t) => t.id !== draft.id)
+                    .map((t) => ({ value: String(t.id), label: '#' + t.id + ' ' + t.title }))
+                ]}
+                onValueChange={(v) => edit({ ...draft, parent: v === '-' ? null : Number(v) })}
+              />
+            </label>
+            <details className="wide">
+              <summary>
+                {l('前置任务', 'Dependencies')} · {draft.depends?.length ?? 0}
+              </summary>
+              {rows
+                .filter((t) => t.id !== draft.id)
+                .map((t) => (
+                  <div key={t.id}>
+                    <input
+                      aria-label={t.title}
+                      type="checkbox"
+                      name="depends"
+                      value={t.id}
+                      defaultChecked={draft.depends?.includes(t.id)}
+                    />{' '}
+                    #{t.id} {t.title}
+                  </div>
+                ))}
+            </details>
+            <Button variant="primary" type="submit" disabled={busy}>
+              {l('保存任务', 'Save task')}
+            </Button>
+          </form>
+        ) : task ? (
+          <article key={task.id}>
+            <small>
+              #{task.id} · {labels[task.status]} · P{task.priority} · {person(task)} ·{' '}
+              {projects.find((p) => p.workspaceId === task.project)?.name}{' '}
+              {task.due && date(task.due)}
+            </small>
+            <h2>{task.title}</h2>
+            {task.source && <small>{task.source}</small>}
+            <p>{task.description}</p>
+            {task.acceptance && (
+              <>
+                <strong>{l('验收标准', 'Acceptance criteria')}</strong>
+                <p>{task.acceptance}</p>
+              </>
+            )}
+            <div className="task-bar">
+              {task.parent && (
+                <Button size="sm" onClick={() => view(task.parent!)}>
+                  {l('父任务', 'Parent')} #{task.parent}
+                </Button>
+              )}
+              {task.depends.map((id) => (
+                <Button size="sm" key={id} onClick={() => view(id)}>
+                  {l('依赖', 'Requires')} #{id} · {labels[rows.find((t) => t.id === id)!.status]}
+                </Button>
+              ))}
+              {children.map((t) => (
+                <Button size="sm" key={t.id} onClick={() => view(t.id)}>
+                  ↳ #{t.id} {t.title} · {labels[t.status]}
+                </Button>
+              ))}
+            </div>
+            <div className="task-bar">
+              {editable && !task.schedule && (
+                <>
+                  {task.bot &&
+                    children.length > 0 &&
+                    action('workflow', l('启动任务组', 'Start workflow'), true)}
+                  {task.bot &&
+                    action(
+                      'start',
+                      children.length
+                        ? l('仅启动父任务', 'Start parent only')
+                        : l('交给 Bot', 'Start'),
+                      !children.length
+                    )}
+                  {task.bot && !children.length && action('plan', l('仅拆分', 'Plan only'))}
+                  <Button size="sm" onClick={() => edit(task)}>
+                    {l('编辑', 'Edit')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => edit({ parent: task.id, project: task.project, bot: task.bot })}
+                  >
+                    {l('添加子任务', 'Add subtask')}
+                  </Button>
+                </>
+              )}
+              {task.status === 'review' &&
+                !task.archived &&
+                action('accept', l('验收通过', 'Accept'), true)}
+              {task.schedule && action('unschedule', l('取消定时', 'Unschedule'))}
+              {!task.archived &&
+                !['running', 'waiting', 'cancelled', 'done'].includes(task.status) &&
+                action('cancel', l('取消任务', 'Cancel task'))}
+              {task.archived
+                ? action('restore', l('恢复', 'Restore'))
+                : !task.schedule &&
+                  !['running', 'waiting', 'queued'].includes(task.status) &&
+                  action('archive', l('归档', 'Archive'))}
+              <Button
+                size="sm"
+                onClick={() => edit({ ...task, id: undefined, version: undefined, parent: null })}
+              >
+                {l('复制为新任务', 'Duplicate')}
+              </Button>
+            </div>
+            {task.schedule ? (
+              <p>
+                {date(task.schedule.at)}{' '}
+                {task.schedule.minutes && ' / ' + task.schedule.minutes + ' min'}
+              </p>
+            ) : (
+              editable &&
+              task.bot &&
+              !children.length &&
+              !task.parent && (
+                <details>
+                  <summary>{l('定时与周期任务', 'Schedule')}</summary>
+                  <form
+                    className="task-bar"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const data = new FormData(e.currentTarget)
+                      void send('schedule', {
+                        at: Date.parse(String(data.get('at'))),
+                        minutes: Number(data.get('minutes')) || undefined
+                      })
+                    }}
+                  >
+                    <label>
+                      {l('开始时间', 'Start')}
+                      <input type="datetime-local" required name="at" />
+                    </label>
+                    <label>
+                      {l('间隔分钟，留空仅一次', 'Repeat in minutes, blank for once')}
+                      <input type="number" min="1" name="minutes" />
+                    </label>
+                    <Button type="submit" disabled={busy}>
+                      {l('设置定时', 'Schedule')}
+                    </Button>
+                  </form>
+                </details>
+              )
+            )}
+            {task.runs
+              .slice()
+              .reverse()
+              .map((r, i) => (
+                <section key={r.start}>
+                  <div className="task-bar">
+                    <strong>
+                      {r.kind === 'plan' ? l('拆分', 'Plan') : l('执行', 'Run')}{' '}
+                      {task.runs.length - i}
+                    </strong>
+                    <small>
+                      {date(r.start)} {r.end && ' · ' + Math.round((r.end - r.start) / 1000) + ' s'}
+                    </small>
+                    {r.session && (
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setOpen(false)
+                          openSession(r.bot, r.session!)
+                        }}
+                      >
+                        {l('查看对话', 'Open chat')}
+                      </Button>
+                    )}
+                  </div>
+                  {r.error && <p role="alert">{r.error}</p>}
+                  {r.result && <p>{r.result}</p>}
+                </section>
+              ))}
+            {!task.archived && (
+              <>
+                <textarea
+                  aria-label={l('备注', 'Note')}
+                  placeholder={l(
+                    '补充说明、交付结果或打回原因',
+                    'Comment, result or revision request'
+                  )}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+                <div className="task-bar">
+                  {action('comment', l('评论', 'Comment'), false, true)}
+                  {task.status === 'review' &&
+                    action('reject', l('打回修改', 'Request changes'), false, true)}
+                  {editable &&
+                    !task.schedule &&
+                    action('submit', l('提交验收', 'Submit for review'), false, true)}
+                </div>
+              </>
+            )}
+            {task.history
+              .slice()
+              .reverse()
+              .map((h, i) => (
+                <p key={i}>
+                  <small>
+                    {date(h.time)} · {bots.find((b) => b.botId === h.author)?.name ?? h.author} ·{' '}
+                    {h.action}
+                  </small>
+                  {' ' + h.note}
+                </p>
+              ))}
+          </article>
+        ) : (
+          <>
+            <div className="task-bar">
+              <input
+                type="search"
+                aria-label={l('搜索', 'Search')}
+                placeholder={l('搜索编号、标题、标签', 'Search tasks')}
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+              <Select
+                ariaLabel="Project"
+                value={project || '-'}
+                options={[{ value: '-', label: l('所有项目', 'All projects') }, ...projectOptions]}
+                onValueChange={(v) => setProject(v === '-' ? '' : v)}
+              />
+              <Select
+                ariaLabel="Bot"
+                value={bot || '-'}
+                options={[{ value: '-', label: l('所有负责人', 'All owners') }, ...botOptions]}
+                onValueChange={(v) => setBot(v === '-' ? '' : v)}
+              />
+              <Select
+                ariaLabel="Status"
+                value={filter || '-'}
+                options={[
+                  { value: '-', label: l('全部状态', 'All statuses') },
+                  {
+                    value: 'attention',
+                    label:
+                      l('等待我处理', 'Needs attention') +
+                      ' · ' +
+                      rows.filter((t) => !t.archived && attention(t)).length
+                  },
+                  { value: 'schedule', label: l('定时任务', 'Scheduled') },
+                  ...Object.entries(labels).map(([value, label]) => ({ value, label })),
+                  { value: 'archive', label: l('归档', 'Archived') }
+                ]}
+                onValueChange={(v) => setFilter(v === '-' ? '' : v)}
+              />
+              <Button size="sm" onClick={() => setBoard(!board)}>
+                {board ? l('列表', 'List') : l('看板', 'Board')}
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => edit({ project, bot })}>
+                + {l('新建任务', 'New task')}
+              </Button>
+            </div>
+            {!visible.length ? (
+              <p>
+                {l(
+                  '没有符合条件的任务。新建任务，或调整筛选条件。',
+                  'No matching tasks. Add a task or change filters.'
+                )}
+              </p>
+            ) : (
+              <div className="task-board">
+                {groups.map(([name, states]) => {
+                  const items = visible.filter((t) => states.includes(t.status))
+                  return (
+                    <section key={name}>
+                      <strong>
+                        {name} · {items.length}
+                      </strong>
+                      {items.map((t) => (
+                        <button
+                          type="button"
+                          className="task-card"
+                          key={t.id}
+                          onClick={() => view(t.id)}
+                        >
+                          <small>
+                            #{t.id} · P{t.priority} · {labels[t.status]}
+                          </small>
+                          <b>{t.title}</b>
+                          <small>
+                            {person(t)} · {projects.find((p) => p.workspaceId === t.project)?.name}{' '}
+                            {t.tags.join(' ')}
+                          </small>
+                          {t.schedule && <small>↻ {date(t.schedule.at)}</small>}
+                          {t.due && (
+                            <small>
+                              {l('截止', 'Due')} {date(t.due)}
+                            </small>
+                          )}
+                        </button>
+                      ))}
+                    </section>
+                  )
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </Modal>
+    </>
+  )
+}

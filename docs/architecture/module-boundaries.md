@@ -115,6 +115,7 @@ core/
 ├── workspace/           # [Level 1] Git Worktree 创建、Hooks 与四重防误删状态机 -> storage, event-bus
 ├── session/             # [Level 1] 持久会话、能力复核与归档，通过注入的 Runtime 调用执行层
 ├── agent-supervisor/    # [Level 2] 双轨 Agent 生命周期协调、休眠唤醒与摘要等待 -> session, event-bus
+├── task/                # 独立任务领域，SQLite 任务表、依赖图与调度，通过 TaskExecutor 端口调用 Bot
 ├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与主会话编排 -> agent-supervisor, session
 └── index.ts             # 导出领域服务构造器（由外部注入 contracts/ports 实现）
 ```

@@ -66,6 +66,10 @@ pnpm check:arch
 pnpm test
 ```
 
+## 任务中心
+
+从侧栏管理任务、分配 Bot、审核拆分方案、跟踪依赖与验收结果。支持一次性和周期计划、CLI 与 GitHub Issue 导入。参见[任务使用指南](docs/guides/tasks.md)。
+
 ## 常用 CLI 命令
 
 所有命令均支持 `--json`（机器可读输出）与 `--home <path>`（覆盖 `HARBOR_HOME`）：

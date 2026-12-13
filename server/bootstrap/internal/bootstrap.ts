@@ -15,6 +15,7 @@ import { PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
 import {
   builtInSessionTypes,
   createAgentSupervisor,
+  createTaskService,
   createBotService,
   createEventBus,
   createSessionService,
@@ -290,9 +291,49 @@ export async function startHarborDaemon(
   let shutdownPromise: Promise<void> | null = null
 
   let lan: ReturnType<typeof createLanService>
+  const tasks = createTaskService(paths.dbPath, {
+    async start(bot, title) {
+      const result = await botService.createSession(bot, title)
+      if (!result.ok) throw Error(result.error.message)
+      return result.value.sessionId
+    },
+    async send(session, message) {
+      const result = await agentSupervisor.sendTurn(session, message)
+      if (!result.ok) throw Error(result.error.message)
+    },
+    project(id) {
+      const workspace = workspaceService.get(id)
+      if (!workspace) throw Error('项目已移除')
+      return JSON.stringify({ id, name: workspace.name, path: workspace.path })
+    },
+    inspect(id) {
+      const session = sessionService.getSession(id)
+      if (!session) return { status: 'failed', text: '会话已移除' }
+      if (session.status === 'waiting_input' || session.status === 'waiting_approval')
+        return { status: 'waiting' }
+      const last = storage.latestAgentEvent(id, 'turn.finished')
+      const start = storage.latestAgentEvent(id, 'turn.started')
+      if (last?.event.type === 'turn.finished' && (!start || last.seq > start.seq)) {
+        if (last.event.outcome !== 'completed')
+          return { status: 'failed', text: last.event.errorMessage || last.event.outcome }
+        const summary = agentSupervisor.readLatestSummary(id)
+        return summary.ok ? { status: 'finished', text: summary.value.assistantReply }
+          : { status: 'failed', text: summary.error.message }
+      }
+      return { status: ['error', 'exited', 'dormant'].includes(session.status) ? 'failed' : 'running' }
+    },
+    async release(id) {
+      if (sessionService.getSession(id)?.status === 'idle') await agentSupervisor.hibernate(id)
+    }
+  })
+  const taskTimer = setInterval(() => {
+    try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
+  }, 1500)
+  taskTimer.unref()
   const dispatcher = createRpcDispatcher({
     defaults: storage.defaults,
     codexModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
+    tasks,
     diagnostics,
     onLanRequest: (method, params) => lan.request(method, params),
     ptyRuntime,
@@ -329,6 +370,8 @@ export async function startHarborDaemon(
         activeUnix ? activeUnix.close() : Promise.resolve()
       ])
 
+      clearInterval(taskTimer)
+      tasks.close()
       dispatcher.dispose()
       botSync.dispose()
       await agentSupervisor.dispose().catch(() => {})

@@ -142,6 +142,12 @@ module.exports = {
       to: { path: '^core/bot/' }
     },
 
+    {
+      name: 'core-task-isolated',
+      severity: 'error',
+      from: { path: '^core/', pathNot: '^core/(task/|index\\.ts$)' },
+      to: { path: '^core/task/' }
+    },
     // 11. server/ 内部单向 DAG
     {
       name: 'server-level0-isolated',

@@ -203,6 +203,8 @@ export function createBotService(options: BotServiceOptions): IBotService {
           cwd: bot.homePath,
           kind: bot.agentKind,
           botId,
+          // The spawn hook would enqueue another sync behind this same withBot operation.
+          botInstructionsPrepared: true,
           title: title?.trim() || '#' + (count + 1)
         })
       })
