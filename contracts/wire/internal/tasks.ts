@@ -32,6 +32,7 @@ export const TaskContextSchema = z
 export type TaskContextRequest = z.infer<typeof TaskContextSchema>
 export interface TaskContext {
   task?: TaskRecord
+  needsSync?: boolean
   suggestion?: { title: string; note: string }
 }
 export const GoalEventSchema = z.enum([
@@ -40,6 +41,7 @@ export const GoalEventSchema = z.enum([
   'decision',
   'execution',
   'question',
+  'revised',
   'resolved',
   'deliverable'
 ])
@@ -72,6 +74,10 @@ export const TaskCommandSchema = z
     id: ref.optional(),
     session: sessionRef.optional(),
     worker: sessionRef.optional(),
+    decision: z.string().regex(/^D[1-9]\d*$/).max(20).optional(),
+    revision: ref.optional(),
+    message: z.string().uuid().optional(),
+    quote: z.string().trim().min(1).max(1000).optional(),
     event: GoalEventSchema.optional(),
     choices: z.array(z.object({
       question: title,
@@ -198,7 +204,11 @@ export interface TaskRecord extends TaskFields {
   linked?: string[]
   stage?: string
   pending?: string
+  openDecisions?: { id: string; revision: number; event: number; index: number }[]
   history: {
+    decisions?: string[]
+    revision?: number
+    sourceSeq?: number
     choices?: TaskCommand['choices']
     deliveryVersion?: number
     time: number
@@ -208,4 +218,19 @@ export interface TaskRecord extends TaskFields {
     session?: string
     worker?: string
   }[]
+}
+
+/** Project question text from history, including pre-decision task records. */
+export function pendingDecisions(t: TaskRecord) {
+  if (!t.pending) return []
+  const event = t.history.findLastIndex(h => h.action === 'question')
+  const question = t.history[event]
+  if (!question) return []
+  const refs = t.openDecisions ?? Array.from({ length: question.choices?.length ?? 1 },
+    (_, index) => ({ id: 'D' + (index + 1), revision: 1, event, index }))
+  return refs.map(ref => {
+    const entry = t.history[ref.event]!
+    const choice = entry.choices?.[ref.index]
+    return { ...ref, session: entry.session, question: choice?.question ?? entry.note, choice }
+  })
 }

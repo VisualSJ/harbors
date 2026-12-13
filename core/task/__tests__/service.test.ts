@@ -285,7 +285,9 @@ describe('conversation goals', () => {
     f.db.command(update)
     f.db.command({ ...update, event: 'stage', note: '设计' })
     f.db.command({ ...update, event: 'question', note: '部署位置？' })
-    f.db.command({ ...update, event: 'resolved', note: '本地' })
+    expect(() => f.db.command({ ...update, event: 'resolved', note: '本地' })).toThrow()
+    f.db.command({ ...update, author: undefined, event: 'resolved', note: '本地',
+      decision: 'D1', revision: 1, version: f.db.list()[0]!.version })
     f.db.command({ ...update, event: 'execution', worker: 'index', note: '构建索引' })
     f.db.command({ ...update, event: 'execution', worker: 'web', note: '实现搜索' })
     f.restart()
@@ -409,4 +411,74 @@ describe('Decision continuation', () => {
     expect(f.db.list()[0]?.pending).toBe('Where?')
     expect(f.messages).toHaveLength(0)
   })
+})
+
+it('binds each decision to one current user turn, revision and session without dispatch', async () => {
+  const turn = { seq: 12, prompt: '', message: '', finished: false }
+  const f = setup({ latestTurn: () => turn })
+  const session = 'chat'
+  const { id } = f.db.command({ action:'track', session, fields:{ bot:'a', title:'LAN' } })
+  const base = { action:'update', session, id, author:'a' } as const
+  const choices = [
+    { question:'部署', options:['本地','云端'] },
+    { question:'布局', options:['标签','分组'] }
+  ]
+  const ask = { ...base, event:'question', note:'两个问题', choices } as const
+  const first = f.db.command(ask)
+  expect(() => f.db.command(ask)).toThrow()
+  expect(f.db.prepareTurn('elsewhere', 'a', 'hi')).toBeUndefined()
+  turn.prompt = '选本地'
+  turn.message = f.db.prepareTurn(session,'a',turn.prompt)!.message
+  const resolve = { ...base, event:'resolved', decision:'D1', revision:1, note:'本地',
+    message:turn.message, quote:'选本地' } as const
+  expect(() => f.db.command({ ...resolve, author:'b' })).toThrow()
+  expect(() => f.db.command({ ...resolve, session:'other' })).toThrow()
+  expect(() => f.db.command({ ...resolve, quote:'Task #' })).toThrow()
+  expect(() => f.db.command({ ...resolve, revision:2 })).toThrow()
+  const partial = f.db.command(resolve)
+  expect(partial.pending).toBe('布局')
+  expect(partial.history.at(-1)).toMatchObject({sourceSeq:12, decisions:['D1']})
+  expect(() => f.db.command(resolve)).toThrow()
+  expect(() => f.db.command({action:'answer', id, version:first.version, selections:[0,0]})).toThrow()
+  const revise = { ...base, event:'revised' as const, decision:'D2', revision:1, note:'布局修改',
+    choices:[{question:'主机布局', options:['列表','分栏']}] }
+  const revised = f.db.command(revise)
+  expect(() => f.db.command(revise)).toThrow()
+  expect(() => f.db.command({...resolve, decision:'D2', revision:2})).toThrow()
+  turn.finished = true
+  expect(f.db.context({session,action:'read'}).needsSync).toBe(true)
+  f.restart()
+  await f.tick()
+  expect(f.db.list()[0]?.pending).toBe('主机布局')
+  expect(f.messages).toHaveLength(0)
+  f.db.command({action:'answer', id, version:revised.version, selections:[1]})
+  expect(f.messages).toHaveLength(1)
+  expect(f.messages[0]).toContain('主机布局 → 分栏')
+})
+
+it('keeps interrupted decisions until a new explicit reply, never replays chat turns', async () => {
+  const turn = { seq: 1, prompt: '', message: '', finished: false }
+  const f = setup({ latestTurn: () => turn })
+  const session = 'rd'
+  const { id } = f.db.command({ action:'track', session, fields:{ bot:'a', title:'LAN' } })
+  const base = { action:'update', session, id, author:'a' } as const
+  f.db.command({...base,event:'question',note:'部署位置？'})
+  turn.prompt = '先讨论'
+  turn.message = f.db.prepareTurn(session,'a',turn.prompt)!.message
+  const old = turn.message
+  turn.finished = true
+  const answer = { ...base, event:'resolved', decision:'D1', revision:1, note:'本地', message:old, quote:'先讨论' } as const
+  expect(() => f.db.command(answer)).toThrow()
+  f.restart()
+  turn.finished = false
+  turn.prompt = '定了，本地'
+  turn.message = f.db.prepareTurn(session,'a',turn.prompt)!.message
+  expect(turn.message).not.toBe(old)
+  expect(() => f.db.command({...answer, quote:'本地'})).toThrow()
+  const task = f.db.command({...answer, quote:'本地',message:turn.message})
+  await f.tick()
+  expect(task.pending).toBeUndefined()
+  expect(task.runs).toEqual([])
+  expect(f.messages).toEqual([])
+  expect(f.db.prepareTurn(session,'a','hi')).toBeUndefined()
 })

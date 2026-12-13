@@ -136,7 +136,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       return fromResult(id, res, withApprovals)
     },
 
-    [RPC_METHOD.AGENT_SEND_TURN]: async ({ id, params }) => {
+    [RPC_METHOD.AGENT_SEND_TURN]: async ({ id, params, conn }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const content = asOptionalString(params.content)
       if (!sessionId || content === undefined) {
@@ -156,10 +156,13 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
       if (rejected) return rejected
       const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
+      const decision = worker?.botId && !source && !worker.createdByBotId &&
+        conn.transport === 'ws' && conn.clientKind === 'frontend'
+        ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content) : undefined
       const res = await agentSupervisor.sendTurn(
         sessionId,
         worker?.createdByBotId ? workerPolicy + content : content,
-        interrupt !== undefined ? { interrupt } : undefined
+        decision ? { interrupt, decision } : interrupt !== undefined ? { interrupt } : undefined
       )
       return fromResult(id, res, () => ({ sessionId, sent: true, beforeSeq }))
     },

@@ -30,7 +30,7 @@ harbor task update 12 --event stage --note "检索设计"
 harbor task update 12 --event decision --note "采用混合检索"
 harbor task update 12 --event execution --worker sess_example --note "索引已构建"
 harbor task update 12 --event question --note "请确认部署位置"
-harbor task update 12 --event resolved --note "本地部署"
+harbor task decision.list 12 --json
 harbor task update 12 --event deliverable --note "使用文档见 docs/search.md"
 harbor task submit 12 --delivery '{"summary":"完成检索验证","reviewGuide":["查看样本 A 首条匹配结果"],"limitations":["未覆盖并发"]}'
 ```
@@ -84,3 +84,16 @@ harbor task update 12 --event question --note '请选择界面布局' --choices 
 ```
 
 发送失败后先核对原会话再重试。会话已归档或解绑时先恢复并重新关联原会话。
+
+### 在原会话回答
+
+直接说明你决定了哪些事项。例如「部署用本地，界面布局再讨论」。负责 Bot 应只同步部署这一项，并在当前轮继续可做的工作。任务动态会留下决定，布局仍待确认。询问进度、讨论备选方案或中断会话都不表示同意。旧版纯文本提问整体算一项，需明确回答全部内容。
+
+如果 Bot 漏记，在原会话的「同步决定」中选中一项，核对并填写决定，或点「继续讨论」保留待决状态。手动同步只记账。要让空闲的 Bot 收到新的执行指令，请直接在任务中心对剩余问题点「确认方案并继续」。两种入口都不代表验收、工具授权或合入。
+
+Bot 可用 decision.create 提问、decision.list 查询和 decision.revise 修改未确认的单题。只有原会话当前轮的明确答复可以用 decision.resolve 同步。消息编号来自本轮上下文，quote 必须摘自用户原话。
+
+```sh
+harbor task decision.revise 12 --decision D1 --revision 1 --note "部署到哪台主机？"
+harbor task decision.resolve 12 --decision D1 --revision 2 --message "$MESSAGE" --quote "部署用本地" --note "本地部署"
+```

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { RPC_METHOD, type TaskContext, type TaskRecord } from '@harbor/contracts'
+import { pendingDecisions, RPC_METHOD, type TaskContext, type TaskRecord } from '@harbor/contracts'
 import { Button, Modal, TaskIcon, useI18n } from '../../design-system/index.js'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
@@ -19,6 +19,10 @@ export function ConversationGoal({ session, bot, show }: Props) {
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
+  const [snapshot, setSnapshot] = useState<TaskRecord>()
+  const [decision, setDecision] = useState('')
+  const items = snapshot ? pendingDecisions(snapshot) : []
+  const item = items.find(d => d.id === decision)
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -27,7 +31,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
   const progress =
     task?.pending ||
     task?.history.findLast((h) =>
-      ['progress', 'stage', 'answer', 'decision', 'execution', 'deliverable', 'submit'].includes(h.action)
+      ['progress', 'stage', 'answer', 'resolved', 'decision', 'execution', 'deliverable', 'submit'].includes(h.action)
     )?.note ||
     task?.stage
 
@@ -99,6 +103,20 @@ export function ConversationGoal({ session, bot, show }: Props) {
     }
     setBusy(false)
   }
+  async function sync() {
+    if (busy || !snapshot || !item || !note.trim()) return
+    setBusy(true)
+    const result = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'update', event: 'resolved', id: snapshot.id, version: snapshot.version,
+      session, decision: item.id, revision: item.revision, note: note.trim()
+    })
+    if (result.ok) {
+      setContext({ task: result.value })
+      setSnapshot(undefined)
+      setError('')
+    } else setError(result.error.message)
+    setBusy(false)
+  }
   if (unsupported) return null
   const track = l('转为任务', 'Track goal')
   const manage = l('关联任务', 'Link task')
@@ -124,6 +142,16 @@ export function ConversationGoal({ session, bot, show }: Props) {
               {progress !== task.stage && progress}
             </span>
           </button>
+          {task.pending && pendingDecisions(task).some(d => d.session === session) && (
+            <Button variant="ghost" size="sm" onClick={() => {
+              setSnapshot(task)
+              setDecision(pendingDecisions(task)[0]!.id)
+              setNote('')
+              setError('')
+            }}>
+              {context.needsSync ? l('同步决定', 'Sync decision') : l('待决事项', 'Decisions')}
+            </Button>
+          )}
           <Button variant="ghost" size="sm" onClick={choose}>
             {l('切换', 'Switch')}
           </Button>
@@ -150,7 +178,32 @@ export function ConversationGoal({ session, bot, show }: Props) {
           </Button>
         </>
       )}
-      {!mode && error && <small role="alert">{error}</small>}
+      <Modal open={!!snapshot} title={l('同步会话决定', 'Sync chat decision')}
+        className="hb-tasks goal-dialog" onClose={() => {
+          if (!busy) { setSnapshot(undefined); setError('') }
+        }}
+        footer={<>
+          <Button variant="ghost" disabled={busy} onClick={() => { setSnapshot(undefined); setError('') }}>
+            {l('继续讨论', 'Keep discussing')}
+          </Button>
+          <Button variant="primary" disabled={busy || !note.trim()} onClick={() => void sync()}>
+            {l('确认同步', 'Confirm sync')}
+          </Button>
+        </>}>
+        <small>{l('仅记录已达成的决定，不会重复发送指令。若需唤醒 Bot，请在任务中心确认并继续。',
+          'Records one decision without sending another turn. To resume the Bot, confirm in Task Center.')}</small>
+        {items.map(d => <Button key={d.id} variant={d === item ? 'primary' : 'ghost'}
+          disabled={busy} onClick={() => { setDecision(d.id); setNote('') }}>
+          {d.id} · {d.question}
+        </Button>)}
+        {item?.choice?.options.map(option => <Button variant="ghost" key={option}
+          onClick={() => setNote(option)}>{option}</Button>)}
+        <label>{l('你的决定', 'Your decision')}
+          <textarea rows={3} maxLength={4000} value={note} onChange={e => setNote(e.target.value)} />
+        </label>
+        {error && <div role="alert">{error}</div>}
+      </Modal>
+      {!snapshot && !mode && error && <small role="alert">{error}</small>}
       <Modal
         open={!!mode}
         title={mode === 'track' ? track : manage}

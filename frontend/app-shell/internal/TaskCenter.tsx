@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import {
+  pendingDecisions,
   RPC_METHOD,
   type TaskCommand,
   type TaskRecord,
@@ -89,7 +90,8 @@ function DecisionPanel({ task, owner, busy, openSession, confirm }: {
   const l = (zh: string, en: string) => locale === 'zh' ? zh : en
   const question = task.history.findLast(h => h.action === 'question')
   const session = question?.session
-  const choices = question?.choices ?? []
+  const open = pendingDecisions(task)
+  const choices = open.flatMap(d => d.choice ?? [])
   const [note, setNote] = useState('')
   const [selected, setSelected] = useState(() => choices.map(() => 0))
   const linked = session && task.linked?.includes(session)
@@ -103,10 +105,11 @@ function DecisionPanel({ task, owner, busy, openSession, confirm }: {
           {l('查看原对话', 'Open conversation')} <ChevronRightIcon size={13} />
         </Button>}
       </div>
-      <p>{question?.note ?? task.pending}</p>
+      <p>{choices.length && task.pending !== question?.note
+        ? l('剩余待决事项', 'Remaining decisions') : task.pending}</p>
       {choices.map((choice, index) => (
         <fieldset key={index}>
-          <legend>{choice.question}</legend>
+          <legend>{open[index]?.id} · {choice.question}</legend>
           {choice.options.map((option, n) => (
             <label key={n}>
               <input type="radio" name={'choice-' + index} checked={selected[index] === n}
@@ -381,7 +384,8 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
     decision: l('记录了决策', 'recorded a decision'),
     execution: l('记录了执行过程', 'recorded work'),
     question: l('提出了待决事项', 'asked for a decision'),
-    resolved: l('解决了待决事项', 'resolved a question'),
+    revised: l('调整了方案', 'revised a proposal'),
+    resolved: l('在原会话确认了方案', 'recorded a chat decision'),
     deliverable: l('提交了交付物', 'provided a deliverable'),
     create: l('创建了任务', 'created the task'),
     edit: l('修改了任务', 'edited the task'),
@@ -811,7 +815,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   <h3>{l('任务动态', 'Activity')}</h3>
                   {pendingQuestion && error && <p role="alert">{error}</p>}
                   {pendingQuestion && (
-                    <DecisionPanel key={'question-' + task.history.indexOf(pendingQuestion)}
+                    <DecisionPanel key={task.id + '-' + JSON.stringify(task.openDecisions ?? task.history.indexOf(pendingQuestion))}
                       task={task} owner={person(task)} busy={busy} openSession={openSession}
                       confirm={(note, selections) => void send('answer', { note, selections })} />
                   )}
@@ -834,6 +838,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                             labels[h.action as TaskStatus] ??
                             l('更新了任务', 'updated the task')}
                         </div>
+                        {h.decisions && <small>{h.decisions.join(' · ')}</small>}
                         <small>{date(h.time)}</small>
                         {[h.session, h.worker].map((id) => {
                           if (!id) return null

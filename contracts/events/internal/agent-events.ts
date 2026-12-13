@@ -48,6 +48,7 @@ export type AgentEvent =
       readonly type: 'turn.started'
       readonly turnId: TurnId
       readonly userPrompt?: string
+      readonly decisionMessage?: string
     }
   | {
       readonly type: 'message.delta'

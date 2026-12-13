@@ -199,7 +199,7 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。旧客户端可忽略新方法。旧守护进程需要升级才能接受任务请求。
 
 - `task.context` 接收 session 和 action。read 读取当前 task 与 suggestion，suggest 接收 Bot 的 author、title 和可选 note，dismiss 由用户拒绝。建议和同名拒绝记录只在守护进程内存中保留，均不触发调度。
-- `task.change` 的 track 从用户确认的 fields 和 session 创建 tracking 目标，同一 Bot 下同名未结束目标拒绝重复创建。link 和 unlink 按 id 与 session 幂等关联或解除，切换保留来源历史。关联待处理或失败任务转为 tracking，既有执行不会重启。update 按 event 追加 stage、progress、decision、execution、question、resolved 或 deliverable，需 note，可带同一 Bot 的 worker 会话编号。Bot 通过环境提供 author 与 session，只能在当前关联下更新、评论或提交。linked、stage、pending 以及 history 的 session 和 worker 均可选，旧数据无需迁移。pending 显示最近一个未解决问题，完整记录保留在 history。
+- `task.change` 的 track 从用户确认的 fields 和 session 创建 tracking 目标，同一 Bot 下同名未结束目标拒绝重复创建。link 和 unlink 按 id 与 session 幂等关联或解除，切换保留来源历史。关联待处理或失败任务转为 tracking，既有执行不会重启。update 按 event 追加 stage、progress、decision、execution、question、resolved 或 deliverable，需 note，可带同一 Bot 的 worker 会话编号。Bot 通过环境提供 author 与 session，只能在当前关联下更新、评论或提交。linked、stage、pending 以及 history 的 session 和 worker 均可选，旧数据无需迁移。pending 显示当前未解决问题的摘要，完整记录保留在 history。
 - `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
 - `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
 - create 和 edit 管理内容。plan、start、workflow 进入 queued，前置条件满足后转 running。plan 成功后写入待处理子任务并回到 todo。workflow 一次提交父任务和未完成子任务的启动意图。waiting 表示等待输入或审批。执行异常进入 failed，普通工作轮次结束进入 tracking，不解析聊天正文，不自动重派。只有明确 submit 才进入 review，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 done，reject 记录反馈，已关联目标回到 tracking，未关联任务回到 todo。
@@ -212,3 +212,9 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 负责人通过 task.change 的 update/question 写入 note，可附 choices 数组（1–6 个问题，每项有 question、2–6 个互异的 options 和可选 reason，第一项推荐）。提问正文与选项保存在任务动态中。SQLite 新记录的 pendingEvent 指向追加式历史里的提问下标，读取时投影为 pending 摘要并兼容旧版纯文本 pending。等待决策时不另存本轮回复，完整讨论保留在会话中。
 
 前端通过 WebSocket 提交 action=answer、id、version、selections（每题一个从零开始的下标）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本、重复请求、待授权及忙碌会话。服务先保存用户决定并进入 running，再向原会话发送一轮。未收到新轮次时不能用上一轮结果结算。发送失败恢复待决问题，服务重启或结果不明确时不自动重发。仅确认方案，不授予权限，不验收或合入。
+
+### 会话决策同步
+
+每批 question 分配任务内递增的 D 编号。openDecisions 仅保留编号、revision、历史下标和选项组下标。旧版无引用的 pending 从最后一次 question 投影。update/revised 按编号与版本替换单项引用，保留旧提案。update/resolved 只关闭指定版本的一项。answer 按剩余问题顺序提交，保留失败恢复语义。已关联的原会话前端也可以用当前任务 version 显式同步单项，均不新增运行。
+
+当前端通过 WebSocket 向原 Bot 发言时，服务给适配器追加临时说明。turn.started 保留用户原文和 decisionMessage，任务动态只记录决定摘要、编号、版本和来源 sourceSeq。Bot 回写时验证负责人、关联会话、未结束轮次、消息编号、原文摘要匹配、quote 原文片段及题目版本。引用校验只证明来源，是否明确同意由 Bot 结合语境判断。无来源的旧 resolved 被拒绝。重启后旧凭据失效，未决项随下一轮重新提供，不自动重放。task.context 读取时检查上轮结束状态，needsSync 提示人工补记。该机制不授予验收、合入或 Worker 审批权限。

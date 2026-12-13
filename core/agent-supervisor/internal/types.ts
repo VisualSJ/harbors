@@ -93,7 +93,7 @@ export interface IAgentSupervisor {
   sendTurn(
     sessionId: SessionId,
     content: string,
-    options?: { readonly interrupt?: boolean }
+    options?: { readonly interrupt?: boolean; readonly decision?: { message: string; suffix: string } }
   ): Promise<Result<void>>
   approve(
     sessionId: SessionId,
@@ -138,6 +138,7 @@ export interface ActiveStructuredHandle {
   readonly liveSession: IStructuredAgentSession
   readonly unsubscribe: () => void
   readonly approvals: Map<RequestId, PendingApprovalEntry>
+  decision?: { message: string; suffix: string }
   nextTurn?: TraceContext
   turn?: { id: string; trace: TraceContext }
   stopping: boolean

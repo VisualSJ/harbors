@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { pendingDecisions } from '@harbor/contracts'
 import { readAsset, storeAssets, removeAssets } from './artifacts.js'
 import { TaskPackageSchema, TaskReportSchema, type TaskDelivery } from '@harbor/contracts'
 import { DatabaseSync } from 'node:sqlite'
@@ -14,6 +16,7 @@ export interface TaskExecutor {
   start(bot: string, title: string): Promise<string>
   send(session: string, prompt: string): Promise<void>
   checkResume?(session: string, bot: string): void
+  latestTurn?(session: string): { seq: number; prompt: string; message?: string; finished: boolean } | undefined
   turnSequence?(session: string): number
   inspect(session: string): { status: 'waiting' | 'running' | 'finished' | 'failed'; text?: string }
   historical?(project: string, session: string): TaskDelivery | undefined
@@ -145,6 +148,35 @@ export function createTaskService(path: string, executor: TaskExecutor) {
   const suggestions = new Map<string, NonNullable<TaskContext['suggestion']>>()
   const dismissed = new Map<string, string>()
   const current = (session: string) => rows.find((t) => t.linked?.includes(session))
+  // Only user turns submitted by the frontend get a receipt. Keep no chat text
+  // here. A new turn, detach or restart invalidates the previous receipt.
+  const receipts = new Map<string, { task: number; message: string; hash: string; refs: string[] }>()
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+  function prepareTurn(session: string, bot: string, content: string) {
+    const task = current(session)
+    if (!task?.pending || task.bot !== bot || task.archived) return
+    const items = pendingDecisions(task).filter(d => d.session === session)
+    if (!items.length) return
+    const message = randomUUID()
+    const refs = items.map(d => d.id + '@' + d.revision)
+    const suffix = '\n\n[Harbors decision context ' + message + '] ' + [
+      'Task #' + task.id + ' pending ' + refs.join(', ') + '. Read harbor task decision.list ' + task.id + ' --json before responding.',
+      'Only for explicit decisions in the user text above, run for each answered item: harbor task decision.resolve ' + task.id + ' --decision Dn --revision N --message ' + message + ' --quote "exact user excerpt" --note "decision".',
+      'Check the result and continue the same work in this turn. Do not restart or duplicate Workers. Leave other questions open. A single free-text item can contain several concerns: resolve only once ALL are settled. For discussion, ambiguity or status inquiries do not resolve. Ask for clarification if needed. Never grant acceptance, tool approval or merge.'
+    ].join(' ')
+    receipts.set(session, { task: task.id, message, hash: digest(content), refs })
+    return { message, suffix }
+  }
+  function verifyReply(input: TaskCommand) {
+    const receipt = input.session && receipts.get(input.session)
+    const turn = input.session && executor.latestTurn?.(input.session)
+    if (!receipt || !turn || turn.finished || receipt.task !== input.id ||
+        receipt.message !== input.message || !receipt.refs.includes(input.decision + '@' + input.revision) ||
+        digest(turn.prompt) !== receipt.hash || !input.quote?.trim() ||
+        !turn.prompt.includes(input.quote.trim()) || turn.message !== receipt.message)
+      throw Error('需要当前原会话用户消息和对应的决定原文')
+    return turn.seq
+  }
   function context(input: TaskContextRequest): TaskContext {
     const { session, action } = input
     const task = current(session)
@@ -159,7 +191,10 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       if (proposal) dismissed.set(session, proposal.title)
       suggestions.delete(session)
     }
-    return { task, suggestion: suggestions.get(session) }
+    const pending = task && pendingDecisions(task).some(d => d.session === session)
+    const last = pending && executor.latestTurn?.(session)
+    return { task, suggestion: suggestions.get(session),
+      needsSync: !!last && last.finished && !!last.message }
   }
   function report(t: TaskRecord, text: string, uploads?: TaskCommand['uploads']): TaskDelivery {
     if (/agent executor error/i.test(text)) throw Error('执行异常，不能交付')
@@ -237,7 +272,7 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       const current = structuredClone(requireTask(rows, t.id))
       if (!active(current) || current.runs.length !== t.runs.length) return
       if (!current.history.slice(t.history.length).some(h => ['question', 'resolved'].includes(h.action)))
-        current.pending = previous.pending
+        Object.assign(current, { pending: previous.pending, openDecisions: previous.openDecisions })
       finish(current, '续跑发送失败，请核对原会话后重试。' + String(error))
     })
     return t
@@ -257,7 +292,17 @@ export function createTaskService(path: string, executor: TaskExecutor) {
         target.delivery = material(t.id)
       copy[copy.indexOf(t)] = target
     }
+    const sourceSeq = input.action === 'update' && input.event === 'resolved' && input.author
+      ? verifyReply(input) : undefined
     const t = change(copy, input, next)
+    if (sourceSeq !== undefined) t.history.at(-1)!.sourceSeq = sourceSeq
+    if (input.action === 'unlink' && input.session) receipts.delete(input.session)
+    if (input.action === 'link' || input.action === 'track') {
+      if (input.session && current(input.session)?.id !== t.id) receipts.delete(input.session)
+    }
+    if (!t.pending) {
+      for (const [session, r] of receipts) if (r.task === t.id) receipts.delete(session)
+    }
     if (input.action === 'answer') return resume(t, requireTask(rows, t.id))
     if (input.action === 'submit') {
       const text = input.note!.trim()
@@ -458,6 +503,7 @@ export function createTaskService(path: string, executor: TaskExecutor) {
     material,
     list: () => rows,
     context,
+    prepareTurn,
     command,
     tick,
     close() {

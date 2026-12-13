@@ -1,4 +1,5 @@
 import {
+  pendingDecisions,
   TaskCommandSchema,
   TaskFieldsSchema,
   TaskPlanSchema,
@@ -120,7 +121,7 @@ export function split(rows: TaskRecord[], parent: TaskRecord, result: string, ne
 }
 export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number) {
   const c = TaskCommandSchema.parse(raw)
-  if (c.choices && !(c.action === 'update' && c.event === 'question')) throw Error('仅提问可以附带选项')
+  if (c.choices && !(c.action === 'update' && ['question', 'revised'].includes(c.event ?? ''))) throw Error('仅提问可以附带选项')
   if (c.selections && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
   const author = c.author || 'user'
   if (c.author && !['update', 'submit', 'comment'].includes(c.action))
@@ -184,7 +185,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       const session = question?.session
       if (!session || !t.linked?.includes(session) || c.session || c.worker)
         throw Error('提问会话未关联，请先恢复关联')
-      const choices = question.choices ?? []
+      const open = pendingDecisions(t)
+      const choices = open.flatMap(d => d.choice ?? [])
       const selections = c.selections ?? []
       if (choices.length !== selections.length) throw Error('请确认全部选项')
       const answers = choices.map((item, i) => {
@@ -195,19 +197,51 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       const decision = [...answers, c.note?.trim()].filter(Boolean).join('\n')
       if (!decision || decision.length > 8000) throw Error('请填写决定（最多 8000 字）')
       delete t.pending
+      delete t.openDecisions
       t.status = 'running'
       t.runs.push({ kind: 'work', start: Date.now(), bot: t.bot, session })
       log(t, 'answer', decision, 'user')
       t.history.at(-1)!.session = session
+      t.history.at(-1)!.decisions = open.map(d => d.id)
       return t
     }
     case 'update': {
       if (!c.note?.trim() || !c.event || !c.session || !t.linked?.includes(c.session))
         throw Error('请关联目标并填写进度')
-      requireState(['tracking', 'waiting', 'running'].includes(t.status))
+      const decision = c.event === 'resolved' || c.event === 'revised'
+      requireState(['tracking', 'waiting', 'running'].includes(t.status) || (decision && t.status === 'failed'))
       if (c.event === 'stage') t.stage = c.note
-      if (c.event === 'question') t.pending = c.note
-      if (c.event === 'resolved') delete t.pending
+      if (c.event === 'question') {
+        if (t.pending) throw Error('已有待决事项，请逐项修改或确认')
+        const start = t.history.reduce((n, h) => h.action === 'question' ? n + (h.choices?.length ?? 1) : n, 1)
+        t.openDecisions = Array.from({length: c.choices?.length ?? 1}, (_, index) => ({
+          id: 'D' + (start + index), revision: 1, event: t.history.length, index
+        }))
+        t.pending = c.note
+      }
+      if (decision) {
+        const open = pendingDecisions(t)
+        const item = open.find(d => d.id === c.decision)
+        if (!item || item.revision !== c.revision || item.session !== c.session || c.worker)
+          throw Error('请核对原会话、待决编号和版本')
+        if (!c.author && c.version !== t.version) throw Error('请刷新后确认')
+        const revise = c.event === 'revised'
+        if (c.note.length > 8000 && !revise) throw Error('决定摘要最多 8000 字')
+        if (revise && (c.choices?.length ?? 0) !== (item.choice ? 1 : 0))
+          throw Error('请按原格式修改一个问题')
+        log(t, c.event, revise ? c.note : item.question.slice(0, 160) + ' → ' + c.note, author)
+        Object.assign(t.history.at(-1)!, { session: c.session, decisions: [item.id],
+          revision: item.revision + Number(revise), choices: c.choices })
+        t.openDecisions = open.filter(d => revise || d !== item).map(({id, revision, event, index}) =>
+          id === item.id ? {id, revision: revision + 1, event: t.history.length - 1, index: 0}
+            : {id, revision, event, index})
+        t.pending = pendingDecisions(t).map(d => d.question).join(' · ') || undefined
+        if (!t.pending) {
+          delete t.openDecisions
+          if (t.status === 'failed') t.status = 'tracking'
+        }
+        return t
+      }
       break
     }
     case 'edit': {
@@ -306,6 +340,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     author
   )
   const event = t.history.at(-1)!
+  if (!t.pending) delete t.openDecisions
+  if (event.action === 'question') event.decisions = t.openDecisions?.map(d => d.id)
   if (c.session) event.session = c.session
   if (c.choices) event.choices = c.choices
   if (c.action === 'update' && c.worker) event.worker = c.worker

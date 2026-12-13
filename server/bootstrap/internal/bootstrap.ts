@@ -323,6 +323,12 @@ export async function startHarborDaemon(
       if (!['idle', 'dormant'].includes(session.status))
         throw Error('原会话忙碌或正在等待授权，请先查看对话')
     },
+    latestTurn(id) {
+      const start = storage.latestAgentEvent(id, 'turn.started')
+      if (start?.event.type !== 'turn.started' || !start.event.userPrompt) return
+      const end = storage.latestAgentEvent(id, 'turn.finished')
+      return { seq: start.seq, prompt: start.event.userPrompt, message: start.event.decisionMessage, finished: (end?.seq ?? 0) > start.seq }
+    },
     turnSequence: id => storage.latestAgentEvent(id, 'turn.started')?.seq ?? 0,
     async send(session, message) {
       const result = await agentSupervisor.sendTurn(session, message)

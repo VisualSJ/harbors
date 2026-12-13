@@ -274,7 +274,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     async sendTurn(
       sessionId: SessionId,
       content: string,
-      turnOptions?: { readonly interrupt?: boolean }
+      turnOptions?: Parameters<IAgentSupervisor['sendTurn']>[2]
     ): Promise<Result<void>> {
       return sessionService.withRuntimeUse(sessionId, async () => {
         if (turnOptions?.interrupt) {
@@ -292,7 +292,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         registry.clearIdleTimer(sessionId)
         const send = async (trace?: TraceContext) => {
           if (trace) handle.value.nextTurn = trace
-          const sent = await handle.value.liveSession.sendTurn(content, turnOptions)
+          const decision = turnOptions?.decision
+          if (decision) handle.value.decision = decision
+          const sent = await handle.value.liveSession.sendTurn(
+            content + (decision?.suffix ?? ''),
+            turnOptions && { interrupt: turnOptions.interrupt }
+          )
+          if (!sent.ok && handle.value.decision === decision) handle.value.decision = undefined
           if (!sent.ok && handle.value.nextTurn === trace) handle.value.nextTurn = undefined
           return sent
         }

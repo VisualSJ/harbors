@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import {
+  pendingDecisions,
   createHarborError,
   RPC_METHOD,
   TaskPackageSchema,
@@ -58,7 +59,9 @@ export async function runTask(
   const author = process.env.HARBOR_BOT_ID || undefined
   const session = author ? process.env.HARBOR_BOT_SESSION_ID : flag('session')
   if (context && !session) return invalid('Provide --session or run in a Bot conversation')
-  const read = sub === 'list' || sub === 'get'
+  const read = sub === 'list' || sub === 'get' || sub === 'decision.list'
+  const event = new Map([['decision.create', 'question'], ['decision.revise', 'revised'],
+    ['decision.resolve', 'resolved']]).get(sub)
   let note = flag('note')
   const uploads: Record<string, string> = {}
   if (flag('delivery') !== undefined) {
@@ -100,14 +103,18 @@ export async function runTask(
   }
   const parsed = TaskCommandSchema.safeParse({
     choices,
-    action: sub === 'import' ? 'create' : sub,
+    action: event ? 'update' : sub === 'import' ? 'create' : sub,
+    decision: flag('decision'),
+    revision: flag('revision') ? Number(flag('revision')) : undefined,
+    message: flag('message'),
+    quote: flag('quote'),
     id: arg && sub !== 'import' ? Number(arg) : undefined,
     fields,
     note,
     uploads: Object.keys(uploads).length ? uploads : undefined,
     author,
     session,
-    event: flag('event'),
+    event: event ?? flag('event'),
     worker: flag('worker'),
     at: flag('at') ? Date.parse(flag('at')!) : undefined,
     minutes: flag('minutes') ? Number(flag('minutes')) : undefined
@@ -130,6 +137,12 @@ export async function runTask(
     if (read) {
       const result = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!result.ok) return { exitCode: 1, error: result.error }
+      if (sub === 'decision.list') {
+        const task = result.value.find(t => t.id === Number(arg))
+        if (!task || (author && (task.bot !== author || !session || !task.linked?.includes(session))))
+          return invalid('Task unavailable')
+        return {exitCode: 0, data: pendingDecisions(task)}
+      }
       if (sub === 'get') {
         const task = result.value.find((t) => t.id === Number(arg))
         return task ? { exitCode: 0, data: task } : invalid('Task not found')

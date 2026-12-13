@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
+  FRAME_KIND, FrameDecoder, PROTOCOL_VERSION, decodeJsonPayload, encodeJsonFrame, type RpcResponse,
   RPC_METHOD,
   type BotRecord,
   type TaskRecord,
@@ -88,7 +89,7 @@ it('executes through a Bot conversation and preserves evidence before approval',
   }
 }, 10000)
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
@@ -249,5 +250,82 @@ it('keeps versioned attachments outside SQLite across restart and feedback', asy
   } finally {
     await daemon.shutdown()
     await rm(harborHome, { recursive: true, force: true })
+  }
+})
+
+it('syncs a frontend chat decision through the real Bot CLI without starting a second turn', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-decision-'))
+  const dir = join(harborHome, 'config', 'agents')
+  await mkdir(dir, { recursive: true })
+  const capture = join(harborHome, 'turn')
+  await writeFile(join(dir, 'fixture.mjs'), plugin.replace(" emit({type:'message.delta'",
+    " await (await import('node:fs/promises')).appendFile(" + JSON.stringify(capture) +
+    ",userPrompt); return {ok:true}; emit({type:'message.delta'"))
+  const daemon = await startHarborDaemon({ harborHome, wsHost:'127.0.0.1', wsPort:0 })
+  const ws = new WebSocket(daemon.metadata.wsUrl)
+  ws.binaryType = 'arraybuffer'
+  try {
+    const client = await connectRpcClient({harborHome,autoStart:false})
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
+      const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
+      if (!owner.ok) throw Error(owner.error.message)
+      const { botId, mainSessionId: session } = owner.value
+      const task = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE,{
+        action:'track', session, fields:{bot:botId,title:'LAN'}
+      })
+      if (!task.ok) throw Error(task.error.message)
+      const id = String(task.value.id)
+      vi.stubEnv('HARBOR_BOT_ID',botId)
+      vi.stubEnv('HARBOR_BOT_SESSION_ID',session)
+      async function cli(sub:string,...args:string[]) {
+        let line = ''
+        const code = await runCli(['task','decision.'+sub,id,...args,'--home',harborHome,'--json'],{
+          stdout:s=>line=s,stderr:s=>line=s
+        })
+        expect(code,line).toBe(0)
+        return JSON.parse(line).data
+      }
+      await cli('create','--note','部署位置？')
+      expect(await cli('list')).toMatchObject([{id:'D1',revision:1}])
+      if (ws.readyState !== WebSocket.OPEN) await new Promise(resolve=>ws.addEventListener('open',resolve,{once:true}))
+      const decoder = new FrameDecoder()
+      function call(method:string, params:unknown) {
+        return new Promise<RpcResponse>(resolve=>{
+          ws.onmessage = event=>{
+            const frames = decoder.push(new Uint8Array(event.data))
+            if (!frames.ok) return
+            for (const frame of frames.value) if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
+              const response = decodeJsonPayload<RpcResponse>(frame.payload)
+              if (response.ok && response.value.id === method) resolve(response.value)
+            }
+          }
+          const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ,{id:method,method,params})
+          if (!encoded.ok) throw Error(encoded.error.message)
+          ws.send(encoded.value)
+        })
+      }
+      expect((await call(RPC_METHOD.HELLO,{protocolVersion:PROTOCOL_VERSION,token:daemon.token,
+        clientKind:'frontend',capabilities:['binary-frames','agent-events-v1']})).error).toBeUndefined()
+      expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session, content:'确定本地部署'})).error).toBeUndefined()
+      const summary = await rpc.call(RPC_METHOD.AGENT_READ_SUMMARY,{sessionId:session})
+      expect(summary).toMatchObject({ok:true, value:{userPrompt:'确定本地部署'}})
+      const prompt = await readFile(capture,'utf8')
+      const message = prompt.match(/--message (\S+)/)![1]!
+      const result = await cli('resolve','--decision','D1','--revision','1','--message',message,
+        '--quote','确定本地部署','--note','本地')
+      expect(result.history.at(-1).sourceSeq).toBeGreaterThan(0)
+      expect(result.pending).toBeUndefined()
+      expect(await cli('list')).toEqual([])
+      expect(await readFile(capture,'utf8')).toBe(prompt)
+    } finally {
+      vi.unstubAllEnvs()
+      await rpc.close()
+    }
+  } finally {
+    ws.close()
+    await daemon.shutdown()
+    await rm(harborHome,{recursive:true,force:true})
   }
 })
