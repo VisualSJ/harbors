@@ -3,14 +3,50 @@ import {
   TaskCommandSchema,
   TaskFieldsSchema,
   TaskPlanSchema,
+  type TaskAttention,
   type TaskFields,
+  type TaskPhase,
   type TaskRecord,
   type TaskCommand
 } from '@harbor/contracts'
 
-export const active = (t: TaskRecord) => t.status === 'running' || t.status === 'waiting'
+export function setTodo(t: TaskRecord) {
+  t.status = 'todo'
+  delete t.phase
+  delete t.attention
+}
+export function setProgress(t: TaskRecord, phase: TaskPhase) {
+  t.status = 'in_progress'
+  t.phase = phase
+  delete t.attention
+}
+export function setAttention(t: TaskRecord, attention: TaskAttention) {
+  t.status = 'needs_me'
+  t.attention = attention
+  delete t.phase
+}
+export function setClosed(t: TaskRecord, status: 'done' | 'cancelled') {
+  t.status = status
+  delete t.phase
+  delete t.attention
+}
+
+export const hasOpenRun = (t: TaskRecord) => {
+  const run = t.runs.at(-1)
+  return !!run && run.end === undefined
+}
+export const active = (t: TaskRecord) =>
+  (t.status === 'in_progress' && t.phase === 'running') ||
+  (t.status === 'needs_me' && t.attention === 'approval')
+export const queued = (t: TaskRecord) => t.status === 'in_progress' && t.phase === 'queued'
+export const inReview = (t: TaskRecord) => t.status === 'needs_me' && t.attention === 'review'
 export const editable = (t: TaskRecord) =>
-  !t.archived && !t.schedule && ['todo', 'tracking', 'failed', 'cancelled'].includes(t.status)
+  !t.archived &&
+  !t.schedule &&
+  (t.status === 'todo' ||
+    t.status === 'cancelled' ||
+    (t.status === 'in_progress' && t.phase === 'tracking') ||
+    (t.status === 'needs_me' && t.attention === 'failed'))
 export function requireTask(rows: TaskRecord[], id?: number) {
   const task = rows.find((t) => t.id === id)
   if (!task) throw Error('任务不存在')
@@ -141,7 +177,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       throw Error('已有同名目标，请关联已有任务')
     const t = add(rows, next(), c.fields, author)
     validateGraph(rows)
-    t.status = 'tracking'
+    setProgress(t, 'tracking')
     t.linked = [c.session]
     log(t, 'track', '', author)
     t.history.at(-1)!.session = c.session
@@ -171,7 +207,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         requireState(!t.schedule && !['cancelled', 'done'].includes(t.status) && !!t.bot)
         if (t.linked?.includes(session)) return t
         t.linked = [...(t.linked ?? []), session]
-        if (['todo', 'failed'].includes(t.status)) t.status = 'tracking'
+        if (t.status === 'todo') setProgress(t, 'tracking')
+        else if (t.status === 'needs_me' && t.attention === 'failed') {
+          if (t.pending) setAttention(t, 'decision')
+          else setProgress(t, 'tracking')
+        }
       } else {
         if (!t.linked?.includes(session)) return t
         t.linked = t.linked.filter((id) => id !== session)
@@ -183,12 +223,13 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         !!t.linked?.includes(c.session) && pendingDecisions(t).some(d => d.session === c.session))
       t.discussion = t.pending
       delete t.pending
-      if (t.status === 'failed') t.status = 'tracking'
+      if (!(t.status === 'needs_me' && t.attention === 'approval')) setProgress(t, 'discussing')
       break
     }
     case 'answer': {
       requireState(c.version === t.version && !!t.pending && !!t.bot && !t.schedule &&
-        (t.status === 'tracking' || t.status === 'failed') && !blockers(rows, t).length)
+        !hasOpenRun(t) && t.status === 'needs_me' &&
+        (t.attention === 'decision' || t.attention === 'failed') && !blockers(rows, t).length)
       const question = t.history.findLast(h => h.action === 'question')
       const session = question?.session
       if (!session || !t.linked?.includes(session) || c.session || c.worker)
@@ -206,7 +247,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       if (!decision || decision.length > 8000) throw Error('请填写决定（最多 8000 字）')
       delete t.pending
       delete t.openDecisions
-      t.status = 'running'
+      setProgress(t, 'running')
       t.runs.push({ kind: 'work', start: Date.now(), bot: t.bot, session })
       log(t, 'answer', decision, 'user')
       t.history.at(-1)!.session = session
@@ -217,7 +258,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       if (!c.note?.trim() || !c.event || !c.session || !t.linked?.includes(c.session))
         throw Error('请关联目标并填写进度')
       const decision = c.event === 'resolved' || c.event === 'revised'
-      requireState(['tracking', 'waiting', 'running'].includes(t.status) || (decision && t.status === 'failed'))
+      requireState(
+        (t.status === 'in_progress' && t.phase !== 'queued') ||
+          (t.status === 'needs_me' && (t.attention === 'approval' || t.attention === 'decision')) ||
+          (decision && t.status === 'needs_me' && t.attention === 'failed')
+      )
       if (c.author && (t.pending || t.discussion) && ['stage','execution'].includes(c.event))
         throw Error('请先用 decision.resolve 同步决定，成功后再推进。讨论进展可用 progress 记录')
       if (c.event === 'stage') t.stage = c.note
@@ -228,6 +273,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
           id: 'D' + (start + index), revision: 1, event: t.history.length, index
         }))
         t.pending = c.note
+        setAttention(t, 'decision')
       }
       if (decision) {
         const open = pendingDecisions(t)
@@ -246,14 +292,24 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
           id === item.id ? {id, revision: revision + 1, event: t.history.length - 1, index: 0}
             : {id, revision, event, index})
         const remaining = pendingDecisions(t).map(d => d.question).join(' · ')
-        if (t.discussion && !revise) t.discussion = remaining || undefined
-        else {
+        if (remaining) {
+          if (t.discussion && !revise) {
+            t.discussion = remaining
+            if (!(t.status === 'needs_me' && t.attention === 'approval')) setProgress(t, 'discussing')
+          } else {
+            delete t.discussion
+            t.pending = remaining
+            setAttention(t, 'decision')
+          }
+        } else {
           delete t.discussion
-          t.pending = remaining || undefined
-        }
-        if (!remaining) {
+          delete t.pending
           delete t.openDecisions
-          if (t.status === 'failed') t.status = 'tracking'
+          if (hasOpenRun(t)) {
+            if (!(t.status === 'needs_me' && t.attention === 'approval')) setProgress(t, 'running')
+          } else {
+            setProgress(t, 'tracking')
+          }
         }
         return t
       }
@@ -271,7 +327,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     }
     case 'archive':
-      requireState(!active(t) && t.status !== 'queued' && !t.schedule)
+      requireState(!active(t) && !hasOpenRun(t) && !queued(t) && !t.schedule)
       t.archived = true
       break
     case 'restore':
@@ -283,8 +339,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       rows.splice(rows.indexOf(t), 1)
       break
     case 'cancel':
-      requireState(!active(t) && !['done', 'cancelled'].includes(t.status))
-      t.status = 'cancelled'
+      requireState(!active(t) && !hasOpenRun(t) && !['done', 'cancelled'].includes(t.status))
+      setClosed(t, 'cancelled')
       delete t.schedule
       break
     case 'unschedule':
@@ -296,30 +352,30 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         editable(t) && !!c.at && !!t.bot && !t.parent && !rows.some((x) => x.parent === t.id)
       )
       t.schedule = { at: c.at!, minutes: c.minutes }
-      t.status = 'todo'
+      setTodo(t)
       break
     case 'plan':
       requireState(!rows.some((x) => x.parent === t.id) && editable(t) && !!t.bot && !t.schedule)
-      t.status = 'queued'
+      setProgress(t, 'queued')
       break
     case 'workflow':
     case 'start':
       requireState(editable(t) && !!t.bot && !t.schedule)
-      t.status = 'queued'
+      setProgress(t, 'queued')
       break
     case 'submit':
       requireState(!t.pending && !t.discussion)
-      if (active(t)) {
+      if (active(t) || hasOpenRun(t)) {
         const run = t.runs.at(-1)
         requireState(!!c.author && run?.kind === 'work' && run.session === c.session)
         run!.end = Date.now()
       } else requireState(editable(t))
       requireState(!!c.note?.trim() && !blockers(rows, t).length && !t.schedule)
-      t.status = 'review'
+      setAttention(t, 'review')
       break
     case 'acceptMerge':
     case 'accept':
-      requireState(t.status === 'review' && !blockers(rows, t).length)
+      requireState(inReview(t) && !blockers(rows, t).length)
       if (!t.delivery) throw Error('缺少交付材料，请补充后再验收')
       if (c.action === 'acceptMerge') {
         if (
@@ -332,11 +388,12 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       } else if (t.delivery.historical) {
         if (c.commit !== t.delivery.commit || c.version !== t.version) throw Error('请核对历史提交')
       } else if (t.delivery.commit) throw Error('请明确确认验收并合入当前提交')
-      t.status = 'done'
+      setClosed(t, 'done')
       break
     case 'reject':
-      requireState(t.status === 'review' && !!c.note?.trim())
-      t.status = t.linked?.length ? 'tracking' : 'todo'
+      requireState(inReview(t) && !!c.note?.trim())
+      if (t.linked?.length) setProgress(t, 'tracking')
+      else setTodo(t)
       break
     case 'comment':
       requireState(!!c.note?.trim())
@@ -372,7 +429,17 @@ export function notificationState(task: TaskRecord | undefined, parent: string) 
     h.session === parent && ['link', 'unlink', 'track'].includes(h.action)) : ''
   return {
     binding,
-    retired: !!task && (task.archived || ['review', 'done', 'cancelled'].includes(task.status)),
-    paused: !!(task?.pending || task?.discussion)
+    retired: !!task && (
+      task.archived ||
+      task.status === 'done' ||
+      task.status === 'cancelled' ||
+      inReview(task)
+    ),
+    paused: !!(
+      task?.pending ||
+      task?.discussion ||
+      (task?.status === 'needs_me' && task.attention === 'decision') ||
+      (task?.status === 'in_progress' && task.phase === 'discussing')
+    )
   }
 }

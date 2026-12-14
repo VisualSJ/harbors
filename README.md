@@ -32,7 +32,7 @@ Harbors 通过**后台无头守护进程 + 任务中心 + 持久 Bot + 双轨多
 | **复杂需求拆解** | 人工分段复制上下文给不同窗口 | 一键「仅拆分（Plan）」由 Bot 生成最多 20 条子任务与 DAG 依赖，审阅后一键启动任务组 |
 | **长期上下文** | 每次新会话重复贴项目约定和偏好 | 持久 **Bot** 维护 `SOUL.md` / `MEMORY.md` / `memory/*.md`，自动同步至各 Agent 规则文件 |
 | **多 Agent 协作** | 在 Claude / Codex / Antigravity 间手动切换 | Bot 通过 `harbor` CLI 按需拉起不同项目 Worker 与 Git Worktree 隔离，完工自动休眠释放内存 |
-| **质量与审批闭环** | 输出散落终端滚动条，难复盘也难返工 | 集中「需处理」队列统一处理审批、补输入、看实时 Diff；**禁止 Bot 自验收**，打回自动带入反馈 |
+| **质量与审批闭环** | 输出散落终端滚动条，难复盘也难返工 | 集中「待我处理（`needs_me`）」收件箱统一处理审批、决策、验收看 Diff 与失败重试；**禁止 Bot 自验收**，打回自动带入反馈 |
 | **断线与移动跟进** | 关终端即中断，离开电脑无法操作 | 无头守护进程持久化会话与终端快照；本机批准后支持**局域网手机浏览器**安全审批与接管 |
 
 ---
@@ -48,11 +48,11 @@ flowchart LR
     D --> E
     E --> F["持久 Bot 结合长期记忆自主编排多 Agent 与 Worktree"]
     F --> G{"需要人工介入?"}
-    G -->|"审批 / 补输入 (waiting)"| H["桌面或局域网手机处理后继续"]
+    G -->|"审批 / 决策 (needs_me)"| H["桌面或局域网手机处理后继续"]
     H --> F
-    G -->|"提交交付 (review)"| I["用户查 Diff 与执行记录"]
+    G -->|"提交交付 (needs_me/review)"| I["用户查 Diff 与交付材料"]
     I -->|"验收通过 (accept)"| J["标记 done · 自动放行下游 · 空闲会话自动休眠"]
-    I -->|"带反馈打回 (reject)"| K["退回 todo · 下次运行自动注入反馈"]
+    I -->|"带反馈打回 (reject)"| K["退回 todo/tracking · 下次运行自动注入反馈"]
     K --> E
 ```
 
@@ -60,7 +60,7 @@ flowchart LR
 
 从侧栏打开「任务中心」，或使用 `harbor task` 命令管理全部研发任务（详见 [任务使用指南](./docs/guides/tasks.md)）：
 
-- **双视图与聚焦队列**：列表视图与四泳道看板（**待启动 / 需处理 / 执行中 / 已结束**）共享数据；「需处理」集中汇总等待输入、待验收和失败任务，支持按项目、负责人、状态、标签与编号快速检索，并展示父任务的子任务完成进度。
+- **统一 5 状态与「待我处理」收件箱**：任务收敛为 **待开始（`todo`） / 待我处理（`needs_me`: `approval`·`decision`·`review`·`failed`） / 进行中（`in_progress`: `queued`·`running`·`tracking`·`discussing`） / 已结束（`done`·`cancelled`）** 四泳道看板与共享列表视图；「待我处理」收件箱带角标计数，详情页顶部置顶对应操作卡片，支持按项目、负责人、状态、原因与关键词快速检索，并展示父任务的子任务完成进度。
 - **先拆分再执行（Plan → Workflow）**：对复杂任务可先点「仅拆分」，Bot 仅规划不改代码，产出最多 20 条包含描述、验收标准与步骤依赖的子任务。系统执行无环 DAG 拓扑校验（父任务默认依赖所有子任务完成）；调整负责人或前置依赖后点击「启动任务组」，前置与子任务全部验收通过后，下游任务自动接收上游结果摘要并开始执行。
 - **有序并发与资源回收**：后台守护进程每 1.5 秒轮询调度，按优先级（`P0`–`P3`，默认 `P2`）与任务编号派发。**同一 Bot 同时只处理 1 个任务，全局最多 3 个不同 Bot 并行工作**；任务结束后，空闲会话自动休眠（`hibernate`）释放后台进程内存，同时完整保留对话记录。
 - **防自验收与反馈闭环**：服务端强制拒绝携带 Bot 身份的 `accept` 请求，确保验收只能由用户完成；点击「打回修改」需填写原因，再次启动时自动将最近 10 条评论/打回意见与上次执行摘要注入上下文。也支持不分配 Bot 的手动任务，填好交付说明后 `submit` 提交验收。
@@ -72,23 +72,17 @@ flowchart LR
 ```mermaid
 stateDiagram-v2
     [*] --> todo: create / import
-    todo --> queued: start / plan / workflow / schedule 到点
-    queued --> running: 调度器派发给空闲 Bot
-    running --> waiting: 等待人工审批或补充输入
-    waiting --> running: 用户审批或回复后继续
-    running --> todo: plan 拆分完成生成子任务
-    running --> review: work 执行完成交付结果
-    todo --> review: 手动任务 submit 提交验收
-    running --> failed: 执行异常或守护进程重启
-    waiting --> failed: 守护进程重启结果未知
-    failed --> queued: 核对后重新启动
-    review --> done: 用户 accept 验收通过（禁止 Bot 自验收）
-    review --> todo: 用户 reject 带反馈打回
+    todo --> in_progress: start / plan / workflow / schedule (queued -> running)
+    in_progress --> needs_me: approval / decision / review (submit) / failed
+    needs_me --> in_progress: 审批通过 / answer / discuss / 重试 / reject(已关联)
+    in_progress --> todo: plan 拆分完成生成子任务
+    todo --> needs_me: 手动任务 submit 提交验收 (review)
+    needs_me --> done: 用户 accept / acceptMerge 验收通过（禁止 Bot 自验收）
+    needs_me --> todo: 用户 reject 打回（未关联会话）
     todo --> cancelled: cancel
-    queued --> cancelled: cancel
-    review --> cancelled: cancel
-    failed --> cancelled: cancel
-    cancelled --> queued: 重新启动
+    in_progress --> cancelled: cancel（非活跃运行）
+    needs_me --> cancelled: cancel（非审批运行）
+    cancelled --> in_progress: 重新启动 (queued)
     done --> [*]
 ```
 
@@ -213,7 +207,7 @@ harbor task accept 1
 
 ```bash
 # 1. 任务管理（task）
-harbor task list [--all] [--bot <id>] [--project <id>] [--status <todo|queued|running|waiting|review|done|failed|cancelled>]
+harbor task list [--all] [--bot <id>] [--project <id>] [--status <todo|in_progress|needs_me|done|cancelled>] [--attention <approval|decision|review|failed>]
 harbor task get <id>
 harbor task create --title <text> [--description <text>] [--acceptance <text>] \
   [--bot <id>] [--project <id>] [--priority 0..3] [--tags a,b] \

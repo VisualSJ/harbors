@@ -45,7 +45,12 @@ function setup() {
   return {send,session,emit,start,finish,get queue(){return queue},
     async tick(){queue.tick();await Promise.resolve();await Promise.resolve()},
     restart(){queue.close();queue=open()},
-    link(status:TaskRecord['status']){task={id:1,history:[],status} as unknown as TaskRecord}}
+    link(
+      status: TaskRecord['status'],
+      extra: Pick<TaskRecord, 'phase' | 'attention'> = {}
+    ) {
+      task = { id: 1, history: [], status, ...extra } as unknown as TaskRecord
+    }}
 }
 
 it('defers while busy or waiting for approval and resumes the dormant owner once across restart', async()=>{
@@ -103,13 +108,13 @@ it('drops notifications on task changes, review or explicit interruption of the 
   const f=setup()
   f.start()
   f.finish()
-  f.link('tracking')
+  f.link('in_progress', { phase: 'tracking' })
   await f.tick()
   f.start()
   f.finish()
-  f.link('review')
+  f.link('needs_me', { attention: 'review' })
   await f.tick()
-  f.link('tracking')
+  f.link('in_progress', { phase: 'tracking' })
   f.start()
   f.finish()
   f.finish('rd','interrupted')

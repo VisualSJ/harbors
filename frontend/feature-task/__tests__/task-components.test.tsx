@@ -1,0 +1,277 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import type { BotRecord, TaskDelivery, TaskRecord, WorkspaceInfo } from '@harbor/contracts'
+import { TaskBoard } from '../internal/TaskBoard.js'
+import { TaskDetail } from '../internal/TaskDetail.js'
+import TaskReview from '../internal/TaskReview.js'
+
+const BOTS: readonly BotRecord[] = [
+  {
+    botId: 'bot_rd',
+    name: 'RD Bot',
+    purpose: 'Engineering',
+    agentKind: 'codex',
+    homePath: '/tmp/bot_rd',
+    mainSessionId: 'sess_main',
+    createdAtMs: 1,
+    updatedAtMs: 1
+  }
+]
+
+const PROJECTS: readonly WorkspaceInfo[] = [
+  {
+    workspaceId: 'ws_1',
+    name: 'harbors',
+    path: '/tmp/harbors',
+    repoPath: '/tmp/harbors',
+    branch: 'main',
+    isMainWorktree: true,
+    createdAtMs: 1
+  }
+]
+
+const makeTask = (id: number, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
+  id,
+  version: 2,
+  status: 'todo',
+  title: `Task #${id}`,
+  description: 'Implement task center v2',
+  acceptance: 'All tests pass\nZero hardcoded colors',
+  project: 'ws_1',
+  bot: 'bot_rd',
+  priority: 1,
+  tags: ['ui'],
+  parent: null,
+  depends: [],
+  due: null,
+  source: '',
+  archived: false,
+  created: 1700000000000,
+  author: 'user',
+  runs: [],
+  history: [{ time: 1700000000000, action: 'create', note: '', author: 'user' }],
+  ...overrides
+})
+
+describe('TaskBoard 4-lane layout and attention/phase badges', () => {
+  it('renders 4 lanes with unmistakable attention badges and subtle phase badges', () => {
+    const visible: TaskRecord[] = [
+      makeTask(1, { status: 'todo' }),
+      makeTask(2, { status: 'needs_me', attention: 'approval' }),
+      makeTask(3, { status: 'needs_me', attention: 'decision', pending: 'Choose color token' }),
+      makeTask(4, { status: 'needs_me', attention: 'review', delivery: { summary: 'Ready' } }),
+      makeTask(5, {
+        status: 'needs_me',
+        attention: 'failed',
+        runs: [{ kind: 'work', bot: 'bot_rd', start: 1, end: 2, error: 'Build failed' }]
+      }),
+      makeTask(6, { status: 'in_progress', phase: 'queued' }),
+      makeTask(7, { status: 'in_progress', phase: 'running' }),
+      makeTask(8, { status: 'in_progress', phase: 'tracking' }),
+      makeTask(9, { status: 'in_progress', phase: 'discussing', discussion: 'Talking' }),
+      makeTask(10, { status: 'done' })
+    ]
+
+    const html = renderToStaticMarkup(
+      <TaskBoard
+        visible={visible}
+        board={true}
+        filter=""
+        progress={new Map()}
+        bots={BOTS}
+        projects={PROJECTS}
+        onSelect={vi.fn()}
+      />
+    )
+
+    expect(html).toContain('data-lane="todo"')
+    expect(html).toContain('data-lane="needs_me"')
+    expect(html).toContain('data-lane="in_progress"')
+    expect(html).toContain('data-lane="closed"')
+
+    for (const attention of ['approval', 'decision', 'review', 'failed']) {
+      expect(html).toContain(`data-attention="${attention}"`)
+    }
+    for (const phase of ['queued', 'running', 'tracking', 'discussing']) {
+      expect(html).toContain(`data-phase="${phase}"`)
+    }
+    expect(html).toContain('Choose color token')
+    expect(html).toContain('Build failed')
+  })
+})
+
+describe('TaskDetail pinned top Needs Me action banners', () => {
+  function renderDetail(task: TaskRecord) {
+    return renderToStaticMarkup(
+      <TaskDetail
+        task={task}
+        rows={[task]}
+        progress={new Map()}
+        bots={BOTS}
+        projects={PROJECTS}
+        sessions={[]}
+        active={true}
+        busy={false}
+        error=""
+        note=""
+        onNoteChange={vi.fn()}
+        onViewTask={vi.fn()}
+        onEditTask={vi.fn()}
+        onOpenSchedule={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCommand={vi.fn()}
+      />
+    )
+  }
+
+  it('renders inline TaskDecisionPanel banner for attention=decision', () => {
+    const task = makeTask(11, {
+      status: 'needs_me',
+      attention: 'decision',
+      pending: 'Choose navigation layout',
+      linked: ['sess_1'],
+      openDecisions: [{ id: 'D1', revision: 1, event: 1, index: 0 }],
+      history: [
+        { time: 1, action: 'create', note: '', author: 'user' },
+        {
+          time: 2,
+          action: 'question',
+          note: 'Choose navigation layout',
+          author: 'bot_rd',
+          session: 'sess_1',
+          choices: [{ question: 'Nav style?', options: ['Tabs', 'Sidebar'], reason: 'Faster scan' }]
+        }
+      ]
+    })
+    const html = renderDetail(task)
+    expect(html).toContain('task-needs-banner')
+    expect(html).toContain('data-attention="decision"')
+    expect(html).toContain('task-decision')
+    expect(html).toContain('Nav style?')
+    expect(html).toContain('Tabs')
+    expect(html).toContain('Sidebar')
+  })
+
+  it('renders inline review banner for attention=review', () => {
+    const task = makeTask(12, {
+      status: 'needs_me',
+      attention: 'review',
+      deliveryVersion: 2,
+      delivery: {
+        summary: 'Implemented unified inbox',
+        reviewGuide: ['Verify 4-lane board'],
+        limitations: ['Desktop tested']
+      }
+    })
+    const html = renderDetail(task)
+    expect(html).toContain('task-needs-banner')
+    expect(html).toContain('data-attention="review"')
+    expect(html).toContain('task-needs-banner__review')
+    // Bottom comment bar must not duplicate the "Request changes" button owned by TaskReview
+    const commentBar = html.slice(html.indexOf('class="task-comment"'))
+    expect(commentBar).not.toMatch(/打回修改|Request changes/)
+  })
+
+  it('renders one-click approval banner for attention=approval', () => {
+    const task = makeTask(13, {
+      status: 'needs_me',
+      attention: 'approval',
+      runs: [{ kind: 'work', bot: 'bot_rd', start: 1, session: 'sess_wait' }]
+    })
+    const html = renderDetail(task)
+    expect(html).toContain('task-needs-banner')
+    expect(html).toContain('data-attention="approval"')
+    expect(html).toMatch(/前往对话处理审批|Open conversation to approve/)
+  })
+
+  it('renders error and retry/chat/edit actions for attention=failed', () => {
+    const task = makeTask(14, {
+      status: 'needs_me',
+      attention: 'failed',
+      runs: [
+        {
+          kind: 'work',
+          bot: 'bot_rd',
+          start: 1,
+          end: 2,
+          session: 'sess_fail',
+          error: 'Executor exited unexpectedly'
+        }
+      ]
+    })
+    const html = renderDetail(task)
+    expect(html).toContain('task-needs-banner')
+    expect(html).toContain('data-attention="failed"')
+    expect(html).toContain('Executor exited unexpectedly')
+    expect(html).toMatch(/重试|Retry/)
+    expect(html).toMatch(/查看对话|Open conversation/)
+    expect(html).toMatch(/编辑任务|Edit/)
+  })
+
+  it('renders failed decision resume error exactly once (no duplicate alert)', () => {
+    const errText = '续跑发送失败，请核对原会话后重试。Error: offline'
+    const task = makeTask(15, {
+      status: 'needs_me',
+      attention: 'failed',
+      pending: 'Where to deploy?',
+      linked: ['sess_ask'],
+      runs: [
+        {
+          kind: 'work',
+          bot: 'bot_rd',
+          start: 1,
+          end: 2,
+          session: 'sess_ask',
+          error: errText
+        }
+      ],
+      history: [
+        { time: 1, action: 'create', note: '', author: 'user' },
+        { time: 2, action: 'question', note: 'Where to deploy?', author: 'bot_rd', session: 'sess_ask' }
+      ]
+    })
+    const html = renderDetail(task)
+    expect(html).toContain('task-decision')
+    const bannerStart = html.indexOf('class="task-needs-banner"')
+    const bannerEnd = html.indexOf('</section>', html.indexOf('class="task-decision"'))
+    const bannerHtml = html.slice(bannerStart, bannerEnd)
+    expect(bannerHtml.split(errText).length - 1).toBe(1)
+  })
+})
+
+describe('TaskReview unified TaskDelivery rendering', () => {
+  it('renders summary, reviewGuide, limitations, commit, criteria and accept/reject controls', () => {
+    const delivery: TaskDelivery = {
+      summary: 'Completed v2 task center redesign',
+      reviewGuide: ['Switch between list and board views', 'Inspect all 4 Needs Me banners'],
+      limitations: ['Mobile portrait polish deferred'],
+      commit: 'a'.repeat(40),
+      criteria: 'Zero hardcoded colors\nAll tests green'
+    }
+    const task = makeTask(20, {
+      status: 'needs_me',
+      attention: 'review',
+      delivery,
+      deliveryVersion: 3
+    })
+
+    const html = renderToStaticMarkup(
+      <TaskReview
+        task={task}
+        busy={false}
+        active={true}
+        approve={vi.fn()}
+        reject={vi.fn()}
+        initialDelivery={delivery}
+      />
+    )
+
+    expect(html).toContain('Completed v2 task center redesign')
+    expect(html).toContain('Switch between list and board views')
+    expect(html).toContain('Mobile portrait polish deferred')
+    expect(html).toContain('aaaaaaaaaaaa')
+    expect(html).toContain('Zero hardcoded colors')
+    expect(html).toMatch(/验收通过并合入|Accept and merge/)
+    expect(html).toMatch(/打回修改|Request changes/)
+  })
+})

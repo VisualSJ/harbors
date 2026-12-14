@@ -1,11 +1,102 @@
-import type { TaskRecord, TaskStatus } from '@harbor/contracts'
+import type { TaskAttention, TaskPhase, TaskRecord, TaskStatus } from '@harbor/contracts'
 
 export const lanes = {
-  pending: ['todo', 'queued'],
-  active: ['tracking', 'running'],
-  attention: ['waiting', 'review', 'failed'],
+  todo: ['todo'],
+  needs_me: ['needs_me'],
+  in_progress: ['in_progress'],
   closed: ['done', 'cancelled']
 } satisfies Record<string, TaskStatus[]>
+
+export function hasOpenRun(t: Pick<TaskRecord, 'runs'>): boolean {
+  const last = t.runs.at(-1)
+  return !!last && last.end === undefined
+}
+
+export function isActiveRun(t: Pick<TaskRecord, 'status' | 'phase' | 'attention'>): boolean {
+  return (
+    (t.status === 'in_progress' && t.phase === 'running') ||
+    (t.status === 'needs_me' && t.attention === 'approval')
+  )
+}
+
+export function canEditTask(t: TaskRecord): boolean {
+  return (
+    !t.archived &&
+    !t.schedule &&
+    !t.pending &&
+    !t.discussion &&
+    (t.status === 'todo' ||
+      t.status === 'cancelled' ||
+      (t.status === 'in_progress' && t.phase === 'tracking') ||
+      (t.status === 'needs_me' && t.attention === 'failed'))
+  )
+}
+
+export function attentionLabel(attention: TaskAttention, locale: 'zh' | 'en'): string {
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  switch (attention) {
+    case 'approval':
+      return l('待审批', 'Needs approval')
+    case 'decision':
+      return l('待决策', 'Needs decision')
+    case 'review':
+      return l('待验收', 'Needs review')
+    case 'failed':
+      return l('执行失败', 'Failed')
+  }
+}
+
+export function phaseLabel(phase: TaskPhase, locale: 'zh' | 'en'): string {
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  switch (phase) {
+    case 'queued':
+      return l('排队中', 'Queued')
+    case 'running':
+      return l('执行中', 'Running')
+    case 'tracking':
+      return l('跟进中', 'Tracking')
+    case 'discussing':
+      return l('讨论中', 'Discussing')
+  }
+}
+
+export function statusLabel(
+  t: Pick<TaskRecord, 'status' | 'phase' | 'attention'>,
+  locale: 'zh' | 'en'
+): string {
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  if (t.status === 'needs_me') {
+    return t.attention ? attentionLabel(t.attention, locale) : l('待我处理', 'Needs me')
+  }
+  if (t.status === 'in_progress') {
+    return t.phase ? phaseLabel(t.phase, locale) : l('进行中', 'In progress')
+  }
+  switch (t.status) {
+    case 'todo':
+      return l('待开始', 'To do')
+    case 'done':
+      return l('已完成', 'Done')
+    case 'cancelled':
+      return l('已取消', 'Cancelled')
+  }
+}
+
+export function formatTaskDate(value: number): string {
+  const d = new Date(value)
+  return d.toLocaleString(undefined, {
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  })
+}
+
+export function formatLocalDatetime(value?: number | null): string {
+  if (!value) return ''
+  return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
 
 export function taskView(
   rows: TaskRecord[],
@@ -31,26 +122,41 @@ export function taskView(
     )
   })
   const active = matches.filter((t) => !t.archived)
-  const attention = active.filter((t) => t.pending || lanes.attention.some((s) => s === t.status))
-  const advancing = active.filter((t) => !t.pending && lanes.active.some((s) => s === t.status))
+  const needsMe = active.filter((t) => t.status === 'needs_me')
+  const inProgress = active.filter((t) => t.status === 'in_progress')
+  const todo = active.filter((t) => t.status === 'todo')
   const completed = active.filter((t) => t.status === 'done')
-  const scheduled = active.filter((t) => t.schedule)
+  const scheduled = active.filter((t) => !!t.schedule)
   const archive = matches.filter((t) => t.archived)
-  const views = { all: active, attention, advancing, completed, scheduled, archive }
+  const views = {
+    needsMe,
+    all: active,
+    inProgress,
+    todo,
+    completed,
+    scheduled,
+    archive
+  }
   const visible = (
     filter === 'archive'
       ? archive
-      : filter === 'attention'
-        ? attention
-        : filter === 'advancing'
-          ? advancing
-          : filter === 'completed'
-            ? completed
-            : filter === 'scheduled'
-              ? scheduled
-              : filter
-                ? active.filter((t) => t.status === filter)
-                : active
+      : filter === 'needs_me'
+        ? needsMe
+        : filter === 'in_progress'
+          ? inProgress
+          : filter === 'todo'
+            ? todo
+            : filter === 'completed'
+              ? completed
+              : filter === 'scheduled'
+                ? scheduled
+                : filter.startsWith('attention:')
+                  ? needsMe.filter((t) => t.attention === filter.slice(10))
+                  : filter.startsWith('phase:')
+                    ? inProgress.filter((t) => t.phase === filter.slice(6))
+                    : filter
+                      ? active.filter((t) => t.status === filter)
+                      : active
   ).sort((a, b) => a.priority - b.priority || b.id - a.id)
   return { views, visible, progress }
 }

@@ -57,11 +57,8 @@ export function historicalDelivery(cwd: string, text: string): TaskDelivery | un
   return {
     historical: true,
     commit,
-    summary: '历史提交',
-    artifact: text,
-    evidence: [],
-    verification: '请对照会话报告和实际变更核实',
-    risks: '该提交已在 main 历史中',
+    summary: text.trim().slice(0, 8000) || '历史提交',
+    limitations: ['该提交已在 main 历史中，请对照会话报告和实际变更核实'],
     change: material(cwd, base, commit)
   }
 }

@@ -7,18 +7,21 @@ import { tasks as taskApi } from '../../state-tasks/index.js'
 import { TaskAssets, TaskPatch } from './TaskAssets.js'
 import { taskMarkdown } from './task-view.js'
 
-interface Props {
+export interface TaskReviewProps {
   task: TaskRecord
   busy: boolean
   active: boolean
   approve: (merge: boolean, commit?: string) => void
+  reject?: (note: string) => void
+  initialDelivery?: TaskDelivery | null
 }
 
-export default function TaskReview(props: Props) {
+export default function TaskReview(props: TaskReviewProps) {
   const { task } = props
   const { locale } = useI18n()
   const [prior, setPrior] = useState<number>()
   const versions = task.history.filter((h) => h.deliveryVersion)
+  const isReview = task.status === 'needs_me' && task.attention === 'review'
   return (
     <>
       {versions.some((h) => h.deliveryVersion !== task.deliveryVersion) && (
@@ -45,25 +48,41 @@ export default function TaskReview(props: Props) {
           )}
         </div>
       )}
-      {(prior || task.status === 'review' || task.status === 'done' || task.delivery) && (
+      {(prior || isReview || task.status === 'done' || task.delivery) && (
         <Review key={prior ?? 'current'} {...props} prior={prior} />
       )}
     </>
   )
 }
 
-function Review({ task, busy, active, approve, prior }: Props & { prior?: number }) {
+function Review({
+  task,
+  busy,
+  active,
+  approve,
+  reject,
+  prior,
+  initialDelivery
+}: TaskReviewProps & { prior?: number }) {
   const version = prior ?? task.deliveryVersion
   const source = { id: task.id, version }
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const [delivery, setDelivery] = useState<TaskDelivery | null>()
+  const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(
+    initialDelivery !== undefined ? initialDelivery : prior ? undefined : task.delivery
+  )
   const [confirm, setConfirm] = useState(false)
-  const [tab, setTab] = useState<'report' | 'preview' | 'diff'>('report')
+  const [rejectOpen, setRejectOpen] = useState(false)
+  const [feedback, setFeedback] = useState('')
+  const [tab, setTab] = useState<'preview' | 'diff'>(
+    delivery?.change?.preview ? 'preview' : 'diff'
+  )
   const [fallback, setFallback] = useState('')
   const sessionId = task.runs.at(-1)?.session
+  const isReview = task.status === 'needs_me' && task.attention === 'review'
+
   useEffect(() => {
-    if (!active) {
+    if (!active || initialDelivery !== undefined) {
       setConfirm(false)
       return
     }
@@ -74,14 +93,11 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
         version
       })
       if (!live) return
-      setDelivery(reply.ok ? reply.value : null)
-      if (
-        reply.ok &&
-        reply.value?.change &&
-        !reply.value.artifact &&
-        !reply.value.artifacts?.length
-      )
-        setTab(reply.value.change.preview ? 'preview' : 'diff')
+      const next = reply.ok ? reply.value : null
+      setDelivery(next)
+      if (next?.change) {
+        setTab(next.change.preview ? 'preview' : 'diff')
+      }
       if ((!reply.ok || !reply.value) && sessionId) {
         const summary = await taskApi.summary(sessionId)
         if (live && summary.ok) setFallback(summary.value.assistantReply)
@@ -91,17 +107,18 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
     return () => {
       live = false
     }
-  }, [active, task.id, sessionId, version])
+  }, [active, task.id, sessionId, version, initialDelivery])
+
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
   if (!delivery)
     return (
       <section className="task-review">
         <h3>{l('缺少可核实的交付材料', 'No verified delivery')}</h3>
-        {task.status === 'review' && (
+        {isReview && (
           <p>
             {l(
-              '请填写原因并打回修改，让负责人补交成果与逐项证据。',
-              'Request changes with a reason and ask for the deliverable and evidence.'
+              '请填写原因并打回修改，让负责人补交交付说明和验证材料。',
+              'Request changes with a reason and ask for a verified delivery.'
             )}
           </p>
         )}
@@ -114,16 +131,18 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
         )}
       </section>
     )
-  const { historical, commit, change, summary, artifact, verification, evidence, risks } = delivery
+
+  const { historical, commit, change, summary, artifacts, reviewGuide, limitations } = delivery
   const merge = !!commit && !historical
   const criteria = (delivery.criteria ?? task.acceptance)
     .split(/\r?\n/)
     .filter((line) => line.trim())
-  const label = merge
+  const acceptLabel = merge
     ? l('验收通过并合入', 'Accept and merge')
     : historical
       ? l('确认验收 · 不再合入', 'Accept without merging')
       : l('验收通过', 'Accept')
+
   return (
     <section className="task-review">
       <h3>
@@ -131,33 +150,32 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
           ? l('历史交付 · 已合入 main', 'Historical delivery · already on main')
           : l('交付成果', 'Delivery')}
       </h3>
-      {historical ? (
+      {historical && (
         <p className="task-question">
           {l(
             '该提交已在 main 上。以下为会话报告与本地提交的改动，验收不会再次合入。',
             'Already on main. Approval records your review only.'
           )}
         </p>
-      ) : (
-        <p>{summary}</p>
       )}
-      {!!delivery.artifacts?.length && <TaskAssets items={delivery.artifacts} source={source} />}
-      {!!delivery.reviewGuide?.length && (
+      <p>{summary}</p>
+      {!!artifacts?.length && <TaskAssets items={artifacts} source={source} />}
+      {!!reviewGuide?.length && (
         <section>
           <h3>{l('建议这样验收', 'How to review')}</h3>
           <ol>
-            {delivery.reviewGuide.map((step, i) => (
+            {reviewGuide.map((step, i) => (
               <li key={i}>{step}</li>
             ))}
           </ol>
         </section>
       )}
-      {!!delivery.limitations?.length && (
+      {!!limitations?.length && (
         <section>
           <h3>{l('已知限制', 'Limitations')}</h3>
           <ul>
-            {delivery.limitations.map((step, i) => (
-              <li key={i}>{step}</li>
+            {limitations.map((item, i) => (
+              <li key={i}>{item}</li>
             ))}
           </ul>
         </section>
@@ -174,23 +192,24 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
       )}
       {change && (
         <div className="task-review-tabs">
-          {(['report', 'preview', 'diff'] as const).map((key) =>
-            (key === 'preview' && !change.preview) || (key === 'report' && !artifact) ? null : (
-              <Button
-                key={key}
-                size="sm"
-                variant={tab === key ? 'secondary' : 'ghost'}
-                aria-pressed={tab === key}
-                onClick={() => setTab(key)}
-              >
-                {key === 'report'
-                  ? l('交付报告', 'Report')
-                  : key === 'preview'
-                    ? change.file
-                    : 'Diff'}
-              </Button>
-            )
+          {change.preview && (
+            <Button
+              size="sm"
+              variant={tab === 'preview' ? 'secondary' : 'ghost'}
+              aria-pressed={tab === 'preview'}
+              onClick={() => setTab('preview')}
+            >
+              {change.file}
+            </Button>
           )}
+          <Button
+            size="sm"
+            variant={tab === 'diff' ? 'secondary' : 'ghost'}
+            aria-pressed={tab === 'diff'}
+            onClick={() => setTab('diff')}
+          >
+            Diff
+          </Button>
         </div>
       )}
       {tab === 'diff' && change ? (
@@ -203,82 +222,110 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
             <pre>{change.preview}</pre>
           )}
         </div>
-      ) : (
-        artifact && (
-          <div className="task-document" key="report">
-            <MarkdownContent loadImages={false} content={artifact} />
-          </div>
-        )
-      )}
-      {!historical && (verification || risks) && (
-        <>
-          <h3>{l('验证结果 · 提交人自述', 'Verification · reported')}</h3>
-          <p>{verification}</p>
-          <h3>{l('风险与限制', 'Limitations')}</h3>
-          <p>{risks}</p>
-        </>
-      )}
-      {(criteria.length > 0 || evidence.length > 0) && (
+      ) : null}
+      {criteria.length > 0 && (
         <section>
-          <h3>
-            {evidence.length
-              ? l('验收标准与证据', 'Criteria and evidence')
-              : l('验收标准', 'Acceptance criteria')}
-          </h3>
-          {(criteria.length ? criteria : [l('交付依据', 'Evidence')]).map((line, i) => (
-            <div className="task-proof" key={i}>
-              <strong>
-                {i + 1}. {line.replace(/^\s*[-*•]\s+/, '')}
-              </strong>
-              {evidence[i] && <p>{evidence[i]}</p>}
-            </div>
-          ))}
+          <h3>{l('验收标准', 'Acceptance criteria')}</h3>
+          <ul>
+            {criteria.map((line, i) => (
+              <li key={i}>{line.replace(/^\s*[-*•]\s+/, '')}</li>
+            ))}
+          </ul>
         </section>
       )}
-      {!prior && task.status === 'review' && !task.archived && (
-        <>
+      {!prior && isReview && !task.archived && (
+        <div className="task-review-actions">
+          {reject && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => setRejectOpen((v) => !v)}
+            >
+              {l('打回修改', 'Request changes')}
+            </Button>
+          )}
           <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
-            {label}
+            {acceptLabel}
           </Button>
-          <Modal
-            open={active && confirm}
-            title={label}
-            size="sm"
-            onClose={() => setConfirm(false)}
-            footer={
-              <Button
-                variant="primary"
-                disabled={busy}
-                onClick={() => {
-                  setConfirm(false)
-                  approve(merge, commit)
-                }}
-              >
-                {label}
-              </Button>
-            }
-          >
-            <p>
-              #{task.id} · {task.title}
+        </div>
+      )}
+      {!prior && isReview && !task.archived && reject && rejectOpen && (
+        <div className="task-reject-box">
+          <textarea
+            rows={2}
+            aria-label={l('打回原因', 'Feedback for changes')}
+            placeholder={l('填写需要修改的原因和建议…', 'Describe what needs to be changed…')}
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+          />
+          <div className="task-bar">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setRejectOpen(false)
+                setFeedback('')
+              }}
+            >
+              {l('取消', 'Cancel')}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={busy || !feedback.trim()}
+              onClick={() => {
+                const reason = feedback.trim()
+                setRejectOpen(false)
+                setFeedback('')
+                reject(reason)
+              }}
+            >
+              {l('确认打回', 'Send feedback')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {!prior && isReview && !task.archived && (
+        <Modal
+          open={active && confirm}
+          title={acceptLabel}
+          size="sm"
+          onClose={() => setConfirm(false)}
+          footer={
+            <Button
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                setConfirm(false)
+                approve(merge, commit)
+              }}
+            >
+              {acceptLabel}
+            </Button>
+          }
+        >
+          <p>
+            #{task.id} · {task.title}
+          </p>
+          {commit && (
+            <p style={{ overflowWrap: 'anywhere' }}>
+              <code>{commit}</code>
             </p>
-            {commit && (
-              <p style={{ overflowWrap: 'anywhere' }}>
-                <code>{commit}</code>
-              </p>
-            )}
-            <p>
-              {merge
-                ? l(
-                    '确认后将此提交快进合入本地 main。不会推送或删除分支。',
-                    'Fast-forward local main to this commit. No push or branch deletion.'
-                  )
-                : l(
-                    '确认后将任务标记为已完成，不执行 Git 操作。',
-                    'Mark the task complete without running Git.'
-                  )}
-            </p>
-          </Modal>
-        </>
+          )}
+          <p>
+            {merge
+              ? l(
+                  '确认后将此提交快进合入本地 main。不会推送或删除分支。',
+                  'Fast-forward local main to this commit. No push or branch deletion.'
+                )
+              : l(
+                  '确认后将任务标记为已完成，不执行 Git 操作。',
+                  'Mark the task complete without running Git.'
+                )}
+          </p>
+        </Modal>
       )}
     </section>
   )

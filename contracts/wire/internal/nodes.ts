@@ -38,6 +38,8 @@ export const NodeSnapshot = z.object({
       id: z.number().int().positive(),
       title: z.string(),
       status: id,
+      phase: z.string().optional(),
+      attention: z.string().optional(),
       version: z.number(),
       archived: z.boolean(),
       bot: z.string(),

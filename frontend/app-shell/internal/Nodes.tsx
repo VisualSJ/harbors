@@ -324,7 +324,15 @@ function Resources({ nodeId, access, revision }: { nodeId: string; access: NodeG
             {data.tasks.map((t) => (
               <details key={t.id}>
                 <summary>
-                  #{t.id} {t.title} · {t.archived ? '已归档' : t.status} {t.stage}
+                  #{t.id} {t.title} ·{' '}
+                  {t.archived
+                    ? '已归档'
+                    : t.attention
+                      ? `${t.status}(${t.attention})`
+                      : t.phase
+                        ? `${t.status}(${t.phase})`
+                        : t.status}{' '}
+                  {t.stage}
                 </summary>
                 <p>
                   {t.description || '暂无描述'} · {data.bots.find((b) => b.botId === t.bot)?.name || '未分配'}

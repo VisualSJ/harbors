@@ -42,7 +42,8 @@ it('executes through a Bot conversation and preserves evidence before approval',
           const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
           if (!list.ok) throw Error(list.error.message)
           expect(list.value[0]).toMatchObject({
-            status: 'tracking',
+            status: 'in_progress',
+            phase: 'tracking',
             runs: [{ bot: bot.value.botId }]
           })
         },
@@ -63,7 +64,7 @@ it('executes through a Bot conversation and preserves evidence before approval',
       })
       expect(submitted).toMatchObject({
         ok: true,
-        value: { status: 'review', delivery: { summary: 'delivered' } }
+        value: { status: 'needs_me', attention: 'review', delivery: { summary: 'delivered' } }
       })
     } finally {
       await rpc.close()
@@ -100,7 +101,9 @@ it('manages tasks through real CLI, daemon and persistent storage', async () => 
     await task('submit', String(created.id), '--note', 'test report')
     await daemon.shutdown()
     daemon = await start()
-    expect((await task('list', '--status', 'review'))[0].id).toBe(created.id)
+    expect((await task('list', '--status', 'needs_me', '--attention', 'review'))[0].id).toBe(
+      created.id
+    )
     expect((await task('accept', String(created.id))).status).toBe('done')
   } finally {
     await daemon.shutdown()
@@ -170,7 +173,8 @@ it('persists selected research across real Bot conversations and ignores unrelat
         id,
         description: 'RAG findings',
         runs: [],
-        status: 'tracking'
+        status: 'in_progress',
+        phase: 'tracking'
       })
       expect(result.value.task?.history.map((h) => h.note)).toEqual(['', '', 'hybrid', ''])
     } finally {

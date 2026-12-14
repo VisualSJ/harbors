@@ -3,6 +3,7 @@ import { pendingDecisions, type TaskRecord } from '@harbor/contracts'
 import { Button, Modal, TaskIcon, useI18n } from '../../design-system/index.js'
 import { tasks as taskApi, useTaskContext } from '../../state-tasks/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
+import { statusLabel } from './task-view.js'
 
 export interface Props {
   session: string
@@ -121,11 +122,10 @@ export function ConversationGoal({ session, bot, show }: Props) {
               #{task.id} {task.title}
             </strong>
             <span>
-              {task.status === 'review'
-                ? l('待验收', 'Review')
-                : task.pending
-                  ? l('待确认', 'Needs input')
-                  : task.discussion ? l('讨论中', 'Discussing') : task.stage}{' '}
+              {task.status === 'needs_me' ||
+              (task.status === 'in_progress' && task.phase === 'discussing')
+                ? statusLabel(task, locale)
+                : task.stage}{' '}
               {progress !== task.stage && progress}
             </span>
           </button>

@@ -6,13 +6,45 @@ import {
   pendingDecisions,
   createHarborError,
   RPC_METHOD,
+  TaskAttentionSchema,
   TaskPackageSchema,
   TaskCommandSchema,
+  TaskStatusSchema,
   type TaskContext,
   type TaskRecord
 } from '@harbor/contracts'
 import { connectRpcClient } from '../../rpc-client/index.js'
 import type { ParsedArgv } from './argv-parser.js'
+
+export function formatTaskStatus(t: Pick<TaskRecord, 'status' | 'phase' | 'attention'>): string {
+  const sub =
+    t.status === 'needs_me' ? t.attention : t.status === 'in_progress' ? t.phase : undefined
+  return sub ? `${t.status}(${sub})` : t.status
+}
+
+export function filterTaskList(
+  rows: readonly TaskRecord[],
+  options: {
+    all?: boolean
+    bot?: string
+    project?: string
+    status?: string
+    attention?: string
+  }
+): TaskRecord[] {
+  return rows.filter(
+    (t) =>
+      (!t.archived || Boolean(options.all)) &&
+      (!options.bot || options.bot === t.bot) &&
+      (!options.project || options.project === t.project) &&
+      (!options.status || options.status === t.status) &&
+      (!options.attention || (t.status === 'needs_me' && options.attention === t.attention))
+  )
+}
+
+export function formatTaskListLine(t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'phase' | 'attention' | 'title'>): string {
+  return '#' + t.id + '  P' + t.priority + '  ' + formatTaskStatus(t) + '  ' + t.title
+}
 
 export async function runTask(
   input: Pick<ParsedArgv, 'subcommand' | 'flags' | 'positionals' | 'harborHome'>
@@ -60,6 +92,14 @@ export async function runTask(
   const session = author ? process.env.HARBOR_BOT_SESSION_ID : flag('session')
   if (context && !session) return invalid('Provide --session or run in a Bot conversation')
   const read = sub === 'list' || sub === 'get' || sub === 'decision.list'
+  if (sub === 'list') {
+    const statusFilter = flag('status')
+    if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
+      return invalid('Invalid --status. Expected todo|in_progress|needs_me|done|cancelled')
+    const attentionFilter = flag('attention')
+    if (attentionFilter !== undefined && !TaskAttentionSchema.safeParse(attentionFilter).success)
+      return invalid('Invalid --attention. Expected approval|decision|review|failed')
+  }
   const event = new Map([['decision.create', 'question'], ['decision.revise', 'revised'],
     ['decision.resolve', 'resolved']]).get(sub)
   let note = flag('note')
@@ -147,19 +187,17 @@ export async function runTask(
         const task = result.value.find((t) => t.id === Number(arg))
         return task ? { exitCode: 0, data: task } : invalid('Task not found')
       }
-      const data = result.value.filter(
-        (t) =>
-          (!t.archived || input.flags.all) &&
-          (!flag('bot') || flag('bot') === t.bot) &&
-          (!flag('project') || flag('project') === t.project) &&
-          (!flag('status') || flag('status') === t.status)
-      )
+      const data = filterTaskList(result.value, {
+        all: Boolean(input.flags.all),
+        bot: flag('bot'),
+        project: flag('project'),
+        status: flag('status'),
+        attention: flag('attention')
+      })
       return {
         exitCode: 0,
         data,
-        text: data
-          .map((t) => '#' + t.id + '  P' + t.priority + '  ' + t.status + '  ' + t.title)
-          .join('\n')
+        text: data.map(formatTaskListLine).join('\n')
       }
     }
     const res = await client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, parsed.data!)

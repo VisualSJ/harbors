@@ -1,0 +1,191 @@
+import type { RefObject } from 'react'
+import type { BotRecord, TaskRecord, TaskStatus, WorkspaceInfo } from '@harbor/contracts'
+import {
+  BotIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  ClockIcon,
+  LayersIcon,
+  TaskListIcon,
+  useI18n
+} from '../../design-system/index.js'
+import { formatTaskDate, lanes, statusLabel } from './task-view.js'
+
+export function TaskStatusBadge({ task }: { task: Pick<TaskRecord, 'status' | 'phase' | 'attention'> }) {
+  const { locale } = useI18n()
+  const label = statusLabel(task, locale)
+  if (task.status === 'needs_me') {
+    return (
+      <span
+        className="task-status task-status--attention"
+        data-status="needs_me"
+        data-attention={task.attention ?? 'review'}
+      >
+        {label}
+      </span>
+    )
+  }
+  if (task.status === 'in_progress') {
+    return (
+      <span
+        className="task-status task-status--phase"
+        data-status="in_progress"
+        data-phase={task.phase ?? 'tracking'}
+      >
+        {label}
+      </span>
+    )
+  }
+  return (
+    <span className="task-status" data-status={task.status}>
+      {label}
+    </span>
+  )
+}
+
+export interface TaskBoardProps {
+  visible: TaskRecord[]
+  board: boolean
+  filter: string
+  progress: Map<number, { done: number; total: number }>
+  bots: readonly BotRecord[]
+  projects: readonly WorkspaceInfo[]
+  boardRoot?: RefObject<HTMLDivElement | null>
+  onSelect: (id: number) => void
+}
+
+export function TaskBoard({
+  visible,
+  board,
+  filter,
+  progress,
+  bots,
+  projects,
+  boardRoot,
+  onSelect
+}: TaskBoardProps) {
+  const { locale } = useI18n()
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  const person = (t: TaskRecord) =>
+    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('未分配', 'Unassigned')
+
+  const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
+    ? [
+        ['todo', l('待开始', 'To do'), lanes.todo, ClockIcon],
+        ['needs_me', l('待我处理', 'Needs me'), lanes.needs_me, CircleAlertIcon],
+        ['in_progress', l('进行中', 'In progress'), lanes.in_progress, LayersIcon],
+        ['closed', l('已结束', 'Closed'), lanes.closed, CheckIcon]
+      ]
+    : [
+        [
+          'list',
+          l('任务列表', 'Task list'),
+          ['todo', 'needs_me', 'in_progress', 'done', 'cancelled'],
+          TaskListIcon
+        ]
+      ]
+
+  function cardHint(t: TaskRecord): { text: string; tone?: 'attention' | 'error' } | undefined {
+    if (t.status === 'needs_me' && t.attention === 'decision' && t.pending) {
+      return { text: t.pending, tone: 'attention' }
+    }
+    if (t.status === 'needs_me' && t.attention === 'failed') {
+      const err = t.runs.at(-1)?.error
+      if (err) return { text: err, tone: 'error' }
+    }
+    if (t.status === 'needs_me' && t.attention === 'review' && t.delivery?.summary) {
+      return { text: t.delivery.summary }
+    }
+    if (t.status === 'in_progress' && t.phase === 'discussing' && t.discussion) {
+      return { text: t.discussion }
+    }
+    if (t.stage) return { text: t.stage }
+    return undefined
+  }
+
+  return (
+    <div ref={boardRoot} className="task-board" data-list={!board}>
+      {groups.map(([laneKey, name, states, LaneIcon]) => {
+        const items = visible.filter((t) => states.includes(t.status))
+        if (!items.length && filter) return null
+        return (
+          <section key={laneKey} data-lane={laneKey} data-empty={!items.length}>
+            <h3>
+              <span>
+                <LaneIcon size={18} strokeWidth={2.4} aria-hidden />
+              </span>
+              {name} <b>{items.length}</b>
+            </h3>
+            {!items.length && <div className="task-blank">{l('暂无任务', 'No tasks')}</div>}
+            {items.map((t) => {
+              const count = progress.get(t.id)
+              const hint = cardHint(t)
+              return (
+                <button
+                  type="button"
+                  className="task-card"
+                  data-task-id={t.id}
+                  data-attention={t.status === 'needs_me' ? t.attention : undefined}
+                  key={t.id}
+                  onClick={() => onSelect(t.id)}
+                >
+                  <span className="task-number">#{t.id}</span>
+                  <span className="task-copy">
+                    <b title={t.title}>{t.title}</b>
+                    <small className="task-meta">
+                      <span>
+                        {[
+                          'P' + t.priority,
+                          projects.find((p) => p.workspaceId === t.project)?.name,
+                          ...t.tags,
+                          t.schedule &&
+                            (t.schedule.minutes ? '↻' : l('定时', 'Scheduled')) +
+                              ' ' +
+                              formatTaskDate(t.schedule.at),
+                          t.due && l('截止', 'Due') + ' ' + formatTaskDate(t.due)
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      {hint && (
+                        <span
+                          title={hint.text}
+                          className={
+                            hint.tone === 'error'
+                              ? 'task-error-hint'
+                              : hint.tone === 'attention'
+                                ? 'task-question'
+                                : ''
+                          }
+                        >
+                          {hint.text}
+                        </span>
+                      )}
+                    </small>
+                    {count && (
+                      <span className="task-progress">
+                        {l('子任务', 'Subtasks')} {count.done}/{count.total}
+                        <progress
+                          aria-label={l('已完成子任务', 'Completed subtasks')}
+                          value={count.done}
+                          max={count.total}
+                        />
+                      </span>
+                    )}
+                  </span>
+                  <span className="task-owner">
+                    <BotIcon size={14} />
+                    {person(t)}
+                  </span>
+                  <TaskStatusBadge task={t} />
+                  <ChevronRightIcon size={15} aria-hidden />
+                </button>
+              )
+            })}
+          </section>
+        )
+      })}
+    </div>
+  )
+}

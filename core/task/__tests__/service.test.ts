@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, it, expect, afterEach } from 'vitest'
+import type { TaskRecord } from '@harbor/contracts'
 import { createTaskService, type TaskExecutor } from '../index.js'
 
 const cleanups: (() => void)[] = []
@@ -11,12 +13,23 @@ afterEach(() => {
 function report(summary: string, commit?: string) {
   return JSON.stringify({
     summary,
-    artifact: 'report',
-    evidence: ['checked'],
-    verification: 'tested',
-    risks: 'none',
-    commit
+    reviewGuide: ['checked'],
+    limitations: ['none'],
+    ...(commit ? { commit } : {})
   })
+}
+function assertInvariants(t: TaskRecord) {
+  if (t.status === 'in_progress') {
+    expect(['queued', 'running', 'tracking', 'discussing']).toContain(t.phase)
+    expect(t.attention).toBeUndefined()
+  } else if (t.status === 'needs_me') {
+    expect(['approval', 'decision', 'review', 'failed']).toContain(t.attention)
+    expect(t.phase).toBeUndefined()
+  } else {
+    expect(['todo', 'done', 'cancelled']).toContain(t.status)
+    expect(t.phase).toBeUndefined()
+    expect(t.attention).toBeUndefined()
+  }
 }
 function setup(extra: Partial<TaskExecutor> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hb-task-'))
@@ -81,7 +94,12 @@ describe('Task ownership and workflows', () => {
       await f.tick()
       f.outcomes.set('a1', { status: 'finished', text })
       await f.tick()
-      expect(f.db.list()[0]?.status).toBe(text.includes('executor error') ? 'failed' : 'tracking')
+      if (text.includes('executor error')) {
+        expect(f.db.list()[0]).toMatchObject({ status: 'needs_me', attention: 'failed' })
+      } else {
+        expect(f.db.list()[0]).toMatchObject({ status: 'in_progress', phase: 'tracking' })
+      }
+      assertInvariants(f.db.list()[0]!)
       expect(() => f.db.command({ action: 'accept', id })).toThrow()
       await f.tick()
       expect(f.messages).toHaveLength(1)
@@ -119,7 +137,7 @@ describe('Task ownership and workflows', () => {
     expect(() => f.db.command({ ...current, commit: '3'.repeat(40) })).toThrow()
     expect(() => f.db.command({ action: 'accept', id })).toThrow()
     expect(() => f.db.command(current)).toThrow('dirty')
-    expect(f.db.list()[0]?.status).toBe('review')
+    expect(f.db.list()[0]).toMatchObject({ status: 'needs_me', attention: 'review' })
     expect(merges).toBe(0)
     dirty = false
     expect(f.db.command(current).status).toBe('done')
@@ -136,9 +154,12 @@ describe('Task ownership and workflows', () => {
     await f.tick()
     const submit = { action: 'submit', id, author: 'a', session: 'a1' } as const
     expect(() => f.db.command({ ...submit, note: 'all done' })).toThrow()
-    expect(f.db.command({ ...submit, note: report('ready') }).status).toBe('review')
+    expect(f.db.command({ ...submit, note: report('ready') })).toMatchObject({
+      status: 'needs_me',
+      attention: 'review'
+    })
     f.restart()
-    expect(f.db.material(id)?.artifact).toBe('report')
+    expect(f.db.material(id)).toMatchObject({ summary: 'ready', reviewGuide: ['checked'] })
     f.db.command({ action: 'reject', id, note: 'more detail' })
     expect(f.db.material(id)).toBeUndefined()
     expect(f.messages).toHaveLength(1)
@@ -163,8 +184,11 @@ describe('Task ownership and workflows', () => {
       { type: 'markdown', title: 'bad', ref: 'artifact://' + '1'.repeat(64) }
     ])
       expect(() => submit({ summary: 'test', artifacts: [artifact] })).toThrow()
-    expect(f.db.list()[0]?.status).toBe('running')
-    expect(submit({ summary: 'Completed' }).status).toBe('review')
+    expect(f.db.list()[0]).toMatchObject({ status: 'in_progress', phase: 'running' })
+    expect(submit({ summary: 'Completed' })).toMatchObject({
+      status: 'needs_me',
+      attention: 'review'
+    })
     expect(() => submit({ summary: 'duplicate' })).toThrow()
     expect(f.db.material(id)?.summary).toBe('Completed')
   })
@@ -185,7 +209,7 @@ describe('Task ownership and workflows', () => {
     expect(f.messages).toHaveLength(2)
     f.outcomes.set('a2', { status: 'waiting' })
     await f.tick()
-    expect(f.db.list()[1]?.status).toBe('waiting')
+    expect(f.db.list()[1]).toMatchObject({ status: 'needs_me', attention: 'approval' })
     f.db.command({
       action: 'submit',
       id: 2,
@@ -228,7 +252,7 @@ describe('Task ownership and workflows', () => {
     f.outcomes.set('a1', { status: 'finished', text: '[{"title":"broken","after":[1]}]' })
     await f.tick()
     expect(f.db.list()).toHaveLength(2)
-    expect(f.db.list()[0]?.status).toBe('failed')
+    expect(f.db.list()[0]).toMatchObject({ status: 'needs_me', attention: 'failed' })
   })
   it('coalesces missed intervals, limits concurrency and never replays interrupted runs', async () => {
     const f = setup()
@@ -244,7 +268,9 @@ describe('Task ownership and workflows', () => {
     await f.tick()
     expect(f.messages).toHaveLength(3)
     f.restart()
-    expect(f.db.list().filter((t) => t.status === 'failed')).toHaveLength(3)
+    expect(
+      f.db.list().filter((t) => t.status === 'needs_me' && t.attention === 'failed')
+    ).toHaveLength(3)
     await f.tick()
     expect(f.messages).toHaveLength(5)
   })
@@ -306,7 +332,8 @@ describe('conversation goals', () => {
     expect(goal).toMatchObject({
       description: fields.description,
       stage: '设计',
-      status: 'tracking'
+      status: 'in_progress',
+      phase: 'tracking'
     })
     expect(goal.pending).toBeUndefined()
     expect(goal.history.flatMap((h) => h.worker ?? [])).toEqual(['index', 'web'])
@@ -379,7 +406,7 @@ describe('Decision continuation', () => {
     expect(() => f.db.command({ ...decide, version: v })).toThrow()
     await f.tick()
     await f.tick()
-    expect(f.db.list()[0]?.status).toBe('running')
+    expect(f.db.list()[0]).toMatchObject({ status: 'in_progress', phase: 'running' })
     expect(turns).toHaveLength(1)
     expect(turns[0]?.[0]).toBe('first')
     expect(turns[0]?.[1]).toContain('Layout → List')
@@ -389,7 +416,11 @@ describe('Decision continuation', () => {
     f.restart()
     await f.tick()
     expect(turns).toHaveLength(1)
-    expect(f.db.list()[0]).toMatchObject({ status: 'tracking', runs: [{ session: 'first', result: 'continued' }] })
+    expect(f.db.list()[0]).toMatchObject({
+      status: 'in_progress',
+      phase: 'tracking',
+      runs: [{ session: 'first', result: 'continued' }]
+    })
     expect(f.db.list()[0]?.pending).toBeUndefined()
   })
 
@@ -402,7 +433,11 @@ describe('Decision continuation', () => {
     f.db.command(answer)
     await f.tick()
     await f.tick()
-    expect(f.db.list()[0]).toMatchObject({ status: 'failed', pending: 'Where?' })
+    expect(f.db.list()[0]).toMatchObject({
+      status: 'needs_me',
+      attention: 'failed',
+      pending: 'Where?'
+    })
     fail = false
     f.db.command({ ...answer, version: f.db.list()[0]!.version })
     expect(f.db.list()[0]?.pending).toBeUndefined()
@@ -573,9 +608,389 @@ it('does not run crash recovery or replay an assignment during a live task hando
   f.replace()
   await f.tick()
   expect(f.messages).toHaveLength(1)
-  expect(f.db.list()[0]).toMatchObject({ id, status: 'running', runs: [{ session: 'a1' }] })
+  expect(f.db.list()[0]).toMatchObject({
+    id,
+    status: 'in_progress',
+    phase: 'running',
+    runs: [{ session: 'a1' }]
+  })
   f.outcomes.set('a1', { status: 'finished', text: 'done' })
   await f.tick()
-  expect(f.db.list()[0]?.status).toBe('tracking')
+  expect(f.db.list()[0]).toMatchObject({ status: 'in_progress', phase: 'tracking' })
   expect(f.messages).toHaveLength(1)
+})
+
+describe('v2 5-status state machine invariants and SQLite migration', () => {
+  it('enforces strict 5-status + phase/attention invariants across all lifecycle transitions', async () => {
+    const turn = { seq: 1, prompt: '就用方案 A', message: '', finished: false }
+    const f = setup({ latestTurn: () => turn })
+    const { id } = f.db.command({ action: 'create', fields: { title: 'State machine', bot: 'a' } })
+    const get = () => f.db.list().find((t) => t.id === id)!
+
+    // todo
+    expect(get()).toMatchObject({ status: 'todo' })
+    assertInvariants(get())
+
+    // queued -> running -> approval -> running
+    f.db.command({ action: 'start', id })
+    expect(get()).toMatchObject({ status: 'in_progress', phase: 'queued' })
+    assertInvariants(get())
+    await f.tick()
+    expect(get()).toMatchObject({ status: 'in_progress', phase: 'running' })
+    assertInvariants(get())
+    f.outcomes.set('a1', { status: 'waiting' })
+    await f.tick()
+    expect(get()).toMatchObject({ status: 'needs_me', attention: 'approval' })
+    assertInvariants(get())
+    f.outcomes.set('a1', { status: 'running' })
+    await f.tick()
+    expect(get()).toMatchObject({ status: 'in_progress', phase: 'running' })
+    assertInvariants(get())
+
+    // finish work turn without submit -> tracking
+    f.outcomes.set('a1', { status: 'finished', text: 'working' })
+    await f.tick()
+    expect(get()).toMatchObject({ status: 'in_progress', phase: 'tracking' })
+    assertInvariants(get())
+
+    // question -> needs_me(decision) -> discuss -> in_progress(discussing) -> revised -> needs_me(decision)
+    const q = f.db.command({
+      action: 'update',
+      event: 'question',
+      id,
+      author: 'a',
+      session: 'a1',
+      note: '选择哪套方案？'
+    })
+    expect(q).toMatchObject({ status: 'needs_me', attention: 'decision', pending: '选择哪套方案？' })
+    assertInvariants(q)
+
+    const disc = f.db.command({ action: 'discuss', id, version: q.version, session: 'a1' })
+    expect(disc).toMatchObject({
+      status: 'in_progress',
+      phase: 'discussing',
+      discussion: '选择哪套方案？'
+    })
+    assertInvariants(disc)
+
+    const rev = f.db.command({
+      action: 'update',
+      event: 'revised',
+      id,
+      author: 'a',
+      session: 'a1',
+      decision: 'D1',
+      revision: 1,
+      note: '方案 A 还是方案 B？'
+    })
+    expect(rev).toMatchObject({ status: 'needs_me', attention: 'decision' })
+    assertInvariants(rev)
+
+    // resolve all decisions -> in_progress(tracking)
+    Object.assign(turn, f.db.prepareTurn('a1', 'a', turn.prompt))
+    const resolved = f.db.command({
+      action: 'update',
+      event: 'resolved',
+      id,
+      author: 'a',
+      session: 'a1',
+      decision: 'D1',
+      revision: 2,
+      message: turn.message,
+      quote: '就用方案 A',
+      note: '方案 A'
+    })
+    expect(resolved).toMatchObject({ status: 'in_progress', phase: 'tracking' })
+    assertInvariants(resolved)
+
+    // manual plain-text submit -> unified TaskDelivery { summary } & needs_me(review)
+    const manualId = f.make('Manual task', '')
+    const submitted = f.db.command({ action: 'submit', id: manualId, note: '已完成手动核查' })
+    expect(submitted).toMatchObject({ status: 'needs_me', attention: 'review' })
+    assertInvariants(submitted)
+    const delivery = f.db.material(manualId) as unknown as Record<string, unknown>
+    expect(delivery.summary).toBe('已完成手动核查')
+    expect(delivery.artifact).toBeUndefined()
+    expect(delivery.evidence).toBeUndefined()
+    expect(delivery.verification).toBeUndefined()
+    expect(delivery.risks).toBeUndefined()
+
+    // reject -> todo (unlinked) / accept -> done / cancel -> cancelled
+    const rejected = f.db.command({ action: 'reject', id: manualId, note: '补充截图' })
+    expect(rejected).toMatchObject({ status: 'todo' })
+    assertInvariants(rejected)
+    f.db.command({ action: 'submit', id: manualId, note: '已补截图' })
+    const done = f.db.command({ action: 'accept', id: manualId })
+    expect(done).toMatchObject({ status: 'done' })
+    assertInvariants(done)
+
+    const cancelId = f.make('Cancelable')
+    const cancelled = f.db.command({ action: 'cancel', id: cancelId })
+    expect(cancelled).toMatchObject({ status: 'cancelled' })
+    assertInvariants(cancelled)
+  })
+
+  it('idempotently migrates legacy SQLite statuses and legacy TaskReport deliveries on startup', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hb-migrate-'))
+    const dbPath = join(dir, 'tasks.db')
+    const baseFields = {
+      description: '',
+      acceptance: '',
+      project: '',
+      bot: 'a',
+      priority: 2,
+      tags: [],
+      parent: null,
+      depends: [],
+      due: null,
+      source: '',
+      archived: false,
+      created: 1,
+      author: 'user',
+      version: 1,
+      runs: [] as unknown[],
+      history: [{ time: 1, action: 'create', note: '', author: 'user' }] as unknown[]
+    }
+    const rawDb = new DatabaseSync(dbPath)
+    rawDb.exec('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+    rawDb.exec(
+      'CREATE TABLE task_deliveries(task INTEGER, version INTEGER, data TEXT NOT NULL, PRIMARY KEY(task,version))'
+    )
+    const insertTask = rawDb.prepare('INSERT INTO tasks(id, data) VALUES(?, ?)')
+    const insertDelivery = rawDb.prepare('INSERT INTO task_deliveries(task, version, data) VALUES(?, ?, ?)')
+
+    insertTask.run(1, JSON.stringify({ ...baseFields, id: 1, title: 'queued', status: 'queued' }))
+    insertTask.run(2, JSON.stringify({ ...baseFields, id: 2, title: 'running', status: 'running' }))
+    insertTask.run(3, JSON.stringify({ ...baseFields, id: 3, title: 'tracking', status: 'tracking' }))
+    insertTask.run(
+      4,
+      JSON.stringify({
+        ...baseFields,
+        id: 4,
+        title: 'tracking+pending',
+        status: 'tracking',
+        pending: 'Use SQLite?'
+      })
+    )
+    insertTask.run(
+      5,
+      JSON.stringify({
+        ...baseFields,
+        id: 5,
+        title: 'tracking+discussion',
+        status: 'tracking',
+        discussion: 'Discussing layout'
+      })
+    )
+    insertTask.run(
+      6,
+      JSON.stringify({
+        ...baseFields,
+        id: 6,
+        title: 'pendingEvent+discussing',
+        status: 'tracking',
+        pendingEvent: 1,
+        discussing: true,
+        history: [
+          { time: 1, action: 'create', note: '', author: 'user' },
+          { time: 2, action: 'question', note: 'From event', author: 'a' }
+        ]
+      })
+    )
+    insertTask.run(7, JSON.stringify({ ...baseFields, id: 7, title: 'waiting', status: 'waiting' }))
+    insertTask.run(
+      8,
+      JSON.stringify({
+        ...baseFields,
+        id: 8,
+        title: 'review',
+        status: 'review',
+        deliveryVersion: 2
+      })
+    )
+    insertDelivery.run(
+      8,
+      2,
+      JSON.stringify({
+        summary: 'Legacy summary',
+        artifact: 'Legacy artifact report',
+        evidence: ['check 1'],
+        verification: 'pnpm test passed',
+        risks: 'Desktop only'
+      })
+    )
+    insertTask.run(9, JSON.stringify({ ...baseFields, id: 9, title: 'failed', status: 'failed' }))
+    insertTask.run(
+      10,
+      JSON.stringify({
+        ...baseFields,
+        id: 10,
+        title: 'embedded-legacy',
+        status: 'review',
+        delivery: {
+          summary: '手动提交',
+          artifact: 'Manual body',
+          evidence: [],
+          verification: '请人工核实',
+          risks: '未提供'
+        }
+      })
+    )
+    rawDb.close()
+
+    const executor: TaskExecutor = {
+      async start() {
+        return 's1'
+      },
+      async send() {},
+      project: (id) => id,
+      inspect: () => ({ status: 'running' }),
+      async release() {}
+    }
+
+    // Pass handoff so running/waiting rows are NOT crash-recovered during migration assertion
+    let current = createTaskService(dbPath, executor, {
+      sequence: 10,
+      suggestions: new Map(),
+      dismissed: new Map()
+    })
+    cleanups.push(() => {
+      current.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+
+    const byId = (id: number) => current.list().find((t) => t.id === id)!
+    for (const row of current.list()) assertInvariants(row)
+
+    expect(byId(1)).toMatchObject({ status: 'in_progress', phase: 'queued' })
+    expect(byId(2)).toMatchObject({ status: 'in_progress', phase: 'running' })
+    expect(byId(3)).toMatchObject({ status: 'in_progress', phase: 'tracking' })
+    expect(byId(4)).toMatchObject({ status: 'needs_me', attention: 'decision', pending: 'Use SQLite?' })
+    expect(byId(5)).toMatchObject({
+      status: 'in_progress',
+      phase: 'discussing',
+      discussion: 'Discussing layout'
+    })
+    expect(byId(6)).toMatchObject({
+      status: 'in_progress',
+      phase: 'discussing',
+      discussion: 'From event'
+    })
+    expect(byId(7)).toMatchObject({ status: 'needs_me', attention: 'approval' })
+    expect(byId(8)).toMatchObject({ status: 'needs_me', attention: 'review' })
+    expect(byId(9)).toMatchObject({ status: 'needs_me', attention: 'failed' })
+
+    const migratedDelivery = current.material(8) as unknown as Record<string, unknown>
+    expect(migratedDelivery.summary).toContain('Legacy summary')
+    expect(migratedDelivery.summary).toContain('Legacy artifact report')
+    expect(migratedDelivery.summary).toContain('pnpm test passed')
+    expect(migratedDelivery.limitations).toEqual(['Desktop only'])
+    expect(migratedDelivery.artifact).toBeUndefined()
+    expect(migratedDelivery.verification).toBeUndefined()
+    expect(migratedDelivery.risks).toBeUndefined()
+    expect(migratedDelivery.evidence).toBeUndefined()
+
+    const embeddedDelivery = current.material(10) as unknown as Record<string, unknown>
+    expect(embeddedDelivery.summary).toBe('Manual body')
+    expect(embeddedDelivery.limitations).toBeUndefined()
+    expect(embeddedDelivery.artifact).toBeUndefined()
+
+    // Persist on save & verify idempotency across restart
+    current.command({ action: 'comment', id: 3, note: 'persist migrated shape' })
+    const snapshot = structuredClone(current.list())
+    current.close()
+
+    current = createTaskService(dbPath, executor, {
+      sequence: 10,
+      suggestions: new Map(),
+      dismissed: new Map()
+    })
+    expect(current.list()).toEqual(snapshot)
+  })
+
+  it('keeps an open run in decision/discussing counted as busy and surfaces mid-run tool approvals', async () => {
+    const f = setup()
+    const first = f.make('First on bot a', 'a')
+    const second = f.make('Second on bot a', 'a')
+    f.db.command({ action: 'start', id: first })
+    f.db.command({ action: 'start', id: second })
+    await f.tick()
+
+    // First task is running on session a1; second stays queued
+    expect(f.db.list().find((t) => t.id === first)).toMatchObject({
+      status: 'in_progress',
+      phase: 'running'
+    })
+    expect(f.db.list().find((t) => t.id === second)).toMatchObject({
+      status: 'in_progress',
+      phase: 'queued'
+    })
+    expect(f.messages).toHaveLength(1)
+
+    // Mid-run, Bot asks a blocking question -> status transitions to needs_me/decision while run is still open
+    const asked = f.db.command({
+      action: 'update',
+      event: 'question',
+      id: first,
+      author: 'a',
+      session: 'a1',
+      note: 'Confirm API shape?'
+    })
+    expect(asked).toMatchObject({ status: 'needs_me', attention: 'decision' })
+    assertInvariants(asked)
+
+    // Scheduler tick MUST NOT dispatch second task to the same Bot while first run is still open
+    await f.tick()
+    expect(f.messages).toHaveLength(1)
+    expect(f.db.list().find((t) => t.id === second)).toMatchObject({
+      status: 'in_progress',
+      phase: 'queued'
+    })
+
+    // If the open run hits a tool approval while in needs_me/decision, surface needs_me/approval
+    f.outcomes.set('a1', { status: 'waiting' })
+    await f.tick()
+    const waiting = f.db.list().find((t) => t.id === first)!
+    expect(waiting).toMatchObject({ status: 'needs_me', attention: 'approval', pending: 'Confirm API shape?' })
+    assertInvariants(waiting)
+
+    // Invoking discuss during active approval moves pending -> discussion without clobbering approval
+    const discussed = f.db.command({
+      action: 'discuss',
+      id: first,
+      version: waiting.version,
+      session: 'a1'
+    })
+    expect(discussed).toMatchObject({
+      status: 'needs_me',
+      attention: 'approval',
+      discussion: 'Confirm API shape?'
+    })
+    assertInvariants(discussed)
+
+    // Once approval clears and session resumes running, restore in_progress/discussing (still blocking bot a)
+    f.outcomes.set('a1', { status: 'running' })
+    await f.tick()
+    const resumed = f.db.list().find((t) => t.id === first)!
+    expect(resumed).toMatchObject({
+      status: 'in_progress',
+      phase: 'discussing',
+      discussion: 'Confirm API shape?'
+    })
+    assertInvariants(resumed)
+    expect(f.messages).toHaveLength(1)
+
+    // Once the first run finishes, bot a becomes free and second queued task dispatches
+    f.outcomes.set('a1', { status: 'finished', text: 'paused for discussion' })
+    await f.tick()
+    expect(f.db.list().find((t) => t.id === first)).toMatchObject({
+      status: 'in_progress',
+      phase: 'discussing'
+    })
+    expect(f.db.list().find((t) => t.id === second)).toMatchObject({
+      status: 'in_progress',
+      phase: 'running'
+    })
+    expect(f.messages).toHaveLength(2)
+  })
 })

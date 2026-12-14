@@ -549,7 +549,7 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
       }
     })
     expect(send.error?.code).toBe('CONFLICT')
-    expect(tasks.list()[0]?.status).toBe('review')
+    expect(tasks.list()[0]).toMatchObject({ status: 'needs_me', attention: 'review' })
     expect((await sessionService.archiveSession(chat.sessionId)).ok).toBe(true)
     expect((await create()).error?.code).toBe('INVALID_ARGUMENT')
     expect(sessionService.listSessions('project')).toHaveLength(1)

@@ -1,0 +1,580 @@
+import { lazy, Suspense } from 'react'
+import type {
+  BotRecord,
+  SessionRecord,
+  TaskCommand,
+  TaskRecord,
+  WorkspaceInfo
+} from '@harbor/contracts'
+import {
+  ArrowUpIcon,
+  BotIcon,
+  Button,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  ClockIcon,
+  FolderIcon,
+  PlusIcon,
+  ShieldAlertIcon,
+  useI18n
+} from '../../design-system/index.js'
+import { TaskStatusBadge } from './TaskBoard.js'
+import { TaskDecisionPanel } from './TaskDecisionPanel.js'
+import type { TaskDraft } from './TaskFormModal.js'
+import { canEditTask, formatTaskDate, statusLabel } from './task-view.js'
+
+const TaskReview = lazy(() => import('./TaskReview.js'))
+
+export interface TaskDetailProps {
+  task: TaskRecord
+  rows: readonly TaskRecord[]
+  progress: Map<number, { done: number; total: number }>
+  bots: readonly BotRecord[]
+  projects: readonly WorkspaceInfo[]
+  sessions: readonly SessionRecord[]
+  active: boolean
+  busy: boolean
+  error: string
+  note: string
+  onNoteChange: (value: string) => void
+  onViewTask: (id: number) => void
+  onEditTask: (draft: TaskDraft) => void
+  onOpenSchedule: () => void
+  onOpenSession: (bot: string, id: string) => void
+  onCommand: (action: TaskCommand['action'], extra?: Partial<TaskCommand>) => void
+}
+
+export function TaskDetail({
+  task,
+  rows,
+  progress,
+  bots,
+  projects,
+  sessions,
+  active,
+  busy,
+  error,
+  note,
+  onNoteChange,
+  onViewTask,
+  onEditTask,
+  onOpenSchedule,
+  onOpenSession,
+  onCommand
+}: TaskDetailProps) {
+  const { locale } = useI18n()
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+
+  const person = (t: TaskRecord) =>
+    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('未分配', 'Unassigned')
+
+  const children = rows.filter((t) => t.parent === task.id)
+  const lastRun = task.runs.at(-1)
+  const chatSession = lastRun?.session ?? task.linked?.at(-1)
+  const chatBot = lastRun?.bot ?? task.bot
+  const canEdit = canEditTask(task)
+  const canSchedule =
+    canEdit &&
+    !(task.status === 'in_progress' && task.phase === 'tracking') &&
+    !!task.bot &&
+    !task.parent &&
+    !children.length
+
+  const isNeedsMe = task.status === 'needs_me' && !task.archived
+  const isReview = isNeedsMe && task.attention === 'review'
+  const isDecision = isNeedsMe && task.attention === 'decision'
+  const isApproval = isNeedsMe && task.attention === 'approval'
+  const isFailed = isNeedsMe && task.attention === 'failed'
+  const showDecisionPanel = (isDecision || isFailed) && !!task.pending
+
+  const hasPastOrDoneReview =
+    !isReview &&
+    (!!task.delivery ||
+      (task.status === 'done' && !!lastRun?.session) ||
+      task.history.some((h) => h.deliveryVersion))
+
+  const pendingQuestion = showDecisionPanel
+    ? task.history.findLast((h) => h.action === 'question')
+    : undefined
+  const questionNotes = new Set(
+    task.history.filter((h) => h.action === 'question').map((h) => h.note)
+  )
+
+  const childCount = progress.get(task.id)
+
+  const events: Record<string, string> = {
+    track: l('从讨论转为任务', 'tracked the conversation'),
+    link: l('关联了会话', 'linked a conversation'),
+    unlink: l('解除了关联', 'unlinked a conversation'),
+    stage: l('更新了阶段', 'changed stage'),
+    progress: l('更新了进展', 'reported progress'),
+    answer: l('确认了方案并请求继续', 'confirmed a decision and requested continuation'),
+    decision: l('记录了决策', 'recorded a decision'),
+    execution: l('记录了执行过程', 'recorded work'),
+    question: l('提出了待决事项', 'asked for a decision'),
+    discuss: l('取消了本次等待，回到会话讨论', 'dismissed the wait to discuss in chat'),
+    discussing: l('进入会话讨论', 'entered discussion'),
+    revised: l('调整了方案', 'revised a proposal'),
+    resolved: l('在原会话确认了方案', 'recorded a chat decision'),
+    deliverable: l('提交了交付物', 'provided a deliverable'),
+    create: l('创建了任务', 'created the task'),
+    edit: l('修改了任务', 'edited the task'),
+    start: l('启动了任务', 'started the task'),
+    plan: l('请求拆分任务', 'requested a plan'),
+    workflow: l('启动了任务组', 'started the workflow'),
+    comment: l('添加了评论', 'commented'),
+    acceptMerge: l('通过验收并合入 main', 'approved and merged into main'),
+    accept: l('通过了验收', 'approved the task'),
+    submit: l('提交了验收', 'submitted for review'),
+    reject: l('要求修改', 'requested changes'),
+    archive: l('归档了任务', 'archived the task'),
+    restore: l('恢复了任务', 'restored the task'),
+    cancel: l('取消了任务', 'cancelled the task'),
+    schedule: l('设置了定时', 'scheduled the task'),
+    unschedule: l('取消了定时', 'removed the schedule'),
+    session: l('开启了会话', 'opened a session'),
+    trigger: l('触发了定时任务', 'triggered a run'),
+    running: l('开始执行', 'started working'),
+    waiting: l('正在等待审批或输入', 'needs approval or input'),
+    approval: l('正在等待审批或输入', 'needs approval or input'),
+    tracking: l('回到跟进中', 'returned to tracking'),
+    review: l('提交了验收', 'submitted for review'),
+    failed: l('执行失败', 'failed'),
+    done: l('完成了任务', 'completed the task'),
+    queued: l('加入了队列', 'queued the task'),
+    todo: l('回到待开始', 'returned to to-do'),
+    cancelled: l('取消了执行', 'cancelled the run')
+  }
+
+  const actionButton = (
+    key: TaskCommand['action'],
+    label: string,
+    primary = false,
+    needsNote = false
+  ) => (
+    <Button
+      size="sm"
+      variant={primary ? 'primary' : 'secondary'}
+      disabled={busy || (needsNote && !note.trim())}
+      onClick={() => onCommand(key, needsNote ? { note } : {})}
+    >
+      {label}
+    </Button>
+  )
+
+  return (
+    <article key={task.id} className="task-detail">
+      <div className="task-heading">
+        <h2>{task.title}</h2>
+        {canEdit &&
+          !(task.status === 'in_progress' && task.phase === 'tracking') &&
+          !isFailed &&
+          !!task.bot &&
+          (children.length
+            ? actionButton('workflow', l('启动任务组', 'Start workflow'), true)
+            : actionButton('start', l('交给 Bot', 'Start'), true))}
+      </div>
+      <dl className="task-fields">
+        <dt>{l('状态', 'Status')}</dt>
+        <dd>
+          <TaskStatusBadge task={task} />
+          {task.archived && <small>{l('已归档', 'Archived')}</small>}
+        </dd>
+        {task.stage && (
+          <>
+            <dt>{l('阶段', 'Stage')}</dt>
+            <dd>{task.stage}</dd>
+          </>
+        )}
+        <dt>{l('优先级', 'Priority')}</dt>
+        <dd>P{task.priority}</dd>
+        <dt>{l('负责人', 'Owner')}</dt>
+        <dd>
+          <BotIcon size={14} />
+          {person(task)}
+        </dd>
+        <dt>{l('项目', 'Project')}</dt>
+        <dd>
+          <FolderIcon size={14} />
+          {projects.find((p) => p.workspaceId === task.project)?.name ?? l('无项目', 'None')}
+        </dd>
+        <dt>{l('截止时间', 'Due')}</dt>
+        <dd>{task.due ? formatTaskDate(task.due) : '—'}</dd>
+        {(task.schedule || canSchedule) && (
+          <>
+            <dt>{l('定时', 'Schedule')}</dt>
+            <dd>
+              {task.schedule ? (
+                <span>
+                  {formatTaskDate(task.schedule.at)}
+                  {task.schedule.minutes && (
+                    <small>
+                      {' '}
+                      · {l('每', 'Every ')}
+                      {task.schedule.minutes}
+                      {l(' 分钟', ' min')}
+                    </small>
+                  )}
+                </span>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={l('设置定时', 'Schedule')}
+                  onClick={onOpenSchedule}
+                >
+                  <ClockIcon size={14} />
+                  {l('未设置', 'Not set')}
+                  <ChevronDownIcon size={12} />
+                </Button>
+              )}
+            </dd>
+          </>
+        )}
+        {!!task.tags.length && (
+          <>
+            <dt>{l('标签', 'Tags')}</dt>
+            <dd>{task.tags.join(' · ')}</dd>
+          </>
+        )}
+      </dl>
+
+      <div className="task-writing">
+        {/* Pinned Top "Needs Me" Action Banner */}
+        {isNeedsMe && (
+          <section
+            className="task-needs-banner"
+            data-attention={task.attention}
+            aria-label={l('待我处理', 'Needs my action')}
+          >
+            {isDecision && (
+              <TaskDecisionPanel
+                key={
+                  task.id +
+                  '-' +
+                  JSON.stringify(
+                    task.openDecisions ?? (pendingQuestion ? task.history.indexOf(pendingQuestion) : 0)
+                  )
+                }
+                task={task}
+                owner={person(task)}
+                busy={busy}
+                error={error}
+                openSession={onOpenSession}
+                confirm={(decisionNote, selections) =>
+                  onCommand('answer', { note: decisionNote, selections })
+                }
+              />
+            )}
+
+            {isReview && (
+              <div className="task-needs-banner__review">
+                <div className="task-needs-banner__head">
+                  <strong>{l('交付已提交 · 待你验收', 'Delivery submitted · Ready for review')}</strong>
+                  {chatSession && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onOpenSession(chatBot, chatSession)}
+                    >
+                      {l('查看原对话', 'Open conversation')} <ChevronRightIcon size={13} />
+                    </Button>
+                  )}
+                </div>
+                {error && <p role="alert">{error}</p>}
+                <Suspense fallback={null}>
+                  <TaskReview
+                    key={task.id + '-' + task.version}
+                    task={task}
+                    active={active}
+                    busy={busy}
+                    approve={(merge, commit) =>
+                      onCommand(merge ? 'acceptMerge' : 'accept', { commit })
+                    }
+                    reject={(reason) => onCommand('reject', { note: reason })}
+                  />
+                </Suspense>
+              </div>
+            )}
+
+            {isApproval && (
+              <div className="task-needs-banner__card">
+                <div className="task-needs-banner__head">
+                  <ShieldAlertIcon size={16} aria-hidden />
+                  <strong>
+                    {l(
+                      'Bot 正在等待你的审批或补充输入',
+                      'Bot is waiting for your approval or input'
+                    )}
+                  </strong>
+                </div>
+                <p>
+                  {l(
+                    '当前执行会话需要工具权限审批或补充说明，请在对话中确认后继续执行。',
+                    'The active Bot session requires tool approval or input. Open the conversation to proceed.'
+                  )}
+                </p>
+                {chatSession && (
+                  <div className="task-bar">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => onOpenSession(chatBot, chatSession)}
+                    >
+                      {l('前往对话处理审批', 'Open conversation to approve')}
+                      <ChevronRightIcon size={14} />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isFailed && (
+              <div className="task-needs-banner__card">
+                <div className="task-needs-banner__head">
+                  <CircleAlertIcon size={16} aria-hidden />
+                  <strong>{l('任务执行失败', 'Task execution failed')}</strong>
+                </div>
+                {lastRun?.error && <p role="alert">{lastRun.error}</p>}
+                {!showDecisionPanel && (
+                  <div className="task-bar">
+                    {canEdit && task.bot && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => onCommand('start')}
+                      >
+                        {l('重试', 'Retry')}
+                      </Button>
+                    )}
+                    {chatSession && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onOpenSession(chatBot, chatSession)}
+                      >
+                        {l('查看对话', 'Open conversation')}
+                      </Button>
+                    )}
+                    {canEdit && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => onEditTask(task)}
+                      >
+                        {l('编辑任务', 'Edit')}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {showDecisionPanel && (
+                  <TaskDecisionPanel
+                    key={task.id + '-retry-' + task.version}
+                    task={task}
+                    owner={person(task)}
+                    busy={busy}
+                    error={error}
+                    openSession={onOpenSession}
+                    confirm={(decisionNote, selections) =>
+                      onCommand('answer', { note: decisionNote, selections })
+                    }
+                  />
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {error && !isDecision && !isReview && !showDecisionPanel && <div role="alert">{error}</div>}
+        {task.source && <small>{task.source}</small>}
+        {task.description && <p>{task.description}</p>}
+
+        {hasPastOrDoneReview && (
+          <Suspense fallback={null}>
+            <TaskReview
+              key={task.id + '-' + task.version}
+              task={task}
+              active={active}
+              busy={busy}
+              approve={(merge, commit) => onCommand(merge ? 'acceptMerge' : 'accept', { commit })}
+            />
+          </Suspense>
+        )}
+
+        {task.acceptance && !isReview && !task.delivery && (
+          <section>
+            <h3>{l('验收标准', 'Acceptance criteria')}</h3>
+            <ul>
+              {task.acceptance
+                .split(/\r?\n/)
+                .filter((line) => line.trim())
+                .map((line, i) => (
+                  <li key={i}>{line.replace(/^\s*[-*•]\s+/, '')}</li>
+                ))}
+            </ul>
+          </section>
+        )}
+
+        <div className="task-links">
+          {task.parent && (
+            <Button variant="ghost" size="sm" onClick={() => onViewTask(task.parent!)}>
+              {l('父任务', 'Parent')} #{task.parent}
+            </Button>
+          )}
+          {task.depends.map((id) => {
+            const dependency = rows.find((t) => t.id === id)
+            return (
+              <Button
+                variant="ghost"
+                size="sm"
+                key={id}
+                disabled={!dependency}
+                onClick={() => onViewTask(id)}
+              >
+                {l('依赖', 'Requires')} #{id} {dependency && statusLabel(dependency, locale)}
+              </Button>
+            )
+          })}
+          {childCount && (
+            <span className="task-progress">
+              {l('子任务', 'Subtasks')} {childCount.done}/{childCount.total}
+              <progress
+                aria-label={l('已完成子任务', 'Completed subtasks')}
+                value={childCount.done}
+                max={childCount.total}
+              />
+            </span>
+          )}
+          {children.map((t) => (
+            <Button variant="ghost" size="sm" key={t.id} onClick={() => onViewTask(t.id)}>
+              ↳ #{t.id} {t.title} · {statusLabel(t, locale)}
+            </Button>
+          ))}
+          {canEdit && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onEditTask({ parent: task.id, project: task.project, bot: task.bot })}
+            >
+              <PlusIcon size={14} />
+              {l('添加子任务', 'Add subtask')}
+            </Button>
+          )}
+        </div>
+
+        {!!task.runs.length && (
+          <details
+            open={
+              !isReview &&
+              !showDecisionPanel &&
+              !task.history.some((h) => h.action === 'answer')
+            }
+          >
+            <summary>
+              {l('执行记录', 'Run history')} · {task.runs.length}
+            </summary>
+            {task.runs
+              .slice()
+              .reverse()
+              .map((r, i) => (
+                <section key={r.start}>
+                  <div className="task-bar">
+                    <strong>
+                      {r.kind === 'plan' ? l('拆分', 'Plan') : l('执行', 'Run')}{' '}
+                      {task.runs.length - i}
+                    </strong>
+                    <small>
+                      {formatTaskDate(r.start)}{' '}
+                      {r.end && ' · ' + Math.round((r.end - r.start) / 1000) + ' s'}
+                    </small>
+                    {r.session && (
+                      <Button size="sm" onClick={() => onOpenSession(r.bot, r.session!)}>
+                        {l('查看对话', 'Open chat')}
+                      </Button>
+                    )}
+                  </div>
+                  {r.error && <p role="alert">{r.error}</p>}
+                  {r.result && <p>{r.result}</p>}
+                </section>
+              ))}
+          </details>
+        )}
+
+        {!!task.history.length && (
+          <section className="task-history">
+            <h3>{l('任务动态', 'Activity')}</h3>
+            {task.history
+              .map((h, index) => ({ h, index }))
+              .filter(
+                ({ h }) =>
+                  h !== pendingQuestion &&
+                  !(h.action === 'tracking' && h.note && questionNotes.has(h.note))
+              )
+              .reverse()
+              .map(({ h, index }) => (
+                <div className="task-event" key={index}>
+                  <div>
+                    <strong>
+                      {h.author === 'user'
+                        ? l('你', 'You')
+                        : h.author === 'system'
+                          ? l('系统', 'System')
+                          : (bots.find((b) => b.botId === h.author)?.name ?? h.author)}
+                    </strong>{' '}
+                    {events[h.action] ?? l('更新了任务', 'updated the task')}
+                  </div>
+                  {h.decisions && <small>{h.decisions.join(' · ')}</small>}
+                  <small>{formatTaskDate(h.time)}</small>
+                  {[h.session, h.worker].map((id) => {
+                    if (!id) return null
+                    const source = sessions.find((s) => s.sessionId === id)
+                    return (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        key={id}
+                        disabled={!source}
+                        title={id}
+                        onClick={() => onOpenSession(source?.botId || '', id)}
+                      >
+                        {id === h.worker ? 'Worker' : l('会话', 'Chat')} · {source?.title || id}
+                      </Button>
+                    )
+                  })}
+                  {h.note &&
+                    h.action !== 'session' &&
+                    !(h.action === 'submit' && task.delivery) && <p>{h.note}</p>}
+                </div>
+              ))}
+          </section>
+        )}
+
+        {!task.archived && (
+          <div className="task-comment">
+            <textarea
+              rows={1}
+              aria-label={l('备注', 'Note')}
+              placeholder={l('添加评论…', 'Add a comment…')}
+              value={note}
+              onChange={(e) => onNoteChange(e.target.value)}
+            />
+            {canEdit && actionButton('submit', l('提交验收', 'Submit for review'), false, true)}
+            <Button
+              size="sm"
+              variant={note.trim() ? 'primary' : 'ghost'}
+              disabled={busy || !note.trim()}
+              title={l('评论', 'Comment')}
+              aria-label={l('评论', 'Comment')}
+              onClick={() => onCommand('comment', { note })}
+            >
+              <ArrowUpIcon size={15} />
+            </Button>
+          </div>
+        )}
+      </div>
+    </article>
+  )
+}

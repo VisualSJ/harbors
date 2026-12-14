@@ -114,16 +114,28 @@ export const TaskPlanSchema = z
   )
   .min(1)
   .max(20)
-export type TaskStatus =
-  | 'tracking'
-  | 'todo'
-  | 'queued'
-  | 'running'
-  | 'waiting'
-  | 'review'
-  | 'done'
-  | 'failed'
-  | 'cancelled'
+export const TaskStatusSchema = z.enum([
+  'todo',
+  'in_progress',
+  'needs_me',
+  'done',
+  'cancelled'
+])
+export type TaskStatus = z.infer<typeof TaskStatusSchema>
+export const TaskPhaseSchema = z.enum([
+  'queued',
+  'running',
+  'tracking',
+  'discussing'
+])
+export type TaskPhase = z.infer<typeof TaskPhaseSchema>
+export const TaskAttentionSchema = z.enum([
+  'approval',
+  'decision',
+  'review',
+  'failed'
+])
+export type TaskAttention = z.infer<typeof TaskAttentionSchema>
 const requiredText = z.string().trim().min(1).max(8000)
 const resource = z.string().min(1).max(1024)
 const web = z
@@ -159,24 +171,12 @@ export const TaskPackageSchema = z
       .optional()
   })
   .strict()
-export const TaskReportSchema = z
-  .object({
-    summary: requiredText,
-    artifact: requiredText,
-    evidence: z.array(requiredText).min(1).max(100),
-    verification: requiredText,
-    risks: requiredText,
-    commit: z
-      .string()
-      .regex(/^[a-f0-9]{40}$/)
-      .optional()
-  })
-  .strict()
-export type TaskReport = z.infer<typeof TaskReportSchema>
-export interface TaskDelivery extends TaskReport {
+export interface TaskDelivery {
+  summary: string
   artifacts?: TaskArtifact[]
   reviewGuide?: string[]
   limitations?: string[]
+  commit?: string
   criteria?: string
   projectId?: string
   historical?: boolean
@@ -195,6 +195,8 @@ export interface TaskRecord extends TaskFields {
   id: number
   version: number
   status: TaskStatus
+  phase?: TaskPhase
+  attention?: TaskAttention
   archived: boolean
   created: number
   author: string

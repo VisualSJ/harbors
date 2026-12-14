@@ -1,14 +1,14 @@
 # 任务中心
 
-在侧栏打开「任务中心」，按项目、Bot、状态或关键词筛选。看板和列表共享数据。「等待我处理」汇总等待输入、待验收和失败的任务。
+在侧栏打开「任务中心」，按项目、Bot、状态或关键词筛选。看板和列表共享数据。任务统一收敛为 5 个主状态：**待开始（`todo`）**、**进行中（`in_progress`，附阶段 `phase`: `queued` 排队中 / `running` 执行中 / `tracking` 跟进中 / `discussing` 讨论中）**、**待我处理（`needs_me`，附原因 `attention`: `approval` 待审批 / `decision` 待决策 / `review` 待验收 / `failed` 执行失败）**、**已完成（`done`）** 与 **已取消（`cancelled`）**。顶部「待我处理」统一聚合所有需要人工介入的任务，打开详情页时顶部置顶对应操作卡片。
 
 ## 如何验收
 
-询问进度、Bot 自检和会话结束均不授予合入权限。打开任务详情，核对报告、每条验收标准的证据、验证结果和风险。Bot 的验证说明是自述。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，在评论框填写原因，点「打回修改」。验收时再次确认提交号，只快进本地 main，不推送、不清理分支。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
+询问进度、Bot 自检和会话结束均不授予合入权限。打开处于 `needs_me(review)` 状态的任务详情，在顶部「交付已提交 · 待你验收」卡片内核对交付摘要（`summary`）、验收步骤（`reviewGuide`）、已知限制（`limitations`）、附件预览和每条验收标准。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，可直接点「打回修改」填写原因。验收时再次确认提交号，只快进本地 main，不推送、不清理分支。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
 
 ### 由负责人选择验收材料
 
-Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入待验收。普通回复即使包含完整报告也只会回到跟踪中。执行异常显示失败。简单工作填写 summary 即可，复杂工作可附验收步骤、限制与多份材料。以下示例中的附件路径相对于 CLI 当前目录。
+Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入 `needs_me(review)` 待验收。普通回复即使包含完整报告也只会回到 `in_progress(tracking)` 跟进中。执行异常进入 `needs_me(failed)`。交付结构统一为 `TaskDelivery`：简单工作填写 `summary` 即可（手动纯文本提交直接映射为 `{ summary }`），复杂工作可附 `reviewGuide`、`limitations`、`artifacts` 与 `commit`。以下示例中的附件路径相对于 CLI 当前目录。
 
 ```sh
 harbor task submit 12 --delivery '{"summary":"完成任务中心改版","reviewGuide":["打开预览并切换看板"],"limitations":["仅验证桌面布局"],"artifacts":[{"type":"browser","title":"体验新版","url":"http://localhost:5174"},{"type":"comparison","title":"前后对比","before":"before.png","after":"after.png"},{"type":"markdown","title":"设计说明","ref":"design.md"}]}'
@@ -52,6 +52,7 @@ harbor task submit 12 --delivery '{"summary":"完成检索验证","reviewGuide":
 ```sh
 harbor task create --title "检查构建" --bot bot_example --priority 1 --tags ci,review
 harbor task list --status todo
+harbor task list --status needs_me --attention review
 harbor task edit 12 --acceptance "列出失败检查和重现步骤"
 harbor task plan 12
 harbor task get 12
@@ -75,7 +76,7 @@ GitHub 导入使用本地 `gh issue view` 权限，读取标题、正文并保�
 
 ### 确认方案并继续
 
-在「需处理」中打开待决策任务，点击「待决策」跳到任务动态里的提问，可查看原对话，选择方案或填写决定，再点击「确认方案并继续」。原 Bot 在提问会话继续工作。评论只记入历史。权限审批仍在会话中完成，交付后单独验收。
+在「待我处理」中打开 `needs_me(decision)` 待决策任务，详情页顶部直接置顶方案确认卡片，可查看原对话、选择方案或填写决定，再点击「确认方案并继续」。原 Bot 在提问会话继续工作（任务进入 `in_progress(running)`）。评论只记入历史。权限审批（`needs_me(approval)`）仍在会话中完成，交付后单独验收（`needs_me(review)`）。
 
 负责人可在同一轮一次列出多个需要用户选择的问题，每题第一项为推荐方案。发出提问后结束本轮，等待用户决定。
 
