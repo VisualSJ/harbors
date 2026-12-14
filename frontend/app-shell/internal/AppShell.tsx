@@ -554,6 +554,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     (Boolean(document.querySelector('meta[name="harbor-local"]')) ||
       (typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('harbor.local'))))
 
+  useEffect(() => {
+    if (!localWorkbench || remote || !sharedProtocolClient.getConfig().token) return
+    if (conn.state !== 'disconnected' && conn.state !== 'error') return
+    const timer = setTimeout(() => { void sharedProtocolClient.connect() }, 1500)
+    return () => clearTimeout(timer)
+  }, [localWorkbench, remote, conn.state])
+
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
       if (!remote && !localWorkbench) return null

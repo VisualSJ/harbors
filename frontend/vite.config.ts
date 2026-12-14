@@ -10,7 +10,8 @@ export default defineConfig({
   },
   preview: {
     host: '127.0.0.1',
-    port: 4173
+    strictPort: true,
+    port: Number(process.env.HARBOR_WEB_PORT ?? 4310)
   },
   build: {
     outDir: 'dist',

@@ -280,6 +280,9 @@ function SessionChat({
             {t('chat.diffUnavailable')}
           </Banner>
         )}
+        {agentSession?.statusReason === 'Daemon restarted; output buffer overflow' && (
+          <Banner layout="strip" variant="warning">{t('history.replayGap')}</Banner>
+        )}
         {topBannerError ? (
           <Banner layout="strip" variant="danger">
             {topBannerError}

@@ -117,7 +117,7 @@ describe('protocol-client endpoint validation and host bridge', () => {
     // Default endpoint when nothing is configured
     stubStandaloneEnv()
     expect(readInitialConnectionConfig()).toEqual({
-      wsUrl: 'ws://127.0.0.1:4310/ws',
+      wsUrl: 'ws://127.0.0.1:4311/ws',
       token: ''
     })
 
@@ -136,7 +136,7 @@ describe('protocol-client endpoint validation and host bridge', () => {
       hostConfig: { wsUrl: 'ws://public.invalid/ws', token: 'local-secret' }
     })
     expect(readInitialConnectionConfig()).toEqual({
-      wsUrl: 'ws://127.0.0.1:4310/ws',
+      wsUrl: 'ws://127.0.0.1:4311/ws',
       token: ''
     })
   })

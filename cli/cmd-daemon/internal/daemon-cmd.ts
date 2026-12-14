@@ -1,11 +1,14 @@
-import { readFile, unlink } from 'node:fs/promises'
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
+import { dirname, join } from 'node:path'
 import { createHarborError, parseAllowedOrigins, RPC_METHOD, type HarborError } from '@harbor/contracts'
 import {
   connectRpcClient,
   probeDaemonSocket,
   readDaemonPid,
   resolveDaemonPaths,
+  resolveServerEntry,
   resolveHarborHome,
   spawnDaemon
 } from '../../rpc-client/index.js'
@@ -220,37 +223,39 @@ async function handleStart(input: DaemonCommandInput): Promise<DaemonCommandResu
   return { exitCode: 0, data, text: lines.join('\n') }
 }
 
-async function stopOrphanedProcessHost(runDir: string): Promise<boolean> {
-  const pidPath = join(runDir, 'process-host.pid')
-  const sockPath = join(runDir, 'process-host.sock')
-  let stopped = false
-  try {
-    const raw = await readFile(pidPath, 'utf8')
-    const parsed = JSON.parse(raw) as { pid?: unknown }
-    if (typeof parsed.pid === 'number' && parsed.pid > 0) {
-      try {
-        process.kill(parsed.pid, 'SIGTERM')
-        stopped = true
-      } catch {
-        // Already exited
-      }
-    }
-  } catch {
-    // Missing pid file
+async function waitStopped(path: string): Promise<boolean> {
+  for (let i = 0; i < 100; i++) {
+    if (await probeDaemonSocket(path, 100) === 'dead') return true
+    await delay(50)
   }
-  await unlink(pidPath).catch(() => {})
-  await unlink(sockPath).catch(() => {})
-  return stopped
+  return false
 }
 
 async function handleStop(input: DaemonCommandInput): Promise<DaemonCommandResult> {
   const harborHome = input.harborHome ?? resolveHarborHome()
   const paths = resolveDaemonPaths(harborHome)
-  const stopProcessHost = Boolean(input.flags.all)
+  if (input.flags.preserve && input.flags.all) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Choose --all or --preserve') }
+  }
+  if (input.flags.preserve !== undefined && input.flags.preserve !== true) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Use --preserve without a value') }
+  }
+  const stopProcessHost = !input.flags.preserve
+  const hostSocket = join(paths.runDir, 'process-host.sock')
+  const failed = (message: string) => ({ exitCode: 1, error: createHarborError('UNAVAILABLE', message) })
   const probe = await probeDaemonSocket(paths.socketPath)
 
   if (probe === 'dead') {
-    const stoppedHost = stopProcessHost ? await stopOrphanedProcessHost(paths.runDir) : false
+    const stoppedHost = stopProcessHost && await probeDaemonSocket(hostSocket) !== 'dead'
+    if (stoppedHost) {
+      try {
+        const entry = join(dirname(resolveServerEntry()), 'process-host.js')
+        await promisify(execFile)(process.execPath, [entry, '--stop-orphan', paths.runDir], { timeout: 5000 })
+        if (!await waitStopped(hostSocket)) return failed('Process host did not stop')
+      } catch {
+        return failed('Could not confirm shutdown of the detached process host')
+      }
+    }
     return {
       exitCode: 0,
       data: {
@@ -287,6 +292,8 @@ async function handleStop(input: DaemonCommandInput): Promise<DaemonCommandResul
     if (!shutdownRes.ok) {
       return { exitCode: 1, error: shutdownRes.error }
     }
+    if (!await waitStopped(paths.socketPath)) return failed('Daemon did not stop')
+    if (stopProcessHost && !await waitStopped(hostSocket)) return failed('Process host did not stop')
     return {
       exitCode: 0,
       data: {
@@ -361,6 +368,20 @@ export async function runDaemonCommand(
   switch (input.subcommand) {
     case 'start':
       return handleStart(input)
+    case 'restart': {
+      const parsed = parseDaemonStartOptions(input.flags)
+      if (!parsed.ok) return { exitCode: 2, error: parsed.error }
+      const stopped = await handleStop({ ...input, flags: { ...input.flags, preserve: true } })
+      if (stopped.exitCode !== 0) return stopped
+      if ((stopped.data as { stopped: boolean }).stopped) {
+        const path = resolveDaemonPaths(input.harborHome).pidPath
+        for (let i = 0; i < 100 && (await readDaemonPid(path)).ok; i++) await delay(50)
+        if ((await readDaemonPid(path)).ok) {
+          return { exitCode: 1, error: createHarborError('TIMEOUT', 'Previous daemon has not finished shutdown') }
+        }
+      }
+      return handleStart(input)
+    }
     case 'stop':
       return handleStop(input)
     case 'status':
@@ -370,7 +391,7 @@ export async function runDaemonCommand(
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          `Unknown daemon subcommand "${input.subcommand ?? ''}". Usage: harbor daemon <start|stop|status> [--json]`
+          `Unknown daemon subcommand "${input.subcommand ?? ''}". Usage: harbor daemon <start|restart|stop|status> [--json]`
         )
       }
   }

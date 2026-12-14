@@ -400,6 +400,11 @@ export function createProcessManager(options: ProcessManagerOptions = {}): Proce
       if (!record) {
         return err(createHarborError('NOT_FOUND', `Hosted process "${sessionId}" not found`))
       }
+      if (record.kind === 'pipe' && afterSeq < record.ring.headSeq) {
+        return err(createHarborError('OUTCOME_UNKNOWN', 'Hosted output was evicted before replay', {
+          afterSeq, evictedThrough: record.ring.headSeq
+        }))
+      }
       record.attached = true
       const replay = record.ring.since(afterSeq)
       return ok({ info: toInfo(record), replay })

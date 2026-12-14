@@ -355,7 +355,8 @@ export async function startProcessHostServer(
           return
 
         case HOST_METHOD.SHUTDOWN: {
-          if (!state.isController) {
+          // An authenticated orphan cleanup must never evict a live controller.
+          if (activeController && !state.isController) {
             sendRpcError(socket, req.id, createHarborError('UNAUTHORIZED', 'Controller role required'))
             return
           }

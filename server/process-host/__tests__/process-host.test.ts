@@ -6,6 +6,8 @@ import type { HostedProcessChunk, HostedProcessExit } from '@harbor/contracts'
 import {
   connectProcessHost,
   createInlineProcessHost,
+  createProcessManager,
+  stopDetachedProcessHost,
   startProcessHostServer,
   type ProcessHostServerHandle
 } from '../index.js'
@@ -43,6 +45,7 @@ describe('process-host server & client', () => {
     expect(clientARes.ok).toBe(true)
     if (!clientARes.ok) return
     const clientA = clientARes.value
+    await expect(stopDetachedProcessHost(dir, token)).rejects.toThrow('Controller role required')
 
     const spawnedRes = await clientA.spawn({
       sessionId: 'sess_handover',
@@ -120,6 +123,22 @@ describe('process-host server & client', () => {
     expect(outputB).toContain('echo:bye')
     expect(outputB).not.toContain('line-1')
     expect(exitB!.exitCode).toBe(0)
+  })
+
+  it('rejects a missing pipe prefix but accepts a complete tail', async () => {
+    const manager = createProcessManager({ maxBufferBytes: 6 })
+    cleanupFns.push(() => manager.dispose())
+    const id = 'sess_overflow'
+    const spawned = await manager.spawn({
+      sessionId: id, kind: 'pipe', command: process.execPath, cwd: tmpdir(),
+      args: ['-e', "console.log('first'); console.log('last')"], meta: { kind: 'pipe' }
+    })
+    expect(spawned.ok).toBe(true)
+    await vi.waitFor(() => expect(manager.getInfo(id)?.running).toBe(false))
+    expect(manager.attach(id, 0)).toMatchObject({
+      ok: false, error: { code: 'OUTCOME_UNKNOWN', details: { evictedThrough: 1 } }
+    })
+    expect(manager.attach(id, 1)).toMatchObject({ ok: true, value: { replay: [{ seq: 2 }] } })
   })
 
   it('bounds ring buffer to maxBufferBytes and evicts oldest chunks while advancing headSeq', () => {

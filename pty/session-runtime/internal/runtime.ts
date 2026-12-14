@@ -439,6 +439,9 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
 
       // Allow queued replay chunks scheduled on microtask queue by attach() to populate VT emulator.
       await Promise.resolve()
+      if (hostedProcess.info.headSeq > 0) {
+        emulator.write(new TextEncoder().encode('\r\n[Harbors: earlier terminal output was truncated]\r\n'))
+      }
       const snapshot = await buildSnapshot(session)
       return ok(snapshot)
     },

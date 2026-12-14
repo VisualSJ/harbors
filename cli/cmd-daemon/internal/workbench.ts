@@ -1,6 +1,7 @@
 import { servePlugins } from './plugin-assets.js'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -13,7 +14,7 @@ import {
   workbenchAssetType, workbenchBuilds, createHarborError, decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder,
   HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema
 } from '@harbor/contracts'
-import { connectRpcClient, readDaemonToken, resolveDaemonPaths } from '../../rpc-client/index.js'
+import { connectRpcClient, probeDaemonSocket, readDaemonToken, resolveDaemonPaths } from '../../rpc-client/index.js'
 import type { DaemonCommandInput, DaemonCommandResult } from './daemon-cmd.js'
 
 const limit = MAX_FRAME_PAYLOAD_BYTES + 5
@@ -84,23 +85,30 @@ export async function runWorkbench(
     return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor start [--home <path>]') }
   }
   const fail = (message: string) => ({ exitCode: 1, error: createHarborError('UNAVAILABLE', message) })
+  const configuredPort = process.env.HARBOR_WEB_PORT?.trim() || '4310'
+  const port = Number(configuredPort)
+  if (!/^\d+$/.test(configuredPort) || port > 65535) return fail('Invalid HARBOR_WEB_PORT')
   const html = await readFile(new URL('index.html', dist), 'utf8').catch(() => '')
   if (!html.includes('/assets/')) return fail('Missing frontend build. Run pnpm build:frontend first.')
   const client = await connectRpcClient({ harborHome: input.harborHome })
   if (!client.ok) return { exitCode: 1, error: client.error }
-  const control = client.value
+  let control = client.value
+  const paths = resolveDaemonPaths(input.harborHome)
+  let stopped = false
+  let ready = false
   const server = createServer()
   const sockets = new WebSocketServer({ noServer: true, maxPayload: limit })
   function stop() {
+    if (stopped) return
+    stopped = true
     for (const socket of sockets.clients) socket.terminate()
     server.close()
     server.closeAllConnections()
     void control.close()
   }
-  control.onClose(stop)
-  try {
+  async function endpoint() {
     const status = await control.call<{ wsUrl: string }>(RPC_METHOD.DAEMON_STATUS)
-    const credential = await readDaemonToken(resolveDaemonPaths(input.harborHome).tokenPath)
+    const credential = await readDaemonToken(paths.tokenPath)
     if (!status.ok || !credential.ok) throw new Error()
     const target = new URL(status.value.wsUrl)
     if (target.hostname === '0.0.0.0') target.hostname = '127.0.0.1'
@@ -109,22 +117,51 @@ export async function runWorkbench(
         !(target.hostname === '[::1]' || (isIPv4(target.hostname) && target.hostname.startsWith('127.')))) {
       throw new Error()
     }
+    return { target, token: credential.value }
+  }
+  try {
+    let backend = await endpoint()
+    // While the detached host is alive, wait for a verified control connection.
+    // Never forward credentials to a port left behind by a stopped daemon.
+    async function reconnect() {
+      ready = false
+      for (const socket of sockets.clients) socket.terminate()
+      while (!stopped) {
+        if (await probeDaemonSocket(join(paths.runDir, 'process-host.sock')) === 'dead') break
+        await delay(500)
+        if (stopped) return
+        const next = await connectRpcClient({ harborHome: input.harborHome, autoStart: false })
+        if (!next.ok) continue
+        control = next.value
+        try {
+          backend = await endpoint()
+          control.onClose(reconnect)
+          ready = true
+          return
+        } catch {
+          await control.close()
+        }
+      }
+      stop()
+    }
+    control.onClose(reconnect)
+    ready = true
     const session = secret()
     let ticket = '/open/' + secret()
     const expires = Date.now() + 60000
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
-      server.listen(0, '127.0.0.1', resolve)
+      server.listen(port, '127.0.0.1', resolve)
     })
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error()
     const host = '127.0.0.1:' + address.port
     const origin = 'http://' + host
     server.on('upgrade', (req, socket, head) => {
-      if (req.headers.host !== host || req.headers.origin !== origin || req.url !== '/ws') {
+      if (!ready || req.headers.host !== host || req.headers.origin !== origin || req.url !== '/ws') {
         return socket.destroy()
       }
-      sockets.handleUpgrade(req, socket, head, ws => bridge(ws, target, session, credential.value))
+      sockets.handleUpgrade(req, socket, head, ws => bridge(ws, backend.target, session, backend.token))
     })
     server.on('request', (req, res) => {
       res.setHeader('Cache-Control', 'no-store')
@@ -134,6 +171,7 @@ export async function runWorkbench(
       if (req.headers.host !== host ||
           (req.headers.origin && req.headers.origin !== origin)) return void res.writeHead(403).end()
       const path = req.url ?? '/'
+      if (!ready && path.startsWith('/api/')) return void res.writeHead(503).end()
       if (path.startsWith('/api/plugins')) {
         void servePlugins(req, res, session, control).catch(() => res.writeHead(502).end())
         return
@@ -164,7 +202,7 @@ export async function runWorkbench(
             ? authHeader.slice('Bearer '.length).trim()
             : ''
         if ((headerToken || params.get('token')) !== session) return void res.writeHead(401).end()
-        void preview(res, target, params.get('path') ?? '', credential.value)
+        void preview(res, backend.target, params.get('path') ?? '', backend.token)
           .catch(() => res.writeHead(502).end())
         return
       }
@@ -175,9 +213,12 @@ export async function runWorkbench(
       void readFile(new URL(path.slice(1), dist)).then(data => res.end(data), () => res.writeHead(404).end())
     })
     await open(origin + ticket)
-    return { exitCode: 0, text: 'Opened Harbor workbench. Ctrl+C closes this connection only.', data: { wsUrl: target.href } }
-  } catch {
+    return { exitCode: 0, text: 'Opened Harbor workbench. Ctrl+C closes this connection only.', data: { wsUrl: backend.target.href } }
+  } catch (cause) {
     stop()
+    if ((cause as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      return fail(`Workbench port ${port} is in use. Set HARBOR_WEB_PORT to another port.`)
+    }
     return fail('Could not open the local workbench. Check harbor daemon status and the default browser.')
   }
 }

@@ -32,6 +32,7 @@ const BOOLEAN_FLAGS = new Set([
   'confirm',
   'include-archived',
   'interrupt',
+  'preserve',
   'all'
 ])
 

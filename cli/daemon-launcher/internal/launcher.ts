@@ -257,6 +257,7 @@ export async function spawnDaemon(
   }
 
   let childPid: number | undefined
+  let exited = false
   try {
     const childEnv: NodeJS.ProcessEnv = {
       ...env,
@@ -281,6 +282,7 @@ export async function spawnDaemon(
       env: childEnv
     })
     childPid = child.pid
+    child.once('exit', () => { exited = true })
     child.unref()
   } catch (cause) {
     if (logFd !== undefined) closeSync(logFd)
@@ -314,6 +316,11 @@ export async function spawnDaemon(
           metadata: pidRes.ok ? pidRes.value : undefined
         })
       }
+    }
+    if (exited) {
+      const port = options.wsPort ?? env.HARBOR_WS_PORT ?? 4311
+      return err(createHarborError('UNAVAILABLE',
+        `Daemon exited during startup. Check port ${port} and ${paths.daemonLogPath}`))
     }
     await delay(pollIntervalMs)
   }

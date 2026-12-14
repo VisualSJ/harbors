@@ -2,9 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { runWorkbench } from '../../cli/cmd-daemon/index.js'
 import { startHarborDaemon } from '../../server/index.js'
+
+beforeEach(() => { vi.stubEnv('HARBOR_WEB_PORT', '0') })
+afterEach(() => { vi.unstubAllEnvs() })
 
 it('opens a single-use local grant without exposing the daemon token or accepting other origins', async () => {
   const home = await mkdtemp(join(tmpdir(), 'hb-start-'))
@@ -19,6 +22,11 @@ it('opens a single-use local grant without exposing the daemon token or acceptin
     expect(result.data).toEqual({ wsUrl: daemon.metadata.wsUrl })
     expect(JSON.stringify(result)).not.toContain(daemon.token)
     expect(link).not.toContain(daemon.token)
+    vi.stubEnv('HARBOR_WEB_PORT', new URL(link).port)
+    const conflict = await runWorkbench({
+      harborHome: home, flags: {}, json: false, positionals: []
+    }, async () => { throw new Error('unexpected browser launch') }, pathToFileURL(home + '/'))
+    expect(conflict.error?.message).toContain('is in use')
     expect((await fetch(link, { headers: { Origin: 'http://localhost:5173' } })).status).toBe(403)
     const response = await fetch(link)
     expect(response.headers.get('cache-control')).toBe('no-store')

@@ -92,7 +92,7 @@ function policy(method: string) {
 
 const STORAGE_WS_KEY = 'harbor.wsUrl'
 const STORAGE_TOKEN_KEY = 'harbor.token'
-const DEFAULT_WS_URL = 'ws://127.0.0.1:4310/ws'
+const DEFAULT_WS_URL = 'ws://127.0.0.1:4311/ws'
 const DEFAULT_RPC_TIMEOUT_MS = 15_000
 
 const textEncoder = new TextEncoder()

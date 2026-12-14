@@ -79,7 +79,7 @@ export interface ISessionService extends SessionLifecycle {
   attachTerminal(sessionId: SessionId, cols?: number, rows?: number): Promise<Result<TerminalSnapshot>>
   detachTerminal(sessionId: SessionId): Result<void>
   resizeTerminal(sessionId: SessionId, cols: number, rows: number): Result<void>
-  markStaleSessionsExited(): number
+  markStaleSessionsExited(replayGaps?: ReadonlySet<SessionId>): number
   listSessions(workspaceId?: WorkspaceId): readonly SessionRecord[]
   getSession(sessionId: SessionId): SessionRecord | undefined
   updateAgentState(sessionId: SessionId, patch: UpdateAgentStateInput): Result<SessionRecord>
@@ -291,7 +291,7 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
       return ok(undefined)
     },
 
-    markStaleSessionsExited(): number {
+    markStaleSessionsExited(replayGaps?: ReadonlySet<SessionId>): number {
       const livePtyIds = new Set(ptyRuntime.listSessionIds())
       let updatedCount = 0
       const now = Date.now()
@@ -314,12 +314,13 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
           const event = storage.latestAgentEvent(sessionId)?.event
           const matched = (event?.type === 'session.status' && event.status === targetStatus) ||
             (!canHibernate && event?.type === 'agent.exited' && event.confirmed)
-          if (!matched) {
+          const lostOutput = replayGaps?.has(sessionId) && !(event?.type === 'session.status' && matched)
+          if (!matched || lostOutput) {
             reconciliation = {
               sessionId, workspaceId, timestampMs: now, seq: seq + 1,
               event: {
                 type: 'session.status', status: targetStatus,
-                reason: wasActive
+                reason: lostOutput ? 'Daemon restarted; output buffer overflow' : wasActive
                   ? (canHibernate ? 'Daemon restarted; session hibernated' : 'Daemon restarted; session ended')
                   : (canHibernate ? 'Session hibernated' : 'Session ended')
               }

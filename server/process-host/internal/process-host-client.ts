@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { unlink } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { createConnection, type Socket } from 'node:net'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -795,34 +795,11 @@ export async function probeProcessHostStatus(runDir: string): Promise<{
 
 export async function stopDetachedProcessHost(runDir: string, token?: string): Promise<void> {
   const paths = resolveProcessHostPaths(runDir)
-  let resolvedToken = token
-  if (!resolvedToken) {
-    const tokRes = await loadOrCreateToken(paths.tokenPath)
-    if (tokRes.ok) resolvedToken = tokRes.value
-  }
-
-  const probe = await probeUnixSocket(paths.socketPath, 300)
-  if (probe === 'alive' && resolvedToken) {
-    const conn = await connectProcessHost({
-      socketPath: paths.socketPath,
-      token: resolvedToken,
-      claimController: true,
-      connectTimeoutMs: 1500
-    })
-    if (conn.ok) {
-      await conn.value.shutdown()
-      return
-    }
-  }
-
-  const pidMeta = await readProcessHostPid(paths.pidPath)
-  if (pidMeta) {
-    try {
-      process.kill(pidMeta.pid, 'SIGTERM')
-    } catch {
-      // Already exited
-    }
-    await unlink(paths.pidPath).catch(() => {})
-  }
-  await unlink(paths.socketPath).catch(() => {})
+  const credential = token ?? (await readFile(paths.tokenPath, 'utf8')).trim()
+  const conn = await connectProcessHost({
+    socketPath: paths.socketPath, token: credential, claimController: false, connectTimeoutMs: 1500
+  })
+  if (!conn.ok) throw new Error(conn.error.message)
+  const result = await conn.value.shutdown()
+  if (!result.ok) throw new Error(result.error.message)
 }

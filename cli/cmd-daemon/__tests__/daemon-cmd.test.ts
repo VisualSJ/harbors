@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { runDaemonCommand } from '../index.js'
 import { resolveDaemonPaths, spawnDaemon } from '../../daemon-launcher/index.js'
 
@@ -21,6 +21,25 @@ describe('daemon CLI flags and output', () => {
     if (tempHome) {
       rmSync(tempHome, { recursive: true, force: true })
       tempHome = null
+    }
+  })
+
+  it('never sends a signal based on a stale host PID file', async () => {
+    tempHome = mkdtempSync(join(tmpdir(), 'harbor-stale-'))
+    const run = join(tempHome, 'run')
+    mkdirSync(run, { mode: 0o700 })
+    writeFileSync(join(run, 'process-host.pid'), JSON.stringify({ pid: 2147483647 }))
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+    try {
+      for (const flags of [{}, { all: true }] as Record<string, boolean>[]) {
+        const result = await runDaemonCommand({
+          harborHome: tempHome, subcommand: 'stop', positionals: [], flags, json: false
+        })
+        expect(result.exitCode).toBe(0)
+      }
+      expect(kill).not.toHaveBeenCalled()
+    } finally {
+      kill.mockRestore()
     }
   })
 

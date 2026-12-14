@@ -30,9 +30,9 @@
   - 统一承载 `pipe` 与 `pty` 子进程；为每个进程维护 4 MiB 有界环形缓冲与单调递增 `seq`，并在换行边界切分 pipe 块以便适配器在每行解析后推进 `ackSeq` 断点。
   - 支持单一控制权认证（`hello { claimController: true }` 无痛顶替旧控制器）与协议检查点 `meta` 持久化（如 ACP `acpSessionId`、`turnId`、`rpcIdCounter`、`pendingApprovals`）。
 - **优雅交接生命周期**：
-  - 正常 `harbor daemon stop` 调用 `prepareHandover` 并各自 `detach` 在运行实例，**保留 `process-host` 与全部子进程**；
+  - 执行 `harbor daemon restart` 或 `harbor daemon stop --preserve` 调用 `prepareHandover` 并各自 `detach` 在运行实例，**保留 `process-host` 与全部子进程**；
   - 新 Daemon 启动时优先连接 `process-host`，在 `markStaleSessionsExited()` 执行前完成结构化会话（含未决审批与未确认增量输出）与 PTY（重放缓冲输出至 `@xterm/headless`）的原地重附，随后跳过活跃会话的兜底终止，也不误杀正在运行 Task；
-  - 显式执行 `harbor daemon stop --all` 或测试显式清理时才终止全部受管子进程并关闭 `process-host`；`startHarborDaemon()` 编程调用默认采用 `'inline'` 进程内托管，保证测试无残留进程。
+  - 执行 `harbor daemon stop`（兼容 `--all`） 或测试显式清理时才终止全部受管子进程并关闭 `process-host`；`startHarborDaemon()` 编程调用默认采用 `'inline'` 进程内托管，保证测试无残留进程。
 
 ## 3. 取舍与边界
 - **只交接本地控制面**：外部连接（WebSocket / Unix 客户端）按既有重连协议重连新 Daemon 并订阅 SQLite 事件流。

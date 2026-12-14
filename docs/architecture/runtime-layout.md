@@ -103,3 +103,11 @@ agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务�
 `harbor start` 与 daemon 的局域网入口都支持 `HARBOR_FRONTEND_DIST`。优先使用调用方显式传入的目录，其次读取环境变量，最后按模块位置查找仓库内的 `frontend/dist/`。配置目录必须指向含 `index.html` 与 `assets/` 的生产构建，推荐绝对路径。显式路径无效时不回退到其他构建。已有 daemon 使用启动时的环境，CLI 环境变更不会改变已运行的 daemon。
 
 静态资源使用 `assets/` 下单层文件名，允许字母、数字、下划线和连字符，后缀为 js、css 或 woff2。构建保留相对资源引用。本机入口另提供 favicon.svg。服务入口可用 `HARBOR_SERVER_ENTRY` 覆盖，Bot 的 CLI 入口可用 `HARBOR_CLI_ENTRY` 覆盖。纯后端启动无需前端目录。
+
+## 本机工作台与后端重启
+
+默认工作台端口为 4310（HARBOR_WEB_PORT），后端为 4311（HARBOR_WS_PORT）。`harbor daemon restart` 在旧实例退出后启动后端。快捷工作台在 process-host 存活期间保留 HTTP 监听和当前标签页授权，后端离线时暂停转发。重新通过 daemon.sock 认证后，读取实际 WebSocket 地址并恢复转发。浏览器重新握手、拉取会话和订阅历史，不重发写操作。
+
+`daemon stop --preserve` 仅停止后端。`daemon stop` 默认完整关闭，兼容 `--all`。后端已退出时，CLI 通过本机认证的 process-host.sock 请求关闭无人控制的托管服务，不能依据残留 PID 发送信号。
+
+重启期间每个进程最多缓存 4 MiB。若结构化流的确认序号落后于已淘汰序号，拒绝回放残缺协议、终止受影响的进程并记录输出丢失。用户须核对执行结果，系统不会自动重跑。终端允许恢复剩余内容，并提示早期输出被截断。

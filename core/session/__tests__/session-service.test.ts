@@ -396,7 +396,7 @@ describe('persistent session lifecycle', () => {
     sessionService.dispose()
   })
 
-  it('marks active pre-restart sessions with Daemon restarted reason while preserving Session reason for idle', () => {
+  it.each([false, true])('records interruption and distinguishes missing output (gap=%s)', (gap) => {
     const storage = createTestStorage()
     const eventBus = createEventBus()
     const ptyRuntime = createPtyStub()
@@ -452,14 +452,14 @@ describe('persistent session lifecycle', () => {
       event: { type: 'turn.started', turnId: 'turn_2', userPrompt: 'work' }
     })
 
-    const count = sessionService.markStaleSessionsExited()
+    const count = sessionService.markStaleSessionsExited(gap ? new Set(['sess_active_resume']) : undefined)
     expect(count).toBe(2)
 
     const resumeEvents = storage.listAgentEvents('sess_active_resume')
     expect(resumeEvents[resumeEvents.length - 1]?.event).toEqual({
       type: 'session.status',
       status: 'dormant',
-      reason: 'Daemon restarted; session hibernated'
+      reason: gap ? 'Daemon restarted; output buffer overflow' : 'Daemon restarted; session hibernated'
     })
 
     const endEvents = storage.listAgentEvents('sess_active_end')

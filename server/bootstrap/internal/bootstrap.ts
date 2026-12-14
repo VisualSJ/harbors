@@ -133,7 +133,7 @@ function resolveWsPort(override?: number): number {
     }
     throw new Error(`Invalid HARBOR_WS_PORT "${envRaw}": expected integer 0..65535`)
   }
-  return 0
+  return 4311
 }
 
 function resolveAllowedOrigins(override?: readonly string[]): readonly string[] {
@@ -304,6 +304,7 @@ export async function startHarborDaemon(
       : agentSupervisor.hibernate(id),
     stop: id => agentSupervisor.stop(id)
   })
+  const replayGaps = new Set<string>()
   if (processHost.isExternal) {
     const listed = await processHost.list()
     if (listed.ok) {
@@ -322,7 +323,12 @@ export async function startHarborDaemon(
           }
         } else if (info.kind === 'pipe') {
           if (info.running || (!info.running && info.tailSeq > (info.meta.ackSeq ?? 0))) {
-            await agentSupervisor.attachHostedSession?.(info)
+            const attached = await agentSupervisor.attachHostedSession?.(info)
+            if (attached && !attached.ok && attached.error.details?.evictedThrough !== undefined) {
+              replayGaps.add(info.sessionId)
+              // Never feed a partial protocol stream into a new Agent session.
+              if (info.running) await processHost.kill(info.sessionId)
+            }
             if (!info.running) attachedExited = true
           }
         }
@@ -332,7 +338,7 @@ export async function startHarborDaemon(
       }
     }
   }
-  sessionService.markStaleSessionsExited()
+  sessionService.markStaleSessionsExited(replayGaps)
   const workspaceService = createWorkspaceService({
     readDiff: path => slots.readDiff(path),
     diagnostics,

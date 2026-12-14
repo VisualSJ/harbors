@@ -138,14 +138,20 @@ pnpm build:frontend     # 仅类型检查并打包 frontend/dist（相对路径 
 # 3. 方式 A：独立启动后台守护进程 + 独立前端静态服务（Ctrl+C 仅停前端，后台守护进程继续运行）
 pnpm start
 # 或分别启动：
-pnpm start:backend      # 启动或复用后台守护进程（默认端口 4310，可用 HARBOR_WS_PORT 或 --port 覆盖）
-pnpm start:frontend     # 前台启动独立前端静态服务（默认 http://127.0.0.1:4173）
+pnpm start:backend      # 启动或复用后台守护进程（默认端口 4311，可用 HARBOR_WS_PORT 或 --port 覆盖）
+pnpm start:frontend     # 前台启动独立前端静态服务（默认 http://127.0.0.1:4310）
 
-# 方式 B：使用 harbor start 本机快捷工作台（自动开启临时本机转发并打开默认浏览器）
+# 方式 B：使用 harbor start 本机快捷工作台（默认使用 4310 端口并打开浏览器）
 node cli/dist/index.js start
 ```
 
 如果 `harbor` 已在 PATH 中，直接运行 **`harbor start`**。启动时会从 daemon 查询实际 WebSocket 地址，无需填写端口和 token。建议使用 Node 24。macOS 使用 `open`，Linux 桌面使用 `xdg-open`。
+
+本机工作台默认使用 `http://127.0.0.1:4310`，后端默认监听 `127.0.0.1:4311`。可用 `HARBOR_WEB_PORT` 和 `HARBOR_WS_PORT` 分别覆盖。端口占用时启动报错，显式指定 0 才随机分配。独立预览与快捷工作台默认共用 4310，请选择一种方式启动。
+
+- 升级后端时，在另一个终端运行 `harbor daemon restart`。保留工作台、终端和 Agent 进程，原标签页会自动重连。使用自定义后端参数时，请在 restart 时也传入这些参数。
+- `harbor daemon stop --preserve` 保留进程托管和工作台，稍后用 `harbor daemon start` 恢复。
+- `harbor daemon stop` 和 `harbor daemon stop --all` 都会结束本地托管的任务和终端，并关闭快捷工作台。再次使用请运行 `harbor start` 获取新授权。独立运行的 Vite 预览需单独退出。
 
 **前后端彻底解耦与远程/桌面接入**：
 - **纯无头后端**：`pnpm build:backend` 与 `server/` 运行完全不依赖 `frontend/dist`。支持通过 `HARBOR_WS_HOST` / `HARBOR_WS_PORT` / `HARBOR_ALLOWED_ORIGINS`（或 `harbor daemon start --host <addr> --port <port> --allowed-origins <origins>`）绑定自定义地址与允许跨域的浏览器 Origin（如远程控制台域名或 Electron `file://` / `app://`）；也可在 `server/` 目录执行 `pnpm --filter @harbor/server start` 前台直跑（适合 Docker / systemd / 调试）。
@@ -200,7 +206,7 @@ harbor task accept 1
 | **Agent 会话** | `harbor session start --project <nameOrId> --prompt "..." --wait` · `harbor session send --id <id> --prompt "..." --wait` · `harbor session hibernate --id <id>` · `harbor agent approve <sessionId> <requestId>` |
 | **项目 / Worktree** | `harbor ws list` · `harbor ws create <name> [--repo <path>] [--base <ref>]` · `harbor ws diff <id>` · `harbor ws rm <id>` |
 | **无头终端** | `harbor term new --ws <workspaceId>` · `harbor term ls` · `harbor term send <sessionId> "<cmd>" --enter` · `harbor term kill <sessionId>` |
-| **守护进程** | `harbor daemon start` · `harbor daemon status` · `harbor daemon stop [--all]` |
+| **守护进程** | `harbor daemon start` · `harbor daemon status` · `harbor daemon restart` · `harbor daemon stop [--preserve \| --all]` |
 
 <details>
 <summary><strong>展开查看完整 CLI 子命令与参数参考</strong></summary>
@@ -304,7 +310,7 @@ pnpm build:backend      # 仅构建后端与 CLI 工作区 (tsc -b server cli)
 pnpm build:frontend     # 仅构建前端类型检查与 Vite 相对路径产物
 pnpm start              # 启动后台 daemon 并在前台运行独立前端静态服务
 pnpm start:backend      # 独立启动/复用后台 daemon
-pnpm start:frontend     # 独立启动前端预览静态服务 (默认 127.0.0.1:4173)
+pnpm start:frontend     # 独立启动前端预览静态服务 (默认 127.0.0.1:4310)
 pnpm check:tests        # 测试套件类型检查
 pnpm check:arch         # dependency-cruiser 单向 DAG 边界检查
 pnpm test               # 运行单元测试与 E2E 测试 (Vitest)
