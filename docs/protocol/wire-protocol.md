@@ -251,7 +251,7 @@ worker_notifications 表按 Worker 保存当前派发的游标、来源、关联
 
 客户端先检查握手结果 `chatAttachments === true`，再按 `session.get`、`session.list` 或会话更新中的
 `attachmentCapabilities.images` 和 `.files` 分别启用选择器。缺字段时关闭对应入口。
-结构化 Codex、Claude、Antigravity 默认支持两类附件。通用 ACP 通过 `agent.detected.attachmentCapabilities` 声明支持项。PTY 均关闭。
+结构化 Codex、Claude 支持两类附件。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用，图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
 
 - 本机 HTTP 使用 `Authorization: Bearer <token>`。LAN HTTPS 使用已配对设备 Cookie，POST 须带匹配的 Origin，GET 沿用同源规则。
 - `POST /api/sessions/:sessionId/attachments` 每次传一个二进制请求体，文件名用 `encodeURIComponent(name)` 放入 `X-Attachment-Name`。仅接受活跃管理状态的会话。成功返回 201 和 `ChatAttachmentMeta`，字段为 `id, name, mimeType, size, kind`，大小单位为字节。超限返回 413。

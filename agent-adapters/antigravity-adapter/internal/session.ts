@@ -13,6 +13,9 @@ import {
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 import {
+  publicTurn,
+  acpPromptCapabilities,
+  buildAcpPrompt,
   asRecord,
   asString,
   createBufferedEventEmitter,
@@ -79,6 +82,7 @@ export async function createAntigravitySession(
   const state = createAntigravityAcpState(reattach?.meta.turnId ?? 'turn-1', acpSessionId)
   let rpcIdCounter = reattach?.meta.rpcIdCounter ?? 2
   const custom = asRecord(reattach?.meta.custom)
+  const promptCapabilities = handshake.promptCapabilities ?? acpPromptCapabilities(custom)
   let turnCounter = typeof custom?.turnCounter === 'number' ? custom.turnCounter : 0
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
@@ -117,6 +121,7 @@ export async function createAntigravitySession(
         pendingApprovals: Object.fromEntries(state.pendingPermissions.entries()),
         configOptions: latestConfigOptions,
         custom: {
+          promptCapabilities,
           turnCounter,
           status: currentStatus,
           pendingPromptTurns: serializePendingTurns(state.pendingPromptTurns)
@@ -176,6 +181,7 @@ export async function createAntigravitySession(
   if (!reattach) {
     emitEvent({
       type: 'agent.detected',
+      attachmentCapabilities: { images: promptCapabilities.image, files: true },
       agentKind: 'antigravity',
       mode: 'structured',
       confidence: 1,
@@ -242,21 +248,22 @@ export async function createAntigravitySession(
     sessionId: options.sessionId,
     agentKind: 'antigravity',
 
-    async sendTurn(
-      content: string,
-      turnOptions?: { readonly interrupt?: boolean }
-    ): Promise<Result<void>> {
+    async sendTurn(content, turnOptions) {
       if (proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Antigravity session has already exited'))
       }
 
-      if (turnOptions?.interrupt && content.trim() === '') {
+      const attachments = turnOptions?.attachments ?? []
+      if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         return proc.write(
           encodeAntigravityJsonRpcNotification('session/cancel', {
             sessionId: acpSessionId
           })
         )
       }
+
+      const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
+      if (!prompt.ok) return prompt
 
       if (turnOptions?.interrupt) {
         const cancelRes = await proc.write(
@@ -278,12 +285,12 @@ export async function createAntigravitySession(
       state.pendingPromptTurns.set(reqId, turnId)
       syncMeta()
 
-      emitEvent({ type: 'turn.started', turnId, userPrompt: content })
+      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
       emitEvent({ type: 'session.status', status: 'running' })
 
       const frame = encodeAntigravityJsonRpcRequest(reqId, 'session/prompt', {
         sessionId: acpSessionId,
-        prompt: [{ type: 'text', text: content }]
+        prompt: prompt.value
       })
       const writeRes = await proc.write(frame)
       if (!writeRes.ok) {

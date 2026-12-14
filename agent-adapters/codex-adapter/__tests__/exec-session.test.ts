@@ -13,7 +13,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-async function fixture(initialPrompt?: string, models?: unknown[], isBotHome = false, defaults?: { model: string; effort: string }) {
+async function fixture(initialPrompt?: string, models?: unknown[], isBotHome = false, defaults?: { model?: string; effort?: string; attachmentDir?: string }) {
   dir = mkdtempSync(join(tmpdir(), 'harbor-exec-'))
   if (models) writeFileSync(join(dir, 'models_cache.json'), JSON.stringify({ models }))
   const command = join(dir, 'codex')
@@ -127,4 +127,35 @@ it('applies the configured model and reasoning level before the first prompt', a
   expect(JSON.parse(readFileSync(join(dir, 'started'), 'utf8'))).toEqual([
     'exec', '--json', '--model', 'chosen', '-c', 'model_reasoning_effort="high"', '-'
   ])
+})
+
+it('passes per-turn images to lazy exec and resume, keeping attachment prompts private', async () => {
+  const { session, events, wait } = await fixture(undefined, undefined, false, { attachmentDir: '/session/files' })
+  expect(existsSync(join(dir, 'started'))).toBe(false)
+  expect(events.find(e => e.type === 'agent.detected')?.attachmentCapabilities).toEqual({ images: true, files: true })
+  const image = { id: '1', kind: 'image' as const, name: 'a.png', mimeType: 'image/png', size: 3, path: join(dir, 'a.png') }
+  const second = { ...image, id: '2', path: join(dir, 'b.png') }
+  const file = { id: '3', kind: 'file' as const, name: 'a.md', mimeType: 'text/markdown', size: 6, path: join(dir, 'a.md') }
+  writeFileSync(file.path, 'secret')
+  const pdf = { ...file, id: '4', mimeType: 'application/pdf', path: join(dir, 'a.pdf') }
+  const large = { ...file, id: '5', size: 300000, path: join(dir, 'large') }
+  const attachments = [second, file, pdf, large]
+  expect((await session.sendTurn('', { attachments: [image, second] })).ok).toBe(true)
+  await wait(1)
+  expect((await session.sendTurn(' inspect ', { attachments })).ok).toBe(true)
+  await wait(2)
+  const calls = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  expect(calls).toEqual([
+    ['exec', '--json', '--add-dir', '/session/files', '-i', image.path, '-i', second.path, '-'],
+    ['exec', 'resume', '--json', '-i', second.path, '--', 'thread-42', '-']
+  ])
+  const meta = [image, ...attachments].map(({ path, ...rest }) => rest)
+  expect(events.filter(e => e.type === 'turn.started')).toStrictEqual([
+    { type: 'turn.started', turnId: 'codex-turn-1', userPrompt: '', attachments: meta.slice(0, 2) },
+    { type: 'turn.started', turnId: 'codex-turn-2', userPrompt: ' inspect ', attachments: meta.slice(1) }
+  ])
+  const prompts = events.filter(e => e.type === 'message.delta').map(e => e.delta)
+  expect(prompts[0]).toMatch(/\S/)
+  for (const part of [' inspect ', 'secret', pdf.path, large.path]) expect(prompts[1]).toContain(part)
+  expect(prompts[1]).not.toContain(second.path)
 })

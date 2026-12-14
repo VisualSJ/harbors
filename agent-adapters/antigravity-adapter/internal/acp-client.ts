@@ -5,7 +5,7 @@ import {
   type Result,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
-import { asRecord, asString, createLineParser } from '../../event-normalizer/index.js'
+import { acpPromptCapabilities, asRecord, asString, createLineParser } from '../../event-normalizer/index.js'
 import {
   encodeAntigravityJsonRpcError,
   encodeAntigravityJsonRpcRequest,
@@ -44,6 +44,7 @@ export interface AcpRpcTransport {
 }
 
 export interface AcpHandshakeResult {
+  readonly promptCapabilities?: ReturnType<typeof acpPromptCapabilities>
   readonly acpSessionId: string
   readonly sessionNewResult: Record<string, unknown> | null
 }
@@ -376,5 +377,6 @@ export async function performAcpHandshake(
     )
   }
 
-  return ok({ acpSessionId, sessionNewResult })
+  const promptCapabilities = acpPromptCapabilities(asRecord(initRes.value.result)?.agentCapabilities)
+  return ok({ acpSessionId, sessionNewResult, promptCapabilities })
 }

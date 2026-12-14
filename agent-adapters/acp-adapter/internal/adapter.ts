@@ -17,6 +17,9 @@ import {
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 import {
+  publicTurn,
+  acpPromptCapabilities,
+  buildAcpPrompt,
   asRecord,
   asString,
   createBufferedEventEmitter,
@@ -95,6 +98,7 @@ function buildAcpSession(
   const emitter = createBufferedEventEmitter<AgentEvent>()
   const state = createAcpProtocolState(reattach?.meta.turnId ?? 'acp-turn-1')
   let rpcIdCounter = reattach?.meta.rpcIdCounter ?? 1
+  let promptCapabilities = acpPromptCapabilities(custom)
   let turnCounter = typeof custom?.turnCounter === 'number' ? custom.turnCounter : 0
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
@@ -134,6 +138,7 @@ function buildAcpSession(
         pendingApprovals: Object.fromEntries(state.pendingPermissions.entries()),
         configOptions: latestConfigOptions,
         custom: {
+          promptCapabilities,
           turnCounter,
           status: currentStatus,
           pendingPromptTurns: Array.from(state.pendingPromptTurns.entries())
@@ -301,18 +306,19 @@ function buildAcpSession(
     sessionId,
     agentKind: 'acp',
 
-    async sendTurn(
-      content: string,
-      turnOptions?: { readonly interrupt?: boolean }
-    ): Promise<Result<void>> {
+    async sendTurn(content, turnOptions) {
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'ACP session has already exited'))
       }
-      if (turnOptions?.interrupt && content.trim() === '') {
+      const attachments = turnOptions?.attachments ?? []
+      if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         return proc.write(
           encodeJsonRpcNotification('session/cancel', { sessionId })
         )
       }
+      const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
+      if (!prompt.ok) return prompt
+
       if (turnOptions?.interrupt) {
         const cancelRes = await proc.write(
           encodeJsonRpcNotification('session/cancel', { sessionId })
@@ -330,12 +336,12 @@ function buildAcpSession(
       state.pendingPromptTurns.set(reqId, turnId)
       syncMeta()
 
-      emitEvent({ type: 'turn.started', turnId, userPrompt: content })
+      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
       emitEvent({ type: 'session.status', status: 'running' })
 
       const frame = encodeJsonRpcRequest(reqId, 'session/prompt', {
         sessionId,
-        prompt: [{ type: 'text', text: content }]
+        prompt: prompt.value
       })
       const writeRes = await proc.write(frame)
       if (!writeRes.ok) {
@@ -567,9 +573,11 @@ function buildAcpSession(
       )
     }
 
+    promptCapabilities = acpPromptCapabilities(asRecord(initRes.value.result)?.agentCapabilities)
     startupPhase = false
     emitEvent({
       type: 'agent.detected',
+      attachmentCapabilities: { images: promptCapabilities.image, files: true },
       agentKind: 'acp',
       mode: 'structured',
       confidence: 1,

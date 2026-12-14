@@ -9,6 +9,7 @@ import {
   type AgentEvent,
   type IProcessHostClient,
   type IStructuredAgentSession,
+  type ResolvedChatAttachment,
   type Result,
   type SessionId,
   type StructuredAgentAttachOptions,
@@ -17,6 +18,10 @@ import {
 } from '@harbor/contracts'
 import {
   asRecord,
+  attachmentPrompt,
+  attachmentText,
+  publicTurn,
+  readAttachments,
   createBufferedEventEmitter,
   createLineParser,
   spawnPipeProcess,
@@ -30,10 +35,16 @@ type CodexConfigController = Awaited<ReturnType<typeof codexConfig>>
 
 type Finished = Extract<AgentEvent, { type: 'turn.finished' }>
 
+interface CodexPrompt {
+  content: string
+  stdin: string
+  attachments?: readonly ResolvedChatAttachment[]
+}
+
 interface Execution {
   readonly proc: ManagedPipeProcess
   readonly done: Promise<void>
-  readonly begin: (content: string) => void
+  readonly begin: (prompt: CodexPrompt) => void
   started: boolean
   interrupted: boolean
 }
@@ -45,18 +56,20 @@ export function isCodexThreadId(id: string): boolean {
 }
 
 function execArgs(
-  argsOverride: readonly string[] | undefined,
-  isBotHome: boolean | undefined,
-  model: string | undefined,
-  thread?: string,
-  configArgs?: string[]
+  init: CodexControllerInit,
+  images: readonly string[],
+  thread?: string
 ) {
+  const { argsOverride, isBotHome, model, attachmentDir } = init
   if (argsOverride) return argsOverride
+  const configArgs = init.config?.args()
   const args = thread ? ['exec', 'resume', '--json'] : ['exec', '--json']
   // Harbors creates bot homes for memory and instructions outside Git.
   if (isBotHome) args.push('--skip-git-repo-check')
   if (configArgs) args.push(...configArgs)
   else if (model) args.push('--model', model)
+  if (!thread && attachmentDir) args.push('--add-dir', attachmentDir)
+  for (const path of images) args.push('-i', path)
   if (thread) args.push('--', thread)
   args.push('-')
   return args
@@ -93,6 +106,7 @@ interface CodexControllerInit {
   readonly config?: CodexConfigController
   readonly isBotHome?: boolean
   readonly model?: string
+  readonly attachmentDir?: string
   readonly argsOverride?: readonly string[]
   readonly initialThread?: string
   readonly initialCount?: number
@@ -112,8 +126,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
   function bindExecution(
     proc: ManagedPipeProcess,
     turnId: string,
-    promptStarted: boolean,
-    initialContent?: string
+    promptStarted: boolean
   ): { readonly run: Execution; readonly getDiagnostic: () => string } {
     const state = createCodexParserState(turnId)
     let finish: Finished | undefined
@@ -144,12 +157,12 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       done,
       started: promptStarted,
       interrupted: false,
-      begin(content) {
+      begin({ content, stdin, attachments }) {
         run.started = true
         syncMeta()
-        events.emit({ type: 'turn.started', turnId, userPrompt: content })
+        events.emit({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
         events.emit({ type: 'session.status', status: 'running' })
-        void proc.write(content).then(() => proc.endStdin())
+        void proc.write(stdin).then(() => proc.endStdin())
       }
     }
     active = run
@@ -211,26 +224,39 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       settle()
     })
 
-    if (initialContent !== undefined && !stopped && !proc.isExited()) {
-      run.begin(initialContent)
-    }
-
     return {
       run,
       getDiagnostic: () => (failure || diagnostic.trim())
     }
   }
 
-  async function launch(prompt?: string): Promise<Result<void>> {
+  async function launch(content?: string, attachments: readonly ResolvedChatAttachment[] = []): Promise<Result<void>> {
     launching = true
     try {
-      const args = execArgs(
-        init.argsOverride,
-        init.isBotHome,
-        init.model,
-        thread,
-        init.config?.args()
-      )
+      const images: string[] = []
+      let prompt: CodexPrompt | undefined
+      if (content !== undefined) {
+        const parts = [content.trim() ? content : attachmentPrompt]
+        if (attachments.length) {
+          const files = await readAttachments(attachments.filter(a => a.kind === 'file'))
+          if (!files.ok) return files
+          if (stopped) return conflict('Codex session has stopped')
+          for (const file of files.value) {
+            if (file.type !== 'image') parts.push(attachmentText(file))
+          }
+          for (const attachment of attachments) {
+            if (attachment.kind !== 'image') continue
+            if (init.argsOverride) parts.push('View image at: ' + attachment.path)
+            else images.push(attachment.path)
+          }
+        }
+        prompt = { content, stdin: parts.join('\n\n'), attachments }
+        if (active) {
+          active.begin(prompt)
+          return ok(undefined)
+        }
+      }
+      const args = execArgs(init, images, thread)
       const [guardedCmd, guardedArgs] = guardedCommand(init.command, args, init.rawEnv)
       const turnId = 'codex-turn-' + ++count
 
@@ -305,11 +331,9 @@ function createCodexSessionHandle(init: CodexControllerInit) {
         await terminateExecution(active)
         return ok(undefined)
       }
-      if (!content.trim()) return err(createHarborError('INVALID_ARGUMENT', 'A prompt is required'))
+      if (!content.trim() && !request?.attachments?.length) return err(createHarborError('INVALID_ARGUMENT', 'A prompt is required'))
       if (launching || active?.started) return conflict('Codex is already running a turn')
-      if (!active) return launch(content)
-      active.begin(content)
-      return ok(undefined)
+      return launch(content, request?.attachments)
     },
     async resolveApproval() {
       return conflict('Codex exec cannot answer interactive approvals')
@@ -357,12 +381,14 @@ export async function createExecSession(
     config,
     isBotHome: options.isBotHome,
     model: options.model,
+    attachmentDir: options.attachmentDir,
     argsOverride: options.argsOverride,
     initialThread: thread
   })
 
   controller.events.emit({
     type: 'agent.detected',
+    attachmentCapabilities: { images: true, files: true },
     agentKind: 'codex',
     mode: 'structured',
     confidence: 1,

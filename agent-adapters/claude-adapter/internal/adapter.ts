@@ -16,6 +16,10 @@ import {
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 import {
+  publicTurn,
+  attachmentPrompt,
+  attachmentText,
+  readAttachments,
   asRecord,
   createBufferedEventEmitter,
   createLineParser,
@@ -57,6 +61,7 @@ function buildClaudeArgs(options: StructuredAgentSpawnOptions): readonly string[
   if (options.model !== undefined && options.model.length > 0) {
     args.push('--model', options.model)
   }
+  if (options.attachmentDir) args.push('--add-dir', options.attachmentDir)
   return args
 }
 
@@ -264,6 +269,7 @@ function createClaudeSession(
   if (!reattach) {
     emitEvent({
       type: 'agent.detected',
+      attachmentCapabilities: { images: true, files: true },
       agentKind: 'claude',
       mode: 'structured',
       confidence: 1,
@@ -356,19 +362,27 @@ function createClaudeSession(
     sessionId,
     agentKind: 'claude',
 
-    async sendTurn(
-      content: string,
-      turnOptions?: { readonly interrupt?: boolean }
-    ): Promise<Result<void>> {
+    async sendTurn(content, turnOptions) {
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Claude session has already exited'))
       }
 
-      if (turnOptions?.interrupt && content.trim() === '') {
+      const attachments = turnOptions?.attachments ?? []
+      if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         return writeJsonLine(proc, {
           type: 'control_request',
           request: { subtype: 'interrupt' }
         })
+      }
+
+      let message: string | object[] = content
+      if (attachments.length) {
+        const items = await readAttachments(attachments)
+        if (!items.ok) return items
+        message = items.value.map(item => item.type === 'image'
+          ? { type: 'image', source: { type: 'base64', media_type: item.attachment.mimeType, data: item.data } }
+          : { type: 'text', text: attachmentText(item, 'Read') })
+        message.push({ type: 'text', text: content.trim() ? content : attachmentPrompt })
       }
 
       if (turnOptions?.interrupt) {
@@ -385,12 +399,12 @@ function createClaudeSession(
       const turnId = `turn-${turnCounter}`
       parserState.turnId = turnId
       syncMeta()
-      emitEvent({ type: 'turn.started', turnId, userPrompt: content })
+      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
       emitEvent({ type: 'session.status', status: 'running' })
 
       return writeJsonLine(proc, {
         type: 'user',
-        message: { role: 'user', content }
+        message: { role: 'user', content: message }
       })
     },
 

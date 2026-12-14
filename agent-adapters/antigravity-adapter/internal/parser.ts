@@ -244,6 +244,8 @@ function handleSessionUpdate(
 
   switch (kind) {
     case 'user_message_chunk': {
+      // Live prompts already emitted the original user text. Only replay history here.
+      if (state.pendingPromptTurns.size > 0) return []
       const text = extractTextFromContent(update.content ?? update.text ?? update.delta)
       if (text.length === 0) return []
       const events: AgentEvent[] = []

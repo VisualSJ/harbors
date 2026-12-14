@@ -16,3 +16,4 @@ export {
   type PipeDataChunk,
   type SpawnPipeProcessOptions
 } from './internal/pipe-process.js'
+export * from './internal/attachments.js'
