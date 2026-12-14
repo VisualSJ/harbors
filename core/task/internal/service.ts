@@ -4,13 +4,14 @@ import { readAsset, storeAssets, removeAssets } from './artifacts.js'
 import { TaskPackageSchema, TaskReportSchema, type TaskDelivery } from '@harbor/contracts'
 import { DatabaseSync } from 'node:sqlite'
 import type {
+  SessionRecord,
   TaskCommand,
   TaskRecord,
   TaskRun,
   TaskContext,
   TaskContextRequest
 } from '@harbor/contracts'
-import { active, add, blockers, change, log, requireTask, split } from './domain.js'
+import { notificationState, active, add, blockers, change, log, requireTask, split } from './domain.js'
 
 export interface TaskExecutor {
   start(bot: string, title: string): Promise<string>
@@ -543,6 +544,30 @@ export function createTaskService(path: string, executor: TaskExecutor) {
     asset,
     material,
     list: () => rows,
+    notificationState: (session: string) => notificationState(current(session), session),
+    reviewing: (session: string) => rows.some(t => t.status === 'review' && t.linked?.includes(session)),
+    needsDecision: (session: string) => rows.some(t => (t.pending || t.discussion) && t.linked?.includes(session)),
+    waitingForReply: (session: string) => rows.find(t =>
+      t.pending && t.linked?.includes(session) &&
+      t.history.findLast(h => h.action === 'question')?.session === session),
+    validateActor(input: TaskCommand, getSession: (id: string) => SessionRecord | null | undefined) {
+      if (input.author || ['track', 'link', 'unlink', 'update', 'discuss'].includes(input.action)) {
+        const session = input.session && getSession(input.session)
+        const owner = input.action === 'track' ? input.fields?.bot :
+          rows.find(t => t.id === input.id)?.bot
+        if (!session || !owner || session.botId !== owner ||
+          (input.action !== 'unlink' && session.management === 'archived') ||
+          (input.author && input.author !== owner)) throw Error('需要同一负责人的有效会话')
+        if (input.worker && getSession(input.worker)?.createdByBotId !== owner)
+          throw Error('Worker 不属于此负责人')
+      } else if (input.session || input.worker) throw Error('无效会话引用')
+    },
+    hasReviewPreview(id: string, parent?: string | null) {
+      return rows.some(t => !t.archived && t.status === 'review' &&
+        t.delivery?.artifacts?.some(a => a.type === 'browser') &&
+        (t.linked?.includes(id) || (!!parent && t.linked?.includes(parent)) ||
+          t.history.some(h => h.worker === id || (h.deliveryVersion === t.deliveryVersion && (h.session === id || (!!parent && h.session === parent))))))
+    },
     context,
     prepareTurn,
     command,

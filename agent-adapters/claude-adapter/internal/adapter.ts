@@ -459,8 +459,10 @@ function createClaudeSession(
 const CLAUDE_MANIFEST: AgentAdapterManifest = {
   kind: 'claude',
   displayName: 'Claude Code',
+  descriptionZh: 'Anthropic 编程助手，用于分析和修改代码',
   description: 'Anthropic coding agent for deep codebase reasoning and edits',
   defaultCommand: 'claude',
+  modelInput: 'text',
   supportsStructured: true,
   supportsPty: true,
   supportsInterrupt: true,

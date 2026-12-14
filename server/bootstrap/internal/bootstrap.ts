@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   guardedCommand,
-  codexConfig,
+  readModelOptions,
   createAgentRegistry,
   loadAgentPluginsIntoRegistry
 } from '@harbor/agent-adapters'
@@ -383,15 +383,12 @@ export async function startHarborDaemon(
   })
   previewActive = id => {
     const parent = sessionService.getSession(id)?.createdBySessionId
-    return tasks.list().some(t => !t.archived && t.status === 'review' &&
-      t.delivery?.artifacts?.some(a => a.type === 'browser') &&
-      (t.linked?.includes(id) || (!!parent && t.linked?.includes(parent)) ||
-        t.history.some(h => h.worker === id || (h.deliveryVersion === t.deliveryVersion && (h.session === id || (!!parent && h.session === parent))))))
+    return tasks.hasReviewPreview(id, parent)
   }
   const notifications = createWorkerNotifications({
     path: paths.dbPath, eventBus, storage,
     session: id => sessionService.getSession(id),
-    task: parent => tasks.list().find(t => t.linked?.includes(parent)),
+    task: tasks.notificationState,
     send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
   })
   const taskTimer = setInterval(() => {
@@ -401,7 +398,7 @@ export async function startHarborDaemon(
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
     defaults: storage.defaults,
-    codexModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
+    modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,
     notifications,
     guardWorker: (command, args) => guardedCommand(command, args, {

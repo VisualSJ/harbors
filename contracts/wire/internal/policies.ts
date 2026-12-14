@@ -3,6 +3,12 @@ import type { DefaultsRow, WorkspaceDiffFile } from '../../events/index.js'
 import type { DiagnosticsSnapshot } from './diagnostics.js'
 import { RPC_METHOD, type RpcMethod } from './rpc-schema.js'
 
+export interface AgentModelOptions {
+  kind: string
+  input: 'text' | 'catalog'
+  models: { name: string; levels: string[] }[]
+}
+
 const id = z.string().trim().min(1).max(1024)
 const approval = z.object({
   sessionId: id, requestId: id, decision: z.enum(['allow', 'deny']), reason: z.string().optional()
@@ -31,7 +37,11 @@ const schemas = {
 }
 
 export interface RequestResults {
-  'settings.read': { rows: DefaultsRow[]; codex: { name: string; levels: string[] }[] }
+  'settings.read': {
+    rows: DefaultsRow[]
+    codex: { name: string; levels: string[] }[]
+    modelOptions?: AgentModelOptions[]
+  }
   'settings.save': DefaultsRow
   'workspace.directories': {
     path: string

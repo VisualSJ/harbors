@@ -1,8 +1,8 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { createAgentRegistry, loadAgentPluginsIntoRegistry } from '../../adapter-registry/index.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createAgentRegistry, loadAgentPluginsIntoRegistry, readModelOptions } from '../../adapter-registry/index.js'
 import { loadAgentPluginsFromDirectory, probeExecutableOnPath } from '../index.js'
 
 const tempDirs: string[] = []
@@ -109,4 +109,54 @@ export default {
     const missingBin = await probeExecutableOnPath('harbor-nonexistent-binary-xyz-9999')
     expect(missingBin).toBeNull()
   })
+})
+
+it('loads model capabilities from external adapters and isolates broken catalogs', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hb-models-'))
+  tempDirs.push(dir)
+  await writeFile(path.join(dir, 'example.mjs'), `
+    export default {
+      apiVersion: 1,
+      manifest: {
+        kind: 'example', displayName: 'Example', description: 'Example adapter',
+        defaultCommand: 'sh', supportsStructured: true, supportsPty: false, modelInput: 'catalog'
+      },
+      createAdapter() {
+        return {
+          async listModels() {
+            return [{ name: 'model.v2', levels: ['low', 'bad value'], other: 'ignored' },
+              { name: '-invalid', levels: [] }]
+          },
+          async spawnStructured() { throw Error('unused') }
+        }
+      }
+    }
+  `)
+  const registry = createAgentRegistry()
+  const codex = registry.getAdapter('codex')!
+  registry.register({ ...codex, listModels: async () => { throw Error('offline') } })
+  expect((await loadAgentPluginsIntoRegistry(registry, dir)).errors).toEqual([])
+  const options = await readModelOptions(registry)
+  expect(options.find(o => o.kind === 'example')).toEqual({
+    kind: 'example', input: 'catalog', models: [{ name: 'model.v2', levels: ['low'] }]
+  })
+  expect(options.find(o => o.kind === 'codex')?.models).toEqual([])
+  expect(options.find(o => o.kind === 'claude')?.input).toBe('text')
+  expect(options.some(o => o.kind === 'generic')).toBe(false)
+})
+
+it('bounds slow model catalogs and skips unrelated adapters on save', async () => {
+  const registry = createAgentRegistry()
+  const listModels = vi.fn(() => new Promise<[]>(() => {}))
+  registry.register({ ...registry.getAdapter('codex')!, listModels })
+  expect(await readModelOptions(registry, 'claude')).toEqual([{ kind: 'claude', input: 'text', models: [] }])
+  expect(listModels).not.toHaveBeenCalled()
+  vi.useFakeTimers()
+  try {
+    const pending = readModelOptions(registry)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect((await pending).find(option => option.kind === 'codex')?.models).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
 })

@@ -9,6 +9,8 @@
 
 ---
 
+新增插件或调整模块边界前，先阅读[插件与模块边界规范](guides/plugin-boundaries.md)。
+
 ## 知识库目录导航
 
 ```text

@@ -226,6 +226,7 @@ function stampPluginAdapter(
     kind,
     supportsStructured,
     manifest,
+    listModels: typeof rawAdapter.listModels === 'function' ? () => rawAdapter.listModels!() : undefined,
     spawnStructured: (options) => rawAdapter.spawnStructured(options)
   }
 }

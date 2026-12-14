@@ -1,3 +1,4 @@
+import { settingsRoute, type SettingSection } from '../../plugin-api/index.js'
 import type { DiagnosticBuffer, DiagnosticInput, TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
 import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
@@ -56,34 +57,6 @@ export interface PanelDefinition {
   readonly commandId: string
   readonly menu: { readonly id: string; readonly label: I18nKey; readonly icon?: ReactNode }
   readonly load: (scope: Scope) => Promise<ComponentType<PanelContext>>
-}
-
-export type SettingField = {
-  key: string
-  label: I18nKey
-  type: 'text' | 'number' | 'boolean' | 'select'
-  min?: number
-  max?: number
-  choices?: readonly { label: string; value: string }[]
-  value: string | number | boolean
-  change: (value: string) => void
-}
-export interface SettingsPageProps {
-  target: string
-  tab?: string
-  close: () => void
-  status: (dirty: boolean, busy: boolean) => void
-}
-export interface SettingSection {
-  id: string
-  label: I18nKey
-  group: 'device' | 'runtime' | 'service'
-  keywords?: string
-  target?: 'workspace' | 'bot'
-  localOnly?: boolean
-  offline?: boolean
-  Page?: ComponentType<SettingsPageProps>
-  useFields?: () => SettingField[]
 }
 
 export interface WorkbenchPlugin extends MessageDeclarations {
@@ -305,7 +278,7 @@ export class WorkbenchHost {
         throw new WorkbenchRequestError('FORBIDDEN')
       }
       checkDeclarations(plugin)
-      if (plugin.handlers?.['settings.open'] && plugin.id !== 'harbor.settings') {
+      if (plugin.handlers?.[settingsRoute.method] && plugin.id !== settingsRoute.provider) {
         throw new WorkbenchRequestError('FORBIDDEN')
       }
       for (const section of plugin.settings ?? []) {
@@ -339,10 +312,10 @@ export class WorkbenchHost {
     return () => this.stop(owner)
   }
 
-  requestSettings = (pluginId: string, target: import('./messages.js').SettingsTarget) => {
+  requestSettings = (pluginId: string, target: import('../../plugin-api/index.js').SettingsTarget) => {
     const source = this.snapshot.owners.find(owner => owner.plugin.id === pluginId)
     if (!source) return Promise.reject(new WorkbenchRequestError('UNAVAILABLE'))
-    return this.router.bind(source.binding).request('settings.open', target)
+    return this.router.bind(source.binding).request(settingsRoute.method, target)
   }
 
   private stop(owner: Owner) {

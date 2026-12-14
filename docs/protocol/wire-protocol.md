@@ -228,3 +228,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 通知触发的 turn.started 带可选 workerNotice，包含 worker、title、seq 和 outcome（completed、failed、waiting_input）。前端将其呈现为系统消息。内部提示不写入 userPrompt，不产生 decisionMessage，不具备用户决定、审批、验收或合入效力。
 
 worker_notifications 表按 Worker 保存当前派发的游标、来源、关联和重试状态。事件触发后由调度器核对历史与会话状态，重启时重新检查未发送项。用户待决、讨论中、忙碌或等待授权时暂缓。原任务进入验收或关闭、关联变化及显式中断时丢弃旧通知。发送前再次检查并先认领，明确被拒时退避重试。发送结果不明时不自动重放，以免重复执行。未登记的旧轮次不回放。
+
+### 运行默认值的兼容扩展
+
+`settings.read` 保留 `rows` 和 `codex`，增加可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save`、版本检查及存储格式不变。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见[插件与模块边界规范](../guides/plugin-boundaries.md)。

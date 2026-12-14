@@ -28,14 +28,15 @@ import {
 } from '../../workbench/index.js'
 import { PluginPage, type ShellPlugin, type PagePlugin } from './PluginPage.js'
 import { AgentLauncher } from './AgentLauncher.js'
-import { BotHeaderActions } from './BotManagedPopover.js'
 import {
+  BotHeaderActions,
   CreateBotModal,
   NewBotConversationModal,
   RemoveBotModal
-} from './BotModals.js'
-import { settingsPlugin, botPlugin, type SettingsLocation } from './SettingsCenter.js'
-import { DefaultsContext, useDefaults } from './RunDefaults.js'
+} from '../../feature-bot/index.js'
+import { settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
+import { botPlugin } from './bot-plugin.js'
+import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { ProjectTree } from './ProjectTree.js'
@@ -43,7 +44,7 @@ import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
-import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
+import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'

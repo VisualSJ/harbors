@@ -285,6 +285,10 @@ describe('conversation goals', () => {
     f.db.command(update)
     f.db.command({ ...update, event: 'stage', note: '设计' })
     f.db.command({ ...update, event: 'question', note: '部署位置？' })
+    expect(f.db.waitingForReply(session)?.id).toBe(id)
+    expect(f.db.needsDecision(session)).toBe(true)
+    expect(f.db.notificationState(session).paused).toBe(true)
+    expect(f.db.waitingForReply('unrelated')).toBeUndefined()
     expect(() => f.db.command({ ...update, event: 'resolved', note: '本地' })).toThrow()
     f.db.command({ ...update, author: undefined, event: 'resolved', note: '本地',
       decision: 'D1', revision: 1, version: f.db.list()[0]!.version })

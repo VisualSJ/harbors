@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { createEventBus } from '@harbor/core'
+import { createEventBus, notificationState } from '@harbor/core'
 import { ok, type AgentEvent, type AgentEventEnvelope, type SessionRecord, type TaskRecord } from '@harbor/contracts'
 import { createWorkerNotifications } from '../internal/worker-notifications.js'
 
@@ -20,7 +20,7 @@ function setup() {
   session('rd','idle')
   function open() {
     return createWorkerNotifications({
-      path:join(dir,'queue.db'),eventBus,task:()=>task,session:id=>sessions.get(id),send,
+      path:join(dir,'queue.db'),eventBus,task:parent=>notificationState(task, parent),session:id=>sessions.get(id),send,
       storage:{latestAgentEvent:(id,type,through=Infinity)=>events.findLast(e =>
         e.sessionId === id && (!type || e.event.type === type) && e.seq <= through)}
     })

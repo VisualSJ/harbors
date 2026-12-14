@@ -1,9 +1,9 @@
-import { RPC_METHOD, type LanStatus, type RpcMethod } from '@harbor/contracts'
+import { RPC_METHOD, type LanStatus } from '@harbor/contracts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Badge, Banner, Button, CopyButton, Field, Select, SmartphoneIcon, StatusDot, useT
 } from '../../design-system/index.js'
-import { sharedProtocolClient } from '../../protocol-client/index.js'
+import { settings, type LanMethod } from '../../state-settings/index.js'
 
 function LanAddress({ url }: { url: string }) {
   const t = useT()
@@ -39,12 +39,12 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
   const host = status?.hosts.includes(selectedHost) ? selectedHost : status?.hosts[0]
   const pending = status?.pending.length ?? 0
 
-  const run = useCallback(async (method: RpcMethod, params?: unknown) => {
+  const run = useCallback(async (method: LanMethod, params?: unknown) => {
     const version = ++revision.current
     const mutation = method !== RPC_METHOD.LAN_STATUS
     if (mutation) setBusy(true)
     setError('')
-    const result = await sharedProtocolClient.call<LanStatus>(method, params)
+    const result = await settings.lan(method, params)
     if (mutation) setBusy(false)
     if (!result.ok) {
       if (mutation || version === revision.current) setError(result.error.message)
@@ -54,9 +54,7 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
   }, [])
 
   useEffect(() => {
-    const unsubscribe = sharedProtocolClient.onServerEvent(event => {
-      if (event.kind === 'lan') void run(RPC_METHOD.LAN_STATUS)
-    })
+    const unsubscribe = settings.onLanChanged(() => void run(RPC_METHOD.LAN_STATUS))
     void run(RPC_METHOD.LAN_STATUS)
     return () => {
       revision.current++

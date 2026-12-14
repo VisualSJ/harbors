@@ -152,16 +152,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           throw Error('请由用户在任务中心确认方案')
         if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
           throw Error('请由用户在任务中心确认合入')
-        if (input.author || ['track', 'link', 'unlink', 'update', 'discuss'].includes(input.action)) {
-          const session = input.session && sessionService.getSession(input.session)
-          const owner = input.action === 'track' ? input.fields?.bot :
-            ctx.deps.tasks.list().find(t => t.id === input.id)?.bot
-          if (!session || !owner || session.botId !== owner ||
-            (input.action !== 'unlink' && session.management === 'archived') ||
-            (input.author && input.author !== owner)) throw Error('需要同一负责人的有效会话')
-          if (input.worker && sessionService.getSession(input.worker)?.createdByBotId !== owner)
-            throw Error('Worker 不属于此负责人')
-        } else if (input.session || input.worker) throw Error('无效会话引用')
+        ctx.deps.tasks.validateActor(input, id => sessionService.getSession(id))
         return rpcOk(id, ctx.deps.tasks.command(input))
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))

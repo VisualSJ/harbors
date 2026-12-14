@@ -13,6 +13,7 @@ export function createGenericPtyAdapter(kind: AgentKind = 'generic'): IAgentAdap
   const manifest: AgentAdapterManifest = {
     kind,
     displayName: kind === 'generic' ? 'Generic Terminal CLI' : `${kind} (Terminal)`,
+    descriptionZh: '在交互式终端中运行命令行编程工具',
     description: 'Run any command-line coding tool in an interactive terminal',
     defaultCommand: kind === 'generic' ? 'sh' : kind,
     supportsStructured: false,

@@ -365,3 +365,14 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   if (c.action === 'update' && c.worker) event.worker = c.worker
   return t
 }
+
+// Keep the persisted watch key stable across daemon restarts.
+export function notificationState(task: TaskRecord | undefined, parent: string) {
+  const binding = task ? task.id + '/' + task.history.findLastIndex(h =>
+    h.session === parent && ['link', 'unlink', 'track'].includes(h.action)) : ''
+  return {
+    binding,
+    retired: !!task && (task.archived || ['review', 'done', 'cancelled'].includes(task.status)),
+    paused: !!(task?.pending || task?.discussion)
+  }
+}

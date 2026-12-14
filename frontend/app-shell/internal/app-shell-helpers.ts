@@ -1,61 +1,8 @@
 import type { AgentCatalogEntry, AgentStatus, SessionRecord } from '@harbor/contracts'
 import { t, type HarborLocale } from '../../design-system/index.js'
 
-const botStatusPriority: Record<AgentStatus, number> = {
-  waiting_approval: 6,
-  waiting_input: 5,
-  running: 4,
-  error: 3,
-  idle: 2,
-  dormant: 1,
-  exited: 0
-}
-
-export function botConversationStatus(
-  chats: readonly Pick<SessionRecord, 'status' | 'management' | 'pendingApprovalCount'>[]
-): AgentStatus {
-  let highest: AgentStatus | undefined
-  for (const chat of chats) {
-    if (chat.management === 'archived') continue
-    if ((chat.pendingApprovalCount ?? 0) > 0) return 'waiting_approval'
-    if (!highest || botStatusPriority[chat.status] > botStatusPriority[highest]) {
-      highest = chat.status
-    }
-  }
-  return highest ?? 'idle'
-}
-
-const PREFERRED_AGENT_KINDS: readonly string[] = ['antigravity', 'codex']
+export { pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 const INSTALL_CMD_PATTERN = /^(npm|pnpm|yarn|brew|pip|pipx|cargo|curl|npx|uv|go|bun|gh)\s/i
-
-export function pickDefaultCatalogEntry(
-  catalog: readonly AgentCatalogEntry[],
-  picked?: AgentCatalogEntry['kind']
-): AgentCatalogEntry | null {
-  if (catalog.length === 0) return null
-  const selected = picked && catalog.find(entry => entry.kind === picked)
-  if (selected) return selected
-
-  for (const preferred of PREFERRED_AGENT_KINDS) {
-    const match = catalog.find(
-      (entry) => entry.kind === preferred && entry.installed && entry.supportsStructured
-    )
-    if (match) return match
-  }
-
-  const installedStructured = catalog.find(
-    (entry) => entry.installed && entry.supportsStructured
-  )
-  if (installedStructured) return installedStructured
-
-  const firstInstalled = catalog.find((entry) => entry.installed)
-  if (firstInstalled) return firstInstalled
-
-  const firstStructured = catalog.find((entry) => entry.supportsStructured)
-  if (firstStructured) return firstStructured
-
-  return catalog[0] ?? null
-}
 
 export function resolveDefaultAgentMode(entry: AgentCatalogEntry): 'structured' | 'pty' {
   return entry.supportsStructured ? 'structured' : 'pty'

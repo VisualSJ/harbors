@@ -1,3 +1,4 @@
+import { codexConfig } from './config.js'
 import {
   ok,
   type AgentAdapterManifest,
@@ -17,8 +18,10 @@ export interface CodexAdapterOptions {
 const CODEX_MANIFEST: AgentAdapterManifest = {
   kind: 'codex',
   displayName: 'Codex CLI',
+  descriptionZh: 'OpenAI 编程助手，可编辑代码并执行终端命令',
   description: 'OpenAI coding agent for autonomous code edits and shell commands',
   defaultCommand: 'codex',
+  modelInput: 'catalog',
   supportsStructured: true,
   supportsPty: true,
   supportsResume: true,
@@ -34,6 +37,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): IAgentAda
     kind: 'codex',
     supportsStructured: true,
     manifest: CODEX_MANIFEST,
+    listModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
 
     spawnStructured: createExecSession,
 

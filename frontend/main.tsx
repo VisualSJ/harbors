@@ -1,6 +1,7 @@
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { settingsPlugin, botPlugin, terminalSection, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
+import { settingsPlugin, terminalSection } from './feature-settings/index.js'
+import { botPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
 import { CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'

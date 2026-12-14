@@ -1,8 +1,8 @@
 import { networkInterfaces } from 'node:os'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { RPC_METHOD, createHarborError, err, ok, type LanStatus, type Result } from '@harbor/contracts'
+import { workbenchBuilds, RPC_METHOD, createHarborError, err, ok, type LanStatus, type Result } from '@harbor/contracts'
 import { createDeviceRegistry, prepareLanCertificate } from '../../auth/index.js'
 import { startLanGateway, type LanGateway, type WsTransportHandler } from '../../transport-ws/index.js'
 
@@ -23,8 +23,8 @@ function privateHosts() {
 }
 
 function productionApp() {
-  const candidates = ['../../../../frontend/dist/', '../../../frontend/dist/']
-    .map(p => fileURLToPath(new URL(p, import.meta.url)))
+  const configured = process.env.HARBOR_FRONTEND_DIST?.trim()
+  const candidates = configured ? [resolve(configured)] : workbenchBuilds(import.meta.url).map(url => fileURLToPath(url))
   const dist = candidates.find(p => existsSync(join(p, 'index.html')))
   if (!dist) throw new Error('Missing frontend/dist. Run pnpm build:frontend first.')
   return dist

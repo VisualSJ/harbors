@@ -1,13 +1,13 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { IEventBus, ISessionStorage, SessionRecord, TaskRecord, WorkerNotice } from '@harbor/contracts'
-import type { IAgentSupervisor } from '@harbor/core'
+import type { IEventBus, ISessionStorage, SessionRecord, WorkerNotice } from '@harbor/contracts'
+import type { IAgentSupervisor, notificationState } from '@harbor/core'
 
 interface Options {
   path: string
   eventBus: IEventBus
   storage: Pick<ISessionStorage, 'latestAgentEvent'>
   session(id: string): SessionRecord | undefined | null
-  task(parent: string): TaskRecord | undefined
+  task(parent: string): ReturnType<typeof notificationState>
   send: IAgentSupervisor['sendTurn']
 }
 
@@ -40,12 +40,6 @@ export function createWorkerNotifications(options: Options) {
     dirty.add(w.worker)
   }
 
-  function binding(parent: string) {
-    const task = options.task(parent)
-    if (!task) return ''
-    return task.id + '/' + task.history.findLastIndex(h =>
-      h.session === parent && ['link', 'unlink', 'track'].includes(h.action))
-  }
   function save(w: Watch) {
     write.run(w.worker, JSON.stringify(w))
     watches.set(w.worker, w)
@@ -62,7 +56,7 @@ export function createWorkerNotifications(options: Options) {
     const session = options.session(worker)
     if (session?.createdBySessionId !== parent || session.agentMode !== 'structured') return
     const start = options.storage.latestAgentEvent(worker, 'turn.started')?.seq ?? 0
-    save({worker, parent, binding: binding(parent), after, start: start > after ? start : 0,
+    save({worker, parent, binding: options.task(parent).binding, after, start: start > after ? start : 0,
       acknowledged: after, attempts: 0, retry: 0})
   }
 
@@ -124,12 +118,11 @@ export function createWorkerNotifications(options: Options) {
     const worker = options.session(w.worker)
     const task = options.task(w.parent)
     if (!parent?.botId || parent.botId !== worker?.createdByBotId ||
-        parent.management === 'archived' || binding(w.parent) !== w.binding ||
-        task?.archived || (task && ['review','done','cancelled'].includes(task.status))) {
+        parent.management === 'archived' || task.binding !== w.binding || task.retired) {
       remove(w)
       return false
     }
-    return !task?.pending && !task?.discussion && !parent.pendingApprovalCount &&
+    return !task.paused && !parent.pendingApprovalCount &&
       (parent.status === 'idle' || (parent.status === 'dormant' && parent.resumable))
   }
 

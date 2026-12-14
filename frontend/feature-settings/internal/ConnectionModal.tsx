@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { Banner, Button, Field, Input, useI18n } from '../../design-system/index.js'
-import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
+import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
 
 export interface ConnectionModalProps {
   readonly conn: ConnectionSnapshot
@@ -9,12 +9,12 @@ export interface ConnectionModalProps {
 
 export function ConnectionPage({ conn, onClose }: ConnectionModalProps) {
   const { t } = useI18n()
-  const [wsUrlInput, setWsUrlInput] = useState(() => sharedProtocolClient.getConfig().wsUrl)
-  const [tokenInput, setTokenInput] = useState(() => sharedProtocolClient.getConfig().token)
+  const [wsUrlInput, setWsUrlInput] = useState(() => settings.connection().wsUrl)
+  const [tokenInput, setTokenInput] = useState(() => settings.connection().token)
 
   const handleConnectSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    const res = await sharedProtocolClient.connect({
+    const res = await settings.connect({
       wsUrl: wsUrlInput.trim(),
       token: tokenInput.trim()
     })
@@ -62,7 +62,7 @@ export function ConnectionPage({ conn, onClose }: ConnectionModalProps) {
             <Button
               variant="danger"
               onClick={() => {
-                sharedProtocolClient.disconnect()
+                settings.disconnect()
                 onClose()
               }}
             >

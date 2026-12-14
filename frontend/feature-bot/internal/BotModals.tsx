@@ -10,8 +10,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
-import { AgentPicker } from './AgentPicker.js'
-import { pickDefaultCatalogEntry } from './app-shell-helpers.js'
+import { AgentPicker, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
 export interface CreateBotModalProps {
   readonly preferred?: string

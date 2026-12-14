@@ -110,3 +110,5 @@ export {
   type TerminalPreferences
 } from './internal/terminal-preferences.js'
 export { HistoryPager, PastApprovals } from './internal/HistoryPager.js'
+
+export { PluginBoundary } from './internal/PluginBoundary.js'

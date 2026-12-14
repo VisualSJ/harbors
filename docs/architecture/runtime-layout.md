@@ -96,3 +96,9 @@ agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务�
 
 - **纯后端启动**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。
 - **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm start:frontend`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。
+
+### 工作台构建目录
+
+`harbor start` 与 daemon 的局域网入口都支持 `HARBOR_FRONTEND_DIST`。优先使用调用方显式传入的目录，其次读取环境变量，最后按模块位置查找仓库内的 `frontend/dist/`。配置目录必须指向含 `index.html` 与 `assets/` 的生产构建，推荐绝对路径。显式路径无效时不回退到其他构建。已有 daemon 使用启动时的环境，CLI 环境变更不会改变已运行的 daemon。
+
+静态资源使用 `assets/` 下单层文件名，允许字母、数字、下划线和连字符，后缀为 js、css 或 woff2。构建保留相对资源引用。本机入口另提供 favicon.svg。服务入口可用 `HARBOR_SERVER_ENTRY` 覆盖，Bot 的 CLI 入口可用 `HARBOR_CLI_ENTRY` 覆盖。纯后端启动无需前端目录。

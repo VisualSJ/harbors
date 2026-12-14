@@ -1,3 +1,4 @@
+export { workbenchBuilds, workbenchAssetType } from './internal/workbench-assets.js'
 export * from './internal/tasks.js'
 export {
   MAX_FRAME_PAYLOAD_BYTES,
@@ -37,6 +38,6 @@ export {
   DiagnosticBuffer, type DiagnosticInput, type DiagnosticRecord, type DiagnosticPage, type DiagnosticsSnapshot
 } from './internal/diagnostics.js'
 export {
-  RPC_POLICIES, validateRpcParams, type RequestParams, type RequestResults, type RequestPolicy
+  RPC_POLICIES, validateRpcParams, type AgentModelOptions, type RequestParams, type RequestResults, type RequestPolicy
 } from './internal/policies.js'
 export { normalizeAllowedOrigin, parseAllowedOrigins } from './internal/origins.js'

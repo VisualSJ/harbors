@@ -1,7 +1,7 @@
+import { botConversationStatus } from '../../feature-bot/index.js'
 import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
 import { describe, expect, it } from 'vitest'
 import {
-  botConversationStatus,
   canLaunchAgentSelection,
   formatRelativeTime,
   formatSessionSubtitle,

@@ -61,7 +61,10 @@ function fixture() {
     diagnostics, storage, eventBus, worktreesRoot: '/unused', removalsDir: '/unused'
   })
   const dispatcher = createRpcDispatcher({
-    defaults: storage.defaults, codexModels: async () => [{ name: 'test', levels: ['high'] }],
+    defaults: storage.defaults, modelOptions: async () => [
+      { kind: 'codex', input: 'catalog', models: [{ name: 'test', levels: ['high'] }] },
+      { kind: 'fixture', input: 'text', models: [] }
+    ],
     diagnostics, eventBus, ptyRuntime, sessionService, agentSupervisor, workspaceService,
     getMetadata: () => { throw new Error('Unexpected metadata request') }, onShutdown: () => {}
   })
@@ -249,4 +252,23 @@ it('validates scoped settings, publishes after commit and rejects stale device c
     expect((await phone.call('settings.save', { ...row, version: 1, values: {} })).result).toMatchObject({ version: 2 })
     expect(observed).toEqual([1, 2])
   } finally { await f.close() }
+})
+
+it('validates third-party model selection and preserves the legacy model catalog', async () => {
+  const f = fixture()
+  try {
+    const desk = f.peer('frontend')
+    expect((await desk.call('settings.read')).result).toMatchObject({
+      codex: [{ name: 'test', levels: ['high'] }],
+      modelOptions: expect.arrayContaining([expect.objectContaining({ kind: 'fixture', input: 'text' })])
+    })
+    const values = { agent: 'fixture', modelAgent: 'fixture', model: 'team/model-1' }
+    const row = { scope: 'global', id: '', version: 0, values }
+    for (const invalid of [{ ...values, effort: 'high' }, { modelAgent: 'unknown', model: 'team' }]) {
+      expect((await desk.call('settings.save', { ...row, values: invalid })).error?.code).toBe('INVALID_ARGUMENT')
+    }
+    expect((await desk.call('settings.save', row)).result).toEqual({ ...row, version: 1 })
+  } finally {
+    await f.close()
+  }
 })

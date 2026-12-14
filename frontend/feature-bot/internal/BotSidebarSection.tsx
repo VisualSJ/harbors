@@ -14,8 +14,8 @@ import {
   useI18n,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
-import { botConversationStatus } from './app-shell-helpers.js'
-import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
+import { botConversationStatus } from './status.js'
+import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 
 export interface BotSidebarSectionProps {
   readonly bots: readonly BotRecord[]

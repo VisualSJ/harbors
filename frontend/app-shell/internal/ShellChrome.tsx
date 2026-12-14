@@ -14,7 +14,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
-import { LanManager } from './LanManager.js'
+import { LanManager } from '../../feature-settings/index.js'
 import { connectionTone, HarborMark } from './shell-status.js'
 
 export interface AppTopbarProps {

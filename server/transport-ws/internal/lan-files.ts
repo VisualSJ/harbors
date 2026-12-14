@@ -1,15 +1,10 @@
+import { workbenchAssetType } from '@harbor/contracts'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import type { ServerResponse } from 'node:http'
 import path from 'node:path'
 import { IMAGE_MIME_BY_EXT, MAX_LOCAL_IMAGE_BYTES } from './ws-transport.js'
-
-const ASSET_TYPES: Record<string, string> = {
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.woff2': 'font/woff2'
-}
 
 async function readFileUnder(root: string, file: string, maxBytes: number) {
   const canonical = await realpath(file)
@@ -51,8 +46,8 @@ export async function loadLanApp(distDir: string) {
   const files = new Map<string, { type: string; data: Buffer }>()
   let available = 64 * 1024 * 1024
   for (const entry of await readdir(assets, { withFileTypes: true })) {
-    if (!entry.isFile() || !/^[a-zA-Z0-9_-]+\.(?:js|css|woff2)$/.test(entry.name)) continue
-    const type = ASSET_TYPES[path.extname(entry.name)]!
+    const type = workbenchAssetType(entry.name)
+    if (!entry.isFile() || !type) continue
     const data = await readFileUnder(assets, path.join(assets, entry.name), available)
     files.set('/assets/' + entry.name, { type, data })
     available -= data.length

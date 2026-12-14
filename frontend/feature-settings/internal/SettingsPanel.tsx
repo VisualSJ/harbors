@@ -2,7 +2,7 @@ import {
   Button, DEFAULT_TERMINAL_PREFERENCES, LocaleToggle, TERMINAL_FONTS, ThemeToggle,
   getTerminalTheme, setTerminalPreferences, useHarborTheme, useT, useTerminalPreferences
 } from '../../design-system/index.js'
-import type { SettingField } from '../../workbench/index.js'
+import type { SettingField } from '../../plugin-api/index.js'
 
 export function Appearance() {
   const t = useT()

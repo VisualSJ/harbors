@@ -1,43 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import {
-  resolveDefaults, type DefaultScope, type DefaultsRow, type RequestResults, type RunDefaults
+  resolveDefaults, type DefaultScope, type DefaultsRow, type RunDefaults
 } from '@harbor/contracts'
 import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
-import { sharedProtocolClient } from '../../protocol-client/index.js'
+import { DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
-import type { SettingsPageProps } from '../../workbench/index.js'
-import { pickDefaultCatalogEntry } from './app-shell-helpers.js'
-
-type Snapshot = RequestResults['settings.read']
-export function useDefaults(connection: string) {
-  const [data, setData] = useState<Snapshot>()
-  const [error, setError] = useState('')
-  const [revision, setRevision] = useState(0)
-  const reload = useCallback(() => setRevision(n => n + 1), [])
-  useEffect(() => {
-    setData(undefined)
-    setError('')
-    if (!connection) return
-    return sharedProtocolClient.onServerEvent(event => {
-      if (event.kind === 'settings') reload()
-    })
-  }, [connection, reload])
-  useEffect(() => {
-    if (!connection) return
-    const abort = new AbortController()
-    void sharedProtocolClient.request('settings.read', {}, { signal: abort.signal }).then(result => {
-      if (abort.signal.aborted) return
-      if (result.ok) setData(result.value)
-      setError(result.ok ? '' : result.error.message)
-    })
-    return () => abort.abort()
-  }, [connection, revision])
-  return { data, error, reload }
-}
-
-export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | null>(null)
+import type { SettingsPageProps } from '../../plugin-api/index.js'
+import { pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
 const label = {
   global: 'prefs.global', workspace: 'prefs.project', bot: 'bot.settings',
@@ -77,7 +48,8 @@ export function RunPage({ scope, target, status }: SettingsPageProps & { scope: 
   const agent = resolved.agent ?? pickDefaultCatalogEntry(agents)?.kind
   const effective = resolveDefaults(layers, { ...context, selected: agent })
   const model = values.modelAgent === agent ? values.model : undefined
-  const levels = data.codex.find(m => m.name === model)?.levels ?? []
+  const option = modelOptions(data, agent)
+  const levels = option?.models.find(m => m.name === model)?.levels ?? []
   const source = (name?: keyof typeof label) => name ? t(label[name]) : t('prefs.factory')
   function update(values: RunDefaults) {
     setFailure('')
@@ -92,7 +64,7 @@ export function RunPage({ scope, target, status }: SettingsPageProps & { scope: 
   async function save() {
     if (!draft || busy || conflict) return
     setBusy(true)
-    const result = await sharedProtocolClient.request('settings.save', draft)
+    const result = await settings.save(draft)
     setBusy(false)
     if (!result.ok) {
       setFailure(result.error.code === 'CONFLICT' ? t('prefs.conflict') : result.error.message)
@@ -115,17 +87,17 @@ export function RunPage({ scope, target, status }: SettingsPageProps & { scope: 
         options={[{ label: scope === 'bot' ? t('prefs.identity') : scope === 'global' ? t('prefs.factory') : fallback, value: inherit },
           ...agents.map(a => ({ label: a.displayName, value: a.kind, disabled: !a.installed }))]} />
     </Field>
-    {agent && ['codex','claude','antigravity'].includes(agent) &&
+    {agent && option &&
       <Field label={t('prefs.model')} hint={t('prefs.source')+' · '+source(effective.modelSource)+' · '+(effective.model ?? t('prefs.auto'))+
         (effective.effort ? ' / '+effective.effort : '')}>
-        {agent === 'codex' ? <Select value={model ?? inherit} disabled={busy}
-          options={[{ label: fallback, value: inherit }, ...data.codex.map(m => ({ label: m.name, value: m.name }))]}
+        {option.input === 'catalog' ? <Select value={model ?? inherit} disabled={busy}
+          options={[{ label: fallback, value: inherit }, ...option.models.map(m => ({ label: m.name, value: m.name }))]}
           onValueChange={v => update(v === inherit ? { agent: values.agent } : { agent: values.agent, modelAgent: agent, model: v })} />
           : <Input value={model ?? ''} disabled={busy} placeholder={fallback} maxLength={128}
             onChange={e => update(e.target.value ? { agent: values.agent, modelAgent: agent, model: e.target.value } : { agent: values.agent })} />}
       </Field>}
-    {agent === 'codex' && !data.codex.length && <p>{t('prefs.never')}</p>}
-    {agent === 'codex' && levels.length > 0 && <Field label={t('prefs.effort')}>
+    {option?.input === 'catalog' && !option.models.length && <p>{t('prefs.never')}</p>}
+    {option?.input === 'catalog' && levels.length > 0 && <Field label={t('prefs.effort')}>
       <Select value={values.effort ?? inherit} disabled={busy}
         options={[{ label: t('prefs.auto'), value: inherit }, ...levels.map(value => ({ value, label: value }))]}
         onValueChange={v => update({ ...values, effort: v === inherit ? undefined : v })} />

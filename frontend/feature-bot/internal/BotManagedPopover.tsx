@@ -7,7 +7,7 @@ import {
   StatusDot,
   useI18n
 } from '../../design-system/index.js'
-import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
+import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 
 export interface BotHeaderActionsProps {
   readonly bot: BotRecord

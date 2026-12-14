@@ -42,12 +42,14 @@ export interface IStructuredAgentSession {
 export interface AgentAdapterManifest {
   readonly kind: AgentKind
   readonly displayName: string
+  readonly descriptionZh?: string
   readonly description: string
   readonly defaultCommand: string
   readonly supportsStructured: boolean
   readonly supportsPty: boolean
   readonly supportsResume?: boolean
   readonly supportsInterrupt?: boolean
+  readonly modelInput?: 'text' | 'catalog'
   readonly supportsConfig?: boolean
   readonly supportsExternalDiscovery?: boolean
   readonly installHint?: string
@@ -70,6 +72,7 @@ export interface IAgentAdapter {
   readonly kind: AgentKind
   readonly supportsStructured: boolean
   readonly manifest: AgentAdapterManifest
+  listModels?(): Promise<readonly { name: string; levels: readonly string[] }[]>
   spawnStructured(options: StructuredAgentSpawnOptions): Promise<Result<IStructuredAgentSession>>
   listExternalSessions?(options: {
     readonly cwd: string

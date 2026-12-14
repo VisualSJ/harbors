@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -6,7 +9,7 @@ import { isIPv4 } from 'node:net'
 import { promisify } from 'node:util'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
-  createHarborError, decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder,
+  workbenchAssetType, workbenchBuilds, createHarborError, decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder,
   HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema
 } from '@harbor/contracts'
 import { connectRpcClient, readDaemonToken, resolveDaemonPaths } from '../../rpc-client/index.js'
@@ -65,10 +68,16 @@ async function openBrowser(url: string) {
   await promisify(execFile)(process.platform === 'darwin' ? 'open' : 'xdg-open', [url])
 }
 
+export function frontendBuild(configured = process.env.HARBOR_FRONTEND_DIST): URL {
+  if (configured?.trim()) return pathToFileURL(resolve(configured.trim()) + sep)
+  const candidates = workbenchBuilds(import.meta.url)
+  return candidates.find(url => existsSync(new URL('index.html', url))) ?? candidates[0]!
+}
+
 export async function runWorkbench(
   input: DaemonCommandInput,
   open = openBrowser,
-  dist = new URL('../../../../frontend/dist/', import.meta.url)
+  dist = frontendBuild()
 ): Promise<DaemonCommandResult> {
   if (input.subcommand) {
     return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor start [--home <path>]') }
@@ -153,10 +162,10 @@ export async function runWorkbench(
           .catch(() => res.writeHead(502).end())
         return
       }
-      const asset = /^\/assets\/[\w-]+\.(js|css|woff2)$/.exec(path)
-      if (!asset && path !== '/favicon.svg') return void res.writeHead(404).end()
-      const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' }
-      res.setHeader('Content-Type', mime[(asset?.[1] ?? 'svg') as keyof typeof mime])
+      const type = path === '/favicon.svg' ? 'image/svg+xml'
+        : path.startsWith('/assets/') ? workbenchAssetType(path.slice('/assets/'.length)) : undefined
+      if (!type) return void res.writeHead(404).end()
+      res.setHeader('Content-Type', type)
       void readFile(new URL(path.slice(1), dist)).then(data => res.end(data), () => res.writeHead(404).end())
     })
     await open(origin + ticket)

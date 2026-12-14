@@ -1,5 +1,6 @@
 import {
   createHarborError,
+  type AgentModelOptions,
   type DaemonPidMetadata,
   type HarborError,
   type IEventBus,
@@ -24,7 +25,7 @@ import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
   readonly defaults?: import('@harbor/contracts').DefaultsStore
-  readonly codexModels?: () => Promise<{ name: string; levels: string[] }[]>
+  readonly modelOptions?: (kind?: string) => Promise<AgentModelOptions[]>
   readonly diagnostics?: Readonly<RuntimeDiagnostics>
   readonly onLanRequest?: (
     method: string,

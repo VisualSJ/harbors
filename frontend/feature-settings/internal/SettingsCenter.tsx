@@ -1,4 +1,4 @@
-import { PluginBoundary } from './PluginBoundary.js'
+import { PluginBoundary } from '../../design-system/index.js'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import {
   Banner, BotIcon, Button, CpuIcon, Field, FolderIcon, Input, LayersIcon, Modal, PaletteIcon,
@@ -6,12 +6,10 @@ import {
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
-import type { ConnectionSnapshot } from '../../protocol-client/index.js'
-import type { SettingSection, SettingsPageProps, WorkbenchPlugin } from '../../workbench/index.js'
+import type { ConnectionSnapshot } from '../../state-settings/index.js'
+import type { SettingSection, SettingsPageProps } from '../../plugin-api/index.js'
 import { ConnectionPage } from './ConnectionModal.js'
 import { LanManager } from './LanManager.js'
-import { BotSettings } from './BotSettings.js'
-import { BotSidebarSection } from './BotSidebarSection.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
 import { RunPage } from './RunDefaults.js'
 import './settings.css'
@@ -21,20 +19,6 @@ function ConnectionSettings({ close }: SettingsPageProps) {
   const conn = useContext(Connection)!
   return <ConnectionPage conn={conn} onClose={close} />
 }
-function BotProfile({ target, tab, status }: SettingsPageProps) {
-  const bot = useBotsStore(s => s.bots.find(b => b.botId === target))
-  return bot && <BotSettings bot={bot} initialTab={tab === 'memory' || tab === 'soul' ? tab : 'profile'} status={status} />
-}
-
-export const botPlugin = {
-  id: 'harbor.bot', requests: ['settings.open'], label: 'sidebar.bots', panels: [],
-  settings: [
-    { id: 'bot', group: 'runtime', label: 'bot.settings', target: 'bot', Page: BotProfile, keywords: 'persona soul memory 人格 记忆 资料' },
-    { id: 'bot-run', group: 'runtime', label: 'prefs.botRun', target: 'bot', Page: props => <RunPage {...props} scope="bot" /> },
-    { id: 'worker', group: 'runtime', label: 'prefs.worker', target: 'bot', Page: props => <RunPage {...props} scope="worker" /> }
-  ],
-  Sidebar: BotSidebarSection
-} satisfies WorkbenchPlugin & { Sidebar: typeof BotSidebarSection }
 
 export const terminalSection: SettingSection = {
   id: 'terminal', group: 'device', label: 'nav.terminal', keywords: 'font size palette 字体 字号 配色',
@@ -48,9 +32,9 @@ export const settingsPlugin = {
     { id: 'project', group: 'runtime', label: 'prefs.project', target: 'workspace', Page: props => <RunPage {...props} scope="workspace" /> },
     { id: 'connection', group: 'service', label: 'conn.settings', offline: true, localOnly: true, Page: ConnectionSettings },
     { id: 'lan', group: 'service', label: 'lan.title', localOnly: true, keywords: '手机 局域网 授权 phone', Page: () => <LanManager /> }
-  ],
+  ] satisfies SettingSection[],
   Center: SettingsCenter
-} satisfies WorkbenchPlugin & { Center: typeof SettingsCenter }
+} as const
 
 const icons: Record<string, typeof SettingsIcon> = {
   appearance: PaletteIcon, terminal: TerminalIcon, global: CpuIcon, project: FolderIcon,

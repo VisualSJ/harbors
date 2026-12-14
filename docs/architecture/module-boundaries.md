@@ -151,24 +151,31 @@ cli/
 frontend/
 ├── design-system/       # [Level 0] 无业务基础 UI 组件与样式 Token（唯一允许引用 radix-ui / lucide-react）
 ├── protocol-client/     # [Level 0] 回环 WS 与同源 HTTPS 配对、WSS 客户端、RPC/Binary 编解码 -> contracts
-├── workbench/           # [Level 1] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system
+├── plugin-api/          # [Level 1] 本地消息契约、校验器与设置贡献类型 -> design-system
+├── state-settings/      # [Level 1] 默认值、连接与 LAN 管理请求 -> protocol-client
 ├── state-workspaces/    # [Level 1] Worktree 状态与按调用方返回的 Diff 查询 -> protocol-client
 ├── state-terminals/     # [Level 1] 会话列表、管理操作、PTY 序号与控制权 -> protocol-client
 ├── state-agents/        # [Level 1] 按需历史、AgentEvent 流与审批状态 -> protocol-client
 ├── markdown-renderer/   # [Level 1] 通用 Markdown 解析、渲染和样式 -> design-system
 ├── state-tasks/         # [Level 1] 任务列表、会话目标轮询与交付物查询 -> protocol-client
 ├── state-bots/          # [Level 1] 多 Bot 实体与 SOUL.md/MEMORY.md 长期记忆 Store -> protocol-client
+├── agent-ui/            # [Level 2] Agent 选择与状态展示 -> state-agents, design-system
+├── workbench/           # [Level 2] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system, plugin-api
 ├── feature-terminal/    # [Level 2] xterm.js 终端视图 -> design-system, state-terminals
 ├── feature-agent-chat/  # [Level 2] 原生 Agent / Bot 聊天视图 -> design-system, state-agents, markdown-renderer
 ├── feature-task/        # [Level 2] 任务中心、会话目标和交付审核 -> design-system, state-tasks, state-agents, markdown-renderer
 ├── feature-diff/        # [Level 2] Git Diff 审阅视图（按需挂载）-> design-system, state-workspaces
 ├── feature-developer/   # [Level 2] 本机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
-├── app-shell/           # [Level 3] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-*, state-*
-├── main.tsx             # [Level 4] 内置插件清单与 React 组合入口
+├── feature-settings/    # [Level 3] 设置中心与运行默认值 -> plugin-api, state-*, agent-ui, design-system
+├── feature-bot/         # [Level 3] Bot 侧栏、资料与会话操作 -> plugin-api, state-bots, agent-ui, design-system
+├── app-shell/           # [Level 4] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-*, state-*
+├── main.tsx             # [Level 5] 内置插件清单与 React 组合入口
 └── index.ts
 ```
 
 #### 内置工作台插件
+
+新增与变更必须遵守[插件与模块边界规范](../guides/plugin-boundaries.md)。
 
 按 [ADR-0006](../adr/ADR-0006-workbench-plugins.md) 及 [ADR-0007](../adr/ADR-0007-panel-lifecycle.md)，`main.tsx` 装配内置清单，按需导入 Chat、Terminal、Diff 和本机开发者工具的公开入口。每个插件可贡献零至多个面板定义。所有插件、面板、命令和菜单 ID 唯一，注册冲突按插件隔离。feature 通过公开状态层、设计系统与组合入口注入的业务回调协作，不能依赖宿主、其他 feature、protocol-client、页面壳或组合入口。
 

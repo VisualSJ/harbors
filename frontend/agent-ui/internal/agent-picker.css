@@ -1,0 +1,82 @@
+/* Dynamic Agent Catalog Picker (Launch Agent Modal) */
+.hb-agent-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.hb-agent-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background 120ms var(--ease-ui),
+    border-color 120ms var(--ease-ui),
+    box-shadow 120ms var(--ease-ui);
+}
+
+.hb-agent-option:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.hb-agent-option--selected {
+  background: var(--bg-active);
+  border-color: var(--accent-border);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.hb-agent-option--uninstalled:not(.hb-agent-option--selected) {
+  opacity: 0.78;
+}
+
+.hb-agent-option__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hb-agent-option__name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-agent-option__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.hb-agent-option__desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hb-agent-option { transition: none; }
+}

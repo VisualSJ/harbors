@@ -190,6 +190,24 @@ module.exports = {
 
     // 13. frontend/ 内部单向 DAG
     {
+      name: 'frontend-plugin-api-independent',
+      severity: 'error',
+      from: { path: '^frontend/plugin-api/' },
+      to: { path: '^frontend/', pathNot: '^frontend/(plugin-api|design-system|node_modules)/' }
+    },
+    {
+      name: 'frontend-agent-ui-independent',
+      severity: 'error',
+      from: { path: '^frontend/agent-ui/' },
+      to: { path: '^frontend/', pathNot: '^frontend/(agent-ui|design-system|state-agents|node_modules)/' }
+    },
+    {
+      name: 'frontend-shared-ui-no-upward',
+      severity: 'error',
+      from: { path: '^frontend/(design-system|protocol-client|state-[^/]+)/' },
+      to: { path: '^frontend/(agent-ui|plugin-api)/' }
+    },
+    {
       name: 'frontend-markdown-presentation-only',
       severity: 'error',
       from: { path: '^frontend/markdown-renderer/' },
@@ -217,7 +235,7 @@ module.exports = {
       name: 'frontend-workbench-isolated',
       severity: 'error',
       from: { path: '^frontend/workbench/' },
-      to: { path: '^frontend/', pathNot: '^frontend/(workbench|design-system|node_modules)/' }
+      to: { path: '^frontend/', pathNot: '^frontend/(workbench|plugin-api|design-system|node_modules)/' }
     },
     {
       name: 'frontend-only-shell-uses-workbench',

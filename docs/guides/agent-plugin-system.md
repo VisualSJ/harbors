@@ -126,3 +126,7 @@ export default {
   }
 }
 ```
+
+## Model selection
+
+Structured adapters may declare `manifest.modelInput` as `text` or `catalog`. For catalog mode implement `listModels(): Promise<readonly { name: string; levels: readonly string[] }[]>` on the adapter. Omit the capability for adapters without model selection. Only names and effort identifiers are exposed. See [plugin boundaries](plugin-boundaries.md).

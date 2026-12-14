@@ -9,7 +9,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
-import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
+import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 
 export interface ProjectSessionRowProps {
   readonly session: SessionRecord

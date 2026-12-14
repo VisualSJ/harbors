@@ -2,7 +2,7 @@ import { type ComponentType, Suspense, useEffect, useState } from 'react'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { EmptyState, useT } from '../../design-system/index.js'
 import type { WorkbenchPlugin } from '../../workbench/index.js'
-import { PluginBoundary } from './PluginBoundary.js'
+import { PluginBoundary } from '../../design-system/index.js'
 
 interface PageProps {
   active: boolean

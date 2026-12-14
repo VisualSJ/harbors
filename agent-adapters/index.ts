@@ -1,5 +1,6 @@
 export {
   createAgentRegistry,
+  readModelOptions,
   loadAgentPluginsIntoRegistry,
   type AgentRegistryOptions
 } from './adapter-registry/index.js'

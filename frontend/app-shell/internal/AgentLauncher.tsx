@@ -5,7 +5,7 @@ import {
   SegmentedControl, Select, Textarea, useI18n, type SegmentedOption
 } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
-import { AgentPicker } from './AgentPicker.js'
+import { AgentPicker } from '../../agent-ui/index.js'
 import {
   canLaunchAgentSelection, formatRelativeTime, isInstallCommandHint,
   pickDefaultCatalogEntry, resolveDefaultAgentMode

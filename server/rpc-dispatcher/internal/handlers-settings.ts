@@ -3,24 +3,27 @@ import { rpcErr, rpcOk, type DispatcherContext, type RpcMethodTable } from './rp
 
 export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTable {
   const { defaults, workspaceService, botService, agentSupervisor, eventBus } = deps
-  const models = async () => await deps.codexModels?.() ?? []
+  const options = async (kind?: string) => await deps.modelOptions?.(kind) ?? []
   return {
-    [RPC_METHOD.SETTINGS_READ]: async ({ id }) => !defaults
-      ? rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
-      : rpcOk(id, { codex: await models(), rows: defaults.list() }),
+    [RPC_METHOD.SETTINGS_READ]: async ({ id }) => {
+      if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
+      const modelOptions = await options()
+      const codex = modelOptions.find(option => option.kind === 'codex')?.models ?? []
+      return rpcOk(id, { codex, modelOptions, rows: defaults.list() })
+    },
     [RPC_METHOD.SETTINGS_SAVE]: async ({ id, params }) => {
       if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
       const row = params as unknown as DefaultsRow // validated by guardRequests
       const { agent, modelAgent, model, effort } = row.values
       const invalid = () => rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Unsupported agent or model selection'))
       if (agent && !(await agentSupervisor.catalog()).some(a => a.kind === agent && a.supportsStructured)) return invalid()
-      if (!!model !== !!modelAgent || (model && agent && agent !== modelAgent) ||
-        (modelAgent && !['claude', 'antigravity', 'codex'].includes(modelAgent)) ||
-        (effort && modelAgent !== 'codex')) return invalid()
-      if (modelAgent === 'codex') {
-        const entry = (await models()).find(m => m.name === model)
+      if (!!model !== !!modelAgent || (model && agent && agent !== modelAgent)) return invalid()
+      const option = modelAgent && (await options(modelAgent)).find(item => item.kind === modelAgent)
+      if (modelAgent && !option) return invalid()
+      if (option && option.input === 'catalog') {
+        const entry = option.models.find(m => m.name === model)
         if (!entry || (effort && !entry.levels.includes(effort))) return invalid()
-      }
+      } else if (effort) return invalid()
       const exists = row.scope === 'global' ? row.id === '' : row.scope === 'workspace'
         ? workspaceService.get(row.id) && row.id !== '__harbor_bots__' : botService?.get(row.id)
       if (!exists) return rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))

@@ -14,7 +14,7 @@
 
 ## 在 Chat 中打开 Diff
 
-1. 在 `frontend/workbench/internal/messages.ts` 声明输入、输出、允许的主题、所有者和运行时校验。内置清单在 `frontend/main.tsx` 装配。插件 ID、面板定义、菜单和命令不得冲突。同名请求只能由一个插件处理。
+1. 在 `frontend/plugin-api/internal/messages.ts` 声明输入、输出、允许的主题、所有者和运行时校验。内置清单在 `frontend/main.tsx` 装配。插件 ID、面板定义、菜单和命令不得冲突。同名请求只能由一个插件处理。
 2. Chat 清单声明 `requests: ['diff.open']`。组合入口向 Chat 注入回调，调用 `messages.request('diff.open', { workspaceId: resource.workspaceId })`。宿主从实例取得真实身份及项目。禁止透传额外 caller 或改用当前侧栏选中的项目。
 3. Diff 清单声明 handlers、allowedCallers 和 publishes。处理函数 await open 后发布 diff.opened 并返回 instanceId。宿主校验目标实例、归属和工作区。面板按需加载，已存在时直接激活并刷新。只有当前工作台布局变化。打开面板和 Agent 回合结束不会触发文件修改广播。
 4. 面板调用公开的 loadDiff，传入本次 trace 和 AbortSignal。仅当前仍有效的请求更新当前视图，失效后丢弃。feature 不能直接导入其他 feature、workbench、app-shell 或 protocol-client。

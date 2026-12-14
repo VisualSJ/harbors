@@ -18,12 +18,6 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
   const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
   const { withApprovals, denied } = ctx
 
-  function reviewing(session: string) {
-    return ctx.deps.tasks?.list().some(t => t.status === 'review' && t.linked?.includes(session))
-  }
-  function needsDecision(session: string) {
-    return ctx.deps.tasks?.list().some(t => (t.pending || t.discussion) && t.linked?.includes(session))
-  }
   const decisionLocked = (id: string) => rpcErr(id, createHarborError('CONFLICT',
     '请先同步方案决定并核对 decision.list，成功后再派发 Worker。不要重复启动已有工作。'))
   const reviewLocked = (id: string) => rpcErr(id, createHarborError('CONFLICT',
@@ -91,8 +85,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
           )
         }
       }
-      if (createdBySessionId && needsDecision(createdBySessionId)) return decisionLocked(id)
-      if (createdBySessionId && reviewing(createdBySessionId)) return reviewLocked(id)
+      if (createdBySessionId && ctx.deps.tasks?.needsDecision(createdBySessionId)) return decisionLocked(id)
+      if (createdBySessionId && ctx.deps.tasks?.reviewing(createdBySessionId)) return reviewLocked(id)
       const defaultSafetyMode = asNonEmptyString(params.defaultSafetyMode)
       const env = asOptionalStringRecord(params.env)
       const commandOverride = asNonEmptyString(params.commandOverride)
@@ -157,20 +151,18 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const worker = sessionService.getSession(sessionId)
       if (source) {
         const owner = sessionService.getSession(source)?.botId
-        if (!owner || worker?.createdByBotId !== owner || reviewing(source)) return reviewLocked(id)
+        if (!owner || worker?.createdByBotId !== owner || ctx.deps.tasks?.reviewing(source)) return reviewLocked(id)
       }
-      if (worker?.createdBySessionId && reviewing(worker.createdBySessionId)) return reviewLocked(id)
+      if (worker?.createdBySessionId && ctx.deps.tasks?.reviewing(worker.createdBySessionId)) return reviewLocked(id)
       const interrupt = asOptionalBoolean(params.interrupt)
       const stopping = interrupt && !content.trim()
-      if (!stopping && source && needsDecision(source)) return decisionLocked(id)
+      if (!stopping && source && ctx.deps.tasks?.needsDecision(source)) return decisionLocked(id)
       const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
       if (rejected) return rejected
       const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
       const chat = worker?.botId && !source && !worker.createdByBotId &&
         conn.transport === 'ws' && conn.clientKind === 'frontend'
-      const waiting = chat && stopping ? ctx.deps.tasks?.list().find(t =>
-        t.pending && t.linked?.includes(sessionId) &&
-        t.history.findLast(h => h.action === 'question')?.session === sessionId) : undefined
+      const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
       const decision = chat && content.trim() && worker.botId
         ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content) : undefined
       const res = await agentSupervisor.sendTurn(

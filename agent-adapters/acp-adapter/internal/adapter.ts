@@ -93,6 +93,7 @@ function formatExitSuffix(code: number | null, signal: NodeJS.Signals | null): s
 const ACP_MANIFEST: AgentAdapterManifest = {
   kind: 'acp',
   displayName: 'ACP Agent',
+  descriptionZh: '连接兼容 ACP 的本地编程助手',
   description: 'Connect any ACP-compatible local coding agent',
   defaultCommand: 'acp',
   supportsStructured: true,

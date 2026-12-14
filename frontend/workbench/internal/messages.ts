@@ -1,19 +1,9 @@
 import { createTrace, type DiagnosticBuffer, type TraceContext } from '@harbor/contracts'
 
-// These contracts describe local workbench actions only. No RPC, domain-event
-// forwarding or wildcard subscription is available through this interface.
-type WorkspaceTarget = { readonly workspaceId: string }
-type Opened = { readonly instanceId: string }
-export interface SettingsTarget { section: string; target?: string; tab?: string }
-interface Requests {
-  'settings.open': { input: SettingsTarget; output: Opened }
-  'diff.open': { input: WorkspaceTarget; output: Opened }
-}
-interface Events {
-  'diff.opened': WorkspaceTarget & Opened
-}
-type Method = keyof Requests
-type Topic = keyof Events
+import {
+  settingsRoute, requestRoutes, topicOwners, validOpened, validWorkspaceEvent,
+  type Method, type Topic, type Requests, type Events, type SettingsTarget, type WorkspaceTarget, type Opened
+} from '../../plugin-api/index.js'
 
 export interface Caller {
   readonly pluginId: string
@@ -71,14 +61,11 @@ function requireAccess(ok: unknown, code: Failure = 'FORBIDDEN'): asserts ok {
   if (!ok) throw new WorkbenchRequestError(code)
 }
 
-// Keep the runtime allowlist alongside the TS contract. A plugin cannot
-// register a protocol method by casting its manifest to WorkbenchPlugin.
-const methods: readonly Method[] = ['diff.open', 'settings.open']
-const producers: Record<Topic, Method> = { 'diff.opened': 'diff.open' }
+const methods = Object.keys(requestRoutes) as Method[]
 
 export function checkDeclarations(plugin: MessageDeclarations) {
   const handlers = Object.keys(plugin.handlers ?? {}) as Method[]
-  const topics = Object.keys(producers) as Topic[]
+  const topics = Object.keys(topicOwners) as Topic[]
   const check = (names: readonly string[], valid: readonly string[]) =>
     requireAccess(new Set(names).size === names.length && names.every(name => valid.includes(name)))
   check(plugin.requests ?? [], methods)
@@ -91,15 +78,7 @@ export function checkDeclarations(plugin: MessageDeclarations) {
     requireAccess(typeof plugin.handlers?.[method] === 'function' && allowed?.length &&
       allowed.every(id => id.trim() && id !== '*') && new Set(allowed).size === allowed.length)
   }
-  for (const topic of plugin.publishes ?? []) requireAccess(handlers.includes(producers[topic]))
-}
-
-function valid(value: unknown, keys: readonly string[]) {
-  return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype &&
-    Reflect.ownKeys(value).length === keys.length && keys.every(key => {
-      const id = Object.getOwnPropertyDescriptor(value, key)?.value
-      return typeof id === 'string' && id.trim().length && id.length <= 256
-    })
+  for (const topic of plugin.publishes ?? []) requireAccess(handlers.includes(topicOwners[topic]))
 }
 
 export function span(parent?: TraceContext) {
@@ -187,11 +166,10 @@ export class MessageRouter {
     try {
       requireAccess(!source.signal.aborted && this.hooks.active(source), 'CANCELLED')
       requireAccess(methods.includes(method) && source.manifest.requests?.includes(method))
-      if (method === 'settings.open') {
-        const keys = ['section', ...['target', 'tab'].filter(key => Object.hasOwn(input ?? {}, key))]
-        requireAccess(valid(input, keys) && 'section' in input, 'INVALID_ARGUMENT')
+      if (method === settingsRoute.method) {
+        requireAccess(settingsRoute.accepts(input), 'INVALID_ARGUMENT')
         const provider = this.hooks.provider(method)
-        const handle = provider?.manifest.handlers?.['settings.open']
+        const handle = provider?.manifest.handlers?.[settingsRoute.method]
         requireAccess(provider && handle && !provider.signal.aborted, 'UNAVAILABLE')
         requireAccess(provider.manifest.allowedCallers?.[method]?.includes(caller.pluginId) &&
           this.hooks.settings?.(source, input))
@@ -202,12 +180,12 @@ export class MessageRouter {
         const result = await untilCancelled(Promise.resolve(handle(Object.freeze({ ...input }), {
           signal: finished.signal, caller, trace, open: reject, publish: reject
         })), finished.signal)
-        requireAccess(valid(result, ['instanceId']) && result.instanceId === 'harbor.settings', 'INVALID_RESULT')
+        requireAccess(validOpened(result) && result.instanceId === settingsRoute.provider, 'INVALID_RESULT')
         this.record(trace, { ...detail, source: 'workbench', target: origin, phase: 'completed',
           outcome: 'ok', durationMs: performance.now() - start })
         return result
       }
-      requireAccess(valid(input, ['workspaceId']) && 'workspaceId' in input, 'INVALID_ARGUMENT')
+      requireAccess(requestRoutes[method].accepts(input), 'INVALID_ARGUMENT')
       const workspaceId = input.workspaceId
       requireAccess(!source.workspaceId || workspaceId === source.workspaceId)
       const provider = this.hooks.provider(method)
@@ -229,7 +207,7 @@ export class MessageRouter {
         caller, trace: dispatch, signal,
         open: (command, target) => {
           requireAccess(!signal.aborted, 'CANCELLED')
-          requireAccess(command === method && valid(target, ['workspaceId']) && target.workspaceId === workspaceId)
+          requireAccess(command === method && requestRoutes[method].accepts(target) && target.workspaceId === workspaceId)
           return this.hooks.open(provider, command, workspaceId, finished, span(dispatch))
         },
         publish: (topic, event) => {
@@ -239,7 +217,7 @@ export class MessageRouter {
         }
       })), signal)
       requireAccess(!signal.aborted, 'CANCELLED')
-      requireAccess(valid(result, ['instanceId']), 'INVALID_RESULT')
+      requireAccess(validOpened(result), 'INVALID_RESULT')
       const instanceId = result.instanceId
       requireAccess(this.hooks.owns(provider, method, { instanceId, workspaceId }), 'CANCELLED')
       this.record(trace, { ...detail, workspaceId, source: 'workbench', target: origin, phase: 'completed',
@@ -276,10 +254,10 @@ export class MessageRouter {
   private publish(source: Binding, name: Topic, event: Events[Topic], parent?: TraceContext) {
     requireAccess(!source.signal.aborted && this.hooks.active(source), 'CANCELLED')
     requireAccess(this.hooks.connection() && source.manifest.publishes?.includes(name))
-    requireAccess(valid(event, ['workspaceId', 'instanceId']), 'INVALID_ARGUMENT')
+    requireAccess(validWorkspaceEvent(event), 'INVALID_ARGUMENT')
     const { workspaceId, instanceId } = event
     requireAccess(!source.caller.instanceId || source.caller.instanceId === instanceId)
-    requireAccess(this.hooks.owns(source, producers[name], event))
+    requireAccess(this.hooks.owns(source, topicOwners[name], event))
     const payload = Object.freeze({ workspaceId, instanceId })
     const trace = span(parent)
     const delivery = Object.freeze({ caller: source.caller, trace })

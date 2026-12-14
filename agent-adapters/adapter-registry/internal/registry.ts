@@ -1,5 +1,6 @@
 import type {
   AgentAdapterManifest,
+  AgentModelOptions,
   AgentCatalogEntry,
   AgentKind,
   IAgentAdapter,
@@ -104,4 +105,41 @@ export async function loadAgentPluginsIntoRegistry(
     registry.register(adapter)
   }
   return result
+}
+
+async function readCatalog(adapter: IAgentAdapter): Promise<AgentModelOptions['models']> {
+  if (!adapter.listModels) return []
+  let timeout: NodeJS.Timeout | undefined
+  try {
+    const models = await Promise.race([
+      adapter.listModels(),
+      new Promise<[]>(resolve => { timeout = setTimeout(() => resolve([]), 2000) })
+    ])
+    const result: AgentModelOptions['models'] = []
+    for (const { name, levels } of models) {
+      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(name)) continue
+      if (!Array.isArray(levels)) continue
+      result.push({ name, levels: levels.filter(level => typeof level === 'string' && /^[a-z_]{1,32}$/.test(level)) })
+      if (result.length === 128) break
+    }
+    return result
+  } catch {
+    // An unavailable catalog must not prevent editing other settings.
+    return []
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+export async function readModelOptions(registry: IAgentRegistry, selected?: string): Promise<AgentModelOptions[]> {
+  const options: Promise<AgentModelOptions>[] = []
+  for (const { kind, modelInput, supportsStructured } of registry.listManifests()) {
+    if (selected && selected !== kind) continue
+    if (!supportsStructured || (modelInput !== 'text' && modelInput !== 'catalog')) continue
+    const adapter = registry.getAdapter(kind)
+    if (!adapter) continue
+    const catalog = modelInput === 'catalog' ? readCatalog(adapter) : Promise.resolve([])
+    options.push(catalog.then(models => ({ kind, input: modelInput, models })))
+  }
+  return Promise.all(options)
 }

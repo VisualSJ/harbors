@@ -13,8 +13,10 @@ import { createAntigravitySession } from './session.js'
 const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
   kind: 'antigravity',
   displayName: 'Antigravity (agy)',
+  descriptionZh: 'Google 编程助手，支持多轮对话和工具审批',
   description: 'Interactive coding agent by Google with tool approvals and multi-turn chat',
   defaultCommand: 'agy',
+  modelInput: 'text',
   supportsStructured: true,
   supportsPty: true,
   supportsConfig: true,
