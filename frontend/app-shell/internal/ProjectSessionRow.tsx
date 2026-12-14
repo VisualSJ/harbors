@@ -4,12 +4,13 @@ import {
   BotIcon,
   DropdownMenu,
   MoreIcon,
-  StatusDot,
+  StatusIcon,
+  TerminalIcon,
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
 import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
-import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
+import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../agent-ui/index.js'
 
 export interface ProjectSessionRowProps {
   readonly session: SessionRecord
@@ -36,6 +37,7 @@ export function ProjectSessionRow({
   const archived = session.management === 'archived'
   const status = session.status
   const isExited = status === 'exited'
+  const Icon = sessionPurpose(session) === 'terminal' ? TerminalIcon : BotIcon
   const dot = agentStatusIndicator(status)
   const statusTitle = agentStatusLabel(status, t)
   const pendingCount = session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
@@ -61,7 +63,9 @@ export function ProjectSessionRow({
         }
       >
         <div className="hb-sidebar__item-main">
-          <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusTitle} />
+          <StatusIcon {...dot} title={statusTitle}>
+            <Icon size={16} aria-hidden />
+          </StatusIcon>
           <div className="hb-sidebar__item-text">
             <div className="hb-sidebar__item-title-row">
               <span className="hb-sidebar__item-title">{sessionTitle}</span>

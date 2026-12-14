@@ -1,13 +1,15 @@
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
+  BotIcon,
   Button,
   LayersIcon,
   Popover,
-  StatusDot,
+  StatusIcon,
+  TerminalIcon,
   useI18n
 } from '../../design-system/index.js'
-import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
+import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../agent-ui/index.js'
 
 export interface BotHeaderActionsProps {
   readonly bot: BotRecord
@@ -61,6 +63,7 @@ export function BotHeaderActions({
           ) : (
             <div className="hb-bot-managed__list">
               {managedSessions.map((ms) => {
+                const Icon = sessionPurpose(ms) === 'terminal' ? TerminalIcon : BotIcon
                 const dot = agentStatusIndicator(ms.status)
                 const statusText = agentStatusLabel(ms.status, t)
                 const project = workspacesById.get(ms.workspaceId)
@@ -70,7 +73,9 @@ export function BotHeaderActions({
                   <div key={ms.sessionId} className="hb-bot-managed__row">
                     <div className="hb-bot-managed__meta">
                       <div className="hb-bot-managed__title-row">
-                        <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusText} />
+                        <StatusIcon {...dot} title={statusText}>
+                          <Icon size={15} aria-hidden />
+                        </StatusIcon>
                         <span className="hb-bot-managed__title" title={ms.title}>
                           {ms.title || ms.sessionId}
                         </span>

@@ -1,3 +1,4 @@
+import { sessionPurpose } from '../../agent-ui/index.js'
 import type { AgentCatalogEntry, AgentStatus, SessionRecord } from '@harbor/contracts'
 import { t, type HarborLocale } from '../../design-system/index.js'
 
@@ -66,7 +67,7 @@ export function groupSessions(sessions: readonly SessionRecord[]) {
     agent: [], terminal: [], archived: []
   }
   for (const session of sessions) {
-    const kind = session.sessionKind ?? (session.agentMode === 'structured' ? 'agent' : 'terminal')
+    const kind = sessionPurpose(session)
     groups[session.management === 'archived' ? 'archived' : kind].push(session)
   }
   return groups

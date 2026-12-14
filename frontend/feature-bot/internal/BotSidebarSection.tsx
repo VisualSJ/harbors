@@ -10,7 +10,7 @@ import {
   EmptyState,
   MoreIcon,
   SettingsIcon,
-  StatusDot,
+  StatusIcon,
   useI18n,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
@@ -111,10 +111,11 @@ export function BotSidebarSection({
                   onClick={() => onSelectBot(bot.botId)}
                 >
                   <div className="hb-sidebar__item-main">
-                    <span className="hb-bot-avatar">
-                      <span aria-hidden="true">{Array.from(bot.name.trim())[0]?.toUpperCase()}</span>
-                      <StatusDot tone={dot.tone} pulse={dot.pulse} title={statusTitle} />
-                    </span>
+                    <StatusIcon {...dot} title={statusTitle}>
+                      <span className="hb-bot-avatar" aria-hidden="true">
+                        {Array.from(bot.name.trim())[0]?.toUpperCase()}
+                      </span>
+                    </StatusIcon>
                     <div className="hb-sidebar__item-text" title={bot.purpose}>
                       <span className="hb-sidebar__item-title">{bot.name}</span>
                       <span className="hb-sidebar__item-sub">

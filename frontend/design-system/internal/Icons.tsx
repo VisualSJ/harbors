@@ -23,6 +23,7 @@ export {
   Columns2 as SplitRightIcon,
   PanelLeft as SidebarIcon,
   Palette as PaletteIcon,
+  MessageSquare as ChatIcon,
   Moon as MoonIcon,
   Plus as PlusIcon,
   Server as ServerIcon,

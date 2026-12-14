@@ -10,7 +10,9 @@ import {
   HistoryPager,
   Panel,
   PastApprovals,
-  StatusDot,
+  StatusIcon,
+  ChatIcon,
+  TerminalIcon,
   Tooltip,
   useT,
   type I18nKey
@@ -151,7 +153,9 @@ function SessionChat({
       <Panel
         title={
           <span className="hb-chat__title-row">
-            <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label} />
+            <StatusIcon tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label}>
+              <TerminalIcon size={15} aria-hidden />
+            </StatusIcon>
             <span>{sessionTitle || sessionId}</span>
           </span>
         }
@@ -218,7 +222,9 @@ function SessionChat({
       className="hb-chat-panel"
       title={
         <span className="hb-chat__title-row">
-          <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label} />
+          <StatusIcon tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label}>
+            <ChatIcon size={15} aria-hidden />
+          </StatusIcon>
           <span>{sessionTitle || agentSession?.agentKind || sessionId}</span>
         </span>
       }

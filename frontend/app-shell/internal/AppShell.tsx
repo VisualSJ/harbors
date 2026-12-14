@@ -44,7 +44,7 @@ import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
-import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
+import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../agent-ui/index.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
@@ -312,7 +312,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         title: bot
           ? conversationLabel(session, bot)
           : session.title || session.agentKind || sessionId,
-        statusDot: { ...dot, label: agentStatusLabel(session.status, t) },
+        statusDot: {
+          ...dot,
+          icon: sessionPurpose(session) === 'terminal' ? 'terminal' : 'chat',
+          label: agentStatusLabel(session.status, t)
+        },
         home: sessionId === bot?.mainSessionId,
         closable: !!bot && sessionId !== bot.mainSessionId
       })

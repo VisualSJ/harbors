@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, CloseIcon, DropdownMenu, HomeIcon, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
+  Button, CloseIcon, DropdownMenu, HomeIcon, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -113,13 +113,15 @@ export function LayoutSurface({
           {tabs.map((tab, i) => {
             const { id, title: name, statusDot: dot } = tab
             const closeLabel = t('workbench.close', { label: name })
-            const indicator = dot && <StatusDot tone={dot.tone} pulse={dot.pulse} title={dot.label} />
-            const label = tab.home ? t('bot.mainChat') + ' · ' + name : name
+            const Icon = tab.home ? HomeIcon : dot?.icon === 'terminal' ? TerminalIcon : ChatIcon
+            const caption = tab.home ? t('bot.mainChat')
+              : dot ? name.trim().split(/[。！？\n]|[.!?](?=\s|$)/, 1)[0] || name : name
+            const label = tab.home && caption !== name ? caption + ' · ' + name : name
             return (
               <div key={id} className="hb-dock-tab" data-active={id === active} data-home={tab.home}>
                 <button
                   role="tab" type="button" title={tab.home ? label : tab.fullTitle ?? name}
-                  aria-label={tab.home ? label : undefined}
+                  aria-label={tab.home || caption !== name ? label : undefined}
                   id={prefix + '-tab-' + id} aria-controls={opened.includes(id) ? prefix + '-view-' + id : undefined}
                   aria-selected={id === active} tabIndex={id === active ? 0 : -1}
                   onClick={tab.onSelect}
@@ -145,14 +147,12 @@ export function LayoutSurface({
                     requestAnimationFrame(() => surface.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus())
                   }}
                 >
-                  {tab.home ? (
-                    <>
-                      <HomeIcon size={15} aria-hidden />
-                      <span className="hb-home-status">{indicator}</span>
-                    </>
-                  ) : (
-                    <>{indicator}<span className="hb-dock-tab__label">{name}</span></>
+                  {(tab.home || dot) && (
+                    <StatusIcon tone={dot?.tone} pulse={dot?.pulse} title={dot?.label}>
+                      <Icon size={15} aria-hidden />
+                    </StatusIcon>
                   )}
+                  <span className="hb-dock-tab__label">{caption}</span>
                 </button>
                 {tab.onClose && (
                   <Button size="sm" variant="ghost" aria-label={closeLabel} title={closeLabel} onClick={tab.onClose}>

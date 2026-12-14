@@ -437,6 +437,25 @@ body,
   flex-shrink: 0;
 }
 
+.hb-status-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  vertical-align: middle;
+}
+
+.hb-status-icon > .hb-status-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 1.5px var(--status-icon-surface, var(--bg-sidebar));
+  pointer-events: none;
+}
+
 .hb-status-dot--idle {
   background: var(--status-idle);
 }

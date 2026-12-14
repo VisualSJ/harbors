@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 export type StatusDotTone = 'idle' | 'running' | 'warning' | 'waiting' | 'error' | 'muted'
 
 export interface StatusDotProps {
@@ -18,4 +20,18 @@ export function StatusDot({ tone, pulse = false, title, className = '' }: Status
     .join(' ')
 
   return <span className={classes} title={title} aria-label={title} />
+}
+
+export function StatusIcon({ children, tone, pulse, title }: {
+  readonly children: ReactNode
+  readonly tone?: StatusDotTone
+  readonly pulse?: boolean
+  readonly title?: string
+}) {
+  return (
+    <span className="hb-status-icon">
+      {children}
+      {tone && <StatusDot tone={tone} pulse={pulse} title={title} />}
+    </span>
+  )
 }

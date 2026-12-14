@@ -1,0 +1,31 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, it } from 'vitest'
+import { LayoutSurface } from '../internal/LayoutSurface.js'
+import { emptyLayout, place } from '../internal/layout.js'
+
+it('keeps full session titles while showing compact captions and status icons on open and extra tabs', () => {
+  const title = '检查 README.md。然后运行测试。'
+  const html = renderToStaticMarkup(
+    <LayoutSurface
+      layout={place(place(emptyLayout(), 'home'), 'chat')}
+      onChange={() => {}}
+      onClose={() => {}}
+      home={id => id === 'home'}
+      title={id => id === 'home' ? 'Home' : title}
+      statusDot={() => ({ tone: 'idle', icon: 'chat' })}
+      extraTabs={() => [{
+        id: 'cmd', title: 'pnpm test', statusDot: { tone: 'running', pulse: true, icon: 'terminal' },
+        onSelect: () => {}
+      }]}
+      renderPanel={() => null}
+    />
+  )
+  expect(html).toContain('title="' + title + '"')
+  expect(html).toContain('>检查 README.md</span>')
+  expect(html.match(/class="hb-status-icon"/g)).toHaveLength(3)
+  expect(html).toContain('lucide-house')
+  expect(html).toMatch(/>(主会话|Main chat)<\/span>/)
+  expect(html).toContain('lucide-message-square')
+  expect(html).toContain('lucide-terminal')
+  expect(html).toContain('hb-status-dot--pulse')
+})

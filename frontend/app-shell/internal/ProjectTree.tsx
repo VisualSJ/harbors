@@ -161,13 +161,13 @@ function ProjectBranch({ workspace, rows, tree }: {
             </Button>
           </div>
         )}
-        {rows && expanded && (['agent', 'terminal', 'archived'] as const).map(group =>
-          rows.groups[group].length > 0 && (
-            <Disclosure key={group} defaultOpen className="hb-session-group"
-              summary={t(`session.${group}`)} trailing={rows.groups[group].length}>
-              {rows.groups[group].map(tree.renderSession)}
-            </Disclosure>
-          )
+        {expanded && rows?.groups.agent.map(tree.renderSession)}
+        {expanded && rows?.groups.terminal.map(tree.renderSession)}
+        {expanded && !!rows?.groups.archived.length && (
+          <Disclosure defaultOpen className="hb-session-group"
+            summary={t('session.archived')} trailing={rows.groups.archived.length}>
+            {rows.groups.archived.map(tree.renderSession)}
+          </Disclosure>
         )}
       </div>
     </div>

@@ -12,7 +12,7 @@ import {
   Panel,
   ServerIcon,
   SidebarIcon,
-  StatusDot,
+  StatusIcon,
   useI18n
 } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
@@ -93,15 +93,9 @@ export function ConnectionActions({
           aria-label={connMeta.label}
           title={connMeta.label}
         >
-          <span className="hb-topbar__icon-wrap">
+          <StatusIcon tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label}>
             <ServerIcon size={15} aria-hidden />
-            <StatusDot
-              className="hb-topbar__icon-dot"
-              tone={connMeta.tone}
-              pulse={connMeta.pulse}
-              title={connMeta.label}
-            />
-          </span>
+          </StatusIcon>
           <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
         </span>
       ) : (
@@ -113,15 +107,9 @@ export function ConnectionActions({
           title={connMeta.label}
           onClick={onOpenConnection}
         >
-          <span className="hb-topbar__icon-wrap">
+          <StatusIcon tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label}>
             <ServerIcon size={15} aria-hidden />
-            <StatusDot
-              className="hb-topbar__icon-dot"
-              tone={connMeta.tone}
-              pulse={connMeta.pulse}
-              title={connMeta.label}
-            />
-          </span>
+          </StatusIcon>
           <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
         </Button>
       )}

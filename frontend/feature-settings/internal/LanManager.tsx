@@ -1,7 +1,7 @@
 import { RPC_METHOD, type LanStatus } from '@harbor/contracts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Badge, Banner, Button, CopyButton, Field, Select, SmartphoneIcon, StatusDot, useT
+  Badge, Banner, Button, CopyButton, Field, Select, SmartphoneIcon, StatusIcon, useT
 } from '../../design-system/index.js'
 import { settings, type LanMethod } from '../../state-settings/index.js'
 
@@ -71,12 +71,9 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
         title={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
         onClick={onOpen}
       >
-        <span className="hb-topbar__icon-wrap">
+        <StatusIcon tone={status?.enabled ? 'idle' : undefined} title={t('lan.enabled')}>
           <SmartphoneIcon size={15} aria-hidden />
-          {status?.enabled && (
-            <StatusDot className="hb-topbar__icon-dot" tone="idle" title={t('lan.enabled')} />
-          )}
-        </span>
+        </StatusIcon>
         <span className="hb-lan-notice" aria-live="polite">
           {pending > 0 && <Badge variant="warning">{pending}</Badge>}
         </span>

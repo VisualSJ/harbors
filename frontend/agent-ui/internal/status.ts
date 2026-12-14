@@ -1,5 +1,10 @@
-import type { AgentStatus } from '@harbor/contracts'
+import type { AgentStatus, SessionRecord } from '@harbor/contracts'
 import type { StatusDotTone, TranslatorFn } from '../../design-system/index.js'
+
+// A shell can detect a CLI transiently. Keep its creation purpose stable.
+export function sessionPurpose(session: Pick<SessionRecord, 'sessionKind' | 'agentMode'>) {
+  return session.sessionKind ?? (session.agentMode === 'structured' ? 'agent' : 'terminal')
+}
 
 export function agentStatusIndicator(status: AgentStatus): {
   readonly tone: StatusDotTone

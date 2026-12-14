@@ -140,9 +140,3 @@
   font-size: 13px;
   font-weight: 600;
 }
-.hb-bot-avatar .hb-status-dot {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  box-shadow: 0 0 0 2px var(--bg-sidebar);
-}

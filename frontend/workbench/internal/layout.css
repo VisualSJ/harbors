@@ -182,6 +182,7 @@
   padding-inline: 6px;
 }
 .hb-dock-tabs {
+  --status-icon-surface: var(--bg-panel);
   gap: 5px;
 }
 .hb-dock-tab {
@@ -191,6 +192,7 @@
 }
 .hb-dock-tab[data-active='true'],
 .hb-dock-bar[data-focused='true'] .hb-dock-tab[data-active='true'] {
+  --status-icon-surface: var(--bg-elevated);
   background: var(--bg-elevated);
   color: var(--text-primary);
   box-shadow: none;
@@ -205,23 +207,15 @@
   left: 0;
   z-index: 1;
   flex: none;
-  min-width: 32px;
+  min-width: max-content;
   padding: 0;
 }
 .hb-dock-tab[data-home='true'][data-active='false']:not(:hover) {
   background: var(--bg-subtle);
 }
 .hb-dock-tab[data-home='true'] [role='tab'] {
-  position: relative;
-  justify-content: center;
-  padding: 0;
+  padding: 0 9px;
   cursor: pointer;
-}
-.hb-home-status {
-  position: absolute;
-  display: flex;
-  bottom: 4px;
-  right: 3px;
 }
 .hb-dock-tab .hb-btn {
   padding: 0;
