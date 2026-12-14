@@ -22,6 +22,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
+import { RecurringOverview } from './RecurringOverview.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskDetail } from './TaskDetail.js'
 import { TaskFormModal, TaskScheduleModal, type TaskDraft } from './TaskFormModal.js'
@@ -31,10 +32,12 @@ import {
   hasOpenRun,
   isActiveRun,
   phaseLabel,
+  recurringRuleId,
   taskView
 } from './task-view.js'
 
 export interface Props {
+  recurring?: boolean
   active: boolean
   request?: { id: number }
   sessions: readonly SessionRecord[]
@@ -43,7 +46,7 @@ export interface Props {
   openSession: (bot: string, id: string) => void
 }
 
-export function TaskCenter({ active, bots, projects, openSession, request, sessions }: Props) {
+export function TaskCenter({ recurring = false, active, bots, projects, openSession, request, sessions }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
@@ -61,13 +64,13 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const [filtersOpen, setFiltersOpen] = useReleaseState('filtersOpen', false)
   const [board, setBoard] = useReleaseState('board', false)
   const [scheduling, setScheduling] = useReleaseState('scheduling', false)
-  const [repeat, setRepeat] = useReleaseState('repeat', false)
   const [note, setNote] = useReleaseState('note', '')
   const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const { rows, loaded, loadError, refresh } = useTaskList(active, selected)
+  const { rows: allRows, loaded, loadError, refresh } = useTaskList(active, selected)
+  const rows = allRows.filter(t => Boolean(recurringRuleId(t)) === recurring)
 
   useEffect(() => {
     if (!request || request === lastRequest) return
@@ -121,13 +124,11 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const { views, visible, progress } = taskView(rows, query, project, bot, filter)
 
   const shortcuts = [
-    ['needs_me', l('待我处理', 'Needs me'), views.needsMe.length],
-    ['', l('全部', 'All'), views.all.length],
-    ['in_progress', l('进行中', 'In progress'), views.inProgress.length],
-    ['todo', l('待开始', 'To do'), views.todo.length],
-    ['completed', l('已完成', 'Completed'), views.completed.length],
-    ['scheduled', l('定时', 'Scheduled'), views.scheduled.length],
-    ['archive', l('归档', 'Archived'), views.archive.length]
+    ['', l('全部任务', 'All tasks'), views.all.length],
+    ['todo', l('待处理', 'To do'), views.todo.length],
+    ['in_progress', l('执行中', 'In progress'), views.inProgress.length],
+    ['needs_me', l('待我关注', 'Needs me'), views.needsMe.length],
+    ['closed', l('已结束', 'Closed'), views.closed.length]
   ] as const
 
   function resetFilters() {
@@ -141,12 +142,12 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const projectOptions = projects.map((p) => ({ value: p.workspaceId, label: p.name }))
   const shortcutIndex = shortcuts.findIndex(([key]) => key === filter)
   const filtered = Boolean(project || bot || shortcutIndex < 0)
-  const title = l('任务中心', 'Tasks')
+  const title = recurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')
 
   const children = task ? rows.filter((t) => t.parent === task.id) : []
   const canEdit = task ? canEditTask(task) : false
   const canSchedule =
-    !!task &&
+    !recurring && !!task &&
     canEdit &&
     !(task.status === 'in_progress' && task.phase === 'tracking') &&
     !!task.bot &&
@@ -155,7 +156,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
 
   const menu: DropdownMenuItemSpec[] = []
   if (task) {
-    if (canEdit) {
+    if (canEdit && !recurring) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
       if (task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
         menu.push(
@@ -169,7 +170,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
         )
       }
     }
-    menu.push({
+    if (!recurring) menu.push({
       id: 'copy',
       label: l('复制为新任务', 'Duplicate'),
       onSelect: () => edit({ ...task, id: undefined, version: undefined, parent: null })
@@ -246,6 +247,8 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               }
             />
           </span>
+        ) : recurring ? (
+          <span className="task-title">{title}</span>
         ) : (
           <div
             className="task-shortcuts"
@@ -289,13 +292,15 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               edit(nextDraft)
             }}
             onOpenSchedule={() => {
-              setRepeat(false)
               setError('')
               setScheduling(true)
             }}
             onOpenSession={openSession}
             onCommand={(action, extra) => void send(action, extra)}
           />
+        ) : recurring ? (
+          <RecurringOverview rows={rows} bots={bots} projects={projects} loaded={loaded}
+            active={active} refresh={refresh} view={view} />
         ) : (
           <>
             <div className="task-tools">
@@ -369,17 +374,18 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   value={filter || '-'}
                   options={[
                     { value: '-', label: l('全部状态', 'All statuses') },
-                    { value: 'needs_me', label: l('待我处理', 'Needs me') },
+                    { value: 'needs_me', label: l('待我关注', 'Needs me') },
                     { value: 'attention:approval', label: '· ' + attentionLabel('approval', locale) },
                     { value: 'attention:decision', label: '· ' + attentionLabel('decision', locale) },
                     { value: 'attention:review', label: '· ' + attentionLabel('review', locale) },
                     { value: 'attention:failed', label: '· ' + attentionLabel('failed', locale) },
-                    { value: 'in_progress', label: l('进行中', 'In progress') },
+                    { value: 'in_progress', label: l('执行中', 'In progress') },
                     { value: 'phase:queued', label: '· ' + phaseLabel('queued', locale) },
                     { value: 'phase:running', label: '· ' + phaseLabel('running', locale) },
                     { value: 'phase:tracking', label: '· ' + phaseLabel('tracking', locale) },
                     { value: 'phase:discussing', label: '· ' + phaseLabel('discussing', locale) },
-                    { value: 'todo', label: l('待开始', 'To do') },
+                    { value: 'todo', label: l('待处理', 'To do') },
+                    { value: 'closed', label: l('已结束', 'Closed') },
                     { value: 'completed', label: l('已完成', 'Completed') },
                     { value: 'cancelled', label: l('已取消', 'Cancelled') },
                     { value: 'scheduled', label: l('定时', 'Scheduled') },
@@ -452,15 +458,13 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
       {canSchedule && (
         <TaskScheduleModal
           open={active && scheduling}
-          repeat={repeat}
           busy={busy}
           error={error}
-          onRepeatChange={setRepeat}
           onClose={() => {
             setScheduling(false)
             setError('')
           }}
-          onSubmit={(at, minutes) => void send('schedule', { at, minutes })}
+          onSubmit={(at) => void send('schedule', { at })}
         />
       )}
     </section>

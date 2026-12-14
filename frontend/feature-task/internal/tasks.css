@@ -254,7 +254,7 @@
 .task-shortcuts {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   width: 100%;
   padding: 2px;
 }
@@ -785,50 +785,31 @@
   }
 }
 
-.goal-strip {
+.task-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.task-steps li {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 14px;
-  font-size: var(--font-size-control);
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-subtle);
-}
-.goal-strip > svg {
-  flex: none;
-}
-.goal-summary,
-.goal-summary > * {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.goal-summary {
-  flex: 1;
-  display: flex;
+  align-items: baseline;
   gap: 10px;
-  min-width: 0;
-  border: none;
-  background: transparent;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-.goal-summary strong {
-  color: var(--text-primary);
-  font-weight: 550;
-}
-.goal-summary:hover strong {
-  color: var(--accent-fg);
-}
-.goal-dialog .hb-modal__body .hb-btn {
-  height: auto;
-  flex: none;
-  white-space: pre-wrap;
-  text-align: left;
-  justify-content: start;
+  padding: 6px 0;
+  color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+.task-steps li[aria-current] {
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.task-steps li > span {
+  width: 20px;
+  flex: none;
+  text-align: center;
+}
+.task-steps small {
+  margin-left: auto;
+  flex: none;
 }
 .task-question {
   color: var(--material-orange);
@@ -1079,4 +1060,45 @@
 }
 .task-decision label small {
   color: var(--accent-fg);
+}
+
+.recurring-overview {
+  width: 100%;
+  padding: 0 18px 20px;
+  max-width: 1000px;
+  margin-inline: auto;
+}
+.recurring-overview > .task-bar {
+  justify-content: space-between;
+  padding-block: 16px;
+}
+.recurring-filter {
+  width: min(100%, 230px);
+}
+.recurring-overview h3 {
+  font-size: var(--font-size-body);
+}
+.recurring-overview p,
+.recurring-overview small {
+  display: block;
+  color: var(--text-secondary);
+  margin-block: 5px;
+}
+.recurring-rule {
+  border-bottom: 1px solid var(--border-subtle);
+}
+.recurring-rule > div {
+  flex: 1 1 160px;
+  overflow-wrap: anywhere;
+}
+.task-entry + .task-entry {
+  margin-top: 0;
+}
+@container tasks (max-width: 520px) {
+  .task-decision .task-bar:last-child small {
+    flex-basis: 100%;
+  }
+  .task-decision .task-bar:last-child {
+    justify-content: flex-end;
+  }
 }

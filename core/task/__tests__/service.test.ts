@@ -995,3 +995,80 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
     expect(f.messages).toHaveLength(2)
   })
 })
+
+describe('Adaptive task stages', () => {
+  it('supports personal tasks without a Bot, conversation or delivery', () => {
+    const f = setup()
+    const id = f.make('Follow up', '')
+    expect(f.db.command({ action: 'take', id })).toMatchObject({ status: 'in_progress', phase: 'tracking' })
+    expect(f.db.command({ action: 'complete', id })).toMatchObject({ status: 'done', runs: [] })
+    expect(() => f.db.command({ action: 'complete', id: f.make('Bot work') })).toThrow()
+    expect(f.messages).toEqual([])
+  })
+
+  it('requires separate product and UI approvals, supports changes, and keeps final acceptance separate', async () => {
+    const f = setup()
+    const id = f.make('Product')
+    f.db.command({ action: 'start', id })
+    await f.tick()
+    expect(f.messages[0]).toContain('--event checkpoint')
+    const update = { action: 'update', session: 'a1', author: 'a', id } as const
+    const stage = { ...update, event: 'stage' } as const
+    const steps = [{ title: 'Product', review: true }, { title: 'UI', review: true }, { title: 'Build' }]
+    f.db.command({ ...stage, steps, note: 'Product' })
+    const submit = { action: 'submit', session: 'a1', author: 'a', id, note: report('Ready') } as const
+    expect(() => f.db.command(submit)).toThrow()
+    expect(() => f.db.command({ ...stage, note: 'UI' })).toThrow()
+    expect(() => f.db.command({ ...stage, note: 'Product', steps: steps.slice(0, 1) })).toThrow()
+    const checkpoint = async (note: string) => {
+      f.db.command({ ...update, event: 'checkpoint', note })
+      f.outcomes.set('a1', { status: 'finished' })
+      await f.tick()
+      await f.tick()
+      const current = f.db.list()[0]!
+      expect(current).toMatchObject({ status: 'needs_me', attention: 'decision', checkpoint: true, pending: note })
+      return { action: 'answer', version: current.version, id } as const
+    }
+    const first = await checkpoint('Proposal')
+    f.restart()
+    expect(() => f.db.command(first)).toThrow()
+    expect(() => f.db.command({ ...first, verdict: 'revise' })).toThrow()
+    expect(() => f.db.command({ ...first, verdict: 'approve', author: 'a' })).toThrow()
+    f.db.command({ ...first, verdict: 'revise', note: 'Simplify' })
+    expect(f.messages.at(-1)).toContain('Simplify')
+    expect(() => f.db.command({ ...stage, note: 'UI' })).toThrow()
+    const revised = await checkpoint('New proposal')
+    f.db.command({ ...revised, verdict: 'approve' })
+    expect(() => f.db.command({ ...revised, verdict: 'approve' })).toThrow()
+    expect(() => f.db.command({ ...stage, note: 'Build' })).toThrow()
+    f.db.command({ ...stage, note: 'UI', steps: [...steps, { title: 'Test' }] })
+    expect(() => f.db.command(submit)).toThrow()
+    const ui = await checkpoint('Preview')
+    f.db.command({ ...ui, verdict: 'approve' })
+    f.db.command({ ...stage, note: 'Build' })
+    expect(() => f.db.command(submit)).toThrow()
+    f.db.command({ ...stage, note: 'Test' })
+    expect(f.db.command(submit)).toMatchObject({ status: 'needs_me', attention: 'review' })
+    expect(f.db.command({ action: 'accept', id }).status).toBe('done')
+  })
+})
+
+it('saves recurring rules atomically and resumes without replaying paused intervals', async () => {
+  const f = setup()
+  const create = { action: 'create', at: 100, minutes: 20, fields: { title: 'Scan', bot: 'a' } } as const
+  expect(() => f.db.command({ ...create, fields: { title: 'Missing Bot' } })).toThrow()
+  expect(f.db.list()).toHaveLength(0)
+  const rule = f.db.command(create)
+  const paused = f.db.command({ action: 'pause', id: rule.id, version: rule.version })
+  f.restart()
+  await f.tick(200)
+  expect(f.messages).toHaveLength(0)
+  expect(() => f.db.command({ action: 'resume', id: rule.id, version: rule.version })).toThrow()
+  const edit = f.db.command({ ...create, action: 'edit', id: rule.id, version: paused.version, minutes: 10 })
+  expect(edit.schedule?.paused).toBe(true)
+  const resumed = f.db.command({ action: 'resume', id: rule.id, version: edit.version })
+  expect(resumed.schedule!.at).toBeGreaterThan(Date.now())
+  await f.tick(resumed.schedule!.at)
+  expect(f.db.list()[1]?.author).toBe('schedule #' + rule.id)
+  expect(f.messages).toHaveLength(1)
+})

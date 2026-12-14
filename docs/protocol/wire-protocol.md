@@ -206,6 +206,10 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 - create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文，不自动重派。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 `done`，reject 记录反馈，已关联目标回到 `in_progress(tracking)`，未关联任务回到 `todo`。
 - task.material 按 id、可选交付 version 和可选变更 file 获取交付详情。task.list 省略 change，compact 为 true 时仅 selected 任务返回正文、执行与历史。其余待验收或失败任务按需返回 attentionSummary（交付摘要或最近执行错误，最多 320 个 UTF-16 码元），无摘要则省略。交付结构统一为单一 `TaskDelivery`：task.change 的 submit 通过 note 接收 `TaskPackageSchema` JSON（`summary` 必填，`artifacts`、`reviewGuide`、`limitations`、`commit` 可选），用户手动纯文本提交直接映射为 `{ summary }`；读取 SQLite 旧版 `TaskReport` 交付时将说明、成果、验证和 evidence 证据文本去重合入 summary，风险映射至 limitations，不再写入旧字段。上传的本地文件由 CLI 编为 uploads（SHA-256 到 Base64），清单中替换为 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。历史会话中唯一且可核实已在 main 历史里的完整 SHA 仅用于回看。客户端应提示用户核对关联性。
 - acceptMerge 仅供 WebSocket 任务中心显式提交 id、version、commit。校验无阻塞、未归档、处于 `needs_me(review)`、提交与基线匹配、工作区干净且能快进。失败保留 `needs_me(review)`。已合入的历史材料由用户用 accept 确认版本，不再合入。Git 与 SQLite 不共享事务，响应丢失时先检查 main 和任务状态。
+- 未指定 Bot、无定时且前置条件满足的个人任务可以通过 take 进入跟进中，或通过 complete 从待处理或跟进中直接完成。两项操作都不创建执行会话。
+- update/stage 可附 steps，包含 1 至 20 个不同标题的阶段，各项含 title 和可选 review。note 指向当前标题。首次从第一项开始，此后只允许保持当前或前进一项。调整计划时保留已开始的前缀和所有必审项。服务端维护 approved。未提供计划的旧任务沿用自由文本 stage。
+- update/checkpoint 为当前必审阶段提交 Markdown 方案，复用待决事件和原会话续跑，任务标记 checkpoint。前端 answer 必须携带当前 version 和 verdict，approve 确认当前阶段，revise 必须附修改意见并留在本阶段。普通聊天决定、discuss 及 Bot 自身不能代替阶段审核。submit 要求到达末阶段且所有必审项已通过。其余决策协议见下文。
+- 创建循环规则时 create 同时提供 fields.bot、at、minutes，原子保存。编辑时 edit 附当前 version、fields.bot、at、minutes。pause 和 resume 携带 id 和 version，暂停时 schedule.paused 为 true，恢复时移除并跳过错过的周期。客户端按 schedule.minutes 与历史作者 `schedule #<规则编号>` 分离规则及运行记录，旧记录无需改写。
 - schedule 和 unschedule 管理一次或周期触发。comment 追加历史，cancel 撤销未运行任务，archive 和 restore 控制可见性，delete 仅允许无引用的归档记录。用法见[任务中心](../guides/tasks.md)。
 
 ### 任务决策续跑

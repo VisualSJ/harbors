@@ -128,6 +128,20 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     )
   }
 
+  it('shows the reviewable proposal and planned steps with separate approval and revision controls', () => {
+    const html = renderDetail(makeTask(10, {
+      status: 'needs_me', attention: 'decision', checkpoint: true,
+      pending: 'New proposal', linked: ['sess_1'], stage: 'UI',
+      steps: [{ title: 'Product', review: true, approved: true }, { title: 'UI', review: true }, { title: 'Implement' }],
+      history: [{ time: 2, action: 'question', note: 'New proposal', author: 'bot_rd', session: 'sess_1' }]
+    }))
+    expect(html).toContain('aria-current="step"')
+    expect(html).toContain('New proposal')
+    expect(html).toContain('Implement')
+    expect(html).toMatch(/提出修改意见|Request changes/)
+    expect(html).toMatch(/通过并继续|Approve &amp; continue/)
+  })
+
   it('renders inline TaskDecisionPanel banner for attention=decision', () => {
     const task = makeTask(11, {
       status: 'needs_me',

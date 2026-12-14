@@ -155,10 +155,34 @@ export function split(rows: TaskRecord[], parent: TaskRecord, result: string, ne
   validateGraph(rows)
   return children
 }
+function advanceStage(t: TaskRecord, title: string, steps: TaskCommand['steps']) {
+  const previous = t.steps ?? []
+  const current = previous.findIndex(s => s.title === t.stage)
+  if (steps) {
+    for (const [i, step] of previous.entries()) {
+      const next = steps[i]
+      if (i <= current && (next?.title !== step.title || !!next.review !== !!step.review))
+        throw Error('只能调整后续阶段')
+      if (step.review && !steps.some(s => s.title === step.title && s.review))
+        throw Error('不能移除已声明的审核阶段')
+    }
+    t.steps = [...previous.slice(0, current + 1), ...steps.slice(current + 1)]
+  }
+  if (t.steps) {
+    const target = t.steps.findIndex(s => s.title === title)
+    if (target < 0 || target < current || target > current + 1) throw Error('请按计划逐阶段推进')
+    const step = t.steps[current]
+    if (target > current && step?.review && !step.approved) throw Error('请先提交当前阶段审核')
+  }
+  t.stage = title
+}
+
 export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number) {
   const c = TaskCommandSchema.parse(raw)
   if (c.choices && !(c.action === 'update' && ['question', 'revised'].includes(c.event ?? ''))) throw Error('仅提问可以附带选项')
   if (c.selections && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
+  if (c.steps && !(c.action === 'update' && c.event === 'stage')) throw Error('仅更新阶段时可以调整计划')
+  if (c.verdict && c.action !== 'answer') throw Error('请在任务中心审核阶段')
   const author = c.author || 'user'
   if (c.author && !['update', 'submit', 'comment'].includes(c.action))
     throw Error('请由用户确认此操作')
@@ -185,6 +209,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   }
   if (c.action === 'create') {
     const t = add(rows, next(), c.fields ?? {}, author)
+    if (c.minutes !== undefined) {
+      if (!c.at || !t.bot || t.parent) throw Error('循环任务需要开始时间和 Bot，不能设置父任务')
+      t.schedule = { at: c.at, minutes: c.minutes }
+      log(t, 'schedule')
+    }
     if (t.parent && !editable(requireTask(rows, t.parent))) throw Error('父任务不可编辑')
     validateGraph(rows)
     return t
@@ -219,6 +248,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     }
     case 'discuss': {
+      requireState(!t.checkpoint)
       requireState(!!t.pending && c.version === t.version && !!c.session && !c.worker &&
         !!t.linked?.includes(c.session) && pendingDecisions(t).some(d => d.session === c.session))
       t.discussion = t.pending
@@ -243,6 +273,18 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         if (!selected) throw Error('选项已变更')
         return item.question + ' → ' + selected
       })
+      if (t.checkpoint) {
+        const step = t.steps?.find(s => s.title === t.stage)
+        if (!step?.review || !c.verdict) throw Error('请选择通过或提出修改意见')
+        if (c.verdict === 'approve') {
+          step.approved = true
+          answers.push('阶段已通过：' + step.title)
+        } else {
+          if (!c.note?.trim()) throw Error('请填写修改意见')
+          answers.push('修改当前阶段并重新提交审核：' + step.title)
+        }
+        delete t.checkpoint
+      } else requireState(!c.verdict)
       const decision = [...answers, c.note?.trim()].filter(Boolean).join('\n')
       if (!decision || decision.length > 8000) throw Error('请填写决定（最多 8000 字）')
       delete t.pending
@@ -263,10 +305,16 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
           (t.status === 'needs_me' && (t.attention === 'approval' || t.attention === 'decision')) ||
           (decision && t.status === 'needs_me' && t.attention === 'failed')
       )
-      if (c.author && (t.pending || t.discussion) && ['stage','execution'].includes(c.event))
+      if ((t.pending || t.discussion) && ['stage', 'execution', 'deliverable'].includes(c.event))
         throw Error('请先用 decision.resolve 同步决定，成功后再推进。讨论进展可用 progress 记录')
-      if (c.event === 'stage') t.stage = c.note
-      if (c.event === 'question') {
+      if (t.checkpoint && decision) throw Error('请在任务中心审核阶段')
+      if (c.event === 'stage') advanceStage(t, c.note.trim(), c.steps)
+      if (c.event === 'checkpoint') {
+        const step = t.steps?.find(s => s.title === t.stage)
+        requireState(!!step?.review && !step.approved)
+        t.checkpoint = true
+      }
+      if (c.event === 'question' || c.event === 'checkpoint') {
         if (t.pending || t.discussion) throw Error('已有待决事项，请逐项修改或确认')
         const start = t.history.reduce((n, h) => h.action === 'question' ? n + (h.choices?.length ?? 1) : n, 1)
         t.openDecisions = Array.from({length: c.choices?.length ?? 1}, (_, index) => ({
@@ -316,7 +364,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     }
     case 'edit': {
-      requireState(editable(t))
+      if (t.schedule?.minutes) {
+        if (!c.at || !c.minutes || !c.fields?.bot || c.fields.parent || c.version !== t.version)
+          throw Error('请核对循环任务版本、负责人和时间')
+        t.schedule = { ...t.schedule, at: c.at, minutes: c.minutes }
+      } else requireState(editable(t) && c.minutes === undefined)
       if (t.linked?.length && c.fields?.bot !== undefined && t.bot !== c.fields.bot)
         throw Error('请先解除已有会话关联')
       const oldParent = t.parent
@@ -338,11 +390,34 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       requireState(t.archived && !rows.some((x) => x.parent === t.id || x.depends.includes(t.id)))
       rows.splice(rows.indexOf(t), 1)
       break
+    case 'take':
+      requireState(t.status === 'todo' && !t.schedule && !t.bot && !blockers(rows, t).length)
+      setProgress(t, 'tracking')
+      break
+    case 'complete':
+      requireState(!t.bot && !t.schedule && !blockers(rows, t).length &&
+        (t.status === 'todo' || (t.status === 'in_progress' && t.phase === 'tracking')))
+      setClosed(t, 'done')
+      break
     case 'cancel':
       requireState(!active(t) && !hasOpenRun(t) && !['done', 'cancelled'].includes(t.status))
       setClosed(t, 'cancelled')
       delete t.schedule
       break
+    case 'pause':
+    case 'resume': {
+      const rule = t.schedule
+      if (!rule?.minutes || c.version !== t.version || !!rule.paused !== (c.action === 'resume'))
+        throw Error('请刷新循环任务后重试')
+      if (c.action === 'pause') rule.paused = true
+      else {
+        delete rule.paused
+        const now = Date.now()
+        const period = rule.minutes * 60000
+        if (rule.at <= now) rule.at += (Math.floor((now - rule.at) / period) + 1) * period
+      }
+      break
+    }
     case 'unschedule':
       requireState(!!t.schedule)
       delete t.schedule
@@ -364,6 +439,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       setProgress(t, 'queued')
       break
     case 'submit':
+      if (t.steps && (t.stage !== t.steps.at(-1)?.title || t.steps.some(s => s.review && !s.approved)))
+        throw Error('请先完成执行计划及阶段审核')
       requireState(!t.pending && !t.discussion)
       if (active(t) || hasOpenRun(t)) {
         const run = t.runs.at(-1)
@@ -407,10 +484,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   if (['cancel', 'submit', 'accept', 'acceptMerge'].includes(c.action)) {
     delete t.pending
     delete t.discussion
+    delete t.checkpoint
   }
   log(
     t,
-    c.action === 'update' ? c.event! : c.action,
+    c.action === 'update' ? (c.event === 'checkpoint' ? 'question' : c.event!) : c.action,
     c.action === 'acceptMerge' ? c.commit : c.note,
     author
   )

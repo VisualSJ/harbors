@@ -66,14 +66,14 @@ export function statusLabel(
 ): string {
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   if (t.status === 'needs_me') {
-    return t.attention ? attentionLabel(t.attention, locale) : l('待我处理', 'Needs me')
+    return t.attention ? attentionLabel(t.attention, locale) : l('待我关注', 'Needs me')
   }
   if (t.status === 'in_progress') {
-    return t.phase ? phaseLabel(t.phase, locale) : l('进行中', 'In progress')
+    return t.phase ? phaseLabel(t.phase, locale) : l('执行中', 'In progress')
   }
   switch (t.status) {
     case 'todo':
-      return l('待开始', 'To do')
+      return l('待处理', 'To do')
     case 'done':
       return l('已完成', 'Done')
     case 'cancelled':
@@ -96,6 +96,11 @@ export function formatTaskDate(value: number): string {
 export function formatLocalDatetime(value?: number | null): string {
   if (!value) return ''
   return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+
+// Existing runs carry the scheduler's author, including runs whose rule was removed.
+export function recurringRuleId(t: TaskRecord) {
+  return t.schedule?.minutes ? t.id : Number(/^schedule #([1-9]\d*)$/.exec(t.author)?.[1]) || undefined
 }
 
 export function taskView(
@@ -125,7 +130,7 @@ export function taskView(
   const needsMe = active.filter((t) => t.status === 'needs_me')
   const inProgress = active.filter((t) => t.status === 'in_progress')
   const todo = active.filter((t) => t.status === 'todo')
-  const completed = active.filter((t) => t.status === 'done')
+  const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
   const archive = matches.filter((t) => t.archived)
   const views = {
@@ -133,7 +138,7 @@ export function taskView(
     all: active,
     inProgress,
     todo,
-    completed,
+    closed,
     scheduled,
     archive
   }
@@ -146,8 +151,8 @@ export function taskView(
           ? inProgress
           : filter === 'todo'
             ? todo
-            : filter === 'completed'
-              ? completed
+            : filter === 'closed'
+              ? closed
               : filter === 'scheduled'
                 ? scheduled
                 : filter.startsWith('attention:')
@@ -155,7 +160,7 @@ export function taskView(
                   : filter.startsWith('phase:')
                     ? inProgress.filter((t) => t.phase === filter.slice(6))
                     : filter
-                      ? active.filter((t) => t.status === filter)
+                      ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
                       : active
   ).sort((a, b) => a.priority - b.priority || b.id - a.id)
   return { views, visible, progress }

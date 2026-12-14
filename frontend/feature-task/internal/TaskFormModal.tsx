@@ -218,20 +218,16 @@ export function TaskFormModal({
 
 export interface TaskScheduleModalProps {
   open: boolean
-  repeat: boolean
   busy: boolean
   error?: string
-  onRepeatChange: (repeat: boolean) => void
   onClose: () => void
-  onSubmit: (at: number, minutes?: number) => void
+  onSubmit: (at: number) => void
 }
 
 export function TaskScheduleModal({
   open,
-  repeat,
   busy,
   error,
-  onRepeatChange,
   onClose,
   onSubmit
 }: TaskScheduleModalProps) {
@@ -250,10 +246,7 @@ export function TaskScheduleModal({
       onSubmit={(e) => {
         e.preventDefault()
         const data = new FormData(e.currentTarget)
-        onSubmit(
-          Date.parse(String(data.get('at'))),
-          repeat ? Number(data.get('minutes')) : undefined
-        )
+        onSubmit(Date.parse(String(data.get('at'))))
       }}
       footer={
         <Button variant="primary" type="submit" disabled={busy}>
@@ -265,30 +258,6 @@ export function TaskScheduleModal({
         {l('开始时间', 'Start')}
         <input type="datetime-local" required name="at" />
       </label>
-      <label>
-        {l('重复', 'Repeat')}
-        <Select
-          value={repeat ? 'repeat' : 'once'}
-          onValueChange={(v) => onRepeatChange(v === 'repeat')}
-          options={[
-            { value: 'once', label: l('仅一次', 'Once') },
-            { value: 'repeat', label: l('按间隔重复', 'At intervals') }
-          ]}
-        />
-      </label>
-      {repeat && (
-        <label>
-          {l('间隔分钟', 'Minutes between runs')}
-          <input
-            type="number"
-            min="1"
-            max="525600"
-            defaultValue={60}
-            required
-            name="minutes"
-          />
-        </label>
-      )}
       {error && <div role="alert">{error}</div>}
     </Modal>
   )

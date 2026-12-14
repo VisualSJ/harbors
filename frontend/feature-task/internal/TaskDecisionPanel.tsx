@@ -1,4 +1,5 @@
 import { pendingDecisions, type TaskRecord } from '@harbor/contracts'
+import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { useReleaseState } from '../../plugin-api/index.js'
 import { Button, ChevronRightIcon, useI18n } from '../../design-system/index.js'
 import { formatTaskDate, hasOpenRun } from './task-view.js'
@@ -9,7 +10,7 @@ export interface TaskDecisionPanelProps {
   busy: boolean
   error?: string
   openSession: (bot: string, id: string) => void
-  confirm: (note: string, selections: number[]) => void
+  confirm: (note: string, selections: number[], verdict?: "approve" | "revise") => void
 }
 
 export function TaskDecisionPanel({
@@ -41,7 +42,7 @@ export function TaskDecisionPanel({
     <section className="task-decision" tabIndex={-1}>
       <div className="task-bar">
         <strong>
-          {owner} · {l('需要你做决策', 'Needs your decision')}
+          {owner} · {task.checkpoint ? task.stage : l('需要你做决策', 'Needs your decision')}
         </strong>
         {question && <small>{formatTaskDate(question.time)}</small>}
         {session && (
@@ -50,11 +51,13 @@ export function TaskDecisionPanel({
           </Button>
         )}
       </div>
-      <p>
-        {choices.length && task.pending !== question?.note
+      {task.checkpoint ? (
+        <MarkdownContent content={task.pending ?? ''} loadImages={false} />
+      ) : (
+        <p>{choices.length && task.pending !== question?.note
           ? l('剩余待决事项', 'Remaining decisions')
-          : task.pending}
-      </p>
+          : task.pending}</p>
+      )}
       {choices.map((choice, index) => (
         <fieldset key={index}>
           <legend>
@@ -83,7 +86,8 @@ export function TaskDecisionPanel({
         maxLength={4000}
         aria-label={l('方案决定', 'Decision')}
         placeholder={
-          choices.length
+          task.checkpoint ? l('需要调整时，请填写修改意见', 'Describe requested changes')
+          : choices.length
             ? l('补充要求（可选）', 'Additional requirements (optional)')
             : l('写下你的决定或调整要求…', 'Enter your decision or adjustments…')
         }
@@ -101,13 +105,19 @@ export function TaskDecisionPanel({
                   owner + ' will continue in the same chat. No acceptance or merge.'
                 )}
         </small>
+        {task.checkpoint && (
+          <Button size="sm" disabled={busy || !linked || !ready || !note.trim()}
+            onClick={() => confirm(note.trim(), [], 'revise')}>
+            {l('提出修改意见', 'Request changes')}
+          </Button>
+        )}
         <Button
           size="sm"
           variant="primary"
-          disabled={busy || !linked || !ready || (!choices.length && !note.trim())}
-          onClick={() => confirm(note.trim(), selected)}
+          disabled={busy || !linked || !ready || (!task.checkpoint && !choices.length && !note.trim())}
+          onClick={() => confirm(note.trim(), selected, task.checkpoint ? 'approve' : undefined)}
         >
-          {l('确认方案并继续', 'Confirm & continue')}
+          {task.checkpoint ? l('通过并继续', 'Approve & continue') : l('确认方案并继续', 'Confirm & continue')}
         </Button>
       </div>
     </section>

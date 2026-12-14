@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
-import { taskView, lanes } from '../internal/task-view.js'
+import { taskView, lanes, recurringRuleId } from '../internal/task-view.js'
 
 const task = (id: number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
   id,
@@ -71,4 +71,19 @@ it('surfaces a pending decision in the needs_me inbox without creating another t
   const goal = task(1, { status: 'needs_me', attention: 'decision', pending: 'Choose an index' })
   expect(taskView([goal], '', '', '', 'needs_me').visible).toEqual([goal])
   expect(taskView([goal], '', '', '', 'attention:decision').visible).toEqual([goal])
+})
+
+it('combines finished outcomes without losing individual filters', () => {
+  const rows = [task(1, { status: 'done' }), task(2, { status: 'cancelled' }), task(3)]
+  const view = (key: string) => taskView(rows, '', '', '', key).visible.map(t => t.id)
+  expect(view('closed')).toEqual([2, 1])
+  expect(view('completed')).toEqual([1])
+  expect(view('cancelled')).toEqual([2])
+})
+
+it('separates recurring rules and historical runs while retaining one-off reminders', () => {
+  expect(recurringRuleId(task(1, { schedule: { at: 100, minutes: 20, paused: true } }))).toBe(1)
+  expect(recurringRuleId(task(2, { author: 'schedule #1' }))).toBe(1)
+  expect(recurringRuleId(task(3, { schedule: { at: 100 } }))).toBeUndefined()
+  expect(recurringRuleId(task(4, { title: 'schedule #1' }))).toBeUndefined()
 })

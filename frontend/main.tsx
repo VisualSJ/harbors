@@ -13,7 +13,7 @@ import { botPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } f
 import { CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
-import { taskPlugin } from './feature-task/index.js'
+import { recurringPlugin, taskPlugin } from './feature-task/index.js'
 
 const localReleases = startReleases({
   'agent-ui': agentUi, 'state-agents': agents, 'state-bots': bots, 'state-tasks': tasks, 'state-workspaces': workspaces
@@ -23,7 +23,7 @@ const plugins: readonly ShellPlugin[] = [
     id: 'harbor.releases', label: 'plugins.title', required: true, panels: [],
     settings: [{ id: 'releases', label: 'plugins.title', group: 'service', localOnly: true, Page: ReleaseSettings }]
   } as const] : []),
-  settingsPlugin, botPlugin, taskPlugin,
+  settingsPlugin, botPlugin, taskPlugin, recurringPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
     panels: [{

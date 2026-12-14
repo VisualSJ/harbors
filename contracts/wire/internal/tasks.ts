@@ -38,6 +38,7 @@ export interface TaskContext {
 }
 export const GoalEventSchema = z.enum([
   'stage',
+  'checkpoint',
   'progress',
   'decision',
   'execution',
@@ -61,6 +62,8 @@ export const TaskCommandSchema = z
       'archive',
       'restore',
       'cancel',
+      'take',
+      'complete',
       'start',
       'plan',
       'workflow',
@@ -70,6 +73,8 @@ export const TaskCommandSchema = z
       'comment',
       'schedule',
       'unschedule',
+      'pause',
+      'resume',
       'submit',
       'delete'
     ]),
@@ -81,6 +86,9 @@ export const TaskCommandSchema = z
     message: z.string().uuid().optional(),
     quote: z.string().trim().min(1).max(1000).optional(),
     event: GoalEventSchema.optional(),
+    steps: z.array(z.object({ title, review: z.boolean().optional() }).strict())
+      .min(1).max(20).refine(items => new Set(items.map(s => s.title)).size === items.length).optional(),
+    verdict: z.enum(['approve', 'revise']).optional(),
     choices: z.array(z.object({
       question: title,
       options: z.array(title).min(2).max(6).refine(items => new Set(items).size === items.length),
@@ -202,13 +210,15 @@ export interface TaskRecord extends TaskFields {
   archived: boolean
   created: number
   author: string
-  schedule?: { at: number; minutes?: number }
+  schedule?: { at: number; minutes?: number; paused?: boolean }
   delivery?: TaskDelivery
   deliveryVersion?: number
   runs: TaskRun[]
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]
   stage?: string
+  steps?: { title: string; review?: boolean; approved?: boolean }[]
+  checkpoint?: boolean
   pending?: string
   discussion?: string
   openDecisions?: { id: string; revision: number; event: number; index: number }[]

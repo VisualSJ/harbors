@@ -12,9 +12,11 @@ import {
 } from '../../design-system/index.js'
 import { formatTaskDate, lanes, statusLabel } from './task-view.js'
 
-export function TaskStatusBadge({ task }: { task: Pick<TaskRecord, 'status' | 'phase' | 'attention'> }) {
+export function TaskStatusBadge({ task }: { task: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'checkpoint' | 'stage'> }) {
   const { locale } = useI18n()
-  const label = statusLabel(task, locale)
+  const label = task.checkpoint && task.attention === 'decision'
+    ? task.stage + (locale === 'zh' ? ' · 待审核' : ' · Review')
+    : statusLabel(task, locale)
   if (task.status === 'needs_me') {
     return (
       <span
@@ -68,13 +70,13 @@ export function TaskBoard({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const person = (t: TaskRecord) =>
-    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('未分配', 'Unassigned')
+    bots.find((b) => b.botId === t.bot)?.name || t.bot || (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
   const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
     ? [
-        ['todo', l('待开始', 'To do'), lanes.todo, ClockIcon],
-        ['needs_me', l('待我处理', 'Needs me'), lanes.needs_me, CircleAlertIcon],
-        ['in_progress', l('进行中', 'In progress'), lanes.in_progress, LayersIcon],
+        ['todo', l('待处理', 'To do'), lanes.todo, ClockIcon],
+        ['in_progress', l('执行中', 'In progress'), lanes.in_progress, LayersIcon],
+        ['needs_me', l('待我关注', 'Needs me'), lanes.needs_me, CircleAlertIcon],
         ['closed', l('已结束', 'Closed'), lanes.closed, CheckIcon]
       ]
     : [
@@ -176,7 +178,7 @@ export function TaskBoard({
                     )}
                   </span>
                   <span className="task-owner">
-                    <BotIcon size={14} />
+                    {t.bot && <BotIcon size={14} />}
                     {person(t)}
                   </span>
                   <TaskStatusBadge task={t} />

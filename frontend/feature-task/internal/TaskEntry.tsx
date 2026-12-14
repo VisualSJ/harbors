@@ -1,8 +1,9 @@
-import { ChevronRightIcon, TaskIcon, useT } from '../../design-system/index.js'
+import { ChevronRightIcon, ClockIcon, TaskIcon, useT } from '../../design-system/index.js'
 import './tasks.css'
 
-export function TaskEntry({ active, onSelect }: { active: boolean; onSelect: () => void }) {
+export function TaskEntry({ active, onSelect, recurring }: { recurring?: boolean; active: boolean; onSelect: () => void }) {
   const t = useT()
+  const Icon = recurring ? ClockIcon : TaskIcon
   return (
     <button
       type="button"
@@ -11,9 +12,9 @@ export function TaskEntry({ active, onSelect }: { active: boolean; onSelect: () 
       onClick={onSelect}
     >
       <span className="task-emblem">
-        <TaskIcon size={19} aria-hidden />
+        <Icon size={19} aria-hidden />
       </span>
-      {t('nav.tasks')}
+      {t(recurring ? 'nav.recurring' : 'nav.tasks')}
       <ChevronRightIcon size={15} aria-hidden />
     </button>
   )

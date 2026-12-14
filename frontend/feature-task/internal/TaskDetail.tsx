@@ -22,7 +22,7 @@ import {
 import { TaskStatusBadge } from './TaskBoard.js'
 import { TaskDecisionPanel } from './TaskDecisionPanel.js'
 import type { TaskDraft } from './TaskFormModal.js'
-import { canEditTask, formatTaskDate, statusLabel } from './task-view.js'
+import { canEditTask, formatTaskDate, recurringRuleId, statusLabel } from './task-view.js'
 
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
@@ -67,15 +67,16 @@ export function TaskDetail({
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
   const person = (t: TaskRecord) =>
-    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('未分配', 'Unassigned')
+    bots.find((b) => b.botId === t.bot)?.name || t.bot || (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
   const children = rows.filter((t) => t.parent === task.id)
+  const currentStep = task.steps?.findIndex(s => s.title === task.stage) ?? -1
   const lastRun = task.runs.at(-1)
   const chatSession = lastRun?.session ?? task.linked?.at(-1)
   const chatBot = lastRun?.bot ?? task.bot
   const canEdit = canEditTask(task)
   const canSchedule =
-    canEdit &&
+    !recurringRuleId(task) && canEdit &&
     !(task.status === 'in_progress' && task.phase === 'tracking') &&
     !!task.bot &&
     !task.parent &&
@@ -104,12 +105,14 @@ export function TaskDetail({
   const childCount = progress.get(task.id)
 
   const events: Record<string, string> = {
+    take: l('开始自己处理', 'started working'),
+    complete: l('标记完成', 'marked complete'),
     track: l('从讨论转为任务', 'tracked the conversation'),
     link: l('关联了会话', 'linked a conversation'),
     unlink: l('解除了关联', 'unlinked a conversation'),
     stage: l('更新了阶段', 'changed stage'),
     progress: l('更新了进展', 'reported progress'),
-    answer: l('确认了方案并请求继续', 'confirmed a decision and requested continuation'),
+    answer: l('回复并请求继续', 'responded and requested continuation'),
     decision: l('记录了决策', 'recorded a decision'),
     execution: l('记录了执行过程', 'recorded work'),
     question: l('提出了待决事项', 'asked for a decision'),
@@ -143,7 +146,7 @@ export function TaskDetail({
     failed: l('执行失败', 'failed'),
     done: l('完成了任务', 'completed the task'),
     queued: l('加入了队列', 'queued the task'),
-    todo: l('回到待开始', 'returned to to-do'),
+    todo: l('回到待处理', 'returned to to-do'),
     cancelled: l('取消了执行', 'cancelled the run')
   }
 
@@ -167,9 +170,10 @@ export function TaskDetail({
     <article key={task.id} className="task-detail">
       <div className="task-heading">
         <h2>{task.title}</h2>
+        {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('自己处理', 'Take task'))}
+        {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('标记完成', 'Mark done'), true)}
         {canEdit &&
-          !(task.status === 'in_progress' && task.phase === 'tracking') &&
-          !isFailed &&
+          !isFailed && !recurringRuleId(task) &&
           !!task.bot &&
           (children.length
             ? actionButton('workflow', l('启动任务组', 'Start workflow'), true)
@@ -181,7 +185,7 @@ export function TaskDetail({
           <TaskStatusBadge task={task} />
           {task.archived && <small>{l('已归档', 'Archived')}</small>}
         </dd>
-        {task.stage && (
+        {task.stage && !task.steps && (
           <>
             <dt>{l('阶段', 'Stage')}</dt>
             <dd>{task.stage}</dd>
@@ -191,7 +195,7 @@ export function TaskDetail({
         <dd>P{task.priority}</dd>
         <dt>{l('负责人', 'Owner')}</dt>
         <dd>
-          <BotIcon size={14} />
+          {task.bot && <BotIcon size={14} />}
           {person(task)}
         </dd>
         <dt>{l('项目', 'Project')}</dt>
@@ -246,7 +250,7 @@ export function TaskDetail({
           <section
             className="task-needs-banner"
             data-attention={task.attention}
-            aria-label={l('待我处理', 'Needs my action')}
+            aria-label={l('待我关注', 'Needs my action')}
           >
             {isDecision && (
               <TaskDecisionPanel
@@ -262,8 +266,8 @@ export function TaskDetail({
                 busy={busy}
                 error={error}
                 openSession={onOpenSession}
-                confirm={(decisionNote, selections) =>
-                  onCommand('answer', { note: decisionNote, selections })
+                confirm={(decisionNote, selections, verdict) =>
+                  onCommand('answer', { note: decisionNote, selections, verdict })
                 }
               />
             )}
@@ -378,8 +382,8 @@ export function TaskDetail({
                     busy={busy}
                     error={error}
                     openSession={onOpenSession}
-                    confirm={(decisionNote, selections) =>
-                      onCommand('answer', { note: decisionNote, selections })
+                    confirm={(decisionNote, selections, verdict) =>
+                      onCommand('answer', { note: decisionNote, selections, verdict })
                     }
                   />
                 )}
@@ -389,6 +393,28 @@ export function TaskDetail({
         )}
 
         {error && !isDecision && !isReview && !showDecisionPanel && <div role="alert">{error}</div>}
+        {task.steps && (
+          <section>
+            <h3>{l('进度', 'Progress')}</h3>
+            <ol className="task-steps">
+              {task.steps.map((step, i) => {
+                const done = i < currentStep || step.approved || task.status === 'done' || isReview
+                const current = !done && i === currentStep && task.status !== 'cancelled'
+                return (
+                  <li key={step.title} aria-current={current ? 'step' : undefined}>
+                    <span>{done ? '✓' : i + 1}</span>
+                    {step.title}
+                    <small>
+                      {step.approved ? l('已确认', 'Approved')
+                        : current ? (task.checkpoint ? l('待审核', 'Review') : statusLabel(task, locale))
+                        : !done && step.review ? l('需确认', 'Review required') : ''}
+                    </small>
+                  </li>
+                )
+              })}
+            </ol>
+          </section>
+        )}
         {task.source && <small>{task.source}</small>}
         {task.description && <p>{task.description}</p>}
 
@@ -453,7 +479,7 @@ export function TaskDetail({
               ↳ #{t.id} {t.title} · {statusLabel(t, locale)}
             </Button>
           ))}
-          {canEdit && (
+          {canEdit && !recurringRuleId(task) && (
             <Button
               variant="ghost"
               size="sm"
