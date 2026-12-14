@@ -124,6 +124,7 @@ core/
 ```text
 server/
 ├── auth/                # [Level 0] 本机 Token 与目录安全、配对凭据、设备授权及证书
+├── nodes/               # [Level 0] 独立 TLS 节点连接、配对、重连和 DNS-SD 发现 -> contracts
 ├── socket-publisher/    # [Level 0] 原子 Unix Socket 发布 (bind .p -> link -> probe -> rename)
 ├── transport-common/    # [Level 0] 鉴权后帧路由、连接契约、回包编码与送达观察 -> contracts
 ├── transport-unix/      # [Level 1] 本地 Unix Socket / Named Pipe 传输 -> auth, socket-publisher, transport-common

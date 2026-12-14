@@ -1,5 +1,7 @@
+import { lazy, Suspense, useState } from 'react'
 import type { WorkspaceInfo } from '@harbor/contracts'
 import {
+  Modal,
   Badge,
   Banner,
   Button,
@@ -60,6 +62,19 @@ export function SidebarBrand({
   )
 }
 
+const NodePanel = lazy(() => import('./Nodes.js'))
+
+function Nodes() {
+  const [open, setOpen] = useState(false)
+  return <>
+    <Button size="sm" variant="ghost" title="节点互联" onClick={() => setOpen(true)}>节点</Button>
+    {open && <Modal open size="lg" onClose={() => setOpen(false)} title="节点互联"
+      subtitle="前端只连接本机。任务和会话在所属节点运行。">
+      <Suspense fallback="正在加载…"><NodePanel /></Suspense>
+    </Modal>}
+  </>
+}
+
 export function ConnectionActions({
   conn, remote, onOpenLan, onOpenConnection
 }: Pick<AppTopbarProps, 'conn' | 'remote' | 'onOpenLan' | 'onOpenConnection'>) {
@@ -69,7 +84,7 @@ export function ConnectionActions({
   return (
     <div className="hb-topbar__right">
       {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
-        <LanManager onOpen={onOpenLan} />
+        <><Nodes /><LanManager onOpen={onOpenLan} /></>
       )}
       {remote ? (
         <span

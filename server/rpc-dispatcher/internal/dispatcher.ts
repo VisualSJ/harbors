@@ -172,7 +172,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   })
 
   const unsubEventBus = eventBus.subscribe((event) => {
-    if (event.kind === 'lan') {
+    if (event.kind === 'lan' || event.kind === 'node') {
       for (const { conn } of connections.values()) {
         if (endpoint(conn) !== 'device' && conn.clientKind !== 'hook') delivery.send(conn, event)
       }
@@ -281,6 +281,15 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const params = asRecord(request.params)
       const state = getOrCreateState(conn)
       const remote = conn.deviceId !== undefined || conn.clientKind === 'remote'
+
+      if (method.startsWith('node.') && deps.onNodeRequest) {
+        if (remote || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
+        try {
+          return rpcOk(id, await deps.onNodeRequest(method, params))
+        } catch (error) {
+          return rpcErr(id, createHarborError('UNAVAILABLE', error instanceof Error ? error.message : '节点请求失败'))
+        }
+      }
 
       if (method.startsWith('lan.') && deps.onLanRequest) {
         return fromResult(id, await deps.onLanRequest(method, params))

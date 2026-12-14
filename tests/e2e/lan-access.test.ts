@@ -129,6 +129,7 @@ it('restricts LAN management and device events to the host while sharing workspa
     const { requestId } = (await status()).pending[0]!
     expect(changes).toEqual([{ kind: 'lan', payload: { type: 'lan.changed' } }])
     for (const method of [
+      RPC_METHOD.NODE_STATUS, RPC_METHOD.NODE_MANAGE, RPC_METHOD.NODE_CALL,
       RPC_METHOD.LAN_STATUS, RPC_METHOD.LAN_ENABLE, RPC_METHOD.LAN_DISABLE, RPC_METHOD.LAN_DECIDE,
       RPC_METHOD.LAN_REVOKE, RPC_METHOD.WORKSPACE_DIRECTORIES, RPC_METHOD.DIAGNOSTICS_READ, RPC_METHOD.DAEMON_STATUS, RPC_METHOD.DAEMON_SHUTDOWN, RPC_METHOD.AGENT_HOOK
     ]) {

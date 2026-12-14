@@ -152,9 +152,9 @@ module.exports = {
     {
       name: 'server-level0-isolated',
       severity: 'error',
-      from: { path: '^server/(auth|transport-common|socket-publisher)/' },
+      from: { path: '^server/(auth|nodes|transport-common|socket-publisher)/' },
       to: {
-        path: '^server/(auth|transport-common|socket-publisher|transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
+        path: '^server/(auth|nodes|transport-common|socket-publisher|transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
         pathNot: '^server/$1/'
       }
     },

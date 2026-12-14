@@ -9,6 +9,8 @@
 
 ---
 
+两台 daemon 互联请阅读[节点配对、授权与协议](protocol/nodes.md)。
+
 独立更新前后端请阅读[业务插件独立发布与回滚](guides/plugin-releases.md)。新增插件或调整模块边界前，先阅读[插件与模块边界规范](guides/plugin-boundaries.md)。
 
 ## 知识库目录导航

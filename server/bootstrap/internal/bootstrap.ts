@@ -1,3 +1,5 @@
+import { nodeResources } from './node-resources.js'
+import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { material, historicalDelivery, mergeChange, reviewChange } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
@@ -39,6 +41,7 @@ export interface StartHarborDaemonOptions {
   readonly wsPort?: number
   readonly wsAllowedOrigins?: readonly string[]
   /** Isolated integration tests may restrict the secondary listener to loopback. */
+  readonly nodeLoopbackOnly?: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
 }
@@ -389,8 +392,32 @@ export async function startHarborDaemon(
     task: id => tasks.notificationState(id),
     send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
   })
+  const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
+    nodeResources({tasks, botService, sessionService, agentSupervisor}),
+    () => eventBus.publish({ kind:'node', payload:{type:'node.changed'} }))
+  let update: ReturnType<typeof setTimeout> | undefined
+  function notifyNodes() {
+    if (update) return
+    update = setTimeout(() => {
+      update = undefined
+      nodes.publish()
+    }, 250)
+  }
+  const unsubscribeNodes = eventBus.subscribe(event => {
+    if (!nodes.connected()) return
+    if (event.kind === 'bot') notifyNodes()
+    if (event.kind === 'agent' || event.kind === 'session') {
+      const session = 'session' in event.payload ? event.payload.session : sessionService.getSession(event.payload.sessionId)
+      if (session?.botId || session?.createdByBotId) notifyNodes()
+    }
+  })
+  let taskVersions = ''
   const taskTimer = setInterval(() => {
     try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
+    if (nodes.connected()) {
+      const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
+      if (versions !== taskVersions) { taskVersions = versions; notifyNodes() }
+    }
     try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
   }, 1500)
   taskTimer.unref()
@@ -404,6 +431,7 @@ export async function startHarborDaemon(
       HARBOR_REVIEW_ROOTS: JSON.stringify(workspaceService.list().map(w => w.path))
     }),
     diagnostics,
+    onNodeRequest: nodes.request,
     onLanRequest: (method, params) => lan.request(method, params),
     ptyRuntime,
     workspaceService,
@@ -428,6 +456,9 @@ export async function startHarborDaemon(
     }
 
     shutdownPromise = (async () => {
+      unsubscribeNodes()
+      clearTimeout(update)
+      nodes.close()
       releases.close()
       notifications.close()
       const activeWs = wsServer
@@ -508,6 +539,7 @@ export async function startHarborDaemon(
       socketPath: unixServer.socketPath
     }
 
+    await nodes.restore().catch(() => console.error('Node listener unavailable'))
     await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)
   } catch (cause) {
     await shutdown().catch(() => {})
