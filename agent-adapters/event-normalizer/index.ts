@@ -9,3 +9,10 @@ export {
   normalizeAcpConfigOptions,
   type BufferedEventEmitter
 } from './internal/normalizer.js'
+export {
+  spawnPipeProcess,
+  wrapHostedPipeProcess,
+  type ManagedPipeProcess,
+  type PipeDataChunk,
+  type SpawnPipeProcessOptions
+} from './internal/pipe-process.js'

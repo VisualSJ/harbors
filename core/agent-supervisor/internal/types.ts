@@ -12,8 +12,10 @@ import type {
   AgentKind,
   BotId,
   ExternalAgentSessionSummary,
+  HostedProcessInfo,
   IAgentRegistry,
   IEventBus,
+  IProcessHostClient,
   IPtyRuntime,
   ISessionStorage,
   IStructuredAgentSession,
@@ -40,6 +42,7 @@ export interface AgentSupervisorOptions {
   readonly sessionService: ISessionService
   readonly ptyRuntime: IPtyRuntime
   readonly agentRegistry: IAgentRegistry
+  readonly processHost?: IProcessHostClient
   readonly idleHibernateMs?: number
   readonly harborHome?: string
   readonly harborBinDir?: string
@@ -129,7 +132,8 @@ export interface IAgentSupervisor {
     query: AgentHistoryQuery,
     includeRuntime?: boolean
   ): AgentHistoryPage
-  dispose(): Promise<void>
+  attachHostedSession?(info: HostedProcessInfo): Promise<Result<SessionRecord>>
+  dispose(options?: { readonly preserveHosted?: boolean }): Promise<void>
 }
 
 export interface PendingApprovalEntry {

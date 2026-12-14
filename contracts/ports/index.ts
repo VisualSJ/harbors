@@ -4,7 +4,19 @@ export type {
   IPtyRuntime
 } from './internal/pty-port.js'
 export type {
+  HostedProcessKind,
+  HostedProcessStream,
+  HostedProcessMetadata,
+  HostedProcessSpawnOptions,
+  HostedProcessChunk,
+  HostedProcessExit,
+  HostedProcessInfo,
+  IHostedProcess,
+  IProcessHostClient
+} from './internal/process-host-port.js'
+export type {
   StructuredAgentSpawnOptions,
+  StructuredAgentAttachOptions,
   ExternalAgentSessionSummary,
   IStructuredAgentSession,
   AgentAdapterManifest,

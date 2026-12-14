@@ -14,8 +14,9 @@
 │   ├── daemon.sock                    # 主控制面/数据面 Unix Domain Socket (0o600)
 │   ├── daemon.pid                     # JSON 元数据: pid, bootId, protocolVersion, wsUrl
 │   ├── daemon.token                   # 随机 32 字节 Bearer Token (0o600)
-│   ├── hook.sock                      # 专供外部 CLI Agent Hooks 上报状态的轻量入口 (0o600)
-│   └── pty-host.sock                  # [演进预留] 独立 Rust PTY 宿主 Socket (0o600)
+│   ├── process-host.sock              # Detached process-host Sidecar Socket，Daemon 重启期间托管子进程并支持热重附 (0o600)
+│   ├── process-host.pid               # process-host 进程元数据 (pid, socketPath, startedAtMs)
+│   └── hook.sock                      # 专供外部 CLI Agent Hooks 上报状态的轻量入口 (0o600)
 │
 ├── data/                              # [持久态] 权限 0o700，跨重启保留
 │   ├── state.db                       # SQLite (WAL 模式): Workspaces, Sessions, AgentEvents

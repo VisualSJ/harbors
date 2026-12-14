@@ -56,13 +56,20 @@ module.exports = {
       to: { path: '^(cli|frontend)/' }
     },
 
-    // 6. server 内部：只有 bootstrap/（唯一组合根）允许直接装配 pty/ 与 agent-adapters/
+    // 6. server 内部：只有 bootstrap/（唯一组合根）允许直接装配 agent-adapters/，process-host/ 允许使用 pty/ 进程启动原语
     {
-      name: 'server-only-bootstrap-wires-adapters-and-pty',
+      name: 'server-only-bootstrap-wires-adapters',
       severity: 'error',
-      comment: 'Only server/bootstrap/ may import pty/ or agent-adapters/.',
+      comment: 'Only server/bootstrap/ may import agent-adapters/.',
       from: { path: '^server/', pathNot: '^server/(bootstrap/|index\\.ts$)' },
-      to: { path: '^(pty|agent-adapters)/' }
+      to: { path: '^agent-adapters/' }
+    },
+    {
+      name: 'server-only-bootstrap-or-process-host-wires-pty',
+      severity: 'error',
+      comment: 'Only server/bootstrap/ or server/process-host/ may import pty/.',
+      from: { path: '^server/', pathNot: '^server/(bootstrap/|process-host/|index\\.ts$)' },
+      to: { path: '^pty/' }
     },
 
     // 7. contracts/ 内部单向 DAG
@@ -154,16 +161,23 @@ module.exports = {
       severity: 'error',
       from: { path: '^server/(auth|nodes|transport-common|socket-publisher)/' },
       to: {
-        path: '^server/(auth|nodes|transport-common|socket-publisher|transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
+        path: '^server/(auth|nodes|transport-common|socket-publisher|process-host|transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
         pathNot: '^server/$1/'
       }
     },
     {
+      name: 'server-process-host-no-core',
+      severity: 'error',
+      comment: 'server/process-host is a thin process sidecar and must never depend on core/.',
+      from: { path: '^server/process-host/' },
+      to: { path: '^core/' }
+    },
+    {
       name: 'server-level1-isolated',
       severity: 'error',
-      from: { path: '^server/(transport-unix|transport-ws|rpc-dispatcher)/' },
+      from: { path: '^server/(transport-unix|transport-ws|rpc-dispatcher|process-host)/' },
       to: {
-        path: '^server/(transport-unix|transport-ws|rpc-dispatcher|bootstrap)/',
+        path: '^server/(transport-unix|transport-ws|rpc-dispatcher|process-host|bootstrap)/',
         pathNot: '^server/$1/'
       }
     },

@@ -7,7 +7,7 @@ import {
   type Result
 } from '@harbor/contracts'
 import { discoverCodexRolloutSessions, type CodexDiscoveryLimits } from './discovery.js'
-import { createExecSession } from './exec-session.js'
+import { attachExecSession, createExecSession } from './exec-session.js'
 
 export type { CodexDiscoveryLimits } from './discovery.js'
 
@@ -40,6 +40,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): IAgentAda
     listModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
 
     spawnStructured: createExecSession,
+    attachStructured: attachExecSession,
 
     async listExternalSessions(listOpts: {
       readonly cwd: string

@@ -373,6 +373,14 @@ function SessionChat({
                     key={turn.turnId}
                     active={isRunning && index === turns.length - 1}
                     turn={turn}
+                    onContinue={
+                      index === turns.length - 1 &&
+                      turn.status === 'interrupted' &&
+                      canSend &&
+                      !busy
+                        ? () => void submitPrompt(t('chat.continuePrompt'))
+                        : undefined
+                    }
                     resolveLocalImageUrl={resolveLocalImageUrl}
                     loadLocalImageUrl={loadLocalImageUrl}
                   />

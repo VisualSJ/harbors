@@ -14,7 +14,7 @@ import {
 import { eventMetadata, type RuntimeDiagnostics } from '../../event-bus/index.js'
 import type { ISessionService } from '../../session/index.js'
 import type { RuntimeRegistry } from './runtime-registry.js'
-import { deriveSessionPatch, type ActiveStructuredHandle, type RecordEventOptions } from './types.js'
+import { deriveSessionPatch, type ActiveStructuredHandle, type PendingApprovalEntry, type RecordEventOptions } from './types.js'
 
 export interface AgentEventBridgeDeps {
   readonly storage: ISessionStorage
@@ -30,7 +30,8 @@ export interface AgentEventBridge {
     sessionId: SessionId,
     liveSession: IStructuredAgentSession,
     workspaceId: WorkspaceId,
-    resumed?: boolean
+    resumed?: boolean,
+    initialApprovals?: readonly PendingApprovalEntry[]
   ): ActiveStructuredHandle
   recordAndPublishEvent(
     sessionId: SessionId,
@@ -189,16 +190,21 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     sessionId: SessionId,
     liveSession: IStructuredAgentSession,
     workspaceId: WorkspaceId,
-    resumed = false
+    resumed = false,
+    initialApprovals: readonly PendingApprovalEntry[] = []
   ): ActiveStructuredHandle {
     // Local counters (including approval IDs) can restart at 1 in a resumed CLI.
     const prefix = resumed ? randomUUID() + '/' : ''
     // Some adapters synchronously replay buffered events (including exit) in onEvent.
     let unsubscribe = (): void => {}
+    const approvals = new Map<string, PendingApprovalEntry>()
+    for (const entry of initialApprovals) {
+      approvals.set(entry.envelope.event.type === 'approval.requested' ? entry.envelope.event.requestId : entry.localId, entry)
+    }
     const handle: ActiveStructuredHandle = {
       liveSession,
       stopping: false,
-      approvals: new Map(),
+      approvals,
       unsubscribe: () => unsubscribe(),
       nextTurn: diagnostics?.current()
     }

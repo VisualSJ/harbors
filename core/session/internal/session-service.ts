@@ -296,14 +296,15 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
       let updatedCount = 0
       const now = Date.now()
       for (const session of storage.listSessions()) {
-        if (livePtyIds.has(session.sessionId) || session.management === 'archived' ||
-            session.runtimeState === 'stopped') continue
+        if (livePtyIds.has(session.sessionId) || lifecycle.isRuntimeLive(session) ||
+            session.management === 'archived' || session.runtimeState === 'stopped') continue
         const { sessionId, workspaceId } = session
         const seq = session.agentMode === 'none' ? 0 : storage.lastAgentSeq(sessionId)
         // An exhausted history remains readable, but cannot record a resume or another event.
         const exhausted = seq === Number.MAX_SAFE_INTEGER
         const canHibernate = !exhausted && session.status !== 'exited' && canResume(session)
         const targetStatus: AgentStatus = canHibernate ? 'dormant' : 'exited'
+        const wasActive = !['idle', 'dormant', 'exited', 'error'].includes(session.status)
 
         const updated = session.status !== targetStatus
           ? { ...session, status: targetStatus, runtimeState: stateFor(targetStatus), updatedAtMs: now }
@@ -318,7 +319,9 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
               sessionId, workspaceId, timestampMs: now, seq: seq + 1,
               event: {
                 type: 'session.status', status: targetStatus,
-                reason: canHibernate ? 'Session hibernated' : 'Session ended'
+                reason: wasActive
+                  ? (canHibernate ? 'Daemon restarted; session hibernated' : 'Daemon restarted; session ended')
+                  : (canHibernate ? 'Session hibernated' : 'Session ended')
               }
             }
           }

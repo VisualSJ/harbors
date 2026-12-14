@@ -4,6 +4,7 @@ import {
   ok,
   type AgentConfigOption,
   type IAgentRegistry,
+  type IProcessHostClient,
   type Result,
   type SessionId,
   type SessionRecord
@@ -16,6 +17,7 @@ import { buildSessionEnv, type ActiveStructuredHandle } from './types.js'
 export interface HibernateWakeDeps {
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
+  readonly processHost?: IProcessHostClient
   readonly registry: RuntimeRegistry
   readonly eventBridge: AgentEventBridge
   readonly getSavedConfig: (sessionId: SessionId) => readonly AgentConfigOption[]
@@ -36,6 +38,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
   const {
     sessionService,
     agentRegistry,
+    processHost,
     registry,
     eventBridge,
     getSavedConfig,
@@ -140,6 +143,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         resumeExternalSessionId: externalId,
         resumeMode: 'resume',
         isBotHome: Boolean(session.botId),
+        processHost,
         env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir, session.createdByBotId, deps.protectedRoots)
       })
 

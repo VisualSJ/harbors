@@ -74,6 +74,11 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       !!s.agentKind && !!runtime?.supportsResume?.(s.agentKind)
   }
 
+  function isRuntimeLive(s: SessionRecord): boolean {
+    const runtime = drivers.get(runtimeKindOf(s))
+    return !!runtime?.isLive(s.sessionId)
+  }
+
   function project(s: SessionRecord, ownership?: OwnershipSnapshot): SessionRecord {
     const runtimeKind = runtimeKindOf(s)
     const sessionKind = s.sessionKind ?? (runtimeKind === 'structured' ? 'agent' : 'terminal')
@@ -276,10 +281,10 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
   }
 
   return {
-    registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, withRuntimeUse,
+    registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isRuntimeLive, withRuntimeUse,
     renameSession, stopSession, hibernateSession, archiveSession, restoreSession,
     deleteSession, archiveBotMain
   }
 }
 
-export type SessionLifecycle = Omit<ReturnType<typeof createLifecycle>, 'project' | 'save' | 'canResume'>
+export type SessionLifecycle = Omit<ReturnType<typeof createLifecycle>, 'project' | 'save' | 'canResume' | 'isRuntimeLive'>

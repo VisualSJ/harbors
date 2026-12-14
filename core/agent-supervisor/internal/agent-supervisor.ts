@@ -7,6 +7,7 @@ import {
   type AgentCatalogEntry,
   type AgentConfigOption,
   type AgentEventEnvelope,
+  type HostedProcessInfo,
   type RequestId,
   type Result,
   type SessionId,
@@ -28,7 +29,8 @@ import {
   type CreateStructuredAgentInput,
   type IAgentSupervisor,
   type ImportExternalSessionInput,
-  type ListExternalSessionsInput
+  type ListExternalSessionsInput,
+  type PendingApprovalEntry
 } from './types.js'
 
 export {
@@ -42,7 +44,7 @@ export {
 }
 
 export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSupervisor {
-  const { storage, eventBus, sessionService, ptyRuntime, agentRegistry, diagnostics } = options
+  const { storage, eventBus, sessionService, ptyRuntime, agentRegistry, processHost, diagnostics } = options
   const idleHibernateMs = options.idleHibernateMs ?? DEFAULT_IDLE_HIBERNATE_MS
   const harborHome = options.harborHome?.trim()
   const harborBinDir = options.harborBinDir?.trim()
@@ -72,6 +74,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   const lifecycle = createHibernateWakeController({
     sessionService,
     agentRegistry,
+    processHost,
     registry,
     eventBridge,
     getSavedConfig: (sessionId) => history.config(sessionId),
@@ -85,6 +88,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   const externalSessions = createExternalSessionManager({
     sessionService,
     agentRegistry,
+    processHost,
     registry,
     eventBridge,
     pendingCreations,
@@ -194,7 +198,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir, input.createdByBotId, options.protectedRoots),
           commandOverride: input.commandOverride,
-          argsOverride: input.argsOverride
+          argsOverride: input.argsOverride,
+          processHost
         })
 
         if (!spawned.ok) {
@@ -447,11 +452,89 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     readLatestSummary: history.readLatestSummary,
     waitForIdle: history.waitForIdle,
 
-    async dispose(): Promise<void> {
+    async attachHostedSession(info: HostedProcessInfo): Promise<Result<SessionRecord>> {
+      if (disposed || !processHost) {
+        return err(createHarborError('UNAVAILABLE', 'Structured runtime or processHost unavailable'))
+      }
+      const existing = sessionService.getSession(info.sessionId)
+      if (!existing || existing.management === 'archived' || existing.agentMode !== 'structured') {
+        return err(createHarborError('NOT_FOUND', `Session not eligible for reattach: ${info.sessionId}`))
+      }
+      if (registry.activeStructured.has(info.sessionId)) {
+        return ok(existing)
+      }
+      const kind = info.meta.agentKind ?? existing.agentKind
+      const adapter = kind ? agentRegistry.getAdapter(kind) : undefined
+      if (!adapter?.attachStructured) {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Adapter "${String(kind)}" does not support process-host reattach`
+          )
+        )
+      }
+
+      const pendingMap = new Map<RequestId, AgentEventEnvelope>()
+      for (const envelope of storage.listAgentEvents(info.sessionId)) {
+        const ev = envelope.event
+        if (ev.type === 'approval.requested') {
+          pendingMap.set(ev.requestId, envelope)
+        } else if (ev.type === 'approval.resolved') {
+          pendingMap.delete(ev.requestId)
+        } else if (
+          ev.type === 'agent.exited' ||
+          (ev.type === 'session.status' && (ev.status === 'exited' || ev.status === 'dormant'))
+        ) {
+          pendingMap.clear()
+        }
+      }
+      const initialApprovals: PendingApprovalEntry[] = []
+      for (const [requestId, envelope] of pendingMap) {
+        const slashIdx = requestId.indexOf('/')
+        const suffix = slashIdx !== -1 ? requestId.slice(slashIdx + 1) : requestId
+        const localId =
+          info.meta.pendingApprovals && !info.meta.pendingApprovals[requestId] && slashIdx !== -1
+            ? suffix
+            : requestId
+        initialApprovals.push({
+          localId,
+          envelope,
+          resolving: false
+        })
+      }
+
+      const attached = await adapter.attachStructured({
+        processHost,
+        hostedProcess: info,
+        cwd: existing.cwd,
+        workspaceId: existing.workspaceId
+      })
+      if (!attached.ok) {
+        return attached
+      }
+
+      const liveSession = attached.value
+      if (disposed) {
+        await liveSession.detach?.()
+        return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
+      }
+      eventBridge.bindLiveSession(
+        info.sessionId,
+        liveSession,
+        existing.workspaceId,
+        false,
+        initialApprovals
+      )
+      sessionService.updateAgentState(info.sessionId, {})
+      registry.refreshIdleTimer(info.sessionId)
+      return ok(sessionService.getSession(info.sessionId) ?? existing)
+    },
+
+    async dispose(disposeOpts?: { readonly preserveHosted?: boolean }): Promise<void> {
       disposed = true
       history.dispose()
       unsubscribeRemoval()
-      await registry.disposeAll()
+      await registry.disposeAll(disposeOpts)
       eventBridge.clear()
     }
   }

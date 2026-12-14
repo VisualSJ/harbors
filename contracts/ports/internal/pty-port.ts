@@ -4,6 +4,7 @@ import type {
   TerminalSnapshot
 } from '../../events/index.js'
 import type { Result, SessionId } from '../../primitives/index.js'
+import type { HostedProcessInfo } from './process-host-port.js'
 
 export interface PtyCreateOptions {
   readonly sessionId: SessionId
@@ -25,6 +26,7 @@ export interface PtyDataChunk {
 export interface IPtyRuntime {
   create(options: PtyCreateOptions): Promise<Result<TerminalSnapshot>>
   attach(sessionId: SessionId, cols?: number, rows?: number): Promise<Result<TerminalSnapshot>>
+  attachHosted?(info: HostedProcessInfo): Promise<Result<TerminalSnapshot>>
   detach(sessionId: SessionId): void
   write(sessionId: SessionId, data: Uint8Array): Result<void>
   fencedWrite(sessionId: SessionId, expectedFgPgid: number, data: Uint8Array): Result<void>
@@ -36,5 +38,5 @@ export interface IPtyRuntime {
   listSessionIds(): readonly SessionId[]
   onData(listener: (chunk: PtyDataChunk) => void): () => void
   onExit(listener: (event: TerminalExitEvent) => void): () => void
-  dispose(): Promise<void>
+  dispose(options?: { readonly preserveHosted?: boolean }): Promise<void>
 }

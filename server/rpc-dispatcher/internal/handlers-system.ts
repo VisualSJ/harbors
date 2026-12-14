@@ -2,7 +2,7 @@ import { RPC_METHOD, createHarborError } from '@harbor/contracts'
 import { rpcOk, rpcErr, type DispatcherContext, type RpcMethodTable } from './rpc-helpers.js'
 
 export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
-  const { sessionService, ptyRuntime, getMetadata, onShutdown } = ctx.deps
+  const { sessionService, ptyRuntime, getMetadata, getProcessHostStatus, onShutdown } = ctx.deps
 
   return {
     [RPC_METHOD.DAEMON_PLUGINS]: async ({ id, conn, params }) => {
@@ -13,24 +13,28 @@ export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Plugin update failed'))
       }
     },
-    [RPC_METHOD.DAEMON_STATUS]: ({ id }) => {
+    [RPC_METHOD.DAEMON_STATUS]: async ({ id }) => {
       const metadata = getMetadata()
+      const processHost = getProcessHostStatus ? await getProcessHostStatus().catch(() => undefined) : undefined
       return rpcOk(id, {
         running: true,
         ...metadata,
         activeSessions: sessionService
           .listSessions()
           .filter((s) => s.management === 'active').length,
-        activePtySessions: ptyRuntime.listSessionIds().length
+        activePtySessions: ptyRuntime.listSessionIds().length,
+        ...(processHost ? { processHost } : {})
       })
     },
 
-    [RPC_METHOD.DAEMON_SHUTDOWN]: ({ id }) => {
+    [RPC_METHOD.DAEMON_SHUTDOWN]: ({ id, params }) => {
+      const raw = params as { readonly stopProcessHost?: unknown } | undefined
+      const stopProcessHost = raw?.stopProcessHost === true
       const timer = setTimeout(() => {
-        void Promise.resolve(onShutdown()).catch(() => {})
+        void Promise.resolve(onShutdown({ stopProcessHost })).catch(() => {})
       }, 15)
       timer.unref?.()
-      return rpcOk(id, { shuttingDown: true })
+      return rpcOk(id, { shuttingDown: true, stopProcessHost })
     }
   }
 }

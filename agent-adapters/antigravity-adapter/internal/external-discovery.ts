@@ -7,7 +7,7 @@ import {
 } from '@harbor/contracts'
 import { asRecord, asString, createLineParser } from '../../event-normalizer/index.js'
 import { encodeAntigravityJsonRpcRequest, type JsonRpcId } from './parser.js'
-import { spawnAntigravityProcess, writeFrame } from './process.js'
+import { spawnAntigravityProcess } from './process.js'
 
 export interface ListAntigravitySessionsOptions {
   readonly cwd: string
@@ -19,7 +19,8 @@ export async function listAntigravityExternalSessions(
   listOpts: ListAntigravitySessionsOptions
 ): Promise<Result<readonly ExternalAgentSessionSummary[]>> {
   const command = listOpts.commandOverride ?? 'agy'
-  const spawned = spawnAntigravityProcess({
+  const spawned = await spawnAntigravityProcess({
+    sessionId: `ext-list-${Date.now()}`,
     command,
     args: ['acp'],
     cwd: listOpts.cwd,
@@ -32,7 +33,7 @@ export async function listAntigravityExternalSessions(
   }
 
   const proc = spawned.value
-  const { child, exitPromise } = proc
+  const { exitPromise } = proc
 
   const pendingRpc = new Map<JsonRpcId, (msg: Record<string, unknown>) => void>()
   const lineParser = createLineParser((parsed) => {
@@ -49,7 +50,7 @@ export async function listAntigravityExternalSessions(
     }
   })
 
-  child.stdout?.on('data', (chunk: Buffer) => lineParser.push(chunk))
+  proc.onStdout((chunk) => lineParser.push(Buffer.from(chunk.data)))
   proc.onClose(() => {
     lineParser.flush()
   })
@@ -82,7 +83,7 @@ export async function listAntigravityExternalSessions(
       void exitPromise.then(() => {
         finish(err(createHarborError('UNAVAILABLE', `Antigravity exited during ${method}`)))
       })
-      void writeFrame(child, encodeAntigravityJsonRpcRequest(id, method, params)).then((w) => {
+      void proc.write(encodeAntigravityJsonRpcRequest(id, method, params)).then((w) => {
         if (!w.ok) finish(w)
       })
     })

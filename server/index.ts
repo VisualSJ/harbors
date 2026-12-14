@@ -26,7 +26,7 @@ function isDirectEntry(): boolean {
 }
 
 if (isDirectEntry()) {
-  void startHarborDaemon()
+  void startHarborDaemon({ processHost: 'external' })
     .then((daemon) => {
       const handleSignal = (): void => {
         void daemon.shutdown().finally(() => {

@@ -340,3 +340,80 @@ it('keeps a Worker notification separate from user messages on replay', () => {
   expect(model.turns[0]?.workerNotice).toEqual(workerNotice)
   expect(model.turns[0]?.userPrompt).toBeUndefined()
 })
+
+it('finalizes running tools and marks interruptedByRestart when daemon restarts mid-turn', () => {
+  let state = reduceAgentEvent(
+    undefined,
+    env(1, { type: 'turn.started', turnId: 'turn-r', userPrompt: 'Do work' }, 1000)
+  )
+  state = reduceAgentEvent(
+    state,
+    env(
+      2,
+      {
+        type: 'tool.started',
+        turnId: 'turn-r',
+        toolCallId: 'tool-1',
+        toolName: 'bash',
+        input: { command: 'pnpm test' }
+      },
+      1100
+    )
+  )
+  state = reduceAgentEvent(
+    state,
+    env(
+      3,
+      {
+        type: 'session.status',
+        status: 'dormant',
+        reason: 'Daemon restarted; session hibernated'
+      },
+      2000
+    )
+  )
+
+  const turn = state.turns[0]!
+  expect(turn.status).toBe('interrupted')
+  expect(turn.interruptedByRestart).toBe(true)
+  expect(turn.finishedAtMs).toBe(2000)
+  expect(turn.tools[0]).toMatchObject({
+    toolCallId: 'tool-1',
+    status: 'failed',
+    finishedAtMs: 2000
+  })
+})
+
+it('finalizes running tools when turn.finished reports interrupted or failed', () => {
+  let state = reduceAgentEvent(
+    undefined,
+    env(1, { type: 'turn.started', turnId: 'turn-i', userPrompt: 'Work' }, 1000)
+  )
+  state = reduceAgentEvent(
+    state,
+    env(
+      2,
+      {
+        type: 'tool.started',
+        turnId: 'turn-i',
+        toolCallId: 'tool-running',
+        toolName: 'read_file',
+        input: { path: 'README.md' }
+      },
+      1100
+    )
+  )
+  state = reduceAgentEvent(
+    state,
+    env(3, { type: 'turn.finished', turnId: 'turn-i', outcome: 'interrupted' }, 1500)
+  )
+
+  const turn = state.turns[0]!
+  expect(turn.status).toBe('interrupted')
+  expect(turn.interruptedByRestart).toBeUndefined()
+  expect(turn.tools[0]).toMatchObject({
+    toolCallId: 'tool-running',
+    status: 'failed',
+    finishedAtMs: 1500
+  })
+})

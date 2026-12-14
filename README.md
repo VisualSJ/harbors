@@ -200,7 +200,7 @@ harbor task accept 1
 | **Agent 会话** | `harbor session start --project <nameOrId> --prompt "..." --wait` · `harbor session send --id <id> --prompt "..." --wait` · `harbor session hibernate --id <id>` · `harbor agent approve <sessionId> <requestId>` |
 | **项目 / Worktree** | `harbor ws list` · `harbor ws create <name> [--repo <path>] [--base <ref>]` · `harbor ws diff <id>` · `harbor ws rm <id>` |
 | **无头终端** | `harbor term new --ws <workspaceId>` · `harbor term ls` · `harbor term send <sessionId> "<cmd>" --enter` · `harbor term kill <sessionId>` |
-| **守护进程** | `harbor daemon start` · `harbor daemon status` · `harbor daemon stop` |
+| **守护进程** | `harbor daemon start` · `harbor daemon status` · `harbor daemon stop [--all]` |
 
 <details>
 <summary><strong>展开查看完整 CLI 子命令与参数参考</strong></summary>

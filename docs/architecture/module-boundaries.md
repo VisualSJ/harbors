@@ -74,7 +74,7 @@ flowchart TD
 contracts/
 ├── primitives/          # [Level 0] 基础 ID、错误码、Result、时间戳
 ├── events/              # [Level 1] TerminalEvent / AgentEvent / WorkspaceEvent -> primitives
-├── ports/               # [Level 2] IPtyRuntime / IAgentRegistry / IStorage -> primitives, events
+├── ports/               # [Level 2] IPtyRuntime / IProcessHostClient / IAgentRegistry / IStorage -> primitives, events
 ├── wire/                # [Level 2] JSON-RPC Schema / Binary Frame / Capabilities -> primitives, events
 └── index.ts
 ```
@@ -87,7 +87,7 @@ pty/
 ├── flow-control/        # [Level 0] 有界队列与 pause/resume 背压控制
 ├── vt-emulator/         # [Level 0] @xterm/headless + SerializeAddon 快照与 OSC 扫描
 ├── session-runtime/     # [Level 1] 组合以上 4 个原子模块，实现 IPtyRuntime
-└── index.ts             # 仅导出 createPtyRuntime
+└── index.ts             # 导出 createPtyRuntime 与 spawnPtyProcess 底层进程原语
 ```
 
 ### 4.3 `agent-adapters/`（L1-B 底层 Agent 适配层）
@@ -127,10 +127,12 @@ server/
 ├── nodes/               # [Level 0] 独立 TLS 节点连接、配对、重连和 DNS-SD 发现 -> contracts
 ├── socket-publisher/    # [Level 0] 原子 Unix Socket 发布 (bind .p -> link -> probe -> rename)
 ├── transport-common/    # [Level 0] 鉴权后帧路由、连接契约、回包编码与送达观察 -> contracts
+├── process-host/        # [Level 1] Detached 子进程 Sidecar 与客户端（无业务状态，仅依赖 contracts/pty/auth/socket-publisher）
 ├── transport-unix/      # [Level 1] 本地 Unix Socket / Named Pipe 传输 -> auth, socket-publisher, transport-common
 ├── transport-ws/        # [Level 1] 回环 WS 与独立局域网 HTTPS/WSS 入口、只读静态资源 -> auth, transport-common
 ├── rpc-dispatcher/      # [Level 1] 协议路由、订阅分发与二进制帧转发 -> core
-├── bootstrap/           # [Level 2] 唯一组合根：注入 pty + agent-adapters -> core + transports
+├── bootstrap/           # [Level 2] 唯一组合根：注入 pty + agent-adapters + process-host -> core + transports
+├── process-host.ts      # Detached Sidecar 独立可执行入口 (server/dist/process-host.js)
 └── index.ts
 ```
 

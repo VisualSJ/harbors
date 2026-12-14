@@ -1,3 +1,5 @@
+import { readFile, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createHarborError, parseAllowedOrigins, RPC_METHOD, type HarborError } from '@harbor/contracts'
 import {
   connectRpcClient,
@@ -66,6 +68,12 @@ function formatStatusText(data: Record<string, unknown>): string {
   }
   if (typeof data.activeSessions === 'number') {
     lines.push(`  sessions:${String(data.activeSessions)}`)
+  }
+  if (data.processHost && typeof data.processHost === 'object') {
+    const ph = data.processHost as Record<string, unknown>
+    lines.push(
+      `  host:    mode=${String(ph.mode ?? 'unknown')} pid=${String(ph.pid ?? 'none')} hosted=${String(ph.hostedCount ?? 0)}`
+    )
   }
   return lines.join('\n')
 }
@@ -212,16 +220,48 @@ async function handleStart(input: DaemonCommandInput): Promise<DaemonCommandResu
   return { exitCode: 0, data, text: lines.join('\n') }
 }
 
+async function stopOrphanedProcessHost(runDir: string): Promise<boolean> {
+  const pidPath = join(runDir, 'process-host.pid')
+  const sockPath = join(runDir, 'process-host.sock')
+  let stopped = false
+  try {
+    const raw = await readFile(pidPath, 'utf8')
+    const parsed = JSON.parse(raw) as { pid?: unknown }
+    if (typeof parsed.pid === 'number' && parsed.pid > 0) {
+      try {
+        process.kill(parsed.pid, 'SIGTERM')
+        stopped = true
+      } catch {
+        // Already exited
+      }
+    }
+  } catch {
+    // Missing pid file
+  }
+  await unlink(pidPath).catch(() => {})
+  await unlink(sockPath).catch(() => {})
+  return stopped
+}
+
 async function handleStop(input: DaemonCommandInput): Promise<DaemonCommandResult> {
   const harborHome = input.harborHome ?? resolveHarborHome()
   const paths = resolveDaemonPaths(harborHome)
+  const stopProcessHost = Boolean(input.flags.all)
   const probe = await probeDaemonSocket(paths.socketPath)
 
   if (probe === 'dead') {
+    const stoppedHost = stopProcessHost ? await stopOrphanedProcessHost(paths.runDir) : false
     return {
       exitCode: 0,
-      data: { running: false, stopped: false, socketPath: paths.socketPath },
-      text: 'Harbor daemon is not running'
+      data: {
+        running: false,
+        stopped: stoppedHost,
+        stoppedProcessHost: stoppedHost,
+        socketPath: paths.socketPath
+      },
+      text: stoppedHost
+        ? 'Harbor daemon was not running; stopped process-host sidecar'
+        : 'Harbor daemon is not running'
     }
   }
 
@@ -241,14 +281,23 @@ async function handleStop(input: DaemonCommandInput): Promise<DaemonCommandResul
   }
 
   try {
-    const shutdownRes = await clientRes.value.call(RPC_METHOD.DAEMON_SHUTDOWN)
+    const shutdownRes = await clientRes.value.call(RPC_METHOD.DAEMON_SHUTDOWN, {
+      stopProcessHost
+    })
     if (!shutdownRes.ok) {
       return { exitCode: 1, error: shutdownRes.error }
     }
     return {
       exitCode: 0,
-      data: { running: false, stopped: true, socketPath: paths.socketPath },
-      text: 'Harbor daemon stopped'
+      data: {
+        running: false,
+        stopped: true,
+        stopProcessHost,
+        socketPath: paths.socketPath
+      },
+      text: stopProcessHost
+        ? 'Harbor daemon and process-host sidecar stopped'
+        : 'Harbor daemon stopped (live sessions preserved in process-host)'
     }
   } finally {
     await clientRes.value.close()

@@ -11,17 +11,18 @@ import {
   encodeAntigravityJsonRpcRequest,
   type JsonRpcId
 } from './parser.js'
-import { formatExitSuffix, writeFrame, type ManagedAntigravityProcess } from './process.js'
+import { formatExitSuffix, type ManagedAntigravityProcess } from './process.js'
 
 const MAX_STARTUP_STDERR_BYTES = 4096
 const INITIALIZE_TIMEOUT_MS = 8000
 const SESSION_NEW_TIMEOUT_MS = 12000
 
 export interface AcpRuntimeCallbacks {
-  readonly onMessage: (parsed: unknown) => void
-  readonly onNonJson: (line: string) => void
+  readonly onMessage: (parsed: unknown, ackSeq?: number) => void
+  readonly onNonJson: (line: string, ackSeq?: number) => void
   readonly onStderr: (text: string) => void
   readonly onExit: (code: number | null) => void
+  readonly onChunkProcessed?: (seq: number) => void
 }
 
 export interface AcpRpcTransport {
@@ -47,16 +48,20 @@ export interface AcpHandshakeResult {
   readonly sessionNewResult: Record<string, unknown> | null
 }
 
-export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTransport {
-  const { child, exitPromise } = proc
+export function createAcpRpcTransport(
+  proc: ManagedAntigravityProcess,
+  options?: { readonly startInRuntimePhase?: boolean }
+): AcpRpcTransport {
+  const { exitPromise } = proc
 
-  let startupPhase = true
+  let startupPhase = options?.startInRuntimePhase !== true
   let startupStderrBytes = 0
   const startupStderrChunks: string[] = []
   const getStartupStderr = (): string => startupStderrChunks.join('').trim()
 
   let runtimeCallbacks: AcpRuntimeCallbacks | null = null
   const earlyRuntimeMessages: unknown[] = []
+  let activeChunkSeq: number | undefined
 
   const pendingStartupRpc = new Map<JsonRpcId, (msg: Record<string, unknown>) => void>()
   const pendingRuntimeRpc = new Map<
@@ -67,7 +72,7 @@ export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTr
     }
   >()
 
-  const dispatchRuntimeParsed = (parsed: unknown): void => {
+  const dispatchRuntimeParsed = (parsed: unknown, seq?: number): void => {
     const rec = asRecord(parsed)
     if (rec !== null) {
       const method = asString(rec.method)
@@ -86,8 +91,7 @@ export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTr
         rpcId !== undefined &&
         method !== 'session/request_permission'
       ) {
-        void writeFrame(
-          child,
+        void proc.write(
           encodeAntigravityJsonRpcError(
             rpcId,
             -32601,
@@ -97,7 +101,7 @@ export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTr
         return
       }
     }
-    runtimeCallbacks?.onMessage(parsed)
+    runtimeCallbacks?.onMessage(parsed, seq)
   }
 
   const lineParser = createLineParser(
@@ -118,30 +122,37 @@ export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTr
         earlyRuntimeMessages.push(parsed)
         return
       }
-      dispatchRuntimeParsed(parsed)
+      dispatchRuntimeParsed(parsed, activeChunkSeq)
     },
     (nonJsonLine) => {
       if (!startupPhase) {
-        runtimeCallbacks?.onNonJson(nonJsonLine)
+        runtimeCallbacks?.onNonJson(nonJsonLine, activeChunkSeq)
       }
     }
   )
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    lineParser.push(chunk)
+  proc.onStdout((chunk) => {
+    activeChunkSeq = chunk.seq
+    lineParser.push(Buffer.from(chunk.data))
+    const endsWithNewline = chunk.data.length > 0 && chunk.data[chunk.data.length - 1] === 0x0a
+    if (chunk.seq !== undefined && endsWithNewline && !startupPhase) {
+      runtimeCallbacks?.onChunkProcessed?.(chunk.seq)
+    }
+    activeChunkSeq = undefined
   })
 
-  child.stderr?.on('data', (chunk: Buffer) => {
+  proc.onStderr((chunk) => {
+    const textRaw = Buffer.from(chunk.data).toString('utf8')
     if (startupPhase) {
       if (startupStderrBytes < MAX_STARTUP_STDERR_BYTES) {
         const remaining = MAX_STARTUP_STDERR_BYTES - startupStderrBytes
-        const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk
+        const slice = chunk.data.length > remaining ? chunk.data.subarray(0, remaining) : chunk.data
         startupStderrBytes += slice.length
-        startupStderrChunks.push(slice.toString('utf8'))
+        startupStderrChunks.push(Buffer.from(slice).toString('utf8'))
       }
       return
     }
-    const text = chunk.toString('utf8').trim()
+    const text = textRaw.trim()
     if (text.length > 0) {
       runtimeCallbacks?.onStderr(text)
     }
@@ -207,9 +218,8 @@ export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTr
         })
 
         const frame = encodeAntigravityJsonRpcRequest(id, method, params)
-        void writeFrame(child, frame).then((writeRes) => {
+        void proc.write(frame).then((writeRes) => {
           if (!writeRes.ok && !settled) {
-            // Give close event a short moment to flush stderr before reporting write failure.
             const grace = setTimeout(() => {
               if (proc.isExited()) {
                 finish(buildEarlyExitError())
@@ -257,7 +267,7 @@ export function createAcpRpcTransport(proc: ManagedAntigravityProcess): AcpRpcTr
         })
 
         const frame = encodeAntigravityJsonRpcRequest(reqId, method, params)
-        void writeFrame(child, frame).then((writeRes) => {
+        void proc.write(frame).then((writeRes) => {
           if (!writeRes.ok) {
             finish(writeRes)
           }
@@ -289,7 +299,6 @@ export async function performAcpHandshake(
   transport: AcpRpcTransport,
   options: StructuredAgentSpawnOptions
 ): Promise<Result<AcpHandshakeResult>> {
-  // 1. ACP v1 initialize handshake
   const initRes = await transport.sendStartupRpc(
     1,
     'initialize',
@@ -309,7 +318,6 @@ export async function performAcpHandshake(
     )
   }
 
-  // 2. ACP v1 session/new, session/resume, or session/load handshake
   const resumeId = options.resumeExternalSessionId?.trim()
   const sessionMethod =
     resumeId && resumeId.length > 0

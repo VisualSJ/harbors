@@ -46,7 +46,8 @@ export interface RpcDispatcherDeps {
   readonly botService?: IBotService
   readonly eventBus: IEventBus
   readonly getMetadata: () => DaemonPidMetadata
-  readonly onShutdown: () => void | Promise<void>
+  readonly getProcessHostStatus?: () => Promise<Readonly<Record<string, unknown>>>
+  readonly onShutdown: (options?: { readonly stopProcessHost?: boolean }) => void | Promise<void>
 }
 
 export interface ConnectionState {

@@ -395,4 +395,80 @@ describe('persistent session lifecycle', () => {
 
     sessionService.dispose()
   })
+
+  it('marks active pre-restart sessions with Daemon restarted reason while preserving Session reason for idle', () => {
+    const storage = createTestStorage()
+    const eventBus = createEventBus()
+    const ptyRuntime = createPtyStub()
+    const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+
+    sessionService.registerRuntime({
+      kind: 'structured', isLive: () => false, supportsResume: kind => kind === 'antigravity',
+      stop: async () => ok(undefined)
+    })
+    const now = Date.now() - 5000
+    storage.upsertSession({
+      sessionId: 'sess_active_resume',
+      workspaceId: 'ws_1',
+      cwd: '/tmp/ws',
+      title: 'Running Resumable',
+      agentMode: 'structured',
+      agentKind: 'antigravity',
+      status: 'running',
+      externalSessionId: 'agy-ext-99',
+      resumable: true,
+      cols: 120,
+      rows: 36,
+      createdAtMs: now,
+      updatedAtMs: now
+    })
+    storage.appendAgentEvent({
+      seq: 1,
+      timestampMs: now,
+      sessionId: 'sess_active_resume',
+      workspaceId: 'ws_1',
+      event: { type: 'turn.started', turnId: 'turn_1', userPrompt: 'hello' }
+    })
+
+    storage.upsertSession({
+      sessionId: 'sess_active_end',
+      workspaceId: 'ws_1',
+      cwd: '/tmp/ws',
+      title: 'Approval Nonresumable',
+      agentMode: 'structured',
+      agentKind: 'claude',
+      status: 'waiting_approval',
+      resumable: false,
+      cols: 120,
+      rows: 36,
+      createdAtMs: now,
+      updatedAtMs: now
+    })
+    storage.appendAgentEvent({
+      seq: 1,
+      timestampMs: now,
+      sessionId: 'sess_active_end',
+      workspaceId: 'ws_1',
+      event: { type: 'turn.started', turnId: 'turn_2', userPrompt: 'work' }
+    })
+
+    const count = sessionService.markStaleSessionsExited()
+    expect(count).toBe(2)
+
+    const resumeEvents = storage.listAgentEvents('sess_active_resume')
+    expect(resumeEvents[resumeEvents.length - 1]?.event).toEqual({
+      type: 'session.status',
+      status: 'dormant',
+      reason: 'Daemon restarted; session hibernated'
+    })
+
+    const endEvents = storage.listAgentEvents('sess_active_end')
+    expect(endEvents[endEvents.length - 1]?.event).toEqual({
+      type: 'session.status',
+      status: 'exited',
+      reason: 'Daemon restarted; session ended'
+    })
+
+    sessionService.dispose()
+  })
 })

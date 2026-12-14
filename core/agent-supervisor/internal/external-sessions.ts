@@ -5,6 +5,7 @@ import {
   ok,
   type ExternalAgentSessionSummary,
   type IAgentRegistry,
+  type IProcessHostClient,
   type Result,
   type SessionId,
   type SessionRecord
@@ -17,6 +18,7 @@ import type { ImportExternalSessionInput, ListExternalSessionsInput } from './ty
 export interface ExternalSessionsDeps {
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
+  readonly processHost?: IProcessHostClient
   readonly registry: RuntimeRegistry
   readonly eventBridge: AgentEventBridge
   readonly pendingCreations: Set<SessionId>
@@ -24,7 +26,7 @@ export interface ExternalSessionsDeps {
 }
 
 export function createExternalSessionManager(deps: ExternalSessionsDeps) {
-  const { sessionService, agentRegistry, registry, eventBridge, pendingCreations, isDisposed } =
+  const { sessionService, agentRegistry, processHost, registry, eventBridge, pendingCreations, isDisposed } =
     deps
   const pendingImports = new Set<string>()
 
@@ -111,7 +113,8 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
         workspaceId: input.workspaceId,
         cwd: input.cwd,
         resumeExternalSessionId: extId,
-        resumeMode: 'load'
+        resumeMode: 'load',
+        processHost
       })
 
       if (!spawned.ok) {

@@ -1,13 +1,16 @@
-import type {
-  AgentAdapterManifest,
-  IAgentAdapter,
-  IStructuredAgentSession,
-  Result,
-  StructuredAgentSpawnOptions
+import {
+  createHarborError,
+  err,
+  type AgentAdapterManifest,
+  type IAgentAdapter,
+  type IStructuredAgentSession,
+  type Result,
+  type StructuredAgentAttachOptions,
+  type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 import { createAcpRpcTransport, performAcpHandshake } from './acp-client.js'
 import { listAntigravityExternalSessions } from './external-discovery.js'
-import { spawnAntigravityProcess } from './process.js'
+import { attachAntigravityProcess, spawnAntigravityProcess } from './process.js'
 import { createAntigravitySession } from './session.js'
 
 const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
@@ -44,11 +47,22 @@ export function createAntigravityAdapter(): IAgentAdapter {
       options: StructuredAgentSpawnOptions
     ): Promise<Result<IStructuredAgentSession>> {
       const command = options.commandOverride ?? 'agy'
-      const spawned = spawnAntigravityProcess({
+      const args = buildAntigravityArgs(options)
+      const spawned = await spawnAntigravityProcess({
+        sessionId: options.sessionId,
         command,
-        args: buildAntigravityArgs(options),
+        args,
         cwd: options.cwd,
         env: options.env,
+        processHost: options.processHost,
+        meta: {
+          kind: 'pipe',
+          agentKind: 'antigravity',
+          workspaceId: options.workspaceId,
+          cwd: options.cwd,
+          command,
+          args
+        },
         missingCommandHint: `Executable "${command}" was not found on PATH. Install Antigravity CLI (agy) or specify a command override.`,
         launchErrorPrefix: 'Failed to launch Antigravity CLI: '
       })
@@ -68,6 +82,42 @@ export function createAntigravityAdapter(): IAgentAdapter {
       }
 
       return createAntigravitySession(proc, transport, handshake.value, options)
+    },
+
+    async attachStructured(
+      options: StructuredAgentAttachOptions
+    ): Promise<Result<IStructuredAgentSession>> {
+      const acpSessionId = options.hostedProcess.meta.externalSessionId
+      if (!acpSessionId) {
+        return err(
+          createHarborError(
+            'INVALID_ARGUMENT',
+            `Cannot reattach Antigravity session "${options.hostedProcess.sessionId}": missing externalSessionId metadata`
+          )
+        )
+      }
+
+      const attached = await options.processHost.attach(
+        options.hostedProcess.sessionId,
+        options.hostedProcess.meta.ackSeq ?? 0
+      )
+      if (!attached.ok) {
+        return attached
+      }
+
+      const proc = attachAntigravityProcess(attached.value)
+      const transport = createAcpRpcTransport(proc, { startInRuntimePhase: true })
+      return createAntigravitySession(
+        proc,
+        transport,
+        { acpSessionId, sessionNewResult: null },
+        {
+          sessionId: options.hostedProcess.sessionId,
+          acpSessionId,
+          sessionNewResult: null,
+          reattachFrom: attached.value.info
+        }
+      )
     },
 
     listExternalSessions: listAntigravityExternalSessions

@@ -3,6 +3,9 @@ import {
   err,
   ok,
   type ForegroundProcessSnapshot,
+  type HostedProcessInfo,
+  type IHostedProcess,
+  type IProcessHostClient,
   type IPtyRuntime,
   type PtyCreateOptions,
   type PtyDataChunk,
@@ -33,6 +36,7 @@ export interface PtyRuntimeOptions {
   readonly autoResumeTimeoutMs?: number
   readonly scrollback?: number
   readonly killGraceTimeoutMs?: number
+  readonly processHost?: IProcessHostClient
   readonly spawnProcess?: (options: SpawnPtyOptions) => Promise<SpawnedPtyProcess>
   readonly probeForeground?: (input: ForegroundProbeInput) => Promise<ForegroundProcessSnapshot>
 }
@@ -40,6 +44,7 @@ export interface PtyRuntimeOptions {
 interface ActivePtySession {
   readonly sessionId: SessionId
   readonly process: SpawnedPtyProcess
+  readonly hostedProcess?: IHostedProcess
   readonly emulator: VtEmulator
   readonly flowController: BoundedFlowController<PtyDataChunk>
   readonly initialCommand: string
@@ -50,6 +55,33 @@ interface ActivePtySession {
   readonly unsubExit: () => void
   attachedCount: number
   finalized: boolean
+}
+
+function wrapHostedPtyProcess(hosted: IHostedProcess): SpawnedPtyProcess {
+  return {
+    pid: hosted.info.pid,
+    isPty: true,
+    write(data: Uint8Array): void {
+      void hosted.write(data)
+    },
+    resize(cols: number, rows: number): void {
+      void hosted.resize(cols, rows)
+    },
+    kill(signal?: string): void {
+      void hosted.kill(signal)
+    },
+    getFgPgid(): number {
+      return hosted.getFgPgid()
+    },
+    onData(listener: (chunk: Uint8Array) => void): () => void {
+      return hosted.onData((chunk) => listener(chunk.data))
+    },
+    onExit(listener: (info: ProcessExitInfo) => void): () => void {
+      return hosted.onExit((exit) =>
+        listener({ exitCode: exit.exitCode, signal: exit.signal })
+      )
+    }
+  }
 }
 
 function defaultShellCommand(): string {
@@ -191,15 +223,40 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
 
       creatingSessions.add(createOpts.sessionId)
       let proc: SpawnedPtyProcess
+      let hostedProcess: IHostedProcess | undefined
       try {
-        proc = await spawnFn({
-          command,
-          args,
-          cwd: createOpts.cwd,
-          cols,
-          rows,
-          env: createOpts.env
-        })
+        if (options.processHost && !options.spawnProcess) {
+          const spawned = await options.processHost.spawn({
+            sessionId: createOpts.sessionId,
+            kind: 'pty',
+            command,
+            args,
+            cwd: createOpts.cwd,
+            cols,
+            rows,
+            env: createOpts.env,
+            meta: {
+              kind: 'pty',
+              cwd: createOpts.cwd,
+              command,
+              args
+            }
+          })
+          if (!spawned.ok) {
+            return spawned
+          }
+          hostedProcess = spawned.value
+          proc = wrapHostedPtyProcess(hostedProcess)
+        } else {
+          proc = await spawnFn({
+            command,
+            args,
+            cwd: createOpts.cwd,
+            cols,
+            rows,
+            env: createOpts.env
+          })
+        }
       } catch (error) {
         creatingSessions.delete(createOpts.sessionId)
         const message = error instanceof Error ? error.message : String(error)
@@ -235,6 +292,7 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       const session: ActivePtySession = {
         sessionId: createOpts.sessionId,
         process: proc,
+        hostedProcess,
         emulator,
         flowController,
         initialCommand: command,
@@ -301,6 +359,86 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       }
 
       session.attachedCount += 1
+      const snapshot = await buildSnapshot(session)
+      return ok(snapshot)
+    },
+
+    async attachHosted(info: HostedProcessInfo): Promise<Result<TerminalSnapshot>> {
+      if (disposed) {
+        return err(createHarborError('UNAVAILABLE', 'PTY runtime has been disposed'))
+      }
+      if (!options.processHost) {
+        return err(createHarborError('UNAVAILABLE', 'PTY runtime has no processHost configured'))
+      }
+      if (sessions.has(info.sessionId)) {
+        return this.attach(info.sessionId)
+      }
+
+      const attached = await options.processHost.attach(info.sessionId, 0)
+      if (!attached.ok) return attached
+      const hostedProcess = attached.value
+      const proc = wrapHostedPtyProcess(hostedProcess)
+
+      const cols = Math.max(1, Math.floor(info.cols ?? 120))
+      const rows = Math.max(1, Math.floor(info.rows ?? 36))
+      const cwd = info.meta.cwd ?? process.cwd()
+      const command = info.meta.command ?? defaultShellCommand()
+      const args = info.meta.args ? [...info.meta.args] : []
+
+      const emulator = createVtEmulator({
+        cols,
+        rows,
+        cwd,
+        scrollback
+      })
+
+      const flowController = new BoundedFlowController<PtyDataChunk>({
+        maxBufferedBytes,
+        autoResumeTimeoutMs,
+        getByteLength: (chunk) => chunk.data.byteLength,
+        onDeliver: emitData
+      })
+
+      let resolveExit!: () => void
+      const exitPromise = new Promise<void>((resolve) => {
+        resolveExit = resolve
+      })
+
+      const session: ActivePtySession = {
+        sessionId: info.sessionId,
+        process: proc,
+        hostedProcess,
+        emulator,
+        flowController,
+        initialCommand: command,
+        initialArgv: [command, ...args],
+        exitPromise,
+        resolveExit,
+        unsubData: () => {},
+        unsubExit: () => {},
+        attachedCount: 0,
+        finalized: false
+      }
+      sessions.set(info.sessionId, session)
+
+      const unsubData = proc.onData((data) => {
+        if (session.finalized) return
+        const seq = session.emulator.write(data)
+        const fgPgid = session.process.getFgPgid()
+        session.flowController.push({
+          sessionId: session.sessionId,
+          seq,
+          fgPgid,
+          data
+        })
+      })
+      const unsubExit = proc.onExit((exitInfo) => {
+        finalizeSession(session, exitInfo)
+      })
+      Object.assign(session, { unsubData, unsubExit })
+
+      // Allow queued replay chunks scheduled on microtask queue by attach() to populate VT emulator.
+      await Promise.resolve()
       const snapshot = await buildSnapshot(session)
       return ok(snapshot)
     },
@@ -444,16 +582,28 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       }
     },
 
-    async dispose(): Promise<void> {
+    async dispose(disposeOpts?: { readonly preserveHosted?: boolean }): Promise<void> {
       if (disposed) {
         return
       }
       disposed = true
+      const preserveHosted = disposeOpts?.preserveHosted === true
       const activeIds = Array.from(sessions.keys())
       await Promise.allSettled(
         activeIds.map(async (sessionId) => {
           const session = sessions.get(sessionId)
           if (!session) {
+            return
+          }
+          if (preserveHosted && session.hostedProcess) {
+            session.finalized = true
+            session.unsubData()
+            session.unsubExit()
+            session.flowController.dispose()
+            session.emulator.dispose()
+            sessions.delete(session.sessionId)
+            session.resolveExit()
+            await session.hostedProcess.detach()
             return
           }
           session.process.kill('SIGTERM')

@@ -1,5 +1,4 @@
 import { guardedCommand } from '../../review-guard/index.js'
-import { spawn, type ChildProcess } from 'node:child_process'
 import {
   createHarborError,
   err,
@@ -7,16 +6,24 @@ import {
   type AgentAdapterManifest,
   type AgentEvent,
   type AgentStatus,
+  type HostedProcessInfo,
   type IAgentAdapter,
   type IStructuredAgentSession,
   type RequestId,
   type Result,
+  type SessionId,
+  type StructuredAgentAttachOptions,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 import {
+  asRecord,
   createBufferedEventEmitter,
   createLineParser,
-  normalizeStatusTransition
+  normalizeStatusTransition,
+  spawnPipeProcess,
+  wrapHostedPipeProcess,
+  type ManagedPipeProcess,
+  type PipeDataChunk
 } from '../../event-normalizer/index.js'
 import { createClaudeParserState, parseClaudeStreamMessage } from './parser.js'
 
@@ -53,28 +60,11 @@ function buildClaudeArgs(options: StructuredAgentSpawnOptions): readonly string[
   return args
 }
 
-function writeJsonLine(child: ChildProcess, payload: unknown): Promise<Result<void>> {
-  return new Promise((resolve) => {
-    if (child.stdin === null || child.stdin.destroyed || !child.stdin.writable) {
-      resolve(err(createHarborError('CONFLICT', 'Claude process stdin is not writable')))
-      return
-    }
-    const line = `${JSON.stringify(payload)}\n`
-    child.stdin.write(line, 'utf8', (writeErr) => {
-      if (writeErr) {
-        resolve(
-          err(
-            createHarborError('INTERNAL', `Failed writing to Claude stdin: ${writeErr.message}`)
-          )
-        )
-        return
-      }
-      resolve(ok(undefined))
-    })
-  })
+function writeJsonLine(proc: ManagedPipeProcess, payload: unknown): Promise<Result<void>> {
+  return proc.write(`${JSON.stringify(payload)}\n`)
 }
 
-function formatExitSuffix(code: number | null, signal: NodeJS.Signals | null): string {
+function formatExitSuffix(code: number | null, signal: string | null): string {
   if (code !== null) {
     return `code ${code}`
   }
@@ -87,23 +77,22 @@ function formatExitSuffix(code: number | null, signal: NodeJS.Signals | null): s
 interface StartupProbeResult {
   readonly exited: boolean
   readonly exitCode: number | null
-  readonly exitSignal: NodeJS.Signals | null
-  readonly bufferedStdout: readonly Buffer[]
+  readonly exitSignal: string | null
+  readonly bufferedStdout: readonly PipeDataChunk[]
   readonly bufferedStderr: string
 }
 
 async function waitForStartupReadiness(
-  child: ChildProcess,
-  command: string,
+  proc: ManagedPipeProcess,
   fallbackTimeoutMs: number
 ): Promise<Result<StartupProbeResult>> {
   let startupStderrBytes = 0
   const startupStderrChunks: string[] = []
-  const bufferedStdout: Buffer[] = []
+  const bufferedStdout: PipeDataChunk[] = []
   let sawStdout = false
-  let closed = false
-  let exitCode: number | null = null
-  let exitSignal: NodeJS.Signals | null = null
+  let closed = proc.isExited()
+  let exitCode: number | null = proc.getExitCode()
+  let exitSignal: string | null = proc.getExitSignal()
 
   let resolveSignal: (() => void) | null = null
   const notifySignal = (): void => {
@@ -114,34 +103,22 @@ async function waitForStartupReadiness(
 
   let exitDrainTimer: ReturnType<typeof setTimeout> | null = null
 
-  const onStartupStdout = (chunk: Buffer): void => {
+  const unsubStdout = proc.onStdout((chunk) => {
     bufferedStdout.push(chunk)
-    if (!sawStdout && chunk.length > 0) {
+    if (!sawStdout && chunk.data.byteLength > 0) {
       sawStdout = true
       notifySignal()
     }
-  }
-  const onStartupStderr = (chunk: Buffer): void => {
+  })
+  const unsubStderr = proc.onStderr((chunk) => {
     if (startupStderrBytes < MAX_STARTUP_STDERR_BYTES) {
       const remaining = MAX_STARTUP_STDERR_BYTES - startupStderrBytes
-      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk
-      startupStderrBytes += slice.length
-      startupStderrChunks.push(slice.toString('utf8'))
+      const slice = chunk.data.byteLength > remaining ? chunk.data.subarray(0, remaining) : chunk.data
+      startupStderrBytes += slice.byteLength
+      startupStderrChunks.push(Buffer.from(slice).toString('utf8'))
     }
-  }
-  const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null): void => {
-    exitCode = code
-    exitSignal = signal
-    // Wait briefly for stdio streams to flush and emit 'close' so stderr isn't truncated.
-    if (!closed && exitDrainTimer === null) {
-      exitDrainTimer = setTimeout(() => {
-        closed = true
-        notifySignal()
-      }, EXIT_STDIO_DRAIN_MS)
-      exitDrainTimer.unref()
-    }
-  }
-  const onEarlyClose = (code: number | null, signal: NodeJS.Signals | null): void => {
+  })
+  const unsubClose = proc.onClose((code, signal) => {
     if (exitDrainTimer !== null) {
       clearTimeout(exitDrainTimer)
       exitDrainTimer = null
@@ -150,47 +127,24 @@ async function waitForStartupReadiness(
     exitCode = code
     exitSignal = signal
     notifySignal()
-  }
-
-  child.stdout?.on('data', onStartupStdout)
-  child.stderr?.on('data', onStartupStderr)
-  child.once('exit', onEarlyExit)
-  child.once('close', onEarlyClose)
+  })
 
   const detachStartupListeners = (): void => {
     if (exitDrainTimer !== null) {
       clearTimeout(exitDrainTimer)
       exitDrainTimer = null
     }
-    child.stdout?.off('data', onStartupStdout)
-    child.stderr?.off('data', onStartupStderr)
-    child.off('exit', onEarlyExit)
-    child.off('close', onEarlyClose)
+    unsubStdout()
+    unsubStderr()
+    unsubClose()
   }
 
-  const spawnReady = await new Promise<Result<void>>((resolve) => {
-    const onSpawn = (): void => {
-      child.off('error', onError)
-      resolve(ok(undefined))
-    }
-    const onError = (spawnErr: NodeJS.ErrnoException): void => {
-      child.off('spawn', onSpawn)
-      const hint =
-        spawnErr.code === 'ENOENT'
-          ? `Executable "${command}" was not found on PATH. Install it or specify a command override.`
-          : spawnErr.message
-      resolve(err(createHarborError('UNAVAILABLE', `Failed to launch Claude CLI: ${hint}`)))
-    }
-    child.once('spawn', onSpawn)
-    child.once('error', onError)
-  })
+  const spawnReady = await proc.waitForSpawn()
   if (!spawnReady.ok) {
     detachStartupListeners()
     return spawnReady
   }
 
-  // Event-driven readiness: resolve immediately on first stdout frame or child exit/close,
-  // with a bounded fallback timer for quiet CLIs that wait for the first stdin message.
   if (!closed && !sawStdout) {
     await new Promise<void>((resolve) => {
       let settled = false
@@ -210,6 +164,16 @@ async function waitForStartupReadiness(
     })
   }
 
+  if (proc.isExited() && !closed) {
+    await new Promise<void>((resolve) => {
+      exitDrainTimer = setTimeout(() => {
+        closed = true
+        resolve()
+      }, EXIT_STDIO_DRAIN_MS)
+      exitDrainTimer.unref()
+    })
+  }
+
   detachStartupListeners()
 
   return ok({
@@ -222,28 +186,57 @@ async function waitForStartupReadiness(
 }
 
 function createClaudeSession(
-  child: ChildProcess,
-  options: StructuredAgentSpawnOptions,
-  bufferedStdout: readonly Buffer[] = [],
-  bufferedStderr = ''
+  proc: ManagedPipeProcess,
+  sessionId: SessionId,
+  options?: {
+    readonly resumeExternalSessionId?: string
+    readonly bufferedStdout?: readonly PipeDataChunk[]
+    readonly bufferedStderr?: string
+    readonly reattachFrom?: HostedProcessInfo
+  }
 ): IStructuredAgentSession {
+  const reattach = options?.reattachFrom
+  const custom = asRecord(reattach?.meta.custom)
   const emitter = createBufferedEventEmitter<AgentEvent>()
-  const parserState = createClaudeParserState('turn-1')
-  let turnCounter = 0
-  let currentStatus: AgentStatus = 'idle'
+  const parserState = createClaudeParserState(reattach?.meta.turnId ?? 'turn-1')
+  let turnCounter = typeof custom?.turnCounter === 'number' ? custom.turnCounter : 0
+  let externalSessionId: string | null =
+    reattach?.meta.externalSessionId ?? options?.resumeExternalSessionId?.trim() ?? null
+  let currentStatus: AgentStatus =
+    typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exited = false
-  let exitPromiseResolve: (() => void) | null = null
-  const exitPromise = new Promise<void>((resolve) => {
-    exitPromiseResolve = resolve
-  })
+
+  const syncMeta = (ackSeq?: number): void => {
+    proc.updateMeta(
+      {
+        kind: 'pipe',
+        agentKind: 'claude',
+        externalSessionId,
+        turnId: parserState.turnId,
+        custom: {
+          turnCounter,
+          status: currentStatus
+        }
+      },
+      ackSeq
+    )
+  }
 
   const emitEvent = (event: AgentEvent): void => {
+    if (event.type === 'agent.session_bound') {
+      externalSessionId = event.externalSessionId
+      syncMeta()
+    }
+    if (event.type === 'turn.finished' || event.type === 'approval.requested') {
+      syncMeta()
+    }
     if (event.type === 'session.status') {
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
       if (normalized === null) {
         return
       }
       currentStatus = event.status
+      syncMeta()
       emitter.emit(normalized)
       return
     }
@@ -268,41 +261,50 @@ function createClaudeSession(
     }
   )
 
-  emitEvent({
-    type: 'agent.detected',
-    agentKind: 'claude',
-    mode: 'structured',
-    confidence: 1,
-    detectedBy: 'adapter'
-  })
-
-  if (options.resumeExternalSessionId && options.resumeExternalSessionId.trim().length > 0) {
+  if (!reattach) {
     emitEvent({
-      type: 'agent.session_bound',
-      externalSessionId: options.resumeExternalSessionId.trim(),
-      resumable: true
+      type: 'agent.detected',
+      agentKind: 'claude',
+      mode: 'structured',
+      confidence: 1,
+      detectedBy: 'adapter'
     })
+
+    if (externalSessionId && externalSessionId.length > 0) {
+      emitEvent({
+        type: 'agent.session_bound',
+        externalSessionId,
+        resumable: true
+      })
+    }
+
+    if (options?.bufferedStderr && options.bufferedStderr.length > 0) {
+      emitEvent({
+        type: 'message.delta',
+        turnId: parserState.turnId,
+        messageId: `claude-stderr-${Date.now()}`,
+        role: 'system',
+        delta: options.bufferedStderr
+      })
+    }
+    syncMeta()
   }
 
-  if (bufferedStderr.length > 0) {
-    emitEvent({
-      type: 'message.delta',
-      turnId: parserState.turnId,
-      messageId: `claude-stderr-${Date.now()}`,
-      role: 'system',
-      delta: bufferedStderr
-    })
+  const pushStdoutChunk = (chunk: PipeDataChunk): void => {
+    lineParser.push(Buffer.from(chunk.data))
+    const endsWithNewline = chunk.data.length > 0 && chunk.data[chunk.data.length - 1] === 0x0a
+    if (chunk.seq !== undefined && endsWithNewline) {
+      syncMeta(chunk.seq)
+    }
   }
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    lineParser.push(chunk)
-  })
-  for (const chunk of bufferedStdout) {
-    lineParser.push(chunk)
+  proc.onStdout(pushStdoutChunk)
+  for (const chunk of options?.bufferedStdout ?? []) {
+    pushStdoutChunk(chunk)
   }
 
-  child.stderr?.on('data', (chunk: Buffer) => {
-    const text = chunk.toString('utf8').trim()
+  proc.onStderr((chunk) => {
+    const text = Buffer.from(chunk.data).toString('utf8').trim()
     if (text.length > 0) {
       emitEvent({
         type: 'message.delta',
@@ -315,7 +317,7 @@ function createClaudeSession(
   })
 
   const handleExit = (exitCode: number | null): void => {
-    if (exited) {
+    if (exited || proc.isDetached()) {
       return
     }
     exited = true
@@ -330,14 +332,14 @@ function createClaudeSession(
       type: 'session.status',
       status: 'exited'
     })
-    exitPromiseResolve?.()
   }
 
-  child.once('close', (code) => {
+  proc.onClose((code) => {
     handleExit(code)
   })
 
-  child.once('error', (spawnErr) => {
+  proc.onError((spawnErr) => {
+    if (proc.isDetached()) return
     emitEvent({
       type: 'session.status',
       status: 'error',
@@ -346,27 +348,31 @@ function createClaudeSession(
     handleExit(null)
   })
 
+  if (!reattach && proc.isExited()) {
+    handleExit(proc.getExitCode())
+  }
+
   const session: IStructuredAgentSession = {
-    sessionId: options.sessionId,
+    sessionId,
     agentKind: 'claude',
 
     async sendTurn(
       content: string,
       turnOptions?: { readonly interrupt?: boolean }
     ): Promise<Result<void>> {
-      if (exited) {
+      if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Claude session has already exited'))
       }
 
       if (turnOptions?.interrupt && content.trim() === '') {
-        return writeJsonLine(child, {
+        return writeJsonLine(proc, {
           type: 'control_request',
           request: { subtype: 'interrupt' }
         })
       }
 
       if (turnOptions?.interrupt) {
-        const interruptRes = await writeJsonLine(child, {
+        const interruptRes = await writeJsonLine(proc, {
           type: 'control_request',
           request: { subtype: 'interrupt' }
         })
@@ -378,10 +384,11 @@ function createClaudeSession(
       turnCounter += 1
       const turnId = `turn-${turnCounter}`
       parserState.turnId = turnId
+      syncMeta()
       emitEvent({ type: 'turn.started', turnId, userPrompt: content })
       emitEvent({ type: 'session.status', status: 'running' })
 
-      return writeJsonLine(child, {
+      return writeJsonLine(proc, {
         type: 'user',
         message: { role: 'user', content }
       })
@@ -392,10 +399,10 @@ function createClaudeSession(
       decision: 'allow' | 'deny',
       reason?: string
     ): Promise<Result<void>> {
-      if (exited) {
+      if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Claude session has already exited'))
       }
-      const writeRes = await writeJsonLine(child, {
+      const writeRes = await writeJsonLine(proc, {
         type: 'control_response',
         response: {
           subtype: 'success',
@@ -424,28 +431,13 @@ function createClaudeSession(
     },
 
     async stop(): Promise<Result<void>> {
-      if (exited) {
-        return ok(undefined)
-      }
-      try {
-        child.stdin?.end()
-        child.kill('SIGTERM')
-      } catch {
-        // Process may already be terminating.
-      }
-      const killTimer = setTimeout(() => {
-        if (!exited) {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // Ignore kill race.
-          }
-        }
-      }, 2000)
-      killTimer.unref()
-      await exitPromise
-      clearTimeout(killTimer)
+      await proc.terminate()
       return ok(undefined)
+    },
+
+    async detach(): Promise<void> {
+      syncMeta()
+      await proc.detach()
     },
 
     onEvent(listener: (event: AgentEvent) => void): () => void {
@@ -488,23 +480,32 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       const command = options.commandOverride ?? 'claude'
       const args = buildClaudeArgs(options)
       const env = options.env ? { ...process.env, ...options.env } : process.env
+      const [guardedCmd, guardedArgs] = guardedCommand(command, args, options.env)
 
-      let child: ChildProcess
-      try {
-        child = spawn(...guardedCommand(command, args, options.env), {
+      const spawned = await spawnPipeProcess({
+        sessionId: options.sessionId,
+        command: guardedCmd,
+        args: guardedArgs,
+        cwd: options.cwd,
+        env,
+        processHost: options.processHost,
+        meta: {
+          kind: 'pipe',
+          agentKind: 'claude',
+          workspaceId: options.workspaceId,
           cwd: options.cwd,
-          env,
-          stdio: ['pipe', 'pipe', 'pipe']
-        })
-      } catch (spawnErr) {
-        const message = spawnErr instanceof Error ? spawnErr.message : String(spawnErr)
-        return err(createHarborError('UNAVAILABLE', `Failed to spawn Claude CLI: ${message}`))
+          command,
+          args
+        },
+        missingCommandHint: `Executable "${command}" was not found on PATH. Install it or specify a command override.`,
+        launchErrorPrefix: 'Failed to launch Claude CLI: '
+      })
+      if (!spawned.ok) {
+        return spawned
       }
+      const proc = spawned.value
 
-      // Prevent unhandled EPIPE errors if the child exits immediately while writing.
-      child.stdin?.on('error', () => {})
-
-      const probe = await waitForStartupReadiness(child, command, startupFallbackTimeoutMs)
+      const probe = await waitForStartupReadiness(proc, startupFallbackTimeoutMs)
       if (!probe.ok) {
         return probe
       }
@@ -519,12 +520,11 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
         )
       }
 
-      const session = createClaudeSession(
-        child,
-        options,
-        probe.value.bufferedStdout,
-        probe.value.bufferedStderr
-      )
+      const session = createClaudeSession(proc, options.sessionId, {
+        resumeExternalSessionId: options.resumeExternalSessionId,
+        bufferedStdout: probe.value.bufferedStdout,
+        bufferedStderr: probe.value.bufferedStderr
+      })
 
       if (options.initialPrompt !== undefined && options.initialPrompt.length > 0) {
         const turnRes = await session.sendTurn(options.initialPrompt)
@@ -535,6 +535,24 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       }
 
       return ok(session)
+    },
+
+    async attachStructured(
+      options: StructuredAgentAttachOptions
+    ): Promise<Result<IStructuredAgentSession>> {
+      const attached = await options.processHost.attach(
+        options.hostedProcess.sessionId,
+        options.hostedProcess.meta.ackSeq ?? 0
+      )
+      if (!attached.ok) {
+        return attached
+      }
+      const proc = wrapHostedPipeProcess(attached.value)
+      return ok(
+        createClaudeSession(proc, options.hostedProcess.sessionId, {
+          reattachFrom: attached.value.info
+        })
+      )
     }
   }
 }

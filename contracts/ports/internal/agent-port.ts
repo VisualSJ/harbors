@@ -4,6 +4,7 @@ import type {
   ForegroundProcessSnapshot
 } from '../../events/index.js'
 import type { AgentKind, RequestId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
+import type { HostedProcessInfo, IProcessHostClient } from './process-host-port.js'
 
 export interface StructuredAgentSpawnOptions {
   /** Set by the supervisor only for a bot's managed home, never its project sessions. */
@@ -19,6 +20,14 @@ export interface StructuredAgentSpawnOptions {
   readonly env?: Readonly<Record<string, string>>
   readonly commandOverride?: string
   readonly argsOverride?: readonly string[]
+  readonly processHost?: IProcessHostClient
+}
+
+export interface StructuredAgentAttachOptions {
+  readonly processHost: IProcessHostClient
+  readonly hostedProcess: HostedProcessInfo
+  readonly cwd: string
+  readonly workspaceId: WorkspaceId
 }
 
 export interface ExternalAgentSessionSummary {
@@ -36,6 +45,8 @@ export interface IStructuredAgentSession {
   resolveApproval(requestId: RequestId, decision: 'allow' | 'deny', reason?: string): Promise<Result<void>>
   setConfigOption?(configId: string, value: string): Promise<Result<readonly AgentConfigOption[]>>
   stop(): Promise<Result<void>>
+  /** Detach the controller handle without terminating the underlying hosted process (hot handover). */
+  detach?(): Promise<void>
   onEvent(listener: (event: AgentEvent) => void): () => void
 }
 
@@ -74,6 +85,7 @@ export interface IAgentAdapter {
   readonly manifest: AgentAdapterManifest
   listModels?(): Promise<readonly { name: string; levels: readonly string[] }[]>
   spawnStructured(options: StructuredAgentSpawnOptions): Promise<Result<IStructuredAgentSession>>
+  attachStructured?(options: StructuredAgentAttachOptions): Promise<Result<IStructuredAgentSession>>
   listExternalSessions?(options: {
     readonly cwd: string
     readonly env?: Readonly<Record<string, string>>

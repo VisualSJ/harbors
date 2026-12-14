@@ -55,6 +55,7 @@ export interface AgentTurnModel {
   readonly messages: readonly AgentMessageModel[]
   readonly tools: readonly AgentToolCallModel[]
   readonly status: 'running' | 'completed' | 'interrupted' | 'failed'
+  readonly interruptedByRestart?: boolean
   readonly errorMessage?: string
   readonly usage?: AgentTurnUsage
   readonly startedAtMs: number
@@ -114,6 +115,23 @@ function finalizeThinking(turn: AgentTurnModel, timestampMs: number): AgentTurnM
   }
 }
 
+function finalizeRunningTools(
+  tools: readonly AgentToolCallModel[],
+  timestampMs: number
+): readonly AgentToolCallModel[] {
+  let changed = false
+  const next = tools.map((tool) => {
+    if (tool.status !== 'running') return tool
+    changed = true
+    return {
+      ...tool,
+      status: 'failed' as const,
+      finishedAtMs: tool.finishedAtMs ?? timestampMs
+    }
+  })
+  return changed ? next : tools
+}
+
 function updateTurn(
   turns: readonly AgentTurnModel[],
   turnId: TurnId,
@@ -167,11 +185,14 @@ export function reduceAgentEvent(
       const next = { ...base, lastSeq: envelope.seq, status, statusReason }
       if (status !== 'exited' && status !== 'dormant') return next
 
+      const interruptedByRestart = Boolean(statusReason?.includes('Daemon restarted'))
       const nextTurns = base.turns.map((turn) =>
         turn.status === 'running'
           ? {
               ...finalizeThinking(turn, envelope.timestampMs),
+              tools: finalizeRunningTools(turn.tools, envelope.timestampMs),
               status: 'interrupted' as const,
+              ...(interruptedByRestart ? { interruptedByRestart: true } : {}),
               finishedAtMs: envelope.timestampMs
             }
           : turn
@@ -385,6 +406,10 @@ export function reduceAgentEvent(
     case 'turn.finished': {
       const nextTurns = updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
         ...finalizeThinking(turn, envelope.timestampMs),
+        tools:
+          ev.outcome === 'interrupted' || ev.outcome === 'failed'
+            ? finalizeRunningTools(turn.tools, envelope.timestampMs)
+            : turn.tools,
         status: ev.outcome,
         errorMessage: ev.errorMessage,
         usage: ev.usage,

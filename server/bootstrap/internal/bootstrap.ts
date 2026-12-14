@@ -31,6 +31,12 @@ import {
 } from '@harbor/core'
 import { createPtyRuntime } from '@harbor/pty'
 import { ensurePrivateDir, loadOrCreateToken } from '../../auth/index.js'
+import {
+  createInlineProcessHost,
+  ensureProcessHost,
+  readProcessHostPid,
+  resolveProcessHostPaths
+} from '../../process-host/index.js'
 import { createRpcDispatcher } from '../../rpc-dispatcher/index.js'
 import { startUnixTransport, type UnixTransportServer } from '../../transport-unix/index.js'
 import { startWsTransport, type WsTransportServer } from '../../transport-ws/index.js'
@@ -44,6 +50,7 @@ export interface StartHarborDaemonOptions {
   readonly nodeLoopbackOnly?: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly processHost?: 'external' | 'inline'
 }
 
 export interface HarborRuntimePaths {
@@ -67,7 +74,7 @@ export interface HarborDaemonHandle {
   readonly metadata: DaemonPidMetadata
   readonly token: string
   readonly paths: HarborRuntimePaths
-  shutdown(): Promise<void>
+  shutdown(options?: { readonly stopProcessHost?: boolean }): Promise<void>
 }
 
 function resolveHarborHome(override?: string): string {
@@ -237,7 +244,21 @@ export async function startHarborDaemon(
   }
   const diagnostics = new RuntimeDiagnostics()
   const eventBus = createEventBus({ diagnostics })
-  const ptyRuntime = createPtyRuntime()
+  const processHostMode = options.processHost ?? 'inline'
+  const processHost =
+    processHostMode === 'external'
+      ? await (async () => {
+          const phRes = await ensureProcessHost({ runDir: paths.runDir, token })
+          if (!phRes.ok) {
+            storage.close()
+            diagnostics.dispose()
+            throw new Error(`Failed to start or connect process-host: ${phRes.error.message}`)
+          }
+          return phRes.value
+        })()
+      : createInlineProcessHost()
+
+  const ptyRuntime = createPtyRuntime({ processHost })
   const agentRegistry = createAgentRegistry()
   const pluginLoadResult = await loadAgentPluginsIntoRegistry(
     agentRegistry,
@@ -264,6 +285,7 @@ export async function startHarborDaemon(
     sessionService,
     ptyRuntime,
     agentRegistry,
+    processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
     protectedRoots: (): string[] => workspaceService.list().map(w => w.path),
@@ -282,6 +304,34 @@ export async function startHarborDaemon(
       : agentSupervisor.hibernate(id),
     stop: id => agentSupervisor.stop(id)
   })
+  if (processHost.isExternal) {
+    const listed = await processHost.list()
+    if (listed.ok) {
+      let attachedExited = false
+      for (const info of listed.value) {
+        const existing = sessionService.getSession(info.sessionId)
+        if (!existing || existing.management === 'archived') {
+          if (info.running) {
+            await processHost.kill(info.sessionId).catch(() => {})
+          }
+          continue
+        }
+        if (info.kind === 'pty') {
+          if (info.running) {
+            await ptyRuntime.attachHosted?.(info)
+          }
+        } else if (info.kind === 'pipe') {
+          if (info.running || (!info.running && info.tailSeq > (info.meta.ackSeq ?? 0))) {
+            await agentSupervisor.attachHostedSession?.(info)
+            if (!info.running) attachedExited = true
+          }
+        }
+      }
+      if (attachedExited) {
+        await new Promise((r) => setTimeout(r, 25))
+      }
+    }
+  }
   sessionService.markStaleSessionsExited()
   const workspaceService = createWorkspaceService({
     readDiff: path => slots.readDiff(path),
@@ -310,6 +360,7 @@ export async function startHarborDaemon(
   let wsServer: WsTransportServer | null = null
   let unixServer: UnixTransportServer | null = null
   let shutdownPromise: Promise<void> | null = null
+  let stopHostOnShutdown = false
 
   let lan: ReturnType<typeof createLanService>
   function projectRoot(id: string) {
@@ -371,6 +422,7 @@ export async function startHarborDaemon(
       }
       return { status: ['error', 'exited', 'dormant'].includes(session.status) ? 'failed' : 'running' }
     },
+    isSessionLive: (id) => agentSupervisor.hasLiveSession(id),
     async release(id) {
       if (sessionService.getSession(id)?.status === 'idle') await agentSupervisor.hibernate(id)
     }
@@ -440,7 +492,23 @@ export async function startHarborDaemon(
     botService,
     eventBus,
     getMetadata: () => metadata,
-    onShutdown: () => shutdown()
+    getProcessHostStatus: async () => {
+      const phPaths = resolveProcessHostPaths(paths.runDir)
+      const listRes = await processHost.list()
+      const hostedCount = listRes.ok ? listRes.value.filter((p) => p.running).length : 0
+      if (!processHost.isExternal) {
+        return { mode: 'inline', alive: true, pid: process.pid, hostedCount }
+      }
+      const pidMeta = await readProcessHostPid(phPaths.pidPath)
+      return {
+        mode: 'external',
+        alive: listRes.ok,
+        pid: pidMeta?.pid ?? null,
+        socketPath: phPaths.socketPath,
+        hostedCount
+      }
+    },
+    onShutdown: (shutdownOpts) => shutdown(shutdownOpts)
   })
 
   lan = createLanService({
@@ -450,12 +518,16 @@ export async function startHarborDaemon(
     loopbackOnly: options.lanLoopbackOnly, distDir: options.frontendDistDir
   })
 
-  const shutdown = (): Promise<void> => {
+  const shutdown = (shutdownOpts?: { readonly stopProcessHost?: boolean }): Promise<void> => {
+    if (shutdownOpts?.stopProcessHost) {
+      stopHostOnShutdown = true
+    }
     if (shutdownPromise) {
       return shutdownPromise
     }
 
     shutdownPromise = (async () => {
+      const preserveHosted = processHostMode === 'external' && !stopHostOnShutdown
       unsubscribeNodes()
       clearTimeout(update)
       nodes.close()
@@ -476,9 +548,15 @@ export async function startHarborDaemon(
       tasks.close()
       dispatcher.dispose()
       botSync.dispose()
-      await agentSupervisor.dispose().catch(() => {})
+      await agentSupervisor.dispose(preserveHosted ? { preserveHosted: true } : undefined).catch(() => {})
       sessionService.dispose()
-      await ptyRuntime.dispose().catch(() => {})
+      await ptyRuntime.dispose(preserveHosted ? { preserveHosted: true } : undefined).catch(() => {})
+      if (preserveHosted) {
+        await processHost.prepareHandover().catch(() => {})
+        await processHost.dispose().catch(() => {})
+      } else {
+        await processHost.shutdown().catch(() => {})
+      }
       diagnostics.dispose()
       storage.close()
       await removeOwnPidFile(paths.pidPath, bootId)

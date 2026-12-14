@@ -30,7 +30,7 @@ export interface RuntimeRegistry {
   refreshIdleTimer(sessionId: SessionId): void
   detachActiveHandle(sessionId: SessionId): void
   stopHandle(sessionId: SessionId, handle: ActiveStructuredHandle): Promise<Result<void>>
-  disposeAll(): Promise<void>
+  disposeAll(options?: { readonly preserveHosted?: boolean }): Promise<void>
 }
 
 export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistry {
@@ -146,12 +146,21 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     }
   }
 
-  async function disposeAll(): Promise<void> {
+  async function disposeAll(options?: { readonly preserveHosted?: boolean }): Promise<void> {
     for (const timer of idleTimers.values()) {
       clearTimeout(timer)
     }
     idleTimers.clear()
+    const preserveHosted = options?.preserveHosted === true
     for (const [id, handle] of activeStructured) {
+      if (preserveHosted && handle.liveSession.detach) {
+        handle.stopping = true
+        detachActiveHandle(id)
+        await handle.liveSession.detach().catch((error) => {
+          console.error('Agent detach failed', id, error)
+        })
+        continue
+      }
       const result = await stopHandle(id, handle)
       if (!result.ok) console.error('Agent cleanup failed', id, result.error)
     }

@@ -171,6 +171,7 @@ export interface TaskExecutor {
   latestTurn?(session: string, through?: number): { seq: number; time?: number; scope?: readonly string[]; prompt: string; message?: string; finished: boolean } | undefined
   turnSequence?(session: string): number
   inspect(session: string): { status: 'waiting' | 'running' | 'finished' | 'failed'; text?: string }
+  isSessionLive?(session: string): boolean
   historical?(project: string, session: string): TaskDelivery | undefined
   inspectChange?(
     project: string,
@@ -587,7 +588,15 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       void executor.release(run.session).catch(() => {})
   }
   let launching = 0
-  if (!handoff) for (const t of rows) if (active(t) || hasOpenRun(t)) finish(t, '守护进程重启，执行结果未知，请核对后再试')
+  if (!handoff) {
+    for (const t of rows) {
+      if (active(t) || hasOpenRun(t)) {
+        const session = t.runs.at(-1)?.session
+        if (session && executor.isSessionLive?.(session)) continue
+        finish(t, '守护进程重启，执行结果未知，请核对后再试')
+      }
+    }
+  }
   async function launch(task: TaskRecord) {
     const t = structuredClone(task)
     const kind =

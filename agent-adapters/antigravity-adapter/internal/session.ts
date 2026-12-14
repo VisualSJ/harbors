@@ -5,9 +5,11 @@ import {
   type AgentConfigOption,
   type AgentEvent,
   type AgentStatus,
+  type HostedProcessInfo,
   type IStructuredAgentSession,
   type RequestId,
   type Result,
+  type SessionId,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 import {
@@ -25,31 +27,112 @@ import {
   encodeAntigravityJsonRpcResponse,
   finalizeLoadedTurns,
   parseAntigravityAcpMessage,
-  resetActiveMessageStreams
+  resetActiveMessageStreams,
+  type JsonRpcId,
+  type PendingPermissionRequest
 } from './parser.js'
-import { writeFrame, type ManagedAntigravityProcess } from './process.js'
+import type { ManagedAntigravityProcess } from './process.js'
+
+function serializePendingTurns(
+  pendingPromptTurns: Map<JsonRpcId, string>
+): ReadonlyArray<readonly [JsonRpcId, string]> {
+  return Array.from(pendingPromptTurns.entries())
+}
+
+function restorePendingPermissions(
+  state: ReturnType<typeof createAntigravityAcpState>,
+  raw: Readonly<Record<string, unknown>> | undefined
+): void {
+  if (!raw) return
+  for (const [reqId, val] of Object.entries(raw)) {
+    const rec = asRecord(val)
+    if (!rec) continue
+    const rpcId =
+      typeof rec.rpcId === 'string' || typeof rec.rpcId === 'number' ? rec.rpcId : undefined
+    const allowOptionId = asString(rec.allowOptionId)
+    if (rpcId !== undefined && allowOptionId !== undefined) {
+      state.pendingPermissions.set(reqId, { rpcId, allowOptionId } as PendingPermissionRequest)
+    }
+  }
+}
+
+export interface AntigravitySessionInit {
+  readonly sessionId: SessionId
+  readonly acpSessionId: string
+  readonly sessionNewResult: Record<string, unknown> | null
+  readonly model?: string
+  readonly initialPrompt?: string
+  readonly resumeMode?: 'resume' | 'load'
+  readonly reattachFrom?: HostedProcessInfo
+}
 
 export async function createAntigravitySession(
   proc: ManagedAntigravityProcess,
   transport: AcpRpcTransport,
   handshake: AcpHandshakeResult,
-  options: StructuredAgentSpawnOptions
+  options: StructuredAgentSpawnOptions | AntigravitySessionInit
 ): Promise<Result<IStructuredAgentSession>> {
-  const { child } = proc
   const { acpSessionId, sessionNewResult } = handshake
+  const reattach = 'reattachFrom' in options ? options.reattachFrom : undefined
 
   const emitter = createBufferedEventEmitter<AgentEvent>()
-  const state = createAntigravityAcpState('turn-1', acpSessionId)
-  let rpcIdCounter = 2
-  let turnCounter = 0
-  let currentStatus: AgentStatus = 'idle'
+  const state = createAntigravityAcpState(reattach?.meta.turnId ?? 'turn-1', acpSessionId)
+  let rpcIdCounter = reattach?.meta.rpcIdCounter ?? 2
+  const custom = asRecord(reattach?.meta.custom)
+  let turnCounter = typeof custom?.turnCounter === 'number' ? custom.turnCounter : 0
+  let currentStatus: AgentStatus =
+    typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exitEmitted = false
   const initialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
-  let latestConfigOptions: readonly AgentConfigOption[] = initialConfigOptions
+  let latestConfigOptions: readonly AgentConfigOption[] =
+    Array.isArray(reattach?.meta.configOptions)
+      ? (reattach!.meta.configOptions as readonly AgentConfigOption[])
+      : initialConfigOptions
+
+  if (reattach) {
+    restorePendingPermissions(state, reattach.meta.pendingApprovals)
+    const rawPendingTurns = custom?.pendingPromptTurns
+    if (Array.isArray(rawPendingTurns)) {
+      for (const pair of rawPendingTurns) {
+        if (
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          (typeof pair[0] === 'string' || typeof pair[0] === 'number') &&
+          typeof pair[1] === 'string'
+        ) {
+          state.pendingPromptTurns.set(pair[0], pair[1])
+        }
+      }
+    }
+  }
+
+  const syncMeta = (ackSeq?: number): void => {
+    proc.updateMeta(
+      {
+        kind: 'pipe',
+        agentKind: 'antigravity',
+        externalSessionId: acpSessionId,
+        turnId: state.turnId,
+        rpcIdCounter,
+        pendingApprovals: Object.fromEntries(state.pendingPermissions.entries()),
+        configOptions: latestConfigOptions,
+        custom: {
+          turnCounter,
+          status: currentStatus,
+          pendingPromptTurns: serializePendingTurns(state.pendingPromptTurns)
+        }
+      },
+      ackSeq
+    )
+  }
 
   const emitEvent = (event: AgentEvent): void => {
     if (event.type === 'config.updated') {
       latestConfigOptions = event.options
+      syncMeta()
+    }
+    if (event.type === 'approval.requested' || event.type === 'turn.finished') {
+      syncMeta()
     }
     if (event.type === 'session.status') {
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
@@ -57,6 +140,7 @@ export async function createAntigravitySession(
         return
       }
       currentStatus = event.status
+      syncMeta()
       emitter.emit(normalized)
       return
     }
@@ -64,7 +148,7 @@ export async function createAntigravitySession(
   }
 
   const handleExit = (code: number | null): void => {
-    if (exitEmitted) return
+    if (exitEmitted || proc.isDetached()) return
     exitEmitted = true
     transport.failPendingRuntimeRpc('Antigravity session exited while waiting for config update')
     emitEvent({
@@ -79,7 +163,8 @@ export async function createAntigravitySession(
     })
   }
 
-  child.once('error', (runtimeErr) => {
+  proc.onError((runtimeErr) => {
+    if (proc.isDetached()) return
     emitEvent({
       type: 'session.status',
       status: 'error',
@@ -88,25 +173,28 @@ export async function createAntigravitySession(
     handleExit(null)
   })
 
-  emitEvent({
-    type: 'agent.detected',
-    agentKind: 'antigravity',
-    mode: 'structured',
-    confidence: 1,
-    detectedBy: 'adapter'
-  })
-
-  emitEvent({
-    type: 'agent.session_bound',
-    externalSessionId: acpSessionId,
-    resumable: true
-  })
-
-  if (initialConfigOptions.length > 0) {
+  if (!reattach) {
     emitEvent({
-      type: 'config.updated',
-      options: initialConfigOptions
+      type: 'agent.detected',
+      agentKind: 'antigravity',
+      mode: 'structured',
+      confidence: 1,
+      detectedBy: 'adapter'
     })
+
+    emitEvent({
+      type: 'agent.session_bound',
+      externalSessionId: acpSessionId,
+      resumable: true
+    })
+
+    if (initialConfigOptions.length > 0) {
+      emitEvent({
+        type: 'config.updated',
+        options: initialConfigOptions
+      })
+    }
+    syncMeta()
   }
 
   transport.activateRuntime({
@@ -134,16 +222,19 @@ export async function createAntigravitySession(
         delta: text
       })
     },
-    onExit: handleExit
+    onExit: handleExit,
+    onChunkProcessed: (seq) => {
+      syncMeta(seq)
+    }
   })
 
-  if (options.resumeMode === 'load') {
+  if (!reattach && options.resumeMode === 'load') {
     for (const ev of finalizeLoadedTurns(state)) {
       emitEvent(ev)
     }
   }
 
-  if (proc.isExited()) {
+  if (!reattach && proc.isExited()) {
     handleExit(proc.getExitCode())
   }
 
@@ -160,8 +251,7 @@ export async function createAntigravitySession(
       }
 
       if (turnOptions?.interrupt && content.trim() === '') {
-        return writeFrame(
-          child,
+        return proc.write(
           encodeAntigravityJsonRpcNotification('session/cancel', {
             sessionId: acpSessionId
           })
@@ -169,8 +259,7 @@ export async function createAntigravitySession(
       }
 
       if (turnOptions?.interrupt) {
-        const cancelRes = await writeFrame(
-          child,
+        const cancelRes = await proc.write(
           encodeAntigravityJsonRpcNotification('session/cancel', {
             sessionId: acpSessionId
           })
@@ -187,6 +276,7 @@ export async function createAntigravitySession(
       rpcIdCounter += 1
       const reqId = rpcIdCounter
       state.pendingPromptTurns.set(reqId, turnId)
+      syncMeta()
 
       emitEvent({ type: 'turn.started', turnId, userPrompt: content })
       emitEvent({ type: 'session.status', status: 'running' })
@@ -195,9 +285,10 @@ export async function createAntigravitySession(
         sessionId: acpSessionId,
         prompt: [{ type: 'text', text: content }]
       })
-      const writeRes = await writeFrame(child, frame)
+      const writeRes = await proc.write(frame)
       if (!writeRes.ok) {
         state.pendingPromptTurns.delete(reqId)
+        syncMeta()
       }
       return writeRes
     },
@@ -220,14 +311,14 @@ export async function createAntigravitySession(
         )
       }
       state.pendingPermissions.delete(requestId)
+      syncMeta()
 
       const resultPayload =
         decision === 'allow'
           ? { outcome: { outcome: 'selected', optionId: pending.allowOptionId } }
           : { outcome: { outcome: 'cancelled' }, ...(reason !== undefined ? { reason } : {}) }
 
-      const writeRes = await writeFrame(
-        child,
+      const writeRes = await proc.write(
         encodeAntigravityJsonRpcResponse(pending.rpcId, resultPayload)
       )
       if (!writeRes.ok) {
@@ -256,6 +347,7 @@ export async function createAntigravitySession(
       }
       rpcIdCounter += 1
       const reqId = rpcIdCounter
+      syncMeta()
       const rpcRes = await transport.sendRuntimeRpc(
         reqId,
         'session/set_config_option',
@@ -294,12 +386,19 @@ export async function createAntigravitySession(
       return ok(undefined)
     },
 
+    async detach(): Promise<void> {
+      syncMeta()
+      transport.failPendingRuntimeRpc('Detached for daemon handover')
+      await proc.detach()
+    },
+
     onEvent(listener: (event: AgentEvent) => void): () => void {
       return emitter.subscribe(listener)
     }
   }
 
   if (
+    !reattach &&
     options.model !== undefined &&
     options.model.trim().length > 0 &&
     session.setConfigOption !== undefined
@@ -310,7 +409,7 @@ export async function createAntigravitySession(
     }
   }
 
-  if (options.initialPrompt !== undefined && options.initialPrompt.length > 0) {
+  if (!reattach && options.initialPrompt !== undefined && options.initialPrompt.length > 0) {
     const turnRes = await session.sendTurn(options.initialPrompt)
     if (!turnRes.ok) {
       await session.stop()

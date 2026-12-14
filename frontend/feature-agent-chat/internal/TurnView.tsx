@@ -1,4 +1,4 @@
-import { Badge, BotIcon, CopyButton, useT } from '../../design-system/index.js'
+import { Badge, BotIcon, Button, CopyButton, useT } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
@@ -7,10 +7,12 @@ import { formatNumber } from './chat-helpers.js'
 
 function ReplyMetaBar({
   turn,
-  assistantText
+  assistantText,
+  onContinue
 }: {
   readonly turn: AgentTurnModel
   readonly assistantText: string
+  readonly onContinue?: () => void
 }) {
   const t = useT()
   return (
@@ -27,7 +29,16 @@ function ReplyMetaBar({
         ) : null}
 
         {turn.status === 'interrupted' ? (
-          <Badge variant="warning">{t('chat.interrupted')}</Badge>
+          <>
+            <Badge variant="warning">
+              {turn.interruptedByRestart ? t('chat.interruptedByRestart') : t('chat.interrupted')}
+            </Badge>
+            {onContinue ? (
+              <Button size="sm" variant="secondary" onClick={onContinue}>
+                {t('chat.continue')}
+              </Button>
+            ) : null}
+          </>
         ) : null}
         {turn.status === 'failed' ? <Badge variant="danger">{t('chat.failed')}</Badge> : null}
       </div>
@@ -50,11 +61,18 @@ function ReplyMetaBar({
 export interface TurnViewProps {
   readonly active: boolean
   readonly turn: AgentTurnModel
+  readonly onContinue?: () => void
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
 }
 
-export function TurnView({ active, turn, resolveLocalImageUrl, loadLocalImageUrl }: TurnViewProps) {
+export function TurnView({
+  active,
+  turn,
+  onContinue,
+  resolveLocalImageUrl,
+  loadLocalImageUrl
+}: TurnViewProps) {
   const t = useT()
   const thinkingMessages = turn.messages.filter((m) => m.role === 'thinking')
   const systemMessages = turn.messages.filter((m) => m.role === 'system')
@@ -147,7 +165,7 @@ export function TurnView({ active, turn, resolveLocalImageUrl, loadLocalImageUrl
       ) : null}
 
       {!isTurnRunning ? (
-        <ReplyMetaBar turn={turn} assistantText={combinedAssistantText} />
+        <ReplyMetaBar turn={turn} assistantText={combinedAssistantText} onContinue={onContinue} />
       ) : null}
     </article>
   )

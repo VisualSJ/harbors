@@ -56,7 +56,7 @@ const HELP_TEXT = [
   '  task submit <id> --delivery JSON  (summary, artifacts, reviewGuide, limitations, commit)',
   '  task plan | workflow | start | submit | accept | reject | comment | cancel | archive | restore | delete <id> [--note ...]',
   '  task schedule <id> --at ISO_DATE [--minutes N] | unschedule <id>',
-  '  daemon   start [--host ADDR --port N --allowed-origins LIST] | stop | status  Manage the background Harbor daemon',
+  '  daemon   start [--host ADDR --port N --allowed-origins LIST] | stop [--all] | status  Manage the background Harbor daemon',
   '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
   '  ws       list | create | rm | diff                           Manage Git worktree projects (alias: project)',
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
