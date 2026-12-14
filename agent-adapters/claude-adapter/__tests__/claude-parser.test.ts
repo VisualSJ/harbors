@@ -30,7 +30,7 @@ describe('claude-adapter stream-json parser', () => {
       {
         type: 'message.delta',
         turnId: 'turn-1',
-        messageId: 'msg_1',
+        messageId: 'msg_1:thought',
         role: 'thinking',
         delta: 'Checking repo state'
       },
@@ -92,6 +92,51 @@ describe('claude-adapter stream-json parser', () => {
       {
         type: 'session.status',
         status: 'idle'
+      }
+    ])
+  })
+
+  it('uses distinct messageIds for stream_event thinking_delta and text_delta with the same uuid', () => {
+    const state = createClaudeParserState('turn-stream')
+    const thoughtDelta = parseClaudeStreamMessage(
+      {
+        type: 'stream_event',
+        uuid: 'evt_1',
+        event: {
+          type: 'content_block_delta',
+          delta: { type: 'thinking_delta', thinking: 'Let me think' }
+        }
+      },
+      state
+    )
+    const textDelta = parseClaudeStreamMessage(
+      {
+        type: 'stream_event',
+        uuid: 'evt_1',
+        event: {
+          type: 'content_block_delta',
+          delta: { type: 'text_delta', text: 'Here is the answer' }
+        }
+      },
+      state
+    )
+
+    expect(thoughtDelta).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'turn-stream',
+        messageId: 'evt_1:thought',
+        role: 'thinking',
+        delta: 'Let me think'
+      }
+    ])
+    expect(textDelta).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'turn-stream',
+        messageId: 'evt_1',
+        role: 'assistant',
+        delta: 'Here is the answer'
       }
     ])
   })

@@ -51,7 +51,7 @@ function parseContentBlocks(
         events.push({
           type: 'message.delta',
           turnId: state.turnId,
-          messageId,
+          messageId: `${messageId}:thought`,
           role: 'thinking',
           delta: thinking
         })
@@ -111,7 +111,7 @@ function parseStreamDelta(
         {
           type: 'message.delta',
           turnId: state.turnId,
-          messageId,
+          messageId: `${messageId}:thought`,
           role: 'thinking',
           delta: thinking
         }

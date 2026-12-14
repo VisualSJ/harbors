@@ -239,6 +239,84 @@ describe('reduceAgentEvent', () => {
     expect(state.turns[0]!.finishedAtMs).toBe(6500)
     expect(state.turns[0]!.thinkingDurationMs).toBe(850)
   })
+
+  it('keeps thinking and assistant messages separate when both share the same messageId', () => {
+    let state = reduceAgentEvent(
+      undefined,
+      env(1, { type: 'turn.started', turnId: 'turn-same-id', userPrompt: 'Check' }, 1000)
+    )
+    state = reduceAgentEvent(
+      state,
+      env(
+        2,
+        {
+          type: 'message.delta',
+          turnId: 'turn-same-id',
+          messageId: 'step-16',
+          role: 'thinking',
+          delta: 'Reasoning part 1. '
+        },
+        1200
+      )
+    )
+    state = reduceAgentEvent(
+      state,
+      env(
+        3,
+        {
+          type: 'message.delta',
+          turnId: 'turn-same-id',
+          messageId: 'step-16',
+          role: 'thinking',
+          delta: 'Reasoning part 2.'
+        },
+        1400
+      )
+    )
+    state = reduceAgentEvent(
+      state,
+      env(
+        4,
+        {
+          type: 'message.delta',
+          turnId: 'turn-same-id',
+          messageId: 'step-16',
+          role: 'assistant',
+          delta: 'Final answer '
+        },
+        1900
+      )
+    )
+    state = reduceAgentEvent(
+      state,
+      env(
+        5,
+        {
+          type: 'message.delta',
+          turnId: 'turn-same-id',
+          messageId: 'step-16',
+          role: 'assistant',
+          delta: 'part 2.'
+        },
+        2000
+      )
+    )
+
+    const turn = state.turns[0]!
+    expect(turn.thinkingStartedAtMs).toBe(1200)
+    expect(turn.thinkingDurationMs).toBe(700)
+    expect(turn.messages).toHaveLength(2)
+    expect(turn.messages[0]).toMatchObject({
+      messageId: 'step-16',
+      role: 'thinking',
+      text: 'Reasoning part 1. Reasoning part 2.'
+    })
+    expect(turn.messages[1]).toMatchObject({
+      messageId: 'step-16',
+      role: 'assistant',
+      text: 'Final answer part 2.'
+    })
+  })
 })
 
 it('does not treat a startup notice in an idle Codex session as a pending reply', () => {

@@ -60,12 +60,18 @@ export function encodeJsonRpcResponse(id: JsonRpcId, result: unknown): string {
   return `${JSON.stringify({ jsonrpc: '2.0', id, result })}\n`
 }
 
-function nextMessageId(state: AcpProtocolState, explicit?: string): string {
+function nextMessageId(
+  state: AcpProtocolState,
+  role: 'assistant' | 'thinking',
+  explicit?: string
+): string {
   if (explicit !== undefined && explicit.length > 0) {
-    return explicit
+    return role === 'thinking' ? `${explicit}:thought` : explicit
   }
   state.messageCounter += 1
-  return `acp-msg-${state.messageCounter}`
+  return role === 'thinking'
+    ? `acp-thought-${state.messageCounter}`
+    : `acp-msg-${state.messageCounter}`
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -100,7 +106,7 @@ function handleSessionUpdate(
         {
           type: 'message.delta',
           turnId: state.turnId,
-          messageId: nextMessageId(state, asString(update.messageId)),
+          messageId: nextMessageId(state, 'assistant', asString(update.messageId)),
           role: 'assistant',
           delta: text
         }
@@ -114,7 +120,7 @@ function handleSessionUpdate(
         {
           type: 'message.delta',
           turnId: state.turnId,
-          messageId: nextMessageId(state, asString(update.messageId)),
+          messageId: nextMessageId(state, 'thinking', asString(update.messageId)),
           role: 'thinking',
           delta: text
         }

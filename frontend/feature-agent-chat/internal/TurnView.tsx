@@ -98,7 +98,7 @@ export function TurnView({ active, turn, resolveLocalImageUrl, loadLocalImageUrl
 
             return (
               <ReasoningDisclosure
-                key={msg.messageId}
+                key={`${msg.role}:${msg.messageId}`}
                 text={msg.text}
                 isActive={isActiveThinking}
                 durationMs={durationMs}
@@ -113,7 +113,7 @@ export function TurnView({ active, turn, resolveLocalImageUrl, loadLocalImageUrl
       ) : null}
 
       {systemMessages.map((msg) => (
-        <div key={msg.messageId} className="hb-chat__system">
+        <div key={`${msg.role}:${msg.messageId}`} className="hb-chat__system">
           {msg.text}
         </div>
       ))}
@@ -121,7 +121,7 @@ export function TurnView({ active, turn, resolveLocalImageUrl, loadLocalImageUrl
       {assistantMessages.map((msg, idx) => {
         const isStreaming = isTurnRunning && idx === assistantMessages.length - 1
         return (
-          <div key={msg.messageId} className="hb-chat__prose">
+          <div key={`${msg.role}:${msg.messageId}`} className="hb-chat__prose">
             {idx === 0 && <span className="hb-chat__author" aria-hidden="true"><BotIcon size={18} /></span>}
             <MarkdownContent
               content={msg.text}

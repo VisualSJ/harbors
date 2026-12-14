@@ -548,4 +548,58 @@ describe('antigravity-adapter', () => {
       expect.objectContaining({ type: 'tool.finished', toolCallId: 'tc-ok', ok: true })
     ])
   })
+
+  it('assigns distinct messageIds to thinking and assistant chunks sharing the same update.messageId', () => {
+    const state = createAntigravityAcpState('turn-sep', 'acp-1')
+
+    const thoughtEvents = parseAntigravityAcpMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'acp-1',
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            messageId: 'step-16',
+            content: { type: 'text', text: 'Internal thought' }
+          }
+        }
+      },
+      state
+    )
+    const assistantEvents = parseAntigravityAcpMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'acp-1',
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: 'step-16',
+            content: { type: 'text', text: 'Final answer' }
+          }
+        }
+      },
+      state
+    )
+
+    expect(thoughtEvents).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'turn-sep',
+        messageId: 'step-16:thought',
+        role: 'thinking',
+        delta: 'Internal thought'
+      }
+    ])
+    expect(assistantEvents).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'turn-sep',
+        messageId: 'step-16',
+        role: 'assistant',
+        delta: 'Final answer'
+      }
+    ])
+  })
 })

@@ -133,11 +133,12 @@ function resolveStreamMessageId(
     if (role === 'assistant') {
       state.activeAssistantMessageId = explicit
       state.activeThoughtMessageId = null
-    } else {
-      state.activeThoughtMessageId = explicit
-      state.activeAssistantMessageId = null
+      return explicit
     }
-    return explicit
+    const thoughtId = `${explicit}:thought`
+    state.activeThoughtMessageId = thoughtId
+    state.activeAssistantMessageId = null
+    return thoughtId
   }
 
   if (role === 'assistant') {

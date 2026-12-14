@@ -218,7 +218,9 @@ export function reduceAgentEvent(
               }
             : finalizeThinking(turn, envelope.timestampMs)
 
-        const msgIdx = prepared.messages.findIndex((m) => m.messageId === ev.messageId)
+        const msgIdx = prepared.messages.findIndex(
+          (m) => m.messageId === ev.messageId && m.role === ev.role
+        )
         if (msgIdx === -1) {
           return {
             ...prepared,

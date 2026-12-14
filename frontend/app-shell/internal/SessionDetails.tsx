@@ -39,7 +39,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
         {turns.map(turn => (
           <article data-history-row key={turn.turnId}>
             {turn.userPrompt && <p className="hb-session-history__prompt">{turn.userPrompt}</p>}
-            {turn.messages.map(message => <p key={message.messageId}>{message.text}</p>)}
+            {turn.messages.map(message => <p key={`${message.role}:${message.messageId}`}>{message.text}</p>)}
             {turn.tools.map(tool => (
               <details key={tool.toolCallId}>
                 <summary>{tool.toolName}</summary>

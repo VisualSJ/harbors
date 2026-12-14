@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createAcpAdapter } from '../index.js'
+import { createAcpAdapter, createAcpProtocolState, parseAcpJsonRpcMessage } from '../index.js'
 
 describe('acp-adapter spawn preflight', () => {
   it('returns UNAVAILABLE immediately when the executable does not exist', async () => {
@@ -62,5 +62,88 @@ describe('acp-adapter spawn preflight', () => {
     if (!spawnRes.ok) return
     const stopRes = await spawnRes.value.stop()
     expect(stopRes.ok).toBe(true)
+  })
+})
+
+describe('acp-adapter messageId separation', () => {
+  it('assigns distinct messageIds for agent_thought_chunk and agent_message_chunk with the same update.messageId', () => {
+    const state = createAcpProtocolState('acp-turn-sep')
+
+    const thought = parseAcpJsonRpcMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            messageId: 'step-16',
+            content: { type: 'text', text: 'Thinking...' }
+          }
+        }
+      },
+      state
+    )
+    const reply = parseAcpJsonRpcMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            messageId: 'step-16',
+            content: { type: 'text', text: 'Answer.' }
+          }
+        }
+      },
+      state
+    )
+
+    expect(thought).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'acp-turn-sep',
+        messageId: 'step-16:thought',
+        role: 'thinking',
+        delta: 'Thinking...'
+      }
+    ])
+    expect(reply).toEqual([
+      {
+        type: 'message.delta',
+        turnId: 'acp-turn-sep',
+        messageId: 'step-16',
+        role: 'assistant',
+        delta: 'Answer.'
+      }
+    ])
+
+    const anonThought = parseAcpJsonRpcMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'Anon thought' }
+          }
+        }
+      },
+      state
+    )
+    const anonReply = parseAcpJsonRpcMessage(
+      {
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Anon reply' }
+          }
+        }
+      },
+      state
+    )
+    expect(anonThought[0]).toMatchObject({ role: 'thinking', messageId: 'acp-thought-1' })
+    expect(anonReply[0]).toMatchObject({ role: 'assistant', messageId: 'acp-msg-2' })
   })
 })
