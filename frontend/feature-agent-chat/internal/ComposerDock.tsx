@@ -159,6 +159,14 @@ function ComposerConfigBar({
   )
 }
 
+export function shouldSubmitComposerKey(event: {
+  readonly key: string
+  readonly shiftKey: boolean
+  readonly nativeEvent?: { readonly isComposing?: boolean }
+}): boolean {
+  return event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing
+}
+
 export interface ComposerDockProps {
   readonly visible: boolean
   readonly focused: boolean
@@ -221,15 +229,32 @@ export function ComposerDock({
 }: ComposerDockProps) {
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const [mobileConfigOpen, setMobileConfigOpen] = useState(false)
+  const [configOpen, setConfigOpen] = useState(false)
 
-  // Auto-resize composer textarea cleanly
+  const trimmedModeLabel = agentModeLabel.trim()
+  const trimmedWorkspaceName = workspaceName?.trim() ?? ''
+  const hasInteractiveConfig = configOptions.length > 0 || Boolean(onResetConfig)
+  const hasConfigTrigger =
+    hasInteractiveConfig || trimmedModeLabel.length > 0 || trimmedWorkspaceName.length > 0
+
+  // Auto-resize composer textarea: exact 1-line height when empty, smooth growth up to CSS max-height
   useEffect(() => {
     const textarea = textareaRef.current
     if (!visible || !textarea) return
     const resize = () => {
+      if (draft.length === 0) {
+        textarea.style.height = ''
+        textarea.style.overflowY = 'hidden'
+        return
+      }
       textarea.style.height = 'auto'
-      textarea.style.height = `${Math.min(180, Math.max(textarea.scrollHeight, 24))}px`
+      const computed = window.getComputedStyle(textarea)
+      const minHeight = Number.parseFloat(computed.minHeight) || 30
+      const parsedMax = Number.parseFloat(computed.maxHeight)
+      const maxHeight = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 180
+      const nextHeight = Math.min(maxHeight, Math.max(textarea.scrollHeight, minHeight))
+      textarea.style.height = `${nextHeight}px`
+      textarea.style.overflowY = textarea.scrollHeight > maxHeight ? 'auto' : 'hidden'
     }
     resize()
     let width = textarea.clientWidth
@@ -244,7 +269,7 @@ export function ComposerDock({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!visible || !focused) return
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (shouldSubmitComposerKey(event)) {
       event.preventDefault()
       if (canSend) {
         onSubmit(draft)
@@ -298,36 +323,57 @@ export function ComposerDock({
             isExited ? ' hb-chat__composer-card--disabled' : ''
           }`}
         >
-          {configOptions.length > 0 ? (
-            <div className="hb-chat__mobile-config">
+          {hasConfigTrigger ? (
+            <div className="hb-chat__config-trigger-wrap">
               <Popover
-                open={mobileConfigOpen}
-                onOpenChange={setMobileConfigOpen}
+                open={configOpen}
+                onOpenChange={setConfigOpen}
                 side="top"
                 align="start"
-                className="hb-chat__mobile-config-popover"
+                className="hb-chat__config-popover"
                 trigger={
                   <button
                     type="button"
-                    className="hb-chat__mobile-config-btn"
+                    className="hb-chat__config-btn"
                     aria-label={t('chat.configToolbarAria')}
+                    aria-expanded={configOpen}
                     title={t('chat.configToolbarAria')}
-                    disabled={!canConfigure || updatingConfig}
+                    disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
                   >
                     <SlidersIcon size={14} aria-hidden />
                   </button>
                 }
               >
-                <div className="hb-chat__mobile-config-sheet">
-                  <div className="hb-chat__mobile-config-title">{t('chat.configToolbarAria')}</div>
-                  <ComposerConfigBar
-                    options={configOptions}
-                    disabled={!canConfigure}
-                    updating={updatingConfig}
-                    onChange={onConfigChange}
-                  />
-                  {onResetConfig && <Button size="sm" disabled={!canConfigure || updatingConfig}
-                    onClick={() => void onResetConfig()}>{t('prefs.restore')}</Button>}
+                <div className="hb-chat__config-sheet">
+                  <div className="hb-chat__config-sheet-header">
+                    <span className="hb-chat__config-title">{t('chat.configToolbarAria')}</span>
+                    {trimmedWorkspaceName ? (
+                      <span className="hb-chat__workspace-label" title={trimmedWorkspaceName}>
+                        {trimmedWorkspaceName}
+                      </span>
+                    ) : null}
+                  </div>
+                  {configOptions.length > 0 ? (
+                    <ComposerConfigBar
+                      options={configOptions}
+                      disabled={!canConfigure}
+                      updating={updatingConfig}
+                      onChange={onConfigChange}
+                    />
+                  ) : trimmedModeLabel ? (
+                    <span className="hb-chat__mode-pill">{trimmedModeLabel}</span>
+                  ) : null}
+                  {onResetConfig ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title={t('prefs.resetHint')}
+                      disabled={!canConfigure || updatingConfig}
+                      onClick={() => void onResetConfig()}
+                    >
+                      {t('prefs.restore')}
+                    </Button>
+                  ) : null}
                 </div>
               </Popover>
             </div>
@@ -347,27 +393,7 @@ export function ComposerDock({
             disabled={busy || !canSend}
           />
 
-          <div className="hb-chat__composer-toolbar">
-            <div className="hb-chat__composer-meta">
-              {configOptions.length > 0 ? (
-                <ComposerConfigBar
-                  options={configOptions}
-                  disabled={!canConfigure}
-                  updating={updatingConfig}
-                  onChange={onConfigChange}
-                />
-              ) : (
-                <span className="hb-chat__mode-pill">{agentModeLabel}</span>
-              )}
-              {onResetConfig && <Button variant="ghost" size="sm" title={t('prefs.resetHint')}
-                disabled={!canConfigure || updatingConfig} onClick={() => void onResetConfig()}>{t('prefs.restore')}</Button>}
-              {workspaceName ? (
-                <span className="hb-chat__workspace-label" title={workspaceName}>
-                  {workspaceName}
-                </span>
-              ) : null}
-            </div>
-
+          <div className="hb-chat__composer-actions">
             {canInterrupt && !canSend ? (
               <button
                 type="button"
