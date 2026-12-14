@@ -45,3 +45,22 @@ it('does not forward saved credentials to URL overrides or external image server
   expect(buildLocalImagePreviewUrl(external, '/a.png')).toBeNull()
   expect((await createProtocolClient().connect(external)).ok).toBe(false)
 })
+
+it('keeps a launched workbench on its own origin across reloads without touching manual settings', () => {
+  const { storage } = browser(false)
+  const meta = { content: 'temporary' }
+  const history = { replaceState: vi.fn() }
+  const location = new URL('http://127.0.0.1:51000/open/once?ws=ws://localhost:9999&token=bad')
+  const data = new Map<string, string>()
+  vi.stubGlobal('window', { location, history })
+  vi.stubGlobal('location', location)
+  vi.stubGlobal('sessionStorage', { getItem: data.get.bind(data), setItem: data.set.bind(data) })
+  vi.stubGlobal('document', { querySelector: (s: string) => s.includes('harbor-local') ? meta : null })
+  const expected = { wsUrl: 'ws://127.0.0.1:51000/ws', token: 'temporary' }
+  expect(readInitialConnectionConfig()).toEqual(expected)
+  expect(history.replaceState).toHaveBeenCalledWith(null, '', '/')
+  expect(meta.content).toBe('')
+  expect(readInitialConnectionConfig()).toEqual(expected)
+  expect(storage.getItem).not.toHaveBeenCalled()
+  expect(storage.setItem).not.toHaveBeenCalled()
+})

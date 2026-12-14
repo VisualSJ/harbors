@@ -76,3 +76,9 @@
 ## Agent 工作历史
 
 agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务内追加事件和受影响的会话投影、外部绑定。agent_event_types 与 agent_event_suffix 为可重建的类型索引和已索引后缀，旧库首次按类型查询时从尾部按 128 条一批补建，不在启动时加载全文。物理尾号独立于 JSON 完整性，重启不会复用损坏记录的序号。永久删除同步清理本会话的索引。见 [ADR-0010](../adr/ADR-0010-agent-history.md)。
+
+## 本机工作台启动与认证
+
+`harbor start` 使用 CLI 的 Unix RPC 连接启动或复用 daemon，通过 `daemon.status` 读取当前回环 WebSocket 地址。CLI 在 127.0.0.1 的随机端口提供前端生产构建，只接受匹配的 Host，并要求 WebSocket 的 Origin 与该页面完全一致。
+
+默认浏览器收到一个 60 秒内有效、只能使用一次的随机路径。首次加载时页面清除路径，把独立的临时凭据保存在当前标签页的 sessionStorage，忽略查询参数和旧的本地配置。CLI 校验前端 HELLO 后替换凭据，并通过 Authorization 请求图片。daemon.token 不进入浏览器、启动链接和 CLI 输出。CLI 退出或控制连接断开时本次转发失效，不影响其他工作台。独立开发页面和 LAN HTTPS 配对仍使用原有流程。

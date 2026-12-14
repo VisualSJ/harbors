@@ -138,19 +138,19 @@ pnpm install
 pnpm build
 pnpm build:frontend
 
-# 3. 启动后台守护进程并确认状态
-pnpm --filter @harbor/cli exec harbor daemon start
-pnpm --filter @harbor/cli exec harbor daemon status
-
-# 4. 启动本地 Web 工作台（默认 http://127.0.0.1:5173）
-pnpm --filter @harbor/frontend dev
+# 3. 启动或复用 daemon，自动打开并连接本机工作台
+node cli/dist/index.js start
 ```
 
-> 也可以直接运行 `node cli/dist/index.js <command>` 调用构建后的 CLI。若需在局域网手机访问最新前端界面，请先执行 `pnpm build:frontend` 再在工作台设置中开启「局域网访问」。
+如果 `harbor` 已在 PATH 中，直接运行 **`harbor start`**。启动时会从 daemon 查询实际 WebSocket 地址，无需填写端口和 token。建议使用 Node 24。macOS 使用 `open`，Linux 桌面使用 `xdg-open`。
+
+保持启动终端运行。刷新当前标签页可以重新连接。按 Ctrl+C 只关闭本次工作台的转发，不停止 daemon 或已有会话。关闭标签页、启动链接过期（60 秒）或 daemon 重启后，重新运行启动命令即可。
+
+开发时仍可用 `node cli/dist/index.js daemon start` 和 `pnpm --filter @harbor/frontend dev` 分别启动服务和 5173 页面。手动配置时用 `node cli/dist/index.js daemon status` 查看实际地址，凭据位于 `$HARBOR_HOME/run/daemon.token`（默认 `~/.harbor/run/daemon.token`）。请勿把凭据放进链接。局域网设备仍通过工作台设置中的「局域网访问」配对。
 
 ### 30 秒上手：跑通你的第一个任务
 
-1. 打开浏览器访问 `http://127.0.0.1:5173`，在侧栏点击添加本地项目（或执行 `harbor ws create my-feature --repo /path/to/repo` 创建隔离 Worktree）。
+1. 在自动打开的工作台侧栏点击添加本地项目（或执行 `harbor ws create my-feature --repo /path/to/repo` 创建隔离 Worktree）。
 2. 在侧栏创建一个 **Bot**（选择本机已安装的 Claude Code / Codex / Antigravity 作为底层 Agent），记下其 Bot ID（或在任务中心下拉框直接选择）。
 3. 创建任务并交给 Bot 拆分或直接执行（Web 任务中心与 CLI 完全互通）：
 
@@ -247,6 +247,7 @@ harbor term send <sessionId> <text> [--fg-pgid <n>] [--enter|--newline]
 harbor term kill <sessionId> [--signal <sig>]
 
 # 5. 后台守护进程（daemon）
+harbor start [--home <path>]
 harbor daemon start [--server-entry <path>]
 harbor daemon status
 harbor daemon stop

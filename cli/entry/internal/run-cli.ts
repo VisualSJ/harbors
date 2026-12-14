@@ -1,6 +1,6 @@
 import { runTask } from './task.js'
 import { createHarborError, type HarborError } from '@harbor/contracts'
-import { runDaemonCommand } from '../../cmd-daemon/index.js'
+import { runDaemonCommand, runWorkbench } from '../../cmd-daemon/index.js'
 import { runWorkspaceCommand } from '../../cmd-workspace/index.js'
 import { runTerminalCommand } from '../../cmd-terminal/index.js'
 import { runAgentCommand } from '../../cmd-agent/index.js'
@@ -44,6 +44,7 @@ const HELP_TEXT = [
   'Usage: harbor <command> <subcommand> [options]',
   '',
   'Commands:',
+  '  start                       Open the connected local workbench',
   '  task current | suggest --title ... [--note ...] | dismiss [--session ID]',
   '  task track --session ID --bot ID --title ... | link <id> --session ID | unlink <id> --session ID',
   '  task decision.list <id> | decision.create <id> --note ... [--choices JSON]',
@@ -73,6 +74,7 @@ const HELP_TEXT = [
 ].join('\n')
 
 const DEFAULT_HANDLERS: CommandHandlers = {
+  start: runWorkbench,
   task: runTask,
   daemon: (input) => runDaemonCommand(input),
   ws: (input) => runWorkspaceCommand(input),

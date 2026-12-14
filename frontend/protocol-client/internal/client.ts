@@ -117,6 +117,15 @@ export async function lanAccess(action: 'status' | 'request', name?: string): Pr
 
 export function readInitialConnectionConfig(): ProtocolClientConfig {
   if (isLanClient()) return { wsUrl: 'wss://' + location.host + '/ws', token: 'paired-browser' }
+  const local = typeof document !== 'undefined' && document.querySelector<HTMLMetaElement>('meta[name="harbor-local"]')
+  if (local) {
+    if (local.content) {
+      window.history.replaceState(null, '', '/')
+      sessionStorage.setItem('harbor.local', local.content)
+      local.content = ''
+    }
+    return { wsUrl: 'ws://' + location.host + '/ws', token: sessionStorage.getItem('harbor.local') ?? '' }
+  }
   let wsUrl = DEFAULT_WS_URL
   let token = ''
   if (typeof localStorage !== 'undefined') {

@@ -1,0 +1,158 @@
+import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { createServer, type ServerResponse } from 'node:http'
+import { isIPv4 } from 'node:net'
+import { promisify } from 'node:util'
+import { WebSocket, WebSocketServer } from 'ws'
+import {
+  createHarborError, decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder,
+  HelloParamsSchema, MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema
+} from '@harbor/contracts'
+import { connectRpcClient, readDaemonToken, resolveDaemonPaths } from '../../rpc-client/index.js'
+import type { DaemonCommandInput, DaemonCommandResult } from './daemon-cmd.js'
+
+const limit = MAX_FRAME_PAYLOAD_BYTES + 5
+const secret = () => randomBytes(32).toString('hex')
+
+// Only the first, authenticated frontend HELLO is rewritten. Subsequent frames are opaque.
+function bridge(browser: WebSocket, target: URL, session: string, token: string) {
+  const timer = setTimeout(() => browser.terminate(), 10000)
+  browser.once('close', () => clearTimeout(timer))
+  browser.on('error', () => browser.terminate())
+  browser.once('message', data => {
+    clearTimeout(timer)
+    const frames = new FrameDecoder().push(data as Buffer)
+    const frame = frames.ok && frames.value.length === 1 && frames.value[0]
+    if (!frame || frame.kind !== FRAME_KIND.CTRL_RPC_REQ) return browser.terminate()
+    const json = decodeJsonPayload(frame.payload)
+    const request = RpcRequestSchema.safeParse(json.ok && json.value)
+    if (!request.success || request.data.method !== RPC_METHOD.HELLO) return browser.terminate()
+    const hello = HelloParamsSchema.safeParse(request.data.params)
+    if (!hello.success || hello.data.clientKind !== 'frontend' || hello.data.token !== session) {
+      return browser.terminate()
+    }
+    const message = encodeJsonFrame(frame.kind, { ...request.data, params: { ...hello.data, token } })
+    if (!message.ok) return browser.terminate()
+    const daemon = new WebSocket(target, { maxPayload: limit, handshakeTimeout: 5000 })
+    browser.once('close', () => daemon.terminate())
+    daemon.on('error', () => browser.terminate())
+    daemon.once('close', () => browser.terminate())
+    daemon.once('open', () => {
+      daemon.send(message.value)
+      for (const [from, to] of [[browser, daemon], [daemon, browser]] as const) {
+        from.on('message', bytes => {
+          if (to.bufferedAmount > limit) return to.terminate()
+          to.send(bytes)
+        })
+      }
+    })
+  })
+}
+
+async function preview(res: ServerResponse, target: URL, path: string, token: string) {
+  const url = new URL('/api/local-image', target)
+  url.protocol = 'http:'
+  url.searchParams.set('path', path)
+  const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' })
+  if (!response.ok || !response.body) return void res.writeHead(response.status).end()
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+  res.setHeader('Content-Type', response.headers.get('content-type') ?? 'application/octet-stream')
+  res.end(Buffer.from(await response.arrayBuffer()))
+}
+
+async function openBrowser(url: string) {
+  await promisify(execFile)(process.platform === 'darwin' ? 'open' : 'xdg-open', [url])
+}
+
+export async function runWorkbench(
+  input: DaemonCommandInput,
+  open = openBrowser,
+  dist = new URL('../../../../frontend/dist/', import.meta.url)
+): Promise<DaemonCommandResult> {
+  if (input.subcommand) {
+    return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor start [--home <path>]') }
+  }
+  const fail = (message: string) => ({ exitCode: 1, error: createHarborError('UNAVAILABLE', message) })
+  const html = await readFile(new URL('index.html', dist), 'utf8').catch(() => '')
+  if (!html.includes('/assets/')) return fail('Missing frontend build. Run pnpm build:frontend first.')
+  const client = await connectRpcClient({ harborHome: input.harborHome })
+  if (!client.ok) return { exitCode: 1, error: client.error }
+  const control = client.value
+  const server = createServer()
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: limit })
+  function stop() {
+    for (const socket of sockets.clients) socket.terminate()
+    server.close()
+    server.closeAllConnections()
+    void control.close()
+  }
+  control.onClose(stop)
+  try {
+    const status = await control.call<{ wsUrl: string }>(RPC_METHOD.DAEMON_STATUS)
+    const credential = await readDaemonToken(resolveDaemonPaths(input.harborHome).tokenPath)
+    if (!status.ok || !credential.ok) throw new Error()
+    const target = new URL(status.value.wsUrl)
+    if (target.protocol !== 'ws:' || target.username || target.password ||
+        !(target.hostname === '[::1]' || (isIPv4(target.hostname) && target.hostname.startsWith('127.')))) {
+      throw new Error()
+    }
+    const session = secret()
+    let ticket = '/open/' + secret()
+    const expires = Date.now() + 60000
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error()
+    const host = '127.0.0.1:' + address.port
+    const origin = 'http://' + host
+    server.on('upgrade', (req, socket, head) => {
+      if (req.headers.host !== host || req.headers.origin !== origin || req.url !== '/ws') {
+        return socket.destroy()
+      }
+      sockets.handleUpgrade(req, socket, head, ws => bridge(ws, target, session, credential.value))
+    })
+    server.on('request', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store')
+      res.setHeader('Referrer-Policy', 'no-referrer')
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+      if (req.method !== 'GET' || req.headers.host !== host ||
+          (req.headers.origin && req.headers.origin !== origin)) return void res.writeHead(403).end()
+      const path = req.url ?? '/'
+      if (path === '/' || (path === ticket && Date.now() < expires)) {
+        const grant = path === '/' ? '' : session
+        if (grant) ticket = ''
+        res.setHeader('Content-Type', 'text/html; charset=utf-8')
+        const nonce = secret()
+        res.setHeader('Content-Security-Policy', [
+          "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' ws://" + host,
+          "script-src 'self' 'nonce-" + nonce + "'"
+        ].join('; '))
+        return void res.end(html
+          .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '">')
+          .replaceAll('<script>', '<script nonce="' + nonce + '">'))
+      }
+      if (path.startsWith('/api/local-image?')) {
+        const params = new URL(path, origin).searchParams
+        if (params.get('token') !== session) return void res.writeHead(401).end()
+        void preview(res, target, params.get('path') ?? '', credential.value)
+          .catch(() => res.writeHead(502).end())
+        return
+      }
+      const asset = /^\/assets\/[\w-]+\.(js|css|woff2)$/.exec(path)
+      if (!asset && path !== '/favicon.svg') return void res.writeHead(404).end()
+      const mime = { js: 'text/javascript', css: 'text/css', woff2: 'font/woff2', svg: 'image/svg+xml' }
+      res.setHeader('Content-Type', mime[(asset?.[1] ?? 'svg') as keyof typeof mime])
+      void readFile(new URL(path.slice(1), dist)).then(data => res.end(data), () => res.writeHead(404).end())
+    })
+    await open(origin + ticket)
+    return { exitCode: 0, text: 'Opened Harbor workbench. Ctrl+C closes this connection only.', data: { wsUrl: target.href } }
+  } catch {
+    stop()
+    return fail('Could not open the local workbench. Check harbor daemon status and the default browser.')
+  }
+}

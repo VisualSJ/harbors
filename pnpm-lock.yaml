@@ -32,6 +32,13 @@ importers:
       '@harbor/contracts':
         specifier: workspace:*
         version: link:../contracts
+      ws:
+        specifier: ^8.18.0
+        version: 8.23.2
+    devDependencies:
+      '@types/ws':
+        specifier: ^8.5.14
+        version: 8.18.2
 
   contracts:
     dependencies:
