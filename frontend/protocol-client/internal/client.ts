@@ -15,6 +15,8 @@ import {
   encodePtyWritePayload,
   err,
   ok,
+  type ChatAttachmentMeta,
+  type ChatAttachmentRef,
   type FrameKind,
   type HarborError,
   type LanAccess,
@@ -55,9 +57,11 @@ declare global {
   }
 }
 
-export interface LocalImageFetchOptions {
+interface FetchOptions {
   readonly signal?: AbortSignal
 }
+
+export type LocalImageFetchOptions = FetchOptions
 
 export interface ConnectionSnapshot {
   readonly revoked?: boolean
@@ -467,6 +471,53 @@ export class HarborProtocolClient {
     })
   }
 
+  get chatAttachmentsSupported(): boolean {
+    return this.snapshot.state === 'connected' && this.snapshot.serverInfo?.chatAttachments === true
+  }
+
+  sendAgentTurn(sessionId: SessionId, content: string, options?: {
+    interrupt?: boolean
+    attachments?: readonly ChatAttachmentRef[]
+    parent?: TraceContext
+  }) {
+    return this.call(RPC_METHOD.AGENT_SEND_TURN, {
+      sessionId, content, interrupt: options?.interrupt,
+      ...(options?.attachments?.length ? { attachments: options.attachments.map(({ id }) => ({ id })) } : {})
+    }, undefined, { parent: options?.parent })
+  }
+
+  async uploadChatAttachment(sessionId: SessionId, file: File, options?: FetchOptions): Promise<Result<ChatAttachmentMeta>> {
+    try {
+      const response = await daemonFetch(this.config, '/api/sessions/' + encodeURIComponent(sessionId) + '/attachments', {
+        method: 'POST', body: file, signal: options?.signal,
+        headers: {
+          'X-Attachment-Name': encodeURIComponent(file.name),
+          'Content-Type': file.type || 'application/octet-stream'
+        }
+      })
+      const meta = await response.json() as ChatAttachmentMeta
+      options?.signal?.throwIfAborted()
+      return ok(meta)
+    } catch {
+      return err(createHarborError('UNAVAILABLE', 'Attachment upload failed'))
+    }
+  }
+
+  async fetchChatAttachment(sessionId: SessionId, attachmentId: string, options?: FetchOptions):
+    Promise<Result<{ blob: Blob; contentType: string; filename?: string }>> {
+    try {
+      const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/attachments/' + encodeURIComponent(attachmentId)
+      const response = await daemonFetch(this.config, path, { method: 'GET', signal: options?.signal })
+      const encoded = response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+      const blob = await response.blob()
+      options?.signal?.throwIfAborted()
+      const contentType = response.headers.get('content-type') ?? blob.type
+      return ok({ blob, contentType, filename: encoded ? decodeURIComponent(encoded) : undefined })
+    } catch {
+      return err(createHarborError('UNAVAILABLE', 'Attachment unavailable'))
+    }
+  }
+
   disconnect(): void {
     this.closeSocket(true)
   }
@@ -773,40 +824,39 @@ export function buildLocalImagePreviewUrl(
   }
 }
 
+async function daemonFetch(
+  config: ProtocolClientConfig, path: string, init: RequestInit & { headers?: Record<string, string> }
+) {
+  const wsUrl = config.wsUrl.trim()
+  const token = config.token.trim()
+  const lan = isLanClient()
+  if (!token || (!lan && !isAllowedEndpoint(wsUrl))) throw new Error('Invalid daemon endpoint')
+  const parsed = new URL(wsUrl)
+  const protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
+  const url = new URL(path, protocol + '//' + parsed.host)
+  if (lan && url.origin !== location.origin) throw new Error('Invalid LAN origin')
+  init.signal?.throwIfAborted()
+  const response = await fetch(url.toString(), {
+    ...init, cache: 'no-store', redirect: 'error',
+    ...(lan
+      ? { credentials: 'same-origin' as const }
+      : { headers: { ...init.headers, Authorization: 'Bearer ' + token } })
+  })
+  if (!response.ok || init.signal?.aborted) throw new Error('Daemon request failed')
+  return response
+}
+
 export async function fetchLocalImageBlobUrl(
   config: ProtocolClientConfig,
   localPath: string,
   options?: LocalImageFetchOptions
 ): Promise<string | null> {
-  const wsUrl = config.wsUrl.trim()
-  const token = config.token.trim()
-  const trimmedPath = localPath.trim()
-  if (!wsUrl || !token || !trimmedPath) return null
-  const lan = isLanClient()
-  if (!lan && !isAllowedEndpoint(wsUrl)) return null
-
-  let httpUrl: URL
+  if (!localPath.trim()) return null
   try {
-    const parsed = new URL(wsUrl)
-    const protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
-    httpUrl = new URL('/api/local-image', `${protocol}//${parsed.host}`)
-    httpUrl.searchParams.set('path', trimmedPath)
-    if (lan && httpUrl.origin !== location.origin) return null
-  } catch {
-    return null
-  }
-
-  try {
-    const response = await fetch(httpUrl.toString(), {
-      method: 'GET',
-      cache: 'no-store',
-      redirect: 'error',
-      signal: options?.signal,
-      ...(lan
-        ? { credentials: 'same-origin' as const }
-        : { headers: { Authorization: `Bearer ${token}` } })
+    const query = new URLSearchParams({ path: localPath.trim() })
+    const response = await daemonFetch(config, '/api/local-image?' + query, {
+      method: 'GET', signal: options?.signal
     })
-    if (!response.ok || options?.signal?.aborted) return null
     const headerMime =
       response.headers?.get?.('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
     if (headerMime && !headerMime.startsWith('image/')) return null

@@ -17,7 +17,7 @@ import {
   useT,
   type I18nKey
 } from '../../design-system/index.js'
-import { useAgentsStore } from '../../state-agents/index.js'
+import { useAgentsStore, type ChatAttachmentRef } from '../../state-agents/index.js'
 import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
 import { TurnView } from './TurnView.js'
@@ -185,11 +185,11 @@ function SessionChat({
     )
   }
 
-  const submitPrompt = async (rawText: string) => {
+  const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = []) => {
     const text = rawText.trim()
-    if (!visible || !text || busy || !canSend) return
+    if (!visible || (!text && !attachments.length) || busy || isExited || !canSend) return
     pinToBottom()
-    const ok = await sendTurn(sessionId, text)
+    const ok = await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)
     if (ok) {
       setDraft((current) => (current === rawText ? '' : current))
     }
@@ -373,6 +373,7 @@ function SessionChat({
               ) : (
                 turns.map((turn, index) => (
                   <TurnView
+                    sessionId={sessionId}
                     key={turn.turnId}
                     active={isRunning && index === turns.length - 1}
                     turn={turn}
@@ -408,6 +409,8 @@ function SessionChat({
 
         {isStructured ? (
           <ComposerDock
+            sessionId={sessionId}
+            attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
             visible={visible}
             focused={focused}
             draft={draft}
@@ -429,7 +432,7 @@ function SessionChat({
             outcomeUnknown={unknown}
             statusErrorReason={statusErrorReason}
             onDraftChange={setDraft}
-            onSubmit={(text) => void submitPrompt(text)}
+            onSubmit={submitPrompt}
             onStop={() => void handleStop()}
             onApprove={(requestId, decision) => {
               if (visible && canApprove) void approve(sessionId, requestId, decision)

@@ -9,11 +9,15 @@ export {
   type AgentTurnUsage
 } from './internal/agent-reducer.js'
 
-export type { AgentCatalogEntry } from '@harbor/contracts'
+export {
+  CHAT_ATTACHMENT_LIMITS, CHAT_FILE_EXTENSIONS, CHAT_IMAGE_TYPES, CHAT_TEXT_TYPES,
+  type ChatAttachmentMeta, type ChatAttachmentRef, type SessionAttachmentCapabilities, type AgentCatalogEntry
+} from '@harbor/contracts'
 
 export {
   useAgentsStore,
   type AgentsState,
+  type DraftAttachment,
   type CreateAgentParams
 } from './internal/store.js'
 

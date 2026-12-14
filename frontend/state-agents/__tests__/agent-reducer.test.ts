@@ -417,3 +417,13 @@ it('finalizes running tools when turn.finished reports interrupted or failed', (
     finishedAtMs: 1500
   })
 })
+
+it('keeps attachment metadata across live deltas and leaves older turns without attachments', () => {
+  const attachments = [{ id: 'ref', kind: 'file' as const, name: 'notes.md', mimeType: 'text/markdown', size: 5 }]
+  const model = reduceAgentEvent(undefined, env(1, { type: 'turn.started', turnId: 't', attachments }))
+  const next = reduceAgentEvent(model, env(2, {
+    type: 'message.delta', role: 'assistant', turnId: 't', messageId: 'm', delta: 'ok'
+  }))
+  expect(next.turns[0]?.attachments).toEqual(attachments)
+  expect(reduceAgentEvent(next, env(3, { type: 'turn.started', turnId: 'old' })).turns[1]!.attachments).toBeUndefined()
+})

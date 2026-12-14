@@ -4,6 +4,7 @@ import {
   Banner,
   Button,
   CpuIcon,
+  PaperclipIcon,
   Popover,
   Select,
   ShieldIcon as LucideShieldIcon,
@@ -14,7 +15,9 @@ import {
   type SelectTone,
   type TranslatorFn
 } from '../../design-system/index.js'
-import type { AgentApprovalModel } from '../../state-agents/index.js'
+import { DraftChip } from './AttachmentView.js'
+import { attachmentAccept, clipboardFiles, validateAttachment } from './attachments.js'
+import { useAgentsStore, type AgentApprovalModel, type ChatAttachmentRef, type SessionAttachmentCapabilities } from '../../state-agents/index.js'
 import { ApprovalDock } from './ApprovalDock.js'
 import { ArrowUpIcon, StopSquareIcon } from './chat-helpers.js'
 
@@ -168,6 +171,8 @@ export function shouldSubmitComposerKey(event: {
 }
 
 export interface ComposerDockProps {
+  readonly sessionId?: string
+  readonly attachmentCapabilities?: SessionAttachmentCapabilities
   readonly visible: boolean
   readonly focused: boolean
   readonly draft: string
@@ -189,7 +194,7 @@ export interface ComposerDockProps {
   readonly outcomeUnknown: boolean
   readonly statusErrorReason: string | null
   readonly onDraftChange: (value: string) => void
-  readonly onSubmit: (rawText: string) => void
+  readonly onSubmit: (rawText: string, attachments?: readonly ChatAttachmentRef[]) => void
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
   readonly onResetConfig?: () => Promise<void>
@@ -199,6 +204,8 @@ export interface ComposerDockProps {
 }
 
 export function ComposerDock({
+  sessionId,
+  attachmentCapabilities,
   visible,
   focused,
   draft,
@@ -230,6 +237,35 @@ export function ComposerDock({
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
+
+  const picker = useRef<HTMLInputElement>(null)
+  const [dragging, setDragging] = useState(false)
+  const [rejection, setRejection] = useState('')
+  const supported = useAgentsStore(s => s.chatAttachmentsSupported)
+  const drafts = useAgentsStore(s => sessionId ? s.draftsBySession[sessionId] : undefined) ?? []
+  const caps = supported && sessionId && (attachmentCapabilities?.images || attachmentCapabilities?.files)
+    ? attachmentCapabilities : undefined
+  const canAttach = !!caps && visible && !isExited && (canSend || canInterrupt)
+  const incompatible = drafts.find(d => !(d.image ? caps?.images : caps?.files))
+  const warning = incompatible ? t(incompatible.image ? 'chat.noImages' : 'chat.noFiles') : rejection
+  const canSubmit = visible && canSend && !busy && !isExited && !warning &&
+    (!!draft.trim() || drafts.length > 0) && drafts.every(d => d.status === 'ready')
+  const submit = () => {
+    if (!canSubmit) return
+    onSubmit(draft, drafts.map(d => ({ id: d.meta!.id })))
+  }
+
+  const addFiles = (files: File[]) => {
+    if (!canAttach || !caps || !sessionId) return
+    let error = ''
+    for (const file of files) {
+      const state = useAgentsStore.getState()
+      const check = validateAttachment(file, state.draftsBySession[sessionId] ?? [], caps, t)
+      if (typeof check === 'string') error ||= file.name + ' · ' + check
+      else void state.queueAttachment(sessionId, file, check.image)
+    }
+    setRejection(error)
+  }
 
   const trimmedModeLabel = agentModeLabel.trim()
   const trimmedWorkspaceName = workspaceName?.trim() ?? ''
@@ -271,15 +307,38 @@ export function ComposerDock({
     if (!visible || !focused) return
     if (shouldSubmitComposerKey(event)) {
       event.preventDefault()
-      if (canSend) {
-        onSubmit(draft)
-      }
+      submit()
     }
   }
 
   return (
     <div className="hb-chat__dock">
-      <div className="hb-chat__dock-inner">
+      <div className="hb-chat__dock-inner"
+        onPaste={canAttach ? event => {
+          const files = clipboardFiles(event.clipboardData)
+          if (!files.length) return
+          if (!event.clipboardData.types.includes('text/plain')) event.preventDefault()
+          addFiles(files)
+        } : undefined}
+        onDragEnter={event => {
+          if (canAttach && event.dataTransfer.types.includes('Files')) setDragging(true)
+        }}
+        onDragOver={event => {
+          if (event.dataTransfer.types.includes('Files')) {
+            event.preventDefault()
+            event.dataTransfer.dropEffect = canAttach ? 'copy' : 'none'
+          }
+        }}
+        onDragLeave={event => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false)
+        }}
+        onDrop={event => {
+          setDragging(false)
+          if (!event.dataTransfer.files.length) return
+          event.preventDefault()
+          addFiles(Array.from(event.dataTransfer.files))
+        }}
+      >
         <ApprovalDock
           approvals={pendingApprovals}
           busy={busy || !canApprove}
@@ -319,104 +378,145 @@ export function ComposerDock({
         ) : null}
 
         <div
+          data-dragging={dragging || undefined}
           className={`hb-chat__composer-card${
             isExited ? ' hb-chat__composer-card--disabled' : ''
           }`}
         >
-          {hasConfigTrigger ? (
-            <div className="hb-chat__config-trigger-wrap">
-              <Popover
-                open={configOpen}
-                onOpenChange={setConfigOpen}
-                side="top"
-                align="start"
-                className="hb-chat__config-popover"
-                trigger={
-                  <button
-                    type="button"
-                    className="hb-chat__config-btn"
-                    aria-label={t('chat.configToolbarAria')}
-                    aria-expanded={configOpen}
-                    title={t('chat.configToolbarAria')}
-                    disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
-                  >
-                    <SlidersIcon size={14} aria-hidden />
-                  </button>
-                }
-              >
-                <div className="hb-chat__config-sheet">
-                  <div className="hb-chat__config-sheet-header">
-                    <span className="hb-chat__config-title">{t('chat.configToolbarAria')}</span>
-                    {trimmedWorkspaceName ? (
-                      <span className="hb-chat__workspace-label" title={trimmedWorkspaceName}>
-                        {trimmedWorkspaceName}
-                      </span>
+          {warning && (
+            <div className="hb-chat__attachment-warning" role="alert">
+              {warning}
+              {!incompatible && <Button size="sm" variant="ghost" onClick={() => setRejection('')}>
+                {t('common.dismiss')}
+              </Button>}
+            </div>
+          )}
+          {sessionId && drafts.length > 0 && (
+            <div className="hb-chat__attachments" aria-live="polite">
+              {drafts.map(item => (
+                <DraftChip key={item.key} item={item}
+                  onRemove={() => {
+                    setRejection('')
+                    useAgentsStore.getState().removeAttachment(sessionId, item.key)
+                  }}
+                  onRetry={canAttach && caps && (item.image ? caps.images : caps.files) ? () => {
+                    void useAgentsStore.getState().queueAttachment(sessionId, item.file, item.image, item.key)
+                  } : undefined}
+                />
+              ))}
+            </div>
+          )}
+          <div className="hb-chat__input-row">
+            {caps && (
+              <>
+                <input hidden multiple type="file" ref={picker} accept={attachmentAccept(caps)}
+                  onChange={event => {
+                    addFiles(Array.from(event.target.files ?? []))
+                    event.target.value = ''
+                  }}
+                />
+                <button type="button" className="hb-chat__config-btn hb-chat__attach"
+                  disabled={!canAttach} aria-label={t('chat.attach')} title={t('chat.attachHint')}
+                  onClick={() => picker.current?.click()}>
+                  <PaperclipIcon size={16} />
+                </button>
+              </>
+            )}
+            {hasConfigTrigger ? (
+              <div className="hb-chat__config-trigger-wrap">
+                <Popover
+                  open={configOpen}
+                  onOpenChange={setConfigOpen}
+                  side="top"
+                  align="start"
+                  className="hb-chat__config-popover"
+                  trigger={
+                    <button
+                      type="button"
+                      className="hb-chat__config-btn"
+                      aria-label={t('chat.configToolbarAria')}
+                      aria-expanded={configOpen}
+                      title={t('chat.configToolbarAria')}
+                      disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
+                    >
+                      <SlidersIcon size={14} aria-hidden />
+                    </button>
+                  }
+                >
+                  <div className="hb-chat__config-sheet">
+                    <div className="hb-chat__config-sheet-header">
+                      <span className="hb-chat__config-title">{t('chat.configToolbarAria')}</span>
+                      {trimmedWorkspaceName ? (
+                        <span className="hb-chat__workspace-label" title={trimmedWorkspaceName}>
+                          {trimmedWorkspaceName}
+                        </span>
+                      ) : null}
+                    </div>
+                    {configOptions.length > 0 ? (
+                      <ComposerConfigBar
+                        options={configOptions}
+                        disabled={!canConfigure}
+                        updating={updatingConfig}
+                        onChange={onConfigChange}
+                      />
+                    ) : trimmedModeLabel ? (
+                      <span className="hb-chat__mode-pill">{trimmedModeLabel}</span>
+                    ) : null}
+                    {onResetConfig ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title={t('prefs.resetHint')}
+                        disabled={!canConfigure || updatingConfig}
+                        onClick={() => void onResetConfig()}
+                      >
+                        {t('prefs.restore')}
+                      </Button>
                     ) : null}
                   </div>
-                  {configOptions.length > 0 ? (
-                    <ComposerConfigBar
-                      options={configOptions}
-                      disabled={!canConfigure}
-                      updating={updatingConfig}
-                      onChange={onConfigChange}
-                    />
-                  ) : trimmedModeLabel ? (
-                    <span className="hb-chat__mode-pill">{trimmedModeLabel}</span>
-                  ) : null}
-                  {onResetConfig ? (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      title={t('prefs.resetHint')}
-                      disabled={!canConfigure || updatingConfig}
-                      onClick={() => void onResetConfig()}
-                    >
-                      {t('prefs.restore')}
-                    </Button>
-                  ) : null}
-                </div>
-              </Popover>
+                </Popover>
+              </div>
+            ) : null}
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              enterKeyHint="send"
+              className="hb-chat__textarea"
+              placeholder={placeholder}
+              aria-label={hint ?? placeholder}
+              title={hint}
+              value={draft}
+              onChange={(e) => onDraftChange(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={busy || !canSend}
+            />
+
+            <div className="hb-chat__composer-actions">
+              {canInterrupt && !canSend ? (
+                <button
+                  type="button"
+                  title={t('chat.stop')}
+                  aria-label={t('chat.stop')}
+                  className="hb-chat__primary-btn hb-chat__primary-btn--stop"
+                  disabled={busy}
+                  onClick={onStop}
+                >
+                  <StopSquareIcon />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  title={t('chat.send')}
+                  aria-label={t('chat.send')}
+                  className="hb-chat__primary-btn hb-chat__primary-btn--send"
+                  disabled={!canSubmit}
+                  onClick={submit}
+                >
+                  <ArrowUpIcon />
+                </button>
+              )}
             </div>
-          ) : null}
-
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            enterKeyHint="send"
-            className="hb-chat__textarea"
-            placeholder={placeholder}
-            aria-label={hint ?? placeholder}
-            title={hint}
-            value={draft}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={busy || !canSend}
-          />
-
-          <div className="hb-chat__composer-actions">
-            {canInterrupt && !canSend ? (
-              <button
-                type="button"
-                title={t('chat.stop')}
-                aria-label={t('chat.stop')}
-                className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                disabled={busy}
-                onClick={onStop}
-              >
-                <StopSquareIcon />
-              </button>
-            ) : (
-              <button
-                type="button"
-                title={t('chat.send')}
-                aria-label={t('chat.send')}
-                className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                disabled={busy || !canSend || !draft.trim()}
-                onClick={() => onSubmit(draft)}
-              >
-                <ArrowUpIcon />
-              </button>
-            )}
           </div>
         </div>
       </div>

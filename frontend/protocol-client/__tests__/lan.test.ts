@@ -64,3 +64,38 @@ it('keeps a launched workbench on its own origin across reloads without touching
   expect(storage.getItem).not.toHaveBeenCalled()
   expect(storage.setItem).not.toHaveBeenCalled()
 })
+
+it.each([true, false])('transfers attachments with origin-specific credentials (LAN=%s)', async remote => {
+  const { location } = browser(remote)
+  location.search = ''
+  const client = createProtocolClient()
+  const file = new File(['hello'], '报告 test.txt', { type: 'text/plain' })
+  const meta = { id: 'ref', kind: 'file', name: file.name, mimeType: file.type, size: 5 }
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json(meta, { status: 201 }))
+    .mockResolvedValueOnce(new Response(file, { headers: {
+      'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name)
+    } }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+  vi.stubGlobal('fetch', fetch)
+  const controller = new AbortController()
+  const signal = controller.signal
+  expect(await client.uploadChatAttachment('s', file, { signal })).toEqual({ ok: true, value: meta })
+  const url = (remote ? location.origin : 'http://127.0.0.1:1234') + '/api/sessions/s/attachments'
+  const auth = remote ? {} : { Authorization: 'Bearer local-credential' }
+  expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({
+    method: 'POST', body: file, signal, redirect: 'error', cache: 'no-store',
+    headers: { ...auth, 'X-Attachment-Name': encodeURIComponent(file.name), 'Content-Type': file.type }
+  }))
+  const loaded = await client.fetchChatAttachment('s', 'ref', { signal })
+  expect(loaded).toMatchObject({ ok: true, value: { filename: file.name, contentType: file.type } })
+  expect(loaded.ok && await loaded.value.blob.text()).toBe('hello')
+  expect(fetch).toHaveBeenCalledWith(url + '/ref', expect.objectContaining({
+    method: 'GET', signal, redirect: 'error', ...(remote ? { credentials: 'same-origin' } : { headers: auth })
+  }))
+  if (remote) expect(fetch.mock.calls[1]![1].headers).toBeUndefined()
+  expect((await client.fetchChatAttachment('s', 'gone')).ok).toBe(false)
+  controller.abort()
+  expect((await client.uploadChatAttachment('s', file, { signal })).ok).toBe(false)
+  expect(fetch).toHaveBeenCalledTimes(3)
+})

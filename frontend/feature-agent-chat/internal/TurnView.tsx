@@ -1,6 +1,7 @@
 import { Badge, BotIcon, Button, CopyButton, useT } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { TurnAttachment } from './AttachmentView.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
 import { ToolActivityRun } from './ToolActivityRun.js'
 import { formatNumber } from './chat-helpers.js'
@@ -59,6 +60,7 @@ function ReplyMetaBar({
 }
 
 export interface TurnViewProps {
+  readonly sessionId?: string
   readonly active: boolean
   readonly turn: AgentTurnModel
   readonly onContinue?: () => void
@@ -67,6 +69,7 @@ export interface TurnViewProps {
 }
 
 export function TurnView({
+  sessionId,
   active,
   turn,
   onContinue,
@@ -92,7 +95,18 @@ export function TurnView({
           {t(`chat.worker.${turn.workerNotice.outcome}`, {title: turn.workerNotice.title})}
         </div>
       )}
-      {turn.userPrompt ? <div className="hb-chat__user-bubble">{turn.userPrompt}</div> : null}
+      {turn.userPrompt || turn.attachments?.length ? (
+        <div className="hb-chat__user-bubble">
+          {turn.userPrompt}
+          {turn.attachments?.length ? (
+            <div className="hb-chat__attachments">
+              {turn.attachments.map(item => sessionId
+                ? <TurnAttachment key={item.id} sessionId={sessionId} item={item} />
+                : <span key={item.id}>{item.name} · {t('chat.attachmentUnavailable')}</span>)}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {thinkingMessages.length > 0 ? (
         <div className="hb-chat__activity-stack">

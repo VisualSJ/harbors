@@ -1,5 +1,7 @@
 import {
   RPC_METHOD,
+  type ChatAttachmentMeta,
+  type ChatAttachmentRef,
   type AgentCatalogEntry,
   type AgentConfigOption,
   type AgentKind,
@@ -37,7 +39,24 @@ export interface ImportExternalParams {
   readonly title?: string
 }
 
+export interface DraftAttachment {
+  readonly key: number
+  readonly file: File
+  readonly image: boolean
+  readonly controller: AbortController
+  readonly status: 'uploading' | 'ready' | 'error'
+  readonly meta?: ChatAttachmentMeta
+}
+
+let nextAttachmentKey = 0
+
 export interface AgentsState extends AgentHistoryActions {
+  readonly chatAttachmentsSupported: boolean
+  readonly draftsBySession: Readonly<Record<SessionId, readonly DraftAttachment[]>>
+  uploadAttachment: (id: SessionId, file: File, signal?: AbortSignal) => ReturnType<typeof sharedProtocolClient.uploadChatAttachment>
+  loadAttachmentBlob: (id: SessionId, attachmentId: string, signal?: AbortSignal) => ReturnType<typeof sharedProtocolClient.fetchChatAttachment>
+  queueAttachment: (id: SessionId, file: File, image: boolean, retryKey?: number) => Promise<void>
+  removeAttachment: (id: SessionId, key: number) => void
   readonly historyBySession: Readonly<Record<SessionId, AgentHistoryState>>
   readonly bySession: Readonly<Record<SessionId, AgentSessionModel>>
   readonly busyBySession: Readonly<Record<SessionId, boolean>>
@@ -61,7 +80,7 @@ export interface AgentsState extends AgentHistoryActions {
   sendTurn: (
     sessionId: SessionId,
     content: string,
-    options?: { readonly interrupt?: boolean; readonly parent?: TraceContext }
+    options?: { readonly attachments?: readonly ChatAttachmentRef[]; readonly interrupt?: boolean; readonly parent?: TraceContext }
   ) => Promise<boolean>
   approve: (
     sessionId: SessionId,
@@ -127,10 +146,12 @@ function seedModel(session: SessionRecord, existing?: AgentSessionModel): AgentS
   // unless the list confirms the runtime has exited or gone dormant.
   const status = existing?.lastSeq && !session.capabilities &&
     session.status !== 'exited' && session.status !== 'dormant' ? existing.status : session.status
-  if (existing && existing.workspaceId === workspaceId && existing.mode === mode &&
+  const attachmentCapabilities = session.attachmentCapabilities ?? existing?.attachmentCapabilities
+  if (existing && existing.attachmentCapabilities?.images === attachmentCapabilities?.images &&
+      existing.attachmentCapabilities?.files === attachmentCapabilities?.files && existing.workspaceId === workspaceId && existing.mode === mode &&
       existing.agentKind === agentKind && existing.externalSessionId === externalSessionId &&
       existing.resumable === resumable && existing.status === status) return existing
-  const fields = { mode, agentKind, externalSessionId, resumable, status }
+  const fields = { attachmentCapabilities, mode, agentKind, externalSessionId, resumable, status }
   return existing ? { ...existing, workspaceId, ...fields } : createEmptyAgentSession(sessionId, workspaceId, fields)
 }
 
@@ -142,6 +163,7 @@ function operationStatus(state: AgentsState, id: SessionId, error?: HarborError)
 }
 
 const initialState = {
+  draftsBySession: {} as AgentsState['draftsBySession'],
   historyBySession: {} as Readonly<Record<SessionId, AgentHistoryState>>,
   bySession: {} as Readonly<Record<SessionId, AgentSessionModel>>,
   busyBySession: {} as Readonly<Record<SessionId, boolean>>,
@@ -158,6 +180,38 @@ const initialState = {
 
 export const useAgentsStore = create<AgentsState>((set, get) => ({
   ...initialState,
+  chatAttachmentsSupported: sharedProtocolClient.chatAttachmentsSupported,
+  uploadAttachment: (id, file, signal) => sharedProtocolClient.uploadChatAttachment(id, file, { signal }),
+  loadAttachmentBlob: (id, attachmentId, signal) => sharedProtocolClient.fetchChatAttachment(id, attachmentId, { signal }),
+
+  queueAttachment: async (id, file, image, retryKey) => {
+    if (removed.has(id)) return
+    const controller = new AbortController()
+    const key = retryKey ?? ++nextAttachmentKey
+    const item: DraftAttachment = { key, file, image, controller, status: 'uploading' }
+    const drafts = get().draftsBySession
+    const current = drafts[id] ?? []
+    const next = retryKey === undefined ? [...current, item] : current.map(d => d.key === key ? item : d)
+    set({ draftsBySession: { ...drafts, [id]: next } })
+    const result = await get().uploadAttachment(id, file, controller.signal)
+    if (controller.signal.aborted) return
+    const updated: DraftAttachment = result.ok
+      ? { ...item, status: 'ready', meta: result.value, image: result.value.kind === 'image' }
+      : { ...item, status: 'error' }
+    set(state => ({
+      draftsBySession: {
+        ...state.draftsBySession,
+        [id]: state.draftsBySession[id]!.map(d => d === item ? updated : d)
+      }
+    }))
+  },
+
+  removeAttachment: (id, key) => {
+    const drafts = get().draftsBySession
+    const current = drafts[id] ?? []
+    current.find(d => d.key === key)?.controller.abort()
+    set({ draftsBySession: { ...drafts, [id]: current.filter(d => d.key !== key) } })
+  },
 
   loadCatalog: async () => {
     const request = ++catalogRequest
@@ -232,6 +286,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
         [session.sessionId]:
           state.bySession[session.sessionId] ??
           createEmptyAgentSession(session.sessionId, session.workspaceId, {
+            attachmentCapabilities: session.attachmentCapabilities,
             agentKind: session.agentKind,
             mode: session.agentMode,
             status: session.status,
@@ -269,8 +324,10 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
   removeAgentSession: (sessionId) => {
     removed.add(sessionId)
     history.remove(sessionId)
+    for (const item of get().draftsBySession[sessionId] ?? []) item.controller.abort()
     set((state) => {
       if (
+        !(sessionId in state.draftsBySession) &&
         !(sessionId in state.historyBySession) &&
         !(sessionId in state.bySession) &&
         !(sessionId in state.busyBySession) &&
@@ -280,6 +337,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       ) {
         return state
       }
+      const draftsBySession = { ...state.draftsBySession }
+      delete draftsBySession[sessionId]
       const nextHistory = { ...state.historyBySession }
       delete nextHistory[sessionId]
       const nextBySession = { ...state.bySession }
@@ -293,6 +352,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       const nextUnknown = { ...state.outcomeUnknownBySession }
       delete nextUnknown[sessionId]
       return {
+        draftsBySession,
         historyBySession: nextHistory,
         bySession: nextBySession,
         busyBySession: nextBusy,
@@ -352,11 +412,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       ...operationStatus(state, sessionId),
       error: null
     }))
-    const res = await sharedProtocolClient.call<unknown>(name, {
-      sessionId,
-      content,
-      interrupt: options?.interrupt
-    }, undefined, { parent: trace })
+    const res = await sharedProtocolClient.sendAgentTurn(sessionId, content, { ...options, parent: trace })
     if (generation !== current || removed.has(sessionId)) return false
     if (!res.ok) {
       set((state) => ({
@@ -370,10 +426,18 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       })
       return false
     }
-    set((state) => ({
-      busyBySession: { ...state.busyBySession, [sessionId]: false },
-      ...operationStatus(state, sessionId)
-    }))
+    set(state => {
+      const drafts = state.draftsBySession
+      const sent = options?.attachments
+      const remaining = sent?.length
+        ? drafts[sessionId]?.filter(d => !sent.some(ref => ref.id === d.meta?.id))
+        : undefined
+      return {
+        draftsBySession: remaining ? { ...drafts, [sessionId]: remaining } : drafts,
+        busyBySession: { ...state.busyBySession, [sessionId]: false },
+        ...operationStatus(state, sessionId)
+      }
+    })
     recordClientDiagnostic({ trace, name, sessionId, phase: 'completed', source: 'client', target: 'state', outcome: 'ok' })
     return true
   },
@@ -507,8 +571,18 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     generation++
     catalogRequest++
     externalListRequest++
+    for (const items of Object.values(get().draftsBySession)) {
+      for (const item of items) item.controller.abort()
+    }
     history.reset()
     removed.clear()
     set(initialState)
   }
 }))
+
+sharedProtocolClient.onConnectionState(() => {
+  const chatAttachmentsSupported = sharedProtocolClient.chatAttachmentsSupported
+  if (useAgentsStore.getState().chatAttachmentsSupported !== chatAttachmentsSupported) {
+    useAgentsStore.setState({ chatAttachmentsSupported })
+  }
+})

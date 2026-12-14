@@ -1,4 +1,6 @@
 import type {
+  ChatAttachmentMeta,
+  SessionAttachmentCapabilities,
   AgentConfigOption,
   AgentEventEnvelope,
   WorkerNotice,
@@ -50,6 +52,7 @@ export interface AgentTurnUsage {
 
 export interface AgentTurnModel {
   readonly turnId: TurnId
+  readonly attachments?: readonly ChatAttachmentMeta[]
   readonly userPrompt?: string
   readonly workerNotice?: WorkerNotice
   readonly messages: readonly AgentMessageModel[]
@@ -67,6 +70,7 @@ export interface AgentTurnModel {
 export interface AgentSessionModel {
   readonly sessionId: SessionId
   readonly workspaceId: WorkspaceId
+  readonly attachmentCapabilities?: SessionAttachmentCapabilities
   readonly agentKind: AgentKind | null
   readonly mode: AgentMode
   readonly status: AgentStatus
@@ -83,6 +87,7 @@ export function createEmptyAgentSession(
   sessionId: SessionId,
   workspaceId: WorkspaceId,
   options?: {
+    readonly attachmentCapabilities?: SessionAttachmentCapabilities
     readonly agentKind?: AgentKind | null
     readonly mode?: AgentMode
     readonly status?: AgentStatus
@@ -93,6 +98,7 @@ export function createEmptyAgentSession(
   return {
     sessionId,
     workspaceId,
+    attachmentCapabilities: options?.attachmentCapabilities,
     agentKind: options?.agentKind ?? null,
     mode: options?.mode ?? 'none',
     status: options?.status ?? 'idle',
@@ -169,6 +175,7 @@ export function reduceAgentEvent(
       return {
         ...base,
         lastSeq: envelope.seq,
+        attachmentCapabilities: ev.attachmentCapabilities ?? base.attachmentCapabilities,
         agentKind: ev.agentKind,
         mode: ev.mode
       }
@@ -217,6 +224,7 @@ export function reduceAgentEvent(
         status: 'running',
         turns: updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
           ...turn,
+          attachments: ev.attachments ?? turn.attachments,
           userPrompt: ev.userPrompt ?? turn.userPrompt,
           workerNotice: ev.workerNotice ?? turn.workerNotice,
           status: 'running'

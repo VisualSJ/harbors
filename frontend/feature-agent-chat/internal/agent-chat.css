@@ -580,10 +580,15 @@
 }
 
 /* Unified Pill Composer Card (Desktop & Mobile) */
+.hb-chat__input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: inherit;
+}
+
 .hb-chat__composer-card {
   display: flex;
-  flex-direction: row;
-  align-items: flex-end;
+  flex-direction: column;
   gap: 8px;
   padding: 6px 8px;
   border-radius: 22px;
@@ -973,4 +978,91 @@
   .hb-chat__user-bubble {
     padding: 10px 14px;
   }
+}
+
+.hb-chat__composer-card[data-dragging] {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-ring);
+  background: var(--bg-elevated);
+}
+
+.hb-chat__attachments {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px;
+  overscroll-behavior-x: contain;
+  white-space: normal;
+  font-size: var(--chat-text-sm);
+}
+
+.hb-chat__chip,
+.hb-chat__thumbnail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--chat-fg);
+  text-align: start;
+  font: inherit;
+  line-height: 1.4;
+}
+
+.hb-chat__chip strong {
+  display: block;
+  max-width: min(160px, 34vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hb-chat__chip img {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+
+.hb-chat__chip button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: inherit;
+  border: none;
+  background: none;
+  border-radius: var(--radius-sm);
+}
+
+.hb-chat__attachments button { cursor: pointer; }
+.hb-chat__attachments button:disabled { cursor: wait; }
+.hb-chat__attachments button:hover { background: var(--chat-row-hover); }
+.hb-chat__attachments button:focus-visible { box-shadow: var(--chat-focus-ring); }
+.hb-chat__chip[data-status="error"],
+.hb-chat__attachment-warning { color: var(--danger-fg); }
+.hb-chat__attachment-warning {
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+  font-size: var(--chat-text-sm);
+}
+
+.hb-chat__missing {
+  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--chat-fg-faint);
+}
+
+.hb-chat__thumbnail { padding: 0; overflow: hidden; }
+.hb-chat__thumbnail img { width: 112px; height: 84px; object-fit: cover; }
+.hb-chat__preview { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
+
+@media (any-pointer: coarse) {
+  .hb-chat__chip button,
+  .hb-chat__attach { width: 42px; height: 42px; }
 }

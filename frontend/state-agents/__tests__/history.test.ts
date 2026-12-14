@@ -544,3 +544,16 @@ describe('stalled history requests', () => {
     expect(view().approvals[0]?.status).toBe('allowed')
   })
 })
+
+it('restores attachments when the start arrives on an older page and keeps legacy turns empty', async () => {
+  const attachments = [{ id: 'a', kind: 'image' as const, name: 'x.png', size: 12, mimeType: 'image/png' }]
+  rpc().mockResolvedValueOnce(ok(page([delta(2)], { partialStart: true })))
+    .mockResolvedValueOnce(ok(page([event(1, { type: 'turn.started', turnId: 't', attachments })],
+      { throughSeq: 2, hasNewer: true })))
+  state().retainHistory(id, 'live')
+  await flush()
+  await state().loadOlder(id)
+  expect(model().turns[0]?.attachments).toEqual(attachments)
+  state().applyAgentEvent(event(3, { type: 'turn.started', turnId: 'legacy' }))
+  expect(model().turns[1]!.attachments).toBeUndefined()
+})

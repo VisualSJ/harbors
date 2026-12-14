@@ -11,6 +11,7 @@ function unwrap<T>(result: Result<T>) {
 }
 
 class Socket {
+  static chatAttachments?: boolean
   static OPEN = 1
   static CONNECTING = 0
   static active: Socket
@@ -30,7 +31,7 @@ class Socket {
     if (frame.kind !== FRAME_KIND.CTRL_RPC_REQ) return
     const request = unwrap(decodeJsonPayload<RpcRequest>(frame.payload))
     this.requests.push(request)
-    if (request.method === RPC_METHOD.HELLO) queueMicrotask(() => this.reply(request, { authenticated: true }))
+    if (request.method === RPC_METHOD.HELLO) queueMicrotask(() => this.reply(request, { authenticated: true, chatAttachments: Socket.chatAttachments }))
   }
 
   reply(request: RpcRequest, result: unknown) {
@@ -54,6 +55,7 @@ async function connected() {
 }
 
 afterEach(() => {
+  Socket.chatAttachments = undefined
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -214,4 +216,20 @@ it('retires a corrupt socket before late frames can reach subscribers', async ()
   expect(client.getConnectionSnapshot().state).toBe('error')
   expect(event).not.toHaveBeenCalled()
   expect(ws.readyState).toBe(3)
+})
+
+it('negotiates attachment support and sends only references with an empty prompt', async () => {
+  const legacy = await connected()
+  expect(legacy.client.chatAttachmentsSupported).toBe(false)
+  legacy.client.disconnect()
+  Socket.chatAttachments = true
+  const { client, ws } = await connected()
+  expect(client.chatAttachmentsSupported).toBe(true)
+  const meta = { id: 'id', name: 'private.txt' }
+  const sent = client.sendAgentTurn('s', '', { attachments: [meta] })
+  expect(ws.requests[0]?.params).toEqual({ sessionId: 's', content: '', attachments: [{ id: 'id' }] })
+  ws.reply(ws.requests[0]!, {})
+  expect((await sent).ok).toBe(true)
+  client.disconnect()
+  expect(client.chatAttachmentsSupported).toBe(false)
 })

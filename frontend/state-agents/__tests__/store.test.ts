@@ -18,6 +18,30 @@ const SESSION: SessionRecord = {
 }
 
 describe('useAgentsStore', () => {
+  it('retains failed drafts and removes only sent IDs, including after tab changes', async () => {
+    const state = useAgentsStore.getState
+    const file = new File(['a'], 'a.txt')
+    const meta = { id: 'one', name: file.name, kind: 'file' as const, mimeType: 'text/plain', size: 1 }
+    vi.spyOn(sharedProtocolClient, 'uploadChatAttachment')
+      .mockResolvedValueOnce(ok(meta)).mockResolvedValue(ok({ ...meta, id: 'two' }))
+    vi.spyOn(sharedProtocolClient, 'call')
+      .mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'offline'))).mockResolvedValue(ok({}))
+    await state().queueAttachment('s', file, false)
+    const options = { attachments: [{ id: 'one' }] }
+    expect(await state().sendTurn('s', '', options)).toBe(false)
+    expect(state().draftsBySession.s).toHaveLength(1)
+    const send = state().sendTurn('s', '', options)
+    await state().queueAttachment('s', file, false)
+    expect(await send).toBe(true)
+    expect(state().draftsBySession.s?.map(d => d.meta?.id)).toEqual(['two'])
+    const pending = state().queueAttachment('s', file, false)
+    const signal = state().draftsBySession.s![1]!.controller.signal
+    state().removeAgentSession('s')
+    await pending
+    expect(signal.aborted).toBe(true)
+    expect(state().draftsBySession.s).toBeUndefined()
+  })
+
   beforeEach(() => {
     useAgentsStore.getState().reset()
   })
