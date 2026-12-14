@@ -76,15 +76,16 @@ export function createHistoryReader(db: DatabaseSync) {
     SELECT seq FROM agent_events WHERE session_id = ? AND seq BETWEEN 1 AND ${MAX_SEQ}
       AND typeof(seq) = 'integer' ORDER BY seq DESC LIMIT 1
   `)
+  // Node 22 treats numbered SQLite placeholders as named parameters, not positional slots.
   const ordered = (order: 'DESC' | 'ASC') => db.prepare(`
     SELECT session_id, seq, workspace_id,
-      workspace_id = (SELECT workspace_id FROM sessions WHERE session_id = ?1) AS matches,
+      workspace_id = (SELECT workspace_id FROM sessions WHERE session_id = :id) AS matches,
       CASE WHEN typeof(timestamp_ms) = 'integer' AND timestamp_ms BETWEEN 0 AND ${MAX_SEQ}
         THEN timestamp_ms END AS timestamp_ms,
-      octet_length(event_json) > ?2 AS oversized,
-      CASE WHEN typeof(event_json) = 'text' AND octet_length(event_json) <= ?2
+      octet_length(event_json) > :bytes AS oversized,
+      CASE WHEN typeof(event_json) = 'text' AND octet_length(event_json) <= :bytes
         THEN event_json END AS payload
-    FROM agent_events WHERE session_id = ?1 AND seq BETWEEN ?3 AND ?4 AND typeof(seq) = 'integer'
+    FROM agent_events WHERE session_id = :id AND seq BETWEEN :first AND :last AND typeof(seq) = 'integer'
     ORDER BY seq ${order}
   `)
   const asc = ordered('ASC')
@@ -95,7 +96,7 @@ export function createHistoryReader(db: DatabaseSync) {
   }
 
   function at(id: string, seq: number, bytes = MAX_HISTORY_BYTES): Span | undefined {
-    const row = asc.get(id, bytes, seq, seq)
+    const row = asc.get({ id, bytes, first: seq, last: seq })
     return row && decode(row, bytes)
   }
 
@@ -103,7 +104,7 @@ export function createHistoryReader(db: DatabaseSync) {
   // span millions of missing events, represented by one inclusive gap.
   function* ranges(id: string, first: number, last: number, bytes: number, forward: boolean): Generator<Span> {
     let expected = forward ? first : last
-    for (const row of (forward ? asc : desc).iterate(id, bytes, first, last)) {
+    for (const row of (forward ? asc : desc).iterate({ id, bytes, first, last })) {
       const seq = Number(row.seq)
       if (seq !== expected) {
         yield forward
@@ -174,13 +175,13 @@ export function createHistoryReader(db: DatabaseSync) {
     lastAgentSeq,
     readAgentHistory,
     atOrBefore(id: string, throughSeq: number) {
-      const row = desc.get(id, MAX_HISTORY_BYTES, 1, throughSeq)
+      const row = desc.get({ id, bytes: MAX_HISTORY_BYTES, first: 1, last: throughSeq })
       const span = row && decode(row, MAX_HISTORY_BYTES)
       return span && 'envelope' in span ? span.envelope : undefined
     },
     listAgentEvents(id: string, after = 0): AgentEventEnvelope[] {
       const events: AgentEventEnvelope[] = []
-      for (const row of asc.iterate(id, MAX_HISTORY_BYTES, after + 1, MAX_SEQ)) {
+      for (const row of asc.iterate({ id, bytes: MAX_HISTORY_BYTES, first: after + 1, last: MAX_SEQ })) {
         const span = decode(row, MAX_HISTORY_BYTES)
         if ('envelope' in span) events.push(span.envelope)
       }

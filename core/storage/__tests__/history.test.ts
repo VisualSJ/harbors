@@ -191,3 +191,17 @@ it('rolls back the event, index and session on write failure, then reuses the un
     expect(raw.prepare('SELECT * FROM agent_event_suffix').get()).toBeUndefined()
   })
 })
+
+it('binds session, byte budget and sequence bounds across paged and single-row history reads', () => {
+  withDatabase(storage => {
+    for (let seq = 1; seq <= 4; seq++) storage.appendAgentEvent(envelope(seq))
+    const expected = [envelope(2), envelope(3)]
+    expect(storage.readAgentHistory('test', { afterSeq: 1, throughSeq: 3, maxBytes: 1024 }).events)
+      .toEqual(expected)
+    expect(storage.readAgentHistory('test', { beforeSeq: 4, limit: 2 }).events).toEqual(expected)
+    expect(storage.latestAgentEvent('test', undefined, 2)).toEqual(envelope(2))
+    expect(storage.listAgentEvents('test', 3)).toEqual([envelope(4)])
+    expect(storage.readAgentHistory('test', { afterSeq: 2, throughSeq: 3, maxBytes: 1 }).gaps)
+      .toEqual([{ fromSeq: 3, toSeq: 3, reason: 'oversized' }])
+  })
+})
