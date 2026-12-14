@@ -10,6 +10,7 @@ interface Options {
   readonly dataDir: string
   readonly bootId: string
   readonly handler: WsTransportHandler
+  readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly workspaceRoots: () => readonly string[]
   readonly changed: () => void
   readonly loopbackOnly?: boolean
@@ -76,7 +77,7 @@ export function createLanService(options: Options) {
           if (stopped) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
           const gateway = await startLanGateway({
             host, port: 0, cert, key, distDir, bootId: options.bootId,
-            handler: options.handler, workspaceRoots: options.workspaceRoots, devices: devices()
+            attachments: options.attachments, handler: options.handler, workspaceRoots: options.workspaceRoots, devices: devices()
           })
           active = { gateway, fingerprint, certificatePath }
           timer = setInterval(() => {

@@ -70,7 +70,7 @@ function browser(url: string, ca: Buffer) {
     const hello = await call(RPC_METHOD.HELLO, {
       protocolVersion: PROTOCOL_VERSION, token: 'paired-browser', clientKind: 'cli'
     })
-    expect(hello.result).toMatchObject({ authenticated: true, clientKind: 'remote', deviceId: expect.any(String) })
+    expect(hello.result).toMatchObject({ authenticated: true, chatAttachments: true, clientKind: 'remote', deviceId: expect.any(String) })
     for (const field of ['canManageLan', 'socketPath', 'wsUrl']) expect(hello.result).not.toHaveProperty(field)
     return { socket, call, events }
   }

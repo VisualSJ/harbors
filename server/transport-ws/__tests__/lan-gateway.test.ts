@@ -1,3 +1,4 @@
+import { createSqliteStorage } from '@harbor/core'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { request } from 'node:https'
@@ -36,6 +37,11 @@ it('serves a confined app over verified TLS and revokes every socket of just the
   let now = Date.now()
   let server: LanGateway | undefined
   const devices = createDeviceRegistry(':memory:', () => {}, id => server?.disconnect(id), () => now)
+  const db = createSqliteStorage(join(dir, 'state.db'))
+  for (const sessionId of ['one', 'two']) db.upsertSession({
+    sessionId, workspaceId: 'ws', title: 'test', cwd: dir, agentKind: 'claude', agentMode: 'structured',
+    status: 'idle', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1
+  })
   const workspace = join(dir, 'work')
   const distDir = join(dir, 'dist')
   const assets = join(distDir, 'assets')
@@ -54,7 +60,7 @@ it('serves a confined app over verified TLS and revokes every socket of just the
     const tls = await prepareLanCertificate(join(dir, 'cert'), host)
     const ca = await readFile(tls.certificatePath!)
     server = await startLanGateway({
-      ...tls, devices, distDir, host, port: 0, bootId: 'boot',
+      attachments: db.attachments, ...tls, devices, distDir, host, port: 0, bootId: 'boot',
       workspaceRoots: () => [workspace, join(dir, 'alias'), parse(dir).root],
       handler: {
         async onRpcRequest(conn, req) {
@@ -134,6 +140,18 @@ it('serves a confined app over verified TLS and revokes every socket of just the
     }
     const one = await pair()
     const two = await pair()
+    const path = '/api/sessions/one/attachments'
+    const upload = { 'X-Attachment-Name': 'test.json', Cookie: one }
+    expect((await http(path, '{}')).code).toBe(401)
+    expect((await http(path, '{}', { ...upload, Origin: 'https://other.invalid' })).code).toBe(403)
+    const posted = await http(path, '{}', upload)
+    expect(posted.code).toBe(201)
+    const file = path + '/' + JSON.parse(posted.text).id
+    expect((await http(file)).code).toBe(401)
+    expect((await http(file, undefined, { Cookie: one })).text).toBe('{}')
+    expect((await http(file.replace('/one/', '/two/'), undefined, { Cookie: one })).code).toBe(404)
+    expect((await http(path + '/..%2Fprivate', undefined, upload)).code).toBe(404)
+    expect((await http(path, 'x'.repeat(10485761), upload)).code).toBe(413)
     expect((await image('view.png', one)).text).toBe('image')
     expect((await image('leak.png', one)).code).toBe(404)
     expect((await image('../private.png', one)).code).toBe(404)
@@ -161,6 +179,7 @@ it('serves a confined app over verified TLS and revokes every socket of just the
     await expect(http('/')).rejects.toThrow()
   } finally {
     await server?.close()
+    db.close()
     devices.close()
     vi.unstubAllEnvs()
     await rm(dir, { recursive: true, force: true })

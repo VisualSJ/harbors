@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createHarborError, err, ok, RPC_METHOD } from '@harbor/contracts'
 import type {
@@ -557,4 +560,69 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     dispatcher.dispose()
     sessionService.dispose()
   }
+})
+
+it('resolves session-owned attachments, preserves decision requirements and references only successful turns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-rpc-'))
+  const storage = createSqliteStorage(join(dir, 'state.db'))
+  const attachments = storage.attachments
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+  sessionService.registerRuntime({
+    kind: 'structured', isLive: () => true, supportsInterrupt: () => true, stop: async () => ok(undefined)
+  })
+  for (const agentKind of ['codex', 'acp']) sessionService.createAgentSessionRecord({
+    sessionId: agentKind, agentMode: 'structured', workspaceId: 'ws', agentKind, cwd: dir,
+    status: 'idle', botId: 'bot'
+  })
+  const sendTurn = vi.fn<IAgentSupervisor['sendTurn']>().mockResolvedValue(ok(undefined))
+  const agentSupervisor = { sendTurn, lastAgentSeq: () => 0 } as unknown as IAgentSupervisor
+  const tasks = createTaskService(':memory:', {
+    start: vi.fn(), send: vi.fn(), project: vi.fn(), release: vi.fn(), inspect: vi.fn()
+  })
+  const dispatcher = createRpcDispatcher({
+    attachments, tasks, eventBus, ptyRuntime, sessionService, agentSupervisor,
+    workspaceService: {} as IWorkspaceService, getMetadata: () => { throw new Error() }, onShutdown: () => {}
+  })
+  const client = createConnection('chat')
+  dispatcher.handler.onConnect(client)
+  onTestFinished(() => {
+    dispatcher.dispose()
+    tasks.close()
+    sessionService.dispose()
+    storage.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const send = (params: Record<string, unknown>) => dispatcher.handler.onRpcRequest(client, {
+    id: 'send', method: RPC_METHOD.AGENT_SEND_TURN, params: { sessionId: 'codex', content: '', ...params }
+  })
+  const image = attachments.save('acp', 'x.jpg', '', Buffer.from('ffd8ff', 'hex'))!
+  const file = attachments.save('codex', 'a.txt', '', Buffer.from('ok'))!
+  const refs = [{ id: file.id }]
+  for (const params of [{}, { attachments: [] }, { attachments: null }, { attachments: [file] },
+    { attachments: Array(9).fill(refs[0]) }, { attachments: refs, interrupt: true },
+    { attachments: [{ id: image.id }] }, { attachments: [{ id: 'missing' }] }])
+    expect((await send(params)).error?.code).toBe('INVALID_ARGUMENT')
+  const acp = { sessionId: 'acp', attachments: [{ id: image.id }] }
+  expect((await send(acp)).error?.message).toContain('images')
+  expect(sendTurn).not.toHaveBeenCalled()
+  sessionService.updateAgentState('acp', { attachmentCapabilities: { images: true, files: false } })
+  sendTurn.mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'offline')))
+  expect((await send(acp)).error?.code).toBe('UNAVAILABLE')
+  expect((await send({ attachments: refs })).error).toBeUndefined()
+  expect(sendTurn).toHaveBeenCalledWith('codex', '', expect.objectContaining({
+    attachments: [{ ...file, path: join(dir, 'chat-attachments', 'codex', file.id) }]
+  }))
+  const task = tasks.command({ action: 'track', session: 'codex', fields: { title: 'test', bot: 'bot' } })
+  tasks.command({ action: 'update', event: 'question', session: 'codex', id: task.id, author: 'bot', note: 'Go?' })
+  expect((await send({ attachments: refs, content: ' ' })).error?.message).toContain('decision')
+  expect((await send({ attachments: refs, content: 'reply' })).error).toBeUndefined()
+  expect(sendTurn).toHaveBeenLastCalledWith('codex', 'reply', expect.objectContaining({ decision: expect.anything() }))
+  attachments.cleanup(Date.now() + 86400001)
+  expect(attachments.read('acp', image.id)).toBeUndefined()
+  expect(attachments.read('codex', file.id)).toBeDefined()
+  sessionService.updateAgentState('codex', { status: 'running' })
+  expect((await send({ interrupt: true })).error).toBeUndefined()
+  expect(sendTurn).toHaveBeenLastCalledWith('codex', '', { interrupt: true })
 })

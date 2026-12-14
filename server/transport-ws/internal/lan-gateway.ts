@@ -1,3 +1,4 @@
+import { serveChatAttachment } from './chat-attachments.js'
 import { createServer } from 'node:https'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIPv4 } from 'node:net'
@@ -8,6 +9,7 @@ import { bindWsConnection, type WsTransportHandler } from './ws-transport.js'
 import { loadLanApp, sendWorkspaceImage } from './lan-files.js'
 
 export interface LanGatewayOptions {
+  readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly host: string
   readonly port: number
   readonly cert: string
@@ -153,7 +155,14 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
     if (!allow('http:' + ip, 720)) return reject(res, 429)
     if (url === '/api/access') {
       if (req.method !== 'POST') return reject(res, 405)
-      return access(req, res, ip, devices, allow)
+      const deadline = setTimeout(() => req.destroy(), 10_000)
+      try { return await access(req, res, ip, devices, allow) }
+      finally { clearTimeout(deadline) }
+    }
+    if (url.startsWith('/api/sessions/')) {
+      const secret = cookie(req, DEVICE)
+      const id = authorize(secret)
+      return serveChatAttachment(req, res, options.attachments, () => !!id && authorize(secret) === id)
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return reject(res, 405)
     if (url.startsWith('/api/local-image?')) {
@@ -168,7 +177,7 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
 
   const server = createServer({
     cert, key, minVersion: 'TLSv1.2', handshakeTimeout: 8000, headersTimeout: 8000,
-    requestTimeout: 10_000, keepAliveTimeout: 5000, maxHeaderSize: 16_384
+    requestTimeout: 300_000, keepAliveTimeout: 5000, maxHeaderSize: 16_384
   }, (req, res) => {
     void respond(req, res).catch(() => res.headersSent ? res.destroy() : reject(res, 503))
   })
@@ -201,7 +210,7 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
       connections.set(ws, device)
       ws.once('close', () => connections.delete(ws))
       bindWsConnection(ws, {
-        token: 'paired-browser', handler, getServerInfo: () => ({ bootId, deviceId: id })
+        token: 'paired-browser', handler, getServerInfo: () => ({ bootId, deviceId: id, chatAttachments: !!options.attachments })
       }, device)
     })
   })

@@ -1,3 +1,4 @@
+import type { ResolvedChatAttachment, ChatAttachmentMeta } from '@harbor/contracts'
 import path from 'node:path'
 import type {
   AgentCatalogEntry,
@@ -35,6 +36,7 @@ export type { AgentTurnSummary } from './history.js'
 export const DEFAULT_IDLE_HIBERNATE_MS = 30 * 60 * 1000
 
 export interface AgentSupervisorOptions {
+  readonly attachmentDir?: (sessionId: SessionId) => string
   readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly diagnostics?: RuntimeDiagnostics
   readonly storage: ISessionStorage
@@ -98,6 +100,7 @@ export interface IAgentSupervisor {
     sessionId: SessionId,
     content: string,
     options?: {
+      readonly attachments?: readonly ResolvedChatAttachment[]
       readonly beforeSend?: () => boolean
       readonly workerNotice?: WorkerNotice
       readonly interrupt?: boolean
@@ -145,6 +148,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface ActiveStructuredHandle {
+  attachments?: readonly ChatAttachmentMeta[]
   readonly liveSession: IStructuredAgentSession
   readonly unsubscribe: () => void
   readonly approvals: Map<RequestId, PendingApprovalEntry>
@@ -184,7 +188,7 @@ export function deriveSessionPatch(
 ): UpdateAgentStateInput | null {
   switch (event.type) {
     case 'agent.detected':
-      return { agentMode: event.mode, agentKind: event.agentKind }
+      return { agentMode: event.mode, agentKind: event.agentKind, attachmentCapabilities: event.attachmentCapabilities }
     case 'agent.session_bound':
       return {
         externalSessionId: event.externalSessionId,

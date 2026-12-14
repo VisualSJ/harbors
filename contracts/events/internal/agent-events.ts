@@ -1,3 +1,4 @@
+import type { SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../primitives/index.js'
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
 
 export interface WorkerNotice {
@@ -35,6 +36,7 @@ export interface AgentConfigOption {
 export type AgentEvent =
   | {
       readonly type: 'agent.detected'
+      readonly attachmentCapabilities?: SessionAttachmentCapabilities
       readonly agentKind: AgentKind
       readonly mode: 'structured' | 'pty'
       readonly confidence: number
@@ -53,6 +55,7 @@ export type AgentEvent =
     }
   | {
       readonly type: 'turn.started'
+      readonly attachments?: readonly ChatAttachmentMeta[]
       readonly turnId: TurnId
       readonly userPrompt?: string
       readonly workerNotice?: WorkerNotice

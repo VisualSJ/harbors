@@ -1,4 +1,4 @@
-import { resolveDefaults, createHarborError, RPC_METHOD, type AgentKind } from '@harbor/contracts'
+import { CHAT_ATTACHMENT_LIMITS, resolveDefaults, createHarborError, RPC_METHOD, type AgentKind } from '@harbor/contracts'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -155,7 +155,16 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       if (worker?.createdBySessionId && ctx.deps.tasks?.reviewing(worker.createdBySessionId)) return reviewLocked(id)
       const interrupt = asOptionalBoolean(params.interrupt)
+      const refs = params.attachments === undefined ? [] : params.attachments
+      const invalid = (message: string) => rpcErr(id, createHarborError('INVALID_ARGUMENT', message))
+      if (!Array.isArray(refs) || refs.length > CHAT_ATTACHMENT_LIMITS.count ||
+          refs.some(ref => !ref || typeof ref.id !== 'string' || Object.keys(ref).length !== 1))
+        return invalid('Expected at most eight attachment IDs')
+      if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
       const stopping = interrupt && !content.trim()
+      if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
+      if (worker?.botId && !content.trim() && refs.length && ctx.deps.tasks?.needsDecision(sessionId))
+        return invalid('A decision reply requires text')
       if (!stopping && source && ctx.deps.tasks?.needsDecision(source)) return decisionLocked(id)
       const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
       if (rejected) return rejected
@@ -165,11 +174,23 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
       const decision = chat && content.trim() && worker.botId
         ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content) : undefined
-      const res = await agentSupervisor.sendTurn(
-        sessionId,
-        !stopping && worker?.createdByBotId ? workerPolicy + content : content,
-        decision ? { interrupt, decision } : interrupt !== undefined ? { interrupt } : undefined
-      )
+      const batch = refs.length ? ctx.deps.attachments?.acquire(sessionId, refs.map(ref => ref.id)) : undefined
+      if (refs.length && !batch) return invalid('Invalid or unavailable attachments, or total exceeds 20 MiB')
+      let res
+      try {
+        for (const attachment of batch?.attachments ?? []) {
+          const capability = attachment.kind === 'image' ? 'images' : 'files'
+          if (!worker?.attachmentCapabilities?.[capability]) return invalid('Session does not support ' + capability)
+        }
+        res = await agentSupervisor.sendTurn(
+          sessionId,
+          !stopping && worker?.createdByBotId ? workerPolicy + content : content,
+          batch ? { interrupt, decision, attachments: batch.attachments }
+            : decision ? { interrupt, decision } : interrupt !== undefined ? { interrupt } : undefined
+        )
+      } finally {
+        batch?.finish(res?.ok === true)
+      }
       if (res.ok && source && !stopping)
         ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
       if (res.ok && waiting) {

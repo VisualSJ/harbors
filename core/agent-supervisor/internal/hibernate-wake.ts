@@ -15,6 +15,7 @@ import type { RuntimeRegistry } from './runtime-registry.js'
 import { buildSessionEnv, type ActiveStructuredHandle } from './types.js'
 
 export interface HibernateWakeDeps {
+  readonly attachmentDir?: (sessionId: SessionId) => string
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
   readonly processHost?: IProcessHostClient
@@ -137,6 +138,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       }
 
       const spawned = await adapter.spawnStructured({
+        attachmentDir: deps.attachmentDir?.(sessionId),
         sessionId,
         workspaceId: session.workspaceId,
         cwd: session.cwd,

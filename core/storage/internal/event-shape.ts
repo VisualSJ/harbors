@@ -1,3 +1,4 @@
+import { CHAT_ATTACHMENT_LIMITS as limits, CHAT_IMAGE_TYPES, CHAT_TEXT_TYPES } from '@harbor/contracts'
 import type { AgentEvent } from '@harbor/contracts'
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -9,12 +10,29 @@ const optionalText = (value: unknown) => value === undefined || text(value)
 const id = (value: unknown) => typeof value === 'string' && !!value.trim()
 const oneOf = (value: unknown, ...allowed: string[]) => typeof value === 'string' && allowed.includes(value)
 
+function validAttachments(value: unknown) {
+  if (value === undefined) return true
+  let total = 0
+  return Array.isArray(value) && value.length <= limits.count && value.every(item => {
+    if (!object(item) || Object.keys(item).length !== 5 || typeof item.id !== 'string' ||
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() ||
+        Buffer.byteLength(item.name) > 255 || /[\x00-\x1f\x7f/\\]/.test(item.name) ||
+        !id(item.mimeType) || typeof item.size !== 'number' || !Number.isSafeInteger(item.size) ||
+        item.size <= 0 || (total += item.size) > limits.total) return false
+    return item.kind === 'image' ? item.size <= limits.image && oneOf(item.mimeType, ...CHAT_IMAGE_TYPES)
+      : item.kind === 'file' && item.size <= limits.file && oneOf(item.mimeType, 'application/pdf', ...CHAT_TEXT_TYPES)
+  })
+}
+
 // Older SQLite databases contain arbitrary JSON. Validate discriminants and the
 // fields consumed by reducers before letting a row reach the supervisor or UI.
 export function isAgentEvent(event: unknown): event is AgentEvent {
   if (!object(event)) return false
   switch (event.type) {
     case 'agent.detected':
+      if (event.attachmentCapabilities !== undefined &&
+          (!object(event.attachmentCapabilities) || typeof event.attachmentCapabilities.images !== 'boolean' ||
+           typeof event.attachmentCapabilities.files !== 'boolean')) return false
       return id(event.agentKind) && oneOf(event.mode, 'structured', 'pty') &&
         Number.isFinite(event.confidence) && oneOf(event.detectedBy, 'adapter', 'process', 'hook')
     case 'agent.exited':
@@ -27,7 +45,7 @@ export function isAgentEvent(event: unknown): event is AgentEvent {
         optionalText(event.reason)
     case 'turn.started': {
       const notice = event.workerNotice
-      return id(event.turnId) && optionalText(event.userPrompt) &&
+      return id(event.turnId) && optionalText(event.userPrompt) && validAttachments(event.attachments) &&
         (notice === undefined || (object(notice) && id(notice.worker) && text(notice.title) &&
           Number.isSafeInteger(notice.seq) && oneOf(notice.outcome, 'completed', 'failed', 'waiting_input')))
     }

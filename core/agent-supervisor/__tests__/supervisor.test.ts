@@ -795,3 +795,23 @@ describe('committed history and runtime authority', () => {
     }
   })
 })
+
+it('updates negotiated capabilities and records decision turns with public metadata only', async () => {
+  const { start, callbacks, supervisor, sessionService, storage } = createRuntimeFixture()
+  try {
+    const id = await start()
+    const emit = callbacks[0]!
+    const attachmentCapabilities = { images: true, files: false }
+    emit({ type: 'agent.detected', agentKind: 'acp', mode: 'structured', confidence: 1,
+      detectedBy: 'adapter', attachmentCapabilities })
+    expect(sessionService.getSession(id)?.attachmentCapabilities).toEqual(attachmentCapabilities)
+    const meta = { id: 'a', kind: 'image', mimeType: 'image/png', size: 80, name: 'a.png' } as const
+    const attachments = [{ ...meta, path: '/private/path' }]
+    const decision = { message: 'msg', scope: ['d'], suffix: ' hidden' }
+    expect((await supervisor.sendTurn(id, 'reply', { attachments, decision })).ok).toBe(true)
+    emit({ type: 'turn.started', turnId: 't', userPrompt: 'reply hidden' })
+    const saved = storage.listAgentEvents(id).at(-1)!.event
+    expect(saved).toMatchObject({ attachments: [meta], userPrompt: 'reply', decisionMessage: 'msg' })
+    expect(JSON.stringify(saved)).not.toContain('/private')
+  } finally { await supervisor.dispose(); sessionService.dispose() }
+})

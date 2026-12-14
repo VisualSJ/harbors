@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  defaultAttachmentCapabilities,
   createTrace,
   ok,
   type AgentEvent,
@@ -64,6 +65,16 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     if (!currentSession || currentSession.management === 'archived') return ok(null)
 
     let event: AgentEvent = rawEvent
+    if (event.type === 'agent.detected') {
+      const attachmentCapabilities = event.mode === 'pty' ? defaultAttachmentCapabilities()
+        : event.attachmentCapabilities ?? (currentSession.agentKind === event.agentKind
+          ? currentSession.attachmentCapabilities : undefined) ?? defaultAttachmentCapabilities(event.agentKind)
+      event = { ...event, attachmentCapabilities }
+    }
+    if (event.type === 'turn.started' && event.attachments) {
+      event = { ...event, attachments: event.attachments.map(({ id, name, mimeType, size, kind }) =>
+        ({ id, name, mimeType, size, kind })) }
+    }
     const previous = lastBySession.get(sessionId)
     // Older adapters mirror a failed Turn into an adjacent status error. The process is still usable.
     if (
@@ -213,9 +224,13 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       if (isDisposed() || handle.stopping || registry.activeStructured.get(sessionId) !== handle) {
         return
       }
+      if (event.type === 'turn.started' && handle.attachments) {
+        event = { ...event, attachments: handle.attachments }
+        handle.attachments = undefined
+      }
       const notification = handle.notification
       if (notification && event.type === 'turn.started' && event.userPrompt === notification.content) {
-        event = {type: 'turn.started', turnId: event.turnId, workerNotice: notification.notice}
+        event = { ...event, userPrompt: undefined, workerNotice: notification.notice }
         handle.notification = undefined
       }
       // The injected decision instructions belong to the adapter only.

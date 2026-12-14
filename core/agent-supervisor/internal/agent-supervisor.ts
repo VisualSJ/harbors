@@ -72,6 +72,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   })
 
   const lifecycle = createHibernateWakeController({
+    attachmentDir: options.attachmentDir,
     sessionService,
     agentRegistry,
     processHost,
@@ -86,6 +87,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   })
 
   const externalSessions = createExternalSessionManager({
+    attachmentDir: options.attachmentDir,
     sessionService,
     agentRegistry,
     processHost,
@@ -189,6 +191,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         }
 
         const spawned = await adapter.spawnStructured({
+          attachmentDir: options.attachmentDir?.(sessionId),
           sessionId,
           workspaceId: input.workspaceId,
           cwd: input.cwd,
@@ -305,14 +308,23 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           if (notice) handle.value.notification = {content, notice}
           const decision = turnOptions?.decision
           if (decision) handle.value.decision = decision
-          const sent = await handle.value.liveSession.sendTurn(
-            content + (decision?.suffix ?? ''),
-            turnOptions && { interrupt: turnOptions.interrupt }
-          )
-          if (!sent.ok && handle.value.notification?.notice === notice) handle.value.notification = undefined
-          if (!sent.ok && handle.value.decision === decision) handle.value.decision = undefined
-          if (!sent.ok && handle.value.nextTurn === trace) handle.value.nextTurn = undefined
-          return sent
+          const attachments = turnOptions?.attachments
+          if (attachments?.length) handle.value.attachments = attachments
+          let sent: Result<void> | undefined
+          try {
+            sent = await handle.value.liveSession.sendTurn(
+              content + (decision?.suffix ?? ''),
+              turnOptions && { interrupt: turnOptions.interrupt, attachments }
+            )
+            return sent
+          } finally {
+            if (!sent?.ok) {
+              if (handle.value.attachments === attachments) handle.value.attachments = undefined
+              if (handle.value.notification?.notice === notice) handle.value.notification = undefined
+              if (handle.value.decision === decision) handle.value.decision = undefined
+              if (handle.value.nextTurn === trace) handle.value.nextTurn = undefined
+            }
+          }
         }
         const sent = await (diagnostics?.atAdapter({ name: 'agent.sendTurn', sessionId }, send) ??
           send())

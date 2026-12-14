@@ -1,3 +1,4 @@
+import type { SessionAttachmentCapabilities } from '../../primitives/index.js'
 import type { TraceContext } from '../../primitives/index.js'
 import type { AgentKind, AgentMode, BotId, SessionId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentEventEnvelope, AgentStatus } from './agent-events.js'
@@ -63,6 +64,7 @@ export type SessionAction =
   | 'interrupt' | 'send' | 'approve' | 'configure' | 'attach'
 
 export interface SessionRecord {
+  readonly attachmentCapabilities?: SessionAttachmentCapabilities
   // Optional for v1 peers and legacy records. New service responses include all six.
   readonly sessionKind?: SessionKind
   readonly runtimeKind?: RuntimeKind

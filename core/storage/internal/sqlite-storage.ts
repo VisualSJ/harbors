@@ -1,3 +1,4 @@
+import { createChatAttachments, type ChatAttachmentStore } from './chat-attachments.js'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -41,6 +42,7 @@ function migrateSessions(db: DatabaseSync): void {
     if (backfill) db.exec(`UPDATE sessions SET ${name} = ${backfill}`)
   }
 
+  add('attachment_flags', 'INTEGER')
   add('external_session_id', 'TEXT')
   add('resumable', 'INTEGER NOT NULL DEFAULT 0')
   add('bot_id', 'TEXT')
@@ -86,6 +88,9 @@ function toSessionRecord(row: SqlRow): SessionRecord {
     management: row.management as SessionRecord['management'],
     runtimeState: row.runtime_state as SessionRecord['runtimeState'],
     agentMode: String(row.agent_mode) as AgentMode,
+    ...(row.attachment_flags == null ? {} : { attachmentCapabilities: {
+      images: !!(Number(row.attachment_flags) & 1), files: !!(Number(row.attachment_flags) & 2)
+    } }),
     agentKind: row.agent_kind === null || row.agent_kind === undefined ? null : (String(row.agent_kind) as AgentKind),
     status: String(row.status) as AgentStatus,
     externalSessionId:
@@ -119,7 +124,7 @@ function toBotRecord(row: SqlRow): BotRecord {
   }
 }
 
-export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore } {
+export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore; attachments: ChatAttachmentStore } {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true })
   }
@@ -214,6 +219,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     throw error
   }
 
+  const attachments = createChatAttachments(db, dbPath === ':memory:' ? undefined : dirname(dbPath))
   const upsertWorkspaceStmt = db.prepare(`
     INSERT INTO workspaces (
       workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
@@ -247,16 +253,17 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   // purpose or runtime binding. A legacy writer must not implicitly restore an archive.
   const upsertSessionStmt = db.prepare(`
     INSERT INTO sessions (
-      session_id, workspace_id, cwd, title, agent_mode, agent_kind, status,
+      session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
       session_kind, runtime_kind, management, runtime_state,
       external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(session_id) DO UPDATE SET
       workspace_id = excluded.workspace_id,
       cwd = excluded.cwd,
       title = excluded.title,
       agent_mode = excluded.agent_mode,
       agent_kind = excluded.agent_kind,
+      attachment_flags = excluded.attachment_flags,
       status = excluded.status,
       management = COALESCE(?, sessions.management),
       runtime_state = excluded.runtime_state,
@@ -271,7 +278,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   `)
 
   const getSessionStmt = db.prepare(`
-    SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, status,
+    SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
            external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
@@ -279,7 +286,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   `)
 
   const listSessionsStmt = db.prepare(`
-    SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, status,
+    SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
            external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
@@ -351,6 +358,8 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       session.title,
       session.agentMode,
       session.agentKind,
+      session.attachmentCapabilities
+        ? Number(session.attachmentCapabilities.images) + 2 * Number(session.attachmentCapabilities.files) : null,
       session.status,
       session.sessionKind ?? (structured ? 'agent' : 'terminal'),
       session.runtimeKind ?? (structured ? 'structured' : 'pty'),
@@ -392,6 +401,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
 
   return {
     defaults,
+    attachments,
     upsertWorkspace(workspace: WorkspaceInfo): void {
       upsertWorkspaceStmt.run(
         workspace.workspaceId,
@@ -439,10 +449,12 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         const row = getSessionStmt.get(sessionId)
         if (!row) return
         if (row.management !== 'archived') throw new Error('Cannot delete an active session')
+        db.prepare('DELETE FROM chat_attachments WHERE session_id=?').run(sessionId)
         index.remove(sessionId)
         deleteSessionEventsStmt.run(sessionId)
         deleteSessionStmt.run(sessionId)
       })
+      attachments.removeDirectory(sessionId)
     },
 
     appendAgentEvent(envelope) {

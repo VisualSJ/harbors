@@ -1,3 +1,4 @@
+import { serveChatAttachment } from './chat-attachments.js'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -34,6 +35,7 @@ export type WsTransportConnection = TransportConnection
 export type WsTransportHandler = TransportHandler
 
 export interface WsTransportOptions {
+  readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly host?: string
   readonly port?: number
   readonly allowedOrigins?: readonly string[]
@@ -111,13 +113,13 @@ function normalizeLocalImagePath(rawPath: string): string | null {
   return path.normalize(resolved)
 }
 
-function buildCorsHeaders(req: IncomingMessage): Record<string, string> {
+function buildCorsHeaders(req: IncomingMessage, attachments = false): Record<string, string> {
   const origin = req.headers.origin
   if (origin === undefined) return {}
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Headers': 'Authorization',
-    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': attachments ? 'Authorization, Content-Type, X-Attachment-Name' : 'Authorization',
+    'Access-Control-Allow-Methods': attachments ? 'GET, POST, OPTIONS' : 'GET, HEAD, OPTIONS',
     Vary: 'Origin'
   }
 }
@@ -345,6 +347,15 @@ export async function startWsTransport(
 
   const httpServer = createServer((req, res) => {
     if (!isAllowedRequest(req, requireLoopbackHost, allowedOrigins)) return void res.writeHead(403).end()
+    if (req.url?.startsWith('/api/sessions/')) {
+      for (const [key, value] of Object.entries(buildCorsHeaders(req, true))) res.setHeader(key, value)
+      if (req.method === 'OPTIONS') return void res.writeHead(204).end()
+      const auth = req.headers.authorization
+      void serveChatAttachment(req, res, options.attachments,
+        () => !!auth?.startsWith('Bearer ') && verifyBearerToken(auth.slice(7).trim(), options.token))
+        .catch(() => res.headersSent ? res.destroy() : res.writeHead(500).end())
+      return
+    }
     void handleLocalMediaHttpRequest(req, res, options.token)
   })
   const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {

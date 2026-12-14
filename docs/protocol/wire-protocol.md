@@ -94,7 +94,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 ### 3.4 Agent 原生会话、配置与唤醒导入
 - `agent.catalog`：列出已注册内置/插件 Agent 适配器及本机 CLI 安装探测结果。
 - `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, commandOverride?, argsOverride? }`
-- `agent.sendTurn`：`{ sessionId, content, interrupt? }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送）。
+- `agent.sendTurn`：`{ sessionId, content, interrupt?, attachments?: readonly { id: string }[] }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送）。
 - `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`
 - `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式、安全审核策略。
 - `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
@@ -246,3 +246,16 @@ worker_notifications 表按 Worker 保存当前派发的游标、来源、关联
 - `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 2，其他插件为 1） 及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
 - `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。
 - `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`，签名包与当前、上一组版本指针位于 `config/plugins-v1/`。详见[插件发布指南](../guides/plugin-releases.md)。
+
+## 聊天附件
+
+客户端先检查握手结果 `chatAttachments === true`，再按 `session.get`、`session.list` 或会话更新中的
+`attachmentCapabilities.images` 和 `.files` 分别启用选择器。缺字段时关闭对应入口。
+结构化 Codex、Claude、Antigravity 默认支持两类附件。通用 ACP 通过 `agent.detected.attachmentCapabilities` 声明支持项。PTY 均关闭。
+
+- 本机 HTTP 使用 `Authorization: Bearer <token>`。LAN HTTPS 使用已配对设备 Cookie，POST 须带匹配的 Origin，GET 沿用同源规则。
+- `POST /api/sessions/:sessionId/attachments` 每次传一个二进制请求体，文件名用 `encodeURIComponent(name)` 放入 `X-Attachment-Name`。仅接受活跃管理状态的会话。成功返回 201 和 `ChatAttachmentMeta`，字段为 `id, name, mimeType, size, kind`，大小单位为字节。超限返回 413。
+- `GET /api/sessions/:sessionId/attachments/:id` 返回原始字节。PNG、JPEG、WebP 按文件头确定类型，每张最多 4 MiB。普通文件限白名单内 UTF-8 文本或 PDF，每个最多 10 MiB，一律下载。具体白名单和上限见 contracts 的 `CHAT_IMAGE_TYPES`、`CHAT_FILE_EXTENSIONS`、`CHAT_ATTACHMENT_LIMITS`。
+- 调用 `agent.sendTurn` 时只传当前会话的附件 ID，最多 8 个且合计不超过 20 MiB。仅附件消息传 `content: ""`。待决回复须含非空白文字。中断不能带附件，空文本加 `interrupt: true` 表示停止当前轮。
+- 适配器在 `sendTurn(content, options)` 中收到 `options.attachments`，包含仅供本机使用的 `path`。启动参数 `attachmentDir` 仅指向当前会话子目录，可用于限制只读授权。内嵌文本阈值为 256 KiB。`turn.started.attachments` 只含公开元数据，历史不存路径或文件内容。
+- 发送成功后标记引用。失败可以重试。启动时和每小时清理上传超过 24 小时且未引用的文件。休眠与归档保留已引用附件，永久删除会话时一并清除。

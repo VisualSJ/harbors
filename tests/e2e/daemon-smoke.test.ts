@@ -173,6 +173,9 @@ describe('harbor end-to-end smoke test (daemon + Unix Socket CLI + WebSocket Fro
         capabilities: ['binary-frames', 'agent-events-v1']
       })
       expect(helloRes.error).toBeUndefined()
+      expect(helloRes.result).toMatchObject({ chatAttachments: true })
+      const terminal = await wsRpc('ws-terminal', RPC_METHOD.SESSION_GET, { sessionId })
+      expect(terminal.result).toMatchObject({ attachmentCapabilities: { images: false, files: false } })
 
       const subRes = await wsRpc('ws-sub', RPC_METHOD.AGENT_SUBSCRIBE, { sessionId: 'all' })
       expect(subRes.error).toBeUndefined()

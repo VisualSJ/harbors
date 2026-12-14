@@ -58,6 +58,7 @@ export interface CreateSessionRecordInput {
 }
 
 export interface UpdateAgentStateInput {
+  readonly attachmentCapabilities?: SessionRecord['attachmentCapabilities']
   readonly agentMode?: AgentMode
   readonly agentKind?: AgentKind | null
   readonly status?: AgentStatus
@@ -129,6 +130,7 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
       ...existing,
       runtimeState: stateFor(patch.status ?? existing.status),
       agentMode: patch.agentMode !== undefined ? patch.agentMode : existing.agentMode,
+      attachmentCapabilities: patch.attachmentCapabilities ?? existing.attachmentCapabilities,
       agentKind: patch.agentKind !== undefined ? patch.agentKind : existing.agentKind,
       status: patch.status !== undefined ? patch.status : existing.status,
       title: patch.title !== undefined ? patch.title : existing.title,

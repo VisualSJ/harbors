@@ -47,6 +47,7 @@ export type AgentStatus =
 export type AgentEvent =
   | {
       type: 'agent.detected'
+      attachmentCapabilities?: { images: boolean; files: boolean }
       agentKind: string          // 如 'antigravity' | 'codex' | 'claude' | 'acp' | 'generic'
       mode: 'structured' | 'pty'
       confidence: number         // 0.0 ~ 1.0
@@ -71,6 +72,7 @@ export type AgentEvent =
     }
   | {
       type: 'turn.started'
+      attachments?: readonly ChatAttachmentMeta[]
       turnId: string
       userPrompt?: string
     }

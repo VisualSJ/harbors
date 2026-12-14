@@ -1,4 +1,4 @@
-import { createHarborError, err, ok } from '@harbor/contracts'
+import { createHarborError, defaultAttachmentCapabilities, err, ok } from '@harbor/contracts'
 import type {
   AgentKind, AgentStatus, BotId, IEventBus, ISessionStorage, Result, RuntimeKind,
   RuntimeState, SessionAction, SessionId, SessionKind, SessionRecord
@@ -122,7 +122,9 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
         capabilities.push('archive')
       }
     }
-    return { ...s, sessionKind, runtimeKind, runtimeState, management, activity, capabilities }
+    const attachmentCapabilities = runtimeKind === 'pty' ? defaultAttachmentCapabilities()
+      : s.attachmentCapabilities ?? defaultAttachmentCapabilities(s.agentKind)
+    return { ...s, attachmentCapabilities, sessionKind, runtimeKind, runtimeState, management, activity, capabilities }
   }
 
   function save(s: SessionRecord, type: 'session.created' | 'session.updated' | 'session.archived' | 'session.restored') {

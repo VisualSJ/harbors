@@ -15,3 +15,4 @@ export {
   type HarborErrorCode,
   type HarborError
 } from './internal/types.js'
+export * from './internal/chat-attachments.js'

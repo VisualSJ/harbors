@@ -278,6 +278,7 @@ export async function startHarborDaemon(
     sessionService
   })
   const agentSupervisor = createAgentSupervisor({
+    attachmentDir: storage.attachments.directory,
     defaults: storage.defaults,
     diagnostics,
     storage,
@@ -470,6 +471,12 @@ export async function startHarborDaemon(
     }
   })
   let taskVersions = ''
+  function cleanupAttachments() {
+    try { storage.attachments.cleanup() } catch (error) { console.error('Chat attachment cleanup failed', error) }
+  }
+  cleanupAttachments()
+  const attachmentTimer = setInterval(cleanupAttachments, 3600000)
+  attachmentTimer.unref()
   const taskTimer = setInterval(() => {
     try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
     if (nodes.connected()) {
@@ -480,6 +487,7 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    attachments: storage.attachments,
     plugins: releases.request,
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
@@ -518,6 +526,7 @@ export async function startHarborDaemon(
   })
 
   lan = createLanService({
+    attachments: storage.attachments,
     dataDir: paths.dataDir, bootId, handler: dispatcher.handler,
     workspaceRoots: () => workspaceService.list().map(ws => ws.path),
     changed: () => eventBus.publish({ kind: 'lan', payload: { type: 'lan.changed' } }),
@@ -551,6 +560,7 @@ export async function startHarborDaemon(
       ])
 
       clearInterval(taskTimer)
+      clearInterval(attachmentTimer)
       tasks.close()
       dispatcher.dispose()
       botSync.dispose()
@@ -572,6 +582,7 @@ export async function startHarborDaemon(
   }
 
   const getServerInfo = (): Readonly<Record<string, unknown>> => ({
+    chatAttachments: true,
     canManageLan: true,
     pid: metadata.pid,
     bootId: metadata.bootId,
@@ -586,6 +597,7 @@ export async function startHarborDaemon(
     const allowedOrigins = resolveAllowedOrigins(options.wsAllowedOrigins)
 
     const wsRes = await startWsTransport({
+      attachments: storage.attachments,
       host: wsHost,
       port: wsPort,
       allowedOrigins,

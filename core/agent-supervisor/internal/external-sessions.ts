@@ -16,6 +16,7 @@ import type { RuntimeRegistry } from './runtime-registry.js'
 import type { ImportExternalSessionInput, ListExternalSessionsInput } from './types.js'
 
 export interface ExternalSessionsDeps {
+  readonly attachmentDir?: (sessionId: SessionId) => string
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
   readonly processHost?: IProcessHostClient
@@ -109,6 +110,7 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
     pendingCreations.add(sessionId)
     try {
       const spawned = await adapter.spawnStructured({
+        attachmentDir: deps.attachmentDir?.(sessionId),
         sessionId,
         workspaceId: input.workspaceId,
         cwd: input.cwd,
