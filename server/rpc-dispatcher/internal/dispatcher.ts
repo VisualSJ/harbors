@@ -134,7 +134,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
-      if (params.compact === true && params.selected !== t.id) return { ...t, description:'', acceptance:'', history:[], runs:[], delivery:undefined }
+      if (params.compact === true && params.selected !== t.id) {
+        const summary = t.attention === 'failed' ? t.runs.at(-1)?.error
+          : t.attention === 'review' ? t.delivery?.summary : undefined
+        return { ...t, description: '', acceptance: '', history: [], runs: [], delivery: undefined,
+          attentionSummary: summary?.slice(0, 320) }
+      }
       if (!t.delivery?.change) return t
       const { change: _, ...delivery } = t.delivery
       return { ...t, delivery }

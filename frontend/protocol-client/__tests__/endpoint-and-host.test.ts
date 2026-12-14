@@ -53,7 +53,7 @@ describe('protocol-client endpoint validation and host bridge', () => {
     expect(isAllowedEndpoint('ws://[::1]:4310/ws')).toBe(true)
     expect(isAllowedEndpoint('wss://localhost:4310/ws')).toBe(true)
 
-    // Private RFC1918 & Tailscale CGNAT (100.64.0.0/10)
+    // Private RFC1918 & RFC6598 shared addresses (100.64.0.0/10)
     expect(isAllowedEndpoint('ws://10.0.0.8:4310/ws')).toBe(true)
     expect(isAllowedEndpoint('ws://172.16.0.1:4310/ws')).toBe(true)
     expect(isAllowedEndpoint('ws://172.31.255.1:4310/ws')).toBe(true)

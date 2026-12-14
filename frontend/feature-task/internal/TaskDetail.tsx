@@ -344,9 +344,9 @@ export function TaskDetail({
                         variant="primary"
                         size="sm"
                         disabled={busy}
-                        onClick={() => onCommand('start')}
+                        onClick={() => onCommand(lastRun?.kind === 'plan' ? 'plan' : 'start')}
                       >
-                        {l('重试', 'Retry')}
+                        {lastRun?.kind === 'plan' ? l('重试拆分', 'Retry planning') : l('重试', 'Retry')}
                       </Button>
                     )}
                     {chatSession && (

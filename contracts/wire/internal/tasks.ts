@@ -192,6 +192,8 @@ export interface TaskRun {
   error?: string
 }
 export interface TaskRecord extends TaskFields {
+  /** Only for compact list rows. Never persisted by the task service. */
+  attentionSummary?: string
   id: number
   version: number
   status: TaskStatus

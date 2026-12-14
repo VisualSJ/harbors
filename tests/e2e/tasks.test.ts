@@ -233,6 +233,9 @@ it('keeps versioned attachments outside SQLite across restart and feedback', asy
       expect((await get(next.deliveryVersion)).ok).toBe(false)
       const compact = await conn.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
       expect(compact.ok && compact.value[0]?.delivery).toBeUndefined()
+      expect(compact.ok && compact.value[0]).toMatchObject({
+        attentionSummary: 'redesign', history: [], runs: []
+      })
     } finally {
       await conn.value.close()
     }

@@ -96,7 +96,7 @@ export default function NodePanel() {
       </div>
       {error && <p role="alert">{error}</p>}
       {!enabled ? (
-        <p>开启后将在独立端口监听连接。请只在可信局域网或 Tailscale 内使用。</p>
+        <p>开启后将在独立端口监听连接。请只在可信网络内使用。</p>
       ) : (
         <>
           <details open={!peers.length}>
@@ -109,7 +109,7 @@ export default function NodePanel() {
               <input
                 list="node-hosts"
                 aria-label="本机地址"
-                placeholder="局域网 IP、Tailscale IP 或主机名"
+                placeholder="本机 IP 或主机名"
                 value={host ?? hosts[0] ?? ''}
                 onChange={(e) => setHost(e.target.value)}
               />

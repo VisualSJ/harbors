@@ -3,7 +3,7 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { PluginManifest, pluginIds } from '../contracts/dist/index.js'
+import { PluginManifest, pluginIds, pluginProtocol } from '../contracts/dist/index.js'
 
 const { positionals: [action, target, version, side = 'both'], values } = parseArgs({
   allowPositionals: true, options: { key: { type: 'string' }, home: { type: 'string' }, out: { type: 'string' } }
@@ -55,7 +55,7 @@ async function main() {
       throw Error('build <id> <x.y.z> [frontend|backend|both] --key <private-key> [--out <file>]')
     }
     const manifest = PluginManifest.parse({
-      id: target, version, sdk: 1, protocol: 1,
+      id: target, version, sdk: 1, protocol: pluginProtocol(target),
       frontend: side !== 'backend' && front[target] ? await bundle(front[target], true) : undefined,
       backend: side !== 'frontend' && back[target] ? await bundle(back[target], false) : undefined
     })

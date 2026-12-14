@@ -91,11 +91,12 @@ export function TaskBoard({
       return { text: t.pending, tone: 'attention' }
     }
     if (t.status === 'needs_me' && t.attention === 'failed') {
-      const err = t.runs.at(-1)?.error
+      const err = t.attentionSummary ?? t.runs.at(-1)?.error
       if (err) return { text: err, tone: 'error' }
     }
-    if (t.status === 'needs_me' && t.attention === 'review' && t.delivery?.summary) {
-      return { text: t.delivery.summary }
+    if (t.status === 'needs_me' && t.attention === 'review') {
+      const summary = t.attentionSummary ?? t.delivery?.summary
+      if (summary) return { text: summary }
     }
     if (t.status === 'in_progress' && t.phase === 'discussing' && t.discussion) {
       return { text: t.discussion }

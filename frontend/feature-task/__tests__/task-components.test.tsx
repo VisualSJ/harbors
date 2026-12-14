@@ -65,6 +65,8 @@ describe('TaskBoard 4-lane layout and attention/phase badges', () => {
         attention: 'failed',
         runs: [{ kind: 'work', bot: 'bot_rd', start: 1, end: 2, error: 'Build failed' }]
       }),
+      makeTask(21, { status: 'needs_me', attention: 'failed', attentionSummary: 'Compact error' }),
+      makeTask(22, { status: 'needs_me', attention: 'review', attentionSummary: 'Compact review' }),
       makeTask(6, { status: 'in_progress', phase: 'queued' }),
       makeTask(7, { status: 'in_progress', phase: 'running' }),
       makeTask(8, { status: 'in_progress', phase: 'tracking' }),
@@ -97,6 +99,8 @@ describe('TaskBoard 4-lane layout and attention/phase badges', () => {
     }
     expect(html).toContain('Choose color token')
     expect(html).toContain('Build failed')
+    expect(html).toContain('Compact error')
+    expect(html).toContain('Compact review')
   })
 })
 
@@ -184,6 +188,14 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toMatch(/前往对话处理审批|Open conversation to approve/)
   })
 
+  it('keeps planning failures distinct from execution retries', () => {
+    const task = makeTask(16, {
+      status: 'needs_me', attention: 'failed',
+      runs: [{kind: 'plan', bot: 'bot_rd', start: 1, end: 2, error: 'Invalid plan'}]
+    })
+    expect(renderDetail(task)).toMatch(/重试拆分|Retry planning/)
+  })
+
   it('renders error and retry/chat/edit actions for attention=failed', () => {
     const task = makeTask(14, {
       status: 'needs_me',
@@ -240,6 +252,17 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
 })
 
 describe('TaskReview unified TaskDelivery rendering', () => {
+  it('allows rejecting missing material without allowing acceptance or acting on archived tasks', () => {
+    const review = (archived: boolean) => renderToStaticMarkup(
+      <TaskReview task={makeTask(17, {status: 'needs_me', attention: 'review', archived})}
+        active busy={false} approve={vi.fn()} reject={vi.fn()} initialDelivery={null} />
+    )
+    const html = review(false)
+    expect(html).toMatch(/>打回修改<|>Request changes</)
+    expect(html).not.toMatch(/验收通过|>Accept/)
+    expect(review(true)).not.toContain('<button')
+  })
+
   it('renders summary, reviewGuide, limitations, commit, criteria and accept/reject controls', () => {
     const delivery: TaskDelivery = {
       summary: 'Completed v2 task center redesign',

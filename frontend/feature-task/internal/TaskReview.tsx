@@ -68,15 +68,11 @@ function Review({
   const source = { id: task.id, version }
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(
-    initialDelivery !== undefined ? initialDelivery : prior ? undefined : task.delivery
-  )
+  const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(initialDelivery)
   const [confirm, setConfirm] = useState(false)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [feedback, setFeedback] = useState('')
-  const [tab, setTab] = useState<'preview' | 'diff'>(
-    delivery?.change?.preview ? 'preview' : 'diff'
-  )
+  const [tab, setTab] = useState<'preview' | 'diff'>(delivery?.change?.preview ? 'preview' : 'diff')
   const [fallback, setFallback] = useState('')
   const sessionId = task.runs.at(-1)?.session
   const isReview = task.status === 'needs_me' && task.attention === 'review'
@@ -110,11 +106,79 @@ function Review({
   }, [active, task.id, sessionId, version, initialDelivery])
 
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
+  const canReview = !prior && isReview && !task.archived
+  const acceptLabel =
+    delivery?.commit && !delivery.historical
+      ? l('验收通过并合入', 'Accept and merge')
+      : delivery?.historical
+        ? l('确认验收 · 不再合入', 'Accept without merging')
+        : l('验收通过', 'Accept')
+
+  const actions = (
+    <>
+      {canReview && (
+        <div className="task-review-actions">
+          {reject && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() => setRejectOpen((v) => !v)}
+            >
+              {l('打回修改', 'Request changes')}
+            </Button>
+          )}
+          {delivery && (
+            <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
+              {acceptLabel}
+            </Button>
+          )}
+        </div>
+      )}
+      {canReview && reject && rejectOpen && (
+        <div className="task-reject-box">
+          <textarea
+            rows={2}
+            aria-label={l('打回原因', 'Feedback for changes')}
+            placeholder={l('填写需要修改的原因和建议…', 'Describe what needs to be changed…')}
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+          />
+          <div className="task-bar">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                setRejectOpen(false)
+                setFeedback('')
+              }}
+            >
+              {l('取消', 'Cancel')}
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={busy || !feedback.trim()}
+              onClick={() => {
+                const reason = feedback.trim()
+                setRejectOpen(false)
+                setFeedback('')
+                reject(reason)
+              }}
+            >
+              {l('确认打回', 'Send feedback')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
+  )
   if (!delivery)
     return (
       <section className="task-review">
         <h3>{l('缺少可核实的交付材料', 'No verified delivery')}</h3>
-        {isReview && (
+        {canReview && reject && (
           <p>
             {l(
               '请填写原因并打回修改，让负责人补交交付说明和验证材料。',
@@ -123,6 +187,7 @@ function Review({
           </p>
         )}
         {task.acceptance && <p>{task.acceptance}</p>}
+        {actions}
         {fallback && (
           <details>
             <summary>{l('最近一次会话回复 · 仅供参考', 'Last reply · for reference')}</summary>
@@ -137,12 +202,6 @@ function Review({
   const criteria = (delivery.criteria ?? task.acceptance)
     .split(/\r?\n/)
     .filter((line) => line.trim())
-  const acceptLabel = merge
-    ? l('验收通过并合入', 'Accept and merge')
-    : historical
-      ? l('确认验收 · 不再合入', 'Accept without merging')
-      : l('验收通过', 'Accept')
-
   return (
     <section className="task-review">
       <h3>
@@ -233,61 +292,8 @@ function Review({
           </ul>
         </section>
       )}
-      {!prior && isReview && !task.archived && (
-        <div className="task-review-actions">
-          {reject && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => setRejectOpen((v) => !v)}
-            >
-              {l('打回修改', 'Request changes')}
-            </Button>
-          )}
-          <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
-            {acceptLabel}
-          </Button>
-        </div>
-      )}
-      {!prior && isReview && !task.archived && reject && rejectOpen && (
-        <div className="task-reject-box">
-          <textarea
-            rows={2}
-            aria-label={l('打回原因', 'Feedback for changes')}
-            placeholder={l('填写需要修改的原因和建议…', 'Describe what needs to be changed…')}
-            value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
-          />
-          <div className="task-bar">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setRejectOpen(false)
-                setFeedback('')
-              }}
-            >
-              {l('取消', 'Cancel')}
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={busy || !feedback.trim()}
-              onClick={() => {
-                const reason = feedback.trim()
-                setRejectOpen(false)
-                setFeedback('')
-                reject(reason)
-              }}
-            >
-              {l('确认打回', 'Send feedback')}
-            </Button>
-          </div>
-        </div>
-      )}
-      {!prior && isReview && !task.archived && (
+      {actions}
+      {canReview && (
         <Modal
           open={active && confirm}
           title={acceptLabel}

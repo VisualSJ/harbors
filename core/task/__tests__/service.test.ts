@@ -883,6 +883,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
     const migratedDelivery = current.material(8) as unknown as Record<string, unknown>
     expect(migratedDelivery.summary).toContain('Legacy summary')
     expect(migratedDelivery.summary).toContain('Legacy artifact report')
+    expect(migratedDelivery.summary).toContain('check 1')
     expect(migratedDelivery.summary).toContain('pnpm test passed')
     expect(migratedDelivery.limitations).toEqual(['Desktop only'])
     expect(migratedDelivery.artifact).toBeUndefined()

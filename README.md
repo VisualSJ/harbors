@@ -149,7 +149,7 @@ node cli/dist/index.js start
 
 **前后端彻底解耦与远程/桌面接入**：
 - **纯无头后端**：`pnpm build:backend` 与 `server/` 运行完全不依赖 `frontend/dist`。支持通过 `HARBOR_WS_HOST` / `HARBOR_WS_PORT` / `HARBOR_ALLOWED_ORIGINS`（或 `harbor daemon start --host <addr> --port <port> --allowed-origins <origins>`）绑定自定义地址与允许跨域的浏览器 Origin（如远程控制台域名或 Electron `file://` / `app://`）；也可在 `server/` 目录执行 `pnpm --filter @harbor/server start` 前台直跑（适合 Docker / systemd / 调试）。
-- **独立前端与 Electron-Ready**：`frontend/` 打包产物使用 `base: './'`，可直接托管在任意静态子路径或被 Electron `BrowserWindow.loadFile('dist/index.html')` 加载，并通过 `window.__HARBOR_HOST__`（`HarborHostBridge`）支持宿主注入本机连接配置；独立前端连接支持本机回环、私网/Tailscale CGNAT（`10.x`、`172.16-31.x`、`192.168.x`、`100.64-127.x`）的 `ws://` 以及远程公网 `wss://`，本地图片预览通过 `Authorization: Bearer` 跨域拉取并转换为内存 `Blob URL`，避免在远程链接中暴露明文凭证。
+- **独立前端与 Electron-Ready**：`frontend/` 打包产物使用 `base: './'`，可直接托管在任意静态子路径或被 Electron `BrowserWindow.loadFile('dist/index.html')` 加载，并通过 `window.__HARBOR_HOST__`（`HarborHostBridge`）支持宿主注入本机连接配置；独立前端连接支持本机回环、私网及共享地址段（`10.x`、`172.16-31.x`、`192.168.x`、`100.64-127.x`）的 `ws://` 以及远程公网 `wss://`，本地图片预览通过 `Authorization: Bearer` 跨域拉取并转换为内存 `Blob URL`，避免在远程链接中暴露明文凭证。
 
 开发时可用 `node cli/dist/index.js daemon start`（或 `pnpm start:backend`）和 `pnpm --filter @harbor/frontend dev` 分别启动服务和 5173 开发页。手动配置连接时用 `node cli/dist/index.js daemon status` 查看 `wsUrl` 与 `token` 文件路径（默认 `~/.harbor/run/daemon.token`）。请勿把凭据放进 URL。局域网移动设备仍可通过工作台设置中的「局域网访问」配对。
 

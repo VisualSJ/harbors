@@ -53,6 +53,12 @@ function migrateDelivery(raw: unknown): TaskDelivery {
   ) {
     summaryParts.push(legacyVerification)
   }
+  if (Array.isArray(data.evidence)) {
+    for (const entry of data.evidence) {
+      if (typeof entry === 'string' && entry.trim() && !summaryParts.includes(entry.trim()))
+        summaryParts.push(entry.trim())
+    }
+  }
   const summary = summaryParts.join('\n\n') || '交付成果'
   const limitations: string[] = Array.isArray(data.limitations)
     ? data.limitations.filter((x): x is string => typeof x === 'string' && !!x.trim())
