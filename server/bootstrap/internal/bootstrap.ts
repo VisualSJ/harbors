@@ -37,6 +37,7 @@ export interface StartHarborDaemonOptions {
   readonly harborHome?: string
   readonly wsHost?: string
   readonly wsPort?: number
+  readonly wsAllowedOrigins?: readonly string[]
   /** Isolated integration tests may restrict the secondary listener to loopback. */
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
@@ -106,16 +107,35 @@ function resolveRuntimePaths(harborHome: string): HarborRuntimePaths {
 
 function resolveWsPort(override?: number): number {
   if (override !== undefined) {
+    if (!Number.isInteger(override) || override < 0 || override > 65535) {
+      throw new Error(`Invalid wsPort "${String(override)}": expected integer 0..65535`)
+    }
     return override
   }
   const envRaw = process.env.HARBOR_WS_PORT?.trim()
   if (envRaw && envRaw.length > 0) {
+    if (!/^\d+$/.test(envRaw)) {
+      throw new Error(`Invalid HARBOR_WS_PORT "${envRaw}": expected integer 0..65535`)
+    }
     const parsed = Number.parseInt(envRaw, 10)
     if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
       return parsed
     }
+    throw new Error(`Invalid HARBOR_WS_PORT "${envRaw}": expected integer 0..65535`)
   }
   return 0
+}
+
+function resolveAllowedOrigins(override?: readonly string[]): readonly string[] {
+  if (override !== undefined) {
+    return override.map((origin) => origin.trim()).filter((origin) => origin.length > 0)
+  }
+  const envRaw = process.env.HARBOR_ALLOWED_ORIGINS?.trim()
+  if (!envRaw) return []
+  return envRaw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0)
 }
 
 async function writePidMetadataAtomic(
@@ -449,12 +469,14 @@ export async function startHarborDaemon(
   })
 
   try {
-    const wsHost = options.wsHost ?? process.env.HARBOR_WS_HOST?.trim() ?? '127.0.0.1'
+    const wsHost = options.wsHost?.trim() || process.env.HARBOR_WS_HOST?.trim() || '127.0.0.1'
     const wsPort = resolveWsPort(options.wsPort)
+    const allowedOrigins = resolveAllowedOrigins(options.wsAllowedOrigins)
 
     const wsRes = await startWsTransport({
       host: wsHost,
       port: wsPort,
+      allowedOrigins,
       token,
       handler: dispatcher.handler,
       getServerInfo

@@ -25,7 +25,12 @@ export function ConnectionPage({ conn, onClose }: ConnectionModalProps) {
 
   return (
     <form className="hb-pref-form" onSubmit={e => void handleConnectSubmit(e)}>
-      <Field label={t('conn.wsUrlLabel')} htmlFor="hb-conn-ws-url" required>
+      <Field
+        label={t('conn.wsUrlLabel')}
+        htmlFor="hb-conn-ws-url"
+        hint={t('conn.wsUrlHint')}
+        required
+      >
         <Input
           id="hb-conn-ws-url"
           monospace

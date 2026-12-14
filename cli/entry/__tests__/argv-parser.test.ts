@@ -33,6 +33,27 @@ describe('parseArgv & command routing', () => {
     expect(parsed.positionals).toEqual(['sess-1', '--flag-looking-arg'])
   })
 
+  it('continues parsing flags after -- for daemon commands (e.g. pnpm script forwarding)', () => {
+    const parsed = parseArgv([
+      'daemon',
+      'start',
+      '--',
+      '--host',
+      '0.0.0.0',
+      '--port',
+      '4310',
+      '--allowed-origins',
+      'https://workbench.example.com'
+    ])
+    expect(parsed.command).toBe('daemon')
+    expect(parsed.subcommand).toBe('start')
+    expect(parsed.flags).toEqual({
+      host: '0.0.0.0',
+      port: '4310',
+      'allowed-origins': 'https://workbench.example.com'
+    })
+  })
+
   it('normalizes command aliases and rejects unknown commands', () => {
     expect(resolveCommandRoute(parseArgv(['workspace', 'list']))).toEqual({
       kind: 'command',

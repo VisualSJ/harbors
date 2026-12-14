@@ -35,6 +35,7 @@ export interface AgentChatPaneProps {
   readonly emptyDescription?: string
   readonly starterPromptKeys?: readonly I18nKey[]
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
+  readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
   readonly onOpenDiff?: () => Promise<unknown>
   readonly onLaunchAgent?: () => void
 }
@@ -65,6 +66,7 @@ function SessionChat({
   emptyDescription,
   starterPromptKeys = STARTER_PROMPT_KEYS,
   resolveLocalImageUrl,
+  loadLocalImageUrl,
   onLaunchAgent
 }: AgentChatPaneProps) {
   const t = useT()
@@ -365,6 +367,7 @@ function SessionChat({
                     active={isRunning && index === turns.length - 1}
                     turn={turn}
                     resolveLocalImageUrl={resolveLocalImageUrl}
+                    loadLocalImageUrl={loadLocalImageUrl}
                   />
                 ))
               )}

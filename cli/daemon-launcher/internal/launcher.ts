@@ -33,6 +33,9 @@ export interface SpawnDaemonOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly waitTimeoutMs?: number
   readonly pollIntervalMs?: number
+  readonly wsHost?: string
+  readonly wsPort?: number
+  readonly wsAllowedOrigins?: readonly string[] | string
 }
 
 export interface DaemonLaunchInfo {
@@ -255,13 +258,27 @@ export async function spawnDaemon(
 
   let childPid: number | undefined
   try {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...env,
+      HARBOR_HOME: paths.harborHome
+    }
+    if (options.wsHost !== undefined) {
+      childEnv.HARBOR_WS_HOST = options.wsHost
+    }
+    if (options.wsPort !== undefined) {
+      childEnv.HARBOR_WS_PORT = String(options.wsPort)
+    }
+    if (options.wsAllowedOrigins !== undefined) {
+      childEnv.HARBOR_ALLOWED_ORIGINS =
+        typeof options.wsAllowedOrigins === 'string'
+          ? options.wsAllowedOrigins
+          : options.wsAllowedOrigins.join(',')
+    }
+
     const child = spawn(process.execPath, [serverEntry], {
       detached: true,
       stdio: logFd !== undefined ? ['ignore', logFd, logFd] : 'ignore',
-      env: {
-        ...env,
-        HARBOR_HOME: paths.harborHome
-      }
+      env: childEnv
     })
     childPid = child.pid
     child.unref()

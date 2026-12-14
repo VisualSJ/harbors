@@ -12,6 +12,7 @@ import type { AgentChatPaneProps } from '../../feature-agent-chat/index.js'
 import {
   buildLocalImagePreviewUrl,
   clientDiagnostics,
+  fetchLocalImageBlobUrl,
   isLanClient,
   sharedProtocolClient,
   type ConnectionSnapshot
@@ -214,7 +215,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     // The LAN gate owns connection attempts and checks the device grant before each one.
     if (!remote) {
       if (sharedProtocolClient.getConfig().token) {
-        void sharedProtocolClient.connect()
+        void sharedProtocolClient.connect().then((res) => {
+          if (
+            !disposed &&
+            !res.ok &&
+            (res.error.code === 'UNAUTHORIZED' || res.error.code === 'INVALID_ARGUMENT')
+          ) {
+            openSettings((prev) => prev ?? { section: 'connection' })
+          }
+        })
       } else {
         openSettings({ section: 'connection' })
       }
@@ -532,12 +541,31 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     }
   }
 
+  const localWorkbench =
+    typeof document !== 'undefined' &&
+    (Boolean(document.querySelector('meta[name="harbor-local"]')) ||
+      (typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('harbor.local'))))
+
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
+      if (!remote && !localWorkbench) return null
       const cfg = sharedProtocolClient.getConfig()
       return buildLocalImagePreviewUrl(
         { wsUrl: conn.wsUrl || cfg.wsUrl, token: cfg.token },
         localPath
+      )
+    },
+    [remote, localWorkbench, conn.wsUrl, conn.state]
+  )
+
+  const loadLocalImageUrl = useCallback(
+    (localPath: string, signal: AbortSignal): Promise<string | null> => {
+      if (conn.state !== 'connected') return Promise.resolve(null)
+      const cfg = sharedProtocolClient.getConfig()
+      return fetchLocalImageBlobUrl(
+        { wsUrl: conn.wsUrl || cfg.wsUrl, token: cfg.token },
+        localPath,
+        { signal }
       )
     },
     [conn.wsUrl, conn.state]
@@ -556,6 +584,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
         sessionTitle: session?.title,
         workspaceName: ws?.name,
         resolveLocalImageUrl,
+        loadLocalImageUrl,
         onLaunchAgent: ws ? () => handleOpenAgentModal(ws.workspaceId) : undefined
       }
     }
@@ -569,6 +598,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       emptyDescription: t('bot.emptyDesc'),
       starterPromptKeys: BOT_STARTER_KEYS,
       resolveLocalImageUrl,
+      loadLocalImageUrl,
       conversationGoal: <ConversationGoal key={sessionId} session={sessionId} bot={selectedBot.botId}
         show={showTasks} />,
       extraHeaderActions: (

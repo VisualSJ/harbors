@@ -43,6 +43,22 @@ export interface ProtocolClientConfig {
   readonly token: string
 }
 
+export interface HarborHostBridge {
+  readonly kind?: string
+  readonly getConnectionConfig?: () => Partial<ProtocolClientConfig> | null
+  readonly openExternal?: (url: string) => void
+}
+
+declare global {
+  interface Window {
+    __HARBOR_HOST__?: HarborHostBridge
+  }
+}
+
+export interface LocalImageFetchOptions {
+  readonly signal?: AbortSignal
+}
+
 export interface ConnectionSnapshot {
   readonly revoked?: boolean
   readonly lanStopped?: boolean
@@ -81,16 +97,92 @@ const DEFAULT_RPC_TIMEOUT_MS = 15_000
 
 const textEncoder = new TextEncoder()
 
+export function getHostBridge(): HarborHostBridge | undefined {
+  return typeof window !== 'undefined' ? window.__HARBOR_HOST__ : undefined
+}
+
 export function isLanClient(): boolean {
   return typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-access"][content="lan"]')
 }
 
-function localEndpoint(url: string): boolean {
+function parseIPv4(host: string): readonly [number, number, number, number] | null {
+  const parts = host.split('.')
+  if (parts.length !== 4) return null
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null
+    const value = Number(part)
+    if (value < 0 || value > 255) return null
+    octets.push(value)
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!]
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase()
+  if (lower === 'localhost' || lower === '[::1]') return true
+  const ipv4 = parseIPv4(lower)
+  return ipv4 !== null && ipv4[0] === 127
+}
+
+function isPrivateOrCgnatHost(hostname: string): boolean {
+  const ipv4 = parseIPv4(hostname)
+  if (!ipv4) return false
+  const [a, b] = ipv4
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+type EndpointValidation =
+  | { readonly ok: true; readonly loopback: boolean }
+  | { readonly ok: false; readonly code: 'INVALID_ARGUMENT' | 'UNAUTHORIZED'; readonly reason: string }
+
+function validateEndpoint(url: string): EndpointValidation {
+  const trimmed = url.trim()
+  if (!trimmed) {
+    return { ok: false, code: 'INVALID_ARGUMENT', reason: 'WebSocket URL is required' }
+  }
+  let parsed: URL
   try {
-    const parsed = new URL(url)
-    return ['ws:', 'wss:'].includes(parsed.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)
-      && !parsed.username && !parsed.password
-  } catch { return false }
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, code: 'INVALID_ARGUMENT', reason: 'Invalid WebSocket URL' }
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    return { ok: false, code: 'INVALID_ARGUMENT', reason: 'WebSocket URL must use ws:// or wss://' }
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED',
+      reason: 'WebSocket URL must not contain embedded credentials'
+    }
+  }
+  if (!parsed.hostname) {
+    return { ok: false, code: 'INVALID_ARGUMENT', reason: 'WebSocket URL must include a host' }
+  }
+  const loopback = isLoopbackHost(parsed.hostname)
+  if (parsed.protocol === 'ws:' && !loopback && !isPrivateOrCgnatHost(parsed.hostname)) {
+    return {
+      ok: false,
+      code: 'UNAUTHORIZED',
+      reason:
+        'Remote WebSocket endpoints must use wss:// (ws:// is only allowed for loopback and private network addresses)'
+    }
+  }
+  return { ok: true, loopback }
+}
+
+export function isAllowedEndpoint(url: string): boolean {
+  return validateEndpoint(url).ok
+}
+
+function isLoopbackEndpoint(url: string): boolean {
+  const res = validateEndpoint(url)
+  return res.ok && res.loopback
 }
 
 export async function lanAccess(action: 'status' | 'request', name?: string): Promise<LanAccess> {
@@ -126,34 +218,51 @@ export function readInitialConnectionConfig(): ProtocolClientConfig {
     }
     return { wsUrl: 'ws://' + location.host + '/ws', token: sessionStorage.getItem('harbor.local') ?? '' }
   }
+  const hostConfig = getHostBridge()?.getConnectionConfig?.() ?? null
+  const hostWs = hostConfig?.wsUrl?.trim()
+  const hostToken = hostConfig?.token?.trim()
+  const hostHasValidWs = Boolean(hostWs && isAllowedEndpoint(hostWs))
+  if (hostHasValidWs && hostToken) {
+    return { wsUrl: hostWs!, token: hostToken }
+  }
+
   let wsUrl = DEFAULT_WS_URL
   let token = ''
   if (typeof localStorage !== 'undefined') {
     const storedWs = localStorage.getItem(STORAGE_WS_KEY)
-    if (storedWs && localEndpoint(storedWs)) wsUrl = storedWs
+    if (storedWs && isAllowedEndpoint(storedWs)) wsUrl = storedWs
     token = localStorage.getItem(STORAGE_TOKEN_KEY) ?? ''
   }
+  let queryChangedWs = false
   if (typeof window !== 'undefined' && window.location) {
     const params = new URLSearchParams(window.location.search)
     const queryWs = params.get('ws')
     const queryToken = params.get('token')
     // Never forward saved administrator credentials to a target supplied by a link.
-    if (queryWs && queryWs !== wsUrl && localEndpoint(queryWs)) {
+    if (queryWs && queryWs !== wsUrl && isAllowedEndpoint(queryWs)) {
       wsUrl = queryWs
       token = ''
+      queryChangedWs = true
     }
-    if (queryToken && (!queryWs || localEndpoint(queryWs))) {
+    if (queryToken && (!queryWs || isAllowedEndpoint(queryWs))) {
       token = queryToken
       saveConnectionConfig({ wsUrl, token })
       params.delete('token')
       window.history.replaceState(null, '', window.location.pathname + (params.size ? '?' + params : '') + window.location.hash)
     }
   }
+  if (hostHasValidWs) {
+    if (hostWs !== wsUrl) token = ''
+    wsUrl = hostWs!
+  }
+  if (hostToken && (hostHasValidWs || (!hostWs && !queryChangedWs))) {
+    token = hostToken
+  }
   return { wsUrl, token }
 }
 
 export function saveConnectionConfig(config: ProtocolClientConfig): void {
-  if (isLanClient() || !localEndpoint(config.wsUrl) || typeof localStorage === 'undefined') return
+  if (isLanClient() || !isAllowedEndpoint(config.wsUrl) || typeof localStorage === 'undefined') return
   localStorage.setItem(STORAGE_WS_KEY, config.wsUrl)
   localStorage.setItem(STORAGE_TOKEN_KEY, config.token)
 }
@@ -208,10 +317,12 @@ export class HarborProtocolClient {
 
     this.closeSocket(false)
 
-    if (!isLanClient() && !localEndpoint(this.config.wsUrl)) {
-      const message = 'Daemon credentials require a loopback WebSocket'
-      this.updateSnapshot({ state: 'error', wsUrl: '', error: message, serverInfo: null })
-      return err(createHarborError('UNAUTHORIZED', message))
+    if (!isLanClient()) {
+      const endpoint = validateEndpoint(this.config.wsUrl)
+      if (!endpoint.ok) {
+        this.updateSnapshot({ state: 'error', wsUrl: '', error: endpoint.reason, serverInfo: null })
+        return err(createHarborError(endpoint.code, endpoint.reason))
+      }
     }
     if (!this.config.wsUrl) {
       const errorMsg = 'WebSocket URL is required'
@@ -647,7 +758,8 @@ export function buildLocalImagePreviewUrl(
   const wsUrl = config.wsUrl.trim()
   const token = config.token.trim()
   const trimmedPath = localPath.trim()
-  if (!wsUrl || !token || !trimmedPath || (!isLanClient() && !localEndpoint(wsUrl))) return null
+  if (!wsUrl || !token || !trimmedPath) return null
+  if (!isLanClient() && !isLoopbackEndpoint(wsUrl)) return null
   try {
     const parsed = new URL(wsUrl)
     const protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
@@ -656,6 +768,54 @@ export function buildLocalImagePreviewUrl(
     if (!isLanClient()) httpUrl.searchParams.set('token', token)
     else if (httpUrl.origin !== location.origin) return null
     return httpUrl.toString()
+  } catch {
+    return null
+  }
+}
+
+export async function fetchLocalImageBlobUrl(
+  config: ProtocolClientConfig,
+  localPath: string,
+  options?: LocalImageFetchOptions
+): Promise<string | null> {
+  const wsUrl = config.wsUrl.trim()
+  const token = config.token.trim()
+  const trimmedPath = localPath.trim()
+  if (!wsUrl || !token || !trimmedPath) return null
+  const lan = isLanClient()
+  if (!lan && !isAllowedEndpoint(wsUrl)) return null
+
+  let httpUrl: URL
+  try {
+    const parsed = new URL(wsUrl)
+    const protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
+    httpUrl = new URL('/api/local-image', `${protocol}//${parsed.host}`)
+    httpUrl.searchParams.set('path', trimmedPath)
+    if (lan && httpUrl.origin !== location.origin) return null
+  } catch {
+    return null
+  }
+
+  try {
+    const response = await fetch(httpUrl.toString(), {
+      method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: options?.signal,
+      ...(lan
+        ? { credentials: 'same-origin' as const }
+        : { headers: { Authorization: `Bearer ${token}` } })
+    })
+    if (!response.ok || options?.signal?.aborted) return null
+    const headerMime =
+      response.headers?.get?.('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
+    if (headerMime && !headerMime.startsWith('image/')) return null
+    const blob = await response.blob()
+    if (options?.signal?.aborted) return null
+    const blobMime = blob.type.split(';')[0]?.trim().toLowerCase() ?? ''
+    if (!headerMime && !blobMime.startsWith('image/')) return null
+    if (blobMime && !blobMime.startsWith('image/')) return null
+    return URL.createObjectURL(blob)
   } catch {
     return null
   }

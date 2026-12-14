@@ -9,7 +9,7 @@
 | 通道 | 适用客户端 | 端点与权限 | 鉴权方式 |
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
-| **回环 WebSocket** | 本机 Web 工作台 | `ws://127.0.0.1:<port>/ws`（限定回环） | `hello` 握手帧携带本机 `token` 与 `capabilities` |
+| **主 WebSocket 通道** | 独立前端 / Electron / 远程工作台 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
 | **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:<端口>/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
 
 ### 1.1 能力协商 (`hello` 握手)
@@ -105,7 +105,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
 - `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
 - `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
-- **HTTP 本地图片安全预览**：守护进程同端口提供 `GET /api/local-image?path=<absPath>&token=<bearerToken>`（仅限图片白名单后缀、`<= 25 MiB`、`nosniff`）。
+- **HTTP 本地图片安全预览**：守护进程同端口提供 `GET /api/local-image?path=<absPath>`（支持 `Authorization: Bearer <token>` 鉴权，并向后兼容 `?token=<bearerToken>`；仅限图片白名单后缀、`<= 25 MiB`、`nosniff`）。同时处理 `OPTIONS` CORS 预检并为通过 `allowedOrigins` / 回环校验的 `Origin` 返回 `Access-Control-Allow-Origin`、`Access-Control-Allow-Headers: Authorization`、`Access-Control-Allow-Methods: GET, HEAD, OPTIONS` 与 `Vary: Origin`；独立前端跨域请求应使用 `Authorization: Bearer` 转换为 `Blob URL`，不在远程 URL 中拼接明文 token。
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `agentKind`, `homePath`, `mainSessionId`）。

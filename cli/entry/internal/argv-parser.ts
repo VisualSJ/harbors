@@ -65,7 +65,10 @@ export function parseArgv(argv: readonly string[]): ParsedArgv {
     }
 
     if (token === '--') {
-      stopFlags = true
+      // `pnpm start:backend -- --port ...` forwards `--` after `daemon start`.
+      if (positionalTokens[0] !== 'daemon') {
+        stopFlags = true
+      }
       continue
     }
 

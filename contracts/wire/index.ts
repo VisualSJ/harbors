@@ -39,3 +39,4 @@ export {
 export {
   RPC_POLICIES, validateRpcParams, type RequestParams, type RequestResults, type RequestPolicy
 } from './internal/policies.js'
+export { normalizeAllowedOrigin, parseAllowedOrigins } from './internal/origins.js'

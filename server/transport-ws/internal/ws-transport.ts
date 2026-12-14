@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { isIPv4, type AddressInfo } from 'node:net'
+import { isIP, isIPv4, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -14,6 +14,7 @@ import {
   HelloParamsSchema,
   MAX_FRAME_PAYLOAD_BYTES,
   ok,
+  parseAllowedOrigins,
   PROTOCOL_VERSION,
   RPC_METHOD,
   RpcRequestSchema,
@@ -35,6 +36,7 @@ export type WsTransportHandler = TransportHandler
 export interface WsTransportOptions {
   readonly host?: string
   readonly port?: number
+  readonly allowedOrigins?: readonly string[]
   readonly token: string
   readonly handler: WsTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
@@ -109,29 +111,51 @@ function normalizeLocalImagePath(rawPath: string): string | null {
   return path.normalize(resolved)
 }
 
+function buildCorsHeaders(req: IncomingMessage): Record<string, string> {
+  const origin = req.headers.origin
+  if (origin === undefined) return {}
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Headers': 'Authorization',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    Vary: 'Origin'
+  }
+}
+
 async function handleLocalMediaHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   expectedToken: string
 ): Promise<void> {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' })
-    res.end('Method Not Allowed')
-    return
-  }
+  const corsHeaders = buildCorsHeaders(req)
 
   let parsedUrl: URL
   try {
     parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
   } catch {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Invalid URL')
     return
   }
 
   if (parsedUrl.pathname !== '/api/local-image') {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Not Found')
+    return
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      ...corsHeaders,
+      'Access-Control-Max-Age': '600'
+    })
+    res.end()
+    return
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Method Not Allowed')
     return
   }
 
@@ -143,7 +167,7 @@ async function handleLocalMediaHttpRequest(
   const queryToken = parsedUrl.searchParams.get('token') ?? ''
   const providedToken = headerToken || queryToken
   if (!verifyBearerToken(providedToken, expectedToken)) {
-    res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Unauthorized')
     return
   }
@@ -151,7 +175,7 @@ async function handleLocalMediaHttpRequest(
   const rawPath = parsedUrl.searchParams.get('path') ?? ''
   const filePath = normalizeLocalImagePath(rawPath)
   if (!filePath) {
-    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Absolute image path is required')
     return
   }
@@ -159,7 +183,7 @@ async function handleLocalMediaHttpRequest(
   const ext = path.extname(filePath).toLowerCase()
   const mime = IMAGE_MIME_BY_EXT[ext]
   if (!mime) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Only image files may be previewed')
     return
   }
@@ -168,19 +192,19 @@ async function handleLocalMediaHttpRequest(
   try {
     fileStat = await stat(filePath)
   } catch {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image not found')
     return
   }
 
   if (!fileStat.isFile()) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Not a regular file')
     return
   }
 
   if (fileStat.size > MAX_LOCAL_IMAGE_BYTES) {
-    res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image exceeds 25 MiB preview limit')
     return
   }
@@ -189,7 +213,8 @@ async function handleLocalMediaHttpRequest(
     'Content-Type': mime,
     'Content-Length': fileStat.size,
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': 'private, max-age=30'
+    'Cache-Control': 'private, max-age=30',
+    ...corsHeaders
   }
   if (ext === '.svg') {
     headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
@@ -204,7 +229,7 @@ async function handleLocalMediaHttpRequest(
   const stream = createReadStream(filePath)
   stream.on('error', () => {
     if (!res.headersSent) {
-      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     }
     res.end()
   })
@@ -215,29 +240,111 @@ function loopback(host: string): boolean {
   return host === 'localhost' || host === '::1' || host === '[::1]' || (isIPv4(host) && host.startsWith('127.'))
 }
 
-// The legacy bearer transport must stay on the computer. Native CLI clients have no Origin.
-function localRequest(req: IncomingMessage): boolean {
+function normalizeListenHost(rawHost?: string): string | null {
+  const trimmed = (rawHost ?? '127.0.0.1').trim()
+  if (!trimmed || /\s/.test(trimmed)) return null
+  const unbracketed =
+    trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
+  if (!unbracketed) return null
+  if (unbracketed === 'localhost') return '127.0.0.1'
+  if (isIP(unbracketed) !== 0) return unbracketed
+  if (
+    unbracketed.length <= 253 &&
+    /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(
+      unbracketed
+    )
+  ) {
+    return unbracketed
+  }
+  return null
+}
+
+function isValidHostHeader(rawHost: string | undefined, requireLoopback: boolean): boolean {
+  if (!rawHost || /\s/.test(rawHost) || rawHost.includes('/')) return false
   try {
-    const host = new URL('http://' + req.headers.host)
-    if (host.host !== req.headers.host || !loopback(host.hostname)) return false
-    if (req.headers.origin === undefined) return true
-    const origin = new URL(req.headers.origin)
-    return origin.origin === req.headers.origin && ['http:', 'https:'].includes(origin.protocol) &&
-      loopback(origin.hostname)
+    const host = new URL(`http://${rawHost}`)
+    if (
+      host.pathname !== '/' ||
+      host.search ||
+      host.hash ||
+      host.username ||
+      host.password ||
+      host.hostname.length === 0
+    ) {
+      return false
+    }
+    const normalizedRaw = rawHost.toLowerCase()
+    const matchesHost =
+      normalizedRaw === host.host ||
+      (host.port === '' && normalizedRaw === `${host.hostname}:80`)
+    if (!matchesHost) return false
+    return requireLoopback ? loopback(host.hostname) : true
   } catch {
     return false
   }
 }
 
+function isAllowedOrigin(rawOrigin: string | undefined, allowedOrigins: ReadonlySet<string>): boolean {
+  // Native CLI / Electron main / non-browser clients omit Origin.
+  if (rawOrigin === undefined) return true
+  if (rawOrigin === 'null' || rawOrigin === 'file://') {
+    return allowedOrigins.has('file://')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(rawOrigin)
+  } catch {
+    return false
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false
+  if ((parsed.pathname !== '' && parsed.pathname !== '/') || rawOrigin.endsWith('/')) return false
+
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    if (parsed.origin !== rawOrigin) return false
+    if (loopback(parsed.hostname)) return true
+    return allowedOrigins.has(parsed.origin)
+  }
+
+  const canonical = `${parsed.protocol}//${parsed.host.toLowerCase()}`
+  return canonical === rawOrigin.toLowerCase() && allowedOrigins.has(canonical)
+}
+
+function isAllowedRequest(
+  req: IncomingMessage,
+  requireLoopbackHost: boolean,
+  allowedOrigins: ReadonlySet<string>
+): boolean {
+  return (
+    isValidHostHeader(req.headers.host, requireLoopbackHost) &&
+    isAllowedOrigin(req.headers.origin, allowedOrigins)
+  )
+}
+
 export async function startWsTransport(
   options: WsTransportOptions
 ): Promise<Result<WsTransportServer>> {
-  const host = options.host === 'localhost' ? '127.0.0.1' : options.host ?? '127.0.0.1'
-  if (!loopback(host)) return err(createHarborError('INVALID_ARGUMENT', 'Local WS requires a loopback address'))
+  const host = normalizeListenHost(options.host)
+  if (!host) {
+    return err(createHarborError('INVALID_ARGUMENT', `Invalid WebSocket listen host "${options.host ?? ''}"`))
+  }
   const port = options.port ?? 0
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    return err(createHarborError('INVALID_ARGUMENT', `Invalid WebSocket listen port "${String(options.port)}"`))
+  }
+  const requireLoopbackHost = loopback(host)
+  const parsedOrigins = parseAllowedOrigins(options.allowedOrigins ?? [])
+  if (parsedOrigins.invalid.length > 0) {
+    return err(
+      createHarborError(
+        'INVALID_ARGUMENT',
+        `Invalid allowed origin(s): ${parsedOrigins.invalid.join(', ')}`
+      )
+    )
+  }
+  const allowedOrigins = new Set(parsedOrigins.origins)
 
   const httpServer = createServer((req, res) => {
-    if (!localRequest(req)) return void res.writeHead(403).end()
+    if (!isAllowedRequest(req, requireLoopbackHost, allowedOrigins)) return void res.writeHead(403).end()
     void handleLocalMediaHttpRequest(req, res, options.token)
   })
   const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {
@@ -279,7 +386,8 @@ export async function startWsTransport(
   // through listenRes instead of becoming an unhandled WebSocketServer error.
   const wss = new WebSocketServer({
     server: httpServer, maxPayload: MAX_FRAME_PAYLOAD_BYTES + 5,
-    verifyClient: ({ req }: { req: IncomingMessage }) => localRequest(req)
+    verifyClient: ({ req }: { req: IncomingMessage }) =>
+      isAllowedRequest(req, requireLoopbackHost, allowedOrigins)
   })
 
   const boundAddr = listenRes.value

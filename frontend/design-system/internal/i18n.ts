@@ -124,9 +124,10 @@ export const EN_MESSAGES = {
   'conn.disconnect': 'Disconnect',
   'conn.connect': 'Connect',
   'conn.wsUrlLabel': 'WebSocket URL',
-  'conn.wsUrlPlaceholder': 'ws://127.0.0.1:4310/ws',
+  'conn.wsUrlPlaceholder': 'ws://127.0.0.1:4310/ws or wss://host/ws',
+  'conn.wsUrlHint': 'Supports local/LAN ws:// (loopback, 10.x, 172.16-31.x, 192.168.x, 100.64-127.x) and remote wss:// endpoints.',
   'conn.tokenLabel': 'Bearer Token',
-  'conn.tokenHint': 'Found in ~/.harbor/run/daemon.token',
+  'conn.tokenHint': 'Found in ~/.harbor/run/daemon.token on the daemon host (use harbor daemon status to locate).',
   'conn.tokenPlaceholder': 'Paste 64-hex daemon token',
 
   // LAN access
@@ -544,6 +545,7 @@ export const EN_MESSAGES = {
   'chat.configModeAutoDesc': 'Approve edits and safe commands; ask before risky actions',
   'chat.configModePlan': 'Plan only',
   'chat.configModePlanDesc': 'Plan carefully before executing changes',
+  'chat.imagePreviewLoading': 'Loading image preview…',
   'chat.imagePreviewError': 'Unable to load image preview ({path})',
   'chat.imageZoomAria': 'Preview {name} full size',
   'chat.imageOpenOriginal': 'Open',
@@ -739,9 +741,10 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'conn.disconnect': '断开连接',
   'conn.connect': '连接',
   'conn.wsUrlLabel': 'WebSocket 地址',
-  'conn.wsUrlPlaceholder': 'ws://127.0.0.1:4310/ws',
+  'conn.wsUrlPlaceholder': 'ws://127.0.0.1:4310/ws 或 wss://host/ws',
+  'conn.wsUrlHint': '支持本机/内网 ws://（回环、10.x、172.16-31.x、192.168.x、100.64-127.x）及远程 wss:// 地址。',
   'conn.tokenLabel': '访问令牌 (Bearer Token)',
-  'conn.tokenHint': '位于 ~/.harbor/run/daemon.token',
+  'conn.tokenHint': '位于守护进程主机的 ~/.harbor/run/daemon.token（可通过 harbor daemon status 查看路径）。',
   'conn.tokenPlaceholder': '粘贴 64 位十六进制守护进程令牌',
 
   // LAN access
@@ -1148,6 +1151,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'chat.configModeAutoDesc': '自动执行编辑与安全命令，危险操作前询问',
   'chat.configModePlan': '仅规划',
   'chat.configModePlanDesc': '先制定详细方案，不直接改动代码',
+  'chat.imagePreviewLoading': '正在加载图片预览…',
   'chat.imagePreviewError': '无法加载图片预览（{path}）',
   'chat.imageZoomAria': '点击查看大图：{name}',
   'chat.imageOpenOriginal': '新标签打开',

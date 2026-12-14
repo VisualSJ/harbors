@@ -32,3 +32,29 @@ it('opens a single-use local grant without exposing the daemon token or acceptin
     await rm(home, { recursive: true, force: true })
   }
 })
+
+it('normalizes wildcard daemon wsHost (0.0.0.0) to 127.0.0.1 in harbor start workbench', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'hb-start-wildcard-'))
+  const daemon = await startHarborDaemon({ harborHome: home, wsHost: '0.0.0.0', wsPort: 0 })
+  try {
+    expect(daemon.metadata.wsUrl).toMatch(/^ws:\/\/0\.0\.0\.0:\d+\/ws$/)
+    await writeFile(join(home, 'index.html'), '<head><script src="./assets/app.js"></script></head>')
+    let link = ''
+    const result = await runWorkbench(
+      { harborHome: home, flags: {}, json: false, positionals: [] },
+      async (url) => {
+        link = url
+      },
+      pathToFileURL(home + '/')
+    )
+    expect(result.exitCode).toBe(0)
+    const expectedPort = new URL(daemon.metadata.wsUrl).port
+    expect(result.data).toEqual({ wsUrl: `ws://127.0.0.1:${expectedPort}/ws` })
+    const response = await fetch(link)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('src="/assets/app.js"')
+  } finally {
+    await daemon.shutdown()
+    await rm(home, { recursive: true, force: true })
+  }
+})

@@ -1,4 +1,4 @@
-import { createHarborError, RPC_METHOD, type HarborError } from '@harbor/contracts'
+import { createHarborError, parseAllowedOrigins, RPC_METHOD, type HarborError } from '@harbor/contracts'
 import {
   connectRpcClient,
   probeDaemonSocket,
@@ -23,6 +23,24 @@ export interface DaemonCommandResult {
   readonly error?: HarborError
 }
 
+function resolveLocalConnectUrl(wsUrl: unknown): string | undefined {
+  if (typeof wsUrl !== 'string' || !wsUrl) return undefined
+  try {
+    const parsed = new URL(wsUrl)
+    if (parsed.hostname === '0.0.0.0') {
+      parsed.hostname = '127.0.0.1'
+      return parsed.toString()
+    }
+    if (parsed.hostname === '[::]') {
+      parsed.hostname = '[::1]'
+      return parsed.toString()
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 function formatStatusText(data: Record<string, unknown>): string {
   const running = Boolean(data.running)
   if (!running) {
@@ -35,6 +53,13 @@ function formatStatusText(data: Record<string, unknown>): string {
   ]
   if (data.wsUrl) {
     lines.push(`  ws:      ${String(data.wsUrl)}`)
+    const localWsUrl = resolveLocalConnectUrl(data.wsUrl)
+    if (localWsUrl) {
+      lines.push(`  local:   ${localWsUrl}`)
+    }
+  }
+  if (data.tokenPath) {
+    lines.push(`  token:   ${String(data.tokenPath)}`)
   }
   if (data.bootId) {
     lines.push(`  bootId:  ${String(data.bootId)}`)
@@ -45,11 +70,88 @@ function formatStatusText(data: Record<string, unknown>): string {
   return lines.join('\n')
 }
 
+function parseDaemonStartOptions(
+  flags: Readonly<Record<string, string | boolean>>
+):
+  | {
+      readonly ok: true
+      readonly wsHost?: string
+      readonly wsPort?: number
+      readonly wsAllowedOrigins?: string
+    }
+  | { readonly ok: false; readonly error: HarborError } {
+  let wsHost: string | undefined
+  if (flags.host !== undefined) {
+    if (typeof flags.host !== 'string' || flags.host.trim().length === 0 || /\s/.test(flags.host.trim())) {
+      return {
+        ok: false,
+        error: createHarborError('INVALID_ARGUMENT', 'Invalid --host value; expected a non-empty hostname or IP address')
+      }
+    }
+    wsHost = flags.host.trim()
+  }
+
+  let wsPort: number | undefined
+  if (flags.port !== undefined) {
+    if (typeof flags.port !== 'string' || !/^\d+$/.test(flags.port.trim())) {
+      return {
+        ok: false,
+        error: createHarborError('INVALID_ARGUMENT', 'Invalid --port value; expected an integer between 0 and 65535')
+      }
+    }
+    const parsed = Number.parseInt(flags.port.trim(), 10)
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+      return {
+        ok: false,
+        error: createHarborError('INVALID_ARGUMENT', `Invalid --port value "${flags.port}"; expected 0..65535`)
+      }
+    }
+    wsPort = parsed
+  }
+
+  let wsAllowedOrigins: string | undefined
+  if (flags['allowed-origins'] !== undefined) {
+    if (typeof flags['allowed-origins'] !== 'string') {
+      return {
+        ok: false,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Invalid --allowed-origins value; expected a comma-separated list of origins'
+        )
+      }
+    }
+    const parsedOrigins = parseAllowedOrigins(flags['allowed-origins'])
+    if (parsedOrigins.invalid.length > 0) {
+      return {
+        ok: false,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          `Invalid --allowed-origins value(s): ${parsedOrigins.invalid.join(', ')}`
+        )
+      }
+    }
+    wsAllowedOrigins = flags['allowed-origins']
+  }
+
+  return { ok: true, wsHost, wsPort, wsAllowedOrigins }
+}
+
 async function handleStart(input: DaemonCommandInput): Promise<DaemonCommandResult> {
+  const parsedOpts = parseDaemonStartOptions(input.flags)
+  if (!parsedOpts.ok) {
+    return { exitCode: 2, error: parsedOpts.error }
+  }
+
   const harborHome = input.harborHome ?? resolveHarborHome()
   const serverEntry =
     typeof input.flags['server-entry'] === 'string' ? input.flags['server-entry'] : undefined
-  const launch = await spawnDaemon({ harborHome, serverEntry })
+  const launch = await spawnDaemon({
+    harborHome,
+    serverEntry,
+    wsHost: parsedOpts.wsHost,
+    wsPort: parsedOpts.wsPort,
+    wsAllowedOrigins: parsedOpts.wsAllowedOrigins
+  })
   if (!launch.ok) {
     return { exitCode: 1, error: launch.error }
   }
@@ -69,21 +171,45 @@ async function handleStart(input: DaemonCommandInput): Promise<DaemonCommandResu
     }
   }
 
+  const wsUrl = launch.value.metadata?.wsUrl ?? statusPayload.wsUrl
+  const localWsUrl = resolveLocalConnectUrl(wsUrl)
+  const hasStartOverrides =
+    parsedOpts.wsHost !== undefined ||
+    parsedOpts.wsPort !== undefined ||
+    parsedOpts.wsAllowedOrigins !== undefined
+  const warning =
+    !launch.value.started && hasStartOverrides
+      ? 'Harbor daemon is already running; new --host/--port/--allowed-origins options were ignored. Run "harbor daemon stop" first and start again.'
+      : undefined
+
   const data = {
     running: true,
     started: launch.value.started,
     pid: launch.value.pid ?? statusPayload.pid,
     socketPath: launch.value.paths.socketPath,
-    wsUrl: launch.value.metadata?.wsUrl ?? statusPayload.wsUrl,
+    tokenPath: launch.value.paths.tokenPath,
+    wsUrl,
+    ...(localWsUrl ? { localWsUrl } : {}),
     bootId: launch.value.metadata?.bootId ?? statusPayload.bootId,
-    ...statusPayload
+    ...statusPayload,
+    ...(warning ? { warning } : {})
   }
 
   const prefix = launch.value.started
     ? 'Started Harbor daemon'
     : 'Harbor daemon is already running'
-  const text = `${prefix} (pid: ${String(data.pid ?? 'unknown')}, socket: ${data.socketPath})`
-  return { exitCode: 0, data, text }
+  const lines = [`${prefix} (pid: ${String(data.pid ?? 'unknown')}, socket: ${data.socketPath})`]
+  if (data.wsUrl) {
+    lines.push(`  ws:      ${String(data.wsUrl)}`)
+    if (localWsUrl) {
+      lines.push(`  local:   ${localWsUrl}`)
+    }
+  }
+  lines.push(`  token:   ${data.tokenPath}`)
+  if (warning) {
+    lines.push(`  warning: ${warning}`)
+  }
+  return { exitCode: 0, data, text: lines.join('\n') }
 }
 
 async function handleStop(input: DaemonCommandInput): Promise<DaemonCommandResult> {
@@ -164,11 +290,15 @@ async function handleStatus(input: DaemonCommandInput): Promise<DaemonCommandRes
     }
     const statusObj =
       statusRes.value && typeof statusRes.value === 'object' ? statusRes.value : {}
+    const wsUrl = statusObj.wsUrl ?? (pidRes.ok ? pidRes.value.wsUrl : undefined)
+    const localWsUrl = resolveLocalConnectUrl(wsUrl)
     const data: Record<string, unknown> = {
       running: true,
       socketPath: paths.socketPath,
+      tokenPath: paths.tokenPath,
       ...(pidRes.ok ? pidRes.value : {}),
-      ...statusObj
+      ...statusObj,
+      ...(localWsUrl ? { localWsUrl } : {})
     }
     return { exitCode: 0, data, text: formatStatusText(data) }
   } finally {

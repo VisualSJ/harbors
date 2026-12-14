@@ -58,7 +58,16 @@ export async function loadLanApp(distDir: string) {
     available -= data.length
   }
   const scripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)]
-  if (!scripts.length || scripts.some(m => !files.has(m[1]!))) throw new Error('Missing production script')
+  if (
+    !scripts.length ||
+    scripts.some((m) => {
+      const src = m[1]!
+      const key = src.startsWith('./') ? src.slice(1) : src
+      return !files.has(key)
+    })
+  ) {
+    throw new Error('Missing production script')
+  }
 
   return (res: ServerResponse, url: string, origin: string) => {
     if (url === '/' || url === '/index.html') {

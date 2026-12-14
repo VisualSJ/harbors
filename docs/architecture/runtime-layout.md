@@ -82,3 +82,17 @@ agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务�
 `harbor start` 使用 CLI 的 Unix RPC 连接启动或复用 daemon，通过 `daemon.status` 读取当前回环 WebSocket 地址。CLI 在 127.0.0.1 的随机端口提供前端生产构建，只接受匹配的 Host，并要求 WebSocket 的 Origin 与该页面完全一致。
 
 默认浏览器收到一个 60 秒内有效、只能使用一次的随机路径。首次加载时页面清除路径，把独立的临时凭据保存在当前标签页的 sessionStorage，忽略查询参数和旧的本地配置。CLI 校验前端 HELLO 后替换凭据，并通过 Authorization 请求图片。daemon.token 不进入浏览器、启动链接和 CLI 输出。CLI 退出或控制连接断开时本次转发失效，不影响其他工作台。独立开发页面和 LAN HTTPS 配对仍使用原有流程。
+
+## 解耦运行模式与环境变量
+
+前后端可完全独立构建与运行：后端服务启动时不要求 `frontend/dist` 存在（仅在显式调用 `lan.enable` 开启局域网访问时才查找前端静态构建目录）。
+
+| 环境变量 | CLI 对应参数 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `HARBOR_HOME` | `--home <path>` | `~/.harbor` | 运行时数据、Socket、Token 与 SQLite 根目录 |
+| `HARBOR_WS_HOST` | `--host <addr>` | `127.0.0.1` | WebSocket / HTTP 监听地址（支持配置非回环地址如 `0.0.0.0`） |
+| `HARBOR_WS_PORT` | `--port <port>` | `0`（随机可用端口） | WebSocket / HTTP 监听端口（`0..65535`） |
+| `HARBOR_ALLOWED_ORIGINS` | `--allowed-origins <origins>` | 空 | 逗号分隔的允许 Origin 白名单（支持精确 Origin 如 `https://workbench.example.com`、`app://harbors`，以及显式传入 `file://` 以放行 Electron `loadFile` 的 `null`/`file://` Origin） |
+
+- **纯后端启动**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。
+- **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm start:frontend`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。

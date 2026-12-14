@@ -51,9 +51,10 @@ export interface TurnViewProps {
   readonly active: boolean
   readonly turn: AgentTurnModel
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
+  readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
 }
 
-export function TurnView({ active, turn, resolveLocalImageUrl }: TurnViewProps) {
+export function TurnView({ active, turn, resolveLocalImageUrl, loadLocalImageUrl }: TurnViewProps) {
   const t = useT()
   const thinkingMessages = turn.messages.filter((m) => m.role === 'thinking')
   const systemMessages = turn.messages.filter((m) => m.role === 'system')
@@ -126,6 +127,7 @@ export function TurnView({ active, turn, resolveLocalImageUrl }: TurnViewProps) 
               content={msg.text}
               streaming={isStreaming}
               resolveLocalImageUrl={resolveLocalImageUrl}
+              loadLocalImageUrl={loadLocalImageUrl}
             />
           </div>
         )

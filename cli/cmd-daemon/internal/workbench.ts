@@ -93,6 +93,8 @@ export async function runWorkbench(
     const credential = await readDaemonToken(resolveDaemonPaths(input.harborHome).tokenPath)
     if (!status.ok || !credential.ok) throw new Error()
     const target = new URL(status.value.wsUrl)
+    if (target.hostname === '0.0.0.0') target.hostname = '127.0.0.1'
+    else if (target.hostname === '[::]') target.hostname = '[::1]'
     if (target.protocol !== 'ws:' || target.username || target.password ||
         !(target.hostname === '[::1]' || (isIPv4(target.hostname) && target.hostname.startsWith('127.')))) {
       throw new Error()
@@ -134,11 +136,19 @@ export async function runWorkbench(
         ].join('; '))
         return void res.end(html
           .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '">')
+          .replaceAll('src="./assets/', 'src="/assets/')
+          .replaceAll('href="./assets/', 'href="/assets/')
+          .replaceAll('href="./favicon.svg"', 'href="/favicon.svg"')
           .replaceAll('<script>', '<script nonce="' + nonce + '">'))
       }
       if (path.startsWith('/api/local-image?')) {
         const params = new URL(path, origin).searchParams
-        if (params.get('token') !== session) return void res.writeHead(401).end()
+        const authHeader = req.headers.authorization
+        const headerToken =
+          typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+            ? authHeader.slice('Bearer '.length).trim()
+            : ''
+        if ((headerToken || params.get('token')) !== session) return void res.writeHead(401).end()
         void preview(res, target, params.get('path') ?? '', credential.value)
           .catch(() => res.writeHead(502).end())
         return
