@@ -1,3 +1,4 @@
+import './markdown.css'
 import {
   createContext,
   Fragment,
@@ -152,18 +153,18 @@ function CodeBlock({
 }) {
   const t = useT()
   return (
-    <div className="hb-chat-md__codeblock">
-      <div className="hb-chat-md__codeblock-header">
-        <span className="hb-chat-md__codeblock-lang">{language || 'text'}</span>
+    <div className="hb-md__codeblock">
+      <div className="hb-md__codeblock-header">
+        <span className="hb-md__codeblock-lang">{language || 'text'}</span>
         <CopyButton
           text={content}
           size="sm"
           variant="ghost"
           ariaLabel={t('chat.copyCodeAria')}
-          className="hb-chat-md__copy-btn"
+          className="hb-md__copy-btn"
         />
       </div>
-      <pre className="hb-chat-md__pre">
+      <pre className="hb-md__pre">
         <code>{content}</code>
       </pre>
     </div>
@@ -195,7 +196,7 @@ function ImagePreviewCard({
 
   if (loading) {
     return (
-      <div className="hb-chat-md__img-fallback" role="status">
+      <div className="hb-md__img-fallback" role="status">
         {t('chat.imagePreviewLoading')}
       </div>
     )
@@ -203,17 +204,17 @@ function ImagePreviewCard({
 
   if (!url || failed || imgError) {
     return (
-      <div className="hb-chat-md__img-fallback" role="status">
+      <div className="hb-md__img-fallback" role="status">
         {t('chat.imagePreviewError', { path: pathLabel })}
       </div>
     )
   }
 
   return (
-    <figure className="hb-chat-md__img-card">
+    <figure className="hb-md__img-card">
       <button
         type="button"
-        className="hb-chat-md__img-trigger"
+        className="hb-md__img-trigger"
         aria-label={t('chat.imageZoomAria', { name: displayName })}
         onClick={() =>
           onZoom(
@@ -227,20 +228,20 @@ function ImagePreviewCard({
           src={url}
           alt={displayName}
           loading="lazy"
-          className="hb-chat-md__img"
+          className="hb-md__img"
           onError={() => setImgError(true)}
         />
       </button>
-      <figcaption className="hb-chat-md__img-caption">
-        <span className="hb-chat-md__img-name" title={pathLabel}>
+      <figcaption className="hb-md__img-caption">
+        <span className="hb-md__img-name" title={pathLabel}>
           {displayName}
         </span>
-        <span className="hb-chat-md__img-path" title={pathLabel}>
+        <span className="hb-md__img-path" title={pathLabel}>
           {pathLabel}
         </span>
         {isOpenableImageLink(url, pathLabel) ? (
           <a
-            className="hb-chat-md__img-open"
+            className="hb-md__img-open"
             href={url}
             target="_blank"
             rel="noopener noreferrer"
@@ -264,7 +265,7 @@ function ImagePreviewGallery({
 }) {
   if (images.length === 0) return null
   return (
-    <div className="hb-chat-md__img-gallery">
+    <div className="hb-md__img-gallery">
       {images.map((img) => (
         <ImagePreviewCard
           key={img.src}
@@ -290,7 +291,7 @@ function renderInlines(
         return <Fragment key={key}>{node.value}</Fragment>
       case 'code':
         return (
-          <code key={key} className="hb-chat-md__inline-code">
+          <code key={key} className="hb-md__inline-code">
             {node.value}
           </code>
         )
@@ -313,7 +314,7 @@ function renderInlines(
         const { url, localPath, pathLabel } = resolveImageUrl(node.src, resolveLocalImageUrl)
         if (!url && localPath === null) {
           return (
-            <code key={key} className="hb-chat-md__inline-code" title={pathLabel}>
+            <code key={key} className="hb-md__inline-code" title={pathLabel}>
               {node.alt}
             </code>
           )
@@ -322,7 +323,7 @@ function renderInlines(
           <button
             key={key}
             type="button"
-            className="hb-chat-md__file-link"
+            className="hb-md__file-link"
             title={pathLabel}
             onClick={() =>
               onZoom(
@@ -345,7 +346,7 @@ function renderInlines(
               <button
                 key={key}
                 type="button"
-                className="hb-chat-md__file-link"
+                className="hb-md__file-link"
                 title={localPath}
                 onClick={() =>
                   onZoom(
@@ -360,7 +361,7 @@ function renderInlines(
             )
           }
           return (
-            <code key={key} className="hb-chat-md__inline-code" title={localPath}>
+            <code key={key} className="hb-md__inline-code" title={localPath}>
               {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
             </code>
           )
@@ -369,7 +370,7 @@ function renderInlines(
         return (
           <a
             key={key}
-            className="hb-chat-md__link"
+            className="hb-md__link"
             href={node.href}
             target="_blank"
             rel="noopener noreferrer"
@@ -399,13 +400,13 @@ function renderBlocks(
         const children = (
           <>
             {renderInlines(block.inlines, key, resolveLocalImageUrl, onZoom)}
-            {showCursorHere ? <span className="hb-chat-md__cursor" aria-hidden="true" /> : null}
+            {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
           </>
         )
-        if (block.level === 1) return <h1 key={key} className="hb-chat-md__h1">{children}</h1>
-        if (block.level === 2) return <h2 key={key} className="hb-chat-md__h2">{children}</h2>
-        if (block.level === 3) return <h3 key={key} className="hb-chat-md__h3">{children}</h3>
-        return <h4 key={key} className="hb-chat-md__h4">{children}</h4>
+        if (block.level === 1) return <h1 key={key} className="hb-md__h1">{children}</h1>
+        if (block.level === 2) return <h2 key={key} className="hb-md__h2">{children}</h2>
+        if (block.level === 3) return <h3 key={key} className="hb-md__h3">{children}</h3>
+        return <h4 key={key} className="hb-md__h4">{children}</h4>
       }
 
       case 'paragraph': {
@@ -416,9 +417,9 @@ function renderBlocks(
         return (
           <Fragment key={key}>
             {!onlyImageNodes ? (
-              <p className="hb-chat-md__p">
+              <p className="hb-md__p">
                 {renderInlines(block.inlines, key, resolveLocalImageUrl, onZoom)}
-                {showCursorHere ? <span className="hb-chat-md__cursor" aria-hidden="true" /> : null}
+                {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
               </p>
             ) : null}
             <ImagePreviewGallery
@@ -434,7 +435,7 @@ function renderBlocks(
         return (
           <Fragment key={key}>
             <CodeBlock language={block.language} content={block.content} />
-            {showCursorHere ? <span className="hb-chat-md__cursor" aria-hidden="true" /> : null}
+            {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
           </Fragment>
         )
 
@@ -446,7 +447,7 @@ function renderBlocks(
             <li key={`${key}-li-${itemIdx}`}>
               <span>
                 {renderInlines(item, `${key}-li-${itemIdx}`, resolveLocalImageUrl, onZoom)}
-                {isLastItem ? <span className="hb-chat-md__cursor" aria-hidden="true" /> : null}
+                {isLastItem ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
               </span>
               <ImagePreviewGallery
                 images={itemImages}
@@ -460,7 +461,7 @@ function renderBlocks(
           return (
             <ol
               key={key}
-              className="hb-chat-md__ol"
+              className="hb-md__ol"
               start={block.start !== 1 ? block.start : undefined}
             >
               {listItems}
@@ -468,7 +469,7 @@ function renderBlocks(
           )
         }
         return (
-          <ul key={key} className="hb-chat-md__ul">
+          <ul key={key} className="hb-md__ul">
             {listItems}
           </ul>
         )
@@ -476,7 +477,7 @@ function renderBlocks(
 
       case 'blockquote':
         return (
-          <blockquote key={key} className="hb-chat-md__quote">
+          <blockquote key={key} className="hb-md__quote">
             {renderBlocks(block.blocks, `${key}-q`, resolveLocalImageUrl, onZoom, showCursorHere)}
           </blockquote>
         )
@@ -484,8 +485,8 @@ function renderBlocks(
       case 'table':
         return (
           <Fragment key={key}>
-            <div className="hb-chat-md__table-wrap">
-              <table className="hb-chat-md__table">
+            <div className="hb-md__table-wrap">
+              <table className="hb-md__table">
                 <thead>
                   <tr>
                     {block.headers.map((header, colIdx) => (
@@ -527,15 +528,15 @@ function renderBlocks(
                 </tbody>
               </table>
             </div>
-            {showCursorHere ? <span className="hb-chat-md__cursor" aria-hidden="true" /> : null}
+            {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
           </Fragment>
         )
 
       case 'hr':
         return (
           <Fragment key={key}>
-            <hr className="hb-chat-md__hr" />
-            {showCursorHere ? <span className="hb-chat-md__cursor" aria-hidden="true" /> : null}
+            <hr className="hb-md__hr" />
+            {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
           </Fragment>
         )
     }
@@ -585,19 +586,19 @@ function ImageLightboxModal({
     >
       {lightboxImage ? (
         loading && !resolvedUrl ? (
-          <div className="hb-chat-md__img-fallback" role="status">
+          <div className="hb-md__img-fallback" role="status">
             {t('chat.imagePreviewLoading')}
           </div>
         ) : !resolvedUrl || failed ? (
-          <div className="hb-chat-md__img-fallback" role="status">
+          <div className="hb-md__img-fallback" role="status">
             {t('chat.imagePreviewError', { path: lightboxImage.pathLabel })}
           </div>
         ) : (
-          <div className="hb-chat-md__lightbox-stage">
+          <div className="hb-md__lightbox-stage">
             <img
               src={resolvedUrl}
               alt={lightboxImage.alt}
-              className="hb-chat-md__lightbox-img"
+              className="hb-md__lightbox-img"
             />
           </div>
         )
@@ -618,15 +619,15 @@ export function MarkdownContent({
 
   if (blocks.length === 0) {
     return streaming ? (
-      <div className="hb-chat-md">
-        <span className="hb-chat-md__cursor" aria-hidden="true" />
+      <div className="hb-md">
+        <span className="hb-md__cursor" aria-hidden="true" />
       </div>
     ) : null
   }
 
   return (
     <LocalImageLoader.Provider value={loadLocalImageUrl}>
-      <div className="hb-chat-md">
+      <div className="hb-md">
         <ImageLoading.Provider value={loadImages}>
           {renderBlocks(blocks, 'md', resolveLocalImageUrl, setLightboxImage, streaming)}
         </ImageLoading.Provider>

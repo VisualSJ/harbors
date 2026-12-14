@@ -155,9 +155,12 @@ frontend/
 ├── state-workspaces/    # [Level 1] Worktree 状态与按调用方返回的 Diff 查询 -> protocol-client
 ├── state-terminals/     # [Level 1] 会话列表、管理操作、PTY 序号与控制权 -> protocol-client
 ├── state-agents/        # [Level 1] 按需历史、AgentEvent 流与审批状态 -> protocol-client
+├── markdown-renderer/   # [Level 1] 通用 Markdown 解析、渲染和样式 -> design-system
+├── state-tasks/         # [Level 1] 任务列表、会话目标轮询与交付物查询 -> protocol-client
 ├── state-bots/          # [Level 1] 多 Bot 实体与 SOUL.md/MEMORY.md 长期记忆 Store -> protocol-client
 ├── feature-terminal/    # [Level 2] xterm.js 终端视图 -> design-system, state-terminals
-├── feature-agent-chat/  # [Level 2] 原生 Agent / Bot 聊天视图 -> design-system, state-agents
+├── feature-agent-chat/  # [Level 2] 原生 Agent / Bot 聊天视图 -> design-system, state-agents, markdown-renderer
+├── feature-task/        # [Level 2] 任务中心、会话目标和交付审核 -> design-system, state-tasks, state-agents, markdown-renderer
 ├── feature-diff/        # [Level 2] Git Diff 审阅视图（按需挂载）-> design-system, state-workspaces
 ├── feature-developer/   # [Level 2] 本机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
 ├── app-shell/           # [Level 3] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-*, state-*
@@ -169,6 +172,7 @@ frontend/
 
 按 [ADR-0006](../adr/ADR-0006-workbench-plugins.md) 及 [ADR-0007](../adr/ADR-0007-panel-lifecycle.md)，`main.tsx` 装配内置清单，按需导入 Chat、Terminal、Diff 和本机开发者工具的公开入口。每个插件可贡献零至多个面板定义。所有插件、面板、命令和菜单 ID 唯一，注册冲突按插件隔离。feature 通过公开状态层、设计系统与组合入口注入的业务回调协作，不能依赖宿主、其他 feature、protocol-client、页面壳或组合入口。
 
+- 任务插件由 `main.tsx` 注册，使用 `ShellPlugin.page` 贡献侧栏入口、主区域页面和会话附加内容。AppShell 只渲染已注册且启用的贡献，不导入任务模块。页面首次进入时加载，切回会话时保留草稿并停止列表轮询，停用或更换连接时卸载。页面不写入会话标签布局。任务审核和聊天共用 Markdown 渲染器，任务附件关闭外部图片加载。
 - 宿主验证启用归属和资源后执行本地命令。布局树只引用实例 ID，旧分屏恢复为单栏，保留标签与焦点。同一结构化会话允许不同定义的视图，单个 PTY 跨定义只保留一个可写视图，Diff 按工作区固定。左栏按 Bot 或项目切换标签组，分别记住最近会话。Bot 只展示自己的对话，Worker 归入所属项目。空组隐藏已挂载的面板。
 - 面板通过实例绑定的工作区或会话 ID 请求业务数据。以 `workspace.diff` 为例，查询只答复对应面板，刷新或卸载使旧请求失效。工作区和会话事实继续由原有广播分发，按 ID 更新资源。宿主本地事件只在快照更新后发出，拖放无需后端布局服务。
 - `sessionStorage` 按浏览器标签页及认证后端 bootId 隔离。版本 1 仅保存分组、比例、焦点、激活标签及资源引用，恢复前核对工作区、会话和 Bot 清单。关闭、停用和重置只清理本地资源，服务端归档或删除会话会反向移除对应实例。恢复会话仅更新列表。

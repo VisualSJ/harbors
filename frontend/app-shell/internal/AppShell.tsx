@@ -24,9 +24,9 @@ import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import {
   layoutStorageKey,
   useWorkbench,
-  type Resource,
-  type WorkbenchPlugin
+  type Resource
 } from '../../workbench/index.js'
+import { PluginPage, type ShellPlugin, type PagePlugin } from './PluginPage.js'
 import { AgentLauncher } from './AgentLauncher.js'
 import { BotHeaderActions } from './BotManagedPopover.js'
 import {
@@ -44,18 +44,16 @@ import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
 import { agentStatusIndicator, agentStatusLabel } from './shell-status.js'
-import { ConversationGoal } from './ConversationGoal.js'
-import { TaskCenter, TaskEntry } from './TaskCenter.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
 const BOT_STARTER_KEYS: readonly I18nKey[] = ['bot.starter1', 'bot.starter2', 'bot.starter3']
-const NO_PLUGINS: readonly WorkbenchPlugin[] = []
+const NO_PLUGINS: readonly ShellPlugin[] = []
 
 const botScope = (id: string) => 'bot:' + id
 const projectScope = (id: string) => 'project:' + id
 
-export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly WorkbenchPlugin[] }) {
+export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlugin[] }) {
   const { t } = useI18n()
   const remote = isLanClient()
   const [conn, setConn] = useState<ConnectionSnapshot>(() =>
@@ -80,8 +78,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
   const [managedSession, setManagedSession] = useState<string | null>(null)
-  const [tasksActive, setTasksActive] = useState(false)
-  const [goalRequest, requestGoal] = useState<{ id: number }>()
+  const [activePage, setActivePage] = useState<PagePlugin | null>(null)
+  const [pageRequest, requestPage] = useState<{ id: number }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [archiving, setArchiving] = useState(false)
@@ -134,8 +132,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       setConnectionKey('')
       setSyncFailed(false)
       setPendingSession(null)
-      requestGoal(undefined)
-      setTasksActive(false)
+      requestPage(undefined)
+      setActivePage(null)
       setDetailsId(null)
       setBulkFailure(0)
       if (snapshot.state !== 'connected') return
@@ -329,7 +327,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     )
   }, [sessions, workspaces, workspacesById, botsBySession, t])
 
-  const configuredPlugins = useMemo(() => plugins.map<WorkbenchPlugin>(plugin =>
+  const configuredPlugins = useMemo(() => plugins.map<ShellPlugin>(plugin =>
     plugin.id === settingsPlugin.id ? {
       ...plugin,
       allowedCallers: { 'settings.open': plugins.filter(p => p.settings?.length).map(p => p.id) },
@@ -339,8 +337,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       } }
     } : plugin), [plugins])
   const tools = useWorkbench(configuredPlugins, {
-    hidden: tasksActive,
-    onOpenView: () => setTasksActive(false),
+    hidden: !!activePage,
+    onOpenView: () => setActivePage(null),
     trustedLocal: !remote && conn.serverInfo?.canManageLan === true,
     diagnostics: clientDiagnostics,
     resources,
@@ -396,6 +394,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     connectionKey
   })
 
+  const pages = configuredPlugins.filter((plugin): plugin is PagePlugin => !!plugin.page && tools.activePlugins.includes(plugin))
+  useLayoutEffect(() => {
+    if (activePage && !tools.activePlugins.includes(activePage)) setActivePage(null)
+  }, [activePage, tools.activePlugins])
+
   // Restoring a tab or following a link also selects its owner in the sidebar.
   const focusedScope = tools.focusedResource?.tabScope
   useLayoutEffect(() => {
@@ -415,7 +418,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       return
     }
     if (!resources.some((r) => r.sessionId === pendingSession)) return
-    setTasksActive(false)
+    setActivePage(null)
     tools.openSession(pendingSession)
     if (window.innerWidth < 760) setCollapsed(true)
     setPendingSession(null)
@@ -434,15 +437,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
     void loadCatalog()
   }
 
-  const showTasks = (id?: number) => {
+  const showPage = (plugin: PagePlugin, id?: number) => {
     setManagedSession(null)
-    setTasksActive(true)
-    if (id !== undefined) requestGoal({ id })
+    setActivePage(plugin)
+    requestPage(id === undefined ? undefined : { id })
     if (window.innerWidth < 760) setCollapsed(true)
   }
 
   const handleSelectBot = (botId: string) => {
-    setTasksActive(false)
+    setActivePage(null)
     setManagedSession(null)
     setActiveBot(botId)
     tools.selectScope(botScope(botId), botsById.get(botId)?.mainSessionId)
@@ -468,7 +471,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   }
 
   const handleSelectWorkspace = (workspaceId: string) => {
-    setTasksActive(false)
+    setActivePage(null)
     setActiveBot(null)
     setManagedSession(null)
     setActiveWorkspace(workspaceId)
@@ -496,7 +499,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
   }
 
   const handleSelectSession = (sessionId: string) => {
-    setTasksActive(false)
+    setActivePage(null)
     setActiveBot(null)
     setManagedSession(null)
     tools.openSession(sessionId)
@@ -599,8 +602,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
       starterPromptKeys: BOT_STARTER_KEYS,
       resolveLocalImageUrl,
       loadLocalImageUrl,
-      conversationGoal: <ConversationGoal key={sessionId} session={sessionId} bot={selectedBot.botId}
-        show={showTasks} />,
+      conversationGoal: pages.map(plugin => {
+        const Accessory = plugin.page.Accessory
+        return Accessory && <Accessory key={plugin.id + sessionId} session={sessionId} bot={selectedBot.botId}
+          show={id => showPage(plugin, id)} />
+      }),
       extraHeaderActions: (
         <BotHeaderActions
           bot={selectedBot}
@@ -670,7 +676,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           )}
           <aside id="hb-sidebar" className="hb-sidebar" data-folded={collapsed} aria-hidden={collapsed || !connectionKey} inert={collapsed || !connectionKey}>
             {connectionKey && brand}
-            {connectionKey && <TaskEntry active={tasksActive} onSelect={() => showTasks()} />}
+            {connectionKey && pages.map(plugin => {
+              const Entry = plugin.page.Entry
+              return <Entry key={plugin.id} active={activePage === plugin} onSelect={() => showPage(plugin)} />
+            })}
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
               botArchives={botArchives}
@@ -693,7 +702,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
             <ProjectTree
               workspaces={workspaces}
               sessions={projectSessions}
-              selectedId={!tasksActive && activeBotId === null ? activeWorkspaceId : null}
+              selectedId={!activePage && activeBotId === null ? activeWorkspaceId : null}
               canCreateTerminal={Boolean(connectionKey) && tools.supports('pty')}
               canCreateAgent={Boolean(connectionKey) && tools.supports('structured')}
               archiving={archiving}
@@ -734,22 +743,23 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly Workbenc
           </aside>
 
           <main className="hb-main" inert={!connectionKey}>
-            {connectionKey && <TaskCenter active={tasksActive} key={connectionKey} bots={bots} projects={workspaces}
-              request={goalRequest} sessions={sessions}
+            {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
+              plugin={plugin} active={activePage === plugin} bots={bots} projects={workspaces}
+              request={activePage === plugin ? pageRequest : undefined} sessions={sessions}
               openSession={(bot, id) => {
                 if (sessionsById.get(id)?.management === 'archived') {
                   setDetailsId(id)
                   return
                 }
                 if (!bot) return handleSelectSession(id)
-                setTasksActive(false)
+                setActivePage(null)
                 setActiveBot(bot)
                 tools.openSession(id)
                 if (window.innerWidth < 760) setCollapsed(true)
-              }} />}
+              }} />)}
             <SessionPresentation.Provider value={presentation}>
               {tools.panel}
-              {!tasksActive && !tools.hasSelection && (activeBotId ? <EmptyState title={t('layout.noSessions')} /> :
+              {!activePage && !tools.hasSelection && (activeBotId ? <EmptyState title={t('layout.noSessions')} /> :
                 <WorkspaceEmptyState
                   hasWorkspaces={workspaces.length > 0}
                   activeWorkspace={activeWorkspace}

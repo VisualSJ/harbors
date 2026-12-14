@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
-import { taskView, lanes } from '../task-view.js'
+import { taskView, lanes } from '../internal/task-view.js'
 const task = (id: number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
   id,
   status: 'todo',

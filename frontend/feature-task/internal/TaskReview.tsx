@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { RPC_METHOD, type TaskDelivery, type TaskRecord } from '@harbor/contracts'
+import { type TaskDelivery, type TaskRecord } from '@harbor/contracts'
 import { Button, Modal, useI18n } from '../../design-system/index.js'
-import { MarkdownContent } from '../../feature-agent-chat/index.js'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { tasks as taskApi } from '../../state-tasks/index.js'
 
 import { TaskAssets, TaskPatch } from './TaskAssets.js'
 import { taskMarkdown } from './task-view.js'
@@ -69,7 +69,7 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
     }
     let live = true
     async function load() {
-      const reply = await client.call<TaskDelivery | null>(RPC_METHOD.TASK_MATERIAL, {
+      const reply = await taskApi.material({
         id: task.id,
         version
       })
@@ -83,10 +83,7 @@ function Review({ task, busy, active, approve, prior }: Props & { prior?: number
       )
         setTab(reply.value.change.preview ? 'preview' : 'diff')
       if ((!reply.ok || !reply.value) && sessionId) {
-        const summary = await client.call<{ assistantReply: string }>(
-          RPC_METHOD.AGENT_READ_SUMMARY,
-          { sessionId }
-        )
+        const summary = await taskApi.summary(sessionId)
         if (live && summary.ok) setFallback(summary.value.assistantReply)
       }
     }

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import {
   pendingDecisions,
-  RPC_METHOD,
   type TaskCommand,
   type TaskRecord,
   type TaskStatus,
@@ -24,7 +23,6 @@ import {
   LayersIcon,
   SearchIcon,
   SlidersIcon,
-  TaskIcon,
   TaskListIcon,
   ClockIcon,
   CircleAlertIcon,
@@ -33,9 +31,8 @@ import {
   ChevronRightIcon,
   PlusIcon
 } from '../../design-system/index.js'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import { lanes, taskView } from './task-view.js'
-import './tasks.css'
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
 interface Props {
@@ -60,23 +57,6 @@ function date(value: number) {
 function local(value?: number | null) {
   if (!value) return ''
   return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-}
-export function TaskEntry({ active, onSelect }: { active: boolean; onSelect: () => void }) {
-  const { locale } = useI18n()
-  return (
-    <button
-      type="button"
-      className="task-entry"
-      aria-current={active ? 'page' : undefined}
-      onClick={onSelect}
-    >
-      <span className="task-emblem">
-        <TaskIcon size={19} aria-hidden />
-      </span>
-      {locale === 'zh' ? '任务中心' : 'Tasks'}
-      <ChevronRightIcon size={15} aria-hidden />
-    </button>
-  )
 }
 
 function DecisionPanel({ task, owner, busy, openSession, confirm }: {
@@ -155,8 +135,6 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   }
   const formId = useId()
   const body = useRef<HTMLDivElement>(null)
-  const [loaded, setLoaded] = useState(false)
-  const [rows, setRows] = useState<TaskRecord[]>([])
   const [selected, select] = useState<number>()
   const [draft, edit] = useState<Partial<TaskRecord>>()
   const [query, search] = useState('')
@@ -170,27 +148,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
-  const [loadError, setLoadError] = useState('')
-  const seq = useRef(0)
-  async function refresh() {
-    const n = ++seq.current
-    const res = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true, selected })
-    if (n !== seq.current) return
-    setLoadError(res.ok ? '' : res.error.message)
-    if (res.ok) {
-      setRows(res.value)
-      setLoaded(true)
-    }
-  }
-  useEffect(() => {
-    if (!active) return
-    void refresh()
-    const timer = setInterval(() => void refresh(), 4000)
-    return () => {
-      clearInterval(timer)
-      seq.current++
-    }
-  }, [active, selected])
+  const { rows, loaded, loadError, refresh } = useTaskList(active, selected)
   useEffect(() => {
     if (!request) return
     view(request.id)
@@ -225,7 +183,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
     if (busy) return
     setBusy(true)
     setError('')
-    const res = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+    const res = await taskApi.change({
       action,
       id: task?.id,
       version: task?.version,

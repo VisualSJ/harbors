@@ -827,8 +827,8 @@
   border-radius: var(--radius-md);
   font-size: var(--font-size-body);
 }
-.task-document .hb-chat-md {
-  font-size: inherit;
+.task-document {
+  --markdown-font-size: var(--font-size-body);
 }
 .task-patch {
   font-size: var(--font-size-control);

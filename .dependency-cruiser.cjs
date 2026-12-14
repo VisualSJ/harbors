@@ -190,6 +190,24 @@ module.exports = {
 
     // 13. frontend/ 内部单向 DAG
     {
+      name: 'frontend-markdown-presentation-only',
+      severity: 'error',
+      from: { path: '^frontend/markdown-renderer/' },
+      to: { path: '^frontend/', pathNot: '^frontend/(markdown-renderer|design-system|node_modules)/' }
+    },
+    {
+      name: 'frontend-task-composition-only',
+      severity: 'error',
+      from: { path: '^frontend/', pathNot: '^frontend/(main\\.tsx$|feature-task/|state-tasks/)' },
+      to: { path: '^frontend/(feature-task|state-tasks)/' }
+    },
+    {
+      name: 'frontend-markdown-consumers',
+      severity: 'error',
+      from: { path: '^frontend/', pathNot: '^frontend/(feature-[^/]+|markdown-renderer)/' },
+      to: { path: '^frontend/markdown-renderer/' }
+    },
+    {
       name: 'frontend-no-composition-backdoor',
       severity: 'error',
       from: { path: '^frontend/[^/]+/' },

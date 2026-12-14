@@ -1,6 +1,6 @@
 import { Badge, BotIcon, CopyButton, useT } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
-import { MarkdownContent } from './MarkdownContent.js'
+import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
 import { ToolActivityRun } from './ToolActivityRun.js'
 import { formatNumber } from './chat-helpers.js'

@@ -1,13 +1,13 @@
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { settingsPlugin, botPlugin, terminalSection, AppShell, LanGate, SessionPresentation } from './app-shell/index.js'
+import { settingsPlugin, botPlugin, terminalSection, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
 import { CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
-import type { WorkbenchPlugin } from './workbench/index.js'
+import { taskPlugin } from './feature-task/index.js'
 
-const plugins: readonly WorkbenchPlugin[] = [
-  settingsPlugin, botPlugin,
+const plugins: readonly ShellPlugin[] = [
+  settingsPlugin, botPlugin, taskPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
     panels: [{

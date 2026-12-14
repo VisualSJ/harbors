@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { RPC_METHOD, type TaskArtifact, type TaskDelivery } from '@harbor/contracts'
+import { type TaskArtifact, type TaskDelivery } from '@harbor/contracts'
 import { Button, Select, useI18n } from '../../design-system/index.js'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
-import { MarkdownContent } from '../../feature-agent-chat/index.js'
+import { tasks as taskApi } from '../../state-tasks/index.js'
+import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { taskMarkdown } from './task-view.js'
 
 type Source = { id: number; version?: number }
@@ -27,8 +27,7 @@ function Resource({
   useEffect(() => {
     let live = true
     let url = ''
-    void client
-      .call<{ data: string; mime: string }>(RPC_METHOD.TASK_ASSET, { ...source, ref: refId })
+    void taskApi.asset({ ...source, ref: refId })
       .then((reply) => {
         if (!live) return
         if (!reply.ok) return setContent(null)
@@ -155,7 +154,7 @@ export function TaskPatch({
     }
     let live = true
     setDiff(undefined)
-    void client.call<TaskDelivery>(RPC_METHOD.TASK_MATERIAL, { ...source, file }).then((reply) => {
+    void taskApi.material({ ...source, file }).then((reply) => {
       if (live) setDiff(reply.ok ? (reply.value?.change?.diff ?? null) : null)
     })
     return () => {

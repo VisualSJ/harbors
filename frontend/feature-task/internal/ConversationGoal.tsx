@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
-import { pendingDecisions, RPC_METHOD, type TaskContext, type TaskRecord } from '@harbor/contracts'
+import { useState } from 'react'
+import { pendingDecisions, type TaskRecord } from '@harbor/contracts'
 import { Button, Modal, TaskIcon, useI18n } from '../../design-system/index.js'
-import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { tasks as taskApi, useTaskContext } from '../../state-tasks/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 
 interface Props {
@@ -13,8 +13,6 @@ interface Props {
 export function ConversationGoal({ session, bot, show }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const [unsupported, setUnsupported] = useState(false)
-  const [context, setContext] = useState<TaskContext>({})
   const [mode, setMode] = useState<'choose' | 'track'>()
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [title, setTitle] = useState('')
@@ -27,6 +25,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const turns = useAgentsStore((s) => s.bySession[session]?.turns)
+  const { context, setContext, unsupported } = useTaskContext(session, busy)
   const { task, suggestion } = context
   const progress =
     task?.pending || task?.discussion ||
@@ -35,35 +34,10 @@ export function ConversationGoal({ session, bot, show }: Props) {
     )?.note ||
     task?.stage
 
-  useEffect(() => {
-    if (busy) return
-    let live = true
-    async function read() {
-      const result = await client.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, {
-        action: 'read',
-        session
-      })
-      if (!live) return
-      if (result.ok) {
-        setContext(result.value)
-        setUnsupported(false)
-      } else if (result.error.code === 'NOT_FOUND') {
-        setUnsupported(true)
-        clearInterval(timer)
-      }
-    }
-    void read()
-    const timer = setInterval(() => void read(), 4000)
-    return () => {
-      live = false
-      clearInterval(timer)
-    }
-  }, [session, busy])
-
   async function choose() {
     setMode('choose')
     setError('')
-    const result = await client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST,{compact:true})
+    const result = await taskApi.list()
     if (!result.ok) return setError(result.error.message)
     setTasks(
       result.value.filter(
@@ -84,11 +58,11 @@ export function ConversationGoal({ session, bot, show }: Props) {
     setBusy(true)
     setError('')
     if (action === 'dismiss') {
-      const result = await client.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, { action, session })
+      const result = await taskApi.context({ action, session })
       if (result.ok) setContext(result.value)
       else setError(result.error.message)
     } else {
-      const result = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      const result = await taskApi.change({
         action,
         session,
         id: target?.id,
@@ -107,7 +81,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
     if (busy) return
     setBusy(true)
     setError('')
-    const result = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+    const result = await taskApi.change({
       action: 'discuss', id: target.id, version: target.version, session
     })
     if (result.ok) {
@@ -119,7 +93,7 @@ export function ConversationGoal({ session, bot, show }: Props) {
   async function sync() {
     if (busy || !snapshot || !item || !note.trim()) return
     setBusy(true)
-    const result = await client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+    const result = await taskApi.change({
       action: 'update', event: 'resolved', id: snapshot.id, version: snapshot.version,
       session, decision: item.id, revision: item.revision, note: note.trim()
     })

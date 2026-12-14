@@ -26,7 +26,7 @@ describe('TurnView message role separation', () => {
 
     expect(html).toContain('hb-chat-reasoning')
     expect(html).toContain('Thought for 0.4s')
-    expect(html).toContain('<div class="hb-chat-md"><p class="hb-chat-md__p">Assistant reply body</p></div>')
+    expect(html).toContain('<div class="hb-md"><p class="hb-md__p">Assistant reply body</p></div>')
     expect(html).not.toContain('Thinking body')
   })
 })

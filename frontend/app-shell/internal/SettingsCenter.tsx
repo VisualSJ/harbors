@@ -1,4 +1,5 @@
-import { Component, createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { PluginBoundary } from './PluginBoundary.js'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import {
   Banner, BotIcon, Button, CpuIcon, Field, FolderIcon, Input, LayersIcon, Modal, PaletteIcon,
   Select, ServerIcon, SettingsIcon, SmartphoneIcon, TerminalIcon, useT
@@ -66,12 +67,6 @@ interface Props {
   workspace?: string
   bot?: string
 }
-class Boundary extends Component<{ children: ReactNode; fallback: ReactNode }> {
-  override state = { failed: false }
-  static getDerivedStateFromError() { return { failed: true } }
-  override render() { return this.state.failed ? this.props.fallback : this.props.children }
-}
-
 function Fields({ useFields }: { useFields: NonNullable<SettingSection['useFields']> }) {
   const t = useT()
   const fields = useFields()
@@ -97,10 +92,10 @@ function Section({ definition, location, close, report, active }: {
   const status = useCallback((dirty: boolean, busy: boolean) => report({dirty, busy}), [report])
   useEffect(() => () => report(), [report])
   return <div className="hb-pref-page" hidden={!active}>
-    <Boundary fallback={<Banner variant="danger">{t('workbench.failed',{label:t(definition.label)})}</Banner>}>
+    <PluginBoundary fallback={<Banner variant="danger">{t('workbench.failed',{label:t(definition.label)})}</Banner>}>
       {useFields && <Fields useFields={useFields} />}
       {Page && <Page target={location.target ?? ''} tab={location.tab} close={close} status={status} />}
-    </Boundary>
+    </PluginBoundary>
   </div>
 }
 
