@@ -1,3 +1,4 @@
+export { getGitDiff } from './internal/git-helpers.js'
 export { listDirectories } from './internal/directories.js'
 export { createWorkspaceService } from './internal/workspace-service.js'
 export type { WorkspaceServiceOptions } from './internal/workspace-service.js'

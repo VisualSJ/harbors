@@ -22,6 +22,7 @@ import { createBotMemoryStore } from './memory-store.js'
 export const BOT_WORKSPACE_ID = '__harbor_bots__'
 
 export interface BotServiceOptions {
+  readonly pending?: Map<BotId, Promise<void>>
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
   readonly sessionService: ISessionService
@@ -77,7 +78,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
   }
 
   // Serialize per-Bot mutations and syncs so slow disk I/O cannot restore stale metadata or resurrect a removed Bot.
-  const pending = new Map<BotId, Promise<void>>()
+  const pending = options.pending ?? new Map<BotId, Promise<void>>()
   async function withBot<T>(
     id: BotId,
     action: (bot: BotRecord) => Promise<Result<T>>

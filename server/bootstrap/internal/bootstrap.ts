@@ -1,3 +1,4 @@
+import { createPluginSlots } from './plugin-slots.js'
 import { material, historicalDelivery, mergeChange, reviewChange } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createWorkerNotifications } from './worker-notifications.js'
@@ -18,8 +19,7 @@ import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from
 import {
   builtInSessionTypes,
   createAgentSupervisor,
-  createTaskService,
-  createBotService,
+  type TaskExecutor,
   createEventBus,
   createSessionService,
   createSqliteStorage,
@@ -281,6 +281,7 @@ export async function startHarborDaemon(
   })
   sessionService.markStaleSessionsExited()
   const workspaceService = createWorkspaceService({
+    readDiff: path => slots.readDiff(path),
     diagnostics,
     storage,
     eventBus,
@@ -291,16 +292,6 @@ export async function startHarborDaemon(
       return stopped.ok ? { ok: true, value: undefined } : stopped
     }
   })
-  const botService = createBotService({
-    storage,
-    eventBus,
-    sessionService,
-    agentSupervisor,
-    botsRootDir: paths.botsDir
-  })
-  botSync.attachBotService(botService)
-  await botSync.syncAllExistingBots()
-
   const bootId = randomUUID()
   const startedAtMs = Date.now()
 
@@ -323,7 +314,7 @@ export async function startHarborDaemon(
     if (!workspace) throw Error('项目已移除')
     return workspace.path
   }
-  const tasks = createTaskService(paths.dbPath, {
+  const executor: TaskExecutor = {
     historical(id, session) {
       const summary = agentSupervisor.readLatestSummary(session)
       if (!summary.ok || summary.value.errorMessage || summary.value.historyIncomplete) return
@@ -380,7 +371,14 @@ export async function startHarborDaemon(
     async release(id) {
       if (sessionService.getSession(id)?.status === 'idle') await agentSupervisor.hibernate(id)
     }
-  })
+  }
+  const slots = createPluginSlots(paths.configDir, paths.dbPath, executor, {
+    storage, eventBus, sessionService, agentSupervisor, botsRootDir: paths.botsDir, pending: new Map()
+  }, agentRegistry)
+  const { tasks, bots: botService, releases } = slots
+  await releases.restore()
+  botSync.attachBotService(botService)
+  await botSync.syncAllExistingBots()
   previewActive = id => {
     const parent = sessionService.getSession(id)?.createdBySessionId
     return tasks.hasReviewPreview(id, parent)
@@ -388,7 +386,7 @@ export async function startHarborDaemon(
   const notifications = createWorkerNotifications({
     path: paths.dbPath, eventBus, storage,
     session: id => sessionService.getSession(id),
-    task: tasks.notificationState,
+    task: id => tasks.notificationState(id),
     send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
   })
   const taskTimer = setInterval(() => {
@@ -397,6 +395,7 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    plugins: releases.request,
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,
@@ -429,6 +428,7 @@ export async function startHarborDaemon(
     }
 
     shutdownPromise = (async () => {
+      releases.close()
       notifications.close()
       const activeWs = wsServer
       const activeUnix = unixServer

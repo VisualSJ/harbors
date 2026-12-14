@@ -1,3 +1,4 @@
+import { useReleaseState } from '../../plugin-api/index.js'
 import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import {
   pendingDecisions,
@@ -35,7 +36,7 @@ import { tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import { lanes, taskView } from './task-view.js'
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
-interface Props {
+export interface Props {
   active: boolean
   request?: { id: number }
   sessions: readonly SessionRecord[]
@@ -72,8 +73,8 @@ function DecisionPanel({ task, owner, busy, openSession, confirm }: {
   const session = question?.session
   const open = pendingDecisions(task)
   const choices = open.flatMap(d => d.choice ?? [])
-  const [note, setNote] = useState('')
-  const [selected, setSelected] = useState(() => choices.map(() => 0))
+  const [note, setNote] = useReleaseState('note:' + task.id + ':' + task.version, '')
+  const [selected, setSelected] = useReleaseState('choices:' + task.id + ':' + task.version, choices.map(() => 0))
   const linked = session && task.linked?.includes(session)
   const ready = task.status === 'tracking' || task.status === 'failed'
   return (
@@ -135,22 +136,24 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   }
   const formId = useId()
   const body = useRef<HTMLDivElement>(null)
-  const [selected, select] = useState<number>()
-  const [draft, edit] = useState<Partial<TaskRecord>>()
-  const [query, search] = useState('')
-  const [filter, setFilter] = useState('')
-  const [bot, setBot] = useState('')
-  const [project, setProject] = useState('')
-  const [filtersOpen, setFiltersOpen] = useState(false)
-  const [board, setBoard] = useState(false)
-  const [scheduling, setScheduling] = useState(false)
-  const [repeat, setRepeat] = useState(false)
+  const [selected, select] = useReleaseState<number | undefined>('selected', undefined)
+  const [draft, edit] = useReleaseState<(Partial<TaskRecord> & { tagInput?: string }) | undefined>('draft', undefined)
+  const [query, search] = useReleaseState('query', '')
+  const [filter, setFilter] = useReleaseState('filter', '')
+  const [bot, setBot] = useReleaseState('bot', '')
+  const [project, setProject] = useReleaseState('project', '')
+  const [filtersOpen, setFiltersOpen] = useReleaseState('filtersOpen', false)
+  const [board, setBoard] = useReleaseState('board', false)
+  const [scheduling, setScheduling] = useReleaseState('scheduling', false)
+  const [repeat, setRepeat] = useReleaseState('repeat', false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [note, setNote] = useState('')
+  const [note, setNote] = useReleaseState('note', '')
+  const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
   const { rows, loaded, loadError, refresh } = useTaskList(active, selected)
   useEffect(() => {
-    if (!request) return
+    if (!request || request === lastRequest) return
+    rememberRequest(request)
     view(request.id)
   }, [request])
   const backBar = useRef<HTMLSpanElement>(null)
@@ -373,6 +376,7 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
   }
   return (
     <section
+      data-plugin-busy={busy || undefined}
       hidden={!active}
       aria-label={title}
       className={
@@ -469,7 +473,8 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   name="title"
                   required
                   maxLength={160}
-                  defaultValue={draft.title}
+                  value={draft.title ?? ''}
+                  onChange={e => edit({ ...draft, title: e.target.value })}
                 />
               </label>
               <label>
@@ -478,7 +483,8 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   rows={5}
                   placeholder={l('写下目标和背景…', 'Describe the goal…')}
                   name="description"
-                  defaultValue={draft.description}
+                  value={draft.description ?? ''}
+                  onChange={e => edit({ ...draft, description: e.target.value })}
                 />
               </label>
               <label>
@@ -487,7 +493,8 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
                   rows={4}
                   placeholder={l('每行一条验收标准…', 'One criterion per line…')}
                   name="acceptance"
-                  defaultValue={draft.acceptance}
+                  value={draft.acceptance ?? ''}
+                  onChange={e => edit({ ...draft, acceptance: e.target.value })}
                 />
               </label>
               <details className="task-deps">
@@ -550,11 +557,13 @@ export function TaskCenter({ active, bots, projects, openSession, request, sessi
               </label>
               <label>
                 {l('截止时间', 'Due')}
-                <input name="due" type="datetime-local" defaultValue={local(draft.due)} />
+                <input name="due" type="datetime-local" defaultValue={local(draft.due)}
+                  onChange={e => edit({ ...draft, due: e.target.value ? Date.parse(e.target.value) : null })} />
               </label>
               <label>
                 {l('标签，逗号分隔', 'Tags, comma separated')}
-                <input name="tags" defaultValue={draft.tags?.join(', ')} />
+                <input name="tags" value={draft.tagInput ?? draft.tags?.join(', ') ?? ''}
+                  onChange={e => edit({ ...draft, tagInput: e.target.value })} />
               </label>
               <label>
                 {l('父任务', 'Parent')}

@@ -78,7 +78,13 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
   ].join('\n')
 }
 
-export function createTaskService(path: string, executor: TaskExecutor) {
+interface Handoff {
+  sequence: number
+  suggestions: Map<string, NonNullable<TaskContext['suggestion']>>
+  dismissed: Map<string, string>
+}
+
+export function createTaskService(path: string, executor: TaskExecutor, handoff?: Handoff) {
   const db = new DatabaseSync(path)
   db.exec(
     'CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)'
@@ -114,6 +120,7 @@ export function createTaskService(path: string, executor: TaskExecutor) {
   let sequence = Number(
     db.prepare("SELECT seq FROM sqlite_sequence WHERE name='tasks'").get()?.seq ?? 0
   )
+  if (handoff) sequence = Math.max(sequence, handoff.sequence)
   const next = () => ++sequence
   let closed = false
   function save(...updates: TaskRecord[]) {
@@ -152,8 +159,8 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       else rows[i] = t
     }
   }
-  const suggestions = new Map<string, NonNullable<TaskContext['suggestion']>>()
-  const dismissed = new Map<string, string>()
+  const suggestions = handoff?.suggestions ?? new Map<string, NonNullable<TaskContext['suggestion']>>()
+  const dismissed = handoff?.dismissed ?? new Map<string, string>()
   const current = (session: string) => rows.find((t) => t.linked?.includes(session))
   // Bind each reply to the original question, revision and continuous link.
   // The source lives in session history, never in a second copy of the chat.
@@ -445,7 +452,8 @@ export function createTaskService(path: string, executor: TaskExecutor) {
     if (run.session && (run.kind === 'plan' || run.error))
       void executor.release(run.session).catch(() => {})
   }
-  for (const t of rows) if (active(t)) finish(t, '守护进程重启，执行结果未知，请核对后再试')
+  let launching = 0
+  if (!handoff) for (const t of rows) if (active(t)) finish(t, '守护进程重启，执行结果未知，请核对后再试')
   async function launch(task: TaskRecord) {
     const t = structuredClone(task)
     const kind =
@@ -537,10 +545,15 @@ export function createTaskService(path: string, executor: TaskExecutor) {
       if (busy.size >= 3) break
       if (busy.has(t.bot) || blockers(rows, t).length) continue
       busy.add(t.bot)
-      void launch(t).catch((e) => console.error('Task dispatch failed', e))
+      launching++
+      void launch(t).finally(() => launching--).catch((e) => console.error('Task dispatch failed', e))
     }
   }
   return {
+    handoff(): Handoff {
+      if (launching || resuming.size) throw Error('Task dispatch in progress. Retry after the current send finishes.')
+      return { sequence, suggestions, dismissed }
+    },
     asset,
     material,
     list: () => rows,

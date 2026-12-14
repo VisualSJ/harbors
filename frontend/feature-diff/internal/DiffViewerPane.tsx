@@ -1,3 +1,4 @@
+import { useReleaseState } from '../../plugin-api/index.js'
 import type { TraceContext, WorkspaceDiffFile, WorkspaceId } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -93,7 +94,7 @@ export function DiffViewerPane({ workspaceId, trace }: DiffViewerPaneProps) {
   )
   const [result, setResult] = useState<DiffResult | null>(null)
   const [revision, setRevision] = useState(0)
-  const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const [selectedPath, setSelectedPath] = useReleaseState<string | null>('selectedPath', null)
 
   useEffect(() => {
     if (!workspaceId) return

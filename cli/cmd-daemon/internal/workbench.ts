@@ -1,3 +1,4 @@
+import { servePlugins } from './plugin-assets.js'
 import { existsSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -130,9 +131,14 @@ export async function runWorkbench(
       res.setHeader('Referrer-Policy', 'no-referrer')
       res.setHeader('X-Content-Type-Options', 'nosniff')
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
-      if (req.method !== 'GET' || req.headers.host !== host ||
+      if (req.headers.host !== host ||
           (req.headers.origin && req.headers.origin !== origin)) return void res.writeHead(403).end()
       const path = req.url ?? '/'
+      if (path.startsWith('/api/plugins')) {
+        void servePlugins(req, res, session, control).catch(() => res.writeHead(502).end())
+        return
+      }
+      if (req.method !== 'GET') return void res.writeHead(403).end()
       if (path === '/' || (path === ticket && Date.now() < expires)) {
         const grant = path === '/' ? '' : session
         if (grant) ticket = ''

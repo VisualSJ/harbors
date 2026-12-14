@@ -199,3 +199,9 @@ frontend/
 | `isolated-layers-only-contracts` | PTY、适配器、Core、CLI、前端之间的违规引用 |
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
+
+## 业务插件运行时
+
+- `frontend/main.tsx` 组合内置视图、共享状态和 `frontend/plugin-runtime`。后者在前端层内只依赖设计系统和 plugin-api。业务视图通过 plugin-api 使用宿主提供的状态保留能力。
+- `server/bootstrap` 是唯一接入 `server/plugin-runtime` 的服务端组合根。运行时负责验签、版本和发布指针，通过注入的预检函数准备实例，不引用 core 或 RPC 实现。调度、会话和连接由宿主持有。
+- 上述边界由 `pnpm check:arch` 检查。签名包入口、兼容要求与验证流程见[插件发布指南](../guides/plugin-releases.md)。

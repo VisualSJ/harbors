@@ -47,6 +47,11 @@ function setup(extra: Partial<TaskExecutor> = {}) {
     },
     messages,
     outcomes,
+    replace() {
+      const previous = db
+      db = createTaskService(path, executor, previous.handoff())
+      previous.close()
+    },
     restart() {
       db.close()
       db = createTaskService(path, executor)
@@ -556,4 +561,21 @@ it('recovers pre-upgrade stamped messages only after the original question', () 
   expect(() => f.db.command(answer)).toThrow()
   legacy.time = q.history.at(-1)!.time+1
   expect(f.db.command(answer).history.at(-1)?.sourceSeq).toBe(443)
+})
+
+it('does not run crash recovery or replay an assignment during a live task handoff', async () => {
+  const f = setup()
+  const id = f.make('continuity')
+  f.db.command({ action: 'start', id })
+  f.db.tick()
+  expect(() => f.replace()).toThrow('dispatch in progress')
+  await new Promise(resolve => setImmediate(resolve))
+  f.replace()
+  await f.tick()
+  expect(f.messages).toHaveLength(1)
+  expect(f.db.list()[0]).toMatchObject({ id, status: 'running', runs: [{ session: 'a1' }] })
+  f.outcomes.set('a1', { status: 'finished', text: 'done' })
+  await f.tick()
+  expect(f.db.list()[0]?.status).toBe('tracking')
+  expect(f.messages).toHaveLength(1)
 })

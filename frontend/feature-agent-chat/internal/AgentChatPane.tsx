@@ -1,3 +1,4 @@
+import { useReleaseState } from '../../plugin-api/index.js'
 import type { AgentStatus, SessionId, SessionRecord } from '@harbor/contracts'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
@@ -71,7 +72,7 @@ function SessionChat({
 }: AgentChatPaneProps) {
   const t = useT()
   const [diffFailed, setDiffFailed] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useReleaseState('draft:' + sessionId, '')
 
   const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const busy = useAgentsStore((s) => (sessionId ? Boolean(s.busyBySession[sessionId]) : false))

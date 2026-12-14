@@ -25,6 +25,7 @@ import { destroyWorktree } from './destroy.js'
 import type { RuntimeDiagnostics } from '../../event-bus/index.js'
 
 export interface WorkspaceServiceOptions {
+  readonly readDiff?: typeof getGitDiff
   readonly diagnostics?: RuntimeDiagnostics
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
@@ -249,7 +250,7 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         return ok([])
       }
 
-      const read = () => getGitDiff(workspace.path)
+      const read = () => (options.readDiff ?? getGitDiff)(workspace.path)
       return options.diagnostics?.atAdapter({ name: 'workspace.diff', workspaceId }, read) ?? read()
     }
   }

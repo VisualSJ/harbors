@@ -1,0 +1,23 @@
+import { z } from 'zod'
+
+// SDK 1 has a fixed set of host slots. Bundles cannot add RPC methods.
+export const pluginIds = ['diff', 'task', 'bot', 'chat', 'codex', 'claude', 'antigravity', 'acp'] as const
+export type PluginId = typeof pluginIds[number]
+export const PluginManifest = z.object({
+  id: z.enum(pluginIds),
+  version: z.string().regex(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/).max(64),
+  sdk: z.literal(1),
+  protocol: z.literal(1),
+  frontend: z.object({ js: z.string().min(1), css: z.string() }).strict().optional(),
+  backend: z.string().min(1).optional()
+}).strict().refine(m => !!(m.frontend || m.backend) &&
+  (!m.frontend || ['diff', 'task', 'chat', 'bot'].includes(m.id)) &&
+  (!m.backend || m.id !== 'chat'))
+export type PluginBundle = z.infer<typeof PluginManifest>
+export interface PluginStatus {
+  id: PluginId
+  frontend?: { version: string; hash: string; integrity: string; generation: string }
+  backend?: { version: string; hash: string }
+  revision: string
+  rollback: boolean
+}

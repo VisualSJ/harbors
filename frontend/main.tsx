@@ -1,3 +1,11 @@
+import * as agents from './state-agents/index.js'
+import * as bots from './state-bots/index.js'
+import * as tasks from './state-tasks/index.js'
+import * as workspaces from './state-workspaces/index.js'
+import * as agentUi from './agent-ui/index.js'
+
+import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
+import { liveView } from './plugin-api/index.js'
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
 import { settingsPlugin, terminalSection } from './feature-settings/index.js'
@@ -7,7 +15,14 @@ import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
 
+const localReleases = startReleases({
+  'agent-ui': agentUi, 'state-agents': agents, 'state-bots': bots, 'state-tasks': tasks, 'state-workspaces': workspaces
+})
 const plugins: readonly ShellPlugin[] = [
+  ...(localReleases ? [{
+    id: 'harbor.releases', label: 'plugins.title', required: true, panels: [],
+    settings: [{ id: 'releases', label: 'plugins.title', group: 'service', localOnly: true, Page: ReleaseSettings }]
+  } as const] : []),
   settingsPlugin, botPlugin, taskPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
@@ -15,7 +30,7 @@ const plugins: readonly ShellPlugin[] = [
       id: 'chat.viewer', kind: 'structured', commandId: 'chat.open',
       menu: { id: 'chat.sessions', label: 'nav.agentChat', icon: <BotIcon size={15} aria-hidden /> },
       load: async () => {
-        const { AgentChatPane } = await import('./feature-agent-chat/index.js')
+        const AgentChatPane = liveView('chat', 'AgentChatPane', (await import('./feature-agent-chat/index.js')).AgentChatPane)
         return function Chat({ resource, visible, focused, messages }) {
           const presentation = useContext(SessionPresentation)
           const session = presentation(resource.sessionId!)
@@ -53,7 +68,7 @@ const plugins: readonly ShellPlugin[] = [
       id: 'diff.viewer', kind: 'workspace', commandId: 'diff.open',
       menu: { id: 'diff.workspace', label: 'diff.title', icon: <DiffIcon size={15} aria-hidden /> },
       load: async () => {
-        const { DiffViewerPane } = await import('./feature-diff/index.js')
+        const DiffViewerPane = liveView('diff', 'DiffViewerPane', (await import('./feature-diff/index.js')).DiffViewerPane)
         return ({ resource, trace }) => <DiffViewerPane workspaceId={resource.workspaceId} trace={trace} />
       }
     }]

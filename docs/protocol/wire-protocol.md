@@ -232,3 +232,12 @@ worker_notifications 表按 Worker 保存当前派发的游标、来源、关联
 ### 运行默认值的兼容扩展
 
 `settings.read` 保留 `rows` 和 `codex`，增加可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save`、版本检查及存储格式不变。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见[插件与模块边界规范](../guides/plugin-boundaries.md)。
+
+## daemon.plugins
+
+仅允许已认证的本机 Unix CLI。WebSocket 不开放此方法。本地工作台经 CLI 代理查询状态、读取当前资源和按 revision 重启或回滚。安装仅通过 CLI。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
+
+- `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。
+- `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol=1 及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
+- `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。
+- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`，签名包与当前、上一组版本指针位于 `config/plugins-v1/`。详见[插件发布指南](../guides/plugin-releases.md)。

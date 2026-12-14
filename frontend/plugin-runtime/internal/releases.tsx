@@ -1,0 +1,143 @@
+import * as React from 'react'
+import * as jsx from 'react/jsx-runtime'
+import type { PluginId, PluginStatus } from '@harbor/contracts'
+import * as api from '../../plugin-api/index.js'
+import * as design from '../../design-system/index.js'
+const entries: Partial<Record<PluginId, string[]>> = {
+  diff: ['DiffViewerPane'], chat: ['AgentChatPane'], task: ['TaskCenter', 'TaskEntry', 'ConversationGoal'],
+  bot: ['BotHeaderActions', 'CreateBotModal', 'NewBotConversationModal', 'RemoveBotModal', 'BotProfile', 'BotSidebarSection']
+}
+const host = globalThis as typeof globalThis & { __harborCandidate?: Record<string, unknown> }
+const loaded = new Map<PluginId, { generation: string; style: HTMLStyleElement }>()
+const listeners = new Set<() => void>()
+let snapshot: PluginStatus[] = []
+let error = ''
+let polling = false
+const deferred = () => document.querySelector('[role="dialog"], [data-plugin-busy="true"]')
+const rejected = new Set<string>()
+
+async function request(path = '', method = 'GET') {
+  const response = await fetch('/api/plugins' + path, {
+    method, headers: { Authorization: 'Bearer ' + sessionStorage.getItem('harbor.local') }
+  })
+  if (!response.ok) throw Error('Plugin request failed (' + response.status + ')')
+  return response.json()
+}
+
+async function load(status: PluginStatus) {
+  const { id, revision, frontend } = status
+  const old = loaded.get(id)
+  if (old?.generation === frontend?.generation) return
+  if (!frontend) {
+    old?.style.remove()
+    loaded.delete(id)
+    api.replaceViews(id)
+    return
+  }
+  if (rejected.has(frontend.generation)) throw Error('Failed generation')
+  const css = await request('/css/' + id + '/' + revision)
+  const script = document.createElement('script')
+  script.integrity = frontend.integrity
+  script.src = '/api/plugins/' + id + '/' + revision + '.js'
+  host.__harborCandidate = undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      script.onload = () => resolve()
+      script.onerror = () => reject(Error('Cannot load ' + id))
+      document.head.append(script)
+    })
+  } finally { script.remove() }
+  const views = host.__harborCandidate as Record<string, unknown> | undefined
+  host.__harborCandidate = undefined
+  let failed = false
+  function fail() {
+    if (failed) return
+    failed = true
+    if (loaded.get(id)?.generation === frontend?.generation) {
+      loaded.get(id)?.style.remove()
+      loaded.delete(id)
+      api.replaceViews(id)
+    }
+    rejected.add(frontend!.generation)
+    const current = snapshot.find(item => item.id === id)
+    if (current?.rollback && current.revision === revision) {
+      void request('/rollback/' + id + '/' + revision, 'POST').catch(() => {})
+    }
+  }
+  if (!views || !entries[id]?.every(name => typeof views[name] === 'function')) {
+    fail()
+    throw Error('Invalid plugin exports: ' + id)
+  }
+  if (deferred()) return
+  const style = document.createElement('style')
+  style.dataset.harborRelease = id
+  style.textContent = css
+  document.head.append(style)
+  old?.style.remove()
+  loaded.set(id, { generation: frontend.generation, style })
+  api.replaceViews(id, { views, revision, fail })
+}
+
+async function refresh() {
+  if (polling) return
+  polling = true
+  try {
+    snapshot = await request()
+    error = ''
+    // Script evaluation shares a single temporary export slot. Load in order.
+    for (const item of snapshot) {
+      if (deferred()) break
+      try { await load(item) } catch { error = 'Update failed: ' + item.id }
+    }
+  } catch { error = 'Plugin service unavailable' }
+  finally {
+    polling = false
+    for (const listener of listeners) listener()
+  }
+}
+
+export function startReleases(shared: Record<string, unknown>) {
+  if (!document.querySelector('meta[name="harbor-local"]') || !sessionStorage.getItem('harbor.local')) return false
+  Object.assign(host, { __harborSDK: Object.freeze({
+    react: React, 'react/jsx-runtime': jsx, 'design-system': design,
+    'plugin-api': { useReleaseState: api.useReleaseState }, ...shared
+  }) })
+  void refresh()
+  window.setInterval(() => void refresh(), 3000)
+  return true
+}
+
+export function ReleaseSettings() {
+  const zh = design.useI18n().locale === 'zh'
+  const [, render] = React.useReducer(n => n + 1, 0)
+  const [busy, setBusy] = React.useState(false)
+  React.useEffect(() => {
+    listeners.add(render)
+    return () => { listeners.delete(render) }
+  }, [])
+  async function change(item: PluginStatus, action: string) {
+    setBusy(true)
+    try {
+      await request('/' + action + '/' + item.id + '/' + item.revision, 'POST')
+      await refresh()
+    } catch { error = zh ? '操作失败，请刷新后重试' : 'Change failed. Try again.' }
+    finally { setBusy(false) }
+  }
+  const builtin = zh ? '内置' : 'Built-in'
+  return <section className="hb-pref-form">
+    <p>{zh ? '关闭设置后应用界面更新。回滚会同时恢复上次发布前的前后端版本。' :
+      'View updates apply after closing Settings. Rollback restores both sides of the previous release.'}</p>
+    {error && <design.Banner variant="warning">{error}</design.Banner>}
+    {snapshot.map(item => <div key={item.id} className="hb-pref-actions">
+      <strong>{item.id}</strong>
+      <span>{zh ? '前端' : 'UI'} {item.frontend?.version ?? builtin}</span>
+      <span>{zh ? '后端' : 'Server'} {item.backend?.version ?? builtin}</span>
+      <design.Button disabled={busy || (!item.frontend && !item.backend)} onClick={() => void change(item, 'restart')}>
+        {zh ? '重启' : 'Restart'}
+      </design.Button>
+      <design.Button disabled={busy || !item.rollback} onClick={() => void change(item, 'rollback')}>
+        {zh ? '回滚' : 'Rollback'}
+      </design.Button>
+    </div>)}
+  </section>
+}

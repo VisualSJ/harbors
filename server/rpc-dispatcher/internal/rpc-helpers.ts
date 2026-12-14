@@ -24,6 +24,7 @@ import type { createAgentSubscriptions } from './agent-history.js'
 import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
+  readonly plugins?: (params: Record<string, unknown>) => Promise<unknown>
   readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly modelOptions?: (kind?: string) => Promise<AgentModelOptions[]>
   readonly diagnostics?: Readonly<RuntimeDiagnostics>

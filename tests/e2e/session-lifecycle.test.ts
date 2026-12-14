@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -168,3 +170,62 @@ it('preserves a PTY session and its history through archive, restart and restore
     await Promise.all([home, repoPath].map(dir => rm(dir, { recursive: true, force: true })))
   }
 }, 30_000)
+
+it('switches signed Diff and adapter releases without replacing the PTY or live agent', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'hb-pl-'))
+  const repoPath = await mkdtemp(join(tmpdir(), 'hb-git-'))
+  try {
+    execFileSync('git', ['init', '-q', repoPath])
+    await withClients(home, async (writer, reader) => {
+      const keys = generateKeyPairSync('ed25519')
+      await writeFile(join(home, 'config', 'publisher.pem'), keys.publicKey.export({ format: 'pem', type: 'spki' }))
+      const install = async (id: string, backend: string) => {
+        const payload = JSON.stringify({ id, sdk: 1, protocol: 1, version: '1.0.0', backend })
+        const signature = sign(null, Buffer.from(payload), keys.privateKey).toString('base64')
+        unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'install', archive: JSON.stringify({ payload, signature }) }))
+      }
+      const { workspaceId } = unwrap(await writer.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath }))
+      const { session } = unwrap(await writer.call<{ session: SessionRecord }>(
+        RPC_METHOD.TERMINAL_CREATE, { workspaceId, command: '/bin/sh' }
+      ))
+      const { sessionId } = session
+      unwrap(await reader.call(RPC_METHOD.TERMINAL_ATTACH, { sessionId }))
+      let output = ''
+      reader.onFrame(frame => {
+        if (frame.kind !== FRAME_KIND.PTY_DATA) return
+        const chunk = decodePtyDataPayload(frame.payload)
+        if (chunk.ok && chunk.value.sessionId === sessionId) output += new TextDecoder().decode(chunk.value.data)
+      })
+      unwrap(reader.sendPtyWrite(sessionId, 'marker=before\n'))
+      const log = join(home, 'turns')
+      const adapter = (version: string) => `
+        import { appendFileSync } from 'node:fs'
+        export function createCodexAdapter() {
+          const kind = 'codex'
+          const manifest = { kind, displayName: 'offline', supportsStructured: true, supportsPty: false }
+          return { kind, manifest, supportsStructured: true, async spawnStructured({sessionId}) {
+            return {ok:true, value:{sessionId, agentKind:kind, stop:async()=>({ok:true}), onEvent(){return ()=>{}},
+              async sendTurn(){ appendFileSync(${JSON.stringify(log)}, '${version}'); return {ok:true} }
+            }}
+          }}
+        }`
+      const start = async () => unwrap(await writer.call<SessionRecord>(
+        RPC_METHOD.AGENT_CREATE, { workspaceId, agentKind: 'codex' })).sessionId
+      await install('codex', adapter('A'))
+      const old = await start()
+      await install('diff', 'export function getGitDiff(){ return {ok:true,value:[{path:"signed"}]} }')
+      expect(unwrap(await reader.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId }))).toEqual([{ path: 'signed' }])
+      unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'rollback', id: 'diff' }))
+      expect(unwrap(await reader.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId }))).toEqual([])
+      await install('codex', adapter('B'))
+      for (const id of [old, await start()]) {
+        unwrap(await writer.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: id, content: 'offline' }))
+      }
+      expect(await readFile(log, 'utf8')).toBe('AB')
+      unwrap(reader.sendPtyWrite(sessionId, "printf '%s_after\\n' \"$marker\"\n"))
+      await expect.poll(() => output, { timeout: 3000 }).toContain('before_after')
+    })
+  } finally {
+    for (const dir of [home, repoPath]) await rm(dir, { recursive: true, force: true })
+  }
+})

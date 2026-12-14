@@ -4,7 +4,7 @@ import { Button, Modal, TaskIcon, useI18n } from '../../design-system/index.js'
 import { tasks as taskApi, useTaskContext } from '../../state-tasks/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 
-interface Props {
+export interface Props {
   session: string
   bot: string
   show: (id: number) => void

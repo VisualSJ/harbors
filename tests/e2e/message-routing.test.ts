@@ -272,3 +272,11 @@ it('validates third-party model selection and preserves the legacy model catalog
     await f.close()
   }
 })
+
+it('blocks plugin management from WebSocket peers', async () => {
+  const f = fixture()
+  try {
+    const response = await f.peer('frontend').call(RPC_METHOD.DAEMON_PLUGINS, { action: 'status' })
+    expect(response.error?.code).toBe('UNAUTHORIZED')
+  } finally { await f.close() }
+})

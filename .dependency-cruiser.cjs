@@ -190,6 +190,30 @@ module.exports = {
 
     // 13. frontend/ 内部单向 DAG
     {
+      name: 'frontend-release-host-only',
+      severity: 'error',
+      from: { path: '^frontend/[^/]+/', pathNot: '^frontend/plugin-runtime/' },
+      to: { path: '^frontend/plugin-runtime/' }
+    },
+    {
+      name: 'frontend-release-host-isolated',
+      severity: 'error',
+      from: { path: '^frontend/plugin-runtime/' },
+      to: { path: '^frontend/', pathNot: '^frontend/(plugin-runtime|design-system|plugin-api|node_modules)/' }
+    },
+    {
+      name: 'server-release-host-isolated',
+      severity: 'error',
+      from: { path: '^server/plugin-runtime/' },
+      to: { path: '^(server|core)/', pathNot: '^server/(plugin-runtime|node_modules)/' }
+    },
+    {
+      name: 'server-only-bootstrap-installs-plugins',
+      severity: 'error',
+      from: { path: '^server/', pathNot: '^server/(bootstrap|plugin-runtime)/' },
+      to: { path: '^server/plugin-runtime/' }
+    },
+    {
       name: 'frontend-plugin-api-independent',
       severity: 'error',
       from: { path: '^frontend/plugin-api/' },
