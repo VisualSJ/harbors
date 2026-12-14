@@ -612,7 +612,7 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   expect((await send(acp)).error?.code).toBe('UNAVAILABLE')
   expect((await send({ attachments: refs })).error).toBeUndefined()
   expect(sendTurn).toHaveBeenCalledWith('codex', '', expect.objectContaining({
-    attachments: [{ ...file, path: join(dir, 'chat-attachments', 'codex', file.id) }]
+    attachments: [{ ...file, path: join(dir, 'chat-inputs', 'codex', file.id) }]
   }))
   const task = tasks.command({ action: 'track', session: 'codex', fields: { title: 'test', bot: 'bot' } })
   tasks.command({ action: 'update', event: 'question', session: 'codex', id: task.id, author: 'bot', note: 'Go?' })

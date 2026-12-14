@@ -234,3 +234,32 @@ describe('process-host server & client', () => {
     expect(inlineBad.ok).toBe(false)
   })
 })
+
+it('streams a 20 MiB image batch as one intact JSON line across external host frames', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hb-large-'))
+  cleanupFns.push(() => rm(dir, { recursive: true, force: true }))
+  const options = { socketPath: join(dir, 'host.sock'), token: 'test-large-attachment-token' }
+  const server = await startProcessHostServer({ ...options, pidPath: join(dir, 'host.pid') })
+  if (!server.ok) throw Error(server.error.message)
+  cleanupFns.push(() => server.value.close(true))
+  const client = await connectProcessHost(options)
+  if (!client.ok) throw Error(client.error.message)
+  cleanupFns.push(() => client.value.dispose())
+  const proc = await client.value.spawn({
+    sessionId: 'large', kind: 'pipe', cwd: dir, command: process.execPath,
+    args: ['-e', `
+      const lines = require('node:readline').createInterface({ input: process.stdin })
+      lines.on('line', line => {
+        const items = JSON.parse(line)
+        console.log(items.map(x => Buffer.from(x, 'base64').length).join(','))
+      })
+    `]
+  })
+  if (!proc.ok) throw Error(proc.error.message)
+  let output = ''
+  proc.value.onData(chunk => { output += Buffer.from(chunk.data).toString() })
+  const image = Buffer.alloc(4 * 1024 * 1024, 17).toString('base64')
+  const line = JSON.stringify(Array(5).fill(image)) + '\n'
+  expect((await proc.value.write(line)).ok).toBe(true)
+  await vi.waitFor(() => expect(output.trim()).toBe(Array(5).fill(4194304).join(',')), { timeout: 10000 })
+}, 15000)

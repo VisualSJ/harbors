@@ -1058,7 +1058,7 @@
   color: var(--chat-fg-faint);
 }
 
-.hb-chat__thumbnail { padding: 0; overflow: hidden; }
+.hb-chat__thumbnail { width: 112px; height: 84px; padding: 0; overflow: hidden; }
 .hb-chat__thumbnail img { width: 112px; height: 84px; object-fit: cover; }
 .hb-chat__preview { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
 

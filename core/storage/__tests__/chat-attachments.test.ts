@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
@@ -52,8 +52,9 @@ it('checks private permissions, tampering, symlinks and traversal before reading
   const { id } = store.save('a', 'input.txt', '', Buffer.from('ok'))!
   const path = join(dir, 'chat-attachments', 'a', id)
   expect(statSync(store.directory('a')).mode & 0o777).toBe(0o700)
-  expect(statSync(path).mode & 0o777).toBe(0o600)
+  expect(statSync(path).mode & 0o777).toBe(0o400)
   expect(() => store.directory('..')).toThrow()
+  chmodSync(path, 0o600)
   writeFileSync(path, 'no')
   expect(store.read('a', id)).toBeUndefined()
   unlinkSync(path)
@@ -75,10 +76,19 @@ it('retains pending and referenced files through cleanup and archive until perma
   const dir = store.directory('a')
   store.cleanup(before + 86400000)
   const batch = store.acquire('a', [keep])!
-  store.acquire('a', [retry])!.finish(false)
+  const failed = store.acquire('a', [retry])!
+  failed.finish(false)
+  expect(existsSync(failed.attachments[0]!.path)).toBe(false)
+  expect(store.read('a', retry)).toBeDefined()
   store.cleanup(Date.now() + 86400001)
   expect(store.read('a', retry)).toBeUndefined()
   expect(existsSync(join(dir, retry))).toBe(false)
+  const copy = batch.attachments[0]!.path
+  expect(copy).toBe(join(store.inputDirectory('a'), keep))
+  expect(statSync(copy).mode & 0o777).toBe(0o400)
+  unlinkSync(copy)
+  writeFileSync(copy, 'modified copy')
+  expect(store.read('a', keep)?.bytes.toString()).toBe('{}')
   batch.finish(true)
   store.cleanup(Date.now() + 172800000)
   expect(() => db.deleteSession('a')).toThrow()
@@ -87,6 +97,7 @@ it('retains pending and referenced files through cleanup and archive until perma
   expect(store.isActive('a')).toBe(false)
   db.deleteSession('a')
   expect(existsSync(dir)).toBe(false)
+  expect(existsSync(copy)).toBe(false)
   expect(store.read('a', keep)).toBeUndefined()
 })
 

@@ -45,6 +45,7 @@ export interface DraftAttachment {
   readonly image: boolean
   readonly controller: AbortController
   readonly status: 'uploading' | 'ready' | 'error'
+  readonly httpStatus?: number
   readonly meta?: ChatAttachmentMeta
 }
 
@@ -197,7 +198,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     if (controller.signal.aborted) return
     const updated: DraftAttachment = result.ok
       ? { ...item, status: 'ready', meta: result.value, image: result.value.kind === 'image' }
-      : { ...item, status: 'error' }
+      : { ...item, status: 'error', httpStatus: typeof result.error.details?.status === 'number' ? result.error.details.status : undefined }
     set(state => ({
       draftsBySession: {
         ...state.draftsBySession,

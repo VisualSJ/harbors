@@ -19,6 +19,7 @@ const submit = () => find('.hb-chat__primary-btn--send')
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('IntersectionObserver', undefined)
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revoke)
   root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -88,9 +89,10 @@ it('rejects unsupported images without consuming text and hides the picker on le
 
 it('blocks failed uploads, retries, preserves the draft across tabs and releases previews', async () => {
   await pane()
-  upload.mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } })
+  upload.mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'large', details: { status: 413 } } })
   await transfer('change')
   expect(submit().disabled).toBe(true)
+  expect(find('.hb-chat__chip').textContent).toContain('File too large')
   await act(async () => find('[aria-label="Retry upload"]').click())
   expect(upload).toHaveBeenCalledTimes(2)
   await pane(true, 'other')
@@ -170,4 +172,32 @@ it('retains the filename when a history attachment is missing', async () => {
   await act(async () => find('button.hb-chat__chip').click())
   expect(find('.hb-chat__user-bubble').textContent).toContain('shot.png · Attachment unavailable')
   expect(find('.hb-chat__user-bubble').textContent).toContain('review.md · Attachment unavailable')
+})
+
+it('loads nearby images only and retries failed requests', async () => {
+  let change!: (entries: { isIntersecting: boolean }[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof change) { change = cb }
+    observe() {}
+    disconnect() {}
+  })
+  load.mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } })
+  await act(async () => root.render(<TurnView sessionId="s" active={false} turn={{
+    turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image]
+  }} />))
+  expect(load).not.toHaveBeenCalled()
+  await act(async () => change([{ isIntersecting: true }]))
+  await act(async () => find('.hb-chat__missing').click())
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(find('.hb-chat__thumbnail img')).toBeTruthy()
+  await act(async () => change([{ isIntersecting: false }]))
+  expect(revoke).toHaveBeenCalledWith('blob:preview')
+})
+
+it('explains when the agent must read a file by path', async () => {
+  await pane()
+  const pdf = { ...file, name: 'report.pdf', mimeType: 'application/pdf' }
+  upload.mockResolvedValueOnce({ ok: true, value: pdf })
+  await transfer('change', new File(['%PDF-1.4'], pdf.name, { type: pdf.mimeType }))
+  expect(find('.hb-chat__chip').textContent).toContain('Agent needs file access')
 })

@@ -251,11 +251,17 @@ worker_notifications 表按 Worker 保存当前派发的游标、来源、关联
 
 客户端先检查握手结果 `chatAttachments === true`，再按 `session.get`、`session.list` 或会话更新中的
 `attachmentCapabilities.images` 和 `.files` 分别启用选择器。缺字段时关闭对应入口。
-结构化 Codex、Claude 支持两类附件。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用，图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
+结构化 Codex、Claude 默认支持两类附件。Codex 自定义启动参数时关闭图片入口。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用，图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
 
 - 本机 HTTP 使用 `Authorization: Bearer <token>`。LAN HTTPS 使用已配对设备 Cookie，POST 须带匹配的 Origin，GET 沿用同源规则。
 - `POST /api/sessions/:sessionId/attachments` 每次传一个二进制请求体，文件名用 `encodeURIComponent(name)` 放入 `X-Attachment-Name`。仅接受活跃管理状态的会话。成功返回 201 和 `ChatAttachmentMeta`，字段为 `id, name, mimeType, size, kind`，大小单位为字节。超限返回 413。
 - `GET /api/sessions/:sessionId/attachments/:id` 返回原始字节。PNG、JPEG、WebP 按文件头确定类型，每张最多 4 MiB。普通文件限白名单内 UTF-8 文本或 PDF，每个最多 10 MiB，一律下载。具体白名单和上限见 contracts 的 `CHAT_IMAGE_TYPES`、`CHAT_FILE_EXTENSIONS`、`CHAT_ATTACHMENT_LIMITS`。
 - 调用 `agent.sendTurn` 时只传当前会话的附件 ID，最多 8 个且合计不超过 20 MiB。仅附件消息传 `content: ""`。待决回复须含非空白文字。中断不能带附件，空文本加 `interrupt: true` 表示停止当前轮。
-- 适配器在 `sendTurn(content, options)` 中收到 `options.attachments`，包含仅供本机使用的 `path`。启动参数 `attachmentDir` 仅指向当前会话子目录，可用于限制只读授权。内嵌文本阈值为 256 KiB。`turn.started.attachments` 只含公开元数据，历史不存路径或文件内容。
+- 适配器在 `sendTurn(content, options)` 中收到 `options.attachments`，包含仅供本机使用的 `path`。启动参数 `attachmentDir` 仅指向当前会话的 `chat-inputs` 副本目录。上传原件保存在独立的 `chat-attachments` 目录，提交消息时校验后生成权限为 0400 的副本。Codex 用 `-i` 传图片，无需为此授予目录写权限。文件权限不能隔离以同一用户运行的进程。
+- 256 KiB 以内的文本直接嵌入提示，较大的文本和 PDF 需要 Agent 自行读取文件。适配器在对应的 `turn.started.attachments` 中回传公开元数据，历史不存路径或文件内容。同一会话发送尚未返回时，新的发送会收到 `CONFLICT`，停止请求仍可用。
+- 外置进程宿主按帧上限分段写入管道，同一条消息的各段连续入队。适配器已发布开始事件后若输入写入失败，发布失败的结束事件并恢复空闲状态。
 - 发送成功后标记引用。失败可以重试。启动时和每小时清理上传超过 24 小时且未引用的文件。休眠与归档保留已引用附件，永久删除会话时一并清除。
+
+### 附件存储兼容性
+
+daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.attachment_flags` 列。该列允许 NULL，无默认值，旧会话缺少能力记录时使用适配器默认值，随后按能力协商结果更新。历史消息无需回填。升级已有实例前应确认数据库变更并备份。

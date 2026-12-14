@@ -14,6 +14,7 @@ import {
 } from '@harbor/contracts'
 import {
   publicTurn,
+  writeTurn,
   acpPromptCapabilities,
   buildAcpPrompt,
   asRecord,
@@ -292,7 +293,7 @@ export async function createAntigravitySession(
         sessionId: acpSessionId,
         prompt: prompt.value
       })
-      const writeRes = await proc.write(frame)
+      const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
       if (!writeRes.ok) {
         state.pendingPromptTurns.delete(reqId)
         syncMeta()

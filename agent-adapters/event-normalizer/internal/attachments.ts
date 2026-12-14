@@ -6,6 +6,7 @@ import {
   createHarborError,
   err,
   ok,
+  type AgentEvent,
   type ChatAttachmentMeta,
   type ResolvedChatAttachment,
   type Result
@@ -20,6 +21,21 @@ export function publicTurn(content: string, attachments?: readonly ResolvedChatA
   return attachments?.length
     ? { userPrompt: content, attachments: toPublicAttachments(attachments) }
     : { userPrompt: content }
+}
+
+// Publish the start before writing: a fast CLI can respond during the write.
+// If the transport rejects it, close this turn and allow the draft to be retried.
+export async function writeTurn(
+  write: () => Promise<Result<void>>, emit: (event: AgentEvent) => void, turnId: string
+): Promise<Result<void>> {
+  let result: Result<void>
+  try { result = await write() }
+  catch { result = err(createHarborError('UNAVAILABLE', 'Agent input unavailable')) }
+  if (!result.ok) {
+    emit({ type: 'turn.finished', turnId, outcome: 'failed', errorMessage: result.error.message })
+    emit({ type: 'session.status', status: 'idle' })
+  }
+  return result
 }
 
 type AttachmentContent =

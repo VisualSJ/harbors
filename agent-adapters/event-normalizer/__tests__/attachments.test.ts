@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { CHAT_ATTACHMENT_LIMITS } from '@harbor/contracts'
-import { readAttachments, toPublicAttachments } from '../index.js'
+import { readAttachments, toPublicAttachments, writeTurn } from '../index.js'
 
 it('allows only public metadata and inlines valid UTF-8 through the inclusive size limit', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'attachment-'))
@@ -21,5 +21,20 @@ it('allows only public metadata and inlines valid UTF-8 through the inclusive si
     expect(await readAttachments([file])).toMatchObject({ ok: true, value: [{ type: 'text', text }] })
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('finishes a rejected or thrown stdin write and returns to idle', async () => {
+  for (const throws of [false, true]) {
+    const events: unknown[] = []
+    const result = await writeTurn(async () => {
+      if (throws) throw new Error('disconnected')
+      return { ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } }
+    }, e => events.push(e), 'turn')
+    expect(result.ok).toBe(false)
+    expect(events).toEqual([
+      expect.objectContaining({ type: 'turn.finished', turnId: 'turn', outcome: 'failed' }),
+      { type: 'session.status', status: 'idle' }
+    ])
   }
 })

@@ -498,8 +498,9 @@ export class HarborProtocolClient {
       const meta = await response.json() as ChatAttachmentMeta
       options?.signal?.throwIfAborted()
       return ok(meta)
-    } catch {
-      return err(createHarborError('UNAVAILABLE', 'Attachment upload failed'))
+    } catch (error) {
+      const details = error instanceof Response ? { status: error.status } : undefined
+      return err(createHarborError('UNAVAILABLE', 'Attachment upload failed', details))
     }
   }
 
@@ -842,7 +843,8 @@ async function daemonFetch(
       ? { credentials: 'same-origin' as const }
       : { headers: { ...init.headers, Authorization: 'Bearer ' + token } })
   })
-  if (!response.ok || init.signal?.aborted) throw new Error('Daemon request failed')
+  init.signal?.throwIfAborted()
+  if (!response.ok) throw response
   return response
 }
 

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
-  rmSync, unlinkSync, writeFileSync
+  renameSync, rmSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -60,9 +60,9 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
   const mark = db.prepare('UPDATE chat_attachments SET referenced_at_ms=? WHERE session_id=? AND id=?')
   const pending = new Set<string>()
 
-  function directory(session: string, create = true) {
+  function directory(session: string, create = true, area: 'chat-attachments' | 'chat-inputs' = 'chat-attachments') {
     if (!dataDir || !safeId.test(session)) throw new Error('Invalid attachment directory')
-    const root = join(dataDir, 'chat-attachments')
+    const root = join(dataDir, area)
     const dir = join(root, session)
     for (const path of [root, dir]) {
       if (create) mkdirSync(path, { mode: 0o700, recursive: true })
@@ -70,6 +70,12 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
       if (!stat.isDirectory() || (stat.mode & 0o077) !== 0) throw new Error('Unsafe attachment directory')
     }
     return dir
+  }
+
+  // Only published copies are visible in an adapter workspace. Never grant
+  // access to the archive or expose drafts which were uploaded but not sent.
+  function inputDirectory(session: string, create = true) {
+    return directory(session, create, 'chat-inputs')
   }
 
   function isActive(session: string) {
@@ -81,7 +87,7 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
     const meta = classify(randomUUID(), name, type, bytes)
     if (!meta) return
     const path = join(directory(session), meta.id)
-    const fd = openSync(path, 'wx', 0o600)
+    const fd = openSync(path, 'wx', 0o400)
     try {
       writeFileSync(fd, bytes)
       db.prepare('INSERT INTO chat_attachments VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)')
@@ -115,20 +121,41 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
   // Keep an old upload alive while the adapter is accepting its turn.
   function acquire(session: string, ids: readonly string[]) {
     if (!isActive(session) || ids.length > limits.count || new Set(ids).size !== ids.length) return
-    const attachments: ResolvedChatAttachment[] = []
+    const inputs: { meta: ChatAttachmentMeta; bytes: Buffer }[] = []
     let total = 0
     for (const id of ids) {
       if (pending.has(id)) return
       const file = read(session, id)
       if (!file || (total += file.meta.size) > limits.total) return
-      attachments.push({ ...file.meta, path: file.path })
+      inputs.push(file)
+    }
+    const dir = inputDirectory(session)
+    const attachments: ResolvedChatAttachment[] = []
+    for (const { meta, bytes } of inputs) {
+      const path = join(dir, meta.id)
+      const temp = join(dir, randomUUID())
+      const fd = openSync(temp, 'wx', 0o400)
+      try {
+        writeFileSync(fd, bytes)
+        renameSync(temp, path)
+      } catch (error) {
+        unlinkSync(temp)
+        throw error
+      } finally { closeSync(fd) }
+      attachments.push({ ...meta, path })
     }
     for (const id of ids) pending.add(id)
     return {
       attachments,
       finish(sent: boolean) {
         for (const id of ids) pending.delete(id)
-        if (sent) for (const id of ids) mark.run(Date.now(), session, id)
+        for (const id of ids) {
+          if (sent) mark.run(Date.now(), session, id)
+          else if (lookup.get(session, id)?.referenced_at_ms === null) {
+            try { rmSync(join(inputDirectory(session, false), id), { force: true }) }
+            catch { console.warn('Could not clean unused chat input', id) }
+          }
+        }
       }
     }
   }
@@ -139,13 +166,16 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
     for (const row of rows) {
       const id = String(row.id)
       if (pending.has(id) || !safeId.test(id)) continue
-      try {
-        rmSync(join(directory(String(row.session_id), false), id), { force: true })
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          console.warn('Could not clean chat attachment', id)
-          continue
+      let removed = true
+      for (const area of ['chat-inputs', 'chat-attachments'] as const) {
+        try { rmSync(join(directory(String(row.session_id), false, area), id), { force: true }) }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') removed = false
         }
+      }
+      if (!removed) {
+        console.warn('Could not clean chat attachment', id)
+        continue
       }
       db.prepare('DELETE FROM chat_attachments WHERE id=?').run(id)
     }
@@ -153,11 +183,13 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
 
   function removeDirectory(session: string) {
     if (!dataDir) return
-    try { rmSync(directory(session, false), { recursive: true, force: true }) }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Could not clean chat directory', session)
+    for (const area of ['chat-inputs', 'chat-attachments'] as const) {
+      try { rmSync(directory(session, false, area), { recursive: true, force: true }) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Could not clean chat directory', session)
+      }
     }
   }
 
-  return { directory, isActive, save, read, acquire, cleanup, removeDirectory }
+  return { directory, inputDirectory, isActive, save, read, acquire, cleanup, removeDirectory }
 }

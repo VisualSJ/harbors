@@ -13,6 +13,7 @@ import {
   err,
   FRAME_KIND,
   FrameDecoder,
+  MAX_FRAME_PAYLOAD_BYTES,
   ok,
   type HarborError,
   type HostedProcessChunk,
@@ -390,10 +391,16 @@ export async function connectProcessHost(
         if (disposed || socket.destroyed || !socket.writable) {
           return err(createHarborError('UNAVAILABLE', 'process-host client is closed'))
         }
-        const payload = encodeHostWritePayload(sessionId, data)
-        const frame = encodeFrame(FRAME_KIND.PTY_WRITE, payload)
-        if (!frame.ok) return frame
-        socket.write(frame.value)
+        // Pipe stdin is a byte stream. Enqueue the complete write synchronously so
+        // a concurrent control message cannot split a JSON line between chunks.
+        const limit = MAX_FRAME_PAYLOAD_BYTES - 2 - Buffer.byteLength(sessionId)
+        const chunkSize = info.kind === 'pipe' ? limit : Math.max(data.length, 1)
+        for (let offset = 0; offset < data.length; offset += chunkSize) {
+          const payload = encodeHostWritePayload(sessionId, data.subarray(offset, offset + chunkSize))
+          const frame = encodeFrame(FRAME_KIND.PTY_WRITE, payload)
+          if (!frame.ok) return frame
+          socket.write(frame.value)
+        }
         return ok(undefined)
       },
       async endStdin(sessionId) {

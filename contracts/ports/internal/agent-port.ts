@@ -7,6 +7,7 @@ import type { ResolvedChatAttachment, AgentKind, RequestId, Result, SessionId, W
 import type { HostedProcessInfo, IProcessHostClient } from './process-host-port.js'
 
 export interface StructuredAgentSpawnOptions {
+  /** Per-session input copies only. Never grant access to the attachment archive. */
   readonly attachmentDir?: string
   /** Set by the supervisor only for a bot's managed home, never its project sessions. */
   readonly isBotHome?: boolean

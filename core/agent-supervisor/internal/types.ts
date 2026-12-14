@@ -1,4 +1,4 @@
-import type { ResolvedChatAttachment, ChatAttachmentMeta } from '@harbor/contracts'
+import type { ResolvedChatAttachment } from '@harbor/contracts'
 import path from 'node:path'
 import type {
   AgentCatalogEntry,
@@ -148,7 +148,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface ActiveStructuredHandle {
-  attachments?: readonly ChatAttachmentMeta[]
+  sending?: boolean
   readonly liveSession: IStructuredAgentSession
   readonly unsubscribe: () => void
   readonly approvals: Map<RequestId, PendingApprovalEntry>

@@ -26,7 +26,7 @@ export interface ManagedPipeProcess {
   getExitCode(): number | null
   getExitSignal(): string | null
   write(frame: string): Promise<Result<void>>
-  endStdin(): Promise<void>
+  endStdin(): Promise<Result<void>>
   terminate(killProcessGroup?: boolean): Promise<void>
   detach(): Promise<void>
   updateMeta(patch: Partial<HostedProcessMetadata>, ackSeq?: number): void
@@ -144,9 +144,9 @@ export function wrapHostedPipeProcess(hosted: IHostedProcess): ManagedPipeProces
       }
       return hosted.write(textEncoder.encode(frame))
     },
-    async endStdin(): Promise<void> {
-      if (detached || exited) return
-      await hosted.endStdin()
+    async endStdin(): Promise<Result<void>> {
+      if (detached || exited) return err(createHarborError('CONFLICT', 'Process stdin is not writable'))
+      return hosted.endStdin()
     },
     async terminate(): Promise<void> {
       if (exited || detached) return
@@ -350,8 +350,9 @@ export async function spawnPipeProcess(
         })
       })
     },
-    async endStdin(): Promise<void> {
+    async endStdin(): Promise<Result<void>> {
       child.stdin?.end()
+      return ok(undefined)
     },
     async terminate(killProcessGroup = false): Promise<void> {
       if (exited) return

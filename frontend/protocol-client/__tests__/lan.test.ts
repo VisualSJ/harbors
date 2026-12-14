@@ -95,7 +95,11 @@ it.each([true, false])('transfers attachments with origin-specific credentials (
   }))
   if (remote) expect(fetch.mock.calls[1]![1].headers).toBeUndefined()
   expect((await client.fetchChatAttachment('s', 'gone')).ok).toBe(false)
+  fetch.mockResolvedValueOnce(new Response(null, { status: 413 }))
+  expect(await client.uploadChatAttachment('s', file, { signal })).toMatchObject({
+    ok: false, error: { details: { status: 413 } }
+  })
   controller.abort()
   expect((await client.uploadChatAttachment('s', file, { signal })).ok).toBe(false)
-  expect(fetch).toHaveBeenCalledTimes(3)
+  expect(fetch).toHaveBeenCalledTimes(4)
 })

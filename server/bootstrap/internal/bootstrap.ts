@@ -278,7 +278,7 @@ export async function startHarborDaemon(
     sessionService
   })
   const agentSupervisor = createAgentSupervisor({
-    attachmentDir: storage.attachments.directory,
+    attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
     diagnostics,
     storage,

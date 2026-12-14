@@ -17,6 +17,7 @@ import {
 } from '@harbor/contracts'
 import {
   publicTurn,
+  writeTurn,
   attachmentPrompt,
   attachmentText,
   readAttachments,
@@ -402,10 +403,10 @@ function createClaudeSession(
       emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
       emitEvent({ type: 'session.status', status: 'running' })
 
-      return writeJsonLine(proc, {
+      return writeTurn(() => writeJsonLine(proc, {
         type: 'user',
         message: { role: 'user', content: message }
-      })
+      }), emitEvent, turnId)
     },
 
     async resolveApproval(

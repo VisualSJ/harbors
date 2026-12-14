@@ -519,6 +519,8 @@ describe('structured runtime ownership and session coordination', () => {
     controls.beforeSend = send.promise
     const sending = supervisor.sendTurn(id, 'message')
     expect((await service.archiveSession(id)).ok).toBe(false)
+    await vi.waitFor(() => expect(calls).toContain('send'))
+    expect(await supervisor.sendTurn(id, 'second client')).toMatchObject({ ok: false, error: { code: 'CONFLICT' } })
     send.release()
     expect((await sending).ok).toBe(true)
 
@@ -809,7 +811,7 @@ it('updates negotiated capabilities and records decision turns with public metad
     const attachments = [{ ...meta, path: '/private/path' }]
     const decision = { message: 'msg', scope: ['d'], suffix: ' hidden' }
     expect((await supervisor.sendTurn(id, 'reply', { attachments, decision })).ok).toBe(true)
-    emit({ type: 'turn.started', turnId: 't', userPrompt: 'reply hidden' })
+    emit({ type: 'turn.started', turnId: 't', userPrompt: 'reply hidden', attachments })
     const saved = storage.listAgentEvents(id).at(-1)!.event
     expect(saved).toMatchObject({ attachments: [meta], userPrompt: 'reply', decisionMessage: 'msg' })
     expect(JSON.stringify(saved)).not.toContain('/private')

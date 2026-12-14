@@ -224,10 +224,6 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       if (isDisposed() || handle.stopping || registry.activeStructured.get(sessionId) !== handle) {
         return
       }
-      if (event.type === 'turn.started' && handle.attachments) {
-        event = { ...event, attachments: handle.attachments }
-        handle.attachments = undefined
-      }
       const notification = handle.notification
       if (notification && event.type === 'turn.started' && event.userPrompt === notification.content) {
         event = { ...event, userPrompt: undefined, workerNotice: notification.notice }
