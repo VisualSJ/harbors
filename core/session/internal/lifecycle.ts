@@ -106,7 +106,8 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       if (runtimeKind === 'pty' && live) capabilities.push('attach')
       if (runtimeKind === 'structured') {
         const resume = canResume(s)
-        if (live || (runtime && resume && runtimeState === 'dormant')) {
+        const fresh = main && !s.externalSessionId && !s.resumable && s.status === 'dormant'
+        if (live || (runtime && (resume || fresh) && runtimeState === 'dormant')) {
           if (activity === 'idle' || activity === 'waiting_input') capabilities.push('send')
           if (activity === 'waiting_approval' && live) capabilities.push('approve')
           if (activity !== 'idle' && live && s.agentKind && runtime?.supportsInterrupt?.(s.agentKind)) {

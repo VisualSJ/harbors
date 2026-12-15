@@ -49,6 +49,8 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
   const b = await boot(join(root, 'b'))
   try {
     expect((await a.status()).enabled).toBe(false)
+    await a.manage('rename', { name: 'Studio' })
+    await expect(a.manage('rename', { name: '  ' })).rejects.toThrow()
     const A = (await a.manage('enable')).nodeId
     const B = (await b.manage('enable')).nodeId
     const expired = await a.invite()
@@ -63,6 +65,9 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.manage('pair', { link: link.replace(A, '0'.repeat(64)) })).rejects.toThrow()
     await b.manage('pair', { link })
     await expect(b.manage('pair', { link })).rejects.toThrow()
+    expect((await b.status()).peers[0]?.name).toBe('Studio')
+    await a.manage('rename', { name: 'New Studio' })
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('New Studio'))
     await a.send(A, create('A'))
     await b.send(B, create('B'))
     const remote = (method: string, params = {}) => b.send(A, { op: 'workbench', method, params })
@@ -112,6 +117,32 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     const sessionId = bot.mainSessionId
+    await expect(
+      remote('settings.save', { scope: 'global', id: '', values: {}, version: 0 })
+    ).rejects.toThrow()
+    await expect(
+      remote('settings.save', { scope: 'bot', id: bot.botId, values: {}, version: 0 })
+    ).resolves.toMatchObject({ result: { id: bot.botId, version: 1 } })
+    await expect(remote('settings.read')).resolves.toMatchObject({
+      result: { rows: expect.arrayContaining([expect.objectContaining({ scope: 'bot', id: bot.botId })]) }
+    })
+    await expect(remote('bot.getMemory', { botId: bot.botId })).resolves.toMatchObject({
+      result: { botId: bot.botId }
+    })
+    const part = { sessionId, id: 'upload', name: 'note.txt', mimeType: 'text/plain' }
+    await remote('attachment.upload', { ...part, offset: 0, data: 'YWJj' })
+    const uploaded = (await remote('attachment.upload', {
+      ...part,
+      offset: 3,
+      data: 'ZA==',
+      final: true
+    })) as { result: { id: string } }
+    await expect(
+      remote('attachment.read', { sessionId, id: uploaded.result.id, offset: 0 })
+    ).resolves.toMatchObject({ result: { data: 'YWJjZA==' } })
+    await expect(
+      remote('attachment.read', { sessionId: 'other', id: uploaded.result.id, offset: 0 })
+    ).rejects.toThrow()
     await expect(remote('agent.subscribe', { sessionId, paged: true })).resolves.toMatchObject({
       result: { sessionId }
     })
@@ -183,12 +214,12 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await b.send(A, scoped)
     expect((await b.list(A)).tasks.at(-1)?.project).toBe(workspaceId)
     expect((await a.list(B)).workspaces).toEqual([])
-    const worker = await a.call<{ sessionId: string }>('agent.create', {
+    const { result: worker } = (await remote('agent.create', {
       workspaceId,
       agentKind: 'task-fixture',
       createdBySessionId: sessionId,
       initialPrompt: 'worker job'
-    })
+    })) as { result: { sessionId: string } }
     expect((await b.list(A)).sessions).toContainEqual(
       expect.objectContaining({
         sessionId: worker.sessionId,
@@ -203,6 +234,9 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'send', sessionId: worker.sessionId, text: 'no' })).rejects.toThrow()
     await b.send(A, { op: 'task', command: { id: 1, action: 'archive' } })
     expect((await b.list(A)).tasks.find((t) => t.id === 1)?.archived).toBe(true)
+    const { result: blank } = (await remote('bot.create', { name: 'Blank', agentKind: 'task-fixture' })) as {
+      result: BotRecord
+    }
     const state = await readFile(join(a.daemon.paths.dataDir, 'nodes/state.json'), 'utf8')
     expect(state).not.toContain(link.split('/').at(-1))
     await a.close()
@@ -213,6 +247,19 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true), { timeout: 8000 })
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
     expect((await a.list(B)).tasks).toHaveLength(2)
+    expect((await a.status()).name).toBe('New Studio')
+    await expect(remote('session.get', { sessionId: blank.mainSessionId })).resolves.toMatchObject({
+      result: { status: 'dormant', capabilities: expect.arrayContaining(['send']) }
+    })
+    await expect(remote('session.get', { sessionId })).resolves.toMatchObject({
+      result: { status: 'exited' }
+    })
+    await expect(
+      remote('agent.sendTurn', { sessionId: blank.mainSessionId, content: 'first turn' })
+    ).resolves.not.toHaveProperty('error')
+    await expect(b.send(A, { op: 'progress', sessionId: blank.mainSessionId })).resolves.toMatchObject({
+      prompt: 'first turn'
+    })
     await a.manage('deauthorize', { nodeId: B })
     await expect(remote('workspace.list')).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()

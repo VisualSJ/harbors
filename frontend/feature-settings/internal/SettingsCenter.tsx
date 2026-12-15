@@ -13,6 +13,7 @@ import { ConnectionPage } from './ConnectionModal.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
 import { MemoryPage } from './MemoryPage.js'
 import { RunPage } from './RunDefaults.js'
+import { SettingsResources } from '../../state-settings/index.js'
 import './settings.css'
 
 const Connection = createContext<ConnectionSnapshot | null>(null)
@@ -118,8 +119,12 @@ function Section({ definition, location, close, report, active }: {
 
 function SettingsCenter({ initial, sections, conn, remote, bot, workspace, onClose, pluginActions = [], workbenchActions = [] }: Props) {
   const t = useT()
-  const bots = useBotsStore(s => s.bots)
-  const spaces = useWorkspacesStore(s => s.workspaces)
+  const resources = useContext(SettingsResources)
+  const localBots = useBotsStore(s => s.bots)
+  const localSpaces = useWorkspacesStore(s => s.workspaces)
+  const bots = resources?.bots ?? localBots
+  const spaces = resources?.projects ?? localSpaces
+  const label = (name:string,id:string) => resources ? name+' · '+resources.hostLabel(id) : name
   const initialTarget = sections.find(s => s.id === initial.section)?.target
   const [current, navigate] = useState(initial)
   const [chosenBot, chooseBot] = useState(initialTarget === 'bot' ? initial.target ?? bot : bot)
@@ -139,8 +144,8 @@ function SettingsCenter({ initial, sections, conn, remote, bot, workspace, onClo
   const available = sections.filter(s => !(remote && s.localOnly) &&
     (s.id !== 'phone' || conn.serverInfo?.canManageLan === true) && (s.id !== 'plugins' || pluginActions.length))
   const definition = available.find(s => s.id === current.section) ?? available[0]
-  const targets = definition?.target === 'bot' ? bots.map(b => ({value:b.botId, label:b.name}))
-    : definition?.target === 'workspace' ? spaces.filter(w => w.workspaceId !== '__harbor_bots__').map(w => ({value:w.workspaceId, label:w.name})) : []
+  const targets = definition?.target === 'bot' ? bots.map(b => ({value:b.botId, label:label(b.name,b.botId)}))
+    : definition?.target === 'workspace' ? spaces.filter(w => w.workspaceId !== '__harbor_bots__').map(w => ({value:w.workspaceId, label:label(w.name,w.workspaceId)})) : []
   const selected = definition?.target === 'bot' ? chosenBot : definition?.target === 'workspace' ? chosenProject : undefined
   const target = (selected ? targets.find(x => x.value === selected) : targets[0])?.value
   const key = JSON.stringify([definition?.id, target])

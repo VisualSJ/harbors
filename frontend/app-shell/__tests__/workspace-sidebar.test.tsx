@@ -18,14 +18,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('keeps pinned resources above recent selections across renders and reloads', () => {
+it('keeps selections in place and remembers only explicit pins across renders and reloads', () => {
   function Rows({ selected }: { selected: string }) {
-    const { sortRows, pinItem } = useSidebarOrder('bot', selected)
+    const { sortRows, pinItem } = useSidebarOrder('bot')
     return (
       <>
         {sortRows(
           ['local', 'peer', 'third'].map((id) => (
-            <button key={id} onClick={() => pinItem(id).onSelect()}>
+            <button aria-pressed={selected === id} key={id} onClick={() => pinItem(id).onSelect()}>
               {id}
             </button>
           ))
@@ -35,16 +35,16 @@ it('keeps pinned resources above recent selections across renders and reloads', 
   }
   const select = (selected: string) => act(() => root.render(<Rows selected={selected} />))
   select('peer')
-  expect(document.body.textContent).toBe('peerlocalthird')
-  act(() => document.querySelector('button')!.click())
+  expect(document.body.textContent).toBe('localpeerthird')
+  act(() => document.querySelectorAll('button')[1]!.click())
   select('third')
-  expect(document.body.textContent).toBe('peerthirdlocal')
+  expect(document.body.textContent).toBe('peerlocalthird')
   act(() => root.unmount())
   root = mount()
   select('local')
   expect(document.body.textContent).toBe('peerlocalthird')
   act(() => document.querySelector('button')!.click())
-  expect(document.body.textContent).toBe('localthirdpeer')
+  expect(document.body.textContent).toBe('localpeerthird')
 })
 
 it('search includes collapsed finished and archived rows and clearing restores the groups', () => {

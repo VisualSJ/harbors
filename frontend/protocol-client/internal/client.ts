@@ -1,3 +1,4 @@
+import { CHAT_ATTACHMENT_LIMITS } from '@harbor/contracts'
 import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import { resourceHost } from '@harbor/contracts'
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
@@ -505,8 +506,22 @@ export class HarborProtocolClient {
   }
 
   async uploadChatAttachment(sessionId: SessionId, file: File, options?: FetchOptions): Promise<Result<ChatAttachmentMeta>> {
-    if(resourceHost(sessionId))return err(createHarborError('UNAVAILABLE','跨主机附件暂不可用'))
     try {
+      if (resourceHost(sessionId)) {
+        const id = crypto.randomUUID()
+        const chunk = 256 * 1024
+        for (let offset = 0; offset < file.size; offset += chunk) {
+          const bytes = new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer())
+          options?.signal?.throwIfAborted()
+          const reply = await this.call<ChatAttachmentMeta | null>('attachment.upload', {
+            sessionId, id, offset, data:ptyBase64(bytes), final:offset+chunk >= file.size,
+            name:file.name, mimeType:file.type
+          }, undefined, {signal:options?.signal})
+          if (!reply.ok) return reply
+          if (reply.value) return ok(reply.value)
+        }
+        throw Error()
+      }
       const response = await daemonFetch(this.config, '/api/sessions/' + encodeURIComponent(sessionId) + '/attachments', {
         method: 'POST', body: file, signal: options?.signal,
         headers: {
@@ -525,8 +540,25 @@ export class HarborProtocolClient {
 
   async fetchChatAttachment(sessionId: SessionId, attachmentId: string, options?: FetchOptions):
     Promise<Result<{ blob: Blob; contentType: string; filename?: string }>> {
-    if(resourceHost(sessionId))return err(createHarborError('UNAVAILABLE','跨主机附件暂不可用'))
     try {
+      if (resourceHost(sessionId)) {
+        const chunks: BlobPart[] = []
+        let offset = 0
+        while (offset < CHAT_ATTACHMENT_LIMITS.file) {
+          options?.signal?.throwIfAborted()
+          const reply = await this.call<{meta:ChatAttachmentMeta;data:string}>('attachment.read',
+            {sessionId,id:attachmentId,offset},undefined,{signal:options?.signal})
+          if (!reply.ok) return reply
+          const {meta,data} = reply.value
+          const bytes = Uint8Array.from(atob(data), c=>c.charCodeAt(0))
+          if (!bytes.length || meta.id!==attachmentId || meta.size>CHAT_ATTACHMENT_LIMITS.file) throw Error()
+          chunks.push(bytes)
+          offset += bytes.length
+          if (offset === meta.size) return ok({blob:new Blob(chunks,{type:meta.mimeType}),
+            contentType:meta.mimeType,filename:meta.name})
+        }
+        throw Error()
+      }
       const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/attachments/' + encodeURIComponent(attachmentId)
       const response = await daemonFetch(this.config, path, { method: 'GET', signal: options?.signal })
       const encoded = response.headers.get('content-disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]

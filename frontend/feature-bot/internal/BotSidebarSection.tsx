@@ -1,4 +1,3 @@
-import { resourceHost } from '@harbor/contracts'
 import type { ReactElement } from 'react'
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
@@ -27,7 +26,6 @@ export interface BotSidebarSectionProps {
   readonly canCreateBot: boolean
   readonly supportsStructured: boolean
   readonly conversations: (botId: string) => readonly SessionRecord[]
-  readonly onManageNodes: () => void
   readonly onAddBot: () => void
   readonly onSelectBot: (botId: string) => void
   readonly onOpenSettings: (bot: BotRecord) => void
@@ -43,7 +41,6 @@ export function BotSidebarSection({
   canCreateBot,
   supportsStructured,
   conversations,
-  onManageNodes,
   onAddBot,
   onSelectBot,
   onOpenSettings,
@@ -95,7 +92,6 @@ export function BotSidebarSection({
                     })
                   : t('sidebar.botSubtitleIdle', { agentKind: bot.agentKind })
 
-              const remote = !!resourceHost(bot.botId)
               const items: DropdownMenuItemSpec[] = [
                 {
                   id: 'new',
@@ -106,20 +102,19 @@ export function BotSidebarSection({
                 },
                 {
                   id: 'settings',
-                  label: t(remote ? 'nodes.manage' : 'bot.settings'),
+                  label: t('bot.settings'),
                   icon: <SettingsIcon size={14} aria-hidden />,
-                  onSelect: remote ? onManageNodes : () => onOpenSettings(bot)
+                  onSelect: () => onOpenSettings(bot)
                 },
                 pinItem(bot.botId)
               ]
-              if (!remote)
-                items.push({
-                  id: 'remove',
-                  label: t('common.remove'),
-                  icon: <TrashIcon size={14} aria-hidden />,
-                  danger: true,
-                  onSelect: () => onRemoveBot(bot)
-                })
+              items.push({
+                id: 'remove',
+                label: t('common.remove'),
+                icon: <TrashIcon size={14} aria-hidden />,
+                danger: true,
+                onSelect: () => onRemoveBot(bot)
+              })
               return (
                 <BotRow
                   key={bot.botId}
@@ -130,7 +125,7 @@ export function BotSidebarSection({
                   disabled={!supportsStructured}
                   onSelect={() => onSelectBot(bot.botId)}
                   host={hostLabel?.(bot.botId)}
-                  hostTitle={resourceHost(bot.botId).slice(0, 12) || undefined}
+                  hostTitle={hostLabel?.(bot.botId)}
                   items={items}
                   subtitle={
                     pending > 0 ? (

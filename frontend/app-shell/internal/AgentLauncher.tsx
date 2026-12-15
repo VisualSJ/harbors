@@ -62,7 +62,7 @@ export function AgentLauncher({ remoteCatalog,preferred, parentId, workspace, op
   const tabs: SegmentedOption<Tab>[] = [
     { value: 'new', label: t('agentModal.tabNew'), disabled: busy },
     {
-      value: 'import', label: t('agentModal.tabImport'), disabled: !!remoteCatalog || busy || !connected || !supports('structured'),
+      value: 'import', label: t('agentModal.tabImport'), disabled: busy || !connected || !supports('structured'),
       badge: externalSessions.length > 0 ? <Badge variant="neutral">{externalSessions.length}</Badge> : undefined
     }
   ]

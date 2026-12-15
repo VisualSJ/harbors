@@ -501,7 +501,7 @@ export async function startHarborDaemon(
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
     nodeResources({tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
     () => eventBus.publish({ kind:'node', payload:{type:'node.changed'} }),
-    (nodeId,send) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry)))
+    (nodeId,send) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments))
   let update: ReturnType<typeof setTimeout> | undefined
   function notifyNodes() {
     if (update) return
@@ -522,11 +522,9 @@ export async function startHarborDaemon(
         tasks.workerTurn(event.payload.sessionId, event.payload.seq)
     }
     if (!nodes.connected()) return
-    if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session') notifyNodes()
-    if (event.kind === 'agent' || event.kind === 'session') {
-      const session = 'session' in event.payload ? event.payload.session : sessionService.getSession(event.payload.sessionId)
-      if (session?.botId || session?.createdByBotId) notifyNodes()
-    }
+    if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session' ||
+        event.kind === 'settings' || (event.kind === 'agent' &&
+          /^(session\.|turn\.|approval\.|agent\.|config\.)/.test(event.payload.event.type))) notifyNodes()
   })
   let taskVersions = ''
   function cleanupAttachments() {

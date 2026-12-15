@@ -1,5 +1,5 @@
-import { useReleaseState } from '../../plugin-api/index.js'
 import { resourceHost } from '@harbor/contracts'
+import { useReleaseState } from '../../plugin-api/index.js'
 import type { AgentStatus, SessionId, SessionRecord } from '@harbor/contracts'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
@@ -41,6 +41,7 @@ export interface AgentChatPaneProps {
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
   readonly onOpenDiff?: () => Promise<unknown>
+  readonly workerAction?: (worker: string) => (() => void) | undefined
   readonly onLaunchAgent?: () => void
 }
 
@@ -71,7 +72,7 @@ function SessionChat({
   starterPromptKeys = STARTER_PROMPT_KEYS,
   resolveLocalImageUrl,
   loadLocalImageUrl,
-  onLaunchAgent
+  workerAction, onLaunchAgent
 }: AgentChatPaneProps) {
   const t = useT()
   const [diffFailed, setDiffFailed] = useState(false)
@@ -374,6 +375,7 @@ function SessionChat({
               ) : (
                 turns.map((turn, index) => (
                   <TurnView
+                    onOpenWorker={turn.workerNotice && workerAction?.(turn.workerNotice.worker)}
                     sessionId={sessionId}
                     key={turn.turnId}
                     active={isRunning && index === turns.length - 1}
@@ -450,6 +452,7 @@ function SessionChat({
               if (visible && canConfigure) void setConfigOption(sessionId, configId, value)
             }}
             onDismissError={() => clearSessionError(sessionId)}
+            newBotChat={!!record?.botId}
             onLaunchAgent={onLaunchAgent}
           />
         ) : null}

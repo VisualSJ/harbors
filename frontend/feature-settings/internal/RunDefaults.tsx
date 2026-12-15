@@ -1,9 +1,9 @@
 import { useContext, useEffect, useState } from 'react'
 import {
-  resolveDefaults, type DefaultScope, type DefaultsRow, type RunDefaults
+  resourceHost, resolveDefaults, type DefaultScope, type DefaultsRow, type RunDefaults
 } from '@harbor/contracts'
 import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
-import { DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
+import { SettingsResources, useDefaults, DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
@@ -18,10 +18,17 @@ const inherit = '@inherit'
 
 export function RunPage({ scope, target, status, drafts }: SettingsPageProps & { scope: DefaultScope; drafts?: Map<string,DefaultsRow> }) {
   const t = useT()
-  const { data, error, reload } = useContext(DefaultsContext)!
-  const bots = useBotsStore(s => s.bots)
-  const projects = useWorkspacesStore(s => s.workspaces).filter(w => w.workspaceId !== '__harbor_bots__')
-  const agents = useAgentsStore(s => s.catalog).filter(a => a.supportsStructured)
+  const host = resourceHost(target)
+  const local = useContext(DefaultsContext)!
+  const remote = useDefaults(host, host)
+  const { data, error, reload } = host ? remote : local
+  const resources = useContext(SettingsResources)
+  const localBots = useBotsStore(s => s.bots)
+  const localProjects = useWorkspacesStore(s => s.workspaces)
+  const bots = resources?.bots ?? localBots
+  const projects = (resources?.projects ?? localProjects).filter(w => w.workspaceId !== '__harbor_bots__' && resourceHost(w.workspaceId)===host)
+  const catalog = useAgentsStore(s => s.catalog)
+  const agents = (host ? remote.catalog : catalog).filter(a => a.supportsStructured)
   const bot = bots.find(b => b.botId === target)
   const [preview, setPreview] = useState<string>()
   const key = scope + ':' + target

@@ -1,7 +1,7 @@
 import { NodesContext, useNodes } from './Nodes.js'
-import { useNodeCatalog, useHostCatalog, NodeStatusMenu } from './NodeWorkbench.js'
+import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
-import { resourceHost, resolveDefaults, type DefaultsRow } from '@harbor/contracts'
+import { hostKey, resourceHost, resolveDefaults, type DefaultsRow } from '@harbor/contracts'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useState, type ReactNode } from 'react'
 import {
@@ -39,7 +39,7 @@ import {
 } from '../../feature-bot/index.js'
 import { RunPage, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
 import { botPlugin } from './bot-plugin.js'
-import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
+import { SettingsResources, DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { useSidebarOrder } from './sidebar-order.js'
 import { type WorkspaceTool, RightSidebarToggle, WorkspaceSidebar, ResourceSettings } from './WorkspaceSidebar.js'
@@ -70,14 +70,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const nodes = useNodes(!remote && conn.serverInfo?.canManageLan === true ? connectionKey : '')
   const network = useNodeCatalog(nodes.status, connectionKey)
   const [creationHost,setCreationHost] = useState('')
-  const hostLabel = (id:string) => network.hosts.find(h=>h.id===resourceHost(id))?.name ?? (resourceHost(id)?'离线':'本机')
+  const localName = [t('sidebar.localHost'), nodes.status?.name].filter(Boolean).join(' · ')
+  const hostLabel = (id:string) => resourceHost(id)
+    ? network.hosts.find(h=>h.id===resourceHost(id))?.name ?? '远程 · 离线' : localName
   const peers = nodes.status?.enabled ? nodes.status.peers : []
-  const sidebarHost = (host: string) => {
-    if (!host) return t('sidebar.localHost')
-    const alias = peers.find(p => p.nodeId === host)?.alias
-    return alias || t('sidebar.remoteHost') + (peers.length > 1 ? ' · ' + host.slice(0, 4) : '')
-  }
-  const resourceLabel = peers.length ? (id: string) => sidebarHost(resourceHost(id)) : undefined
+  const resourceLabel = peers.length ? hostLabel : undefined
   const [syncFailed, setSyncFailed] = useState(false)
   const [pendingSession, setPendingSession] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 760 || localStorage.getItem('harbor.sidebar.left') === 'closed')
@@ -269,15 +266,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [remote])
 
   const agentHost = resourceHost(agentTargetId)
-  const {entries:launchCatalog,models:launchModels} = useHostCatalog(showAgentModal?agentHost:showBotModal?creationHost:'',catalog,defaults.data?.modelOptions)
+  const launchHost = showAgentModal ? agentHost : showBotModal ? creationHost : ''
+  const settingsHost = launchHost || resourceHost(activeBotId || activeWorkspaceId)
+  const remoteDefaults = useDefaults(settingsHost && connectionKey, settingsHost)
+  const launchRows = launchHost ? remoteDefaults.data?.rows ?? [] : rows
+  const launchCatalog = launchHost ? remoteDefaults.catalog : catalog
+  const launchModels = (launchHost ? remoteDefaults : defaults).data?.modelOptions
   const structuredCatalog = launchCatalog.filter(entry=>entry.supportsStructured)
   const writableHosts = network.hosts
-  const hostField = (writableHosts.length>0 || creationHost) && <div className="hb-nodes-row">运行主机
+  const hostField = <div className="hb-nodes-row">运行主机
     <Select ariaLabel="运行主机" value={creationHost||'local'} onValueChange={v=>setCreationHost(v==='local'?'':v)}
-      options={[{value:'local',label:'本机'},...writableHosts.map(h=>({value:h.id,label:h.name})),
+      options={[{value:'local',label:localName},...writableHosts.map(h=>({value:h.id,label:h.name})),
         ...(creationHost&&!writableHosts.some(h=>h.id===creationHost)?[{value:creationHost,label:'此主机不可用',disabled:true}]:[])]}/>
   </div>
-  const defaultCreation = writableHosts.find(h=>h.id===nodes.preferred)?.id??''
+  const defaultCreation = nodes.preferred
   const projectSessions = useMemo(
     () => sessions.filter((s) => s.workspaceId !== BOT_INTERNAL_WORKSPACE_ID && !s.botId),
     [sessions]
@@ -556,8 +558,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
   const selectedResource = activeBotId ? activeBot : activeWorkspace
-  const botOrder = useSidebarOrder('bot', activePage ? null : activeBot?.botId)
-  const projectOrder = useSidebarOrder('project', activePage ? null : activeBotId ? null : activeWorkspace?.workspaceId)
+  const botOrder = useSidebarOrder('bot')
+  const projectOrder = useSidebarOrder('project')
   const pickerRows = useMemo(() => selectedResource && sessionsForPicker(sessions, selectedResource),
     [sessions, selectedResource])
 
@@ -568,23 +570,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const host = resourceHost(id)
     const scope = isBot ? botScope(id) : projectScope(id)
     const defaultsId = isBot ? 'bot-run' : 'project'
-    const settingsPanel = host ? (
-      <>
-        <p>{hostLabel(id)} · {t('prefs.remoteSettings')}</p>
-        <Button size="sm" onClick={manageNodes}>{t('nodes.manage')}</Button>
-      </>
-    ) : (
-      <DefaultsContext.Provider value={defaults}>
+    const settingsPanel = (
+      <SettingsResources.Provider value={{bots, projects:workspaces, hostLabel}}><DefaultsContext.Provider value={defaults}>
         <ResourceSettings
-          description={isBot
+          description={hostLabel(id) + " · " + (isBot
             ? [selectedResource.agentKind, selectedResource.purpose].filter(Boolean).join(' · ')
-            : [selectedResource.branch, selectedResource.path].filter(Boolean).join(' · ')}
+            : [selectedResource.branch, selectedResource.path].filter(Boolean).join(' · '))}
           sections={tools.settings.filter(s => s.target === (isBot ? 'bot' : 'workspace') && s.id !== defaultsId && (!s.localOnly || !remote))}
           open={(section,tab) => openSettings({section, tab, target: id})}
           defaultsId={defaultsId}>
-          <RunPage scope={isBot ? 'bot' : 'workspace'} target={id} drafts={quickDrafts} status={()=>{}} close={()=>{}} />
+          <RunPage key={scope} scope={isBot ? 'bot' : 'workspace'} target={id} drafts={quickDrafts} status={()=>{}} close={()=>{}} />
         </ResourceSettings>
-      </DefaultsContext.Provider>
+      </DefaultsContext.Provider></SettingsResources.Provider>
     )
     const renderRow = (session:SessionRecord) => (
           <ProjectSessionRow
@@ -710,7 +707,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const selectedBot = botsBySession.get(sessionId)
     const session = sessionsById.get(sessionId)
     const host=resourceHost(sessionId)
-    const runDefaults = !host && session && defaults.data && resolveDefaults(rows, {
+    const snapshot = host ? host === settingsHost && remoteDefaults.data : defaults.data
+    const runDefaults = session && snapshot && resolveDefaults(snapshot.rows, {
       ...session, selected: session.agentKind ?? undefined
     })
     if (!selectedBot) {
@@ -729,6 +727,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       record: session, runDefaults:runDefaults||undefined,
       sessionTitle: selectedBot.name+(host?' · '+hostLabel(sessionId):''),
       sessionSubtitle: (session?.agentKind ?? selectedBot.agentKind) + ' · ' + session?.title,
+      workerAction: worker => {
+        const id = hostKey(host, worker)
+        const source = sessionsById.get(id)
+        if (!source || source.createdByBotId !== selectedBot.botId) return
+        return () => source.management === 'archived' ? setDetailsId(id) : handleSelectSession(id)
+      },
+      onLaunchAgent: () => setConversationBot(selectedBot.botId),
       emptyDescription: t('bot.emptyDesc'),
       starterPromptKeys: BOT_STARTER_KEYS,
       resolveLocalImageUrl:host?undefined:resolveLocalImageUrl,
@@ -745,7 +750,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const extraChat = botToRemove
     ? conversations(botToRemove.botId).find((s) => s.sessionId !== botToRemove.mainSessionId)
     : undefined
-  const preferred = resolveDefaults(rows, {
+  const preferred = resolveDefaults(launchRows, {
     workspaceId: agentTarget?.workspaceId, createdByBotId: workerParent ? sessionsById.get(workerParent)?.botId : undefined
   })
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
@@ -802,7 +807,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
               hostLabel={resourceLabel}
-              onManageNodes={manageNodes}
               {...botOrder}
               selectedId={activePage ? null : activeBotId}
               managedCountByBot={managedCountByBot}
@@ -839,7 +843,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               onTerminal={handleNewTerminal}
               onAgent={handleOpenAgentModal}
               onSettings={id => {
-                if (resourceHost(id)) return manageNodes()
                 handleSelectWorkspace(id)
                 if (window.innerWidth < 760) setCollapsed(true)
                 setToolFor(projectScope(id),'settings')
@@ -859,7 +862,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
           <main className="hb-main" inert={!connectionKey}>
             {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
-              plugin={plugin} hosts={network.hosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
+              plugin={plugin} localName={localName} hosts={network.hosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
               request={activePage === plugin ? pageRequest : undefined} sessions={sessions}
               openSession={(bot, id) => {
                 if (sessionsById.get(id)?.management === 'archived') {
@@ -938,13 +941,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           />
         )}
 
-        {settings && <NodesContext.Provider value={nodes}><DefaultsContext.Provider value={defaults}>
+        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel}}><DefaultsContext.Provider value={defaults}>
           <settingsPlugin.Center initial={settings} sections={tools.settings}
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} workspace={activeWorkspaceId ?? undefined}
             bot={activeBotId ?? undefined}
             onClose={() => { clearBotError(); openSettings(null) }} />
-        </DefaultsContext.Provider></NodesContext.Provider>}
+        </DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
 
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
@@ -958,7 +961,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         />
 
         <RemoveProjectModal
-          workspace={workspaceToRemove}
+          workspace={workspaceToRemove && {...workspaceToRemove,name: workspaceToRemove.name+' · '+hostLabel(workspaceToRemove.workspaceId)}}
           error={workspaceError}
           onClose={() => {
             clearWorkspaceError()
@@ -969,7 +972,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
         <CreateBotModal models={launchModels} host={creationHost} hostField={hostField}
           open={showBotModal}
-          preferred={creationHost?undefined:resolveDefaults(rows, {}).agent}
+          preferred={resolveDefaults(launchRows, {}).agent}
           structuredCatalog={structuredCatalog}
           onClose={() => setShowBotModal(false)}
           onCreated={(created) => {
@@ -980,7 +983,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         />
 
         <RemoveBotModal
-          bot={botToRemove}
+          bot={botToRemove && {...botToRemove,name: botToRemove.name+' · '+hostLabel(botToRemove.botId)}}
           botMain={botMain}
           extraChat={extraChat}
           error={botError}
@@ -995,7 +998,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         {conversationTargetBot && (
           <NewBotConversationModal
             key={conversationTargetBot.botId}
-            bot={conversationTargetBot}
+            bot={{...conversationTargetBot,name:conversationTargetBot.name+' · '+hostLabel(conversationTargetBot.botId)}}
             error={botError}
             onClose={() => setConversationBot(undefined)}
             onCreated={(botId, sessionId) => {
@@ -1010,9 +1013,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           <AgentLauncher
             key={agentTarget.workspaceId + ':' + (workerParent ?? '')}
             remoteCatalog={agentHost?launchCatalog:undefined}
-            preferred={agentHost?undefined:preferred.agent}
+            preferred={preferred.agent}
             parentId={workerParent}
-            workspace={agentTarget}
+            workspace={{...agentTarget,name:agentTarget.name+' · '+hostLabel(agentTarget.workspaceId)}}
             open={showAgentModal}
             connected={Boolean(connectionKey)}
             nowMs={nowMs}

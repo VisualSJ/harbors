@@ -96,6 +96,13 @@ const DEFAULT_ROWS = 36
 export function createSessionService(options: SessionServiceOptions): ISessionService {
   const { storage, eventBus, ptyRuntime } = options
 
+  function hasNoConversation(sessionId: SessionId, lastSeq: number) {
+    const events = storage.listAgentEvents(sessionId)
+    return events.length === lastSeq && events.every(({ event, seq }, index) =>
+      seq === index + 1 && (event.type === 'agent.detected' || event.type === 'config.updated' ||
+        (event.type === 'session.status' && ['idle', 'exited', 'dormant'].includes(event.status))))
+  }
+
   const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes,options.workerBlocker)
   lifecycle.registerRuntime({
     kind: 'pty',
@@ -305,7 +312,13 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         const seq = session.agentMode === 'none' ? 0 : storage.lastAgentSeq(sessionId)
         // An exhausted history remains readable, but cannot record a resume or another event.
         const exhausted = seq === Number.MAX_SAFE_INTEGER
-        const canHibernate = !exhausted && session.status !== 'exited' && canResume(session)
+        // Some adapters allocate their thread only on the first turn. Older daemons
+        // marked these unused Bot homes exited. Never start a fresh thread over history.
+        const blankMain = session.agentMode === 'structured' && !session.externalSessionId &&
+          !session.resumable && !replayGaps?.has(sessionId) && seq < 256 &&
+          ['idle', 'dormant', 'exited'].includes(session.status) && storage.isBotMain?.(sessionId) &&
+          hasNoConversation(sessionId, seq)
+        const canHibernate = blankMain || (!exhausted && session.status !== 'exited' && canResume(session))
         const targetStatus: AgentStatus = canHibernate ? 'dormant' : 'exited'
         const wasActive = !['idle', 'dormant', 'exited', 'error'].includes(session.status)
 

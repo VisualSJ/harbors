@@ -3,6 +3,7 @@ import type { TLSSocket } from 'node:tls'
 import { NodeOperation, type NodeOperation as Operation } from '@harbor/contracts'
 
 export interface Link {
+  name?: string
   supportsControl: boolean
   workbench: boolean
   release(): void
@@ -70,6 +71,13 @@ export function connection(
     if (!ready) {
       if (msg.type !== 'hello') return link.close()
       link.supportsControl = msg.pairingVersion === 2
+      if (
+        typeof msg.name === 'string' &&
+        msg.name.trim() &&
+        msg.name.length <= 48 &&
+        !/[\p{Cc}\p{Cf}]/u.test(msg.name)
+      )
+        link.name = msg.name.trim()
       link.workbench = link.supportsControl && msg.workbench === true
       handlers.hello(nodeId, msg, link)
       ready = true
@@ -81,6 +89,13 @@ export function connection(
       return
     }
     if (msg.type === 'changed') {
+      if (
+        typeof msg.name === 'string' &&
+        msg.name.trim() &&
+        msg.name.length <= 48 &&
+        !/[\p{Cc}\p{Cf}]/u.test(msg.name)
+      )
+        link.name = msg.name.trim()
       link.workbench = link.supportsControl && msg.workbench === true
       return handlers.changed()
     }

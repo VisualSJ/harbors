@@ -36,10 +36,18 @@ export function hostReply(host: string, value: unknown): unknown {
     const id = row[field]
     if (typeof id === 'string') row[field] = hostKey(host, id)
   }
-  for (const field of ['session', 'bot', 'workspace', 'events', 'snapshot', 'control', 'page']) {
+  for (const field of [
+    'session',
+    'bot',
+    'workspace',
+    'events',
+    'pendingApprovals',
+    'snapshot',
+    'control',
+    'page'
+  ]) {
     if (row[field] && typeof row[field] === 'object') row[field] = hostReply(host, row[field])
   }
-  if (row.attachmentCapabilities) delete row.attachmentCapabilities
   return row
 }
 

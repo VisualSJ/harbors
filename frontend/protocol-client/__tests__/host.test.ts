@@ -16,7 +16,16 @@ it('routes a worker to its owner and rejects mixed local and remote resource IDs
 
 it('qualifies session and bot references while preserving tool arguments and prompts', () => {
   const event = { arguments: { workspaceId: 'user text' }, prompt: 'hello' }
-  const result = hostReply(host, { session: { sessionId: '1', botId: '1' }, events: [{ sessionId: '1', event }] })
+  const pendingApprovals = [{ sessionId: '1', workspaceId: '2', event }]
+  expect(hostReply(host, { snapshot: { pendingApprovals } })).toEqual({
+    snapshot: {
+      pendingApprovals: [{ sessionId: hostKey(host, '1'), workspaceId: hostKey(host, '2'), event }]
+    }
+  })
+  const result = hostReply(host, {
+    session: { sessionId: '1', botId: '1' },
+    events: [{ sessionId: '1', event }]
+  })
   expect(result).toEqual({
     session: { sessionId: hostKey(host, '1'), botId: hostKey(host, '1') },
     events: [{ sessionId: hostKey(host, '1'), event }]

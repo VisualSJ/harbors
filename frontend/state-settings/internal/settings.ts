@@ -1,52 +1,110 @@
 import { createContext, useCallback, useEffect, useState } from 'react'
-import { RPC_METHOD, type DefaultsRow, type LanStatus, type RequestResults } from '@harbor/contracts'
+import {
+  hostKey,
+  onHostId,
+  resourceHost,
+  type BotRecord,
+  type WorkspaceInfo,
+  type AgentCatalogEntry,
+  RPC_METHOD,
+  type DefaultsRow,
+  type LanStatus,
+  type RequestResults
+} from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 type Snapshot = RequestResults['settings.read']
-export function useDefaults(connection: string) {
+export const SettingsResources = createContext<{
+  bots: readonly BotRecord[]
+  projects: readonly WorkspaceInfo[]
+  hostLabel: (id: string) => string
+} | null>(null)
+
+export function useDefaults(connection: string, host = '') {
+  const [loadedHost, setLoadedHost] = useState(host)
+  const [catalog, setCatalog] = useState<AgentCatalogEntry[]>([])
   const [data, setData] = useState<Snapshot>()
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
-  const reload = useCallback(() => setRevision(n => n + 1), [])
+  const reload = useCallback(() => setRevision((n) => n + 1), [])
   useEffect(() => {
+    setLoadedHost(host)
+    setCatalog([])
     setData(undefined)
     setError('')
     if (!connection) return
-    return client.onServerEvent(event => {
-      if (event.kind === 'settings') reload()
+    return client.onServerEvent((event) => {
+      if (host ? event.kind === 'node' : event.kind === 'settings') reload()
     })
-  }, [connection, reload])
+  }, [connection, host, reload])
   useEffect(() => {
     if (!connection) return
     const abort = new AbortController()
-    void client.request('settings.read', {}, { signal: abort.signal }).then(result => {
+    if (host)
+      void client
+        .callHost<AgentCatalogEntry[]>(host, 'agent.catalog', {}, undefined, { signal: abort.signal })
+        .then((r) => {
+          if (!abort.signal.aborted) setCatalog(r.ok ? r.value : [])
+        })
+    const read = host
+      ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, { signal: abort.signal })
+      : client.request('settings.read', {}, { signal: abort.signal })
+    void read.then((result) => {
       if (abort.signal.aborted) return
-      if (result.ok) setData(result.value)
+      if (result.ok)
+        setData(
+          host
+            ? {
+                ...result.value,
+                rows: result.value.rows.map((row) => ({ ...row, id: hostKey(host, row.id) }))
+              }
+            : result.value
+        )
+      else setData(undefined)
       setError(result.ok ? '' : result.error.message)
     })
     return () => abort.abort()
-  }, [connection, revision])
-  return { data, error, reload }
+  }, [connection, host, revision])
+  return { data: loadedHost === host ? data : undefined, error, reload, catalog: loadedHost === host ? catalog : [] }
 }
 
 export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | null>(null)
 
 export const settings = {
-  memory: (input: import('@harbor/contracts').RequestParams<'memory.manage'>) => client.request('memory.manage', input),
-  save: (row: DefaultsRow) => client.request('settings.save', row),
+  memory: (input: import('@harbor/contracts').RequestParams<'memory.manage'>) => {
+    const host = resourceHost(input.bot ?? input.workspace)
+    if (!host) return client.request('memory.manage', input)
+    return client.callHost<RequestResults['memory.manage']>(host, 'memory.manage', {
+      ...input,
+      bot: input.bot && onHostId(host, input.bot),
+      workspace: input.workspace && onHostId(host, input.workspace),
+      associate: input.associate && onHostId(host, input.associate)
+    })
+  },
+  save: (row: DefaultsRow) => {
+    const host = resourceHost(row.id)
+    return host
+      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: onHostId(host, row.id) })
+      : client.request('settings.save', row)
+  },
   connect: () => client.connect(),
   lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
-  onLanChanged: (refresh: () => void) => client.onServerEvent(event => {
-    if (event.kind === 'lan') refresh()
-  })
+  onLanChanged: (refresh: () => void) =>
+    client.onServerEvent((event) => {
+      if (event.kind === 'lan') refresh()
+    })
 }
 
-export type LanMethod = typeof RPC_METHOD.LAN_STATUS | typeof RPC_METHOD.LAN_DECIDE |
-  typeof RPC_METHOD.LAN_ENABLE | typeof RPC_METHOD.LAN_DISABLE | typeof RPC_METHOD.LAN_REVOKE
+export type LanMethod =
+  | typeof RPC_METHOD.LAN_STATUS
+  | typeof RPC_METHOD.LAN_DECIDE
+  | typeof RPC_METHOD.LAN_ENABLE
+  | typeof RPC_METHOD.LAN_DISABLE
+  | typeof RPC_METHOD.LAN_REVOKE
 
 // Older daemons only return a Codex catalog.
 export function modelOptions(data: Snapshot, kind?: string) {
-  if (data.modelOptions) return data.modelOptions.find(option => option.kind === kind)
+  if (data.modelOptions) return data.modelOptions.find((option) => option.kind === kind)
   if (kind === 'codex') return { input: 'catalog', models: data.codex }
   if (kind === 'claude' || kind === 'antigravity') return { input: 'text', models: [] }
 }

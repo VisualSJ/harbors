@@ -230,7 +230,7 @@ async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
     return null
   }
   if ('mainSessionId' in detail) {
-    useBotsStore.getState().applyBotEvent({ type: 'bot.updated', bot: detail })
+    if (!resourceHost(botId)) useBotsStore.getState().applyBotEvent({ type: 'bot.updated', bot: detail })
     set(s => ({ updatingByBot: { ...s.updatingByBot, [botId]: false } }))
   } else {
     set(s => ({

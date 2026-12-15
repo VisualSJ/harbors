@@ -11,6 +11,7 @@ import { formatLocalDatetime, formatTaskDate, recurringRuleId } from './task-vie
 interface Props {
   rows: HostedTask[]
   hosts: readonly TaskHost[]
+  localName?: string
   initialHost: string
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
@@ -23,6 +24,7 @@ interface Props {
 export function RecurringOverview({
   rows,
   hosts,
+  localName = '本机',
   initialHost,
   bots,
   projects,
@@ -35,7 +37,7 @@ export function RecurringOverview({
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [draft, setDraft] = useState<Partial<HostedTask>>()
   const choices = hosts
-  const name = (id?: string) => choices.find((h) => h.id === id)?.name ?? '本机'
+  const name = (id?: string) => (id ? (choices.find((h) => h.id === id)?.name ?? '远程 · 离线') : localName)
   const key = (t: HostedTask) => (t.host ?? '') + ':' + recurringRuleId(t)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -74,7 +76,7 @@ export function RecurringOverview({
           onClick={() => {
             setError('')
             setDraft({
-              host: choices.some((h) => h.id === initialHost) ? initialHost : '',
+              host: initialHost,
               schedule: { at: Date.now() + 60000, minutes: 20 }
             })
           }}
@@ -220,22 +222,23 @@ export function RecurringOverview({
       >
         {draft && (
           <>
-            {!!choices.length && (
-              <label>
-                执行主机
-                <Select
-                  value={draft.host || 'local'}
-                  disabled={!!draft.id || busy}
-                  options={[
-                    { value: 'local', label: '本机' },
-                    ...choices.map((h) => ({ value: h.id, label: h.name }))
-                  ]}
-                  onValueChange={(v) =>
-                    setDraft({ ...draft, host: v === 'local' ? '' : v, project: '', bot: '' })
-                  }
-                />
-              </label>
-            )}
+            <label>
+              执行主机
+              <Select
+                value={draft.host || 'local'}
+                disabled={!!draft.id || busy}
+                options={[
+                  { value: 'local', label: localName },
+                  ...(draft.host && !choices.some((h) => h.id === draft.host)
+                    ? [{ value: draft.host, label: '远程 · 离线，请选择主机', disabled: true }]
+                    : []),
+                  ...choices.map((h) => ({ value: h.id, label: h.name }))
+                ]}
+                onValueChange={(v) =>
+                  setDraft({ ...draft, host: v === 'local' ? '' : v, project: '', bot: '' })
+                }
+              />
+            </label>
             <label>
               {l('名称', 'Name')}
               <input required name="title" maxLength={160} defaultValue={draft.title} />

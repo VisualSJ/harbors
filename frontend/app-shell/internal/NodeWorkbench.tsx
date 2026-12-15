@@ -3,8 +3,6 @@ import {
   hostKey,
   resourceHost,
   type NodeStatus,
-  type AgentCatalogEntry,
-  type AgentModelOptions,
   type SessionRecord,
   type BotRecord,
   type WorkspaceInfo
@@ -13,7 +11,7 @@ import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { useTerminalsStore } from '../../state-terminals/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { Button, StatusDot, StatusIcon, ServerIcon, Popover, useT } from '../../design-system/index.js'
-import { connected, connectionLabel, short, message } from './Nodes.js'
+import { connected, connectionLabel, message } from './Nodes.js'
 import type { TaskHost } from '../../plugin-api/index.js'
 
 type Peer = NodeStatus['peers'][number]
@@ -27,7 +25,7 @@ type Entry = {
   error?: string
 }
 export function peerName(p: Peer) {
-  return p.alias || short(p.nodeId)
+  return p.name || p.alias || '远程设备'
 }
 async function readCatalog(peer: Peer): Promise<Catalog> {
   const id = peer.nodeId
@@ -107,7 +105,7 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     for (const p of status?.enabled && connection ? status.peers : []) {
       if (!connected(p)) continue
       const data = items[p.nodeId]?.catalog
-      hosts.push({ id: p.nodeId, name: peerName(p) })
+      hosts.push({ id: p.nodeId, name: '远程 · ' + peerName(p) })
       if (data) {
         bots.push(...data.bots)
         workspaces.push(...data.workspaces)
@@ -130,38 +128,6 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     agents.seedFromSessions(incoming)
   }, [catalog.sessions])
   return { ...catalog, items }
-}
-
-export function useHostCatalog(
-  host: string,
-  local: readonly AgentCatalogEntry[],
-  models?: AgentModelOptions[]
-) {
-  const [result, setResult] = useState<{
-    host: string
-    entries: AgentCatalogEntry[]
-    models?: AgentModelOptions[]
-    error?: string
-  }>()
-  useEffect(() => {
-    if (!host) return
-    let current = true
-    void Promise.all([
-      client.callHost<AgentCatalogEntry[]>(host, 'agent.catalog'),
-      client.callHost<AgentModelOptions[]>(host, 'agent.models')
-    ]).then(([r, m]) => {
-      if (current)
-        setResult(
-          r.ok
-            ? { host, entries: r.value, models: m.ok ? m.value : [] }
-            : { host, entries: [], error: r.error.message }
-        )
-    })
-    return () => {
-      current = false
-    }
-  }, [host])
-  return !host ? { entries: local, models } : result?.host === host ? result : { entries: [], models: [] }
 }
 
 function catalogSummary(entry?: Entry) {
@@ -211,7 +177,7 @@ export function NodeStatusMenu({
         <strong>{t('nodes.devices')}</strong>
         <div>
           <StatusDot tone="idle" />
-          {t('sidebar.localHost')}
+          {[t('sidebar.localHost'), status.name].filter(Boolean).join(' · ')}
           <span className="hb-node-grant">{t('conn.connected')}</span>
         </div>
         {status.peers.map((p) => (

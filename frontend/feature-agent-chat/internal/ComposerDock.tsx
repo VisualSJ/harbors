@@ -200,6 +200,7 @@ export interface ComposerDockProps {
   readonly onResetConfig?: () => Promise<void>
   readonly onConfigChange: (configId: string, value: string) => void
   readonly onDismissError: () => void
+  readonly newBotChat?: boolean
   readonly onLaunchAgent?: () => void
 }
 
@@ -232,7 +233,7 @@ export function ComposerDock({
   onApprove,
   onResetConfig, onConfigChange,
   onDismissError,
-  onLaunchAgent
+  newBotChat, onLaunchAgent
 }: ComposerDockProps) {
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -368,7 +369,7 @@ export function ComposerDock({
             action={
               onLaunchAgent ? (
                 <Button size="sm" variant="primary" onClick={onLaunchAgent}>
-                  {t('chat.startNewAgent')}
+                  {t(newBotChat ? 'bot.newChat' : 'chat.startNewAgent')}
                 </Button>
               ) : undefined
             }

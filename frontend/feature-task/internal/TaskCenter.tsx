@@ -36,6 +36,7 @@ export interface Props {
   active: boolean
   request?: { id: number; host?: string }
   hosts?: readonly TaskHost[]
+  localName?: string
   defaultHost?: string
   sessions: readonly SessionRecord[]
   bots: readonly BotRecord[]
@@ -51,6 +52,7 @@ export function TaskCenter({
   request,
   sessions,
   hosts = [],
+  localName,
   defaultHost = ''
 }: Props) {
   const { locale } = useI18n()
@@ -64,7 +66,7 @@ export function TaskCenter({
   const [hostFilter, filterHost] = useReleaseState('hostFilter', 'all')
   const [draftHost, setDraftHost] = useReleaseState('draftHost', '')
   const hostName = (id: string) =>
-    id ? (hosts.find((h) => h.id === id)?.name ?? '离线') : l('本机', 'This computer')
+    id ? (hosts.find((h) => h.id === id)?.name ?? '离线') : (localName ?? l('本机', 'This computer'))
   const scopedHost = hostFilter !== 'all' && hostFilter !== 'local'
   const scopedPeer = hosts.find((h) => h.id === hostFilter)
   const unavailable = scopedHost && !scopedPeer
@@ -96,8 +98,7 @@ export function TaskCenter({
   const rows = all.filter((t) => (t.host ?? '') === selectedHost)
   const filteredRows = all.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
   const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
-  const newHost = hosts.some((h) => h.id === initialHost) ? initialHost : ''
-  const owner = project ? resourceHost(project) : bot ? resourceHost(bot) : newHost
+  const owner = project ? resourceHost(project) : bot ? resourceHost(bot) : initialHost
   const creationHint = unavailable || (owner && !hosts.some((h) => h.id === owner)) ? '设备未连接' : ''
 
   useEffect(() => {
@@ -368,7 +369,8 @@ export function TaskCenter({
             <RecurringOverview
               rows={filteredRows}
               hosts={hosts}
-              initialHost={newHost}
+              localName={hostName('')}
+              initialHost={initialHost}
               bots={bots}
               projects={projects}
               loaded={loaded}
@@ -525,22 +527,27 @@ export function TaskCenter({
         bots={bots.filter((b) => resourceHost(b.botId) === draftHost)}
         projects={projects.filter((w) => resourceHost(w.workspaceId) === draftHost)}
         hostField={
-          (hosts.length > 0 || draftHost) && (
-            <label>
-              执行主机
-              <Select
-                ariaLabel="执行主机"
-                value={draftHost || 'local'}
-                disabled={!!draft?.id || !!draft?.parent || busy}
-                options={creatorOptions}
-                onValueChange={(v) => {
-                  setDraftHost(v === 'local' ? '' : v)
-                  edit({ ...draft, bot: '', project: '', parent: null, depends: [] })
-                  setError('')
-                }}
-              />
-            </label>
-          )
+          <label>
+            执行主机
+            <Select
+              ariaLabel="执行主机"
+              value={draftHost || 'local'}
+              disabled={!!draft?.id || !!draft?.parent || busy}
+              options={
+                draftHost && !hosts.some((h) => h.id === draftHost)
+                  ? [
+                      ...creatorOptions,
+                      { value: draftHost, label: '远程 · 离线，请选择主机', disabled: true }
+                    ]
+                  : creatorOptions
+              }
+              onValueChange={(v) => {
+                setDraftHost(v === 'local' ? '' : v)
+                edit({ ...draft, bot: '', project: '', parent: null, depends: [] })
+                setError('')
+              }}
+            />
+          </label>
         }
         busy={busy}
         error={error}

@@ -1,4 +1,3 @@
-import { resourceHost } from '@harbor/contracts'
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useMemo, type ReactElement } from 'react'
 import {
@@ -128,20 +127,19 @@ export function ProjectTree(props: ProjectTreeProps) {
             items.push(
               {
                 id: 'settings',
-                label: t(resourceHost(id) ? 'nodes.manage' : 'tools.project'),
+                label: t('tools.project'),
                 icon: <SettingsIcon size={14} aria-hidden />,
                 onSelect: () => props.onSettings(id)
               },
               props.pinItem(id)
             )
-            if (!resourceHost(id))
-              items.push({
-                id: 'remove',
-                label: t('sidebar.removeProjectAria', { name }),
-                icon: <FolderMinusIcon size={14} aria-hidden />,
-                danger: true,
-                onSelect: () => props.onRemove(workspace)
-              })
+            items.push({
+              id: 'remove',
+              label: t('sidebar.removeProjectAria', { name }),
+              icon: <FolderMinusIcon size={14} aria-hidden />,
+              danger: true,
+              onSelect: () => props.onRemove(workspace)
+            })
             return (
               <ProjectRow
                 key={id}

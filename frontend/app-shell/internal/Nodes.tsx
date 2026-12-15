@@ -142,7 +142,7 @@ function NodePanel() {
     setPreferred
   } = useContext(NodesContext)!
   const [error, setError] = useState('')
-  const [alias, setAlias] = useState('')
+  const [name, setName] = useState<string>()
   const [confirmRemoval, setConfirmRemoval] = useState(false)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
@@ -152,7 +152,6 @@ function NodePanel() {
     setError('')
     setInvite('')
     select(peer.nodeId)
-    setAlias(peer.alias ?? '')
     setConfirmRemoval(false)
   }
   function home() {
@@ -208,6 +207,23 @@ function NodePanel() {
   return (
     <div className="hb-nodes">
       {(error || loadError) && <p role="alert">{error || loadError}</p>}
+      {!device && page === 'home' && (
+        <div className="hb-nodes-row">
+          本机名称
+          <input
+            aria-label="本机名称"
+            maxLength={48}
+            value={name ?? status.name ?? ''}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <Button
+            disabled={busy || !name?.trim() || name.trim() === status.name}
+            onClick={() => manage('rename', { name })}
+          >
+            保存名称
+          </Button>
+        </div>
+      )}
       {!enabled ? (
         <>
           <strong>节点互联已关闭</strong>
@@ -227,7 +243,7 @@ function NodePanel() {
                 {device
                   ? device.nodeId === nodeId
                     ? '本机'
-                    : short(device.nodeId)
+                    : device.name || device.alias || '远程设备'
                   : { home: '', add: '添加设备', invite: '邀请其他设备', settings: '互联设置' }[page]}
               </strong>
             </div>
@@ -253,7 +269,7 @@ function NodePanel() {
                 <HomeIcon size={20} />
                 <span className="hb-node-info">
                   <strong>本机</strong>
-                  {short(nodeId)}
+                  {status.name}
                 </span>
                 <StatusDot tone="running" />
                 在线
@@ -262,7 +278,7 @@ function NodePanel() {
                 <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
                   <ServerIcon size={20} />
                   <span className="hb-node-info">
-                    <strong>{p.alias || short(p.nodeId)}</strong>
+                    <strong>{p.name || p.alias || '远程设备'}</strong>
                     {connectionHint(p)}
                   </span>
                   <StatusDot
@@ -286,10 +302,10 @@ function NodePanel() {
                       : 'local'
                   }
                   options={[
-                    { value: 'local', label: '本机' },
+                    { value: 'local', label: status.name ? '本机 · ' + status.name : '本机' },
                     ...peers.filter(connected).map((p) => ({
                       value: p.nodeId,
-                      label: p.alias || short(p.nodeId)
+                      label: p.name || p.alias || '远程设备'
                     }))
                   ]}
                   onValueChange={(id) => {
@@ -304,21 +320,6 @@ function NodePanel() {
           )}
           {device && (
             <>
-              <div className="hb-nodes-row">
-                <input
-                  aria-label="设备备注"
-                  placeholder="例如 Mac mini"
-                  maxLength={48}
-                  value={alias}
-                  onChange={(e) => setAlias(e.target.value)}
-                />
-                <Button
-                  disabled={busy || alias.trim() === (device.alias ?? '')}
-                  onClick={() => manage('alias', { nodeId: device.nodeId, alias })}
-                >
-                  保存备注
-                </Button>
-              </div>
               <details>
                 <summary>连接信息</summary>
                 <p>设备 ID　{device.nodeId}</p>

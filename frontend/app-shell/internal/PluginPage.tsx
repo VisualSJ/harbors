@@ -8,6 +8,7 @@ interface PageProps {
   active: boolean
   request?: { id: number; host?:string }
   hosts?: readonly import('../../plugin-api/index.js').TaskHost[]
+  localName?: string
   defaultHost?: string
   sessions: readonly SessionRecord[]
   bots: readonly BotRecord[]

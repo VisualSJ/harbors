@@ -89,6 +89,7 @@ export function TaskFormModal({
       {draft && (
         <div className="task-grid task-grid--modal">
           <div className="task-writing">
+            {hostField}
             {error && <div role="alert">{error}</div>}
             <label>
               {l('任务标题', 'Title')}
@@ -152,7 +153,6 @@ export function TaskFormModal({
             </details>
           </div>
           <div className="task-fields">
-            {hostField}
             <label>
               {l('负责人', 'Owner')}
               <Select

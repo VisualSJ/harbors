@@ -99,12 +99,12 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     }
 
     const session = sessionService.getSession(sessionId)
+    const fresh = !session?.externalSessionId && !session?.resumable && session?.capabilities?.includes('send')
     if (
       !session ||
       session.agentMode !== 'structured' ||
       !session.agentKind ||
-      !session.resumable ||
-      !session.externalSessionId ||
+      (!fresh && (!session.resumable || !session.externalSessionId)) ||
       session.management === 'archived' ||
       session.status !== 'dormant'
     ) {
@@ -114,7 +114,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     }
 
     const adapter = agentRegistry.getAdapter(session.agentKind)
-    if (!adapter || !registry.supportsResume(session.agentKind)) {
+    if (!adapter || (!fresh && !registry.supportsResume(session.agentKind))) {
       return err(
         createHarborError(
           'UNAVAILABLE',
@@ -142,8 +142,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         sessionId,
         workspaceId: session.workspaceId,
         cwd: session.cwd,
-        resumeExternalSessionId: externalId,
-        resumeMode: 'resume',
+        ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
         isBotHome: Boolean(session.botId),
         processHost,
         env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir, session.createdByBotId, deps.protectedRoots)

@@ -15,12 +15,25 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'workspace.register',
         'workspace.create',
         'workspace.diff',
+        'workspace.remove',
+        'bot.update',
+        'bot.remove',
+        'bot.getMemory',
+        'bot.setMemory',
+        'session.delete',
+        'memory.manage',
+        'settings.read',
+        'settings.save',
+        'attachment.upload',
+        'attachment.read',
         'bot.list',
         'bot.create',
         'bot.createSession',
         'agent.catalog',
         'agent.models',
         'agent.create',
+        'agent.listExternal',
+        'agent.importExternal',
         'agent.history',
         'agent.subscribe',
         'agent.unsubscribe',
@@ -125,6 +138,7 @@ export interface NodeAddress {
   port: number
 }
 export interface NodeStatus {
+  name?: string
   pairingVersion: 2
   enabled: boolean
   discovery: boolean
@@ -135,6 +149,7 @@ export interface NodeStatus {
   peers: {
     nodeId: string
     online: boolean
+    name?: string
     alias?: string
     paused?: boolean
     allowWorkbench?: boolean

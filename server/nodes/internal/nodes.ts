@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { networkInterfaces } from 'node:os'
+import { hostname, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { connect, createServer, type Server, type TLSSocket } from 'node:tls'
 import {
@@ -20,6 +20,7 @@ import { connection, type Link } from './link.js'
 interface Peer {
   nodeId: string
   grant: NodeGrant
+  name?: string
   alias?: string
   paused?: boolean
   allowWorkbench?: boolean
@@ -34,11 +35,8 @@ interface Channel {
   call(input: Extract<NodeOperation, { op: 'workbench' }>): Promise<unknown>
   close(): void
 }
-// 'none' keeps pre-v2 peers from treating a transport connection as a resource grant.
-function permissions(p?: Peer) {
-  return { pairingVersion: 2, grant: 'none', workbench: p?.allowWorkbench === true }
-}
 interface State {
+  name?: string
   enabled: boolean
   discovery: boolean
   port: number
@@ -70,7 +68,16 @@ export function createNodes(
   const sockets = new Set<TLSSocket>()
   const peer = (id: unknown) => state.peers.find((p) => p.nodeId === id)
 
+  const deviceName = () =>
+    state.name ||
+    hostname()
+      .replace(/\.local$/, '')
+      .slice(0, 48)
+  function permissions(p?: Peer) {
+    return { name: deviceName(), pairingVersion: 2, grant: 'none', workbench: p?.allowWorkbench === true }
+  }
   function save() {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     writeFileSync(path + '.tmp', JSON.stringify(state), { mode: 0o600 })
     renameSync(path + '.tmp', path)
     changed()
@@ -88,13 +95,15 @@ export function createNodes(
   function status(): NodeStatus {
     return {
       pairingVersion: 2,
+      name: deviceName(),
       enabled: !!server,
       nodeId: keys?.nodeId ?? '',
       discovery: !!dns,
       port: state.port,
       hosts: hosts(),
       nearby: dns?.list() ?? [],
-      peers: state.peers.map(({ nodeId, target, alias, paused, allowWorkbench }) => ({
+      peers: state.peers.map(({ nodeId, target, name, alias, paused, allowWorkbench }) => ({
+        name,
         alias,
         paused: !!paused,
         allowWorkbench: allowWorkbench === true,
@@ -113,6 +122,10 @@ export function createNodes(
     const link = connection(socket, pin, {
       changed() {
         if (owner && links.get(owner.nodeId) === link && !link.workbench) browsers.delete(owner.nodeId)
+        if (owner && links.get(owner.nodeId) === link && link.name && link.name !== owner.name) {
+          owner.name = link.name
+          return save()
+        }
         changed()
       },
       release(id) {
@@ -176,6 +189,10 @@ export function createNodes(
             record.target = target
             save()
           }
+        }
+        if (active.name && active.name !== record.name) {
+          record.name = active.name
+          save()
         }
         owner = record
         links.set(nodeId, active)
@@ -326,6 +343,19 @@ export function createNodes(
     for (const socket of sockets) socket.destroy()
   }
   async function manage(p: Record<string, unknown>) {
+    if (p.action === 'rename') {
+      if (
+        typeof p.name !== 'string' ||
+        !p.name.trim() ||
+        p.name.trim().length > 48 ||
+        /[\p{Cc}\p{Cf}]/u.test(p.name)
+      )
+        throw Error('请输入 1 至 48 个字符的设备名称')
+      state.name = p.name.trim()
+      save()
+      for (const [id, link] of links) link.send({ type: 'changed', ...permissions(peer(id)) })
+      return status()
+    }
     if (p.action === 'enable') {
       await start()
       return status()
@@ -420,9 +450,17 @@ export function createNodes(
       )
         throw Error('节点配置损坏')
       // Legacy read/write and shared-project grants never imply command execution.
-      saved.peers = saved.peers.map(({ nodeId, alias, target, paused, grant, allowWorkbench }) => {
+      saved.peers = saved.peers.map(({ nodeId, name, alias, target, paused, grant, allowWorkbench }) => {
         const allowed = grant === 'write' && allowWorkbench === true
-        return { nodeId, alias, target, paused, grant: allowed ? 'write' : 'none', allowWorkbench: allowed }
+        return {
+          nodeId,
+          name,
+          alias,
+          target,
+          paused,
+          grant: allowed ? 'write' : 'none',
+          allowWorkbench: allowed
+        }
       })
       state = saved
       unavailable = false

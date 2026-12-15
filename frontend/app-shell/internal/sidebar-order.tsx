@@ -10,29 +10,18 @@ function readList(key: string): string[] {
   }
 }
 
-export function useSidebarOrder(kind: 'bot' | 'project', selected?: string | null) {
+export function useSidebarOrder(kind: 'bot' | 'project') {
   const t = useT()
   const key = 'harbor.sidebar.' + kind
   const [pins, setPins] = useState(() => readList(key + '.pins'))
-  const [recent, setRecent] = useState(() => readList(key + '.recent'))
-  useEffect(() => {
-    if (!selected) return
-    setRecent((previous) =>
-      previous[0] === selected
-        ? previous
-        : [selected, ...previous.filter((id) => id !== selected)].slice(0, 100)
-    )
-  }, [selected])
   useEffect(() => {
     localStorage.setItem(key + '.pins', JSON.stringify(pins))
-    localStorage.setItem(key + '.recent', JSON.stringify(recent))
-  }, [key, pins, recent])
+  }, [key, pins])
 
-  const order = [...pins, ...recent.filter((id) => !pins.includes(id))]
   function sortRows(rows: ReactElement[]) {
     const rank = (row: ReactElement) => {
-      const index = order.indexOf(String(row.key))
-      return index < 0 ? order.length : index
+      const index = pins.indexOf(String(row.key))
+      return index < 0 ? pins.length : index
     }
     return rows.sort((a, b) => rank(a) - rank(b))
   }

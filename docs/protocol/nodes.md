@@ -6,7 +6,15 @@
 - 任务中心和循环任务默认显示全部主机。主机筛选只影响所在页面。相同编号的任务按所属主机分别打开，子任务、循环记录、交付物和审核沿用该主机。
 - 新建时选择运行主机，项目和 Bot 必须属于同一台主机。浏览目录、创建项目、启动终端和 Worker 都在选定资源所在的机器上执行。默认主机只影响新建时的预选，保存在当前浏览器中。
 - 断开、离线或撤销授权后，控制台移除该设备的资源，恢复连接后再重新读取。已发出的操作不会自动撤销，远端请求失败也不会在本机重试。
-- 旧版、待确认的设备只在设备管理和连接状态中出现，不显示项目、Bot、会话或任务摘要。跨机聊天暂不支持附件上传、下载或本机文件预览。
+- 旧版、待确认的设备只在设备管理和连接状态中出现，不显示项目、Bot、会话或任务摘要。跨机聊天支持会话附件上传和下载。远端消息中的任意本地文件路径不会直接在本机打开。
+
+## 名称、通知和主会话
+
+- 在「设置 → 设备与连接 → 管理设备」修改本机名称，关闭互联时也可设置。默认使用系统主机名。hello 和 changed 携带 name，已配对设备记住最后收到的名称。名称只用于展示，鉴权和路由仍使用设备指纹。
+- 任务和循环任务在表单顶部显示执行主机。选中 Bot 或项目不会改变侧栏顺序，手动置顶保存在当前浏览器。
+- Worker 回报与任务调度由资源所在的后台处理一次。会话状态、审批、配置和任务版本变化经 changed 提醒已授权的工作台刷新。活跃订阅通过 stream 收到增量，重连时重读列表和待审批记录。任务跳转保留主机和编号，避免打开另一台设备的同号任务。
+- 聊天附件使用 attachment.upload 和 attachment.read 按偏移分块传输。上传缓存随浏览器通道释放，文件由所属主机按会话和附件 ID 校验。发送消息只引用已上传的附件 ID。
+- 后台重启时，未产生对话且尚无外部线程的 Bot 主会话可在首次发送时启动。已有对话按原恢复规则处理，无法恢复时可在该 Bot 下新建会话。已停止或归档的会话不自动启动。
 
 ## 两台机器如何互联
 
@@ -34,7 +42,7 @@
 - 可选 DNS-SD 服务 _harbors._tcp.local 使用 IPv4 mDNS，广播节点指纹和端口。候选地址取响应来源，45 秒无更新即过期。原地址失败后仅尝试同一节点的候选，完成证书比对和握手后才更新地址。发现本身不建立授权。无组播且地址失效时可重新分享邀请。
 - TLS 内为 UTF-8 JSON，每行一帧，发送缓冲上限 4 MiB。hello 交换各自授予对方的权限，首次带 token。request 和 response 按 UUID 对应，ping 和 pong 保活。changed 仅通知失效与权限变化，客户端重新读取数据。不会转发其他节点的资源和事件。所有跨机请求都先校验控制权，工作台按明确列举的方法分发请求。
 - hello 中的 pairingVersion 为 2 时支持新版连接。旧版设备仅保留身份链路，兼容字段 grant 固定为 none。hello 和 changed 中的 workbench 表示发送方是否已允许接收方控制本机。每个浏览器连接在对端按 channel 持有独立的订阅与终端连接，stream 帧只返回该连接的 Agent、历史缺口和终端事件或 PTY 数据。浏览器断开时发送 release，链路关闭或撤销工作台控制时释放相关连接。
-- 本机前端使用 `@<64 位节点指纹>/<资源 ID>` 区分远端资源。发送前校验归属并还原原始 ID。任务使用主机和数字编号组合定位。原数据库中的 ID 不变。工作台控制方法白名单见 `contracts/wire/internal/nodes.ts`，不包含设备管理、插件管理、凭据、设置读写或递归转发。
+- 本机前端使用 `@<64 位节点指纹>/<资源 ID>` 区分远端资源。发送前校验归属并还原原始 ID。任务使用主机和数字编号组合定位。原数据库中的 ID 不变。工作台控制方法白名单见 `contracts/wire/internal/nodes.ts`，不包含设备管理、插件管理、凭据、全局设置写入或递归转发。可读取运行默认值，并按资源 ID 修改项目、Bot 和 Worker 的运行配置及项目和 Bot 的记忆。
 - 设备授权变更记录节点指纹前缀和动作。工作台 RPC 的诊断连接 ID 带有 `peer-<指纹前缀>-`，方便按来源排查。
 
 ## 本机 RPC
@@ -42,7 +50,7 @@
 | 方法 | 输入与结果 |
 | --- | --- |
 | node.status | 返回 NodeStatus，含 pairingVersion、设备身份、地址和附近候选。online 表示传输在线，supportsControl 表示对端支持新版协议，workbench 表示对方授权本机，allowWorkbench 表示本机授权对方。仅汇总在线、支持新版协议且已授权本机的资源 |
-| node.manage | action 为 enable、disable、discover（enabled）、invite（host）、pair（link，可带 nearby 节点 ID）、authorize 或 deauthorize（nodeId）、alias（nodeId 和 alias）、pause（nodeId 和 paused）、revoke（nodeId）。invite 返回链接，其他操作返回状态。旧 grant、shareWorkspaces、workbench 管理动作不再接受 |
+| node.manage | action 为 enable、disable、discover（enabled）、invite（host）、pair（link，可带 nearby 节点 ID）、authorize 或 deauthorize（nodeId）、rename（本机 name）、alias（nodeId 和 alias）、pause（nodeId 和 paused）、revoke（nodeId）。invite 返回链接，其他操作返回状态。旧 grant、shareWorkspaces、workbench 管理动作不再接受 |
 | node.call | nodeId 指定唯一归属节点，input 仅允许 list、progress、send、task、workbench。资源 ID 在该节点内解释。禁止嵌套路由。详见 contracts/wire/internal/nodes.ts |
 | node.changed | 本机管理端事件，提示刷新状态和资源，不含原始事件或凭据 |
 

@@ -110,7 +110,14 @@ export function useTaskList(
       })
     update()
     const timer = setInterval(update, 4000)
+    let queued: ReturnType<typeof setTimeout> | undefined
+    const unsubscribe = client.onServerEvent(event => {
+      if (event.kind !== 'node' || queued) return
+      queued = setTimeout(() => { queued = undefined; update() }, 300)
+    })
     return () => {
+      unsubscribe()
+      clearTimeout(queued)
       clearInterval(timer)
       for (const id of ids) seq.current.set(id, (seq.current.get(id) ?? 0) + 1)
     }

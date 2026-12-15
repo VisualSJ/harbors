@@ -60,6 +60,7 @@ function ReplyMetaBar({
 }
 
 export interface TurnViewProps {
+  readonly onOpenWorker?: () => void
   readonly sessionId?: string
   readonly active: boolean
   readonly turn: AgentTurnModel
@@ -69,6 +70,7 @@ export interface TurnViewProps {
 }
 
 export function TurnView({
+  onOpenWorker,
   sessionId,
   active,
   turn,
@@ -91,8 +93,9 @@ export function TurnView({
   return (
     <article data-history-row className="hb-chat__turn">
       {turn.workerNotice && (
-        <div className="hb-chat__system" title={turn.workerNotice.worker}>
+        <div className="hb-chat__system">
           {t(`chat.worker.${turn.workerNotice.outcome}`, {title: turn.workerNotice.title})}
+          {onOpenWorker && <Button size="sm" variant="ghost" onClick={onOpenWorker}>{t('session.details')}</Button>}
         </div>
       )}
       {turn.userPrompt || turn.attachments?.length ? (
