@@ -39,6 +39,7 @@ export function hostReply(host: string, value: unknown): unknown {
     if (typeof id === 'string') row[field] = hostKey(host, id)
   }
   for (const field of [
+    'execution',
     'dispatch',
     'session',
     'bot',

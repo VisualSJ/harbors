@@ -1,7 +1,7 @@
 import { createOutbox } from './outbox.js'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import type { AgentEvent, IEventBus, WorkerDispatch, TaskRecord } from '@harbor/contracts'
+import type { AgentEvent, IEventBus, SessionRecord, SessionExecution, WorkerDispatch, TaskRecord } from '@harbor/contracts'
 
 const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, parent_session_id parentSessionId,
  bot_id botId, task_id taskId, task_binding taskBinding, previous_dispatch_id previousDispatchId,
@@ -35,7 +35,20 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     CREATE INDEX IF NOT EXISTS parent_history ON worker_dispatches(parent_session_id,created_at_ms);
     CREATE INDEX IF NOT EXISTS task_history ON worker_dispatches(task_id,created_at_ms);`)
 
-  const outbox = createOutbox(db)
+  let refresh: ((parent: string) => void) | undefined
+  const dirty = new Set<string>()
+  function changed(parent: string) {
+    if (!refresh || dirty.has(parent)) return
+    dirty.add(parent)
+    queueMicrotask(() => {
+      dirty.delete(parent)
+      refresh?.(parent)
+    })
+  }
+  const outbox = createOutbox(db, id => {
+    const d = get(id)
+    if (d) changed(d.parentSessionId)
+  })
   function rows(where: string, ...args: (string | number)[]) {
     return db
       .prepare('SELECT ' + columns + ' FROM worker_dispatches WHERE ' + where + ' ORDER BY rowid DESC')
@@ -92,6 +105,7 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
       db.exec('ROLLBACK')
       throw error
     }
+    changed(a.parentSessionId)
     return get(id)!
   }
   function fail(id: string, message: string, uncertain = false, seq?: number) {
@@ -99,9 +113,14 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
       `UPDATE worker_dispatches SET status=?, error_message=?, finished_at_ms=?,end_seq=?
       WHERE dispatch_id=? AND finished_at_ms IS NULL`
     ).run(uncertain ? 'uncertain' : 'failed', message, uncertain ? null : Date.now(), seq ?? null, id)
+    const d = get(id)
+    if (d) changed(d.parentSessionId)
   }
   function record(worker: string, seq: number, at: number, event: AgentEvent) {
-    if (event.type === 'turn.finished' && event.outcome === 'interrupted') outbox.retire(worker)
+    if (event.type === 'turn.finished' && event.outcome === 'interrupted') {
+      outbox.retire(worker)
+      changed(worker)
+    }
     if (
       ![
         'turn.started',
@@ -118,6 +137,7 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     db.exec('BEGIN IMMEDIATE')
     try {
       applyEvent(d, seq, at, event)
+      changed(d.parentSessionId)
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -248,14 +268,52 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     if (unread?.n) return 'Read pending Worker results before archiving: ' + unread.n
   }
   function resolve(id: string, stopped = false) {
-    const changed =
+    const resolved =
       db
         .prepare(
           "UPDATE worker_dispatches SET status='interrupted',finished_at_ms=? WHERE dispatch_id=? AND finished_at_ms IS NULL AND (status='uncertain' OR ?=1)"
         )
         .run(Date.now(), id, Number(stopped)).changes > 0
-    if (changed) outbox.consume(id, Number.MAX_SAFE_INTEGER)
-    return changed
+    if (resolved) {
+      outbox.consume(id, Number.MAX_SAFE_INTEGER)
+      const d = get(id)
+      if (d) changed(d.parentSessionId)
+    }
+    return resolved
+  }
+  // Read dispatches and their outbox together so completion cannot briefly expose idle.
+  const outstanding = db.prepare(`
+    SELECT d.worker_session_id worker, d.dispatch_id id, d.task_id task, d.status,
+      d.finished_at_ms finished, n.status notice
+    FROM worker_dispatches d LEFT JOIN worker_dispatch_notifications n
+      ON n.dispatch_id=d.dispatch_id AND n.status IN ('pending','sending','unknown')
+    WHERE d.parent_session_id=? AND
+      (d.finished_at_ms IS NULL OR n.status IS NOT NULL OR (d.status='failed' AND d.task_id=?))
+    ORDER BY d.rowid`)
+  function execution(session: SessionRecord, approvals: (id: string) => number, task?: TaskRecord): SessionExecution {
+    const id = session.sessionId
+    const work = outstanding.all(id, task?.id ?? null)
+    const waits = work.filter(w => w.status === 'waiting_approval')
+    const own = Math.max(approvals(id), Number(session.status === 'waiting_approval'))
+    const count = own + waits.reduce((sum,w) => sum + Math.max(1, approvals(String(w.worker))), 0)
+    const state = (status: SessionExecution['status'], target = id, reason?: SessionExecution['reason']) =>
+      ({ status, sessionId: target, pendingApprovalCount: count, reason })
+    if (count) return own ? state('waiting_approval') : state('waiting_approval', String(waits[0]!.worker), 'worker')
+    if (session.status === 'waiting_input') return state('waiting_input')
+    const input = work.find(w => w.status === 'waiting_input')
+    if (input) return state('waiting_input', String(input.worker), 'worker')
+    const unknown = work.find(w => w.status === 'uncertain' || w.notice === 'unknown')
+    if (unknown) return state('error', String(unknown.worker), 'uncertain')
+    if (session.status === 'running') return state('running')
+    const active = work.find(w => w.finished === null)
+    if (active) return state('running', String(active.worker), 'worker')
+    const report = work.find(w => w.notice)
+    if (report) return state('running', String(report.worker), 'report')
+    const failure = work.find(w => w.status === 'failed' && !task?.history.some(h =>
+      h.action === 'execution' && h.dispatch === w.id && h.worker === w.worker &&
+      h.time >= Number(w.finished) && h.note.trim()))
+    if (failure) return state('error', String(failure.worker), 'failure')
+    return state(session.status)
   }
   function taskRuns(task: TaskRecord): NonNullable<TaskRecord['workerRuns']> {
     const runs = new Map<string, NonNullable<TaskRecord['workerRuns']>[number]>()
@@ -294,6 +352,8 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
   }
   return {
     recover,
+    onChange(listener: (parent: string) => void) { refresh = listener },
+    execution,
     taskRuns,
     resolve,
     archiveBlocker,
@@ -317,6 +377,7 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     byParent: (parent: string) => rows('parent_session_id=?', parent),
     byTask: (task: number) => rows('task_id=?', task),
     close() {
+      refresh = undefined
       off()
       db.close()
     }

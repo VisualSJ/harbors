@@ -457,6 +457,8 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
         workspaceId:workspace.value.workspaceId,agentKind:'task-fixture',initialPrompt:'wrong'})
       expect(wrong).toMatchObject({ok:false})
       const slow = await start('slow-fixture')
+      const current = await rpc.call<SessionRecord>(RPC_METHOD.SESSION_GET, {sessionId:parent})
+      expect(current).toMatchObject({ok:true,value:{status:'dormant',execution:{status:'running',sessionId:slow}}})
       const submit={action:'submit',id:taskId,note:'verified'}
       expect(await rpc.call(RPC_METHOD.TASK_CHANGE,submit)).toMatchObject({
         ok:false,error:{message:expect.stringContaining('Worker')}})

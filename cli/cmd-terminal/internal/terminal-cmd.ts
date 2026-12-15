@@ -52,7 +52,7 @@ function formatSessionList(sessions: readonly SessionRecord[]): string {
   return sessions
     .map(
       (s) =>
-        `${s.sessionId}\t${s.workspaceId}\t${s.status}\t${s.agentMode}${s.agentKind ? `:${s.agentKind}` : ''}\t${s.title || s.cwd}`
+        `${s.sessionId}\t${s.workspaceId}\t${s.execution?.status ?? s.status}\t${s.agentMode}${s.agentKind ? `:${s.agentKind}` : ''}\t${s.title || s.cwd}`
     )
     .join('\n')
 }

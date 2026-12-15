@@ -20,6 +20,7 @@ interface CliTurnSummary {
   readonly workspaceId: string
   readonly title: string
   readonly agentKind: string | null
+  readonly execution?: SessionRecord['execution']
   readonly status: string
   readonly createdBySessionId?: string | null
   readonly createdByBotId: string | null
@@ -129,13 +130,13 @@ function formatSessionList(sessions: readonly SessionRecord[]): string {
       const archived = s.management === 'archived' ? ' [archived]' : ''
       const origin = s.createdBySessionId ? ' from:' + s.createdBySessionId : ''
       const botTag = s.createdByBotId ? ` [bot:${s.createdByBotId}${origin}]` : ''
-      return `${s.sessionId}\t${s.workspaceId}\t${kind}\t${s.status}\t${s.title}${botTag}${archived}`
+      return `${s.sessionId}\t${s.workspaceId}\t${kind}\t${s.execution?.status ?? s.status}\t${s.title}${botTag}${archived}`
     })
     .join('\n')
 }
 
 function formatTurnSummary(summary: CliTurnSummary): string {
-  const header = `[${summary.sessionId}] ${summary.title} (${summary.agentKind ?? 'agent'} · ${summary.status}, tools=${summary.toolCount})`
+  const header = `[${summary.sessionId}] ${summary.title} (${summary.agentKind ?? 'agent'} · ${summary.execution?.status ?? summary.status}, tools=${summary.toolCount})`
   if (summary.errorMessage) {
     return `${header}\nError: ${summary.errorMessage}`
   }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished } from 'vitest'
-import type { TaskRecord } from '@harbor/contracts'
+import type { AgentEvent, SessionRecord, TaskRecord } from '@harbor/contracts'
 import { createEventBus } from '../../event-bus/index.js'
 import { createWorkerService } from '../index.js'
 
@@ -139,4 +139,55 @@ it('keeps attached Workers running and reports interrupted task work to its owne
   expect(db.prepare('SELECT status FROM worker_dispatch_notifications WHERE dispatch_id=?')
     .get(dispatchId)?.status).toBe('sent')
   expect(workers.outbox.due()).toHaveLength(0)
+})
+
+it('stays active across parallel Workers, hibernation, delivery and a parent turn', async () => {
+  const bus = createEventBus()
+  const workers = createWorkerService(':memory:', bus)
+  onTestFinished(() => workers.close())
+  const changes: string[] = []
+  workers.onChange(id => changes.push(id))
+  const state = (status: SessionRecord['status'] = 'idle') =>
+    workers.execution({ sessionId: 'p', status } as SessionRecord, () => 0)
+  const emit = (sessionId: string, seq: number, event: AgentEvent) =>
+    bus.publish({ kind: 'agent', payload: { sessionId, seq, event, timestampMs: Date.now(), workspaceId: 'ws' } })
+  const a = workers.start(args)
+  const b = workers.start({ ...args, workerSessionId: 'w2', requestId: 'two' })
+  await Promise.resolve()
+  expect(changes).toEqual(['p'])
+  expect(state('dormant').status).toBe('running')
+  for (const id of ['w', 'w2']) emit(id, 1, { type: 'turn.started', turnId: id })
+  emit('w', 2, { type: 'session.status', status: 'waiting_input' })
+  emit('w2', 2, { type: 'session.status', status: 'waiting_approval' })
+  expect(state()).toMatchObject({ status: 'waiting_approval', sessionId: 'w2', pendingApprovalCount: 1 })
+  emit('w2', 3, { type: 'turn.finished', turnId: 'w2', outcome: 'completed' })
+  expect(state()).toMatchObject({ status: 'waiting_input', sessionId: 'w' })
+  workers.outbox.consume(b.dispatchId, 3)
+  emit('w', 3, { type: 'turn.finished', turnId: 'w', outcome: 'completed' })
+  expect(state()).toMatchObject({ status: 'running', reason: 'report' })
+  workers.outbox.transition(a.dispatchId, 3, 'pending', 'sending')
+  expect(state().status).toBe('running')
+  workers.outbox.transition(a.dispatchId, 3, 'sending', 'unknown')
+  expect(state().reason).toBe('uncertain')
+  workers.outbox.consume(a.dispatchId, 3)
+  expect(state('running').status).toBe('running')
+  expect(state().status).toBe('idle')
+})
+
+it('keeps uncertain and unresolved dispatches visible until checked', () => {
+  const workers = createWorkerService(':memory:', createEventBus())
+  onTestFinished(() => workers.close())
+  const task = { id: 9, history: [] } as unknown as TaskRecord
+  const state = () => workers.execution({ sessionId: 'p', status: 'idle' } as SessionRecord, () => 0, task)
+  const first = workers.start(args)
+  workers.fail(first.dispatchId, 'timeout', true)
+  expect(state().reason).toBe('uncertain')
+  workers.resolve(first.dispatchId)
+  expect(state().status).toBe('idle')
+  const second = workers.start({ ...args, requestId: 'two' })
+  workers.fail(second.dispatchId, 'failed')
+  expect(state().reason).toBe('failure')
+  task.history.push({ time: Date.now(), action: 'execution', worker: 'w',
+    dispatch: second.dispatchId, note: 'checked', author: 'b' })
+  expect(state().status).toBe('idle')
 })

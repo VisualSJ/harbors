@@ -340,7 +340,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       const bot = botsBySession.get(sessionId)
       const workspace = workspacesById.get(workspaceId)
       if (!workspace && !bot) continue
-      const dot = agentStatusIndicator(session.status)
+      const dot = agentStatusIndicator(session.execution?.status ?? session.status)
       list.push({
         kind: session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty'),
         workspaceId,
@@ -353,7 +353,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         statusDot: {
           ...dot,
           icon: sessionPurpose(session) === 'terminal' ? 'terminal' : 'chat',
-          label: agentStatusLabel(session.status, t)
+          label: agentStatusLabel(session.execution?.status ?? session.status, t)
         },
         home: sessionId === bot?.mainSessionId,
         closable: sessionId !== bot?.mainSessionId

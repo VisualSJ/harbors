@@ -443,6 +443,9 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const parent = asNonEmptyString(params.fromBotSession)
       if (res.ok && parent && conn.transport === 'unix' && conn.clientKind === 'cli')
         ctx.deps.notifications?.acknowledge(sessionId, parent, res.value.lastSeq)
+      const session = sessionService.getSession(sessionId)
+      if (res.ok && session?.botId)
+        return rpcOk(id, { ...res.value, execution: withApprovals(session).execution })
       return fromResult(id, res)
     },
 

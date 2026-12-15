@@ -84,8 +84,8 @@ export function BotHeaderActions({
                 sessions={managedSessions}
                 render={(ms) => {
                   const Icon = sessionPurpose(ms) === 'terminal' ? TerminalIcon : BotIcon
-                  const dot = agentStatusIndicator(ms.status)
-                  const statusText = agentStatusLabel(ms.status, t)
+                  const dot = agentStatusIndicator(ms.execution?.status ?? ms.status)
+                  const statusText = agentStatusLabel(ms.execution?.status ?? ms.status, t)
                   const project = workspacesById.get(ms.workspaceId)
                   const canHibernateChild = ms.capabilities?.includes('hibernate')
 

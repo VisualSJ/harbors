@@ -47,7 +47,7 @@ export function ProjectSessionRow({
   const archived = session.management === 'archived'
   const Eye = hiddenFromTabs ? EyeOffIcon : EyeIcon
   const toggleLabel = t(hiddenFromTabs ? 'tabs.showSession' : 'tabs.hideSession')
-  const status = session.status
+  const status = session.execution?.status ?? session.status
   const isExited = status === 'exited'
   const Icon = main
     ? HomeIcon
@@ -58,7 +58,7 @@ export function ProjectSessionRow({
         : ChatIcon
   const dot = agentStatusIndicator(status)
   const statusTitle = agentStatusLabel(status, t)
-  const pendingCount = session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
+  const pendingCount = session.execution?.pendingApprovalCount ?? session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
   const title = session.title || session.agentKind || session.sessionId
   const sessionTitle = main ? t('bot.mainChat') + ' · ' + title : title
   const subtitle = formatSessionSubtitle(session, status, locale)

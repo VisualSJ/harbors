@@ -63,7 +63,16 @@ export type SessionAction =
   | 'rename' | 'archive' | 'restore' | 'delete' | 'stop' | 'hibernate'
   | 'interrupt' | 'send' | 'approve' | 'configure' | 'attach'
 
+export interface SessionExecution {
+  readonly status: AgentStatus
+  readonly sessionId: SessionId
+  readonly pendingApprovalCount: number
+  readonly reason?: 'worker' | 'report' | 'uncertain' | 'failure'
+}
+
 export interface SessionRecord {
+  /** Aggregate work for display and scheduling. status remains the local runtime state. */
+  readonly execution?: SessionExecution
   readonly attachmentCapabilities?: SessionAttachmentCapabilities
   // Optional for v1 peers and legacy records. New service responses include all six.
   readonly sessionKind?: SessionKind

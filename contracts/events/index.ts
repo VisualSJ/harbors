@@ -18,6 +18,7 @@ export type {
   SessionManagement,
   RuntimeState,
   SessionActivity,
+  SessionExecution,
   SessionAction,
   SessionRecord,
   BotRecord,

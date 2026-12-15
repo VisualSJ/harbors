@@ -555,6 +555,10 @@ export async function startHarborDaemon(
     storage, eventBus, sessionService, agentSupervisor, botsRootDir: paths.botsDir, pending: new Map()
   }, agentRegistry)
   const { tasks, bots: botService, releases } = slots
+  workers.onChange(id => {
+    const session = sessionService.getSession(id)
+    if (session) eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
+  })
   await releases.restore()
   botSync.attachBotService(botService)
   await botSync.syncAllExistingBots()

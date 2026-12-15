@@ -81,7 +81,7 @@ export function BotSidebarSection({
               const status = botConversationStatus(botChats)
               const managedCount = managedCountByBot.get(bot.botId) ?? 0
               const pending = botChats.reduce(
-                (n, s) => n + (s.pendingApprovalCount ?? (s.status === 'waiting_approval' ? 1 : 0)),
+                (n, s) => n + (s.execution?.pendingApprovalCount ?? s.pendingApprovalCount ?? (s.status === 'waiting_approval' ? 1 : 0)),
                 0
               )
               const botSubtitle =

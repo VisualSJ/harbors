@@ -1,7 +1,7 @@
 import type { WorkerDispatch, WorkerNotice } from '@harbor/contracts'
 import type { DatabaseSync } from 'node:sqlite'
 
-export function createOutbox(db: DatabaseSync) {
+export function createOutbox(db: DatabaseSync, changed: (id: string) => void) {
   // Keep the old worker-keyed queue intact until its pending watches have drained.
   db.exec(`CREATE TABLE IF NOT EXISTS worker_dispatch_notifications (
     dispatch_id TEXT NOT NULL REFERENCES worker_dispatches(dispatch_id) ON DELETE CASCADE,
@@ -48,7 +48,7 @@ export function createOutbox(db: DatabaseSync) {
     }[]
   }
   function transition(id: string, seq: number, from: string, to: string, delay?: number) {
-    return (
+    const updated = (
       db
         .prepare(
           `UPDATE worker_dispatch_notifications SET status=?,retry_at_ms=?,attempts=attempts+?
@@ -56,12 +56,15 @@ export function createOutbox(db: DatabaseSync) {
         )
         .run(to, delay ? Date.now() + delay : null, delay ? 1 : 0, id, seq, from).changes > 0
     )
+    if (updated) changed(id)
+    return updated
   }
   function consume(id: string, through: number) {
-    db.prepare(
+    const result = db.prepare(
       `UPDATE worker_dispatch_notifications SET status='consumed',consumed_at_ms=?
       WHERE dispatch_id=? AND event_seq<=? AND status IN ('pending','sent','sending','unknown')`
     ).run(Date.now(), id, through)
+    if (result.changes) changed(id)
   }
   function retire(parent: string) {
     db.prepare(`INSERT OR IGNORE INTO worker_silenced SELECT dispatch_id FROM worker_dispatches

@@ -11,14 +11,15 @@ const botStatusPriority: Record<AgentStatus, number> = {
 }
 
 export function botConversationStatus(
-  chats: readonly Pick<SessionRecord, 'status' | 'management' | 'pendingApprovalCount'>[]
+  chats: readonly Pick<SessionRecord, 'status' | 'execution' | 'management' | 'pendingApprovalCount'>[]
 ): AgentStatus {
   let highest: AgentStatus | undefined
   for (const chat of chats) {
     if (chat.management === 'archived') continue
     if ((chat.pendingApprovalCount ?? 0) > 0) return 'waiting_approval'
-    if (!highest || botStatusPriority[chat.status] > botStatusPriority[highest]) {
-      highest = chat.status
+    const status = chat.execution?.status ?? chat.status
+    if (!highest || botStatusPriority[status] > botStatusPriority[highest]) {
+      highest = status
     }
   }
   return highest ?? 'idle'
