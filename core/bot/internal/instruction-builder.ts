@@ -54,7 +54,7 @@ export function buildStarterSoul(name: string, purpose: string): string {
     '',
     '## Working Style',
     '- Be concise, accurate, and proactive.',
-    '- Keep lasting user preferences, architectural conventions, and project decisions updated in `MEMORY.md`.',
+    '- Keep lasting Bot-specific preferences and working habits updated in `MEMORY.md`.',
     '- Delegate concrete project code inspections, edits, and tests to project sessions via the `harbor` CLI, then hibernate finished project sessions.'
   ].join('\n')
 }
@@ -204,7 +204,7 @@ function buildPlatformProtocolSection(name: string, botId: string, purpose?: str
     '## 1. Long-Term Memory Protocol',
     '- Your identity and responsibilities live in `./SOUL.md`.',
     '- Your durable memory index lives in `./MEMORY.md` (with optional detailed topic notes under `./memory/*.md`).',
-    '- **Always read `./MEMORY.md` on disk before acting on past conventions**, and **update `./MEMORY.md` directly** whenever your owner shares a lasting preference, rule, or important project conclusion.',
+    '- **Always read `./MEMORY.md` on disk before acting on past conventions**, and **update `./MEMORY.md` directly** whenever your owner shares a lasting Bot-specific preference. Keep project facts out of Bot memory. Never save credentials or permissions.',
     '- Keep `./MEMORY.md` concise; move detailed or growing topic notes into `./memory/<topic>.md` with a clear `# Title` first heading.',
     '',
     '## 2. Orchestrating Project Sessions via `harbor` CLI',

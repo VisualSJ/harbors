@@ -349,6 +349,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       if (!dispatch && res.ok && source && !stopping)
         ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
+      if (res.ok && !source && !parent && conn.transport === 'ws' && conn.clientKind === 'frontend')
+        ctx.deps.correctMemory?.(sessionId, content, beforeSeq)
       if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId)
       if (res.ok && waiting) {
         try {

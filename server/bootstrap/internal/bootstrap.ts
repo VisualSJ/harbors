@@ -1,3 +1,4 @@
+import { createProjectMemory } from './project-memory.js'
 import { taskSnapshot } from './turn-context.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
@@ -281,8 +282,17 @@ export async function startHarborDaemon(
     eventBus,
     sessionService
   })
+  const memory = createProjectMemory(paths.harborHome, (id, initialWorkspace) => {
+    const session = sessionService.getSession(id)
+    const task = tasks.context({ session: id, action: 'read' }).task
+    const workspace = initialWorkspace ?? session?.workspaceId
+    const project = session?.createdByBotId ? workspace : task?.project || workspace
+    const path = project && project !== '__harbor_bots__' ? workspaceService.get(project)?.path : undefined
+    return { path, task }
+  })
   const linkedSessions = new Set<string>()
   const agentSupervisor = createAgentSupervisor({
+    prepareMemory: memory.prepare,
     turnContext(id) {
       const task = tasks.context({ session: id, action: 'read' }).task
       const previous = linkedSessions.has(id)
@@ -498,6 +508,7 @@ export async function startHarborDaemon(
     }, 250)
   }
   const unsubscribeEvents = eventBus.subscribe(event => {
+    if (event.kind === 'agent') memory.observe(event.payload)
     if (event.kind === 'agent' && event.payload.event.type === 'turn.finished' &&
         event.payload.event.outcome !== 'completed') {
       tasks.stopContinuation(event.payload.sessionId, event.payload.event.outcome)
@@ -531,6 +542,7 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    correctMemory: memory.correct,
     attachments: storage.attachments,
     plugins: releases.request,
     defaults: storage.defaults,
