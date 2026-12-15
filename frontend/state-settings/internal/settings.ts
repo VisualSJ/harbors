@@ -33,9 +33,7 @@ export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | nu
 
 export const settings = {
   save: (row: DefaultsRow) => client.request('settings.save', row),
-  connection: () => client.getConfig(),
-  connect: (config: { wsUrl: string; token: string }) => client.connect(config),
-  disconnect: () => client.disconnect(),
+  connect: () => client.connect(),
   lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
   onLanChanged: (refresh: () => void) => client.onServerEvent(event => {
     if (event.kind === 'lan') refresh()

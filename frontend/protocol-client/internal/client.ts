@@ -1,3 +1,4 @@
+import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
   CLIENT_CAPABILITIES,
   FRAME_KIND,
@@ -64,6 +65,7 @@ interface FetchOptions {
 export type LocalImageFetchOptions = FetchOptions
 
 export interface ConnectionSnapshot {
+  readonly needsLaunch?: boolean
   readonly revoked?: boolean
   readonly lanStopped?: boolean
   readonly state: ConnectionState
@@ -213,14 +215,24 @@ export async function lanAccess(action: 'status' | 'request', name?: string): Pr
 
 export function readInitialConnectionConfig(): ProtocolClientConfig {
   if (isLanClient()) return { wsUrl: 'wss://' + location.host + '/ws', token: 'paired-browser' }
-  const local = typeof document !== 'undefined' && document.querySelector<HTMLMetaElement>('meta[name="harbor-local"]')
+  const local = workbenchMeta()
   if (local) {
+    const key = workbenchGrantKey()
     if (local.content) {
       window.history.replaceState(null, '', '/')
-      sessionStorage.setItem('harbor.local', local.content)
+      if (key) {
+        if (local.dataset.browser) {
+          localStorage.setItem(key + '.browser', local.dataset.browser)
+          delete local.dataset.browser
+        }
+        localStorage.setItem(key, local.content)
+      } else sessionStorage.setItem('harbor.local', local.content)
       local.content = ''
     }
-    return { wsUrl: 'ws://' + location.host + '/ws', token: sessionStorage.getItem('harbor.local') ?? '' }
+    const token = (key ? localStorage.getItem(key) : sessionStorage.getItem('harbor.local')) ?? ''
+    // Keep the plugin runtime's tab-local grant in sync.
+    if (key) sessionStorage.setItem('harbor.local', token)
+    return { wsUrl: 'ws://' + location.host + '/ws', token }
   }
   const hostConfig = getHostBridge()?.getConnectionConfig?.() ?? null
   const hostWs = hostConfig?.wsUrl?.trim()
@@ -311,6 +323,8 @@ export class HarborProtocolClient {
       if (location.protocol !== 'https:' || !window.isSecureContext) {
         return err(createHarborError('UNAUTHORIZED', 'Trusted HTTPS required'))
       }
+    } else if (workbenchMeta()) {
+      this.config = readInitialConnectionConfig()
     } else if (override) {
       this.config = {
         wsUrl: override.wsUrl?.trim() || this.config.wsUrl,
@@ -335,9 +349,10 @@ export class HarborProtocolClient {
     }
 
     if (!this.config.token) {
-      const errorMsg = 'Bearer token is required to authenticate with Harbor daemon'
+      const errorMsg = 'Open the local workbench with harbor start'
       this.updateSnapshot({
         state: 'disconnected',
+        needsLaunch: true,
         wsUrl: this.config.wsUrl,
         error: errorMsg,
         serverInfo: null
@@ -457,6 +472,7 @@ export class HarborProtocolClient {
           this.updateSnapshot({
             state: 'disconnected',
             wsUrl: this.config.wsUrl,
+            needsLaunch: event.code === 4001 && !!workbenchMeta(),
             revoked: event.code === 4003,
             lanStopped: event.code === 4004,
             error: event.wasClean ? null : reason,

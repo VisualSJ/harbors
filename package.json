@@ -13,7 +13,7 @@
     "build:frontend": "tsc -b frontend && pnpm --filter @harbor/frontend build",
     "start": "pnpm start:backend && pnpm start:frontend",
     "start:backend": "HARBOR_WS_PORT=${HARBOR_WS_PORT:-4311} node cli/dist/index.js daemon start",
-    "start:frontend": "pnpm --filter @harbor/frontend start",
+    "start:frontend": "node cli/dist/index.js start",
     "clean": "tsc -b --clean",
     "check:tests": "tsc -p tests/tsconfig.json && tsc -p tests/tsconfig.frontend.json",
     "check:arch": "depcruise --config .dependency-cruiser.cjs contracts pty agent-adapters core server cli frontend",

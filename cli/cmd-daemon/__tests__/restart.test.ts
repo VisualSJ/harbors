@@ -47,6 +47,7 @@ it('keeps the same workbench and grant through daemon restart and cleans up a pr
     const origin = new URL(link).origin
     const token = /name="harbor-local" content="([^"]+)"/.exec(await (await fetch(link)).text())?.[1]
     if (!token) throw new Error('Missing grant')
+    expect(await hello(origin, '0'.repeat(64))).toBe(false)
     expect(await hello(origin, token)).toBe(true)
     expect((await daemon('restart', { port: '0' })).exitCode).toBe(0)
     await vi.waitFor(async () => expect(await hello(origin, token)).toBe(true), { timeout: 5000 })

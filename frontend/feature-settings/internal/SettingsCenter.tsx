@@ -2,22 +2,21 @@ import { PluginBoundary } from '../../design-system/index.js'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import {
   Banner, BotIcon, Button, CpuIcon, Field, FolderIcon, Input, LayersIcon, Modal, PaletteIcon,
-  Select, ServerIcon, SettingsIcon, SmartphoneIcon, TerminalIcon, useT
+  Select, ServerIcon, SettingsIcon, TerminalIcon, useT
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import type { ConnectionSnapshot } from '../../state-settings/index.js'
-import type { SettingSection, SettingsPageProps } from '../../plugin-api/index.js'
+import type { SettingSection } from '../../plugin-api/index.js'
 import { ConnectionPage } from './ConnectionModal.js'
-import { LanManager } from './LanManager.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
 import { RunPage } from './RunDefaults.js'
 import './settings.css'
 
 const Connection = createContext<ConnectionSnapshot | null>(null)
-function ConnectionSettings({ close }: SettingsPageProps) {
+function ConnectionSettings() {
   const conn = useContext(Connection)!
-  return <ConnectionPage conn={conn} onClose={close} />
+  return <ConnectionPage conn={conn} />
 }
 
 export const terminalSection: SettingSection = {
@@ -30,15 +29,15 @@ export const settingsPlugin = {
     { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题', offline: true, Page: Appearance },
     { id: 'global', group: 'runtime', label: 'prefs.global', Page: props => <RunPage {...props} scope="global" /> },
     { id: 'project', group: 'runtime', label: 'prefs.project', target: 'workspace', Page: props => <RunPage {...props} scope="workspace" /> },
-    { id: 'connection', group: 'service', label: 'conn.settings', offline: true, localOnly: true, Page: ConnectionSettings },
-    { id: 'lan', group: 'service', label: 'lan.title', localOnly: true, keywords: '手机 局域网 授权 phone', Page: () => <LanManager /> }
+    { id: 'connection', group: 'service', label: 'conn.settings', offline: true, localOnly: true,
+      keywords: '手机 局域网 授权 phone LAN', Page: ConnectionSettings }
   ] satisfies SettingSection[],
   Center: SettingsCenter
 } as const
 
 const icons: Record<string, typeof SettingsIcon> = {
   appearance: PaletteIcon, terminal: TerminalIcon, global: CpuIcon, project: FolderIcon,
-  bot: BotIcon, 'bot-run': CpuIcon, worker: LayersIcon, connection: ServerIcon, lan: SmartphoneIcon
+  bot: BotIcon, 'bot-run': CpuIcon, worker: LayersIcon, connection: ServerIcon
 }
 type Location = { section: string; target?: string; tab?: string }
 export type SettingsLocation = Location
@@ -103,7 +102,7 @@ function SettingsCenter({ initial, sections, conn, remote, bot, workspace, onClo
   const [flags, setFlags] = useState<Record<string, Flag>>({})
   const [reports] = useState(() => new Map<string, (flag?: Flag) => void>())
   const [visited, visit] = useState<Record<string, Location>>({})
-  const available = sections.filter(s => !(remote && s.localOnly) && (s.id !== 'lan' || conn.serverInfo?.canManageLan))
+  const available = sections.filter(s => !(remote && s.localOnly))
   const definition = available.find(s => s.id === current.section) ?? available[0]
   const targets = definition?.target === 'bot' ? bots.map(b => ({value:b.botId, label:b.name}))
     : definition?.target === 'workspace' ? spaces.filter(w => w.workspaceId !== '__harbor_bots__').map(w => ({value:w.workspaceId, label:w.name})) : []

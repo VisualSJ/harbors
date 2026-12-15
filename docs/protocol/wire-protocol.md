@@ -265,3 +265,13 @@ worker_notifications 表按 Worker 保存当前派发的游标、来源、关联
 ### 附件存储兼容性
 
 daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.attachment_flags` 列。该列允许 NULL，无默认值，旧会话缺少能力记录时使用适配器默认值，随后按能力协商结果更新。历史消息无需回填。升级已有实例前应确认数据库变更并备份。
+
+## 工作台的本机连接
+
+`harbor start` 和 `pnpm start:frontend` 代管本机认证。工作台在 HELLO 校验本次启动授权，失效时用 WebSocket 关闭码 4001 触发浏览器自动续期，网络故障自动重连。CLI 在端口已占用时通过 `POST /api/open` 发送随机数并验证响应，只接受已验证的同一实例。此入口拒绝携带 Origin 的浏览器请求，响应不包含可直接使用的凭据。详见[本机工作台启动与认证](../architecture/runtime-layout.md#本机工作台启动与认证)。
+
+工作台仅转发经过临时凭据校验的会话附件 GET 和 POST。转发目标由本机控制连接决定，客户端只提供文件名、内容类型及请求体。LAN 设备仍使用独立的配对授权。
+
+`/api/local-browser` 仅由回环工作台提供。请求须携带工作台页面的 `X-Harbor-Scope`，POST 还须匹配 Origin。首次申请由用户点击发起，POST 携带六位数字 `X-Harbor-Confirm`，系统批准后返回临时会话及该浏览器的独立密钥。数字仅用于人眼核对，不能代替系统批准。并发确认返回 409，拒绝或超时返回 403。
+
+再次访问时，浏览器 GET 读取本次工作台进程的随机挑战，使用浏览器密钥计算 HMAC-SHA256。POST 的 `X-Harbor-Proof` 包含浏览器 ID 和签名，用点分隔。成功仅返回临时会话，校验失败返回 401，不自动弹窗。浏览器长期密钥不进入 WebSocket、图片链接或插件请求。

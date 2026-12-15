@@ -1,81 +1,31 @@
-import { useState, type FormEvent } from 'react'
-import { Banner, Button, Field, Input, useI18n } from '../../design-system/index.js'
+import { Badge, Banner, Button, useT } from '../../design-system/index.js'
 import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
+import { LanManager } from './LanManager.js'
 
-export interface ConnectionModalProps {
-  readonly conn: ConnectionSnapshot
-  readonly onClose: () => void
-}
-
-export function ConnectionPage({ conn, onClose }: ConnectionModalProps) {
-  const { t } = useI18n()
-  const [wsUrlInput, setWsUrlInput] = useState(() => settings.connection().wsUrl)
-  const [tokenInput, setTokenInput] = useState(() => settings.connection().token)
-
-  const handleConnectSubmit = async (event: FormEvent) => {
-    event.preventDefault()
-    const res = await settings.connect({
-      wsUrl: wsUrlInput.trim(),
-      token: tokenInput.trim()
-    })
-    if (res.ok) {
-      onClose()
-    }
-  }
-
+export function ConnectionPage({ conn }: { conn: ConnectionSnapshot }) {
+  const t = useT()
+  const connected = conn.state === 'connected'
+  const busy = conn.state === 'connecting' || conn.state === 'authenticating'
   return (
-    <form className="hb-pref-form" onSubmit={e => void handleConnectSubmit(e)}>
-      <Field
-        label={t('conn.wsUrlLabel')}
-        htmlFor="hb-conn-ws-url"
-        hint={t('conn.wsUrlHint')}
-        required
-      >
-        <Input
-          id="hb-conn-ws-url"
-          monospace
-          value={wsUrlInput}
-          onChange={(e) => setWsUrlInput(e.target.value)}
-          placeholder={t('conn.wsUrlPlaceholder')}
-          required
-        />
-      </Field>
-      <Field
-        label={t('conn.tokenLabel')}
-        htmlFor="hb-conn-token"
-        hint={t('conn.tokenHint')}
-        required
-      >
-        <Input
-          id="hb-conn-token"
-          type="password"
-          monospace
-          value={tokenInput}
-          onChange={(e) => setTokenInput(e.target.value)}
-          placeholder={t('conn.tokenPlaceholder')}
-          required
-        />
-      </Field>
-      {conn.error ? <Banner variant="danger">{conn.error}</Banner> : null}
-      <div className="hb-pref-actions">
-          {conn.state === 'connected' ? (
-            <Button
-              variant="danger"
-              onClick={() => {
-                settings.disconnect()
-                onClose()
-              }}
-            >
-              {t('conn.disconnect')}
-            </Button>
-          ) : null}
-          <Button variant="ghost" onClick={onClose}>
-            {t('common.cancel')}
-          </Button>
-          <Button variant="primary" type="submit">
-            {t('conn.connect')}
-          </Button>
+    <section className="hb-pref-form">
+      <div className="hb-lan-row">
+        <strong>{t('conn.local')}</strong>
+        <Badge variant={connected ? 'success' : 'warning'}>
+          {t(connected ? 'conn.connected' : busy ? 'conn.connecting' : 'conn.disconnected')}
+        </Badge>
+        {!connected && !busy && (
+          <Button size="sm" onClick={() => void settings.connect()}>{t('conn.reconnect')}</Button>
+        )}
       </div>
-    </form>
+      {!connected && !busy && (
+        <Banner variant="warning">{t(conn.needsLaunch ? 'conn.launch' : 'conn.retrying')}</Banner>
+      )}
+      {connected && conn.serverInfo?.canManageLan === true && (
+        <>
+          <h3>{t('lan.title')}</h3>
+          <LanManager />
+        </>
+      )}
+    </section>
   )
 }

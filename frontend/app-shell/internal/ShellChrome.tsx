@@ -167,9 +167,8 @@ export function ShellBanners({
             </>
           }
         >
-          {conn.error
-            ? t('conn.bannerError', { error: conn.error })
-            : t('conn.bannerDisconnected', { wsUrl: conn.wsUrl })}
+          {t(conn.needsLaunch ? 'conn.launch'
+            : conn.state === 'connecting' || conn.state === 'authenticating' ? 'conn.connecting' : 'conn.retrying')}
         </Banner>
       ) : null}
 

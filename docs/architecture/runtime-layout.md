@@ -80,9 +80,15 @@ agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务�
 
 ## 本机工作台启动与认证
 
-`harbor start` 使用 CLI 的 Unix RPC 连接启动或复用 daemon，通过 `daemon.status` 读取当前回环 WebSocket 地址。CLI 在 127.0.0.1 的随机端口提供前端生产构建，只接受匹配的 Host，并要求 WebSocket 的 Origin 与该页面完全一致。
+`harbor start` 使用 CLI 的 Unix RPC 连接启动或复用 daemon，通过 `daemon.status` 读取当前回环 WebSocket 地址。CLI 默认在 127.0.0.1:4310 提供前端生产构建，只接受匹配的 Host，并要求 WebSocket 的 Origin 与该页面完全一致。
 
-默认浏览器收到一个 60 秒内有效、只能使用一次的随机路径。首次加载时页面清除路径，把独立的临时凭据保存在当前标签页的 sessionStorage，忽略查询参数和旧的本地配置。CLI 校验前端 HELLO 后替换凭据，并通过 Authorization 请求图片。daemon.token 不进入浏览器、启动链接和 CLI 输出。CLI 退出或控制连接断开时本次转发失效，不影响其他工作台。独立开发页面和 LAN HTTPS 配对仍使用原有流程。
+默认浏览器收到一个 60 秒内有效、只能使用一次的随机路径。访问根路径本身不会签发授权。首次加载时页面清除授权路径，忽略查询参数和旧的手动配置。外部本机浏览器可在页面主动申请，系统弹窗要求核对六位数字，拒绝、关闭或超时均不授权。每个工作台同时最多显示一个确认弹窗。桌面确认不可用时仍可使用命令自动打开的页面。
+
+每次通过启动链接或系统确认时，代理签发随机浏览器 ID 和仅供该浏览器续期的密钥。密钥由 daemon 凭据、工作台来源和 ID 经独立用途的 HMAC-SHA256 派生。浏览器在同源 localStorage 中按实例保存浏览器密钥与临时会话，sessionStorage 同步临时会话供插件使用。工作台进程重启后旧会话失效，已授权浏览器对新挑战签名，取得新会话。同源同实例的其他标签页同步更新。仅在可信浏览器配置中批准，勿与不可信网站共用本机工作台的来源。清除站点数据会忘记本地密钥，已保存的副本仍具有续期能力，轮换 daemon 凭据会使此前派生的浏览器密钥失效。
+
+重复执行 `harbor start` 时，CLI 向已占用本机端口发送随机挑战。工作台与 CLI 使用本机 daemon 凭据、地址和挑战值，分别按不同用途计算 HMAC 验证值和一次性路径。CLI 仅在验证通过后打开浏览器。端口探测不发送 daemon 凭据或打开链接。
+
+CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也必须通过工作台授权检查。daemon.token 不进入浏览器、启动链接和 CLI 输出。daemon 保留进程托管重启时，工作台等待控制连接重新验证，原标签页自动重连。手机配对和节点互联使用各自的认证流程。
 
 ## 解耦运行模式与环境变量
 
@@ -96,7 +102,7 @@ agent_events 的 (session_id, seq) 仍为事实来源。SQLite 在同一事务�
 | `HARBOR_ALLOWED_ORIGINS` | `--allowed-origins <origins>` | 空 | 逗号分隔的允许 Origin 白名单（支持精确 Origin 如 `https://workbench.example.com`、`app://harbors`，以及显式传入 `file://` 以放行 Electron `loadFile` 的 `null`/`file://` Origin） |
 
 - **纯后端启动**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。
-- **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm start:frontend`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。
+- **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm --filter @harbor/frontend start`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。
 
 ### 工作台构建目录
 

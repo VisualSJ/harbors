@@ -97,13 +97,16 @@ async function refresh() {
 }
 
 export function startReleases(shared: Record<string, unknown>) {
-  if (!document.querySelector('meta[name="harbor-local"]') || !sessionStorage.getItem('harbor.local')) return false
+  if (!document.querySelector('meta[name="harbor-local"]')) return false
   Object.assign(host, { __harborSDK: Object.freeze({
     react: React, 'react/jsx-runtime': jsx, 'design-system': design,
     'plugin-api': { useReleaseState: api.useReleaseState }, ...shared
   }) })
-  void refresh()
-  window.setInterval(() => void refresh(), 3000)
+  const poll = () => {
+    if (sessionStorage.getItem('harbor.local')) void refresh()
+  }
+  poll()
+  window.setInterval(poll, 3000)
   return true
 }
 

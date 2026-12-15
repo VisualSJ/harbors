@@ -1,12 +1,13 @@
+import { confirmBrowser, localBrowserAccess } from './local-browser.js'
 import { servePlugins } from './plugin-assets.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isIPv4 } from 'node:net'
 import { promisify } from 'node:util'
 import { WebSocket, WebSocketServer } from 'ws'
@@ -19,6 +20,24 @@ import type { DaemonCommandInput, DaemonCommandResult } from './daemon-cmd.js'
 
 const limit = MAX_FRAME_PAYLOAD_BYTES + 5
 const secret = () => randomBytes(32).toString('hex')
+
+// The CLI and proxy derive the same one-time path without sending a credential
+// to an unknown port. A fresh client nonce prevents replay of an old proof.
+function launchProof(token: string, purpose: 'verify' | 'open', origin: string, nonce: string) {
+  return createHmac('sha256', token).update('workbench:' + purpose + ':' + origin + ':' + nonce).digest('hex')
+}
+
+async function reopen(origin: string, token: string, open: (link: string) => Promise<void>) {
+  const nonce = secret()
+  const response = await fetch(origin + '/api/open', {
+    method: 'POST', headers: { 'X-Harbor-Nonce': nonce }, redirect: 'error', signal: AbortSignal.timeout(1500)
+  })
+  if (response.status !== 204 || response.headers.get('X-Harbor-Proof') !== launchProof(token, 'verify', origin, nonce)) {
+    return false
+  }
+  await open(origin + '/open/' + launchProof(token, 'open', origin, nonce))
+  return true
+}
 
 // Only the first, authenticated frontend HELLO is rewritten. Subsequent frames are opaque.
 function bridge(browser: WebSocket, target: URL, session: string, token: string) {
@@ -35,7 +54,7 @@ function bridge(browser: WebSocket, target: URL, session: string, token: string)
     if (!request.success || request.data.method !== RPC_METHOD.HELLO) return browser.terminate()
     const hello = HelloParamsSchema.safeParse(request.data.params)
     if (!hello.success || hello.data.clientKind !== 'frontend' || hello.data.token !== session) {
-      return browser.terminate()
+      return browser.close(4001, 'Local session expired')
     }
     const message = encodeJsonFrame(frame.kind, { ...request.data, params: { ...hello.data, token } })
     if (!message.ok) return browser.terminate()
@@ -66,6 +85,31 @@ async function preview(res: ServerResponse, target: URL, path: string, token: st
   res.end(Buffer.from(await response.arrayBuffer()))
 }
 
+function forwardAttachment(req: IncomingMessage, res: ServerResponse, target: URL, token: string) {
+  const url = new URL(req.url!, target)
+  url.protocol = 'http:'
+  const headers: Record<string, string> = { Authorization: 'Bearer ' + token }
+  for (const name of ['content-type', 'x-attachment-name']) {
+    const value = req.headers[name]
+    if (typeof value === 'string') headers[name] = value
+  }
+  const upstream = request(url, { method: req.method, headers }, reply => {
+    for (const name of ['content-type', 'content-disposition']) {
+      const value = reply.headers[name]
+      if (value) res.setHeader(name, value)
+    }
+    res.writeHead(reply.statusCode ?? 502)
+    reply.on('error', () => res.destroy())
+    reply.pipe(res)
+  })
+  upstream.on('error', () => {
+    if (!res.headersSent) res.writeHead(502).end()
+    else res.destroy()
+  })
+  res.on('close', () => upstream.destroy())
+  req.pipe(upstream)
+}
+
 async function openBrowser(url: string) {
   await promisify(execFile)(process.platform === 'darwin' ? 'open' : 'xdg-open', [url])
 }
@@ -79,7 +123,8 @@ export function frontendBuild(configured = process.env.HARBOR_FRONTEND_DIST): UR
 export async function runWorkbench(
   input: DaemonCommandInput,
   open = openBrowser,
-  dist = frontendBuild()
+  dist = frontendBuild(),
+  confirm = confirmBrowser
 ): Promise<DaemonCommandResult> {
   if (input.subcommand) {
     return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor start [--home <path>]') }
@@ -147,16 +192,27 @@ export async function runWorkbench(
     control.onClose(reconnect)
     ready = true
     const session = secret()
-    let ticket = '/open/' + secret()
-    const expires = Date.now() + 60000
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(port, '127.0.0.1', resolve)
-    })
+    // Separate grants for different Harbor homes using the same loopback port.
+    const scope = createHmac('sha256', backend.token).update('harbor-workbench-scope').digest('hex')
+    const ticket = '/open/' + secret()
+    const tickets = new Map([[ticket, Date.now() + 60000]])
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, '127.0.0.1', resolve)
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+      stop()
+      const opened = await reopen('http://127.0.0.1:' + port, backend.token, open).catch(() => false)
+      if (!opened) throw error
+      return { exitCode: 0, text: 'Opened the existing Harbor workbench.', data: { wsUrl: backend.target.href } }
+    }
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error()
     const host = '127.0.0.1:' + address.port
     const origin = 'http://' + host
+    const browsers = localBrowserAccess(origin, backend.token, session, confirm)
     server.on('upgrade', (req, socket, head) => {
       if (!ready || req.headers.host !== host || req.headers.origin !== origin || req.url !== '/ws') {
         return socket.destroy()
@@ -172,14 +228,36 @@ export async function runWorkbench(
           (req.headers.origin && req.headers.origin !== origin)) return void res.writeHead(403).end()
       const path = req.url ?? '/'
       if (!ready && path.startsWith('/api/')) return void res.writeHead(503).end()
+      if (path === '/api/local-browser') {
+        if (req.headers['x-harbor-scope'] !== scope) return void res.writeHead(412).end()
+        void browsers.serve(req, res).catch(() => res.writeHead(503).end())
+        return
+      }
+      if (path === '/api/open' && req.method === 'POST') {
+        const nonce = req.headers['x-harbor-nonce']
+        if (req.headers.origin || typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce)) {
+          return void res.writeHead(403).end()
+        }
+        for (const [path, expires] of tickets) if (expires <= Date.now()) tickets.delete(path)
+        if (tickets.size >= 16) return void res.writeHead(429).end()
+        tickets.set('/open/' + launchProof(backend.token, 'open', origin, nonce), Date.now() + 60000)
+        res.setHeader('X-Harbor-Proof', launchProof(backend.token, 'verify', origin, nonce))
+        return void res.writeHead(204).end()
+      }
       if (path.startsWith('/api/plugins')) {
         void servePlugins(req, res, session, control).catch(() => res.writeHead(502).end())
         return
       }
+      if (/^\/api\/sessions\/[\w-]{1,128}\/attachments(?:\/[\w-]{1,128})?$/.test(path)) {
+        if (req.headers.authorization !== 'Bearer ' + session) return void res.writeHead(401).end()
+        if (req.method !== 'GET' && req.method !== 'POST') return void res.writeHead(405).end()
+        return forwardAttachment(req, res, backend.target, backend.token)
+      }
       if (req.method !== 'GET') return void res.writeHead(403).end()
-      if (path === '/' || (path === ticket && Date.now() < expires)) {
+      if (path === '/' || Date.now() < (tickets.get(path) ?? 0)) {
         const grant = path === '/' ? '' : session
-        if (grant) ticket = ''
+        if (grant) tickets.delete(path)
+        const browser = grant ? browsers.issue() : ''
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         const nonce = secret()
         res.setHeader('Content-Security-Policy', [
@@ -188,7 +266,7 @@ export async function runWorkbench(
           "script-src 'self' 'nonce-" + nonce + "'"
         ].join('; '))
         return void res.end(html
-          .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '">')
+          .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '" data-scope="' + scope + '" data-browser="' + browser + '">')
           .replaceAll('src="./assets/', 'src="/assets/')
           .replaceAll('href="./assets/', 'href="/assets/')
           .replaceAll('href="./favicon.svg"', 'href="/favicon.svg"')

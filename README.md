@@ -135,11 +135,11 @@ pnpm build
 pnpm build:backend      # 仅编译 contracts/pty/agent-adapters/core/server/cli，不依赖前端
 pnpm build:frontend     # 仅类型检查并打包 frontend/dist（相对路径 base: './'，支持任意子路径与 Electron loadFile）
 
-# 3. 方式 A：独立启动后台守护进程 + 独立前端静态服务（Ctrl+C 仅停前端，后台守护进程继续运行）
+# 3. 方式 A：启动后台守护进程和本机工作台（Ctrl+C 仅停前端，后台守护进程继续运行）
 pnpm start
 # 或分别启动：
 pnpm start:backend      # 启动或复用后台守护进程（默认端口 4311，可用 HARBOR_WS_PORT 或 --port 覆盖）
-pnpm start:frontend     # 前台启动独立前端静态服务（默认 http://127.0.0.1:4310）
+pnpm start:frontend     # 自动打开本机工作台（默认 http://127.0.0.1:4310）
 
 # 方式 B：使用 harbor start 本机快捷工作台（默认使用 4310 端口并打开浏览器）
 node cli/dist/index.js start
@@ -147,7 +147,11 @@ node cli/dist/index.js start
 
 如果 `harbor` 已在 PATH 中，直接运行 **`harbor start`**。启动时会从 daemon 查询实际 WebSocket 地址，无需填写端口和 token。建议使用 Node 24。macOS 使用 `open`，Linux 桌面使用 `xdg-open`。
 
-本机工作台默认使用 `http://127.0.0.1:4310`，后端默认监听 `127.0.0.1:4311`。可用 `HARBOR_WEB_PORT` 和 `HARBOR_WS_PORT` 分别覆盖。端口占用时启动报错，显式指定 0 才随机分配。独立预览与快捷工作台默认共用 4310，请选择一种方式启动。
+本机工作台默认使用 `http://127.0.0.1:4310`，后端默认监听 `127.0.0.1:4311`。可用 `HARBOR_WEB_PORT` 和 `HARBOR_WS_PORT` 分别覆盖。重复执行 `harbor start` 会验证并重新打开同一实例的工作台。其他服务占用端口时仍然报错，显式指定 0 才随机分配。
+
+命令自动打开的浏览器会直接连接。其他本机浏览器首次访问 `http://127.0.0.1:4310/` 时，点击「授权此浏览器」，核对页面与系统弹窗中的六位数字，确认一致后点「允许」。只有你刚发起申请时才应批准。授权后，该浏览器可读写文件并执行命令。macOS 使用系统弹窗，Linux 桌面需要 Zenity。
+
+同一浏览器配置访问同一实例和地址时，刷新、新标签页及工作台重启后均自动连接。清除该地址的站点数据会移除本机浏览器保存的授权，隐私窗口关闭后可能需要重新确认。连接设置集中显示本机服务、局域网访问和已授权设备。
 
 - 升级后端时，在另一个终端运行 `harbor daemon restart`。保留工作台、终端和 Agent 进程，原标签页会自动重连。使用自定义后端参数时，请在 restart 时也传入这些参数。
 - `harbor daemon stop --preserve` 保留进程托管和工作台，稍后用 `harbor daemon start` 恢复。
@@ -157,7 +161,7 @@ node cli/dist/index.js start
 - **纯无头后端**：`pnpm build:backend` 与 `server/` 运行完全不依赖 `frontend/dist`。支持通过 `HARBOR_WS_HOST` / `HARBOR_WS_PORT` / `HARBOR_ALLOWED_ORIGINS`（或 `harbor daemon start --host <addr> --port <port> --allowed-origins <origins>`）绑定自定义地址与允许跨域的浏览器 Origin（如远程控制台域名或 Electron `file://` / `app://`）；也可在 `server/` 目录执行 `pnpm --filter @harbor/server start` 前台直跑（适合 Docker / systemd / 调试）。
 - **独立前端与 Electron-Ready**：`frontend/` 打包产物使用 `base: './'`，可直接托管在任意静态子路径或被 Electron `BrowserWindow.loadFile('dist/index.html')` 加载，并通过 `window.__HARBOR_HOST__`（`HarborHostBridge`）支持宿主注入本机连接配置；独立前端连接支持本机回环、私网及共享地址段（`10.x`、`172.16-31.x`、`192.168.x`、`100.64-127.x`）的 `ws://` 以及远程公网 `wss://`，本地图片预览通过 `Authorization: Bearer` 跨域拉取并转换为内存 `Blob URL`，避免在远程链接中暴露明文凭证。
 
-开发时可用 `node cli/dist/index.js daemon start`（或 `pnpm start:backend`）和 `pnpm --filter @harbor/frontend dev` 分别启动服务和 5173 开发页。手动配置连接时用 `node cli/dist/index.js daemon status` 查看 `wsUrl` 与 `token` 文件路径（默认 `~/.harbor/run/daemon.token`）。请勿把凭据放进 URL。局域网移动设备仍可通过工作台设置中的「局域网访问」配对。
+开发时用 `pnpm start` 测试自动连接。`pnpm --filter @harbor/frontend dev` 和 `pnpm --filter @harbor/frontend start` 仍可独立运行 Vite 开发页和预览页，独立页面需要宿主提供连接配置。请勿把凭据放进 URL。局域网移动设备仍可通过「连接设置」中的「局域网访问」配对。
 
 ### 30 秒上手：跑通你的第一个任务
 
@@ -308,9 +312,9 @@ pnpm check
 pnpm build              # 全量构建后端与前端 (build:backend + build:frontend)
 pnpm build:backend      # 仅构建后端与 CLI 工作区 (tsc -b server cli)
 pnpm build:frontend     # 仅构建前端类型检查与 Vite 相对路径产物
-pnpm start              # 启动后台 daemon 并在前台运行独立前端静态服务
+pnpm start              # 启动后台 daemon 并打开本机工作台
 pnpm start:backend      # 独立启动/复用后台 daemon
-pnpm start:frontend     # 独立启动前端预览静态服务 (默认 127.0.0.1:4310)
+pnpm start:frontend     # 启动或复用本机工作台 (默认 127.0.0.1:4310)
 pnpm check:tests        # 测试套件类型检查
 pnpm check:arch         # dependency-cruiser 单向 DAG 边界检查
 pnpm test               # 运行单元测试与 E2E 测试 (Vitest)

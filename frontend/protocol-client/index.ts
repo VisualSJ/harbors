@@ -1,3 +1,4 @@
+export { authorizeLocalBrowser, workbenchGrantKey } from './internal/local-browser.js'
 export {
   HarborProtocolClient,
   getHostBridge,

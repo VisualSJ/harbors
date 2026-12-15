@@ -103,3 +103,25 @@ it.each([true, false])('transfers attachments with origin-specific credentials (
   expect((await client.uploadChatAttachment('s', file, { signal })).ok).toBe(false)
   expect(fetch).toHaveBeenCalledTimes(4)
 })
+
+it('renews the same local workbench across tabs without using another home or the saved daemon token', () => {
+  browser(false)
+  const location = new URL('http://127.0.0.1:4310/open/once?token=ignored')
+  const meta = { content: 'first', dataset: { scope: 'home-a' } }
+  const shared = new Map([['harbor.token', 'admin']])
+  const tab = new Map<string, string>()
+  vi.stubGlobal('window', { location, history: { replaceState: vi.fn() } })
+  vi.stubGlobal('location', location)
+  vi.stubGlobal('document', { querySelector: (s: string) => s.includes('harbor-local') ? meta : null })
+  vi.stubGlobal('sessionStorage', { getItem: tab.get.bind(tab), setItem: tab.set.bind(tab) })
+  vi.stubGlobal('localStorage', { getItem: shared.get.bind(shared), setItem: shared.set.bind(shared) })
+  expect(readInitialConnectionConfig()).toEqual({ wsUrl: 'ws://127.0.0.1:4310/ws', token: 'first' })
+  tab.clear()
+  expect(readInitialConnectionConfig().token).toBe('first')
+  shared.set('harbor.local.home-a', 'renewed')
+  expect(readInitialConnectionConfig().token).toBe('renewed')
+  expect(tab.get('harbor.local')).toBe('renewed')
+  meta.dataset.scope = 'home-b'
+  expect(readInitialConnectionConfig().token).toBe('')
+  expect(shared.get('harbor.token')).toBe('admin')
+})

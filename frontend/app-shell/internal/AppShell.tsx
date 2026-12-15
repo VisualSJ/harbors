@@ -1,3 +1,4 @@
+import { LocalBrowser } from './LocalBrowser.js'
 import { resolveDefaults } from '@harbor/contracts'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useState } from 'react'
@@ -14,6 +15,7 @@ import {
   clientDiagnostics,
   fetchLocalImageBlobUrl,
   isLanClient,
+  workbenchGrantKey,
   sharedProtocolClient,
   type ConnectionSnapshot
 } from '../../protocol-client/index.js'
@@ -212,23 +214,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     })
 
     // The LAN gate owns connection attempts and checks the device grant before each one.
-    if (!remote) {
-      if (sharedProtocolClient.getConfig().token) {
-        void sharedProtocolClient.connect().then((res) => {
-          if (
-            !disposed &&
-            !res.ok &&
-            (res.error.code === 'UNAUTHORIZED' || res.error.code === 'INVALID_ARGUMENT')
-          ) {
-            openSettings((prev) => prev ?? { section: 'connection' })
-          }
-        })
-      } else {
-        openSettings({ section: 'connection' })
-      }
+    const grantKey = remote ? undefined : workbenchGrantKey()
+    const renew = (event: StorageEvent) => {
+      if (event.key === grantKey && event.newValue) void sharedProtocolClient.connect()
     }
+    if (grantKey) window.addEventListener('storage', renew)
+    if (!remote) void sharedProtocolClient.connect()
 
     return () => {
+      if (grantKey) window.removeEventListener('storage', renew)
       disposed = true
       useAgentsStore.getState().setHistoryConnected(false)
       unsubConn()
@@ -549,17 +543,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }
 
-  const localWorkbench =
-    typeof document !== 'undefined' &&
-    (Boolean(document.querySelector('meta[name="harbor-local"]')) ||
-      (typeof sessionStorage !== 'undefined' && Boolean(sessionStorage.getItem('harbor.local'))))
+  const localWorkbench = typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-local"]')
 
   useEffect(() => {
-    if (!localWorkbench || remote || !sharedProtocolClient.getConfig().token) return
+    if (remote || conn.needsLaunch || !sharedProtocolClient.getConfig().token) return
     if (conn.state !== 'disconnected' && conn.state !== 'error') return
     const timer = setTimeout(() => { void sharedProtocolClient.connect() }, 1500)
     return () => clearTimeout(timer)
-  }, [localWorkbench, remote, conn.state])
+  }, [remote, conn.state, conn.needsLaunch])
 
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
@@ -655,9 +646,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const connectionActions = (
     <ConnectionActions remote={remote} conn={conn}
-      onOpenLan={() => openSettings({ section: 'lan' })}
+      onOpenLan={() => openSettings({ section: 'connection' })}
       onOpenConnection={() => openSettings({ section: 'connection' })} />
   )
+
+  if (!remote && conn.needsLaunch && workbenchGrantKey()) return <LocalBrowser />
 
   return (
     <TooltipProvider>
