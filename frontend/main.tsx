@@ -9,11 +9,11 @@ import { liveView } from './plugin-api/index.js'
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
 import { settingsPlugin, terminalSection } from './feature-settings/index.js'
-import { botPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
+import { botPlugin, nodesPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
 import { CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
-import { recurringPlugin, taskPlugin } from './feature-task/index.js'
+import { taskPlugin } from './feature-task/index.js'
 
 const localReleases = startReleases({
   'agent-ui': agentUi, 'state-agents': agents, 'state-bots': bots, 'state-tasks': tasks, 'state-workspaces': workspaces
@@ -23,7 +23,7 @@ const plugins: readonly ShellPlugin[] = [
     id: 'harbor.releases', label: 'plugins.title', required: true, panels: [],
     settings: [{ id: 'releases', label: 'plugins.title', group: 'service', localOnly: true, Page: ReleaseSettings }]
   } as const] : []),
-  settingsPlugin, botPlugin, taskPlugin, recurringPlugin,
+  settingsPlugin, nodesPlugin, botPlugin, taskPlugin,
   {
     id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
     panels: [{
@@ -31,12 +31,10 @@ const plugins: readonly ShellPlugin[] = [
       menu: { id: 'chat.sessions', label: 'nav.agentChat', icon: <BotIcon size={15} aria-hidden /> },
       load: async () => {
         const AgentChatPane = liveView('chat', 'AgentChatPane', (await import('./feature-agent-chat/index.js')).AgentChatPane)
-        return function Chat({ resource, visible, focused, messages }) {
+        return function Chat({ resource, visible, focused }) {
           const presentation = useContext(SessionPresentation)
           const session = presentation(resource.sessionId!)
           return <AgentChatPane {...session} sessionId={resource.sessionId!}
-            onOpenDiff={session.workspaceName
-              ? () => messages.request('diff.open', { workspaceId: resource.workspaceId }) : undefined}
             visible={visible} focused={focused} />
         }
       }

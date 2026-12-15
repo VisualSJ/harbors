@@ -1,3 +1,4 @@
+import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
@@ -498,8 +499,9 @@ export async function startHarborDaemon(
     send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
   })
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
-    nodeResources({tasks, botService, sessionService, agentSupervisor, workers}),
-    () => eventBus.publish({ kind:'node', payload:{type:'node.changed'} }))
+    nodeResources({tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
+    () => eventBus.publish({ kind:'node', payload:{type:'node.changed'} }),
+    (nodeId,send) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry)))
   let update: ReturnType<typeof setTimeout> | undefined
   function notifyNodes() {
     if (update) return
@@ -520,7 +522,7 @@ export async function startHarborDaemon(
         tasks.workerTurn(event.payload.sessionId, event.payload.seq)
     }
     if (!nodes.connected()) return
-    if (event.kind === 'bot') notifyNodes()
+    if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session') notifyNodes()
     if (event.kind === 'agent' || event.kind === 'session') {
       const session = 'session' in event.payload ? event.payload.session : sessionService.getSession(event.payload.sessionId)
       if (session?.botId || session?.createdByBotId) notifyNodes()
@@ -575,6 +577,7 @@ export async function startHarborDaemon(
     }),
     diagnostics,
     onNodeRequest: nodes.request,
+    onNodeDisconnect: nodes.disconnect,
     onLanRequest: (method, params) => lan.request(method, params),
     ptyRuntime,
     workspaceService,

@@ -2,11 +2,11 @@ import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   Badge,
   BotIcon,
-  DropdownMenu,
-  MoreIcon,
+  ChatIcon,
+  HomeIcon,
+  FileTextIcon,
   StatusIcon,
   TerminalIcon,
-  Tooltip,
   useI18n
 } from '../../design-system/index.js'
 import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
@@ -14,6 +14,8 @@ import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../ag
 
 export interface ProjectSessionRowProps {
   readonly session: SessionRecord
+  readonly main?: boolean
+  readonly workspaceName?: string
   readonly active: boolean
   readonly available: boolean
   readonly nowMs: number
@@ -25,6 +27,8 @@ export interface ProjectSessionRowProps {
 
 export function ProjectSessionRow({
   session,
+  main,
+  workspaceName,
   active,
   available,
   nowMs,
@@ -37,15 +41,33 @@ export function ProjectSessionRow({
   const archived = session.management === 'archived'
   const status = session.status
   const isExited = status === 'exited'
-  const Icon = sessionPurpose(session) === 'terminal' ? TerminalIcon : BotIcon
+  const Icon = main
+    ? HomeIcon
+    : session.createdByBotId
+      ? BotIcon
+      : sessionPurpose(session) === 'terminal'
+        ? TerminalIcon
+        : ChatIcon
   const dot = agentStatusIndicator(status)
   const statusTitle = agentStatusLabel(status, t)
   const pendingCount = session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
-  const sessionTitle = session.title || session.agentKind || session.sessionId
+  const title = session.title || session.agentKind || session.sessionId
+  const sessionTitle = main ? t('bot.mainChat') + ' · ' + title : title
   const subtitle = formatSessionSubtitle(session, status, locale)
   const relativeTime = formatRelativeTime(session.updatedAtMs || session.createdAtMs, nowMs, locale)
   const origin = session.createdBySessionId && sessionsById.get(session.createdBySessionId)
   const creatorBot = session.createdByBotId ? botsById.get(session.createdByBotId) : undefined
+
+  const context = session.createdByBotId
+    ? [session.agentKind, workspaceName, statusTitle].filter(Boolean).join(' · ')
+    : undefined
+  const source =
+    session.createdByBotId &&
+    t('sidebar.createdByBotTooltip', {
+      name: [creatorBot?.name ?? session.createdByBotId, origin ? origin.title : t('bot.unknownOrigin')].join(
+        ' · '
+      )
+    })
 
   return (
     <div
@@ -56,11 +78,10 @@ export function ProjectSessionRow({
       <button
         type="button"
         className="hb-sidebar__item"
-        title={sessionTitle + ' · ' + subtitle + ' · ' + statusTitle}
+        aria-current={active || undefined}
+        title={[sessionTitle, context ?? subtitle, source].filter(Boolean).join(' · ')}
         disabled={!archived && !available}
-        onClick={() =>
-          archived ? onInspect(session.sessionId) : onSelect(session.sessionId)
-        }
+        onClick={() => (archived ? onInspect(session.sessionId) : onSelect(session.sessionId))}
       >
         <div className="hb-sidebar__item-main">
           <StatusIcon {...dot} title={statusTitle}>
@@ -71,50 +92,25 @@ export function ProjectSessionRow({
               <span className="hb-sidebar__item-title">{sessionTitle}</span>
               <span className="hb-sidebar__item-time hb-tabular">{relativeTime}</span>
             </div>
+            {context && <span className="hb-sidebar__item-sub">{context}</span>}
+            {source && <span className="hb-sidebar__item-sub">{source}</span>}
           </div>
         </div>
-        <div className="hb-sidebar__item-badges">
-          {session.createdByBotId ? (
-            <Tooltip
-              content={t('sidebar.createdByBotTooltip', {
-                name:
-                  (creatorBot?.name ?? session.createdByBotId) +
-                  ' · ' +
-                  (origin ? origin.title : session.createdBySessionId ?? t('bot.unknownOrigin'))
-              })}
-            >
-              <span className="hb-session-origin" role="img" aria-label={t('sidebar.createdByBotBadge')}>
-                <BotIcon size={13} aria-hidden />
-              </span>
-            </Tooltip>
-          ) : null}
-          {!archived && pendingCount > 0 ? (
-            <span title={t('history.pendingCount', { count: pendingCount })}>
-              <Badge variant="warning">{pendingCount}</Badge>
-            </span>
-          ) : null}
-        </div>
+        {!archived && pendingCount > 0 && (
+          <span title={t('history.pendingCount', { count: pendingCount })}>
+            <Badge variant="warning">{pendingCount}</Badge>
+          </span>
+        )}
       </button>
-      <DropdownMenu
-        align="end"
-        trigger={
-          <button
-            type="button"
-            className="hb-sidebar__remove-btn hb-sidebar__details"
-            aria-label={t('session.manage', { title: sessionTitle })}
-            title={t('session.manage', { title: sessionTitle })}
-          >
-            <MoreIcon size={15} aria-hidden />
-          </button>
-        }
-        items={[
-          {
-            id: 'details',
-            label: t('session.details'),
-            onSelect: () => onInspect(session.sessionId)
-          }
-        ]}
-      />
+      <button
+        type="button"
+        className="hb-sidebar__remove-btn hb-sidebar__details"
+        aria-label={t('session.details') + ' · ' + sessionTitle}
+        title={t('session.details')}
+        onClick={() => onInspect(session.sessionId)}
+      >
+        <FileTextIcon size={14} aria-hidden />
+      </button>
     </div>
   )
 }

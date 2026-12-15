@@ -1,12 +1,42 @@
-import { useEffect, useState } from 'react'
-import type { NodeGrant, NodeOperation, NodeProgress, NodeSnapshot, NodeStatus } from '@harbor/contracts'
-import { Button, Select } from '../../design-system/index.js'
+import { createContext, useContext, useEffect, useState } from 'react'
+import type { NodeStatus } from '@harbor/contracts'
+import {
+  Button,
+  Select,
+  HomeIcon,
+  ServerIcon,
+  PlusIcon,
+  SettingsIcon,
+  ChevronRightIcon,
+  StatusDot
+} from '../../design-system/index.js'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import './nodes.css'
 
-const labels = { none: '禁止访问', read: '只读', write: '读写' }
-const short = (id: string) => id.slice(0, 12)
-const message = (e: unknown) => (e instanceof Error ? e.message : '节点请求失败')
+type Peer = NodeStatus['peers'][number]
+export function connected(p: Peer) {
+  return p.online && !p.paused && p.supportsControl && p.workbench === true
+}
+export function connectionLabel(p: Peer) {
+  if (p.paused) return '已断开'
+  if (!p.online) return '离线'
+  if (!p.supportsControl) return '需更新'
+  if (connected(p)) return '已连接'
+  if (p.allowWorkbench) return '对方已连接'
+  return p.address ? '待对方确认' : '待本机确认'
+}
+function connectionHint(p: Peer) {
+  if (p.paused) return '恢复连接后沿用原有授权。'
+  if (!p.online) return '等待对方上线后自动重连。'
+  if (!p.supportsControl) return '请更新对方的 Harbors 并重启后台，再由对方确认连接。'
+  if (connected(p)) return p.allowWorkbench ? '双方均可操作对方的工作台。' : '可在本机操作对方的工作台。'
+  if (p.allowWorkbench) return '对方可操作本机。反向访问需要对方确认。'
+  return p.address
+    ? '请在对方的「管理设备」里确认允许本机连接。'
+    : '核对设备身份后，确认是否允许对方操作本机。'
+}
+export const short = (id: string) => id.slice(0, 12)
+export const message = (e: unknown) => (e instanceof Error ? e.message : '节点请求失败')
 
 async function rpc<T>(method: string, params?: unknown) {
   const result = await client.call<T>(method, params)
@@ -14,32 +44,61 @@ async function rpc<T>(method: string, params?: unknown) {
   return result.value
 }
 
-function request<T>(nodeId: string, input: NodeOperation) {
-  return rpc<T>('node.call', { nodeId, input })
+export const nodesPlugin = {
+  id: 'harbor.nodes',
+  label: 'nodes.title',
+  required: true,
+  localOnly: true,
+  panels: [],
+  settings: [
+    {
+      id: 'nodes',
+      group: 'service',
+      label: 'nodes.title',
+      keywords: '设备 主机 节点 配对 邀请 host remote',
+      localOnly: true,
+      Page: NodePanel
+    }
+  ]
+} as const
+
+function defaultKey(id: string) {
+  return 'harbor.defaultHost.' + id
 }
 
-export default function NodePanel() {
+export function useNodes(connection: string) {
   const [status, setStatus] = useState<NodeStatus>()
-  const [revision, refresh] = useState(0)
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [filter, setFilter] = useState('')
-  const [host, setHost] = useState<string>()
-  const [invite, setInvite] = useState('')
-  const [link, setLink] = useState('')
-  const [nearby, setNearby] = useState('')
+  const [preferred, setPreferred] = useState('')
+  const [refresh, reload] = useState(0)
   useEffect(() => {
+    setPreferred('')
+    setStatus(undefined)
+    setError('')
+  }, [connection])
+  useEffect(() => {
+    if (!connection) return
     let disposed = false
     let dirty = true
+    let running = false
     async function update() {
+      if (running) return
+      running = true
       dirty = false
       try {
         const next = await rpc<NodeStatus>('node.status')
-        if (disposed) return
-        setStatus(next)
-        refresh((r) => r + 1)
+        if (!disposed) {
+          setStatus(next)
+          setError('')
+          if (next.enabled) setPreferred(localStorage.getItem(defaultKey(next.nodeId)) ?? '')
+        }
       } catch (e) {
-        if (!disposed) setError(message(e))
+        if (!disposed) {
+          setStatus(undefined)
+          setError(message(e))
+        }
+      } finally {
+        running = false
       }
     }
     void update()
@@ -58,20 +117,81 @@ export default function NodePanel() {
       off()
       clearInterval(timer)
     }
-  }, [])
+  }, [connection, refresh])
+  return {
+    status: connection ? status : undefined,
+    error,
+    preferred,
+    setPreferred,
+    changed: (next: NodeStatus) => {
+      setStatus(next)
+      reload((n) => n + 1)
+    }
+  }
+}
+
+type Nodes = ReturnType<typeof useNodes>
+export const NodesContext = createContext<Nodes | null>(null)
+
+function NodePanel() {
+  const {
+    status,
+    changed,
+    error: loadError,
+    preferred: defaultHost,
+    setPreferred
+  } = useContext(NodesContext)!
+  const [error, setError] = useState('')
+  const [alias, setAlias] = useState('')
+  const [confirmRemoval, setConfirmRemoval] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [selected, select] = useState('')
+  const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
+  function openDevice(peer: Peer) {
+    setPage('home')
+    setError('')
+    setInvite('')
+    select(peer.nodeId)
+    setAlias(peer.alias ?? '')
+    setConfirmRemoval(false)
+  }
+  function home() {
+    select('')
+    setPage('home')
+    setError('')
+  }
+  const [host, setHost] = useState<string>()
+  const [invite, setInvite] = useState('')
+  const [link, setLink] = useState('')
+  const [invitedFrom, setInvitedFrom] = useState<string[]>([])
+  useEffect(() => {
+    if (page !== 'invite' || !invite) return
+    const incoming = status?.peers.find((p) => !p.address && p.online && !invitedFrom.includes(p.nodeId))
+    if (incoming) openDevice(incoming)
+  }, [status, page, invite, invitedFrom])
+  const [nearby, setNearby] = useState('')
   async function manage(action: string, fields = {}) {
     setBusy(true)
     setError('')
     try {
       const value = await rpc<NodeStatus | string>('node.manage', { action, ...fields })
-      if (typeof value === 'string') setInvite(value)
-      else {
-        setStatus(value)
+      if (typeof value === 'string') {
+        setInvitedFrom(status?.peers.map((p) => p.nodeId) ?? [])
+        setInvite(value)
+      } else {
+        if (action === 'revoke' && defaultHost === selected) {
+          localStorage.removeItem(defaultKey(value.nodeId))
+          setPreferred('')
+        }
+        changed(value)
         if (action === 'pair') {
           setLink('')
           setNearby('')
+          const peer = value.peers.find((p) => p.nodeId === link.trim().split('/')[3])
+          if (peer) openDevice(peer)
+          else home()
         }
-        if (action === 'revoke' || !value.enabled) setFilter('')
+        if (action === 'revoke' || !value.enabled) home()
         if (!value.enabled || !value.discovery) setNearby('')
         if (!value.enabled) setInvite('')
       }
@@ -81,344 +201,320 @@ export default function NodePanel() {
       setBusy(false)
     }
   }
-  if (!status) return <p>{error || '正在读取节点…'}</p>
+  if (!status) return <p>{loadError || error || '正在读取节点…'}</p>
+  if (status.pairingVersion !== 2) return <p>请更新并重启本机 Harbors 后台，再管理设备连接。</p>
   const { enabled, peers, nodeId, hosts, discovery } = status
-  const all = [{ nodeId, online: true, access: 'write' as const }, ...peers]
-  const name = (id: string) => (id === nodeId ? '本机 · ' : '') + short(id)
+  const device = peers.find((p) => p.nodeId === selected)
   return (
     <div className="hb-nodes">
-      <div className="hb-nodes-row">
-        <strong title={nodeId}>{enabled ? name(nodeId) : '节点互联已关闭'}</strong>
-        {enabled && <span>端口 {status.port}</span>}
-        <Button size="sm" disabled={busy} onClick={() => manage(enabled ? 'disable' : 'enable')}>
-          {enabled ? '关闭互联' : '开启互联'}
-        </Button>
-      </div>
-      {error && <p role="alert">{error}</p>}
+      {(error || loadError) && <p role="alert">{error || loadError}</p>}
       {!enabled ? (
-        <p>开启后将在独立端口监听连接。请只在可信网络内使用。</p>
+        <>
+          <strong>节点互联已关闭</strong>
+          <p>开启后将在独立端口监听连接。请只在可信网络内使用。</p>
+          <Button variant="primary" disabled={busy} onClick={() => manage('enable')}>
+            开启互联
+          </Button>
+        </>
       ) : (
         <>
-          <details open={!peers.length}>
-            <summary>分享本机与添加节点</summary>
-            <p>
-              邀请 5 分钟内有效，仅可使用一次。请私下传递。双方默认可读取全部任务摘要、Bot
-              与关联会话最新一轮内容。
-            </p>
+          {(device || page !== 'home') && (
             <div className="hb-nodes-row">
-              <input
-                list="node-hosts"
-                aria-label="本机地址"
-                placeholder="本机 IP 或主机名"
-                value={host ?? hosts[0] ?? ''}
-                onChange={(e) => setHost(e.target.value)}
-              />
-              <datalist id="node-hosts">
-                {hosts.map((ip) => (
-                  <option key={ip} value={ip} />
-                ))}
-              </datalist>
-              <Button size="sm" disabled={busy} onClick={() => manage('invite', { host: host || hosts[0] })}>
-                生成邀请
+              <Button variant="ghost" size="sm" onClick={home}>
+                ‹ 设备列表
               </Button>
+              <strong>
+                {device
+                  ? device.nodeId === nodeId
+                    ? '本机'
+                    : short(device.nodeId)
+                  : { home: '', add: '添加设备', invite: '邀请其他设备', settings: '互联设置' }[page]}
+              </strong>
             </div>
-            {invite && (
+          )}
+          {page === 'home' && !device && (
+            <>
               <div className="hb-nodes-row">
-                <input readOnly aria-label="本机邀请" value={invite} onFocus={(e) => e.target.select()} />
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    navigator.clipboard.writeText(invite).catch(() => setError('请手动复制邀请'))
-                  }
-                >
-                  复制
+                <Button variant="primary" onClick={() => setPage('add')}>
+                  <PlusIcon size={15} />
+                  添加设备
                 </Button>
+                <Button onClick={() => setPage('invite')}>邀请其他设备</Button>
               </div>
-            )}
-            <label>
-              <input
-                type="checkbox"
-                checked={discovery}
-                disabled={busy}
-                onChange={(e) => manage('discover', { enabled: e.target.checked })}
-              />
-              在局域网广播身份并发现附近节点
-            </label>
-            {discovery && (
+              <div className="hb-nodes-row hb-nodes-heading">
+                <strong>我的设备 · {peers.length + 1}</strong>
+                <span>互联已开启</span>
+              </div>
+            </>
+          )}
+          {page === 'home' && !device && (
+            <>
+              <div className="hb-node-device">
+                <HomeIcon size={20} />
+                <span className="hb-node-info">
+                  <strong>本机</strong>
+                  {short(nodeId)}
+                </span>
+                <StatusDot tone="running" />
+                在线
+              </div>
+              {peers.map((p) => (
+                <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
+                  <ServerIcon size={20} />
+                  <span className="hb-node-info">
+                    <strong>{p.alias || short(p.nodeId)}</strong>
+                    {connectionHint(p)}
+                  </span>
+                  <StatusDot
+                    tone={
+                      connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
+                        ? 'running'
+                        : 'muted'
+                    }
+                  />
+                  {connectionLabel(p)}
+                  <ChevronRightIcon size={16} />
+                </button>
+              ))}
               <div className="hb-nodes-row">
+                默认创建主机
                 <Select
-                  ariaLabel="附近节点"
-                  value={nearby || 'direct'}
-                  onValueChange={(id) => setNearby(id === 'direct' ? '' : id)}
+                  ariaLabel="默认创建主机"
+                  value={
+                    peers.some((p) => p.nodeId === defaultHost && connected(p))
+                      ? defaultHost || 'local'
+                      : 'local'
+                  }
                   options={[
-                    { value: 'direct', label: '直接使用链接地址' },
-                    ...status.nearby.map((n) => ({
-                      value: n.nodeId,
-                      label: short(n.nodeId) + ' · ' + n.host
+                    { value: 'local', label: '本机' },
+                    ...peers.filter(connected).map((p) => ({
+                      value: p.nodeId,
+                      label: p.alias || short(p.nodeId)
                     }))
                   ]}
+                  onValueChange={(id) => {
+                    const value = id === 'local' ? '' : id
+                    localStorage.setItem(defaultKey(nodeId), value)
+                    setPreferred(value)
+                  }}
                 />
-                <span>发现后仍需对方邀请</span>
+                <span>只用于新建资源，不影响列表</span>
               </div>
-            )}
-            <div className="hb-nodes-row">
-              <input
-                aria-label="对方邀请"
-                placeholder="粘贴 harbors://pair/… 邀请"
-                value={link}
-                onChange={(e) => setLink(e.target.value)}
-              />
-              <Button
-                size="sm"
-                disabled={busy || !link.trim()}
-                onClick={() => manage('pair', { link: link.trim(), nearby: nearby || undefined })}
-              >
-                添加节点
-              </Button>
-            </div>
-          </details>
-          {!!peers.length && (
-            <details>
-              <summary>管理配对与授权 · {peers.length}</summary>
-              <p>读写允许对方给本机 Bot 发送指令、创建和启动任务，可能触发本机执行。仅授权可信节点。</p>
-              {peers.map((p) => (
-                <div className="hb-nodes-row" key={p.nodeId}>
-                  <strong title={p.nodeId}>{short(p.nodeId)}</strong>
-                  <span>{p.address}</span>
-                  <label>
-                    允许对方{' '}
-                    <Select
-                      ariaLabel="允许对方"
-                      value={p.grant}
-                      disabled={busy}
-                      onValueChange={(grant) => manage('grant', { nodeId: p.nodeId, grant })}
-                      options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
-                    />
-                  </label>
-                  <Button size="sm" disabled={busy} onClick={() => manage('revoke', { nodeId: p.nodeId })}>
-                    撤销配对
-                  </Button>
-                </div>
-              ))}
-            </details>
+            </>
           )}
-          <div className="hb-nodes-row">
-            <strong>工作台</strong>
-            <Select
-              ariaLabel="筛选节点"
-              value={filter || 'all'}
-              onValueChange={(id) => setFilter(id === 'all' ? '' : id)}
-              options={[
-                { value: 'all', label: '全部节点' },
-                ...all.map((p) => ({ value: p.nodeId, label: name(p.nodeId) }))
-              ]}
-            />
-          </div>
-          {all
-            .filter((p) => !filter || p.nodeId === filter)
-            .map((p) => (
-              <section key={p.nodeId}>
-                <div className="hb-nodes-row">
-                  <strong title={p.nodeId}>{name(p.nodeId)}</strong>
-                  <span>{p.online ? '在线 · ' + labels[p.access] : '离线'}</span>
-                </div>
-                {p.online && p.access !== 'none' && (
-                  <Resources nodeId={p.nodeId} access={p.access} revision={revision} />
+          {device && (
+            <>
+              <div className="hb-nodes-row">
+                <input
+                  aria-label="设备备注"
+                  placeholder="例如 Mac mini"
+                  maxLength={48}
+                  value={alias}
+                  onChange={(e) => setAlias(e.target.value)}
+                />
+                <Button
+                  disabled={busy || alias.trim() === (device.alias ?? '')}
+                  onClick={() => manage('alias', { nodeId: device.nodeId, alias })}
+                >
+                  保存备注
+                </Button>
+              </div>
+              <details>
+                <summary>连接信息</summary>
+                <p>设备 ID　{device.nodeId}</p>
+                {device.address && <p>连接地址　{device.address}</p>}
+              </details>
+              <section className="hb-nodes-settings">
+                <strong>{connectionLabel(device)}</strong>
+                <p>{connectionHint(device)}</p>
+                {!connected(device) && device.online && device.supportsControl && (
+                  <p>本机 ID　{short(nodeId)}　请在对方电脑上核对此编号。</p>
                 )}
               </section>
-            ))}
+              {(device.allowWorkbench || (device.online && device.supportsControl)) && (
+                <section className="hb-nodes-settings">
+                  <strong>
+                    {device.allowWorkbench
+                      ? '已允许对方控制本机'
+                      : device.address || connected(device)
+                        ? '允许对方反向连接本机'
+                        : '确认连接请求'}
+                  </strong>
+                  <p>
+                    授权后，对方可以查看本机全部项目和会话，操作
+                    Bot、任务和终端，并在本机执行命令。请只允许可信设备。
+                  </p>
+                  {device.allowWorkbench ? (
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => manage('deauthorize', { nodeId: device.nodeId })}
+                    >
+                      撤销对方控制权
+                    </Button>
+                  ) : (
+                    <>
+                      <p>
+                        请核对对方设备 ID　<strong>{short(device.nodeId)}</strong>
+                      </p>
+                      <Button
+                        variant="primary"
+                        disabled={busy}
+                        onClick={() => manage('authorize', { nodeId: device.nodeId })}
+                      >
+                        确认允许对方控制本机
+                      </Button>
+                    </>
+                  )}
+                </section>
+              )}
+              <section className="hb-nodes-settings">
+                <strong>连接管理</strong>
+                <p>断开连接会保留授权。移除设备后，重新连接需要新的邀请和确认。</p>
+                <div className="hb-nodes-row">
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => manage('pause', { nodeId: device.nodeId, paused: !device.paused })}
+                  >
+                    {device.paused ? '恢复连接' : '断开连接'}
+                  </Button>
+                  {confirmRemoval ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() => manage('revoke', { nodeId: device.nodeId })}
+                      >
+                        确认移除设备
+                      </Button>
+                      <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(false)}>
+                        取消
+                      </Button>
+                    </>
+                  ) : (
+                    <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(true)}>
+                      移除设备
+                    </Button>
+                  )}
+                </div>
+              </section>
+            </>
+          )}
+          {page === 'home' && !device && (
+            <div className="hb-nodes-settings">
+              <Button variant="ghost" onClick={() => setPage('settings')}>
+                <SettingsIcon size={15} />
+                互联设置
+              </Button>
+            </div>
+          )}
+          {page === 'settings' && (
+            <>
+              <p>
+                本机 · {short(nodeId)}　端口 {status.port}
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={discovery}
+                  disabled={busy}
+                  onChange={(e) => manage('discover', { enabled: e.target.checked })}
+                />
+                在局域网广播身份并发现附近节点
+              </label>
+
+              <p>关闭互联会断开连接，保留配对，已启动的任务会继续运行。</p>
+              <Button disabled={busy} onClick={() => manage('disable')}>
+                关闭互联
+              </Button>
+            </>
+          )}
+
+          {page === 'invite' && (
+            <>
+              <p>
+                选择可访问的本机地址，把一次性邀请私下发给对方。5 分钟内有效。对方添加后，请在这里核对设备 ID
+                并确认授权。
+              </p>
+              <div className="hb-nodes-row">
+                <input
+                  list="node-hosts"
+                  aria-label="本机地址"
+                  placeholder="本机 IP 或主机名"
+                  value={host ?? hosts[0] ?? ''}
+                  onChange={(e) => setHost(e.target.value)}
+                />
+                <datalist id="node-hosts">
+                  {hosts.map((ip) => (
+                    <option key={ip} value={ip} />
+                  ))}
+                </datalist>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => manage('invite', { host: host || hosts[0] })}
+                >
+                  生成邀请
+                </Button>
+              </div>
+              {invite && (
+                <div className="hb-nodes-row">
+                  <input readOnly aria-label="本机邀请" value={invite} onFocus={(e) => e.target.select()} />
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      navigator.clipboard.writeText(invite).catch(() => setError('请手动复制邀请'))
+                    }
+                  >
+                    复制
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+          {page === 'add' && (
+            <>
+              <p>
+                在另一台电脑的「管理设备」中选择「邀请其他设备」，将链接粘贴到这里。对方确认后，你就能操作它的完整工作台。
+              </p>
+              {discovery && (
+                <div className="hb-nodes-row">
+                  <Select
+                    ariaLabel="附近设备"
+                    value={nearby || 'direct'}
+                    onValueChange={(id) => setNearby(id === 'direct' ? '' : id)}
+                    options={[
+                      { value: 'direct', label: '直接使用链接地址' },
+                      ...status.nearby.map((n) => ({
+                        value: n.nodeId,
+                        label: short(n.nodeId) + ' · ' + n.host
+                      }))
+                    ]}
+                  />
+                  <span>发现后仍需对方邀请</span>
+                </div>
+              )}
+              <div className="hb-nodes-row">
+                <input
+                  aria-label="对方邀请"
+                  placeholder="粘贴 harbors://pair/… 邀请"
+                  value={link}
+                  onChange={(e) => setLink(e.target.value)}
+                />
+                <Button
+                  size="sm"
+                  disabled={busy || !link.trim()}
+                  onClick={() => manage('pair', { link: link.trim(), nearby: nearby || undefined })}
+                >
+                  申请连接
+                </Button>
+              </div>
+            </>
+          )}
         </>
       )}
     </div>
-  )
-}
-
-function Resources({ nodeId, access, revision }: { nodeId: string; access: NodeGrant; revision: number }) {
-  const [data, setData] = useState<NodeSnapshot>()
-  const [title, setTitle] = useState('')
-  const [bot, setBot] = useState('')
-  const [session, setSession] = useState('')
-  const [progress, setProgress] = useState<NodeProgress>()
-  const [text, setText] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [version, refresh] = useState(0)
-  useEffect(() => {
-    let current = true
-    request<NodeSnapshot>(nodeId, { op: 'list' }).then(
-      (value) => {
-        if (current) setData(value)
-      },
-      (e) => {
-        if (current) {
-          setData(undefined)
-          setError(message(e))
-        }
-      }
-    )
-    if (session)
-      request<NodeProgress>(nodeId, { op: 'progress', sessionId: session }).then(
-        (value) => {
-          if (current) setProgress(value)
-        },
-        (e) => {
-          if (current) {
-            setProgress(undefined)
-            setError(message(e))
-          }
-        }
-      )
-    return () => {
-      current = false
-    }
-  }, [nodeId, revision, session, version])
-  async function run(input: NodeOperation) {
-    setBusy(true)
-    setError('')
-    try {
-      await request(nodeId, input)
-      if (input.op === 'send') setText('')
-      if (input.op === 'task' && input.command.action === 'create') setTitle('')
-      refresh((v) => v + 1)
-    } catch (e) {
-      setError(message(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  const write = access === 'write'
-  const active = data?.sessions.find((s) => s.sessionId === session)
-  return (
-    <>
-      {error && <p role="alert">{error}</p>}
-      {data && (
-        <>
-          <details open>
-            <summary>任务 · {data.tasks.length}</summary>
-            {write && (
-              <div className="hb-nodes-row">
-                <input
-                  placeholder="新任务标题"
-                  aria-label="新任务标题"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-                <Select
-                  ariaLabel="负责人"
-                  value={bot || 'unassigned'}
-                  onValueChange={(id) => setBot(id === 'unassigned' ? '' : id)}
-                  options={[
-                    { value: 'unassigned', label: '未分配' },
-                    ...data.bots.map((b) => ({ value: b.botId, label: b.name }))
-                  ]}
-                />
-                <Button
-                  size="sm"
-                  disabled={busy || !title.trim()}
-                  onClick={() => run({ op: 'task', command: { action: 'create', fields: { title, bot } } })}
-                >
-                  创建
-                </Button>
-              </div>
-            )}
-            {data.tasks.map((t) => (
-              <details key={t.id}>
-                <summary>
-                  #{t.id} {t.title} ·{' '}
-                  {t.archived
-                    ? '已归档'
-                    : t.attention
-                      ? `${t.status}(${t.attention})`
-                      : t.phase
-                        ? `${t.status}(${t.phase})`
-                        : t.status}{' '}
-                  {t.stage}
-                </summary>
-                <p>
-                  {t.description || '暂无描述'} · {data.bots.find((b) => b.botId === t.bot)?.name || '未分配'}
-                </p>
-                {write && (
-                  <div className="hb-nodes-row">
-                    {(t.archived ? (['restore'] as const) : (['start', 'cancel', 'archive'] as const)).map(
-                      (action) => (
-                        <Button
-                          size="sm"
-                          key={action}
-                          disabled={busy}
-                          onClick={() =>
-                            run({ op: 'task', command: { action, id: t.id, version: t.version } })
-                          }
-                        >
-                          {{ start: '启动', cancel: '取消任务', archive: '归档', restore: '恢复' }[action]}
-                        </Button>
-                      )
-                    )}
-                  </div>
-                )}
-              </details>
-            ))}
-          </details>
-          <details open>
-            <summary>
-              Bot · {data.bots.length}　Worker · {data.sessions.filter((s) => s.worker).length}
-            </summary>
-            {data.bots.map((b) => (
-              <div key={b.botId} className="hb-nodes-row">
-                <strong>{b.name}</strong>
-                {data.sessions
-                  .filter((s) => s.botId === b.botId)
-                  .map((s) => (
-                    <Button
-                      size="sm"
-                      key={s.sessionId}
-                      variant={s.sessionId === session ? 'primary' : 'secondary'}
-                      onClick={() => {
-                        setSession(s.sessionId)
-                        setProgress(undefined)
-                        setText('')
-                        refresh((v) => v + 1)
-                      }}
-                    >
-                      {s.worker ? 'Worker' : '对话'} · {s.title} · {s.status}
-                    </Button>
-                  ))}
-              </div>
-            ))}
-            {active && (
-              <>
-                <p>
-                  {active.title} · 最新一轮{' '}
-                  {progress && ' · ' + progress.status + ' · 工具调用 ' + progress.tools}
-                </p>
-                {progress && (
-                  <pre>
-                    {progress.prompt}
-                    {'\n'}
-                    {progress.reply || '暂无回复'}
-                  </pre>
-                )}
-                {write && active.writable && (
-                  <div className="hb-nodes-row">
-                    <input
-                      aria-label="消息"
-                      placeholder="给这个 Bot 发消息"
-                      value={text}
-                      onChange={(e) => setText(e.target.value)}
-                    />
-                    <Button
-                      size="sm"
-                      disabled={busy || !text.trim()}
-                      onClick={() => run({ op: 'send', sessionId: session, text })}
-                    >
-                      发送
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
-          </details>
-        </>
-      )}
-    </>
   )
 }

@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { t, TooltipProvider } from '../../design-system/index.js'
+import { pickerGroups, sessionsForPicker } from '../internal/SessionPicker.js'
 import { ProjectTree, projectMenu, projectSessionsByWorkspace } from '../internal/ProjectTree.js'
 
 const alpha: WorkspaceInfo = {
@@ -18,6 +19,19 @@ const shell: SessionRecord = {
 }
 
 describe('project session tree', () => {
+  it('prioritizes attention before main, activity and history without duplicating workers', () => {
+    const row = (sessionId:string,status:string,updatedAtMs=1) => ({sessionId,status,title:sessionId,updatedAtMs})
+    const archived = row('archive','waiting_input')
+    const worker = row('worker','dormant')
+    const groups = pickerGroups(
+      [row('old','dormant'),row('main','running'),row('active','running'),row('input','waiting_input'),
+       row('new','dormant',2), archived],
+      [worker, {...row('failure','exited'),dispatchStatus:'failed'}, {...row('pending','dormant'),dispatchStatus:'pending'}], [archived], 'main')
+    expect(groups.map(group=>group.rows.map(s=>s.sessionId))).toEqual([
+      ['input','failure','pending'],['main'],['active'],['new','old'],['worker'],['archive']
+    ])
+  })
+
   it('groups by project and limits bulk archiving to its eligible sessions', () => {
     const remoteShell = { ...shell, workspaceId: 'b', sessionId: 'shell-b' }
     const managed = { ...shell, sessionId: 'bot-child', createdByBotId: 'bot', sessionKind: 'agent' as const }
@@ -28,8 +42,7 @@ describe('project session tree', () => {
       shell, remoteShell, archived, managed, locked, online, { ...managed, botId: 'bot', sessionId: 'bot-main' }
     ])
     expect(groups.get('a')).toEqual({
-      groups: { terminal: [shell, locked, online], agent: [], archived: [archived] },
-      workers:[managed],
+      running: false,
       pending: 2,
       exited: ['shell-a', 'bot-child']
     })
@@ -60,30 +73,48 @@ describe('project session tree', () => {
 
   it('keeps empty projects on one line with metadata and creation still accessible', () => {
     const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
-      workspaces: [alpha], sessions: [], selectedId: 'a', archiving: false,
+      workspaces: [alpha], sessions: [], selectedId: 'a', sortRows: rows => rows, pinItem: () => ({ id: 'pin', label: 'Pin', onSelect: vi.fn() }),
       canCreateAgent: true, canCreateTerminal: true,
       onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn(),
-      onArchive: vi.fn(), renderSession: () => null
+      onSettings: vi.fn()
     }) }))
     expect(html).toContain('title="Alpha · main · ')
     expect(html).toContain('aria-label="Add project"')
-    expect(html).toContain('New session in Alpha')
+    expect(html).toContain('More actions for Alpha')
     expect(html).not.toContain('Hide sessions in Alpha')
     expect(html).not.toContain('No sessions yet')
   })
 
-  it('renders the selected project expanded and independent controls on both rows', () => {
+  it('leaves one menu per project without expanding sessions under the active row', () => {
     const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
       workspaces: [alpha, beta], sessions: [shell, { ...shell, sessionId: 'shell-b', workspaceId: 'b' }],
-      selectedId: 'a', archiving: false, canCreateAgent: true, canCreateTerminal: true,
+      selectedId: 'a', sortRows: rows => rows, pinItem: () => ({ id: 'pin', label: 'Pin', onSelect: vi.fn() }), canCreateAgent: true, canCreateTerminal: true,
       onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn(),
-      onArchive: vi.fn(), renderSession: session => session.sessionId
+      onSettings: vi.fn()
     }) }))
-    expect(html).toContain('Hide sessions in Alpha')
-    expect(html).toContain('Show sessions in Beta')
-    expect(html).toContain('New session in Alpha')
-    expect(html).toContain('New session in Beta')
-    expect(html).toContain('shell-a')
+    expect(html).toContain('aria-current="true"')
+    expect(html).toContain('More actions for Alpha')
+    expect(html).toContain('More actions for Beta')
+    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(2)
+    expect(html).not.toContain('shell-a')
     expect(html).not.toContain('shell-b')
+    expect(html).not.toContain('Remove project')
+    expect(html).not.toContain('hb-disclosure')
+  })
+
+  it('limits the picker to the selected project or Bot and includes archived sessions once', () => {
+    const main = { ...shell, sessionId: 'main', workspaceId: 'internal', botId: 'bot' }
+    const chat = { ...main, sessionId: 'chat' }
+    const worker = { ...shell, sessionId: 'worker', createdByBotId: 'bot', createdBySessionId: 'chat' }
+    const other = { ...worker, sessionId: 'other', workspaceId: 'b', createdBySessionId: 'main' }
+    const archived = { ...worker, sessionId: 'archived', management: 'archived' as const }
+    const peer = { ...worker, sessionId: 'mini/worker', createdByBotId: 'mini/bot', workspaceId: 'mini/a' }
+    const rows = [chat, shell, worker, other, main, archived, peer]
+    expect(sessionsForPicker(rows, { botId: 'bot', mainSessionId: 'main' })).toEqual({
+      chats: [main, chat], workers: [worker, other], archived: [archived]
+    })
+    expect(sessionsForPicker(rows, alpha)).toEqual({
+      chats: [shell], workers: [worker], archived: [archived]
+    })
   })
 })

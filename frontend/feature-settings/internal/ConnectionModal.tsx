@@ -1,6 +1,5 @@
 import { Badge, Banner, Button, useT } from '../../design-system/index.js'
 import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
-import { LanManager } from './LanManager.js'
 
 export function ConnectionPage({ conn }: { conn: ConnectionSnapshot }) {
   const t = useT()
@@ -19,12 +18,6 @@ export function ConnectionPage({ conn }: { conn: ConnectionSnapshot }) {
       </div>
       {!connected && !busy && (
         <Banner variant="warning">{t(conn.needsLaunch ? 'conn.launch' : 'conn.retrying')}</Banner>
-      )}
-      {connected && conn.serverInfo?.canManageLan === true && (
-        <>
-          <h3>{t('lan.title')}</h3>
-          <LanManager />
-        </>
       )}
     </section>
   )

@@ -1,4 +1,5 @@
 import { useReleaseState } from '../../plugin-api/index.js'
+import { resourceHost } from '@harbor/contracts'
 import type { AgentStatus, SessionId, SessionRecord } from '@harbor/contracts'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
@@ -138,7 +139,7 @@ function SessionChat({
   const isExited = status === 'exited'
   const unavailable =
     status === 'dormant' &&
-    !!record?.agentKind &&
+    !!record?.agentKind && !resourceHost(sessionId) &&
     catalog.length > 0 &&
     !catalog.some((entry) => entry.kind === record.agentKind && entry.installed)
   const canSend = !unavailable && (capabilities?.includes('send') ?? (!isRunning && !isExited))

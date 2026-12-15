@@ -87,3 +87,13 @@ it('separates recurring rules and historical runs while retaining one-off remind
   expect(recurringRuleId(task(3, { schedule: { at: 100 } }))).toBeUndefined()
   expect(recurringRuleId(task(4, { title: 'schedule #1' }))).toBeUndefined()
 })
+
+it('keeps equal task numbers visible and counts children only on their own host', () => {
+  const view = taskView([
+    task(1), task(2, { parent: 1, status: 'done' }),
+    { ...task(1), host: 'mini' }, { ...task(2, { parent: 1 }), host: 'mini' }
+  ], '#1', '', '', '')
+  expect(view.visible.map(t => t.host)).toEqual([undefined, 'mini'])
+  expect(view.progress.get(1)).toEqual({ done: 1, total: 1 })
+  expect(view.progressByHost.get('mini')?.get(1)).toEqual({ done: 0, total: 1 })
+})

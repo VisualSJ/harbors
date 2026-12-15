@@ -283,6 +283,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const state = connections.get(conn.id)
       if (!state) return
       connections.delete(conn.id)
+      deps.onNodeDisconnect?.(conn.id)
 
       for (const sessionId of state.attachedPtySessions) {
         detach(conn, sessionId)
@@ -314,7 +315,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (method.startsWith('node.') && deps.onNodeRequest) {
         if (remote || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
         try {
-          return rpcOk(id, await deps.onNodeRequest(method, params))
+          return rpcOk(id, await deps.onNodeRequest(method, params, conn))
         } catch (error) {
           return rpcErr(id, createHarborError('UNAVAILABLE', error instanceof Error ? error.message : '节点请求失败'))
         }

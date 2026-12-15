@@ -5,7 +5,8 @@ import { useWorkspacesStore } from '../../state-workspaces/index.js'
 
 type Page = RequestResults['workspace.directories']
 
-export function DirectoryInput({ value, onChange, placeholder, canBrowse }: {
+export function DirectoryInput({ host,value, onChange, placeholder, canBrowse }: {
+  host?: string
   value: string
   onChange: (path: string) => void
   placeholder: string
@@ -21,13 +22,14 @@ export function DirectoryInput({ value, onChange, placeholder, canBrowse }: {
         {canBrowse && <Button type="button" variant="secondary" aria-expanded={open}
           onClick={() => setOpen(!open)}>{t('projectModal.browse')}</Button>}
       </div>
-      {canBrowse && open && <DirectoryBrowser initial={value.trim() || undefined}
+      {canBrowse && open && <DirectoryBrowser host={host} initial={value.trim() || undefined}
         choose={path => { setOpen(false); onChange(path) }} />}
     </>
   )
 }
 
-function DirectoryBrowser({ initial, choose }: {
+function DirectoryBrowser({ host,initial, choose }: {
+  host?: string
   initial?: string
   choose: (path: string) => void
 }) {
@@ -41,11 +43,11 @@ function DirectoryBrowser({ initial, choose }: {
   }
   useEffect(() => {
     const controller = new AbortController()
-    void list(query.path, query.offset, controller.signal).then(result => {
+    void list(query.path, query.offset, controller.signal,host).then(result => {
       if (!controller.signal.aborted) setPage(result.ok ? result.value : null)
     }, () => { if (!controller.signal.aborted) setPage(null) })
     return () => controller.abort()
-  }, [list, query])
+  }, [list, query,host])
 
   return (
     <div className="hb-folder-browser">

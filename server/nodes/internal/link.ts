@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { TLSSocket } from 'node:tls'
-import { NodeGrant, NodeOperation, type NodeOperation as Operation } from '@harbor/contracts'
+import { NodeOperation, type NodeOperation as Operation } from '@harbor/contracts'
 
 export interface Link {
-  access: NodeGrant
+  supportsControl: boolean
+  workbench: boolean
+  release(): void
   send(message: unknown): void
   call(input: Operation): Promise<unknown>
   close(): void
@@ -16,13 +18,17 @@ export function connection(
     hello: (nodeId: string, message: Record<string, unknown>, link: Link) => void
     execute: (input: Operation) => Promise<unknown>
     changed: () => void
+    stream: (channel: string, data: unknown) => void
+    release: (channel?: string) => void
     closed: (link: Link) => void
   }
 ) {
   const pending = new Map<string, (error?: string, value?: unknown) => void>()
   const limit = 4 * 1024 * 1024
   const link: Link = {
-    access: 'none',
+    supportsControl: false,
+    workbench: false,
+    release: () => handlers.release(),
     close: () => socket.destroy(),
     send(message) {
       const line = JSON.stringify(message) + '\n'
@@ -32,7 +38,10 @@ export function connection(
     call(input) {
       const id = randomUUID()
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => pending.get(id)?.('节点响应超时，请核实执行结果'), 12000)
+        const timer = setTimeout(
+          () => pending.get(id)?.('节点响应超时，请核实执行结果'),
+          input.op === 'workbench' ? 60000 : 12000
+        )
         pending.set(id, (error, value) => {
           clearTimeout(timer)
           pending.delete(id)
@@ -54,12 +63,14 @@ export function connection(
   socket.once('close', () => {
     clearInterval(heartbeat)
     for (const finish of pending.values()) finish('连接中断，请核实执行结果')
+    handlers.release()
     handlers.closed(link)
   })
   function receive(msg: Record<string, unknown>) {
     if (!ready) {
       if (msg.type !== 'hello') return link.close()
-      link.access = NodeGrant.parse(msg.grant)
+      link.supportsControl = msg.pairingVersion === 2
+      link.workbench = link.supportsControl && msg.workbench === true
       handlers.hello(nodeId, msg, link)
       ready = true
       return
@@ -70,8 +81,12 @@ export function connection(
       return
     }
     if (msg.type === 'changed') {
-      link.access = NodeGrant.parse(msg.grant)
+      link.workbench = link.supportsControl && msg.workbench === true
       return handlers.changed()
+    }
+    if (typeof msg.channel === 'string') {
+      if (msg.type === 'release') return handlers.release(msg.channel)
+      if (msg.type === 'stream' && link.workbench) return handlers.stream(msg.channel, msg.data)
     }
     if (typeof msg.id !== 'string' || msg.id.length > 64) return link.close()
     if (msg.type === 'response') {

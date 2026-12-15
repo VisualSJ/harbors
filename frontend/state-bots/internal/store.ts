@@ -1,3 +1,4 @@
+import { resourceHost } from '@harbor/contracts'
 import {
   RPC_METHOD,
   type AgentKind,
@@ -13,6 +14,7 @@ import { create } from 'zustand'
 import { sharedProtocolClient } from '../../protocol-client/index.js'
 
 export interface CreateBotParams {
+  host?:string
   readonly name: string
   readonly purpose?: string
   readonly agentKind: AgentKind
@@ -284,7 +286,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ error: null })
     const result = await sharedProtocolClient.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, { botId, title }, 60000)
-    if (connection !== sharedProtocolClient.getConnectionSnapshot() || !get().bots.some(b => b.botId === botId)) return null
+    if (connection !== sharedProtocolClient.getConnectionSnapshot() || (!resourceHost(botId) && !get().bots.some(b => b.botId === botId))) return null
     if (!result.ok || result.value?.botId !== botId || !result.value.sessionId) {
       set({ error: result.ok ? 'Invalid Bot session' : result.error.message })
       return null
@@ -295,7 +297,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   createBot: async (input) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ creatingBot: true, error: null })
-    const res = await sharedProtocolClient.call<unknown>(
+    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",
       RPC_METHOD.BOT_CREATE,
       {
         name: input.name,
@@ -314,6 +316,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
       return null
     }
     const created = extractBotRecord(res.value)
+    if (created && input.host) {set({creatingBot:false});return created}
     if (created) {
       pendingList?.set(created.botId, created)
       set((state) => ({

@@ -1,9 +1,21 @@
-import { ChevronRightIcon, ClockIcon, TaskIcon, useT } from '../../design-system/index.js'
+import { Badge, ChevronRightIcon, TaskIcon, useT } from '../../design-system/index.js'
+import type { TaskHost } from '../../plugin-api/index.js'
+import { useTaskList } from '../../state-tasks/index.js'
 import './tasks.css'
 
-export function TaskEntry({ active, onSelect, recurring }: { recurring?: boolean; active: boolean; onSelect: () => void }) {
+export function TaskEntry({
+  active,
+  onSelect,
+  hosts
+}: {
+  active: boolean
+  onSelect: () => void
+  hosts?: readonly TaskHost[]
+}) {
   const t = useT()
-  const Icon = recurring ? ClockIcon : TaskIcon
+  // While the page is visible it owns polling and shows live counts in its filters.
+  const { rows } = useTaskList(!active, undefined, '', hosts)
+  const pending = rows.filter((row) => !row.archived && row.status === 'needs_me').length
   return (
     <button
       type="button"
@@ -12,9 +24,10 @@ export function TaskEntry({ active, onSelect, recurring }: { recurring?: boolean
       onClick={onSelect}
     >
       <span className="task-emblem">
-        <Icon size={19} aria-hidden />
+        <TaskIcon size={19} aria-hidden />
       </span>
-      {t(recurring ? 'nav.recurring' : 'nav.tasks')}
+      {t('nav.tasks')}
+      {!active && pending > 0 && <Badge variant="warning">{pending}</Badge>}
       <ChevronRightIcon size={15} aria-hidden />
     </button>
   )

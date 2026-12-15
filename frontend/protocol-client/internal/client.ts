@@ -1,3 +1,5 @@
+import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
+import { resourceHost } from '@harbor/contracts'
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
   CLIENT_CAPABILITIES,
@@ -503,6 +505,7 @@ export class HarborProtocolClient {
   }
 
   async uploadChatAttachment(sessionId: SessionId, file: File, options?: FetchOptions): Promise<Result<ChatAttachmentMeta>> {
+    if(resourceHost(sessionId))return err(createHarborError('UNAVAILABLE','跨主机附件暂不可用'))
     try {
       const response = await daemonFetch(this.config, '/api/sessions/' + encodeURIComponent(sessionId) + '/attachments', {
         method: 'POST', body: file, signal: options?.signal,
@@ -522,6 +525,7 @@ export class HarborProtocolClient {
 
   async fetchChatAttachment(sessionId: SessionId, attachmentId: string, options?: FetchOptions):
     Promise<Result<{ blob: Blob; contentType: string; filename?: string }>> {
+    if(resourceHost(sessionId))return err(createHarborError('UNAVAILABLE','跨主机附件暂不可用'))
     try {
       const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/attachments/' + encodeURIComponent(attachmentId)
       const response = await daemonFetch(this.config, path, { method: 'GET', signal: options?.signal })
@@ -550,12 +554,29 @@ export class HarborProtocolClient {
     return this.call<RequestResults[M]>(method, params, timeoutMs, rest)
   }
 
+  async callHost<T>(host:string, method:string, params?:unknown, timeoutMs?:number, options?:RpcCallOptions):Promise<Result<T>> {
+    if(!host) return this.call<T>(method,params,timeoutMs,options)
+    let input
+    try {
+      input={op:'workbench',method,params:hostParams(host,params)}
+    } catch {
+      return err(createHarborError('INVALID_ARGUMENT','不能跨主机操作资源'))
+    }
+    const reply = await this.call<RpcResponse>('node.call',{nodeId:host,input},timeoutMs??policy(method)?.timeoutMs, options)
+    if(!reply.ok)return reply
+    if(reply.value?.error)return err(reply.value.error)
+    if(!reply.value || !('result' in reply.value))return err(createHarborError('UNAVAILABLE','无效的主机响应'))
+    return ok(hostReply(host,reply.value.result) as T)
+  }
+
   async call<TResult = unknown>(
     method: RpcMethod | string,
     params?: unknown,
     timeoutMs = policy(method)?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
     options?: RpcCallOptions
   ): Promise<Result<TResult>> {
+    const host = targetHost(params)
+    if (host) return this.callHost<TResult>(host, method, params, timeoutMs, options)
     const socket = this.socket
     const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
     const parent = options?.parent ?? (retry ? clientTrace() : undefined)
@@ -586,7 +607,16 @@ export class HarborProtocolClient {
     return ok(undefined)
   }
 
+  private remoteInput(method:string, sessionId:string, params:Record<string,unknown>) {
+    if(!this.isSocketWritable())return err(createHarborError('UNAVAILABLE','连接已断开'))
+    void this.call(method,{sessionId,...params}).then(reply=>{
+      if(!reply.ok)recordClientDiagnostic({source:'client',target:'server',name:method,phase:'failed',sessionId,code:reply.error.code})
+    })
+    return ok(undefined)
+  }
+
   sendPtyWrite(sessionId: SessionId, data: Uint8Array | string): Result<void> {
+    if(resourceHost(sessionId))return this.remoteInput('pty.write',sessionId,{data:ptyBase64(data)})
     return this.sendPty(sessionId, FRAME_KIND.PTY_WRITE, 'pty.write', () =>
       encodePtyWritePayload(sessionId, typeof data === 'string' ? textEncoder.encode(data) : data))
   }
@@ -596,11 +626,13 @@ export class HarborProtocolClient {
     expectedFgPgid: number,
     data: Uint8Array | string
   ): Result<void> {
+    if(resourceHost(sessionId))return this.remoteInput('pty.fencedWrite',sessionId,{expectedFgPgid,data:ptyBase64(data)})
     return this.sendPty(sessionId, FRAME_KIND.PTY_FENCED_WRITE, 'pty.fencedWrite', () =>
       encodePtyFencedWritePayload(sessionId, expectedFgPgid, typeof data === 'string' ? textEncoder.encode(data) : data))
   }
 
   sendPtyFlow(sessionId: SessionId, action: 'pause' | 'resume'): Result<void> {
+    if(resourceHost(sessionId))return this.remoteInput('pty.flow',sessionId,{action})
     return this.sendPty(sessionId, FRAME_KIND.PTY_FLOW, 'pty.flow', () => encodePtyFlowPayload(sessionId, action))
   }
 

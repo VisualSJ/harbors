@@ -16,13 +16,15 @@ import { DirectoryInput } from './DirectoryInput.js'
 type AddProjectMode = 'register' | 'worktree'
 
 export interface AddProjectModalProps {
+  host?: string
+  hostField?: import('react').ReactNode
   readonly open: boolean
   readonly canBrowse: boolean
   readonly onClose: () => void
   readonly onCreated: () => void
 }
 
-export function AddProjectModal({
+export function AddProjectModal({ host,hostField,
   open,
   canBrowse,
   onClose,
@@ -70,7 +72,7 @@ export function AddProjectModal({
 
     clearWorkspaceError()
     if (addProjectMode === 'register') {
-      const created = await registerWorkspace({
+      const created = await registerWorkspace({host,
         repoPath: trimmedPath,
         name: wsNameInput.trim() || undefined
       })
@@ -84,7 +86,7 @@ export function AddProjectModal({
 
     const trimmedName = wsNameInput.trim()
     if (!trimmedName) return
-    const created = await createWorkspace({
+    const created = await createWorkspace({host,
       repoPath: trimmedPath,
       name: trimmedName,
       baseRef: baseRefInput.trim() || undefined
@@ -116,6 +118,7 @@ export function AddProjectModal({
         </>
       }
     >
+      {hostField}
       <SegmentedControl
         ariaLabel={t('projectModal.modeAria')}
         fullWidth
@@ -136,7 +139,7 @@ export function AddProjectModal({
       {addProjectMode === 'register' ? (
         <>
           <Field label={t('projectModal.folderPathLabel')} htmlFor="hb-ws-repo-path" required>
-            <DirectoryInput
+            <DirectoryInput host={host}
               value={repoPathInput}
               onChange={setRepoPathInput}
               placeholder={t('projectModal.folderPathPlaceholder')}
@@ -159,7 +162,7 @@ export function AddProjectModal({
       ) : (
         <>
           <Field label={t('projectModal.repoPathLabel')} htmlFor="hb-ws-repo-path" required>
-            <DirectoryInput
+            <DirectoryInput host={host}
               value={repoPathInput}
               onChange={setRepoPathInput}
               placeholder={t('projectModal.repoPathPlaceholder')}

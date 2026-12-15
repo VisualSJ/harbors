@@ -103,6 +103,18 @@
   flex-shrink: 0;
 }
 
+.hb-dock-bar__leading {
+  display: flex;
+  flex-shrink: 0;
+  margin-right: 5px;
+}
+
+.hb-dock-bar__leading > .hb-btn {
+  min-width: 26px;
+  width: auto;
+  padding: 0 4px;
+}
+
 .hb-dock-bar__right {
   display: inline-flex;
   align-items: center;

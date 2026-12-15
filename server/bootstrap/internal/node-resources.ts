@@ -3,15 +3,20 @@ import type { RpcDispatcherDeps } from '../../rpc-dispatcher/index.js'
 
 export function nodeResources({
   tasks,
+  workspaceService,
   botService,
   sessionService,
   agentSupervisor,
   workers
-}: Required<Pick<RpcDispatcherDeps, 'tasks' | 'botService' | 'sessionService' | 'agentSupervisor'>> & Pick<RpcDispatcherDeps, 'workers'>) {
+}: Required<Pick<RpcDispatcherDeps, 'tasks' | 'workspaceService' | 'botService' | 'sessionService' | 'agentSupervisor'>> & Pick<RpcDispatcherDeps, 'workers'>) {
   return async (input: NodeOperation) => {
+    if (input.op === 'workbench') throw Error('需要独立授权')
     if (input.op === 'list') {
+      const workspaces = workspaceService.list().filter(w => w.workspaceId !== '__harbor_bots__')
+      const shared = new Set(workspaces.map(w => w.workspaceId))
       return NodeSnapshot.parse({
-        tasks: tasks.list(),
+        workspaces,
+        tasks: tasks.list().map(t => ({ ...t, project: shared.has(t.project) ? t.project : undefined })),
         bots: botService.list(),
         sessions: sessionService.listSessions().flatMap((s) => {
           const botId = s.createdByBotId || s.botId
@@ -23,6 +28,7 @@ export function nodeResources({
               title: s.title,
               status: s.status,
               worker: !!s.createdByBotId,
+              workspaceId: shared.has(s.workspaceId) ? s.workspaceId : undefined,
               writable: !s.createdByBotId && !!s.capabilities?.includes('send')
             }
           ]
@@ -32,6 +38,9 @@ export function nodeResources({
     if (input.op === 'task') {
       const command = input.command
       if (command.action === 'create' ? command.id !== undefined : !command.id) throw Error('任务编号无效')
+      const project = command.fields?.project
+      if (project && (command.action !== 'create' ||
+          project === '__harbor_bots__' || !workspaceService.get(project))) throw Error('工作区不可用')
       tasks.validateActor(command, (id) => sessionService.getSession(id))
       tasks.command(command)
       return true

@@ -1,9 +1,11 @@
+import { NodesContext, useNodes } from './Nodes.js'
+import { useNodeCatalog, useHostCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
-import { resolveDefaults } from '@harbor/contracts'
+import { resourceHost, resolveDefaults, type DefaultsRow } from '@harbor/contracts'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
-import { useCallback, useEffect, useMemo, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useLayoutEffect, useState, type ReactNode } from 'react'
 import {
-  Button, EmptyState,
+  Button, EmptyState, Panel, Select,
   PlusIcon, SettingsIcon,
   TooltipProvider,
   useI18n,
@@ -31,21 +33,23 @@ import {
 import { PluginPage, type ShellPlugin, type PagePlugin } from './PluginPage.js'
 import { AgentLauncher } from './AgentLauncher.js'
 import {
-  BotHeaderActions,
   CreateBotModal,
   NewBotConversationModal,
   RemoveBotModal
 } from '../../feature-bot/index.js'
-import { settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
+import { RunPage, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
 import { botPlugin } from './bot-plugin.js'
 import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
+import { useSidebarOrder } from './sidebar-order.js'
+import { type WorkspaceTool, RightSidebarToggle, WorkspaceSidebar, ResourceSettings } from './WorkspaceSidebar.js'
+import { SessionPicker, sessionsForPicker } from './SessionPicker.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
-import { ProjectTree } from './ProjectTree.js'
+import { ProjectTree, projectSessionsByWorkspace } from './ProjectTree.js'
 import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
-import { SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
+import { LeftSidebarToggle, SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
 import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../agent-ui/index.js'
 import './app-shell.css'
 
@@ -63,13 +67,46 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     sharedProtocolClient.getConnectionSnapshot()
   )
   const [connectionKey, setConnectionKey] = useState('')
+  const nodes = useNodes(!remote && conn.serverInfo?.canManageLan === true ? connectionKey : '')
+  const network = useNodeCatalog(nodes.status, connectionKey)
+  const [creationHost,setCreationHost] = useState('')
+  const hostLabel = (id:string) => network.hosts.find(h=>h.id===resourceHost(id))?.name ?? (resourceHost(id)?'离线':'本机')
+  const peers = nodes.status?.enabled ? nodes.status.peers : []
+  const sidebarHost = (host: string) => {
+    if (!host) return t('sidebar.localHost')
+    const alias = peers.find(p => p.nodeId === host)?.alias
+    return alias || t('sidebar.remoteHost') + (peers.length > 1 ? ' · ' + host.slice(0, 4) : '')
+  }
+  const resourceLabel = peers.length ? (id: string) => sidebarHost(resourceHost(id)) : undefined
   const [syncFailed, setSyncFailed] = useState(false)
   const [pendingSession, setPendingSession] = useState<string | null>(null)
-  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 760)
+  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 760 || localStorage.getItem('harbor.sidebar.left') === 'closed')
+  const [rightOpen, setRightOpen] = useState(() => window.innerWidth > 960 && localStorage.getItem('harbor.sidebar.right') === 'open')
+  useEffect(() => {
+    if (window.innerWidth >= 760) localStorage.setItem('harbor.sidebar.left', collapsed ? 'closed' : 'open')
+  }, [collapsed])
+  useEffect(() => {
+    if (window.innerWidth > 960) localStorage.setItem('harbor.sidebar.right', rightOpen ? 'open' : 'closed')
+  }, [rightOpen])
+  const [toolsByScope, setToolsByScope] = useState<Record<string,WorkspaceTool>>(() => {
+    try {
+      const entries = JSON.parse(sessionStorage.getItem('harbor.sidebar.tools') ?? '{}')
+      return Object.fromEntries(Object.entries(entries).filter(([,value]) =>
+        typeof value === 'string' && ['sessions','settings','workers','diff'].includes(value))) as Record<string,WorkspaceTool>
+    } catch { return {} }
+  })
+  function setToolFor(scope:string, tool:WorkspaceTool) {
+    const next = {...toolsByScope,[scope]:tool}
+    setToolsByScope(next)
+    sessionStorage.setItem('harbor.sidebar.tools', JSON.stringify(next))
+  }
+  const quickDrafts = useMemo(() => new Map<string,DefaultsRow>(), [connectionKey])
+  const sidebarToggle = <RightSidebarToggle open={rightOpen} toggle={() => setRightOpen(value => !value)} />
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   // Modal & Popover UI state
   const [settings, openSettings] = useState<SettingsLocation | null>(null)
+  const manageNodes = () => openSettings({section:'nodes'})
   const defaults = useDefaults(connectionKey)
   const rows = defaults.data?.rows ?? []
   const [showWsModal, setShowWsModal] = useState(false)
@@ -80,15 +117,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [botToRemove, setBotToRemove] = useState<BotRecord | null>(null)
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
-  const [managedSession, setManagedSession] = useState<string | null>(null)
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
-  const [pageRequest, requestPage] = useState<{ id: number }>()
+  const [pageRequest, requestPage] = useState<{ id: number; host?: string }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [archiving, setArchiving] = useState(false)
 
   // Store selectors
-  const workspaces = useWorkspacesStore((s) => s.workspaces)
+  const localWorkspaces = useWorkspacesStore((s) => s.workspaces)
+  const workspaces = useMemo(()=>[...localWorkspaces,...network.workspaces],[localWorkspaces,network.workspaces])
   const activeWorkspaceId = useWorkspacesStore((s) => s.activeWorkspaceId)
   const workspaceError = useWorkspacesStore((s) => s.error)
   const clearWorkspaceError = useWorkspacesStore((s) => s.clearError)
@@ -103,9 +140,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const catalog = useAgentsStore((s) => s.catalog)
   const loadCatalog = useAgentsStore((s) => s.loadCatalog)
-  const hibernateSession = useAgentsStore((s) => s.hibernateSession)
 
-  const bots = useBotsStore((s) => s.bots)
+  const localBots = useBotsStore((s) => s.bots)
+  const bots = useMemo(()=>[...localBots,...network.bots],[localBots,network.bots])
   const activeBotId = useBotsStore((s) => s.activeBotId)
   const botError = useBotsStore((s) => s.error)
   const setActiveBot = useBotsStore((s) => s.setActiveBot)
@@ -231,17 +268,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [remote])
 
-  const structuredCatalog = useMemo(
-    () => catalog.filter((entry) => entry.supportsStructured),
-    [catalog]
-  )
-
+  const agentHost = resourceHost(agentTargetId)
+  const {entries:launchCatalog,models:launchModels} = useHostCatalog(showAgentModal?agentHost:showBotModal?creationHost:'',catalog,defaults.data?.modelOptions)
+  const structuredCatalog = launchCatalog.filter(entry=>entry.supportsStructured)
+  const writableHosts = network.hosts
+  const hostField = (writableHosts.length>0 || creationHost) && <div className="hb-nodes-row">运行主机
+    <Select ariaLabel="运行主机" value={creationHost||'local'} onValueChange={v=>setCreationHost(v==='local'?'':v)}
+      options={[{value:'local',label:'本机'},...writableHosts.map(h=>({value:h.id,label:h.name})),
+        ...(creationHost&&!writableHosts.some(h=>h.id===creationHost)?[{value:creationHost,label:'此主机不可用',disabled:true}]:[])]}/>
+  </div>
+  const defaultCreation = writableHosts.find(h=>h.id===nodes.preferred)?.id??''
   const projectSessions = useMemo(
     () => sessions.filter((s) => s.workspaceId !== BOT_INTERNAL_WORKSPACE_ID && !s.botId),
     [sessions]
   )
 
-  const botArchives = sessions.filter((s) => s.botId && s.management === 'archived')
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.botId, bot])), [bots])
   const botsBySession = useMemo(() => {
     const map = new Map(bots.map((bot) => [bot.mainSessionId, bot]))
@@ -302,7 +343,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         workspaceId,
         sessionId,
         tabScope: bot ? botScope(bot.botId) : projectScope(workspaceId),
-        scopeLabel: bot ? bot.name : workspace!.name,
+        scopeLabel: (bot ? bot.name : workspace!.name)+(resourceHost(sessionId)?' · '+hostLabel(sessionId):''),
         title: bot
           ? conversationLabel(session, bot)
           : session.title || session.agentKind || sessionId,
@@ -312,7 +353,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           label: agentStatusLabel(session.status, t)
         },
         home: sessionId === bot?.mainSessionId,
-        closable: !!bot && sessionId !== bot.mainSessionId
+        closable: sessionId !== bot?.mainSessionId
       })
     }
     // Several PTYs can have the default title "Terminal". Disambiguate only collisions.
@@ -335,6 +376,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         return { instanceId: settingsPlugin.id }
       } }
     } : plugin), [plugins])
+  const pendingTotal = sessions.reduce(
+    (total, session) =>
+      total + (session.pendingApprovalCount ?? (session.status === 'waiting_approval' ? 1 : 0)),
+    0
+  )
+  const leftToggle = (
+    <LeftSidebarToggle collapsed={collapsed} pendingTotal={pendingTotal}
+      onToggleSidebar={() => setCollapsed(value => !value)} />
+  )
   const tools = useWorkbench(configuredPlugins, {
     hidden: !!activePage,
     onOpenView: () => setActivePage(null),
@@ -342,6 +392,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     diagnostics: clientDiagnostics,
     resources,
     tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
+    tabLeading: connectionKey && collapsed && leftToggle,
+    scopeTools: { trigger: !rightOpen && sidebarToggle, render: renderRightSidebar },
     tabTrailing: (resource) => {
       const bot = resource.sessionId ? botsBySession.get(resource.sessionId) : undefined
       if (bot) {
@@ -427,25 +479,25 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const handleOpenProjectModal = () => {
     clearWorkspaceError()
+    setCreationHost(defaultCreation)
     setShowWsModal(true)
   }
 
   const handleOpenCreateBotModal = () => {
     clearBotError()
+    setCreationHost(defaultCreation)
     setShowBotModal(true)
     void loadCatalog()
   }
 
-  const showPage = (plugin: PagePlugin, id?: number) => {
-    setManagedSession(null)
+  const showPage = (plugin: PagePlugin, id?: number, host?:string) => {
     setActivePage(plugin)
-    requestPage(id === undefined ? undefined : { id })
+    requestPage(id === undefined ? undefined : { id, host })
     if (window.innerWidth < 760) setCollapsed(true)
   }
 
   const handleSelectBot = (botId: string) => {
     setActivePage(null)
-    setManagedSession(null)
     setActiveBot(botId)
     tools.selectScope(botScope(botId), botsById.get(botId)?.mainSessionId)
     if (window.innerWidth < 760) setCollapsed(true)
@@ -464,15 +516,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }
 
-  function openBotSettings(bot: BotRecord, tab = 'profile') {
-    clearBotError()
-    void tools.requestSettings(botPlugin.id, { section: 'bot', target: bot.botId, tab }).catch(() => {})
-  }
-
   const handleSelectWorkspace = (workspaceId: string) => {
     setActivePage(null)
     setActiveBot(null)
-    setManagedSession(null)
     setActiveWorkspace(workspaceId)
     const worker = projectSessions.find(s => s.workspaceId === workspaceId &&
       s.management !== 'archived' && (s.runtimeKind === 'structured' || s.agentMode === 'structured'))
@@ -499,14 +545,97 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const handleSelectSession = (sessionId: string) => {
     setActivePage(null)
-    setActiveBot(null)
-    setManagedSession(null)
+    setActiveBot(botsBySession.get(sessionId)?.botId ?? null)
     tools.openSession(sessionId)
     if (window.innerWidth < 760) setCollapsed(true)
     const found = projectSessions.find((s) => s.sessionId === sessionId)
     if (found) {
       setActiveWorkspace(found.workspaceId)
     }
+  }
+
+  const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
+  const selectedResource = activeBotId ? activeBot : activeWorkspace
+  const botOrder = useSidebarOrder('bot', activePage ? null : activeBot?.botId)
+  const projectOrder = useSidebarOrder('project', activePage ? null : activeBotId ? null : activeWorkspace?.workspaceId)
+  const pickerRows = useMemo(() => selectedResource && sessionsForPicker(sessions, selectedResource),
+    [sessions, selectedResource])
+
+  function renderRightSidebar(actions?: ReactNode): ReactNode {
+    if (!rightOpen || !selectedResource || !pickerRows) return null
+    const isBot = 'botId' in selectedResource
+    const id = isBot ? selectedResource.botId : selectedResource.workspaceId
+    const host = resourceHost(id)
+    const scope = isBot ? botScope(id) : projectScope(id)
+    const defaultsId = isBot ? 'bot-run' : 'project'
+    const settingsPanel = host ? (
+      <>
+        <p>{hostLabel(id)} · {t('prefs.remoteSettings')}</p>
+        <Button size="sm" onClick={manageNodes}>{t('nodes.manage')}</Button>
+      </>
+    ) : (
+      <DefaultsContext.Provider value={defaults}>
+        <ResourceSettings
+          description={isBot
+            ? [selectedResource.agentKind, selectedResource.purpose].filter(Boolean).join(' · ')
+            : [selectedResource.branch, selectedResource.path].filter(Boolean).join(' · ')}
+          sections={tools.settings.filter(s => s.target === (isBot ? 'bot' : 'workspace') && s.id !== defaultsId && (!s.localOnly || !remote))}
+          open={(section,tab) => openSettings({section, tab, target: id})}
+          defaultsId={defaultsId}>
+          <RunPage scope={isBot ? 'bot' : 'workspace'} target={id} drafts={quickDrafts} status={()=>{}} close={()=>{}} />
+        </ResourceSettings>
+      </DefaultsContext.Provider>
+    )
+    const renderRow = (session:SessionRecord) => (
+          <ProjectSessionRow
+            key={session.sessionId}
+            session={session}
+            active={session.sessionId === tools.focusedSessionId}
+            main={session.sessionId === activeBot?.mainSessionId}
+            workspaceName={workspacesById.get(session.workspaceId)?.name ?? t('tools.unavailableProject')}
+            available={tools.supports(
+              session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty')
+            )}
+            nowMs={nowMs}
+            sessionsById={sessionsById}
+            botsById={botsById}
+            onSelect={id => {
+              if (session.createdByBotId && !workspacesById.has(session.workspaceId)) {
+                setDetailsId(id)
+                return
+              }
+              handleSelectSession(id)
+              if (window.innerWidth <= 960) setRightOpen(false)
+            }}
+            onInspect={setDetailsId}
+          />
+    )
+    const exited = !isBot && projectSessionsByWorkspace(pickerRows.chats.concat(pickerRows.workers)).get(id)?.exited
+    const projects = isBot ? workspaces.filter(ws => resourceHost(ws.workspaceId) === host) : []
+    const parent = tools.focusedSessionId
+    const workerPanel = isBot && <>
+      <div className="hb-workspace-sidebar__launch">
+        <Select ariaLabel={t('bot.startWorker')} placeholder={'+ ' + t('bot.startWorker')} value=""
+          disabled={!parent || botsBySession.get(parent)?.botId !== id || !projects.length || !tools.supports('structured')}
+          options={projects.map(ws => ({value:ws.workspaceId,label:ws.name}))}
+          onValueChange={workspace => handleOpenAgentModal(workspace,parent)} />
+      </div>
+      <SessionPicker chats={[]} workers={pickerRows.workers} archived={pickerRows.archived.filter(s => s.createdByBotId)}
+        render={renderRow} />
+    </>
+    return (
+      <WorkspaceSidebar key={scope} toggle={sidebarToggle} name={[selectedResource.name,resourceLabel?.(id)].filter(Boolean).join(' · ')} bot={isBot}
+        tool={toolsByScope[scope]} onToolChange={tool=>setToolFor(scope,tool)}
+        workers={workerPanel}
+        diffWorkspace={!isBot && tools.activePlugins.some(p => p.id === 'harbor.diff') ? id : undefined}
+        current={tools.focusedResource?.title} actions={actions} settings={settingsPanel}>
+        <SessionPicker chats={pickerRows.chats} workers={isBot ? [] : pickerRows.workers}
+          archived={pickerRows.archived.filter(s => !isBot || !s.createdByBotId)}
+          mainId={isBot ? selectedResource.mainSessionId : undefined} activeId={tools.focusedSessionId} render={renderRow} />
+        {exited && exited.length > 0 && <Button size="sm" variant="ghost" disabled={archiving}
+          onClick={() => void handleArchiveExited(exited)}>{t('sidebar.archiveExited')} · {exited.length}</Button>}
+      </WorkspaceSidebar>
+    )
   }
 
   const handleArchiveExited = async (ids: readonly string[]) => {
@@ -580,58 +709,38 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const presentation = (sessionId: string): Partial<AgentChatPaneProps> => {
     const selectedBot = botsBySession.get(sessionId)
     const session = sessionsById.get(sessionId)
-    const runDefaults = session && defaults.data && resolveDefaults(rows, {
+    const host=resourceHost(sessionId)
+    const runDefaults = !host && session && defaults.data && resolveDefaults(rows, {
       ...session, selected: session.agentKind ?? undefined
     })
     if (!selectedBot) {
       const ws = session && workspacesById.get(session.workspaceId)
       return {
-        record: session, runDefaults,
+        record: session, runDefaults:runDefaults||undefined,
         sessionTitle: session?.title,
-        workspaceName: ws?.name,
-        resolveLocalImageUrl,
-        loadLocalImageUrl,
+        workspaceName: ws && ws.name+(host?' · '+hostLabel(sessionId):''),
+        resolveLocalImageUrl:host?undefined:resolveLocalImageUrl,
+        loadLocalImageUrl:host?undefined:loadLocalImageUrl,
         extraHeaderActions:session?.createdByBotId?<Button size="sm" variant="ghost" onClick={()=>setDetailsId(sessionId)}>{t('session.details')}</Button>:undefined,
         onLaunchAgent: ws ? () => handleOpenAgentModal(ws.workspaceId) : undefined
       }
     }
-    const selectedBotManagedSessions = projectSessions
-      .filter((s) => s.createdBySessionId === sessionId && s.management !== 'archived')
-      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     return {
-      record: session, runDefaults,
-      sessionTitle: selectedBot.name,
+      record: session, runDefaults:runDefaults||undefined,
+      sessionTitle: selectedBot.name+(host?' · '+hostLabel(sessionId):''),
       sessionSubtitle: (session?.agentKind ?? selectedBot.agentKind) + ' · ' + session?.title,
       emptyDescription: t('bot.emptyDesc'),
       starterPromptKeys: BOT_STARTER_KEYS,
-      resolveLocalImageUrl,
-      loadLocalImageUrl,
+      resolveLocalImageUrl:host?undefined:resolveLocalImageUrl,
+      loadLocalImageUrl:host?undefined:loadLocalImageUrl,
       conversationGoal: pages.map(plugin => {
         const Accessory = plugin.page.Accessory
         return Accessory && <Accessory key={plugin.id + sessionId} session={sessionId} bot={selectedBot.botId}
-          show={id => showPage(plugin, id)} />
+          show={id => showPage(plugin, id, host)} />
       }),
-      extraHeaderActions: (
-        <BotHeaderActions
-          bot={selectedBot}
-          managedSessions={selectedBotManagedSessions}
-          onStart={id=>handleOpenAgentModal(id,sessionId)}
-          onInspect={setDetailsId}
-          workspacesById={workspacesById}
-          open={managedSession === sessionId}
-          onOpenChange={(open) => setManagedSession(open ? sessionId : null)}
-          onHibernateSession={(id) => void hibernateSession(id)}
-          onOpenSession={(id) => handleSelectSession(id)}
-        />
-      )
     }
   }
 
-  const pendingTotal = sessions.reduce(
-    (total, session) =>
-      total + (session.pendingApprovalCount ?? (session.status === 'waiting_approval' ? 1 : 0)),
-    0
-  )
   const botMain = botToRemove ? sessionsById.get(botToRemove.mainSessionId) : undefined
   const extraChat = botToRemove
     ? conversations(botToRemove.botId).find((s) => s.sessionId !== botToRemove.mainSessionId)
@@ -642,15 +751,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
 
   // Keep connection controls outside the inert sidebar during sign-in.
-  const inlineNavigation = !collapsed && Boolean(connectionKey)
-  const brand = (
-    <SidebarBrand collapsed={collapsed} pendingTotal={pendingTotal}
-      onToggleSidebar={() => setCollapsed(value => !value)} />
-  )
+  const hasTabBar = !activePage && tools.hasSelection
+  const inlineNavigation = Boolean(connectionKey) && (!collapsed || hasTabBar)
+  const brand = <SidebarBrand collapsed={collapsed}>{leftToggle}</SidebarBrand>
+  const openConnection = () => openSettings({ section: 'connection' })
   const connectionActions = (
-    <ConnectionActions remote={remote} conn={conn}
-      onOpenLan={() => openSettings({ section: 'connection' })}
-      onOpenConnection={() => openSettings({ section: 'connection' })} />
+    <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={conn} onOpenConnection={openConnection}
+      deviceMenu={nodes.status?.enabled && (
+        <NodeStatusMenu status={nodes.status} items={network.items}
+          onManageNodes={manageNodes} onOpenConnection={openConnection} />
+      )}
+    />
   )
 
   if (!remote && conn.needsLaunch && workbenchGrantKey()) return <LocalBrowser />
@@ -668,7 +779,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           syncFailed={syncFailed}
           terminalError={terminalError}
           bulkFailure={bulkFailure}
-          onOpenConnection={() => openSettings({ section: 'connection' })}
+          onOpenConnection={openConnection}
           onClearTerminalError={clearTerminalError}
           onClearBulkFailure={() => setBulkFailure(0)}
         />
@@ -686,23 +797,26 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             {connectionKey && brand}
             {connectionKey && pages.map(plugin => {
               const Entry = plugin.page.Entry
-              return <Entry key={plugin.id} active={activePage === plugin} onSelect={() => showPage(plugin)} />
+              return <Entry key={plugin.id} hosts={network.hosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
             })}
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
-              botArchives={botArchives}
-              sessionsById={sessionsById}
-              botsBySession={botsBySession}
+              hostLabel={resourceLabel}
+              onManageNodes={manageNodes}
+              {...botOrder}
+              selectedId={activePage ? null : activeBotId}
               managedCountByBot={managedCountByBot}
-              focusedSessionId={tools.focusedSessionId}
               canCreateBot={Boolean(connectionKey) && tools.supports('structured')}
               supportsStructured={tools.supports('structured')}
               conversations={conversations}
               onAddBot={handleOpenCreateBotModal}
-              onOpenWorker={handleSelectSession}
               onSelectBot={handleSelectBot}
-              onOpenSettings={openBotSettings}
-              onInspectSession={setDetailsId}
+              onNewChat={id => { clearBotError(); setConversationBot(id) }}
+              onOpenSettings={bot => {
+                handleSelectBot(bot.botId)
+                setToolFor(botScope(bot.botId),'settings')
+                setRightOpen(true)
+              }}
               onRemoveBot={handleRequestRemoveBot}
             />}
 
@@ -710,11 +824,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
             <ProjectTree
               workspaces={workspaces}
+              hostLabel={resourceLabel}
               sessions={projectSessions}
               selectedId={!activePage && activeBotId === null ? activeWorkspaceId : null}
               canCreateTerminal={Boolean(connectionKey) && tools.supports('pty')}
               canCreateAgent={Boolean(connectionKey) && tools.supports('structured')}
-              archiving={archiving}
+              {...projectOrder}
               onAdd={handleOpenProjectModal}
               onSelect={id => {
                 handleSelectWorkspace(id)
@@ -723,22 +838,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               onRemove={handleRequestRemoveWorkspace}
               onTerminal={handleNewTerminal}
               onAgent={handleOpenAgentModal}
-              onArchive={handleArchiveExited}
-              renderSession={(session) => (
-                <ProjectSessionRow
-                  key={session.sessionId}
-                  session={session}
-                  active={session.sessionId === tools.focusedSessionId}
-                  available={tools.supports(
-                    session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty')
-                  )}
-                  nowMs={nowMs}
-                  sessionsById={sessionsById}
-                  botsById={botsById}
-                  onSelect={handleSelectSession}
-                  onInspect={setDetailsId}
-                />
-              )}
+              onSettings={id => {
+                if (resourceHost(id)) return manageNodes()
+                handleSelectWorkspace(id)
+                if (window.innerWidth < 760) setCollapsed(true)
+                setToolFor(projectScope(id),'settings')
+                setRightOpen(true)
+              }}
             />
 
             <div className="hb-sidebar__footer">
@@ -753,7 +859,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
           <main className="hb-main" inert={!connectionKey}>
             {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
-              plugin={plugin} active={activePage === plugin} bots={bots} projects={workspaces}
+              plugin={plugin} hosts={network.hosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
               request={activePage === plugin ? pageRequest : undefined} sessions={sessions}
               openSession={(bot, id) => {
                 if (sessionsById.get(id)?.management === 'archived') {
@@ -767,9 +873,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 if (window.innerWidth < 760) setCollapsed(true)
               }} />)}
             <SessionPresentation.Provider value={presentation}>
+              <div className="hb-session-area" hidden={!!activePage}>
               {tools.panel}
-              {!activePage && !tools.hasSelection && (activeBotId ? <EmptyState title={t('layout.noSessions')} /> :
+              {!activePage && !tools.hasSelection && <>
+                <div className="hb-session-area__empty">
+                {activeBotId ?
+                <Panel title={activeBot?.name} actions={!rightOpen && sidebarToggle}>
+                  <EmptyState title={t('layout.noSessions')} />
+                </Panel> :
                 <WorkspaceEmptyState
+                  sidebarToggle={selectedResource && !rightOpen && sidebarToggle}
+                  hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
                   hasWorkspaces={workspaces.length > 0}
                   activeWorkspace={activeWorkspace}
                   connected={conn.state === 'connected'}
@@ -781,7 +895,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   onAddAgent={() => handleOpenAgentModal()}
                   onAddTerminal={() => void handleNewTerminal()}
                 />
-              )}
+                }
+                </div>
+                {renderRightSidebar()}
+              </>}
+              </div>
             </SessionPresentation.Provider>
           </main>
         </div>
@@ -795,10 +913,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               if(!target)return
               if(target.management==='archived')return setDetailsId(id)
               setDetailsId(null)
-              if(!target.botId)return handleSelectSession(id)
-              setActivePage(null)
-              setActiveBot(target.botId)
-              tools.openSession(id)
+              handleSelectSession(id)
             }}
             isMain={botsBySession.get(inspected.sessionId)?.mainSessionId === inspected.sessionId}
             origin={
@@ -815,7 +930,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             workspace={
               botsBySession.get(inspected.sessionId)?.name ??
               workspacesById.get(inspected.workspaceId)?.name ??
-              t('sidebar.bots')
+              t('tools.unavailableProject')
             }
             onClose={() =>
               setDetailsId((previous) => (previous === inspected.sessionId ? null : previous))
@@ -823,13 +938,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           />
         )}
 
-        {settings && <DefaultsContext.Provider value={defaults}>
+        {settings && <NodesContext.Provider value={nodes}><DefaultsContext.Provider value={defaults}>
           <settingsPlugin.Center initial={settings} sections={tools.settings}
-            conn={conn} remote={remote} workspace={activeWorkspaceId ?? undefined} bot={activeBotId ?? undefined}
+            pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
+            conn={conn} remote={remote} workspace={activeWorkspaceId ?? undefined}
+            bot={activeBotId ?? undefined}
             onClose={() => { clearBotError(); openSettings(null) }} />
-        </DefaultsContext.Provider>}
+        </DefaultsContext.Provider></NodesContext.Provider>}
 
-        <AddProjectModal
+        <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
           canBrowse={!remote && conn.serverInfo?.canManageLan === true}
           onClose={() => setShowWsModal(false)}
@@ -850,9 +967,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           onConfirm={handleConfirmRemoveWorkspace}
         />
 
-        <CreateBotModal
+        <CreateBotModal models={launchModels} host={creationHost} hostField={hostField}
           open={showBotModal}
-          preferred={resolveDefaults(rows, {}).agent}
+          preferred={creationHost?undefined:resolveDefaults(rows, {}).agent}
           structuredCatalog={structuredCatalog}
           onClose={() => setShowBotModal(false)}
           onCreated={(created) => {
@@ -892,7 +1009,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         {agentTarget && (
           <AgentLauncher
             key={agentTarget.workspaceId + ':' + (workerParent ?? '')}
-            preferred={preferred.agent}
+            remoteCatalog={agentHost?launchCatalog:undefined}
+            preferred={agentHost?undefined:preferred.agent}
             parentId={workerParent}
             workspace={agentTarget}
             open={showAgentModal}

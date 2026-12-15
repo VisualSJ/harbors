@@ -4,6 +4,8 @@ import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { connect, createServer, type Server, type TLSSocket } from 'node:tls'
 import {
+  hostKey,
+  type ServerEvent,
   NodeGrant,
   NodeOperation,
   NodeProgress,
@@ -18,7 +20,23 @@ import { connection, type Link } from './link.js'
 interface Peer {
   nodeId: string
   grant: NodeGrant
+  alias?: string
+  paused?: boolean
+  allowWorkbench?: boolean
   target?: NodeAddress
+}
+interface Browser {
+  id: string
+  sendEvent(event: ServerEvent): boolean
+  sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
+}
+interface Channel {
+  call(input: Extract<NodeOperation, { op: 'workbench' }>): Promise<unknown>
+  close(): void
+}
+// 'none' keeps pre-v2 peers from treating a transport connection as a resource grant.
+function permissions(p?: Peer) {
+  return { pairingVersion: 2, grant: 'none', workbench: p?.allowWorkbench === true }
 }
 interface State {
   enabled: boolean
@@ -34,7 +52,8 @@ export function createNodes(
   dataDir: string,
   loopback: boolean,
   execute: (input: NodeOperation) => Promise<unknown>,
-  changed: () => void
+  changed: () => void,
+  openWorkbench: (nodeId: string, send: (data: unknown) => void) => Channel
 ) {
   const dir = join(dataDir, 'nodes')
   const path = join(dir, 'state.json')
@@ -45,6 +64,7 @@ export function createNodes(
   let dns: ReturnType<typeof discover> | undefined
   let invite: { token: string; expires: number } | undefined
   let timer: ReturnType<typeof setInterval> | undefined
+  const browsers = new Map<string, Map<string, Browser>>()
   const links = new Map<string, Link>()
   const dialing = new Set<string>()
   const sockets = new Set<TLSSocket>()
@@ -67,17 +87,21 @@ export function createNodes(
   }
   function status(): NodeStatus {
     return {
+      pairingVersion: 2,
       enabled: !!server,
       nodeId: keys?.nodeId ?? '',
       discovery: !!dns,
       port: state.port,
       hosts: hosts(),
       nearby: dns?.list() ?? [],
-      peers: state.peers.map(({ nodeId, grant, target }) => ({
+      peers: state.peers.map(({ nodeId, target, alias, paused, allowWorkbench }) => ({
+        alias,
+        paused: !!paused,
+        allowWorkbench: allowWorkbench === true,
+        workbench: links.get(nodeId)?.workbench === true,
+        supportsControl: links.get(nodeId)?.supportsControl === true,
         nodeId,
-        grant,
         online: links.has(nodeId),
-        access: links.get(nodeId)?.access ?? 'none',
         address: target && target.host + ':' + target.port
       }))
     }
@@ -85,22 +109,69 @@ export function createNodes(
   function attach(socket: TLSSocket, pin: string, target?: NodeAddress, token?: string, paired?: () => void) {
     sockets.add(socket)
     let owner: Peer | undefined
+    const channels = new Map<string, Channel>()
     const link = connection(socket, pin, {
-      changed,
+      changed() {
+        if (owner && links.get(owner.nodeId) === link && !link.workbench) browsers.delete(owner.nodeId)
+        changed()
+      },
+      release(id) {
+        for (const [key, channel] of channels)
+          if (!id || id === key) {
+            channels.delete(key)
+            channel.close()
+          }
+      },
+      stream(id, data) {
+        if (!owner || links.get(owner.nodeId) !== link || !data || typeof data !== 'object') return
+        const browser = browsers.get(owner.nodeId)?.get(id)
+        if (!browser) return
+        const host = owner.nodeId
+        const packet = data as { kind: string; sessionId: string; data: string; seq: number; fgPgid: number }
+        if (packet.kind === 'pty') {
+          if (
+            typeof packet.sessionId === 'string' &&
+            typeof packet.data === 'string' &&
+            Number.isSafeInteger(packet.seq) &&
+            Number.isInteger(packet.fgPgid)
+          )
+            browser.sendPtyData(
+              hostKey(host, packet.sessionId),
+              packet.seq,
+              packet.fgPgid,
+              Buffer.from(packet.data, 'base64')
+            )
+          return
+        }
+        const event = data as ServerEvent
+        if (event.kind !== 'agent' && event.kind !== 'agent.historyGap' && event.kind !== 'terminal') return
+        if (!event.payload || typeof event.payload.sessionId !== 'string' || !event.payload.sessionId) return
+        const sessionId = hostKey(host, event.payload.sessionId)
+        if (event.kind === 'agent') {
+          if (typeof event.payload.workspaceId !== 'string' || !event.payload.event) return
+          browser.sendEvent({
+            kind: event.kind,
+            payload: { ...event.payload, sessionId, workspaceId: hostKey(host, event.payload.workspaceId) }
+          })
+        } else if (event.kind === 'terminal')
+          browser.sendEvent({ kind: event.kind, payload: { ...event.payload, sessionId } })
+        else browser.sendEvent({ kind: event.kind, payload: { ...event.payload, sessionId } })
+      },
       hello(nodeId, message, active) {
         if (!server || nodeId === keys?.nodeId || links.has(nodeId) || (target && nodeId !== target.nodeId))
           throw Error()
         let record = peer(nodeId)
+        if ((token || message.token !== undefined) && !active.supportsControl) throw Error()
         if (!target && message.token !== undefined) {
           if (!invite || invite.expires <= Date.now() || invite.token !== message.token) throw Error()
           invite = undefined
         }
         if (target ? token : message.token !== undefined) {
-          record = { nodeId, grant: 'read', target }
+          record = { nodeId, grant: 'none', target }
           state.peers = state.peers.filter((p) => p.nodeId !== nodeId).concat(record)
           save()
         } else {
-          if (!record || !!record.target !== !!target) throw Error()
+          if (!record || record.paused || !!record.target !== !!target) throw Error()
           if (target && target !== record.target) {
             record.target = target
             save()
@@ -108,29 +179,48 @@ export function createNodes(
         }
         owner = record
         links.set(nodeId, active)
-        if (!target) active.send({ type: 'hello', grant: owner.grant })
+        if (!target) active.send({ type: 'hello', ...permissions(owner) })
         paired?.()
         changed()
       },
       async execute(input) {
-        if (
-          !owner ||
-          links.get(owner.nodeId) !== link ||
-          owner.grant === 'none' ||
-          (owner.grant !== 'write' && !['list', 'progress'].includes(input.op))
-        )
-          throw Error()
-        return execute(input)
+        if (!owner || links.get(owner.nodeId) !== link || !link.supportsControl || !owner.allowWorkbench)
+          throw Error('未授权工作台控制')
+        if (input.op === 'workbench') {
+          const { channel: id } = input
+          if (!id) throw Error()
+          let channel = channels.get(id)
+          if (!channel) {
+            if (channels.size >= 64) throw Error()
+            channel = openWorkbench(owner.nodeId, (data) => {
+              if (
+                owner &&
+                permissions(owner).workbench &&
+                links.get(owner.nodeId) === link &&
+                channels.get(id) === channel
+              )
+                link.send({ type: 'stream', channel: id, data })
+            })
+            channels.set(id, channel)
+          }
+          const result = await channel.call(input)
+          if (channels.get(id) !== channel || links.get(owner.nodeId) !== link) throw Error('连接已断开')
+          return result
+        }
+        const result = await execute(input)
+        if (!owner.allowWorkbench || links.get(owner.nodeId) !== link) throw Error('连接已断开')
+        return result
       },
       closed(active) {
         sockets.delete(socket)
         if (owner && links.get(owner.nodeId) === active) {
+          browsers.delete(owner.nodeId)
           links.delete(owner.nodeId)
           changed()
         }
       }
     })
-    if (target) link.send({ type: 'hello', token, grant: token ? 'read' : peer(target.nodeId)?.grant })
+    if (target) link.send({ type: 'hello', token, ...permissions(token ? undefined : peer(target.nodeId)) })
   }
   function dial(target: NodeAddress, token?: string) {
     const { nodeId, host, port } = target
@@ -165,7 +255,8 @@ export function createNodes(
       let settled = false
       socket.once('secureConnect', () => {
         const cert = socket.getPeerX509Certificate()
-        if (!cert || fingerprint(cert) !== nodeId || !server) return socket.destroy()
+        if (!cert || fingerprint(cert) !== nodeId || !server || (!token && !peer(nodeId)))
+          return socket.destroy()
         attach(socket, nodeId, target, token, () => {
           settled = true
           done()
@@ -176,7 +267,7 @@ export function createNodes(
   }
   async function reconnect() {
     for (const p of state.peers) {
-      if (!p.target || links.has(p.nodeId) || dialing.has(p.nodeId)) continue
+      if (p.paused || !p.target || links.has(p.nodeId) || dialing.has(p.nodeId)) continue
       const target = p.target
       void dial(target).catch(() => {
         const nearby = dns
@@ -230,6 +321,7 @@ export function createNodes(
     dns = undefined
     server?.close()
     server = undefined
+    browsers.clear()
     links.clear()
     for (const socket of sockets) socket.destroy()
   }
@@ -276,14 +368,40 @@ export function createNodes(
       const record = peer(p.nodeId)
       if (!record) throw Error('未知节点')
       const active = links.get(record.nodeId)
-      if (p.action === 'revoke') {
+      if (p.action === 'alias' && typeof p.alias === 'string' && p.alias.trim().length <= 48) {
+        record.alias = p.alias.trim()
+      } else if (p.action === 'pause' && typeof p.paused === 'boolean') {
+        record.paused = p.paused
+        if (record.paused) {
+          links.delete(record.nodeId)
+          browsers.delete(record.nodeId)
+          active?.close()
+        } else void reconnect()
+      } else if (p.action === 'authorize' || p.action === 'deauthorize') {
+        const allow = p.action === 'authorize'
+        if (allow && (!active?.supportsControl || record.paused)) throw Error('请确认两台设备均已更新并在线')
+        // Persist the decision before disclosing any resources to the peer.
+        const previous = { ...record }
+        record.grant = allow ? 'write' : 'none'
+        record.allowWorkbench = allow
+        try {
+          save()
+        } catch (error) {
+          Object.assign(record, previous)
+          throw error
+        }
+        if (!allow) active?.release()
+        active?.send({ type: 'changed', ...permissions(record) })
+      } else if (p.action === 'revoke') {
+        browsers.delete(record.nodeId)
         state.peers = state.peers.filter((item) => item !== record)
         links.delete(record.nodeId)
         active?.close()
-      } else if (p.action === 'grant') {
-        record.grant = NodeGrant.parse(p.grant)
-        active?.send({ type: 'changed', grant: record.grant })
       } else throw Error('未知操作')
+      if (['authorize', 'deauthorize', 'revoke', 'pause'].includes(p.action as string)) {
+        console.info('[nodes]', record.nodeId.slice(0, 12), p.action, p.paused ?? '')
+      }
+      if (p.action === 'authorize' || p.action === 'deauthorize') return status()
     }
     save()
     return status()
@@ -301,6 +419,11 @@ export function createNodes(
         !saved.peers.every((p) => typeof p.nodeId === 'string' && NodeGrant.safeParse(p.grant).success)
       )
         throw Error('节点配置损坏')
+      // Legacy read/write and shared-project grants never imply command execution.
+      saved.peers = saved.peers.map(({ nodeId, alias, target, paused, grant, allowWorkbench }) => {
+        const allowed = grant === 'write' && allowWorkbench === true
+        return { nodeId, alias, target, paused, grant: allowed ? 'write' : 'none', allowWorkbench: allowed }
+      })
       state = saved
       unavailable = false
       if (state.enabled) await start()
@@ -309,10 +432,14 @@ export function createNodes(
     connected: () => links.size > 0,
     publish() {
       for (const p of state.peers) {
-        if (p.grant !== 'none') links.get(p.nodeId)?.send({ type: 'changed', grant: p.grant })
+        if (p.allowWorkbench) links.get(p.nodeId)?.send({ type: 'changed', ...permissions(p) })
       }
     },
-    async request(method: string, p: Record<string, unknown>) {
+    disconnect(id: string) {
+      for (const [nodeId, clients] of browsers)
+        if (clients.delete(id)) links.get(nodeId)?.send({ type: 'release', channel: id })
+    },
+    async request(method: string, p: Record<string, unknown>, conn: Browser) {
       if (unavailable) throw Error('节点配置不可用，请检查 data/nodes/state.json')
       if (method === 'node.status') return status()
       if (method === 'node.manage') {
@@ -329,7 +456,17 @@ export function createNodes(
       if (p.nodeId === keys?.nodeId) return execute(input)
       const active = links.get(p.nodeId)
       if (!active) throw Error('节点离线')
+      if (!active.workbench) throw Error('请在对方设备上确认连接')
+      if (input.op === 'workbench') {
+        let clients = browsers.get(p.nodeId)
+        if (!clients) browsers.set(p.nodeId, (clients = new Map()))
+        clients.set(conn.id, conn)
+        const result = await active.call({ ...input, channel: conn.id })
+        if (links.get(p.nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
+        return result
+      }
       const result = await active.call(input)
+      if (links.get(p.nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)
       if (input.op === 'progress') return NodeProgress.parse(result)
       return true

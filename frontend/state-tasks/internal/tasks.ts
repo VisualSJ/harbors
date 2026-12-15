@@ -1,49 +1,128 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  RPC_METHOD, type TaskCommand, type TaskContext, type TaskContextRequest,
-  type TaskDelivery, type TaskRecord
+  RPC_METHOD,
+  hostKey,
+  onHostId,
+  resourceHost,
+  err,
+  createHarborError,
+  type Result,
+  type TaskCommand,
+  type TaskContext,
+  type TaskContextRequest,
+  type TaskDelivery,
+  type TaskRecord
 } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
-type Source = { id: number; version?: number }
+type Source = { id: number; version?: number; host?: string }
+export type HostedTask = TaskRecord & { host?: string }
+type Feed = { id: string; name: string }
+
+export function hostedTask(host: string, t: TaskRecord): HostedTask {
+  if (!host) return t
+  const key = (id: string) => hostKey(host, id)
+  return {
+    ...t,
+    host,
+    bot: key(t.bot),
+    project: key(t.project),
+    linked: t.linked?.map(key),
+    runs: t.runs.map((r) => ({ ...r, bot: key(r.bot), session: r.session && key(r.session) })),
+    history: t.history.map((h) => ({
+      ...h,
+      session: h.session && key(h.session),
+      worker: h.worker && key(h.worker)
+    })),
+    workerRuns: t.workerRuns?.map((r) => ({ ...r, worker: key(r.worker) }))
+  }
+}
 
 export const tasks = {
-  list: (selected?: number) => client.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true, selected }),
-  change: (command: TaskCommand) => client.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, command),
-  context: (request: TaskContextRequest) => client.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, request),
-  asset: (source: Source & { ref: string }) =>
-    client.call<{ data: string; mime: string }>(RPC_METHOD.TASK_ASSET, source),
-  material: (source: Source & { file?: string }) =>
-    client.call<TaskDelivery | null>(RPC_METHOD.TASK_MATERIAL, source),
+  list: (selected?: number, host = '') =>
+    client.callHost<TaskRecord[]>(host, RPC_METHOD.TASK_LIST, { compact: true, selected }),
+  async change(command: TaskCommand, host = ''): Promise<Result<{ id?: number }>> {
+    let fields = command.fields
+    try {
+      if (fields)
+        fields = {
+          ...fields,
+          bot: fields.bot && onHostId(host, fields.bot),
+          project: fields.project && onHostId(host, fields.project)
+        }
+    } catch {
+      return err(createHarborError('INVALID_ARGUMENT', '项目和负责人必须在同一台主机'))
+    }
+    return client.callHost<TaskRecord>(host, RPC_METHOD.TASK_CHANGE, { ...command, fields })
+  },
+  context: (request: TaskContextRequest) => {
+    const host = resourceHost(request.session)
+    return client.callHost<TaskContext>(host, RPC_METHOD.TASK_CONTEXT, {
+      ...request,
+      session: onHostId(host, request.session)
+    })
+  },
+  asset: ({ host = '', ...source }: Source & { ref: string }) =>
+    client.callHost<{ data: string; mime: string }>(host, RPC_METHOD.TASK_ASSET, source),
+  material: ({ host = '', ...source }: Source & { file?: string }) =>
+    client.callHost<TaskDelivery | null>(host, RPC_METHOD.TASK_MATERIAL, source),
   summary: (sessionId: string) =>
     client.call<{ assistantReply: string }>(RPC_METHOD.AGENT_READ_SUMMARY, { sessionId })
 }
 
-export function useTaskList(active: boolean, selected?: number) {
-  const [loaded, setLoaded] = useState(false)
-  const [rows, setRows] = useState<TaskRecord[]>([])
-  const [loadError, setLoadError] = useState('')
-  const seq = useRef(0)
-  async function refresh() {
-    const n = ++seq.current
-    const res = await tasks.list(selected)
-    if (n !== seq.current) return
-    setLoadError(res.ok ? '' : res.error.message)
-    if (res.ok) {
-      setRows(res.value)
-      setLoaded(true)
+export function useTaskList(
+  active: boolean,
+  selected?: number,
+  selectedHost = '',
+  hosts: readonly Feed[] = []
+) {
+  const [results, setResults] = useState<Record<string, { rows: HostedTask[]; error?: string }>>({})
+  const seq = useRef(new Map<string, number>())
+  const full = hosts.map((h) => h.id)
+  const key = full.join(',')
+  async function refresh(host = selectedHost) {
+    if (host && !full.includes(host)) return
+    const n = (seq.current.get(host) ?? 0) + 1
+    seq.current.set(host, n)
+    const res = await tasks.list(host === selectedHost ? selected : undefined, host)
+    if (seq.current.get(host) !== n) return
+    try {
+      if (!res.ok) throw Error(res.error.message)
+      const rows = res.value.map((t) => hostedTask(host, t))
+      setResults((old) => ({ ...old, [host]: { rows } }))
+    } catch (e) {
+      setResults((old) => ({
+        ...old,
+        [host]: { rows: [], error: e instanceof Error ? e.message : '读取失败' }
+      }))
     }
   }
   useEffect(() => {
+    const ids = ['', ...full]
+    setResults((old) => Object.fromEntries(Object.entries(old).filter(([id]) => ids.includes(id))))
     if (!active) return
-    void refresh()
-    const timer = setInterval(() => void refresh(), 4000)
+    const pending = new Set<string>()
+    const update = () =>
+      ids.forEach((id) => {
+        if (pending.has(id)) return
+        pending.add(id)
+        void refresh(id).finally(() => pending.delete(id))
+      })
+    update()
+    const timer = setInterval(update, 4000)
     return () => {
       clearInterval(timer)
-      seq.current++
+      for (const id of ids) seq.current.set(id, (seq.current.get(id) ?? 0) + 1)
     }
-  }, [active, selected])
-  return { rows, loaded, loadError, refresh }
+  }, [active, selected, selectedHost, key])
+  const rows = [...(results['']?.rows ?? []), ...hosts.flatMap((h) => results[h.id]?.rows ?? [])]
+  const loadError = [
+    results['']?.error,
+    ...hosts.map((h) => results[h.id]?.error && h.name + ' · ' + results[h.id]?.error)
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  return { rows, loaded: !!results[''] || !!rows.length, loadError, refresh }
 }
 
 export function useTaskContext(session: string, busy: boolean) {

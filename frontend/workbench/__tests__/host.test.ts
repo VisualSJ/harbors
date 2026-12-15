@@ -268,3 +268,28 @@ it('closes only the conversation view and returns to the same Bot home', () => {
   expect(host.openSession('second')).toBeTruthy()
   expect(host.getSnapshot().instances).toHaveLength(3)
 })
+
+it('keeps closed project tabs out of scope navigation until explicitly reopened', () => {
+  const host = new WorkbenchHost()
+  host.start(plugin('views', panel('chat', 'structured')))
+  const first = { ...chat, tabScope: 'project:a', closable: true }
+  const second = { ...first, sessionId: 'second' }
+  const third = { ...first, sessionId: 'third' }
+  const other = { ...first, tabScope: 'project:b', sessionId: 'other' }
+  host.sync('daemon', [first, second, third, other])
+  host.openSession('other')
+  const id = host.openSession('agent')!
+  host.dismissLazyTab('second')
+  host.closeTab(id)
+  const current = host.getSnapshot().layout.focused!
+  expect(host.getSnapshot().instances.find(i => i.id === current)?.sessionId).toBe('third')
+  host.closeTab(current)
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([])
+  host.selectScope('project:b')
+  host.selectScope('project:a', 'agent')
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([])
+  const reopened = host.openSession('second')!
+  expect(visibleIds(host.getSnapshot().layout)).toEqual([reopened])
+  expect(host.isDismissed('second')).toBe(false)
+  expect(host.isDismissed('agent')).toBe(true)
+})

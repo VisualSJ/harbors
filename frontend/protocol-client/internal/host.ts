@@ -1,0 +1,51 @@
+import { hostKey, onHostId, resourceHost } from '@harbor/contracts'
+
+const references = [
+  'workspaceId',
+  'sessionId',
+  'botId',
+  'mainSessionId',
+  'createdBySessionId',
+  'createdByBotId'
+]
+
+export function targetHost(params: unknown) {
+  if (!params || typeof params !== 'object') return ''
+  for (const field of references) {
+    const id = (params as Record<string, unknown>)[field]
+    if (typeof id === 'string' && resourceHost(id)) return resourceHost(id)
+  }
+  return ''
+}
+
+export function hostParams(host: string, params: unknown) {
+  const result = { ...(params as Record<string, unknown>) }
+  for (const field of references) {
+    const id = result[field]
+    if (typeof id === 'string') result[field] = onHostId(host, id)
+  }
+  return result
+}
+
+// Only qualify resource references. Message bodies, tool arguments, and user text stay opaque.
+export function hostReply(host: string, value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((row) => hostReply(host, row))
+  if (!value || typeof value !== 'object') return value
+  const row = { ...(value as Record<string, unknown>) }
+  for (const field of references) {
+    const id = row[field]
+    if (typeof id === 'string') row[field] = hostKey(host, id)
+  }
+  for (const field of ['session', 'bot', 'workspace', 'events', 'snapshot', 'control', 'page']) {
+    if (row[field] && typeof row[field] === 'object') row[field] = hostReply(host, row[field])
+  }
+  if (row.attachmentCapabilities) delete row.attachmentCapabilities
+  return row
+}
+
+export function ptyBase64(data: Uint8Array | string) {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
+  let value = ''
+  for (let i = 0; i < bytes.length; i += 8192) value += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(value)
+}

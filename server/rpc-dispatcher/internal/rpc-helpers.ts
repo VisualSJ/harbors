@@ -31,7 +31,8 @@ export interface RpcDispatcherDeps {
   readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly modelOptions?: (kind?: string) => Promise<AgentModelOptions[]>
   readonly diagnostics?: Readonly<RuntimeDiagnostics>
-  readonly onNodeRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown>
+  readonly onNodeDisconnect?: (id: string) => void
+  readonly onNodeRequest?: (method: string, params: Record<string, unknown>, conn: TransportConnection) => Promise<unknown>
   readonly onLanRequest?: (
     method: string,
     params: Record<string, unknown>

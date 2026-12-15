@@ -24,6 +24,7 @@ export function DropdownMenu({
   align = 'end',
   side = 'bottom'
 }: DropdownMenuProps) {
+  const hasIcons = items.some(item => item.icon)
   return (
     <RadixDropdownMenu.Root>
       <RadixDropdownMenu.Trigger asChild>{trigger}</RadixDropdownMenu.Trigger>
@@ -42,7 +43,7 @@ export function DropdownMenu({
               className={`hb-menu__item${item.danger ? ' hb-menu__item--danger' : ''}`}
               onSelect={item.onSelect}
             >
-              {item.icon ? <span className="hb-menu__item-icon">{item.icon}</span> : null}
+              {hasIcons ? <span className="hb-menu__item-icon">{item.icon}</span> : null}
               <span className="hb-menu__item-body">
                 <span className="hb-menu__item-label">{item.label}</span>
                 {item.description ? (

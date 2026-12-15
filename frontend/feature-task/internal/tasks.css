@@ -186,6 +186,15 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
+.task-host-filter {
+  max-width: min(35%, 180px);
+}
+.task-host-filter .hb-radix-select__trigger {
+  max-width: 100%;
+}
+.task-tools > .task-actions {
+  flex: none;
+}
 .task-tools {
   flex: none;
   justify-content: space-between;
@@ -254,7 +263,7 @@
 .task-shortcuts {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
   padding: 2px;
 }
@@ -764,6 +773,12 @@
   .task-board[data-list='true'] .task-copy {
     grid-column: 1/-1;
     grid-row: 1;
+  }
+  .task-tools:has(.task-host-filter) {
+    flex-wrap: wrap;
+  }
+  .task-tools:has(.task-host-filter) .task-search {
+    flex-basis: 100%;
   }
   .task-search {
     padding-left: 6px;

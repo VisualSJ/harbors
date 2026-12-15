@@ -110,21 +110,25 @@ export function recurringRuleId(t: TaskRecord) {
 }
 
 export function taskView(
-  rows: TaskRecord[],
+  rows: (TaskRecord & {host?:string})[],
   query: string,
   project: string,
   bot: string,
   filter: string
 ) {
   const progress = new Map<number, { done: number; total: number }>()
+  const progressByHost = new Map<string, typeof progress>([['',progress]])
   const term = query.trim().toLowerCase()
   const matches = rows.filter((t) => {
     // Dependencies include all direct children, even outside the selected owner or project.
     if (t.parent) {
-      const count = progress.get(t.parent) ?? { done: 0, total: 0 }
+      const host=t.host??''
+      const counts=progressByHost.get(host)??new Map<number,{done:number;total:number}>()
+      progressByHost.set(host,counts)
+      const count = counts.get(t.parent) ?? { done: 0, total: 0 }
       count.total++
       if (t.status === 'done') count.done++
-      progress.set(t.parent, count)
+      counts.set(t.parent, count)
     }
     return (
       (!project || project === t.project) &&
@@ -169,7 +173,7 @@ export function taskView(
                       ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
                       : active
   ).sort((a, b) => a.priority - b.priority || b.id - a.id)
-  return { views, visible, progress }
+  return { views, visible, progress, progressByHost }
 }
 
 // The lightweight Markdown renderer escapes HTML. Adapt common README layout

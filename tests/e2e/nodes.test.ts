@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
-import { FRAME_KIND, decodeJsonPayload } from '../../contracts/index.js'
+import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload } from '../../contracts/index.js'
 import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord } from '../../contracts/index.js'
 import { plugin } from './task-fixture.js'
 
@@ -65,25 +65,56 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.manage('pair', { link })).rejects.toThrow()
     await a.send(A, create('A'))
     await b.send(B, create('B'))
-    expect((await a.list(B)).tasks).toMatchObject([{ id: 1, title: 'B' }])
-    expect((await b.list(A)).tasks).toMatchObject([{ id: 1, title: 'A' }])
+    const remote = (method: string, params = {}) => b.send(A, { op: 'workbench', method, params })
+    await expect(b.list(A)).rejects.toThrow()
+    await expect(a.list(B)).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()
-    await expect(b.send(A, { op: 'list', nodeId: B })).rejects.toThrow()
-    await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
-    await a.manage('grant', { nodeId: B, grant: 'write' })
+    await expect(remote('session.list')).rejects.toThrow()
+    await expect(a.manage('grant', { nodeId: B, grant: 'write' })).rejects.toThrow()
+    await expect(a.manage('shareWorkspaces', { nodeId: B, enabled: true })).rejects.toThrow()
+    await expect(a.manage('workbench', { nodeId: B, enabled: true })).rejects.toThrow()
+    await a.manage('authorize', { nodeId: B })
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
+    expect((await b.list(A)).tasks).toMatchObject([{ id: 1, title: 'A' }])
     await b.send(A, create('from B'))
     await expect(a.send(B, create('denied'))).rejects.toThrow()
+    await expect(a.list(B)).rejects.toThrow()
+    await expect(b.send(A, { op: 'list', nodeId: B })).rejects.toThrow()
+    await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
+    await b.manage('authorize', { nodeId: A })
+    await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
+    expect((await a.list(B)).tasks).toMatchObject([{ id: 1, title: 'B' }])
+    await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
+    for (const method of [
+      'node.manage',
+      'node.call',
+      'settings.save',
+      'plugin.install',
+      'lan.status',
+      'daemon.token'
+    ])
+      await expect(remote(method)).rejects.toThrow()
+    await expect(remote('daemon.shutdown')).rejects.toThrow()
+    await expect(remote('task.list')).resolves.toMatchObject({
+      result: [{ title: 'A' }, { title: 'from B' }]
+    })
     const events: unknown[] = []
     const off = b.rpc.onFrame((frame) => {
       if (frame.kind !== FRAME_KIND.CTRL_EVENT) return
       const value = decodeJsonPayload<{ kind: string }>(frame.payload)
-      if (value.ok && value.value.kind === 'node') events.push(value.value)
+      if (value.ok && ['node', 'agent'].includes(value.value.kind)) events.push(value.value)
     })
-    const bot = await a.call<BotRecord>('bot.create', { name: 'Owner', agentKind: 'task-fixture' })
+    const { result: bot } = (await remote('bot.create', { name: 'Owner', agentKind: 'task-fixture' })) as {
+      result: BotRecord
+    }
+    expect(bot.name).toBe('Owner')
     const snapshot = await b.list(A)
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     const sessionId = bot.mainSessionId
+    await expect(remote('agent.subscribe', { sessionId, paged: true })).resolves.toMatchObject({
+      result: { sessionId }
+    })
     await b.send(A, { op: 'send', sessionId, text: 'hello' })
     const progress = await b.call<NodeProgress>('node.call', {
       nodeId: A,
@@ -94,13 +125,64 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       () => expect(events).toContainEqual(expect.objectContaining({ payload: { type: 'node.changed' } })),
       { timeout: 3000 }
     )
+    await vi.waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'agent',
+          payload: expect.objectContaining({ sessionId: '@' + A + '/' + sessionId })
+        })
+      )
+    )
     off()
     const repoPath = join(root, 'work')
     await mkdir(repoPath)
-    const { workspaceId } = await a.call<{ workspaceId: string }>('workspace.register', {
+    const {
+      result: { workspaceId }
+    } = (await remote('workspace.register', {
       repoPath,
       name: 'test'
+    })) as { result: { workspaceId: string } }
+    await expect(remote('workspace.list')).resolves.toMatchObject({
+      result: expect.arrayContaining([expect.objectContaining({ workspaceId })])
     })
+    const opened = (await remote('terminal.create', {
+      workspaceId,
+      cols: 80,
+      rows: 24,
+      command: '/bin/sh'
+    })) as { result: { session: { sessionId: string } } }
+    const terminalId = opened.result.session.sessionId
+    const chunks: string[] = []
+    const stop = b.rpc.onFrame((frame) => {
+      if (frame.kind !== FRAME_KIND.PTY_DATA) return
+      const decoded = decodePtyDataPayload(frame.payload)
+      if (decoded.ok && decoded.value.sessionId === '@' + A + '/' + terminalId)
+        chunks.push(new TextDecoder().decode(decoded.value.data))
+    })
+    await expect(
+      remote('terminal.attach', { sessionId: terminalId, cols: 80, rows: 24 })
+    ).resolves.toHaveProperty('result')
+    await remote('pty.write', {
+      sessionId: terminalId,
+      data: Buffer.from("printf '%s_%s\\n' NODES OK_9472\n").toString('base64')
+    })
+    await expect.poll(() => chunks.join(''), { timeout: 5000 }).toContain('NODES_OK_9472')
+    stop()
+    await remote('terminal.detach', { sessionId: terminalId })
+    await remote('session.stop', { sessionId: terminalId })
+    const firstTask = (await b.list(A)).tasks[0]!
+    await expect(
+      remote('task.change', { action: 'comment', id: 1, version: firstTask.version, note: 'on A' })
+    ).resolves.toMatchObject({ result: { id: 1, title: 'A' } })
+    expect((await a.list(B)).tasks[0]?.title).toBe('B')
+    const scoped = {
+      op: 'task',
+      command: { action: 'create', fields: { title: 'scoped', project: workspaceId } }
+    }
+    expect((await b.list(A)).workspaces).toEqual([{ workspaceId, name: 'test' }])
+    await b.send(A, scoped)
+    expect((await b.list(A)).tasks.at(-1)?.project).toBe(workspaceId)
+    expect((await a.list(B)).workspaces).toEqual([])
     const worker = await a.call<{ sessionId: string }>('agent.create', {
       workspaceId,
       agentKind: 'task-fixture',
@@ -110,6 +192,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await b.list(A)).sessions).toContainEqual(
       expect.objectContaining({
         sessionId: worker.sessionId,
+        workspaceId,
         worker: true,
         writable: false
       })
@@ -127,10 +210,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await b.send(B, create('offline'))
     a = await boot(join(root, 'a'))
     expect((await a.status()).nodeId).toBe(A)
-    await vi.waitFor(async () => expect((await b.status()).peers[0]?.access).toBe('write'), { timeout: 8000 })
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true), { timeout: 8000 })
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
     expect((await a.list(B)).tasks).toHaveLength(2)
-    await a.manage('grant', { nodeId: B, grant: 'none' })
+    await a.manage('deauthorize', { nodeId: B })
+    await expect(remote('workspace.list')).rejects.toThrow()
+    await expect(b.send(A, create('denied'))).rejects.toThrow()
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(false))
     await expect(b.list(A)).rejects.toThrow()
     expect((await a.list(B)).tasks).toHaveLength(2)
     await a.manage('revoke', { nodeId: B })
@@ -159,7 +245,9 @@ it('discovers over loopback multicast without granting access and pins nearby in
     const link = await a.invite()
     await expect(b.manage('pair', { nearby: A, link: link.replace(A, '1'.repeat(64)) })).rejects.toThrow()
     await b.manage('pair', { nearby: A, link })
-    expect((await b.list(A)).tasks).toEqual([])
+    await expect(b.list(A)).rejects.toThrow()
+    await a.manage('authorize', { nodeId: (await b.status()).nodeId })
+    await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
     const path = join(b.daemon.paths.dataDir, 'nodes/state.json')
     await b.close()
     const state = JSON.parse(await readFile(path, 'utf8'))
@@ -180,3 +268,51 @@ it('discovers over loopback multicast without granting access and pins nearby in
     await rm(root, { recursive: true, force: true })
   }
 }, 25000)
+
+it('requires explicit approval after legacy sharing and keeps pause separate from revocation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-upgrade-'))
+  let a = await boot(join(root, 'a'))
+  const b = await boot(join(root, 'b'))
+  try {
+    const A = (await a.manage('enable')).nodeId
+    const B = (await b.manage('enable')).nodeId
+    await b.manage('pair', { link: await a.invite() })
+    const path = join(a.daemon.paths.dataDir, 'nodes/state.json')
+    await a.close()
+    const state = JSON.parse(await readFile(path, 'utf8'))
+    Object.assign(state.peers[0], {
+      grant: 'write',
+      shareWorkspaces: true,
+      allowWorkbench: false,
+      alias: 'controller'
+    })
+    await writeFile(path, JSON.stringify(state))
+    a = await boot(join(root, 'a'))
+    await vi.waitFor(
+      async () =>
+        expect((await a.status()).peers[0]).toMatchObject({
+          online: true,
+          alias: 'controller',
+          allowWorkbench: false,
+          workbench: false
+        }),
+      { timeout: 8000 }
+    )
+    await expect(b.list(A)).rejects.toThrow()
+    await a.manage('authorize', { nodeId: B })
+    await vi.waitFor(async () => expect((await b.list(A)).bots).toEqual([]))
+    await b.manage('pause', { nodeId: A, paused: true })
+    await expect(b.list(A)).rejects.toThrow()
+    await vi.waitFor(async () => expect((await a.status()).peers[0]?.online).toBe(false))
+    await a.manage('deauthorize', { nodeId: B })
+    await b.manage('pause', { nodeId: A, paused: false })
+    await vi.waitFor(
+      async () => expect((await b.status()).peers[0]).toMatchObject({ online: true, workbench: false }),
+      { timeout: 6000 }
+    )
+    await expect(b.list(A)).rejects.toThrow()
+  } finally {
+    await Promise.all([a.close(), b.close()])
+    await rm(root, { recursive: true, force: true })
+  }
+}, 20000)

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import { recurringPlugin, taskPlugin } from '../../feature-task/index.js'
+import { taskPlugin } from '../../feature-task/index.js'
 import { PluginPage } from '../internal/PluginPage.js'
 
 it('renders the sidebar entry but defers mounting the page until selected', () => {
@@ -11,9 +11,10 @@ it('renders the sidebar entry but defers mounting the page until selected', () =
   )).toBe('')
 })
 
-it('offers recurring work as a separate sidebar page and keeps task controls out of chat', () => {
+it('keeps a single task entry in the sidebar and task controls out of chat', () => {
   expect(taskPlugin.page).not.toHaveProperty('Accessory')
-  expect(recurringPlugin.id).not.toBe(taskPlugin.id)
-  const { Entry } = recurringPlugin.page
-  expect(renderToStaticMarkup(<Entry active onSelect={() => {}} />)).toMatch(/循环任务|Recurring tasks/)
+  const { Entry } = taskPlugin.page
+  const html = renderToStaticMarkup(<Entry active={false} onSelect={() => {}} />)
+  expect(html).toMatch(/任务中心|Tasks/)
+  expect(html).not.toMatch(/循环任务|Recurring tasks/)
 })

@@ -160,6 +160,8 @@ export class WorkbenchHost {
   private readonly stopping = new Set<Owner>()
   private readonly registering = new Set<string>()
   private resources: readonly Resource[] = []
+  // A dismissed tab stays in the session catalog, including tabs that were never mounted.
+  private readonly dismissed = new Set<string>()
   private readonly lastSession = new Map<string, string>()
   private selectedScope: string | undefined
   private storageKey: string | null = null
@@ -240,7 +242,10 @@ export class WorkbenchHost {
       const resource = item && this.resources.find(r => matches(item, r) && r.kind === item.definition.kind)
       if (resource?.tabScope) {
         this.selectedScope = resource.tabScope
-        if (resource.sessionId) this.lastSession.set(resource.tabScope, resource.sessionId)
+        if (resource.sessionId) {
+          this.dismissed.delete(resource.sessionId)
+          this.lastSession.set(resource.tabScope, resource.sessionId)
+        }
       }
     }
     this.snapshot = next
@@ -352,6 +357,13 @@ export class WorkbenchHost {
   }
 
   close = (id: string) => this.release(item => item.id === id)
+  isDismissed = (sessionId: string) => this.dismissed.has(sessionId)
+
+  dismissLazyTab = (sessionId: string) => {
+    this.dismissed.add(sessionId)
+    this.publish({ ...this.snapshot })
+  }
+
   // Close a view only. Its backing session remains available to openSession.
   closeTab = (id: string) => {
     const item = this.snapshot.instances.find(view => view.id === id)
@@ -359,10 +371,11 @@ export class WorkbenchHost {
     const resource = this.resources.find(r => matches(item, r))
     if (resource?.home || resource?.closable === false) return
     const active = this.snapshot.layout.focused === id
+    if (resource?.sessionId) this.dismissed.add(resource.sessionId)
     this.close(id)
     if (active && !this.snapshot.layout.focused && resource?.tabScope) {
       const home = this.resources.find(r => r.tabScope === resource.tabScope && r.home)
-      if (home?.sessionId) this.openSession(home.sessionId)
+      this.selectScope(resource.tabScope, home?.sessionId)
     }
   }
 
@@ -503,7 +516,7 @@ export class WorkbenchHost {
   selectScope = (scope: string, preferred?: string) => {
     if (!this.online) return
     this.selectedScope = scope
-    const sessions = this.resources.filter(r => r.tabScope === scope && r.sessionId)
+    const sessions = this.resources.filter(r => r.tabScope === scope && r.sessionId && !this.isDismissed(r.sessionId))
     const choices = [this.lastSession.get(scope), preferred, ...sessions.map(r => r.sessionId)]
     for (const id of new Set(choices)) {
       if (id && sessions.some(r => r.sessionId === id) && this.openSession(id)) return
@@ -531,6 +544,7 @@ export class WorkbenchHost {
     }
     this.reset()
     this.lastSession.clear()
+    this.dismissed.clear()
     this.selectedScope = undefined
     this.storageKey = key
     this.online = true

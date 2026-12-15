@@ -14,6 +14,7 @@ import {
 type Mode = 'structured' | 'pty'
 type Tab = 'new' | 'import'
 interface Props {
+  readonly remoteCatalog?: readonly import('@harbor/contracts').AgentCatalogEntry[]
   readonly preferred?: string
   readonly parentId?: string
   readonly workspace: WorkspaceInfo
@@ -26,7 +27,7 @@ interface Props {
 }
 
 // Keyed by workspace in AppShell. A cancelled draft belongs to this project alone.
-export function AgentLauncher({ preferred, parentId, workspace, open, connected, nowMs, supports, onClose, onCreated }: Props) {
+export function AgentLauncher({ remoteCatalog,preferred, parentId, workspace, open, connected, nowMs, supports, onClose, onCreated }: Props) {
   const { t, locale } = useI18n()
   const { workspaceId } = workspace
   const [tab, setTab] = useState<Tab>('new')
@@ -38,7 +39,8 @@ export function AgentLauncher({ preferred, parentId, workspace, open, connected,
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false)
   const [launchingAgent, setLaunchingAgent] = useState(false)
   const [importing, setImporting] = useState<ExternalAgentSessionSummary | null>(null)
-  const catalog = useAgentsStore(s => s.catalog)
+  const localCatalog = useAgentsStore(s => s.catalog)
+  const catalog=remoteCatalog??localCatalog
   const agentError = useAgentsStore(s => s.error)
   const externalRows = useAgentsStore(s => s.externalWorkspaceId === workspaceId ? s.externalSessions : null)
   const loadingExternal = useAgentsStore(s => s.loadingExternal && s.externalWorkspaceId === workspaceId)
@@ -60,7 +62,7 @@ export function AgentLauncher({ preferred, parentId, workspace, open, connected,
   const tabs: SegmentedOption<Tab>[] = [
     { value: 'new', label: t('agentModal.tabNew'), disabled: busy },
     {
-      value: 'import', label: t('agentModal.tabImport'), disabled: busy || !connected || !supports('structured'),
+      value: 'import', label: t('agentModal.tabImport'), disabled: !!remoteCatalog || busy || !connected || !supports('structured'),
       badge: externalSessions.length > 0 ? <Badge variant="neutral">{externalSessions.length}</Badge> : undefined
     }
   ]

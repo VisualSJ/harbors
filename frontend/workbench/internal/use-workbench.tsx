@@ -4,7 +4,7 @@ import {
   Button, Popover, LayersIcon, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
-import { LayoutSurface, type ExtraScopeTab } from './LayoutSurface.js'
+import { LayoutSurface, type ExtraScopeTab, type ScopeTools } from './LayoutSurface.js'
 
 class PanelBoundary extends Component<{
   children: ReactNode
@@ -21,6 +21,8 @@ interface Context {
   readonly hidden?: boolean
   readonly onOpenView?: () => void
   readonly tabActions?: (resource: Resource) => ReactNode
+  readonly scopeTools?: ScopeTools
+  readonly tabLeading?: ReactNode
   readonly tabTrailing?: (resource: Resource) => ReactNode
   readonly tabMenuItems?: (resource: Resource) => readonly DropdownMenuItemSpec[]
   readonly tabScope?: string
@@ -71,6 +73,23 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
   }, [host, registrations])
 
   const [viewsOpen, setViewsOpen] = useState(false)
+  const pluginActions = plugins
+    .filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly))
+    .map(plugin => ({
+      id: plugin.id,
+      label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
+      onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
+    }))
+  const workbenchActions = owners.flatMap(owner => owner.plugin.panels
+    .filter(def => def.kind === 'workbench' && (!owner.plugin.localOnly || trustedLocal))
+    .map(def => ({
+      id: def.id, label: def.menu.label,
+      open: () => {
+        if (!storageKey || !host.execute(owner, def.commandId, workbenchResource)) return false
+        context.onOpenView?.()
+        return true
+      }
+    })))
   const menu = (
     <Popover open={viewsOpen} onOpenChange={setViewsOpen} side="top" trigger={
       <Button variant="ghost" size="sm" aria-label={t('nav.workspaceViews')} title={t('nav.workspaceViews')}>
@@ -110,11 +129,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           </Button>
         } items={[
           { id: 'reset', label: t('layout.reset'), onSelect: host.reset, disabled: !layout.root || !storageKey },
-          ...plugins.filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly)).map((plugin, index) => ({
-            id: String(index),
-            label: t(disabled.includes(plugin) ? 'layout.enable' : 'layout.disable', { label: t(plugin.label) }),
-            onSelect: () => setDisabled(list => list.includes(plugin) ? list.filter(p => p !== plugin) : [...list, plugin])
-          }))
+          ...pluginActions
         ]} />
       </nav>
     </Popover>
@@ -125,21 +140,13 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       r.sessionId === item.sessionId && r.kind === item.definition.kind)
     return [item.id, { item, resource }] as const
   }))
-  // Unmounted sessions normally appear as lazy tabs. Keep dismissed ones in
-  // the menu instead, scoped to the current connection and browser tab.
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set())
-  const keyFor = (session: string) => JSON.stringify([connectionKey, session])
-  const dismiss = (session: string) =>
-    setDismissed(previous => new Set(previous).add(keyFor(session)))
   const panel = layout.root && (
     <LayoutSurface
       layout={context.hidden ? { ...layout, focused: null } : layout}
       onChange={host.change}
-      onClose={id => {
-        const session = views.get(id)?.resource?.sessionId
-        if (session) dismiss(session)
-        host.closeTab(id)
-      }}
+      onClose={host.closeTab}
+      tabLeading={context.tabLeading}
+      scopeTools={context.scopeTools}
       home={id => views.get(id)?.resource?.home === true}
       scope={id => views.get(id)?.resource?.tabScope}
       statusDot={id => views.get(id)?.resource?.statusDot}
@@ -152,12 +159,11 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           openTabIds.map((id) => views.get(id)?.resource?.sessionId).filter((s): s is string => Boolean(s))
         )
         return resources
-          .filter((r) => r.tabScope === activeScope && r.sessionId && !openSessionIds.has(r.sessionId))
+          .filter((r) => r.tabScope === activeScope && r.sessionId && !openSessionIds.has(r.sessionId) && !host.isDismissed(r.sessionId))
           .map((r) => ({
             id: r.sessionId!,
             home: r.home,
-            dismissed: !r.home && dismissed.has(keyFor(r.sessionId!)),
-            onClose: r.closable ? () => dismiss(r.sessionId!) : undefined,
+            onClose: r.closable ? () => host.dismissLazyTab(r.sessionId!) : undefined,
             title: r.title,
             fullTitle: r.scopeLabel ? r.scopeLabel + ' · ' + r.title : r.title,
             statusDot: r.statusDot,
@@ -209,7 +215,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     />
   )
   return {
-    menu, panel, hasSelection: Boolean(layout.focused),
+    menu, panel, pluginActions, workbenchActions, hasSelection: Boolean(layout.focused),
     selectScope: host.selectScope,
     focusedResource: views.get(layout.focused ?? '')?.resource,
     requestSettings: host.requestSettings,

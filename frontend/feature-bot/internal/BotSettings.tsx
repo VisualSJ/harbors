@@ -1,7 +1,7 @@
 import type { BotMemorySnapshot, BotRecord } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
-  Badge, Banner, Button, Field, Input, SegmentedControl, Textarea, useHarborLocale, useT
+  Badge, Banner, Button, Field, Input, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import {
@@ -21,7 +21,7 @@ interface Props {
 export function BotSettings({ bot, initialTab, status }: Props) {
   const t = useT()
   const { locale } = useHarborLocale()
-  const [tab, setTab] = useState(initialTab)
+  const tab = initialTab
   const [original, setOriginal] = useState(bot)
   const [name, setName] = useState(bot.name)
   const [purpose, setPurpose] = useState(bot.purpose)
@@ -133,12 +133,6 @@ export function BotSettings({ bot, initialTab, status }: Props) {
 
   return (
     <form className="hb-pref-form" onSubmit={event => { event.preventDefault(); void commitSave(false) }}>
-      <SegmentedControl<BotTab> fullWidth ariaLabel={t('bot.settings')} value={tab} onChange={setTab}
-        options={[
-          { value: 'profile', label: t('bot.profile') },
-          { value: 'soul', label: t('bot.persona') },
-          { value: 'memory', label: t('bot.memoryButton') }
-        ]} />
       {tab === 'profile' ? <>
         <Field label={t('botModal.nameLabel')} htmlFor="bot-profile-name" required>
           <Input id="bot-profile-name" value={name} required disabled={saving}

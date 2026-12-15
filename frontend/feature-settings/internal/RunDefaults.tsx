@@ -16,7 +16,7 @@ const label = {
 } as const
 const inherit = '@inherit'
 
-export function RunPage({ scope, target, status }: SettingsPageProps & { scope: DefaultScope }) {
+export function RunPage({ scope, target, status, drafts }: SettingsPageProps & { scope: DefaultScope; drafts?: Map<string,DefaultsRow> }) {
   const t = useT()
   const { data, error, reload } = useContext(DefaultsContext)!
   const bots = useBotsStore(s => s.bots)
@@ -24,7 +24,8 @@ export function RunPage({ scope, target, status }: SettingsPageProps & { scope: 
   const agents = useAgentsStore(s => s.catalog).filter(a => a.supportsStructured)
   const bot = bots.find(b => b.botId === target)
   const [preview, setPreview] = useState<string>()
-  const [draft, setDraft] = useState<DefaultsRow>()
+  const key = scope + ':' + target
+  const [draft, setDraft] = useState(() => drafts?.get(key))
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState(false)
@@ -54,9 +55,12 @@ export function RunPage({ scope, target, status }: SettingsPageProps & { scope: 
   function update(values: RunDefaults) {
     setFailure('')
     setSaved(false)
-    setDraft({ ...editing, values })
+    const next = { ...editing, values }
+    drafts?.set(key,next)
+    setDraft(next)
   }
   function cancel() {
+    drafts?.delete(key)
     setDraft(undefined)
     setFailure('')
     setSaved(false)

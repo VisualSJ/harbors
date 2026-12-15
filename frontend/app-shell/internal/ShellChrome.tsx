@@ -1,7 +1,6 @@
-import { lazy, Suspense, useState } from 'react'
+import type { ReactNode } from 'react'
 import type { WorkspaceInfo } from '@harbor/contracts'
 import {
-  Modal,
   Badge,
   Banner,
   Button,
@@ -25,14 +24,36 @@ export interface AppTopbarProps {
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
   readonly onToggleSidebar: () => void
-  readonly onOpenLan: () => void
   readonly onOpenConnection: () => void
+  readonly deviceMenu?: ReactNode
 }
 
-export function SidebarBrand({
+export function LeftSidebarToggle({
   collapsed, pendingTotal, onToggleSidebar
 }: Pick<AppTopbarProps, 'collapsed' | 'pendingTotal' | 'onToggleSidebar'>) {
   const { t } = useI18n()
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="hb-topbar__sidebar-btn"
+      aria-expanded={!collapsed}
+      aria-controls="hb-sidebar"
+      aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
+      title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
+      onClick={onToggleSidebar}
+    >
+      <SidebarIcon size={18} aria-hidden />
+      {collapsed && pendingTotal > 0 && (
+        <span title={t('history.pendingCount', { count: pendingTotal })}>
+          <Badge variant="warning">{pendingTotal}</Badge>
+        </span>
+      )}
+    </Button>
+  )
+}
+
+export function SidebarBrand({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
   return (
     <div className="hb-topbar__brand" data-sidebar-open={!collapsed}>
       <span className="hb-topbar__identity">
@@ -41,50 +62,21 @@ export function SidebarBrand({
         </span>
         <span className="hb-topbar__name">Harbors</span>
       </span>
-      <Button
-        size="sm"
-        variant="ghost"
-        className="hb-topbar__sidebar-btn"
-        aria-expanded={!collapsed}
-        aria-controls="hb-sidebar"
-        aria-label={t(collapsed ? 'layout.expand' : 'layout.collapse')}
-        title={t(collapsed ? 'layout.expand' : 'layout.collapse')}
-        onClick={onToggleSidebar}
-      >
-        <SidebarIcon size={18} aria-hidden />
-        {collapsed && pendingTotal > 0 && (
-          <span title={t('history.pendingCount', { count: pendingTotal })}>
-            <Badge variant="warning">{pendingTotal}</Badge>
-          </span>
-        )}
-      </Button>
+      {children}
     </div>
   )
 }
 
-const NodePanel = lazy(() => import('./Nodes.js'))
-
-function Nodes() {
-  const [open, setOpen] = useState(false)
-  return <>
-    <Button size="sm" variant="ghost" title="节点互联" onClick={() => setOpen(true)}>节点</Button>
-    {open && <Modal open size="lg" onClose={() => setOpen(false)} title="节点互联"
-      subtitle="前端只连接本机。任务和会话在所属节点运行。">
-      <Suspense fallback="正在加载…"><NodePanel /></Suspense>
-    </Modal>}
-  </>
-}
-
 export function ConnectionActions({
-  conn, remote, onOpenLan, onOpenConnection
-}: Pick<AppTopbarProps, 'conn' | 'remote' | 'onOpenLan' | 'onOpenConnection'>) {
+  conn, remote, deviceMenu, onOpenConnection, onOpenPhone
+}: Pick<AppTopbarProps, 'conn' | 'remote' | 'deviceMenu' | 'onOpenConnection'> & { onOpenPhone: () => void }) {
   const { t } = useI18n()
   const connMeta = connectionTone(conn.state, t)
   const isConnected = conn.state === 'connected'
   return (
     <div className="hb-topbar__right">
       {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
-        <><Nodes /><LanManager onOpen={onOpenLan} /></>
+        <LanManager onOpen={onOpenPhone} />
       )}
       {remote ? (
         <span
@@ -98,7 +90,7 @@ export function ConnectionActions({
           </StatusIcon>
           <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
         </span>
-      ) : (
+      ) : isConnected && deviceMenu ? deviceMenu : (
         <Button
           size="sm"
           variant={isConnected ? 'ghost' : 'secondary'}
@@ -222,6 +214,8 @@ export function ShellBanners({
 }
 
 export interface WorkspaceEmptyStateProps {
+  readonly sidebarToggle?: ReactNode
+  readonly hasSessions?: boolean
   readonly hasWorkspaces: boolean
   readonly activeWorkspace?: WorkspaceInfo
   readonly connected: boolean
@@ -235,6 +229,8 @@ export interface WorkspaceEmptyStateProps {
 }
 
 export function WorkspaceEmptyState({
+  sidebarToggle,
+  hasSessions,
   hasWorkspaces,
   activeWorkspace,
   connected,
@@ -279,12 +275,13 @@ export function WorkspaceEmptyState({
     <Panel
       title={activeWorkspace?.name ?? t('sidebar.sessions')}
       subtitle={activeWorkspace?.path}
+      actions={sidebarToggle}
     >
       <div className="hb-welcome">
         <EmptyState
           icon={<HarborMark size={48} />}
-          title={t('projectEmpty.noSessionTitle')}
-          description={t('projectEmpty.noSessionDesc', {
+          title={t(hasSessions ? 'session.tabsClosed' : 'projectEmpty.noSessionTitle')}
+          description={hasSessions ? t('session.reopenHint') : t('projectEmpty.noSessionDesc', {
             name: activeWorkspace?.name ?? ''
           })}
           actions={

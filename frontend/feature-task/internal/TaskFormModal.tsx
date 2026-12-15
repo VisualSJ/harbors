@@ -5,11 +5,12 @@ import { formatLocalDatetime } from './task-view.js'
 export type TaskDraft = Partial<TaskRecord> & { tagInput?: string }
 
 export interface TaskFormModalProps {
+  hostField?: import('react').ReactNode
   open: boolean
   draft?: TaskDraft
   rows: readonly TaskRecord[]
-  bots: readonly BotRecord[]
-  projects: readonly WorkspaceInfo[]
+  bots: readonly Pick<BotRecord, 'botId' | 'name'>[]
+  projects: readonly Pick<WorkspaceInfo, 'workspaceId' | 'name'>[]
   busy: boolean
   error?: string
   onChange: (next: TaskDraft) => void
@@ -19,6 +20,7 @@ export interface TaskFormModalProps {
 
 export function TaskFormModal({
   open,
+  hostField,
   draft,
   rows,
   bots,
@@ -124,9 +126,7 @@ export function TaskFormModal({
                 <ChevronDownIcon size={14} />
                 {l('前置任务', 'Dependencies')} · {draft.depends?.length ?? 0}
               </summary>
-              {!rows.some((t) => t.id !== draft.id) && (
-                <small>{l('暂无其他任务', 'No other tasks')}</small>
-              )}
+              {!rows.some((t) => t.id !== draft.id) && <small>{l('暂无其他任务', 'No other tasks')}</small>}
               {rows
                 .filter((t) => t.id !== draft.id)
                 .map((t) => (
@@ -152,6 +152,7 @@ export function TaskFormModal({
             </details>
           </div>
           <div className="task-fields">
+            {hostField}
             <label>
               {l('负责人', 'Owner')}
               <Select
@@ -224,13 +225,7 @@ export interface TaskScheduleModalProps {
   onSubmit: (at: number) => void
 }
 
-export function TaskScheduleModal({
-  open,
-  busy,
-  error,
-  onClose,
-  onSubmit
-}: TaskScheduleModalProps) {
+export function TaskScheduleModal({ open, busy, error, onClose, onSubmit }: TaskScheduleModalProps) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 

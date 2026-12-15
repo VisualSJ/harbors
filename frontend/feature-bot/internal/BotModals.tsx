@@ -1,18 +1,19 @@
-import type { AgentCatalogEntry, AgentKind, BotRecord, SessionRecord } from '@harbor/contracts'
+import type {
+  AgentModelOptions,
+  AgentCatalogEntry,
+  AgentKind,
+  BotRecord,
+  SessionRecord
+} from '@harbor/contracts'
 import { useEffect, useState, type FormEvent } from 'react'
-import {
-  Banner,
-  Button,
-  Field,
-  Input,
-  Modal,
-  Textarea,
-  useI18n
-} from '../../design-system/index.js'
+import { Banner, Button, Field, Input, Modal, Select, Textarea, useI18n } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { AgentPicker, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
 export interface CreateBotModalProps {
+  models?: readonly AgentModelOptions[]
+  host?: string
+  hostField?: import('react').ReactNode
   readonly preferred?: string
   readonly open: boolean
   readonly structuredCatalog: readonly AgentCatalogEntry[]
@@ -21,12 +22,17 @@ export interface CreateBotModalProps {
 }
 
 export function CreateBotModal({
+  models,
+  host,
+  hostField,
   open,
-  structuredCatalog, preferred,
+  structuredCatalog,
+  preferred,
   onClose,
   onCreated
 }: CreateBotModalProps) {
   const { t } = useI18n()
+  const [model, setModel] = useState('')
   const [botNameInput, setBotNameInput] = useState('')
   const [botPurposeInput, setBotPurposeInput] = useState('')
   const [pickedBotAgent, setPickedBotAgent] = useState<AgentKind>()
@@ -38,25 +44,27 @@ export function CreateBotModal({
 
   useEffect(() => {
     if (open) {
+      setModel('')
       setPickedBotAgent(undefined)
     }
-  }, [open])
+  }, [open, host])
 
   const selectedBotAgentEntry = pickDefaultCatalogEntry(structuredCatalog, pickedBotAgent ?? preferred)
   const botAgentKindInput = selectedBotAgentEntry?.kind
+  const options = models?.find((m) => m.kind === botAgentKindInput)
   const canCreateBot =
-    botNameInput.trim().length > 0 &&
-    Boolean(selectedBotAgentEntry?.installed) &&
-    !creatingBot
+    botNameInput.trim().length > 0 && Boolean(selectedBotAgentEntry?.installed) && !creatingBot
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     if (!canCreateBot || !botAgentKindInput) return
     clearBotError()
     const created = await createBot({
+      host,
       name: botNameInput.trim(),
       purpose: botPurposeInput.trim() || undefined,
-      agentKind: botAgentKindInput
+      agentKind: botAgentKindInput,
+      model: model.trim() || undefined
     })
     if (created) {
       setBotNameInput('')
@@ -83,6 +91,7 @@ export function CreateBotModal({
         </>
       }
     >
+      {hostField}
       <p className="hb-modal-mode-hint">{t('botModal.hint')}</p>
 
       <Field label={t('botModal.nameLabel')} htmlFor="hb-bot-name" required>
@@ -95,11 +104,7 @@ export function CreateBotModal({
         />
       </Field>
 
-      <Field
-        label={t('botModal.purposeLabel')}
-        htmlFor="hb-bot-purpose"
-        hint={t('botModal.purposeHint')}
-      >
+      <Field label={t('botModal.purposeLabel')} htmlFor="hb-bot-purpose" hint={t('botModal.purposeHint')}>
         <Textarea
           id="hb-bot-purpose"
           autoResize
@@ -115,9 +120,35 @@ export function CreateBotModal({
           catalog={structuredCatalog}
           selected={selectedBotAgentEntry}
           label={t('botModal.agentLabel')}
-          onSelect={(entry) => setPickedBotAgent(entry.kind)}
+          onSelect={(entry) => {
+            setPickedBotAgent(entry.kind)
+            setModel('')
+          }}
         />
       </Field>
+
+      {options && (
+        <Field label="模型">
+          {options.input === 'catalog' ? (
+            <Select
+              ariaLabel="模型"
+              value={model || '__default'}
+              onValueChange={(v) => setModel(v === '__default' ? '' : v)}
+              options={[
+                { value: '__default', label: '主机默认模型' },
+                ...options.models.map((m) => ({ value: m.name, label: m.name }))
+              ]}
+            />
+          ) : (
+            <Input
+              aria-label="模型"
+              value={model}
+              placeholder="主机默认模型"
+              onChange={(e) => setModel(e.target.value)}
+            />
+          )}
+        </Field>
+      )}
 
       {selectedBotAgentEntry && !selectedBotAgentEntry.installed ? (
         <Banner
@@ -155,8 +186,7 @@ export function RemoveBotModal({
   onInspectSession
 }: RemoveBotModalProps) {
   const { t } = useI18n()
-  const botNeedsStop =
-    botMain?.capabilities?.includes('stop') && !botMain.capabilities.includes('hibernate')
+  const botNeedsStop = botMain?.capabilities?.includes('stop') && !botMain.capabilities.includes('hibernate')
 
   return (
     <Modal
@@ -207,12 +237,7 @@ export interface NewBotConversationModalProps {
   readonly onCreated: (botId: string, sessionId: string) => void
 }
 
-export function NewBotConversationModal({
-  bot,
-  error,
-  onClose,
-  onCreated
-}: NewBotConversationModalProps) {
+export function NewBotConversationModal({ bot, error, onClose, onCreated }: NewBotConversationModalProps) {
   const { t } = useI18n()
   const [conversationTitle, setConversationTitle] = useState('')
   const [addingConversation, setAddingConversation] = useState(false)
@@ -222,9 +247,7 @@ export function NewBotConversationModal({
     if (addingConversation) return
     setAddingConversation(true)
     try {
-      const created = await useBotsStore
-        .getState()
-        .createConversation(bot.botId, conversationTitle.trim())
+      const created = await useBotsStore.getState().createConversation(bot.botId, conversationTitle.trim())
       if (!created) return
       onCreated(bot.botId, created.sessionId)
     } finally {

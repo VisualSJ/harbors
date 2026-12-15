@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, CloseIcon, DropdownMenu, HomeIcon, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
+  Button, ChevronDownIcon, CloseIcon, DropdownMenu, HomeIcon, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -13,9 +13,13 @@ export interface ExtraScopeTab {
   readonly fullTitle?: string
   readonly statusDot?: ResourceStatusDot
   readonly home?: boolean
-  readonly dismissed?: boolean
   readonly onClose?: () => void
   readonly onSelect: () => void
+}
+
+export interface ScopeTools {
+  readonly trigger: ReactNode
+  readonly render: (actions: ReactNode) => ReactNode
 }
 
 interface LayoutSurfaceProps {
@@ -28,6 +32,8 @@ interface LayoutSurfaceProps {
   readonly home?: (id: string) => boolean
   readonly closable?: (id: string) => boolean
   readonly extraTabs?: (activeId: string, openTabIds: readonly string[]) => readonly ExtraScopeTab[]
+  readonly scopeTools?: ScopeTools
+  readonly tabLeading?: ReactNode
   readonly tabTrailing?: (id: string) => ReactNode
   readonly menuItems?: (id: string) => readonly DropdownMenuItemSpec[]
   readonly actions?: (id: string) => ReactNode
@@ -46,6 +52,8 @@ export function LayoutSurface({
   closable,
   home,
   extraTabs,
+  scopeTools,
+  tabLeading,
   tabTrailing,
   menuItems,
   actions,
@@ -78,7 +86,7 @@ export function LayoutSurface({
       onSelect: () => focus(id),
       onClose: !closable || closable(id) ? () => onClose(id) : undefined
     }))
-    tabs.push(...extra.filter(tab => !tab.dismissed))
+    tabs.push(...extra)
     tabs.sort((a, b) => Number(!!b.home) - Number(!!a.home))
     const movable = opened.filter(id => !home?.(id))
     const index = movable.indexOf(active)
@@ -100,15 +108,28 @@ export function LayoutSurface({
     if (!home?.(active) && (!closable || closable(active))) {
       layoutItems.push({ id: 'close', label: t('layout.closeTab'), onSelect: () => onClose(active) })
     }
-    for (const tab of extra) {
-      if (tab.dismissed) layoutItems.push({
-        id: 'reopen-' + tab.id, label: t('layout.reopenTab', { label: tab.title }), onSelect: tab.onSelect
-      })
-    }
     const allMenuItems = [...customItems, ...layoutItems]
+    const tools = current ? scopeTools : undefined
+    const controls = (
+      <>
+        {actions?.(active)}
+        <div className="hb-dock-bar__slot" ref={setSlot} />
+        {allMenuItems.length > 0 && (
+          <DropdownMenu
+            trigger={
+              <Button size="sm" variant="ghost" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
+                {tools ? <>{t('layout.tabActions')}<ChevronDownIcon size={13} aria-hidden /></> : <MoreIcon size={15} aria-hidden />}
+              </Button>
+            }
+            items={allMenuItems}
+          />
+        )}
+      </>
+    )
 
-    return (
+    const bar = (
       <div key={group.id} className="hb-dock-bar" data-focused="true">
+        {tabLeading && <div className="hb-dock-bar__leading">{tabLeading}</div>}
         <div role="tablist" className="hb-dock-tabs" aria-label={title(active)}>
           {tabs.map((tab, i) => {
             const { id, title: name, statusDot: dot } = tab
@@ -167,27 +188,19 @@ export function LayoutSurface({
           ) : null}
         </div>
         <div className="hb-dock-bar__right">
-          {actions?.(active)}
-          <div className="hb-dock-bar__slot" ref={setSlot} />
-          {allMenuItems.length > 0 && (
-            <DropdownMenu
-              trigger={
-                <Button size="sm" variant="ghost" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
-                  <MoreIcon size={15} aria-hidden />
-                </Button>
-              }
-              items={allMenuItems}
-            />
-          )}
+          {tools ? tools.trigger : controls}
         </div>
       </div>
     )
+    return { bar, sidebar: tools?.render(controls) }
   }
 
+  const top = layout.focused ? header(layout.root) : null
   // Retain mounted panels and their drafts even when another scope or an empty project is selected.
   return (
+    <>
     <div className="hb-dock" ref={surface} hidden={!layout.focused}>
-      {layout.focused && header(layout.root)}
+      {top?.bar}
       {layout.root.tabs.map(id => {
         const visible = layout.focused === id
         return (
@@ -202,5 +215,7 @@ export function LayoutSurface({
         )
       })}
     </div>
+    {top?.sidebar}
+    </>
   )
 }

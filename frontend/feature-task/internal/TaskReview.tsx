@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
-import { type TaskDelivery, type TaskRecord } from '@harbor/contracts'
+import { type TaskDelivery } from '@harbor/contracts'
 import { Button, Modal, useI18n } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
-import { tasks as taskApi } from '../../state-tasks/index.js'
+import { tasks as taskApi, type HostedTask } from '../../state-tasks/index.js'
 
 import { TaskAssets, TaskPatch } from './TaskAssets.js'
 import { taskMarkdown } from './task-view.js'
 
 export interface TaskReviewProps {
-  task: TaskRecord
+  task: HostedTask
   busy: boolean
   active: boolean
   approve: (merge: boolean, commit?: string) => void
@@ -26,11 +26,7 @@ export default function TaskReview(props: TaskReviewProps) {
     <>
       {versions.some((h) => h.deliveryVersion !== task.deliveryVersion) && (
         <div className="task-review-tabs">
-          <Button
-            size="sm"
-            variant={!prior ? 'secondary' : 'ghost'}
-            onClick={() => setPrior(undefined)}
-          >
+          <Button size="sm" variant={!prior ? 'secondary' : 'ghost'} onClick={() => setPrior(undefined)}>
             {locale === 'zh' ? '当前' : 'Current'}
           </Button>
           {versions.map(
@@ -65,7 +61,8 @@ function Review({
   initialDelivery
 }: TaskReviewProps & { prior?: number }) {
   const version = prior ?? task.deliveryVersion
-  const source = { id: task.id, version }
+  const { host } = task
+  const source = { id: task.id, version, host }
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(initialDelivery)
@@ -86,6 +83,7 @@ function Review({
     async function load() {
       const reply = await taskApi.material({
         id: task.id,
+        host,
         version
       })
       if (!live) return
@@ -119,12 +117,7 @@ function Review({
       {canReview && (
         <div className="task-review-actions">
           {reject && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => setRejectOpen((v) => !v)}
-            >
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => setRejectOpen((v) => !v)}>
               {l('打回修改', 'Request changes')}
             </Button>
           )}
@@ -137,7 +130,12 @@ function Review({
       )}
       {canReview && reject && rejectOpen && (
         <div className="task-reject-box">
-          <small>{l('若已关联负责人会话，打回后将自动请求修改。', 'A linked owner will be asked to revise automatically.')}</small>
+          <small>
+            {l(
+              '若已关联负责人会话，打回后将自动请求修改。',
+              'A linked owner will be asked to revise automatically.'
+            )}
+          </small>
           <textarea
             rows={2}
             aria-label={l('打回原因', 'Feedback for changes')}
@@ -200,9 +198,7 @@ function Review({
 
   const { historical, commit, change, summary, artifacts, reviewGuide, limitations } = delivery
   const merge = !!commit && !historical
-  const criteria = (delivery.criteria ?? task.acceptance)
-    .split(/\r?\n/)
-    .filter((line) => line.trim())
+  const criteria = (delivery.criteria ?? task.acceptance).split(/\r?\n/).filter((line) => line.trim())
   return (
     <section className="task-review">
       <h3>

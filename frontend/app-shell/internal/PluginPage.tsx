@@ -6,15 +6,17 @@ import { PluginBoundary } from '../../design-system/index.js'
 
 interface PageProps {
   active: boolean
-  request?: { id: number }
+  request?: { id: number; host?:string }
+  hosts?: readonly import('../../plugin-api/index.js').TaskHost[]
+  defaultHost?: string
   sessions: readonly SessionRecord[]
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
   openSession: (bot: string, id: string) => void
 }
 
-interface Page {
-  Entry: ComponentType<{ active: boolean; onSelect: () => void }>
+export interface Page {
+  Entry: ComponentType<{ active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
   Accessory?: ComponentType<{ session: string; bot: string; show: (id: number) => void }>
 }

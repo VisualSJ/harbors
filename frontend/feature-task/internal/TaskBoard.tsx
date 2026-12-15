@@ -12,11 +12,19 @@ import {
 } from '../../design-system/index.js'
 import { formatTaskDate, lanes, statusLabel } from './task-view.js'
 
-export function TaskStatusBadge({ task }: { task: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'checkpoint' | 'stage' | 'sending' | 'uncertain' | 'continuation'> }) {
+export function TaskStatusBadge({
+  task
+}: {
+  task: Pick<
+    TaskRecord,
+    'status' | 'phase' | 'attention' | 'checkpoint' | 'stage' | 'sending' | 'uncertain' | 'continuation'
+  >
+}) {
   const { locale } = useI18n()
-  const label = task.checkpoint && task.attention === 'decision'
-    ? task.stage + (locale === 'zh' ? ' · 待审核' : ' · Review')
-    : statusLabel(task, locale)
+  const label =
+    task.checkpoint && task.attention === 'decision'
+      ? task.stage + (locale === 'zh' ? ' · 待审核' : ' · Review')
+      : statusLabel(task, locale)
   if (task.status === 'needs_me') {
     return (
       <span
@@ -46,15 +54,19 @@ export function TaskStatusBadge({ task }: { task: Pick<TaskRecord, 'status' | 'p
   )
 }
 
+type BoardTask = import('../../state-tasks/index.js').HostedTask
+
 export interface TaskBoardProps {
-  visible: TaskRecord[]
+  visible: BoardTask[]
   board: boolean
   filter: string
   progress: Map<number, { done: number; total: number }>
-  bots: readonly BotRecord[]
-  projects: readonly WorkspaceInfo[]
+  progressByHost?: Map<string, TaskBoardProps['progress']>
+  bots: readonly Pick<BotRecord, 'botId' | 'name'>[]
+  projects: readonly Pick<WorkspaceInfo, 'workspaceId' | 'name'>[]
   boardRoot?: RefObject<HTMLDivElement | null>
-  onSelect: (id: number) => void
+  hostName?: (id: string) => string
+  onSelect: (id: number, host: string) => void
 }
 
 export function TaskBoard({
@@ -62,15 +74,19 @@ export function TaskBoard({
   board,
   filter,
   progress,
+  progressByHost,
   bots,
   projects,
   boardRoot,
+  hostName,
   onSelect
 }: TaskBoardProps) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const person = (t: TaskRecord) =>
-    bots.find((b) => b.botId === t.bot)?.name || t.bot || (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
+  const person = (t: BoardTask) =>
+    bots.find((b) => b.botId === t.bot)?.name ||
+    t.bot ||
+    (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
   const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
     ? [
@@ -88,7 +104,7 @@ export function TaskBoard({
         ]
       ]
 
-  function cardHint(t: TaskRecord): { text: string; tone?: 'attention' | 'error' } | undefined {
+  function cardHint(t: BoardTask): { text: string; tone?: 'attention' | 'error' } | undefined {
     if (t.status === 'needs_me' && t.attention === 'decision' && t.pending) {
       return { text: t.pending, tone: 'attention' }
     }
@@ -100,7 +116,11 @@ export function TaskBoard({
       const summary = t.attentionSummary ?? t.delivery?.summary
       if (summary) return { text: summary }
     }
-    if (t.status === 'in_progress' && (t.phase === 'discussing' || t.phase === 'processing') && t.discussion) {
+    if (
+      t.status === 'in_progress' &&
+      (t.phase === 'discussing' || t.phase === 'processing') &&
+      t.discussion
+    ) {
       return { text: t.discussion }
     }
     if (t.stage) return { text: t.stage }
@@ -122,16 +142,16 @@ export function TaskBoard({
             </h3>
             {!items.length && <div className="task-blank">{l('暂无任务', 'No tasks')}</div>}
             {items.map((t) => {
-              const count = progress.get(t.id)
+              const count = t.host ? progressByHost?.get(t.host)?.get(t.id) : progress.get(t.id)
               const hint = cardHint(t)
               return (
                 <button
                   type="button"
                   className="task-card"
-                  data-task-id={t.id}
+                  data-task-id={(t.host ?? '') + ':' + t.id}
                   data-attention={t.status === 'needs_me' ? t.attention : undefined}
-                  key={t.id}
-                  onClick={() => onSelect(t.id)}
+                  key={(t.host ?? '') + ':' + t.id}
+                  onClick={() => onSelect(t.id, t.host ?? '')}
                 >
                   <span className="task-number">#{t.id}</span>
                   <span className="task-copy">
@@ -139,6 +159,7 @@ export function TaskBoard({
                     <small className="task-meta">
                       <span>
                         {[
+                          hostName?.(t.host ?? ''),
                           'P' + t.priority,
                           projects.find((p) => p.workspaceId === t.project)?.name,
                           ...t.tags,

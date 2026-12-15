@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type {
-  BotRecord,
-  SessionRecord,
-  TaskCommand,
-  WorkspaceInfo
-} from '@harbor/contracts'
-import { useReleaseState } from '../../plugin-api/index.js'
+import type { BotRecord, SessionRecord, TaskCommand, WorkspaceInfo } from '@harbor/contracts'
+import { resourceHost } from '@harbor/contracts'
+import { type TaskHost, useReleaseState } from '../../plugin-api/index.js'
 import {
   Button,
   ChevronRightIcon,
@@ -37,24 +33,47 @@ import {
 } from './task-view.js'
 
 export interface Props {
-  recurring?: boolean
   active: boolean
-  request?: { id: number }
+  request?: { id: number; host?: string }
+  hosts?: readonly TaskHost[]
+  defaultHost?: string
   sessions: readonly SessionRecord[]
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
   openSession: (bot: string, id: string) => void
 }
 
-export function TaskCenter({ recurring = false, active, bots, projects, openSession, request, sessions }: Props) {
+export function TaskCenter({
+  active,
+  bots,
+  projects,
+  openSession,
+  request,
+  sessions,
+  hosts = [],
+  defaultHost = ''
+}: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
   const body = useRef<HTMLDivElement>(null)
   const backBar = useRef<HTMLSpanElement>(null)
   const boardRoot = useRef<HTMLDivElement>(null)
-  const origin = useRef<number | null>(null)
-
+  const origin = useRef<string | null>(null)
+  const [selectedHost, selectHost] = useReleaseState('taskHost', '')
+  const [hostFilter, filterHost] = useReleaseState('hostFilter', 'all')
+  const [draftHost, setDraftHost] = useReleaseState('draftHost', '')
+  const hostName = (id: string) =>
+    id ? (hosts.find((h) => h.id === id)?.name ?? '离线') : l('本机', 'This computer')
+  const scopedHost = hostFilter !== 'all' && hostFilter !== 'local'
+  const scopedPeer = hosts.find((h) => h.id === hostFilter)
+  const unavailable = scopedHost && !scopedPeer
+  const hostOptions = [
+    { value: 'local', label: hostName('') },
+    ...hosts.map((h) => ({ value: h.id, label: h.name })),
+    ...(unavailable ? [{ value: hostFilter, label: '主机不可用' }] : [])
+  ]
+  const creatorOptions = hostOptions.filter((o) => o.value === 'local' || hosts.some((h) => h.id === o.value))
   const [selected, select] = useReleaseState<number | undefined>('selected', undefined)
   const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
   const [query, search] = useReleaseState('query', '')
@@ -69,13 +88,24 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const { rows: allRows, loaded, loadError, refresh } = useTaskList(active, selected)
-  const rows = allRows.filter(t => Boolean(recurringRuleId(t)) === recurring)
+  const { rows: allRows, loaded, loadError, refresh } = useTaskList(active, selected, selectedHost, hosts)
+  const [showRecurring, setRecurring] = useReleaseState('recurring', false)
+  const selectedTask = allRows.find((t) => (t.host ?? '') === selectedHost && t.id === selected)
+  const recurring = selectedTask ? !!recurringRuleId(selectedTask) : showRecurring
+  const all = recurring ? allRows.filter((t) => !!recurringRuleId(t)) : allRows
+  const rows = all.filter((t) => (t.host ?? '') === selectedHost)
+  const filteredRows = all.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
+  const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
+  const newHost = hosts.some((h) => h.id === initialHost) ? initialHost : ''
+  const owner = project ? resourceHost(project) : bot ? resourceHost(bot) : newHost
+  const creationHint = unavailable || (owner && !hosts.some((h) => h.id === owner)) ? '设备未连接' : ''
 
   useEffect(() => {
     if (!request || request === lastRequest) return
     rememberRequest(request)
-    view(request.id)
+    setRecurring(false)
+    filterHost('all')
+    view(request.id, request.host ?? '')
   }, [request])
 
   const task = rows.find((t) => t.id === selected && t.history.length > 0)
@@ -86,14 +116,14 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
       body.current?.scrollTo(0, 0)
       backBar.current?.querySelector('button')?.focus({ preventScroll: true })
     } else if (origin.current !== null) {
-      boardRoot.current
-        ?.querySelector<HTMLButtonElement>(`[data-task-id="${origin.current}"]`)
-        ?.focus()
+      boardRoot.current?.querySelector<HTMLButtonElement>(`[data-task-id="${origin.current}"]`)?.focus()
       origin.current = null
     }
   }, [active, selected, task?.id])
 
-  function view(id?: number) {
+  function view(id?: number, host = selectedHost) {
+    selectHost(id === undefined ? '' : host)
+    setDraftHost(id === undefined ? '' : host)
     setScheduling(false)
     select(id)
     edit(undefined)
@@ -103,17 +133,25 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
 
   async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}) {
     if (busy) return
+    const host = draft ? draftHost : selectedHost
+    const peer = hosts.find((h) => h.id === host)
+    if (host && !peer) {
+      setError('设备未连接')
+      return
+    }
     setBusy(true)
     setError('')
-    const res = await taskApi.change({
-      action,
-      id: task?.id,
-      version: task?.version,
-      ...extra
-    })
+    const res = await taskApi.change(
+      {
+        action,
+        ...(action === 'create' ? {} : { id: task?.id, version: task?.version }),
+        ...extra
+      },
+      host
+    )
     if (res.ok) {
-      await refresh()
-      if (action !== 'answer') view(action === 'delete' ? undefined : res.value.id)
+      await refresh(host)
+      if (action !== 'answer') view(action === 'delete' ? undefined : res.value?.id, host)
     } else {
       setError(res.error.message)
       if (action === 'answer') await refresh()
@@ -121,25 +159,45 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
     setBusy(false)
   }
 
-  const { views, visible, progress } = taskView(rows, query, project, bot, filter)
+  const hostSelector = (hosts.length > 0 || hostFilter !== 'all') && (
+    <div className="task-host-filter">
+      <Select
+        ariaLabel="筛选主机"
+        value={hostFilter}
+        options={[{ value: 'all', label: l('全部主机', 'All hosts') }, ...hostOptions]}
+        onValueChange={(v) => {
+          filterHost(v)
+          setBot('')
+          setProject('')
+        }}
+      />
+    </div>
+  )
+  const { views, visible, progress, progressByHost } = taskView(filteredRows, query, project, bot, filter)
+  const detailProgress = progressByHost.get(selectedHost) ?? new Map()
 
   const shortcuts = [
     ['', l('全部任务', 'All tasks'), views.all.length],
-    ['todo', l('待处理', 'To do'), views.todo.length],
-    ['in_progress', l('进行中', 'In progress'), views.inProgress.length],
     ['needs_me', l('待我关注', 'Needs me'), views.needsMe.length],
-    ['closed', l('已结束', 'Closed'), views.closed.length]
+    ['recurring', l('循环任务', 'Recurring tasks'), undefined]
   ] as const
 
   function resetFilters() {
+    filterHost('all')
     search('')
     setBot('')
     setProject('')
     setFilter('')
   }
 
-  const botOptions = bots.map((b) => ({ value: b.botId, label: b.name }))
-  const projectOptions = projects.map((p) => ({ value: p.workspaceId, label: p.name }))
+  const botOptions = bots.map((b) => ({
+    value: b.botId,
+    label: b.name + (hosts.length ? ' · ' + hostName(resourceHost(b.botId)) : '')
+  }))
+  const projectOptions = projects.map((w) => ({
+    value: w.workspaceId,
+    label: w.name + (hosts.length ? ' · ' + hostName(resourceHost(w.workspaceId)) : '')
+  }))
   const shortcutIndex = shortcuts.findIndex(([key]) => key === filter)
   const filtered = Boolean(project || bot || shortcutIndex < 0)
   const title = recurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')
@@ -147,7 +205,8 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
   const children = task ? rows.filter((t) => t.parent === task.id) : []
   const canEdit = task ? canEditTask(task) : false
   const canSchedule =
-    !recurring && !!task &&
+    !recurring &&
+    !!task &&
     canEdit &&
     !(task.status === 'in_progress' && task.phase === 'tracking') &&
     !!task.bot &&
@@ -170,11 +229,12 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
         )
       }
     }
-    if (!recurring) menu.push({
-      id: 'copy',
-      label: l('复制为新任务', 'Duplicate'),
-      onSelect: () => edit({ ...task, id: undefined, version: undefined, parent: null })
-    })
+    if (!recurring)
+      menu.push({
+        id: 'copy',
+        label: l('复制为新任务', 'Duplicate'),
+        onSelect: () => edit({ ...task, id: undefined, version: undefined, parent: null })
+      })
     if (task.schedule) {
       menu.push({
         id: 'unschedule',
@@ -232,7 +292,8 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
             >
               <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
             </Button>
-            <span className="task-path">{title} /</span>#{task.id}
+            <span className="task-path">{title} /</span>#{task.id}{' '}
+            {hosts.length > 0 && ' · ' + hostName(selectedHost)}
             <DropdownMenu
               items={menu}
               trigger={
@@ -247,24 +308,25 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
               }
             />
           </span>
-        ) : recurring ? (
-          <span className="task-title">{title}</span>
         ) : (
-          <div
-            className="task-shortcuts"
-            role="group"
-            aria-label={l('快速筛选', 'Quick filters')}
-          >
+          <div className="task-shortcuts" role="group" aria-label={l('快速筛选', 'Quick filters')}>
             {shortcuts.map(([key, label, count]) => (
               <button
                 key={key}
                 type="button"
-                aria-pressed={filter === key}
+                aria-pressed={
+                  recurring
+                    ? key === 'recurring'
+                    : key === (filter === 'needs_me' || filter.startsWith('attention:') ? 'needs_me' : '')
+                }
                 data-filter={key || 'all'}
-                data-urgent={key === 'needs_me' && count > 0 ? 'true' : undefined}
-                onClick={() => setFilter(key)}
+                data-urgent={!recurring && key === 'needs_me' && (count ?? 0) > 0 ? 'true' : undefined}
+                onClick={() => {
+                  setRecurring(key === 'recurring')
+                  if (key !== 'recurring') setFilter(key)
+                }}
               >
-                {label} <span>{count}</span>
+                {label} {!recurring && count !== undefined && <span>{count}</span>}
               </button>
             ))}
           </div>
@@ -273,11 +335,14 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
 
       <div className="task-page-body" ref={body}>
         {loadError && <div role="alert">{loadError}</div>}
+        {recurring && !task && hostSelector}
+        {recurring && !task && creationHint && <p role="status">{creationHint}</p>}
         {task ? (
           <TaskDetail
+            key={selectedHost + ':' + task.id}
             task={task}
             rows={rows}
-            progress={progress}
+            progress={detailProgress}
             bots={bots}
             projects={projects}
             sessions={sessions}
@@ -299,8 +364,19 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
             onCommand={(action, extra) => void send(action, extra)}
           />
         ) : recurring ? (
-          <RecurringOverview rows={rows} bots={bots} projects={projects} loaded={loaded}
-            active={active} refresh={refresh} view={view} />
+          !creationHint && (
+            <RecurringOverview
+              rows={filteredRows}
+              hosts={hosts}
+              initialHost={newHost}
+              bots={bots}
+              projects={projects}
+              loaded={loaded}
+              active={active}
+              refresh={refresh}
+              view={view}
+            />
+          )
         ) : (
           <>
             <div className="task-tools">
@@ -314,6 +390,7 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
                   onChange={(e) => search(e.target.value)}
                 />
               </div>
+              {hostSelector}
               <div className="task-actions">
                 <Button
                   variant="ghost"
@@ -332,19 +409,20 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
                   title={board ? l('列表', 'List') : l('看板', 'Board')}
                   onClick={() => setBoard(!board)}
                 >
-                  {board ? (
-                    <TaskListIcon size={18} aria-hidden />
-                  ) : (
-                    <SplitRightIcon size={17} aria-hidden />
-                  )}
+                  {board ? <TaskListIcon size={18} aria-hidden /> : <SplitRightIcon size={17} aria-hidden />}
                 </Button>
                 <Button
                   variant="primary"
                   aria-label={l('新建任务', 'New task')}
-                  title={l('新建任务', 'New task')}
+                  disabled={!!creationHint}
+                  title={creationHint || l('新建任务', 'New task')}
                   onClick={() => {
                     setError('')
-                    edit({ project, bot })
+                    setDraftHost(owner)
+                    edit({
+                      project: resourceHost(project) === owner ? project : '',
+                      bot: resourceHost(bot) === owner ? bot : ''
+                    })
                   }}
                 >
                   <PlusIcon size={17} aria-hidden />
@@ -357,10 +435,7 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
                 <Select
                   ariaLabel={l('项目', 'Project')}
                   value={project || '-'}
-                  options={[
-                    { value: '-', label: l('所有项目', 'All projects') },
-                    ...projectOptions
-                  ]}
+                  options={[{ value: '-', label: l('所有项目', 'All projects') }, ...projectOptions]}
                   onValueChange={(v) => setProject(v === '-' ? '' : v)}
                 />
                 <Select
@@ -406,18 +481,19 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
               <div className="task-empty">
                 <LayersIcon size={30} aria-hidden />
                 <strong>
-                  {rows.length
+                  {filteredRows.length
                     ? l('没有符合条件的任务', 'No matching tasks')
                     : l('还没有任务', 'No tasks yet')}
                 </strong>
-                {rows.length ? (
+                {filteredRows.length ? (
                   <Button onClick={resetFilters}>{l('清除筛选', 'Clear filters')}</Button>
                 ) : (
                   <span>
-                    {l(
-                      '点击右上角的「＋」，写下目标并分配给 Bot。',
-                      'Use + to set a goal and assign a bot.'
-                    )}
+                    {creationHint ||
+                      l(
+                        '点击右上角的「＋」，写下目标并分配给 Bot。',
+                        'Use + to set a goal and assign a bot.'
+                      )}
                   </span>
                 )}
               </div>
@@ -427,12 +503,14 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
                 board={board}
                 filter={filter}
                 progress={progress}
+                progressByHost={progressByHost}
                 bots={bots}
                 projects={projects}
+                hostName={hosts.length ? hostName : undefined}
                 boardRoot={boardRoot}
-                onSelect={(id) => {
-                  origin.current = id
-                  view(id)
+                onSelect={(id, host) => {
+                  origin.current = host + ':' + id
+                  view(id, host)
                 }}
               />
             )}
@@ -443,9 +521,27 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
       <TaskFormModal
         open={active && !!draft}
         draft={draft}
-        rows={rows}
-        bots={bots}
-        projects={projects}
+        rows={all.filter((t) => (t.host ?? '') === draftHost)}
+        bots={bots.filter((b) => resourceHost(b.botId) === draftHost)}
+        projects={projects.filter((w) => resourceHost(w.workspaceId) === draftHost)}
+        hostField={
+          (hosts.length > 0 || draftHost) && (
+            <label>
+              执行主机
+              <Select
+                ariaLabel="执行主机"
+                value={draftHost || 'local'}
+                disabled={!!draft?.id || !!draft?.parent || busy}
+                options={creatorOptions}
+                onValueChange={(v) => {
+                  setDraftHost(v === 'local' ? '' : v)
+                  edit({ ...draft, bot: '', project: '', parent: null, depends: [] })
+                  setError('')
+                }}
+              />
+            </label>
+          )
+        }
         busy={busy}
         error={error}
         onChange={edit}

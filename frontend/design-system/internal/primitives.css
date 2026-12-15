@@ -773,7 +773,8 @@
   pointer-events: none;
 }
 
-.hb-menu__item--danger {
+.hb-menu__item--danger,
+.hb-menu__item--danger .hb-menu__item-icon {
   color: var(--danger-fg);
 }
 

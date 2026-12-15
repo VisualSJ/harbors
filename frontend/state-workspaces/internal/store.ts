@@ -15,11 +15,13 @@ import { create } from 'zustand'
 import { clientTrace, recordClientDiagnostic, sharedProtocolClient } from '../../protocol-client/index.js'
 
 export interface RegisterWorkspaceParams {
+  readonly host?:string
   readonly repoPath: string
   readonly name?: string
 }
 
 export interface CreateWorkspaceParams {
+  readonly host?:string
   readonly repoPath: string
   readonly name: string
   readonly baseRef?: string
@@ -39,7 +41,7 @@ export interface WorkspacesState {
     workspaceId: WorkspaceId,
     options?: { readonly deleteBranch?: boolean; readonly force?: boolean }
   ) => Promise<boolean>
-  listDirectories: (path?: string, offset?: number, signal?: AbortSignal) =>
+  listDirectories: (path?: string, offset?: number, signal?: AbortSignal,host?:string) =>
     Promise<Result<RequestResults['workspace.directories']>>
   loadDiff: (workspaceId: WorkspaceId, parent?: TraceContext, signal?: AbortSignal) =>
     Promise<Result<readonly WorkspaceDiffFile[]>>
@@ -146,7 +148,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
   registerWorkspace: async (input) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ error: null })
-    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_REGISTER, {
+    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_REGISTER, {
       repoPath: input.repoPath,
       name: input.name
     })
@@ -156,6 +158,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
       return null
     }
     const created = extractWorkspaceInfo(res.value)
+    if (created && input.host) {set({activeWorkspaceId:created.workspaceId});return created}
     if (created) {
       pendingList?.set(created.workspaceId, created)
       set((state) => ({
@@ -169,13 +172,14 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
   createWorkspace: async (input) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ error: null })
-    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_CREATE, input)
+    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_CREATE, {repoPath:input.repoPath,name:input.name,baseRef:input.baseRef})
     if (connection !== sharedProtocolClient.getConnectionSnapshot()) return null
     if (!res.ok) {
       set({ error: res.error.message })
       return null
     }
     const created = extractWorkspaceInfo(res.value)
+    if (created && input.host) {set({activeWorkspaceId:created.workspaceId});return created}
     if (created) {
       pendingList?.set(created.workspaceId, created)
       set((state) => ({
@@ -202,7 +206,8 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
     return true
   },
 
-  listDirectories: (path, offset, signal) =>
+  listDirectories: (path, offset, signal,host) => host?
+    sharedProtocolClient.callHost<RequestResults['workspace.directories']>(host,RPC_METHOD.WORKSPACE_DIRECTORIES,{path,offset},undefined,{signal}):
     sharedProtocolClient.request(RPC_METHOD.WORKSPACE_DIRECTORIES, { path, offset }, { signal }),
 
   loadDiff: async (workspaceId, parent, signal) => {
