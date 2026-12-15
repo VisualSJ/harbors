@@ -10,6 +10,7 @@ const label = (s: string, size: number) => s.replace(/[\p{Cc}\p{Cf}]/gu, '').tri
 interface Pair {
   readonly request: LanRequest
   decision?: 'allow' | 'deny'
+  multiHost?: boolean
 }
 
 // In-memory pairing tickets die on disable or restart. Only a hash of the
@@ -27,7 +28,7 @@ export function createDeviceRegistry(file: string, changed: () => void, disconne
   const setAccess = db.prepare('UPDATE devices SET multiHost = ? WHERE deviceId = ? AND expiresAtMs > ?')
   const lookup = db.prepare('SELECT deviceId FROM devices WHERE hash = ? AND expiresAtMs > ?')
   const list = db.prepare('SELECT deviceId, name, ip, approvedAtMs, expiresAtMs, multiHost FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC')
-  const insert = db.prepare('INSERT INTO devices (deviceId, hash, name, ip, approvedAtMs, expiresAtMs) VALUES (?, ?, ?, ?, ?, ?)')
+  const insert = db.prepare('INSERT INTO devices (deviceId, hash, name, ip, approvedAtMs, expiresAtMs, multiHost) VALUES (?, ?, ?, ?, ?, ?, ?)')
   const remove = db.prepare('DELETE FROM devices WHERE deviceId = ?')
   const expire = db.prepare('DELETE FROM devices WHERE expiresAtMs <= ? RETURNING deviceId')
   const pairs = new Map<string, Pair>()
@@ -77,10 +78,11 @@ export function createDeviceRegistry(file: string, changed: () => void, disconne
       changed()
       return { secret: token, status: pending(request) }
     },
-    decide(id: string, allow: boolean) {
+    decide(id: string, allow: boolean, multiHost = false) {
       sweep()
       const pair = [...pairs.values()].find(p => p.request.requestId === id)
       if (!pair || pair.decision) return false
+      pair.multiHost = multiHost
       pair.decision = allow ? 'allow' : 'deny'
       changed()
       return true
@@ -94,7 +96,7 @@ export function createDeviceRegistry(file: string, changed: () => void, disconne
       if (pair.decision === 'deny') return { status: { state: 'denied' } }
       const deviceSecret = secret()
       const time = now()
-      insert.run(randomUUID(), digest(deviceSecret), pair.request.name, pair.request.ip, time, time + lifetimeMs)
+      insert.run(randomUUID(), digest(deviceSecret), pair.request.name, pair.request.ip, time, time + lifetimeMs, pair.multiHost ? 1 : 0)
       changed()
       return { status: { state: 'authorized' }, deviceSecret }
     },

@@ -723,6 +723,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         workspaceName: ws && ws.name+(host?' · '+hostLabel(sessionId):''),
         resolveLocalImageUrl:host?undefined:resolveLocalImageUrl,
         loadLocalImageUrl:host?undefined:loadLocalImageUrl,
+        onContinueInterrupted: session?.createdByBotId ? () => setDetailsId(sessionId) : undefined,
         extraHeaderActions:session?.createdByBotId?<Button size="sm" variant="ghost" onClick={()=>setDetailsId(sessionId)}>{t('session.details')}</Button>:undefined,
         onLaunchAgent: ws ? () => handleOpenAgentModal(ws.workspaceId) : undefined
       }
@@ -742,9 +743,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       starterPromptKeys: BOT_STARTER_KEYS,
       resolveLocalImageUrl:host?undefined:resolveLocalImageUrl,
       loadLocalImageUrl:host?undefined:loadLocalImageUrl,
+      onContinueInterrupted: async resume => {
+        const plugin = pages.find(p => p.page.interruptedTask)
+        if (!plugin?.page.interruptedTask) return resume()
+        try {
+          const id = await plugin.page.interruptedTask(sessionId)
+          if (id === undefined) resume()
+          else showPage(plugin, id, host)
+        } catch (error) {
+          window.alert(error instanceof Error ? error.message : String(error))
+        }
+      },
       conversationGoal: pages.map(plugin => {
         const Accessory = plugin.page.Accessory
-        return Accessory && <Accessory key={plugin.id + sessionId} session={sessionId} bot={selectedBot.botId}
+        return Accessory && <Accessory key={plugin.id + sessionId} session={sessionId} bot={selectedBot.name} machine={hostLabel(sessionId)}
           show={id => showPage(plugin, id, host)} />
       }),
     }
@@ -806,7 +818,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             {connectionKey && brand}
             {connectionKey && pages.map(plugin => {
               const Entry = plugin.page.Entry
-              return <Entry key={plugin.id} hosts={network.hosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
+              return <Entry key={plugin.id} hosts={network.taskHosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
             })}
             {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
               bots={bots}
@@ -866,10 +878,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
           <main className="hb-main" inert={!connectionKey}>
             {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
-              plugin={plugin} localName={localName} hosts={network.hosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
+              plugin={plugin} localName={localName} hosts={network.taskHosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
               request={activePage === plugin ? pageRequest : undefined} sessions={sessions}
               openSession={(bot, id) => {
-                if (sessionsById.get(id)?.management === 'archived') {
+                const target = sessionsById.get(id)
+                if (target?.management === 'archived' || target?.dispatchStatus === 'uncertain') {
                   setDetailsId(id)
                   return
                 }

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { pendingDecisions } from '@harbor/contracts'
 import { readAsset, storeAssets, removeAssets } from './artifacts.js'
 import {
@@ -165,10 +165,15 @@ function migrateRecord(raw: unknown): TaskRecord {
   return t
 }
 
+const promptHash = (message: string) => createHash('sha256').update(message).digest('hex')
+
 export interface TaskExecutor {
+  canRecover?(session: string, seq: number, bot: string): boolean
+  unresolvedWorker?(task: TaskRecord): string | undefined
+  turnFinished?(session: string, seq: number): boolean
   workerBlockers?(task:TaskRecord): string[]
   workerBusy?(task: TaskRecord): boolean
-  validFailure?(task: number, session: string, worker: string, dispatch: string): boolean
+  validFailure?(task: TaskRecord, session: string, worker: string, dispatch: string): boolean
   sessionBusy?(session: string): boolean
   interrupted?(session: string, after: number): boolean
   failedLaunch?(task:number,parent:string,worker:string):boolean
@@ -387,20 +392,38 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       throw Error('请在任务卡片作答，或逐行明确填写 D1 确认 选项原文 或 D1 授权跳过 原因。请引用完整原话')
     return latest.seq
   }
-  function context(input: TaskContextRequest): TaskContext {
+  function context(input: TaskContextRequest, owner?: string): TaskContext {
     const { session, action } = input
-    const task = current(session)
+    const proposal = suggestions.get(session)
+    if (action === 'proposal') return { suggestion: proposal }
     if (action === 'suggest') {
       if (!input.title || !input.author) throw Error('需要 Bot 和目标标题')
-      if (!task && dismissed.get(session) !== input.title)
-        suggestions.set(session, { title: input.title, note: input.note ?? '' })
+      if (input.project) executor.project(input.project)
+      if (dismissed.get(session) !== input.title) {
+        suggestions.set(session, {
+          id: randomUUID(), title: input.title, note: input.note ?? '', bot: input.author,
+          project: input.project, acceptance: input.acceptance
+        })
+      }
     }
-    if (action === 'dismiss') {
+    if (action === 'confirm' || action === 'dismiss') {
       if (input.author) throw Error('请由用户确认')
-      const proposal = suggestions.get(session)
-      if (proposal) dismissed.set(session, proposal.title)
+      if (!proposal || (input.proposalId && input.proposalId !== proposal.id))
+        throw Error('建议已处理或已更新，请检查最新内容')
+      if (action === 'confirm') {
+        if (input.proposalId !== proposal.id || proposal.bot !== owner) throw Error('请核对原会话和建议')
+        if (proposal.project) executor.project(proposal.project)
+        const created = command({ action: 'create', fields: {
+          title: proposal.title, description: proposal.note, bot: proposal.bot,
+          project: proposal.project ?? '', acceptance: proposal.acceptance ?? ''
+        } })
+        suggestions.delete(session)
+        return { createdId: created.id }
+      }
+      dismissed.set(session, proposal.title)
       suggestions.delete(session)
     }
+    const task = current(session)
     const pending = task && !task.checkpoint && pendingDecisions(task).some(d => d.session === session)
     const last = pending && executor.latestTurn?.(session)
     return { task, suggestion: suggestions.get(session), canDiscuss: !!pending,
@@ -455,7 +478,9 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     const cursor: { before?: number; sent?: number; prompt: string } = {
       before: executor.turnSequence?.(session), prompt: message
     }
-    t.runs.at(-1)!.sending = true
+    const run = t.runs.at(-1)!
+    run.sending = true
+    if (cursor.before !== undefined) run.sendCursor = { before: cursor.before, hash: promptHash(message) }
     save(t)
     resuming.set(t.id, cursor)
     async function send() {
@@ -471,6 +496,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         const live = structuredClone(requireTask(rows, t.id))
         if (live.runs.at(-1)?.sending) {
           delete live.runs.at(-1)!.sending
+          delete live.runs.at(-1)!.sendCursor
           save(live)
         }
       }
@@ -510,7 +536,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     const copy = rows.slice()
     if (input.id) {
       const t = requireTask(copy, input.id)
-      if (input.dispatch && !executor.validFailure?.(t.id, input.session!, input.worker!, input.dispatch))
+      if (input.dispatch && !executor.validFailure?.(t, input.session!, input.worker!, input.dispatch))
         throw Error('请核对原会话、Worker 和失败派发编号')
       if (input.action === 'update' && input.session && readOnly(input.session) &&
           !t.pending && !t.discussion && ['stage','execution','deliverable','checkpoint','question'].includes(input.event ?? ''))
@@ -640,6 +666,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     const t = structuredClone(original)
     const run = t.runs.at(-1)!
     delete run.sending
+    delete run.sendCursor
     if (uncertain) run.uncertain = true
     run.end = Date.now()
     run.result = result?.slice(0, 32000)
@@ -671,14 +698,56 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       void executor.release(run.session).catch(() => {})
   }
   let launching = 0
-  if (!handoff) {
-    for (const t of rows) {
-      if (active(t) || hasOpenRun(t)) {
-        const session = t.runs.at(-1)?.session
-        if (session && !t.runs.at(-1)?.sending && executor.isSessionLive?.(session)) continue
-        finish(t, '守护进程重启，执行结果未知，请核对后再试', undefined, true)
+  // A session can survive a restart without the process, or vice versa.
+  // Only resume a known task turn, never infer success from a partial assistant reply.
+  if (!handoff) for (const original of rows) {
+    const t = structuredClone(original)
+    const run = t.runs.at(-1)
+    if (!run || t.archived || t.schedule || inReview(t) || ['done', 'cancelled'].includes(t.status)) continue
+    const legacy = t.attention === 'failed' && run.uncertain &&
+      run.error === '守护进程重启，执行结果未知，请核对后再试' && t.history.at(-1)?.action === 'failed'
+    if (!legacy && !running(t)) continue
+    const session = run.session
+    if (session && run.sending && run.sendCursor) {
+      const turn = executor.latestTurn?.(session)
+      if (turn && turn.seq > run.sendCursor.before && promptHash(turn.prompt) === run.sendCursor.hash) {
+        run.turnSeq = turn.seq
+        delete run.sending
+        delete run.sendCursor
+        save(t)
       }
     }
+    if (session && !run.sending && run.turnSeq && executor.turnFinished?.(session, run.turnSeq)) {
+      const result = executor.inspect(session)
+      if (result.status === 'finished' || result.status === 'failed') {
+        delete run.uncertain
+        finish(t, result.status === 'finished' ? undefined : result.text || '执行失败', result.text)
+        continue
+      }
+    }
+    if (!legacy && session && !run.sending && executor.isSessionLive?.(session)) continue
+    if (t.pending || t.discussion) {
+      run.end ??= Date.now()
+      delete run.sending
+      if (t.pending) setAttention(t, 'decision')
+      else setProgress(t, 'discussing')
+      log(t, 'interrupted', '保留待处理的决策和讨论')
+      save(t)
+      continue
+    }
+    if (session && run.turnSeq && !run.sending && run.kind === 'work' && !run.recovery &&
+        run.bot === t.bot && t.linked?.includes(session) && !t.continuation && t.attention !== 'approval' &&
+        !executor.unresolvedWorker?.(t) && executor.canRecover?.(session, run.turnSeq, t.bot)) {
+      run.end ??= Date.now()
+      run.error = '服务重启，已保留原会话进度'
+      delete run.uncertain
+      t.continuation = { reason: 'recovery', session, fromSeq: run.turnSeq }
+      setProgress(t, 'queued')
+      log(t, 'recovering', '正在核对上次执行和 Worker 回报', t.bot)
+      save(t)
+      continue
+    }
+    if (!legacy) finish(t, '上次执行没有完整的结束记录，请先查看进度，避免重复执行。', undefined, true)
   }
   async function launch(task: TaskRecord) {
     const t = structuredClone(task)
@@ -699,9 +768,20 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         const session = nextTurn.session
         run.session = session
         if (!t.linked?.includes(session)) throw Error('原会话已解绑，请核对后重新关联')
+        if (nextTurn.reason === 'recovery') {
+          run.recovery = true
+          if (executor.turnSequence?.(session) !== nextTurn.fromSeq)
+            throw Error('会话已有新进展，请查看最新对话')
+        }
         executor.checkResume?.(session, t.bot)
         const feedback = t.history.findLast(h => h.action === 'reject')
-        const instruction = nextTurn.reason === 'reject'
+        const instruction = nextTurn.reason === 'recovery'
+          ? 'Harbors restarted during your previous turn. Resume this same task. First inspect existing results, ' +
+            'Worker dispatch history and external state. Read each unfinished or failed report and record verified ' +
+            'mitigations against its dispatch. Reuse the same Worker if more investigation is needed. Do not repeat ' +
+            'completed or ambiguous operations. If any side effect is uncertain, ask the user one specific question ' +
+            'before acting. Do not restart the assignment or assume approval.'
+          : nextTurn.reason === 'reject'
           ? 'Revise the last submission and resubmit. User feedback: ' + JSON.stringify(feedback?.note)
           : nextTurn.reason === 'decision' ? 'The user settled the remaining decisions. Continue implementation.'
           : 'User requested a retry. Check existing work and previous feedback first.'
@@ -788,8 +868,9 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         }
         const run = original.runs.at(-1)!
         delete run.sending
+        delete run.sendCursor
         run.turnSeq = seq
-        log(original, 'started', '', original.bot)
+        log(original, run.recovery ? 'recovered' : 'started', '', original.bot)
         save(original)
       }
       const expected = original.runs.at(-1)?.turnSeq
@@ -851,6 +932,15 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         finish(lost, '讨论会话已断开，请核对后再继续', undefined, true)
         continue
       }
+      const unknownWorker = executor.unresolvedWorker?.(t)
+      if (unknownWorker) {
+        const blocked = structuredClone(t)
+        const session = blocked.continuation?.session ?? blocked.runs.at(-1)?.session
+        delete blocked.waitReason
+        blocked.runs.push({ kind: 'work', bot: t.bot, start: now, session })
+        finish(blocked, '有一项 Worker 工作缺少结束记录，请先核对该项进度。', undefined, true)
+        continue
+      }
       const reason = t.linked?.some(s => executor.sessionBusy?.(s)) ||
         (nextTurn?.after !== undefined && !executor.latestTurn?.(nextTurn.session, nextTurn.after)?.finished)
         ? '等待原会话结束当前轮次或处理审批'
@@ -898,6 +988,9 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
           (input.action !== 'unlink' && session.management === 'archived') ||
           (input.author && input.author !== owner)) throw Error('需要同一负责人的有效会话')
         if(input.worker){
+          // A fresh retry may document an earlier failed dispatch of the same task.
+          // command() checks the exact dispatch, owner and both linked sessions.
+          if (input.action === 'update' && input.event === 'execution' && input.dispatch) return
           const worker=getSession(input.worker)
           if(!worker && input.event==='execution' && input.id && input.session &&
             executor.failedLaunch?.(input.id,input.session,input.worker))return

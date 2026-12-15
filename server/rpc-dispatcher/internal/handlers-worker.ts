@@ -42,7 +42,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
     }
     if (method === RPC_METHOD.WORKER_READ || method === RPC_METHOD.WORKER_WAIT) {
       let d = workers.get(asNonEmptyString(params.dispatchId) ?? '')
-      if (!d || (parent && d.parentSessionId !== parent)) return invalid('Unknown dispatch')
+      if (!d || (worker && d.workerSessionId !== worker) || (parent && d.parentSessionId !== parent)) return invalid('Unknown dispatch')
       if (method === RPC_METHOD.WORKER_WAIT && !d.finishedAtMs && d.status !== 'uncertain') {
         const timeout = Number(params.timeoutMs ?? 180000)
         if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 180000)
@@ -86,8 +86,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         !d ||
         d.dispatchId !== params.dispatchId ||
         source ||
-        call.remote ||
-        conn.clientKind !== 'frontend' ||
+        ((call.remote || conn.clientKind !== 'frontend') && !conn.multiHost) ||
         params.confirm !== true ||
         session.activity !== 'idle' ||
         !workers.resolve(d.dispatchId)

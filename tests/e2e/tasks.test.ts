@@ -198,6 +198,18 @@ it('persists selected research across real Bot conversations and ignores unrelat
         phase: 'tracking'
       })
       expect(result.value.task?.history.map((h) => h.note)).toEqual(['', '', 'hybrid', ''])
+      const blocked = await rpc.call<TaskRecord>('task.change', {
+        action: 'create', fields: { bot: botId, title: 'fixture sandbox blocked' }
+      })
+      if (!blocked.ok) throw Error(blocked.error.message)
+      await rpc.call('task.change', { action: 'start', id: blocked.value.id })
+      await vi.waitFor(async () => {
+        const tasks = await rpc.call<TaskRecord[]>('task.list')
+        if (!tasks.ok) throw Error(tasks.error.message)
+        expect(tasks.value.find(t => t.id === blocked.value.id)).toMatchObject({
+          status: 'needs_me', attention: 'failed', runs: [{ error: expect.stringContaining('执行环境拒绝') }]
+        })
+      }, { timeout: 6500, interval: 200 })
     } finally {
       await rpc.close()
     }

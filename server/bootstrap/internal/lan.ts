@@ -111,7 +111,7 @@ export function createLanService(options: Options) {
           break
         case RPC_METHOD.LAN_DECIDE:
           if (!active || typeof params.requestId !== 'string' || typeof params.allow !== 'boolean' ||
-              !devices().decide(params.requestId, params.allow)) {
+              !devices().decide(params.requestId, params.allow, params.multiHost === true)) {
             return err(createHarborError('CONFLICT', 'Pairing request is no longer pending'))
           }
           break

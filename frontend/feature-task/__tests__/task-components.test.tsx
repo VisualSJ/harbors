@@ -146,7 +146,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
       waitReason:'waiting for owner'}))).toContain('waiting for owner')
     expect(renderDetail(makeTask(4,{status:'in_progress',phase:'running',sending:true}))).toMatch(/发送中|Sending/)
     expect(renderDetail(makeTask(5,{status:'needs_me',attention:'failed',uncertain:true,
-      runs:[{kind:'work',start:1,end:2,bot:'bot_rd',uncertain:true}]}))).toMatch(/已核对结果|Verified outcome/)
+      runs:[{kind:'work',start:1,end:2,bot:'bot_rd',uncertain:true}]}))).toMatch(/继续执行|Continue/)
   })
 
   it('shows linked worker runs and marks blockers even if the project is not open',()=>{
@@ -268,7 +268,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('Executor exited unexpectedly')
     expect(html).toMatch(/重试|Retry/)
     expect(html).toMatch(/查看对话|Open conversation/)
-    expect(html).toMatch(/编辑任务|Edit/)
+    expect(html).not.toMatch(/编辑任务|Edit task/)
   })
 
   it('renders failed decision resume error exactly once (no duplicate alert)', () => {

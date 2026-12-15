@@ -41,7 +41,7 @@ const HELP_TEXT = [
   'Commands:',
   '  start                       Open the connected local workbench',
   '  memory list | show [topic] | edit [topic] | forget <topic> --confirm | open | enable | disable | associate <directory> [--project ID | --bot ID]',
-  '  task current | suggest --title ... [--note ...] | dismiss [--session ID]',
+  '  task current | suggest --title ... [--note ... --acceptance ... --project ID] | dismiss [--session ID]',
   '  task track --session ID --bot ID --title ... | link <id> --session ID | unlink <id> --session ID',
   '  task decision.list <id> | decision.create <id> --note ... [--choices JSON]',
   '  task decision.revise <id> --decision D1 --revision 1 --note ... [--choices JSON]',

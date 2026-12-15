@@ -272,7 +272,7 @@ export async function startHarborDaemon(
   for (const pluginErr of pluginLoadResult.errors) {
     process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
   }
-  const workers = createWorkerService(paths.dbPath,eventBus)
+  const workers = createWorkerService(paths.dbPath, eventBus, true)
   const sessionService = createSessionService({
     workerBlocker:workers.archiveBlocker,
     types: builtInSessionTypes,
@@ -331,8 +331,12 @@ export async function startHarborDaemon(
     stop: id => agentSupervisor.stop(id)
   })
   const replayGaps = new Set<string>()
+  // Never wake a second copy if listing or reattaching a running process failed.
+  const detached = new Set<string>()
+  let hostVerified = true
   if (processHost.isExternal) {
     const listed = await processHost.list()
+    hostVerified = listed.ok
     if (listed.ok) {
       let attachedExited = false
       for (const info of listed.value) {
@@ -348,8 +352,15 @@ export async function startHarborDaemon(
             await ptyRuntime.attachHosted?.(info)
           }
         } else if (info.kind === 'pipe') {
-          if (info.running || (!info.running && info.tailSeq > (info.meta.ackSeq ?? 0))) {
+          const codex = info.meta.agentKind === 'codex'
+          const start = codex && storage.latestAgentEvent(info.sessionId, 'turn.started')
+          const end = codex && storage.latestAgentEvent(info.sessionId, 'turn.finished')
+          if (!info.running && start && end && end.seq > start.seq) continue
+          const pendingFinish = start && start.event.type === 'turn.started' &&
+            start.event.turnId.split('/').at(-1) === info.meta.turnId && info.meta.custom?.pendingFinish
+          if (info.running || pendingFinish || info.tailSeq > (info.meta.ackSeq ?? 0)) {
             const attached = await agentSupervisor.attachHostedSession?.(info)
+            if (info.running && !attached?.ok) detached.add(info.sessionId)
             if (attached && !attached.ok && attached.error.details?.evictedThrough !== undefined) {
               replayGaps.add(info.sessionId)
               // Never feed a partial protocol stream into a new Agent session.
@@ -365,6 +376,36 @@ export async function startHarborDaemon(
     }
   }
   sessionService.markStaleSessionsExited(replayGaps)
+
+  function interruptedByRestart(id: string, seq: number) {
+    const session = sessionService.getSession(id)
+    if (!hostVerified || detached.has(id) || replayGaps.has(id) || !session?.resumable ||
+        session.status !== 'dormant' || session.management === 'archived' ||
+        session.pendingApprovalCount || agentSupervisor.hasLiveSession(id)) return false
+    const tail = storage.latestAgentEvent(id)
+    if (tail?.event.type !== 'session.status' || tail.event.reason !== 'Daemon restarted; session hibernated') return false
+    const start = storage.latestAgentEvent(id, 'turn.started')
+    if (start?.seq !== seq || start.event.type !== 'turn.started') return false
+    const tools = new Set<string>()
+    const approvals = new Set<string>()
+    let cursor = seq
+    for (const {event,seq: next} of storage.listAgentEvents(id, seq)) {
+      if (next !== ++cursor || event.type === 'turn.finished' || event.type === 'agent.exited') return false
+      if (event.type === 'session.status' && ['waiting_input', 'waiting_approval'].includes(event.status)) return false
+      if (event.type === 'tool.started') tools.add(event.toolCallId)
+      if (event.type === 'tool.finished') tools.delete(event.toolCallId)
+      if (event.type === 'approval.requested') approvals.add(event.requestId)
+      if (event.type === 'approval.resolved') approvals.delete(event.requestId)
+    }
+    return cursor === tail.seq && !tools.size && !approvals.size
+  }
+  workers.recover(d => {
+    const id = d.workerSessionId
+    const start = storage.latestAgentEvent(id, 'turn.started')
+    if (start?.event.type !== 'turn.started' || start.seq !== d.startSeq || start.event.turnId !== d.turnId) return
+    if (agentSupervisor.hasLiveSession(id)) return 'live'
+    if (interruptedByRestart(id, start.seq)) return 'stopped'
+  })
   const workspaceService = createWorkspaceService({
     readDiff: path => slots.readDiff(path),
     diagnostics,
@@ -401,6 +442,16 @@ export async function startHarborDaemon(
     return workspace.path
   }
   const executor: TaskExecutor = {
+    turnFinished(id, seq) {
+      const start = storage.latestAgentEvent(id, 'turn.started')
+      const end = storage.latestAgentEvent(id, 'turn.finished')
+      return start?.seq === seq && start.event.type === 'turn.started' &&
+        !!end && end.seq > seq && end.event.type === 'turn.finished' && end.event.turnId === start.event.turnId
+    },
+    canRecover(id, seq, bot) {
+      return sessionService.getSession(id)?.botId === bot && interruptedByRestart(id, seq)
+    },
+    unresolvedWorker: task => workers.byTask(task.id).find(d => d.status === 'uncertain')?.workerSessionId,
     failedLaunch(task,parent,worker){
       const d=workers.latest(worker)
       return d?.taskId===task && d.parentSessionId===parent && d.status==='failed' && !d.startSeq
@@ -409,7 +460,8 @@ export async function startHarborDaemon(
       .map(r => r.worker + ' (' + (r.failures?.join(', ') || r.status) + ')'),
     validFailure(task, session, worker, dispatch) {
       const d = workers.get(dispatch)
-      return d?.taskId === task && d.parentSessionId === session && d.workerSessionId === worker && d.status === 'failed'
+      return d?.taskId === task.id && d.botId === task.bot && d.workerSessionId === worker &&
+        d.status === 'failed' && !!task.linked?.includes(session) && task.linked.includes(d.parentSessionId)
     },
     workerBusy: task => workers.byTask(task.id).some(d => d.finishedAtMs === null && d.status !== 'waiting_input'),
     sessionBusy(id) {
@@ -470,6 +522,12 @@ export async function startHarborDaemon(
       if (last?.event.type === 'turn.finished' && (!start || last.seq > start.seq)) {
         if (last.event.outcome !== 'completed')
           return { status: 'failed', text: last.event.errorMessage || last.event.outcome }
+        const tool = storage.latestAgentEvent(id, 'tool.finished', last.seq)
+        if (tool && start && tool.seq > start.seq && tool.event.type === 'tool.finished' &&
+            tool.event.turnId === last.event.turnId && !tool.event.ok &&
+            /sandbox_apply: Operation not permitted/i.test(tool.event.outputSummary)) {
+          return { status: 'failed', text: '执行环境拒绝了最后一条命令。请查看对话核对进度，检查环境后重试，或从更多菜单在新会话继续。' }
+        }
         const summary = agentSupervisor.readLatestSummary(id)
         return summary.ok ? { status: 'finished', text: summary.value.assistantReply }
           : { status: 'failed', text: summary.error.message }

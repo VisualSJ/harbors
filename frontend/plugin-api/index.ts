@@ -6,6 +6,7 @@ export {
 export { liveView, replaceViews, useReleaseState } from './internal/live.js'
 
 export interface TaskHost {
+  offline?: boolean
   id: string
   name: string
 }

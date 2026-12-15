@@ -42,6 +42,7 @@ export interface AgentChatPaneProps {
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
   readonly onOpenDiff?: () => Promise<unknown>
   readonly workerAction?: (worker: string) => (() => void) | undefined
+  readonly onContinueInterrupted?: (resumeChat: () => void) => void
   readonly onLaunchAgent?: () => void
 }
 
@@ -72,7 +73,7 @@ function SessionChat({
   starterPromptKeys = STARTER_PROMPT_KEYS,
   resolveLocalImageUrl,
   loadLocalImageUrl,
-  workerAction, onLaunchAgent
+  workerAction, onLaunchAgent, onContinueInterrupted
 }: AgentChatPaneProps) {
   const t = useT()
   const [diffFailed, setDiffFailed] = useState(false)
@@ -385,7 +386,11 @@ function SessionChat({
                       turn.status === 'interrupted' &&
                       canSend &&
                       !busy
-                        ? () => void submitPrompt(t('chat.continuePrompt'))
+                        ? () => {
+                            const resume = () => void submitPrompt(t('chat.continuePrompt'))
+                            if (onContinueInterrupted) onContinueInterrupted(resume)
+                            else resume()
+                          }
                         : undefined
                     }
                     resolveLocalImageUrl={resolveLocalImageUrl}

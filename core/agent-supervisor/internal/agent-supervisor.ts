@@ -552,11 +552,16 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         await liveSession.detach?.()
         return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
       }
+      // A resumed CLI's local turn IDs were namespaced before handover.
+      const start = storage.latestAgentEvent(info.sessionId, 'turn.started')?.event
+      const localId = info.meta.turnId
+      const prefix = start?.type === 'turn.started' && localId && start.turnId.endsWith('/' + localId)
+        ? start.turnId.slice(0, -localId.length) : ''
       eventBridge.bindLiveSession(
         info.sessionId,
         liveSession,
         existing.workspaceId,
-        false,
+        prefix,
         initialApprovals
       )
       sessionService.updateAgentState(info.sessionId, {})

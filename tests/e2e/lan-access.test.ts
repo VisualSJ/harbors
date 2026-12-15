@@ -138,6 +138,18 @@ it('restricts LAN management and device events to the host while sharing workspa
     }
     expect((await status()).pending).toHaveLength(1)
     unwrap(await cli.call(RPC_METHOD.LAN_DECIDE, { requestId, allow: false }))
+    const fullTicket = await first.access('request')
+    const fullRequest = (await status()).pending[0]!
+    unwrap(await cli.call(RPC_METHOD.LAN_DECIDE, { requestId: fullRequest.requestId, allow: true, multiHost: true }))
+    const fullDevice = await first.access('status', fullTicket.cookie)
+    const fullPhone = await first.connect(fullDevice.cookie)
+    expect(fullPhone.hello).toMatchObject({ multiHost: true })
+    expect((await fullPhone.call('node.status')).error).toBeUndefined()
+    const fullId = (await status()).devices.find(d => d.deviceId !== deviceId)!.deviceId
+    const revokedPhone = once(fullPhone.socket, 'close')
+    unwrap(await cli.call(RPC_METHOD.LAN_REVOKE, { deviceId: fullId }))
+    await revokedPhone
+    changes.length = 0
     const parent = createTrace()
     const workspace = unwrap(await cli.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath }, undefined, { parent }))
     // The list reply follows all earlier broadcasts on the same ordered socket.

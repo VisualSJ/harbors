@@ -23,7 +23,10 @@ const sessionRef = z.string().trim().min(1).max(256)
 export const TaskContextSchema = z
   .object({
     session: sessionRef,
-    action: z.enum(['read', 'suggest', 'dismiss']),
+    action: z.enum(['read', 'suggest', 'dismiss', 'confirm', 'proposal']),
+    proposalId: z.string().uuid().optional(),
+    project: sessionRef.optional(),
+    acceptance: body.optional(),
     title: title.optional(),
     note: body.optional(),
     author: sessionRef.optional()
@@ -34,7 +37,8 @@ export interface TaskContext {
   task?: TaskRecord
   canDiscuss?: boolean
   needsSync?: boolean
-  suggestion?: { title: string; note: string }
+  createdId?: number
+  suggestion?: { id: string; title: string; note: string; bot: string; project?: string; acceptance?: string }
 }
 export const GoalEventSchema = z.enum([
   'stage',
@@ -209,6 +213,8 @@ export interface TaskRun {
   sending?: boolean
   uncertain?: boolean
   turnSeq?: number
+  recovery?: boolean
+  sendCursor?: { before: number; hash: string }
 }
 export interface TaskRecord extends TaskFields {
   /** Joined by task.list, never written into the task document. */
@@ -229,7 +235,7 @@ export interface TaskRecord extends TaskFields {
   delivery?: TaskDelivery
   deliveryVersion?: number
   runs: TaskRun[]
-  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry'; after?: number }
+  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry' | 'recovery'; after?: number; fromSeq?: number }
   waitReason?: string
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]

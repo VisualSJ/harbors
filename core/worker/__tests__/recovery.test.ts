@@ -106,3 +106,37 @@ it('requires an explicit resolution for the failed dispatch even after unrelated
   const task = {id:9,history:[]} as unknown as TaskRecord
   expect(workers.taskRuns(task)[0]).toMatchObject({status:'completed',blocked:true,failures:[failure.dispatchId]})
 })
+
+it('keeps attached Workers running and reports interrupted task work to its owner only once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-restart-'))
+  const path = join(dir, 'state.db')
+  const db = new DatabaseSync(path)
+  const bus = createEventBus()
+  const workers = createWorkerService(path, bus, true)
+  onTestFinished(() => {
+    workers.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  db.exec('CREATE TABLE agent_events(session_id TEXT,seq INTEGER,timestamp_ms INTEGER,event_json TEXT)')
+  const append = db.prepare('INSERT INTO agent_events VALUES(?,?,?,?)')
+  for (const worker of ['live', 'stopped']) {
+    workers.start({ ...args, workerSessionId: worker, requestId: worker })
+    append.run(worker, 1, 10, JSON.stringify({ type: 'turn.started', turnId: worker }))
+  }
+  append.run('stopped', 2, 20, JSON.stringify({
+    type: 'session.status', status: 'dormant', reason: 'Daemon restarted; session hibernated'
+  }))
+  workers.recover(d => d.workerSessionId === 'live' ? 'live' : 'stopped')
+  workers.recover(() => 'live')
+  expect(workers.latest('live')?.status).toBe('running')
+  const dispatchId = workers.latest('stopped')!.dispatchId
+  expect(workers.latest('stopped')).toMatchObject({ status: 'failed', endSeq: 2 })
+  expect(workers.outbox.due()).toHaveLength(1)
+  workers.outbox.transition(dispatchId, 2, 'pending', 'unknown')
+  append.run('p', 3, 30, JSON.stringify({ type: 'turn.started', workerNotice: { dispatchId, seq: 2 } }))
+  workers.recover(() => 'live')
+  expect(db.prepare('SELECT status FROM worker_dispatch_notifications WHERE dispatch_id=?')
+    .get(dispatchId)?.status).toBe('sent')
+  expect(workers.outbox.due()).toHaveLength(0)
+})

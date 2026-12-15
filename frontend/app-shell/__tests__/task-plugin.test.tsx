@@ -11,8 +11,9 @@ it('renders the sidebar entry but defers mounting the page until selected', () =
   )).toBe('')
 })
 
-it('keeps a single task entry in the sidebar and task controls out of chat', () => {
-  expect(taskPlugin.page).not.toHaveProperty('Accessory')
+it('keeps a single sidebar entry and hides chat controls until a proposal arrives', () => {
+  const Proposal = taskPlugin.page.Accessory
+  expect(renderToStaticMarkup(<Proposal session="s" bot="Bot" machine="Mini" show={() => {}} />)).toBe('')
   const { Entry } = taskPlugin.page
   const html = renderToStaticMarkup(<Entry active={false} onSelect={() => {}} />)
   expect(html).toMatch(/任务中心|Tasks/)

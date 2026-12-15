@@ -126,10 +126,10 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ## 5. 局域网接入与重连（v1 增量）
 
-- 本机经认证执行 `lan.status`、`lan.enable {host}`、`lan.disable`、`lan.decide {requestId,allow}`、`lan.multiHost {deviceId,enabled}`、`lan.revoke {deviceId}`，均返回 LanStatus。仅本机收到 `kind=lan` 的 `lan.changed`，重新查询取得设备和待核对列表。管理身份取自服务端连接，客户端自报的 clientKind 不授予权限。
+- 本机经认证执行 `lan.status`、`lan.enable {host}`、`lan.disable`、`lan.decide {requestId,allow,multiHost?}`、`lan.multiHost {deviceId,enabled}`、`lan.revoke {deviceId}`，均返回 LanStatus。仅本机收到 `kind=lan` 的 `lan.changed`，重新查询取得设备和待核对列表。管理身份取自服务端连接，客户端自报的 clientKind 不授予权限。
 - 手机同源 JSON POST `/api/access`，action 为 request（可带 name）或 status。返回 state（unpaired、pending、denied、expired、authorized），等待时附 code 与 expiresAtMs。120 秒内在电脑核对并批准，原浏览器一次领取 30 天授权。凭据仅经 Secure、HttpOnly、SameSite=Strict Cookie 传输。二维码和网页地址都不携带凭据。
 - 同源 `/ws` 升级校验有效授权。沿用 hello，token 字段固定为无权限的协议标志 `paired-browser`。本机和设备入口不互认凭据。远程不能使用 daemon.*、lan.* 或 agent.hook。撤销按设备使全部连接失效。
-- 工作台按可见会话恢复，先取 session.list 和有效的 pendingApprovalCount，再补齐各自连续序号后的记录。只重发读取和订阅，写操作不自动重发。手机禁止订阅 all。手机默认只可操作入口所在电脑。电脑按设备开启多机操作后，手机可访问授权节点工作台、浏览项目目录和编辑记忆。切换范围及后台重启时以 1012 通知手机重新连接，手动关闭入口用 4004，撤销设备用 4003。
+- 工作台按可见会话恢复，先取 session.list 和有效的 pendingApprovalCount，再补齐各自连续序号后的记录。只重发读取和订阅，写操作不自动重发。手机禁止订阅 all。电脑批准配对时明确传入 multiHost，省略或非 true 时仅授权入口所在电脑。只有对应申请成功领用时才写入该范围，旧授权不变。电脑按设备开启多机操作后，手机可访问授权节点工作台、浏览项目目录和编辑记忆。切换范围及后台重启时以 1012 通知手机重新连接，手动关闭入口用 4004，撤销设备用 4003。
 - 兼容旧版非分页 agent.subscribe 数组响应。最多 500 条且总计不超过 2 MiB，内容不全或过大明确返回 BACKPRESSURE。本机 all 支持 afterSeqBySession 映射和 liveOnly。新版 CLI 的 `session events` 全局模式先开 liveOnly，再按 ID 逐页合并，按时间和序号输出，缺口写入标准错误。
 - `terminal.attach` 的快照附本连接的 control。已附着的连接可请求 `terminal.control {sessionId,action}`，action 为 take 或 release。状态包含 sessionId、writable、remoteControlled 和 revision。仅相关连接收到 `kind=terminal`、`type=terminal.control` 的控制状态。服务端按连接复核输入、流控和尺寸调整。
 
@@ -198,7 +198,7 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。旧客户端可忽略新方法。旧守护进程需要升级才能接受任务请求。
 
-- `task.context` 接收 session 和 action。read 读取当前 task 与 suggestion，suggest 接收 Bot 的 author、title 和可选 note，dismiss 由用户拒绝。建议和同名拒绝记录只在守护进程内存中保留，均不触发调度。
+- `task.context` 接收 session 和 action。read 读取当前 task 与 suggestion，suggest 接收 Bot 的 author、title 和可选 note、project、acceptance，proposal 只取该会话的待确认建议。用户在已认证的工作台以 confirm 和 proposalId 确认当前建议，返回 createdId，创建在会话所属机器，负责人固定为原 Bot。拒绝重复、过期、跨会话和 Bot 自行确认。dismiss 拒绝建议。建议和同名拒绝记录只在守护进程内存中保留，均不触发调度。
 - `task.change` 的 track 从用户确认的 fields 和 session 创建 `in_progress(tracking)` 目标，同一 Bot 下同名未结束目标拒绝重复创建。link 和 unlink 按 id 与 session 幂等关联或解除，切换保留来源历史。关联待开始或失败任务转为 `in_progress(tracking)`（若含未决问题则保持 `needs_me(decision)`），既有执行不会重启。update 按 event 追加 stage、progress、decision、execution、question、revised、resolved 或 deliverable，需 note，可带同一 Bot 的 worker 会话编号。Bot 通过环境提供 author 与 session，只能在当前关联下更新、评论或提交。linked、stage、pending 以及 history 的 session 和 worker 均可选；旧 SQLite 记录在启动加载时幂等迁移为 5 状态 + `phase`/`attention` 模型，写入时持久化新结构。pending 显示当前未解决问题的摘要，完整记录保留在 history。
 - `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
 - `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
@@ -232,7 +232,7 @@ turn.started 保留用户原文、decisionMessage 和 decisionScope。每项作�
 
 ### 任务发送与恢复
 
-任务的可选 continuation 保存原会话、原因和决策来源序号。waitReason 解释队列中的会话或 Worker 等待。任务认领发送前持久化 runs[].sending，匹配到新 turn.started 后保存 turnSeq。task.list 同时投影 sending 和 uncertain，方便紧凑列表展示。发送或回执等待超时、其他轮次替代目标轮次及无存活会话的中断恢复进入 failed 并标记 uncertain。用户核对后使用当前 version 和 checked=true 调用 reconcile 结束等待，或使用 start 重试。fresh=true 明确要求新会话。任务中心、节点聊天和本地聊天均对讨论及待验收执行只读限制。跨节点发送成功后也记录 processing。
+任务的可选 continuation 保存原会话、原因和决策来源序号。waitReason 解释队列中的会话或 Worker 等待。任务认领发送前持久化 runs[].sending，匹配到新 turn.started 后保存 turnSeq。task.list 同时投影 sending 和 uncertain，方便紧凑列表展示。发送期间的 sendCursor 保存发送前序号和提示词 SHA-256 摘要，重启后必须匹配新轮次。优先接回进程，再核对 Worker 和已持久化的通知回执。与原任务、负责人和最新轮次匹配的休眠会话在确认由重启中断且无未决工具或审批时可排队 continuation.reason=recovery，fromSeq 在发送前再次校验。runs[].recovery 防止重复自动唤醒。无法核实的中断、发送超时或轮次不匹配进入 failed 并标记 uncertain。用户核对后使用当前 version 和 checked=true 调用 reconcile 结束等待，或使用 start 重试。fresh=true 明确要求新会话。任务中心、节点聊天和本地聊天均对讨论及待验收执行只读限制。跨节点发送成功后也记录 processing。
 
 ### Worker 结果通知
 
@@ -290,19 +290,19 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 带明确来源的结构化 Worker 在 agent.create 有初始工作或 agent.sendTurn 追加工作时，服务端先持久化 Dispatch，再调用适配器。可传 requestId（同一个父会话内唯一，重试必须复用），响应附带 dispatchId。每个 Worker 最多一个未结束的派发，previousDispatchId 关联上一轮。仅原 Bot 会话可通过本地 CLI 指定 fromBotSession 续派。历史无父会话的记录不推测来源。
 
-pending → running → completed / failed / interrupted。执行中可 waiting_input 或 waiting_approval。启动时核对原会话已提交的 turnId 和事件序号，无法确认时保留 uncertain，禁止自动重派。旧 Turn 留在 Agent 历史中。
+pending → running → completed / failed / interrupted。执行中可 waiting_input 或 waiting_approval。启动时核对原会话已提交的 turnId 和事件序号，有已提交的结束记录时按原结果结算。确认因重启中断的任务 Worker 向负责人报告未完成，保留记录供核对。无法确认时保留 uncertain，禁止自动重派。旧 Turn 留在 Agent 历史中。
 
 worker.start / worker.send 复用 agent.create / agent.sendTurn 参数，start 要求 parentSessionId 和 initialPrompt。worker.stop 中断当前轮，worker.list 按 parentSessionId、workspaceId、botId、taskId 筛选，worker.get / worker.dispatches 按 sessionId 查询。worker.read / worker.wait 按 dispatchId 读取事件边界内的原始结果，原会话成功读取才消费，等待超时不取消。CLI 支持 harbor worker start、send、list、get、stop、dispatches、read、wait，派发重试指定相同 --request-id。
 
 新派发按 (dispatch_id,event_seq) 在 worker_dispatch_notifications 保存结果通知。旧 worker_notifications 表继续处理升级前的监视记录。派发结果和通知同事务写入。发送前认领，结果未知保留 unknown，不自动重放。Bot 新消息附带本会话可用的 Worker 摘要，系统上下文不写入用户原始消息。
 
-worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构化 Worker 默认 120 秒后休眠，保持运行只取消自动休眠，不改变历史和手动操作。worker.resolve 仅本机工作台可显式确认空闲会话的 uncertain 派发已终止，参数 sessionId、dispatchId、confirm: true。未结束派发占用并发名额（每会话 3，每 Bot 5，全局 10）。父会话和 Worker 存在未结束派发或未处理的待发送通知时拒绝归档。
+worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构化 Worker 默认 120 秒后休眠，保持运行只取消自动休眠，不改变历史和手动操作。worker.resolve 允许本机工作台、已授权的远程工作台及完整工作台手机显式确认空闲会话的 uncertain 派发已终止，参数 sessionId、dispatchId、confirm: true。未结束派发占用并发名额（每会话 3，每 Bot 5，全局 10）。父会话和 Worker 存在未结束派发或未处理的待发送通知时拒绝归档。
 
 工作台按会话与项目分组展示 Worker。SessionRecord 可携带 keepAlive 和最近派发的 dispatchStatus，仅用于展示。worker.dispatches 返回按创建顺序倒序排列的记录；详情按需读取结果，不唤醒 Worker。
 
 ### 任务关联与交付
 
-默认派发关联父会话的当前 Task，taskId 为正整数时必须与当前任务一致，null 表示独立工作（CLI --no-task）。跨任务续派必须明确选择，旧派发保留原任务和链接版本。worker.list 可按任务过滤，task.list 的详情中 workerRuns 按会话统计次数、最新状态与阻塞标志。普通列表不加载完整派发历史。
+默认派发关联父会话的当前 Task，taskId 为正整数时必须与当前任务一致，null 表示独立工作（CLI --no-task）。跨任务续派必须明确选择，旧派发保留原任务和链接版本。worker.list 可按任务过滤，task.list 的详情中 workerRuns 按会话统计次数、最新状态与阻塞标志。普通列表不加载完整派发历史。新会话重试后，原负责人可以为同一任务旧会话的失败派发补记 execution 处理结论。两条会话必须仍关联该任务，且派发编号、Worker 和 Bot 必须匹配。不会自动消除失败记录。
 
 提交和验收前检查未结束、待核实和未处理失败。失败核实后在原会话用 harbor task update <id> --event execution --worker <sessionId> --dispatch <dispatchId> --note "处理结论" 记录。只核销指定的失败。workerRuns.failures 返回未处理的派发编号。Task 结束不关闭父会话，不自动归档或删除工作区。
 

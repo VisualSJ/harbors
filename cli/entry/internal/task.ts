@@ -90,8 +90,12 @@ export async function runTask(
       return invalid('Cannot read issue. Check gh installation, authentication and URL.')
     }
   }
-  const context = ['current', 'suggest', 'dismiss'].includes(sub)
   const author = process.env.HARBOR_BOT_ID || undefined
+  const propose = !!author && (sub === 'create' || sub === 'suggest')
+  if (propose && Object.keys(fields).some(key => !['title', 'description', 'acceptance', 'project', 'bot'].includes(key)))
+    return invalid('Bot proposals support title, description, acceptance and project only')
+  if (propose && fields.bot && fields.bot !== author) return invalid('Propose a task for the current Bot')
+  const context = propose || ['current', 'suggest', 'dismiss'].includes(sub)
   const session = author ? process.env.HARBOR_BOT_SESSION_ID : flag('session')
   if (context && !session) return invalid('Provide --session or run in a Bot conversation')
   const read = sub === 'list' || sub === 'get' || sub === 'decision.list'
@@ -183,12 +187,18 @@ export async function runTask(
   try {
     if (context) {
       const res = await client.value.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, {
-        action: sub === 'current' ? 'read' : sub,
+        action: propose ? 'suggest' : sub === 'current' ? 'read' : sub,
         session,
         author,
         title: flag('title'),
-        note: flag('note')
+        note: flag('description') ?? flag('note'),
+        acceptance: flag('acceptance'),
+        project: flag('project')
       })
+      if (res.ok && propose) return { exitCode: 0, data: {
+        status: res.value.suggestion ? 'awaiting_user_confirmation' : 'dismissed',
+        title: res.value.suggestion?.title
+      } }
       return res.ok ? { exitCode: 0, data: res.value } : { exitCode: 1, error: res.error }
     }
     if (read) {

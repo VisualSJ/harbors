@@ -290,6 +290,27 @@ describe('Task ownership and workflows', () => {
 })
 
 describe('conversation goals', () => {
+  it('rejects outdated proposals, preserves the original goal and creates only a pending task', async () => {
+    const f = setup()
+    const session = 'chat'
+    const author = 'a'
+    const { id } = f.db.command({ action: 'track', session, fields: { title: 'Current', bot: author } })
+    const suggest = { action: 'suggest', session, author, title: 'Check logs' } as const
+    const previous = f.db.context(suggest).suggestion!
+    const next = f.db.context({ ...suggest, note: 'Latest details' }).suggestion!
+    const confirm = { action: 'confirm', session, proposalId: previous.id } as const
+    expect(() => f.db.context(confirm, author)).toThrow()
+    expect(f.db.list()).toHaveLength(1)
+    const created = f.db.context({ ...confirm, proposalId: next.id }, author)
+    expect(created.createdId).not.toBe(id)
+    expect(f.db.context({ action: 'read', session }).task?.id).toBe(id)
+    await f.tick()
+    expect(f.db.list().find(t => t.id === created.createdId)).toMatchObject({
+      description: 'Latest details', status: 'todo', bot: author, runs: []
+    })
+    expect(f.messages).toHaveLength(0)
+  })
+
   it('keeps one goal through research, multiple workers, restart, recovery and review without dispatch', async () => {
     const f = setup()
     const author = 'bot'
@@ -1226,5 +1247,75 @@ describe('durable task continuation', () => {
     await f.tick()
     expect(f.db.list()[0]?.attention).toBe('failed')
     expect(f.db.command({action:'link',session:'other',id}).phase).toBe('discussing')
+  })
+})
+
+describe('restart recovery', () => {
+  async function started(extra: Partial<TaskExecutor> = {}) {
+    const sent: string[] = []
+    const f = setup({
+      turnSequence: () => sent.length,
+      latestTurn: () => ({ seq: sent.length, prompt: sent.at(-1)!, finished: false }),
+      async send(session, prompt) {
+        expect(session).toBe('a1')
+        sent.push(prompt)
+      },
+      canRecover: (session, seq, bot) => session === 'a1' && seq === sent.length && bot === 'a',
+      ...extra
+    })
+    const id = f.make('Original assignment')
+    f.db.command({ action: 'start', id })
+    await f.tick()
+    await f.tick()
+    expect(sent).toHaveLength(1)
+    return { f, sent }
+  }
+
+  it('continues a confirmed interrupted turn once, even across repeated restarts', async () => {
+    const { f, sent } = await started()
+    f.restart()
+    expect(f.db.list()[0]?.continuation).toMatchObject({ reason: 'recovery', session: 'a1' })
+    f.restart()
+    await f.tick()
+    await f.tick()
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toContain('Do not repeat')
+    f.restart()
+    await f.tick()
+    expect(sent).toHaveLength(2)
+    expect(f.db.list()[0]?.attention).toBe('failed')
+  })
+
+  it('keeps an attached process and consumes its final result without another send', async () => {
+    let finished = false
+    const { f, sent } = await started({ isSessionLive: () => true, turnFinished: () => finished })
+    f.restart()
+    await f.tick()
+    expect(f.db.list()[0]?.phase).toBe('running')
+    finished = true
+    f.outcomes.set('a1', { status: 'finished', text: 'progress recorded' })
+    f.restart()
+    expect(f.db.list()[0]?.phase).toBe('tracking')
+    expect(sent).toHaveLength(1)
+  })
+
+  it('never replays a turn with missing evidence, unknown Workers or a pending approval', async () => {
+    for (const reason of ['missing', 'worker', 'approval']) {
+      let unknown = false
+      const { f, sent } = await started({
+        ...(reason === 'missing' ? { canRecover: () => false } : {}),
+        unresolvedWorker: () => unknown ? 'worker' : undefined
+      })
+      unknown = reason === 'worker'
+      if (reason === 'approval') {
+        f.outcomes.set('a1', { status: 'waiting' })
+        await f.tick()
+        expect(f.db.list()[0]?.attention).toBe('approval')
+      }
+      f.restart()
+      await f.tick()
+      expect(f.db.list()[0]?.runs.at(-1)?.uncertain).toBe(true)
+      expect(sent).toHaveLength(1)
+    }
   })
 })

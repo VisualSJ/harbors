@@ -32,7 +32,7 @@ export interface AgentEventBridge {
     sessionId: SessionId,
     liveSession: IStructuredAgentSession,
     workspaceId: WorkspaceId,
-    resumed?: boolean,
+    resumed?: boolean | string,
     initialApprovals?: readonly PendingApprovalEntry[]
   ): ActiveStructuredHandle
   recordAndPublishEvent(
@@ -205,11 +205,11 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     sessionId: SessionId,
     liveSession: IStructuredAgentSession,
     workspaceId: WorkspaceId,
-    resumed = false,
+    resumed: boolean | string = false,
     initialApprovals: readonly PendingApprovalEntry[] = []
   ): ActiveStructuredHandle {
     // Local counters (including approval IDs) can restart at 1 in a resumed CLI.
-    const prefix = resumed ? randomUUID() + '/' : ''
+    const prefix = typeof resumed === 'string' ? resumed : resumed ? randomUUID() + '/' : ''
     // Some adapters synchronously replay buffered events (including exit) in onEvent.
     let unsubscribe = (): void => {}
     const approvals = new Map<string, PendingApprovalEntry>()

@@ -1063,6 +1063,11 @@
 .hb-chat__preview { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
 
 @media (any-pointer: coarse) {
-  .hb-chat__chip button,
-  .hb-chat__attach { width: 42px; height: 42px; }
+  .hb-chat__chip button { width: 42px; height: 42px; }
+  .hb-chat__config-btn { position: relative; }
+  .hb-chat__config-btn::after {
+    content: '';
+    position: absolute;
+    inset: -6px -3px;
+  }
 }

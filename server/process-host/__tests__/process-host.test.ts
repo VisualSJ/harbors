@@ -263,3 +263,41 @@ it('streams a 20 MiB image batch as one intact JSON line across external host fr
   expect((await proc.value.write(line)).ok).toBe(true)
   await vi.waitFor(() => expect(output.trim()).toBe(Array(5).fill(4194304).join(',')), { timeout: 10000 })
 }, 15000)
+
+it.each(['inline', 'external'])('delivers separate exits for successive turns in one %s session', async mode => {
+  const dir = await mkdtemp(join(tmpdir(), 'hb-ph-test-'))
+  cleanupFns.push(() => rm(dir, { recursive: true, force: true }))
+  const connect = async () => {
+    if (mode === 'inline') return createInlineProcessHost()
+    const opts = { socketPath: join(dir, 'ph.sock'), pidPath: join(dir, 'ph.pid'), token: 'test-secret-token-123456' }
+    const server = await startProcessHostServer(opts)
+    if (!server.ok) throw Error(server.error.message)
+    cleanupFns.push(() => server.value.close(true))
+    const client = await connectProcessHost({ ...opts, claimController: true })
+    if (!client.ok) throw Error(client.error.message)
+    return client.value
+  }
+  const host = await connect()
+  cleanupFns.push(() => host.dispose())
+  let previous: import('@harbor/contracts').IHostedProcess | undefined
+  const output = ['', '']
+  const exits: number[] = []
+  for (const turn of [0, 1]) {
+    const proc = await host.spawn({
+      sessionId: 'sess_multi', kind: 'pipe', command: process.execPath,
+      args: ['-e', 'console.log(' + turn + ')'], cwd: dir
+    })
+    if (!proc.ok) throw Error(proc.error.message)
+    if (previous) {
+      expect(proc.value).not.toBe(previous)
+      await previous.detach()
+      expect((await previous.kill()).ok).toBe(false)
+    }
+    previous = proc.value
+    proc.value.onData(chunk => { output[turn] += Buffer.from(chunk.data).toString() })
+    proc.value.onExit(() => exits.push(turn))
+    await vi.waitFor(() => expect(exits).toContain(turn), { timeout: 2000 })
+  }
+  expect(exits).toEqual([0, 1])
+  expect(output).toEqual(['0\n', '1\n'])
+})

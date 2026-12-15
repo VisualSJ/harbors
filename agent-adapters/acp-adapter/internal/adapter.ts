@@ -658,7 +658,7 @@ export function createAcpAdapter(): IAgentAdapter {
       if (!attached.ok) {
         return attached
       }
-      const proc = wrapHostedPipeProcess(attached.value)
+      const proc = wrapHostedPipeProcess(attached.value, options.processHost)
       const { session } = buildAcpSession(proc, options.hostedProcess.sessionId, {
         reattachFrom: attached.value.info,
         skipStartupHandshake: true

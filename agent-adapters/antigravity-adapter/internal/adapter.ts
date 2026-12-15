@@ -105,7 +105,7 @@ export function createAntigravityAdapter(): IAgentAdapter {
         return attached
       }
 
-      const proc = attachAntigravityProcess(attached.value)
+      const proc = attachAntigravityProcess(attached.value, options.processHost)
       const transport = createAcpRpcTransport(proc, { startInRuntimePhase: true })
       return createAntigravitySession(
         proc,

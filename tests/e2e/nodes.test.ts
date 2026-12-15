@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload } from '../../contracts/index.js'
-import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord } from '../../contracts/index.js'
+import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord, TaskRecord } from '../../contracts/index.js'
 import { plugin } from './task-fixture.js'
 
 async function boot(harborHome: string) {
@@ -233,6 +233,9 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
         writable: false
       })
     )
+    await expect(remote('worker.dispatches', { sessionId: worker.sessionId })).resolves.toMatchObject({
+      result: expect.any(Array)
+    })
     expect(await b.send(A, { op: 'progress', sessionId: worker.sessionId })).toMatchObject({
       prompt: expect.stringContaining('worker job')
     })
@@ -242,6 +245,24 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     const { result: blank } = (await remote('bot.create', { name: 'Blank', agentKind: 'task-fixture' })) as {
       result: BotRecord
     }
+    const proposed = await a.call<{ suggestion: { id: string } }>('task.context', {
+      action: 'suggest', session: sessionId, author: bot.botId, title: 'Investigate', acceptance: 'Show evidence'
+    })
+    const accept = { action: 'confirm', session: sessionId, proposalId: proposed.suggestion.id }
+    await expect(a.call('task.context', accept)).rejects.toThrow()
+    await expect(remote('task.context', { ...accept, session: blank.mainSessionId })).resolves.toHaveProperty('error')
+    await expect(remote('task.context', { ...accept, author: bot.botId })).resolves.toHaveProperty('error')
+    await expect(remote('task.context', { action: 'proposal', session: sessionId })).resolves.toMatchObject({
+      result: { suggestion: { title: 'Investigate' } }
+    })
+    const replies = await Promise.all([remote('task.context', accept), remote('task.context', accept)])
+    expect(replies).toEqual(expect.arrayContaining([
+      expect.objectContaining({ result: { createdId: expect.any(Number) } }),
+      expect.objectContaining({ error: expect.any(Object) })
+    ]))
+    const proposedTasks = (await a.call<TaskRecord[]>('task.list'))
+      .filter(t => t.title === 'Investigate')
+    expect(proposedTasks).toMatchObject([{ status: 'todo', bot: bot.botId, acceptance: 'Show evidence', runs: [] }])
     const state = await readFile(join(a.daemon.paths.dataDir, 'nodes/state.json'), 'utf8')
     expect(state).not.toContain(link.split('/').at(-1))
     await a.close()

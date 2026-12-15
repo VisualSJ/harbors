@@ -32,6 +32,7 @@ function LanAddress({ url }: { url: string }) {
 export function LanManager({ onOpen }: { onOpen?: () => void }) {
   const t = useT()
   const [status, setStatus] = useState<LanStatus>()
+  const [scopes, setScopes] = useState<Record<string, string>>({})
   const [selectedHost, setSelectedHost] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -104,6 +105,13 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
                   <code>{request.ip}</code>
                 </div>
                 <small><bdi>{request.userAgent}</bdi></small>
+                <Field label={t('lan.scope')} htmlFor={'scope-' + request.requestId}
+                  hint={scopes[request.requestId] !== 'local' ? t('lan.fullHint') : undefined}>
+                  <Select id={'scope-' + request.requestId}
+                    options={[{value:'full', label:t('lan.full')}, {value:'local', label:t('lan.single')}]}
+                    disabled={busy} value={scopes[request.requestId] ?? 'full'}
+                    onValueChange={value => setScopes(prev => ({...prev, [request.requestId]: value}))} />
+                </Field>
                 <div className="hb-lan-row">
                   <strong className="hb-lan-code">{request.code}</strong>
                   <small>{t('lan.expires', { time: new Date(request.expiresAtMs).toLocaleTimeString() })}</small>
@@ -111,7 +119,7 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
                     requestId: request.requestId, allow: false
                   })}>{t('lan.deny')}</Button>
                   <Button variant="primary" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_DECIDE, {
-                    requestId: request.requestId, allow: true
+                    requestId: request.requestId, allow: true, multiHost: scopes[request.requestId] !== 'local'
                   })}>{t('lan.allow')}</Button>
                 </div>
               </article>

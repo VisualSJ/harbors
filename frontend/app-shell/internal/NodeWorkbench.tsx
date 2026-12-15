@@ -112,7 +112,13 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
         sessions.push(...data.sessions)
       }
     }
-    return { hosts, bots, workspaces, sessions }
+    const taskHosts = [...hosts]
+    if (status?.enabled && connection) {
+      for (const p of status.peers) {
+        if (!p.online && !p.paused) taskHosts.push({ id: p.nodeId, name: peerName(p), offline: true })
+      }
+    }
+    return { hosts, taskHosts, bots, workspaces, sessions }
   }, [items, status, connection])
   useEffect(() => {
     const incoming = catalog.sessions

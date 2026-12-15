@@ -21,6 +21,19 @@ export function createOutbox(db: DatabaseSync) {
       'INSERT OR IGNORE INTO worker_dispatch_notifications(dispatch_id,event_seq,outcome,created_at_ms) VALUES (?,?,?,?)'
     ).run(d.dispatchId, seq, outcome, Date.now())
   }
+  // A durable parent turn is the receipt, even when shutdown interrupted the RPC response.
+  function recover() {
+    const unknown = db.prepare(`SELECT n.dispatch_id id,n.event_seq seq,d.parent_session_id parent
+      FROM worker_dispatch_notifications n JOIN worker_dispatches d USING(dispatch_id)
+      WHERE n.status='unknown'`).all()
+    for (const row of unknown) {
+      const receipt = db.prepare(`SELECT 1 FROM agent_events WHERE session_id=? AND json_valid(event_json)
+        AND json_extract(event_json,'$.type')='turn.started'
+        AND json_extract(event_json,'$.workerNotice.dispatchId')=?
+        AND json_extract(event_json,'$.workerNotice.seq')=? LIMIT 1`).get(row.parent!,row.id!,row.seq!)
+      if (receipt) transition(String(row.id), Number(row.seq), 'unknown', 'sent')
+    }
+  }
   function due() {
     return db
       .prepare(
@@ -58,5 +71,5 @@ export function createOutbox(db: DatabaseSync) {
       AND dispatch_id IN (SELECT dispatch_id FROM worker_dispatches WHERE parent_session_id=?)`
     ).run(parent)
   }
-  return { notify, due, transition, consume, retire }
+  return { notify, due, transition, consume, retire, recover }
 }

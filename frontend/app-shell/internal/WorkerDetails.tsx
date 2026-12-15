@@ -113,7 +113,7 @@ export function WorkerDetails({
           <Button
             size="sm"
             disabled={busy}
-            onClick={() => void act('worker.read', { dispatchId: d.dispatchId, acknowledge: true })}
+            onClick={() => void act('worker.read', { dispatchId: d.dispatchId })}
           >
             {l('查看结果', 'View result')}
           </Button>

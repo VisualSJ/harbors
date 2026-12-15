@@ -65,6 +65,8 @@ export function createNodes(
   let dns: ReturnType<typeof discover> | undefined
   let invite: { token: string; expires: number } | undefined
   let timer: ReturnType<typeof setInterval> | undefined
+  // Keep only the offline identities this phone connection already saw while authorized.
+  const visiblePeers = new Map<string, Set<string>>()
   const browsers = new Map<string, Map<string, Browser>>()
   const links = new Map<string, Link>()
   const dialing = new Set<string>()
@@ -493,6 +495,7 @@ export function createNodes(
       }
     },
     disconnect(id: string) {
+      visiblePeers.delete(id)
       for (const [nodeId, clients] of browsers)
         if (clients.delete(id)) links.get(nodeId)?.send({ type: 'release', channel: id })
     },
@@ -502,14 +505,16 @@ export function createNodes(
       if (method === 'node.status') {
         const current = status()
         if (!conn.deviceId) return current
+        const seen = visiblePeers.get(conn.id)
+        const peers = current.peers.filter(p => !p.paused && (p.workbench || (!p.online && seen?.has(p.nodeId))))
+        visiblePeers.set(conn.id, new Set(peers.map(p => p.nodeId)))
         return {
           ...current,
           hosts: [],
           nearby: [],
           port: 0,
           discovery: false,
-          peers: current.peers
-            .filter((p) => p.workbench)
+          peers: peers
             .map(({ nodeId, name, online, supportsControl, workbench }) => ({
               nodeId,
               name,

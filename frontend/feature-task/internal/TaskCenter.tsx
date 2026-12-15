@@ -72,10 +72,9 @@ export function TaskCenter({
   const unavailable = scopedHost && !scopedPeer
   const hostOptions = [
     { value: 'local', label: hostName('') },
-    ...hosts.map((h) => ({ value: h.id, label: h.name })),
+    ...hosts.map((h) => ({ value: h.id, label: h.name + (h.offline ? l(' · 离线', ' · offline') : '') })),
     ...(unavailable ? [{ value: hostFilter, label: '主机不可用' }] : [])
   ]
-  const creatorOptions = hostOptions.filter((o) => o.value === 'local' || hosts.some((h) => h.id === o.value))
   const [selected, select] = useReleaseState<number | undefined>('selected', undefined)
   const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
   const [query, search] = useReleaseState('query', '')
@@ -90,7 +89,10 @@ export function TaskCenter({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const { rows: allRows, loaded, loadError, refresh } = useTaskList(active, selected, selectedHost, hosts)
+  const { rows: allRows, loaded, loadError, refresh, stale } = useTaskList(active, selected, selectedHost, hosts)
+  const writable = hosts.filter(h => !stale(h.id))
+  const creatorOptions = hostOptions.filter(o => o.value === 'local' || writable.some(h => h.id === o.value))
+  const readOnly = stale(selectedHost)
   const [showRecurring, setRecurring] = useReleaseState('recurring', false)
   const selectedTask = allRows.find((t) => (t.host ?? '') === selectedHost && t.id === selected)
   const recurring = selectedTask ? !!recurringRuleId(selectedTask) : showRecurring
@@ -99,7 +101,7 @@ export function TaskCenter({
   const filteredRows = all.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
   const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
   const owner = project ? resourceHost(project) : bot ? resourceHost(bot) : initialHost
-  const creationHint = unavailable || (owner && !hosts.some((h) => h.id === owner)) ? '设备未连接' : ''
+  const creationHint = unavailable || (owner && !writable.some((h) => h.id === owner)) ? '设备未连接' : ''
 
   useEffect(() => {
     if (!request || request === lastRequest) return
@@ -134,9 +136,16 @@ export function TaskCenter({
 
   async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}) {
     if (busy) return
+    if (task?.runs.at(-1)?.uncertain && ['start', 'plan', 'reconcile'].includes(action)) {
+      const message = action === 'reconcile'
+        ? l('已核对结果，结束等待？这不会重新执行或标记完成。', 'Stop waiting without restarting or completing the task?')
+        : l('已核对上次进度，确认可以继续执行？未核对的操作可能重复。', 'Have you checked the last run? Continuing may repeat unfinished actions.')
+      if (!window.confirm(message)) return
+      extra = { ...extra, checked: true }
+    }
     const host = draft ? draftHost : selectedHost
     const peer = hosts.find((h) => h.id === host)
-    if (host && !peer) {
+    if (stale(host) || (host && !peer)) {
       setError('设备未连接')
       return
     }
@@ -219,7 +228,16 @@ export function TaskCenter({
   if (task) {
     if (canEdit && !recurring) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
-      if (task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
+      const last = task.runs.at(-1)
+      if (task.attention === 'failed' && !task.pending && !task.discussion &&
+          last?.kind === 'work' && last.session && !task.workerRuns?.some(r => r.status === 'uncertain')) {
+        menu.push({ id: 'fresh', label: l('在新会话继续', 'Continue in new chat'),
+          onSelect: () => void send('start', { fresh: true }) })
+      }
+      if (last?.uncertain && task.attention === 'failed') {
+        menu.push({ id: 'reconcile', label: l('已核对，结束等待', 'Verified, stop waiting'),
+          onSelect: () => void send('reconcile') })
+      } else if (task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
         menu.push(
           children.length
             ? {
@@ -301,7 +319,7 @@ export function TaskCenter({
               trigger={
                 <Button
                   variant="ghost"
-                  disabled={busy}
+                  disabled={busy || readOnly}
                   aria-label={l('更多操作', 'More actions')}
                   title={l('更多操作', 'More actions')}
                 >
@@ -348,8 +366,9 @@ export function TaskCenter({
             bots={bots}
             projects={projects}
             sessions={sessions}
-            active={active}
-            busy={busy}
+            readOnly={readOnly}
+            active={active && !readOnly}
+            busy={busy || readOnly}
             error={!scheduling && !draft ? error : ''}
             note={note}
             onNoteChange={setNote}
@@ -368,7 +387,7 @@ export function TaskCenter({
         ) : recurring ? (
             <RecurringOverview
               rows={filteredRows}
-              hosts={hosts}
+              hosts={writable}
               localName={hostName('')}
               initialHost={initialHost}
               bots={bots}
@@ -538,7 +557,7 @@ export function TaskCenter({
               value={draftHost || 'local'}
               disabled={!!draft?.id || !!draft?.parent || busy}
               options={
-                draftHost && !hosts.some((h) => h.id === draftHost)
+                draftHost && !writable.some((h) => h.id === draftHost)
                   ? [
                       ...creatorOptions,
                       { value: draftHost, label: '远程 · 离线，请选择主机', disabled: true }
@@ -553,7 +572,7 @@ export function TaskCenter({
             />
           </label>
         }
-        busy={busy}
+        busy={busy || stale(draftHost)}
         error={error}
         onChange={edit}
         onClose={() => {

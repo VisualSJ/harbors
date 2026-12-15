@@ -21,7 +21,7 @@ interface Assignment {
   binding: string
 }
 
-export function createWorkerService(path: string, bus: IEventBus) {
+export function createWorkerService(path: string, bus: IEventBus, deferRecovery = false) {
   const db = new DatabaseSync(path)
   db.exec(`CREATE TABLE IF NOT EXISTS worker_dispatches (
     dispatch_id TEXT NOT NULL PRIMARY KEY, worker_session_id TEXT NOT NULL, parent_session_id TEXT NOT NULL,
@@ -154,20 +154,49 @@ export function createWorkerService(path: string, bus: IEventBus) {
       }
     }
   }
-  // Replay only committed facts. Never resend a prompt after a crash.
-  for (const d of rows('finished_at_ms IS NULL')) {
-    for (const e of db
-      .prepare(
-        `SELECT seq,timestamp_ms,event_json FROM agent_events
-      WHERE session_id=? AND seq>? AND json_valid(event_json) AND json_extract(event_json,'$.type')
-      IN ('turn.started','turn.finished','session.status','agent.exited','approval.requested','approval.resolved') ORDER BY seq`
-      )
-      .all(d.workerSessionId, d.beforeSeq)) {
-      record(d.workerSessionId, Number(e.seq), Number(e.timestamp_ms), JSON.parse(String(e.event_json)))
+  // Reconcile after the process host has given live sessions back to the daemon.
+  function recover(classify?: (dispatch: WorkerDispatch) => 'live' | 'stopped' | undefined) {
+    outbox.recover()
+    for (const d of rows('finished_at_ms IS NULL')) {
+      for (const e of db
+        .prepare(
+          `SELECT seq,timestamp_ms,event_json FROM agent_events
+        WHERE session_id=? AND seq>? AND json_valid(event_json) AND json_extract(event_json,'$.type')
+        IN ('turn.started','turn.finished','session.status','agent.exited','approval.requested','approval.resolved') ORDER BY seq`
+        )
+        .all(d.workerSessionId, d.beforeSeq)) {
+        const event = JSON.parse(String(e.event_json))
+        // A synthetic session transition is not a Worker result.
+        if (event.type === 'session.status' && event.reason?.startsWith('Daemon restarted')) continue
+        record(d.workerSessionId, Number(e.seq), Number(e.timestamp_ms), event)
+      }
+      const current = open(d.workerSessionId)
+      if (!current || current.dispatchId !== d.dispatchId) continue
+      const state = classify?.(current)
+      if (state === 'live') {
+        if (current.status === 'uncertain')
+          db.prepare("UPDATE worker_dispatches SET status='running',error_message=NULL WHERE dispatch_id=?").run(d.dispatchId)
+        continue
+      }
+      if (state === 'stopped' && current.startSeq && current.source === 'bot' && current.taskId) {
+        // Return partial work to the owner for verification, never repeat a Worker assignment.
+        const seq = Number(db.prepare('SELECT max(seq) seq FROM agent_events WHERE session_id=?').get(d.workerSessionId)?.seq)
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          fail(d.dispatchId, '服务重启中断了 Worker，请核对已保存的结果，按需在原会话继续。', false, seq)
+          outbox.notify(current, seq, 'failed')
+          db.exec('COMMIT')
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+        continue
+      }
+      const session = db.prepare('SELECT 1 FROM sessions WHERE session_id=?').get(d.workerSessionId)
+      fail(d.dispatchId, 'Daemon restarted. Verify the result before continuing.', !!session)
     }
-    const session = db.prepare('SELECT 1 FROM sessions WHERE session_id=?').get(d.workerSessionId)
-    fail(d.dispatchId, 'Daemon restarted. Verify the result before continuing.', !!session)
   }
+  if (!deferRecovery) recover()
   const off = bus.subscribe((e) => {
     if (e.kind === 'agent') {
       const { sessionId, seq, timestampMs, event } = e.payload
@@ -259,6 +288,7 @@ export function createWorkerService(path: string, bus: IEventBus) {
     return [...runs.values()]
   }
   return {
+    recover,
     taskRuns,
     resolve,
     archiveBlocker,

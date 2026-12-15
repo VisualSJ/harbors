@@ -19,7 +19,8 @@ interface PageProps {
 export interface Page {
   Entry: ComponentType<{ active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
-  Accessory?: ComponentType<{ session: string; bot: string; show: (id: number) => void }>
+  interruptedTask?: (session: string) => Promise<number | undefined>
+  Accessory?: ComponentType<{ session: string; bot: string; machine: string; show: (id: number) => void }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {

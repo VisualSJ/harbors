@@ -1,15 +1,17 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   RPC_METHOD,
+  type AgentEvent,
   type AgentHistoryPage,
   type SessionRecord,
   type TerminalSnapshot
 } from '../../contracts/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
-import { readProcessHostPid } from '../../server/process-host/index.js'
+import { createCodexAdapter } from '../../agent-adapters/codex-adapter/index.js'
+import { createInlineProcessHost, readProcessHostPid } from '../../server/process-host/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
 
 const tempDirs: string[] = []
@@ -507,4 +509,35 @@ const timer = setInterval(() => {
     await daemonB.shutdown({ stopProcessHost: true })
     activeDaemons.pop()
   })
+})
+
+it('completes successive hosted Codex turns once each in the same session', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'hb-multi-'))
+  tempDirs.push(cwd)
+  const command = join(cwd, 'codex')
+  await writeFile(command, '#!' + process.execPath + '\n' + `
+    const prompt = require('fs').readFileSync(0, 'utf8')
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread' }))
+    console.log(JSON.stringify({ type: 'turn.started' }))
+    console.log(JSON.stringify({ type: 'item.completed', item: { id:'1', type:'agent_message', text: prompt } }))
+    console.log(JSON.stringify({ type: 'turn.completed' }))
+  `, { mode: 0o700 })
+  const host = createInlineProcessHost()
+  try {
+    const result = await createCodexAdapter().spawnStructured({
+      commandOverride: command, sessionId: 's', workspaceId: 'w', cwd, env: { CODEX_HOME: cwd }, processHost: host
+    })
+    if (!result.ok) throw Error(result.error.message)
+    const events: AgentEvent[] = []
+    result.value.onEvent(e => events.push(e))
+    for (const n of [1, 2]) {
+      expect((await result.value.sendTurn('turn ' + n)).ok).toBe(true)
+      await vi.waitFor(() => expect(events.filter(e => e.type === 'turn.finished')).toHaveLength(n))
+    }
+    expect(events.filter(e => e.type === 'message.delta').map(e => e.delta)).toEqual(['turn 1', 'turn 2'])
+    expect(events.filter(e => e.type === 'session.status' && e.status === 'idle')).toHaveLength(2)
+    await result.value.stop()
+  } finally {
+    await host.dispose()
+  }
 })

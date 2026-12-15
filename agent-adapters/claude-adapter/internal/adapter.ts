@@ -562,7 +562,7 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       if (!attached.ok) {
         return attached
       }
-      const proc = wrapHostedPipeProcess(attached.value)
+      const proc = wrapHostedPipeProcess(attached.value, options.processHost)
       return ok(
         createClaudeSession(proc, options.hostedProcess.sessionId, {
           reattachFrom: attached.value.info

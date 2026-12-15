@@ -78,6 +78,6 @@ export async function spawnAntigravityProcess(options: {
   })
 }
 
-export function attachAntigravityProcess(hosted: IHostedProcess): ManagedAntigravityProcess {
-  return wrapHostedPipeProcess(hosted)
+export function attachAntigravityProcess(hosted: IHostedProcess, host: IProcessHostClient): ManagedAntigravityProcess {
+  return wrapHostedPipeProcess(hosted, host)
 }

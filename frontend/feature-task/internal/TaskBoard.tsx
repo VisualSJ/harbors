@@ -30,7 +30,7 @@ export function TaskStatusBadge({
       <span
         className="task-status task-status--attention"
         data-status="needs_me"
-        data-attention={task.attention ?? 'review'}
+        data-attention={task.uncertain ? 'interrupted' : task.attention ?? 'review'}
       >
         {label}
       </span>
@@ -109,6 +109,7 @@ export function TaskBoard({
       return { text: t.pending, tone: 'attention' }
     }
     if (t.status === 'needs_me' && t.attention === 'failed') {
+      if (t.uncertain) return { text: l('请核对上次进度后继续', 'Check progress before continuing'), tone: 'attention' }
       const err = t.attentionSummary ?? t.runs.at(-1)?.error
       if (err) return { text: err, tone: 'error' }
     }
@@ -149,7 +150,7 @@ export function TaskBoard({
                   type="button"
                   className="task-card"
                   data-task-id={(t.host ?? '') + ':' + t.id}
-                  data-attention={t.status === 'needs_me' ? t.attention : undefined}
+                  data-attention={t.uncertain ? 'interrupted' : t.status === 'needs_me' ? t.attention : undefined}
                   key={(t.host ?? '') + ':' + t.id}
                   onClick={() => onSelect(t.id, t.host ?? '')}
                 >

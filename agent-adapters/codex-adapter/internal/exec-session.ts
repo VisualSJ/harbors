@@ -126,10 +126,11 @@ function createCodexSessionHandle(init: CodexControllerInit) {
   function bindExecution(
     proc: ManagedPipeProcess,
     turnId: string,
-    promptStarted: boolean
+    promptStarted: boolean,
+    pendingFinish?: Finished
   ): { readonly run: Execution; readonly getDiagnostic: () => string } {
     const state = createCodexParserState(turnId)
-    let finish: Finished | undefined
+    let finish = pendingFinish
     let diagnostic = ''
     let failure = ''
     let settle!: () => void
@@ -146,7 +147,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           command: init.command,
           externalSessionId: thread ?? null,
           turnId,
-          custom: { count, status: run.started ? 'running' : 'idle' }
+          custom: { count, status: run.started ? 'running' : 'idle', pendingFinish: finish }
         },
         ackSeq
       )
@@ -441,7 +442,7 @@ export async function attachExecSession(
   if (!attached.ok) {
     return attached
   }
-  const proc = wrapHostedPipeProcess(attached.value)
+  const proc = wrapHostedPipeProcess(attached.value, options.processHost)
   const meta = attached.value.info.meta
   const custom = asRecord(meta.custom)
   const command = meta.command ?? 'codex'
@@ -462,7 +463,9 @@ export async function attachExecSession(
   controller.bindExecution(
     proc,
     meta.turnId ?? 'codex-turn-1',
-    true
+    true,
+    (custom?.pendingFinish as Finished | undefined)?.turnId === meta.turnId
+      ? custom?.pendingFinish as Finished | undefined : undefined
   )
   return ok(controller.session)
 }

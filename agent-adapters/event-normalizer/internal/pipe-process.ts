@@ -51,7 +51,7 @@ export interface SpawnPipeProcessOptions {
 
 const textEncoder = new TextEncoder()
 
-export function wrapHostedPipeProcess(hosted: IHostedProcess): ManagedPipeProcess {
+export function wrapHostedPipeProcess(hosted: IHostedProcess, host?: IProcessHostClient): ManagedPipeProcess {
   let exited = false
   let detached = false
   let exitCode: number | null = hosted.info.exit?.exitCode ?? null
@@ -158,8 +158,20 @@ export function wrapHostedPipeProcess(hosted: IHostedProcess): ManagedPipeProces
         }
       }, 2000)
       killTimer.unref()
-      await exitPromise
-      clearTimeout(killTimer)
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([exitPromise, new Promise<void>(resolve => { timeout = setTimeout(resolve, 4000) })])
+        if (exited || detached) return
+        // An exit frame can be lost during handover. Only accept proof for this exact process.
+        const list = await host?.list()
+        const info = list?.ok && list.value.find(p => p.sessionId === hosted.sessionId &&
+          p.pid === hosted.info.pid && p.startedAtMs === hosted.info.startedAtMs)
+        if (info && !info.running && info.exit) finalize(info.exit)
+        if (!exited && !detached) throw Error('Process exit unconfirmed. Check the session before retrying.')
+      } finally {
+        clearTimeout(timeout)
+        clearTimeout(killTimer)
+      }
     },
     async detach(): Promise<void> {
       if (detached) return
@@ -256,7 +268,7 @@ export async function spawnPipeProcess(
       meta: options.meta
     })
     if (!spawned.ok) return spawned
-    return ok(wrapHostedPipeProcess(spawned.value))
+    return ok(wrapHostedPipeProcess(spawned.value, options.processHost))
   }
 
   let child: ChildProcess

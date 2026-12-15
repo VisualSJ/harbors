@@ -39,6 +39,7 @@ export interface TaskDetailProps {
   note: string
   onNoteChange: (value: string) => void
   onViewTask: (id: number) => void
+  readOnly?: boolean
   onEditTask: (draft: TaskDraft) => void
   onOpenSchedule: () => void
   onOpenSession: (bot: string, id: string) => void
@@ -58,6 +59,7 @@ export function TaskDetail({
   note,
   onNoteChange,
   onViewTask,
+  readOnly,
   onEditTask,
   onOpenSchedule,
   onOpenSession,
@@ -88,6 +90,7 @@ export function TaskDetail({
   const isReview = isNeedsMe && task.attention === 'review'
   const isDecision = (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
   const isApproval = isNeedsMe && task.attention === 'approval'
+  const uncertainWorker = task.workerRuns?.find(run => run.status === 'uncertain')
   const isFailed = isNeedsMe && task.attention === 'failed'
   const showDecisionPanel = (isDecision || isFailed) && !!(task.pending || task.discussion)
 
@@ -148,6 +151,8 @@ export function TaskDetail({
     started: l('已启动执行轮次', 'started working'),
     workerTurn: l('收到 Worker 回传并继续', 'continued after a Worker report'),
     interrupted: l('已停止自动继续', 'stopped automatic continuation'),
+    recovering: l('正在恢复执行', 'recovering execution'),
+    recovered: l('已在原会话继续', 'resumed the original conversation'),
     reconcile: l('已核对执行结果', 'verified execution outcome'),
     waiting: l('等待继续', 'waiting to continue'),
     approval: l('正在等待审批或输入', 'needs approval or input'),
@@ -177,7 +182,7 @@ export function TaskDetail({
   )
 
   return (
-    <article key={task.id} className="task-detail">
+    <article key={task.id} className="task-detail" inert={readOnly}>
       <div className="task-heading">
         <h2>{task.title}</h2>
         {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('自己处理', 'Take task'))}
@@ -283,7 +288,7 @@ export function TaskDetail({
         {(isNeedsMe || isDecision) && (
           <section
             className="task-needs-banner"
-            data-attention={task.attention}
+            data-attention={isFailed && lastRun?.uncertain ? 'interrupted' : task.attention}
             aria-label={l('待我关注', 'Needs my action')}
           >
             {isDecision && (
@@ -372,28 +377,29 @@ export function TaskDetail({
               <div className="task-needs-banner__card">
                 <div className="task-needs-banner__head">
                   <CircleAlertIcon size={16} aria-hidden />
-                  <strong>{lastRun?.uncertain ? l('执行结果待核对', 'Verify the previous run') : l('任务执行失败', 'Task execution failed')}</strong>
+                  <strong>{lastRun?.uncertain ? l('执行中断', 'Execution interrupted') : l('任务执行失败', 'Task execution failed')}</strong>
                 </div>
-                {lastRun?.error && <p role="alert">{lastRun.error}</p>}
-                {lastRun?.uncertain && <Button size="sm" disabled={busy} onClick={() => onCommand('reconcile', {checked:true})}>
-                  {l('已核对结果，结束等待', 'Verified outcome, stop waiting')}
-                </Button>}
+                {uncertainWorker ? (
+                  <p>{l('一项 Worker 工作没有结束记录。请先查看结果，再决定是否继续。', 'Check the unfinished Worker report before continuing.')}</p>
+                ) : lastRun?.uncertain ? (
+                  <p>{l('没有收到完整的结束记录。请先查看对话，确认哪些步骤已经完成，避免重复执行。', 'The last run has no confirmed outcome. Check the conversation for completed steps before continuing.')}</p>
+                ) : lastRun?.error && <p role="alert">{lastRun.error}</p>}
                 {!showDecisionPanel && (
                   <div className="task-bar">
-                    {canEdit && task.bot && (
+                    {uncertainWorker ? (
+                      <Button variant="primary" size="sm" onClick={() => onOpenSession('', uncertainWorker.worker)}>
+                        {l('核对 Worker', 'Check Worker')}
+                      </Button>
+                    ) : canEdit && task.bot && (
                       <Button
                         variant="primary"
                         size="sm"
                         disabled={busy}
-                        onClick={() => onCommand(lastRun?.kind === 'plan' ? 'plan' : 'start', {checked: !!lastRun?.uncertain})}
+                        onClick={() => onCommand(lastRun?.kind === 'plan' ? 'plan' : 'start')}
                       >
-                        {lastRun?.uncertain ? l('已核对，重试', 'Verified, retry') : lastRun?.kind === 'plan' ? l('重试拆分', 'Retry planning') : l('重试', 'Retry')}
+                        {lastRun?.uncertain ? l('继续执行', 'Continue') : lastRun?.kind === 'plan' ? l('重试拆分', 'Retry planning') : l('重试', 'Retry')}
                       </Button>
                     )}
-                    {canEdit && lastRun?.kind === 'work' && chatSession && <Button size="sm" disabled={busy}
-                      onClick={() => onCommand('start', {fresh:true, checked: !!lastRun.uncertain})}>
-                      {l('已核对，在新会话重试', 'Verified, retry in a new chat')}
-                    </Button>}
                     {chatSession && (
                       <Button
                         variant="secondary"
@@ -401,16 +407,6 @@ export function TaskDetail({
                         onClick={() => onOpenSession(chatBot, chatSession)}
                       >
                         {l('查看对话', 'Open conversation')}
-                      </Button>
-                    )}
-                    {canEdit && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => onEditTask(task)}
-                      >
-                        {l('编辑任务', 'Edit')}
                       </Button>
                     )}
                   </div>
@@ -440,6 +436,9 @@ export function TaskDetail({
         )}
 
         {task.waitReason && <p role="status">{task.waitReason}</p>}
+        {task.continuation?.reason === 'recovery' && (
+          <p role="status">{l('正在恢复执行，Bot 将在原会话核对进度后继续。', 'Recovering execution. The Bot will check progress in the original conversation before continuing.')}</p>
+        )}
         {task.continuation?.reason === 'reject' && <p>{l('修改要求', 'Requested changes')} · {task.history.findLast(h => h.action === 'reject')?.note}</p>}
         {task.phase === 'queued' && dependencies.length > 0 && <section>
           <strong>{l('等待前置任务', 'Waiting for dependencies')}</strong>

@@ -75,7 +75,8 @@ export function statusLabel(
   locale: 'zh' | 'en'
 ): string {
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  if (t.uncertain) return l('结果待核对', 'Verify outcome')
+  if (t.uncertain) return l('执行中断', 'Interrupted')
+  if (t.continuation?.reason === 'recovery') return l('正在恢复执行', 'Recovering')
   if (t.sending && t.phase === 'running') return l('发送中', 'Sending')
   if (t.continuation && t.phase === 'queued') return t.continuation.reason === 'reject'
     ? l('等待修改', 'Changes queued') : l('等待继续', 'Waiting to continue')

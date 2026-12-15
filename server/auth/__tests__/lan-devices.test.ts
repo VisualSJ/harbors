@@ -14,7 +14,7 @@ it('binds an approval to one short-lived ticket and never grants authority to a 
     const [phone, tablet] = devices.pending()
     expect(phone?.name).toBe('phone')
     expect(phone?.code).toMatch(/^\d{6}$/)
-    expect(devices.decide(phone!.requestId, true)).toBe(true)
+    expect(devices.decide(phone!.requestId, true, true)).toBe(true)
     expect(devices.decide(phone!.requestId, false)).toBe(false)
     expect(devices.poll(phone!.code).status.state).toBe('expired')
     expect(devices.authorize(a.secret)).toBeUndefined()
@@ -23,6 +23,7 @@ it('binds an approval to one short-lived ticket and never grants authority to a 
     expect(devices.poll(b.secret)).toEqual({ status: { state: 'denied' } })
     const grant = devices.poll(a.secret)
     expect(grant.deviceSecret).toBeTruthy()
+    expect(devices.list()[0]?.multiHost).toBe(true)
     expect(devices.poll(a.secret).status.state).toBe('expired')
     expect(devices.authorize(grant.deviceSecret!)).toBe(devices.list()[0]?.deviceId)
 

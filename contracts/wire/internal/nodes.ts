@@ -63,6 +63,9 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'task.context',
         'task.material',
         'task.asset',
+        'worker.dispatches',
+        'worker.read',
+        'worker.resolve',
         'worker.setKeepAlive'
       ]),
       params: z.record(z.string(), z.unknown()).optional()

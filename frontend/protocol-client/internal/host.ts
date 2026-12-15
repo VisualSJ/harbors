@@ -6,7 +6,9 @@ const references = [
   'botId',
   'mainSessionId',
   'createdBySessionId',
-  'createdByBotId'
+  'createdByBotId',
+  'workerSessionId',
+  'parentSessionId'
 ]
 
 export function targetHost(params: unknown) {
@@ -37,6 +39,7 @@ export function hostReply(host: string, value: unknown): unknown {
     if (typeof id === 'string') row[field] = hostKey(host, id)
   }
   for (const field of [
+    'dispatch',
     'session',
     'bot',
     'workspace',

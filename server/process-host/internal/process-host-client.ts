@@ -52,6 +52,7 @@ class HostedProcessHandle implements IHostedProcess {
   private readonly pendingChunks: HostedProcessChunk[] = []
   private drainingChunks = false
   private earlyExit: HostedProcessExit | null = null
+  private detached = false
   private exitRecorded = false
   private drainingExit = false
 
@@ -107,6 +108,7 @@ class HostedProcessHandle implements IHostedProcess {
   }
 
   pushChunk(chunk: HostedProcessChunk): void {
+    if (this.exitRecorded) return
     if (this.dataListeners.size === 0 || this.drainingChunks) {
       this.pendingChunks.push(chunk)
       return
@@ -118,6 +120,10 @@ class HostedProcessHandle implements IHostedProcess {
         // Isolate subscriber errors
       }
     }
+  }
+
+  get hasExited(): boolean {
+    return this.exitRecorded
   }
 
   pushExit(exit: HostedProcessExit): void {
@@ -149,20 +155,24 @@ class HostedProcessHandle implements IHostedProcess {
   }
 
   async write(data: Uint8Array | string): Promise<Result<void>> {
+    if (this.exitRecorded || this.detached) return err(createHarborError('CONFLICT', 'Process no longer active'))
     const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data
     return this.ops.write(this.info.sessionId, bytes)
   }
 
   async endStdin(): Promise<Result<void>> {
+    if (this.exitRecorded || this.detached) return err(createHarborError('CONFLICT', 'Process no longer active'))
     return this.ops.endStdin(this.info.sessionId)
   }
 
   async resize(cols: number, rows: number): Promise<Result<void>> {
+    if (this.exitRecorded || this.detached) return err(createHarborError('CONFLICT', 'Process no longer active'))
     this.info = { ...this.info, cols, rows }
     return this.ops.resize(this.info.sessionId, cols, rows)
   }
 
   async updateMeta(patch: Partial<HostedProcessMetadata>, ackSeq?: number): Promise<Result<void>> {
+    if (this.detached) return err(createHarborError('CONFLICT', 'Process detached'))
     const res = await this.ops.updateMeta(this.info.sessionId, patch, ackSeq)
     if (!res.ok) return res
     this.info = res.value
@@ -170,10 +180,12 @@ class HostedProcessHandle implements IHostedProcess {
   }
 
   async kill(signal?: string): Promise<Result<void>> {
+    if (this.exitRecorded || this.detached) return err(createHarborError('CONFLICT', 'Process no longer active'))
     return this.ops.kill(this.info.sessionId, signal)
   }
 
   async detach(): Promise<void> {
+    this.detached = true
     this.dataListeners.clear()
     this.exitListeners.clear()
     await this.ops.detach(this.info.sessionId)
@@ -381,7 +393,7 @@ export async function connectProcessHost(
 
   const createHandle = (info: HostedProcessInfo): HostedProcessHandle => {
     const existing = handles.get(info.sessionId)
-    if (existing) {
+    if (existing && !existing.hasExited) {
       existing.info = info
       existing.updateFgPgid(info.fgPgid ?? info.pid)
       return existing
@@ -410,6 +422,7 @@ export async function connectProcessHost(
         return rpc<void>(HOST_METHOD.RESIZE, { sessionId, cols, rows })
       },
       async updateMeta(sessionId, patch, ackSeq) {
+        if (handles.get(sessionId) !== handle) return err(createHarborError('CONFLICT', 'Process replaced'))
         const res = await rpc<HostUpdateMetaResult>(HOST_METHOD.UPDATE_META, {
           sessionId,
           patch,
@@ -422,6 +435,7 @@ export async function connectProcessHost(
         return rpc<void>(HOST_METHOD.KILL, { sessionId, signal })
       },
       async detach(sessionId) {
+        if (handles.get(sessionId) !== handle) return
         handles.delete(sessionId)
         await rpc<void>(HOST_METHOD.DETACH, { sessionId }).catch(() => {})
       }
@@ -440,6 +454,9 @@ export async function connectProcessHost(
     },
 
     async spawn(spawnOpts: HostedProcessSpawnOptions): Promise<Result<IHostedProcess>> {
+      // A session may run many successive OS processes. Never reuse listeners or exit state.
+      const previous = handles.get(spawnOpts.sessionId)
+      if (previous && !previous.hasExited) return err(createHarborError('CONFLICT', 'Hosted process still active'))
       const placeholder = createHandle({
         sessionId: spawnOpts.sessionId,
         pid: 0,
@@ -455,7 +472,7 @@ export async function connectProcessHost(
       })
       const res = await rpc<HostSpawnResult>(HOST_METHOD.SPAWN, spawnOpts)
       if (!res.ok) {
-        handles.delete(spawnOpts.sessionId)
+        if (handles.get(spawnOpts.sessionId) === placeholder) handles.delete(spawnOpts.sessionId)
         return res
       }
       placeholder.info = res.value.info
@@ -489,7 +506,6 @@ export async function connectProcessHost(
     },
 
     async kill(sessionId: SessionId, signal?: string): Promise<Result<void>> {
-      handles.delete(sessionId)
       return rpc<void>(HOST_METHOD.KILL, { sessionId, signal })
     },
 
@@ -535,7 +551,7 @@ export function createInlineProcessHost(): IProcessHostClient {
 
   const createHandle = (info: HostedProcessInfo): HostedProcessHandle => {
     const existing = handles.get(info.sessionId)
-    if (existing) {
+    if (existing && !existing.hasExited) {
       existing.info = info
       existing.updateFgPgid(info.fgPgid ?? info.pid)
       return existing
@@ -551,12 +567,14 @@ export function createInlineProcessHost(): IProcessHostClient {
         return manager.resize(sessionId, cols, rows)
       },
       async updateMeta(sessionId, patch, ackSeq) {
+        if (handles.get(sessionId) !== handle) return err(createHarborError('CONFLICT', 'Process replaced'))
         return manager.updateMeta(sessionId, patch, ackSeq)
       },
       async kill(sessionId, signal) {
         return manager.kill(sessionId, signal)
       },
       async detach(sessionId) {
+        if (handles.get(sessionId) !== handle) return
         handles.delete(sessionId)
         manager.detach(sessionId)
       }
@@ -576,6 +594,9 @@ export function createInlineProcessHost(): IProcessHostClient {
       if (disposed) {
         return err(createHarborError('UNAVAILABLE', 'Inline process host disposed'))
       }
+      // A session may run many successive OS processes. Never reuse listeners or exit state.
+      const previous = handles.get(options.sessionId)
+      if (previous && !previous.hasExited) return err(createHarborError('CONFLICT', 'Hosted process still active'))
       const placeholder = createHandle({
         sessionId: options.sessionId,
         pid: 0,
@@ -591,7 +612,7 @@ export function createInlineProcessHost(): IProcessHostClient {
       })
       const res = await manager.spawn(options, true)
       if (!res.ok) {
-        handles.delete(options.sessionId)
+        if (handles.get(options.sessionId) === placeholder) handles.delete(options.sessionId)
         return res
       }
       placeholder.info = res.value
@@ -634,7 +655,6 @@ export function createInlineProcessHost(): IProcessHostClient {
     },
 
     async kill(sessionId: SessionId, signal?: string): Promise<Result<void>> {
-      handles.delete(sessionId)
       return manager.kill(sessionId, signal)
     },
 

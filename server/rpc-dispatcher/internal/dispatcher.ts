@@ -120,7 +120,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Memory error'))
       }
     },
-    [RPC_METHOD.TASK_CONTEXT]: ({ id, params }) => {
+    [RPC_METHOD.TASK_CONTEXT]: ({ id, params, conn }) => {
       const parsed = TaskContextSchema.safeParse(params)
       if (!deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效会话参数'))
@@ -129,7 +129,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (!session?.botId || session.management === 'archived' || (input.author && session.botId !== input.author))
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', '需要有效的负责人会话'))
       try {
-        return rpcOk(id, deps.tasks.context(input))
+        if (input.action === 'confirm' && (conn.transport !== 'ws' ||
+            !['frontend', 'remote'].includes(conn.clientKind) || input.author || !input.proposalId))
+          throw Error('请由用户在原会话确认创建')
+        if (input.action === 'suggest' && (conn.transport !== 'unix' || conn.clientKind !== 'cli'))
+          throw Error('请由 Bot 在原会话提出建议')
+        return rpcOk(id, deps.tasks.context(input, session.botId))
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '操作失败'))
       }

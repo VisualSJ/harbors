@@ -17,7 +17,7 @@ import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 type Source = { id: number; version?: number; host?: string }
 export type HostedTask = TaskRecord & { host?: string }
-type Feed = { id: string; name: string }
+type Feed = { id: string; name: string; offline?: boolean }
 
 export function hostedTask(host: string, t: TaskRecord): HostedTask {
   if (!host) return t
@@ -28,6 +28,7 @@ export function hostedTask(host: string, t: TaskRecord): HostedTask {
     bot: key(t.bot),
     project: key(t.project),
     linked: t.linked?.map(key),
+    continuation: t.continuation && { ...t.continuation, session: key(t.continuation.session) },
     runs: t.runs.map((r) => ({ ...r, bot: key(r.bot), session: r.session && key(r.session) })),
     history: t.history.map((h) => ({
       ...h,
@@ -76,10 +77,11 @@ export function useTaskList(
   selectedHost = '',
   hosts: readonly Feed[] = []
 ) {
-  const [results, setResults] = useState<Record<string, { rows: HostedTask[]; error?: string }>>({})
+  const [results, setResults] = useState<Record<string, { rows: HostedTask[]; error?: string; synced?: number }>>({})
   const seq = useRef(new Map<string, number>())
-  const full = hosts.map((h) => h.id)
-  const key = full.join(',')
+  const full = hosts.filter(h => !h.offline).map(h => h.id)
+  const allowed = ['', ...hosts.map(h => h.id)]
+  const key = JSON.stringify([full, allowed])
   async function refresh(host = selectedHost) {
     if (host && !full.includes(host)) return
     const n = (seq.current.get(host) ?? 0) + 1
@@ -89,17 +91,17 @@ export function useTaskList(
     try {
       if (!res.ok) throw Error(res.error.message)
       const rows = res.value.map((t) => hostedTask(host, t))
-      setResults((old) => ({ ...old, [host]: { rows } }))
+      setResults((old) => ({ ...old, [host]: { rows, synced: Date.now() } }))
     } catch (e) {
       setResults((old) => ({
         ...old,
-        [host]: { rows: [], error: e instanceof Error ? e.message : '读取失败' }
+        [host]: { rows: old[host]?.rows ?? [], synced: old[host]?.synced, error: e instanceof Error ? e.message : '读取失败' }
       }))
     }
   }
   useEffect(() => {
     const ids = ['', ...full]
-    setResults((old) => Object.fromEntries(Object.entries(old).filter(([id]) => ids.includes(id))))
+    setResults((old) => Object.fromEntries(Object.entries(old).filter(([id]) => allowed.includes(id))))
     if (!active) return
     const pending = new Set<string>()
     const update = (targets: string[]) =>
@@ -114,7 +116,7 @@ export function useTaskList(
     const unsubscribe = client.onServerEvent((event) => {
       if (event.kind !== 'node') return
       const { host, topic } = event.payload
-      if (!topic || topic === 'tasks') update(host ? [host] : full)
+      if (!topic || topic === 'tasks' || (topic === 'catalog' && selected !== undefined)) update(host ? [host] : full)
     })
     return () => {
       unsubscribe()
@@ -126,14 +128,20 @@ export function useTaskList(
   const rows = [...(results['']?.rows ?? []), ...hosts.flatMap((h) => results[h.id]?.rows ?? [])]
   const loadError = [
     results['']?.error,
-    ...hosts.map((h) => results[h.id]?.error && h.name + ' · ' + results[h.id]?.error)
+    ...hosts.map(h => {
+      const last = results[h.id]
+      if (h.offline && !last?.synced) return
+      const reason = h.offline ? '已离线' : last?.error
+      if (reason) return h.name + ' · ' + reason + (last?.synced ? ' · 上次同步 ' + new Date(last.synced).toLocaleTimeString() : '')
+    })
   ]
     .filter(Boolean)
     .join(' · ')
-  return { rows, loaded: !!results[''] || !!rows.length, loadError, refresh }
+  const stale = (id: string) => !!results[id]?.error || !!hosts.find(h => h.id === id)?.offline
+  return { rows, stale, loaded: !!results[''] || !!rows.length, loadError, refresh }
 }
 
-export function useTaskContext(session: string, busy: boolean) {
+export function useTaskContext(session: string, busy: boolean, action: 'read' | 'proposal' = 'read') {
   const [unsupported, setUnsupported] = useState(false)
   const [context, setContext] = useState<TaskContext>({})
   useEffect(() => {
@@ -141,7 +149,7 @@ export function useTaskContext(session: string, busy: boolean) {
     let live = true
     async function read() {
       const result = await tasks.context({
-        action: 'read',
+        action,
         session
       })
       if (!live) return
@@ -159,7 +167,7 @@ export function useTaskContext(session: string, busy: boolean) {
       live = false
       clearInterval(timer)
     }
-  }, [session, busy])
+  }, [session, busy, action])
 
   return { context, setContext, unsupported }
 }
