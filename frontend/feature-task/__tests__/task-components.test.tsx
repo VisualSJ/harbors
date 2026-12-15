@@ -128,6 +128,14 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     )
   }
 
+  it('distinguishes queued revision, sending and unverified outcomes', () => {
+    expect(renderDetail(makeTask(3,{status:'in_progress',phase:'queued',continuation:{reason:'reject',session:'s'},
+      waitReason:'waiting for owner'}))).toContain('waiting for owner')
+    expect(renderDetail(makeTask(4,{status:'in_progress',phase:'running',sending:true}))).toMatch(/发送中|Sending/)
+    expect(renderDetail(makeTask(5,{status:'needs_me',attention:'failed',uncertain:true,
+      runs:[{kind:'work',start:1,end:2,bot:'bot_rd',uncertain:true}]}))).toMatch(/已核对结果|Verified outcome/)
+  })
+
   it('shows linked worker runs and marks blockers even if the project is not open',()=>{
     const html=renderDetail(makeTask(9,{workerRuns:[{worker:'w',title:'Regression review',latest:'dispatch_12',
       status:'uncertain',blocked:true,count:3}]}))

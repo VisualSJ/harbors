@@ -8,10 +8,11 @@ export function createOutbox(db: DatabaseSync) {
     event_seq INTEGER NOT NULL, outcome TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,retry_at_ms INTEGER,created_at_ms INTEGER NOT NULL,
     consumed_at_ms INTEGER, PRIMARY KEY(dispatch_id,event_seq));
+    CREATE TABLE IF NOT EXISTS worker_silenced(dispatch_id TEXT NOT NULL PRIMARY KEY REFERENCES worker_dispatches(dispatch_id) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS worker_due ON worker_dispatch_notifications(status,retry_at_ms);
     UPDATE worker_dispatch_notifications SET status='unknown' WHERE status='sending';`)
   function notify(d: WorkerDispatch, seq: number, outcome: WorkerNotice['outcome']) {
-    if (d.source !== 'bot') return
+    if (d.source !== 'bot' || db.prepare('SELECT 1 FROM worker_silenced WHERE dispatch_id=?').get(d.dispatchId)) return
     if (outcome !== 'waiting_input')
       db.prepare(
         "UPDATE worker_dispatch_notifications SET status='superseded' WHERE dispatch_id=? AND status='pending' AND outcome='waiting_input'"
@@ -50,6 +51,8 @@ export function createOutbox(db: DatabaseSync) {
     ).run(Date.now(), id, through)
   }
   function retire(parent: string) {
+    db.prepare(`INSERT OR IGNORE INTO worker_silenced SELECT dispatch_id FROM worker_dispatches
+      WHERE parent_session_id=? AND finished_at_ms IS NULL`).run(parent)
     db.prepare(
       `UPDATE worker_dispatch_notifications SET status='retired' WHERE status='pending'
       AND dispatch_id IN (SELECT dispatch_id FROM worker_dispatches WHERE parent_session_id=?)`

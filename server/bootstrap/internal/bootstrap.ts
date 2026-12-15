@@ -384,7 +384,21 @@ export async function startHarborDaemon(
       const d=workers.latest(worker)
       return d?.taskId===task && d.parentSessionId===parent && d.status==='failed' && !d.startSeq
     },
-    workerBlockers: task=>workers.taskRuns(task).filter(r=>r.blocked).map(r=>r.worker+' ('+r.status+')'),
+    workerBlockers: task => workers.taskRuns(task).filter(r => r.blocked)
+      .map(r => r.worker + ' (' + (r.failures?.join(', ') || r.status) + ')'),
+    validFailure(task, session, worker, dispatch) {
+      const d = workers.get(dispatch)
+      return d?.taskId === task && d.parentSessionId === session && d.workerSessionId === worker && d.status === 'failed'
+    },
+    workerBusy: task => workers.byTask(task.id).some(d => d.finishedAtMs === null && d.status !== 'waiting_input'),
+    sessionBusy(id) {
+      const s = sessionService.getSession(id)
+      return !!s && (['running', 'waiting_input', 'waiting_approval', 'starting'].includes(s.status) || !!s.pendingApprovalCount)
+    },
+    interrupted(id, after) {
+      const end = storage.latestAgentEvent(id, 'turn.finished')
+      return !!end && end.seq > after && end.event.type === 'turn.finished' && end.event.outcome === 'interrupted'
+    },
     historical(id, session) {
       const summary = agentSupervisor.readLatestSummary(session)
       if (!summary.ok || summary.value.errorMessage || summary.value.historyIncomplete) return
@@ -413,10 +427,12 @@ export async function startHarborDaemon(
         prompt: start.event.userPrompt, message: start.event.decisionMessage, finished: (end?.seq ?? 0) > start.seq }
     },
     turnSequence: id => storage.latestAgentEvent(id, 'turn.started')?.seq ?? 0,
-    async send(session, message) {
+    async send(session, message, beforeSend) {
       const workerContext=workers.context(session,tasks.notificationState(session).binding)
-      const result = await agentSupervisor.sendTurn(session, message, {workerContext})
-      if (!result.ok) throw Error(result.error.message)
+      const result = await agentSupervisor.sendTurn(session, message, {workerContext, beforeSend})
+      if (!result.ok) throw Object.assign(Error(result.error.message), {
+        uncertain: ['TIMEOUT', 'OUTCOME_UNKNOWN'].includes(result.error.code)
+      })
     },
     project(id) {
       const workspace = workspaceService.get(id)
@@ -458,11 +474,11 @@ export async function startHarborDaemon(
   const notifications = createWorkerNotifications({
     workers, path: paths.dbPath, eventBus, storage,
     session: id => sessionService.getSession(id),
-    task: id => tasks.notificationState(id),
+    task: id => tasks.notificationReady(id),
     send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
   })
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
-    nodeResources({tasks, botService, sessionService, agentSupervisor}),
+    nodeResources({tasks, botService, sessionService, agentSupervisor, workers}),
     () => eventBus.publish({ kind:'node', payload:{type:'node.changed'} }))
   let update: ReturnType<typeof setTimeout> | undefined
   function notifyNodes() {
@@ -472,7 +488,16 @@ export async function startHarborDaemon(
       nodes.publish()
     }, 250)
   }
-  const unsubscribeNodes = eventBus.subscribe(event => {
+  const unsubscribeEvents = eventBus.subscribe(event => {
+    if (event.kind === 'agent' && event.payload.event.type === 'turn.finished' &&
+        event.payload.event.outcome !== 'completed') {
+      tasks.stopContinuation(event.payload.sessionId, event.payload.event.outcome)
+    }
+    if (event.kind === 'agent' && event.payload.event.type === 'turn.started' && event.payload.event.workerNotice) {
+      const notice = event.payload.event.workerNotice
+      if (!notice.dispatchId || workers.get(notice.dispatchId)?.taskId)
+        tasks.workerTurn(event.payload.sessionId, event.payload.seq)
+    }
     if (!nodes.connected()) return
     if (event.kind === 'bot') notifyNodes()
     if (event.kind === 'agent' || event.kind === 'session') {
@@ -488,12 +513,12 @@ export async function startHarborDaemon(
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
   attachmentTimer.unref()
   const taskTimer = setInterval(() => {
-    try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
     if (nodes.connected()) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
       if (versions !== taskVersions) { taskVersions = versions; notifyNodes() }
     }
     try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
+    try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
@@ -553,7 +578,7 @@ export async function startHarborDaemon(
 
     shutdownPromise = (async () => {
       const preserveHosted = processHostMode === 'external' && !stopHostOnShutdown
-      unsubscribeNodes()
+      unsubscribeEvents()
       clearTimeout(update)
       nodes.close()
       releases.close()

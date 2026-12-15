@@ -80,7 +80,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
     if (!control.canWrite(conn, sessionId) || !sessionService.acceptsRuntimeInput(sessionId)) return false
     const parent = sessionService.getSession(sessionId)?.createdBySessionId
-    return !parent || !deps.tasks?.needsDecision(parent)
+    return !parent || !deps.tasks?.readOnly(parent)
   }
 
   function releaseFlow(id: SessionId) {
@@ -143,6 +143,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
+      const lastRun = t.runs.at(-1)
+      if (lastRun?.sending || lastRun?.uncertain)
+        t = { ...t, sending: lastRun.sending, uncertain: lastRun.uncertain }
       if (params.compact === true && params.selected !== t.id) {
         const summary = t.attention === 'failed' ? t.runs.at(-1)?.error
           : t.attention === 'review' ? t.delivery?.summary : undefined
@@ -161,6 +164,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       try {
         const input = parsed.data
+        if (['accept', 'reject'].includes(input.action) && input.version === undefined)
+          throw Error('请先查看 task get，再用 --task-version 指定核对过的任务版本')
         if (input.action === 'update' && input.event === 'resolved' && !input.author &&
           (conn.transport !== 'ws' || conn.clientKind !== 'frontend'))
           throw Error('请由用户在原会话确认')

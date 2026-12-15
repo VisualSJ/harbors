@@ -16,7 +16,10 @@ import {
 import { connectRpcClient } from '../../rpc-client/index.js'
 import type { ParsedArgv } from './argv-parser.js'
 
-export function formatTaskStatus(t: Pick<TaskRecord, 'status' | 'phase' | 'attention'>): string {
+export function formatTaskStatus(t: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'continuation'>): string {
+  if (t.sending) return 'in_progress(sending)'
+  if (t.uncertain) return 'needs_me(uncertain)'
+  if (t.continuation && t.phase === 'queued') return 'in_progress(queued:' + t.continuation.reason + ')'
   const sub =
     t.status === 'needs_me' ? t.attention : t.status === 'in_progress' ? t.phase : undefined
   return sub ? `${t.status}(${sub})` : t.status
@@ -166,6 +169,10 @@ export async function runTask(
     session,
     event: event ?? flag('event'),
     worker: flag('worker'),
+    dispatch: flag('dispatch'),
+    version: flag('task-version') ? Number(flag('task-version')) : undefined,
+    checked: input.flags.checked ? true : undefined,
+    fresh: input.flags.fresh ? true : undefined,
     at: flag('at') ? Date.parse(flag('at')!) : undefined,
     minutes: flag('minutes') ? Number(flag('minutes')) : undefined
   })

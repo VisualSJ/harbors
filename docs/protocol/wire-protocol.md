@@ -203,7 +203,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 - `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
 - `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
 - 任务状态统一收敛为 5 个主状态（`todo | in_progress | needs_me | done | cancelled`）与显式子状态：`in_progress` 必带 `phase`（`queued | running | tracking | processing | discussing`）且无 `attention`；`needs_me` 必带 `attention`（`approval | decision | review | failed`）且无 `phase`；`todo / done / cancelled` 同时清空 `phase` 与 `attention`。
-- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文，不自动重派。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 `done`，reject 记录反馈，已关联目标回到 `in_progress(tracking)`，未关联任务回到 `todo`。
+- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文，不自动重派。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 `done`，reject 记录反馈，有明确提交会话或唯一手动关联时进入 queued 并请求修改，无法确定负责人时保留 tracking 或 todo。RPC 的 accept、reject 必填 version，CLI 使用 --task-version。
 - task.material 按 id、可选交付 version 和可选变更 file 获取交付详情。task.list 省略 change，compact 为 true 时仅 selected 任务返回正文、执行与历史。其余待验收或失败任务按需返回 attentionSummary（交付摘要或最近执行错误，最多 320 个 UTF-16 码元），无摘要则省略。交付结构统一为单一 `TaskDelivery`：task.change 的 submit 通过 note 接收 `TaskPackageSchema` JSON（`summary` 必填，`artifacts`、`reviewGuide`、`limitations`、`commit` 可选），用户手动纯文本提交直接映射为 `{ summary }`；读取 SQLite 旧版 `TaskReport` 交付时将说明、成果、验证和 evidence 证据文本去重合入 summary，风险映射至 limitations，不再写入旧字段。上传的本地文件由 CLI 编为 uploads（SHA-256 到 Base64），清单中替换为 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。历史会话中唯一且可核实已在 main 历史里的完整 SHA 仅用于回看。客户端应提示用户核对关联性。
 - acceptMerge 仅供 WebSocket 任务中心显式提交 id、version、commit。校验无阻塞、未归档、处于 `needs_me(review)`、提交与基线匹配、工作区干净且能快进。失败保留 `needs_me(review)`。已合入的历史材料由用户用 accept 确认版本，不再合入。Git 与 SQLite 不共享事务，响应丢失时先检查 main 和任务状态。
 - 未指定 Bot、无定时且前置条件满足的个人任务可以通过 take 进入跟进中，或通过 complete 从待处理或跟进中直接完成。两项操作都不创建执行会话。
@@ -224,13 +224,19 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 
 原提问会话通过前端 WebSocket 成功发送普通回复后，服务把 pending 转为 discussion 并进入 in_progress(processing)。轮次结束、停止或显式 discuss 进入 discussing。两个阶段都保留同一组 openDecisions，任务中心在讨论阶段可提交 answer。update/discussed 记录讨论，update/requested 再次征询，二者校验题号与版本且不关闭问题。只有 revised 会生成新版本。阶段审核不允许使用这些操作。
 
-turn.started 保留用户原文、decisionMessage 和 decisionScope。每项作用域包含任务编号、连续关联起点、问题事件、题号与版本。Bot 的 update/resolved 与 update/skipped 必须使用当前未结束轮次的消息编号、原会话、负责人和匹配的作用域。每行必须完整匹配「D1 确认 答案」或「D1 授权跳过 原因」，重复编号、截取原话、混入追问或过期消息都不能作为授权。引用及原因随历史记录持久化，sourceSeq 指向原消息。旧消息无作用域时需重新作答。最后一项关闭后解除阻塞，重启不重放指令。
+turn.started 保留用户原文、decisionMessage 和 decisionScope。每项作用域包含任务编号、连续关联起点、问题事件、题号与版本。Bot 的 update/resolved 与 update/skipped 必须使用当前未结束轮次的消息编号、原会话、负责人和匹配的作用域。每行必须完整匹配「D1 确认 答案」或「D1 授权跳过 原因」，重复编号、截取原话、混入追问或过期消息都不能作为授权。引用及原因随历史记录持久化，sourceSeq 指向原消息。旧消息无作用域时需重新作答。最后一项关闭后记录 continuation，当前讨论轮仍只读。正常结束后向原会话发起一次工作轮，中断撤销自动继续。
 
 存在未决项时允许读取、聊天和记录 progress。服务拒绝任务启动、阶段推进、执行记录、提交交付、关联 Worker 创建与派发，以及相关会话的工具放行和配置变更，错误列出编号、版本和处理方式。已关联的 PTY Worker 在阻塞期间丢弃普通及带前台进程组校验的输入帧，这类帧没有 RPC 响应。拒绝工具仍可用。强制阶段审核只能由用户在卡片处理。
 
 标准 Codex exec 和 resume 在未决轮次使用 read-only 沙箱及 never 审批策略，自定义参数无法保证只读时拒绝发送。限制只作用于新发起的轮次。已经启动的进程、已有 Worker、常驻 Claude、ACP、Antigravity、自定义适配器及外部 MCP 或独立终端可能直接写文件或运行 shell。Harbors 不能撤销进程已有的权限，也不能拦截不经过其 RPC 的调用。macOS 既有主检出保护不覆盖所有 worktree。任务阻塞不构成操作系统级的全面写保护。
 
+### 任务发送与恢复
+
+任务的可选 continuation 保存原会话、原因和决策来源序号。waitReason 解释队列中的会话或 Worker 等待。任务认领发送前持久化 runs[].sending，匹配到新 turn.started 后保存 turnSeq。task.list 同时投影 sending 和 uncertain，方便紧凑列表展示。发送或回执等待超时、其他轮次替代目标轮次及无存活会话的中断恢复进入 failed 并标记 uncertain。用户核对后使用当前 version 和 checked=true 调用 reconcile 结束等待，或使用 start 重试。fresh=true 明确要求新会话。任务中心、节点聊天和本地聊天均对讨论及待验收执行只读限制。跨节点发送成功后也记录 processing。
+
 ### Worker 结果通知
+
+负责人中断时 worker_silenced 保存仍在执行的派发编号（dispatch_id 为非空文本主键，无默认值，随原派发级联删除），迟到的完成事件仍可读取，不能自动发送。按派发去重的通知启动负责人时，任务记录新的 work 轮次并跟踪审批、失败与结束。
 
 结构化 agent.create 带 createdBySessionId 和初始指令，或 agent.sendTurn 带原会话 fromBotSession 时，后台登记本轮结果。agent.waitTurn 和 agent.readSummary 可带 fromBotSession，成功后按返回的 lastSeq 确认原会话已读到的位置。超时和其他会话读取不消费结果。
 
@@ -298,6 +304,6 @@ worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构�
 
 默认派发关联父会话的当前 Task，taskId 为正整数时必须与当前任务一致，null 表示独立工作（CLI --no-task）。跨任务续派必须明确选择，旧派发保留原任务和链接版本。worker.list 可按任务过滤，task.list 的详情中 workerRuns 按会话统计次数、最新状态与阻塞标志。普通列表不加载完整派发历史。
 
-提交和验收前检查未结束、待核实和未处理失败。失败后可成功续派，或核实原因并在原会话用 harbor task update <id> --event execution --worker <sessionId> --note "处理结论" 记录。Task 结束不关闭父会话，不自动归档或删除工作区。
+提交和验收前检查未结束、待核实和未处理失败。失败核实后在原会话用 harbor task update <id> --event execution --worker <sessionId> --dispatch <dispatchId> --note "处理结论" 记录。只核销指定的失败。workerRuns.failures 返回未处理的派发编号。Task 结束不关闭父会话，不自动归档或删除工作区。
 
 本机前端查看具体结果时可在 worker.read 传 acknowledge: true，确认已读到返回的事件位置。普通浏览、其他 Bot 会话和远程客户端不能代为消费通知。新 Worker 的执行约束仅发送给适配器，不写进用户消息，不改写旧历史。

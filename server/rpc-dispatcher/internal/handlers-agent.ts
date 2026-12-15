@@ -31,7 +31,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       id,
       createHarborError(
         'CONFLICT',
-        ctx.deps.tasks?.decisionBlock(session) ?? '请先处理待决事项'
+        ctx.deps.tasks?.decisionBlock(session) ?? '当前只读，请先完成讨论或打回交付。等待审批时可拒绝该请求。'
       )
     )
   const reviewLocked = (id: string) =>
@@ -163,7 +163,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Worker origin or project'))
         }
       }
-      if (createdBySessionId && ctx.deps.tasks?.needsDecision(createdBySessionId)) return decisionLocked(id, createdBySessionId)
+      if (createdBySessionId && ctx.deps.tasks?.readOnly(createdBySessionId)) return decisionLocked(id, createdBySessionId)
       if (createdBySessionId && ctx.deps.tasks?.reviewing(createdBySessionId)) return reviewLocked(id)
       const defaultSafetyMode = asNonEmptyString(params.defaultSafetyMode)
       const env = asOptionalStringRecord(params.env)
@@ -262,11 +262,9 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
             createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch')
           )
         const owner = sessionService.getSession(source)?.botId
-        if (!owner || worker?.createdByBotId !== owner || ctx.deps.tasks?.reviewing(source))
+        if (!owner || worker?.createdByBotId !== owner)
           return reviewLocked(id)
       }
-      if (worker?.createdBySessionId && ctx.deps.tasks?.reviewing(worker.createdBySessionId))
-        return reviewLocked(id)
       const interrupt = asOptionalBoolean(params.interrupt)
       const refs = params.attachments === undefined ? [] : params.attachments
       const invalid = (message: string) => rpcErr(id, createHarborError('INVALID_ARGUMENT', message))
@@ -278,12 +276,13 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         return invalid('Expected at most eight attachment IDs')
       if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
       const stopping = interrupt && !content.trim()
+      if (!stopping && worker?.createdBySessionId && tasks?.reviewing(worker.createdBySessionId)) return reviewLocked(id)
       if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
-      if (worker?.botId && !content.trim() && refs.length && ctx.deps.tasks?.needsDecision(sessionId))
+      if (worker?.botId && !content.trim() && refs.length && ctx.deps.tasks?.readOnly(sessionId))
         return invalid('A decision reply requires text')
-      if (!stopping && source && ctx.deps.tasks?.needsDecision(source)) return decisionLocked(id, source)
+      if (!stopping && source && ctx.deps.tasks?.readOnly(source)) return decisionLocked(id, source)
       const parent = worker?.createdBySessionId
-      if (!stopping && parent && tasks?.needsDecision(parent)) return decisionLocked(id, parent)
+      if (!stopping && parent && tasks?.readOnly(parent)) return decisionLocked(id, parent)
       if (!stopping && parent && workers) {
         const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
         if (prior)
@@ -335,7 +334,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
           chat && !stopping
             ? workers?.context(sessionId, tasks?.notificationState(sessionId).binding ?? '')
             : undefined
-        const readOnly = stopping ? undefined : tasks?.needsDecision(sessionId)
+        const readOnly = stopping ? undefined : tasks?.readOnly(sessionId)
         res = await track(dispatch, () =>
           agentSupervisor.sendTurn(
             sessionId,
@@ -350,7 +349,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       if (!dispatch && res.ok && source && !stopping)
         ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
-      if (res.ok && decision) tasks?.replySent(sessionId, decision.version)
+      if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId)
       if (res.ok && waiting) {
         try {
           ctx.deps.tasks?.command({
@@ -392,7 +391,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       const reason = asOptionalString(params.reason)
       const owner = sessionService.getSession(sessionId)?.createdBySessionId ?? sessionId
-      if (decision === 'allow' && ctx.deps.tasks?.needsDecision(owner)) return decisionLocked(id, owner)
+      if (decision === 'allow' && ctx.deps.tasks?.readOnly(owner, true)) return decisionLocked(id, owner)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
       const res = await agentSupervisor.approve(sessionId, requestId, decision, reason)
@@ -410,7 +409,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         )
       }
       const owner = sessionService.getSession(sessionId)?.createdBySessionId ?? sessionId
-      if (ctx.deps.tasks?.needsDecision(owner)) return decisionLocked(id, owner)
+      if (ctx.deps.tasks?.readOnly(owner)) return decisionLocked(id, owner)
       const rejected = denied(id, sessionId, 'configure')
       if (rejected) return rejected
       const res = await agentSupervisor.setConfigOption(sessionId, configId, value)

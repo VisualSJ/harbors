@@ -231,10 +231,9 @@ describe('Task ownership and workflows', () => {
     })
     await f.tick()
     f.db.command({ action: 'reject', id: 3, note: 'add tests' })
-    f.db.command({ action: 'start', id: 3 })
     await f.tick()
     expect(f.messages[3]).toContain('add tests')
-    f.db.command({ action: 'submit', id: 3, author: 'b', session: 'b4', note: report('tested') })
+    f.db.command({ action: 'submit', id: 3, author: 'b', session: 'b3', note: report('tested') })
     await f.tick()
     f.db.command({ action: 'accept', id: 3 })
     await f.tick()
@@ -562,10 +561,15 @@ it('dismisses a wait without deciding, then requires fresh confirmation after re
   expect(result.discussion).toBeUndefined()
   expect(result.pending).toBeUndefined()
   expect(() => f.db.command(resolve)).toThrow()
-  f.db.command({...base,event:'stage',note:'开工'})
+  expect(() => f.db.command({...base,event:'stage',note:'开工'})).toThrow()
   await f.tick()
   expect(f.messages).toEqual([])
   expect(result.runs).toEqual([])
+  turns.at(-1)!.finished = true
+  await f.tick()
+  await f.tick()
+  expect(f.messages).toHaveLength(1)
+  expect(f.db.list()[0]?.runs.at(-1)?.session).toBe(session)
 })
 
 it('invalidates prior sources on unlink and on proposal revision', () => {
@@ -687,7 +691,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
     expect(rev).toMatchObject({ status: 'needs_me', attention: 'decision' })
     assertInvariants(rev)
 
-    // resolve all decisions -> in_progress(tracking)
+    // The last chat decision queues exactly one continuation.
     Object.assign(turn, f.db.prepareTurn('a1', 'a', turn.prompt))
     const resolved = f.db.command({
       action: 'update',
@@ -701,7 +705,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
       quote: 'D1 确认 方案 A',
       note: '方案 A'
     })
-    expect(resolved).toMatchObject({ status: 'in_progress', phase: 'tracking' })
+    expect(resolved).toMatchObject({ status: 'in_progress', phase: 'queued' })
     assertInvariants(resolved)
 
     // manual plain-text submit -> unified TaskDelivery { summary } & needs_me(review)
@@ -1113,4 +1117,114 @@ it('keeps shared decisions blocked through inquiry, restart, partial skip and ex
   expect(discussion.phase).toBe('discussing')
   expect(f.db.command({action:'answer',id,version:discussion.version,selections:[1]}).discussion).toBeUndefined()
   expect(f.db.needsDecision(session)).toBe(false)
+})
+
+describe('durable task continuation', () => {
+  it('waits for the submitting owner, survives restart and sends feedback once', async () => {
+    let busy = true
+    const f = setup({ sessionBusy: () => busy })
+    const task = f.db.command({action:'track', session:'owner', fields:{bot:'a',title:'Fix'}})
+    const id = task.id
+    f.db.command({action:'link', session:'other', id})
+    const review = f.db.command({action:'submit', id, author:'a', session:'owner', note:report('v1')})
+    expect(f.db.readOnly('owner')).toBe(true)
+    const reject = {action:'reject',id,version:review.version,note:'file a ticket'} as const
+    expect(f.db.command(reject).continuation?.session).toBe('owner')
+    expect(() => f.db.command(reject)).toThrow()
+    f.restart()
+    await f.tick()
+    expect(f.messages).toHaveLength(0)
+    expect(f.db.list()[0]?.waitReason).toBeTruthy()
+    busy = false
+    await f.tick()
+    await f.tick()
+    expect(f.messages).toHaveLength(1)
+    expect(f.messages[0]).toContain('file a ticket')
+    expect(f.db.list()[0]?.runs.at(-1)?.session).toBe('owner')
+    expect(f.db.material(id, undefined, review.version)?.summary).toBe('v1')
+  })
+
+  it('does not send after an interrupted final confirmation', async () => {
+    const turn = {seq:1, prompt:'D1 确认 A', finished:false, message:''}
+    const f = setup({latestTurn:()=>turn, interrupted:()=>true})
+    const session = 'owner'
+    const {id} = f.db.command({action:'track',session,fields:{bot:'a',title:'Choose'}})
+    const base = {action:'update', id, session, author:'a'} as const
+    f.db.command({...base,event:'question',note:'A or B?'})
+    Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
+    f.db.command({...base,event:'resolved',decision:'D1',revision:1,message:turn.message,quote:turn.prompt,note:'A'})
+    turn.finished = true
+    f.restart()
+    await f.tick()
+    expect(f.db.list()[0]?.phase).toBe('tracking')
+    expect(f.messages).toHaveLength(0)
+  })
+
+  it('requires verification after a hung send and never resends on its own', async () => {
+    const f = setup({send:()=>new Promise<void>(()=>{})})
+    const id = f.make('hung')
+    f.db.command({action:'start',id})
+    await f.tick()
+    expect(f.db.list()[0]?.runs[0]?.sending).toBe(true)
+    await f.tick(Date.now()+61000)
+    f.restart()
+    const failed = f.db.list()[0]!
+    expect(failed.runs[0]?.uncertain).toBe(true)
+    expect(() => f.db.command({action:'start',id})).toThrow(/核对/)
+    expect(f.db.command({action:'reconcile',id,checked:true,version:failed.version}).phase).toBe('tracking')
+    expect(f.db.list()[0]?.runs).toHaveLength(1)
+  })
+
+  it('does not use an unrelated turn as a receipt', async () => {
+    let seq = 0
+    const f = setup({turnSequence:()=>seq, latestTurn:()=>({seq,prompt:'unrelated',finished:true})})
+    const id = f.make('receipt')
+    f.db.command({action:'start',id})
+    await f.tick()
+    seq++
+    await f.tick()
+    expect(f.db.list()[0]?.runs[0]?.uncertain).toBe(true)
+  })
+
+  it('tracks approval and failure on worker returns and retries in the same idle chat', async () => {
+    let busy = true
+    const f = setup({sessionBusy:()=>busy})
+    const {id} = f.db.command({action:'track',session:'parent',fields:{bot:'a',title:'worker'}})
+    f.db.workerTurn('parent',5)
+    f.outcomes.set('parent',{status:'waiting'})
+    await f.tick()
+    expect(f.db.list()[0]?.attention).toBe('approval')
+    f.outcomes.set('parent',{status:'failed',text:'interrupted'})
+    await f.tick()
+    expect(f.db.list()[0]?.attention).toBe('failed')
+    f.db.command({action:'start',id})
+    await f.tick()
+    expect(f.messages).toHaveLength(0)
+    busy = false
+    await f.tick()
+    expect(f.db.list()[0]?.runs[1]?.session).toBe('parent')
+    expect(f.messages).toHaveLength(1)
+  })
+
+  it('refuses to silently skip a tracking child when starting a workflow', () => {
+    const f = setup()
+    const id = f.make('parent')
+    const child = f.db.command({action:'create',fields:{parent:id,title:'child',bot:'b'}})
+    f.db.command({action:'link',id:child.id,session:'child'})
+    expect(() => f.db.command({action:'workflow',id})).toThrow(/仅在跟进/)
+    expect(f.db.list()[0]?.status).toBe('todo')
+  })
+
+  it('keeps discussion actionable when linking after failed delivery', async () => {
+    const f = setup({async send(){throw Error('offline')}})
+    const session = 'owner'
+    const {id} = f.db.command({action:'track',session,fields:{bot:'a',title:'Discussion'}})
+    const q = f.db.command({action:'update',id,session,event:'question',note:'Where?'})
+    const d = f.db.command({action:'discuss',id,session,version:q.version})
+    f.db.command({action:'answer',id,version:d.version,note:'Here'})
+    await f.tick()
+    await f.tick()
+    expect(f.db.list()[0]?.attention).toBe('failed')
+    expect(f.db.command({action:'link',session:'other',id}).phase).toBe('discussing')
+  })
 })

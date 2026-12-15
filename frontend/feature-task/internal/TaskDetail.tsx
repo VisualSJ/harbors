@@ -82,6 +82,8 @@ export function TaskDetail({
     !task.parent &&
     !children.length
 
+  const dependencies = rows.filter(r => (r.parent === task.id || task.depends.includes(r.id)) && r.status !== 'done')
+  const ownerKind = sessions.find(s => s.sessionId === chatSession)?.agentKind ?? bots.find(b => b.botId === task.bot)?.agentKind
   const isNeedsMe = task.status === 'needs_me' && !task.archived
   const isReview = isNeedsMe && task.attention === 'review'
   const isDecision = (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
@@ -142,8 +144,12 @@ export function TaskDetail({
     unschedule: l('取消了定时', 'removed the schedule'),
     session: l('开启了会话', 'opened a session'),
     trigger: l('触发了定时任务', 'triggered a run'),
-    running: l('开始执行', 'started working'),
-    waiting: l('正在等待审批或输入', 'needs approval or input'),
+    running: l('正在发送任务', 'sending task'),
+    started: l('已启动执行轮次', 'started working'),
+    workerTurn: l('收到 Worker 回传并继续', 'continued after a Worker report'),
+    interrupted: l('已停止自动继续', 'stopped automatic continuation'),
+    reconcile: l('已核对执行结果', 'verified execution outcome'),
+    waiting: l('等待继续', 'waiting to continue'),
     approval: l('正在等待审批或输入', 'needs approval or input'),
     tracking: l('回到跟进中', 'returned to tracking'),
     review: l('提交了验收', 'submitted for review'),
@@ -183,6 +189,16 @@ export function TaskDetail({
             ? actionButton('workflow', l('启动任务组', 'Start workflow'), true)
             : actionButton('start', l('交给 Bot', 'Start'), true))}
       </div>
+      {task.waitReason && <p role="status">{task.waitReason}</p>}
+      {task.continuation?.reason === 'reject' && <p>{l('修改要求', 'Requested changes')} · {task.history.findLast(h => h.action === 'reject')?.note}</p>}
+      {task.phase === 'queued' && dependencies.length > 0 && <section>
+        <strong>{l('等待前置任务', 'Waiting for dependencies')}</strong>
+        {dependencies.map(d => <Button key={d.id} variant="ghost" size="sm" onClick={() => onViewTask(d.id)}>
+          #{d.id} {d.title} · {d.archived ? l('已归档', 'Archived') : statusLabel(d, locale)}
+        </Button>)}
+      </section>}
+      {(isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' &&
+        <p>{ownerKind} · {l('Harbors 已暂停任务推进，当前执行环境无法强制文件只读。', 'Task actions paused. File writes cannot be blocked by this adapter.')}</p>}
       <dl className="task-fields">
         <dt>{l('状态', 'Status')}</dt>
         <dd>
@@ -217,6 +233,7 @@ export function TaskDetail({
                   onClick={()=>onOpenSession('',run.worker)}>
                   {source?.title||run.title} · {run.count} {l('次派发','dispatches')}
                 </Button>
+                {!!run.failures?.length && <small>{l('待核对失败', 'Unresolved failures')} · {run.failures.join(', ')}</small>}
                 <small>{run.blocked?'⚠ ':''}{locale==='zh'?({
                   pending:'启动中',running:'执行中',waiting_input:'等待输入',waiting_approval:'等待审批',
                   completed:'完成',failed:'失败',interrupted:'已中断',uncertain:'待核实'
@@ -336,7 +353,7 @@ export function TaskDetail({
                   </strong>
                 </div>
                 <p>
-                  {l(
+                  {task.pending || task.discussion ? l('讨论期间不能放行工具。请在对话中拒绝当前请求，再返回任务卡片确认。', 'Deny the pending tool request in chat, then answer the task card.') : l(
                     '当前执行会话需要工具权限审批或补充说明，请在对话中确认后继续执行。',
                     'The active Bot session requires tool approval or input. Open the conversation to proceed.'
                   )}
@@ -360,9 +377,12 @@ export function TaskDetail({
               <div className="task-needs-banner__card">
                 <div className="task-needs-banner__head">
                   <CircleAlertIcon size={16} aria-hidden />
-                  <strong>{l('任务执行失败', 'Task execution failed')}</strong>
+                  <strong>{lastRun?.uncertain ? l('执行结果待核对', 'Verify the previous run') : l('任务执行失败', 'Task execution failed')}</strong>
                 </div>
                 {lastRun?.error && <p role="alert">{lastRun.error}</p>}
+                {lastRun?.uncertain && <Button size="sm" disabled={busy} onClick={() => onCommand('reconcile', {checked:true})}>
+                  {l('已核对结果，结束等待', 'Verified outcome, stop waiting')}
+                </Button>}
                 {!showDecisionPanel && (
                   <div className="task-bar">
                     {canEdit && task.bot && (
@@ -370,11 +390,15 @@ export function TaskDetail({
                         variant="primary"
                         size="sm"
                         disabled={busy}
-                        onClick={() => onCommand(lastRun?.kind === 'plan' ? 'plan' : 'start')}
+                        onClick={() => onCommand(lastRun?.kind === 'plan' ? 'plan' : 'start', {checked: !!lastRun?.uncertain})}
                       >
-                        {lastRun?.kind === 'plan' ? l('重试拆分', 'Retry planning') : l('重试', 'Retry')}
+                        {lastRun?.uncertain ? l('已核对，重试', 'Verified, retry') : lastRun?.kind === 'plan' ? l('重试拆分', 'Retry planning') : l('重试', 'Retry')}
                       </Button>
                     )}
+                    {canEdit && lastRun?.kind === 'work' && chatSession && <Button size="sm" disabled={busy}
+                      onClick={() => onCommand('start', {fresh:true, checked: !!lastRun.uncertain})}>
+                      {l('已核对，在新会话重试', 'Verified, retry in a new chat')}
+                    </Button>}
                     {chatSession && (
                       <Button
                         variant="secondary"

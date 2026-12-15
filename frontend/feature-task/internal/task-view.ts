@@ -63,10 +63,14 @@ export function phaseLabel(phase: TaskPhase, locale: 'zh' | 'en'): string {
 }
 
 export function statusLabel(
-  t: Pick<TaskRecord, 'status' | 'phase' | 'attention'>,
+  t: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'continuation'>,
   locale: 'zh' | 'en'
 ): string {
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  if (t.uncertain) return l('结果待核对', 'Verify outcome')
+  if (t.sending && t.phase === 'running') return l('发送中', 'Sending')
+  if (t.continuation && t.phase === 'queued') return t.continuation.reason === 'reject'
+    ? l('等待修改', 'Changes queued') : l('等待继续', 'Waiting to continue')
   if (t.status === 'needs_me') {
     return t.attention ? attentionLabel(t.attention, locale) : l('待我关注', 'Needs me')
   }

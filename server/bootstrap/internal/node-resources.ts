@@ -5,8 +5,9 @@ export function nodeResources({
   tasks,
   botService,
   sessionService,
-  agentSupervisor
-}: Required<Pick<RpcDispatcherDeps, 'tasks' | 'botService' | 'sessionService' | 'agentSupervisor'>>) {
+  agentSupervisor,
+  workers
+}: Required<Pick<RpcDispatcherDeps, 'tasks' | 'botService' | 'sessionService' | 'agentSupervisor'>> & Pick<RpcDispatcherDeps, 'workers'>) {
   return async (input: NodeOperation) => {
     if (input.op === 'list') {
       return NodeSnapshot.parse({
@@ -55,9 +56,11 @@ export function nodeResources({
     const sent = await agentSupervisor.sendTurn(
       session.sessionId,
       input.text,
-      decision ? { decision } : undefined
+      { decision, readOnly: tasks.readOnly(session.sessionId),
+        workerContext: workers?.context(session.sessionId, tasks.notificationState(session.sessionId).binding) }
     )
-    if (!sent.ok) throw Error('发送失败')
+    if (!sent.ok) throw Error(sent.error.message)
+    if (decision) tasks.replySent(session.sessionId, decision.version, decision.taskId)
     return true
   }
 }

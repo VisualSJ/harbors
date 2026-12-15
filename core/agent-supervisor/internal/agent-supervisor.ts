@@ -309,7 +309,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         registry.clearIdleTimer(sessionId)
         const send = async (trace?: TraceContext) => {
           if (trace) handle.value.nextTurn = trace
-          handle.value.workerContext=turnOptions?.workerContext
+          const restriction = turnOptions?.readOnly && !turnOptions.decision
+            ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate, submit or perform side effects.'
+            : ''
+          const context = restriction + (turnOptions?.workerContext ?? '')
+          handle.value.workerContext = context || undefined
           const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
           const notice = turnOptions?.workerNotice
           if (notice) handle.value.notification = {content, notice}
@@ -320,7 +324,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           let sent: Result<void> | undefined
           try {
             sent = await handle.value.liveSession.sendTurn(
-              prefix + content + (decision?.suffix ?? '') + (turnOptions?.workerContext??''),
+              prefix + content + (decision?.suffix ?? '') + context,
               turnOptions && { interrupt: turnOptions.interrupt, attachments, readOnly: turnOptions.readOnly }
             )
             return sent

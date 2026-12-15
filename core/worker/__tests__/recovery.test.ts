@@ -67,6 +67,7 @@ it('blocks unhandled failures, accepts a later resolution and excludes unrelated
     time: Date.now(),
     action: 'execution',
     worker: 'w',
+    dispatch: d.dispatchId,
     note: 'verified mitigation',
     author: 'b'
   })
@@ -74,4 +75,34 @@ it('blocks unhandled failures, accepts a later resolution and excludes unrelated
   workers.start({ ...args, requestId: 'two', unlinked: true })
   expect(workers.byTask(9)).toHaveLength(1)
   expect(workers.latest('w')?.taskId).toBeNull()
+})
+
+it('suppresses late reports after owner interruption without suppressing later assignments', () => {
+  const bus = createEventBus()
+  const workers = createWorkerService(':memory:', bus)
+  onTestFinished(()=>workers.close())
+  const emit = (sessionId:string,seq:number,event:import('@harbor/contracts').AgentEvent) =>
+    bus.publish({kind:'agent',payload:{sessionId,seq,event,timestampMs:Date.now(),workspaceId:'ws'}})
+  workers.start(args)
+  emit('w',1,{type:'turn.started',turnId:'old'})
+  emit('p',2,{type:'turn.finished',turnId:'owner',outcome:'interrupted'})
+  emit('w',3,{type:'turn.finished',turnId:'old',outcome:'completed'})
+  expect(workers.outbox.due()).toEqual([])
+  const fresh = workers.start({...args,requestId:'new',beforeSeq:3})
+  emit('w',4,{type:'turn.started',turnId:'next'})
+  emit('w',5,{type:'turn.finished',turnId:'next',outcome:'completed'})
+  expect(workers.outbox.due()).toMatchObject([{dispatchId:fresh.dispatchId}])
+})
+
+it('requires an explicit resolution for the failed dispatch even after unrelated success', () => {
+  const bus = createEventBus()
+  const workers = createWorkerService(':memory:',bus)
+  onTestFinished(()=>workers.close())
+  const failure = workers.start(args)
+  workers.fail(failure.dispatchId,'migration failed')
+  workers.start({...args,requestId:'docs'})
+  bus.publish({kind:'agent',payload:{sessionId:'w',workspaceId:'ws',seq:1,timestampMs:1,event:{type:'turn.started',turnId:'docs'}}})
+  bus.publish({kind:'agent',payload:{sessionId:'w',workspaceId:'ws',seq:2,timestampMs:2,event:{type:'turn.finished',turnId:'docs',outcome:'completed'}}})
+  const task = {id:9,history:[]} as unknown as TaskRecord
+  expect(workers.taskRuns(task)[0]).toMatchObject({status:'completed',blocked:true,failures:[failure.dispatchId]})
 })

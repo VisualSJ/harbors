@@ -65,6 +65,7 @@ export const TaskCommandSchema = z
       'archive',
       'restore',
       'cancel',
+      'reconcile',
       'take',
       'complete',
       'start',
@@ -84,6 +85,9 @@ export const TaskCommandSchema = z
     id: ref.optional(),
     session: sessionRef.optional(),
     worker: sessionRef.optional(),
+    dispatch: z.string().min(1).max(128).optional(),
+    checked: z.boolean().optional(),
+    fresh: z.boolean().optional(),
     decision: z.string().regex(/^D[1-9]\d*$/).max(20).optional(),
     revision: ref.optional(),
     message: z.string().uuid().optional(),
@@ -202,12 +206,17 @@ export interface TaskRun {
   end?: number
   result?: string
   error?: string
+  sending?: boolean
+  uncertain?: boolean
+  turnSeq?: number
 }
 export interface TaskRecord extends TaskFields {
   /** Joined by task.list, never written into the task document. */
-  workerRuns?: {worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
+  workerRuns?: {failures?:string[]; worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
   /** Only for compact list rows. Never persisted by the task service. */
   attentionSummary?: string
+  sending?: boolean
+  uncertain?: boolean
   id: number
   version: number
   status: TaskStatus
@@ -220,6 +229,8 @@ export interface TaskRecord extends TaskFields {
   delivery?: TaskDelivery
   deliveryVersion?: number
   runs: TaskRun[]
+  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry'; after?: number }
+  waitReason?: string
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]
   stage?: string
@@ -232,6 +243,7 @@ export interface TaskRecord extends TaskFields {
     decisions?: string[]
     revision?: number
     quote?: string
+    dispatch?: string
     sourceSeq?: number
     choices?: TaskCommand['choices']
     deliveryVersion?: number

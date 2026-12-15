@@ -230,8 +230,8 @@ export function createWorkerService(path: string, bus: IEventBus) {
   }
   function taskRuns(task: TaskRecord): NonNullable<TaskRecord['workerRuns']> {
     const runs = new Map<string, NonNullable<TaskRecord['workerRuns']>[number]>()
-    const unresolved = new Set<string>()
-    // Process oldest first. A successful retry resolves preceding failures for this task only.
+
+    // A later unrelated success cannot resolve a failed assignment.
     for (const d of rows('task_id=?', task.id).reverse()) {
       const worker = d.workerSessionId
       const previous = runs.get(worker)
@@ -239,20 +239,21 @@ export function createWorkerService(path: string, bus: IEventBus) {
         d.status === 'failed' &&
         !task.history.some(
           (h) =>
-            h.worker === worker &&
+            h.dispatch === d.dispatchId && h.worker === worker &&
             h.action === 'execution' &&
             h.time >= (d.finishedAtMs ?? Infinity) &&
             h.note.trim()
         )
-      if (failed) unresolved.add(worker)
-      if (d.status === 'completed') unresolved.delete(worker)
+      const failures = previous?.failures ?? []
+      if (failed) failures.push(d.dispatchId)
       runs.set(worker, {
         worker,
         title: d.title,
         count: (previous?.count ?? 0) + 1,
         latest: d.dispatchId,
         status: d.status,
-        blocked: d.finishedAtMs === null || unresolved.has(worker)
+        failures,
+        blocked: d.finishedAtMs === null || failures.length > 0
       })
     }
     return [...runs.values()]

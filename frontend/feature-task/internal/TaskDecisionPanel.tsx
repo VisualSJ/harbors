@@ -61,8 +61,8 @@ export function TaskDecisionPanel({
       )}
       {!task.checkpoint && <small>
         {open.map(d => d.id + '@' + d.revision).join(' · ')} · {l(
-          '也可在原会话逐行回复「D1 确认 选项原文」或「D1 授权跳过 原因」。追问不会确认。',
-          'In chat use “D1 确认 exact answer” or “D1 授权跳过 reason” on separate lines. Questions keep decisions open.'
+          '也可在原会话逐行回复「D1 确认 选项原文」或「D1 授权跳过 原因」。追问不会确认。全部确认后，本轮结束时自动继续。',
+          'In chat use “D1 确认 exact answer” or “D1 授权跳过 reason” on separate lines. Questions keep decisions open. Work resumes after the final confirmation turn.'
         )}
       </small>}
       {choices.map((choice, index) => (

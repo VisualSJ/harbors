@@ -66,6 +66,21 @@ it('executes through a Bot conversation and preserves evidence before approval',
         ok: true,
         value: { status: 'needs_me', attention: 'review', delivery: { summary: 'delivered' } }
       })
+      if (!submitted.ok) throw Error(submitted.error.message)
+      const reject = {action:'reject', id:res.value.id, version:submitted.value.version, note:'file the bug ticket'}
+      expect(await rpc.call(RPC_METHOD.TASK_CHANGE, reject)).toMatchObject({ok:true,value:{phase:'queued'}})
+      expect(await rpc.call(RPC_METHOD.TASK_CHANGE, reject)).toMatchObject({ok:false})
+      const sessionId = list.value[0]!.runs[0]!.session!
+      await vi.waitFor(async () => {
+        const updated = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+        if (!updated.ok) throw Error(updated.error.message)
+        expect(updated.value[0]).toMatchObject({phase:'tracking',runs:[{session:sessionId},{session:sessionId}]})
+      },{timeout:6500,interval:100})
+      const history = await rpc.call<{events:AgentEventEnvelope[]}>(RPC_METHOD.AGENT_HISTORY,{sessionId})
+      if (!history.ok) throw Error(history.error.message)
+      const prompts = history.value.events.flatMap(({event})=>event.type==='turn.started' ? [event.userPrompt] : [])
+      expect(prompts).toHaveLength(2)
+      expect(prompts[1]).toContain(reject.note)
     } finally {
       await rpc.close()
     }
@@ -73,7 +88,7 @@ it('executes through a Bot conversation and preserves evidence before approval',
     await daemon.shutdown()
     await rm(harborHome, { recursive: true, force: true })
   }
-}, 10000)
+}, 16000)
 
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -98,13 +113,19 @@ it('manages tasks through real CLI, daemon and persistent storage', async () => 
   try {
     const created = await task('create', '--title', 'Audit', '--tags', 'a,b')
     expect(created.tags).toEqual(['a', 'b'])
-    await task('submit', String(created.id), '--note', 'test report')
+    const submitted = await task('submit', String(created.id), '--note', 'test report')
     await daemon.shutdown()
     daemon = await start()
     expect((await task('list', '--status', 'needs_me', '--attention', 'review'))[0].id).toBe(
       created.id
     )
-    expect((await task('accept', String(created.id))).status).toBe('done')
+    for (const flags of [[], ['--task-version',String(created.version)]]) {
+      const rc = await runCli(['task','accept',String(created.id),...flags,'--home',harborHome,'--json'],{
+        stdout:()=>{},stderr:()=>{}
+      })
+      expect(rc).not.toBe(0)
+    }
+    expect((await task('accept', String(created.id), '--task-version', String(submitted.version))).status).toBe('done')
   } finally {
     await daemon.shutdown()
     await rm(harborHome, { recursive: true, force: true })
@@ -217,7 +238,7 @@ it('keeps versioned attachments outside SQLite across restart and feedback', asy
     const ref = first.delivery.artifacts[0].ref
     expect(ref).toMatch(/^artifact:\/\//)
     expect(JSON.stringify(first)).not.toContain('large report')
-    await task('reject', id, '--note', 'more detail')
+    await task('reject', id, '--task-version', String(first.version), '--note', 'more detail')
     await writeFile(file, 'updated')
     const next = await task('submit', id, '--delivery', JSON.stringify(pack))
     await daemon.shutdown()
@@ -430,6 +451,12 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       if(!tasks.ok)throw Error(tasks.error.message)
       expect(tasks.value.find(t=>t.id===taskId)?.workerRuns).toMatchObject([
         {worker:slow,status:'completed',count:1,blocked:false}])
+      expect(tasks.value.find(t=>t.id===taskId)?.history.some(h=>h.action==='workerTurn')).toBe(true)
+      await vi.waitFor(async () => {
+        const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+        if (!list.ok) throw Error(list.error.message)
+        expect(list.value.find(t=>t.id===taskId)?.phase).toBe('tracking')
+      }, {timeout:3500})
       expect(await rpc.call(RPC_METHOD.TASK_CHANGE,submit)).toMatchObject({ok:true,value:{attention:'review'}})
       expect(await rpc.call(RPC_METHOD.WORKER_SEND,{sessionId:slow,content:'again',fromBotSession:parent}))
         .toMatchObject({ok:false,error:{code:'CONFLICT'}})

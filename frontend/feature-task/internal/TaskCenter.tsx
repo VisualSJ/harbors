@@ -126,7 +126,7 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
   const shortcuts = [
     ['', l('全部任务', 'All tasks'), views.all.length],
     ['todo', l('待处理', 'To do'), views.todo.length],
-    ['in_progress', l('执行中', 'In progress'), views.inProgress.length],
+    ['in_progress', l('进行中', 'In progress'), views.inProgress.length],
     ['needs_me', l('待我关注', 'Needs me'), views.needsMe.length],
     ['closed', l('已结束', 'Closed'), views.closed.length]
   ] as const
@@ -379,7 +379,7 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
                     { value: 'attention:decision', label: '· ' + attentionLabel('decision', locale) },
                     { value: 'attention:review', label: '· ' + attentionLabel('review', locale) },
                     { value: 'attention:failed', label: '· ' + attentionLabel('failed', locale) },
-                    { value: 'in_progress', label: l('执行中', 'In progress') },
+                    { value: 'in_progress', label: l('进行中', 'In progress') },
                     { value: 'phase:queued', label: '· ' + phaseLabel('queued', locale) },
                     { value: 'phase:running', label: '· ' + phaseLabel('running', locale) },
                     { value: 'phase:tracking', label: '· ' + phaseLabel('tracking', locale) },

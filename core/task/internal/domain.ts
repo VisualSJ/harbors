@@ -189,6 +189,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   const c = TaskCommandSchema.parse(raw)
   if (c.choices && !(c.action === 'update' && ['question', 'revised'].includes(c.event ?? ''))) throw Error('仅提问可以附带选项')
   if (c.selections && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
+  if (c.dispatch && !(c.action === 'update' && c.event === 'execution' && c.worker)) throw Error('派发编号仅用于记录 Worker 处理结论')
   if (c.steps && !(c.action === 'update' && c.event === 'stage')) throw Error('仅更新阶段时可以调整计划')
   if (c.verdict && c.action !== 'answer') throw Error('请在任务中心审核阶段')
   const author = c.author || 'user'
@@ -250,6 +251,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         if (t.status === 'todo') setProgress(t, 'tracking')
         else if (t.status === 'needs_me' && t.attention === 'failed') {
           if (t.pending) setAttention(t, 'decision')
+          else if (t.discussion) setProgress(t, 'discussing')
           else setProgress(t, 'tracking')
         }
       } else {
@@ -418,6 +420,15 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       requireState(t.archived && !rows.some((x) => x.parent === t.id || x.depends.includes(t.id)))
       rows.splice(rows.indexOf(t), 1)
       break
+    case 'reconcile': {
+      const run = t.runs.at(-1)
+      requireState(!!run?.uncertain && t.version === c.version && c.checked === true && t.attention === 'failed')
+      delete run!.uncertain
+      if (t.pending) setAttention(t, 'decision')
+      else if (run!.kind === 'plan') setTodo(t)
+      else setProgress(t, t.discussion ? 'discussing' : 'tracking')
+      break
+    }
     case 'take':
       requireState(t.status === 'todo' && !t.schedule && !t.bot && !blockers(rows, t).length)
       setProgress(t, 'tracking')
@@ -497,7 +508,12 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     case 'reject':
       requireState(inReview(t) && !!c.note?.trim())
-      if (t.linked?.length) setProgress(t, 'tracking')
+      const owner = t.history.findLast(h => h.action === 'submit')?.session ??
+        (t.linked?.length === 1 ? t.linked[0] : undefined)
+      if (owner && t.linked?.includes(owner)) {
+        t.continuation = { session: owner, reason: 'reject' }
+        setProgress(t, 'queued')
+      } else if (t.linked?.length) setProgress(t, 'tracking')
       else setTodo(t)
       break
     case 'comment':
@@ -508,7 +524,11 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     delete t.delivery
     delete t.deliveryVersion
   }
-  if (['cancel', 'accept', 'acceptMerge', 'archive'].includes(c.action)) t.linked = []
+  if (['cancel', 'accept', 'acceptMerge', 'archive'].includes(c.action)) {
+    t.linked = []
+    delete t.continuation
+    delete t.waitReason
+  }
   if (['cancel', 'submit', 'accept', 'acceptMerge'].includes(c.action)) {
     delete t.pending
     delete t.discussion
@@ -522,10 +542,12 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   )
   const event = t.history.at(-1)!
   if (!t.pending && !t.discussion) delete t.openDecisions
+  if (c.action === 'reject' && t.continuation) event.session = t.continuation.session
   if (event.action === 'question') event.decisions = t.openDecisions?.map(d => d.id)
   if (c.session) event.session = c.session
   if (c.choices) event.choices = c.choices
   if (c.action === 'update' && c.worker) event.worker = c.worker
+  if (c.dispatch) event.dispatch = c.dispatch
   return t
 }
 
@@ -542,6 +564,7 @@ export function notificationState(task: TaskRecord | undefined, parent: string) 
       inReview(task)
     ),
     paused: !!(
+      task?.continuation ||
       task?.pending ||
       task?.discussion ||
       (task?.status === 'needs_me' && task.attention === 'decision') ||
