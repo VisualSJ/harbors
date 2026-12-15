@@ -67,6 +67,10 @@ export interface SessionExecution {
   readonly status: AgentStatus
   readonly sessionId: SessionId
   readonly pendingApprovalCount: number
+  /** Independent gates remain visible when a more urgent action takes priority. */
+  readonly pendingWork: boolean
+  readonly needsVerification: boolean
+  readonly failedWork: boolean
   readonly reason?: 'worker' | 'report' | 'uncertain' | 'failure'
 }
 

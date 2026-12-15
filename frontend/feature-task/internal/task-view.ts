@@ -89,6 +89,7 @@ export function statusLabel(
     case 'worker': return l('等待 Worker', 'Waiting for Worker')
     case 'working': return t.phase === 'discussing' ? l('正在回复', 'Replying') : l('会话执行中', 'Chat running')
     case 'checkWorker': return l('Worker 待核对', 'Check Worker')
+    case 'followup': return l('等待自动跟进', 'Follow-up pending')
     case 'blocked': return l('执行受阻', 'Blocked')
   }
   if (t.uncertain) return l('执行中断', 'Interrupted')

@@ -112,7 +112,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `bot.create`：`{ name, purpose?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），注入 `HARBOR_BOT_ID` 与 `~/.harbor/bin/harbor` 并以 `auto` 安全模式启动主会话。
 - `bot.update` 接受 `{ botId, name, purpose }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。主会话和驱动保持绑定，用户编写的角色和记忆文件保持原样。
 - `bot.createSession`：`{ botId, title? }` → 新建独立结构化对话并返回 SessionRecord。通过 `session.created` 同步，默认会话仍由 mainSessionId 指向。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
-- Bot 会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总审批，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。
+- Bot 会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总审批，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败。三者独立于展示优先级，任一为真时禁止交付。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
 - `bot.remove` 要求先归档其他对话，默认会话按原有运行时规则安全归档，移除 Bot 及其主目录，项目 Worker 保留。
 - `bot.getMemory`：`{ botId }` → 读取磁盘最新 `SOUL.md`、`MEMORY.md`（附带 `soulHash`、`memoryHash`）、`memory/*.md` 列表与 `overriddenInstructionFiles`（被用户手改跳过覆写的规则文件名），并同步 CLI 指令文件（详见 [ADR-0013](../adr/ADR-0013-bot-instruction-assembly-and-memory-sync.md)）。
@@ -204,7 +204,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 - `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
 - `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
 - 任务状态统一收敛为 5 个主状态（`todo | in_progress | needs_me | done | cancelled`）与显式子状态：`in_progress` 必带 `phase`（`queued | running | tracking | processing | discussing`）且无 `attention`；`needs_me` 必带 `attention`（`approval | decision | review | failed`）且无 `phase`；`todo / done / cancelled` 同时清空 `phase` 与 `attention`。
-- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文，不自动重派。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 `done`，reject 记录反馈，有明确提交会话或唯一手动关联时进入 queued 并请求修改，无法确定负责人时保留 tracking 或 todo。RPC 的 accept、reject 必填 version，CLI 使用 --task-version。
+- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文。明确启动的工作可按下文规则自动跟进。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 `done`，reject 记录反馈，有明确提交会话或唯一手动关联时进入 queued 并请求修改，无法确定负责人时保留 tracking 或 todo。RPC 的 accept、reject 必填 version，CLI 使用 --task-version。
 - task.material 按 id、可选交付 version 和可选变更 file 获取交付详情。task.list 省略 change，compact 为 true 时仅 selected 任务返回正文、执行与历史。其余待验收或失败任务按需返回 attentionSummary（交付摘要或最近执行错误，最多 320 个 UTF-16 码元），无摘要则省略。交付结构统一为单一 `TaskDelivery`：task.change 的 submit 通过 note 接收 `TaskPackageSchema` JSON（`summary` 必填，`artifacts`、`reviewGuide`、`limitations`、`commit` 可选），用户手动纯文本提交直接映射为 `{ summary }`；读取 SQLite 旧版 `TaskReport` 交付时将说明、成果、验证和 evidence 证据文本去重合入 summary，风险映射至 limitations，不再写入旧字段。上传的本地文件由 CLI 编为 uploads（SHA-256 到 Base64），清单中替换为 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。历史会话中唯一且可核实已在 main 历史里的完整 SHA 仅用于回看。客户端应提示用户核对关联性。
 - acceptMerge 仅供 WebSocket 任务中心显式提交 id、version、commit。校验无阻塞、未归档、处于 `needs_me(review)`、提交与基线匹配、工作区干净且能快进。失败保留 `needs_me(review)`。已合入的历史材料由用户用 accept 确认版本，不再合入。Git 与 SQLite 不共享事务，响应丢失时先检查目标分支和任务状态。
 - 未指定 Bot、无定时且前置条件满足的个人任务可以通过 take 进入跟进中，或通过 complete 从待处理或跟进中直接完成。两项操作都不创建执行会话。
@@ -224,7 +224,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 
 负责人通过 task.change 的 update/question 写入 note，可附 choices 数组（1–6 个问题，每项有 question、2–6 个互异的 options 和可选 reason，第一项推荐）。提问正文与选项保存在任务动态中。SQLite 新记录的 pendingEvent 指向追加式历史里的提问下标，读取时投影为 pending 摘要并兼容旧版纯文本 pending。等待决策时不另存本轮回复，完整讨论保留在会话中。
 
-前端通过 WebSocket 提交 action=answer、id、version、selections（按未决选择题顺序，每项为从零开始的下标，或“其他”的非空自定义答案，单题最多 4000 字，合计含题目与补充说明最多 8000 字）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本、重复请求、待授权及忙碌会话。服务先保存用户决定并进入 `in_progress(running)`，再向原会话发送一轮。未收到新轮次时不能用上一轮结果结算。发送失败恢复待决问题并进入 `needs_me(failed)`，服务重启或结果不明确时不自动重发。仅确认方案，不授予权限，不验收或合入。
+前端通过 WebSocket 提交 action=answer、id、version、selections（按未决选择题顺序，每项为从零开始的下标，或“其他”的非空自定义答案，单题最多 4000 字，合计含题目与补充说明最多 8000 字）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本和重复请求。服务先保存决定并进入 `in_progress(queued)`，由调度器在会话和并发容量允许时发送。未收到新轮次时不能用上一轮结果结算。明确发送失败保留决定并进入 `needs_me(failed)`，可重试原会话；结果不明须先核对。仅确认方案，不授予权限，不验收或合入。
 
 任务卡片用 `task.change` 的 `action=ask`、`id`、`version` 和 `note` 发起追问。仅限用户通过已获授权的前端发送，服务端定位原会话并检查当前版本和可用性。只发送追问文字，决策授权范围为空，即使引用确认语句也不能确认或跳过。成功发送后沿用 processing 流程。历史事件可选的 `replyMessage` 仅记录原消息引用，`task.list` 对选中任务按该引用匹配当前轮次，临时返回 `processingReply`。不持久化聊天副本，旧记录缺少引用时只显示状态和查看原对话入口。
 
@@ -243,6 +243,10 @@ turn.started 保留用户原文、decisionMessage 和 decisionScope。每项作�
 ### 任务发送与恢复
 
 任务的可选 continuation 保存原会话、原因和决策来源序号。waitReason 解释队列中的会话或 Worker 等待。任务认领发送前持久化 runs[].sending，匹配到新 turn.started 后保存 turnSeq。task.list 同时投影 sending 和 uncertain，方便紧凑列表展示。发送期间的 sendCursor 保存发送前序号和提示词 SHA-256 摘要，重启后必须匹配新轮次。优先接回进程，再核对 Worker 和已持久化的通知回执。与原任务、负责人和最新轮次匹配的休眠会话在确认由重启中断且无未决工具或审批时可排队 continuation.reason=recovery，fromSeq 在发送前再次校验。runs[].recovery 防止重复自动唤醒。无法核实的中断、发送超时或轮次不匹配进入 failed 并标记 uncertain。用户核对后使用当前 version 和 checked=true 调用 reconcile 结束等待，或使用 start 重试。fresh=true 明确要求新会话。任务中心、节点聊天和本地聊天均对讨论及待验收执行只读限制。跨节点发送成功后也记录 processing。
+
+`continuation.reason=answer` 表示卡片决定已保存，等待原会话继续。明确发送失败时 `runs[].answerEvent` 引用决定历史。调度前及实际发送前均核对会话是否还有工作或未知结果，已排队的请求允许关联会话先处理回报。仅当前端用户回复同一绑定下正在等待输入的派发时，可在排队期间补充输入。待决、验收和结果不明时的限制仍然生效。
+
+`signal=followup` 表示本轮结束后等待跟进。普通工作在轮次结束至少 15 秒、会话整体闲置且轮次序号仍匹配时，按 `continuation.reason=followup` 排队。调度前再次校验 `fromSeq`。`runs[].followUps` 记录已跟进次数，缺少该字段的历史运行不会自动触发。两次后仍未交付或提出问题时转为 `needs_me(failed)`。用户插话、明确中断、仅跟踪和循环巡检不会触发此跟进。
 
 ### Worker 结果通知
 

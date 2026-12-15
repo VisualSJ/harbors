@@ -444,7 +444,7 @@ describe('Decision continuation', () => {
     expect(f.db.list()[0]?.pending).toBeUndefined()
   })
 
-  it('retains the original text question on failed send and permits explicit retry', async () => {
+  it('keeps the answer on failed send and retries without asking again', async () => {
     let fail = true
     const f = setup({ async send() { if (fail) throw Error('offline') } })
     const { id } = f.db.command({ action: 'track', fields: { title: 'Design', bot: 'a' }, session: 'ask' })
@@ -455,21 +455,21 @@ describe('Decision continuation', () => {
     await f.tick()
     expect(f.db.list()[0]).toMatchObject({
       status: 'needs_me',
-      attention: 'failed',
-      pending: 'Where?'
+      attention: 'failed'
     })
+    expect(f.db.list()[0]?.pending).toBeUndefined()
     fail = false
-    f.db.command({ ...answer, version: f.db.list()[0]!.version })
+    f.db.command({ action:'start', id, version: f.db.list()[0]!.version })
+    await f.tick()
     expect(f.db.list()[0]?.pending).toBeUndefined()
     expect(f.db.list()[0]?.runs.at(-1)?.session).toBe('ask')
   })
 
-  it('rejects busy or unlinked sessions without consuming the decision', () => {
+  it('rejects unlinked sessions without consuming the decision', () => {
     const f = setup({ checkResume() { throw Error('busy') } })
     const { id } = f.db.command({ action: 'track', fields: { title: 'Design', bot: 'a' }, session: 'ask' })
     const q = f.db.command({ action: 'update', event: 'question', session: 'ask', id, note: 'Where?' })
     const answer = { action: 'answer', id, note: 'Here', version: q.version } as const
-    expect(() => f.db.command(answer)).toThrow('busy')
     const unlinked = f.db.command({ action: 'unlink', id, session: 'ask' })
     expect(() => f.db.command({ ...answer, version: unlinked.version })).toThrow('关联')
     expect(f.db.list()[0]?.pending).toBe('Where?')
@@ -516,6 +516,7 @@ it('binds each decision to one current user turn, revision and session without d
   expect(f.db.list()[0]?.pending).toBe('主机布局')
   expect(f.messages).toHaveLength(0)
   f.db.command({action:'answer', id, version:revised.version, selections:[1]})
+  await f.tick()
   expect(f.messages).toHaveLength(1)
   expect(f.messages[0]).toContain('主机布局 → 分栏')
 })
@@ -1061,16 +1062,19 @@ describe('Adaptive task stages', () => {
     expect(() => f.db.command({ ...first, verdict: 'revise' })).toThrow()
     expect(() => f.db.command({ ...first, verdict: 'approve', author: 'a' })).toThrow()
     f.db.command({ ...first, verdict: 'revise', note: 'Simplify' })
+    await f.tick()
     expect(f.messages.at(-1)).toContain('Simplify')
     expect(() => f.db.command({ ...stage, note: 'UI' })).toThrow()
     const revised = await checkpoint('New proposal')
     f.db.command({ ...revised, verdict: 'approve' })
+    await f.tick()
     expect(() => f.db.command({ ...revised, verdict: 'approve' })).toThrow()
     expect(() => f.db.command({ ...stage, note: 'Build' })).toThrow()
     f.db.command({ ...stage, note: 'UI', steps: [...steps, { title: 'Test' }] })
     expect(() => f.db.command(submit)).toThrow()
     const ui = await checkpoint('Preview')
     f.db.command({ ...ui, verdict: 'approve' })
+    await f.tick()
     f.db.command({ ...stage, note: 'Build' })
     expect(() => f.db.command(submit)).toThrow()
     f.db.command({ ...stage, note: 'Test' })
@@ -1236,7 +1240,7 @@ describe('durable task continuation', () => {
     expect(f.db.list()[0]?.status).toBe('todo')
   })
 
-  it('keeps discussion actionable when linking after failed delivery', async () => {
+  it('keeps the decision settled when linking after failed delivery', async () => {
     const f = setup({async send(){throw Error('offline')}})
     const session = 'owner'
     const {id} = f.db.command({action:'track',session,fields:{bot:'a',title:'Discussion'}})
@@ -1246,7 +1250,7 @@ describe('durable task continuation', () => {
     await f.tick()
     await f.tick()
     expect(f.db.list()[0]?.attention).toBe('failed')
-    expect(f.db.command({action:'link',session:'other',id}).phase).toBe('discussing')
+    expect(f.db.command({action:'link',session:'other',id}).phase).toBe('tracking')
   })
 })
 
@@ -1304,7 +1308,7 @@ describe('restart recovery', () => {
       let unknown = false
       const { f, sent } = await started({
         ...(reason === 'missing' ? { canRecover: () => false } : {}),
-        unresolvedWorker: () => unknown ? 'worker' : undefined
+        execution: () => unknown ? [{status:'error', sessionId:'worker', pendingApprovalCount:0, pendingWork:true, failedWork:false, needsVerification:true}] : []
       })
       unknown = reason === 'worker'
       if (reason === 'approval') {
@@ -1347,7 +1351,7 @@ it('keeps task-card discussion read-only and accepts a mix of custom and suggest
   }
   const result = f.db.command({ ...answer, selections: ['  C  ', 1] })
   expect(result.history.at(-1)?.note).toBe('方向 → C\n方式 → 右')
-  expect(result.runs.at(-1)?.session).toBe(session)
+  expect(result.continuation?.session).toBe(session)
   expect(result.openDecisions).toBeUndefined()
 })
 
@@ -1360,7 +1364,6 @@ it('only replaces pending options with a versioned explicit user plan', async ()
     {question:'First',options:['A','B']}, {question:'Second',options:['X','Y']}
   ]})
   const answer = {action:'answer', id, version:q.version, replaceChoices:true, note:'Instead use Z'} as const
-  expect(() => f.db.command(answer)).toThrow()
   busy = false
   expect(() => f.db.command({...answer, note:''})).toThrow()
   expect(() => f.db.command({...answer, selections:[0,1]})).toThrow()
@@ -1383,4 +1386,97 @@ it('allows accepting an exact revision without touching Git', async () => {
   const version = f.db.list()[0]!.version
   expect(() => f.db.command({action:'accept', id, version, commit:'b'.repeat(40)})).toThrow()
   expect(f.db.command({action:'accept', id, version, commit}).status).toBe('done')
+})
+
+describe('session-driven dispatch', () => {
+  const idle = {
+    status: 'idle' as const, sessionId: 'a1', pendingApprovalCount: 0,
+    pendingWork: false, needsVerification: false, failedWork: false
+  }
+
+  it('saves a decision while busy and waits for all reports, including after restart', async () => {
+    let busy = true
+    let pendingWork = true
+    const f = setup({ sessionBusy: () => busy, execution: () => [{ ...idle, pendingWork }] })
+    const session = 'owner'
+    const { id } = f.db.command({ action:'track', session, fields:{ title:'flow', bot:'a' } })
+    const q = f.db.command({ action:'update', id, session, event:'question', note:'Where?' })
+    const answer = { action:'answer', id, version:q.version, note:'Here' } as const
+    expect(f.db.command(answer).phase).toBe('queued')
+    await f.tick()
+    expect(f.messages).toHaveLength(0)
+    f.restart()
+    busy = false
+    await f.tick()
+    expect(f.db.notificationReady(session).paused).toBe(false)
+    expect(f.db.readOnly(session)).toBe(true)
+    expect(f.db.canReplyWhileQueued(session, f.db.notificationState(session).binding)).toBe(true)
+    expect(f.db.canReplyWhileQueued(session, 'old')).toBe(false)
+    expect(f.messages).toHaveLength(0)
+    pendingWork = false
+    await f.tick()
+    await f.tick()
+    expect(f.messages).toHaveLength(1)
+    expect(f.messages[0]).toContain('Here')
+    expect(f.db.canReplyWhileQueued(session, f.db.notificationState(session).binding)).toBe(false)
+    expect(() => f.db.command(answer)).toThrow()
+  })
+
+  it('blocks manual delivery until the parent has received the result', () => {
+    let pendingWork = true
+    const f = setup({execution: () => [{ ...idle, pendingWork }]})
+    const { id } = f.db.command({ action:'track', session:'a1', fields:{ title:'flow', bot:'a' } })
+    const submit = {action:'submit',id,note:'report'} as const
+    expect(() => f.db.command(submit)).toThrow(/回报/)
+    pendingWork = false
+    expect(f.db.command(submit).attention).toBe('review')
+  })
+
+  it('keeps verification available after a mismatched turn with a pending question', async () => {
+    let seq = 0
+    let prompt = ''
+    const f = setup({turnSequence:()=>seq, latestTurn:()=>({seq,prompt,finished:false}),
+      async send(_, text) { prompt=text; seq++ }})
+    const id = f.make('verify')
+    f.db.command({action:'start',id})
+    await f.tick()
+    await f.tick()
+    f.db.command({action:'update',id,session:'a1',author:'a',event:'question',note:'Plan?'})
+    seq++
+    await f.tick()
+    const failed = f.db.list()[0]!
+    expect(failed.runs.at(-1)?.uncertain).toBe(true)
+    expect(f.db.prepareTurn('a1','a','D1 确认 A')).toBeUndefined()
+    f.db.replySent('a1',failed.version,id)
+    expect(() => f.db.discussionSession({action:'ask',id,version:failed.version,note:'Why?'})).toThrow()
+    expect(f.db.command({ action:'reconcile', id, version:failed.version, checked:true }).attention).toBe('decision')
+  })
+
+  it('follows up only when idle, twice at most, and respects a newer user turn', async () => {
+    for (const interrupt of [true,false]) {
+      let seq = 0
+      let pendingWork = true
+      let prompt = ''
+      const f = setup({
+        execution: () => [{ ...idle, pendingWork }],
+        turnSequence:()=>seq, latestTurn:()=>({seq,prompt,finished:true}),
+        async send(_, text) { prompt=text; seq++ },
+        inspect:()=>({status:'finished',text:'no delivery'})
+      })
+      const id = f.make('started')
+      pendingWork = false
+      f.db.command({action:'start',id})
+      await f.tick()
+      await f.tick()
+      pendingWork = true
+      await f.tick(Date.now()+20000)
+      expect(seq).toBe(1)
+      pendingWork = false
+      if (interrupt) seq++
+      for (let i=0; i<9; i++) await f.tick(Date.now()+20000)
+      expect(seq).toBe(interrupt ? 2 : 3)
+      expect(f.db.list()[0]?.attention).toBe(interrupt ? undefined : 'failed')
+      expect(f.db.list()[0]?.runs.length).toBe(interrupt ? 1 : 3)
+    }
+  })
 })

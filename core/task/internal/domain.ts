@@ -308,8 +308,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       delete t.pending
       delete t.discussion
       delete t.openDecisions
-      setProgress(t, 'running')
-      t.runs.push({ kind: 'work', start: Date.now(), bot: t.bot, session })
+      setProgress(t, 'queued')
+      t.continuation = { reason: 'answer', session }
       log(t, 'answer', decision, 'user')
       t.history.at(-1)!.session = session
       t.history.at(-1)!.decisions = open.map(d => d.id)

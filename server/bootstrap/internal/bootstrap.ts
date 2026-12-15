@@ -455,19 +455,17 @@ export async function startHarborDaemon(
     canRecover(id, seq, bot) {
       return sessionService.getSession(id)?.botId === bot && interruptedByRestart(id, seq)
     },
-    unresolvedWorker: task => workers.byTask(task.id).find(d => d.status === 'uncertain')?.workerSessionId,
+    execution: task => workers.executionForTask(task, id => sessionService.getSession(id),
+      id => agentSupervisor.pendingApprovalCount(id)),
     failedLaunch(task,parent,worker){
       const d=workers.latest(worker)
       return d?.taskId===task && d.parentSessionId===parent && d.status==='failed' && !d.startSeq
     },
-    workerBlockers: task => workers.taskRuns(task).filter(r => r.blocked)
-      .map(r => r.worker + ' (' + (r.failures?.join(', ') || r.status) + ')'),
     validFailure(task, session, worker, dispatch) {
       const d = workers.get(dispatch)
       return d?.taskId === task.id && d.botId === task.bot && d.workerSessionId === worker &&
         d.status === 'failed' && !!task.linked?.includes(session) && task.linked.includes(d.parentSessionId)
     },
-    workerBusy: task => workers.byTask(task.id).some(d => d.finishedAtMs === null && d.status !== 'waiting_input'),
     sessionBusy(id) {
       const s = sessionService.getSession(id)
       return !!s && (['running', 'waiting_input', 'waiting_approval', 'starting'].includes(s.status) || !!s.pendingApprovalCount)

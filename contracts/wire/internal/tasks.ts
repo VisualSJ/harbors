@@ -219,11 +219,13 @@ export interface TaskRun {
   uncertain?: boolean
   turnSeq?: number
   recovery?: boolean
+  followUps?: number
+  answerEvent?: number
   sendCursor?: { before: number; hash: string }
 }
 export interface TaskRecord extends TaskFields {
   /** Live projections for both compact and full lists. Never persisted. */
-  signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker'
+  signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker' | 'followup'
   actionSession?: string
   /** Joined by task.list, never written into the task document. */
   workerRuns?: {failures?:string[]; failureInfo?: {id:string; reason?:string; notStarted:boolean}[]; worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
@@ -243,7 +245,7 @@ export interface TaskRecord extends TaskFields {
   delivery?: TaskDelivery
   deliveryVersion?: number
   runs: TaskRun[]
-  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry' | 'recovery'; after?: number; fromSeq?: number }
+  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry' | 'recovery' | 'answer' | 'followup'; after?: number; fromSeq?: number }
   waitReason?: string
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]

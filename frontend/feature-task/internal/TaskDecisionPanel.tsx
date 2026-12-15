@@ -47,7 +47,7 @@ export function TaskDecisionPanel({
 
   const linked = !!session && !!task.linked?.includes(session)
   const ready =
-    !hasOpenRun(task) &&
+    !task.runs.at(-1)?.uncertain && !hasOpenRun(task) &&
     (task.phase === 'discussing' || (task.status === 'needs_me' &&
       (task.attention === 'decision' || task.attention === 'failed')))
 

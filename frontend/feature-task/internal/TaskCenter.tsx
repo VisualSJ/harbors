@@ -230,6 +230,10 @@ export function TaskCenter({
 
   const menu: DropdownMenuItemSpec[] = []
   if (task) {
+    if (task.attention === 'failed' && task.runs.at(-1)?.uncertain && !task.archived) {
+      menu.push({ id: 'reconcile', label: l('已核对，结束等待', 'Verified, stop waiting'),
+        onSelect: () => void send('reconcile') })
+    }
     if (canEdit && !recurring) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
       const last = task.runs.at(-1)
@@ -238,10 +242,7 @@ export function TaskCenter({
         menu.push({ id: 'fresh', label: l('在新会话继续', 'Continue in new chat'),
           onSelect: () => void send('start', { fresh: true }) })
       }
-      if (last?.uncertain && task.attention === 'failed') {
-        menu.push({ id: 'reconcile', label: l('已核对，结束等待', 'Verified, stop waiting'),
-          onSelect: () => void send('reconcile') })
-      } else if (task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
+      if (!last?.uncertain && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
         menu.push(
           children.length
             ? {

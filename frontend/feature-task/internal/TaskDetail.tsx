@@ -168,6 +168,7 @@ export function TaskDetail({
     running: l('正在发送任务', 'sending task'),
     started: l('已启动执行轮次', 'started working'),
     workerTurn: l('收到 Worker 回传并继续', 'continued after a Worker report'),
+    followup: l('已请求自动跟进', 'requested a follow-up'),
     interrupted: l('已停止自动继续', 'stopped automatic continuation'),
     recovering: l('正在恢复执行', 'recovering execution'),
     recovered: l('已在原会话继续', 'resumed the original conversation'),
@@ -564,6 +565,8 @@ export function TaskDetail({
           </section>
         )}
 
+        {task.signal === 'followup' && <p role="status">{l('本轮尚未交付，系统将核对会话状态，最多自动跟进两次。', 'No delivery yet. Harbors will check the conversation and follow up at most twice.')}</p>}
+        {task.continuation?.reason === 'followup' && <p role="status">{l('正在等待原会话继续处理。', 'Waiting for the original conversation to continue.')}</p>}
         {task.waitReason && <p role="status">{task.waitReason}</p>}
         {task.continuation?.reason === 'recovery' && (
           <p role="status">{l('正在恢复执行，Bot 将在原会话核对进度后继续。', 'Recovering execution. The Bot will check progress in the original conversation before continuing.')}</p>

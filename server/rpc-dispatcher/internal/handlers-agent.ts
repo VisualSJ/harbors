@@ -51,7 +51,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
     worker: string,
     title: string,
     beforeSeq: number,
-    bot: boolean
+    bot: boolean,
+    replying = false
   ) {
     const owner = sessionService.getSession(parent)
     if (
@@ -67,7 +68,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const binding = state?.binding ?? ''
       const current = binding ? Number(binding.split('/')[0]) : null
       const previous = workers.latest(worker)
-      if (state?.paused || state?.retired) throw Error('The current task is not accepting work')
+      if ((state?.paused && !replying) || state?.retired) throw Error('The current task is not accepting work')
       if (params.taskId !== undefined && params.taskId !== null && params.taskId !== current)
         throw Error('Selected task must match the current conversation')
       if (
@@ -282,7 +283,15 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         return invalid('A decision reply requires text')
       if (!stopping && source && ctx.deps.tasks?.readOnly(source)) return decisionLocked(id, source)
       const parent = worker?.createdBySessionId
-      if (!stopping && parent && tasks?.readOnly(parent)) return decisionLocked(id, parent)
+      // A queued continuation waits for this dispatch. Only an explicit user reply
+      // to the same live input request can pass the queue lock.
+      const inputDispatch = parent && !source && !stopping && worker?.status === 'waiting_input'
+        ? workers?.open(sessionId) : undefined
+      const replying = !!(parent && inputDispatch?.status === 'waiting_input' &&
+        inputDispatch.parentSessionId === parent && inputDispatch.taskBinding && params.taskId !== null &&
+        conn.transport === 'ws' && (conn.clientKind === 'frontend' || conn.multiHost) &&
+        tasks?.canReplyWhileQueued(parent, inputDispatch.taskBinding))
+      if (!stopping && parent && tasks?.readOnly(parent) && !replying) return decisionLocked(id, parent)
       if (!stopping && parent && workers) {
         const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
         if (prior)
@@ -327,7 +336,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
             return invalid('Session does not support ' + capability)
         }
         if (!stopping && parent && workers) {
-          const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, !!source)
+          const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, !!source, replying)
           if (!('dispatchId' in entry)) return entry
           dispatch = entry
         }

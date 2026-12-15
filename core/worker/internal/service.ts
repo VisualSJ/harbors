@@ -296,8 +296,13 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     const waits = work.filter(w => w.status === 'waiting_approval')
     const own = Math.max(approvals(id), Number(session.status === 'waiting_approval'))
     const count = own + waits.reduce((sum,w) => sum + Math.max(1, approvals(String(w.worker))), 0)
+    const needsVerification = work.some(w => w.status === 'uncertain' || w.notice === 'unknown')
+    const pendingWork = work.some(w => w.finished === null || w.notice)
+    const failure = work.find(w => w.status === 'failed' && !task?.history.some(h =>
+      h.action === 'execution' && h.dispatch === w.id && h.worker === w.worker &&
+      h.time >= Number(w.finished) && h.note.trim()))
     const state = (status: SessionExecution['status'], target = id, reason?: SessionExecution['reason']) =>
-      ({ status, sessionId: target, pendingApprovalCount: count, reason })
+      ({ status, sessionId: target, pendingApprovalCount: count, reason, pendingWork, needsVerification, failedWork: !!failure })
     if (count) return own ? state('waiting_approval') : state('waiting_approval', String(waits[0]!.worker), 'worker')
     if (session.status === 'waiting_input') return state('waiting_input')
     const input = work.find(w => w.status === 'waiting_input')
@@ -309,9 +314,6 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     if (active) return state('running', String(active.worker), 'worker')
     const report = work.find(w => w.notice)
     if (report) return state('running', String(report.worker), 'report')
-    const failure = work.find(w => w.status === 'failed' && !task?.history.some(h =>
-      h.action === 'execution' && h.dispatch === w.id && h.worker === w.worker &&
-      h.time >= Number(w.finished) && h.note.trim()))
     if (failure) return state('error', String(failure.worker), 'failure')
     return state(session.status)
   }
@@ -354,6 +356,17 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     recover,
     onChange(listener: (parent: string) => void) { refresh = listener },
     execution,
+    // Keep unfinished work visible even when its original conversation was detached.
+    executionForTask(task: TaskRecord, lookup: (id: string) => SessionRecord | undefined, approvals: (id: string) => number) {
+      const parents = new Set(task.linked)
+      for (const row of db.prepare(`SELECT DISTINCT parent_session_id id FROM worker_dispatches
+        WHERE task_id=? AND (finished_at_ms IS NULL OR status='failed')`).all(task.id))
+        parents.add(String(row.id))
+      return [...parents].flatMap(id => {
+        const session = lookup(id)
+        return session ? [execution(session, approvals, task)] : []
+      })
+    },
     taskRuns,
     resolve,
     archiveBlocker,

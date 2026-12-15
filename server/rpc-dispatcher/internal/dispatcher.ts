@@ -179,10 +179,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     },
     [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
       const workerRuns = deps.workers?.taskRuns(t)
-      t = { ...t, ...taskState(t, workerRuns, key => {
+      t = { ...t, ...taskState(t, key => {
         const session = sessionService.getSession(key)
         return session && withApprovals(session)
       }) }
+      if (t.signal === 'blocked' && ctx.deps.tasks?.canFollowUp?.(t)) t.signal = 'followup'
       const lastRun = t.runs.at(-1)
       if (lastRun?.sending || lastRun?.uncertain)
         t = { ...t, sending: lastRun.sending, uncertain: lastRun.uncertain }
