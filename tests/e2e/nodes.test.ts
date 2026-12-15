@@ -11,7 +11,8 @@ import { plugin } from './task-fixture.js'
 async function boot(harborHome: string) {
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  await writeFile(join(dir, 'fixture.mjs'), plugin.replace("'missing goal'",
+    "userPrompt.includes('worker job')?'[image](./sample.png)':'missing goal'"))
   const daemon = await startHarborDaemon({
     harborHome,
     wsHost: '127.0.0.1',
@@ -219,6 +220,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await b.send(A, scoped)
     expect((await b.list(A)).tasks.at(-1)?.project).toBe(workspaceId)
     expect((await a.list(B)).workspaces).toEqual([])
+    await writeFile(join(repoPath,'sample.png'), Buffer.from('89504e470d0a1a0a','hex'))
     const { result: worker } = (await remote('agent.create', {
       workspaceId,
       agentKind: 'task-fixture',
@@ -239,6 +241,11 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(await b.send(A, { op: 'progress', sessionId: worker.sessionId })).toMatchObject({
       prompt: expect.stringContaining('worker job')
     })
+    const resource = {sessionId:worker.sessionId,turnId:'turn-1',path:'./sample.png',offset:0}
+    await expect(remote('resource.read',resource)).resolves.toMatchObject({
+      result:{mime:'image/png',size:8,data:Buffer.from('89504e470d0a1a0a','hex').toString('base64')}
+    })
+    await expect(remote('resource.read',{...resource,path:'./unreferenced.txt'})).resolves.toHaveProperty('error')
     await expect(b.send(A, { op: 'send', sessionId: worker.sessionId, text: 'no' })).rejects.toThrow()
     await b.send(A, { op: 'task', command: { id: 1, action: 'archive' } })
     expect((await b.list(A)).tasks.find((t) => t.id === 1)?.archived).toBe(true)

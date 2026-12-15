@@ -1,6 +1,7 @@
 import { Badge, BotIcon, Button, CopyButton, useT } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { useResources } from '../../state-resources/index.js'
 import { TurnAttachment } from './AttachmentView.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
 import { ToolActivityRun } from './ToolActivityRun.js'
@@ -79,6 +80,7 @@ export function TurnView({
   loadLocalImageUrl
 }: TurnViewProps) {
   const t = useT()
+  const resources = useResources({sessionId,turnId:turn.turnId})
   const thinkingMessages = turn.messages.filter((m) => m.role === 'thinking')
   const systemMessages = turn.messages.filter((m) => m.role === 'system')
   const assistantMessages = turn.messages.filter((m) => m.role === 'assistant')
@@ -160,6 +162,7 @@ export function TurnView({
             {idx === 0 && <span className="hb-chat__author" aria-hidden="true"><BotIcon size={18} /></span>}
             <MarkdownContent
               content={msg.text}
+              resources={sessionId ? resources : undefined}
               streaming={isStreaming}
               resolveLocalImageUrl={resolveLocalImageUrl}
               loadLocalImageUrl={loadLocalImageUrl}

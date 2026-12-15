@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { type TaskArtifact, type TaskDelivery } from '@harbor/contracts'
 import { Button, Select, useI18n } from '../../design-system/index.js'
 import { tasks as taskApi } from '../../state-tasks/index.js'
-import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { MarkdownContent, ResourceLink, ResourceContext, isLoopback } from '../../markdown-renderer/index.js'
 import { taskMarkdown } from './task-view.js'
 
-type Source = { id: number; version?: number }
+type Source = { id: number; version?: number; host?:string }
 function useLabel() {
   const { locale } = useI18n()
   return (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -44,13 +44,13 @@ function Resource({
       live = false
       if (url) URL.revokeObjectURL(url)
     }
-  }, [refId, source.id, source.version, kind])
+  }, [refId, source.id, source.version, source.host, kind])
   if (content === undefined) return <small>{l('读取附件…', 'Loading…')}</small>
   if (!content) return <small role="alert">{l('附件不可用', 'Attachment unavailable')}</small>
   if (kind === 'markdown')
     return (
       <div className="task-document">
-        <MarkdownContent content={taskMarkdown(content)} loadImages={false} />
+        <MarkdownContent parentFile={refId} content={taskMarkdown(content)} loadImages={false} />
       </div>
     )
   if (kind === 'file')
@@ -72,6 +72,9 @@ function Resource({
 function Item({ item, source }: { item: TaskArtifact; source: Source }) {
   const l = useLabel()
   const [show, setShow] = useState(false)
+  const reader = useContext(ResourceContext)
+  if ('url' in item && isLoopback(item.url) && reader?.forward)
+    return <ResourceLink path={item.url}>{l('在原设备预览','Preview on source host')} · {item.url}</ResourceLink>
   if ('url' in item)
     return (
       <>

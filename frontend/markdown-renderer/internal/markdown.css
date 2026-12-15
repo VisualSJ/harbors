@@ -357,3 +357,18 @@
   .hb-md__pre code { padding: 0 10px; }
   .hb-md__table th, .hb-md__table td { padding: 5px 7px; }
 }
+
+.hb-md__page {
+  width: 100%;
+  height: 60dvh;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.hb-md__source {
+  max-height: 62dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-control);
+}
+.hb-md__file-link { max-width: 100%; overflow-wrap: anywhere; }

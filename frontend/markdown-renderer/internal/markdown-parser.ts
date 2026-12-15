@@ -23,6 +23,7 @@ export type MarkdownBlock =
     }
   | { readonly type: 'hr' }
 
+const relativePath = /^(?!(?:[a-z][\w+.-]*:|\/|#))[^<>\\\n]+?\.[a-z0-9]{1,10}(?:[?#].*)?$/i
 const SAFE_LINK_RE = /^(?:https?:\/\/|mailto:|file:\/\/\/|\/(?!\/))/i
 const SAFE_IMAGE_SRC_RE =
   /^(?:https?:\/\/|file:\/\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,)/i
@@ -58,6 +59,10 @@ export function extractLocalFilePath(href: string): string | null {
     } catch {
       return clean
     }
+  }
+  if (relativePath.test(trimmed)) {
+    const clean = trimmed.split(/[?#]/)[0]!
+    try { return decodeURIComponent(clean) } catch { return clean }
   }
   return null
 }
@@ -244,7 +249,7 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
         if (closeParen !== -1) {
           const rawAlt = input.slice(i + 2, closeBracket).trim()
           const rawSrc = input.slice(closeBracket + 2, closeParen).trim()
-          if (SAFE_IMAGE_SRC_RE.test(rawSrc)) {
+          if (SAFE_IMAGE_SRC_RE.test(rawSrc) || (relativePath.test(rawSrc) && isImageHref(rawSrc))) {
             nodes.push({
               type: 'image',
               alt: rawAlt || rawSrc.split('/').pop() || 'image',
@@ -265,7 +270,7 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
         if (closeParen !== -1) {
           const rawLabel = input.slice(i + 1, closeBracket)
           const rawHref = input.slice(closeBracket + 2, closeParen).trim()
-          if (rawLabel.length > 0 && SAFE_LINK_RE.test(rawHref)) {
+          if (rawLabel.length > 0 && (SAFE_LINK_RE.test(rawHref) || relativePath.test(rawHref))) {
             nodes.push({
               type: 'link',
               label: parseInlineMarkdown(rawLabel),
@@ -278,6 +283,14 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
       }
     }
 
+    if ((i === 0 || /[\s（(：]/.test(input[i-1]!)) && (ch === 'h' || ch === '/' || ch === 'f')) {
+      const ref = /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+[^\s<>"')，。]*|(?:file:\/\/\/|\/(?:Users|home|tmp|private|var)\/)[^\s<>"')，。]+\.\w{1,10})(?=$|[\s<>"')，。])/i.exec(input.slice(i))?.[0]
+      if (ref) {
+        nodes.push({type:'link',href:ref,label:[{type:'text',value:ref}]})
+        i += ref.length
+        continue
+      }
+    }
     pushText(nodes, ch)
     i += 1
   }

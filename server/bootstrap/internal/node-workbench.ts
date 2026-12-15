@@ -102,7 +102,11 @@ export function openNodeWorkbench(
         return { result: transfer(method, params) }
       if (method === 'settings.save' && !['bot', 'workspace', 'worker'].includes(String(params.scope)))
         throw Error()
-      return handler.onRpcRequest(conn, { id: randomUUID(), method, params })
+      const response = await handler.onRpcRequest(conn, { id: randomUUID(), method, params })
+      // Older clients may not request chunks. Never let one oversized legacy read close the shared link.
+      if (method === 'task.asset' && params.offset === undefined && JSON.stringify(response).length > 3*1024*1024)
+        throw Error('Update client for chunked assets')
+      return response
     }
   }
 }

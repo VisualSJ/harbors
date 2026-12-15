@@ -24,6 +24,8 @@ import type { createAgentSubscriptions } from './agent-history.js'
 import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
+  readonly readResource?: (params: import('@harbor/contracts').RequestParams<'resource.read'>) =>
+    Promise<import('@harbor/contracts').RequestResults['resource.read']>
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
     Promise<import('@harbor/contracts').RequestResults['memory.manage']>
   readonly attachments?: import('@harbor/core').ChatAttachmentStore

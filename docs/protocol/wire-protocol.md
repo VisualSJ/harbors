@@ -324,3 +324,10 @@ worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构�
 ### 本地记忆管理
 
 `memory.manage` 仅向本机开放，workspace 或 bot 二选一，传已登记标识。action 支持 read、save、delete、enable、disable、associate。name 默认 MEMORY.md，主题限定为单层 Markdown 文件名。save 携带 text，save 和 delete 均要求最近读取的 version（正文 SHA-256）；索引不能删除。associate 只允许选择同一远端摘要的候选目录。响应含 path、files、matches、name、text、version、enabled、status。手工维护显示 manual，自动经验显示 verified 或 stale。项目记忆管理不会启动 Agent。
+
+### 跨主机资源读取
+
+- 浏览器通过 `resource.read` 从原主机读取内容。远程请求沿已授权的工作台通道发送，手机跨主机仍需完整工作台授权。传入 `sessionId` 与 `turnId` 或 `taskId` 与可选交付 `version`，并指定 `path`、字节 `offset`。报告内的引用另传 `parent`。返回 `name`、`mime`、`size`、`revision` 和 Base64 `data`。文件按 192 KiB 分片，后续请求必须带首片版本。总大小上限为 128 MiB。旧版 `task.asset` 保留整包读取，跨节点新客户端按 Base64 字符偏移分片读取。
+- 服务端从存档的助手回复或对应任务材料核实引用，只读取已登记工作区和 Antigravity 会话输出目录内允许的格式。禁止目录越界、隐藏路径、敏感配置、软链接跳转和多重硬链接。相对路径以会话目录、项目目录或所属文档为基准。CLI 提交 Markdown 附件时记录可选的 `origin`，旧附件缺少位置时按项目目录解析。
+- 新回复结束时尝试在原主机保存最多 24 个图片和 Markdown 引用，每个副本上限 16 MiB。历史会话首次查看时按需保存。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码和下载文件按访问时的版本读取。正式交付附件继续使用按内容摘要保存的原副本。
+- 用户点击本地 HTTP 预览链接后，原主机读取指定页面和有限数量的同源静态依赖。禁止自动重定向和转发凭据，不增开监听端口。客户端在隔离的 iframe 中展示，禁用表单提交、外部接口和实时连接。该预览不保证依赖后端或开发服务器热更新的页面完整运行。

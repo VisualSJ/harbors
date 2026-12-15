@@ -15,6 +15,13 @@ const approval = z.object({
 })
 const token = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/)
 const schemas = {
+  'resource.read': z.object({
+    sessionId: id.optional(), turnId: id.optional(),
+    taskId: z.number().int().positive().optional(), version: z.number().int().positive().optional(),
+    path: z.string().min(1).max(4096), parent: z.string().min(1).max(4096).optional(),
+    offset: z.number().int().min(0).max(128 * 1024 * 1024),
+    revision: z.string().max(160).optional()
+  }).strict().refine(p => p.taskId ? !p.sessionId && !p.turnId : !!p.sessionId && !!p.turnId && !p.version),
   'memory.manage': z.object({
     workspace: id.optional(), bot: id.optional(), name: z.string().min(1).max(100).optional(),
     action: z.enum(['read','save','delete','enable','disable','associate']),
@@ -55,6 +62,7 @@ export interface RequestResults {
     codex: { name: string; levels: string[] }[]
     modelOptions?: AgentModelOptions[]
   }
+  'resource.read': { data: string; size: number; revision: string; mime: string; name: string }
   'settings.save': DefaultsRow
   'workspace.directories': {
     path: string
@@ -82,7 +90,7 @@ export interface RequestPolicy {
 }
 const reads = new Set<RpcMethod>([
   'worker.list','worker.get','worker.dispatches',
-  'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.list', 'workspace.diff',
+  'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.list', 'workspace.diff',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.material', 'task.asset', 'bot.list', 'bot.getMemory'

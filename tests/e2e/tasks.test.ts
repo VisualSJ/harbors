@@ -234,7 +234,7 @@ it('keeps versioned attachments outside SQLite across restart and feedback', asy
   }
   try {
     const file = join(harborHome, 'report.md')
-    const content = '# Design\n' + 'large report'.repeat(10000)
+    const content = '# Design\n' + 'large report'.repeat(270000)
     await writeFile(file, content)
     const id = String((await task('create', '--title', 'UI')).id)
     const pack = {
@@ -264,6 +264,18 @@ it('keeps versioned attachments outside SQLite across restart and feedback', asy
       if (!old.ok) throw Error(old.error.message)
       expect(Buffer.from(old.value.data, 'base64').toString()).toBe(content)
       expect((await get(next.deliveryVersion)).ok).toBe(false)
+      let encoded = ''
+      while (encoded.length < old.value.data.length) {
+        const chunk = await conn.value.call<{data:string;size:number}>(RPC_METHOD.TASK_ASSET, {
+          id:Number(id),version:first.deliveryVersion,ref,offset:encoded.length
+        })
+        if (!chunk.ok) throw Error(chunk.error.message)
+        expect(chunk.value.size).toBe(old.value.data.length)
+        expect(chunk.value.data.length).toBeGreaterThan(0)
+        expect(chunk.value.data.length).toBeLessThanOrEqual(256*1024)
+        encoded += chunk.value.data
+      }
+      expect(encoded === old.value.data).toBe(true)
       const compact = await conn.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
       expect(compact.ok && compact.value[0]?.delivery).toBeUndefined()
       expect(compact.ok && compact.value[0]).toMatchObject({

@@ -218,7 +218,12 @@ export function taskMarkdown(source: string) {
       if (marker || /^(?: {4}|\t)/.test(line)) return line
       if (/^\s*<\/?(?:div|details)(?:\s[^>]*)?>\s*$/i.test(line)) return ''
       const image = line.match(/^\s*<img\s+([^>]*)>\s*$/i)
-      if (image) return image[1]?.match(/\balt=["']([^"']*)["']/i)?.[1] ?? ''
+      if (image) {
+        const alt = image[1]?.match(/\balt=["']([^"']*)["']/i)?.[1] ?? ''
+        const src = image[1]?.match(/\bsrc=["']([^"']+)["']/i)?.[1]
+        if (src && /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(src) && /^(?:file:\/\/\/|\/(?!\/)|\.{1,2}\/)/.test(src)) return '!['+alt+']('+src+')'
+        return alt
+      }
       return line.replace(/^<summary>(?:<strong>)?([^<]+)(?:<\/strong>)?<\/summary>$/i, '**$1**')
     })
     .join('\n')

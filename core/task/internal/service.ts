@@ -996,6 +996,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     },
     asset,
     material,
+    saved,
     list: () => rows,
     notificationState: (session: string) => notificationState(current(session), session),
     notificationReady(session: string) {

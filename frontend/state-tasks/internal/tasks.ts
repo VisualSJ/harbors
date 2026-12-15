@@ -75,8 +75,23 @@ export const tasks = {
       session: onHostId(host, request.session)
     })
   },
-  asset: ({ host = '', ...source }: Source & { ref: string }) =>
-    client.callHost<{ data: string; mime: string }>(host, RPC_METHOD.TASK_ASSET, source),
+  async asset({ host = '', ...source }: Source & { ref: string }): Promise<Result<{ data:string; mime:string }>> {
+    if (!host) return client.call(RPC_METHOD.TASK_ASSET,source)
+    let data = ''
+    for (;;) {
+      const res = await client.callHost<{data:string;mime:string;size?:number}>(host, RPC_METHOD.TASK_ASSET, {
+        ...source, offset:data.length
+      })
+      if (!res.ok) return res
+      const part = res.value
+      // Older peers return a complete response without size.
+      if (part.size === undefined && !data) return res
+      data += part.data
+      if (!part.data || !part.size || data.length > part.size || part.size > 5600000)
+        return err(createHarborError('UNAVAILABLE','附件传输中断'))
+      if (data.length === part.size) return {ok:true,value:{data,mime:part.mime}}
+    }
+  },
   material: ({ host = '', ...source }: Source & { file?: string }) =>
     client.callHost<TaskDelivery | null>(host, RPC_METHOD.TASK_MATERIAL, source),
   summary: (sessionId: string) =>

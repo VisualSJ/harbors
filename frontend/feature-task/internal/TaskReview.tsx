@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { type TaskDelivery } from '@harbor/contracts'
 import { Button, Modal, useI18n } from '../../design-system/index.js'
-import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { useResources } from '../../state-resources/index.js'
+import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { tasks as taskApi, type HostedTask } from '../../state-tasks/index.js'
 
 import { TaskAssets, TaskPatch } from './TaskAssets.js'
@@ -63,6 +64,7 @@ function Review({
   const version = prior ?? task.deliveryVersion
   const { host } = task
   const source = { id: task.id, version, host }
+  const resources = useResources({host,taskId:task.id,version})
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(initialDelivery)
@@ -204,6 +206,7 @@ function Review({
   const { historical, commit, change, summary, artifacts, reviewGuide, limitations } = delivery
   const criteria = (delivery.criteria ?? task.acceptance).split(/\r?\n/).filter((line) => line.trim())
   return (
+    <ResourceContext.Provider value={resources}>
     <section className="task-review">
       <h3>
         {historical
@@ -218,14 +221,14 @@ function Review({
           )}
         </p>
       )}
-      <p>{summary}</p>
+      <MarkdownContent content={summary} loadImages={false} />
       {!!artifacts?.length && <TaskAssets items={artifacts} source={source} />}
       {!!reviewGuide?.length && (
         <section>
           <h3>{l('建议这样验收', 'How to review')}</h3>
           <ol>
             {reviewGuide.map((step, i) => (
-              <li key={i}>{step}</li>
+              <li key={i}><MarkdownContent content={step} loadImages={false} /></li>
             ))}
           </ol>
         </section>
@@ -235,7 +238,7 @@ function Review({
           <h3>{l('已知限制', 'Limitations')}</h3>
           <ul>
             {limitations.map((item, i) => (
-              <li key={i}>{item}</li>
+              <li key={i}><MarkdownContent content={item} loadImages={false} /></li>
             ))}
           </ul>
         </section>
@@ -337,5 +340,6 @@ function Review({
         </Modal>
       )}
     </section>
+    </ResourceContext.Provider>
   )
 }

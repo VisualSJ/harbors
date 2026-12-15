@@ -20,7 +20,8 @@ import {
   ShieldAlertIcon,
   useI18n
 } from '../../design-system/index.js'
-import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { useResources } from '../../state-resources/index.js'
+import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
 import { TaskDecisionPanel } from './TaskDecisionPanel.js'
 import type { TaskDraft } from './TaskFormModal.js'
@@ -29,7 +30,7 @@ import { canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabe
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
 export interface TaskDetailProps {
-  task: TaskRecord
+  task: TaskRecord & {host?:string}
   rows: readonly TaskRecord[]
   progress: Map<number, { done: number; total: number }>
   bots: readonly BotRecord[]
@@ -72,6 +73,7 @@ export function TaskDetail({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
+  const resources = useResources({host:task.host ?? resourceHost(task.bot),taskId:task.id})
   const person = (t: TaskRecord) =>
     bots.find((b) => b.botId === t.bot)?.name || t.bot || (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
@@ -244,6 +246,7 @@ export function TaskDetail({
   )
 
   return (
+    <ResourceContext.Provider value={resources}>
     <article key={task.id} className="task-detail" inert={readOnly}>
       <div className="task-heading">
         <h2>{task.title}</h2>
@@ -755,5 +758,6 @@ export function TaskDetail({
         )}
       </div>
     </article>
+    </ResourceContext.Provider>
   )
 }

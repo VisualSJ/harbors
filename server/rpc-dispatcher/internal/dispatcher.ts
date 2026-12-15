@@ -140,10 +140,27 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '操作失败'))
       }
     },
+    [RPC_METHOD.RESOURCE_READ]: async ({id, params, conn}) => {
+      if (!deps.readResource || conn.transport !== 'ws' ||
+          (conn.clientKind !== 'frontend' && conn.clientKind !== 'remote'))
+        return rpcErr(id, createHarborError('UNAUTHORIZED', '此设备无权查看资源'))
+      try {
+        return rpcOk(id, await deps.readResource(params as import('@harbor/contracts').RequestParams<'resource.read'>))
+      } catch (error) {
+        const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
+        return rpcErr(id, createHarborError(missing ? 'NOT_FOUND' : 'UNAVAILABLE',
+          missing ? '原文件不存在，且没有留存副本' : error instanceof Error && error.name === 'ResourceError'
+            ? error.message : '资源不可用或不在允许读取的范围内'))
+      }
+    },
     [RPC_METHOD.TASK_ASSET]: ({ id, params }) => {
       try {
         if (typeof params.id !== 'number' || typeof params.ref !== 'string') throw Error()
-        return rpcOk(id, deps.tasks?.asset(params.id,params.ref,typeof params.version === 'number' ? params.version : undefined))
+        const asset = deps.tasks?.asset(params.id, params.ref, typeof params.version === 'number' ? params.version : undefined)
+        if (!asset || params.offset === undefined) return rpcOk(id, asset)
+        const offset = params.offset
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= asset.data.length) throw Error()
+        return rpcOk(id, {mime: asset.mime, size: asset.data.length, data: asset.data.slice(offset, offset + 256 * 1024)})
       } catch {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', '附件不可用'))
       }

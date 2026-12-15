@@ -179,7 +179,7 @@ export const TaskArtifactSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('browser'), title, url: web }).strict(),
   z.object({ type: z.literal('link'), title, url: web }).strict(),
   z.object({ type: z.literal('image'), title, ref: resource }).strict(),
-  z.object({ type: z.literal('markdown'), title, ref: resource }).strict(),
+  z.object({ type: z.literal('markdown'), title, ref: resource, origin: resource.optional() }).strict(),
   z.object({ type: z.literal('file'), title, ref: resource }).strict(),
   z.object({ type: z.literal('comparison'), title, before: resource, after: resource }).strict()
 ])

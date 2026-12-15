@@ -1,14 +1,6 @@
 import './markdown.css'
-import {
-  createContext,
-  Fragment,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode
-} from 'react'
-import { Button, CopyButton, Modal, useT } from '../../design-system/index.js'
+import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Button, CopyButton, Modal, useI18n, useT } from '../../design-system/index.js'
 import {
   collectPreviewableImages,
   extractLocalFilePath,
@@ -25,6 +17,8 @@ const ImageLoading = createContext(true)
 const LocalImageLoader = createContext<LoadLocalImageFn | undefined>(undefined)
 
 export interface MarkdownContentProps {
+  readonly resources?: Reader
+  readonly parentFile?: string
   readonly loadImages?: boolean
   readonly content: string
   readonly streaming?: boolean
@@ -48,14 +42,13 @@ function useResolvedImageSource(
   readonly pathLabel: string
   readonly loading: boolean
   readonly failed: boolean
+  readonly reason?: string
 } {
   const loadLocalImageUrl = useContext(LocalImageLoader)
-  const imageLoadingEnabled = useContext(ImageLoading)
-  const localPath = extractLocalFilePath(rawSrc)
+  const localPath = extractLocalFilePath(rawSrc) ?? (isLoopback(rawSrc) ? rawSrc : null)
+  const imageLoadingEnabled = useContext(ImageLoading) || (!!localPath && !!loadLocalImageUrl)
   const syncUrl =
-    localPath !== null
-      ? (resolveLocalImageUrl ? resolveLocalImageUrl(localPath) : null)
-      : rawSrc
+    localPath !== null ? (resolveLocalImageUrl ? resolveLocalImageUrl(localPath) : null) : rawSrc
   const pathLabel = localPath ?? rawSrc
 
   const [asyncState, setAsyncState] = useState<{
@@ -63,6 +56,7 @@ function useResolvedImageSource(
     readonly url: string | null
     readonly loading: boolean
     readonly failed: boolean
+    readonly reason?: string
   }>({ key: '', url: null, loading: false, failed: false })
 
   useEffect(() => {
@@ -88,9 +82,9 @@ function useResolvedImageSource(
           failed: !resolved
         })
       })
-      .catch(() => {
+      .catch((e) => {
         if (!controller.signal.aborted) {
-          setAsyncState({ key: localPath, url: null, loading: false, failed: true })
+          setAsyncState({ key: localPath, url: null, loading: false, failed: true, reason: e.message })
         }
       })
     return () => {
@@ -116,6 +110,7 @@ function useResolvedImageSource(
     localPath,
     pathLabel,
     loading: asyncState.loading,
+    reason: asyncState.reason,
     failed: asyncState.failed
   }
 }
@@ -144,13 +139,7 @@ function resolveImageUrl(
   return { url: rawSrc, localPath: null, pathLabel: rawSrc }
 }
 
-function CodeBlock({
-  language,
-  content
-}: {
-  readonly language: string
-  readonly content: string
-}) {
+function CodeBlock({ language, content }: { readonly language: string; readonly content: string }) {
   const t = useT()
   return (
     <div className="hb-md__codeblock">
@@ -182,8 +171,9 @@ function ImagePreviewCard({
 }) {
   const t = useT()
   const [imgError, setImgError] = useState(false)
-  const enabled = useContext(ImageLoading)
-  const { url, localPath, pathLabel, loading, failed } = useResolvedImageSource(
+  const reader = useContext(ResourceContext)
+  const enabled = useContext(ImageLoading) || (!!reader && !!extractLocalFilePath(image.src))
+  const { url, localPath, pathLabel, loading, failed, reason } = useResolvedImageSource(
     image.src,
     resolveLocalImageUrl
   )
@@ -205,7 +195,7 @@ function ImagePreviewCard({
   if (!url || failed || imgError) {
     return (
       <div className="hb-md__img-fallback" role="status">
-        {t('chat.imagePreviewError', { path: pathLabel })}
+        {reason || t('chat.imagePreviewError', { path: pathLabel })}
       </div>
     )
   }
@@ -240,12 +230,7 @@ function ImagePreviewCard({
           {pathLabel}
         </span>
         {isOpenableImageLink(url, pathLabel) ? (
-          <a
-            className="hb-md__img-open"
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a className="hb-md__img-open" href={url} target="_blank" rel="noopener noreferrer">
             {t('chat.imageOpenOriginal')}
           </a>
         ) : null}
@@ -290,25 +275,26 @@ function renderInlines(
       case 'text':
         return <Fragment key={key}>{node.value}</Fragment>
       case 'code':
+        if (
+          isLoopback(node.value) ||
+          /^(?:file:\/\/\/|\/(?:Users|home|tmp|private|var)\/)[^\n]+\.\w{1,10}$/.test(node.value)
+        )
+          return (
+            <ResourceLink key={key} path={extractLocalFilePath(node.value) ?? node.value}>
+              {node.value}
+            </ResourceLink>
+          )
         return (
           <code key={key} className="hb-md__inline-code">
             {node.value}
           </code>
         )
       case 'strong':
-        return (
-          <strong key={key}>
-            {renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}
-          </strong>
-        )
+        return <strong key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</strong>
       case 'em':
-        return (
-          <em key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</em>
-        )
+        return <em key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</em>
       case 'strike':
-        return (
-          <del key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</del>
-        )
+        return <del key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</del>
       case 'image': {
         // Rendered in the block's preview gallery right below; show a quiet inline chip if mixed with text
         const { url, localPath, pathLabel } = resolveImageUrl(node.src, resolveLocalImageUrl)
@@ -339,6 +325,12 @@ function renderInlines(
       }
       case 'link': {
         const localPath = extractLocalFilePath(node.href)
+        if (isLoopback(node.href))
+          return (
+            <ResourceLink key={key} path={node.href}>
+              {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
+            </ResourceLink>
+          )
         if (localPath !== null) {
           if (isImageHref(node.href)) {
             const { url } = resolveImageUrl(node.href, resolveLocalImageUrl)
@@ -361,20 +353,14 @@ function renderInlines(
             )
           }
           return (
-            <code key={key} className="hb-md__inline-code" title={localPath}>
+            <ResourceLink key={key} path={localPath}>
               {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
-            </code>
+            </ResourceLink>
           )
         }
 
         return (
-          <a
-            key={key}
-            className="hb-md__link"
-            href={node.href}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <a key={key} className="hb-md__link" href={node.href} target="_blank" rel="noopener noreferrer">
             {renderInlines(node.label, key, resolveLocalImageUrl, onZoom)}
           </a>
         )
@@ -403,10 +389,29 @@ function renderBlocks(
             {showCursorHere ? <span className="hb-md__cursor" aria-hidden="true" /> : null}
           </>
         )
-        if (block.level === 1) return <h1 key={key} className="hb-md__h1">{children}</h1>
-        if (block.level === 2) return <h2 key={key} className="hb-md__h2">{children}</h2>
-        if (block.level === 3) return <h3 key={key} className="hb-md__h3">{children}</h3>
-        return <h4 key={key} className="hb-md__h4">{children}</h4>
+        if (block.level === 1)
+          return (
+            <h1 key={key} className="hb-md__h1">
+              {children}
+            </h1>
+          )
+        if (block.level === 2)
+          return (
+            <h2 key={key} className="hb-md__h2">
+              {children}
+            </h2>
+          )
+        if (block.level === 3)
+          return (
+            <h3 key={key} className="hb-md__h3">
+              {children}
+            </h3>
+          )
+        return (
+          <h4 key={key} className="hb-md__h4">
+            {children}
+          </h4>
+        )
       }
 
       case 'paragraph': {
@@ -459,11 +464,7 @@ function renderBlocks(
         })
         if (block.ordered) {
           return (
-            <ol
-              key={key}
-              className="hb-md__ol"
-              start={block.start !== 1 ? block.start : undefined}
-            >
+            <ol key={key} className="hb-md__ol" start={block.start !== 1 ? block.start : undefined}>
               {listItems}
             </ol>
           )
@@ -493,9 +494,7 @@ function renderBlocks(
                       <th
                         key={`${key}-th-${colIdx}`}
                         style={
-                          block.alignments[colIdx]
-                            ? { textAlign: block.alignments[colIdx]! }
-                            : undefined
+                          block.alignments[colIdx] ? { textAlign: block.alignments[colIdx]! } : undefined
                         }
                       >
                         {renderInlines(header, `${key}-th-${colIdx}`, resolveLocalImageUrl, onZoom)}
@@ -510,17 +509,10 @@ function renderBlocks(
                         <td
                           key={`${key}-td-${rowIdx}-${colIdx}`}
                           style={
-                            block.alignments[colIdx]
-                              ? { textAlign: block.alignments[colIdx]! }
-                              : undefined
+                            block.alignments[colIdx] ? { textAlign: block.alignments[colIdx]! } : undefined
                           }
                         >
-                          {renderInlines(
-                            cell,
-                            `${key}-td-${rowIdx}-${colIdx}`,
-                            resolveLocalImageUrl,
-                            onZoom
-                          )}
+                          {renderInlines(cell, `${key}-td-${rowIdx}-${colIdx}`, resolveLocalImageUrl, onZoom)}
                         </td>
                       ))}
                     </tr>
@@ -554,7 +546,7 @@ function ImageLightboxModal({
 }) {
   const t = useT()
   const rawSrc = lightboxImage?.localPath ?? lightboxImage?.url ?? ''
-  const { url, loading, failed } = useResolvedImageSource(rawSrc, resolveLocalImageUrl)
+  const { url, loading, failed, reason } = useResolvedImageSource(rawSrc, resolveLocalImageUrl)
   const resolvedUrl = lightboxImage ? (lightboxImage.url ?? url) : null
 
   return (
@@ -591,15 +583,11 @@ function ImageLightboxModal({
           </div>
         ) : !resolvedUrl || failed ? (
           <div className="hb-md__img-fallback" role="status">
-            {t('chat.imagePreviewError', { path: lightboxImage.pathLabel })}
+            {reason || t('chat.imagePreviewError', { path: lightboxImage.pathLabel })}
           </div>
         ) : (
           <div className="hb-md__lightbox-stage">
-            <img
-              src={resolvedUrl}
-              alt={lightboxImage.alt}
-              className="hb-md__lightbox-img"
-            />
+            <img src={resolvedUrl} alt={lightboxImage.alt} className="hb-md__lightbox-img" />
           </div>
         )
       ) : null}
@@ -611,9 +599,28 @@ export function MarkdownContent({
   loadImages = true,
   content,
   streaming,
-  resolveLocalImageUrl,
-  loadLocalImageUrl
+  resources,
+  parentFile,
+  resolveLocalImageUrl: resolveLegacy,
+  loadLocalImageUrl: loadLegacy
 }: MarkdownContentProps) {
+  const inherited = useContext(ResourceContext)
+  const reader = resources ?? inherited
+  const resolveLocalImageUrl = reader ? undefined : resolveLegacy
+  const loadLocalImageUrl = useMemo<LoadLocalImageFn | undefined>(() => {
+    if (!reader) return loadLegacy
+    return async (path, signal) => {
+      try {
+        const { blob } = await reader.load(path, signal, parentFile)
+        if (!blob.type.startsWith('image/')) return null
+        return URL.createObjectURL(blob)
+      } catch (error) {
+        if (!reader.forward && path.startsWith('/') && loadLegacy && !signal.aborted)
+          return loadLegacy(path, signal)
+        throw error
+      }
+    }
+  }, [reader, parentFile, loadLegacy])
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null)
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content])
 
@@ -626,18 +633,144 @@ export function MarkdownContent({
   }
 
   return (
-    <LocalImageLoader.Provider value={loadLocalImageUrl}>
-      <div className="hb-md">
-        <ImageLoading.Provider value={loadImages}>
-          {renderBlocks(blocks, 'md', resolveLocalImageUrl, setLightboxImage, streaming)}
-        </ImageLoading.Provider>
-      </div>
+    <ResourceContext.Provider value={reader}>
+      <ParentFile.Provider value={parentFile}>
+        <LocalImageLoader.Provider value={loadLocalImageUrl}>
+          <div className="hb-md">
+            <ImageLoading.Provider value={loadImages}>
+              {renderBlocks(blocks, 'md', resolveLocalImageUrl, setLightboxImage, streaming)}
+            </ImageLoading.Provider>
+          </div>
 
-      <ImageLightboxModal
-        lightboxImage={lightboxImage}
-        resolveLocalImageUrl={resolveLocalImageUrl}
-        onClose={() => setLightboxImage(null)}
-      />
-    </LocalImageLoader.Provider>
+          <ImageLightboxModal
+            lightboxImage={lightboxImage}
+            resolveLocalImageUrl={resolveLocalImageUrl}
+            onClose={() => setLightboxImage(null)}
+          />
+        </LocalImageLoader.Provider>
+      </ParentFile.Provider>
+    </ResourceContext.Provider>
+  )
+}
+
+interface Reader {
+  forward: boolean
+  load: (path: string, signal: AbortSignal, parent?: string) => Promise<{ blob: Blob; name: string }>
+}
+export const ResourceContext = createContext<Reader | undefined>(undefined)
+const ParentFile = createContext<string | undefined>(undefined)
+export function isLoopback(path: string) {
+  try {
+    return ['127.0.0.1', '0.0.0.0', 'localhost', '[::1]'].includes(new URL(path).hostname)
+  } catch {
+    return false
+  }
+}
+
+const isolation =
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'\">"
+
+export function ResourceLink({ path, children }: { path: string; children: ReactNode }) {
+  const resources = useContext(ResourceContext)
+  const parent = useContext(ParentFile)
+  const { locale } = useI18n()
+  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  const [open, setOpen] = useState(false)
+  const [error, setError] = useState('')
+  const [file, setFile] = useState<{ url: string; name: string; content?: string; size: number }>()
+  const web = isLoopback(path)
+  useEffect(() => {
+    if (!open || !resources) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    let url = ''
+    setError('')
+    setFile(undefined)
+    void resources
+      .load(path, signal, parent)
+      .then(async ({ blob, name }) => {
+        const content =
+          web || (blob.type === 'text/plain' && blob.size <= 2 * 1024 * 1024) ? await blob.text() : undefined
+        if (signal.aborted) return
+        if (!web) url = URL.createObjectURL(blob)
+        setFile({ url, name, content, size: blob.size })
+      })
+      .catch((e) => {
+        if (!signal.aborted) setError(e.message || l('无法读取文件', 'File unavailable'))
+      })
+    return () => {
+      controller.abort()
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [open, resources, path, parent])
+  if (web && !resources?.forward)
+    return (
+      <a href={path} target="_blank" rel="noopener noreferrer" className="hb-md__link">
+        {children}
+      </a>
+    )
+  if (!resources)
+    return (
+      <code className="hb-md__inline-code" title={path}>
+        {children}
+      </code>
+    )
+  return (
+    <>
+      <button type="button" className="hb-md__file-link" title={path} onClick={() => setOpen(true)}>
+        {children}
+      </button>
+      {open && (
+        <Modal
+          open
+          title={web ? l('原设备网页预览', 'Preview on source host') : (file?.name ?? path.split('/').pop())}
+          subtitle={path}
+          size="lg"
+          onClose={() => setOpen(false)}
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setOpen(false)}>
+                {l('关闭', 'Close')}
+              </Button>
+              {file?.url && (
+                <a className="hb-btn hb-btn--md hb-btn--primary" download={file.name} href={file.url}>
+                  {l('下载文件', 'Download')}
+                </a>
+              )}
+            </>
+          }
+        >
+          {error ? (
+            <p role="alert">{error}</p>
+          ) : !file ? (
+            <p role="status">{l('正在从原设备读取…', 'Loading from source…')}</p>
+          ) : web ? (
+            <>
+              <iframe
+                title={path}
+                className="hb-md__page"
+                referrerPolicy="no-referrer"
+                sandbox="allow-scripts"
+                srcDoc={isolation + file.content}
+              />
+              <small>
+                {l(
+                  '隔离预览，登录、外部接口或实时连接可能不可用。',
+                  'Isolated preview. Login, external APIs or live connections may be unavailable.'
+                )}
+              </small>
+            </>
+          ) : file.content === undefined ? (
+            <p>
+              {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB
+            </p>
+          ) : /\.(md|markdown)$/i.test(file.name) ? (
+            <MarkdownContent content={file.content} parentFile={path} loadImages={false} />
+          ) : (
+            <pre className="hb-md__source">{file.content}</pre>
+          )}
+        </Modal>
+      )}
+    </>
   )
 }

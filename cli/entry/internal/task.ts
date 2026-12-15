@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -130,6 +131,7 @@ export async function runTask(
         return 'artifact://' + hash
       }
       for (const item of delivery.artifacts ?? []) {
+        if (item.type === 'markdown') item.origin = resolve(item.ref)
         if ('ref' in item) item.ref = await attach(item.ref)
         if (item.type === 'comparison') {
           item.before = await attach(item.before)

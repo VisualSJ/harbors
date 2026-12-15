@@ -1,3 +1,4 @@
+import { createResources } from './resources.js'
 import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
@@ -579,7 +580,19 @@ export async function startHarborDaemon(
       nodes.publish('catalog')
     }, 250)
   }
+  const resources = createResources({
+    dir: join(paths.dataDir, 'conversation-assets'),
+    roots: () => workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
+    session: id => sessionService.getSession(id),
+    history: id => storage.listAgentEvents(id),
+    project: id => workspaceService.get(id)?.path,
+    task: id => tasks.list().find(t=>t.id === id),
+    delivery: tasks.saved,
+    document: (id,ref,version) => Buffer.from(tasks.asset(id,ref,version).data,'base64').toString('utf8')
+  })
   const unsubscribeEvents = eventBus.subscribe(event => {
+    if (event.kind === 'agent') resources.observe(event.payload)
+    if (event.kind === 'session' && event.payload.type === 'session.removed') resources.remove(event.payload.sessionId)
     if (event.kind === 'agent') memory.observe(event.payload)
     if (event.kind === 'agent' && event.payload.event.type === 'turn.finished' &&
         event.payload.event.outcome !== 'completed') {
@@ -612,6 +625,7 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
       const record = bot && botService.get(bot)

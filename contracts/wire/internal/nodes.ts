@@ -62,6 +62,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'task.change',
         'task.context',
         'task.material',
+        'resource.read',
         'task.asset',
         'worker.dispatches',
         'worker.read',
