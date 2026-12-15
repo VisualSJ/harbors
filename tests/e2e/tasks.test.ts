@@ -310,28 +310,33 @@ it.each([false, true])('syncs a chat decision via Bot CLI without replay (interr
       }
       expect((await call(RPC_METHOD.HELLO,{protocolVersion:PROTOCOL_VERSION,token:daemon.token,
         clientKind:'frontend',capabilities:['binary-frames','agent-events-v1']})).error).toBeUndefined()
-      expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session, content:'确定本地部署'})).error).toBeUndefined()
+      expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session, content:'D1 确认 本地'})).error).toBeUndefined()
+      const status = await call(RPC_METHOD.TASK_CONTEXT,{session,action:'read'})
+      expect(status.result).toMatchObject({task:{phase:'processing',discussion:'部署位置？'}})
+      const denied = await call(RPC_METHOD.AGENT_APPROVE,{sessionId:session,requestId:'write',decision:'allow'})
+      expect(denied.error?.message).toMatch(/D1@1.*decision.list/)
       const summary = await rpc.call(RPC_METHOD.AGENT_READ_SUMMARY,{sessionId:session})
-      expect(summary).toMatchObject({ok:true, value:{userPrompt:'确定本地部署'}})
+      expect(summary).toMatchObject({ok:true, value:{userPrompt:'D1 确认 本地'}})
       let prompt = await readFile(capture,'utf8')
-      const message = prompt.match(/Harbors decision context ([a-f0-9-]+)/)![1]!
+      let message = prompt.match(/Harbors decision context ([a-f0-9-]+)/)![1]!
       if (interrupt) {
         const stop = await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'',interrupt:true})
         expect(stop.error).toBeUndefined()
         const context = await call(RPC_METHOD.TASK_CONTEXT,{session,action:'read'})
         expect(context.result).toMatchObject({canDiscuss:true,task:{discussion:'部署位置？'}})
         expect(await readFile(capture,'utf8')).toBe(prompt)
-        expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'为什么还在等待？'})).error).toBeUndefined()
+        expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'D1 确认 本地'})).error).toBeUndefined()
         const both = await readFile(capture,'utf8')
-        expect(both.slice(prompt.length)).toContain(message)
+        expect(both.slice(prompt.length)).not.toContain(message)
+        message = both.slice(prompt.length).match(/Harbors decision context ([a-f0-9-]+)/)![1]!
         prompt = both
       }
       const result = await cli('resolve','--decision','D1','--revision','1','--message',message,
-        '--quote','确定本地部署','--note','本地')
+        '--quote','D1 确认 本地','--note','本地')
       expect(result.history.at(-1).sourceSeq).toBeGreaterThan(0)
       expect(result.pending).toBeUndefined()
       expect(result.discussion).toBeUndefined()
-      expect(result.history.filter((h:{action:string})=>h.action === 'discuss')).toHaveLength(interrupt ? 1 : 0)
+      expect(result.history.filter((h:{action:string})=>h.action === 'processing')).toHaveLength(interrupt ? 2 : 1)
       expect(await cli('list')).toEqual([])
       expect(await readFile(capture,'utf8')).toBe(prompt)
     } finally {

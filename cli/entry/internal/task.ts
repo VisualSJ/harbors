@@ -101,6 +101,7 @@ export async function runTask(
       return invalid('Invalid --attention. Expected approval|decision|review|failed')
   }
   const event = new Map([['decision.create', 'question'], ['decision.revise', 'revised'],
+    ['decision.skip', 'skipped'], ['decision.discuss', 'discussed'], ['decision.request', 'requested'],
     ['decision.resolve', 'resolved']]).get(sub)
   let note = flag('note')
   const uploads: Record<string, string> = {}

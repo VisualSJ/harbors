@@ -20,7 +20,7 @@ function report(summary: string, commit?: string) {
 }
 function assertInvariants(t: TaskRecord) {
   if (t.status === 'in_progress') {
-    expect(['queued', 'running', 'tracking', 'discussing']).toContain(t.phase)
+    expect(['queued', 'running', 'tracking', 'processing', 'discussing']).toContain(t.phase)
     expect(t.attention).toBeUndefined()
   } else if (t.status === 'needs_me') {
     expect(['approval', 'decision', 'review', 'failed']).toContain(t.attention)
@@ -471,10 +471,10 @@ it('binds each decision to one current user turn, revision and session without d
   const first = f.db.command(ask)
   expect(() => f.db.command(ask)).toThrow()
   expect(f.db.prepareTurn('elsewhere', 'a', 'hi')).toBeUndefined()
-  turn.prompt = '选本地'
+  turn.prompt = 'D1 确认 本地'
   Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
   const resolve = { ...base, event:'resolved', decision:'D1', revision:1, note:'本地',
-    message:turn.message, quote:'选本地' } as const
+    message:turn.message, quote:'D1 确认 本地' } as const
   expect(() => f.db.command({ ...resolve, author:'b' })).toThrow()
   expect(() => f.db.command({ ...resolve, session:'other' })).toThrow()
   expect(() => f.db.command({ ...resolve, quote:'Task #' })).toThrow()
@@ -515,11 +515,11 @@ it('keeps interrupted decisions until a new explicit reply, never replays chat t
   expect(() => f.db.command(answer)).toThrow()
   f.restart()
   turn.finished = false
-  turn.prompt = '定了，本地'
+  turn.prompt = 'D1 确认 本地'
   Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
   expect(turn.message).not.toBe(old)
   expect(() => f.db.command({...answer, quote:'本地'})).toThrow()
-  const task = f.db.command({...answer, quote:'本地',message:turn.message})
+  const task = f.db.command({...answer, quote:turn.prompt,message:turn.message})
   await f.tick()
   expect(task.pending).toBeUndefined()
   expect(task.runs).toEqual([])
@@ -527,7 +527,7 @@ it('keeps interrupted decisions until a new explicit reply, never replays chat t
   expect(f.db.prepareTurn(session,'a','hi')).toBeUndefined()
 })
 
-it('dismisses a wait without deciding, then reconciles an interrupted reply across restart', async () => {
+it('dismisses a wait without deciding, then requires fresh confirmation after restart', async () => {
   const turns: {seq:number; prompt:string; message:string; scope:string[]; finished:boolean}[] = []
   const f = setup({latestTurn: (_, through = Infinity) => turns.findLast(t => t.seq <= through)})
   const session = 'rd'
@@ -539,7 +539,7 @@ it('dismisses a wait without deciding, then reconciles an interrupted reply acro
     turns.push({seq:turns.length+1, prompt, ...context, finished:false})
     return context
   }
-  const first = chat('确定采用 Hub')
+  const first = chat('D1 确认 选择 Hub')
   turns[0]!.finished = true
   expect(f.db.prepareTurn(session,'a','')).toBeUndefined()
   const dismiss = {action:'discuss',session,id,version:q.version} as const
@@ -549,15 +549,16 @@ it('dismisses a wait without deciding, then reconciles an interrupted reply acro
   expect(discussion.discussion).toBe('采用 Hub？')
   expect(() => f.db.command({...base,event:'stage',note:'开工'})).toThrow()
   expect(() => f.db.command({...base,action:'submit',note:report('done')})).toThrow()
-  expect(() => f.db.command({action:'answer',id,version:discussion.version,note:'yes'})).toThrow()
+  expect(() => f.db.command({action:'answer',id,version:q.version,note:'yes'})).toThrow()
   f.restart()
   expect(f.db.list()[0]?.discussion).toBe('采用 Hub？')
-  expect(chat('怎么还在等待？').suffix).toContain(first.message)
+  expect(chat('怎么还在等待？').suffix).not.toContain(first.message)
   const resolve = {...base,event:'resolved',decision:'D1',revision:1,message:first.message,
-    quote:'确定采用 Hub',note:'选择 Hub'} as const
+    quote:'D1 确认 选择 Hub',note:'选择 Hub'} as const
   expect(() => f.db.command({...resolve,quote:'怎么还在等待？'})).toThrow()
-  const result = f.db.command(resolve)
-  expect(result.history.at(-1)?.sourceSeq).toBe(1)
+  expect(() => f.db.command(resolve)).toThrow()
+  const result = f.db.command({...resolve, message:chat('D1 确认 选择 Hub').message})
+  expect(result.history.at(-1)?.sourceSeq).toBe(3)
   expect(result.discussion).toBeUndefined()
   expect(result.pending).toBeUndefined()
   expect(() => f.db.command(resolve)).toThrow()
@@ -584,7 +585,7 @@ it('invalidates prior sources on unlink and on proposal revision', () => {
   expect(() => f.db.command({...resolve,revision:2,message:turn.message})).toThrow()
 })
 
-it('recovers pre-upgrade stamped messages only after the original question', () => {
+it('rejects unscoped pre-upgrade messages even after the original question', () => {
   const session = 'rd'
   const legacy = {seq: 443, prompt:'继续吧', message:'00000000-0000-4000-8000-000000000001', time:0, finished:true}
   const now = {seq:457,prompt:'怎么还在等待？',message:'current',time:Date.now()+100,finished:false}
@@ -595,7 +596,7 @@ it('recovers pre-upgrade stamped messages only after the original question', () 
   const answer = {...base,event:'resolved',message:legacy.message,decision:'D1',revision:1,quote:'继续吧',note:'原方案'} as const
   expect(() => f.db.command(answer)).toThrow()
   legacy.time = q.history.at(-1)!.time+1
-  expect(f.db.command(answer).history.at(-1)?.sourceSeq).toBe(443)
+  expect(() => f.db.command(answer)).toThrow()
 })
 
 it('does not run crash recovery or replay an assignment during a live task handoff', async () => {
@@ -622,7 +623,7 @@ it('does not run crash recovery or replay an assignment during a live task hando
 
 describe('v2 5-status state machine invariants and SQLite migration', () => {
   it('enforces strict 5-status + phase/attention invariants across all lifecycle transitions', async () => {
-    const turn = { seq: 1, prompt: '就用方案 A', message: '', finished: false }
+    const turn = { seq: 1, prompt: 'D1 确认 方案 A', message: '', finished: false }
     const f = setup({ latestTurn: () => turn })
     const { id } = f.db.command({ action: 'create', fields: { title: 'State machine', bot: 'a' } })
     const get = () => f.db.list().find((t) => t.id === id)!
@@ -697,7 +698,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
       decision: 'D1',
       revision: 2,
       message: turn.message,
-      quote: '就用方案 A',
+      quote: 'D1 确认 方案 A',
       note: '方案 A'
     })
     expect(resolved).toMatchObject({ status: 'in_progress', phase: 'tracking' })
@@ -1071,4 +1072,45 @@ it('saves recurring rules atomically and resumes without replaying paused interv
   await f.tick(resumed.schedule!.at)
   expect(f.db.list()[1]?.author).toBe('schedule #' + rule.id)
   expect(f.messages).toHaveLength(1)
+})
+
+it('keeps shared decisions blocked through inquiry, restart, partial skip and explicit re-request', async () => {
+  const turn = {seq: 1, prompt: '先弄清楚为什么带了 collectionKey 表现不一样', finished: false, message: ''}
+  const f = setup({latestTurn: () => turn})
+  const session = 'origin'
+  const {id} = f.db.command({action:'track', session, fields:{bot:'a', title:'底栏'}})
+  const base = {action:'update', session, id, author:'a'} as const
+  const q = f.db.command({...base, event:'question', note:'方向和顺序', choices:[
+    {question:'方向', options:['A','B']}, {question:'顺序', options:['左','右']}
+  ]})
+  Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
+  f.db.replySent(session, q.version)
+  expect(f.db.list()[0]).toMatchObject({phase:'processing', discussion:'方向和顺序'})
+  const first = {...base, decision:'D1', revision:1, message:turn.message, quote:turn.prompt, note:'A'} as const
+  expect(() => f.db.command({...first,event:'resolved'})).toThrow()
+  expect(() => f.db.command({...first,event:'skipped'})).toThrow()
+  for (const event of ['execution','stage','deliverable','checkpoint'] as const)
+    expect(() => f.db.command({...base,event,note:'push'})).toThrow(/D1@1.*D2@1.*decision.list/)
+  expect(() => f.db.command({...base,action:'submit',note:'done'})).toThrow(/D2@1/)
+  turn.finished = true
+  await f.tick()
+  f.restart()
+  expect(f.db.list()[0]?.phase).toBe('discussing')
+  expect(f.db.needsDecision(session)).toBe(true)
+  turn.prompt = 'D1 授权跳过 沿用默认值'
+  turn.finished = false
+  Object.assign(turn, f.db.prepareTurn(session,'a',turn.prompt))
+  const skip = {...first,event:'skipped',message:turn.message,quote:turn.prompt,note:'沿用默认值'} as const
+  expect(() => f.db.command({...skip,decision:'D2'})).toThrow()
+  expect(() => f.db.command({...skip,note:'其他原因'})).toThrow()
+  const partial = f.db.command(skip)
+  expect(partial.history.at(-1)).toMatchObject({quote:turn.prompt, decisions:['D1'],sourceSeq:1})
+  expect(() => f.db.command(skip)).toThrow()
+  expect(f.db.decisionBlock(session)).toContain('D2@1')
+  const second = {...base,decision:'D2',revision:1,note:'请确认顺序'}
+  expect(f.db.command({...second,event:'requested'}).attention).toBe('decision')
+  const discussion = f.db.command({...second,event:'discussed'})
+  expect(discussion.phase).toBe('discussing')
+  expect(f.db.command({action:'answer',id,version:discussion.version,selections:[1]}).discussion).toBeUndefined()
+  expect(f.db.needsDecision(session)).toBe(false)
 })

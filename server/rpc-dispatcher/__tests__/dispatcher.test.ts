@@ -526,6 +526,17 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     expect((await create()).result).toMatchObject({
       createdByBotId: 'bot', createdBySessionId: chat.sessionId, workspaceId: 'project'
     })
+    const terminal = sessionService.listSessions('project')[0]!.sessionId
+    const write = vi.spyOn(ptyRuntime, 'write')
+    const fenced = vi.spyOn(ptyRuntime, 'fencedWrite')
+    function input() {
+      const bytes = new Uint8Array([65])
+      dispatcher.handler.onPtyWrite(client, terminal, bytes)
+      dispatcher.handler.onPtyFencedWrite(client, terminal, 100, bytes)
+    }
+    input()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(fenced).toHaveBeenCalledTimes(1)
     const task = tasks.command({action:'track', session:chat.sessionId, fields:{title:'README',bot:'bot'}})
     const waiting = tasks.command({action:'update',event:'question',session:chat.sessionId,
       id:task.id,author:'bot',note:'Deploy?'})
@@ -536,10 +547,14 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     const blocked = await dispatcher.handler.onRpcRequest(client, {
       id:'blocked', method:RPC_METHOD.AGENT_SEND_TURN, params:{
         sessionId:sessionService.listSessions('project')[0]!.sessionId,
-        fromBotSession:chat.sessionId, content:'start'
+        content:'start'
       }
     })
     expect(blocked.error?.code).toBe('CONFLICT')
+    expect(blocked.error?.message).toMatch(/D1@1.*decision.list/)
+    input()
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(fenced).toHaveBeenCalledTimes(1)
     tasks.command({action:'update',event:'resolved',session:chat.sessionId,id:task.id,
       version:discussion.version,decision:'D1',revision:1,note:'local'})
     tasks.command({action:'submit',id:task.id,note:'README report'})
@@ -618,7 +633,7 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   tasks.command({ action: 'update', event: 'question', session: 'codex', id: task.id, author: 'bot', note: 'Go?' })
   expect((await send({ attachments: refs, content: ' ' })).error?.message).toContain('decision')
   expect((await send({ attachments: refs, content: 'reply' })).error).toBeUndefined()
-  expect(sendTurn).toHaveBeenLastCalledWith('codex', 'reply', expect.objectContaining({ decision: expect.anything() }))
+  expect(sendTurn).toHaveBeenLastCalledWith('codex', 'reply', expect.objectContaining({ decision: expect.anything(), readOnly: true }))
   attachments.cleanup(Date.now() + 86400001)
   expect(attachments.read('acp', image.id)).toBeUndefined()
   expect(attachments.read('codex', file.id)).toBeDefined()

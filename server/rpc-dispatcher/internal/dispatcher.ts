@@ -77,6 +77,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const control = createTerminalControl(delivery.send)
   const paused = new Map<SessionId, DispatcherConnection>()
 
+  function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
+    if (!control.canWrite(conn, sessionId) || !sessionService.acceptsRuntimeInput(sessionId)) return false
+    const parent = sessionService.getSession(sessionId)?.createdBySessionId
+    return !parent || !deps.tasks?.needsDecision(parent)
+  }
+
   function releaseFlow(id: SessionId) {
     if (paused.delete(id)) ptyRuntime.resume(id)
   }
@@ -316,9 +322,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     },
 
     onPtyWrite(conn: DispatcherConnection, sessionId: SessionId, data: Uint8Array): void {
-      if (!control.canWrite(conn, sessionId) || !sessionService.acceptsRuntimeInput(sessionId)) {
-        return
-      }
+      if (!acceptsPtyInput(conn, sessionId)) return
       diagnostics.record({
         name: 'pty.write',
         source: endpoint(conn),
@@ -336,9 +340,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       expectedFgPgid: number,
       data: Uint8Array
     ): void {
-      if (!control.canWrite(conn, sessionId) || !sessionService.acceptsRuntimeInput(sessionId)) {
-        return
-      }
+      if (!acceptsPtyInput(conn, sessionId)) return
       diagnostics.record({
         name: 'pty.fencedWrite',
         source: endpoint(conn),

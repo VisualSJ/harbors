@@ -321,7 +321,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           try {
             sent = await handle.value.liveSession.sendTurn(
               prefix + content + (decision?.suffix ?? '') + (turnOptions?.workerContext??''),
-              turnOptions && { interrupt: turnOptions.interrupt, attachments }
+              turnOptions && { interrupt: turnOptions.interrupt, attachments, readOnly: turnOptions.readOnly }
             )
             return sent
           } finally {

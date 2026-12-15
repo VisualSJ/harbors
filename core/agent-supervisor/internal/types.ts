@@ -103,6 +103,7 @@ export interface IAgentSupervisor {
     content: string,
     options?: {
       readonly attachments?: readonly ResolvedChatAttachment[]
+      readonly readOnly?: boolean
       readonly beforeSend?: () => boolean
       readonly workerContext?:string
       readonly workerNotice?: WorkerNotice

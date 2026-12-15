@@ -159,3 +159,18 @@ it('passes per-turn images to lazy exec and resume, keeping attachment prompts p
   for (const part of [' inspect ', 'secret', pdf.path, large.path]) expect(prompts[1]).toContain(part)
   expect(prompts[1]).not.toContain(second.path)
 })
+
+it('restricts decision turns on both exec and resume without carrying the policy into later turns', async () => {
+  const { session, wait } = await fixture()
+  for (const [index, readOnly] of [true, true, false].entries()) {
+    expect((await session.sendTurn('inspect', { readOnly })).ok).toBe(true)
+    await wait(index + 1)
+  }
+  const commands = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const policy = ['-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"']
+  expect(commands).toEqual([
+    ['exec', '--json', ...policy, '-'],
+    ['exec', 'resume', '--json', ...policy, '--', 'thread-42', '-'],
+    ['exec', 'resume', '--json', '--', 'thread-42', '-']
+  ])
+})

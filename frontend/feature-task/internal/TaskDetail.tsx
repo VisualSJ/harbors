@@ -84,10 +84,10 @@ export function TaskDetail({
 
   const isNeedsMe = task.status === 'needs_me' && !task.archived
   const isReview = isNeedsMe && task.attention === 'review'
-  const isDecision = isNeedsMe && task.attention === 'decision'
+  const isDecision = (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
   const isApproval = isNeedsMe && task.attention === 'approval'
   const isFailed = isNeedsMe && task.attention === 'failed'
-  const showDecisionPanel = (isDecision || isFailed) && !!task.pending
+  const showDecisionPanel = (isDecision || isFailed) && !!(task.pending || task.discussion)
 
   const hasPastOrDoneReview =
     !isReview &&
@@ -117,6 +117,10 @@ export function TaskDetail({
     execution: l('记录了执行过程', 'recorded work'),
     question: l('提出了待决事项', 'asked for a decision'),
     discuss: l('取消了本次等待，回到会话讨论', 'dismissed the wait to discuss in chat'),
+    processing: l('正在处理回复', 'processing reply'),
+    skipped: l('已授权跳过', 'authorized skip'),
+    discussed: l('继续讨论', 'continued discussion'),
+    requested: l('再次征询决定', 'requested decision again'),
     discussing: l('进入会话讨论', 'entered discussion'),
     revised: l('调整了方案', 'revised a proposal'),
     resolved: l('在原会话确认了方案', 'recorded a chat decision'),
@@ -264,7 +268,7 @@ export function TaskDetail({
 
       <div className="task-writing">
         {/* Pinned Top "Needs Me" Action Banner */}
-        {isNeedsMe && (
+        {(isNeedsMe || isDecision) && (
           <section
             className="task-needs-banner"
             data-attention={task.attention}

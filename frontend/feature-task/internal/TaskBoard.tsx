@@ -100,7 +100,7 @@ export function TaskBoard({
       const summary = t.attentionSummary ?? t.delivery?.summary
       if (summary) return { text: summary }
     }
-    if (t.status === 'in_progress' && t.phase === 'discussing' && t.discussion) {
+    if (t.status === 'in_progress' && (t.phase === 'discussing' || t.phase === 'processing') && t.discussion) {
       return { text: t.discussion }
     }
     if (t.stage) return { text: t.stage }

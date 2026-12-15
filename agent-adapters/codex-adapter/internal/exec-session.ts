@@ -58,7 +58,8 @@ export function isCodexThreadId(id: string): boolean {
 function execArgs(
   init: CodexControllerInit,
   images: readonly string[],
-  thread?: string
+  thread?: string,
+  readOnly = false
 ) {
   const { argsOverride, isBotHome, model } = init
   if (argsOverride) return argsOverride
@@ -68,6 +69,7 @@ function execArgs(
   if (isBotHome) args.push('--skip-git-repo-check')
   if (configArgs) args.push(...configArgs)
   else if (model) args.push('--model', model)
+  if (readOnly) args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"')
   for (const path of images) args.push('-i', path)
   if (thread) args.push('--', thread)
   args.push('-')
@@ -240,7 +242,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
     }
   }
 
-  async function launch(content?: string, attachments: readonly ResolvedChatAttachment[] = []): Promise<Result<void>> {
+  async function launch(content?: string, attachments: readonly ResolvedChatAttachment[] = [], readOnly = false): Promise<Result<void>> {
     launching = true
     try {
       const images: string[] = []
@@ -265,7 +267,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           return await active.begin(prompt)
         }
       }
-      const args = execArgs(init, images, thread)
+      const args = execArgs(init, images, thread, readOnly)
       const [guardedCmd, guardedArgs] = guardedCommand(init.command, args, init.rawEnv)
       const turnId = 'codex-turn-' + ++count
 
@@ -342,7 +344,8 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       }
       if (!content.trim() && !request?.attachments?.length) return err(createHarborError('INVALID_ARGUMENT', 'A prompt is required'))
       if (launching || active?.started) return conflict('Codex is already running a turn')
-      return launch(content, request?.attachments)
+      if (request?.readOnly && init.argsOverride) return conflict('Custom Codex arguments cannot enforce read-only mode')
+      return launch(content, request?.attachments, request?.readOnly)
     },
     async resolveApproval() {
       return conflict('Codex exec cannot answer interactive approvals')

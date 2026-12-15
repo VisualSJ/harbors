@@ -176,6 +176,14 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('Nav style?')
     expect(html).toContain('Tabs')
     expect(html).toContain('Sidebar')
+    expect(html).not.toContain('checked=""')
+    for (const phase of ['processing', 'discussing'] as const) {
+      const panel = renderDetail({ ...task, status: 'in_progress', attention: undefined, phase,
+        discussion: task.pending, pending: undefined })
+      expect(panel).toContain('D1@1')
+      expect(panel).toContain('Nav style?')
+      expect(panel).toMatch(phase === 'processing' ? /处理中|Processing/ : /讨论中|Discussing/)
+    }
   })
 
   it('renders inline review banner for attention=review', () => {

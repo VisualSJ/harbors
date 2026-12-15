@@ -55,6 +55,8 @@ export function phaseLabel(phase: TaskPhase, locale: 'zh' | 'en'): string {
       return l('执行中', 'Running')
     case 'tracking':
       return l('跟进中', 'Tracking')
+    case 'processing':
+      return l('处理中', 'Processing')
     case 'discussing':
       return l('讨论中', 'Discussing')
   }

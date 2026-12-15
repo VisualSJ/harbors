@@ -43,7 +43,7 @@ export interface ExternalAgentSessionSummary {
 export interface IStructuredAgentSession {
   readonly sessionId: SessionId
   readonly agentKind: AgentKind
-  sendTurn(content: string, options?: { readonly interrupt?: boolean; readonly attachments?: readonly ResolvedChatAttachment[] }): Promise<Result<void>>
+  sendTurn(content: string, options?: { readonly readOnly?: boolean; readonly interrupt?: boolean; readonly attachments?: readonly ResolvedChatAttachment[] }): Promise<Result<void>>
   resolveApproval(requestId: RequestId, decision: 'allow' | 'deny', reason?: string): Promise<Result<void>>
   setConfigOption?(configId: string, value: string): Promise<Result<readonly AgentConfigOption[]>>
   stop(): Promise<Result<void>>

@@ -30,19 +30,20 @@ export function TaskDecisionPanel({
   const [note, setNote] = useReleaseState('note:' + task.id + ':' + task.version, '')
   const [selected, setSelected] = useReleaseState(
     'choices:' + task.id + ':' + task.version,
-    choices.map(() => 0)
+    choices.map(() => -1)
   )
   const linked = !!session && !!task.linked?.includes(session)
   const ready =
     !hasOpenRun(task) &&
-    task.status === 'needs_me' &&
-    (task.attention === 'decision' || task.attention === 'failed')
+    (task.phase === 'discussing' || (task.status === 'needs_me' &&
+      (task.attention === 'decision' || task.attention === 'failed')))
 
   return (
     <section className="task-decision" tabIndex={-1}>
       <div className="task-bar">
         <strong>
-          {owner} · {task.checkpoint ? task.stage : l('需要你做决策', 'Needs your decision')}
+          {owner} · {task.checkpoint ? task.stage : task.phase === 'processing' ? l('处理中', 'Processing')
+            : task.discussion ? l('讨论中', 'Discussing') : l('需要你做决策', 'Needs your decision')}
         </strong>
         {question && <small>{formatTaskDate(question.time)}</small>}
         {session && (
@@ -56,8 +57,14 @@ export function TaskDecisionPanel({
       ) : (
         <p>{choices.length && task.pending !== question?.note
           ? l('剩余待决事项', 'Remaining decisions')
-          : task.pending}</p>
+          : (task.pending ?? task.discussion)}</p>
       )}
+      {!task.checkpoint && <small>
+        {open.map(d => d.id + '@' + d.revision).join(' · ')} · {l(
+          '也可在原会话逐行回复「D1 确认 选项原文」或「D1 授权跳过 原因」。追问不会确认。',
+          'In chat use “D1 确认 exact answer” or “D1 授权跳过 reason” on separate lines. Questions keep decisions open.'
+        )}
+      </small>}
       {choices.map((choice, index) => (
         <fieldset key={index}>
           <legend>
@@ -114,7 +121,7 @@ export function TaskDecisionPanel({
         <Button
           size="sm"
           variant="primary"
-          disabled={busy || !linked || !ready || (!task.checkpoint && !choices.length && !note.trim())}
+          disabled={busy || !linked || !ready || selected.some(n => n < 0) || (!task.checkpoint && !choices.length && !note.trim())}
           onClick={() => confirm(note.trim(), selected, task.checkpoint ? 'approve' : undefined)}
         >
           {task.checkpoint ? l('通过并继续', 'Approve & continue') : l('确认方案并继续', 'Confirm & continue')}

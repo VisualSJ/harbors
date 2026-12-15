@@ -108,17 +108,24 @@ harbor task update 12 --event question --note '请选择界面布局' --choices 
 
 ### 在原会话回答
 
-直接说明你决定了哪些事项。例如「部署用本地，界面布局再讨论」。负责 Bot 应只同步部署这一项，并在当前轮继续可做的工作。任务动态会留下决定，布局仍待确认。询问进度、讨论备选方案或中断会话都不表示同意。旧版纯文本提问整体算一项，需明确回答全部内容。
+在原会话发送「请先查清楚为什么带 collectionKey 表现不同」，发送成功后任务显示「处理中」。这一轮结束后如果还有未决项，任务显示「讨论中」。只打开页面、普通聊天、追问、停止或中断都不会确认问题。讨论期间仍能查看和回答同一张卡片。重新征询或修订问题才重新显示「待决策」。
 
-在有普通待决项时成功停止本轮，任务中心会撤下确认卡片并显示「讨论中」。仅打开会话不会取消等待。问题和历史仍在，任务没有取消，方案也没有通过。需要重新征询时，Bot 可用 decision.revise 修改一项，重新显示确认卡片。
+在卡片上明确选择所有剩余选项并确认，可以让 Bot 在原会话续跑。也可以在原会话中按下面的格式逐行作答。每条消息只写决定，有选项时需使用选项原文。只答 D1 时 D2 仍阻塞执行。跳过会记录授权原话和原因。阶段审核必须在任务中心通过或提出修改意见。
 
-准备开工前，Bot 应使用 decision.list 核对未决项，逐项调用 decision.resolve 记录最终决定。被打断后可以引用同一会话、同一版本中较早的明确答复。quote 必须摘自对应消息，后续有修改或歧义时需先澄清。若补写失败，先刷新清单并修正，不能声称已确认或继续派发 Worker。同步成功后在当前轮继续，不会重发指令或重复创建任务。
+```text
+D1 确认 本地部署
+D2 授权跳过 沿用现有布局
+```
 
-普通待决问题也可在任务中心选择「确认方案并继续」。阶段审核必须在任务中心明确通过或提出修改意见。
+Bot 用当前轮次的消息编号逐项提交，不能引用以前的答复。若工具调用失败或中断，可重新明确作答或使用任务卡片。即使最后一项在会话中解决，本轮的只读限制仍生效，下一轮再继续工作。
 
 ```sh
+harbor task decision.list 12 --json
+harbor task decision.discuss 12 --decision D1 --revision 1 --note "先调查部署环境"
+harbor task decision.request 12 --decision D1 --revision 1 --note "请确认部署方式"
 harbor task decision.revise 12 --decision D1 --revision 1 --note "部署到哪台主机？"
-harbor task decision.resolve 12 --decision D1 --revision 2 --message "$MESSAGE" --quote "部署用本地" --note "本地部署"
+harbor task decision.resolve 12 --decision D1 --revision 2 --message "$MESSAGE" --quote "D1 确认 本地部署" --note "本地部署"
+harbor task decision.skip 12 --decision D2 --revision 1 --message "$MESSAGE" --quote "D2 授权跳过 沿用现有布局" --note "沿用现有布局"
 ```
 
 ### Worker 返回结果

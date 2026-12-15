@@ -45,6 +45,9 @@ export const GoalEventSchema = z.enum([
   'question',
   'revised',
   'resolved',
+  'skipped',
+  'discussed',
+  'requested',
   'deliverable'
 ])
 export type GoalEvent = z.infer<typeof GoalEventSchema>
@@ -134,6 +137,7 @@ export const TaskPhaseSchema = z.enum([
   'queued',
   'running',
   'tracking',
+  'processing',
   'discussing'
 ])
 export type TaskPhase = z.infer<typeof TaskPhaseSchema>
@@ -227,6 +231,7 @@ export interface TaskRecord extends TaskFields {
   history: {
     decisions?: string[]
     revision?: number
+    quote?: string
     sourceSeq?: number
     choices?: TaskCommand['choices']
     deliveryVersion?: number

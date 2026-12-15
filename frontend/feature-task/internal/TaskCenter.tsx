@@ -383,6 +383,7 @@ export function TaskCenter({ recurring = false, active, bots, projects, openSess
                     { value: 'phase:queued', label: '· ' + phaseLabel('queued', locale) },
                     { value: 'phase:running', label: '· ' + phaseLabel('running', locale) },
                     { value: 'phase:tracking', label: '· ' + phaseLabel('tracking', locale) },
+                    { value: 'phase:processing', label: '· ' + phaseLabel('processing', locale) },
                     { value: 'phase:discussing', label: '· ' + phaseLabel('discussing', locale) },
                     { value: 'todo', label: l('待处理', 'To do') },
                     { value: 'closed', label: l('已结束', 'Closed') },

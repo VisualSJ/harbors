@@ -31,6 +31,14 @@ export function setClosed(t: TaskRecord, status: 'done' | 'cancelled') {
   delete t.attention
 }
 
+export function decisionBlock(t: TaskRecord) {
+  const items = pendingDecisions(t).map(d => d.id + '@' + d.revision + ' ' + d.question.slice(0, 100))
+  const help = t.checkpoint ? '请在任务中心审核阶段，不能跳过' :
+    '请在任务卡片作答，或在原会话逐项使用 decision.resolve 确认或 decision.skip 授权跳过。可用 decision.discuss 继续讨论'
+  return '任务 #' + t.id + ' 仍有待决事项 ' + items.join('、') + '。' + help +
+    '。查看 harbor task decision.list ' + t.id + ' --json'
+}
+
 export const hasOpenRun = (t: TaskRecord) => {
   const run = t.runs.at(-1)
   return !!run && run.end === undefined
@@ -226,7 +234,10 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   }
   if (c.author && (c.author !== t.bot || !c.session || !t.linked?.includes(c.session)))
     throw Error('此会话未获授权')
-  if ((t.pending || t.discussion) && ['plan', 'start', 'workflow', 'schedule'].includes(c.action)) throw Error('请先处理待决事项')
+  if ((t.pending || t.discussion) && (
+    ['plan', 'start', 'workflow', 'schedule', 'submit', 'complete', 'accept', 'acceptMerge'].includes(c.action) ||
+    (c.action === 'update' && ['stage', 'execution', 'deliverable', 'checkpoint'].includes(c.event ?? ''))
+  )) throw Error(decisionBlock(t))
   switch (c.action) {
     case 'link':
     case 'unlink': {
@@ -257,9 +268,10 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     }
     case 'answer': {
-      requireState(c.version === t.version && !!t.pending && !!t.bot && !t.schedule &&
-        !hasOpenRun(t) && t.status === 'needs_me' &&
-        (t.attention === 'decision' || t.attention === 'failed') && !blockers(rows, t).length)
+      requireState(c.version === t.version && !!t.bot && !t.schedule && !hasOpenRun(t) &&
+        ((!!t.pending && t.attention === 'decision') ||
+          (!!(t.pending || t.discussion) && t.attention === 'failed') ||
+          (!!t.discussion && t.phase === 'discussing')) && !blockers(rows, t).length)
       const question = t.history.findLast(h => h.action === 'question')
       const session = question?.session
       if (!session || !t.linked?.includes(session) || c.session || c.worker)
@@ -288,6 +300,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       const decision = [...answers, c.note?.trim()].filter(Boolean).join('\n')
       if (!decision || decision.length > 8000) throw Error('请填写决定（最多 8000 字）')
       delete t.pending
+      delete t.discussion
       delete t.openDecisions
       setProgress(t, 'running')
       t.runs.push({ kind: 'work', start: Date.now(), bot: t.bot, session })
@@ -299,15 +312,14 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     case 'update': {
       if (!c.note?.trim() || !c.event || !c.session || !t.linked?.includes(c.session))
         throw Error('请关联目标并填写进度')
-      const decision = c.event === 'resolved' || c.event === 'revised'
+      const decision = ['resolved', 'skipped', 'revised', 'discussed', 'requested'].includes(c.event)
       requireState(
         (t.status === 'in_progress' && t.phase !== 'queued') ||
           (t.status === 'needs_me' && (t.attention === 'approval' || t.attention === 'decision')) ||
           (decision && t.status === 'needs_me' && t.attention === 'failed')
       )
-      if ((t.pending || t.discussion) && ['stage', 'execution', 'deliverable'].includes(c.event))
-        throw Error('请先用 decision.resolve 同步决定，成功后再推进。讨论进展可用 progress 记录')
-      if (t.checkpoint && decision) throw Error('请在任务中心审核阶段')
+      if (t.checkpoint && decision) throw Error(decisionBlock(t))
+      if (decision && t.attention === 'approval') throw Error('请先处理工具审批')
       if (c.event === 'stage') advanceStage(t, c.note.trim(), c.steps)
       if (c.event === 'checkpoint') {
         const step = t.steps?.find(s => s.title === t.stage)
@@ -329,6 +341,22 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         if (!item || item.revision !== c.revision || item.session !== c.session || c.worker)
           throw Error('请核对原会话、待决编号和版本')
         if (!c.author && c.version !== t.version) throw Error('请刷新后确认')
+        if (c.event === 'skipped' && !c.author) throw Error('跳过需要原会话用户授权')
+        if (c.event === 'discussed' || c.event === 'requested') {
+          const summary = t.pending ?? t.discussion
+          if (c.event === 'discussed') {
+            t.discussion = summary
+            delete t.pending
+            setProgress(t, 'discussing')
+          } else {
+            t.pending = summary
+            delete t.discussion
+            setAttention(t, 'decision')
+          }
+          log(t, c.event, c.note, author)
+          Object.assign(t.history.at(-1)!, { session: c.session, decisions: [item.id], revision: item.revision })
+          return t
+        }
         const revise = c.event === 'revised'
         if (c.note.length > 8000 && !revise) throw Error('决定摘要最多 8000 字')
         if (revise && (c.choices?.length ?? 0) !== (item.choice ? 1 : 0))
@@ -343,7 +371,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         if (remaining) {
           if (t.discussion && !revise) {
             t.discussion = remaining
-            if (!(t.status === 'needs_me' && t.attention === 'approval')) setProgress(t, 'discussing')
+            if (t.phase !== 'processing') setProgress(t, 'discussing')
           } else {
             delete t.discussion
             t.pending = remaining
@@ -354,7 +382,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
           delete t.pending
           delete t.openDecisions
           if (hasOpenRun(t)) {
-            if (!(t.status === 'needs_me' && t.attention === 'approval')) setProgress(t, 'running')
+            setProgress(t, 'running')
           } else {
             setProgress(t, 'tracking')
           }

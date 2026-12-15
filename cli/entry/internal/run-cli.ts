@@ -49,6 +49,8 @@ const HELP_TEXT = [
   '  task track --session ID --bot ID --title ... | link <id> --session ID | unlink <id> --session ID',
   '  task decision.list <id> | decision.create <id> --note ... [--choices JSON]',
   '  task decision.revise <id> --decision D1 --revision 1 --note ... [--choices JSON]',
+  '  task decision.discuss|decision.request <id> --decision D1 --revision 1 --note ...',
+  '  task decision.skip <id> --decision D1 --revision 1 --message UUID --quote ... --note REASON',
   '  task decision.resolve <id> --decision D1 --revision 1 --message UUID --quote ... --note ...',
   '  task update <id> --event stage|checkpoint|progress|decision|execution|question|deliverable --note ... [--worker ID] [--choices JSON] [--steps JSON]',
   '  task list [--all] [--status todo|in_progress|needs_me|done|cancelled] [--attention approval|decision|review|failed] | get <id> | import <GitHub Issue URL>',
