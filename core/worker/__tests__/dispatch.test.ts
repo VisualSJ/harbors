@@ -52,3 +52,24 @@ it('keeps unconsumed reports across follow-ups and claims each event once',()=>{
     expect(workers.outbox.due()).toHaveLength(0)
   }finally{workers.close()}
 })
+
+it('counts active slots per conversation, Bot and daemon, including uncertain work',()=>{
+  const bus=createEventBus()
+  const workers=createWorkerService(':memory:',bus)
+  let n=0
+  const start=(botId:string,parentSessionId:string)=>workers.start({botId,parentSessionId,
+    workerSessionId:'w'+(++n),source:'bot',requestId:String(n),title:'work',beforeSeq:0,binding:''})
+  try{
+    const first=start('a','1')
+    workers.fail(first.dispatchId,'lost',true)
+    expect(workers.archiveBlocker('1')).toContain(first.dispatchId)
+    start('a','1');start('a','1')
+    expect(()=>start('a','1')).toThrow('concurrency')
+    start('a','2');start('a','2')
+    expect(()=>start('a','2')).toThrow('concurrency')
+    for(let i=0;i<5;i++)start('b',String(10+i))
+    expect(()=>start('c','9')).toThrow('concurrency')
+    expect(workers.resolve(first.dispatchId)).toBe(true)
+    expect(start('c','9').status).toBe('pending')
+  }finally{workers.close()}
+})

@@ -379,6 +379,9 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       }
       const fast = await start('fast')
       expect(await start('fast')).toBe(fast)
+      expect(await rpc.call(RPC_METHOD.WORKER_SET_KEEP_ALIVE,{sessionId:fast,keepAlive:true}))
+        .toMatchObject({ok:true,value:{keepAlive:true}})
+      expect(await rpc.call(RPC_METHOD.WORKER_GET,{sessionId:fast})).toMatchObject({ok:true,value:{session:{keepAlive:true}}})
       const history=await rpc.call<{dispatchId:string}[]>(RPC_METHOD.WORKER_DISPATCHES,{sessionId:fast})
       if(!history.ok)throw Error(history.error.message)
       expect(history.value).toHaveLength(1)

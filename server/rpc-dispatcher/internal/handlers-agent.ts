@@ -30,7 +30,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
   function reserve(id: string, params: Record<string, unknown>, parent: string, worker: string,
     title: string, beforeSeq: number, bot: boolean) {
     const owner = sessionService.getSession(parent)
-    if (!workers || !owner?.botId || owner.management !== 'active' || owner.createdByBotId)
+    if (!workers || !sessionService.acceptsRuntimeInput(parent) || !owner?.botId || owner.management !== 'active' || owner.createdByBotId)
       return rpcErr(id, createHarborError('CONFLICT','Worker requires an active Bot conversation'))
     try {
       return workers.start({workerSessionId:worker,parentSessionId:parent,botId:owner.botId,

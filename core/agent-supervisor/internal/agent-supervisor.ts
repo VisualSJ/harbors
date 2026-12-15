@@ -466,6 +466,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
     },
 
+    refreshIdleTimer:registry.refreshIdleTimer,
     readLatestSummary: history.readLatestSummary,
     waitForIdle: history.waitForIdle,
 

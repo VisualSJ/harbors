@@ -20,6 +20,7 @@ import type {
 } from '@harbor/contracts'
 
 export interface SessionServiceOptions {
+  readonly workerBlocker?: (id:string)=>string|undefined
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
   readonly ptyRuntime: IPtyRuntime
@@ -95,7 +96,7 @@ const DEFAULT_ROWS = 36
 export function createSessionService(options: SessionServiceOptions): ISessionService {
   const { storage, eventBus, ptyRuntime } = options
 
-  const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes)
+  const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes,options.workerBlocker)
   lifecycle.registerRuntime({
     kind: 'pty',
     isLive: id => ptyRuntime.listSessionIds().includes(id),

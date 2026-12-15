@@ -86,6 +86,7 @@ export interface ImportExternalSessionInput {
 }
 
 export interface IAgentSupervisor {
+  refreshIdleTimer?(id:string):void
   hasPendingCreations(): boolean
   hasLiveSession(sessionId: SessionId): boolean
   supportsResume(kind: AgentKind): boolean

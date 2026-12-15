@@ -268,7 +268,9 @@ export async function startHarborDaemon(
   for (const pluginErr of pluginLoadResult.errors) {
     process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
   }
+  const workers = createWorkerService(paths.dbPath,eventBus)
   const sessionService = createSessionService({
+    workerBlocker:workers.archiveBlocker,
     types: builtInSessionTypes,
     storage,
     eventBus,
@@ -297,6 +299,7 @@ export async function startHarborDaemon(
   sessionService.registerRuntime({
     kind: 'structured',
     hasPending: agentSupervisor.hasPendingCreations,
+    refreshIdleTimer:agentSupervisor.refreshIdleTimer,
     isLive: agentSupervisor.hasLiveSession,
     supportsResume: agentSupervisor.supportsResume,
     supportsInterrupt: agentSupervisor.supportsInterrupt,
@@ -446,7 +449,6 @@ export async function startHarborDaemon(
     const parent = sessionService.getSession(id)?.createdBySessionId
     return tasks.hasReviewPreview(id, parent)
   }
-  const workers = createWorkerService(paths.dbPath,eventBus)
   const notifications = createWorkerNotifications({
     workers, path: paths.dbPath, eventBus, storage,
     session: id => sessionService.getSession(id),

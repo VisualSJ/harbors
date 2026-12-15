@@ -17,6 +17,7 @@ export interface SessionTypeDefinition {
 
 export interface SessionRuntime {
   readonly kind: RuntimeKind
+  refreshIdleTimer?(id:string):void
   isLive(id: SessionId): boolean
   hasPending?(): boolean
   supportsResume?(kind: AgentKind): boolean
@@ -39,7 +40,7 @@ export function stateFor(status: AgentStatus): RuntimeState {
   return status === 'error' ? 'failed' : 'online'
 }
 
-export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, types: readonly SessionTypeDefinition[]) {
+export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, types: readonly SessionTypeDefinition[],workerBlocker?:(id:string)=>string|undefined) {
   const definitions = new Map(types.map(t => [t.kind, t.runtimes]))
   if (definitions.size !== types.length || types.some(t => !t.runtimes.length)) {
     throw new Error('Invalid or duplicate session type')
@@ -217,9 +218,21 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       s.management === 'active' && s.runtimeState === 'dormant' ? Promise.resolve(ok(s)) : sleep(s))
   }
 
+  function setKeepAlive(id:SessionId,keepAlive:boolean){
+    return manage<SessionRecord>(id,async s=>{
+      if (!s.createdByBotId || s.management!=='active' || runtimeKindOf(s)!=='structured')
+        return conflict('Expected an active structured Worker')
+      const saved=save({...s,keepAlive,updatedAtMs:Date.now()},'session.updated')
+      drivers.get('structured')?.refreshIdleTimer?.(id)
+      return ok(saved)
+    })
+  }
+
   function archiveSession(id: SessionId) {
     return manage<SessionRecord>(id, async s => {
       if (s.management === 'archived') return ok(s)
+      const blocker=workerBlocker?.(id)
+      if(blocker)return conflict(blocker)
       if (!s.capabilities?.includes('archive')) return conflict('Finish the task or explicitly stop the process first')
       if (s.capabilities.includes('hibernate')) {
         const result = await sleep(s)
@@ -258,6 +271,8 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
 
   function archiveBotMain(id: SessionId, botId: BotId, removeBot: () => void) {
     return manage<void>(id, async s => {
+      const blocker=workerBlocker?.(id)
+      if(blocker)return conflict(blocker)
       if (s.botId !== botId || s.management !== 'active' || s.activity !== 'idle') {
         return conflict('Finish the Bot task before removing the Bot')
       }
@@ -284,7 +299,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
 
   return {
     registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isRuntimeLive, withRuntimeUse,
-    renameSession, stopSession, hibernateSession, archiveSession, restoreSession,
+    setKeepAlive, renameSession, stopSession, hibernateSession, archiveSession, restoreSession,
     deleteSession, archiveBotMain
   }
 }

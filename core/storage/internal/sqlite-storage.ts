@@ -44,6 +44,7 @@ function migrateSessions(db: DatabaseSync): void {
 
   add('attachment_flags', 'INTEGER')
   add('external_session_id', 'TEXT')
+  add('keep_alive','INTEGER NOT NULL DEFAULT 0')
   add('resumable', 'INTEGER NOT NULL DEFAULT 0')
   add('bot_id', 'TEXT')
   add('created_by_bot_id', 'TEXT')
@@ -97,6 +98,7 @@ function toSessionRecord(row: SqlRow): SessionRecord {
       row.external_session_id === null || row.external_session_id === undefined
         ? null
         : String(row.external_session_id),
+    ...(row.keep_alive ? {keepAlive:true}:{}),
     resumable: Number(row.resumable ?? 0) !== 0,
     botId: row.bot_id === null || row.bot_id === undefined ? null : String(row.bot_id),
     createdBySessionId: row.created_by_session_id == null ? null : String(row.created_by_session_id),
@@ -255,8 +257,8 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     INSERT INTO sessions (
       session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
       session_kind, runtime_kind, management, runtime_state,
-      external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      external_session_id, keep_alive, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(session_id) DO UPDATE SET
       workspace_id = excluded.workspace_id,
       cwd = excluded.cwd,
@@ -268,6 +270,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       management = COALESCE(?, sessions.management),
       runtime_state = excluded.runtime_state,
       external_session_id = excluded.external_session_id,
+      keep_alive = excluded.keep_alive,
       resumable = excluded.resumable,
       bot_id = excluded.bot_id,
       created_by_bot_id = excluded.created_by_bot_id,
@@ -280,7 +283,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   const getSessionStmt = db.prepare(`
     SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
-           external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+           external_session_id, keep_alive, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
     WHERE session_id = ?
   `)
@@ -288,7 +291,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   const listSessionsStmt = db.prepare(`
     SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
-           external_session_id, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+           external_session_id, keep_alive, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
     ORDER BY created_at_ms ASC, session_id ASC
   `)
@@ -366,6 +369,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       session.management ?? null,
       session.runtimeState ?? legacyRuntimeState(session.status),
       session.externalSessionId ?? null,
+      session.keepAlive ? 1 : 0,
       session.resumable ? 1 : 0,
       session.botId ?? null,
       session.createdByBotId ?? null,

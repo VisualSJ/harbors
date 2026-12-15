@@ -1,5 +1,5 @@
 import {createHarborError,RPC_METHOD} from '@harbor/contracts'
-import {asNonEmptyString, rpcErr, rpcOk, type DispatcherContext, type RpcCallContext, type RpcMethodTable} from './rpc-helpers.js'
+import {fromResult,asNonEmptyString, rpcErr, rpcOk, type DispatcherContext, type RpcCallContext, type RpcMethodTable} from './rpc-helpers.js'
 
 export function createWorkerHandlers(ctx:DispatcherContext,agents:RpcMethodTable):RpcMethodTable {
   const {workers,agentSupervisor,sessionService}=ctx.deps
@@ -42,13 +42,23 @@ export function createWorkerHandlers(ctx:DispatcherContext,agents:RpcMethodTable
       return agents[RPC_METHOD.AGENT_CREATE]!({...call,params:{...params,createdBySessionId:parent,mode:'structured'}})
     }
     if(!worker||!session?.createdByBotId||parent&&session.createdBySessionId!==parent)return invalid('Unknown Worker')
+    if(method===RPC_METHOD.WORKER_SET_KEEP_ALIVE){
+      if(typeof params.keepAlive!=='boolean'||source)return invalid('User setting required')
+      return fromResult(id,await sessionService.setKeepAlive(worker,params.keepAlive))
+    }
+    if(method===RPC_METHOD.WORKER_RESOLVE){
+      const d=workers.open(worker)
+      if(!d||d.dispatchId!==params.dispatchId||source||call.remote||conn.clientKind!=='frontend'||
+        params.confirm!==true||session.activity!=='idle'||!workers.resolve(d.dispatchId))return invalid('Confirm an uncertain inactive dispatch')
+      return rpcOk(id,workers.get(d.dispatchId))
+    }
     if(method===RPC_METHOD.WORKER_GET)return rpcOk(id,{session,latest:workers.list(worker)[0]})
     if(method===RPC_METHOD.WORKER_DISPATCHES)return rpcOk(id,workers.list(worker))
     if(!session.createdBySessionId)return invalid('No originating conversation')
     return agents[RPC_METHOD.AGENT_SEND_TURN]!({...call,params:method===RPC_METHOD.WORKER_STOP?
       {...params,interrupt:true,content:''}:params})
   }
-  return Object.fromEntries([RPC_METHOD.WORKER_START,RPC_METHOD.WORKER_SEND,RPC_METHOD.WORKER_STOP,
+  return Object.fromEntries([RPC_METHOD.WORKER_SET_KEEP_ALIVE,RPC_METHOD.WORKER_RESOLVE,RPC_METHOD.WORKER_START,RPC_METHOD.WORKER_SEND,RPC_METHOD.WORKER_STOP,
     RPC_METHOD.WORKER_GET,RPC_METHOD.WORKER_LIST,RPC_METHOD.WORKER_DISPATCHES,RPC_METHOD.WORKER_READ,
     RPC_METHOD.WORKER_WAIT].map(method=>[method,handle]))
 }

@@ -88,6 +88,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
     const session = sessionService.getSession(sessionId)
     if (
       !session ||
+      session.keepAlive ||
       !activeStructured.has(sessionId) ||
       session.status !== 'idle' ||
       !canResume(session)
@@ -100,7 +101,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
       if (
         !isDisposed() &&
         latest &&
-        latest.status === 'idle' &&
+        !latest.keepAlive && latest.status === 'idle' &&
         canResume(latest) &&
         activeStructured.has(sessionId)
       ) {
@@ -108,7 +109,7 @@ export function createRuntimeRegistry(deps: RuntimeRegistryDeps): RuntimeRegistr
           if (!result.ok) refreshIdleTimer(sessionId)
         })
       }
-    }, idleHibernateMs)
+    }, session.createdByBotId ? Math.min(120_000,idleHibernateMs) : idleHibernateMs)
     timer.unref?.()
     idleTimers.set(sessionId, timer)
   }
