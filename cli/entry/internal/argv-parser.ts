@@ -18,6 +18,7 @@ export type CommandRoute =
   | { readonly kind: 'unknown'; readonly command: string }
 
 const BOOLEAN_FLAGS = new Set([
+  'no-task',
   'json',
   'help',
   'version',

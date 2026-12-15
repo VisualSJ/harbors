@@ -32,6 +32,7 @@ export function AgentLauncher({ preferred, parentId, workspace, open, connected,
   const [tab, setTab] = useState<Tab>('new')
   const [picked, setPicked] = useState<AgentKind>()
   const [chosenMode, setMode] = useState<Mode>()
+  const [taskLink,setTaskLink]=useState('current')
   const [prompt, setPrompt] = useState('')
   const [command, setCommand] = useState('')
   const [showAdvancedOptions, setShowAdvancedOptions] = useState(false)
@@ -103,6 +104,7 @@ export function AgentLauncher({ preferred, parentId, workspace, open, connected,
       const [commandOverride, ...args] = command.trim().split(/\s+/)
       const session = await useAgentsStore.getState().createAgent({
         workspaceId, createdBySessionId: parentId, agentKind: selectedAgentEntry.kind, mode,
+        taskId:parentId&&taskLink==='none'?null:undefined,
         initialPrompt: prompt.trim() || undefined,
         commandOverride: commandOverride || undefined,
         argsOverride: args.length ? args : undefined
@@ -266,6 +268,10 @@ export function AgentLauncher({ preferred, parentId, workspace, open, connected,
             </Banner>
           ) : null}
 
+          {parentId&&mode==='structured'&&<Select ariaLabel={locale==='zh'?'关联任务':'Task link'} value={taskLink}
+            options={[{value:'current',label:locale==='zh'?'关联当前任务（如有）':'Link current task if present'},
+              {value:'none',label:locale==='zh'?'独立工作，不关联任务':'Independent work'}]}
+            onValueChange={setTaskLink}/>}
           <Field
             label={t('agentModal.firstMessageLabel')}
             htmlFor="hb-agent-prompt"

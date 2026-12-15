@@ -1,5 +1,12 @@
-export type DispatchStatus = 'pending' | 'running' | 'waiting_input' | 'waiting_approval' |
-  'completed' | 'failed' | 'interrupted' | 'uncertain'
+export type DispatchStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting_input'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'interrupted'
+  | 'uncertain'
 
 export interface WorkerDispatch {
   dispatchId: string

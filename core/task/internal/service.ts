@@ -165,6 +165,8 @@ function migrateRecord(raw: unknown): TaskRecord {
 }
 
 export interface TaskExecutor {
+  workerBlockers?(task:TaskRecord): string[]
+  failedLaunch?(task:number,parent:string,worker:string):boolean
   start(bot: string, title: string): Promise<string>
   send(session: string, prompt: string): Promise<void>
   checkResume?(session: string, bot: string): void
@@ -487,6 +489,11 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     const copy = rows.slice()
     if (input.id) {
       const t = requireTask(copy, input.id)
+      if (['submit','accept','acceptMerge','complete'].includes(input.action)) {
+        const blocked=executor.workerBlockers?.(t)
+        if(blocked?.length)throw Error('Worker 工作尚未结束或失败未处理：'+blocked.join(', ')+
+          '。请先核实结果，失败处理后通过 task update --event execution --worker <id> --note 记录结论。')
+      }
       const target = structuredClone(t)
       if (
         input.action === 'accept' &&
@@ -738,8 +745,13 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         if (!session || !owner || session.botId !== owner ||
           (input.action !== 'unlink' && session.management === 'archived') ||
           (input.author && input.author !== owner)) throw Error('需要同一负责人的有效会话')
-        if (input.worker && getSession(input.worker)?.createdByBotId !== owner)
-          throw Error('Worker 不属于此负责人')
+        if(input.worker){
+          const worker=getSession(input.worker)
+          if(!worker && input.event==='execution' && input.id && input.session &&
+            executor.failedLaunch?.(input.id,input.session,input.worker))return
+          if(worker?.createdByBotId!==owner||worker.createdBySessionId!==input.session)
+            throw Error('Worker 不属于此会话')
+        }
       } else if (input.session || input.worker) throw Error('无效会话引用')
     },
     hasReviewPreview(id: string, parent?: string | null) {

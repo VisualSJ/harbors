@@ -61,6 +61,7 @@ const HELP_TEXT = [
   '  ws       list | create | rm | diff                           Manage Git worktree projects (alias: project)',
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
   '  worker   list | get | start --parent ID --workspace NAME --prompt TEXT | send --id ID --prompt TEXT',
+  '           start/send: [--task ID | --no-task] [--request-id ID]',
   '  worker   stop | dispatches --id ID | read --dispatch ID | wait --dispatch ID [--timeout-ms N]',
   '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
   '  session  list [--include-archived] | get | capabilities',

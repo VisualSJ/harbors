@@ -393,13 +393,23 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       if(!sent.ok)throw Error(sent.error.message)
       expect(await rpc.call(RPC_METHOD.WORKER_SEND,follow)).toMatchObject({ok:true,value:{dispatchId:sent.value.dispatchId}})
       expect(await rpc.call(RPC_METHOD.WORKER_READ,{dispatchId:first,fromBotSession:parent}))
-        .toMatchObject({ok:true,value:{dispatch:{status:'completed'},summary:{userPrompt:expect.stringContaining('fast')}}})
+        .toMatchObject({ok:true,value:{dispatch:{status:'completed'},summary:{userPrompt:'fast'}}})
       const consumed = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
         {sessionId:fast,fromBotSession:parent,afterSeq:0,timeoutMs:500})
       expect(consumed.ok).toBe(true)
       const asleep = await rpc.call(RPC_METHOD.AGENT_HIBERNATE,{sessionId:parent})
       expect(asleep).toMatchObject({ok:true,value:{session:{status:'dormant'}}})
+      const task=await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE,{
+        action:'track',session:parent,fields:{bot:owner.value.botId,title:'Worker results'}})
+      if(!task.ok)throw Error(task.error.message)
+      const taskId=task.value.id
+      const wrong=await rpc.call(RPC_METHOD.WORKER_START,{parentSessionId:parent,taskId:taskId+1,
+        workspaceId:workspace.value.workspaceId,agentKind:'task-fixture',initialPrompt:'wrong'})
+      expect(wrong).toMatchObject({ok:false})
       const slow = await start('slow-fixture')
+      const submit={action:'submit',id:taskId,note:'verified'}
+      expect(await rpc.call(RPC_METHOD.TASK_CHANGE,submit)).toMatchObject({
+        ok:false,error:{message:expect.stringContaining('Worker')}})
       const timeout = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
         {sessionId:slow,fromBotSession:parent,afterSeq:0,timeoutMs:10})
       expect(timeout).toMatchObject({ok:false,error:{code:'TIMEOUT'}})
@@ -411,6 +421,13 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
         expect(turns[0]?.workerNotice).toMatchObject({worker:slow,outcome:'completed'})
         expect(turns[0]?.userPrompt).toBeUndefined()
       },{timeout:4500,interval:100})
+      const tasks=await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST,{compact:true,selected:taskId})
+      if(!tasks.ok)throw Error(tasks.error.message)
+      expect(tasks.value.find(t=>t.id===taskId)?.workerRuns).toMatchObject([
+        {worker:slow,status:'completed',count:1,blocked:false}])
+      expect(await rpc.call(RPC_METHOD.TASK_CHANGE,submit)).toMatchObject({ok:true,value:{attention:'review'}})
+      expect(await rpc.call(RPC_METHOD.WORKER_SEND,{sessionId:slow,content:'again',fromBotSession:parent}))
+        .toMatchObject({ok:false,error:{code:'CONFLICT'}})
     } finally { await rpc.close() }
   } finally {
     await daemon.shutdown()

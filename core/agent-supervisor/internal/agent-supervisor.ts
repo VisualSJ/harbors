@@ -21,6 +21,7 @@ import { createTurnReader } from './history.js'
 import { createPtyObserver } from './pty-observer.js'
 import { createRuntimeRegistry } from './runtime-registry.js'
 import {
+  workerPolicy,
   buildSessionEnv,
   DEFAULT_IDLE_HIBERNATE_MS,
   summarizePromptTitle,
@@ -246,7 +247,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             if (registry.activeStructured.get(sessionId) !== handle) {
               return err(createHarborError('CONFLICT', 'Agent exited before the initial prompt'))
             }
-            const turn = await liveSession.sendTurn(input.initialPrompt)
+            const turn = await liveSession.sendTurn((input.createdByBotId ? workerPolicy : '') + input.initialPrompt)
             if (!turn.ok && registry.activeStructured.get(sessionId) === handle) {
               const stopped = await registry.stopHandle(sessionId, handle)
               if (!stopped.ok) return stopped
@@ -309,6 +310,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         const send = async (trace?: TraceContext) => {
           if (trace) handle.value.nextTurn = trace
           handle.value.workerContext=turnOptions?.workerContext
+          const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
           const notice = turnOptions?.workerNotice
           if (notice) handle.value.notification = {content, notice}
           const decision = turnOptions?.decision
@@ -318,7 +320,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           let sent: Result<void> | undefined
           try {
             sent = await handle.value.liveSession.sendTurn(
-              content + (decision?.suffix ?? '') + (turnOptions?.workerContext??''),
+              prefix + content + (decision?.suffix ?? '') + (turnOptions?.workerContext??''),
               turnOptions && { interrupt: turnOptions.interrupt, attachments }
             )
             return sent

@@ -289,3 +289,11 @@ worker.start / worker.send 复用 agent.create / agent.sendTurn 参数，start �
 worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构化 Worker 默认 120 秒后休眠，保持运行只取消自动休眠，不改变历史和手动操作。worker.resolve 仅本机工作台可显式确认空闲会话的 uncertain 派发已终止，参数 sessionId、dispatchId、confirm: true。未结束派发占用并发名额（每会话 3，每 Bot 5，全局 10）。父会话和 Worker 存在未结束派发或未处理的待发送通知时拒绝归档。
 
 工作台按会话与项目分组展示 Worker。SessionRecord 可携带 keepAlive 和最近派发的 dispatchStatus，仅用于展示。worker.dispatches 返回按创建顺序倒序排列的记录；详情按需读取结果，不唤醒 Worker。
+
+### 任务关联与交付
+
+默认派发关联父会话的当前 Task，taskId 为正整数时必须与当前任务一致，null 表示独立工作（CLI --no-task）。跨任务续派必须明确选择，旧派发保留原任务和链接版本。worker.list 可按任务过滤，task.list 的详情中 workerRuns 按会话统计次数、最新状态与阻塞标志。普通列表不加载完整派发历史。
+
+提交和验收前检查未结束、待核实和未处理失败。失败后可成功续派，或核实原因并在原会话用 harbor task update <id> --event execution --worker <sessionId> --note "处理结论" 记录。Task 结束不关闭父会话，不自动归档或删除工作区。
+
+本机前端查看具体结果时可在 worker.read 传 acknowledge: true，确认已读到返回的事件位置。普通浏览、其他 Bot 会话和远程客户端不能代为消费通知。新 Worker 的执行约束仅发送给适配器，不写进用户消息，不改写旧历史。

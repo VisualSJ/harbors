@@ -380,6 +380,11 @@ export async function startHarborDaemon(
     return workspace.path
   }
   const executor: TaskExecutor = {
+    failedLaunch(task,parent,worker){
+      const d=workers.latest(worker)
+      return d?.taskId===task && d.parentSessionId===parent && d.status==='failed' && !d.startSeq
+    },
+    workerBlockers: task=>workers.taskRuns(task).filter(r=>r.blocked).map(r=>r.worker+' ('+r.status+')'),
     historical(id, session) {
       const summary = agentSupervisor.readLatestSummary(session)
       if (!summary.ok || summary.value.errorMessage || summary.value.historyIncomplete) return
@@ -409,7 +414,8 @@ export async function startHarborDaemon(
     },
     turnSequence: id => storage.latestAgentEvent(id, 'turn.started')?.seq ?? 0,
     async send(session, message) {
-      const result = await agentSupervisor.sendTurn(session, message)
+      const workerContext=workers.context(session,tasks.notificationState(session).binding)
+      const result = await agentSupervisor.sendTurn(session, message, {workerContext})
       if (!result.ok) throw Error(result.error.message)
     },
     project(id) {
@@ -552,7 +558,6 @@ export async function startHarborDaemon(
       nodes.close()
       releases.close()
       notifications.close()
-      workers.close()
       const activeWs = wsServer
       const activeUnix = unixServer
       wsServer = null
@@ -568,6 +573,7 @@ export async function startHarborDaemon(
       clearInterval(attachmentTimer)
       tasks.close()
       dispatcher.dispose()
+      workers.close()
       botSync.dispose()
       await agentSupervisor.dispose(preserveHosted ? { preserveHosted: true } : undefined).catch(() => {})
       sessionService.dispose()

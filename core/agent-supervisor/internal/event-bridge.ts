@@ -1,3 +1,4 @@
+import { workerPolicy } from './types.js'
 import { randomUUID } from 'node:crypto'
 import {
   defaultAttachmentCapabilities,
@@ -65,6 +66,9 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     if (!currentSession || currentSession.management === 'archived') return ok(null)
 
     let event: AgentEvent = rawEvent
+    if (currentSession.createdByBotId && event.type === 'turn.started' && event.userPrompt?.startsWith(workerPolicy)) {
+      event = { ...event, userPrompt: event.userPrompt.slice(workerPolicy.length) }
+    }
     if (event.type === 'agent.detected') {
       const attachmentCapabilities = event.mode === 'pty' ? defaultAttachmentCapabilities()
         : event.attachmentCapabilities ?? (currentSession.agentKind === event.agentKind

@@ -128,6 +128,14 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     )
   }
 
+  it('shows linked worker runs and marks blockers even if the project is not open',()=>{
+    const html=renderDetail(makeTask(9,{workerRuns:[{worker:'w',title:'Regression review',latest:'dispatch_12',
+      status:'uncertain',blocked:true,count:3}]}))
+    expect(html).toContain('Regression review')
+    expect(html).toContain('dispatch_12')
+    expect(html).toContain('⚠')
+  })
+
   it('shows the reviewable proposal and planned steps with separate approval and revision controls', () => {
     const html = renderDetail(makeTask(10, {
       status: 'needs_me', attention: 'decision', checkpoint: true,

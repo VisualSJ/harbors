@@ -23,3 +23,4 @@
 | [ADR-0013](./ADR-0013-bot-instruction-assembly-and-memory-sync.md) | Bot 分层提示词拼装、差异化规则文件与记忆同步机制 | Accepted | 2026-12-13 |
 | [ADR-0014](./ADR-0014-settings-center.md) | 统一设置入口与新会话默认值 | Accepted | 2026-12-13 |
 | [ADR-0015](./ADR-0015-detached-process-host-handover.md) | 独立 process-host Sidecar、热交接与重启中断 UX | Accepted | 2026-12-14 |
+| [ADR-0016](./ADR-0016-worker-dispatch.md) | Worker 派发、结果回传与资源回收 | Accepted | 2026-12-15 |

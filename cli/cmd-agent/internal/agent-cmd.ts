@@ -162,6 +162,8 @@ export async function runAgentCommand(
   const sub = input.subcommand
   if(process.env.HARBOR_WORKER_OWNER && (input.worker||sub==='start'||sub==='send'))
     return {exitCode:1,error:createHarborError('CONFLICT','Nested worker control is not allowed')}
+  if((input.flags.task!==undefined&&(input.flags['no-task']||!Number.isSafeInteger(Number(stringFlag(input.flags,'task')))||Number(input.flags.task)<1)))
+    return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Specify a positive --task ID or --no-task')}
   const parent=process.env.HARBOR_BOT_SESSION_ID || (input.worker?stringFlag(input.flags,'parent'):undefined)
   if(input.worker && sub!=='start' && sub!=='send'){
     const methods:Record<string,string>={list:'worker.list',get:'worker.get',stop:'worker.stop',
@@ -250,7 +252,8 @@ export async function runAgentCommand(
         {
           workspaceId,
           ...(input.worker?{parentSessionId:parent}:{}),
-          requestId:stringFlag(input.flags,'request-id'),taskId:parsePositiveIntFlag(input.flags,'task'),
+          requestId:stringFlag(input.flags,'request-id'),taskId:input.flags['no-task']?null:
+            input.flags.task===undefined?undefined:Number(stringFlag(input.flags,'task')),
           agentKind,
           ...(!stringFlag(input.flags, 'kind') && !input.positionals[0] ? { useDefaultAgent: true } : {}),
           mode: modeFlag,
@@ -334,7 +337,8 @@ export async function runAgentCommand(
         input.worker?RPC_METHOD.WORKER_SEND:RPC_METHOD.AGENT_SEND_TURN,
         {
           sessionId,
-          requestId:stringFlag(input.flags,'request-id'),taskId:parsePositiveIntFlag(input.flags,'task'),
+          requestId:stringFlag(input.flags,'request-id'),taskId:input.flags['no-task']?null:
+            input.flags.task===undefined?undefined:Number(stringFlag(input.flags,'task')),
           content,
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),
           ...(interrupt ? { interrupt: true } : {})

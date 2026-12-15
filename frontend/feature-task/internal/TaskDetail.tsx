@@ -203,6 +203,24 @@ export function TaskDetail({
           <FolderIcon size={14} />
           {projects.find((p) => p.workspaceId === task.project)?.name ?? l('无项目', 'None')}
         </dd>
+        {!!task.workerRuns?.length && <>
+          <dt>Workers</dt>
+          <dd>
+            {task.workerRuns.map(run=>{
+              const source=sessions.find(s=>s.sessionId===run.worker)
+              return <div key={run.worker}>
+                <Button size="sm" variant="ghost" disabled={!source} title={run.latest}
+                  onClick={()=>onOpenSession('',run.worker)}>
+                  {source?.title||run.title} · {run.count} {l('次派发','dispatches')}
+                </Button>
+                <small>{run.blocked?'⚠ ':''}{locale==='zh'?({
+                  pending:'启动中',running:'执行中',waiting_input:'等待输入',waiting_approval:'等待审批',
+                  completed:'完成',failed:'失败',interrupted:'已中断',uncertain:'待核实'
+                })[run.status]:run.status.replaceAll('_',' ')}</small>
+              </div>
+            })}
+          </dd>
+        </>}
         <dt>{l('截止时间', 'Due')}</dt>
         <dd>{task.due ? formatTaskDate(task.due) : '—'}</dd>
         {(task.schedule || canSchedule) && (

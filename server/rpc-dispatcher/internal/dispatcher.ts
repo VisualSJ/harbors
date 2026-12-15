@@ -143,6 +143,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return { ...t, description: '', acceptance: '', history: [], runs: [], delivery: undefined,
           attentionSummary: summary?.slice(0, 320) }
       }
+      const workerRuns=deps.workers?.taskRuns(t)
+      if(workerRuns?.length)t={...t,workerRuns}
       if (!t.delivery?.change) return t
       const { change: _, ...delivery } = t.delivery
       return { ...t, delivery }

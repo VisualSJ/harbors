@@ -69,3 +69,21 @@ it('requests archived records only on demand and preserves terminal identity and
   expect(call).toHaveBeenLastCalledWith('session.list', { includeArchived: true })
   expect(stdout).toHaveBeenCalledWith('s1\tw\tterminal\texited\tShell [archived]')
 })
+
+it('routes worker requests by original conversation, task and dispatch ID',async()=>{
+  vi.stubEnv('HARBOR_BOT_SESSION_ID','owner')
+  vi.stubEnv('HARBOR_BOT_ID','bot')
+  try{
+    expect((await run('worker','start','--workspace','repo','--prompt','review','--task','9','--request-id','R')).code).toBe(0)
+    expect(call).toHaveBeenLastCalledWith('worker.start',expect.objectContaining({
+      parentSessionId:'owner',taskId:9,requestId:'R',initialPrompt:'review'}),60000)
+    expect((await run('worker','send','--id','w','--prompt','check','--no-task')).code).toBe(0)
+    expect(call).toHaveBeenLastCalledWith('worker.send',expect.objectContaining({
+      fromBotSession:'owner',sessionId:'w',taskId:null}),60000)
+    expect((await run('worker','wait','--dispatch','d','--timeout-ms','150')).code).toBe(0)
+    expect(call).toHaveBeenLastCalledWith('worker.wait',expect.objectContaining({
+      dispatchId:'d',fromBotSession:'owner',timeoutMs:150}),10150)
+    vi.stubEnv('HARBOR_WORKER_OWNER','bot')
+    expect((await run('worker','start','--workspace','repo','--prompt','recurse')).code).toBe(1)
+  }finally{vi.unstubAllEnvs()}
+})

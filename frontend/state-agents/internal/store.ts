@@ -26,6 +26,7 @@ export interface CreateAgentParams {
   readonly workspaceId: WorkspaceId
   readonly agentKind: AgentKind
   readonly mode?: 'structured' | 'pty'
+  readonly taskId?:number|null
   readonly initialPrompt?: string
   readonly model?: string
   readonly commandOverride?: string
@@ -380,6 +381,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       createdBySessionId: input.createdBySessionId,
       agentKind: input.agentKind,
       mode: input.mode ?? 'structured',
+      ...(input.taskId!==undefined?{taskId:input.taskId}:{}),
       initialPrompt: input.initialPrompt,
       model: input.model,
       commandOverride: input.commandOverride,

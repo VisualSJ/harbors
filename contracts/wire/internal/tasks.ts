@@ -200,6 +200,8 @@ export interface TaskRun {
   error?: string
 }
 export interface TaskRecord extends TaskFields {
+  /** Joined by task.list, never written into the task document. */
+  workerRuns?: {worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
   /** Only for compact list rows. Never persisted by the task service. */
   attentionSummary?: string
   id: number
