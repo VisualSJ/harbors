@@ -426,6 +426,7 @@ function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = fal
   const unload = sessionService.registerRuntime({
     kind: 'structured',
     isLive: supervisor.hasLiveSession,
+    refreshIdleTimer: supervisor.refreshIdleTimer,
     hasPending: supervisor.hasPendingCreations,
     supportsResume: supervisor.supportsResume,
     supportsInterrupt: supervisor.supportsInterrupt,
@@ -443,6 +444,29 @@ function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = fal
 }
 
 describe('structured runtime ownership and session coordination', () => {
+  it('keeps a pinned worker awake, then sleeps it at two minutes without sleeping regular chats',async()=>{
+    vi.useFakeTimers()
+    const {supervisor,sessionService,params,start}=createRuntimeFixture({idleMs:1800000})
+    try{
+      const regular=await start()
+      const created=await supervisor.createStructuredAgent({...params,createdByBotId:'bot',createdBySessionId:'chat'})
+      if(!created.ok)throw Error(created.error.message)
+      const id=created.value.sessionId
+      expect((await sessionService.setKeepAlive(id,true)).ok).toBe(true)
+      await vi.advanceTimersByTimeAsync(120001)
+      expect(sessionService.getSession(id)?.status).toBe('idle')
+      await sessionService.setKeepAlive(id,false)
+      await vi.advanceTimersByTimeAsync(119999)
+      expect(sessionService.getSession(id)?.status).toBe('idle')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sessionService.getSession(id)?.status).toBe('dormant')
+      expect(sessionService.getSession(regular)?.status).toBe('idle')
+    }finally{
+      await supervisor.dispose()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps a failed turn separate from process failure and retries the idle timer after concurrent use', async () => {
     vi.useFakeTimers()
     const { sessionService: service, supervisor, callbacks, start, calls } = createRuntimeFixture({ idleMs: 100 })

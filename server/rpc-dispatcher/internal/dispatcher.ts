@@ -57,7 +57,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       session.agentMode === 'structured' && session.management !== 'archived'
         ? agentSupervisor.pendingApprovalCount(session.sessionId)
         : 0
-    return { ...session, pendingApprovalCount: count }
+    const latest=session.createdByBotId?deps.workers?.latest(session.sessionId):undefined
+    return { ...session, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
   }
 
   const connections = new Map<string, ConnectionState>()

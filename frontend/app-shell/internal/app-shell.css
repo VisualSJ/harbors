@@ -897,3 +897,13 @@
     flex: none;
   }
 }
+.hb-worker-details {
+  border-block: 1px solid var(--border-subtle);
+  padding-block: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.hb-worker-details details { padding-top: 8px; }
+.hb-worker-details summary { cursor: pointer; overflow-wrap: anywhere; }
+.hb-worker-details p { color: var(--text-muted); }
+.hb-worker-details pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }

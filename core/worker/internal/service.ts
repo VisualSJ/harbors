@@ -141,6 +141,7 @@ export function createWorkerService(path: string, bus: IEventBus) {
     return db.prepare("UPDATE worker_dispatches SET status='interrupted',finished_at_ms=? WHERE dispatch_id=? AND status='uncertain'").run(Date.now(),id).changes>0
   }
   return {resolve,archiveBlocker,outbox,acknowledge,context,get, prior, start, fail, open,
+    latest: (worker:string) => db.prepare('SELECT '+columns+' FROM worker_dispatches WHERE worker_session_id=? ORDER BY rowid DESC LIMIT 1').get(worker) as unknown as WorkerDispatch|undefined,
     list: (worker: string) => rows('worker_session_id=?',worker),
     byParent: (parent: string) => rows('parent_session_id=?',parent),
     byTask: (task: number) => rows('task_id=?',task),

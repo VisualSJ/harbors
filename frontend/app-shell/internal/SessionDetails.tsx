@@ -1,3 +1,4 @@
+import { WorkerDetails } from './WorkerDetails.js'
 import type { SessionAction, SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, useI18n } from '../../design-system/index.js'
@@ -5,6 +6,7 @@ import { useAgentsStore } from '../../state-agents/index.js'
 import { useTerminalsStore, type SessionCommand } from '../../state-terminals/index.js'
 
 interface Props {
+  readonly onOpen?:(id:string)=>void
   readonly origin?: string
   readonly isMain?: boolean
   readonly session: SessionRecord
@@ -54,7 +56,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
   )
 }
 
-export function SessionDetails({ session, workspace, onClose, origin, isMain }: Props) {
+export function SessionDetails({ session, workspace, onClose, origin, isMain,onOpen }: Props) {
   const { t, locale } = useI18n()
   const [draft, setDraft] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<'stop' | 'delete' | null>(null)
@@ -80,7 +82,7 @@ export function SessionDetails({ session, workspace, onClose, origin, isMain }: 
     setBusy(false)
     setConfirmation(null)
     if (!result.ok) {
-      setError(result.error.code === 'CONFLICT' ? t('session.conflict') : result.error.message)
+      setError(result.error.code === 'CONFLICT' && !result.error.message.includes('Worker') ? t('session.conflict') : result.error.message)
     } else if (command.action !== 'stop') {
       onClose()
     }
@@ -174,6 +176,7 @@ export function SessionDetails({ session, workspace, onClose, origin, isMain }: 
             )}
             {session.externalSessionId && <div>{t('session.externalId', { id: session.externalSessionId })}</div>}
           </div>
+          {session.createdByBotId && <WorkerDetails session={session} onOpen={onOpen}/>}
           {can('rename') && (
             <form onSubmit={event => {
               event.preventDefault()

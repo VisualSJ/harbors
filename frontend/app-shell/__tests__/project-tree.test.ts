@@ -1,4 +1,5 @@
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import { groupWorkers } from '../../agent-ui/index.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -27,11 +28,21 @@ describe('project session tree', () => {
       shell, remoteShell, archived, managed, locked, online, { ...managed, botId: 'bot', sessionId: 'bot-main' }
     ])
     expect(groups.get('a')).toEqual({
-      groups: { terminal: [shell, locked, online], agent: [managed], archived: [archived] },
+      groups: { terminal: [shell, locked, online], agent: [], archived: [archived] },
+      workers:[managed],
       pending: 2,
       exited: ['shell-a', 'bot-child']
     })
     expect(groups.get('b')?.exited).toEqual(['shell-b'])
+  })
+
+  it('keeps pending and failed workers visible and collapses only ended work',()=>{
+    const base={...shell,createdByBotId:'owner'}
+    const ended={...base,dispatchStatus:'completed' as const}
+    const failed={...base,dispatchStatus:'failed' as const}
+    const waiting={...ended,status:'waiting_input' as const}
+    expect(groupWorkers([ended,failed,waiting,shell,{...base,management:'archived'}]))
+      .toEqual({active:[failed,waiting],finished:[ended]})
   })
 
   it('routes each menu action to its own project, regardless of navigation', () => {

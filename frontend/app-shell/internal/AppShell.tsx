@@ -591,6 +591,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         workspaceName: ws?.name,
         resolveLocalImageUrl,
         loadLocalImageUrl,
+        extraHeaderActions:session?.createdByBotId?<Button size="sm" variant="ghost" onClick={()=>setDetailsId(sessionId)}>{t('session.details')}</Button>:undefined,
         onLaunchAgent: ws ? () => handleOpenAgentModal(ws.workspaceId) : undefined
       }
     }
@@ -614,6 +615,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         <BotHeaderActions
           bot={selectedBot}
           managedSessions={selectedBotManagedSessions}
+          onStart={id=>handleOpenAgentModal(id,sessionId)}
+          onInspect={setDetailsId}
           workspacesById={workspacesById}
           open={managedSession === sessionId}
           onOpenChange={(open) => setManagedSession(open ? sessionId : null)}
@@ -696,6 +699,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               supportsStructured={tools.supports('structured')}
               conversations={conversations}
               onAddBot={handleOpenCreateBotModal}
+              onOpenWorker={handleSelectSession}
               onSelectBot={handleSelectBot}
               onOpenSettings={openBotSettings}
               onInspectSession={setDetailsId}
@@ -786,6 +790,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           <SessionDetails
             key={inspected.sessionId + inspected.management}
             session={inspected}
+            onOpen={id=>{
+              const target=sessionsById.get(id)
+              if(!target)return
+              if(target.management==='archived')return setDetailsId(id)
+              setDetailsId(null)
+              if(!target.botId)return handleSelectSession(id)
+              setActivePage(null)
+              setActiveBot(target.botId)
+              tools.openSession(id)
+            }}
             isMain={botsBySession.get(inspected.sessionId)?.mainSessionId === inspected.sessionId}
             origin={
               inspected.createdByBotId

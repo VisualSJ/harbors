@@ -287,3 +287,5 @@ worker.start / worker.send 复用 agent.create / agent.sendTurn 参数，start �
 新派发按 (dispatch_id,event_seq) 在 worker_dispatch_notifications 保存结果通知。旧 worker_notifications 表继续处理升级前的监视记录。派发结果和通知同事务写入。发送前认领，结果未知保留 unknown，不自动重放。Bot 新消息附带本会话可用的 Worker 摘要，系统上下文不写入用户原始消息。
 
 worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构化 Worker 默认 120 秒后休眠，保持运行只取消自动休眠，不改变历史和手动操作。worker.resolve 仅本机工作台可显式确认空闲会话的 uncertain 派发已终止，参数 sessionId、dispatchId、confirm: true。未结束派发占用并发名额（每会话 3，每 Bot 5，全局 10）。父会话和 Worker 存在未结束派发或未处理的待发送通知时拒绝归档。
+
+工作台按会话与项目分组展示 Worker。SessionRecord 可携带 keepAlive 和最近派发的 dispatchStatus，仅用于展示。worker.dispatches 返回按创建顺序倒序排列的记录；详情按需读取结果，不唤醒 Worker。

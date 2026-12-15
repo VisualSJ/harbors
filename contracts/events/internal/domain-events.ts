@@ -81,6 +81,7 @@ export interface SessionRecord {
   readonly agentKind: AgentKind | null
   readonly status: AgentStatus
   readonly externalSessionId?: string | null
+  readonly dispatchStatus?: import('./worker.js').DispatchStatus
   readonly keepAlive?: boolean
   readonly resumable?: boolean
   readonly botId?: BotId | null

@@ -17,6 +17,7 @@ import {
   type DropdownMenuItemSpec,
   type TranslatorFn
 } from '../../design-system/index.js'
+import { WorkerGroup } from '../../agent-ui/index.js'
 import { groupSessions } from './app-shell-helpers.js'
 
 interface ProjectActions {
@@ -47,7 +48,8 @@ export function projectSessionsByWorkspace(sessions: readonly SessionRecord[]) {
     else byWorkspace.set(session.workspaceId, [session])
   }
   return new Map(Array.from(byWorkspace, ([id, rows]) => [id, {
-    groups: groupSessions(rows),
+    groups: groupSessions(rows.filter(s=>!s.createdByBotId||s.management==='archived')),
+    workers:rows.filter(s=>s.createdByBotId&&s.management!=='archived'),
     pending: rows.reduce((count, session) => count + (session.pendingApprovalCount ??
       (session.status === 'waiting_approval' ? 1 : 0)), 0),
     exited: rows.filter(session => session.status === 'exited' && session.management !== 'archived' &&
@@ -108,7 +110,7 @@ export function ProjectTree(props: ProjectTreeProps) {
 
 function ProjectBranch({ workspace, rows, tree }: {
   workspace: WorkspaceInfo
-  rows?: { pending: number; groups: ReturnType<typeof groupSessions>, exited: readonly string[] }
+  rows?: { workers:SessionRecord[]; pending: number; groups: ReturnType<typeof groupSessions>, exited: readonly string[] }
   tree: ProjectTreeProps
 }) {
   const t = useT()
@@ -162,6 +164,10 @@ function ProjectBranch({ workspace, rows, tree }: {
           </div>
         )}
         {expanded && rows?.groups.agent.map(tree.renderSession)}
+        {expanded && !!rows?.workers.length && <Disclosure defaultOpen className="hb-session-group"
+          summary="Workers" trailing={rows.workers.length}>
+          <WorkerGroup sessions={rows.workers} render={tree.renderSession}/>
+        </Disclosure>}
         {expanded && rows?.groups.terminal.map(tree.renderSession)}
         {expanded && !!rows?.groups.archived.length && (
           <Disclosure defaultOpen className="hb-session-group"

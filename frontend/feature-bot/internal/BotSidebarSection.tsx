@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   Badge,
@@ -15,7 +16,7 @@ import {
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { botConversationStatus } from './status.js'
-import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
+import { WorkerGroup, agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 
 export interface BotSidebarSectionProps {
   readonly bots: readonly BotRecord[]
@@ -30,6 +31,7 @@ export interface BotSidebarSectionProps {
   readonly onAddBot: () => void
   readonly onSelectBot: (botId: string) => void
   readonly onOpenSettings: (bot: BotRecord, tab?: string) => void
+  readonly onOpenWorker?:(id:string)=>void
   readonly onInspectSession: (sessionId: string) => void
   readonly onRemoveBot: (bot: BotRecord) => void
 }
@@ -47,7 +49,7 @@ export function BotSidebarSection({
   onAddBot,
   onSelectBot,
   onOpenSettings,
-  onInspectSession,
+  onOpenWorker,onInspectSession,
   onRemoveBot
 }: BotSidebarSectionProps) {
   const { t } = useI18n()
@@ -95,9 +97,10 @@ export function BotSidebarSection({
                   })
                 : t('sidebar.botSubtitleIdle', { agentKind: bot.agentKind })
 
+            const workers=Array.from(sessionsById.values()).filter(s=>s.createdByBotId===bot.botId&&s.management!=='archived')
             return (
+              <Fragment key={bot.botId}>
               <div
-                key={bot.botId}
                 className={`hb-sidebar__row${
                   botsBySession.get(focusedSessionId ?? '')?.botId === bot.botId
                     ? ' hb-sidebar__row--active'
@@ -172,6 +175,22 @@ export function BotSidebarSection({
                   ]}
                 />
               </div>
+              {!!workers.length&&onOpenWorker&&<Disclosure className="hb-session-group" summary="Workers" trailing={workers.length}>
+                {botChats.map(chat=>{
+                  const children=workers.filter(s=>s.createdBySessionId===chat.sessionId)
+                  if(!children.length)return null
+                  const busy=children.filter(s=>s.status==='running').length
+                  return <Disclosure key={chat.sessionId} className="hb-session-group" defaultOpen={busy>0}
+                    summary={chat.title} trailing={busy+'/'+children.length}>
+                    <WorkerGroup sessions={children} render={s=><button key={s.sessionId} type="button"
+                      className="hb-sidebar__item" onClick={()=>onOpenWorker(s.sessionId)}>
+                      <span className="hb-sidebar__item-title">{s.title}</span>
+                      <Badge>{agentStatusLabel(s.status,t)}</Badge>
+                    </button>}/>
+                  </Disclosure>
+                })}
+              </Disclosure>}
+              </Fragment>
             )
           })
         )}
