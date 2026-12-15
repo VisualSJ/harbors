@@ -51,8 +51,9 @@ export function locate(home: string, id: Identity, associate?: string) {
     const path = join(base, entry.name, 'project.json')
     const text = read(path)
     if (!text) continue
-    const stored = JSON.parse(text)
-    if (stored.remote !== id.remote) continue
+    let stored
+    try { stored = JSON.parse(text) } catch { continue }
+    if (!stored || stored.remote !== id.remote) continue
     if (stored.aliases?.includes(id.common)) alias = entry.name
     else if (stored.common === id.common) selected = entry.name
     else if (id.remote) matches.push(entry.name)

@@ -49,7 +49,8 @@ export interface AgentSupervisorOptions {
   readonly harborHome?: string
   readonly harborBinDir?: string
   readonly protectedRoots?: () => string[]
-  readonly prepareMemory?: (id: string, content: string, workspace?: string) => Promise<string>
+  readonly prepareMemory?: (id: string, content: string, workspace?: string, userMessage?: boolean) =>
+    Promise<{ text: string; activate(): boolean } | undefined>
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
 }
@@ -107,6 +108,7 @@ export interface IAgentSupervisor {
       readonly attachments?: readonly ResolvedChatAttachment[]
       readonly readOnly?: boolean
       readonly beforeSend?: () => boolean
+      readonly userMessage?: boolean
       readonly workerContext?:string
       readonly workerNotice?: WorkerNotice
       readonly interrupt?: boolean

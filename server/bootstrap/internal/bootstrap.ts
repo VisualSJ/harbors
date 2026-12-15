@@ -1,5 +1,3 @@
-import { createProjectMemory } from './project-memory.js'
-import { taskSnapshot } from './turn-context.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
@@ -7,6 +5,8 @@ import { material, historicalDelivery, mergeChange, reviewChange } from './task-
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 import { createLanService } from './lan.js'
+import { createProjectMemory } from './project-memory.js'
+import { taskSnapshot } from './turn-context.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -543,7 +543,6 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
-    correctMemory: memory.correct,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
       const record = bot && botService.get(bot)

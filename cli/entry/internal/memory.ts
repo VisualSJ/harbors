@@ -8,6 +8,8 @@ import type { ParsedArgv } from './argv-parser.js'
 
 export async function runMemory(input: Pick<ParsedArgv, 'subcommand' | 'flags' | 'positionals' | 'harborHome'>) {
   const { subcommand: action = 'list', flags, positionals: [arg] } = input
+  if (process.env.HARBOR_WORKER_OWNER || process.env.HARBOR_BOT_ID)
+    return {exitCode:1,error:createHarborError('UNAUTHORIZED','Memory management requires a local user')}
   const client = await connectRpcClient({harborHome:input.harborHome})
   if (!client.ok) return {exitCode:1,error:client.error}
   const rpc = client.value

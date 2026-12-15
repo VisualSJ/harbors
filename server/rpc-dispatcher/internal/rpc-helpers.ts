@@ -26,7 +26,6 @@ import type { createTerminalControl } from './terminal-control.js'
 export interface RpcDispatcherDeps {
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
     Promise<import('@harbor/contracts').RequestResults['memory.manage']>
-  readonly correctMemory?: (id: string, content: string, seq: number) => void
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly plugins?: (params: Record<string, unknown>) => Promise<unknown>
   readonly defaults?: import('@harbor/contracts').DefaultsStore

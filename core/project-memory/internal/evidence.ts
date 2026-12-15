@@ -2,7 +2,7 @@ import type { AgentEventEnvelope } from '@harbor/contracts'
 import type { Fact } from './store.js'
 
 const sensitive = /token|secret|cookie|passw|auth|credential|签名|密码|密钥|凭据|私钥|key\b|bearer|https?:|@|[A-Za-z0-9_+/=-]{24,}/i
-const success = /"status"\s*:\s*"(success|passed|ok|completed)"/i
+const success = /(?:^|Command output:\\n|\n)\s*\{\s*"status"\s*:\s*"(success|passed|ok|completed)"/i
 const failed = /command not found|permission denied|not supported|unknown|failed|error":\s*[^n]|exited with code [1-9]|"exit_code":\s*[1-9]|"ok":\s*false/i
 
 // Extract command vocabulary only. Never persist a shell string, arguments, or raw output.
@@ -51,12 +51,16 @@ export function collectEvidence() {
       const output = event.outputSummary.slice(0, 4096).replaceAll('\\"', '"')
       const evidence = source + ' #' + seq
       if (/"status"\s*:\s*"unknown"/.test(output) && / (ensure|create)$/.test(op.label)) {
+        verified.delete(op.label)
         dependency = op.script ?? ''
         uncertain = op.label + ' 返回 unknown，重试写操作前先核验实际状态。'
       }
-      if (!event.ok || failed.test(output) || !success.test(output)) return
+      if (!event.ok || failed.test(output) || !success.test(output)) {
+        verified.delete(op.label)
+        return
+      }
       if (/ (inspect|verify|get)$/.test(op.label) && created) {
-        created.text += ' 后续有成功回读记录。'
+        created.text += ' 同轮后续回读操作成功，关联其他资源前仍须核对目标标识。'
         created.source += ' / #' + seq
         created = undefined
       }
@@ -67,6 +71,10 @@ export function collectEvidence() {
         text: [uncertain, '已验证操作 ' + op.label + (flags ? ' (' + flags + ')' : '') +
           '。先核对当前配置、授权和已有结果。'].filter(Boolean).join('\n'),
         files: ['package.json', dependency, op.script ?? ''].filter(Boolean)}
+      if (/ (create|ensure)$/.test(op.label)) {
+        uncertain = ''
+        dependency = ''
+      }
       verified.set(op.label, fact)
       if (/ (create|ensure)$/.test(op.label)) created = fact
     }

@@ -334,13 +334,15 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
           chat && !stopping
             ? workers?.context(sessionId, tasks?.notificationState(sessionId).binding ?? '')
             : undefined
+        const userMessage = !stopping && !source && !parent && conn.transport === 'ws' &&
+          conn.clientKind === 'frontend' && !!content.trim() || undefined
         const readOnly = stopping ? undefined : tasks?.readOnly(sessionId)
         res = await track(dispatch, () =>
           agentSupervisor.sendTurn(
             sessionId,
             content,
-            batch || decision || workerContext || interrupt !== undefined || readOnly
-              ? { interrupt, decision, workerContext, attachments: batch?.attachments, readOnly }
+            userMessage || batch || decision || workerContext || interrupt !== undefined || readOnly
+              ? { userMessage, interrupt, decision, workerContext, attachments: batch?.attachments, readOnly }
               : undefined
           )
         )
@@ -349,8 +351,6 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       if (!dispatch && res.ok && source && !stopping)
         ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
-      if (res.ok && !source && !parent && conn.transport === 'ws' && conn.clientKind === 'frontend')
-        ctx.deps.correctMemory?.(sessionId, content, beforeSeq)
       if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId)
       if (res.ok && waiting) {
         try {

@@ -192,8 +192,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         }
 
         const memory = hasPrompt && input.initialPrompt
-          ? await options.prepareMemory?.(sessionId, input.initialPrompt, input.workspaceId) ?? '' : ''
-        const deferPromptForSafetyConfig = Boolean(hasPrompt && (effectiveSafetyMode || memory))
+          ? await options.prepareMemory?.(sessionId, input.initialPrompt, input.workspaceId) : undefined
+        const deferPromptForSafetyConfig = Boolean(hasPrompt && (effectiveSafetyMode || memory?.text))
+        if (hasPrompt && !deferPromptForSafetyConfig) memory?.activate()
         const spawned = await adapter.spawnStructured({
           attachmentDir: options.attachmentDir?.(sessionId),
           sessionId,
@@ -243,15 +244,16 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           detectedBy: 'adapter'
         })
 
-        if (effectiveSafetyMode || memory) {
+        if (effectiveSafetyMode || memory?.text) {
           const result = await sessionService.withRuntimeUse(sessionId, async () => {
             if (effectiveSafetyMode) await liveSession.setConfigOption?.('mode', effectiveSafetyMode).catch(() => {})
             if (!deferPromptForSafetyConfig || !input.initialPrompt) return ok(undefined)
             if (registry.activeStructured.get(sessionId) !== handle) {
               return err(createHarborError('CONFLICT', 'Agent exited before the initial prompt'))
             }
-            handle.workerContext = memory || undefined
-            const turn = await liveSession.sendTurn((input.createdByBotId ? workerPolicy : '') + input.initialPrompt + memory)
+            const context = memory?.activate() ? memory.text : ''
+            handle.workerContext = context || undefined
+            const turn = await liveSession.sendTurn((input.createdByBotId ? workerPolicy : '') + input.initialPrompt + context)
             if (!turn.ok && registry.activeStructured.get(sessionId) === handle) {
               const stopped = await registry.stopHandle(sessionId, handle)
               if (!stopped.ok) return stopped
@@ -300,7 +302,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         const handle = await lifecycle.ensureLiveHandle(sessionId)
         if (!handle.ok) return handle
         const memory = content.trim() && !handle.value.sending
-          ? await options.prepareMemory?.(sessionId, content) ?? '' : ''
+          ? await options.prepareMemory?.(sessionId, content, undefined, turnOptions?.userMessage) : undefined
         if (registry.activeStructured.get(sessionId) !== handle.value) {
           return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
         }
@@ -319,7 +321,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate, submit or perform side effects.'
             : ''
           const context = restriction + (turnOptions?.workerContext ?? '') +
-            (stopping ? '' : options.turnContext?.(sessionId, content) ?? '') + memory
+            (stopping ? '' : options.turnContext?.(sessionId, content) ?? '') +
+            (memory?.activate() ? memory.text : '')
           handle.value.workerContext = context || undefined
           const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
           const notice = turnOptions?.workerNotice

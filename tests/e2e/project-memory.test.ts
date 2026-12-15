@@ -20,7 +20,7 @@ it('edits project notes over RPC and strips injected memory from recorded prompt
     try {
       const registered = await rpc.call<{workspaceId:string}>(M.WORKSPACE_REGISTER,{repoPath:dir,name:'notes'})
       if (!registered.ok) throw Error(registered.error.message)
-      const workspace = registered.value.workspaceId
+      let workspace = registered.value.workspaceId
       const note = (params: object) => rpc.call<RequestResults['memory.manage']>(M.MEMORY,{workspace,...params})
       const initial = await note({action:'read',name:'bits.md'})
       if (!initial.ok) throw Error(initial.error.message)
@@ -28,6 +28,12 @@ it('edits project notes over RPC and strips injected memory from recorded prompt
       expect(await note(save)).toMatchObject({ok:true})
       expect(await note({...save,text:'stale'})).toMatchObject({ok:false})
       expect(await note({action:'read',name:'../config.md'})).toMatchObject({ok:false})
+      expect(await rpc.call(M.WORKSPACE_REMOVE,{workspaceId:workspace})).toMatchObject({ok:true})
+      const restored = await rpc.call<{workspaceId:string}>(M.WORKSPACE_REGISTER,{repoPath:dir,name:'renamed'})
+      if (!restored.ok) throw Error(restored.error.message)
+      expect(restored.value.workspaceId).not.toBe(workspace)
+      workspace = restored.value.workspaceId
+      expect(await note({action:'read',name:'bits.md'})).toMatchObject({ok:true,value:{text:save.text}})
       const started = await rpc.call<{sessionId:string}>(M.AGENT_CREATE,
         {workspaceId:workspace,agentKind:'task-fixture',initialPrompt:'Bits'})
       if (!started.ok) throw Error(started.error.message)
