@@ -153,7 +153,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         )
       }
 
-      const sessionId: SessionId = `sess_${randomUUID()}`
+      const sessionId: SessionId = input.reservedSessionId ?? `sess_${randomUUID()}`
       const hasPrompt = Boolean(input.initialPrompt && input.initialPrompt.trim().length > 0)
       const derivedInitialTitle =
         input.title?.trim() ||

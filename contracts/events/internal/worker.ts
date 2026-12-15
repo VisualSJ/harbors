@@ -1,0 +1,24 @@
+export type DispatchStatus = 'pending' | 'running' | 'waiting_input' | 'waiting_approval' |
+  'completed' | 'failed' | 'interrupted' | 'uncertain'
+
+export interface WorkerDispatch {
+  dispatchId: string
+  workerSessionId: string
+  parentSessionId: string
+  botId: string
+  taskId: number | null
+  taskBinding: string | null
+  previousDispatchId: string | null
+  requestId: string
+  source: 'bot' | 'user'
+  title: string
+  status: DispatchStatus
+  turnId: string | null
+  beforeSeq: number
+  startSeq: number | null
+  endSeq: number | null
+  errorMessage: string | null
+  createdAtMs: number
+  startedAtMs: number | null
+  finishedAtMs: number | null
+}

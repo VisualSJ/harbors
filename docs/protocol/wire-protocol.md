@@ -275,3 +275,9 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 `/api/local-browser` 仅由回环工作台提供。请求须携带工作台页面的 `X-Harbor-Scope`，POST 还须匹配 Origin。首次申请由用户点击发起，POST 携带六位数字 `X-Harbor-Confirm`，系统批准后返回临时会话及该浏览器的独立密钥。数字仅用于人眼核对，不能代替系统批准。并发确认返回 409，拒绝或超时返回 403。
 
 再次访问时，浏览器 GET 读取本次工作台进程的随机挑战，使用浏览器密钥计算 HMAC-SHA256。POST 的 `X-Harbor-Proof` 包含浏览器 ID 和签名，用点分隔。成功仅返回临时会话，校验失败返回 401，不自动弹窗。浏览器长期密钥不进入 WebSocket、图片链接或插件请求。
+
+### Worker 派发记录
+
+带明确来源的结构化 Worker 在 agent.create 有初始工作或 agent.sendTurn 追加工作时，服务端先持久化 Dispatch，再调用适配器。可传 requestId（同一个父会话内唯一，重试必须复用），响应附带 dispatchId。每个 Worker 最多一个未结束的派发，previousDispatchId 关联上一轮。仅原 Bot 会话可通过本地 CLI 指定 fromBotSession 续派。历史无父会话的记录不推测来源。
+
+pending → running → completed / failed / interrupted。执行中可 waiting_input 或 waiting_approval。启动时核对原会话已提交的 turnId 和事件序号，无法确认时保留 uncertain，禁止自动重派。旧 Turn 留在 Agent 历史中。

@@ -38,6 +38,7 @@ export interface RpcDispatcherDeps {
   readonly workspaceService: IWorkspaceService
   readonly sessionService: ISessionService
   readonly agentSupervisor: IAgentSupervisor
+  readonly workers?: import('@harbor/core').WorkerService
   readonly notifications?: {
     watch(worker: string, parent: string, after: number): void
     acknowledge(worker: string, parent: string, seq: number): void

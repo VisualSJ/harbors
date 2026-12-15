@@ -19,6 +19,7 @@ import {
 } from '@harbor/agent-adapters'
 import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
 import {
+  createWorkerService,
   builtInSessionTypes,
   createAgentSupervisor,
   type TaskExecutor,
@@ -445,6 +446,7 @@ export async function startHarborDaemon(
     const parent = sessionService.getSession(id)?.createdBySessionId
     return tasks.hasReviewPreview(id, parent)
   }
+  const workers = createWorkerService(paths.dbPath,eventBus)
   const notifications = createWorkerNotifications({
     path: paths.dbPath, eventBus, storage,
     session: id => sessionService.getSession(id),
@@ -492,7 +494,7 @@ export async function startHarborDaemon(
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,
-    notifications,
+    workers, notifications,
     guardWorker: (command, args) => guardedCommand(command, args, {
       HARBOR_REVIEW_ROOTS: JSON.stringify(workspaceService.list().map(w => w.path))
     }),
@@ -548,6 +550,7 @@ export async function startHarborDaemon(
       nodes.close()
       releases.close()
       notifications.close()
+      workers.close()
       const activeWs = wsServer
       const activeUnix = unixServer
       wsServer = null
