@@ -312,7 +312,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           const restriction = turnOptions?.readOnly && !turnOptions.decision
             ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate, submit or perform side effects.'
             : ''
-          const context = restriction + (turnOptions?.workerContext ?? '')
+          const context = restriction + (turnOptions?.workerContext ?? '') +
+            (stopping ? '' : options.turnContext?.(sessionId, content) ?? '')
           handle.value.workerContext = context || undefined
           const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
           const notice = turnOptions?.workerNotice

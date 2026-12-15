@@ -1,3 +1,4 @@
+import { taskSnapshot } from './turn-context.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
@@ -280,7 +281,15 @@ export async function startHarborDaemon(
     eventBus,
     sessionService
   })
+  const linkedSessions = new Set<string>()
   const agentSupervisor = createAgentSupervisor({
+    turnContext(id) {
+      const task = tasks.context({ session: id, action: 'read' }).task
+      const previous = linkedSessions.has(id)
+      if (task && !task.archived) linkedSessions.add(id)
+      else linkedSessions.delete(id)
+      return taskSnapshot(task, previous)
+    },
     attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
     diagnostics,

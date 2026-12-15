@@ -307,3 +307,7 @@ worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构�
 提交和验收前检查未结束、待核实和未处理失败。失败核实后在原会话用 harbor task update <id> --event execution --worker <sessionId> --dispatch <dispatchId> --note "处理结论" 记录。只核销指定的失败。workerRuns.failures 返回未处理的派发编号。Task 结束不关闭父会话，不自动归档或删除工作区。
 
 本机前端查看具体结果时可在 worker.read 传 acknowledge: true，确认已读到返回的事件位置。普通浏览、其他 Bot 会话和远程客户端不能代为消费通知。新 Worker 的执行约束仅发送给适配器，不写进用户消息，不改写旧历史。
+
+### 每轮任务快照
+
+守护进程在实际发送前按会话绑定读取任务版本、验收摘要、待决策项和最近反馈，与 Worker 上下文一起发送。切换绑定不启动新一轮。摘要只作参考，省略的详情和可能过期的状态可用 `harbor task current --json` 核实。事件桥在保存用户原文及识别决策之前剥离系统后缀。写操作仍以服务端状态为准。

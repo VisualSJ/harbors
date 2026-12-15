@@ -706,7 +706,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
           : nextTurn.reason === 'decision' ? 'The user settled the remaining decisions. Continue implementation.'
           : 'User requested a retry. Check existing work and previous feedback first.'
         sendWork(t, session, 'Task #' + t.id + ': ' + instruction +
-          ' Read harbor task current --json. Preserve restrictions. Never duplicate work, self-accept, merge or push.')
+          ' Preserve restrictions. Never duplicate work, self-accept, merge or push.')
         return
       }
       const message = prompt(rows, t, run, t.project ? executor.project(t.project) : '')

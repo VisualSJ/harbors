@@ -49,6 +49,7 @@ export interface AgentSupervisorOptions {
   readonly harborHome?: string
   readonly harborBinDir?: string
   readonly protectedRoots?: () => string[]
+  readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
 }
 
