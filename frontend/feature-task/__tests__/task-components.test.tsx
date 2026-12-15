@@ -128,6 +128,32 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     )
   }
 
+  it('separates current progress from past runs and resolves activity on the task host', () => {
+    const bot = '@' + 'a'.repeat(64) + '/bot_rd'
+    const url = 'https://meego.larkoffice.com/ictoc/issue/detail/123?from=board'
+    const html = renderDetail(makeTask(1, {
+      bot, status: 'in_progress', phase: 'tracking', description: url,
+      runs: [
+        { kind: 'work', start: 1, end: 2, bot, result: 'Old run' },
+        { kind: 'work', start: 3, end: 4, bot, result: '**Current** with `code`' }
+      ],
+      history: [{ action: 'progress', time: 4, author: 'bot_rd', note: '' }]
+    }), [...BOTS, { ...BOTS[0]!, botId: bot, name: 'Mini-Codex' }])
+    expect(html).toContain('href="' + url + '"')
+    expect(html).toContain('Meego · #123')
+    expect(html).toMatch(/task-latest.*<strong>Current<\/strong>.*<code.*code<\/code>.*task-criteria/s)
+    expect(html).toMatch(/<details class="task-runs"><summary>[^<]+ · 1<\/summary>.*Old run/s)
+    expect(html).toMatch(/task-event.*<strong>Mini-Codex<\/strong>/s)
+  })
+
+  it('keeps long Worker failure IDs in a closed disclosure', () => {
+    const id = 'dispatch_' + 'a'.repeat(64)
+    const html = renderDetail(makeTask(9, { workerRuns: [{
+      worker: 'w', title: 'Long title', latest: id, status: 'failed', blocked: true, count: 1, failures: [id]
+    }] }))
+    expect(html).toMatch(/task-worker.*Long title.*<details><summary>1 .*<\/summary><code>dispatch_a+<\/code>/s)
+  })
+
   it('keeps non-Codex review and queue notices inside the task body', () => {
     const review = renderDetail(makeTask(8, {status:'needs_me', attention:'review', delivery:{summary:'Ready'}}),
       [{ ...BOTS[0]!, agentKind: 'antigravity' }])

@@ -32,7 +32,13 @@
   border-top: 1px solid var(--border-subtle);
   justify-content: flex-end;
 }
+.task-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .task-page-header .task-title {
+  min-width: 0;
   flex: 1;
   font-weight: 600;
   font-size: var(--font-size-title);
@@ -538,10 +544,10 @@
 }
 .task-heading {
   justify-content: space-between;
-  padding: 16px 20px 0;
+  padding: 22px 26px 0;
 }
 .task-heading h2 {
-  font-size: var(--font-size-title);
+  font-size: calc(var(--font-size-title) + 6px);
   font-weight: 600;
   line-height: 1.35;
   letter-spacing: -0.015em;
@@ -557,7 +563,28 @@
   min-width: 0;
 }
 .task-detail .task-writing {
-  padding-top: 10px;
+  padding: 10px 26px 26px;
+  gap: 20px;
+}
+.task-issue {
+  align-self: flex-start;
+  color: var(--accent-fg);
+  text-decoration: none;
+  font-size: var(--font-size-control);
+}
+.task-issue:hover {
+  text-decoration: underline;
+}
+.task-latest .task-bar,
+.task-runs .task-bar {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.task-latest .hb-md {
+  --markdown-font-size: var(--font-size-title);
+}
+.task-detail .hb-md p {
+  line-height: 1.75;
 }
 .task-writing h3 {
   font-size: var(--font-size-body);
@@ -568,6 +595,30 @@
   padding-left: 18px;
   line-height: 1.55;
   white-space: pre-wrap;
+}
+.task-latest .task-bar h3,
+.task-criteria > h3,
+.task-history > h3 {
+  font-size: var(--font-size-title);
+}
+.task-latest .task-bar h3 {
+  margin: 0;
+}
+.task-criteria,
+.task-runs {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+.task-criteria li + li {
+  margin-top: 4px;
+}
+.task-runs section {
+  margin: 14px 0 0 4px;
+  padding-left: 14px;
+  border-left: 2px solid var(--border-subtle);
+}
+.task-runs .task-bar small {
+  margin-right: auto;
 }
 .task-writing li::marker {
   color: var(--text-muted);
@@ -602,10 +653,14 @@
   border-left: 1px solid var(--border-subtle);
 }
 .task-detail .task-fields {
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--font-size-control);
+}
+.task-fields dl {
+  display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  font-size: var(--font-size-control);
-  gap: 12px;
+  gap: inherit;
 }
 .task-fields dt {
   color: var(--text-secondary);
@@ -622,6 +677,54 @@
   background: none;
   border-color: transparent;
 }
+.task-detail .task-fields dd {
+  min-width: 0;
+}
+.task-workers {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
+}
+.task-workers summary {
+  cursor: pointer;
+}
+.task-workers > summary {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.task-workers > summary span {
+  color: var(--warning-fg);
+}
+.task-worker {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.task-fields .task-worker .hb-btn {
+  height: auto;
+  margin: 0;
+  padding: 0;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.task-worker .hb-btn:hover:not(:disabled) {
+  color: var(--accent-fg);
+}
+.task-worker [data-blocked='true'],
+.task-worker summary {
+  color: var(--warning-fg);
+}
+
+.task-worker code {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--font-size-meta);
+  color: var(--text-secondary);
+  user-select: all;
+}
 .task-history {
   border-top: 1px solid var(--border-subtle);
   padding-top: 12px;
@@ -629,10 +732,21 @@
 .task-event {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  padding: 7px 0 7px 16px;
+  align-items: baseline;
+  row-gap: 3px;
+  padding: 8px 0 8px 18px;
   color: var(--text-secondary);
   position: relative;
-  font-size: var(--font-size-meta);
+  font-size: var(--font-size-control);
+}
+.task-event:has(+ .task-event)::after {
+  content: '';
+  position: absolute;
+  top: 19px;
+  bottom: -13px;
+  left: 3px;
+  width: 1px;
+  background: var(--border-default);
 }
 .task-event::before {
   content: '';
@@ -648,7 +762,8 @@
   font-weight: 500;
   color: var(--text-primary);
 }
-.task-event p {
+.task-event > .hb-md,
+.task-event > p {
   grid-column: 1/-1;
   color: var(--text-primary);
   font-size: var(--font-size-body);
@@ -734,6 +849,7 @@
     border-radius: var(--radius-md);
     border: none;
   }
+  .task-detail .task-writing,
   .task-writing {
     padding: 16px;
     gap: 12px;
@@ -783,8 +899,8 @@
   .task-search {
     padding-left: 6px;
   }
-  .task-event {
-    grid-template-columns: 1fr;
+  .task-heading h2 {
+    font-size: calc(var(--font-size-title) + 4px);
   }
   .task-grid .task-fields {
     background: transparent;
@@ -920,8 +1036,16 @@
 .task-grid--modal .task-fields {
   grid-row: auto;
 }
+.task-event-decisions,
+.task-event .hb-btn {
+  grid-column: 1/-1;
+}
 .task-event .hb-btn {
   justify-self: start;
+  height: auto;
+  text-align: left;
+  padding: 3px 0;
+  color: var(--text-secondary);
   max-width: 100%;
   overflow-wrap: anywhere;
   white-space: normal;

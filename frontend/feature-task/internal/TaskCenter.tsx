@@ -313,7 +313,9 @@ export function TaskCenter({
               <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
             </Button>
             <span className="task-path">{title} /</span>#{task.id}{' '}
-            {hosts.length > 0 && ' · ' + hostName(selectedHost)}
+            {hosts.length > 0 && (
+              <span className="task-host" title={hostName(selectedHost)}>· {hostName(selectedHost)}</span>
+            )}
             <DropdownMenu
               items={menu}
               trigger={

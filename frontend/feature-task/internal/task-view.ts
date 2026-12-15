@@ -198,6 +198,7 @@ export function taskMarkdown(source: string) {
         return line
       }
       if (marker) fence = marker
+      if (/^::browser-complete\{title="[^"]*"\}\s*$/.test(line)) return ''
       if (marker || /^(?: {4}|\t)/.test(line)) return line
       if (/^\s*<\/?(?:div|details)(?:\s[^>]*)?>\s*$/i.test(line)) return ''
       const image = line.match(/^\s*<img\s+([^>]*)>\s*$/i)

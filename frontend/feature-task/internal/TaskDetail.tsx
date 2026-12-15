@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react'
+import { hostKey, resourceHost } from '@harbor/contracts'
 import type {
   BotRecord,
   SessionRecord,
@@ -19,10 +20,11 @@ import {
   ShieldAlertIcon,
   useI18n
 } from '../../design-system/index.js'
+import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
 import { TaskDecisionPanel } from './TaskDecisionPanel.js'
 import type { TaskDraft } from './TaskFormModal.js'
-import { canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel } from './task-view.js'
+import { canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
 
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
@@ -107,6 +109,15 @@ export function TaskDetail({
     task.history.filter((h) => h.action === 'question').map((h) => h.note)
   )
 
+  const issue = task.description.trim().match(/^https:\/\/meego\.larkoffice\.com\/ictoc\/issue\/detail\/(\d+)\/?(?:[?#]\S*)?$/)
+  const currentRun = task.status === 'in_progress' && task.phase !== 'queued' && !isDecision && !lastRun?.error
+    ? lastRun : undefined
+  const update = currentRun && !currentRun.result
+    ? task.history.findLast(h => h.action === 'progress' && h.time >= currentRun.start && h.note)
+    : undefined
+  const latest = currentRun?.result || update?.note
+  const pastRuns = task.runs.slice(0, task.runs.length - (latest ? 1 : 0)).reverse()
+  const authorId = (id: string) => resourceHost(id) ? id : hostKey(resourceHost(task.bot), id)
   const childCount = progress.get(task.id)
 
   const events: Record<string, string> = {
@@ -165,6 +176,52 @@ export function TaskDetail({
     cancelled: l('取消了执行', 'cancelled the run')
   }
 
+  const activity = task.history
+    .map((h, index) => ({ h, index }))
+    .filter(
+      ({ h }) =>
+        h !== pendingQuestion &&
+        !(h.action === 'tracking' && h.note && questionNotes.has(h.note))
+    )
+    .reverse()
+    .map(({ h, index }) => (
+      <div className="task-event" key={index}>
+        <div>
+          <strong>
+            {h.author === 'user'
+              ? l('你', 'You')
+              : h.author === 'system'
+                ? l('系统', 'System')
+                : (bots.find((b) => b.botId === authorId(h.author))?.name ?? h.author)}
+          </strong>{' '}
+          {events[h.action] ?? l('更新了任务', 'updated the task')}
+        </div>
+        <small>{formatTaskDate(h.time)}</small>
+        {h.decisions && <small className="task-event-decisions">{h.decisions.join(' · ')}</small>}
+        {[h.session, h.worker].map((id) => {
+          if (!id) return null
+          const source = sessions.find((s) => s.sessionId === id)
+          return (
+            <Button
+              size="sm"
+              variant="ghost"
+              key={id}
+              disabled={!source}
+              title={id}
+              onClick={() => onOpenSession(source?.botId || '', id)}
+            >
+              {id === h.worker ? 'Worker' : l('会话', 'Chat')} · {source?.title || id}
+            </Button>
+          )
+        })}
+        {h.note && h.action !== 'session' && !(h.action === 'submit' && task.delivery) && (
+          h.action === 'progress'
+            ? h !== update && h.note !== latest && <MarkdownContent content={taskMarkdown(h.note)} loadImages={false} />
+            : <p>{h.note}</p>
+        )}
+      </div>
+    ))
+
   const actionButton = (
     key: TaskCommand['action'],
     label: string,
@@ -199,89 +256,107 @@ export function TaskDetail({
             ? actionButton('workflow', l('启动任务组', 'Start workflow'), true)
             : actionButton('start', l('交给 Bot', 'Start'), true))}
       </div>
-      <dl className="task-fields">
-        <dt>{l('状态', 'Status')}</dt>
-        <dd>
-          <TaskStatusBadge task={task} />
-          {task.archived && <small>{l('已归档', 'Archived')}</small>}
-        </dd>
-        {task.stage && !task.steps && (
-          <>
-            <dt>{l('阶段', 'Stage')}</dt>
-            <dd>{task.stage}</dd>
-          </>
-        )}
-        <dt>{l('优先级', 'Priority')}</dt>
-        <dd>P{task.priority}</dd>
-        <dt>{l('负责人', 'Owner')}</dt>
-        <dd>
-          {task.bot && <BotIcon size={14} />}
-          {person(task)}
-        </dd>
-        <dt>{l('项目', 'Project')}</dt>
-        <dd>
-          <FolderIcon size={14} />
-          {projects.find((p) => p.workspaceId === task.project)?.name ?? l('无项目', 'None')}
-        </dd>
-        {!!task.workerRuns?.length && <>
-          <dt>Workers</dt>
+      <aside className="task-fields">
+        <dl>
+          <dt>{l('状态', 'Status')}</dt>
           <dd>
-            {task.workerRuns.map(run=>{
-              const source=sessions.find(s=>s.sessionId===run.worker)
-              return <div key={run.worker}>
-                <Button size="sm" variant="ghost" disabled={!source} title={run.latest}
-                  onClick={()=>onOpenSession('',run.worker)}>
-                  {source?.title||run.title} · {run.count} {l('次派发','dispatches')}
-                </Button>
-                {!!run.failures?.length && <small>{l('待核对失败', 'Unresolved failures')} · {run.failures.join(', ')}</small>}
-                <small>{run.blocked?'⚠ ':''}{locale==='zh'?({
-                  pending:'启动中',running:'执行中',waiting_input:'等待输入',waiting_approval:'等待审批',
-                  completed:'完成',failed:'失败',interrupted:'已中断',uncertain:'待核实'
-                })[run.status]:run.status.replaceAll('_',' ')}</small>
-              </div>
-            })}
+            <TaskStatusBadge task={task} />
+            {task.archived && <small>{l('已归档', 'Archived')}</small>}
           </dd>
-        </>}
-        <dt>{l('截止时间', 'Due')}</dt>
-        <dd>{task.due ? formatTaskDate(task.due) : '—'}</dd>
-        {(task.schedule || canSchedule) && (
-          <>
-            <dt>{l('定时', 'Schedule')}</dt>
-            <dd>
-              {task.schedule ? (
-                <span>
-                  {formatTaskDate(task.schedule.at)}
-                  {task.schedule.minutes && (
-                    <small>
-                      {' '}
-                      · {l('每', 'Every ')}
-                      {task.schedule.minutes}
-                      {l(' 分钟', ' min')}
-                    </small>
-                  )}
-                </span>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={l('设置定时', 'Schedule')}
-                  onClick={onOpenSchedule}
-                >
-                  <ClockIcon size={14} />
-                  {l('未设置', 'Not set')}
-                  <ChevronDownIcon size={12} />
-                </Button>
+          {task.stage && !task.steps && (
+            <>
+              <dt>{l('阶段', 'Stage')}</dt>
+              <dd>{task.stage}</dd>
+            </>
+          )}
+          <dt>{l('优先级', 'Priority')}</dt>
+          <dd>P{task.priority}</dd>
+          <dt>{l('负责人', 'Owner')}</dt>
+          <dd>
+            {task.bot && <BotIcon size={14} />}
+            {person(task)}
+          </dd>
+          <dt>{l('项目', 'Project')}</dt>
+          <dd>
+            <FolderIcon size={14} />
+            {projects.find((p) => p.workspaceId === task.project)?.name ?? l('无项目', 'None')}
+          </dd>
+          <dt>{l('截止时间', 'Due')}</dt>
+          <dd>{task.due ? formatTaskDate(task.due) : '—'}</dd>
+          {(task.schedule || canSchedule) && (
+            <>
+              <dt>{l('定时', 'Schedule')}</dt>
+              <dd>
+                {task.schedule ? (
+                  <span>
+                    {formatTaskDate(task.schedule.at)}
+                    {task.schedule.minutes && (
+                      <small>
+                        {' '}
+                        · {l('每', 'Every ')}
+                        {task.schedule.minutes}
+                        {l(' 分钟', ' min')}
+                      </small>
+                    )}
+                  </span>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={l('设置定时', 'Schedule')}
+                    onClick={onOpenSchedule}
+                  >
+                    <ClockIcon size={14} />
+                    {l('未设置', 'Not set')}
+                    <ChevronDownIcon size={12} />
+                  </Button>
+                )}
+              </dd>
+            </>
+          )}
+          {!!task.tags.length && (
+            <>
+              <dt>{l('标签', 'Tags')}</dt>
+              <dd>{task.tags.join(' · ')}</dd>
+            </>
+          )}
+        </dl>
+        {!!task.workerRuns?.length && (
+          <details className="task-workers" open={typeof window === 'undefined' || window.innerWidth > 680}>
+            <summary>
+              Workers · {task.workerRuns.length}
+              {task.workerRuns.some(run => run.blocked || run.failures?.length) && (
+                <span> · {l('需关注', 'Needs attention')}</span>
               )}
-            </dd>
-          </>
+            </summary>
+            {task.workerRuns.map(run => {
+              const source = sessions.find(s => s.sessionId === run.worker)
+              const status = locale === 'zh' ? {
+                pending: '启动中', running: '执行中', waiting_input: '等待输入', waiting_approval: '等待审批',
+                completed: '完成', failed: '失败', interrupted: '已中断', uncertain: '待核实'
+              }[run.status] : run.status.replaceAll('_', ' ')
+              return (
+                <div className="task-worker" key={run.worker}>
+                  <Button size="sm" variant="ghost" disabled={!source} title={run.latest}
+                    onClick={() => onOpenSession('', run.worker)}>
+                    <span>{source?.title || run.title}</span>
+                  </Button>
+                  <small>
+                    <span data-blocked={run.blocked}>{run.blocked && '⚠ '}{status}</span>
+                    {' · '}{run.count} {l('次派发', run.count === 1 ? 'dispatch' : 'dispatches')}
+                  </small>
+                  {!!run.failures?.length && (
+                    <details>
+                      <summary>{run.failures.length} {l('次失败待核对', 'unresolved failures')}</summary>
+                      {run.failures.map(id => <code key={id}>{id}</code>)}
+                    </details>
+                  )}
+                </div>
+              )
+            })}
+          </details>
         )}
-        {!!task.tags.length && (
-          <>
-            <dt>{l('标签', 'Tags')}</dt>
-            <dd>{task.tags.join(' · ')}</dd>
-          </>
-        )}
-      </dl>
+      </aside>
 
       <div className="task-writing">
         {/* Pinned Top "Needs Me" Action Banner */}
@@ -470,7 +545,24 @@ export function TaskDetail({
           </section>
         )}
         {task.source && <small>{task.source}</small>}
-        {task.description && <p>{task.description}</p>}
+        {issue ? (
+          <a className="task-issue" href={issue[0]} target="_blank" rel="noreferrer">
+            ↗ Meego · #{issue[1]}
+          </a>
+        ) : task.description && <MarkdownContent content={taskMarkdown(task.description)} loadImages={false} />}
+
+        {currentRun && latest && (
+          <section className="task-latest">
+            <div className="task-bar">
+              <h3>{l('最新进展', 'Latest progress')}</h3>
+              <small>
+                {formatTaskDate(update?.time ?? currentRun.end ?? currentRun.start)}
+                {currentRun.end && ' · ' + Math.round((currentRun.end - currentRun.start) / 1000) + ' s'}
+              </small>
+            </div>
+            <MarkdownContent content={taskMarkdown(latest)} loadImages={false} />
+          </section>
+        )}
 
         {hasPastOrDoneReview && (
           <Suspense fallback={null}>
@@ -485,7 +577,7 @@ export function TaskDetail({
         )}
 
         {task.acceptance && !isReview && !task.delivery && (
-          <section>
+          <section className="task-criteria">
             <h3>{l('验收标准', 'Acceptance criteria')}</h3>
             <ul>
               {task.acceptance
@@ -545,90 +637,46 @@ export function TaskDetail({
           )}
         </div>
 
-        {!!task.runs.length && (
-          <details
-            open={
-              !isReview &&
-              !showDecisionPanel &&
-              !task.history.some((h) => h.action === 'answer')
-            }
-          >
+        {!!pastRuns.length && (
+          <details className="task-runs">
             <summary>
-              {l('执行记录', 'Run history')} · {task.runs.length}
+              {l('历史执行记录', 'Run history')} · {pastRuns.length}
             </summary>
-            {task.runs
-              .slice()
-              .reverse()
+            {pastRuns
               .map((r, i) => (
                 <section key={r.start}>
                   <div className="task-bar">
                     <strong>
                       {r.kind === 'plan' ? l('拆分', 'Plan') : l('执行', 'Run')}{' '}
-                      {task.runs.length - i}
+                      {pastRuns.length - i}
                     </strong>
                     <small>
                       {formatTaskDate(r.start)}{' '}
                       {r.end && ' · ' + Math.round((r.end - r.start) / 1000) + ' s'}
                     </small>
                     {r.session && (
-                      <Button size="sm" onClick={() => onOpenSession(r.bot, r.session!)}>
+                      <Button size="sm" variant="ghost" onClick={() => onOpenSession(r.bot, r.session!)}>
                         {l('查看对话', 'Open chat')}
                       </Button>
                     )}
                   </div>
                   {r.error && <p role="alert">{r.error}</p>}
-                  {r.result && <p>{r.result}</p>}
+                  {r.result && <MarkdownContent content={taskMarkdown(r.result)} loadImages={false} />}
                 </section>
               ))}
           </details>
         )}
 
-        {!!task.history.length && (
+        {!!activity.length && (
           <section className="task-history">
             <h3>{l('任务动态', 'Activity')}</h3>
-            {task.history
-              .map((h, index) => ({ h, index }))
-              .filter(
-                ({ h }) =>
-                  h !== pendingQuestion &&
-                  !(h.action === 'tracking' && h.note && questionNotes.has(h.note))
-              )
-              .reverse()
-              .map(({ h, index }) => (
-                <div className="task-event" key={index}>
-                  <div>
-                    <strong>
-                      {h.author === 'user'
-                        ? l('你', 'You')
-                        : h.author === 'system'
-                          ? l('系统', 'System')
-                          : (bots.find((b) => b.botId === h.author)?.name ?? h.author)}
-                    </strong>{' '}
-                    {events[h.action] ?? l('更新了任务', 'updated the task')}
-                  </div>
-                  {h.decisions && <small>{h.decisions.join(' · ')}</small>}
-                  <small>{formatTaskDate(h.time)}</small>
-                  {[h.session, h.worker].map((id) => {
-                    if (!id) return null
-                    const source = sessions.find((s) => s.sessionId === id)
-                    return (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        key={id}
-                        disabled={!source}
-                        title={id}
-                        onClick={() => onOpenSession(source?.botId || '', id)}
-                      >
-                        {id === h.worker ? 'Worker' : l('会话', 'Chat')} · {source?.title || id}
-                      </Button>
-                    )
-                  })}
-                  {h.note &&
-                    h.action !== 'session' &&
-                    !(h.action === 'submit' && task.delivery) && <p>{h.note}</p>}
-                </div>
-              ))}
+            {activity.slice(0, 5)}
+            {activity.length > 5 && (
+              <details>
+                <summary>{l('更早动态', 'Earlier activity')} · {activity.length - 5}</summary>
+                {activity.slice(5)}
+              </details>
+            )}
           </section>
         )}
 
