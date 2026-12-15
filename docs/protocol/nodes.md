@@ -3,14 +3,14 @@
 ## 日常使用
 
 - 本机和已授权设备的 Bot、项目显示在同一个侧栏，名称旁标明所属主机。左下角显示本机及已获得控制权的在线设备数量。点击后可查看连接状态并进入设备管理。
-- 任务中心和循环任务默认显示全部主机。主机筛选只影响所在页面。相同编号的任务按所属主机分别打开，子任务、循环记录、交付物和审核沿用该主机。
-- 新建时选择运行主机，项目和 Bot 必须属于同一台主机。浏览目录、创建项目、启动终端和 Worker 都在选定资源所在的机器上执行。默认主机只影响新建时的预选，保存在当前浏览器中。
+- 任务中心和循环任务默认显示全部主机，按创建时间从新到旧排列，只有时间相同时才按编号降序。主机筛选只影响所在页面。相同编号的任务按所属主机分别打开，子任务、循环记录、交付物和审核沿用该主机。
+- 新建时选择运行主机，项目和 Bot 必须属于同一台主机。浏览目录、创建项目、启动终端和 Worker 都在选定资源所在的机器上执行。默认主机只影响新建时的预选，由控制台所属的后台保存，电脑和获准多机操作的手机共享。原选择离线时需改选在线主机。
 - 断开、离线或撤销授权后，控制台移除该设备的资源，恢复连接后再重新读取。已发出的操作不会自动撤销，远端请求失败也不会在本机重试。
 - 旧版、待确认的设备只在设备管理和连接状态中出现，不显示项目、Bot、会话或任务摘要。跨机聊天支持会话附件上传和下载。远端消息中的任意本地文件路径不会直接在本机打开。
 
 ## 名称、通知和主会话
 
-- 在「设置 → 设备与连接 → 管理设备」修改本机名称，关闭互联时也可设置。默认使用系统主机名。hello 和 changed 携带 name，已配对设备记住最后收到的名称。名称只用于展示，鉴权和路由仍使用设备指纹。
+- 在「设置 → 设备与连接 → 管理设备」修改本机名称，关闭互联时也可设置。默认使用系统主机名。hello 和 changed 携带 name，已配对设备记住最后收到的名称。已获控制权的电脑还可进入对方设备详情，通过受限的 `device.rename` 修改其 Harbors 名称。旧别名仅在没有名称时用于展示。名称只用于展示，鉴权和路由仍使用设备指纹。
 - 任务和循环任务在表单顶部显示执行主机。选中 Bot 或项目不会改变侧栏顺序，手动置顶保存在当前浏览器。
 - Worker 回报与任务调度由资源所在的后台处理一次。会话状态、审批、配置和任务版本变化经 changed 提醒已授权的工作台刷新。活跃订阅通过 stream 收到增量，重连时重读列表和待审批记录。任务跳转保留主机和编号，避免打开另一台设备的同号任务。
 - 聊天附件使用 attachment.upload 和 attachment.read 按偏移分块传输。上传缓存随浏览器通道释放，文件由所属主机按会话和附件 ID 校验。发送消息只引用已上传的附件 ID。
@@ -36,7 +36,7 @@
 
 ## 通信与生命周期
 
-- 前端只向已登录的本机 daemon 发送请求。手机网关和 hook 无权调用节点 RPC。独立的 IPv4 TLS 1.3 监听器绑定所有接口，首次由系统分配端口，重启沿用。与手机入口、daemon.token 及原数据库无关。
+- 前端只向已登录的本机 daemon 发送请求。手机默认无权调用节点 RPC。电脑可按设备授予多机操作权限，开放精简版 `node.status` 及受限的 `node.call`。网关根据认证连接强制标记 `viaPhone`，对端按手机规则处理终端接管。手机不能管理设备、改名或转发给下一层节点。hook 无权调用节点 RPC。独立的 IPv4 TLS 1.3 监听器绑定所有接口，首次由系统分配端口，重启沿用。与手机入口、daemon.token 及原数据库无关。
 - 私有目录 data/nodes 下的 identity.pem 保存自签名证书和私钥，state.json 保存开关、端口、对端证书指纹、本机授权及添加方的重连地址。文件权限 0600。不要复制节点目录到另一台机器。节点 ID 是证书 DER 的 SHA-256 十六进制摘要。
 - 邀请使用 harbors://pair/ 加节点 ID、地址、端口、一次性随机凭据，以斜线分隔。添加方在握手时比对证书指纹后才发送邀请凭据。分享方要求客户端证书，首次核验凭据后记住该证书指纹。后续双方均按已保存的指纹识别对端。按节点 ID 保留一条连接，由添加方每 3 秒尝试重连。5 秒心跳，下一周期仍未回复则断开。不会重放请求。超时或中断后先核实任务状态再决定是否重试。
 - 可选 DNS-SD 服务 _harbors._tcp.local 使用 IPv4 mDNS，广播节点指纹和端口。候选地址取响应来源，45 秒无更新即过期。原地址失败后仅尝试同一节点的候选，完成证书比对和握手后才更新地址。发现本身不建立授权。无组播且地址失效时可重新分享邀请。
@@ -50,8 +50,8 @@
 | 方法 | 输入与结果 |
 | --- | --- |
 | node.status | 返回 NodeStatus，含 pairingVersion、设备身份、地址和附近候选。online 表示传输在线，supportsControl 表示对端支持新版协议，workbench 表示对方授权本机，allowWorkbench 表示本机授权对方。仅汇总在线、支持新版协议且已授权本机的资源 |
-| node.manage | action 为 enable、disable、discover（enabled）、invite（host）、pair（link，可带 nearby 节点 ID）、authorize 或 deauthorize（nodeId）、rename（本机 name）、alias（nodeId 和 alias）、pause（nodeId 和 paused）、revoke（nodeId）。invite 返回链接，其他操作返回状态。旧 grant、shareWorkspaces、workbench 管理动作不再接受 |
+| node.manage | action 为 enable、disable、discover（enabled）、invite（host）、pair（link，可带 nearby 节点 ID）、authorize 或 deauthorize（nodeId）、rename（本机 name）、defaultHost（nodeId，空串表示当前电脑）、pause（nodeId 和 paused）、revoke（nodeId）。invite 返回链接，其他操作返回状态。旧 grant、shareWorkspaces、workbench 管理动作不再接受 |
 | node.call | nodeId 指定唯一归属节点，input 仅允许 list、progress、send、task、workbench。资源 ID 在该节点内解释。禁止嵌套路由。详见 contracts/wire/internal/nodes.ts |
-| node.changed | 本机管理端事件，提示刷新状态和资源，不含原始事件或凭据 |
+| node.changed | 本机和获准多机操作的手机接收变更通知。host 指明来源，topic 为 tasks、settings 或 catalog。无 topic 时重读连接状态和资源。事件不含原始内容或凭据 |
 
 隔离验收见 tests/e2e/nodes.test.ts 和 tests/e2e/lan-access.test.ts。组播测试使用回环接口及独立组地址。真实跨机网络需另行确认路由、防火墙和组播策略。

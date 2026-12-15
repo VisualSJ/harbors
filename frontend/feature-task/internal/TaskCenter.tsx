@@ -120,7 +120,7 @@ export function TaskCenter({
       boardRoot.current?.querySelector<HTMLButtonElement>(`[data-task-id="${origin.current}"]`)?.focus()
       origin.current = null
     }
-  }, [active, selected, task?.id])
+  }, [active, selectedHost, selected, task?.id])
 
   function view(id?: number, host = selectedHost) {
     selectHost(id === undefined ? '' : host)
@@ -191,11 +191,12 @@ export function TaskCenter({
     setFilter('')
   }
 
-  const botOptions = bots.map((b) => ({
+  const matchesHost = (id: string) => hostFilter === 'all' || (resourceHost(id) || 'local') === hostFilter
+  const botOptions = bots.filter(b=>matchesHost(b.botId)).map((b) => ({
     value: b.botId,
     label: b.name + (hosts.length ? ' · ' + hostName(resourceHost(b.botId)) : '')
   }))
-  const projectOptions = projects.map((w) => ({
+  const projectOptions = projects.filter(w=>matchesHost(w.workspaceId)).map((w) => ({
     value: w.workspaceId,
     label: w.name + (hosts.length ? ' · ' + hostName(resourceHost(w.workspaceId)) : '')
   }))
@@ -365,7 +366,6 @@ export function TaskCenter({
             onCommand={(action, extra) => void send(action, extra)}
           />
         ) : recurring ? (
-          !creationHint && (
             <RecurringOverview
               rows={filteredRows}
               hosts={hosts}
@@ -378,7 +378,6 @@ export function TaskCenter({
               refresh={refresh}
               view={view}
             />
-          )
         ) : (
           <>
             <div className="task-tools">
@@ -416,8 +415,7 @@ export function TaskCenter({
                 <Button
                   variant="primary"
                   aria-label={l('新建任务', 'New task')}
-                  disabled={!!creationHint}
-                  title={creationHint || l('新建任务', 'New task')}
+                  title={l('新建任务', 'New task')}
                   onClick={() => {
                     setError('')
                     setDraftHost(owner)
@@ -438,13 +436,19 @@ export function TaskCenter({
                   ariaLabel={l('项目', 'Project')}
                   value={project || '-'}
                   options={[{ value: '-', label: l('所有项目', 'All projects') }, ...projectOptions]}
-                  onValueChange={(v) => setProject(v === '-' ? '' : v)}
+                  onValueChange={(v) => {
+                    setProject(v === '-' ? '' : v)
+                    if (v !== '-' && resourceHost(v) !== resourceHost(bot)) setBot('')
+                  }}
                 />
                 <Select
                   ariaLabel={l('负责人', 'Owner')}
                   value={bot || '-'}
                   options={[{ value: '-', label: l('所有负责人', 'All owners') }, ...botOptions]}
-                  onValueChange={(v) => setBot(v === '-' ? '' : v)}
+                  onValueChange={(v) => {
+                    setBot(v === '-' ? '' : v)
+                    if (v !== '-' && resourceHost(v) !== resourceHost(project)) setProject('')
+                  }}
                 />
                 <Select
                   ariaLabel={l('按状态查看', 'View by status')}

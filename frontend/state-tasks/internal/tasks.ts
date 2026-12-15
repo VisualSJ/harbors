@@ -102,22 +102,23 @@ export function useTaskList(
     setResults((old) => Object.fromEntries(Object.entries(old).filter(([id]) => ids.includes(id))))
     if (!active) return
     const pending = new Set<string>()
-    const update = () =>
-      ids.forEach((id) => {
+    const update = (targets: string[]) =>
+      targets.forEach((id) => {
         if (pending.has(id)) return
         pending.add(id)
         void refresh(id).finally(() => pending.delete(id))
       })
-    update()
-    const timer = setInterval(update, 4000)
-    let queued: ReturnType<typeof setTimeout> | undefined
-    const unsubscribe = client.onServerEvent(event => {
-      if (event.kind !== 'node' || queued) return
-      queued = setTimeout(() => { queued = undefined; update() }, 300)
+    update(ids)
+    const timer = setInterval(() => update(['']), 4000)
+    const fallback = setInterval(() => update(full), 30000)
+    const unsubscribe = client.onServerEvent((event) => {
+      if (event.kind !== 'node') return
+      const { host, topic } = event.payload
+      if (!topic || topic === 'tasks') update(host ? [host] : full)
     })
     return () => {
       unsubscribe()
-      clearTimeout(queued)
+      clearInterval(fallback)
       clearInterval(timer)
       for (const id of ids) seq.current.set(id, (seq.current.get(id) ?? 0) + 1)
     }

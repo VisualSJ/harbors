@@ -75,11 +75,16 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(a.list(B)).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()
     await expect(remote('session.list')).rejects.toThrow()
+    await expect(remote('device.rename', { name: 'Denied' })).rejects.toThrow()
     await expect(a.manage('grant', { nodeId: B, grant: 'write' })).rejects.toThrow()
     await expect(a.manage('shareWorkspaces', { nodeId: B, enabled: true })).rejects.toThrow()
     await expect(a.manage('workbench', { nodeId: B, enabled: true })).rejects.toThrow()
     await a.manage('authorize', { nodeId: B })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
+    await remote('device.rename', { name: 'Mini' })
+    expect((await a.status()).name).toBe('Mini')
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('Mini'))
+    expect((await b.manage('defaultHost', { nodeId: A })).defaultHost).toBe(A)
     expect((await b.list(A)).tasks).toMatchObject([{ id: 1, title: 'A' }])
     await b.send(A, create('from B'))
     await expect(a.send(B, create('denied'))).rejects.toThrow()
@@ -153,7 +158,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     })
     expect(progress).toMatchObject({ prompt: 'hello', reply: 'missing goal' })
     await vi.waitFor(
-      () => expect(events).toContainEqual(expect.objectContaining({ payload: { type: 'node.changed' } })),
+      () => expect(events).toContainEqual(expect.objectContaining({ payload: expect.objectContaining({ type: 'node.changed' }) })),
       { timeout: 3000 }
     )
     await vi.waitFor(() =>
@@ -247,7 +252,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true), { timeout: 8000 })
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
     expect((await a.list(B)).tasks).toHaveLength(2)
-    expect((await a.status()).name).toBe('New Studio')
+    expect((await a.status()).name).toBe('Mini')
     await expect(remote('session.get', { sessionId: blank.mainSessionId })).resolves.toMatchObject({
       result: { status: 'dormant', capabilities: expect.arrayContaining(['send']) }
     })

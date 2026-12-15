@@ -6,7 +6,7 @@ import type { BotRecord, TaskCommand, WorkspaceInfo } from '@harbor/contracts'
 import { Button, ClockIcon, Modal, PlusIcon, Select, useI18n } from '../../design-system/index.js'
 import { tasks } from '../../state-tasks/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
-import { formatLocalDatetime, formatTaskDate, recurringRuleId } from './task-view.js'
+import { formatLocalDatetime, formatTaskDate, newestTaskFirst, recurringRuleId } from './task-view.js'
 
 interface Props {
   rows: HostedTask[]
@@ -43,8 +43,8 @@ export function RecurringOverview({
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('all')
   const [limit, setLimit] = useState(30)
-  const rules = rows.filter((t) => t.schedule?.minutes)
-  const runs = rows.filter((t) => !t.schedule?.minutes).sort((a, b) => b.id - a.id)
+  const rules = rows.filter((t) => t.schedule?.minutes).sort(newestTaskFirst)
+  const runs = rows.filter((t) => !t.schedule?.minutes).sort(newestTaskFirst)
   const attention = runs.filter((t) => !t.archived && t.status === 'needs_me')
   const visible =
     filter === 'all' ? runs : filter === 'attention' ? attention : runs.filter((t) => key(t) === filter)

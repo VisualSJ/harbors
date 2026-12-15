@@ -8,7 +8,7 @@ import { expect, it, vi } from 'vitest'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import {
   FRAME_KIND, FrameDecoder, PROTOCOL_VERSION, RPC_METHOD, createTrace, decodeJsonPayload, encodeJsonFrame,
-  type LanAccess, type LanStatus, type Result, type RpcResponse, type ServerEvent, type WorkspaceInfo
+  type NodeStatus, type LanAccess, type LanStatus, type Result, type RpcResponse, type ServerEvent, type WorkspaceInfo
 } from '../../contracts/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
 
@@ -72,7 +72,7 @@ function browser(url: string, ca: Buffer) {
     })
     expect(hello.result).toMatchObject({ authenticated: true, chatAttachments: true, clientKind: 'remote', deviceId: expect.any(String) })
     for (const field of ['canManageLan', 'socketPath', 'wsUrl']) expect(hello.result).not.toHaveProperty(field)
-    return { socket, call, events }
+    return { socket, call, events, hello: hello.result }
   }
   return { access, connect }
 }
@@ -87,7 +87,7 @@ it('restricts LAN management and device events to the host while sharing workspa
   vi.stubEnv('HARBOR_LAN_KEY', undefined)
   async function boot() {
     daemon = await startHarborDaemon({
-      harborHome, wsHost: host, wsPort: 0, lanLoopbackOnly: true, frontendDistDir
+      harborHome, wsHost: host, wsPort: 0, nodeLoopbackOnly: true, lanLoopbackOnly: true, frontendDistDir
     })
     local = unwrap(await connectRpcClient({
       harborHome, socketPath: daemon.metadata.socketPath, token: daemon.token, autoStart: false
@@ -131,7 +131,7 @@ it('restricts LAN management and device events to the host while sharing workspa
     for (const method of [
       RPC_METHOD.NODE_STATUS, RPC_METHOD.NODE_MANAGE, RPC_METHOD.NODE_CALL,
       RPC_METHOD.LAN_STATUS, RPC_METHOD.LAN_ENABLE, RPC_METHOD.LAN_DISABLE, RPC_METHOD.LAN_DECIDE,
-      RPC_METHOD.LAN_REVOKE, RPC_METHOD.WORKSPACE_DIRECTORIES, RPC_METHOD.DIAGNOSTICS_READ, RPC_METHOD.DAEMON_STATUS, RPC_METHOD.DAEMON_SHUTDOWN, RPC_METHOD.AGENT_HOOK
+      RPC_METHOD.LAN_REVOKE, RPC_METHOD.LAN_MULTI_HOST, RPC_METHOD.WORKSPACE_DIRECTORIES, RPC_METHOD.DIAGNOSTICS_READ, RPC_METHOD.DAEMON_STATUS, RPC_METHOD.DAEMON_SHUTDOWN, RPC_METHOD.AGENT_HOOK
     ]) {
       const response = await remote.call(method, { host, deviceId, requestId, allow: true })
       expect(response.error?.code, method).toBe('UNAUTHORIZED')
@@ -167,11 +167,55 @@ it('restricts LAN management and device events to the host while sharing workspa
     expect((await second.access('status', device.cookie)).status.state).toBe('authorized')
     const resumed = await second.connect(device.cookie)
     expect((await resumed.call(RPC_METHOD.WORKSPACE_LIST)).result).toEqual([workspace])
-    const closed = once(resumed.socket, 'close')
+    expect((await resumed.call('node.status')).error?.code).toBe('UNAUTHORIZED')
+    const changed = once(resumed.socket, 'close')
+    unwrap(await restarted.call(RPC_METHOD.LAN_MULTI_HOST, { deviceId, enabled: true }))
+    expect((await changed)[0]).toBe(1012)
+    const phone = await second.connect(device.cookie)
+    expect(phone.hello).toMatchObject({ multiHost: true })
+    expect((await phone.call('node.manage', {action:'enable'})).error?.code).toBe('UNAUTHORIZED')
+    expect((await phone.call('lan.multiHost', {deviceId, enabled:false})).error?.code).toBe('UNAUTHORIZED')
+    const home = join(harborHome, 'peer')
+    const peer = await startHarborDaemon({harborHome: home, wsHost: host, wsPort: 0, nodeLoopbackOnly: true})
+    try {
+      const pc = unwrap(await connectRpcClient({harborHome: home, autoStart:false}))
+      try {
+        const here = unwrap(await restarted.call<NodeStatus>('node.manage', {action:'enable'}))
+        const {nodeId} = unwrap(await pc.call<NodeStatus>('node.manage', {action:'enable'}))
+        const link = unwrap(await pc.call<string>('node.manage', {action:'invite', host}))
+        unwrap(await restarted.call('node.manage', {action:'pair', link}))
+        const call = (method:string, params={}) =>
+          phone.call('node.call', {nodeId, input:{op:'workbench', method, params}})
+        expect((await call('task.list')).error).toBeDefined()
+        unwrap(await pc.call('node.manage', {action:'authorize', nodeId:here.nodeId}))
+        await vi.waitFor(async () => expect((await phone.call('node.status')).result).toMatchObject({
+          hosts:[], nearby:[], peers:[{nodeId,workbench:true}]
+        }))
+        expect((await call('task.list')).result).toMatchObject({result:[]})
+        expect((await call('device.rename', {name:'Denied'})).error).toBeDefined()
+        expect((await call('task.change',{action:'create', fields:{title:'Phone task'}})).result)
+          .toMatchObject({result:{id:1}})
+        expect(unwrap(await pc.call('task.list'))).toMatchObject([{title:'Phone task'}])
+        expect((await phone.call('task.list')).result).toEqual([])
+      } finally {
+        await pc.close()
+      }
+    } finally {
+      await peer.shutdown()
+    }
+    const closed = once(phone.socket, 'close')
     await restarted.close()
     await daemon!.shutdown()
-    expect((await closed)[0]).toBe(4004)
-    await expect(second.access('status').then(response => response.status)).rejects.toThrow('ECONNREFUSED')
+    expect((await closed)[0]).toBe(1012)
+    const restored = await boot()
+    const current = unwrap(await restored.call<LanStatus>(RPC_METHOD.LAN_STATUS))
+    expect(current).toMatchObject({enabled:true, devices:[{deviceId, multiHost:true}]})
+    const reconnected = await browser(current.url!, ca).connect(device.cookie)
+    const restricted = once(reconnected.socket, 'close')
+    unwrap(await restored.call(RPC_METHOD.LAN_MULTI_HOST, { deviceId, enabled:false }))
+    expect((await restricted)[0]).toBe(1012)
+    const limited = await browser(current.url!, ca).connect(device.cookie)
+    expect((await limited.call('node.status')).error?.code).toBe('UNAUTHORIZED')
   } finally {
     await local?.close()
     await daemon?.shutdown()

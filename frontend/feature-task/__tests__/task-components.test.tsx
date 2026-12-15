@@ -105,13 +105,13 @@ describe('TaskBoard 4-lane layout and attention/phase badges', () => {
 })
 
 describe('TaskDetail pinned top Needs Me action banners', () => {
-  function renderDetail(task: TaskRecord) {
+  function renderDetail(task: TaskRecord, bots = BOTS) {
     return renderToStaticMarkup(
       <TaskDetail
         task={task}
         rows={[task]}
         progress={new Map()}
-        bots={BOTS}
+        bots={bots}
         projects={PROJECTS}
         sessions={[]}
         active={true}
@@ -127,6 +127,19 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
       />
     )
   }
+
+  it('keeps non-Codex review and queue notices inside the task body', () => {
+    const review = renderDetail(makeTask(8, {status:'needs_me', attention:'review', delivery:{summary:'Ready'}}),
+      [{ ...BOTS[0]!, agentKind: 'antigravity' }])
+    expect(review).toMatch(/task-writing.*task-needs-banner.*task-environment-note.*antigravity/s)
+    expect(review).toMatch(/交付已提交|Delivery submitted/)
+    const queued = renderDetail(makeTask(9, {
+      status:'in_progress', phase:'queued', continuation:{reason:'reject', session:'s'}, waitReason:'blocked',
+      history:[{time:1, action:'reject', note:'Revise proposal', author:'user'}]
+    }))
+    expect(queued).toMatch(/task-writing.*blocked.*Revise proposal/s)
+    expect(queued).not.toMatch(/交给 Bot|>Start</)
+  })
 
   it('distinguishes queued revision, sending and unverified outcomes', () => {
     expect(renderDetail(makeTask(3,{status:'in_progress',phase:'queued',continuation:{reason:'reject',session:'s'},

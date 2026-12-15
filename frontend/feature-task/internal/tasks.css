@@ -859,6 +859,13 @@
   border-color: var(--danger-border);
   background: var(--danger-bg);
 }
+.task-environment-note {
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.task-needs-banner[data-attention='decision'] .task-environment-note {
+  padding: 0 14px 12px;
+}
 .task-needs-banner__card,
 .task-needs-banner__review {
   display: grid;

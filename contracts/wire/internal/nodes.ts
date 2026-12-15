@@ -9,7 +9,9 @@ export const NodeOperation = z.discriminatedUnion('op', [
     .object({
       op: z.literal('workbench'),
       channel: id.optional(),
+      viaPhone: z.literal(true).optional(),
       method: z.enum([
+        'device.rename',
         'workspace.directories',
         'workspace.list',
         'workspace.register',
@@ -138,6 +140,7 @@ export interface NodeAddress {
   port: number
 }
 export interface NodeStatus {
+  defaultHost?: string
   name?: string
   pairingVersion: 2
   enabled: boolean

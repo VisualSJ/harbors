@@ -304,7 +304,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         !source &&
         !worker.createdByBotId &&
         conn.transport === 'ws' &&
-        conn.clientKind === 'frontend'
+        (conn.clientKind === 'frontend' || conn.multiHost === true)
       const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
       const decision =
         chat && content.trim() && worker.botId
@@ -335,7 +335,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
             ? workers?.context(sessionId, tasks?.notificationState(sessionId).binding ?? '')
             : undefined
         const userMessage = !stopping && !source && !parent && conn.transport === 'ws' &&
-          conn.clientKind === 'frontend' && !!content.trim() || undefined
+          (conn.clientKind === 'frontend' || conn.multiHost === true) && !!content.trim() || undefined
         const readOnly = stopping ? undefined : tasks?.readOnly(sessionId)
         res = await track(dispatch, () =>
           agentSupervisor.sendTurn(

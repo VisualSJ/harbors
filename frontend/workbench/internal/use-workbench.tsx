@@ -223,6 +223,8 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     settings: owners.flatMap(owner => owner.plugin.settings ?? []),
     focusedSessionId: context.hidden ? undefined : views.get(layout.focused ?? '')?.resource?.sessionId,
     openSession: host.openSession,
+    toggleSessionTab: host.toggleSessionTab,
+    isDismissed: host.isDismissed,
     supports: (kind: Resource['kind']) => owners.some(o => o.plugin.panels.some(p => p.kind === kind))
   }
 }

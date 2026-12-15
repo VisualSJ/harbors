@@ -500,14 +500,14 @@ export async function startHarborDaemon(
   })
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
     nodeResources({tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
-    () => eventBus.publish({ kind:'node', payload:{type:'node.changed'} }),
-    (nodeId,send) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments))
+    (host, topic) => eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } }),
+    (nodeId,send,viaPhone) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments,viaPhone))
   let update: ReturnType<typeof setTimeout> | undefined
   function notifyNodes() {
     if (update) return
     update = setTimeout(() => {
       update = undefined
-      nodes.publish()
+      nodes.publish('catalog')
     }, 250)
   }
   const unsubscribeEvents = eventBus.subscribe(event => {
@@ -522,8 +522,8 @@ export async function startHarborDaemon(
         tasks.workerTurn(event.payload.sessionId, event.payload.seq)
     }
     if (!nodes.connected()) return
-    if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session' ||
-        event.kind === 'settings' || (event.kind === 'agent' &&
+    if (event.kind === 'settings') nodes.publish('settings')
+    if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session' || (event.kind === 'agent' &&
           /^(session\.|turn\.|approval\.|agent\.|config\.)/.test(event.payload.event.type))) notifyNodes()
   })
   let taskVersions = ''
@@ -536,7 +536,7 @@ export async function startHarborDaemon(
   const taskTimer = setInterval(() => {
     if (nodes.connected()) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
-      if (versions !== taskVersions) { taskVersions = versions; notifyNodes() }
+      if (versions !== taskVersions) { taskVersions = versions; nodes.publish('tasks') }
     }
     try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
     try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
@@ -715,6 +715,7 @@ export async function startHarborDaemon(
     }
 
     await nodes.restore().catch(() => console.error('Node listener unavailable'))
+    await lan.restore()
     await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)
   } catch (cause) {
     await shutdown().catch(() => {})

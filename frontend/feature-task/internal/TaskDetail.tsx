@@ -22,7 +22,7 @@ import {
 import { TaskStatusBadge } from './TaskBoard.js'
 import { TaskDecisionPanel } from './TaskDecisionPanel.js'
 import type { TaskDraft } from './TaskFormModal.js'
-import { canEditTask, formatTaskDate, recurringRuleId, statusLabel } from './task-view.js'
+import { canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel } from './task-view.js'
 
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
@@ -182,23 +182,18 @@ export function TaskDetail({
         <h2>{task.title}</h2>
         {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('自己处理', 'Take task'))}
         {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('标记完成', 'Mark done'), true)}
-        {canEdit &&
-          !isFailed && !recurringRuleId(task) &&
-          !!task.bot &&
+        {task.status === 'in_progress' && chatSession && (
+          <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
+            {l('查看会话', 'Open conversation')}
+          </Button>
+        )}
+        {canEdit && task.status === 'cancelled' && !!task.bot && !recurringRuleId(task) &&
+          actionButton(children.length ? 'workflow' : 'start', l('重新启动', 'Restart'))}
+        {canAssignTask(task) &&
           (children.length
             ? actionButton('workflow', l('启动任务组', 'Start workflow'), true)
             : actionButton('start', l('交给 Bot', 'Start'), true))}
       </div>
-      {task.waitReason && <p role="status">{task.waitReason}</p>}
-      {task.continuation?.reason === 'reject' && <p>{l('修改要求', 'Requested changes')} · {task.history.findLast(h => h.action === 'reject')?.note}</p>}
-      {task.phase === 'queued' && dependencies.length > 0 && <section>
-        <strong>{l('等待前置任务', 'Waiting for dependencies')}</strong>
-        {dependencies.map(d => <Button key={d.id} variant="ghost" size="sm" onClick={() => onViewTask(d.id)}>
-          #{d.id} {d.title} · {d.archived ? l('已归档', 'Archived') : statusLabel(d, locale)}
-        </Button>)}
-      </section>}
-      {(isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' &&
-        <p>{ownerKind} · {l('Harbors 已暂停任务推进，当前执行环境无法强制文件只读。', 'Task actions paused. File writes cannot be blocked by this adapter.')}</p>}
       <dl className="task-fields">
         <dt>{l('状态', 'Status')}</dt>
         <dd>
@@ -435,9 +430,23 @@ export function TaskDetail({
                 )}
               </div>
             )}
+            {(isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' && (
+              <small className="task-environment-note">
+                {l('等待你处理期间，Harbors 不会自动推进任务。', 'Harbors waits for your response before advancing the task.')}
+                {ownerKind}{l(' 无法强制文件只读。', ' cannot enforce read-only file access.')}
+              </small>
+            )}
           </section>
         )}
 
+        {task.waitReason && <p role="status">{task.waitReason}</p>}
+        {task.continuation?.reason === 'reject' && <p>{l('修改要求', 'Requested changes')} · {task.history.findLast(h => h.action === 'reject')?.note}</p>}
+        {task.phase === 'queued' && dependencies.length > 0 && <section>
+          <strong>{l('等待前置任务', 'Waiting for dependencies')}</strong>
+          {dependencies.map(d => <Button key={d.id} variant="ghost" size="sm" onClick={() => onViewTask(d.id)}>
+            #{d.id} {d.title} · {d.archived ? l('已归档', 'Archived') : statusLabel(d, locale)}
+          </Button>)}
+        </section>}
         {error && !isDecision && !isReview && !showDecisionPanel && <div role="alert">{error}</div>}
         {task.steps && (
           <section>

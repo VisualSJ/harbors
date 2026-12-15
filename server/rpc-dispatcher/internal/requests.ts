@@ -7,6 +7,7 @@ import type { RuntimeDiagnostics } from '@harbor/core'
 export interface Peer {
   readonly id?: string
   readonly deviceId?: string
+  readonly multiHost?: boolean
   readonly clientKind?: string
 }
 
@@ -34,7 +35,9 @@ export function guardRequests<C extends Peer>(
     const policy = RPC_POLICIES[method as RpcMethod]
     const source = endpoint(conn)
     const local = source !== 'device' && (conn.clientKind !== 'hook' || method === RPC_METHOD.AGENT_HOOK)
-    const rejection = policy.permission === 'local' && !local
+    const phoneWorkbench = !!conn.deviceId && conn.multiHost === true &&
+      (method === 'node.status' || method === 'node.call' || method === 'memory.manage' || method === 'workspace.directories')
+    const rejection = policy.permission === 'local' && !local && !phoneWorkbench
       ? createHarborError('UNAUTHORIZED', 'Local access required')
       : !validateRpcParams(method as RpcMethod, params)
         ? createHarborError('INVALID_ARGUMENT', 'Invalid RPC parameters')

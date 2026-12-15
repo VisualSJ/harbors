@@ -140,7 +140,7 @@ export type SessionLifecycleEvent =
 
 export type ServerEvent = { readonly trace?: TraceContext } & (
   | { readonly kind: 'settings'; readonly payload: { readonly type: 'settings.changed' } }
-  | { readonly kind: 'node'; readonly payload: { readonly type: 'node.changed' } }
+  | { readonly kind: 'node'; readonly payload: { readonly type: 'node.changed'; readonly host?: string; readonly topic?: 'tasks' | 'settings' | 'catalog' } }
   | { readonly kind: 'lan'; readonly payload: { readonly type: 'lan.changed' } }
   | { readonly kind: 'terminal'; readonly payload: TerminalControlState & { readonly type: 'terminal.control' } }
   | { readonly kind: 'agent'; readonly payload: AgentEventEnvelope }

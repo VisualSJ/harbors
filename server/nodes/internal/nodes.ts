@@ -27,6 +27,8 @@ interface Peer {
   target?: NodeAddress
 }
 interface Browser {
+  readonly deviceId?: string
+  readonly multiHost?: boolean
   id: string
   sendEvent(event: ServerEvent): boolean
   sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
@@ -36,6 +38,7 @@ interface Channel {
   close(): void
 }
 interface State {
+  defaultHost?: string
   name?: string
   enabled: boolean
   discovery: boolean
@@ -50,8 +53,8 @@ export function createNodes(
   dataDir: string,
   loopback: boolean,
   execute: (input: NodeOperation) => Promise<unknown>,
-  changed: () => void,
-  openWorkbench: (nodeId: string, send: (data: unknown) => void) => Channel
+  changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void,
+  openWorkbench: (nodeId: string, send: (data: unknown) => void, viaPhone: boolean) => Channel
 ) {
   const dir = join(dataDir, 'nodes')
   const path = join(dir, 'state.json')
@@ -95,6 +98,7 @@ export function createNodes(
   function status(): NodeStatus {
     return {
       pairingVersion: 2,
+      defaultHost: state.defaultHost,
       name: deviceName(),
       enabled: !!server,
       nodeId: keys?.nodeId ?? '',
@@ -120,13 +124,13 @@ export function createNodes(
     let owner: Peer | undefined
     const channels = new Map<string, Channel>()
     const link = connection(socket, pin, {
-      changed() {
+      changed(topic) {
         if (owner && links.get(owner.nodeId) === link && !link.workbench) browsers.delete(owner.nodeId)
         if (owner && links.get(owner.nodeId) === link && link.name && link.name !== owner.name) {
           owner.name = link.name
           return save()
         }
-        changed()
+        changed(owner?.nodeId, topic)
       },
       release(id) {
         for (const [key, channel] of channels)
@@ -204,20 +208,29 @@ export function createNodes(
         if (!owner || links.get(owner.nodeId) !== link || !link.supportsControl || !owner.allowWorkbench)
           throw Error('未授权工作台控制')
         if (input.op === 'workbench') {
+          if (input.method === 'device.rename') {
+            if (input.viaPhone) throw Error('仅限已授权的电脑')
+            await manage({ action: 'rename', name: input.params?.name })
+            return { result: true }
+          }
           const { channel: id } = input
           if (!id) throw Error()
           let channel = channels.get(id)
           if (!channel) {
             if (channels.size >= 64) throw Error()
-            channel = openWorkbench(owner.nodeId, (data) => {
-              if (
-                owner &&
-                permissions(owner).workbench &&
-                links.get(owner.nodeId) === link &&
-                channels.get(id) === channel
-              )
-                link.send({ type: 'stream', channel: id, data })
-            })
+            channel = openWorkbench(
+              owner.nodeId,
+              (data) => {
+                if (
+                  owner &&
+                  permissions(owner).workbench &&
+                  links.get(owner.nodeId) === link &&
+                  channels.get(id) === channel
+                )
+                  link.send({ type: 'stream', channel: id, data })
+              },
+              input.viaPhone === true
+            )
             channels.set(id, channel)
           }
           const result = await channel.call(input)
@@ -343,6 +356,13 @@ export function createNodes(
     for (const socket of sockets) socket.destroy()
   }
   async function manage(p: Record<string, unknown>) {
+    if (p.action === 'defaultHost') {
+      if (typeof p.nodeId !== 'string' || (p.nodeId && !links.get(p.nodeId)?.workbench))
+        throw Error('主机未连接')
+      state.defaultHost = p.nodeId
+      save()
+      return status()
+    }
     if (p.action === 'rename') {
       if (
         typeof p.name !== 'string' ||
@@ -398,9 +418,7 @@ export function createNodes(
       const record = peer(p.nodeId)
       if (!record) throw Error('未知节点')
       const active = links.get(record.nodeId)
-      if (p.action === 'alias' && typeof p.alias === 'string' && p.alias.trim().length <= 48) {
-        record.alias = p.alias.trim()
-      } else if (p.action === 'pause' && typeof p.paused === 'boolean') {
+      if (p.action === 'pause' && typeof p.paused === 'boolean') {
         record.paused = p.paused
         if (record.paused) {
           links.delete(record.nodeId)
@@ -424,6 +442,7 @@ export function createNodes(
         active?.send({ type: 'changed', ...permissions(record) })
       } else if (p.action === 'revoke') {
         browsers.delete(record.nodeId)
+        if (state.defaultHost === record.nodeId) state.defaultHost = ''
         state.peers = state.peers.filter((item) => item !== record)
         links.delete(record.nodeId)
         active?.close()
@@ -468,9 +487,9 @@ export function createNodes(
     },
     close,
     connected: () => links.size > 0,
-    publish() {
+    publish(topic: 'tasks' | 'settings' | 'catalog') {
       for (const p of state.peers) {
-        if (p.allowWorkbench) links.get(p.nodeId)?.send({ type: 'changed', ...permissions(p) })
+        if (p.allowWorkbench) links.get(p.nodeId)?.send({ type: 'changed', topic, ...permissions(p) })
       }
     },
     disconnect(id: string) {
@@ -479,7 +498,27 @@ export function createNodes(
     },
     async request(method: string, p: Record<string, unknown>, conn: Browser) {
       if (unavailable) throw Error('节点配置不可用，请检查 data/nodes/state.json')
-      if (method === 'node.status') return status()
+      if (conn.deviceId && (!conn.multiHost || method === 'node.manage')) throw Error('仅限本机')
+      if (method === 'node.status') {
+        const current = status()
+        if (!conn.deviceId) return current
+        return {
+          ...current,
+          hosts: [],
+          nearby: [],
+          port: 0,
+          discovery: false,
+          peers: current.peers
+            .filter((p) => p.workbench)
+            .map(({ nodeId, name, online, supportsControl, workbench }) => ({
+              nodeId,
+              name,
+              online,
+              supportsControl,
+              workbench
+            }))
+        }
+      }
       if (method === 'node.manage') {
         if (managing) throw Error('正在管理节点')
         managing = true
@@ -491,6 +530,11 @@ export function createNodes(
       }
       if (method !== 'node.call' || !server || typeof p.nodeId !== 'string') throw Error('节点不可用')
       const input = NodeOperation.parse(p.input)
+      if (
+        conn.deviceId &&
+        (input.op !== 'workbench' || input.method === 'device.rename' || p.nodeId === keys?.nodeId)
+      )
+        throw Error('仅允许访问远程工作台')
       if (p.nodeId === keys?.nodeId) return execute(input)
       const active = links.get(p.nodeId)
       if (!active) throw Error('节点离线')
@@ -499,7 +543,11 @@ export function createNodes(
         let clients = browsers.get(p.nodeId)
         if (!clients) browsers.set(p.nodeId, (clients = new Map()))
         clients.set(conn.id, conn)
-        const result = await active.call({ ...input, channel: conn.id })
+        const result = await active.call({
+          ...input,
+          channel: conn.id,
+          viaPhone: conn.deviceId ? true : undefined
+        })
         if (links.get(p.nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
         return result
       }

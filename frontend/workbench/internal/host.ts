@@ -3,7 +3,7 @@ import type { DiagnosticBuffer, DiagnosticInput, TraceContext } from '@harbor/co
 import type { ComponentType, ReactNode } from 'react'
 import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
 import { activate, emptyLayout, panelIds, place, remove, singlePane, visibleIds, type Layout } from './layout.js'
-import { loadLayout, saveLayout, type PanelRef } from './persistence.js'
+import { loadHiddenSessions, saveHiddenSessions, loadLayout, saveLayout, type PanelRef } from './persistence.js'
 import { checkDeclarations, follow, MessageRouter, span, WorkbenchRequestError,
   type Binding, type MessageDeclarations, type WorkbenchMessages } from './messages.js'
 
@@ -161,7 +161,7 @@ export class WorkbenchHost {
   private readonly registering = new Set<string>()
   private resources: readonly Resource[] = []
   // A dismissed tab stays in the session catalog, including tabs that were never mounted.
-  private readonly dismissed = new Set<string>()
+  private dismissed = new Set<string>()
   private readonly lastSession = new Map<string, string>()
   private selectedScope: string | undefined
   private storageKey: string | null = null
@@ -243,7 +243,7 @@ export class WorkbenchHost {
       if (resource?.tabScope) {
         this.selectedScope = resource.tabScope
         if (resource.sessionId) {
-          this.dismissed.delete(resource.sessionId)
+          this.setHidden(resource.sessionId, false)
           this.lastSession.set(resource.tabScope, resource.sessionId)
         }
       }
@@ -359,8 +359,28 @@ export class WorkbenchHost {
   close = (id: string) => this.release(item => item.id === id)
   isDismissed = (sessionId: string) => this.dismissed.has(sessionId)
 
+  private setHidden(sessionId: string, hidden: boolean) {
+    if (this.isDismissed(sessionId) === hidden) return
+    if (hidden) this.dismissed.add(sessionId)
+    else this.dismissed.delete(sessionId)
+    saveHiddenSessions(this.dismissed)
+  }
+
+  toggleSessionTab = (sessionId: string) => {
+    if (!this.resources.some(r => r.sessionId === sessionId && r.closable && !r.home)) return
+    if (this.isDismissed(sessionId)) {
+      this.setHidden(sessionId, false)
+      if (!this.snapshot.layout.focused) this.openSession(sessionId)
+      this.publish({ ...this.snapshot })
+      return
+    }
+    const item = this.snapshot.instances.find(i => i.sessionId === sessionId)
+    if (item) this.closeTab(item.id)
+    else this.dismissLazyTab(sessionId)
+  }
+
   dismissLazyTab = (sessionId: string) => {
-    this.dismissed.add(sessionId)
+    this.setHidden(sessionId, true)
     this.publish({ ...this.snapshot })
   }
 
@@ -371,7 +391,7 @@ export class WorkbenchHost {
     const resource = this.resources.find(r => matches(item, r))
     if (resource?.home || resource?.closable === false) return
     const active = this.snapshot.layout.focused === id
-    if (resource?.sessionId) this.dismissed.add(resource.sessionId)
+    if (resource?.sessionId) this.setHidden(resource.sessionId, true)
     this.close(id)
     if (active && !this.snapshot.layout.focused && resource?.tabScope) {
       const home = this.resources.find(r => r.tabScope === resource.tabScope && r.home)
@@ -544,7 +564,7 @@ export class WorkbenchHost {
     }
     this.reset()
     this.lastSession.clear()
-    this.dismissed.clear()
+    this.dismissed = loadHiddenSessions()
     this.selectedScope = undefined
     this.storageKey = key
     this.online = true
@@ -553,7 +573,7 @@ export class WorkbenchHost {
     const restored = loadLayout(key,
       ref => {
         const entry = definitions.get(ref.panelId)
-        return !!entry && valid(ref, entry.def)
+        return !!entry && (!ref.sessionId || !this.isDismissed(ref.sessionId)) && valid(ref, entry.def)
       },
       ref => definitions.get(ref.panelId)?.def.kind === 'pty'
     )

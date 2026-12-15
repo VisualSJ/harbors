@@ -14,6 +14,7 @@ export interface LanRequest {
 }
 
 export interface LanDevice {
+  readonly multiHost?: boolean
   readonly deviceId: string
   readonly name: string
   readonly ip: string
@@ -22,6 +23,7 @@ export interface LanDevice {
 }
 
 export interface LanStatus {
+  readonly restoreError?: string
   readonly enabled: boolean
   readonly hosts: readonly string[]
   readonly url?: string

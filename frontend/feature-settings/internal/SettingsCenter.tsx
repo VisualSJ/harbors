@@ -141,7 +141,7 @@ function SettingsCenter({ initial, sections, conn, remote, bot, workspace, onClo
   const [flags, setFlags] = useState<Record<string, Flag>>({})
   const [reports] = useState(() => new Map<string, (flag?: Flag) => void>())
   const [visited, visit] = useState<Record<string, Location>>({})
-  const available = sections.filter(s => !(remote && s.localOnly) &&
+  const available = sections.filter(s => !(remote && s.localOnly && !(conn.serverInfo?.multiHost === true && ['project-memory','bot-notes'].includes(s.id))) &&
     (s.id !== 'phone' || conn.serverInfo?.canManageLan === true) && (s.id !== 'plugins' || pluginActions.length))
   const definition = available.find(s => s.id === current.section) ?? available[0]
   const targets = definition?.target === 'bot' ? bots.map(b => ({value:b.botId, label:label(b.name,b.botId)}))

@@ -293,3 +293,31 @@ it('keeps closed project tabs out of scope navigation until explicitly reopened'
   expect(host.isDismissed('second')).toBe(false)
   expect(host.isDismissed('agent')).toBe(true)
 })
+
+it('persists hidden lazy and mounted tabs across reloads and daemon restarts', () => {
+  const saved = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => saved.get(key),
+    setItem: (key: string, value: string) => saved.set(key, value)
+  })
+  try {
+    const host = new WorkbenchHost()
+    host.start(plugin('views', panel('chat', 'structured')))
+    const first = { ...chat, tabScope: 'project:a', closable: true }
+    const sessions = [first, { ...first, sessionId: 'second' }]
+    host.sync('first', sessions)
+    host.openSession('agent')
+    host.toggleSessionTab('second')
+    host.toggleSessionTab('agent')
+    host.sync('second', sessions)
+    expect(host.isDismissed('agent')).toBe(true)
+    expect(host.isDismissed('second')).toBe(true)
+    host.toggleSessionTab('agent')
+    expect(host.isDismissed('agent')).toBe(false)
+    host.openSession('second')
+    host.sync('third', sessions)
+    expect(host.isDismissed('second')).toBe(false)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

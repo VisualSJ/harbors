@@ -97,3 +97,20 @@ export function loadLayout(
     return null
   }
 }
+
+// Hidden tabs outlive daemon boots. Store only host-qualified session IDs for this origin.
+const hiddenKey = 'harbor.workbench.hiddenSessions'
+
+export function loadHiddenSessions(): Set<string> {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(hiddenKey) ?? '[]')
+    if (Array.isArray(ids)) return new Set(ids.filter(isId))
+  } catch { /* Storage may be unavailable. */ }
+  return new Set()
+}
+
+export function saveHiddenSessions(ids: Set<string>) {
+  try {
+    localStorage.setItem(hiddenKey, JSON.stringify([...ids]))
+  } catch { /* Keep visibility in memory when storage is unavailable. */ }
+}

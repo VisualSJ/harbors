@@ -19,6 +19,14 @@ export function isActiveRun(t: Pick<TaskRecord, 'status' | 'phase' | 'attention'
   )
 }
 
+export function newestTaskFirst(a: TaskRecord, b: TaskRecord) {
+  return b.created - a.created || b.id - a.id
+}
+
+export function canAssignTask(t: TaskRecord) {
+  return canEditTask(t) && !!t.bot && t.status === 'todo' && !hasOpenRun(t) && !recurringRuleId(t)
+}
+
 export function canEditTask(t: TaskRecord): boolean {
   return (
     !t.archived &&
@@ -172,7 +180,7 @@ export function taskView(
                     : filter
                       ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
                       : active
-  ).sort((a, b) => a.priority - b.priority || b.id - a.id)
+  ).sort(newestTaskFirst)
   return { views, visible, progress, progressByHost }
 }
 

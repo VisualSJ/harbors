@@ -19,6 +19,7 @@ export interface LanGatewayOptions {
   readonly handler: WsTransportHandler
   readonly workspaceRoots: () => readonly string[]
   readonly devices: {
+    multiHost(id:string): boolean
     authorize(secret: string): string | undefined
     request(name: string, ip: string, userAgent: string): { secret: string; status: LanAccess }
     poll(secret: string): { status: LanAccess; deviceSecret?: string }
@@ -27,8 +28,8 @@ export interface LanGatewayOptions {
 
 export interface LanGateway {
   readonly url: string
-  disconnect(deviceId: string): void
-  close(): Promise<void>
+  disconnect(deviceId: string, reconnect?:boolean): void
+  close(restart?:boolean): Promise<void>
 }
 
 const DEVICE = '__Host-harbors-device'
@@ -172,7 +173,7 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
       return sendWorkspaceImage(res, new URL(url, origin), options.workspaceRoots(),
         () => authorize(secret) === id)
     }
-    serveApp(res, url, origin)
+    await serveApp(res, url, origin)
   }
 
   const server = createServer({
@@ -199,10 +200,11 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
       return
     }
     wss.handleUpgrade(req, socket, head, ws => {
+      const multiHost = devices.multiHost(id)
       const device = {
-        id,
+        id, multiHost,
         authorized: () => {
-          if (authorize(secret) === id) return true
+          if (authorize(secret) === id && devices.multiHost(id) === multiHost) return true
           disconnect(id)
           return false
         }
@@ -210,7 +212,7 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
       connections.set(ws, device)
       ws.once('close', () => connections.delete(ws))
       bindWsConnection(ws, {
-        token: 'paired-browser', handler, getServerInfo: () => ({ bootId, deviceId: id, chatAttachments: !!options.attachments })
+        token: 'paired-browser', handler, getServerInfo: () => ({ bootId, deviceId: id, multiHost, chatAttachments: !!options.attachments })
       }, device)
     })
   })
@@ -226,10 +228,10 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
     })
   })
 
-  function disconnect(id: string) {
+  function disconnect(id: string, reconnect=false) {
     for (const [ws, device] of connections) {
       if (device.id !== id || ws.readyState !== WebSocket.OPEN) continue
-      ws.close(4003, 'device access ended')
+      ws.close(reconnect ? 1012 : 4003, reconnect ? 'permissions changed' : 'device access ended')
       const timer = setTimeout(() => ws.terminate(), 250)
       timer.unref()
       ws.once('close', () => clearTimeout(timer))
@@ -260,7 +262,7 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
   return {
     url: origin + '/',
     disconnect,
-    close() {
+    close(restart=false) {
       if (closed) return closed
       clearInterval(sweep)
       clearInterval(heartbeat)
@@ -275,7 +277,7 @@ export async function startLanGateway(options: LanGatewayOptions): Promise<LanGa
           resolve()
         })
       })
-      for (const ws of connections.keys()) ws.close(4004, 'LAN listener stopped')
+      for (const ws of connections.keys()) ws.close(restart ? 1012 : 4004, 'LAN listener stopped')
       wss.close()
       server.closeAllConnections()
       return closed

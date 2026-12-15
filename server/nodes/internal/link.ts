@@ -18,7 +18,7 @@ export function connection(
   handlers: {
     hello: (nodeId: string, message: Record<string, unknown>, link: Link) => void
     execute: (input: Operation) => Promise<unknown>
-    changed: () => void
+    changed: (topic?: 'tasks' | 'settings' | 'catalog') => void
     stream: (channel: string, data: unknown) => void
     release: (channel?: string) => void
     closed: (link: Link) => void
@@ -96,8 +96,11 @@ export function connection(
         !/[\p{Cc}\p{Cf}]/u.test(msg.name)
       )
         link.name = msg.name.trim()
+      const previous = link.workbench
       link.workbench = link.supportsControl && msg.workbench === true
-      return handlers.changed()
+      const topic = msg.topic
+      return handlers.changed(previous === link.workbench &&
+        (topic === 'tasks' || topic === 'settings' || topic === 'catalog') ? topic : undefined)
     }
     if (typeof msg.channel === 'string') {
       if (msg.type === 'release') return handlers.release(msg.channel)

@@ -82,6 +82,8 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
   return (
     <section className="hb-pref-form hb-lan-manager">
         <Banner variant="warning">{t('lan.risk')}</Banner>
+        <p>{t('lan.restore')}</p>
+        {status?.restoreError && <Banner variant="warning" action={<Button onClick={()=>void run(RPC_METHOD.LAN_DISABLE)}>{t('lan.forget')}</Button>}>{status.restoreError}</Banner>}
         {error && <Banner variant="danger">{error}</Banner>}
         {!status && !error && <p role="status">{t('common.refreshing')}</p>}
         {status && !status.enabled && (
@@ -135,13 +137,19 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
         {status && (
           <section className="hb-lan-stack">
             <h3>{t('lan.devices', { count: status.devices.length })}</h3>
+            {status.devices.length > 0 && <p>{t('lan.scopeHint')}</p>}
             {status.devices.map(device => (
               <article key={device.deviceId} className="hb-lan-card hb-lan-row">
                 <div className="hb-lan-stack">
                   <strong><bdi>{device.name}</bdi> · <code>{device.ip}</code></strong>
+                  <small>{t(device.multiHost ? 'lan.multi' : 'lan.single')}</small>
                   <small>{t('lan.approved', { time: new Date(device.approvedAtMs).toLocaleString() })}</small>
                   <small>{t('lan.expires', { time: new Date(device.expiresAtMs).toLocaleString() })}</small>
                 </div>
+                <Button disabled={busy}
+                  onClick={()=>void run(RPC_METHOD.LAN_MULTI_HOST,{deviceId:device.deviceId, enabled:!device.multiHost})}>
+                  {t(device.multiHost ? 'lan.restrict' : 'lan.expand')}
+                </Button>
                 <Button variant="danger" disabled={busy}
                   onClick={() => void run(RPC_METHOD.LAN_REVOKE, { deviceId: device.deviceId })}>
                   {t('lan.revoke')}

@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
 | **主 WebSocket 通道** | 独立前端 / Electron / 远程工作台 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
-| **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:<端口>/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
+| **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:4310/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
 
 ### 1.1 能力协商 (`hello` 握手)
 客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级：
@@ -126,20 +126,20 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ## 5. 局域网接入与重连（v1 增量）
 
-- 本机经认证执行 `lan.status`、`lan.enable {host}`、`lan.disable`、`lan.decide {requestId,allow}`、`lan.revoke {deviceId}`，均返回 LanStatus。仅本机收到 `kind=lan` 的 `lan.changed`，重新查询取得设备和待核对列表。管理身份取自服务端连接，客户端自报的 clientKind 不授予权限。
+- 本机经认证执行 `lan.status`、`lan.enable {host}`、`lan.disable`、`lan.decide {requestId,allow}`、`lan.multiHost {deviceId,enabled}`、`lan.revoke {deviceId}`，均返回 LanStatus。仅本机收到 `kind=lan` 的 `lan.changed`，重新查询取得设备和待核对列表。管理身份取自服务端连接，客户端自报的 clientKind 不授予权限。
 - 手机同源 JSON POST `/api/access`，action 为 request（可带 name）或 status。返回 state（unpaired、pending、denied、expired、authorized），等待时附 code 与 expiresAtMs。120 秒内在电脑核对并批准，原浏览器一次领取 30 天授权。凭据仅经 Secure、HttpOnly、SameSite=Strict Cookie 传输。二维码和网页地址都不携带凭据。
 - 同源 `/ws` 升级校验有效授权。沿用 hello，token 字段固定为无权限的协议标志 `paired-browser`。本机和设备入口不互认凭据。远程不能使用 daemon.*、lan.* 或 agent.hook。撤销按设备使全部连接失效。
-- 工作台按可见会话恢复，先取 session.list 和有效的 pendingApprovalCount，再补齐各自连续序号后的记录。只重发读取和订阅，写操作不自动重发。手机禁止订阅 all。
+- 工作台按可见会话恢复，先取 session.list 和有效的 pendingApprovalCount，再补齐各自连续序号后的记录。只重发读取和订阅，写操作不自动重发。手机禁止订阅 all。手机默认只可操作入口所在电脑。电脑按设备开启多机操作后，手机可访问授权节点工作台、浏览项目目录和编辑记忆。切换范围及后台重启时以 1012 通知手机重新连接，手动关闭入口用 4004，撤销设备用 4003。
 - 兼容旧版非分页 agent.subscribe 数组响应。最多 500 条且总计不超过 2 MiB，内容不全或过大明确返回 BACKPRESSURE。本机 all 支持 afterSeqBySession 映射和 liveOnly。新版 CLI 的 `session events` 全局模式先开 liveOnly，再按 ID 逐页合并，按时间和序号输出，缺口写入标准错误。
 - `terminal.attach` 的快照附本连接的 control。已附着的连接可请求 `terminal.control {sessionId,action}`，action 为 take 或 release。状态包含 sessionId、writable、remoteControlled 和 revision。仅相关连接收到 `kind=terminal`、`type=terminal.control` 的控制状态。服务端按连接复核输入、流控和尺寸调整。
 
-本机 `hello` 的结果增加 `canManageLan: true`。远端返回 `clientKind: "remote"`、`bootId` 和公开的 `deviceId`，不返回本机 Socket 路径。既有客户端可以忽略新增字段。局域网监听不支持使用本机凭据的旧客户端。
+本机 `hello` 的结果增加 `canManageLan: true`。远端返回 `multiHost`、`clientKind: "remote"`、`bootId` 和公开的 `deviceId`，不返回本机 Socket 路径。既有客户端可以忽略新增字段。局域网监听不支持使用本机凭据的旧客户端。
 
 | 管理结果 | 字段与含义 |
 | --- | --- |
-| `LanStatus` | `enabled`、候选地址 `hosts`、`pending` 和 `devices`。开启时附 `url` 与 `fingerprint`。自动模式另附 `certificatePath`，指纹为公开根证书的 SHA-256。自备模式显示服务器证书的 SHA-256。 |
+| `LanStatus` | `enabled`、候选地址 `hosts`、`pending` 和 `devices`。自动恢复失败时附 `restoreError`。开启时附 `url` 与 `fingerprint`。自动模式另附 `certificatePath`，指纹为公开根证书的 SHA-256。自备模式显示服务器证书的 SHA-256。 |
 | `pending[]` | `requestId`、`name`、`ip`、`userAgent`、`code`、`expiresAtMs`。名称和浏览器信息由申请方提供。短码仅用于人眼比对。 |
-| `devices[]` | `deviceId`、`name`、配对时的 `ip`、`approvedAtMs`、`expiresAtMs`。设备 ID 无鉴权能力。 |
+| `devices[]` | `deviceId`、`name`、配对时的 `ip`、`approvedAtMs`、`expiresAtMs`、`multiHost`。设备 ID 无鉴权能力。 |
 
 `lan.decide` 仅记录一次决定。原申请端持短期 Cookie 轮询状态并领取授权，其他浏览器无法凭申请 ID 或核对码领取。过期或已处理的决定返回 `CONFLICT`。静态网页不含业务数据，图片请求 `GET /api/local-image?path=…` 需要有效设备 Cookie，路径必须位于已注册工作区内。
 

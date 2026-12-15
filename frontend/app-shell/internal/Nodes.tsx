@@ -69,10 +69,8 @@ function defaultKey(id: string) {
 export function useNodes(connection: string) {
   const [status, setStatus] = useState<NodeStatus>()
   const [error, setError] = useState('')
-  const [preferred, setPreferred] = useState('')
   const [refresh, reload] = useState(0)
   useEffect(() => {
-    setPreferred('')
     setStatus(undefined)
     setError('')
   }, [connection])
@@ -90,11 +88,9 @@ export function useNodes(connection: string) {
         if (!disposed) {
           setStatus(next)
           setError('')
-          if (next.enabled) setPreferred(localStorage.getItem(defaultKey(next.nodeId)) ?? '')
         }
       } catch (e) {
         if (!disposed) {
-          setStatus(undefined)
           setError(message(e))
         }
       } finally {
@@ -103,11 +99,11 @@ export function useNodes(connection: string) {
     }
     void update()
     const off = client.onServerEvent((e) => {
-      if (e.kind === 'node') dirty = true
+      if (e.kind === 'node' && (!e.payload.topic || e.payload.topic === 'catalog')) dirty = true
     })
     let ticks = 0
     const timer = setInterval(() => {
-      if (dirty || ++ticks >= 10) {
+      if (dirty || ++ticks >= 60) {
         ticks = 0
         void update()
       }
@@ -121,8 +117,9 @@ export function useNodes(connection: string) {
   return {
     status: connection ? status : undefined,
     error,
-    preferred,
-    setPreferred,
+    preferred: status?.enabled
+      ? (status.defaultHost ?? localStorage.getItem(defaultKey(status.nodeId)) ?? '')
+      : '',
     changed: (next: NodeStatus) => {
       setStatus(next)
       reload((n) => n + 1)
@@ -134,14 +131,9 @@ type Nodes = ReturnType<typeof useNodes>
 export const NodesContext = createContext<Nodes | null>(null)
 
 function NodePanel() {
-  const {
-    status,
-    changed,
-    error: loadError,
-    preferred: defaultHost,
-    setPreferred
-  } = useContext(NodesContext)!
+  const { status, changed, error: loadError, preferred: defaultHost } = useContext(NodesContext)!
   const [error, setError] = useState('')
+  const [peerName, setPeerName] = useState('')
   const [name, setName] = useState<string>()
   const [confirmRemoval, setConfirmRemoval] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -152,6 +144,7 @@ function NodePanel() {
     setError('')
     setInvite('')
     select(peer.nodeId)
+    setPeerName(peer.name ?? peer.alias ?? '')
     setConfirmRemoval(false)
   }
   function home() {
@@ -169,6 +162,20 @@ function NodePanel() {
     if (incoming) openDevice(incoming)
   }, [status, page, invite, invitedFrom])
   const [nearby, setNearby] = useState('')
+  async function renamePeer(device: Peer) {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await client.callHost(device.nodeId, 'device.rename', { name: peerName.trim() })
+      if (!result.ok) throw Error(result.error.message)
+      changed(await rpc<NodeStatus>('node.status'))
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function manage(action: string, fields = {}) {
     setBusy(true)
     setError('')
@@ -180,8 +187,8 @@ function NodePanel() {
       } else {
         if (action === 'revoke' && defaultHost === selected) {
           localStorage.removeItem(defaultKey(value.nodeId))
-          setPreferred('')
         }
+        if (action === 'rename') setName(undefined)
         changed(value)
         if (action === 'pair') {
           setLink('')
@@ -296,23 +303,25 @@ function NodePanel() {
                 默认创建主机
                 <Select
                   ariaLabel="默认创建主机"
-                  value={
-                    peers.some((p) => p.nodeId === defaultHost && connected(p))
-                      ? defaultHost || 'local'
-                      : 'local'
-                  }
+                  value={defaultHost || 'local'}
+                  disabled={busy}
                   options={[
-                    { value: 'local', label: status.name ? '本机 · ' + status.name : '本机' },
-                    ...peers.filter(connected).map((p) => ({
-                      value: p.nodeId,
-                      label: p.name || p.alias || '远程设备'
-                    }))
+                    { value: 'local', label: status.name || '本机' },
+                    ...peers
+                      .filter(connected)
+                      .map((p) => ({ value: p.nodeId, label: p.name || p.alias || '远程设备' })),
+                    ...(defaultHost && !peers.some((p) => p.nodeId === defaultHost && connected(p))
+                      ? [
+                          {
+                            value: defaultHost,
+                            label:
+                              (peers.find((p) => p.nodeId === defaultHost)?.name ?? '原主机') + ' · 离线',
+                            disabled: true
+                          }
+                        ]
+                      : [])
                   ]}
-                  onValueChange={(id) => {
-                    const value = id === 'local' ? '' : id
-                    localStorage.setItem(defaultKey(nodeId), value)
-                    setPreferred(value)
-                  }}
+                  onValueChange={(id) => void manage('defaultHost', { nodeId: id === 'local' ? '' : id })}
                 />
                 <span>只用于新建资源，不影响列表</span>
               </div>
@@ -320,6 +329,24 @@ function NodePanel() {
           )}
           {device && (
             <>
+              {connected(device) && (
+                <div className="hb-nodes-row">
+                  设备名称
+                  <input
+                    aria-label="设备名称"
+                    maxLength={48}
+                    value={peerName}
+                    onChange={(e) => setPeerName(e.target.value)}
+                  />
+                  <Button
+                    onClick={() => void renamePeer(device)}
+                    disabled={busy || !peerName.trim() || peerName.trim() === device.name}
+                  >
+                    保存名称
+                  </Button>
+                  <small>保存后会同步修改这台电脑在所有工作台中的名称。</small>
+                </div>
+              )}
               <details>
                 <summary>连接信息</summary>
                 <p>设备 ID　{device.nodeId}</p>

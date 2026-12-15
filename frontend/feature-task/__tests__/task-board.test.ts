@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
-import { taskView, lanes, recurringRuleId } from '../internal/task-view.js'
+import { canAssignTask, taskView, lanes, recurringRuleId } from '../internal/task-view.js'
 
 const task = (id: number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
   id,
@@ -23,6 +23,18 @@ const task = (id: number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
   source: '',
   acceptance: '',
   ...fields
+})
+
+it('orders by creation time across hosts, including lower IDs and priorities', () => {
+  const rows = [task(8, {created: 100, priority: 0}), {...task(1,{created:200,priority:3}), host:'mini'}]
+  expect(taskView(rows, '', '', '', '').visible.map(t=>t.id)).toEqual([1,8])
+})
+
+it('offers assignment only before the Bot starts', () => {
+  expect(canAssignTask(task(1))).toBe(true)
+  for (const phase of ['tracking','queued','running'] as const)
+    expect(canAssignTask(task(1,{status:'in_progress',phase}))).toBe(false)
+  expect(canAssignTask(task(1,{status:'cancelled'}))).toBe(false)
 })
 
 it('separates queue from schedules and scopes counts to search, project and owner', () => {

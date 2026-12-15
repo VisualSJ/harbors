@@ -50,6 +50,7 @@ export const RPC_METHOD = {
   LAN_ENABLE: 'lan.enable',
   LAN_DISABLE: 'lan.disable',
   LAN_DECIDE: 'lan.decide',
+  LAN_MULTI_HOST: 'lan.multiHost',
   LAN_REVOKE: 'lan.revoke',
   TERMINAL_CONTROL: 'terminal.control',
   DAEMON_PLUGINS: 'daemon.plugins',

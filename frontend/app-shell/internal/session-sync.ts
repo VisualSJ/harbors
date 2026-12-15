@@ -1,4 +1,4 @@
-import type { SessionLifecycleEvent } from '@harbor/contracts'
+import { resourceHost, type SessionLifecycleEvent } from '@harbor/contracts'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useTerminalsStore } from '../../state-terminals/index.js'
 
@@ -8,7 +8,7 @@ export function reconcileAgentSessions() {
   const ids = new Set(records.map(session => session.sessionId))
   const agents = useAgentsStore.getState()
   for (const id of Object.keys(agents.bySession)) {
-    if (!ids.has(id)) agents.removeAgentSession(id)
+    if (!resourceHost(id) && !ids.has(id)) agents.removeAgentSession(id)
   }
   agents.seedFromSessions(records)
 }

@@ -90,7 +90,7 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
             entry = { error: message(e) }
           }
           if (current.get(id) !== r) return
-          setItems((old) => ({ ...old, [id]: entry }))
+          setItems((old) => ({ ...old, [id]: entry.error ? { ...old[id], error: entry.error } : entry }))
         } while (r.dirty)
         current.delete(id)
       }
@@ -105,7 +105,7 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     for (const p of status?.enabled && connection ? status.peers : []) {
       if (!connected(p)) continue
       const data = items[p.nodeId]?.catalog
-      hosts.push({ id: p.nodeId, name: '远程 · ' + peerName(p) })
+      hosts.push({ id: p.nodeId, name: peerName(p) })
       if (data) {
         bots.push(...data.bots)
         workspaces.push(...data.workspaces)
@@ -118,10 +118,23 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     const incoming = catalog.sessions
     const store = useTerminalsStore.getState()
     const previous = store.sessions.filter((s) => resourceHost(s.sessionId))
-    if (!incoming.length && !previous.length) return
+    if (!incoming.length && !previous.length && !status) return
     const ids = new Set(incoming.map((s) => s.sessionId))
     const agents = useAgentsStore.getState()
-    for (const s of previous) if (!ids.has(s.sessionId)) agents.removeAgentSession(s.sessionId)
+    // Only a successful list or an explicit disconnect can confirm removal.
+    if (status && connection)
+      for (const id of Object.keys(agents.bySession)) {
+        const host = resourceHost(id)
+        if (!host || ids.has(id)) continue
+        const peer = status.peers.find((p) => p.nodeId === host)
+        if (
+          !status.enabled ||
+          !peer ||
+          peer.paused ||
+          (peer.online && (!peer.workbench || items[host]?.catalog))
+        )
+          agents.removeAgentSession(id)
+      }
     useTerminalsStore.setState({
       sessions: [...store.sessions.filter((s) => !resourceHost(s.sessionId)), ...incoming]
     })
@@ -177,7 +190,7 @@ export function NodeStatusMenu({
         <strong>{t('nodes.devices')}</strong>
         <div>
           <StatusDot tone="idle" />
-          {[t('sidebar.localHost'), status.name].filter(Boolean).join(' · ')}
+          {status.name || t('sidebar.localHost')}
           <span className="hb-node-grant">{t('conn.connected')}</span>
         </div>
         {status.peers.map((p) => (

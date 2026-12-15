@@ -175,9 +175,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (['accept', 'reject'].includes(input.action) && input.version === undefined)
           throw Error('请先查看 task get，再用 --task-version 指定核对过的任务版本')
         if (input.action === 'update' && input.event === 'resolved' && !input.author &&
-          (conn.transport !== 'ws' || conn.clientKind !== 'frontend'))
+          (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost)))
           throw Error('请由用户在原会话确认')
-        if (['answer', 'discuss'].includes(input.action) && (conn.transport !== 'ws' || conn.clientKind !== 'frontend' || input.author !== undefined))
+        if (['answer', 'discuss'].includes(input.action) && (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost) || input.author !== undefined))
           throw Error('请由用户在任务中心确认方案')
         if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
           throw Error('请由用户在任务中心确认合入')
@@ -203,7 +203,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const unsubEventBus = eventBus.subscribe((event) => {
     if (event.kind === 'lan' || event.kind === 'node') {
       for (const { conn } of connections.values()) {
-        if (endpoint(conn) !== 'device' && conn.clientKind !== 'hook') delivery.send(conn, event)
+        if (conn.clientKind !== 'hook' && (endpoint(conn) !== 'device' ||
+            (event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote'))) delivery.send(conn, event)
       }
       return
     }
@@ -313,7 +314,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const remote = conn.deviceId !== undefined || conn.clientKind === 'remote'
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
-        if (remote || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
+        if ((remote && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
         try {
           return rpcOk(id, await deps.onNodeRequest(method, params, conn))
         } catch (error) {

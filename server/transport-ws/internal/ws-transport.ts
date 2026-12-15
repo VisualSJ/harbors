@@ -432,7 +432,7 @@ export async function startWsTransport(
 export function bindWsConnection(
   ws: WebSocket,
   options: WsTransportOptions,
-  device?: { readonly id: string; authorized(): boolean }
+  device?: { readonly id: string; readonly multiHost?: boolean; authorized(): boolean }
 ): void {
   const { token } = options
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
@@ -545,6 +545,7 @@ export function bindWsConnection(
         transport: 'ws',
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
+        multiHost: device?.multiHost,
         capabilities: parsedHello.data.capabilities,
         ...frameSender(active, bytes => ws.send(bytes)),
         close(reason?: string): void {

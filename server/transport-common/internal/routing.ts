@@ -9,6 +9,7 @@ import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from '
 export interface TransportConnection {
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
+  readonly multiHost?: boolean
   readonly id: string
   readonly transport: 'unix' | 'ws'
   readonly clientKind: HelloParams['clientKind']

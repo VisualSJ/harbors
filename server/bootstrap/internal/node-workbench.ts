@@ -15,7 +15,8 @@ export function openNodeWorkbench(
   nodeId: string,
   send: (data: unknown) => void,
   models: () => Promise<AgentModelOptions[]>,
-  attachments: ChatAttachmentStore
+  attachments: ChatAttachmentStore,
+  viaPhone: boolean
 ) {
   // Partial transfers belong to this browser channel and cannot cross a reconnect.
   const uploads = new Map<string, { sessionId: string; chunks: Buffer[]; size: number; updated: number }>()
@@ -62,6 +63,7 @@ export function openNodeWorkbench(
     id: 'peer-' + nodeId.slice(0, 12) + '-' + randomUUID(),
     transport: 'ws',
     clientKind: 'frontend',
+    ...(viaPhone && { deviceId: 'phone-' + nodeId, multiHost: true }),
     capabilities: CLIENT_CAPABILITIES,
     sendFrame: () => false,
     sendEvent(event) {

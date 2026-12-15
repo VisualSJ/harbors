@@ -34,7 +34,9 @@ export function useDefaults(connection: string, host = '') {
     setError('')
     if (!connection) return
     return client.onServerEvent((event) => {
-      if (host ? event.kind === 'node' : event.kind === 'settings') reload()
+      if (!host && event.kind === 'settings') reload()
+      if (host && event.kind === 'node' && (!event.payload.host || event.payload.host === host) &&
+          (!event.payload.topic || event.payload.topic === 'settings')) reload()
     })
   }, [connection, host, reload])
   useEffect(() => {
@@ -100,6 +102,7 @@ export type LanMethod =
   | typeof RPC_METHOD.LAN_DECIDE
   | typeof RPC_METHOD.LAN_ENABLE
   | typeof RPC_METHOD.LAN_DISABLE
+  | typeof RPC_METHOD.LAN_MULTI_HOST
   | typeof RPC_METHOD.LAN_REVOKE
 
 // Older daemons only return a Codex catalog.

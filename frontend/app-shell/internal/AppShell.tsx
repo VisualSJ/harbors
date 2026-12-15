@@ -67,10 +67,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     sharedProtocolClient.getConnectionSnapshot()
   )
   const [connectionKey, setConnectionKey] = useState('')
-  const nodes = useNodes(!remote && conn.serverInfo?.canManageLan === true ? connectionKey : '')
+  const multiHost = remote && conn.serverInfo?.multiHost === true
+  const nodes = useNodes(multiHost || (!remote && conn.serverInfo?.canManageLan === true) ? connectionKey : '')
   const network = useNodeCatalog(nodes.status, connectionKey)
   const [creationHost,setCreationHost] = useState('')
-  const localName = [t('sidebar.localHost'), nodes.status?.name].filter(Boolean).join(' · ')
+  const localName = nodes.status?.name || t('sidebar.localHost')
   const hostLabel = (id:string) => resourceHost(id)
     ? network.hosts.find(h=>h.id===resourceHost(id))?.name ?? '远程 · 离线' : localName
   const peers = nodes.status?.enabled ? nodes.status.peers : []
@@ -576,7 +577,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           description={hostLabel(id) + " · " + (isBot
             ? [selectedResource.agentKind, selectedResource.purpose].filter(Boolean).join(' · ')
             : [selectedResource.branch, selectedResource.path].filter(Boolean).join(' · '))}
-          sections={tools.settings.filter(s => s.target === (isBot ? 'bot' : 'workspace') && s.id !== defaultsId && (!s.localOnly || !remote))}
+          sections={tools.settings.filter(s => s.target === (isBot ? 'bot' : 'workspace') && s.id !== defaultsId && (!s.localOnly || !remote || (multiHost && ['project-memory','bot-notes'].includes(s.id))))}
           open={(section,tab) => openSettings({section, tab, target: id})}
           defaultsId={defaultsId}>
           <RunPage key={scope} scope={isBot ? 'bot' : 'workspace'} target={id} drafts={quickDrafts} status={()=>{}} close={()=>{}} />
@@ -604,6 +605,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               handleSelectSession(id)
               if (window.innerWidth <= 960) setRightOpen(false)
             }}
+            hiddenFromTabs={tools.isDismissed(session.sessionId)}
+            onToggleTab={resources.some(r => r.sessionId === session.sessionId && r.closable)
+              ? tools.toggleSessionTab : undefined}
             onInspect={setDetailsId}
           />
     )
@@ -762,7 +766,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const openConnection = () => openSettings({ section: 'connection' })
   const connectionActions = (
     <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={conn} onOpenConnection={openConnection}
-      deviceMenu={nodes.status?.enabled && (
+      deviceMenu={!remote && nodes.status?.enabled && (
         <NodeStatusMenu status={nodes.status} items={network.items}
           onManageNodes={manageNodes} onOpenConnection={openConnection} />
       )}
@@ -951,7 +955,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
-          canBrowse={!remote && conn.serverInfo?.canManageLan === true}
+          canBrowse={multiHost || (!remote && conn.serverInfo?.canManageLan === true)}
           onClose={() => setShowWsModal(false)}
           onCreated={() => {
             const id = useWorkspacesStore.getState().activeWorkspaceId

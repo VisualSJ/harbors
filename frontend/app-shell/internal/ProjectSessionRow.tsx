@@ -4,6 +4,8 @@ import {
   BotIcon,
   ChatIcon,
   HomeIcon,
+  EyeIcon,
+  EyeOffIcon,
   FileTextIcon,
   StatusIcon,
   TerminalIcon,
@@ -22,6 +24,8 @@ export interface ProjectSessionRowProps {
   readonly sessionsById: ReadonlyMap<string, SessionRecord>
   readonly botsById: ReadonlyMap<string, BotRecord>
   readonly onSelect: (sessionId: string) => void
+  readonly hiddenFromTabs?: boolean
+  readonly onToggleTab?: (sessionId: string) => void
   readonly onInspect: (sessionId: string) => void
 }
 
@@ -35,10 +39,14 @@ export function ProjectSessionRow({
   sessionsById,
   botsById,
   onSelect,
+  hiddenFromTabs,
+  onToggleTab,
   onInspect
 }: ProjectSessionRowProps) {
   const { locale, t } = useI18n()
   const archived = session.management === 'archived'
+  const Eye = hiddenFromTabs ? EyeOffIcon : EyeIcon
+  const toggleLabel = t(hiddenFromTabs ? 'tabs.showSession' : 'tabs.hideSession')
   const status = session.status
   const isExited = status === 'exited'
   const Icon = main
@@ -102,6 +110,17 @@ export function ProjectSessionRow({
           </span>
         )}
       </button>
+      {!main && !archived && onToggleTab && (
+        <button
+          type="button"
+          className="hb-sidebar__remove-btn hb-sidebar__details"
+          aria-label={toggleLabel + ' · ' + sessionTitle}
+          title={toggleLabel}
+          onClick={() => onToggleTab(session.sessionId)}
+        >
+          <Eye size={14} aria-hidden />
+        </button>
+      )}
       <button
         type="button"
         className="hb-sidebar__remove-btn hb-sidebar__details"

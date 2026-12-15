@@ -1,7 +1,7 @@
 import { confirmBrowser, localBrowserAccess } from './local-browser.js'
 import { servePlugins } from './plugin-assets.js'
 import { setTimeout as delay } from 'node:timers/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
@@ -255,6 +255,13 @@ export async function runWorkbench(
       }
       if (req.method !== 'GET') return void res.writeHead(403).end()
       if (path === '/' || Date.now() < (tickets.get(path) ?? 0)) {
+        // The launcher can outlive multiple frontend builds.
+        let html: string
+        try {
+          html = readFileSync(new URL('index.html', dist), 'utf8')
+        } catch {
+          return void res.writeHead(503).end()
+        }
         const grant = path === '/' ? '' : session
         if (grant) tickets.delete(path)
         const browser = grant ? browsers.issue() : ''

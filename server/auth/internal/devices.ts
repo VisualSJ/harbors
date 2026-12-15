@@ -21,9 +21,13 @@ export function createDeviceRegistry(file: string, changed: () => void, disconne
     deviceId TEXT PRIMARY KEY, hash TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
     ip TEXT NOT NULL, approvedAtMs INTEGER NOT NULL, expiresAtMs INTEGER NOT NULL
   )`)
+  if (!db.prepare("PRAGMA table_info(devices)").all().some(c=>c.name==='multiHost'))
+    db.exec('ALTER TABLE devices ADD COLUMN multiHost INTEGER NOT NULL DEFAULT 0')
+  const access = db.prepare('SELECT multiHost FROM devices WHERE deviceId = ? AND expiresAtMs > ?')
+  const setAccess = db.prepare('UPDATE devices SET multiHost = ? WHERE deviceId = ? AND expiresAtMs > ?')
   const lookup = db.prepare('SELECT deviceId FROM devices WHERE hash = ? AND expiresAtMs > ?')
-  const list = db.prepare('SELECT deviceId, name, ip, approvedAtMs, expiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC')
-  const insert = db.prepare('INSERT INTO devices VALUES (?, ?, ?, ?, ?, ?)')
+  const list = db.prepare('SELECT deviceId, name, ip, approvedAtMs, expiresAtMs, multiHost FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC')
+  const insert = db.prepare('INSERT INTO devices (deviceId, hash, name, ip, approvedAtMs, expiresAtMs) VALUES (?, ?, ?, ?, ?, ?)')
   const remove = db.prepare('DELETE FROM devices WHERE deviceId = ?')
   const expire = db.prepare('DELETE FROM devices WHERE expiresAtMs <= ? RETURNING deviceId')
   const pairs = new Map<string, Pair>()
@@ -48,7 +52,15 @@ export function createDeviceRegistry(file: string, changed: () => void, disconne
   return {
     sweep,
     list(): readonly LanDevice[] {
-      return list.all(now()) as unknown as LanDevice[]
+      return list.all(now()).map(row=>({...row, multiHost:row.multiHost===1})) as unknown as LanDevice[]
+    },
+    multiHost(id: string) {
+      return access.get(id,now())?.multiHost === 1
+    },
+    setMultiHost(id: string, enabled: boolean) {
+      if (!setAccess.run(enabled ? 1 : 0,id,now()).changes) return false
+      changed()
+      return true
     },
     pending(): readonly LanRequest[] {
       return [...pairs.values()].filter(p => !p.decision && p.request.expiresAtMs > now()).map(p => p.request)

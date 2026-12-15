@@ -12,6 +12,8 @@ export {
   Clock as ClockIcon,
   ChevronDown as ChevronDownIcon,
   Download as DownloadIcon,
+  Eye as EyeIcon,
+  EyeOff as EyeOffIcon,
   FileText as FileTextIcon,
   Paperclip as PaperclipIcon,
   RotateCcw as RotateCcwIcon,

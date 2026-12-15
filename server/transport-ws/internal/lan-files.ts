@@ -28,9 +28,29 @@ async function readFileUnder(root: string, file: string, maxBytes: number) {
   }
 }
 
-// Snapshot a bounded set of regular production assets at enable time. Never resolve
-// paths supplied by unauthenticated requests against the host file system.
+// Only replace the current bounded snapshot after validating a complete build.
+// No path supplied by an HTTP request is resolved against the file system.
 export async function loadLanApp(distDir: string) {
+  const index = path.join(distDir, 'index.html')
+  let version = (await stat(index)).mtimeMs
+  let serve = await snapshot(distDir)
+  let loading: Promise<void> | undefined
+  async function refresh() {
+    const next = (await stat(index)).mtimeMs
+    if (next === version) return
+    serve = await snapshot(distDir)
+    version = next
+  }
+  return async (res: ServerResponse, url: string, origin: string) => {
+    if (url === '/' || url === '/index.html') {
+      loading ??= refresh().catch(() => {}).finally(() => { loading = undefined })
+      await loading
+    }
+    serve(res, url, origin)
+  }
+}
+
+async function snapshot(distDir: string) {
   if (!(await lstat(distDir)).isDirectory()) throw new Error('Not a production build')
   const root = await realpath(distDir)
   const index = path.join(root, 'index.html')
