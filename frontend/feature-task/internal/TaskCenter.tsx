@@ -161,10 +161,13 @@ export function TaskCenter({
     )
     if (res.ok) {
       await refresh(host)
-      if (action !== 'answer') view(action === 'delete' ? undefined : res.value?.id, host)
+      if (action !== 'answer' && action !== 'ask') view(action === 'delete' ? undefined : res.value?.id, host)
     } else {
-      setError(res.error.message)
-      if (action === 'answer') await refresh()
+      const newDecision = action === 'ask' || extra.selections?.some(value => typeof value === 'string')
+      setError(newDecision && res.error.message === '无效任务参数'
+        ? l('请更新任务所在设备的 Harbors 后台，再提交追问或自定义答案。', 'Update Harbors on the task host to discuss or submit custom answers.')
+        : res.error.message)
+      if (action === 'answer' || action === 'ask') await refresh()
     }
     setBusy(false)
   }

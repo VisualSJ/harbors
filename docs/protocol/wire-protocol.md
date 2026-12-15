@@ -216,7 +216,9 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 
 负责人通过 task.change 的 update/question 写入 note，可附 choices 数组（1–6 个问题，每项有 question、2–6 个互异的 options 和可选 reason，第一项推荐）。提问正文与选项保存在任务动态中。SQLite 新记录的 pendingEvent 指向追加式历史里的提问下标，读取时投影为 pending 摘要并兼容旧版纯文本 pending。等待决策时不另存本轮回复，完整讨论保留在会话中。
 
-前端通过 WebSocket 提交 action=answer、id、version、selections（每题一个从零开始的下标）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本、重复请求、待授权及忙碌会话。服务先保存用户决定并进入 `in_progress(running)`，再向原会话发送一轮。未收到新轮次时不能用上一轮结果结算。发送失败恢复待决问题并进入 `needs_me(failed)`，服务重启或结果不明确时不自动重发。仅确认方案，不授予权限，不验收或合入。
+前端通过 WebSocket 提交 action=answer、id、version、selections（按未决选择题顺序，每项为从零开始的下标，或“其他”的非空自定义答案，单题最多 4000 字，合计含题目与补充说明最多 8000 字）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本、重复请求、待授权及忙碌会话。服务先保存用户决定并进入 `in_progress(running)`，再向原会话发送一轮。未收到新轮次时不能用上一轮结果结算。发送失败恢复待决问题并进入 `needs_me(failed)`，服务重启或结果不明确时不自动重发。仅确认方案，不授予权限，不验收或合入。
+
+任务卡片用 `task.change` 的 `action=ask`、`id`、`version` 和 `note` 发起追问。仅限用户通过已获授权的前端发送，服务端定位原会话并检查当前版本和可用性。只发送追问文字，决策授权范围为空，即使引用确认语句也不能确认或跳过。成功发送后沿用 processing 流程。历史事件可选的 `replyMessage` 仅记录原消息引用，`task.list` 对选中任务按该引用匹配当前轮次，临时返回 `processingReply`。不持久化聊天副本，旧记录缺少引用时只显示状态和查看原对话入口。
 
 ### 会话决策同步
 

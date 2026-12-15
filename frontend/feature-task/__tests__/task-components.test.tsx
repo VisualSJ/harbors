@@ -227,9 +227,15 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     for (const phase of ['processing', 'discussing'] as const) {
       const panel = renderDetail({ ...task, status: 'in_progress', attention: undefined, phase,
         discussion: task.pending, pending: undefined })
-      expect(panel).toContain('D1@1')
-      expect(panel).toContain('Nav style?')
-      expect(panel).toMatch(phase === 'processing' ? /处理中|Processing/ : /讨论中|Discussing/)
+      if (phase === 'processing') {
+        expect(panel).toMatch(/正在处理你的回复|processing your reply/)
+        expect(panel).not.toMatch(/Nav style|等待原会话|确认方案并继续|type="radio"/)
+      } else {
+        expect(panel).toContain('D1@1')
+        expect(panel).toContain('Nav style?')
+        expect(panel).toMatch(/其他|Other/)
+        expect(panel).toMatch(/继续讨论|Discuss/)
+      }
     }
   })
 

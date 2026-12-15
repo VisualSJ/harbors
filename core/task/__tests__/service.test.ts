@@ -1319,3 +1319,34 @@ describe('restart recovery', () => {
     }
   })
 })
+
+it('keeps task-card discussion read-only and accepts a mix of custom and suggested replies', async () => {
+  const turn = { seq: 1, prompt: 'D1 确认 A', finished: false, message: '' }
+  const f = setup({ latestTurn: () => turn })
+  const session = 'origin'
+  const { id } = f.db.command({ action: 'track', session, fields: { bot: 'a', title: '选择方案' } })
+  const base = { action: 'update', session, id, author: 'a' } as const
+  const q = f.db.command({ ...base, event: 'question', note: '方案', choices: [
+    { question: '方向', options: ['A', 'B'] }, { question: '方式', options: ['左', '右'] }
+  ] })
+  const ask = { action: 'ask', id, version: q.version, note: turn.prompt } as const
+  expect(f.db.discussionSession(ask)).toBe(session)
+  expect(() => f.db.discussionSession({ ...ask, selections: [0] })).toThrow()
+  Object.assign(turn, f.db.prepareTurn(session, 'a', turn.prompt, true))
+  f.db.replySent(session, q.version, id, turn.message)
+  const processing = f.db.list()[0]!
+  expect(f.db.processingReply(processing)).toBe(turn.prompt)
+  expect(() => f.db.discussionSession(ask)).toThrow()
+  expect(() => f.db.command({ ...base, event: 'resolved', decision: 'D1', revision: 1,
+    message: turn.message, quote: turn.prompt, note: 'A' })).toThrow()
+  turn.finished = true
+  await f.tick()
+  const answer = { action: 'answer', id, version: f.db.list()[0]!.version } as const
+  for (const selections of [['  ', 0], ['C'], [4, 1], ['C', 'x'.repeat(4001)]]) {
+    expect(() => f.db.command({ ...answer, selections })).toThrow()
+  }
+  const result = f.db.command({ ...answer, selections: ['  C  ', 1] })
+  expect(result.history.at(-1)?.note).toBe('方向 → C\n方式 → 右')
+  expect(result.runs.at(-1)?.session).toBe(session)
+  expect(result.openDecisions).toBeUndefined()
+})

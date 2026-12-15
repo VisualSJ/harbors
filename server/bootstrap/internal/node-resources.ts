@@ -69,7 +69,7 @@ export function nodeResources({
         workerContext: workers?.context(session.sessionId, tasks.notificationState(session.sessionId).binding) }
     )
     if (!sent.ok) throw Error(sent.error.message)
-    if (decision) tasks.replySent(session.sessionId, decision.version, decision.taskId)
+    if (decision) tasks.replySent(session.sessionId, decision.version, decision.taskId, decision.message)
     return true
   }
 }

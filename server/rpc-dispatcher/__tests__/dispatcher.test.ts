@@ -640,4 +640,16 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   sessionService.updateAgentState('codex', { status: 'running' })
   expect((await send({ interrupt: true })).error).toBeUndefined()
   expect(sendTurn).toHaveBeenLastCalledWith('codex', '', { interrupt: true })
+  const tracked = tasks.command({ action: 'track', session: 'acp', fields: { title: 'question', bot: 'bot' } })
+  const waiting = tasks.command({ action: 'update', event: 'question', session: 'acp', id: tracked.id, author: 'bot', note: 'A?' })
+  const ask = () => dispatcher.handler.onRpcRequest(client, {
+    id: 'ask', method: RPC_METHOD.TASK_CHANGE,
+    params: { action: 'ask', id: tracked.id, version: waiting.version, note: 'Why?' }
+  })
+  expect((await ask()).error).toBeUndefined()
+  expect(sendTurn).toHaveBeenLastCalledWith('acp', 'Why?', expect.objectContaining({
+    readOnly: true, decision: expect.objectContaining({ scope: [] })
+  }))
+  expect(tasks.list().find(t => t.id === tracked.id)?.phase).toBe('processing')
+  expect((await ask()).error).toBeDefined()
 })

@@ -133,7 +133,7 @@ export function TaskDetail({
     execution: l('记录了执行过程', 'recorded work'),
     question: l('提出了待决事项', 'asked for a decision'),
     discuss: l('取消了本次等待，回到会话讨论', 'dismissed the wait to discuss in chat'),
-    processing: l('正在处理回复', 'processing reply'),
+    processing: l('发来了回复', 'sent a reply'),
     skipped: l('已授权跳过', 'authorized skip'),
     discussed: l('继续讨论', 'continued discussion'),
     requested: l('再次征询决定', 'requested decision again'),
@@ -244,7 +244,7 @@ export function TaskDetail({
         <h2>{task.title}</h2>
         {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('自己处理', 'Take task'))}
         {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('标记完成', 'Mark done'), true)}
-        {task.status === 'in_progress' && chatSession && (
+        {task.status === 'in_progress' && !isDecision && chatSession && (
           <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
             {l('查看会话', 'Open conversation')}
           </Button>
@@ -380,6 +380,7 @@ export function TaskDetail({
                 busy={busy}
                 error={error}
                 openSession={onOpenSession}
+                ask={(text) => onCommand('ask', { note: text })}
                 confirm={(decisionNote, selections, verdict) =>
                   onCommand('answer', { note: decisionNote, selections, verdict })
                 }
@@ -494,6 +495,7 @@ export function TaskDetail({
                     busy={busy}
                     error={error}
                     openSession={onOpenSession}
+                    ask={(text) => onCommand('ask', { note: text })}
                     confirm={(decisionNote, selections, verdict) =>
                       onCommand('answer', { note: decisionNote, selections, verdict })
                     }
@@ -501,7 +503,7 @@ export function TaskDetail({
                 )}
               </div>
             )}
-            {(isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' && (
+            {task.phase !== 'processing' && (isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' && (
               <small className="task-environment-note">
                 {l('等待你处理期间，Harbors 不会自动推进任务。', 'Harbors waits for your response before advancing the task.')}
                 {ownerKind}{l(' 无法强制文件只读。', ' cannot enforce read-only file access.')}

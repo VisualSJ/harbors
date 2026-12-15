@@ -286,6 +286,29 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'progress', sessionId: blank.mainSessionId })).resolves.toMatchObject({
       prompt: 'first turn'
     })
+    const origin = blank.mainSessionId
+    const tracked = await a.call<TaskRecord>('task.change', {
+      action: 'track', session: origin, fields: { title: 'Decision test', bot: blank.botId }
+    })
+    const q = await a.call<TaskRecord>('task.change', {
+      id: tracked.id, action: 'update', event: 'question', session: origin, author: blank.botId,
+      note: 'Choose', choices: [{ question: 'Where?', options: ['Left', 'Right'] }]
+    })
+    const ask = { action: 'ask', id: q.id, version: q.version, note: 'Why left?' }
+    await expect(a.call('task.change', ask)).rejects.toThrow()
+    await expect(remote('task.change', ask)).resolves.toMatchObject({ result: { phase: 'processing' } })
+    await expect(remote('task.change', ask)).resolves.toHaveProperty('error')
+    await expect(b.send(A, { op: 'progress', sessionId: origin })).resolves.toMatchObject({ prompt: ask.note })
+    let version = q.version
+    await vi.waitFor(async () => {
+      const row = (await a.call<TaskRecord[]>('task.list')).find(t => t.id === q.id)!
+      expect(row.phase).toBe('discussing')
+      version = row.version
+    }, { timeout: 5000 })
+    await expect(remote('task.change', { action: 'answer', id: q.id, version, selections: ['Middle'] }))
+      .resolves.toMatchObject({ result: { history: expect.arrayContaining([
+        expect.objectContaining({ action: 'answer', note: 'Where? → Middle' })
+      ]) } })
     await a.manage('deauthorize', { nodeId: B })
     await expect(remote('workspace.list')).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()

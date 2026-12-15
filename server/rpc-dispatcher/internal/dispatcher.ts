@@ -165,13 +165,16 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return { ...t, description: '', acceptance: '', history: [], runs: [], delivery: undefined,
           attentionSummary: summary?.slice(0, 320) }
       }
+      if (t.phase === 'processing' && params.selected === t.id)
+        t = { ...t, processingReply: deps.tasks?.processingReply(t) }
       const workerRuns=deps.workers?.taskRuns(t)
       if(workerRuns?.length)t={...t,workerRuns}
       if (!t.delivery?.change) return t
       const { change: _, ...delivery } = t.delivery
       return { ...t, delivery }
     })),
-    [RPC_METHOD.TASK_CHANGE]: ({ id, params, conn }) => {
+    [RPC_METHOD.TASK_CHANGE]: async (call) => {
+      const { id, params, conn } = call
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
@@ -182,8 +185,16 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (input.action === 'update' && input.event === 'resolved' && !input.author &&
           (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost)))
           throw Error('请由用户在原会话确认')
-        if (['answer', 'discuss'].includes(input.action) && (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost) || input.author !== undefined))
+        if (['answer', 'ask', 'discuss'].includes(input.action) && (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost) || input.author !== undefined))
           throw Error('请由用户在任务中心确认方案')
+        if (input.action === 'ask') {
+          const sessionId = ctx.deps.tasks.discussionSession(input)
+          const response = await agents[RPC_METHOD.AGENT_SEND_TURN]!({
+            ...call, params: { sessionId, content: input.note!.trim(), discussionOnly: true }
+          })
+          if (response.error) return response
+          return rpcOk(id, ctx.deps.tasks.list().find(t => t.id === input.id))
+        }
         if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
           throw Error('请由用户在任务中心确认合入')
         ctx.deps.tasks.validateActor(input, id => sessionService.getSession(id))

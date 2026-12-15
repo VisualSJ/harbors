@@ -63,6 +63,7 @@ export const TaskCommandSchema = z
       'unlink',
       'update',
       'answer',
+      'ask',
       'discuss',
       'create',
       'edit',
@@ -105,7 +106,10 @@ export const TaskCommandSchema = z
       options: z.array(title).min(2).max(6).refine(items => new Set(items).size === items.length),
       reason: z.string().trim().min(1).max(500).optional()
     }).strict()).min(1).max(6).optional(),
-    selections: z.array(z.number().int().min(0).max(5)).max(6).optional(),
+    selections: z.array(z.union([
+      z.number().int().min(0).max(5),
+      z.string().trim().min(1).max(4000)
+    ])).max(6).optional(),
     version: ref.optional(),
     commit: z
       .string()
@@ -244,6 +248,8 @@ export interface TaskRecord extends TaskFields {
   checkpoint?: boolean
   pending?: string
   discussion?: string
+  /** Joined by task.list from the current discussion turn only. */
+  processingReply?: string
   openDecisions?: { id: string; revision: number; event: number; index: number }[]
   history: {
     decisions?: string[]
@@ -251,6 +257,7 @@ export interface TaskRecord extends TaskFields {
     quote?: string
     dispatch?: string
     sourceSeq?: number
+    replyMessage?: string
     choices?: TaskCommand['choices']
     deliveryVersion?: number
     time: number

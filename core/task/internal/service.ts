@@ -334,12 +334,17 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       ref: d.id + '@' + d.revision
     }))
   }
-  function prepareTurn(session: string, bot: string, content: string) {
+  function prepareTurn(session: string, bot: string, content: string, discussionOnly = false) {
     const task = current(session)
     if (!content.trim() || !task || task.checkpoint || task.bot !== bot || task.archived) return
     const items = decisionScope(task, session)
     if (!items.length) return
     const message = randomUUID()
+    if (discussionOnly) return {
+      message, version: task.version, taskId: task.id, scope: [],
+      suffix: '\n\n[Harbors discussion only] ' + decisionBlock(task) +
+        ' Answer the question in chat only. Read-only investigation. Never settle, skip, execute, edit or delegate this turn.'
+    }
     const suffix = '\n\n[Harbors decision context ' + message + '] ' + [
       decisionBlock(task),
       'Read-only investigation only this turn. Never execute, edit or delegate. Only explicit lines in this user message can settle decisions.',
@@ -358,7 +363,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     const turn = executor.latestTurn?.(session)
     return !!turn?.message && !!turn.scope?.length && !turn.finished
   }
-  function replySent(session: string, version: number, taskId?: number) {
+  function replySent(session: string, version: number, taskId?: number, message?: string) {
     const task = current(session)
     if (taskId !== undefined && taskId !== task?.id) return
     if (!task || task.version !== version || task.checkpoint || task.attention === 'approval' ||
@@ -369,7 +374,26 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     setProgress(t, 'processing')
     log(t, 'processing', '', 'user')
     t.history.at(-1)!.session = session
+    if (message) t.history.at(-1)!.replyMessage = message
     save(t)
+  }
+  function discussionSession(input: TaskCommand) {
+    const task = requireTask(rows, input.id)
+    const session = task.history.findLast(h => h.action === 'question')?.session
+    if (input.version !== task.version || task.archived || task.checkpoint || hasOpenRun(task) ||
+        !session || !task.linked?.includes(session) || !pendingDecisions(task).some(d => d.session === session) ||
+        !(task.phase === 'discussing' || task.attention === 'decision' || task.attention === 'failed'))
+      throw Error('当前无法追问，请刷新后查看待决事项')
+    if (!input.note?.trim() || input.note.length > 4000 || input.session || input.worker || input.selections || input.verdict)
+      throw Error('请仅填写追问内容（最多 4000 字）')
+    executor.checkResume?.(session, task.bot)
+    return session
+  }
+  function processingReply(task: TaskRecord) {
+    const reply = task.history.findLast(h => h.action === 'processing')
+    if (!reply?.session || !reply.replyMessage || !task.linked?.includes(reply.session)) return
+    const turn = executor.latestTurn?.(reply.session)
+    if (turn?.message === reply.replyMessage) return turn.prompt
   }
   function verifyReply(input: TaskCommand) {
     const task = requireTask(rows, input.id)
@@ -1006,6 +1030,8 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
           t.history.some(h => h.worker === id || (h.deliveryVersion === t.deliveryVersion && (h.session === id || (!!parent && h.session === parent))))))
     },
     context,
+    discussionSession,
+    processingReply,
     prepareTurn,
     replySent,
     readOnly,

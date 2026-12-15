@@ -1178,6 +1178,24 @@
 .task-decision strong {
   color: var(--material-orange);
 }
+.task-decision--processing strong {
+  color: var(--accent-fg);
+}
+.task-decision blockquote {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-default);
+  white-space: pre-wrap;
+  max-height: 12em;
+  overflow: auto;
+}
+.task-decision textarea {
+  width: 100%;
+  min-width: 0;
+}
+.task-decision fieldset textarea {
+  margin-block: 4px 8px;
+}
 .task-decision fieldset {
   min-width: 0;
   padding: 6px 0 0;
@@ -1205,6 +1223,7 @@
   accent-color: var(--accent-fg);
 }
 .task-decision label small {
+  flex: none;
   color: var(--accent-fg);
 }
 

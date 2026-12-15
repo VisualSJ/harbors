@@ -188,6 +188,7 @@ function advanceStage(t: TaskRecord, title: string, steps: TaskCommand['steps'])
 export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number) {
   const c = TaskCommandSchema.parse(raw)
   if (c.choices && !(c.action === 'update' && ['question', 'revised'].includes(c.event ?? ''))) throw Error('仅提问可以附带选项')
+  if (c.action === 'ask') throw Error('请从任务卡片发送追问')
   if (c.selections && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
   if (c.dispatch && !(c.action === 'update' && c.event === 'execution' && c.worker)) throw Error('派发编号仅用于记录 Worker 处理结论')
   if (c.steps && !(c.action === 'update' && c.event === 'stage')) throw Error('仅更新阶段时可以调整计划')
@@ -283,7 +284,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       const selections = c.selections ?? []
       if (choices.length !== selections.length) throw Error('请确认全部选项')
       const answers = choices.map((item, i) => {
-        const selected = item.options[selections[i]!]
+        const answer = selections[i]!
+        const selected = typeof answer === 'string' ? answer : item.options[answer]
         if (!selected) throw Error('选项已变更')
         return item.question + ' → ' + selected
       })

@@ -308,8 +308,9 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
       const decision =
         chat && content.trim() && worker.botId
-          ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content)
+          ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content, params.discussionOnly === true)
           : undefined
+      if (params.discussionOnly === true && !decision) return invalid('提问会话已变更，请刷新后重试')
       const batch = refs.length
         ? ctx.deps.attachments?.acquire(
             sessionId,
@@ -351,7 +352,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       if (!dispatch && res.ok && source && !stopping)
         ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
-      if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId)
+      if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId, decision.message)
       if (res.ok && waiting) {
         try {
           ctx.deps.tasks?.command({
