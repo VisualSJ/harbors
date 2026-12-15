@@ -21,6 +21,7 @@ import {
 } from '@harbor/agent-adapters'
 import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
 import {
+  projectMemory as notes,
   createWorkerService,
   builtInSessionTypes,
   createAgentSupervisor,
@@ -543,6 +544,27 @@ export async function startHarborDaemon(
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
     correctMemory: memory.correct,
+    async manageMemory(input) {
+      const { bot, action, name = 'MEMORY.md' } = input
+      const record = bot && botService.get(bot)
+      if (bot && !record) throw Error('Bot unavailable')
+      if (input.workspace === '__harbor_bots__') throw Error('Select a project')
+      const lib = record ? {dir: record.homePath, root: record.homePath}
+        : notes.locate(paths.harborHome, await notes.identify(projectRoot(input.workspace!)),
+            action === 'associate' ? input.associate : undefined)
+      if (action === 'enable' || action === 'disable') notes.enable(lib, action === 'enable')
+      if (action === 'save' || action === 'delete') {
+        if (bot && name === 'MEMORY.md') {
+          if (action === 'delete' || !input.version) throw Error('Invalid Bot memory update')
+          const result = await botService.setMemory({botId:bot, memoryMarkdown:input.text, expectedMemoryHash:input.version})
+          if (!result.ok) throw Error(result.error.message)
+        } else {
+          notes.edit(lib, name, input.version ?? '', action === 'delete' ? null : input.text!)
+          if (bot) await botService.getMemory(bot)
+        }
+      }
+      return notes.inspect(lib, action === 'delete' ? 'MEMORY.md' : name)
+    },
     attachments: storage.attachments,
     plugins: releases.request,
     defaults: storage.defaults,

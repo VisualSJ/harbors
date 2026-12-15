@@ -15,6 +15,14 @@ const approval = z.object({
 })
 const token = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/)
 const schemas = {
+  'memory.manage': z.object({
+    workspace: id.optional(), bot: id.optional(), name: z.string().min(1).max(100).optional(),
+    action: z.enum(['read','save','delete','enable','disable','associate']),
+    text: z.string().max(131072).optional(), version: z.string().length(64).optional(),
+    associate: id.optional()
+  }).strict().refine(p => !!p.workspace !== !!p.bot &&
+    (p.action !== 'save' || p.text !== undefined) &&
+    (p.action !== 'associate' || (!!p.associate && !!p.workspace))),
   'settings.read': z.object({}).strict(),
   'settings.save': z.object({
     scope: z.enum(['global', 'workspace', 'bot', 'worker']), id: z.string().max(256),
@@ -37,6 +45,10 @@ const schemas = {
 }
 
 export interface RequestResults {
+  'memory.manage': {
+    path: string; files: string[]; matches: string[]; name: string; text: string
+    version: string; enabled: boolean; status: string
+  }
   'settings.read': {
     rows: DefaultsRow[]
     codex: { name: string; levels: string[] }[]
@@ -78,7 +90,7 @@ const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn'
 export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.freeze(
   Object.fromEntries(Object.values(RPC_METHOD).map(method => [method, Object.freeze({
     route: 'daemon',
-    permission: /^(daemon|lan|node|diagnostics)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
+    permission: /^(daemon|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
     readonly: reads.has(method),
     timeoutMs: method === 'agent.waitTurn' || method==='worker.wait' ? 185000 : longer.has(method) ? 60000 : 15000
   })])) as Record<RpcMethod, RequestPolicy>

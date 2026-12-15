@@ -108,6 +108,7 @@ export const RPC_METHOD = {
   BOT_CREATE: 'bot.create',
   BOT_UPDATE: 'bot.update',
   BOT_REMOVE: 'bot.remove',
+  MEMORY: 'memory.manage',
   BOT_GET_MEMORY: 'bot.getMemory',
   BOT_SET_MEMORY: 'bot.setMemory'
 } as const

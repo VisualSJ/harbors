@@ -10,6 +10,7 @@ import type { ConnectionSnapshot } from '../../state-settings/index.js'
 import type { SettingSection } from '../../plugin-api/index.js'
 import { ConnectionPage } from './ConnectionModal.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
+import { MemoryPage } from './MemoryPage.js'
 import { RunPage } from './RunDefaults.js'
 import './settings.css'
 
@@ -29,6 +30,10 @@ export const settingsPlugin = {
     { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题', offline: true, Page: Appearance },
     { id: 'global', group: 'runtime', label: 'prefs.global', Page: props => <RunPage {...props} scope="global" /> },
     { id: 'project', group: 'runtime', label: 'prefs.project', target: 'workspace', Page: props => <RunPage {...props} scope="workspace" /> },
+    { id: 'project-memory', group: 'runtime', label: 'memory.project', target: 'workspace', localOnly: true,
+      Page: props => <MemoryPage {...props} /> },
+    { id: 'bot-notes', group: 'runtime', label: 'memory.bot', target: 'bot', localOnly: true,
+      Page: props => <MemoryPage {...props} bot /> },
     { id: 'connection', group: 'service', label: 'conn.settings', offline: true, localOnly: true,
       keywords: '手机 局域网 授权 phone LAN', Page: ConnectionSettings }
   ] satisfies SettingSection[],
@@ -36,7 +41,7 @@ export const settingsPlugin = {
 } as const
 
 const icons: Record<string, typeof SettingsIcon> = {
-  appearance: PaletteIcon, terminal: TerminalIcon, global: CpuIcon, project: FolderIcon,
+  appearance: PaletteIcon, terminal: TerminalIcon, global: CpuIcon, project: FolderIcon, 'project-memory': FolderIcon, 'bot-notes': BotIcon,
   bot: BotIcon, 'bot-run': CpuIcon, worker: LayersIcon, connection: ServerIcon
 }
 type Location = { section: string; target?: string; tab?: string }

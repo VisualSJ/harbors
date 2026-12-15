@@ -66,8 +66,8 @@ export function buildStarterMemory(name: string): string {
     '## User Preferences & Conventions',
     '- (Record durable coding preferences, tooling choices, and workflow rules here.)',
     '',
-    '## Project Notes & Takeaways',
-    '- (Record key project facts, architecture decisions, and lessons learned here; place detailed topic notes in `memory/<topic>.md`.)'
+    '## Bot working habits',
+    '- (Keep only cross-project Bot preferences here; place detailed topic notes in `memory/<topic>.md`.)'
   ].join('\n')
 }
 

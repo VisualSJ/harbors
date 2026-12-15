@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createHarborError, err, ok } from '@harbor/contracts'
 import type {
@@ -230,7 +230,10 @@ export function createBotService(options: BotServiceOptions): IBotService {
         )
         if (!archived.ok) return archived
         memoryStore.forget(botId)
-        await rm(existing.homePath, { recursive: true, force: true }).catch(() => {})
+        // Never destroy learned notes on unregister. Leave the unregistered home intact if a move fails.
+        await rename(existing.homePath, path.join(botsRootDir, 'archived-' + botId)).catch(() => {
+          console.warn('Bot removed; original home retained in place')
+        })
         eventBus.publish({ kind: 'bot', payload: { type: 'bot.removed', botId } })
         return ok(undefined)
       })

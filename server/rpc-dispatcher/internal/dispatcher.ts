@@ -112,6 +112,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
     ...agents, ...createWorkerHandlers(ctx,agents),
+    [RPC_METHOD.MEMORY]: async ({id,params}) => {
+      if (!deps.manageMemory) return rpcErr(id, createHarborError('UNAVAILABLE', 'Memory unavailable'))
+      try {
+        return rpcOk(id, await deps.manageMemory(params as import('@harbor/contracts').RequestParams<'memory.manage'>))
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Memory error'))
+      }
+    },
     [RPC_METHOD.TASK_CONTEXT]: ({ id, params }) => {
       const parsed = TaskContextSchema.safeParse(params)
       if (!deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))

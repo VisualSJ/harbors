@@ -32,6 +32,7 @@ export function useDefaults(connection: string) {
 export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | null>(null)
 
 export const settings = {
+  memory: (input: import('@harbor/contracts').RequestParams<'memory.manage'>) => client.request('memory.manage', input),
   save: (row: DefaultsRow) => client.request('settings.save', row),
   connect: () => client.connect(),
   lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
