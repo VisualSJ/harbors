@@ -2,6 +2,7 @@ import type { SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../pr
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
 
 export interface WorkerNotice {
+  readonly dispatchId?: string
   readonly worker: SessionId
   readonly title: string
   readonly seq: number

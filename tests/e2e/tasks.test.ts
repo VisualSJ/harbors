@@ -372,12 +372,25 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       const start = async (initialPrompt:string) => {
         const worker = await rpc.call<SessionRecord>(RPC_METHOD.AGENT_CREATE,{
           workspaceId:workspace.value.workspaceId, agentKind:'task-fixture',
-          createdBySessionId:parent, initialPrompt
+          createdBySessionId:parent, requestId:initialPrompt, initialPrompt
         })
         if (!worker.ok) throw Error(worker.error.message)
         return worker.value.sessionId
       }
       const fast = await start('fast')
+      expect(await start('fast')).toBe(fast)
+      const history=await rpc.call<{dispatchId:string}[]>(RPC_METHOD.WORKER_DISPATCHES,{sessionId:fast})
+      if(!history.ok)throw Error(history.error.message)
+      expect(history.value).toHaveLength(1)
+      const first=history.value[0]!.dispatchId
+      expect(await rpc.call(RPC_METHOD.WORKER_SEND,{sessionId:fast,content:'again',fromBotSession:'wrong'}))
+        .toMatchObject({ok:false})
+      const follow={sessionId:fast,content:'again',fromBotSession:parent,requestId:'again'}
+      const sent=await rpc.call<{dispatchId:string}>(RPC_METHOD.WORKER_SEND,follow)
+      if(!sent.ok)throw Error(sent.error.message)
+      expect(await rpc.call(RPC_METHOD.WORKER_SEND,follow)).toMatchObject({ok:true,value:{dispatchId:sent.value.dispatchId}})
+      expect(await rpc.call(RPC_METHOD.WORKER_READ,{dispatchId:first,fromBotSession:parent}))
+        .toMatchObject({ok:true,value:{dispatch:{status:'completed'},summary:{userPrompt:expect.stringContaining('fast')}}})
       const consumed = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
         {sessionId:fast,fromBotSession:parent,afterSeq:0,timeoutMs:500})
       expect(consumed.ok).toBe(true)

@@ -308,6 +308,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         registry.clearIdleTimer(sessionId)
         const send = async (trace?: TraceContext) => {
           if (trace) handle.value.nextTurn = trace
+          handle.value.workerContext=turnOptions?.workerContext
           const notice = turnOptions?.workerNotice
           if (notice) handle.value.notification = {content, notice}
           const decision = turnOptions?.decision
@@ -317,7 +318,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           let sent: Result<void> | undefined
           try {
             sent = await handle.value.liveSession.sendTurn(
-              content + (decision?.suffix ?? ''),
+              content + (decision?.suffix ?? '') + (turnOptions?.workerContext??''),
               turnOptions && { interrupt: turnOptions.interrupt, attachments }
             )
             return sent

@@ -33,6 +33,7 @@ interface CliTurnSummary {
 }
 
 export interface AgentCommandInput {
+  readonly worker?:boolean
   readonly subcommand?: string
   readonly positionals: readonly string[]
   readonly flags: Readonly<Record<string, string | boolean>>
@@ -159,6 +160,28 @@ export async function runAgentCommand(
   input: AgentCommandInput
 ): Promise<AgentCommandResult> {
   const sub = input.subcommand
+  if(process.env.HARBOR_WORKER_OWNER && (input.worker||sub==='start'||sub==='send'))
+    return {exitCode:1,error:createHarborError('CONFLICT','Nested worker control is not allowed')}
+  const parent=process.env.HARBOR_BOT_SESSION_ID || (input.worker?stringFlag(input.flags,'parent'):undefined)
+  if(input.worker && sub!=='start' && sub!=='send'){
+    const methods:Record<string,string>={list:'worker.list',get:'worker.get',stop:'worker.stop',
+      dispatches:'worker.dispatches',read:'worker.read',wait:'worker.wait'}
+    if(!sub||!Object.hasOwn(methods,sub))return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Unknown Worker command')}
+    const client=await connectRpcClient({harborHome:input.harborHome})
+    if(!client.ok)return {exitCode:1,error:client.error}
+    try{
+      const timeoutMs=parsePositiveIntFlag(input.flags,'timeout-ms')??DEFAULT_WAIT_TIMEOUT_MS
+      const workspace=stringFlag(input.flags,'workspace','project')
+      const result=await client.value.call(methods[sub]!,{
+        sessionId:stringFlag(input.flags,'id')??input.positionals[0],
+        dispatchId:stringFlag(input.flags,'dispatch')??input.positionals[0],
+        parentSessionId:parent,fromBotSession:process.env.HARBOR_BOT_SESSION_ID,
+        workspaceId:workspace?await resolveWorkspaceTarget(client.value,workspace):undefined,
+        taskId:parsePositiveIntFlag(input.flags,'task'),timeoutMs
+      },timeoutMs+10000)
+      return result.ok?{exitCode:0,data:result.value,text:JSON.stringify(result.value,null,2)}:{exitCode:1,error:result.error}
+    }finally{await client.value.close()}
+  }
   const validSubs = [
     'start',
     'send',
@@ -223,9 +246,11 @@ export async function runAgentCommand(
     try {
       const workspaceId = await resolveWorkspaceTarget(clientRes.value, rawWorkspace)
       const res = await clientRes.value.call<SessionRecord>(
-        RPC_METHOD.AGENT_CREATE,
+        input.worker?RPC_METHOD.WORKER_START:RPC_METHOD.AGENT_CREATE,
         {
           workspaceId,
+          ...(input.worker?{parentSessionId:parent}:{}),
+          requestId:stringFlag(input.flags,'request-id'),taskId:parsePositiveIntFlag(input.flags,'task'),
           agentKind,
           ...(!stringFlag(input.flags, 'kind') && !input.positionals[0] ? { useDefaultAgent: true } : {}),
           mode: modeFlag,
@@ -306,9 +331,10 @@ export async function runAgentCommand(
         readonly sent: boolean
         readonly beforeSeq?: number
       }>(
-        RPC_METHOD.AGENT_SEND_TURN,
+        input.worker?RPC_METHOD.WORKER_SEND:RPC_METHOD.AGENT_SEND_TURN,
         {
           sessionId,
+          requestId:stringFlag(input.flags,'request-id'),taskId:parsePositiveIntFlag(input.flags,'task'),
           content,
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),
           ...(interrupt ? { interrupt: true } : {})

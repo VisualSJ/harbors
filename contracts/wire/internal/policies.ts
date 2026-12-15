@@ -68,17 +68,18 @@ export interface RequestPolicy {
   readonly route: 'daemon'
 }
 const reads = new Set<RpcMethod>([
+  'worker.list','worker.get','worker.dispatches',
   'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.list', 'workspace.diff',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.material', 'task.asset', 'bot.list', 'bot.getMemory'
 ])
-const longer = new Set<RpcMethod>(['agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
+const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
 export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.freeze(
   Object.fromEntries(Object.values(RPC_METHOD).map(method => [method, Object.freeze({
     route: 'daemon',
     permission: /^(daemon|lan|node|diagnostics)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
     readonly: reads.has(method),
-    timeoutMs: method === 'agent.waitTurn' ? 185000 : longer.has(method) ? 60000 : 15000
+    timeoutMs: method === 'agent.waitTurn' || method==='worker.wait' ? 185000 : longer.has(method) ? 60000 : 15000
   })])) as Record<RpcMethod, RequestPolicy>
 )

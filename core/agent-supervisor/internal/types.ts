@@ -103,6 +103,7 @@ export interface IAgentSupervisor {
     options?: {
       readonly attachments?: readonly ResolvedChatAttachment[]
       readonly beforeSend?: () => boolean
+      readonly workerContext?:string
       readonly workerNotice?: WorkerNotice
       readonly interrupt?: boolean
       readonly decision?: { message: string; suffix: string; scope: string[] }
@@ -120,7 +121,7 @@ export interface IAgentSupervisor {
     value: string
   ): Promise<Result<readonly AgentConfigOption[]>>
   hibernate(sessionId: SessionId): Promise<Result<SessionRecord>>
-  readLatestSummary(sessionId: SessionId): Result<AgentTurnSummary>
+  readLatestSummary(sessionId: SessionId, throughSeq?:number): Result<AgentTurnSummary>
   waitForIdle(
     sessionId: SessionId,
     options?: { readonly afterSeq?: number; readonly timeoutMs?: number }
@@ -154,6 +155,7 @@ export interface ActiveStructuredHandle {
   readonly unsubscribe: () => void
   readonly approvals: Map<RequestId, PendingApprovalEntry>
   decision?: { message: string; suffix: string; scope: string[] }
+  workerContext?: string
   notification?: { content: string; notice: WorkerNotice }
   nextTurn?: TraceContext
   turn?: { id: string; trace: TraceContext }

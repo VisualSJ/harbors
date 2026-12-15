@@ -60,6 +60,8 @@ const HELP_TEXT = [
   '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
   '  ws       list | create | rm | diff                           Manage Git worktree projects (alias: project)',
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',
+  '  worker   list | get | start --parent ID --workspace NAME --prompt TEXT | send --id ID --prompt TEXT',
+  '  worker   stop | dispatches --id ID | read --dispatch ID | wait --dispatch ID [--timeout-ms N]',
   '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
   '  session  list [--include-archived] | get | capabilities',
   '  session  rename <id> --title <name> | archive <id> | restore <id>',
@@ -79,6 +81,7 @@ const DEFAULT_HANDLERS: CommandHandlers = {
   daemon: (input) => runDaemonCommand(input),
   ws: (input) => runWorkspaceCommand(input),
   term: (input) => runTerminalCommand(input),
+  worker: (input) => runAgentCommand({...input,worker:true}),
   agent: (input) => runAgentCommand(input)
 }
 

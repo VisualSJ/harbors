@@ -31,9 +31,9 @@ export function createTurnReader(
     return event?.type === 'config.updated' ? event.options : []
   }
 
-  function summary(session: SessionRecord): Result<AgentTurnSummary> {
+  function summary(session: SessionRecord, throughSeq=storage.lastAgentSeq(session.sessionId)): Result<AgentTurnSummary> {
     const { sessionId } = session
-    const throughSeq = storage.lastAgentSeq(sessionId)
+
     const start = storage.latestAgentEvent(sessionId, 'turn.started', throughSeq)
     const turn = start?.event.type === 'turn.started' ? start.event : undefined
     const chunks: string[] = []
@@ -74,9 +74,9 @@ export function createTurnReader(
     })
   }
 
-  function readLatestSummary(id: SessionId): Result<AgentTurnSummary> {
+  function readLatestSummary(id: SessionId,throughSeq?:number): Result<AgentTurnSummary> {
     const session = storage.getSession(id)
-    return session ? summary(session) : err(createHarborError('NOT_FOUND', 'Session not found: ' + id))
+    return session ? summary(session,throughSeq) : err(createHarborError('NOT_FOUND', 'Session not found: ' + id))
   }
 
   const waits = new Set<() => void>()

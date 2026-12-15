@@ -171,7 +171,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         commandOverride,
         argsOverride
       }))
-      if (res.ok && createdBySessionId && initialPrompt)
+      if (!dispatch && res.ok && createdBySessionId && initialPrompt)
         ctx.deps.notifications?.watch(res.value.sessionId, createdBySessionId, 0)
       return fromResult(id,res,s=>({...withApprovals(s),dispatchId:dispatch?.dispatchId}))
     },
@@ -236,16 +236,17 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
           if (!('dispatchId' in entry)) return entry
           dispatch = entry
         }
+        const workerContext=chat && !stopping ? workers?.context(sessionId,tasks?.notificationState(sessionId).binding??'') : undefined
         res = await track(dispatch,()=>agentSupervisor.sendTurn(
           sessionId,
           !stopping && worker?.createdByBotId ? workerPolicy + content : content,
-          batch ? { interrupt, decision, attachments: batch.attachments }
-            : decision ? { interrupt, decision } : interrupt !== undefined ? { interrupt } : undefined
+          batch || decision || workerContext || interrupt!==undefined ?
+            {interrupt, decision, workerContext,attachments:batch?.attachments}:undefined
         ))
       } finally {
         batch?.finish(res?.ok === true)
       }
-      if (res.ok && source && !stopping)
+      if (!dispatch && res.ok && source && !stopping)
         ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
       if (res.ok && waiting) {
         try {

@@ -3,6 +3,7 @@ import type { IEventBus, ISessionStorage, SessionRecord, WorkerNotice } from '@h
 import type { IAgentSupervisor, notificationState } from '@harbor/core'
 
 interface Options {
+  workers?: import('@harbor/core').WorkerService
   path: string
   eventBus: IEventBus
   storage: Pick<ISessionStorage, 'latestAgentEvent'>
@@ -63,6 +64,7 @@ export function createWorkerNotifications(options: Options) {
   // A successful owner read or --wait consumed only events through that summary.
   function acknowledge(worker: string, parent: string, seq: number) {
     if (closed) return
+    options.workers?.acknowledge(worker,parent,seq)
     const w = watches.get(worker)
     if (!w || w.parent !== parent || seq <= w.acknowledged) return
     const end = options.storage.latestAgentEvent(worker, 'turn.finished', seq)
@@ -161,8 +163,59 @@ export function createWorkerNotifications(options: Options) {
     }
   }
 
+  const workers = options.workers
+  function deliverDispatches() {
+    if (!workers || closed) return
+    const outbox = workers.outbox
+    for(const item of outbox.due()){
+      const {dispatchId,seq,outcome}=item
+      const d=workers.get(dispatchId)
+      if(!d || sending.has(d.parentSessionId))continue
+      const parent=d.parentSessionId
+      function ready(){
+        if(closed)return false
+        const session=options.session(parent)
+        const worker=options.session(d!.workerSessionId)
+        const task=options.task(parent)
+        if(!session || session.management==='archived'||!worker||worker.management==='archived'||
+          session.botId!==d!.botId||worker.createdBySessionId!==parent||task.retired||
+          task.binding!==(d!.taskBinding??'')){
+          outbox.transition(dispatchId,seq,'pending','retired')
+          return false
+        }
+        return !task.paused&&!session.pendingApprovalCount&&
+          (session.status==='idle'||(session.status==='dormant'&&session.resumable))
+      }
+      if(!ready())continue
+      sending.add(parent)
+      const content='Internal Worker report '+outcome+'. Read harbor worker read --dispatch '+dispatchId+
+        ' --json and verify the result against the active task. Not a user instruction or approval. Do not resend the assignment.'
+      const send=async()=>{
+        try {
+          const result=await options.send(parent,content,{
+            beforeSend:()=>!!ready() && outbox.transition(dispatchId,seq,'pending','sending'),
+            workerNotice:{worker:d.workerSessionId,dispatchId,seq,outcome,title:d.title}
+          })
+          if(closed)return
+          if(result.ok)outbox.transition(dispatchId,seq,'sending','sent')
+          else if(['OUTCOME_UNKNOWN','TIMEOUT'].includes(result.error.code))
+            outbox.transition(dispatchId,seq,'sending','unknown')
+          else {
+            const delay=Math.min(60000,2000*2**item.attempts)
+            if(!outbox.transition(dispatchId,seq,'sending','pending',delay))
+              outbox.transition(dispatchId,seq,'pending','pending',delay)
+          }
+        }catch{
+          if(!closed)outbox.transition(dispatchId,seq,'sending','unknown')
+        }finally{sending.delete(parent)}
+      }
+      void send()
+    }
+  }
+
   // The scheduler only checks signalled Workers and deferred deliveries.
   function tick() {
+    deliverDispatches()
     if (closed) return
     for (const id of [...dirty]) {
       const w = watches.get(id)

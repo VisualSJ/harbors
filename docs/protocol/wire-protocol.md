@@ -281,3 +281,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 带明确来源的结构化 Worker 在 agent.create 有初始工作或 agent.sendTurn 追加工作时，服务端先持久化 Dispatch，再调用适配器。可传 requestId（同一个父会话内唯一，重试必须复用），响应附带 dispatchId。每个 Worker 最多一个未结束的派发，previousDispatchId 关联上一轮。仅原 Bot 会话可通过本地 CLI 指定 fromBotSession 续派。历史无父会话的记录不推测来源。
 
 pending → running → completed / failed / interrupted。执行中可 waiting_input 或 waiting_approval。启动时核对原会话已提交的 turnId 和事件序号，无法确认时保留 uncertain，禁止自动重派。旧 Turn 留在 Agent 历史中。
+
+worker.start / worker.send 复用 agent.create / agent.sendTurn 参数，start 要求 parentSessionId 和 initialPrompt。worker.stop 中断当前轮，worker.list 按 parentSessionId、workspaceId、botId、taskId 筛选，worker.get / worker.dispatches 按 sessionId 查询。worker.read / worker.wait 按 dispatchId 读取事件边界内的原始结果，原会话成功读取才消费，等待超时不取消。CLI 支持 harbor worker start、send、list、get、stop、dispatches、read、wait，派发重试指定相同 --request-id。
+
+新派发按 (dispatch_id,event_seq) 在 worker_dispatch_notifications 保存结果通知。旧 worker_notifications 表继续处理升级前的监视记录。派发结果和通知同事务写入。发送前认领，结果未知保留 unknown，不自动重放。Bot 新消息附带本会话可用的 Worker 摘要，系统上下文不写入用户原始消息。

@@ -448,7 +448,7 @@ export async function startHarborDaemon(
   }
   const workers = createWorkerService(paths.dbPath,eventBus)
   const notifications = createWorkerNotifications({
-    path: paths.dbPath, eventBus, storage,
+    workers, path: paths.dbPath, eventBus, storage,
     session: id => sessionService.getSession(id),
     task: id => tasks.notificationState(id),
     send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)

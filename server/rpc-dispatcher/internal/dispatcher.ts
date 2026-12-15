@@ -18,6 +18,7 @@ import type {
 
 import { createAgentSubscriptions } from './agent-history.js'
 import { createDelivery } from './delivery.js'
+import { createWorkerHandlers } from './handlers-worker.js'
 import { createAgentHandlers } from './handlers-agent.js'
 import { createBotHandlers } from './handlers-bot.js'
 import { createSessionHandlers } from './handlers-session.js'
@@ -96,13 +97,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     detach
   }
 
+  const agents=createAgentHandlers(ctx)
   const methods: RpcMethodTable = {
     ...createSettingsHandlers(ctx),
     ...createSystemHandlers(ctx),
     ...createWorkspaceHandlers(ctx),
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
-    ...createAgentHandlers(ctx),
+    ...agents, ...createWorkerHandlers(ctx,agents),
     [RPC_METHOD.TASK_CONTEXT]: ({ id, params }) => {
       const parsed = TaskContextSchema.safeParse(params)
       if (!deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
