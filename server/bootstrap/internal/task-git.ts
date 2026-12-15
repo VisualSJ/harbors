@@ -23,28 +23,39 @@ function git(cwd: string, ...args: string[]) {
   )
 }
 
-function validate(cwd: string, commit: string) {
-  if (
-    !/^[0-9a-f]{40}$/.test(commit) ||
-    git(cwd, 'symbolic-ref', 'HEAD').trim() !== 'refs/heads/main'
-  )
-    throw Error('仅支持在已登记的 main 工作区核对提交')
-  const base = git(cwd, 'rev-parse', 'HEAD').trim()
-  if (
-    base === commit ||
-    git(cwd, 'cat-file', '-t', commit).trim() !== 'commit' ||
-    git(cwd, 'merge-base', base, commit).trim() !== base
-  )
-    throw Error('请在当前 main 上重新生成可快进的交付提交')
-  return base
-}
-
-export function reviewChange(cwd: string, commit: string): NonNullable<TaskDelivery['change']> {
-  const base = validate(cwd, commit)
+function compare(cwd: string, commit: string, branch?: string) {
+  if (!/^[0-9a-f]{40}$/.test(commit) || git(cwd, 'cat-file', '-t', commit).trim() !== 'commit')
+    throw Error('请提供有效的完整提交 SHA')
+  const target = branch || git(cwd, 'symbolic-ref', '--short', 'HEAD').trim()
+  const ref = 'refs/heads/' + target
+  git(cwd, 'check-ref-format', ref)
+  const head = git(cwd, 'rev-parse', '--verify', ref).trim()
+  const common = git(cwd, 'merge-base', head, commit).trim()
+  const base = common === commit ? git(cwd, 'rev-parse', commit + '^').trim() : common
   if (git(cwd, 'rev-parse', base + '^{tree}') === git(cwd, 'rev-parse', commit + '^{tree}'))
     throw Error('提交没有变更')
+  return { base, target, reviewOnly: base !== head }
+}
+
+export function reviewChange(cwd: string, commit: string, branch?: string) {
+  const change = compare(cwd, commit, branch)
   git(cwd, 'update-ref', 'refs/harbors/deliveries/' + commit, commit)
-  return { base }
+  return change as NonNullable<TaskDelivery['change']>
+}
+
+// A report can supply evidence for display, never a revision for merge.
+export function reportPreview(cwd: string, delivery: TaskDelivery, branch?: string, file?: string) {
+  const text = [delivery.summary, ...delivery.reviewGuide ?? [], ...delivery.limitations ?? []].join('\n')
+  const ids = new Set(text.match(/\b[0-9a-f]{40}\b/g))
+  if (ids.size !== 1) return
+  const [commit] = ids
+  if (!commit) return
+  try {
+    const { base, target } = compare(cwd, commit, branch)
+    return { ...delivery, commit, change: { ...material(cwd, base, commit, file), target, reviewOnly: true } }
+  } catch {
+    return undefined
+  }
 }
 
 // Historical evidence is read-only. Never use a chat-provided revision as a merge target.
@@ -107,9 +118,11 @@ export function material(
   return { base, files, file, preview, diff }
 }
 
-export function mergeChange(cwd: string, commit: string, base: string) {
-  if (validate(cwd, commit) !== base || git(cwd, 'status', '--porcelain').trim())
-    throw Error('main 已变化或工作区不干净，未合入，请重新核对')
+export function mergeChange(cwd: string, commit: string, base: string, target = 'main') {
+  const change = compare(cwd, commit, target)
+  if (change.reviewOnly || change.base !== base || git(cwd, 'symbolic-ref', 'HEAD').trim() !== 'refs/heads/' + target ||
+      git(cwd, 'status', '--porcelain').trim())
+    throw Error(target + ' 未检出、已变化或工作区不干净，未合入，请重新核对')
   git(cwd, 'merge', '--ff-only', '--no-autostash', '--no-edit', commit)
   if (git(cwd, 'rev-parse', 'HEAD').trim() !== commit) throw Error('合入结果异常，请检查仓库')
 }

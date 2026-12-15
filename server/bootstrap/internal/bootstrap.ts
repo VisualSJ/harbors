@@ -2,7 +2,7 @@ import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
-import { material, historicalDelivery, mergeChange, reviewChange } from './task-git.js'
+import { material, historicalDelivery, mergeChange, reviewChange, reportPreview } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 import { createLanService } from './lan.js'
@@ -441,6 +441,9 @@ export async function startHarborDaemon(
     if (!workspace) throw Error('项目已移除')
     return workspace.path
   }
+  function targetBranch(id: string) {
+    return storage.defaults.list().find(row => row.scope === 'workspace' && row.id === id)?.values.targetBranch
+  }
   const executor: TaskExecutor = {
     turnFinished(id, seq) {
       const start = storage.latestAgentEvent(id, 'turn.started')
@@ -478,8 +481,16 @@ export async function startHarborDaemon(
       return historicalDelivery(projectRoot(id), summary.value.assistantReply)
     },
     inspectChange: (id,base,commit,file) => material(projectRoot(id),base,commit,file),
-    review: (id, commit) => reviewChange(projectRoot(id), commit),
-    merge: (id, commit, base) => mergeChange(projectRoot(id), commit, base),
+    preview(id, delivery, file) {
+      const root = workspaceService.get(id)?.path
+      return root ? reportPreview(root, delivery, targetBranch(id), file) : undefined
+    },
+    review: (id, commit) => reviewChange(projectRoot(id), commit, targetBranch(id)),
+    merge(id, commit, base, target = 'main') {
+      const branch = targetBranch(id)
+      if (branch && branch !== target) throw Error('交付目标已变更，请重新核对')
+      mergeChange(projectRoot(id), commit, base, target)
+    },
     async start(bot, title) {
       const result = await botService.createSession(bot, title)
       if (!result.ok) throw Error(result.error.message)
@@ -510,7 +521,7 @@ export async function startHarborDaemon(
     project(id) {
       const workspace = workspaceService.get(id)
       if (!workspace) throw Error('项目已移除')
-      return JSON.stringify({ id, name: workspace.name, path: workspace.path })
+      return JSON.stringify({ id, name: workspace.name, path: workspace.path, targetBranch: targetBranch(id) })
     },
     inspect(id) {
       const session = sessionService.getSession(id)

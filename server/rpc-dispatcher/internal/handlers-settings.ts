@@ -14,6 +14,8 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
     [RPC_METHOD.SETTINGS_SAVE]: async ({ id, params }) => {
       if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
       const row = params as unknown as DefaultsRow // validated by guardRequests
+      if (row.values.targetBranch && row.scope !== 'workspace')
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅项目可设置交付目标分支'))
       const { agent, modelAgent, model, effort } = row.values
       const invalid = () => rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Unsupported agent or model selection'))
       if (agent && !(await agentSupervisor.catalog()).some(a => a.kind === agent && a.supportsStructured)) return invalid()

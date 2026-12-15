@@ -187,27 +187,13 @@ function pickAllowOptionId(options: unknown): string {
   if (!Array.isArray(options)) {
     return 'allow_once'
   }
-  let fallbackAllow: string | undefined
-  let firstOptionId: string | undefined
-
-  for (const rawOption of options) {
-    const opt = asRecord(rawOption)
-    if (opt === null) continue
-    const optionId = asString(opt.optionId) ?? asString(opt.option_id) ?? asString(opt.id)
-    if (optionId === undefined || optionId.length === 0) continue
-    if (firstOptionId === undefined) {
-      firstOptionId = optionId
-    }
-    const kind = asString(opt.kind)
-    if (kind === 'allow_once') {
-      return optionId
-    }
-    if (fallbackAllow === undefined && kind !== undefined && kind.startsWith('allow')) {
-      fallbackAllow = optionId
-    }
+  for (const raw of options) {
+    const opt = asRecord(raw)
+    if (!opt || opt.kind !== 'allow_once') continue
+    const id = asString(opt.optionId) ?? asString(opt.option_id) ?? asString(opt.id)
+    if (id) return id
   }
-
-  return fallbackAllow ?? firstOptionId ?? 'allow_once'
+  return ''
 }
 
 function extractUsage(

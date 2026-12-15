@@ -1350,3 +1350,37 @@ it('keeps task-card discussion read-only and accepts a mix of custom and suggest
   expect(result.runs.at(-1)?.session).toBe(session)
   expect(result.openDecisions).toBeUndefined()
 })
+
+it('only replaces pending options with a versioned explicit user plan', async () => {
+  let busy = true
+  const f = setup({sessionBusy: () => busy})
+  const session = 'origin'
+  const {id} = f.db.command({action:'track', session, fields:{bot:'a',title:'Plan'}})
+  const q = f.db.command({action:'update', id, session, author:'a', event:'question', note:'Which?', choices:[
+    {question:'First',options:['A','B']}, {question:'Second',options:['X','Y']}
+  ]})
+  const answer = {action:'answer', id, version:q.version, replaceChoices:true, note:'Instead use Z'} as const
+  expect(() => f.db.command(answer)).toThrow()
+  busy = false
+  expect(() => f.db.command({...answer, note:''})).toThrow()
+  expect(() => f.db.command({...answer, selections:[0,1]})).toThrow()
+  const result = f.db.command(answer)
+  expect(result.history.at(-1)?.decisions).toEqual(['D1','D2'])
+  expect(result.history.at(-1)?.note).toContain('Instead use Z')
+  expect(result.openDecisions).toBeUndefined()
+  expect(() => f.db.command(answer)).toThrow()
+})
+
+it('allows accepting an exact revision without touching Git', async () => {
+  const commit = 'a'.repeat(40)
+  const f = setup({review: () => ({base:'b'.repeat(40),target:'integration/test'}), merge(){throw Error('unexpected merge')}})
+  const id = f.make('review')
+  f.db.command({action:'edit', id, fields:{project:'repo'}})
+  f.db.command({action:'start', id})
+  await f.tick()
+  f.db.command({action:'submit', id, author:'a', session:'a1', note:report('ready', commit)})
+  await f.tick()
+  const version = f.db.list()[0]!.version
+  expect(() => f.db.command({action:'accept', id, version, commit:'b'.repeat(40)})).toThrow()
+  expect(f.db.command({action:'accept', id, version, commit}).status).toBe('done')
+})

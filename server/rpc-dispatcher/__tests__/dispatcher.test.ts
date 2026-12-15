@@ -592,7 +592,8 @@ it('resolves session-owned attachments, preserves decision requirements and refe
     status: 'idle', botId: 'bot'
   })
   const sendTurn = vi.fn<IAgentSupervisor['sendTurn']>().mockResolvedValue(ok(undefined))
-  const agentSupervisor = { sendTurn, lastAgentSeq: () => 0 } as unknown as IAgentSupervisor
+  const approve = vi.fn().mockResolvedValue(ok(undefined))
+  const agentSupervisor = { sendTurn, approve, pendingApprovalCount: () => 1, lastAgentSeq: () => 0 } as unknown as IAgentSupervisor
   const tasks = createTaskService(':memory:', {
     start: vi.fn(), send: vi.fn(), project: vi.fn(), release: vi.fn(), inspect: vi.fn()
   })
@@ -652,4 +653,12 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   }))
   expect(tasks.list().find(t => t.id === tracked.id)?.phase).toBe('processing')
   expect((await ask()).error).toBeDefined()
+  sessionService.updateAgentState('acp', {status:'waiting_approval'})
+  const allow = () => dispatcher.handler.onRpcRequest(client, {
+    id:'allow', method:RPC_METHOD.AGENT_APPROVE, params:{sessionId:'acp', requestId:'one',decision:'allow'}
+  })
+  expect(approve).not.toHaveBeenCalled()
+  expect((await allow()).error).toBeUndefined()
+  expect(approve).toHaveBeenCalledWith('acp','one','allow',undefined)
+  expect(tasks.list().find(t => t.id === tracked.id)?.discussion).toBe('A?')
 })

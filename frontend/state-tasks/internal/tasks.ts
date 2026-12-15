@@ -26,6 +26,7 @@ export function hostedTask(host: string, t: TaskRecord): HostedTask {
     ...t,
     host,
     bot: key(t.bot),
+    actionSession: t.actionSession && key(t.actionSession),
     project: key(t.project),
     linked: t.linked?.map(key),
     continuation: t.continuation && { ...t.continuation, session: key(t.continuation.session) },
@@ -45,6 +46,11 @@ export const tasks = {
   async change(command: TaskCommand, host = ''): Promise<Result<{ id?: number }>> {
     let fields = command.fields
     try {
+      if (command.session || command.worker) command = {
+        ...command,
+        session: command.session && onHostId(host, command.session),
+        worker: command.worker && onHostId(host, command.worker)
+      }
       if (fields)
         fields = {
           ...fields,
@@ -55,6 +61,12 @@ export const tasks = {
       return err(createHarborError('INVALID_ARGUMENT', '项目和负责人必须在同一台主机'))
     }
     return client.callHost<TaskRecord>(host, RPC_METHOD.TASK_CHANGE, { ...command, fields })
+  },
+  resolveWorker: (worker: string, dispatchId: string) => {
+    const host = resourceHost(worker)
+    return client.callHost(host, RPC_METHOD.WORKER_RESOLVE, {
+      sessionId: onHostId(host, worker), dispatchId, confirm: true
+    })
   },
   context: (request: TaskContextRequest) => {
     const host = resourceHost(request.session)

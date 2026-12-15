@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 
 // The profile applies to the CLI and its descendants, including absolute-path git.
@@ -25,7 +25,10 @@ export function guardedCommand(
         writable +
         '))))'
     )
-    for (const branch of ['main', 'master']) {
+    const head = readFileSync(join(path, '.git', 'HEAD'), 'utf8').trim().match(/^ref: refs\/heads\/(.+)$/)?.[1]
+    const protectedBranches = new Set(['main', 'master'])
+    if (head && !head.includes('..')) protectedBranches.add(head)
+    for (const branch of protectedBranches) {
       rules.push(
         '(deny file-write* ' +
           sub('.git/refs/heads/' + branch) +

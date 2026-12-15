@@ -352,6 +352,7 @@ describe('TaskReview unified TaskDelivery rendering', () => {
       reviewGuide: ['Switch between list and board views', 'Inspect all 4 Needs Me banners'],
       limitations: ['Mobile portrait polish deferred'],
       commit: 'a'.repeat(40),
+      change: {base: 'b'.repeat(40), target: 'integration/0.0.2'},
       criteria: 'Zero hardcoded colors\nAll tests green'
     }
     const task = makeTask(20, {
@@ -377,7 +378,13 @@ describe('TaskReview unified TaskDelivery rendering', () => {
     expect(html).toContain('Mobile portrait polish deferred')
     expect(html).toContain('aaaaaaaaaaaa')
     expect(html).toContain('Zero hardcoded colors')
-    expect(html).toMatch(/验收通过并合入|Accept and merge/)
+    expect(html).toMatch(/>验收通过<|>Accept</)
+    expect(html).toMatch(/验收并合入 integration|Accept and merge into integration/)
+    const preview = renderToStaticMarkup(
+      <TaskReview task={task} active busy={false} approve={vi.fn()}
+        initialDelivery={{...delivery, change: {...delivery.change!, reviewOnly: true}}} />
+    )
+    expect(preview).not.toMatch(/验收并合入|Accept and merge/)
     expect(html).toMatch(/打回修改|Request changes/)
   })
 })

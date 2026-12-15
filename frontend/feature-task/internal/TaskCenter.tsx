@@ -161,7 +161,7 @@ export function TaskCenter({
     )
     if (res.ok) {
       await refresh(host)
-      if (action !== 'answer' && action !== 'ask') view(action === 'delete' ? undefined : res.value?.id, host)
+      if (action !== 'answer' && action !== 'ask' && action !== 'update') view(action === 'delete' ? undefined : res.value?.id, host)
     } else {
       const newDecision = action === 'ask' || extra.selections?.some(value => typeof value === 'string')
       setError(newDecision && res.error.message === '无效任务参数'
@@ -192,6 +192,7 @@ export function TaskCenter({
   const shortcuts = [
     ['', l('全部任务', 'All tasks'), views.all.length],
     ['needs_me', l('待我关注', 'Needs me'), views.needsMe.length],
+    ['attention:review', l('待验收', 'Review'), views.needsMe.filter(t => t.attention === 'review').length],
     ['recurring', l('循环任务', 'Recurring tasks'), undefined]
   ] as const
 
@@ -342,7 +343,7 @@ export function TaskCenter({
                 aria-pressed={
                   recurring
                     ? key === 'recurring'
-                    : key === (filter === 'needs_me' || filter.startsWith('attention:') ? 'needs_me' : '')
+                    : key === (filter === 'attention:review' ? filter : filter === 'needs_me' || filter.startsWith('attention:') ? 'needs_me' : '')
                 }
                 data-filter={key || 'all'}
                 data-urgent={!recurring && key === 'needs_me' && (count ?? 0) > 0 ? 'true' : undefined}
@@ -387,6 +388,18 @@ export function TaskCenter({
               setScheduling(true)
             }}
             onOpenSession={openSession}
+            onResolveWorker={async (worker, dispatch) => {
+              if (busy || readOnly || stale(selectedHost) || !window.confirm(l(
+                '已核对原 Worker 停止且没有未完成的操作？将记录为中断，不会重新派发。',
+                'Verified the Worker has stopped? Record interruption without replaying it.'
+              ))) return
+              setBusy(true)
+              setError('')
+              const result = await taskApi.resolveWorker(worker, dispatch)
+              if (!result.ok) setError(result.error.message)
+              await refresh(selectedHost)
+              setBusy(false)
+            }}
             onCommand={(action, extra) => void send(action, extra)}
           />
         ) : recurring ? (
@@ -483,6 +496,7 @@ export function TaskCenter({
                     { value: 'attention:approval', label: '· ' + attentionLabel('approval', locale) },
                     { value: 'attention:decision', label: '· ' + attentionLabel('decision', locale) },
                     { value: 'attention:review', label: '· ' + attentionLabel('review', locale) },
+                    { value: 'attention:blocked', label: l('· 执行受阻', '· Blocked') },
                     { value: 'attention:failed', label: '· ' + attentionLabel('failed', locale) },
                     { value: 'in_progress', label: l('进行中', 'In progress') },
                     { value: 'phase:queued', label: '· ' + phaseLabel('queued', locale) },

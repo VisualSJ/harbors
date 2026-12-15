@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 import { guardedCommand } from '../../agent-adapters/review-guard/index.js'
 import {
   reviewChange,
+  reportPreview,
   material,
   mergeChange,
   historicalDelivery
@@ -43,6 +44,21 @@ it('lets a Worker deliver a worktree commit but keeps main intact until explicit
     writeFileSync(join(wt, 'README.md'), 'after')
     run(wt, true, 'commit', '-am', 'feature')
     const commit = run(wt, true, 'rev-parse', 'HEAD')
+    const target = 'integration/0.0.2'
+    run(repo, false, 'switch', '-c', target)
+    const previewOnly = reportPreview(repo, {summary: 'Commit SHA ' + commit, limitations: [commit]})
+    expect(previewOnly?.change).toMatchObject({target, reviewOnly: true, preview: 'after'})
+    expect(reportPreview(repo, {summary: commit + ' ' + 'a'.repeat(40)})).toBeUndefined()
+    expect(() => run(repo, false, 'rev-parse', '--verify', 'refs/harbors/deliveries/' + commit)).toThrow()
+    const branchChange = reviewChange(repo, commit)
+    expect(branchChange.target).toBe(target)
+    expect(() => mergeChange(repo, commit, branchChange.base, 'main')).toThrow()
+    expect(() => reviewChange(repo, commit, 'main~1')).toThrow()
+    if (process.platform === 'darwin')
+      expect(() => run(wt, true, 'update-ref', 'refs/heads/' + target, commit)).toThrow()
+    mergeChange(repo, commit, branchChange.base, target)
+    expect(reviewChange(repo, commit, target).reviewOnly).toBe(true)
+    run(repo, false, 'switch', 'main')
     const change = reviewChange(repo, commit)
     expect(change.diff).toBeUndefined()
     const preview = material(repo, change.base, commit)

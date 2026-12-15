@@ -274,7 +274,11 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
             h.note.trim()
         )
       const failures = previous?.failures ?? []
-      if (failed) failures.push(d.dispatchId)
+      const failureInfo = previous?.failureInfo ?? []
+      if (failed) {
+        failures.push(d.dispatchId)
+        failureInfo.push({id: d.dispatchId, reason: d.errorMessage?.slice(0, 300), notStarted: d.startSeq === null})
+      }
       runs.set(worker, {
         worker,
         title: d.title,
@@ -282,6 +286,7 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
         latest: d.dispatchId,
         status: d.status,
         failures,
+        failureInfo,
         blocked: d.finishedAtMs === null || failures.length > 0
       })
     }

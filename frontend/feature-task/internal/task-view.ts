@@ -70,11 +70,27 @@ export function phaseLabel(phase: TaskPhase, locale: 'zh' | 'en'): string {
   }
 }
 
+export function attentionFor(t: Pick<TaskRecord, 'signal' | 'attention' | 'status'>) {
+  if (t.signal === 'approval' || t.signal === 'input') return 'approval'
+  if (t.signal === 'decision') return 'decision'
+  if (t.signal === 'blocked' || t.signal === 'checkWorker') return 'blocked'
+  return t.status === 'needs_me' ? t.attention : undefined
+}
+
 export function statusLabel(
-  t: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'continuation'>,
+  t: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'continuation' | 'signal'>,
   locale: 'zh' | 'en'
 ): string {
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  switch (t.signal) {
+    case 'approval': return l('待审批', 'Needs approval')
+    case 'input': return l('待补充输入', 'Needs input')
+    case 'decision': return l('待确认方案', 'Needs decision')
+    case 'worker': return l('等待 Worker', 'Waiting for Worker')
+    case 'working': return t.phase === 'discussing' ? l('正在回复', 'Replying') : l('会话执行中', 'Chat running')
+    case 'checkWorker': return l('Worker 待核对', 'Check Worker')
+    case 'blocked': return l('执行受阻', 'Blocked')
+  }
   if (t.uncertain) return l('执行中断', 'Interrupted')
   if (t.continuation?.reason === 'recovery') return l('正在恢复执行', 'Recovering')
   if (t.sending && t.phase === 'running') return l('发送中', 'Sending')
@@ -146,8 +162,8 @@ export function taskView(
     )
   })
   const active = matches.filter((t) => !t.archived)
-  const needsMe = active.filter((t) => t.status === 'needs_me')
-  const inProgress = active.filter((t) => t.status === 'in_progress')
+  const needsMe = active.filter((t) => !!attentionFor(t))
+  const inProgress = active.filter((t) => t.status === 'in_progress' && !attentionFor(t))
   const todo = active.filter((t) => t.status === 'todo')
   const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
@@ -175,7 +191,7 @@ export function taskView(
               : filter === 'scheduled'
                 ? scheduled
                 : filter.startsWith('attention:')
-                  ? needsMe.filter((t) => t.attention === filter.slice(10))
+                  ? needsMe.filter((t) => attentionFor(t) === filter.slice(10))
                   : filter.startsWith('phase:')
                     ? inProgress.filter((t) => t.phase === filter.slice(6))
                     : filter

@@ -379,7 +379,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }))
     },
 
-    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params }) => {
+    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params, conn }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const requestId = asNonEmptyString(params.requestId)
       const decision = params.decision
@@ -394,7 +394,13 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       const reason = asOptionalString(params.reason)
       const owner = sessionService.getSession(sessionId)?.createdBySessionId ?? sessionId
-      if (decision === 'allow' && ctx.deps.tasks?.readOnly(owner, true)) return decisionLocked(id, owner)
+      if (decision === 'allow' && tasks?.readOnly(owner, true)) {
+        // Only the user's approval of a live request on the decision's own conversation.
+        if (owner !== sessionId || conn.transport !== 'ws' ||
+            (conn.clientKind !== 'frontend' && !conn.multiHost) ||
+            !tasks.canApproveDiscussion(owner) || !agentSupervisor.pendingApprovalCount(sessionId))
+          return decisionLocked(id, owner)
+      }
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
       const res = await agentSupervisor.approve(sessionId, requestId, decision, reason)

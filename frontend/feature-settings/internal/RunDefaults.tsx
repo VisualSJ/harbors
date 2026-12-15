@@ -2,7 +2,7 @@ import { useContext, useEffect, useState } from 'react'
 import {
   resourceHost, resolveDefaults, type DefaultScope, type DefaultsRow, type RunDefaults
 } from '@harbor/contracts'
-import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
+import { Banner, Button, Field, Input, Select, useI18n, useT } from '../../design-system/index.js'
 import { SettingsResources, useDefaults, DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
@@ -18,6 +18,7 @@ const inherit = '@inherit'
 
 export function RunPage({ scope, target, status, drafts }: SettingsPageProps & { scope: DefaultScope; drafts?: Map<string,DefaultsRow> }) {
   const t = useT()
+  const { locale } = useI18n()
   const host = resourceHost(target)
   const local = useContext(DefaultsContext)!
   const remote = useDefaults(host, host)
@@ -62,7 +63,7 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   function update(values: RunDefaults) {
     setFailure('')
     setSaved(false)
-    const next = { ...editing, values }
+    const next = { ...editing, values: { targetBranch: editing.values.targetBranch, ...values } }
     drafts?.set(key,next)
     setDraft(next)
   }
@@ -113,9 +114,16 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
         options={[{ label: t('prefs.auto'), value: inherit }, ...levels.map(value => ({ value, label: value }))]}
         onValueChange={v => update({ ...values, effort: v === inherit ? undefined : v })} />
     </Field>}
+    {scope === 'workspace' && (
+      <Field label={locale === 'zh' ? '交付目标分支' : 'Delivery target branch'}
+        hint={locale === 'zh' ? '留空使用交付时项目检出的分支。合入前需单独确认。' : 'Defaults to the checked-out branch at submission. Merging requires confirmation.'}>
+        <Input value={values.targetBranch ?? ''} disabled={busy} maxLength={240}
+          placeholder="integration/0.0.2" onChange={e => update({ ...values, targetBranch: e.target.value || undefined })} />
+      </Field>
+    )}
     {(conflict || failure || error) && <Banner variant="warning">{conflict ? t('prefs.conflict') : failure || error}</Banner>}
     <div className="hb-pref-actions">
-      <Button disabled={busy} variant="ghost" onClick={() => update({})}>
+      <Button disabled={busy} variant="ghost" onClick={() => update({ targetBranch: undefined })}>
         {t(scope === 'global' ? 'prefs.restore' : 'prefs.inherit')}
       </Button>
       {saved && <span role="status">{t('common.saved')}</span>}

@@ -189,7 +189,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   const c = TaskCommandSchema.parse(raw)
   if (c.choices && !(c.action === 'update' && ['question', 'revised'].includes(c.event ?? ''))) throw Error('仅提问可以附带选项')
   if (c.action === 'ask') throw Error('请从任务卡片发送追问')
-  if (c.selections && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
+  if ((c.selections || c.replaceChoices) && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
   if (c.dispatch && !(c.action === 'update' && c.event === 'execution' && c.worker)) throw Error('派发编号仅用于记录 Worker 处理结论')
   if (c.steps && !(c.action === 'update' && c.event === 'stage')) throw Error('仅更新阶段时可以调整计划')
   if (c.verdict && c.action !== 'answer') throw Error('请在任务中心审核阶段')
@@ -282,8 +282,10 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       const open = pendingDecisions(t)
       const choices = open.flatMap(d => d.choice ?? [])
       const selections = c.selections ?? []
-      if (choices.length !== selections.length) throw Error('请确认全部选项')
-      const answers = choices.map((item, i) => {
+      if (c.replaceChoices) {
+        requireState(!t.checkpoint && choices.length > 0 && !selections.length && !!c.note?.trim())
+      } else if (choices.length !== selections.length) throw Error('请确认全部选项')
+      const answers = c.replaceChoices ? ['用户确认以下新方案，替换全部剩余选项'] : choices.map((item, i) => {
         const answer = selections[i]!
         const selected = typeof answer === 'string' ? answer : item.options[answer]
         if (!selected) throw Error('选项已变更')
@@ -497,15 +499,15 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       if (!t.delivery) throw Error('缺少交付材料，请补充后再验收')
       if (c.action === 'acceptMerge') {
         if (
-          !t.delivery.change ||
+          !t.delivery.change || t.delivery.historical || t.delivery.change.reviewOnly ||
           !c.commit ||
           c.commit !== t.delivery.commit ||
           c.version !== t.version
         )
           throw Error('请确认当前交付版本后再合入')
-      } else if (t.delivery.historical) {
-        if (c.commit !== t.delivery.commit || c.version !== t.version) throw Error('请核对历史提交')
-      } else if (t.delivery.commit) throw Error('请明确确认验收并合入当前提交')
+      } else if (t.delivery.commit && (c.commit !== t.delivery.commit || c.version !== t.version)) {
+        throw Error('请确认当前交付版本后再验收')
+      }
       setClosed(t, 'done')
       break
     case 'reject':

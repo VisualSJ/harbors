@@ -318,6 +318,8 @@ export async function createAntigravitySession(
           )
         )
       }
+      if (decision === 'allow' && !pending.allowOptionId)
+        return err(createHarborError('CONFLICT', '该工具未提供单次授权，请拒绝后调整方案'))
       state.pendingPermissions.delete(requestId)
       syncMeta()
 

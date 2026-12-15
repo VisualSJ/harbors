@@ -10,14 +10,14 @@ import {
   TaskListIcon,
   useI18n
 } from '../../design-system/index.js'
-import { formatTaskDate, lanes, statusLabel } from './task-view.js'
+import { attentionFor, formatTaskDate, lanes, statusLabel } from './task-view.js'
 
 export function TaskStatusBadge({
   task
 }: {
   task: Pick<
     TaskRecord,
-    'status' | 'phase' | 'attention' | 'checkpoint' | 'stage' | 'sending' | 'uncertain' | 'continuation'
+    'status' | 'phase' | 'attention' | 'checkpoint' | 'stage' | 'sending' | 'uncertain' | 'continuation' | 'signal'
   >
 }) {
   const { locale } = useI18n()
@@ -25,12 +25,12 @@ export function TaskStatusBadge({
     task.checkpoint && task.attention === 'decision'
       ? task.stage + (locale === 'zh' ? ' · 待审核' : ' · Review')
       : statusLabel(task, locale)
-  if (task.status === 'needs_me') {
+  if (attentionFor(task)) {
     return (
       <span
         className="task-status task-status--attention"
         data-status="needs_me"
-        data-attention={task.uncertain ? 'interrupted' : task.attention ?? 'review'}
+        data-attention={task.uncertain ? 'interrupted' : attentionFor(task)}
       >
         {label}
       </span>
@@ -92,7 +92,8 @@ export function TaskBoard({
     ? [
         ['todo', l('待处理', 'To do'), lanes.todo, ClockIcon],
         ['in_progress', l('进行中', 'In progress'), lanes.in_progress, LayersIcon],
-        ['needs_me', l('待我关注', 'Needs me'), lanes.needs_me, CircleAlertIcon],
+        ['needs_me', l('待我处理', 'Needs me'), lanes.needs_me, CircleAlertIcon],
+        ['review', l('待验收', 'Review'), lanes.needs_me, TaskListIcon],
         ['closed', l('已结束', 'Closed'), lanes.closed, CheckIcon]
       ]
     : [
@@ -105,6 +106,10 @@ export function TaskBoard({
       ]
 
   function cardHint(t: BoardTask): { text: string; tone?: 'attention' | 'error' } | undefined {
+    if (t.signal === 'approval') return { text: l('在原会话核对工具请求', 'Check the tool request in chat'), tone: 'attention' }
+    if (t.signal === 'input') return { text: l('原会话需要补充输入', 'Reply in the original chat'), tone: 'attention' }
+    if (t.signal === 'checkWorker') return { text: l('核对派发结果后继续', 'Check dispatch results'), tone: 'attention' }
+    if (t.signal === 'blocked') return { text: l('本轮已结束，尚未交付', 'Turn ended without delivery'), tone: 'attention' }
     if (t.status === 'needs_me' && t.attention === 'decision' && t.pending) {
       return { text: t.pending, tone: 'attention' }
     }
@@ -131,7 +136,12 @@ export function TaskBoard({
   return (
     <div ref={boardRoot} className="task-board" data-list={!board}>
       {groups.map(([laneKey, name, states, LaneIcon]) => {
-        const items = visible.filter((t) => states.includes(t.status))
+        const items = visible.filter(t => {
+          if (!board) return true
+          const attention = attentionFor(t)
+          if (attention) return laneKey === (attention === 'review' ? 'review' : 'needs_me')
+          return states.includes(t.status)
+        })
         if (!items.length && filter) return null
         return (
           <section key={laneKey} data-lane={laneKey} data-empty={!items.length}>
@@ -150,7 +160,7 @@ export function TaskBoard({
                   type="button"
                   className="task-card"
                   data-task-id={(t.host ?? '') + ':' + t.id}
-                  data-attention={t.uncertain ? 'interrupted' : t.status === 'needs_me' ? t.attention : undefined}
+                  data-attention={t.uncertain ? 'interrupted' : attentionFor(t)}
                   key={(t.host ?? '') + ':' + t.id}
                   onClick={() => onSelect(t.id, t.host ?? '')}
                 >

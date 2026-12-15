@@ -12,7 +12,7 @@ export interface TaskDecisionPanelProps {
   error?: string
   openSession: (bot: string, id: string) => void
   ask: (text: string) => void
-  confirm: (note: string, selections: (number | string)[], verdict?: "approve" | "revise") => void
+  confirm: (note: string, selections: (number | string)[], verdict?: "approve" | "revise", replaceChoices?: true) => void
 }
 
 export function TaskDecisionPanel({
@@ -38,7 +38,8 @@ export function TaskDecisionPanel({
     selected[i] === choice.options.length ? custom[i]?.trim() ?? '' : selected[i] ?? -1
   )
   const incomplete = answers.some(answer => answer === -1 || answer === '')
-  const processing = task.phase === 'processing'
+  const [replace, setReplace] = useReleaseState('replace:' + key, false)
+  const processing = task.phase === 'processing' || task.signal === 'working'
   useEffect(() => {
     if (processing) setNote('')
   }, [processing, setNote])
@@ -93,7 +94,13 @@ export function TaskDecisionPanel({
           'In chat use “D1 确认 exact answer” or “D1 授权跳过 reason” on separate lines. Questions keep decisions open. Work resumes after the final confirmation turn.'
         )}
       </small>}
-      {choices.map((choice, index) => (
+      {!task.checkpoint && choices.length > 0 && (
+        <label>
+          <input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} />
+          {l('用新方案替换全部剩余选项', 'Replace all remaining choices with a new plan')}
+        </label>
+      )}
+      {!replace && choices.map((choice, index) => (
         <fieldset key={index}>
           <legend>
             {choice.id} · {choice.question}
@@ -144,6 +151,7 @@ export function TaskDecisionPanel({
         aria-label={task.checkpoint ? l('方案决定', 'Decision') : l('追问或补充说明', 'Question or additional notes')}
         placeholder={
           task.checkpoint ? l('需要调整时，请填写修改意见', 'Describe requested changes')
+          : replace ? l('完整写下确认采用的新方案…', 'Describe the complete replacement plan…')
           : choices.length
             ? l('写下追问，或为确认的方案补充说明（可选）', 'Ask a question or add a note to your decision')
             : l('写下你的决定或追问…', 'Enter your decision or question…')
@@ -179,10 +187,10 @@ export function TaskDecisionPanel({
         <Button
           size="sm"
           variant="primary"
-          disabled={busy || !linked || !ready || incomplete || (!task.checkpoint && !choices.length && !note.trim())}
-          onClick={() => confirm(note.trim(), answers, task.checkpoint ? 'approve' : undefined)}
+          disabled={busy || !linked || !ready || (replace ? !note.trim() : incomplete || (!task.checkpoint && !choices.length && !note.trim()))}
+          onClick={() => replace ? confirm(note.trim(), [], undefined, true) : confirm(note.trim(), answers, task.checkpoint ? 'approve' : undefined)}
         >
-          {task.checkpoint ? l('通过并继续', 'Approve & continue') : l('确认方案并继续', 'Confirm & continue')}
+          {replace ? l('确认新方案并继续', 'Confirm new plan & continue') : task.checkpoint ? l('通过并继续', 'Approve & continue') : l('确认方案并继续', 'Confirm & continue')}
         </Button>
       </div>
     </section>

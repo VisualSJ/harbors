@@ -1,3 +1,4 @@
+import { taskState } from './task-state.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
@@ -156,6 +157,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
+      const workerRuns = deps.workers?.taskRuns(t)
+      t = { ...t, ...taskState(t, workerRuns, key => {
+        const session = sessionService.getSession(key)
+        return session && withApprovals(session)
+      }) }
       const lastRun = t.runs.at(-1)
       if (lastRun?.sending || lastRun?.uncertain)
         t = { ...t, sending: lastRun.sending, uncertain: lastRun.uncertain }
@@ -167,7 +173,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
       if (t.phase === 'processing' && params.selected === t.id)
         t = { ...t, processingReply: deps.tasks?.processingReply(t) }
-      const workerRuns=deps.workers?.taskRuns(t)
       if(workerRuns?.length)t={...t,workerRuns}
       if (!t.delivery?.change) return t
       const { change: _, ...delivery } = t.delivery

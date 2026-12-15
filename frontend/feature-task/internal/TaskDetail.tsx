@@ -45,6 +45,7 @@ export interface TaskDetailProps {
   onEditTask: (draft: TaskDraft) => void
   onOpenSchedule: () => void
   onOpenSession: (bot: string, id: string) => void
+  onResolveWorker?: (worker: string, dispatch: string) => void
   onCommand: (action: TaskCommand['action'], extra?: Partial<TaskCommand>) => void
 }
 
@@ -65,6 +66,7 @@ export function TaskDetail({
   onEditTask,
   onOpenSchedule,
   onOpenSession,
+  onResolveWorker,
   onCommand
 }: TaskDetailProps) {
   const { locale } = useI18n()
@@ -88,12 +90,15 @@ export function TaskDetail({
 
   const dependencies = rows.filter(r => (r.parent === task.id || task.depends.includes(r.id)) && r.status !== 'done')
   const ownerKind = sessions.find(s => s.sessionId === chatSession)?.agentKind ?? bots.find(b => b.botId === task.bot)?.agentKind
-  const isNeedsMe = task.status === 'needs_me' && !task.archived
-  const isReview = isNeedsMe && task.attention === 'review'
-  const isDecision = (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
-  const isApproval = isNeedsMe && task.attention === 'approval'
+  const request = task.signal === 'approval' || task.signal === 'input'
+  const isNeedsMe = (request || task.status === 'needs_me') && !task.archived
+  const isReview = !request && isNeedsMe && task.attention === 'review'
+  const isDecision = !request && (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
+  const isApproval = request || (isNeedsMe && task.attention === 'approval')
   const uncertainWorker = task.workerRuns?.find(run => run.status === 'uncertain')
-  const isFailed = isNeedsMe && task.attention === 'failed'
+  const blocked = task.signal === 'blocked' || task.signal === 'checkWorker'
+  const failures = task.workerRuns?.flatMap(run => (run.failureInfo ?? []).map(f => ({ ...f, worker: run.worker, title: run.title }))) ?? []
+  const isFailed = !request && isNeedsMe && task.attention === 'failed'
   const showDecisionPanel = (isDecision || isFailed) && !!(task.pending || task.discussion)
 
   const hasPastOrDoneReview =
@@ -147,7 +152,7 @@ export function TaskDetail({
     plan: l('请求拆分任务', 'requested a plan'),
     workflow: l('启动了任务组', 'started the workflow'),
     comment: l('添加了评论', 'commented'),
-    acceptMerge: l('通过验收并合入 main', 'approved and merged into main'),
+    acceptMerge: l('通过验收并合入', 'approved and merged'),
     accept: l('通过了验收', 'approved the task'),
     submit: l('提交了验收', 'submitted for review'),
     reject: l('要求修改', 'requested changes'),
@@ -244,7 +249,7 @@ export function TaskDetail({
         <h2>{task.title}</h2>
         {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('自己处理', 'Take task'))}
         {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('标记完成', 'Mark done'), true)}
-        {task.status === 'in_progress' && !isDecision && chatSession && (
+        {task.status === 'in_progress' && !isDecision && !request && chatSession && (
           <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
             {l('查看会话', 'Open conversation')}
           </Button>
@@ -359,11 +364,57 @@ export function TaskDetail({
       </aside>
 
       <div className="task-writing">
-        {/* Pinned Top "Needs Me" Action Banner */}
+        {(blocked || (uncertainWorker && !request && !task.archived && task.status !== 'done' && task.status !== 'cancelled')) && (
+          <section className="task-needs-banner" data-attention="interrupted">
+            <strong>{uncertainWorker ? l('先核对 Worker 是否已停止', 'Check the Worker first')
+              : failures.length ? l('需要核对 Worker 结果', 'Review Worker failures')
+              : l('本轮已结束，尚未提交验收', 'Turn ended without a delivery')}</strong>
+            {uncertainWorker ? (
+              <div className="task-bar">
+                <Button size="sm" disabled={busy} onClick={() => onOpenSession('', uncertainWorker.worker)}>
+                  {l('查看 Worker', 'View Worker')}
+                </Button>
+                {onResolveWorker && <Button size="sm" disabled={busy}
+                  onClick={() => onResolveWorker(uncertainWorker.worker, uncertainWorker.latest)}>
+                  {l('已核实停止，标记中断', 'Verified stopped · mark interrupted')}
+                </Button>}
+              </div>
+            ) : (
+              <>
+                {failures.map(f => <div key={f.id}>
+                  <strong>{f.title} · {f.notStarted ? l('未启动', 'Not started') : l('执行失败', 'Failed')}</strong>
+                  <p>{f.reason}</p>
+                  <div className="task-bar">
+                    {sessions.some(s => s.sessionId === f.worker) &&
+                      <Button size="sm" onClick={() => onOpenSession('', f.worker)}>{l('查看 Worker', 'View Worker')}</Button>}
+                    {chatSession && <Button size="sm" disabled={busy} onClick={() => {
+                      const conclusion = window.prompt(l('已核实结果且无需重试时，请填写处理结论。', 'If no retry is needed, record the verified outcome.'))?.trim()
+                      if (conclusion) onCommand('update', { event: 'execution', session: chatSession, worker: f.worker, dispatch: f.id, note: conclusion })
+                    }}>{l('记录处理结论', 'Record outcome')}</Button>}
+                  </div>
+                </div>)}
+                <p>{l('当前没有任务在执行。可先查看进展，再让 Bot 核对并继续。', 'No active work. Check progress before continuing.')}</p>
+                <div className="task-bar">
+                  {canEdit && chatSession && task.linked?.includes(chatSession) && (
+                    <Button variant="primary" size="sm" disabled={busy}
+                      onClick={() => onCommand('start', failures.length ? {
+                        note: '核对失败派发，按需重试未完成的部分，逐项记录处理结论。' + failures.map(f => f.id).join(', ')
+                      } : {})}>
+                      {failures.length ? l('让 Bot 核对并重试', 'Check and retry with Bot') : l('在原会话继续', 'Continue in chat')}
+                    </Button>
+                  )}
+                  {chatSession && <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
+                    {l('查看对话', 'Open chat')}
+                  </Button>}
+                </div>
+              </>
+            )}
+          </section>
+        )}
         {(isNeedsMe || isDecision) && (
           <section
             className="task-needs-banner"
-            data-attention={isFailed && lastRun?.uncertain ? 'interrupted' : task.attention}
+            data-attention={request ? 'approval' : isFailed && lastRun?.uncertain ? 'interrupted' : task.attention}
             aria-label={l('待我关注', 'Needs my action')}
           >
             {isDecision && (
@@ -381,8 +432,8 @@ export function TaskDetail({
                 error={error}
                 openSession={onOpenSession}
                 ask={(text) => onCommand('ask', { note: text })}
-                confirm={(decisionNote, selections, verdict) =>
-                  onCommand('answer', { note: decisionNote, selections, verdict })
+                confirm={(decisionNote, selections, verdict, replaceChoices) =>
+                  onCommand('answer', { note: decisionNote, selections, verdict, replaceChoices })
                 }
               />
             )}
@@ -429,19 +480,20 @@ export function TaskDetail({
                   </strong>
                 </div>
                 <p>
-                  {task.pending || task.discussion ? l('讨论期间不能放行工具。请在对话中拒绝当前请求，再返回任务卡片确认。', 'Deny the pending tool request in chat, then answer the task card.') : l(
+                  {task.signal === 'input' ? l('打开原会话补充信息。', 'Open the conversation to provide input.')
+                    : task.discussion && !task.checkpoint ? l('请核对工具请求。允许或拒绝只处理当前请求，方案仍需单独确认。', 'Review this request in chat. Your decision on the plan is separate.') : l(
                     '当前执行会话需要工具权限审批或补充说明，请在对话中确认后继续执行。',
                     'The active Bot session requires tool approval or input. Open the conversation to proceed.'
                   )}
                 </p>
-                {chatSession && (
+                {(task.actionSession || chatSession) && (
                   <div className="task-bar">
                     <Button
                       variant="primary"
                       size="sm"
-                      onClick={() => onOpenSession(chatBot, chatSession)}
+                      onClick={() => onOpenSession(task.actionSession && task.actionSession !== chatSession ? '' : chatBot, task.actionSession || chatSession!)}
                     >
-                      {l('前往对话处理审批', 'Open conversation to approve')}
+                      {task.signal === 'input' ? l('前往会话补充', 'Open chat') : l('前往对话处理审批', 'Open conversation to approve')}
                       <ChevronRightIcon size={14} />
                     </Button>
                   </div>
@@ -462,11 +514,8 @@ export function TaskDetail({
                 ) : lastRun?.error && <p role="alert">{lastRun.error}</p>}
                 {!showDecisionPanel && (
                   <div className="task-bar">
-                    {uncertainWorker ? (
-                      <Button variant="primary" size="sm" onClick={() => onOpenSession('', uncertainWorker.worker)}>
-                        {l('核对 Worker', 'Check Worker')}
-                      </Button>
-                    ) : canEdit && task.bot && (
+                    {!uncertainWorker && (
+                      canEdit && task.bot &&
                       <Button
                         variant="primary"
                         size="sm"
@@ -496,14 +545,14 @@ export function TaskDetail({
                     error={error}
                     openSession={onOpenSession}
                     ask={(text) => onCommand('ask', { note: text })}
-                    confirm={(decisionNote, selections, verdict) =>
-                      onCommand('answer', { note: decisionNote, selections, verdict })
+                    confirm={(decisionNote, selections, verdict, replaceChoices) =>
+                      onCommand('answer', { note: decisionNote, selections, verdict, replaceChoices })
                     }
                   />
                 )}
               </div>
             )}
-            {task.phase !== 'processing' && (isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' && (
+            {!request && task.phase !== 'processing' && (isReview || task.pending || task.discussion) && ownerKind && ownerKind !== 'codex' && (
               <small className="task-environment-note">
                 {l('等待你处理期间，Harbors 不会自动推进任务。', 'Harbors waits for your response before advancing the task.')}
                 {ownerKind}{l(' 无法强制文件只读。', ' cannot enforce read-only file access.')}

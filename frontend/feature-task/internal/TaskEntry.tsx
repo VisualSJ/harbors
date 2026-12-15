@@ -1,6 +1,7 @@
 import { Badge, ChevronRightIcon, TaskIcon, useT } from '../../design-system/index.js'
 import type { TaskHost } from '../../plugin-api/index.js'
 import { useTaskList } from '../../state-tasks/index.js'
+import { attentionFor } from './task-view.js'
 import './tasks.css'
 
 export function TaskEntry({
@@ -15,7 +16,7 @@ export function TaskEntry({
   const t = useT()
   // While the page is visible it owns polling and shows live counts in its filters.
   const { rows } = useTaskList(!active, undefined, '', hosts)
-  const pending = rows.filter((row) => !row.archived && row.status === 'needs_me').length
+  const pending = rows.filter((row) => !row.archived && attentionFor(row)).length
   return (
     <button
       type="button"

@@ -1,4 +1,5 @@
 export interface RunDefaults {
+  targetBranch?: string
   agent?: string
   modelAgent?: string
   model?: string

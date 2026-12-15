@@ -100,6 +100,7 @@ export const TaskCommandSchema = z
     event: GoalEventSchema.optional(),
     steps: z.array(z.object({ title, review: z.boolean().optional() }).strict())
       .min(1).max(20).refine(items => new Set(items.map(s => s.title)).size === items.length).optional(),
+    replaceChoices: z.literal(true).optional(),
     verdict: z.enum(['approve', 'revise']).optional(),
     choices: z.array(z.object({
       question: title,
@@ -204,7 +205,7 @@ export interface TaskDelivery {
   criteria?: string
   projectId?: string
   historical?: boolean
-  change?: { base: string; files?: string[]; diff?: string; preview?: string; file?: string }
+  change?: { base: string; target?: string; reviewOnly?: boolean; files?: string[]; diff?: string; preview?: string; file?: string }
 }
 export interface TaskRun {
   kind: 'plan' | 'work'
@@ -221,8 +222,11 @@ export interface TaskRun {
   sendCursor?: { before: number; hash: string }
 }
 export interface TaskRecord extends TaskFields {
+  /** Live projections for both compact and full lists. Never persisted. */
+  signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker'
+  actionSession?: string
   /** Joined by task.list, never written into the task document. */
-  workerRuns?: {failures?:string[]; worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
+  workerRuns?: {failures?:string[]; failureInfo?: {id:string; reason?:string; notStarted:boolean}[]; worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
   /** Only for compact list rows. Never persisted by the task service. */
   attentionSummary?: string
   sending?: boolean

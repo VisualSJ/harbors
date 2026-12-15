@@ -603,3 +603,12 @@ describe('antigravity-adapter', () => {
     ])
   })
 })
+
+it('does not turn a single approval into a permanent grant', () => {
+  const state = createAntigravityAcpState()
+  parseAntigravityAcpMessage({
+    id: 1, method:'session/request_permission',
+    params:{requestId:'only',options:[{optionId:'always',kind:'allow_always'}]}
+  },state)
+  expect(state.pendingPermissions.get('only')?.allowOptionId).toBe('')
+})

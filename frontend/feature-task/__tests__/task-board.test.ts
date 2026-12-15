@@ -109,3 +109,18 @@ it('keeps equal task numbers visible and counts children only on their own host'
   expect(view.progress.get(1)).toEqual({ done: 1, total: 1 })
   expect(view.progressByHost.get('mini')?.get(1)).toEqual({ done: 0, total: 1 })
 })
+
+it('counts live waits once and separates review from work in progress', () => {
+  const rows = [
+    task(1,{status:'in_progress',phase:'tracking',signal:'checkWorker'}),
+    task(2,{status:'in_progress',phase:'tracking',signal:'worker'}),
+    task(3,{status:'in_progress',phase:'discussing',signal:'decision'}),
+    task(4,{status:'needs_me',attention:'review'}),
+    task(5,{status:'in_progress',phase:'discussing',signal:'approval'})
+  ]
+  const ids = (filter:string) => taskView(rows,'','','',filter).visible.map(t => t.id).sort()
+  expect(ids('needs_me')).toEqual([1,3,4,5])
+  expect(ids('in_progress')).toEqual([2])
+  expect(ids('attention:approval')).toEqual([5])
+  expect(ids('attention:review')).toEqual([4])
+})

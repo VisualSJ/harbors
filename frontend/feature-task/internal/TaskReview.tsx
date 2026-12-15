@@ -66,7 +66,7 @@ function Review({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(initialDelivery)
-  const [confirm, setConfirm] = useState(false)
+  const [confirm, setConfirm] = useState<false | 'accept' | 'merge'>(false)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [tab, setTab] = useState<'preview' | 'diff'>(delivery?.change?.preview ? 'preview' : 'diff')
@@ -105,12 +105,12 @@ function Review({
 
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
   const canReview = !prior && isReview && !task.archived
-  const acceptLabel =
-    delivery?.commit && !delivery.historical
-      ? l('验收通过并合入', 'Accept and merge')
-      : delivery?.historical
-        ? l('确认验收 · 不再合入', 'Accept without merging')
-        : l('验收通过', 'Accept')
+  const target = delivery?.change?.target ?? 'main'
+  const merge = confirm === 'merge'
+  const canMerge = delivery?.commit && delivery.change && !delivery.historical && !delivery.change.reviewOnly
+  const acceptLabel = l('验收通过', 'Accept')
+  const mergeLabel = l('验收并合入 ', 'Accept and merge into ') + target
+  const confirmLabel = merge ? mergeLabel : acceptLabel
 
   const actions = (
     <>
@@ -121,8 +121,13 @@ function Review({
               {l('打回修改', 'Request changes')}
             </Button>
           )}
+          {canMerge && (
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => setConfirm('merge')}>
+              {mergeLabel}
+            </Button>
+          )}
           {delivery && (
-            <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
+            <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm('accept')}>
               {acceptLabel}
             </Button>
           )}
@@ -197,7 +202,6 @@ function Review({
     )
 
   const { historical, commit, change, summary, artifacts, reviewGuide, limitations } = delivery
-  const merge = !!commit && !historical
   const criteria = (delivery.criteria ?? task.acceptance).split(/\r?\n/).filter((line) => line.trim())
   return (
     <section className="task-review">
@@ -241,9 +245,11 @@ function Review({
           {commit.slice(0, 12)} ·{' '}
           {prior
             ? l('历史版本', 'Previous version')
-            : task.status === 'done' || historical
-              ? 'main'
-              : l('等待合入 main', 'Pending merge into main')}
+            : historical || task.history.some(h => h.action === 'acceptMerge' && h.note === commit)
+              ? l('已合入 ', 'Merged into ') + target
+              : change?.reviewOnly
+                ? l('仅供核对，不能据此合入 · ', 'Review only · ') + target
+                : task.status === 'done' ? l('已验收，未执行合入', 'Accepted without merge') : l('目标分支 · ', 'Target · ') + target}
         </code>
       )}
       {change && (
@@ -292,8 +298,8 @@ function Review({
       {actions}
       {canReview && (
         <Modal
-          open={active && confirm}
-          title={acceptLabel}
+          open={active && !!confirm}
+          title={confirmLabel}
           size="sm"
           onClose={() => setConfirm(false)}
           footer={
@@ -302,10 +308,10 @@ function Review({
               disabled={busy}
               onClick={() => {
                 setConfirm(false)
-                approve(merge, commit)
+                approve(merge, change?.reviewOnly && !task.delivery?.commit ? undefined : commit)
               }}
             >
-              {acceptLabel}
+              {confirmLabel}
             </Button>
           }
         >
@@ -320,8 +326,8 @@ function Review({
           <p>
             {merge
               ? l(
-                  '确认后将此提交快进合入本地 main。不会推送或删除分支。',
-                  'Fast-forward local main to this commit. No push or branch deletion.'
+                  '确认后将此提交快进合入项目所在设备的 ' + target + '。不会推送或删除分支。',
+                  'Fast-forward ' + target + ' on the project host. No push or branch deletion.'
                 )
               : l(
                   '确认后将任务标记为已完成，不执行 Git 操作。',
