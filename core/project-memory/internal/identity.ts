@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, readdirSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { directory, hash, read, write } from './files.js'
@@ -8,12 +8,24 @@ async function git(cwd: string, ...args: string[]) {
   return (await promisify(execFile)('git', args, { cwd, timeout: 2000, maxBuffer: 8192 })).stdout.trim()
 }
 
+// Reuse only Git discovery. Markdown and task state are always read live.
+const identities = new Map<string, { stamp: string; identity: Identity }>()
+function stamp(top: string, common: string) {
+  const marker = join(top, '.git')
+  const stat = statSync(marker, { bigint:true })
+  const link = stat.isFile() ? read(marker) : ''
+  return [stat.ino, link, hash(read(join(common, 'config')))].join('/')
+}
+
 export async function identify(path: string) {
   const cwd = realpathSync(path)
   let top = cwd
   while (!existsSync(join(top, '.git')) && dirname(top) !== top) top = dirname(top)
   if (!existsSync(join(top, '.git'))) return { root: cwd, common: cwd, remote: '' }
+  const cached = identities.get(top)
+  if (cached && cached.stamp === stamp(top, cached.identity.common)) return cached.identity
   const common = realpathSync(await git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+  const before = stamp(top, common)
   // Only keep a digest. Never persist remote URLs, credentials or signed query strings.
   const url = await git(cwd, 'config', '--local', '--get', 'remote.origin.url').catch(error => {
     if (error.code === 1) return ''
@@ -21,10 +33,13 @@ export async function identify(path: string) {
   })
   const normalized = url.replace(/^[\w+.-]+:\/\//, '').replace(/^[^/]*@/, '')
     .split(/[?#]/)[0]!.replace(':', '/').replace(/\.git\/?$/, '')
-  return { root: top, common, remote: normalized ? hash(normalized) : '' }
+  const identity = { root: top, common, remote: normalized ? hash(normalized) : '' }
+  if (before !== stamp(top, common)) throw Error('Repository changed during lookup')
+  identities.set(top, {stamp: before, identity})
+  return identity
 }
 
-export type Identity = Awaited<ReturnType<typeof identify>>
+export interface Identity { root: string; common: string; remote: string }
 
 export function locate(home: string, id: Identity, associate?: string) {
   const base = directory(join(home, 'projects'))

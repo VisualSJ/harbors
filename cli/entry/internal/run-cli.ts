@@ -1,10 +1,4 @@
-import { runMemory } from './memory.js'
-import { runTask } from './task.js'
 import { createHarborError, type HarborError } from '@harbor/contracts'
-import { runDaemonCommand, runWorkbench } from '../../cmd-daemon/index.js'
-import { runWorkspaceCommand } from '../../cmd-workspace/index.js'
-import { runTerminalCommand } from '../../cmd-terminal/index.js'
-import { runAgentCommand } from '../../cmd-agent/index.js'
 import {
   parseArgv,
   resolveCommandRoute,
@@ -83,14 +77,14 @@ const HELP_TEXT = [
 ].join('\n')
 
 const DEFAULT_HANDLERS: CommandHandlers = {
-  start: runWorkbench,
-  memory: runMemory,
-  task: runTask,
-  daemon: (input) => runDaemonCommand(input),
-  ws: (input) => runWorkspaceCommand(input),
-  term: (input) => runTerminalCommand(input),
-  worker: (input) => runAgentCommand({...input,worker:true}),
-  agent: (input) => runAgentCommand(input)
+  start: async input => (await import('../../cmd-daemon/index.js')).runWorkbench(input),
+  memory: async input => (await import('./memory.js')).runMemory(input),
+  task: async input => (await import('./task.js')).runTask(input),
+  daemon: async input => (await import('../../cmd-daemon/index.js')).runDaemonCommand(input),
+  ws: async input => (await import('../../cmd-workspace/index.js')).runWorkspaceCommand(input),
+  term: async input => (await import('../../cmd-terminal/index.js')).runTerminalCommand(input),
+  worker: async input => (await import('../../cmd-agent/index.js')).runAgentCommand({...input,worker:true}),
+  agent: async input => (await import('../../cmd-agent/index.js')).runAgentCommand(input)
 }
 
 function renderOutput(

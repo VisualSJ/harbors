@@ -78,3 +78,5 @@ docs/
 1. **架构改动先更新文档/ADR**：涉及跨层边界、协议字段或核心状态机的变更，需同步更新 `docs/protocol/`、`docs/architecture/` 并补充对应 `ADR`。
 2. **一处权威、相互链接**：不在多个文档里复制粘贴同一张协议表或边界规则，统一通过相对链接引用规范源文档。
 3. **详见维护细则**：[documentation-rules.md](./guides/documentation-rules.md)。
+
+- [项目记忆与 Bot 主题管理](guides/project-memory.md)

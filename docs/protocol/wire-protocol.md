@@ -311,3 +311,7 @@ worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构�
 ### 每轮任务快照
 
 守护进程在实际发送前按会话绑定读取任务版本、验收摘要、待决策项和最近反馈，与 Worker 上下文一起发送。切换绑定不启动新一轮。摘要只作参考，省略的详情和可能过期的状态可用 `harbor task current --json` 核实。事件桥在保存用户原文及识别决策之前剥离系统后缀。写操作仍以服务端状态为准。
+
+### 本地记忆管理
+
+`memory.manage` 仅向本机开放，workspace 或 bot 二选一，传已登记标识。action 支持 read、save、delete、enable、disable、associate。name 默认 MEMORY.md，主题限定为单层 Markdown 文件名。save 携带 text，save 和 delete 均要求最近读取的 version（正文 SHA-256）；索引不能删除。associate 只允许选择同一远端摘要的候选目录。响应含 path、files、matches、name、text、version、enabled、status。手工维护显示 manual，自动经验显示 verified 或 stale。项目记忆管理不会启动 Agent。
