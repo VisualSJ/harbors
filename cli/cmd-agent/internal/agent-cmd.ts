@@ -4,6 +4,7 @@ import {
   decodeJsonPayload,
   FRAME_KIND,
   RPC_METHOD,
+  SessionRequestSchema,
   type AgentEventEnvelope,
   type HarborError,
   type ServerEvent,
@@ -161,6 +162,28 @@ export async function runAgentCommand(
   input: AgentCommandInput
 ): Promise<AgentCommandResult> {
   const sub = input.subcommand
+  if (!input.worker && sub === 'request') {
+    const sessionId = process.env.HARBOR_SESSION_ID || process.env.HARBOR_BOT_SESSION_ID
+    const question = stringFlag(input.flags, 'question')
+    const review = stringFlag(input.flags, 'review')
+    const raw = stringFlag(input.flags, 'choices')
+    let choices: unknown
+    try { choices = raw && JSON.parse(raw) } catch { choices = null }
+    const request = SessionRequestSchema.safeParse({
+      sessionId, kind: review ? 'review' : 'confirm', text: review ?? question, choices,
+      replace: stringFlag(input.flags, 'replace')
+    })
+    if (!request.success || (review && question) || input.flags.id)
+      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT',
+        'Run in the current session with --question TEXT [--choices JSON] or --review TEXT') }
+    const client = await connectRpcClient({ harborHome: input.harborHome })
+    if (!client.ok) return { exitCode: 1, error: client.error }
+    try {
+      const result = await client.value.call<{ requestId: string }>(RPC_METHOD.SESSION_REQUEST, request.data)
+      return result.ok ? { exitCode: 0, data: result.value, text: 'Pending ' + result.value.requestId }
+        : { exitCode: 1, error: result.error }
+    } finally { await client.value.close() }
+  }
   if(process.env.HARBOR_WORKER_OWNER && (input.worker||sub==='start'||sub==='send'))
     return {exitCode:1,error:createHarborError('CONFLICT','Nested worker control is not allowed')}
   if((input.flags.task!==undefined&&(input.flags['no-task']||!Number.isSafeInteger(Number(stringFlag(input.flags,'task')))||Number(input.flags.task)<1)))

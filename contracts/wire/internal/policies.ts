@@ -14,7 +14,27 @@ const approval = z.object({
   sessionId: id, requestId: id, decision: z.enum(['allow', 'deny']), reason: z.string().optional()
 })
 const token = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/)
+export const SessionRequestSchema = z.object({
+  sessionId: id,
+  kind: z.enum(['confirm', 'review']),
+  text: z.string().trim().min(1).max(8000),
+  choices: z.array(z.object({
+    question: z.string().trim().min(1).max(200),
+    options: z.array(z.string().trim().min(1).max(200)).min(2).max(6)
+      .refine(items => new Set(items).size === items.length),
+    reason: z.string().trim().min(1).max(500).optional()
+  }).strict()).min(1).max(6).optional(),
+  replace: id.optional()
+}).strict().refine(p => p.kind === 'confirm' || !p.choices)
+export const SessionResponseSchema = z.object({
+  sessionId: id, requestId: id,
+  action: z.enum(['confirm', 'discuss', 'accept', 'reject']),
+  note: z.string().trim().max(4000).optional(),
+  selections: z.array(z.union([z.number().int().min(0).max(5), z.string().trim().min(1).max(4000)])).max(6).optional()
+}).strict()
 const schemas = {
+  'session.request': SessionRequestSchema,
+  'session.respond': SessionResponseSchema,
   'resource.read': z.object({
     sessionId: id.optional(), turnId: id.optional(),
     taskId: z.number().int().positive().optional(), version: z.number().int().positive().optional(),
@@ -53,6 +73,8 @@ const schemas = {
 }
 
 export interface RequestResults {
+  'session.request': { requestId: string }
+  'session.respond': { ok: boolean }
   'memory.manage': {
     path: string; files: string[]; matches: string[]; name: string; text: string
     version: string; enabled: boolean; status: string
@@ -95,11 +117,11 @@ const reads = new Set<RpcMethod>([
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.material', 'task.asset', 'bot.list', 'bot.getMemory'
 ])
-const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
+const longer = new Set<RpcMethod>(['session.respond','worker.start','worker.send','agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
 export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.freeze(
   Object.fromEntries(Object.values(RPC_METHOD).map(method => [method, Object.freeze({
     route: 'daemon',
-    permission: /^(daemon|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
+    permission: /^(daemon|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' || method === 'session.request' ? 'local' : 'authenticated',
     readonly: reads.has(method),
     timeoutMs: method === 'agent.waitTurn' || method==='worker.wait' ? 185000 : longer.has(method) ? 60000 : 15000
   })])) as Record<RpcMethod, RequestPolicy>

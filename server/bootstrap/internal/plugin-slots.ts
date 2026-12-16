@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createHarborError, err, type IAgentRegistry } from '@harbor/contracts'
 import {
-  createBotService, createTaskService, getGitDiff, type BotServiceOptions, type TaskExecutor
+  createBotService, createTaskRepository, createTaskService, getGitDiff, type BotServiceOptions, type TaskExecutor
 } from '@harbor/core'
 import { createReleaseManager, type Prepare } from '../../plugin-runtime/index.js'
 
@@ -53,10 +53,10 @@ export function createPluginSlots(config: string, db: string, executor: TaskExec
     const mod = code ? await import('data:text/javascript;base64,' +
       Buffer.from(code).toString('base64')) : undefined
     if (id === 'task') {
-      const factory: typeof createTaskService = mod ? mod.createTaskService : createTaskService
-      if (typeof factory !== 'function') throw Error('Missing task service')
+      const factory: typeof createTaskRepository = mod ? mod.createTaskRepository : createTaskRepository
+      if (typeof factory !== 'function') throw Error('Missing task repository')
       const state = tasks.handoff()
-      const next = factory(db, executor, state)
+      const next = createTaskService(db, executor, state, factory)
       try {
         checkService(tasks, next)
         if (next.list().length !== tasks.list().length) throw Error('Task handoff mismatch')

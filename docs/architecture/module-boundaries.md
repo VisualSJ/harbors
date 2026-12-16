@@ -116,12 +116,13 @@ core/
 ├── session/             # [Level 1] 持久会话、能力复核与归档，通过注入的 Runtime 调用执行层
 ├── agent-supervisor/    # [Level 2] 双轨 Agent 生命周期协调、休眠唤醒与摘要等待 -> session, event-bus
 ├── worker/              # 派发、续派、结果通知与并发控制，按 Task 查询
-├── task/                # 独立任务领域，SQLite 任务表、依赖图与调度，通过 TaskExecutor 端口调用 Bot
+├── task/                # 任务文档、依赖图、操作历史和界面状态投影
+├── linked-work/         # 关联会话的工作记录、调度、交付及旧命令适配
 ├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与主会话编排 -> agent-supervisor, session
 └── index.ts             # 导出领域服务构造器（由外部注入 contracts/ports 实现）
 ```
 
-**会话与任务的职责边界**：任务调度器通过 `TaskExecutor` 获取会话整体状态。Worker 的派发、结果回报、异常核对和恢复由会话侧协调。任务界面可以展示 Worker 明细用于诊断，调度器不应根据明细自行推导会话状态。由服务端组合根装配各领域服务，保持现有单向依赖。状态语义见[任务与 Bot](./system-overview.md#34-任务与-bot)。
+**会话与任务的职责边界**：关联工作调度器通过 `TaskExecutor` 获取会话整体状态。Worker 的派发、结果回报、异常核对和恢复由会话侧协调。任务界面可以展示 Worker 明细用于诊断，调度器不应根据明细自行推导会话状态。由服务端组合根装配各领域服务，保持现有单向依赖。状态语义见[任务与 Bot](./system-overview.md#34-任务与-bot)。
 
 ### 4.5 `server/`（L3 后台隐藏守护服务 & 唯一组合根）
 ```text
@@ -169,7 +170,7 @@ frontend/
 ├── workbench/           # [Level 2] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system, plugin-api
 ├── feature-terminal/    # [Level 2] xterm.js 终端视图 -> design-system, state-terminals
 ├── feature-agent-chat/  # [Level 2] 原生 Agent / Bot 聊天视图 -> design-system, state-agents, markdown-renderer
-├── feature-task/        # [Level 2] 任务中心、会话目标和交付审核 -> design-system, state-tasks, state-agents, markdown-renderer
+├── feature-task/        # [Level 2] 任务中心、会话目标和交付预览 -> design-system, state-tasks, state-agents, markdown-renderer
 ├── feature-diff/        # [Level 2] Git Diff 审阅视图（按需挂载）-> design-system, state-workspaces
 ├── feature-developer/   # [Level 2] 本机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
 ├── feature-settings/    # [Level 3] 设置中心与运行默认值 -> plugin-api, state-*, agent-ui, design-system
@@ -205,7 +206,7 @@ frontend/
 | `isolated-layers-only-contracts` | PTY、适配器、Core、CLI、前端之间的违规引用 |
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
-| `task-no-orchestration-implementation`、`orchestration-no-core-barrel`、`core-task-isolated` | 禁止任务与 Bot、Worker 互引及从 Core 聚合入口绕行 |
+| `task-no-orchestration-implementation`、`orchestration-no-core-barrel`、`core-task-isolated`、`linked-work-only-at-composition` | 禁止任务与 Bot、Worker 互引及从 Core 聚合入口绕行 |
 | `task-ui-no-orchestration-implementation`、`frontend-task-composition-only` | 任务和 Bot 的视图、状态不得相互导入。存量语义耦合见[实施记录](../roadmap/business-plugins-implementation.md) |
 
 ## 业务插件运行时
@@ -218,8 +219,9 @@ frontend/
 
 ### 业务插件的执行事实和启动顺序
 
-- Task 拥有历史格式、用户决策、交付和实时状态投影。由 Task 生成只含关联 ID、已关联会话副本及处置证据查询的快照。Worker 不接收任务历史或验收信息，派发完成只产生事实。旧签名包继续使用原 TaskExecutor，Git 和审批没有进入内部执行端口。
-- Bot 静态指令只保留通用协作约束。Task 在发送时向所属 Bot 贡献指令和任务上下文，关联解除时撤回快照。旧包的静态文字不授予权限。RPC 和节点写入均以目标主机的有效授权为准。
+- Task 只管理任务文档和依赖关系，按会话信息展示当前需要的操作。会话拥有人工请求，工具授权由原适配器校验。Bot 插件负责调度、回报和恢复。Worker 只接收执行需要的关联和处置证据。
+- 宿主在 `core/linked-work` 组合任务仓库与会话工作记录，处理旧任务命令、关联会话的决定与交付。Task、Session、Bot 和 Worker 均不得反向依赖该模块。Task 签名包只提供仓库工厂，不接收执行器。
+- Bot 静态指令只保留通用协作约束。宿主在发送时向所属 Bot 提供关联工作的指令和任务上下文，关联解除时撤回快照。旧包的静态文字不授予权限。RPC 和节点写入均以目标主机的有效授权为准。
 - 成功发布 Unix socket 并复核选择后才能接管 Worker 回报队列。编排停用时不执行恢复。重新启用后先核对，再执行调度或接收新执行。待接管实例不改变活跃发送。任务绑定仍约束原会话，独立 Worker 不阻塞无关任务插件的停用。
 - SQLite 兼容列 task_id、task_binding、旧 Worker 观察队列、SDK 1 签名槽位和旧 RPC 响应仍用于回读与核对。旧包不自动获得新能力。模块入口仅供受信组合，未发布新远端契约。
 
@@ -227,6 +229,6 @@ frontend/
 
 任务文档只保存任务属性（含定时规则）、四态生命周期、会话关联与操作历史。操作历史由 `taskOperation` 统一筛选，保留人工留言。留言不触发新轮次，也不拼入下次执行提示。旧的会话启动事件转为关联，验收通过转为完成。
 
-会话工作记录和交付版本由 Session 的存储接口管理，与任务文档在同一个 SQLite 事务提交。现有执行服务按工作编号（沿用任务 ID）恢复执行记录和原始事件位置。人工提交和分配会话前的执行可以没有会话 ID。这个接口目前只解决存储分离，现有 Task 命令和会话交互的业务逻辑仍由旧执行服务适配。删除任务会同时清理其工作记录和交付文件。旧协议的 `needs_me` 仍可出现在列表结果中，不写入新的任务文档。
+会话工作记录和交付版本由 Session 的存储接口管理，与任务文档在同一个 SQLite 事务提交。现有执行服务按工作编号（沿用任务 ID）恢复执行记录和原始事件位置。人工提交和分配会话前的执行可以没有会话 ID。对已关联会话，旧命令和会话卡片操作同一份工作记录，避免重复提交。删除任务会同时清理其工作记录和交付文件。旧协议的 `needs_me` 仍可出现在列表结果中，不写入新的任务文档。
 
 操作历史与会话记录的升级步骤见[离线迁移](../guides/compact-tasks.md)。

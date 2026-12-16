@@ -3,12 +3,12 @@ import { z } from 'zod'
 // SDK 1 has a fixed set of host slots. Bundles cannot add RPC methods.
 export const pluginIds = ['diff', 'task', 'bot', 'chat', 'codex', 'claude', 'antigravity', 'acp'] as const
 export type PluginId = typeof pluginIds[number]
-export const pluginProtocol = (id: PluginId) => id === 'task' ? 2 : 1
+export const pluginProtocol = (id: PluginId) => id === 'task' ? 3 : 1
 export const PluginManifest = z.object({
   id: z.enum(pluginIds),
   version: z.string().regex(/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/).max(64),
   sdk: z.literal(1),
-  protocol: z.union([z.literal(1), z.literal(2)]),
+  protocol: z.union([z.literal(1), z.literal(3)]),
   frontend: z.object({ js: z.string().min(1), css: z.string() }).strict().optional(),
   backend: z.string().min(1).optional()
 }).strict()

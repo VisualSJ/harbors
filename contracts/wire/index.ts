@@ -43,3 +43,4 @@ export {
   RPC_POLICIES, validateRpcParams, type AgentModelOptions, type RequestParams, type RequestResults, type RequestPolicy
 } from './internal/policies.js'
 export { normalizeAllowedOrigin, parseAllowedOrigins } from './internal/origins.js'
+export { SessionRequestSchema, SessionResponseSchema } from './internal/policies.js'

@@ -590,3 +590,7 @@ sharedProtocolClient.onConnectionState(() => {
     useAgentsStore.setState({ chatAttachmentsSupported })
   }
 })
+
+export function respondToInteraction(reply: import('@harbor/contracts').RequestParams<'session.respond'>) {
+  return sharedProtocolClient.request(RPC_METHOD.SESSION_RESPOND, reply)
+}

@@ -1071,3 +1071,39 @@
     inset: -6px -3px;
   }
 }
+
+.hb-interaction {
+  max-height: 42dvh;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--chat-text-sm);
+}
+.hb-interaction__body {
+  white-space: pre-wrap;
+  line-height: 1.5;
+  overflow: auto;
+  min-height: 3em;
+}
+.hb-interaction fieldset {
+  margin: 8px 0 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.hb-interaction legend { font-weight: 600; }
+.hb-interaction label { display: flex; gap: 6px; align-items: baseline; padding: 4px; }
+.hb-interaction textarea,
+.hb-interaction input[type='text'] {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--chat-canvas);
+  color: var(--chat-fg);
+  border: 1px solid var(--chat-code-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  padding: 8px;
+  resize: vertical;
+}
+.hb-interaction .hb-chat__approval-actions { justify-content: flex-end; }
+.hb-interaction [role='alert'] { color: var(--danger-fg); }

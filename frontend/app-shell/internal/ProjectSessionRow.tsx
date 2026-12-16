@@ -104,6 +104,10 @@ export function ProjectSessionRow({
             {source && <span className="hb-sidebar__item-sub">{source}</span>}
           </div>
         </div>
+        {!archived && session.interaction && !pendingCount && (
+          <Badge variant="warning">{session.interaction.kind === 'review'
+            ? (locale === 'zh' ? '待验收' : 'Review') : (locale === 'zh' ? '待确认' : 'Confirm')}</Badge>
+        )}
         {!archived && pendingCount > 0 && (
           <span title={t('history.pendingCount', { count: pendingCount })}>
             <Badge variant="warning">{pendingCount}</Badge>

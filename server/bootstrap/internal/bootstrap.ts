@@ -25,6 +25,7 @@ import {
 import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
 import {
   projectMemory as notes,
+  createInteractions,
   createWorkerService,
   executionEvidence,
   builtInSessionTypes,
@@ -288,6 +289,7 @@ export async function startHarborDaemon(
     eventBus,
     ptyRuntime
   })
+  const interactions = createInteractions(paths.dbPath)
   const botSync = createBotInstructionSyncController({
     eventBus,
     sessionService
@@ -303,7 +305,13 @@ export async function startHarborDaemon(
   let business: ReturnType<typeof createBusinessPlugins> | undefined
   const agentSupervisor = createAgentSupervisor({
     prepareMemory: memory.prepare,
-    turnContext: id => business?.context(id) ?? '',
+    turnContext: id => {
+      const pending = interactions.pending(id)
+      const guidance = pending && !pending.busy
+        ? 'Pending request ' + pending.id + '. Discussion only. To revise a question use harbor session request --replace ' + pending.id + ' --question "...".'
+        : 'When human input is necessary, use harbor session request --question "..." [--choices JSON] (array of {question,options,reason?}) then stop. For final review use harbor session request --review "summary and verification" then stop. Never self-approve. Use the linked delivery command for rich artifacts.'
+      return (business?.context(id) ?? '') + '\n[Harbors] ' + guidance
+    },
     attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
     diagnostics,
@@ -447,6 +455,10 @@ export async function startHarborDaemon(
     return storage.defaults.list().find(row => row.scope === 'workspace' && row.id === id)?.values.targetBranch
   }
   const executor: TaskExecutor = {
+    interactionChanged(id) {
+      const session = sessionService.getSession(id)
+      if (session) eventBus.publish({kind:'session', payload:{type:'session.updated',session}})
+    },
     ...createExecutionPort({
       storage, supervisor: agentSupervisor, session: id => sessionService.getSession(id),
       acquire() {
@@ -526,7 +538,7 @@ export async function startHarborDaemon(
     return tasks.hasReviewPreview(id, parent)
   }
   const control = createBusinessControl(paths.configDir, releases.request, enabled => createBusinessPlugins({
-    tasks, workers, eventBus, recoverWorkers,
+    interactions, tasks, workers, eventBus, recoverWorkers,
     hasLiveExecution: () => sessionService.listSessions().some(s =>
       (s.botId || s.createdByBotId) && s.management !== 'archived' &&
       (s.status === 'running' || s.status === 'waiting_input' || s.status === 'waiting_approval' ||
@@ -540,7 +552,7 @@ export async function startHarborDaemon(
   business = control.runtime
   const { notifications, tick, available, admit } = business
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
-    nodeResources({admit, available, tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
+    nodeResources({admit, available, interactions, tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
     (host, topic) => eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } }),
     (nodeId,send,viaPhone) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments,viaPhone))
   let update: ReturnType<typeof setTimeout> | undefined
@@ -586,6 +598,7 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    interactions,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
@@ -685,6 +698,7 @@ export async function startHarborDaemon(
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
       tasks.close()
+      interactions.close()
       dispatcher.dispose()
       workers.close()
       botSync.dispose()

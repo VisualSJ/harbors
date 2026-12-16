@@ -243,12 +243,13 @@ export function buildSessionEnv(
   worker?: string | null,
   protectedRoots?: () => string[]
 ): Readonly<Record<string, string>> | undefined {
-  if (!botId && !worker) return baseEnv
-  const merged: Record<string, string> = baseEnv ? { ...baseEnv } : {}
-  if (protectedRoots) merged.HARBOR_REVIEW_ROOTS = JSON.stringify(protectedRoots())
-  if (!botId) return { ...merged, HARBOR_WORKER_OWNER: worker! }
-  merged.HARBOR_BOT_SESSION_ID = sessionId
-  merged.HARBOR_BOT_ID = botId
+  const merged: Record<string, string> = { ...baseEnv, HARBOR_SESSION_ID: sessionId }
+  if ((botId || worker) && protectedRoots) merged.HARBOR_REVIEW_ROOTS = JSON.stringify(protectedRoots())
+  if (worker) merged.HARBOR_WORKER_OWNER = worker
+  if (botId) {
+    merged.HARBOR_BOT_SESSION_ID = sessionId
+    merged.HARBOR_BOT_ID = botId
+  }
   if (harborHome) {
     merged.HARBOR_HOME = harborHome
   }

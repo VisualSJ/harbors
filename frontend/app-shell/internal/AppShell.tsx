@@ -502,7 +502,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const handleSelectBot = (botId: string) => {
     setActivePage(null)
     setActiveBot(botId)
-    tools.selectScope(botScope(botId), botsById.get(botId)?.mainSessionId)
+    const chats = conversations(botId)
+    const pending = chats.find(s => (s.pendingApprovalCount ?? 0) > 0) ?? chats.find(s => s.interaction)
+    tools.selectScope(botScope(botId), pending?.sessionId ?? botsById.get(botId)?.mainSessionId)
+    if (pending) tools.openSession(pending.sessionId)
     if (window.innerWidth < 760) setCollapsed(true)
   }
 

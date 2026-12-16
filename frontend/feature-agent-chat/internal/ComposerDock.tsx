@@ -18,6 +18,7 @@ import {
 import { DraftChip } from './AttachmentView.js'
 import { attachmentAccept, clipboardFiles, validateAttachment } from './attachments.js'
 import { useAgentsStore, type AgentApprovalModel, type ChatAttachmentRef, type SessionAttachmentCapabilities } from '../../state-agents/index.js'
+import { InteractionCard } from './InteractionCard.js'
 import { ApprovalDock } from './ApprovalDock.js'
 import { ArrowUpIcon, StopSquareIcon } from './chat-helpers.js'
 
@@ -172,6 +173,7 @@ export function shouldSubmitComposerKey(event: {
 
 export interface ComposerDockProps {
   readonly sessionId?: string
+  readonly interaction?: import('@harbor/contracts').SessionInteraction
   readonly attachmentCapabilities?: SessionAttachmentCapabilities
   readonly visible: boolean
   readonly focused: boolean
@@ -205,6 +207,7 @@ export interface ComposerDockProps {
 }
 
 export function ComposerDock({
+  interaction,
   sessionId,
   attachmentCapabilities,
   visible,
@@ -345,6 +348,10 @@ export function ComposerDock({
           busy={busy || !canApprove}
           onDecision={onApprove}
         />
+
+        {interaction && sessionId && !pendingApprovals.length && (
+          <InteractionCard key={interaction.id} sessionId={sessionId} card={interaction} disabled={busy || !canSend || isExited} />
+        )}
 
         {sessionError ? (
           <Banner

@@ -1,4 +1,4 @@
-import { Badge, Button, useT } from '../../design-system/index.js'
+import { Badge, Button, useI18n, useT } from '../../design-system/index.js'
 import type { AgentApprovalModel } from '../../state-agents/index.js'
 import { formatApprovalPreview, ShieldIcon } from './chat-helpers.js'
 
@@ -10,6 +10,7 @@ export interface ApprovalDockProps {
 
 export function ApprovalDock({ approvals, busy, onDecision }: ApprovalDockProps) {
   const t = useT()
+  const { locale } = useI18n()
   if (approvals.length === 0) return null
 
   return (
@@ -23,7 +24,7 @@ export function ApprovalDock({ approvals, busy, onDecision }: ApprovalDockProps)
                 <span className="hb-chat__approval-icon">
                   <ShieldIcon />
                 </span>
-                <Badge variant="warning">{item.action}</Badge>
+                <Badge variant="warning">{locale === 'zh' ? '待授权' : 'Authorization'} · {item.action}</Badge>
                 <strong className="hb-chat__approval-title" title={item.title}>
                   {item.title}
                 </strong>

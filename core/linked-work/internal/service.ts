@@ -1,5 +1,6 @@
 import { createSessionWorkStore } from '../../session/index.js'
-import { taskDocument, executionJournal, restoreWork } from './record.js'
+import { createTaskRepository, add, blockers, log, requireTask } from '../../task/index.js'
+import { executionJournal, restoreWork } from './journal.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { pendingDecisions } from '@harbor/contracts'
 import { readAsset, storeAssets, removeAssets } from './artifacts.js'
@@ -23,14 +24,10 @@ import {
   decisionBlock,
   notificationState,
   active,
-  add,
-  blockers,
   change,
   hasOpenRun,
   inReview,
-  log,
   queued,
-  requireTask,
   setAttention,
   setClosed,
   setProgress,
@@ -178,6 +175,7 @@ function migrateRecord(raw: unknown): TaskRecord {
 const promptHash = (message: string) => createHash('sha256').update(message).digest('hex')
 
 export interface TaskExecutor {
+  interactionChanged?(session: string): void
   canRecover?(session: string, seq: number, bot: string): boolean
   execution?(task: TaskRecord): SessionExecution[]
   turnFinished?(session: string, seq: number): boolean
@@ -217,7 +215,7 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
           'Own this task or delegate. Follow project rules in a separate worktree. Decide routine details yourself. Progress questions are read-only. Never self-accept, merge, push, clean up or delegate those actions, even if requested by repository rules.',
           'For product or interaction changes get separate user approval for the proposal and any UI prototype before implementation. For multi-step work use harbor task update <id> --event stage --note "Product" --steps \'[{"title":"Product","review":true},{"title":"UI","review":true},{"title":"Implementation"},{"title":"Verification"}]\'. Adapt steps, preserve existing review gates. Advance one stage by exact title.',
           'At a review gate use --event checkpoint --note "proposal, tradeoffs, review guide and preview if relevant" then stop. Revise on feedback. Stage approval grants no tool permissions or acceptance.',
-          'For missing input or consequential choices batch up to six questions via harbor task update <id> --event question --note "blocker and next step" [--choices \'[{"question":"...","options":["recommended","alternative"],"reason":"..."}]\'] then stop. Never repeat settled questions.',
+          'For missing input or consequential choices batch up to six questions via harbor session request --question "blocker and next step" [--choices \'[{"question":"...","options":["recommended","alternative"],"reason":"..."}]\'] then stop. Never repeat settled questions.',
           'Report blockers immediately. Otherwise finish by verifying and committing changes, then harbor task submit <id> --delivery \'{"summary":"cause, fix, impact, verification"}\'. Include commit (full SHA) for code, optional reviewGuide and limitations (string arrays), artifacts (type, title, url or local ref). Keep previews available. Chat alone is not delivery.'
         ].join(' '),
     /^schedule #\d+$/.test(t.author)
@@ -268,11 +266,9 @@ interface Handoff {
   dismissed: Map<string, string>
 }
 
-export function createTaskService(path: string, executor: TaskExecutor, handoff?: Handoff) {
+export function createTaskService(path: string, executor: TaskExecutor, handoff?: Handoff, repositoryFactory = createTaskRepository) {
   const db = new DatabaseSync(path)
-  db.exec(
-    'CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)'
-  )
+  const repository = repositoryFactory(db)
   const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_deliveries'").get()
   const legacyDelivery = legacy && db.prepare('SELECT data FROM task_deliveries WHERE task=? AND version=?')
   const work = createSessionWorkStore(db)
@@ -281,15 +277,9 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     if (!row) throw Error('交付版本不存在')
     return migrateDelivery(JSON.parse(String(row.data)))
   }
-  const write = db.prepare('INSERT OR REPLACE INTO tasks(id,data) VALUES(?,?)')
-  let rows = db
-    .prepare('SELECT id,data FROM tasks ORDER BY id')
-    .all()
-    .map((r) => migrateRecord(restoreWork(JSON.parse(String(r.data)), work.read(Number(r.id)))))
+  let rows = repository.list().map(t => migrateRecord(restoreWork(t, work.read(t.id))))
   for (const t of rows) if (t.deliveryVersion) t.delivery = saved(t.id, t.deliveryVersion)
-  let sequence = Number(
-    db.prepare("SELECT seq FROM sqlite_sequence WHERE name='tasks'").get()?.seq ?? 0
-  )
+  let sequence = repository.sequence
   if (handoff) sequence = Math.max(sequence, handoff.sequence)
   const next = () => ++sequence
   let closed = false
@@ -297,12 +287,11 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const t of updates) {
-        const document = taskDocument(t)
         const session = t.runs.at(-1)?.session ?? t.linked?.at(-1) ?? null
         if (t.delivery && t.deliveryVersion === t.version)
           work.submit(t.id, t.version, t.history.at(-1)?.session ?? session, JSON.stringify(t.delivery))
         work.save(t.id, session, executionJournal(t))
-        write.run(t.id, JSON.stringify(document))
+        repository.save(t)
       }
       db.exec('COMMIT')
     } catch (e) {
@@ -311,8 +300,11 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     }
     for (const t of updates) {
       const i = rows.findIndex((x) => x.id === t.id)
+      const old = rows[i]
       if (i < 0) rows.push(t)
       else rows[i] = t
+      if (old?.attention || old?.discussion || t.attention || t.discussion || t.pending || old?.pending)
+        for (const id of new Set([...(old?.linked ?? []), ...(t.linked ?? [])])) executor.interactionChanged?.(id)
     }
   }
   const suggestions = handoff?.suggestions ?? new Map<string, NonNullable<TaskContext['suggestion']>>()
@@ -651,7 +643,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       try {
         work.remove(t.id)
         if (legacy) db.prepare('DELETE FROM task_deliveries WHERE task=?').run(t.id)
-        db.prepare('DELETE FROM tasks WHERE id=?').run(t.id)
+        repository.remove(t.id)
         db.exec('COMMIT')
       } catch (e) {
         db.exec('ROLLBACK')
@@ -801,7 +793,8 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       if (!hasOpenRun(current) || current.runs.length !== t.runs.length) return
       current.runs.at(-1)!.session = session
       current.linked = [...(current.linked ?? []), session]
-      log(current, 'session', session, t.bot)
+      log(current, 'link', '', t.bot)
+      current.history.at(-1)!.session = session
       sendWork(current, session, message)
     } catch (e) {
       if (closed) return

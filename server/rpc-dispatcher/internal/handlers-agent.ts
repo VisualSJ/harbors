@@ -164,7 +164,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Worker origin or project'))
         }
       }
-      if (createdBySessionId && ctx.deps.tasks?.readOnly(createdBySessionId)) return decisionLocked(id, createdBySessionId)
+      if (createdBySessionId && (ctx.deps.tasks?.readOnly(createdBySessionId) || ctx.deps.interactions?.pending(createdBySessionId))) return decisionLocked(id, createdBySessionId)
       if (createdBySessionId && ctx.deps.tasks?.reviewing(createdBySessionId)) return reviewLocked(id)
       const defaultSafetyMode = asNonEmptyString(params.defaultSafetyMode)
       const env = asOptionalStringRecord(params.env)
@@ -248,7 +248,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }))
     },
 
-    [RPC_METHOD.AGENT_SEND_TURN]: async ({ id, params, conn }) => {
+    [RPC_METHOD.AGENT_SEND_TURN]: async ({ id, params, conn, interactionReply }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const content = asOptionalString(params.content)
       if (!sessionId || content === undefined) {
@@ -283,6 +283,9 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         return invalid('A decision reply requires text')
       if (!stopping && source && ctx.deps.tasks?.readOnly(source)) return decisionLocked(id, source)
       const parent = worker?.createdBySessionId
+      const pending = ctx.deps.interactions?.pending(sessionId)
+      if (!stopping && ((parent && ctx.deps.interactions?.pending(parent)) ||
+          (pending && !interactionReply && (source || pending.busy)))) return decisionLocked(id, parent || sessionId)
       // A queued continuation waits for this dispatch. Only an explicit user reply
       // to the same live input request can pass the queue lock.
       const inputDispatch = parent && !source && !stopping && worker?.status === 'waiting_input'
@@ -319,7 +322,7 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         chat && content.trim() && worker.botId
           ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content, params.discussionOnly === true)
           : undefined
-      if (params.discussionOnly === true && !decision) return invalid('提问会话已变更，请刷新后重试')
+      if (params.discussionOnly === true && !decision && !(interactionReply && pending)) return invalid('提问会话已变更，请刷新后重试')
       const batch = refs.length
         ? ctx.deps.attachments?.acquire(
             sessionId,
@@ -346,7 +349,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
             : undefined
         const userMessage = !stopping && !source && !parent && conn.transport === 'ws' &&
           (conn.clientKind === 'frontend' || conn.multiHost === true) && !!content.trim() || undefined
-        const readOnly = stopping ? undefined : tasks?.readOnly(sessionId)
+        const readOnly = stopping ? undefined : (pending && (!interactionReply || params.discussionOnly === true))
+          || tasks?.readOnly(sessionId)
         res = await track(dispatch, () =>
           agentSupervisor.sendTurn(
             sessionId,
@@ -403,6 +407,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       const reason = asOptionalString(params.reason)
       const owner = sessionService.getSession(sessionId)?.createdBySessionId ?? sessionId
+      if (decision === 'allow' && sessionId !== owner && ctx.deps.interactions?.pending(owner))
+        return decisionLocked(id, owner)
       if (decision === 'allow' && tasks?.readOnly(owner, true)) {
         // Only the user's approval of a live request on the decision's own conversation.
         if (owner !== sessionId || conn.transport !== 'ws' ||

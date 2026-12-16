@@ -12,7 +12,7 @@ export interface TaskReviewProps {
   task: HostedTask
   busy: boolean
   active: boolean
-  approve: (merge: boolean, commit?: string) => void
+  approve?: () => void
   reject?: (note: string) => void
   initialDelivery?: TaskDelivery | null
 }
@@ -68,7 +68,7 @@ function Review({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [delivery, setDelivery] = useState<TaskDelivery | null | undefined>(initialDelivery)
-  const [confirm, setConfirm] = useState<false | 'accept' | 'merge'>(false)
+  const [confirm, setConfirm] = useState(false)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [tab, setTab] = useState<'preview' | 'diff'>(delivery?.change?.preview ? 'preview' : 'diff')
@@ -106,13 +106,9 @@ function Review({
   }, [active, task.id, sessionId, version, initialDelivery])
 
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
-  const canReview = !prior && isReview && !task.archived
+  const canReview = approve && !prior && isReview && !task.archived
   const target = delivery?.change?.target ?? 'main'
-  const merge = confirm === 'merge'
-  const canMerge = delivery?.commit && delivery.change && !delivery.historical && !delivery.change.reviewOnly
   const acceptLabel = l('验收通过', 'Accept')
-  const mergeLabel = l('验收并合入 ', 'Accept and merge into ') + target
-  const confirmLabel = merge ? mergeLabel : acceptLabel
 
   const actions = (
     <>
@@ -123,13 +119,8 @@ function Review({
               {l('打回修改', 'Request changes')}
             </Button>
           )}
-          {canMerge && (
-            <Button variant="secondary" size="sm" disabled={busy} onClick={() => setConfirm('merge')}>
-              {mergeLabel}
-            </Button>
-          )}
           {delivery && (
-            <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm('accept')}>
+            <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
               {acceptLabel}
             </Button>
           )}
@@ -302,7 +293,7 @@ function Review({
       {canReview && (
         <Modal
           open={active && !!confirm}
-          title={confirmLabel}
+          title={acceptLabel}
           size="sm"
           onClose={() => setConfirm(false)}
           footer={
@@ -311,10 +302,10 @@ function Review({
               disabled={busy}
               onClick={() => {
                 setConfirm(false)
-                approve(merge, change?.reviewOnly && !task.delivery?.commit ? undefined : commit)
+                approve()
               }}
             >
-              {confirmLabel}
+              {acceptLabel}
             </Button>
           }
         >
@@ -327,15 +318,7 @@ function Review({
             </p>
           )}
           <p>
-            {merge
-              ? l(
-                  '确认后将此提交快进合入项目所在设备的 ' + target + '。不会推送或删除分支。',
-                  'Fast-forward ' + target + ' on the project host. No push or branch deletion.'
-                )
-              : l(
-                  '确认后将任务标记为已完成，不执行 Git 操作。',
-                  'Mark the task complete without running Git.'
-                )}
+            {l('确认后将任务标记为已完成，不执行 Git 操作。', 'Mark the task complete without running Git.')}
           </p>
         </Modal>
       )}

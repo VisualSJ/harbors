@@ -8,7 +8,7 @@ import { createReleaseManager } from '../index.js'
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const frontend = { js: 'var view = 1', css: '' }
 function archive(fields: object) {
-  const payload = JSON.stringify({ sdk: 1, protocol: 2, id: 'task', version: '1.0.0', ...fields })
+  const payload = JSON.stringify({ sdk: 1, protocol: 3, id: 'task', version: '1.0.0', ...fields })
   return JSON.stringify({ payload, signature: sign(null, Buffer.from(payload), privateKey).toString('base64') })
 }
 
@@ -62,7 +62,7 @@ it('rejects tampering and incompatible or broken updates and recovers a corrupt 
   const good = await f.status()
   await expect(f.manager.request({ action: 'install', archive: archive({ backend: 'one' }).replace('one','two') }))
     .rejects.toThrow('signature')
-  for (const fields of [{ sdk: 2 }, { protocol: 1 }, { protocol: 1, frontend }, { id: 'bot', protocol: 2 }, { frontend: { js: '(', css: '' } }, { backend: 'bad' }]) {
+  for (const fields of [{ sdk: 2 }, { protocol: 2 }, { protocol: 1 }, { protocol: 1, frontend }, { id: 'bot', protocol: 2 }, { frontend: { js: '(', css: '' } }, { backend: 'bad' }]) {
     await expect(f.install({ backend: 'two', ...fields })).rejects.toThrow()
     expect(await f.status()).toEqual(good)
   }

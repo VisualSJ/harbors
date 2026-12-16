@@ -33,3 +33,4 @@ export type { LanAccess, LanRequest, LanDevice, LanStatus } from './internal/lan
 export type { AgentHistoryQuery, AgentHistoryGap, AgentHistoryPage } from './internal/history.js'
 export * from './internal/defaults.js'
 export * from './internal/worker.js'
+export type { SessionInteraction } from './internal/interaction.js'

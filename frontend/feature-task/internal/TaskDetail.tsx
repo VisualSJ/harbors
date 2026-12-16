@@ -23,7 +23,6 @@ import {
 import { useResources } from '../../state-resources/index.js'
 import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
-import { TaskDecisionPanel } from './TaskDecisionPanel.js'
 import type { TaskDraft } from './TaskFormModal.js'
 import { canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
 
@@ -47,7 +46,6 @@ export interface TaskDetailProps {
   onEditTask: (draft: TaskDraft) => void
   onOpenSchedule: () => void
   onOpenSession: (bot: string, id: string) => void
-  onResolveWorker?: (worker: string, dispatch: string) => void
   onCommand: (action: TaskCommand['action'], extra?: Partial<TaskCommand>) => void
 }
 
@@ -69,7 +67,6 @@ export function TaskDetail({
   onEditTask,
   onOpenSchedule,
   onOpenSession,
-  onResolveWorker,
   onCommand
 }: TaskDetailProps) {
   const { locale } = useI18n()
@@ -98,7 +95,8 @@ export function TaskDetail({
   const request = task.signal === 'approval' || task.signal === 'input'
   const isNeedsMe = (request || task.status === 'needs_me') && !task.archived
   const isReview = !request && isNeedsMe && task.attention === 'review'
-  const isDecision = !request && (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
+  const isDecision = !request && !task.archived && (task.signal === 'decision' ||
+    (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !isNeedsMe))
   const isApproval = request || (isNeedsMe && task.attention === 'approval')
   const uncertainWorker = task.workerRuns?.find(run => run.status === 'uncertain')
   const blocked = task.signal === 'blocked' || task.signal === 'checkWorker'
@@ -112,9 +110,13 @@ export function TaskDetail({
       (task.status === 'done' && !!lastRun?.session) ||
       task.history.some((h) => h.deliveryVersion))
 
-  const pendingQuestion = showDecisionPanel
-    ? task.history.findLast((h) => h.action === 'question')
-    : undefined
+  const ownerSession = task.actionSession ?? task.history.findLast(h =>
+    h.action === (isReview ? 'submit' : 'question'))?.session ?? chatSession
+  const openRequest = ownerSession && (
+    <Button size="sm" onClick={() => onOpenSession(task.bot, ownerSession)}>
+      {l('前往会话处理', 'Respond in conversation')}
+    </Button>
+  )
   const issue = task.description.trim().match(/^https:\/\/meego\.larkoffice\.com\/ictoc\/issue\/detail\/(\d+)\/?(?:[?#]\S*)?$/)
   const currentRun = task.status === 'in_progress' && task.phase !== 'queued' && !isDecision && !lastRun?.error
     ? lastRun : undefined
@@ -345,10 +347,6 @@ export function TaskDetail({
                 <Button size="sm" disabled={busy} onClick={() => onOpenSession('', uncertainWorker.worker)}>
                   {l('查看 Worker', 'View Worker')}
                 </Button>
-                {onResolveWorker && <Button size="sm" disabled={busy}
-                  onClick={() => onResolveWorker(uncertainWorker.worker, uncertainWorker.latest)}>
-                  {l('已核实停止，标记中断', 'Verified stopped · mark interrupted')}
-                </Button>}
               </div>
             ) : (
               <>
@@ -358,22 +356,10 @@ export function TaskDetail({
                   <div className="task-bar">
                     {sessions.some(s => s.sessionId === f.worker) &&
                       <Button size="sm" onClick={() => onOpenSession('', f.worker)}>{l('查看 Worker', 'View Worker')}</Button>}
-                    {chatSession && <Button size="sm" disabled={busy} onClick={() => {
-                      const conclusion = window.prompt(l('已核实结果且无需重试时，请填写处理结论。', 'If no retry is needed, record the verified outcome.'))?.trim()
-                      if (conclusion) onCommand('update', { event: 'execution', session: chatSession, worker: f.worker, dispatch: f.id, note: conclusion })
-                    }}>{l('记录处理结论', 'Record outcome')}</Button>}
                   </div>
                 </div>)}
-                <p>{l('当前没有任务在执行。可先查看进展，再让 Bot 核对并继续。', 'No active work. Check progress before continuing.')}</p>
+                <p>{l('当前没有任务在执行。请到原会话查看进展。', 'No active work. Check progress in the conversation.')}</p>
                 <div className="task-bar">
-                  {canEdit && chatSession && task.linked?.includes(chatSession) && (
-                    <Button variant="primary" size="sm" disabled={busy}
-                      onClick={() => onCommand('start', failures.length ? {
-                        note: '核对失败派发，按需重试未完成的部分，逐项记录处理结论。' + failures.map(f => f.id).join(', ')
-                      } : {})}>
-                      {failures.length ? l('让 Bot 核对并重试', 'Check and retry with Bot') : l('在原会话继续', 'Continue in chat')}
-                    </Button>
-                  )}
                   {chatSession && <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
                     {l('查看对话', 'Open chat')}
                   </Button>}
@@ -388,40 +374,21 @@ export function TaskDetail({
             data-attention={request ? 'approval' : isFailed && lastRun?.uncertain ? 'interrupted' : task.attention}
             aria-label={l('待我关注', 'Needs my action')}
           >
-            {isDecision && (
-              <TaskDecisionPanel
-                key={
-                  task.id +
-                  '-' +
-                  JSON.stringify(
-                    task.openDecisions ?? (pendingQuestion ? task.history.indexOf(pendingQuestion) : 0)
-                  )
-                }
-                task={task}
-                owner={person(task)}
-                busy={busy}
-                error={error}
-                openSession={onOpenSession}
-                ask={(text) => onCommand('ask', { note: text })}
-                confirm={(decisionNote, selections, verdict, replaceChoices) =>
-                  onCommand('answer', { note: decisionNote, selections, verdict, replaceChoices })
-                }
-              />
+            {showDecisionPanel && (
+              <div className="task-needs-banner__card">
+                <strong>{task.phase === 'processing'
+                  ? l('正在处理你的回复', 'Bot is processing your reply')
+                  : l('待确认', 'Awaiting confirmation')}</strong>
+                <p>{task.pending ?? task.discussion}</p>
+                {openRequest}
+              </div>
             )}
 
             {isReview && (
               <div className="task-needs-banner__review">
                 <div className="task-needs-banner__head">
                   <strong>{l('交付已提交 · 待你验收', 'Delivery submitted · Ready for review')}</strong>
-                  {chatSession && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => onOpenSession(chatBot, chatSession)}
-                    >
-                      {l('查看原对话', 'Open conversation')} <ChevronRightIcon size={13} />
-                    </Button>
-                  )}
+                  {openRequest}
                 </div>
                 {error && <p role="alert">{error}</p>}
                 <Suspense fallback={null}>
@@ -430,10 +397,8 @@ export function TaskDetail({
                     task={task}
                     active={active}
                     busy={busy}
-                    approve={(merge, commit) =>
-                      onCommand(merge ? 'acceptMerge' : 'accept', { commit })
-                    }
-                    reject={(reason) => onCommand('reject', { note: reason })}
+                    approve={ownerSession ? undefined : () => onCommand('accept')}
+                    reject={ownerSession ? undefined : (reason) => onCommand('reject', { note: reason })}
                   />
                 </Suspense>
               </div>
@@ -485,7 +450,7 @@ export function TaskDetail({
                 ) : lastRun?.error && <p role="alert">{lastRun.error}</p>}
                 {!showDecisionPanel && (
                   <div className="task-bar">
-                    {!uncertainWorker && (
+                    {!chatSession && !uncertainWorker && (
                       canEdit && task.bot &&
                       <Button
                         variant="primary"
@@ -506,20 +471,6 @@ export function TaskDetail({
                       </Button>
                     )}
                   </div>
-                )}
-                {showDecisionPanel && (
-                  <TaskDecisionPanel
-                    key={task.id + '-retry-' + task.version}
-                    task={task}
-                    owner={person(task)}
-                    busy={busy}
-                    error={error}
-                    openSession={onOpenSession}
-                    ask={(text) => onCommand('ask', { note: text })}
-                    confirm={(decisionNote, selections, verdict, replaceChoices) =>
-                      onCommand('answer', { note: decisionNote, selections, verdict, replaceChoices })
-                    }
-                  />
                 )}
               </div>
             )}
@@ -543,7 +494,7 @@ export function TaskDetail({
             #{d.id} {d.title} · {d.archived ? l('已归档', 'Archived') : statusLabel(d, locale)}
           </Button>)}
         </section>}
-        {error && !isDecision && !isReview && !showDecisionPanel && <div role="alert">{error}</div>}
+        {error && !isReview && <div role="alert">{error}</div>}
         {task.steps && (
           <section>
             <h3>{l('进度', 'Progress')}</h3>
@@ -593,7 +544,6 @@ export function TaskDetail({
               task={task}
               active={active}
               busy={busy}
-              approve={(merge, commit) => onCommand(merge ? 'acceptMerge' : 'accept', { commit })}
             />
           </Suspense>
         )}
@@ -715,7 +665,7 @@ export function TaskDetail({
               value={note}
               onChange={(e) => onNoteChange(e.target.value)}
             />
-            {canEdit && actionButton('submit', l('提交验收', 'Submit for review'), manual, true)}
+            {manual && actionButton('submit', l('提交验收', 'Submit for review'), manual, true)}
             <Button
               size="sm"
               variant={note.trim() ? 'primary' : 'ghost'}

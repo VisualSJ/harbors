@@ -226,7 +226,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 
 前端通过 WebSocket 提交 action=answer、id、version、selections（按未决选择题顺序，每项为从零开始的下标，或“其他”的非空自定义答案，单题最多 4000 字，合计含题目与补充说明最多 8000 字）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本和重复请求。服务先保存决定并进入 `in_progress(queued)`，由调度器在会话和并发容量允许时发送。未收到新轮次时不能用上一轮结果结算。明确发送失败保留决定并进入 `needs_me(failed)`，可重试原会话；结果不明须先核对。仅确认方案，不授予权限，不验收或合入。
 
-任务卡片用 `task.change` 的 `action=ask`、`id`、`version` 和 `note` 发起追问。仅限用户通过已获授权的前端发送，服务端定位原会话并检查当前版本和可用性。只发送追问文字，决策授权范围为空，即使引用确认语句也不能确认或跳过。成功发送后沿用 processing 流程。历史事件可选的 `replyMessage` 仅记录原消息引用，`task.list` 对选中任务按该引用匹配当前轮次，临时返回 `processingReply`。不持久化聊天副本，旧记录缺少引用时只显示状态和查看原对话入口。
+旧客户端仍可用 `task.change` 的 `action=ask`、`id`、`version` 和 `note` 发起追问。仅限用户通过已获授权的前端发送，服务端定位原会话并检查当前版本和可用性。只发送追问文字，决策授权范围为空，即使引用确认语句也不能确认或跳过。成功发送后沿用 processing 流程。历史事件可选的 `replyMessage` 仅记录原消息引用，`task.list` 对选中任务按该引用匹配当前轮次，临时返回 `processingReply`。不持久化聊天副本，旧记录缺少引用时只显示状态和查看原对话入口。
 
 ### 会话决策同步
 
@@ -336,3 +336,18 @@ worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构�
 - 服务端从存档的助手回复或对应任务材料核实引用，只读取已登记工作区和 Antigravity 会话输出目录内允许的格式。禁止目录越界、隐藏路径、敏感配置、软链接跳转和多重硬链接。相对路径以会话目录、项目目录或所属文档为基准。CLI 提交 Markdown 附件时记录可选的 `origin`，旧附件缺少位置时按项目目录解析。
 - 新回复结束时尝试在原主机保存最多 24 个图片和 Markdown 引用，每个副本上限 16 MiB。历史会话首次查看时按需保存。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码和下载文件按访问时的版本读取。正式交付附件继续使用按内容摘要保存的原副本。
 - 用户点击本地 HTTP 预览链接后，原主机读取指定页面和有限数量的同源静态依赖。禁止自动重定向和转发凭据，不增开监听端口。客户端在隔离的 iframe 中展示，禁用表单提交、外部接口和实时连接。该预览不保证依赖后端或开发服务器热更新的页面完整运行。
+
+### 会话人工请求
+
+结构化会话从环境变量 `HARBOR_SESSION_ID` 获取身份。Agent 可用以下命令提交请求，提交后结束本轮，等待用户操作。
+
+```sh
+harbor session request --question '部署到哪里？' --choices '[{"question":"环境","options":["测试","预发"]}]'
+harbor session request --replace '<requestId>' --question '需要核对哪个环境？'
+harbor session request --review '已完成修改。请核对预览与测试结果。'
+```
+
+- `session.request` 仅接受本机 Unix CLI，参数为 `sessionId`、`kind`（`confirm` 或 `review`）、`text` 和可选的 `choices`、`replace`，返回 `requestId`。一次只显示一张待处理卡片。独立会话修订整张确认卡片。关联工作修订单题，多题逐项修订沿用 `task decision.revise`。
+- 会话列表、详情及更新事件中的 `interaction` 为当前卡片。原生工具授权优先，继续走 `agent.approve`。确认、讨论和验收都不能代替工具授权。
+- `session.respond` 仅接受已授权工作台的 WebSocket 请求，含 `sessionId`、`requestId`、`action`、可选 `note` 和 `selections`。选项按题目顺序提交零起始下标或自定义文本。`discuss` 只读追问并保留问题，`confirm` 确认后继续，`reject` 必须附修改意见，`accept` 通过验收，不执行 Git 操作。阶段检查点只接受确认或提出修改意见。旧版本及重复提交会被拒绝。
+- 独立会话请求保存在 `session_interactions`，重启可以恢复未处理请求。删除会话时清理记录。关联工作从同一份会话工作记录生成卡片，兼容旧的提问与交付命令。验收通过只在任务文档留下完成操作，不将卡片、答案或交付材料复制到任务。

@@ -417,6 +417,7 @@ function SessionChat({
 
         {isStructured ? (
           <ComposerDock
+            interaction={record?.interaction}
             sessionId={sessionId}
             attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
             visible={visible}

@@ -8,6 +8,7 @@ import { createBusinessRuntime, type BusinessId } from './business-runtime.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 
 interface Services {
+  interactions?: ReturnType<typeof import('@harbor/core').createInteractions>
   tasks?: ReturnType<typeof createTaskService>
   workers: WorkerService
   eventBus: IEventBus
@@ -18,7 +19,7 @@ interface Services {
 
 // Trusted composition only. A signed Bot service is still just a Bot service.
 export function createBusinessPlugins(
-  { tasks, workers, eventBus, hasLiveExecution, queue, recoverWorkers }: Services,
+  { interactions, tasks, workers, eventBus, hasLiveExecution, queue, recoverWorkers }: Services,
   enabled: readonly BusinessId[] = ['task', 'bot']
 ) {
   let notifications: ReturnType<typeof createWorkerNotifications> | undefined
@@ -45,8 +46,33 @@ export function createBusinessPlugins(
           const guidance = session?.botId && !session.createdBySessionId ? taskGuidance(linked.has(id)) : ''
           return guidance + taskSnapshot(task, previous)
         })
+      }
+    },
+    {
+      id: 'bot',
+      activate(scope) {
+        const owner = createWorkerNotifications({
+          ...queue, workers, eventBus, task: id => {
+            const state = runtime.available('task') ? tasks?.notificationReady(id) : undefined
+            return interactions?.pending(id) ? { binding: state?.binding ?? '', paused: true, retired: false } : state
+          }
+        })
+        notifications = owner
+        scope.cleanup(() => {
+          notifications = undefined
+          owner.close()
+        })
+        scope.provide('bot.execute', 1)
+        scope.guard(() => {
+          tasks?.handoff()
+          if (hasLiveExecution()) throw Error('Bot session still active or waiting for input')
+          owner.assertIdle()
+          workers.assertIdle()
+          if (tasks?.list().some(needsExecutionOwner))
+            throw Error('Task execution still needs orchestration')
+        })
         scope.cleanup(eventBus.subscribe(event => {
-          if (!claimed || event.kind !== 'agent') return
+          if (!claimed || !tasks || !runtime.available('task') || event.kind !== 'agent') return
           const { sessionId, event: fact, seq } = event.payload
           if (fact.type === 'turn.finished' && fact.outcome !== 'completed' &&
               matchesTurn(queue.storage.latestAgentEvent(sessionId, 'turn.started'), event.payload))
@@ -65,29 +91,7 @@ export function createBusinessPlugins(
           }
         }))
         scope.job('scheduler', () => {
-          if (runtime.supports('bot.execute', 1)) tasks.tick()
-        })
-      }
-    },
-    {
-      id: 'bot',
-      activate(scope) {
-        const owner = createWorkerNotifications({
-          ...queue, workers, eventBus, task: id => runtime.available('task') ? tasks?.notificationReady(id) : undefined
-        })
-        notifications = owner
-        scope.cleanup(() => {
-          notifications = undefined
-          owner.close()
-        })
-        scope.provide('bot.execute', 1)
-        scope.guard(() => {
-          tasks?.handoff()
-          if (hasLiveExecution()) throw Error('Bot session still active or waiting for input')
-          owner.assertIdle()
-          workers.assertIdle()
-          if (tasks?.list().some(needsExecutionOwner))
-            throw Error('Task execution still needs orchestration')
+          if (runtime.supports('task.manage', 1)) tasks?.tick()
         })
         scope.job('reports', owner.tick)
       }
@@ -114,12 +118,13 @@ export function createBusinessPlugins(
     const task = method.startsWith('task.')
     if (task && !runtime.supports('task.manage', 1)) throw Error('Task management is disabled')
     const approving = method === 'agent.approve' && params.decision === 'allow'
-    const session = (method === 'agent.sendTurn' || method === 'worker.send' || approving) &&
+    const interaction = method === 'session.request' || method === 'session.respond'
+    const session = (interaction || method === 'agent.sendTurn' || method === 'worker.send' || approving) &&
       typeof params.sessionId === 'string' ? queue.session(params.sessionId) : undefined
     const stop = params.interrupt === true && typeof params.content === 'string' && !params.content.trim()
     const execution = method.startsWith('bot.') || method.startsWith('worker.') ||
       (method === 'agent.create' && (params.createdBySessionId !== undefined || params.botId !== undefined)) ||
-      (method === 'agent.sendTurn' && !stop && !!(session?.botId || session?.createdBySessionId || params.fromBotSession)) ||
+      ((interaction || method === 'agent.sendTurn') && !stop && !!(session?.botId || session?.createdBySessionId || params.fromBotSession)) ||
       (approving && !!(session?.botId || session?.createdBySessionId)) ||
       (method === 'memory.manage' && !!params.bot) ||
       (method === 'task.change' && requiresExecution(params, () => tasks?.list() ?? []))
