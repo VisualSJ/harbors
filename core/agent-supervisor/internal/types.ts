@@ -57,8 +57,6 @@ export interface AgentSupervisorOptions {
 
 export interface CreateStructuredAgentInput {
   readonly reservedSessionId?: SessionId
-  /** BotService has already synchronized instructions under its per-Bot lock. */
-  readonly botInstructionsPrepared?: boolean
   readonly workspaceId: WorkspaceId
   readonly cwd: string
   readonly kind: AgentKind

@@ -148,7 +148,10 @@ it('persists selected research across real Bot conversations and ignores unrelat
         agentKind: 'task-fixture'
       })
       if (!owner.ok) throw Error(owner.error.message)
-      const { botId, mainSessionId } = owner.value
+      const { botId } = owner.value
+      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {botId})
+      if (!conversation.ok) throw Error(conversation.error.message)
+      const otherSessionId = conversation.value.sessionId
       const chat = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
         botId,
         title: 'Research'
@@ -183,11 +186,11 @@ it('persists selected research across real Bot conversations and ignores unrelat
       if (!archive.ok) throw Error(archive.error.message)
       expect((await rpc.call(RPC_METHOD.TASK_CHANGE, update)).ok).toBe(false)
       expect(
-        (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'link', session: mainSessionId, id })).ok
+        (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'link', session: otherSessionId, id })).ok
       ).toBe(true)
       const result = await rpc.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, {
         action: 'read',
-        session: mainSessionId
+        session: otherSessionId
       })
       if (!result.ok) throw Error(result.error.message)
       expect(result.value.task).toMatchObject({
@@ -318,7 +321,10 @@ it.each([false, true])('syncs a chat decision via Bot CLI without replay (interr
     try {
       const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
       if (!owner.ok) throw Error(owner.error.message)
-      const { botId, mainSessionId: session } = owner.value
+      const { botId } = owner.value
+      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {botId})
+      if (!conversation.ok) throw Error(conversation.error.message)
+      const session = conversation.value.sessionId
       const task = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE,{
         action:'track', session, fields:{bot:botId,title:'LAN'}
       })
@@ -415,7 +421,10 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
     try {
       const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
       if (!owner.ok) throw Error(owner.error.message)
-      const parent = owner.value.mainSessionId
+      const { botId } = owner.value
+      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {botId})
+      if (!conversation.ok) throw Error(conversation.error.message)
+      const parent = conversation.value.sessionId
       const workspace = await rpc.call<{workspaceId:string}>(RPC_METHOD.WORKSPACE_REGISTER,
         {repoPath:project,name:'notifications'})
       if (!workspace.ok) throw Error(workspace.error.message)

@@ -41,10 +41,8 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
       default: {
         const session = sessionService.getSession(sessionId)
         if (!session) return rpcErr(id, createHarborError('NOT_FOUND', 'Session not found'))
-        return rpcOk(
-          id,
-          method === RPC_METHOD.SESSION_GET ? withApprovals(session) : session.capabilities
-        )
+        const record = withApprovals(session)
+        return rpcOk(id, method === RPC_METHOD.SESSION_GET ? record : record.capabilities)
       }
     }
   }

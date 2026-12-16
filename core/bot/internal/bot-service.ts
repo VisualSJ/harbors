@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createHarborError, err, ok } from '@harbor/contracts'
+import { createHarborError, err, ok, resolveDefaults } from '@harbor/contracts'
 import type {
   BotId,
   BotRecord,
@@ -14,7 +14,6 @@ import type {
   UpdateBotInput,
   UpdateBotMemoryInput
 } from '@harbor/contracts'
-import type { IAgentSupervisor } from '../../agent-supervisor/index.js'
 import type { ISessionService } from '../../session/index.js'
 import { buildStarterMemory, buildStarterSoul } from './instruction-builder.js'
 import { createBotMemoryStore } from './memory-store.js'
@@ -26,7 +25,6 @@ export interface BotServiceOptions {
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
   readonly sessionService: ISessionService
-  readonly agentSupervisor: IAgentSupervisor
   readonly botsRootDir: string
   readonly globalInstructionsPath?: string
   readonly maxIndexedNotes?: number
@@ -43,7 +41,7 @@ export type {
 }
 
 export function createBotService(options: BotServiceOptions): IBotService {
-  const { storage, eventBus, sessionService, agentSupervisor, botsRootDir } = options
+  const { storage, eventBus, sessionService, botsRootDir } = options
   const fallbackBots = new Map<BotId, BotRecord>()
   const globalInstructionsPath =
     options.globalInstructionsPath ?? path.join(path.dirname(botsRootDir), 'GLOBAL.md')
@@ -142,22 +140,6 @@ export function createBotService(options: BotServiceOptions): IBotService {
         return err(createHarborError('INTERNAL', `Failed to initialize Bot Home: ${msg}`))
       }
 
-      const sessionRes = await agentSupervisor.createStructuredAgent({
-        workspaceId: BOT_WORKSPACE_ID,
-        cwd: homePath,
-        kind: input.agentKind,
-        title: name,
-        model: input.model,
-        botId,
-        defaultSafetyMode: 'auto'
-      })
-
-      if (!sessionRes.ok) {
-        memoryStore.forget(botId)
-        await rm(homePath, { recursive: true, force: true }).catch(() => {})
-        return sessionRes
-      }
-
       const now = Date.now()
       const bot: BotRecord = {
         botId,
@@ -165,12 +147,16 @@ export function createBotService(options: BotServiceOptions): IBotService {
         purpose,
         agentKind: input.agentKind,
         homePath,
-        mainSessionId: sessionRes.value.sessionId,
         createdAtMs: now,
         updatedAtMs: now
       }
 
       storeUpsert(bot)
+      storage.defaults?.save({ scope: 'bot', id: botId, version: 0, values: {
+        agent: input.agentKind,
+        ...(input.model && { modelAgent: input.agentKind, model: input.model })
+      } })
+      eventBus.publish({kind: 'settings', payload: {type: 'settings.changed'}})
       eventBus.publish({
         kind: 'bot',
         payload: { type: 'bot.created', bot }
@@ -196,18 +182,14 @@ export function createBotService(options: BotServiceOptions): IBotService {
     createSession(botId, title) {
       return withBot(botId, async (bot) => {
         await memoryStore.syncInstructions(bot).catch(() => {})
-        const count = sessionService
-          .listSessions(BOT_WORKSPACE_ID)
-          .filter((s) => s.botId === botId).length
-        return agentSupervisor.createStructuredAgent({
-          workspaceId: BOT_WORKSPACE_ID,
-          cwd: bot.homePath,
-          kind: bot.agentKind,
-          botId,
-          // The spawn hook would enqueue another sync behind this same withBot operation.
-          botInstructionsPrepared: true,
-          title: title?.trim() || '#' + (count + 1)
-        })
+        const defaults = resolveDefaults(storage.defaults?.list() ?? [], {botId, botAgent: bot.agentKind})
+        const count = sessionService.listSessions(BOT_WORKSPACE_ID).filter(s => s.botId === botId).length
+        return ok(sessionService.createAgentSessionRecord({
+          workspaceId: BOT_WORKSPACE_ID, cwd: bot.homePath, botId,
+          agentMode: 'structured', agentKind: defaults.agent ?? bot.agentKind,
+          title: title?.trim() || '#' + (count + 1), status: 'dormant',
+          launch: { model: defaults.model, effort: defaults.effort }
+        }))
       })
     },
 
@@ -219,16 +201,12 @@ export function createBotService(options: BotServiceOptions): IBotService {
             .some(
               (s) =>
                 s.botId === botId &&
-                s.sessionId !== existing.mainSessionId &&
                 s.management !== 'archived'
             )
         ) {
-          return err(createHarborError('CONFLICT', 'Archive the other Bot conversations first'))
+          return err(createHarborError('CONFLICT', 'Archive all Bot conversations first'))
         }
-        const archived = await sessionService.archiveBotMain(existing.mainSessionId, botId, () =>
-          storeDelete(botId)
-        )
-        if (!archived.ok) return archived
+        storeDelete(botId)
         memoryStore.forget(botId)
         // Never destroy learned notes on unregister. Leave the unregistered home intact if a move fails.
         await rename(existing.homePath, path.join(botsRootDir, 'archived-' + botId)).catch(() => {

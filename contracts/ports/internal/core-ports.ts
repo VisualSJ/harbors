@@ -5,6 +5,7 @@ import type {
   AgentHistoryQuery,
   BotMemorySnapshot,
   BotRecord,
+  DefaultsStore,
   ServerEvent,
   SessionRecord,
   WorkspaceDiffFile,
@@ -49,9 +50,8 @@ export interface ISessionStorage {
   upsertBot?(bot: BotRecord): void
   getBot?(botId: BotId): BotRecord | undefined
   listBots?(): readonly BotRecord[]
-  isBotMain?(sessionId: SessionId): boolean
+  readonly defaults?: DefaultsStore
   deleteBot?(botId: BotId): void
-  archiveBotMain?(botId: BotId, main: SessionRecord): void
 
   close(): void
 }

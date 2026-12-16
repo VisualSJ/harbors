@@ -199,7 +199,6 @@ describe('bootstrap bot instruction sync lifecycle', () => {
       storage,
       eventBus,
       sessionService,
-      agentSupervisor,
       botsRootDir
     })
     botSync.attachBotService(botService)
@@ -209,18 +208,20 @@ describe('bootstrap bot instruction sync lifecycle', () => {
       expect(created.ok).toBe(true)
       if (!created.ok) return
       const bot = created.value
+      const chat = await botService.createSession(bot.botId)
+      if (!chat.ok) throw Error(chat.error.message)
       const agentsPath = path.join(bot.homePath, 'AGENTS.md')
 
       // (a) Bot writes to ./MEMORY.md during a turn -> turn.finished triggers automatic sync
       nextTurnDiskWrite = '# Sync Bot Memory\n- Learned during turn 1.\n'
-      const turn1 = await agentSupervisor.sendTurn(bot.mainSessionId, 'Remember fact 1')
+      const turn1 = await agentSupervisor.sendTurn(chat.value.sessionId, 'Remember fact 1')
       expect(turn1.ok).toBe(true)
 
       await waitFor(async () => (await fs.readFile(agentsPath, 'utf8')).includes('Learned during turn 1.'))
       const statAfterTurn1 = await fs.stat(agentsPath, { bigint: true })
 
       // Next turn does NOT edit MEMORY.md -> turn.finished short-circuits with 0 rewrite
-      const turn2 = await agentSupervisor.sendTurn(bot.mainSessionId, 'Just say hi')
+      const turn2 = await agentSupervisor.sendTurn(chat.value.sessionId, 'Just say hi')
       expect(turn2.ok).toBe(true)
       await new Promise((resolve) => setTimeout(resolve, 40))
       const statAfterTurn2 = await fs.stat(agentsPath, { bigint: true })
@@ -228,7 +229,7 @@ describe('bootstrap bot instruction sync lifecycle', () => {
       expect(statAfterTurn2.mtimeNs).toBe(statAfterTurn1.mtimeNs)
 
       // (b) Hibernate bot session, modify MEMORY.md externally, then wake -> beforeSessionSpawn syncs BEFORE spawnStructured
-      const hib = await agentSupervisor.hibernate(bot.mainSessionId)
+      const hib = await agentSupervisor.hibernate(chat.value.sessionId)
       expect(hib.ok).toBe(true)
 
       await fs.writeFile(
@@ -237,10 +238,10 @@ describe('bootstrap bot instruction sync lifecycle', () => {
         'utf8'
       )
 
-      const wakeTurn = await agentSupervisor.sendTurn(bot.mainSessionId, 'Wake up')
+      const wakeTurn = await agentSupervisor.sendTurn(chat.value.sessionId, 'Wake up')
       expect(wakeTurn.ok).toBe(true)
       const wakeSpawn = agentsSnapshotAtSpawn.find(
-        (entry) => entry.sessionId === bot.mainSessionId && entry.resumed
+        (entry) => entry.sessionId === chat.value.sessionId && entry.resumed
       )
       expect(wakeSpawn).toBeDefined()
       expect(wakeSpawn?.agentsDoc).toContain('Updated while dormant before wake.')
@@ -322,7 +323,6 @@ describe('bootstrap bot instruction sync lifecycle', () => {
         purpose: 'Upgrade cleanly on daemon boot',
         agentKind: 'antigravity',
         homePath: botHome,
-        mainSessionId: 'sess_legacy01',
         createdAtMs: 1000,
         updatedAtMs: 1000
       })

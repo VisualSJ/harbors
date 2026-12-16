@@ -47,6 +47,14 @@ function migrateSessions(db: DatabaseSync): void {
   add('keep_alive','INTEGER NOT NULL DEFAULT 0')
   add('resumable', 'INTEGER NOT NULL DEFAULT 0')
   add('bot_id', 'TEXT')
+  add('launch_json', 'TEXT')
+  if (db.prepare('PRAGMA table_info(bots)').all().some(col => col.name === 'main_session_id')) {
+    // Preserve the original session row, including its history and external thread.
+    db.exec(`UPDATE sessions SET bot_id = (SELECT bot_id FROM bots WHERE main_session_id = session_id)
+      WHERE bot_id IS NULL AND session_id IN (SELECT main_session_id FROM bots);
+      DROP INDEX IF EXISTS idx_bots_main_session_id;
+      ALTER TABLE bots DROP COLUMN main_session_id;`)
+  }
   add('created_by_bot_id', 'TEXT')
   add('created_by_session_id', 'TEXT')
   // Historical PTY detection cannot tell an intended agent from a shell running a CLI.
@@ -84,6 +92,7 @@ function toSessionRecord(row: SqlRow): SessionRecord {
     workspaceId: String(row.workspace_id),
     cwd: String(row.cwd),
     title: String(row.title),
+    ...(typeof row.launch_json === 'string' && { launch: JSON.parse(row.launch_json) }),
     sessionKind: row.session_kind as SessionRecord['sessionKind'],
     runtimeKind: row.runtime_kind as SessionRecord['runtimeKind'],
     management: row.management as SessionRecord['management'],
@@ -120,7 +129,6 @@ function toBotRecord(row: SqlRow): BotRecord {
     purpose: String(row.purpose),
     agentKind: String(row.agent_kind) as AgentKind,
     homePath: String(row.home_path),
-    mainSessionId: String(row.main_session_id),
     createdAtMs: Number(row.created_at_ms),
     updatedAtMs: Number(row.updated_at_ms)
   }
@@ -206,12 +214,9 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       purpose TEXT NOT NULL,
       agent_kind TEXT NOT NULL,
       home_path TEXT NOT NULL,
-      main_session_id TEXT NOT NULL,
       created_at_ms INTEGER NOT NULL,
       updated_at_ms INTEGER NOT NULL
     );
-
-    CREATE INDEX IF NOT EXISTS idx_bots_main_session_id ON bots(main_session_id);
   `)
 
   try {
@@ -257,8 +262,8 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     INSERT INTO sessions (
       session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
       session_kind, runtime_kind, management, runtime_state,
-      external_session_id, keep_alive, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(session_id) DO UPDATE SET
       workspace_id = excluded.workspace_id,
       cwd = excluded.cwd,
@@ -283,7 +288,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   const getSessionStmt = db.prepare(`
     SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
-           external_session_id, keep_alive, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+           external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
     WHERE session_id = ?
   `)
@@ -291,43 +296,38 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   const listSessionsStmt = db.prepare(`
     SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
-           external_session_id, keep_alive, resumable, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+           external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
     ORDER BY created_at_ms ASC, session_id ASC
   `)
 
   const upsertBotStmt = db.prepare(`
     INSERT INTO bots (
-      bot_id, name, purpose, agent_kind, home_path, main_session_id, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      bot_id, name, purpose, agent_kind, home_path, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(bot_id) DO UPDATE SET
       name = excluded.name,
       purpose = excluded.purpose,
       agent_kind = excluded.agent_kind,
       home_path = excluded.home_path,
-      main_session_id = excluded.main_session_id,
       created_at_ms = excluded.created_at_ms,
       updated_at_ms = excluded.updated_at_ms
   `)
 
   const getBotStmt = db.prepare(`
-    SELECT bot_id, name, purpose, agent_kind, home_path, main_session_id, created_at_ms, updated_at_ms
+    SELECT bot_id, name, purpose, agent_kind, home_path, created_at_ms, updated_at_ms
     FROM bots
     WHERE bot_id = ?
   `)
 
   const listBotsStmt = db.prepare(`
-    SELECT bot_id, name, purpose, agent_kind, home_path, main_session_id, created_at_ms, updated_at_ms
+    SELECT bot_id, name, purpose, agent_kind, home_path, created_at_ms, updated_at_ms
     FROM bots
     ORDER BY created_at_ms ASC, bot_id ASC
   `)
 
   const deleteBotStmt = db.prepare(`
     DELETE FROM bots WHERE bot_id = ?
-  `)
-
-  const mainSessionOwnerStmt = db.prepare(`
-    SELECT bot_id FROM bots WHERE main_session_id = ?
   `)
 
   const deleteSessionStmt = db.prepare(`
@@ -350,9 +350,6 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   let closed = false
 
   function upsertSession(session: SessionRecord): void {
-    if (session.management === 'archived' && mainSessionOwnerStmt.get(session.sessionId)) {
-      throw new Error('Cannot archive a registered Bot main session')
-    }
     const structured = session.agentMode === 'structured'
     const result = upsertSessionStmt.run(
       session.sessionId,
@@ -371,6 +368,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       session.externalSessionId ?? null,
       session.keepAlive ? 1 : 0,
       session.resumable ? 1 : 0,
+      session.launch ? JSON.stringify(session.launch) : null,
       session.botId ?? null,
       session.createdByBotId ?? null,
       session.createdBySessionId ?? null,
@@ -449,7 +447,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
 
     deleteSession(sessionId: SessionId): void {
       transaction(db, () => {
-        if (mainSessionOwnerStmt.get(sessionId)) throw new Error('Cannot delete a registered Bot main session')
+
         const row = getSessionStmt.get(sessionId)
         if (!row) return
         if (row.management !== 'archived') throw new Error('Cannot delete an active session')
@@ -486,7 +484,6 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         bot.purpose,
         bot.agentKind,
         bot.homePath,
-        bot.mainSessionId,
         bot.createdAtMs,
         bot.updatedAtMs
       )
@@ -495,10 +492,6 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     getBot(botId: BotId): BotRecord | undefined {
       const row = getBotStmt.get(botId) as SqlRow | undefined
       return row ? toBotRecord(row) : undefined
-    },
-
-    isBotMain(sessionId: SessionId): boolean {
-      return !!mainSessionOwnerStmt.get(sessionId)
     },
 
     listBots(): readonly BotRecord[] {
@@ -510,20 +503,6 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       transaction(db, () => {
         deleteBotStmt.run(botId)
         forgetBotDefaults.run(botId)
-      })
-    },
-
-    archiveBotMain(botId: BotId, main: SessionRecord): void {
-      transaction(db, () => {
-        const owner = mainSessionOwnerStmt.get(main.sessionId)
-        const current = getSessionStmt.get(main.sessionId)
-        if (owner?.bot_id !== botId || current?.workspace_id !== main.workspaceId ||
-            main.management !== 'archived') {
-          throw new Error('Cannot archive a missing or mismatched Bot main session')
-        }
-        deleteBotStmt.run(botId)
-        forgetBotDefaults.run(botId)
-        upsertSession(main)
       })
     },
 

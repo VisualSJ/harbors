@@ -69,7 +69,6 @@ function isBotRecord(raw: unknown): raw is BotRecord {
   if (!raw || typeof raw !== 'object') return false
   const item = raw as Partial<BotRecord>
   return typeof item.botId === 'string' && !!item.botId.trim() &&
-    typeof item.mainSessionId === 'string' && !!item.mainSessionId.trim() &&
     typeof item.name === 'string' && typeof item.agentKind === 'string' &&
     typeof item.purpose === 'string' && typeof item.homePath === 'string' &&
     Number.isFinite(item.createdAtMs) && Number.isFinite(item.updatedAtMs)
@@ -229,7 +228,7 @@ async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
     set(s => ({ [flag]: { ...s[flag], [botId]: false }, error: current ? error : s.error }))
     return null
   }
-  if ('mainSessionId' in detail) {
+  if ('agentKind' in detail) {
     if (!resourceHost(botId)) useBotsStore.getState().applyBotEvent({ type: 'bot.updated', bot: detail })
     set(s => ({ updatingByBot: { ...s.updatingByBot, [botId]: false } }))
   } else {

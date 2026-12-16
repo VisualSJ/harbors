@@ -43,7 +43,7 @@ async function readCatalog(peer: Peer): Promise<Catalog> {
     !Array.isArray(sessions.value) ||
     bots.value.some(
       (b) =>
-        resourceHost(b.botId) !== id || resourceHost(b.mainSessionId) !== id || typeof b.name !== 'string'
+        resourceHost(b.botId) !== id || typeof b.name !== 'string'
     ) ||
     workspaces.value.some((w) => resourceHost(w.workspaceId) !== id || typeof w.name !== 'string') ||
     sessions.value.some((s) => resourceHost(s.sessionId) !== id || resourceHost(s.workspaceId) !== id)

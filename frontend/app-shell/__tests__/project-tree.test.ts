@@ -19,16 +19,16 @@ const shell: SessionRecord = {
 }
 
 describe('project session tree', () => {
-  it('prioritizes attention before main, activity and history without duplicating workers', () => {
+  it('prioritizes attention before activity and history without duplicating workers', () => {
     const row = (sessionId:string,status:string,updatedAtMs=1) => ({sessionId,status,title:sessionId,updatedAtMs})
     const archived = row('archive','waiting_input')
     const worker = row('worker','dormant')
     const groups = pickerGroups(
       [row('old','dormant'),row('main','running'),row('active','running'),row('input','waiting_input'),
        row('new','dormant',2), archived],
-      [worker, {...row('failure','exited'),dispatchStatus:'failed'}, {...row('pending','dormant'),dispatchStatus:'pending'}], [archived], 'main')
+      [worker, {...row('failure','exited'),dispatchStatus:'failed'}, {...row('pending','dormant'),dispatchStatus:'pending'}], [archived])
     expect(groups.map(group=>group.rows.map(s=>s.sessionId))).toEqual([
-      ['input','failure','pending'],['main'],['active'],['new','old'],['worker'],['archive']
+      ['input','failure','pending'],['main','active'],['new','old'],['worker'],['archive']
     ])
   })
 
@@ -110,8 +110,8 @@ describe('project session tree', () => {
     const archived = { ...worker, sessionId: 'archived', management: 'archived' as const }
     const peer = { ...worker, sessionId: 'mini/worker', createdByBotId: 'mini/bot', workspaceId: 'mini/a' }
     const rows = [chat, shell, worker, other, main, archived, peer]
-    expect(sessionsForPicker(rows, { botId: 'bot', mainSessionId: 'main' })).toEqual({
-      chats: [main, chat], workers: [worker, other], archived: [archived]
+    expect(sessionsForPicker(rows, { botId: 'bot' })).toEqual({
+      chats: [chat, main], workers: [worker, other], archived: [archived]
     })
     expect(sessionsForPicker(rows, alpha)).toEqual({
       chats: [shell], workers: [worker], archived: [archived]

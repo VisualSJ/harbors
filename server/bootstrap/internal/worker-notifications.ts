@@ -154,7 +154,7 @@ export function createWorkerNotifications(options: Options) {
     return (
       !task.paused &&
       !parent.pendingApprovalCount &&
-      (parent.status === 'idle' || (parent.status === 'dormant' && parent.resumable))
+      (parent.status === 'idle' || (parent.status === 'dormant' && (parent.capabilities?.includes('send') ?? parent.resumable)))
     )
   }
 
@@ -223,7 +223,7 @@ export function createWorkerNotifications(options: Options) {
         return (
           !task.paused &&
           !session.pendingApprovalCount &&
-          (session.status === 'idle' || (session.status === 'dormant' && session.resumable))
+          (session.status === 'idle' || (session.status === 'dormant' && (session.capabilities?.includes('send') ?? session.resumable)))
         )
       }
       if (!ready()) continue

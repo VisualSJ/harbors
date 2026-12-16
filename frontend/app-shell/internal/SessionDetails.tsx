@@ -8,7 +8,6 @@ import { useTerminalsStore, type SessionCommand } from '../../state-terminals/in
 interface Props {
   readonly onOpen?:(id:string)=>void
   readonly origin?: string
-  readonly isMain?: boolean
   readonly session: SessionRecord
   readonly workspace: string
   readonly onClose: () => void
@@ -56,7 +55,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
   )
 }
 
-export function SessionDetails({ session, workspace, onClose, origin, isMain,onOpen }: Props) {
+export function SessionDetails({ session, workspace, onClose, origin, onOpen }: Props) {
   const { t, locale } = useI18n()
   const [draft, setDraft] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<'stop' | 'delete' | null>(null)
@@ -103,7 +102,6 @@ export function SessionDetails({ session, workspace, onClose, origin, isMain,onO
 
   const hint = archived
     ? session.botId && !can('restore') ? 'session.botHistory' : 'session.restoreHint'
-    : isMain ? 'session.botOwner'
     : !session.capabilities ? 'session.legacy'
     : can('archive') ? can('hibernate') ? 'session.hibernateHint' : 'session.archiveHint'
     : activity && activity !== 'idle' ? 'session.busy'

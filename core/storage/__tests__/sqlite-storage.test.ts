@@ -67,7 +67,6 @@ describe('sqlite storage round-trip invariants', () => {
         purpose: 'Retain repo conventions and coordinate sessions',
         agentKind: 'antigravity',
         homePath: path.join(tmpDir, 'bots/bot_alpha'),
-        mainSessionId: 'sess_bot_main',
         createdAtMs: 1050,
         updatedAtMs: 1050
       }
@@ -320,39 +319,36 @@ describe('sqlite storage round-trip invariants', () => {
     }
   })
 
-  it('protects Bot main references and archives them atomically without affecting project sessions', async () => {
+  it('migrates a legacy main chat in place and preserves its history, owner and external ID', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'harbor-storage-bot-'))
     tempDirs.push(dir)
-    const dbPath = path.join(dir, 'state.db')
-    const storage = createSqliteStorage(dbPath)
-    const fault = new DatabaseSync(dbPath)
-    const archived: SessionRecord = { ...main, management: 'archived' }
+    const file = path.join(dir, 'state.db')
+    const old = createSqliteStorage(file)
     const bot: BotRecord = {
       botId: 'bot', name: 'Bot', purpose: 'Testing', agentKind: 'claude',
-      homePath: '/bots', mainSessionId: main.sessionId, createdAtMs: 1000, updatedAtMs: 1000
+      homePath: '/bots', createdAtMs: 1000, updatedAtMs: 1000
     }
-    try {
-      storage.upsertSession(main)
-      storage.upsertSession(child)
-      storage.appendAgentEvent(history)
-      storage.upsertBot!(bot)
-      expect(() => storage.deleteSession('main')).toThrow('registered Bot')
-      expect(() => storage.upsertSession(archived)).toThrow('registered Bot')
-      expect(() => storage.archiveBotMain!('bot', { ...child, management: 'archived' })).toThrow('mismatched')
-      fault.exec(`CREATE TRIGGER fail_archive BEFORE UPDATE ON sessions
-        BEGIN SELECT RAISE(ABORT, 'archive failure'); END`)
-      expect(() => storage.archiveBotMain!('bot', archived)).toThrow('archive failure')
-      expect(storage.getBot!('bot')).toEqual(bot)
-      expect(storage.getSession('main')?.management).toBe('active')
-      fault.exec('DROP TRIGGER fail_archive')
-      storage.archiveBotMain!('bot', archived)
-      expect(storage.getBot!('bot')).toBeUndefined()
-      expect(storage.getSession('main')).toMatchObject(archived)
-      expect(storage.listAgentEvents('main')).toEqual([history])
-      expect(storage.getSession('child')).toMatchObject(child)
-    } finally {
-      fault.close()
-      storage.close()
+    old.upsertSession({...main, botId:null})
+    old.upsertSession(child)
+    old.appendAgentEvent(history)
+    old.upsertBot!(bot)
+    old.close()
+    const db = new DatabaseSync(file)
+    db.exec(`ALTER TABLE bots ADD COLUMN main_session_id TEXT NOT NULL DEFAULT 'main';
+      CREATE INDEX idx_bots_main_session_id ON bots(main_session_id)`)
+    db.close()
+    for (let i=0; i<2; i++) {
+      const storage = createSqliteStorage(file)
+      try {
+        expect(storage.getBot!('bot')).toEqual(bot)
+        expect(storage.getSession('main')).toMatchObject(main)
+        expect(storage.listAgentEvents('main')).toEqual([history])
+        expect(storage.getSession('child')).toMatchObject(child)
+        storage.upsertSession({...main, management:'archived'})
+        storage.upsertSession(main)
+      } finally {
+        storage.close()
+      }
     }
   })
 })

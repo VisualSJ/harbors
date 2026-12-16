@@ -22,7 +22,6 @@ export interface Resource {
   readonly scopeLabel?: string
   readonly title: string
   readonly statusDot?: ResourceStatusDot
-  readonly home?: boolean
   readonly closable?: boolean
 }
 
@@ -367,7 +366,7 @@ export class WorkbenchHost {
   }
 
   toggleSessionTab = (sessionId: string) => {
-    if (!this.resources.some(r => r.sessionId === sessionId && r.closable && !r.home)) return
+    if (!this.resources.some(r => r.sessionId === sessionId && r.closable)) return
     if (this.isDismissed(sessionId)) {
       this.setHidden(sessionId, false)
       if (!this.snapshot.layout.focused) this.openSession(sessionId)
@@ -389,13 +388,12 @@ export class WorkbenchHost {
     const item = this.snapshot.instances.find(view => view.id === id)
     if (!item) return
     const resource = this.resources.find(r => matches(item, r))
-    if (resource?.home || resource?.closable === false) return
+    if (resource?.closable === false) return
     const active = this.snapshot.layout.focused === id
     if (resource?.sessionId) this.setHidden(resource.sessionId, true)
     this.close(id)
     if (active && !this.snapshot.layout.focused && resource?.tabScope) {
-      const home = this.resources.find(r => r.tabScope === resource.tabScope && r.home)
-      this.selectScope(resource.tabScope, home?.sessionId)
+      this.selectScope(resource.tabScope)
     }
   }
 

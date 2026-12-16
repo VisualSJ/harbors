@@ -6,11 +6,11 @@ import { groupSessions } from './app-shell-helpers.js'
 
 export function sessionsForPicker(
   sessions: readonly SessionRecord[],
-  scope: { botId: string; mainSessionId: string } | { workspaceId: string }
+  scope: { botId: string } | { workspaceId: string }
 ) {
   const rows = sessions.filter((s) =>
     'botId' in scope
-      ? s.sessionId === scope.mainSessionId || s.botId === scope.botId || s.createdByBotId === scope.botId
+      ? s.botId === scope.botId || s.createdByBotId === scope.botId
       : !s.botId && s.workspaceId === scope.workspaceId
   )
   const { agent, terminal, archived } = groupSessions(
@@ -18,10 +18,6 @@ export function sessionsForPicker(
   )
   const { active, finished } = groupWorkers(rows)
   const chats = [...agent, ...terminal]
-  if ('botId' in scope)
-    chats.sort(
-      (a, b) => Number(b.sessionId === scope.mainSessionId) - Number(a.sessionId === scope.mainSessionId)
-    )
   return { chats, workers: [...active, ...finished], archived }
 }
 
@@ -32,6 +28,7 @@ type PickerRow = {
   updatedAtMs?: number
   dispatchStatus?: string
   keepAlive?: boolean
+  interaction?: SessionRecord['interaction']
   pendingApprovalCount?: number
 }
 
@@ -39,11 +36,9 @@ export function pickerGroups<T extends PickerRow>(
   chats: readonly T[],
   workers: readonly T[],
   archived: readonly T[],
-  mainId?: string
 ) {
   const groups = {
     'tools.waiting': [] as T[],
-    'bot.mainChat': [] as T[],
     'tools.running': [] as T[],
     'tools.recent': [] as T[],
     'tools.finished': [] as T[],
@@ -56,14 +51,13 @@ export function pickerGroups<T extends PickerRow>(
     assigned.add(row.sessionId)
     const state = row.status ?? ''
     if (
-      row.pendingApprovalCount ||
+      row.interaction || row.pendingApprovalCount ||
       ['waiting_input', 'waiting_approval', 'error', 'pending', 'failed'].includes(state) ||
       ['pending', 'waiting_input', 'waiting_approval', 'failed', 'uncertain'].includes(
         row.dispatchStatus ?? ''
       )
     )
       groups['tools.waiting'].push(row)
-    else if (row.sessionId === mainId) groups['bot.mainChat'].push(row)
     else if (state === 'running' || row.dispatchStatus === 'running') groups['tools.running'].push(row)
     else if (
       state === 'exited' ||
@@ -86,21 +80,19 @@ export function SessionPicker<T extends PickerRow>({
   chats,
   workers,
   archived = [],
-  mainId,
   activeId,
   render
 }: {
   chats: readonly T[]
   workers: readonly T[]
   archived?: readonly T[]
-  mainId?: string
   activeId?: string
   render: (session: T) => ReactNode
 }) {
   const t = useT()
   const [query, setQuery] = useState('')
   const term = query.trim().toLowerCase()
-  const groups = pickerGroups(chats, workers, archived, mainId)
+  const groups = pickerGroups(chats, workers, archived)
   const matches = groups
     .map(({ key, rows }) => ({
       key,
@@ -121,7 +113,6 @@ export function SessionPicker<T extends PickerRow>({
       </label>
       <div className="hb-session-picker__list" key={term}>
         {matches.map(({ key, rows }) => {
-          if (key === 'bot.mainChat') return <section key={key}>{rows.map(render)}</section>
           const title = t(key)
           if (!term && (key === 'tools.finished' || key === 'session.archived')) {
             const current = rows.some((row) => row.sessionId === activeId)

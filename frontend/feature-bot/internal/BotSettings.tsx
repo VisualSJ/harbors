@@ -142,9 +142,6 @@ export function BotSettings({ bot, initialTab, status }: Props) {
           <Textarea id="bot-profile-purpose" rows={3} value={purpose} disabled={saving}
             onChange={event => setPurpose(event.target.value)} />
         </Field>
-        <Field label={t('botModal.agentLabel')} hint={t('bot.agentHint')}>
-          <Badge variant="neutral">{bot.agentKind}</Badge>
-        </Field>
       </> : !files ? (
         !error && <p role="status">{t('botMemoryModal.loading')}</p>
       ) : <>

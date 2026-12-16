@@ -32,7 +32,7 @@ function fixture(enabled: BusinessId[]) {
   const { tasks, releases, bots } = createPluginSlots(dir, path, {
     start, send: vi.fn(), inspect: vi.fn(), project: vi.fn(), release: vi.fn()
   }, { storage, eventBus, botsRootDir: dir,
-    sessionService: {} as BotServiceOptions['sessionService'], agentSupervisor: {} as IAgentSupervisor },
+    sessionService: {} as BotServiceOptions['sessionService'] },
   { listKinds: () => [] } as unknown as IAgentRegistry)
   const send = vi.fn<IAgentSupervisor['sendTurn']>()
   const scheduler = vi.spyOn(tasks, 'tick')

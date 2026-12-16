@@ -114,11 +114,11 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
     }
 
     const adapter = agentRegistry.getAdapter(session.agentKind)
-    if (!adapter || (!fresh && !registry.supportsResume(session.agentKind))) {
+    if (!adapter?.supportsStructured || (!fresh && !registry.supportsResume(session.agentKind))) {
       return err(
         createHarborError(
           'UNAVAILABLE',
-          `Agent adapter "${session.agentKind}" is not available to resume session`
+          `Agent adapter "${session.agentKind}" is unavailable. Install or enable the adapter and retry.`
         )
       )
     }
@@ -143,13 +143,14 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         workspaceId: session.workspaceId,
         cwd: session.cwd,
         ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
+        ...(fresh && session.launch),
         isBotHome: Boolean(session.botId),
         processHost,
         env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir, session.createdByBotId, deps.protectedRoots)
       })
 
       if (!spawned.ok) {
-        if (spawned.error.code === 'NOT_FOUND') {
+        if (!fresh && spawned.error.code === 'NOT_FOUND') {
           eventBridge.recordAndPublishEvent(
             sessionId,
             session.workspaceId,
@@ -170,6 +171,8 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         return err(createHarborError('CONFLICT', 'Resume is no longer current'))
       }
       const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
+
+      if (fresh && session.botId) await liveSession.setConfigOption?.('mode', 'auto').catch(() => {})
 
       // Replay saved runtime config selections (model first so dependent options update cleanly)
       if (savedConfigSelections.size > 0 && liveSession.setConfigOption) {

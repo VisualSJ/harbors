@@ -139,8 +139,9 @@ function SessionChat({
   const isStructured = mode === 'structured'
   const isRunning = status === 'running'
   const isExited = status === 'exited'
+  const firstTurn = status === 'dormant' && !!record?.botId && !record.externalSessionId && !record.resumable
   const unavailable =
-    status === 'dormant' &&
+    !firstTurn && status === 'dormant' &&
     !!record?.agentKind && !resourceHost(sessionId) &&
     catalog.length > 0 &&
     !catalog.some((entry) => entry.kind === record.agentKind && entry.installed)
@@ -216,7 +217,7 @@ function SessionChat({
     ? t('chat.placeholderExited')
     : isRunning
       ? t('chat.placeholderRunning')
-      : isDormant
+      : isDormant && !firstTurn
         ? t('chat.placeholderDormant')
         : t('chat.placeholderReady')
 
@@ -424,7 +425,7 @@ function SessionChat({
             focused={focused}
             draft={draft}
             modeKey={agentSession?.mode}
-            placeholder={isExited || isRunning ? composerPlaceholder : t(isDormant ? 'chat.resumePrompt' : 'chat.prompt')}
+            placeholder={isExited || isRunning ? composerPlaceholder : t(isDormant && !firstTurn ? 'chat.resumePrompt' : 'chat.prompt')}
             hint={composerPlaceholder}
             busy={busy}
             canSend={canSend}

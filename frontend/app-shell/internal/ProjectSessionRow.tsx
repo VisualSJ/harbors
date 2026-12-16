@@ -3,7 +3,6 @@ import {
   Badge,
   BotIcon,
   ChatIcon,
-  HomeIcon,
   EyeIcon,
   EyeOffIcon,
   FileTextIcon,
@@ -16,7 +15,6 @@ import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../ag
 
 export interface ProjectSessionRowProps {
   readonly session: SessionRecord
-  readonly main?: boolean
   readonly workspaceName?: string
   readonly active: boolean
   readonly available: boolean
@@ -31,7 +29,6 @@ export interface ProjectSessionRowProps {
 
 export function ProjectSessionRow({
   session,
-  main,
   workspaceName,
   active,
   available,
@@ -49,9 +46,7 @@ export function ProjectSessionRow({
   const toggleLabel = t(hiddenFromTabs ? 'tabs.showSession' : 'tabs.hideSession')
   const status = session.execution?.status ?? session.status
   const isExited = status === 'exited'
-  const Icon = main
-    ? HomeIcon
-    : session.createdByBotId
+  const Icon = session.createdByBotId
       ? BotIcon
       : sessionPurpose(session) === 'terminal'
         ? TerminalIcon
@@ -60,7 +55,7 @@ export function ProjectSessionRow({
   const statusTitle = agentStatusLabel(status, t)
   const pendingCount = session.execution?.pendingApprovalCount ?? session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
   const title = session.title || session.agentKind || session.sessionId
-  const sessionTitle = main ? t('bot.mainChat') + ' · ' + title : title
+  const sessionTitle = title
   const subtitle = formatSessionSubtitle(session, status, locale)
   const relativeTime = formatRelativeTime(session.updatedAtMs || session.createdAtMs, nowMs, locale)
   const origin = session.createdBySessionId && sessionsById.get(session.createdBySessionId)
@@ -114,7 +109,7 @@ export function ProjectSessionRow({
           </span>
         )}
       </button>
-      {!main && !archived && onToggleTab && (
+      {!archived && onToggleTab && (
         <button
           type="button"
           className="hb-sidebar__remove-btn hb-sidebar__details"

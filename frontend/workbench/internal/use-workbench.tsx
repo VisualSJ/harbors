@@ -147,7 +147,6 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       onClose={host.closeTab}
       tabLeading={context.tabLeading}
       scopeTools={context.scopeTools}
-      home={id => views.get(id)?.resource?.home === true}
       scope={id => views.get(id)?.resource?.tabScope}
       statusDot={id => views.get(id)?.resource?.statusDot}
       closable={id => views.get(id)?.resource?.closable !== false}
@@ -162,7 +161,6 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           .filter((r) => r.tabScope === activeScope && r.sessionId && !openSessionIds.has(r.sessionId) && !host.isDismissed(r.sessionId))
           .map((r) => ({
             id: r.sessionId!,
-            home: r.home,
             onClose: r.closable ? () => host.dismissLazyTab(r.sessionId!) : undefined,
             title: r.title,
             fullTitle: r.scopeLabel ? r.scopeLabel + ' · ' + r.title : r.title,

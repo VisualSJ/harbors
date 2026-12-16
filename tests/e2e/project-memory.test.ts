@@ -71,12 +71,14 @@ it('runs a Worker in a Git worktree without registering it and shares only the p
     if (!client.ok) throw Error(client.error.message)
     const rpc = client.value
     try {
-      const bot = await rpc.call<{mainSessionId:string}>(M.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
+      const bot = await rpc.call<{botId:string}>(M.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
       const ws = await rpc.call<{workspaceId:string}>(M.WORKSPACE_REGISTER,{repoPath:project})
       if (!bot.ok || !ws.ok) throw Error('Setup failed')
+      const parent = await rpc.call<{sessionId:string}>(M.BOT_CREATE_SESSION,{botId:bot.value.botId})
+      if (!parent.ok) throw Error(parent.error.message)
       const workspaceId = ws.value.workspaceId
       const launch = (cwd:string) => rpc.call<{sessionId:string;cwd:string}>(M.WORKER_START,{
-        workspaceId, cwd, parentSessionId:bot.value.mainSessionId, initialPrompt:'review', agentKind:'task-fixture'
+        workspaceId, cwd, parentSessionId:parent.value.sessionId, initialPrompt:'review', agentKind:'task-fixture'
       })
       expect(await launch(join(wt,'escape'))).toMatchObject({ok:false})
       const worker = await launch(wt)

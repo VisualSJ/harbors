@@ -88,10 +88,10 @@ export function BotSidebarSection({
               const botSubtitle =
                 managedCount > 0
                   ? t('sidebar.botManagedCount', {
-                      agentKind: bot.agentKind,
+                      chats: botChats.length,
                       count: managedCount
                     })
-                  : t('sidebar.botSubtitleIdle', { agentKind: bot.agentKind })
+                  : t('sidebar.botSubtitleIdle', { chats: botChats.length })
 
               const items: DropdownMenuItemSpec[] = [
                 {

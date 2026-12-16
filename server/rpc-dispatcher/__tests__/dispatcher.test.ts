@@ -87,7 +87,7 @@ function createConnection(id: string): DispatcherConnection {
 
 it('validates bot.update, preserves the binding and broadcasts the committed profile to both clients', async () => {
   const original: BotRecord = {
-    botId: 'bot-1', name: 'First', purpose: '', agentKind: 'generic', mainSessionId: 'main-1',
+    botId: 'bot-1', name: 'First', purpose: '', agentKind: 'generic',
     homePath: '/unused', createdAtMs: 1, updatedAtMs: 1
   }
   const storage = createMemoryStorage()
@@ -96,7 +96,7 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
   const ptyRuntime = createPtyStub()
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
   const agentSupervisor = {} as IAgentSupervisor
-  const botService = createBotService({ storage, eventBus, sessionService, agentSupervisor, botsRootDir: '/unused' })
+  const botService = createBotService({ storage, eventBus, sessionService, botsRootDir: '/unused' })
   const dispatcher = createRpcDispatcher({
     ptyRuntime, workspaceService: {} as IWorkspaceService, sessionService, agentSupervisor, botService, eventBus,
     getMetadata: () => { throw new Error('Unexpected metadata request') }, onShutdown: () => {}
@@ -117,7 +117,7 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
     const reply = await update({ ...edit, mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
-    expect(stored).toMatchObject({ ...edit, mainSessionId: 'main-1', homePath: '/unused', agentKind: 'generic' })
+    expect(stored).toMatchObject({ ...edit, homePath: '/unused', agentKind: 'generic' })
     for (const client of [local, remote]) {
       expect(client.sendEvent).toHaveBeenCalledExactlyOnceWith({
         kind: 'bot', payload: { type: 'bot.updated', bot: stored }
@@ -493,9 +493,9 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
   const ptyRuntime = createPtyStub()
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
   const agentSupervisor = {} as IAgentSupervisor
-  const botService = createBotService({ storage, eventBus, sessionService, agentSupervisor, botsRootDir: '/unused' })
+  const botService = createBotService({ storage, eventBus, sessionService, botsRootDir: '/unused' })
   storage.upsertBot!({
-    botId: 'bot', mainSessionId: 'main', name: 'Bot', purpose: '', agentKind: 'codex',
+    botId: 'bot', name: 'Bot', purpose: '', agentKind: 'codex',
     homePath: '/unused', createdAtMs: 1, updatedAtMs: 1
   })
   const chat = sessionService.createAgentSessionRecord({

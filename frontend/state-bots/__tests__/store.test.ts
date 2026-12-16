@@ -10,7 +10,7 @@ afterEach(() => {
 
 const bot = {
   botId: 'a', name: 'A', purpose: '', homePath: '/a', agentKind: 'generic',
-  mainSessionId: 's', createdAtMs: 1, updatedAtMs: 1
+  createdAtMs: 1, updatedAtMs: 1
 }
 
 it('saves only profile fields and merges the response into a pending list without changing focus', async () => {
@@ -88,7 +88,7 @@ it('merges newer bot updates and removals with the winning list response', async
 it('rejects incomplete bot records and ignores a previous connection after reconnect', async () => {
   useBotsStore.setState({ bots: [bot] })
   vi.spyOn(sharedProtocolClient, 'call')
-    .mockResolvedValueOnce(ok([{ ...bot, mainSessionId: null }]))
+    .mockResolvedValueOnce(ok([{ ...bot, agentKind: null }]))
     .mockResolvedValueOnce(ok([]))
   const { loadBots } = useBotsStore.getState()
   expect(await loadBots()).toBe(false)

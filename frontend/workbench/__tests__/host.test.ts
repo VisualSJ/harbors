@@ -251,12 +251,12 @@ it('remembers each scope, focuses existing Workers and parks unrelated tabs in e
   expect(visibleIds(host.getSnapshot().layout)).toEqual([id])
 })
 
-it('closes only the conversation view and returns to the same Bot home', () => {
+it('can close every Bot tab and reopen the same conversations', () => {
   const host = new WorkbenchHost()
   host.start(plugin('views', panel('chat', 'structured')))
-  const main = { ...chat, tabScope: 'bot:a', sessionId: 'main', home: true }
+  const main = { ...chat, tabScope: 'bot:a', sessionId: 'main', closable: true }
   const second = { ...chat, tabScope: 'bot:a', sessionId: 'second' }
-  const other = { ...chat, tabScope: 'bot:b', sessionId: 'other', home: true }
+  const other = { ...chat, tabScope: 'bot:b', sessionId: 'other', closable: true }
   host.sync('daemon', [other, main, second])
   host.openSession('other')
   const id = host.openSession('second')!
@@ -264,7 +264,9 @@ it('closes only the conversation view and returns to the same Bot home', () => {
   const home = host.getSnapshot().layout.focused!
   expect(host.openSession('main')).toBe(home)
   host.closeTab(home)
-  expect(visibleIds(host.getSnapshot().layout)).toEqual([home])
+  expect(host.isDismissed('main')).toBe(true)
+  expect(host.getSnapshot().layout.focused).toBeNull()
+  expect(host.openSession('main')).toBeTruthy()
   expect(host.openSession('second')).toBeTruthy()
   expect(host.getSnapshot().instances).toHaveLength(3)
 })

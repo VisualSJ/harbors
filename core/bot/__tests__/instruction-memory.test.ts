@@ -152,7 +152,6 @@ describe('ADR-0013 layered bot instructions, memory index, and CAS locking', () 
       storage,
       eventBus,
       sessionService,
-      agentSupervisor,
       botsRootDir,
       globalInstructionsPath: options?.globalInstructionsPath,
       memoryMaxLines: options?.memoryMaxLines,

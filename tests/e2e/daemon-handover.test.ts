@@ -434,8 +434,12 @@ const timer = setInterval(() => {
       await clientARes.value.close()
     }
 
-    const childPid = Number.parseInt((await readFile(pidFile, 'utf8')).trim(), 10)
-    expect(childPid).toBeGreaterThan(0)
+    // Dispatch confirms the write to stdin. The hosted CLI may still be starting.
+    const childPid = await vi.waitFor(async () => {
+      const pid = Number.parseInt((await readFile(pidFile, 'utf8')).trim(), 10)
+      expect(pid).toBeGreaterThan(0)
+      return pid
+    }, { timeout: 5000 })
     trackedPids.add(childPid)
 
     // Handover shutdown Daemon A

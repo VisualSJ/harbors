@@ -67,7 +67,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       : undefined
     const interaction = session.management !== 'archived'
       ? deps.interactions?.pending(session.sessionId) ?? workCard(linked, session.sessionId) : undefined
-    return { ...session, interaction, execution, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
+    const capabilities = interaction || count || execution?.pendingWork
+      ? session.capabilities?.filter(action => action !== 'archive')
+      : session.capabilities
+    return { ...session, capabilities, interaction, execution, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
   }
 
   const connections = new Map<string, ConnectionState>()

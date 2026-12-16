@@ -12,7 +12,6 @@ const BOTS: readonly BotRecord[] = [
     purpose: 'Engineering',
     agentKind: 'codex',
     homePath: '/tmp/bot_rd',
-    mainSessionId: 'sess_main',
     createdAtMs: 1,
     updatedAtMs: 1
   }

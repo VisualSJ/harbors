@@ -70,19 +70,18 @@ describe('persistent session lifecycle', () => {
         sessionId, workspaceId: 'ws', cwd: '/unused', agentMode: 'pty', agentKind: 'generic', status: 'exited'
       })
     }
-    // A legacy Bot may point to a main session that lacks its own botId.
     storage.upsertBot!({
-      botId: 'bot', mainSessionId: 'main', name: 'test', purpose: '', homePath: '/unused',
+      botId: 'bot', name: 'test', purpose: '', homePath: '/unused',
       agentKind: 'generic', createdAtMs: 1, updatedAtMs: 1
     })
     const bots = vi.spyOn(storage, 'listBots')
     const ptys = vi.spyOn(ptyRuntime, 'listSessionIds')
     const listed = new Map(service.listSessions('ws').map(s => [s.sessionId, s.capabilities]))
     expect(listed.get('live')).toContain('attach')
-    expect(listed.get('main')).not.toContain('archive')
+    expect(listed.get('main')).toContain('archive')
     expect(listed.get('other')).toContain('archive')
     expect(ptys).toHaveBeenCalledTimes(1)
-    expect(service.getSession('main')?.capabilities).not.toContain('archive')
+    expect(service.getSession('main')?.capabilities).toContain('archive')
     storage.deleteBot!('bot')
     expect(service.getSession('main')?.capabilities).toContain('archive')
     expect(bots).toHaveBeenCalledTimes(1)

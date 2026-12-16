@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, ChevronDownIcon, CloseIcon, DropdownMenu, HomeIcon, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
+  Button, ChevronDownIcon, CloseIcon, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -12,7 +12,6 @@ export interface ExtraScopeTab {
   readonly title: string
   readonly fullTitle?: string
   readonly statusDot?: ResourceStatusDot
-  readonly home?: boolean
   readonly onClose?: () => void
   readonly onSelect: () => void
 }
@@ -29,7 +28,6 @@ interface LayoutSurfaceProps {
   readonly fullTitle?: (id: string) => string | undefined
   readonly scope?: (id: string) => string | undefined
   readonly statusDot?: (id: string) => ResourceStatusDot | undefined
-  readonly home?: (id: string) => boolean
   readonly closable?: (id: string) => boolean
   readonly extraTabs?: (activeId: string, openTabIds: readonly string[]) => readonly ExtraScopeTab[]
   readonly scopeTools?: ScopeTools
@@ -50,7 +48,6 @@ export function LayoutSurface({
   scope,
   statusDot,
   closable,
-  home,
   extraTabs,
   scopeTools,
   tabLeading,
@@ -81,31 +78,28 @@ export function LayoutSurface({
       id,
       title: title(id),
       fullTitle: fullTitle?.(id),
-      home: home?.(id),
       statusDot: statusDot?.(id),
       onSelect: () => focus(id),
       onClose: !closable || closable(id) ? () => onClose(id) : undefined
     }))
     tabs.push(...extra)
-    tabs.sort((a, b) => Number(!!b.home) - Number(!!a.home))
-    const movable = opened.filter(id => !home?.(id))
-    const index = movable.indexOf(active)
+    const index = opened.indexOf(active)
     const move = (id: string, target: string) => {
-      if (movable.includes(id) && movable.includes(target) && id !== target) {
+      if (opened.includes(id) && opened.includes(target) && id !== target) {
         onChange(place(layout, id, group.id, 'center', group.tabs.indexOf(target)))
       }
     }
     const customItems = menuItems?.(active) ?? []
     const layoutItems: DropdownMenuItemSpec[] = []
-    const earlier = movable[index - 1]
-    const later = index >= 0 && movable[index + 1]
+    const earlier = opened[index - 1]
+    const later = index >= 0 && opened[index + 1]
     if (earlier) layoutItems.push({
       id: 'earlier', label: t('layout.moveLeft'), onSelect: () => move(active, earlier)
     })
     if (later) layoutItems.push({
       id: 'later', label: t('layout.moveRight'), onSelect: () => move(active, later)
     })
-    if (!home?.(active) && (!closable || closable(active))) {
+    if (!closable || closable(active)) {
       layoutItems.push({ id: 'close', label: t('layout.closeTab'), onSelect: () => onClose(active) })
     }
     const allMenuItems = [...customItems, ...layoutItems]
@@ -134,24 +128,22 @@ export function LayoutSurface({
           {tabs.map((tab, i) => {
             const { id, title: name, statusDot: dot } = tab
             const closeLabel = t('workbench.close', { label: name })
-            const Icon = tab.home ? HomeIcon : dot?.icon === 'terminal' ? TerminalIcon : ChatIcon
-            const caption = tab.home ? t('bot.mainChat')
-              : dot ? name.trim().split(/[。！？\n]|[.!?](?=\s|$)/, 1)[0] || name : name
-            const label = tab.home && caption !== name ? caption + ' · ' + name : name
+            const Icon = dot?.icon === 'terminal' ? TerminalIcon : ChatIcon
+            const caption = dot ? name.trim().split(/[。！？\n]|[.!?](?=\s|$)/, 1)[0] || name : name
             return (
-              <div key={id} className="hb-dock-tab" data-active={id === active} data-home={tab.home}>
+              <div key={id} className="hb-dock-tab" data-active={id === active}>
                 <button
-                  role="tab" type="button" title={tab.home ? label : tab.fullTitle ?? name}
-                  aria-label={tab.home || caption !== name ? label : undefined}
+                  role="tab" type="button" title={tab.fullTitle ?? name}
+                  aria-label={caption !== name ? name : undefined}
                   id={prefix + '-tab-' + id} aria-controls={opened.includes(id) ? prefix + '-view-' + id : undefined}
                   aria-selected={id === active} tabIndex={id === active ? 0 : -1}
                   onClick={tab.onSelect}
-                  draggable={movable.includes(id)}
+                  draggable={opened.includes(id)}
                   onDragStart={e => {
                     dragging.current = id
                     e.dataTransfer.effectAllowed = 'move'
                   }}
-                  onDragOver={e => { if (dragging.current && movable.includes(id)) e.preventDefault() }}
+                  onDragOver={e => { if (dragging.current && opened.includes(id)) e.preventDefault() }}
                   onDrop={e => {
                     if (!dragging.current) return
                     e.preventDefault()
@@ -168,7 +160,7 @@ export function LayoutSurface({
                     requestAnimationFrame(() => surface.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus())
                   }}
                 >
-                  {(tab.home || dot) && (
+                  {dot && (
                     <StatusIcon tone={dot?.tone} pulse={dot?.pulse} title={dot?.label}>
                       <Icon size={15} aria-hidden />
                     </StatusIcon>

@@ -108,13 +108,13 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - **HTTP 本地图片安全预览**：守护进程同端口提供 `GET /api/local-image?path=<absPath>`（支持 `Authorization: Bearer <token>` 鉴权，并向后兼容 `?token=<bearerToken>`；仅限图片白名单后缀、`<= 25 MiB`、`nosniff`）。同时处理 `OPTIONS` CORS 预检并为通过 `allowedOrigins` / 回环校验的 `Origin` 返回 `Access-Control-Allow-Origin`、`Access-Control-Allow-Headers: Authorization`、`Access-Control-Allow-Methods: GET, HEAD, OPTIONS` 与 `Vary: Origin`；独立前端跨域请求应使用 `Authorization: Bearer` 转换为 `Blob URL`，不在远程 URL 中拼接明文 token。
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
-- `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `agentKind`, `homePath`, `mainSessionId`）。
-- `bot.create`：`{ name, purpose?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），注入 `HARBOR_BOT_ID` 与 `~/.harbor/bin/harbor` 并以 `auto` 安全模式启动主会话。
-- `bot.update` 接受 `{ botId, name, purpose }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。主会话和驱动保持绑定，用户编写的角色和记忆文件保持原样。
-- `bot.createSession`：`{ botId, title? }` → 新建独立结构化对话并返回 SessionRecord。通过 `session.created` 同步，默认会话仍由 mainSessionId 指向。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
+- `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
+- `bot.create`：`{ name, purpose?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置，不创建会话或启动引擎。
+- `bot.update` 接受 `{ botId, name, purpose }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。通过 settings.save 修改新会话的默认引擎和模型，用户编写的角色和记忆文件保持原样。
+- `bot.createSession`：`{ botId, title? }` → 新建独立结构化对话并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送时以 auto 模式启动。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
 - Bot 会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总审批，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败。三者独立于展示优先级，任一为真时禁止交付。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
-- `bot.remove` 要求先归档其他对话，默认会话按原有运行时规则安全归档，移除 Bot 及其主目录，项目 Worker 保留。
+- `bot.remove` 要求先归档全部 Bot 对话，移除 Bot 并归档其主目录，项目 Worker 保留。
 - `bot.getMemory`：`{ botId }` → 读取磁盘最新 `SOUL.md`、`MEMORY.md`（附带 `soulHash`、`memoryHash`）、`memory/*.md` 列表与 `overriddenInstructionFiles`（被用户手改跳过覆写的规则文件名），并同步 CLI 指令文件（详见 [ADR-0013](../adr/ADR-0013-bot-instruction-assembly-and-memory-sync.md)）。
 - `bot.setMemory`：`{ botId, soulMarkdown?, memoryMarkdown?, expectedSoulHash?, expectedMemoryHash? }` → 按可选哈希执行 CAS 乐观锁校验（不匹配时返回 `BOT_MEMORY_CONFLICT`），仅更新显式提交的源文件并原子刷新由 Harbors 管理的 CLI 指令副本；无法确认由系统生成或已经手动修改的指令副本保留原文。
 

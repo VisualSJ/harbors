@@ -113,6 +113,74 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     }
   })
 
+  async function sendTurn(
+    sessionId: SessionId,
+    content: string,
+    turnOptions?: Parameters<IAgentSupervisor['sendTurn']>[2]
+  ): Promise<Result<void>> {
+    return sessionService.withRuntimeUse(sessionId, async () => {
+      if (turnOptions?.interrupt) {
+        const live = registry.activeStructured.get(sessionId)?.liveSession
+        if (!live || !registry.supportsInterrupt(live.agentKind)) {
+          return err(createHarborError('CONFLICT', 'No interruptible agent is active'))
+        }
+      }
+
+      const handle = await lifecycle.ensureLiveHandle(sessionId)
+      if (!handle.ok) return handle
+      const memory = content.trim() && !handle.value.sending
+        ? await options.prepareMemory?.(sessionId, content, undefined, turnOptions?.userMessage) : undefined
+      if (registry.activeStructured.get(sessionId) !== handle.value) {
+        return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
+      }
+      const stopping = turnOptions?.interrupt && !content.trim()
+      if (!stopping && handle.value.sending) {
+        return err(createHarborError('CONFLICT', 'A message is being sent to this session'))
+      }
+      if (turnOptions?.beforeSend && !turnOptions.beforeSend()) {
+        registry.refreshIdleTimer(sessionId)
+        return err(createHarborError('CONFLICT', 'Background notification is no longer ready'))
+      }
+      registry.clearIdleTimer(sessionId)
+      const send = async (trace?: TraceContext) => {
+        if (trace) handle.value.nextTurn = trace
+        const restriction = turnOptions?.readOnly && !turnOptions.decision
+          ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate, submit or perform side effects.'
+          : ''
+        const context = restriction + (turnOptions?.workerContext ?? '') +
+          (stopping ? '' : options.turnContext?.(sessionId, content) ?? '') +
+          (memory?.activate() ? memory.text : '')
+        handle.value.workerContext = context || undefined
+        const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
+        const notice = turnOptions?.workerNotice
+        if (notice) handle.value.notification = {content, notice}
+        const decision = turnOptions?.decision
+        if (decision) handle.value.decision = decision
+        const attachments = turnOptions?.attachments
+        if (!stopping) handle.value.sending = true
+        let sent: Result<void> | undefined
+        try {
+          sent = await handle.value.liveSession.sendTurn(
+            prefix + content + (decision?.suffix ?? '') + context,
+            turnOptions && { interrupt: turnOptions.interrupt, attachments, readOnly: turnOptions.readOnly }
+          )
+          return sent
+        } finally {
+          if (!stopping) handle.value.sending = false
+          if (!sent?.ok) {
+            if (handle.value.notification?.notice === notice) handle.value.notification = undefined
+            if (handle.value.decision === decision) handle.value.decision = undefined
+            if (handle.value.nextTurn === trace) handle.value.nextTurn = undefined
+          }
+        }
+      }
+      const sent = await (diagnostics?.atAdapter({ name: 'agent.sendTurn', sessionId }, send) ??
+        send())
+      if (!sent.ok) registry.refreshIdleTimer(sessionId)
+      return sent
+    })
+  }
+
   return {
     hasPendingCreations: () => pendingCreations.size > 0,
     hasLiveSession: (sessionId) =>
@@ -170,7 +238,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       pendingCreations.add(sessionId)
       try {
-        if (options.beforeSessionSpawn && !input.botInstructionsPrepared) {
+        if (options.beforeSessionSpawn) {
           const now = Date.now()
           const pendingRecord: SessionRecord = {
             sessionId,
@@ -191,10 +259,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           await options.beforeSessionSpawn(pendingRecord).catch(() => {})
         }
 
-        const memory = hasPrompt && input.initialPrompt
-          ? await options.prepareMemory?.(sessionId, input.initialPrompt, input.workspaceId) : undefined
-        const deferPromptForSafetyConfig = Boolean(hasPrompt && (effectiveSafetyMode || memory?.text))
-        if (hasPrompt && !deferPromptForSafetyConfig) memory?.activate()
         const spawned = await adapter.spawnStructured({
           attachmentDir: options.attachmentDir?.(sessionId),
           sessionId,
@@ -202,7 +266,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           cwd: input.cwd,
           model: input.model ?? (input.argsOverride || input.commandOverride ? undefined : defaults.model),
           effort: !input.model && !input.commandOverride && !input.argsOverride ? defaults.effort : undefined,
-          initialPrompt: deferPromptForSafetyConfig ? undefined : input.initialPrompt,
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir, input.createdByBotId, options.protectedRoots),
           commandOverride: input.commandOverride,
@@ -244,22 +307,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           detectedBy: 'adapter'
         })
 
-        if (effectiveSafetyMode || memory?.text) {
-          const result = await sessionService.withRuntimeUse(sessionId, async () => {
-            if (effectiveSafetyMode) await liveSession.setConfigOption?.('mode', effectiveSafetyMode).catch(() => {})
-            if (!deferPromptForSafetyConfig || !input.initialPrompt) return ok(undefined)
-            if (registry.activeStructured.get(sessionId) !== handle) {
-              return err(createHarborError('CONFLICT', 'Agent exited before the initial prompt'))
-            }
-            const context = memory?.activate() ? memory.text : ''
-            handle.workerContext = context || undefined
-            const turn = await liveSession.sendTurn((input.createdByBotId ? workerPolicy : '') + input.initialPrompt + context)
-            if (!turn.ok && registry.activeStructured.get(sessionId) === handle) {
-              const stopped = await registry.stopHandle(sessionId, handle)
-              if (!stopped.ok) return stopped
-            }
-            return turn
-          })
+        if (effectiveSafetyMode) {
+          await liveSession.setConfigOption?.('mode', effectiveSafetyMode).catch(() => {})
+        }
+        if (hasPrompt && input.initialPrompt) {
+          const result = await sendTurn(sessionId, input.initialPrompt)
+          if (!result.ok && registry.activeStructured.get(sessionId) === handle) {
+            const stopped = await registry.stopHandle(sessionId, handle)
+            if (!stopped.ok) return stopped
+          }
           if (!result.ok) {
             // This ID has already been published. Preserve its diagnostics and history.
             if (!registry.activeStructured.has(sessionId)) {
@@ -286,73 +342,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     listExternalSessions: externalSessions.listExternalSessions,
     importExternalSession: externalSessions.importExternalSession,
 
-    async sendTurn(
-      sessionId: SessionId,
-      content: string,
-      turnOptions?: Parameters<IAgentSupervisor['sendTurn']>[2]
-    ): Promise<Result<void>> {
-      return sessionService.withRuntimeUse(sessionId, async () => {
-        if (turnOptions?.interrupt) {
-          const live = registry.activeStructured.get(sessionId)?.liveSession
-          if (!live || !registry.supportsInterrupt(live.agentKind)) {
-            return err(createHarborError('CONFLICT', 'No interruptible agent is active'))
-          }
-        }
-
-        const handle = await lifecycle.ensureLiveHandle(sessionId)
-        if (!handle.ok) return handle
-        const memory = content.trim() && !handle.value.sending
-          ? await options.prepareMemory?.(sessionId, content, undefined, turnOptions?.userMessage) : undefined
-        if (registry.activeStructured.get(sessionId) !== handle.value) {
-          return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
-        }
-        const stopping = turnOptions?.interrupt && !content.trim()
-        if (!stopping && handle.value.sending) {
-          return err(createHarborError('CONFLICT', 'A message is being sent to this session'))
-        }
-        if (turnOptions?.beforeSend && !turnOptions.beforeSend()) {
-          registry.refreshIdleTimer(sessionId)
-          return err(createHarborError('CONFLICT', 'Background notification is no longer ready'))
-        }
-        registry.clearIdleTimer(sessionId)
-        const send = async (trace?: TraceContext) => {
-          if (trace) handle.value.nextTurn = trace
-          const restriction = turnOptions?.readOnly && !turnOptions.decision
-            ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate, submit or perform side effects.'
-            : ''
-          const context = restriction + (turnOptions?.workerContext ?? '') +
-            (stopping ? '' : options.turnContext?.(sessionId, content) ?? '') +
-            (memory?.activate() ? memory.text : '')
-          handle.value.workerContext = context || undefined
-          const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
-          const notice = turnOptions?.workerNotice
-          if (notice) handle.value.notification = {content, notice}
-          const decision = turnOptions?.decision
-          if (decision) handle.value.decision = decision
-          const attachments = turnOptions?.attachments
-          if (!stopping) handle.value.sending = true
-          let sent: Result<void> | undefined
-          try {
-            sent = await handle.value.liveSession.sendTurn(
-              prefix + content + (decision?.suffix ?? '') + context,
-              turnOptions && { interrupt: turnOptions.interrupt, attachments, readOnly: turnOptions.readOnly }
-            )
-            return sent
-          } finally {
-            if (!stopping) handle.value.sending = false
-            if (!sent?.ok) {
-              if (handle.value.notification?.notice === notice) handle.value.notification = undefined
-              if (handle.value.decision === decision) handle.value.decision = undefined
-              if (handle.value.nextTurn === trace) handle.value.nextTurn = undefined
-            }
-          }
-        }
-        const sent = await (diagnostics?.atAdapter({ name: 'agent.sendTurn', sessionId }, send) ??
-          send())
-        if (!sent.ok) registry.refreshIdleTimer(sessionId)
-        return sent
-      })
-    },
+    sendTurn,
 
     async approve(
       sessionId: SessionId,

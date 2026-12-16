@@ -11,7 +11,6 @@ it('keeps full session titles while showing compact captions and status icons on
       onChange={() => {}}
       onClose={() => {}}
       tabLeading={<button>Show sidebar</button>}
-      home={id => id === 'home'}
       title={id => id === 'home' ? 'Home' : title}
       statusDot={() => ({ tone: 'idle', icon: 'chat' })}
       extraTabs={() => [{
@@ -26,8 +25,8 @@ it('keeps full session titles while showing compact captions and status icons on
   expect(html.match(/class="hb-status-icon"/g)).toHaveLength(3)
   expect(html).toContain('Show sidebar')
   expect(html.indexOf('Show sidebar')).toBeLessThan(html.indexOf('role="tablist"'))
-  expect(html).toContain('lucide-house')
-  expect(html).toMatch(/>(主会话|Main chat)<\/span>/)
+  expect(html).not.toContain('lucide-house')
+  expect(html).toContain('>Home</span>')
   expect(html).toContain('lucide-message-square')
   expect(html).toContain('lucide-terminal')
   expect(html).toContain('hb-status-dot--pulse')

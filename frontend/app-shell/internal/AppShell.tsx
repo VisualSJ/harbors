@@ -6,7 +6,7 @@ import { hostKey, resourceHost, resolveDefaults, type DefaultsRow } from '@harbo
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useState, useTransition, type ReactNode } from 'react'
 import {
-  Button, EmptyState, Panel, Select,
+  Button, Panel, Select,
   PlusIcon, SettingsIcon, BotIcon, FolderIcon, Popover,
   TooltipProvider,
   useI18n,
@@ -302,7 +302,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const botsById = useMemo(() => new Map(bots.map((bot) => [bot.botId, bot])), [bots])
   const botsBySession = useMemo(() => {
-    const map = new Map(bots.map((bot) => [bot.mainSessionId, bot]))
+    const map = new Map<string, BotRecord>()
     for (const session of sessions) {
       const bot = session.botId && botsById.get(session.botId)
       if (bot) map.set(session.sessionId, bot)
@@ -323,8 +323,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [sessions, botsBySession])
 
   const conversations = (id: string) => chatsByBot.get(id) ?? []
-  const conversationLabel = (s: SessionRecord, bot: BotRecord) =>
-    s.sessionId === bot.mainSessionId && s.title === bot.name ? t('bot.mainChat') : s.title
   const workspacesById = useMemo(
     () => new Map(workspaces.map((ws) => [ws.workspaceId, ws])),
     [workspaces]
@@ -361,16 +359,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         sessionId,
         tabScope: bot ? botScope(bot.botId) : projectScope(workspaceId),
         scopeLabel: (bot ? bot.name : workspace!.name)+(resourceHost(sessionId)?' · '+hostLabel(sessionId):''),
-        title: bot
-          ? conversationLabel(session, bot)
-          : session.title || session.agentKind || sessionId,
+        title: session.title || session.agentKind || sessionId,
         statusDot: {
           ...dot,
           icon: sessionPurpose(session) === 'terminal' ? 'terminal' : 'chat',
           label: agentStatusLabel(session.execution?.status ?? session.status, t)
         },
-        home: sessionId === bot?.mainSessionId,
-        closable: sessionId !== bot?.mainSessionId
+        closable: true
       })
     }
     // Several PTYs can have the default title "Terminal". Disambiguate only collisions.
@@ -557,9 +552,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setOpenGroup(null)
     setActivePage(null)
     setActiveBot(botId)
-    const chats = conversations(botId)
-    const pending = chats.find(s => (s.pendingApprovalCount ?? 0) > 0) ?? chats.find(s => s.interaction)
-    tools.selectScope(botScope(botId), pending?.sessionId ?? botsById.get(botId)?.mainSessionId)
+    const chats = [...conversations(botId)].sort((a,b) => b.updatedAtMs - a.updatedAtMs)
+    const pending = chats.find(s => s.execution?.pendingApprovalCount || s.pendingApprovalCount || s.interaction ||
+      s.execution?.status === 'waiting_input' ||
+      s.status === 'waiting_input' || s.status === 'waiting_approval')
+    tools.selectScope(botScope(botId), pending?.sessionId ?? chats[0]?.sessionId)
     if (pending) tools.openSession(pending.sessionId)
     if (window.innerWidth < 760) setCollapsed(true)
   }
@@ -634,7 +631,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       <SettingsResources.Provider value={{bots, projects:workspaces, hostLabel}}><DefaultsContext.Provider value={defaults}>
         <ResourceSettings
           description={hostLabel(id) + " · " + (isBot
-            ? [selectedResource.agentKind, selectedResource.purpose].filter(Boolean).join(' · ')
+            ? selectedResource.purpose
             : [selectedResource.branch, selectedResource.path].filter(Boolean).join(' · '))}
           sections={tools.settings.filter(s => s.target === (isBot ? 'bot' : 'workspace') && s.id !== defaultsId && (!s.localOnly || !remote || (multiHost && ['project-memory','bot-notes'].includes(s.id))))}
           open={(section,tab) => openSettings({section, tab, target: id})}
@@ -648,7 +645,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             key={session.sessionId}
             session={session}
             active={session.sessionId === tools.focusedSessionId}
-            main={session.sessionId === activeBot?.mainSessionId}
             workspaceName={workspacesById.get(session.workspaceId)?.name ?? t('tools.unavailableProject')}
             available={tools.supports(
               session.runtimeKind ?? (session.agentMode === 'structured' ? 'structured' : 'pty')
@@ -691,7 +687,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         current={tools.focusedResource?.title} actions={actions} settings={settingsPanel}>
         <SessionPicker chats={pickerRows.chats} workers={isBot ? [] : pickerRows.workers}
           archived={pickerRows.archived.filter(s => !isBot || !s.createdByBotId)}
-          mainId={isBot ? selectedResource.mainSessionId : undefined} activeId={tools.focusedSessionId} render={renderRow} />
+          activeId={tools.focusedSessionId} render={renderRow} />
         {exited && exited.length > 0 && <Button size="sm" variant="ghost" disabled={archiving}
           onClick={() => void handleArchiveExited(exited)}>{t('sidebar.archiveExited')} · {exited.length}</Button>}
       </WorkspaceSidebar>
@@ -822,10 +818,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }
 
-  const botMain = botToRemove ? sessionsById.get(botToRemove.mainSessionId) : undefined
-  const extraChat = botToRemove
-    ? conversations(botToRemove.botId).find((s) => s.sessionId !== botToRemove.mainSessionId)
-    : undefined
+  const extraChat = botToRemove ? conversations(botToRemove.botId)[0] : undefined
   const preferred = resolveDefaults(launchRows, {
     workspaceId: agentTarget?.workspaceId, createdByBotId: workerParent ? sessionsById.get(workerParent)?.botId : undefined
   })
@@ -906,7 +899,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               {...botOrder}
               selectedId={activePage ? null : activeBotId}
               managedCountByBot={managedCountByBot}
-              canCreateBot={Boolean(connectionKey) && tools.supports('structured')}
+              canCreateBot={Boolean(connectionKey)}
               supportsStructured={tools.supports('structured')}
               conversations={conversations}
               onAddBot={handleOpenCreateBotModal}
@@ -980,7 +973,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 <div className="hb-session-area__empty">
                 {activeBotId ?
                 <Panel title={activeBot?.name} actions={!rightOpen && sidebarToggle}>
-                  <EmptyState title={t('layout.noSessions')} />
+                  <Button variant="primary" onClick={() => {
+                    clearBotError()
+                    setConversationBot(activeBotId)
+                  }}><PlusIcon size={14} />{t('bot.newChat')}</Button>
                 </Panel> :
                 <WorkspaceEmptyState
                   sidebarToggle={selectedResource && !rightOpen && sidebarToggle}
@@ -1016,7 +1012,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               setDetailsId(null)
               handleSelectSession(id)
             }}
-            isMain={botsBySession.get(inspected.sessionId)?.mainSessionId === inspected.sessionId}
             origin={
               inspected.createdByBotId
                 ? [
@@ -1074,15 +1069,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           structuredCatalog={structuredCatalog}
           onClose={() => setShowBotModal(false)}
           onCreated={(created) => {
-            setActiveBot(created.botId)
-            setPendingSession(created.mainSessionId)
+            handleSelectBot(created.botId)
             setShowBotModal(false)
           }}
         />
 
         <RemoveBotModal
           bot={botToRemove && {...botToRemove,name: botToRemove.name+' · '+hostLabel(botToRemove.botId)}}
-          botMain={botMain}
           extraChat={extraChat}
           error={botError}
           onClose={() => {

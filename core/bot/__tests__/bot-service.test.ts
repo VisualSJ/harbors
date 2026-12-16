@@ -202,7 +202,6 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       storage,
       eventBus,
       sessionService,
-      agentSupervisor,
       botsRootDir
     })
     return {
@@ -211,12 +210,39 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
     }
   }
 
+  it('keeps the original engine and model per chat, including a failed first launch', async () => {
+    const {botService, storage, sessionService, agentSupervisor, spawnedCalls} = await setup()
+    try {
+      const created = await botService.create({name:'Offline', agentKind:'missing', model:'old'})
+      if (!created.ok) throw Error(created.error.message)
+      const botId = created.value.botId
+      expect((await botService.update({botId, name:'Ready', purpose:'test'})).ok).toBe(true)
+      const old = await botService.createSession(botId)
+      if (!old.ok) throw Error(old.error.message)
+      expect(storage.defaults.save({scope:'bot', id:botId, version:1,
+        values:{agent:'antigravity', modelAgent:'antigravity', model:'new'}})).toBe(true)
+      const next = await botService.createSession(botId)
+      if (!next.ok) throw Error(next.error.message)
+      expect(spawnedCalls).toHaveLength(0)
+      expect(await agentSupervisor.sendTurn(old.value.sessionId,'keep')).toMatchObject({ok:false,error:{code:'UNAVAILABLE'}})
+      expect(sessionService.getSession(old.value.sessionId)).toMatchObject({
+        status:'dormant', agentKind:'missing', launch:{model:'old'}, capabilities:expect.arrayContaining(['send'])
+      })
+      expect((await agentSupervisor.sendTurn(next.value.sessionId,'go')).ok).toBe(true)
+      expect(spawnedCalls).toMatchObject([{sessionId:next.value.sessionId,model:'new'}])
+    } finally {
+      await agentSupervisor.dispose()
+      sessionService.dispose()
+      storage.close()
+    }
+  })
+
   it('edits the profile separately from source files, the live session and user-modified instructions', async () => {
     const { botService, storage, eventBus, sessionService, agentSupervisor, spawnedCalls, dbPath } = await setup()
     try {
       const created = await botService.create({ name: 'First', agentKind: 'antigravity' })
       if (!created.ok) throw new Error(created.error.message)
-      const { botId, mainSessionId, homePath } = created.value
+      const { botId, homePath } = created.value
       const soul = path.join(homePath, 'SOUL.md')
       const memory = path.join(homePath, 'MEMORY.md')
       const doc = path.join(homePath, 'AGENTS.md')
@@ -245,8 +271,8 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       } finally {
         reader.close()
       }
-      expect(spawnedCalls).toHaveLength(1)
-      expect(sessionService.getSession(mainSessionId)).toMatchObject({ botId, title: 'First' })
+      expect(spawnedCalls).toHaveLength(0)
+      expect(sessionService.listSessions()).toHaveLength(0)
       expect(await botService.getMemory(botId)).toMatchObject({ value: { soulMarkdown: custom, memoryMarkdown: '' } })
       expect(await fs.readFile(memory, 'utf8')).toBe('')
 
@@ -257,7 +283,7 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       ])
       expect(save).toMatchObject({ value: { soulMarkdown: custom, memoryMarkdown: '  New memory  ' } })
       expect(clear.ok).toBe(true)
-      expect(botService.get(botId)).toMatchObject({ name: 'Renamed', purpose: '', mainSessionId })
+      expect(botService.get(botId)).toMatchObject({ name: 'Renamed', purpose: '' })
       expect(await fs.readFile(soul, 'utf8')).toBe(custom)
       expect(await fs.readFile(doc, 'utf8')).toBe(editedDoc)
       expect(await fs.readFile(path.join(homePath, 'CLAUDE.md'), 'utf8')).toContain('New memory')
@@ -297,13 +323,19 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(botService.list()).toHaveLength(2)
       expect(botA.botId).not.toBe(botB.botId)
 
+      expect(spawnedCalls).toHaveLength(0)
+      const first = await botService.createSession(botA.botId)
+      const other = await botService.createSession(botB.botId)
+      if (!first.ok || !other.ok) throw Error('Failed to create conversations')
+      expect(spawnedCalls).toHaveLength(0)
+      expect((await agentSupervisor.sendTurn(first.value.sessionId,'hello')).ok).toBe(true)
       // Verify Bot Home files & injected env + default auto safety mode
-      const botASpawn = spawnedCalls.find((c) => c.sessionId === botA.mainSessionId)
+      const botASpawn = spawnedCalls.find((c) => c.sessionId === first.value.sessionId)
       expect(botASpawn?.workspaceId).toBe(BOT_WORKSPACE_ID)
       expect(botASpawn?.env?.HARBOR_BOT_ID).toBe(botA.botId)
       expect(botASpawn?.env?.HARBOR_HOME).toBe(tmpDir)
       expect(botASpawn?.env?.PATH?.startsWith(`${binDir}${path.delimiter}`)).toBe(true)
-      expect(modeConfigsBySession.get(botA.mainSessionId)).toBe('auto')
+      expect(modeConfigsBySession.get(first.value.sessionId)).toBe('auto')
 
       const agentsDoc = await fs.readFile(path.join(botA.homePath, 'AGENTS.md'), 'utf8')
       expect(agentsDoc).toContain('harbor session start')
@@ -344,9 +376,10 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(chat.ok).toBe(true)
       if (!chat.ok) return
       const parent = chat.value.sessionId
-      expect(parent).not.toBe(botA.mainSessionId)
+      expect(parent).not.toBe(first.value.sessionId)
       expect(chat.value).toMatchObject({ title: 'Review', botId: botA.botId, cwd: botA.homePath })
-      expect(botASpawn?.env?.HARBOR_BOT_SESSION_ID).toBe(botA.mainSessionId)
+      expect(botASpawn?.env?.HARBOR_BOT_SESSION_ID).toBe(first.value.sessionId)
+      expect((await agentSupervisor.sendTurn(parent,'hello')).ok).toBe(true)
       expect(spawnedCalls.find(s => s.sessionId === parent)?.env?.HARBOR_BOT_SESSION_ID).toBe(parent)
       expect((await botService.remove(botA.botId)).ok).toBe(false)
       expect((await botService.createSession('missing')).ok).toBe(false)
@@ -380,16 +413,17 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(hibRes.value.status).toBe('dormant')
 
       // 4. Remove Bot B and ensure Bot A + its child session remain intact
-      expect((await sessionService.archiveSession(botB.mainSessionId)).ok).toBe(false)
-      expect((await sessionService.deleteSession(botB.mainSessionId, true)).ok).toBe(false)
+      expect((await sessionService.deleteSession(other.value.sessionId, true)).ok).toBe(false)
+      expect((await sessionService.archiveSession(other.value.sessionId)).ok).toBe(true)
       const rmRes = await botService.remove(botB.botId)
       expect(rmRes.ok).toBe(true)
       expect(botService.list().map((b) => b.botId)).toEqual([botA.botId])
-      expect(sessionService.getSession(botB.mainSessionId)?.management).toBe('archived')
-      expect((await sessionService.restoreSession(botB.mainSessionId)).ok).toBe(false)
+      expect(sessionService.getSession(other.value.sessionId)?.management).toBe('archived')
+      expect((await sessionService.restoreSession(other.value.sessionId)).ok).toBe(false)
       expect((await sessionService.archiveSession(parent)).ok).toBe(true)
       expect((await sessionService.restoreSession(parent)).ok).toBe(true)
       expect((await sessionService.archiveSession(parent)).ok).toBe(true)
+      expect((await sessionService.archiveSession(first.value.sessionId)).ok).toBe(true)
       expect((await botService.remove(botA.botId)).ok).toBe(true)
       expect((await sessionService.restoreSession(parent)).ok).toBe(false)
       expect((await sessionService.deleteSession(parent, true)).ok).toBe(true)

@@ -119,16 +119,17 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       result: BotRecord
     }
     expect(bot.name).toBe('Owner')
+    expect(bot).not.toHaveProperty('mainSessionId')
+    const {result:{sessionId}} = await remote('bot.createSession',{botId:bot.botId}) as {result:{sessionId:string}}
     const snapshot = await b.list(A)
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
-    const sessionId = bot.mainSessionId
     await expect(
       remote('settings.save', { scope: 'global', id: '', values: {}, version: 0 })
     ).rejects.toThrow()
     await expect(
-      remote('settings.save', { scope: 'bot', id: bot.botId, values: {}, version: 0 })
-    ).resolves.toMatchObject({ result: { id: bot.botId, version: 1 } })
+      remote('settings.save', { scope: 'bot', id: bot.botId, values: {}, version: 1 })
+    ).resolves.toMatchObject({ result: { id: bot.botId, version: 2 } })
     await expect(remote('settings.read')).resolves.toMatchObject({
       result: { rows: expect.arrayContaining([expect.objectContaining({ scope: 'bot', id: bot.botId })]) }
     })
@@ -252,12 +253,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     const { result: blank } = (await remote('bot.create', { name: 'Blank', agentKind: 'task-fixture' })) as {
       result: BotRecord
     }
+    const {result:{sessionId:blankId}} = await remote('bot.createSession',{botId:blank.botId}) as {result:{sessionId:string}}
     const proposed = await a.call<{ suggestion: { id: string } }>('task.context', {
       action: 'suggest', session: sessionId, author: bot.botId, title: 'Investigate', acceptance: 'Show evidence'
     })
     const accept = { action: 'confirm', session: sessionId, proposalId: proposed.suggestion.id }
     await expect(a.call('task.context', accept)).rejects.toThrow()
-    await expect(remote('task.context', { ...accept, session: blank.mainSessionId })).resolves.toHaveProperty('error')
+    await expect(remote('task.context', { ...accept, session: blankId })).resolves.toHaveProperty('error')
     await expect(remote('task.context', { ...accept, author: bot.botId })).resolves.toHaveProperty('error')
     await expect(remote('task.context', { action: 'proposal', session: sessionId })).resolves.toMatchObject({
       result: { suggestion: { title: 'Investigate' } }
@@ -281,19 +283,19 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
     expect((await a.list(B)).tasks).toHaveLength(2)
     expect((await a.status()).name).toBe('Mini')
-    await expect(remote('session.get', { sessionId: blank.mainSessionId })).resolves.toMatchObject({
+    await expect(remote('session.get', { sessionId: blankId })).resolves.toMatchObject({
       result: { status: 'dormant', capabilities: expect.arrayContaining(['send']) }
     })
     await expect(remote('session.get', { sessionId })).resolves.toMatchObject({
       result: { status: 'exited' }
     })
     await expect(
-      remote('agent.sendTurn', { sessionId: blank.mainSessionId, content: 'first turn' })
+      remote('agent.sendTurn', { sessionId: blankId, content: 'first turn' })
     ).resolves.not.toHaveProperty('error')
-    await expect(b.send(A, { op: 'progress', sessionId: blank.mainSessionId })).resolves.toMatchObject({
+    await expect(b.send(A, { op: 'progress', sessionId: blankId })).resolves.toMatchObject({
       prompt: 'first turn'
     })
-    const origin = blank.mainSessionId
+    const origin = blankId
     const tracked = await a.call<TaskRecord>('task.change', {
       action: 'track', session: origin, fields: { title: 'Decision test', bot: blank.botId }
     })

@@ -7,7 +7,6 @@ import type {
 interface OwnershipSnapshot {
   readonly livePtys: ReadonlySet<SessionId>
   readonly botIds?: ReadonlySet<BotId>
-  readonly mainIds?: ReadonlySet<SessionId>
 }
 
 export interface SessionTypeDefinition {
@@ -40,7 +39,7 @@ export function stateFor(status: AgentStatus): RuntimeState {
   return status === 'error' ? 'failed' : 'online'
 }
 
-export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, types: readonly SessionTypeDefinition[],workerBlocker?:(id:string)=>string|undefined) {
+export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, types: readonly SessionTypeDefinition[],archiveBlocker?:(id:string)=>string|undefined) {
   const definitions = new Map(types.map(t => [t.kind, t.runtimes]))
   if (definitions.size !== types.length || types.some(t => !t.runtimes.length)) {
     throw new Error('Invalid or duplicate session type')
@@ -92,11 +91,9 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
     const activity = s.status === 'running' || s.status === 'waiting_approval' || s.status === 'waiting_input'
       ? s.status : 'idle'
     const capabilities: SessionAction[] = []
-    const main = (ownership?.mainIds?.has(s.sessionId) ?? storage.isBotMain?.(s.sessionId) ??
-      !!storage.listBots?.().some(b => b.mainSessionId === s.sessionId))
     if (management === 'archived') {
       const ownerExists = !s.botId || (ownership?.botIds?.has(s.botId) ?? storage.getBot?.(s.botId))
-      if (!live && !main && ownerExists) capabilities.push('restore', 'delete')
+      if (!live && ownerExists) capabilities.push('restore', 'delete')
       else if (!live && !ownerExists) {
         capabilities.push('delete')
       }
@@ -106,7 +103,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       if (runtimeKind === 'pty' && live) capabilities.push('attach')
       if (runtimeKind === 'structured') {
         const resume = canResume(s)
-        const fresh = main && !s.externalSessionId && !s.resumable && s.status === 'dormant'
+        const fresh = !!s.botId && !s.externalSessionId && !s.resumable && s.status === 'dormant'
         if (live || (runtime && (resume || fresh) && runtimeState === 'dormant')) {
           if (activity === 'idle' || activity === 'waiting_input') capabilities.push('send')
           if (activity === 'waiting_approval' && live) capabilities.push('approve')
@@ -120,7 +117,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
         }
       }
       const quiescent = !live && ['dormant', 'stopped', 'exited', 'failed'].includes(runtimeState)
-      if (!main && activity === 'idle' && (quiescent || capabilities.includes('hibernate'))) {
+      if (activity === 'idle' && (quiescent || capabilities.includes('hibernate'))) {
         capabilities.push('archive')
       }
     }
@@ -232,7 +229,7 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
   function archiveSession(id: SessionId) {
     return manage<SessionRecord>(id, async s => {
       if (s.management === 'archived') return ok(s)
-      const blocker=workerBlocker?.(id)
+      const blocker=archiveBlocker?.(id)
       if(blocker)return conflict(blocker)
       if (!s.capabilities?.includes('archive')) return conflict('Finish the task or explicitly stop the process first')
       if (s.capabilities.includes('hibernate')) {
@@ -243,6 +240,8 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       if (!s.capabilities?.includes('archive') || drivers.get(runtimeKindOf(s))?.isLive(id)) {
         return conflict('Session cannot be archived')
       }
+      const pending = archiveBlocker?.(id)
+      if (pending) return conflict(pending)
       return ok(save({ ...s, management: 'archived', updatedAtMs: Date.now() }, 'session.archived'))
     })
   }
@@ -270,38 +269,10 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
     })
   }
 
-  function archiveBotMain(id: SessionId, botId: BotId, removeBot: () => void) {
-    return manage<void>(id, async s => {
-      const blocker=workerBlocker?.(id)
-      if(blocker)return conflict(blocker)
-      if (s.botId !== botId || s.management !== 'active' || s.activity !== 'idle') {
-        return conflict('Finish the Bot task before removing the Bot')
-      }
-      if (s.capabilities?.includes('hibernate')) {
-        const result = await sleep(s)
-        if (!result.ok) return result
-        s = result.value
-      }
-      if (drivers.get(runtimeKindOf(s))?.isLive(id)) return conflict('Stop the Bot process first')
-      if (storage.listSessions().some(other => other.botId === botId &&
-          other.sessionId !== id && other.management !== 'archived')) {
-        return conflict('Archive the other Bot conversations first')
-      }
-      const main: SessionRecord = { ...s, management: 'archived', updatedAtMs: Date.now() }
-      if (storage.archiveBotMain) storage.archiveBotMain(botId, main)
-      else {
-        removeBot()
-        storage.upsertSession(main)
-      }
-      eventBus.publish({ kind: 'session', payload: { type: 'session.archived', session: project(main) } })
-      return ok(undefined)
-    })
-  }
-
   return {
     registerRuntime, canStartRuntime, canResume, project, save, acceptsRuntimeInput, isRuntimeLive, withRuntimeUse,
     setKeepAlive, renameSession, stopSession, hibernateSession, archiveSession, restoreSession,
-    deleteSession, archiveBotMain
+    deleteSession
   }
 }
 

@@ -118,7 +118,7 @@ core/
 ├── worker/              # 派发、续派、结果通知与并发控制，按 Task 查询
 ├── task/                # 任务文档、依赖图、操作历史和界面状态投影
 ├── linked-work/         # 关联会话的工作记录、调度、交付及旧命令适配
-├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与主会话编排 -> agent-supervisor, session
+├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与对话创建 -> session
 └── index.ts             # 导出领域服务构造器（由外部注入 contracts/ports 实现）
 ```
 

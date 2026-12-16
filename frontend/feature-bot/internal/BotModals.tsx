@@ -50,10 +50,10 @@ export function CreateBotModal({
   }, [open, host])
 
   const selectedBotAgentEntry = pickDefaultCatalogEntry(structuredCatalog, pickedBotAgent ?? preferred)
-  const botAgentKindInput = selectedBotAgentEntry?.kind
+  const botAgentKindInput = selectedBotAgentEntry?.kind ?? preferred ?? 'codex'
   const options = models?.find((m) => m.kind === botAgentKindInput)
   const canCreateBot =
-    botNameInput.trim().length > 0 && Boolean(selectedBotAgentEntry?.installed) && !creatingBot
+    botNameInput.trim().length > 0 && !creatingBot
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -168,7 +168,6 @@ export function CreateBotModal({
 
 export interface RemoveBotModalProps {
   readonly bot: BotRecord | null
-  readonly botMain?: SessionRecord
   readonly extraChat?: SessionRecord
   readonly error: string | null
   readonly onClose: () => void
@@ -178,7 +177,6 @@ export interface RemoveBotModalProps {
 
 export function RemoveBotModal({
   bot,
-  botMain,
   extraChat,
   error,
   onClose,
@@ -186,8 +184,6 @@ export function RemoveBotModal({
   onInspectSession
 }: RemoveBotModalProps) {
   const { t } = useI18n()
-  const botNeedsStop = botMain?.capabilities?.includes('stop') && !botMain.capabilities.includes('hibernate')
-
   return (
     <Modal
       open={bot !== null}
@@ -201,11 +197,11 @@ export function RemoveBotModal({
           <Button variant="ghost" onClick={onClose}>
             {t('common.cancel')}
           </Button>
-          {extraChat || (botNeedsStop && botMain) ? (
+          {extraChat ? (
             <Button
               onClick={() => {
                 onClose()
-                onInspectSession((extraChat || botMain)!.sessionId)
+                onInspectSession(extraChat.sessionId)
               }}
             >
               {t('session.details')}
@@ -220,8 +216,6 @@ export function RemoveBotModal({
     >
       {extraChat ? (
         <Banner variant="warning">{t('bot.archiveOthers')}</Banner>
-      ) : botNeedsStop ? (
-        <Banner variant="warning">{t('session.botOwner')}</Banner>
       ) : bot ? (
         <p className="hb-confirm-copy">{t('removeBotModal.copy', { name: bot.name })}</p>
       ) : null}

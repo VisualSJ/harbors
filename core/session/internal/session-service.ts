@@ -20,7 +20,7 @@ import type {
 } from '@harbor/contracts'
 
 export interface SessionServiceOptions {
-  readonly workerBlocker?: (id:string)=>string|undefined
+  readonly archiveBlocker?: (id:string)=>string|undefined
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
   readonly ptyRuntime: IPtyRuntime
@@ -43,6 +43,7 @@ export interface CreateTerminalSessionInput {
 
 export interface CreateSessionRecordInput {
   readonly sessionId?: SessionId
+  readonly launch?: SessionRecord['launch']
   readonly workspaceId: WorkspaceId
   readonly cwd: string
   readonly title?: string
@@ -103,7 +104,7 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         (event.type === 'session.status' && ['idle', 'exited', 'dormant'].includes(event.status))))
   }
 
-  const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes,options.workerBlocker)
+  const { save, project, canResume, ...lifecycle } = createLifecycle(storage, eventBus, options.types ?? builtInSessionTypes,options.archiveBlocker)
   lifecycle.registerRuntime({
     kind: 'pty',
     isLive: id => ptyRuntime.listSessionIds().includes(id),
@@ -226,6 +227,7 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         title: input.title?.trim() || (input.agentKind ? `${input.agentKind} agent` : 'Agent'),
         agentMode: input.agentMode,
         agentKind: input.agentKind,
+        launch: input.launch,
         status: input.status ?? 'running',
         externalSessionId: input.externalSessionId ?? null,
         resumable: input.resumable ?? false,
@@ -313,12 +315,12 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         // An exhausted history remains readable, but cannot record a resume or another event.
         const exhausted = seq === Number.MAX_SAFE_INTEGER
         // Some adapters allocate their thread only on the first turn. Older daemons
-        // marked these unused Bot homes exited. Never start a fresh thread over history.
-        const blankMain = session.agentMode === 'structured' && !session.externalSessionId &&
+        // marked unused Bot conversations exited. Never start a fresh thread over history.
+        const blankBotChat = session.agentMode === 'structured' && !session.externalSessionId &&
           !session.resumable && !replayGaps?.has(sessionId) && seq < 256 &&
-          ['idle', 'dormant', 'exited'].includes(session.status) && storage.isBotMain?.(sessionId) &&
+          ['idle', 'dormant', 'exited'].includes(session.status) && !!session.botId &&
           hasNoConversation(sessionId, seq)
-        const canHibernate = blankMain || (!exhausted && session.status !== 'exited' && canResume(session))
+        const canHibernate = blankBotChat || (!exhausted && session.status !== 'exited' && canResume(session))
         const targetStatus: AgentStatus = canHibernate ? 'dormant' : 'exited'
         const wasActive = !['idle', 'dormant', 'exited', 'error'].includes(session.status)
 
@@ -357,7 +359,6 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
       const ownership = {
         livePtys: new Set(ptyRuntime.listSessionIds()),
         botIds: bots && new Set(bots.map(b => b.botId)),
-        mainIds: bots && new Set(bots.map(b => b.mainSessionId))
       }
       return sessions.map(s => project(s, ownership))
     },

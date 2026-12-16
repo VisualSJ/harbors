@@ -283,7 +283,13 @@ export async function startHarborDaemon(
     if (start?.event.type === 'turn.started') return { seq: start.seq, id: start.event.turnId }
   })
   const sessionService = createSessionService({
-    workerBlocker:workers.archiveBlocker,
+    archiveBlocker(id) {
+      if (agentSupervisor.pendingApprovalCount(id) || interactions.pending(id) ||
+          (business?.available('task') && (tasks.readOnly(id) || tasks.reviewing(id)))) {
+        return '请先处理会话中的待确认、待授权或待验收事项'
+      }
+      return workers.archiveBlocker(id)
+    },
     types: builtInSessionTypes,
     storage,
     eventBus,
@@ -527,7 +533,7 @@ export async function startHarborDaemon(
     }
   }
   const slots = createPluginSlots(paths.configDir, paths.dbPath, executor, {
-    storage, eventBus, sessionService, agentSupervisor, botsRootDir: paths.botsDir, pending: new Map()
+    storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
   }, agentRegistry)
   const { tasks, bots: botService, releases } = slots
   workers.onChange(id => {
