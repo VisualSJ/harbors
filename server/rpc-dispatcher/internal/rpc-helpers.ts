@@ -24,6 +24,7 @@ import type { createAgentSubscriptions } from './agent-history.js'
 import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
+  readonly interactions?: ReturnType<typeof import('@harbor/core').createInteractions>
   readonly readResource?: (params: import('@harbor/contracts').RequestParams<'resource.read'>) =>
     Promise<import('@harbor/contracts').RequestResults['resource.read']>
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
@@ -65,6 +66,7 @@ export interface ConnectionState {
 }
 
 export interface RpcCallContext {
+  readonly interactionReply?: boolean
   readonly id: string
   readonly method: string
   readonly params: Record<string, unknown>

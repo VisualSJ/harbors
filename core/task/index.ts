@@ -1,6 +1,3 @@
-export { createTaskService, type TaskExecutor } from './internal/service.js'
-export { notificationState } from './internal/domain.js'
-export { executionEvidence } from './internal/execution-evidence.js'
-export { requiresExecution, needsExecutionOwner, needsTaskOwner } from './internal/authority.js'
-export { taskSnapshot, taskGuidance } from './internal/turn-context.js'
 export { taskState } from './internal/task-state.js'
+export { createTaskRepository } from './internal/record.js'
+export { add, blockers, log, requireTask, validateGraph } from './internal/domain.js'

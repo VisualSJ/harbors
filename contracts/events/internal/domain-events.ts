@@ -75,6 +75,7 @@ export interface SessionExecution {
 }
 
 export interface SessionRecord {
+  readonly interaction?: import('./interaction.js').SessionInteraction
   /** Aggregate work for display and scheduling. status remains the local runtime state. */
   readonly execution?: SessionExecution
   readonly attachmentCapabilities?: SessionAttachmentCapabilities

@@ -62,12 +62,6 @@ export const tasks = {
     }
     return client.callHost<TaskRecord>(host, RPC_METHOD.TASK_CHANGE, { ...command, fields })
   },
-  resolveWorker: (worker: string, dispatchId: string) => {
-    const host = resourceHost(worker)
-    return client.callHost(host, RPC_METHOD.WORKER_RESOLVE, {
-      sessionId: onHostId(host, worker), dispatchId, confirm: true
-    })
-  },
   context: (request: TaskContextRequest) => {
     const host = resourceHost(request.session)
     return client.callHost<TaskContext>(host, RPC_METHOD.TASK_CONTEXT, {

@@ -204,7 +204,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('⚠')
   })
 
-  it('shows the reviewable proposal and planned steps with separate approval and revision controls', () => {
+  it('shows the reviewable proposal and planned steps with a link to the session', () => {
     const html = renderDetail(makeTask(10, {
       status: 'needs_me', attention: 'decision', checkpoint: true,
       pending: 'New proposal', linked: ['sess_1'], stage: 'UI',
@@ -214,11 +214,11 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('aria-current="step"')
     expect(html).toContain('New proposal')
     expect(html).toContain('Implement')
-    expect(html).toMatch(/提出修改意见|Request changes/)
-    expect(html).toMatch(/通过并继续|Approve &amp; continue/)
+    expect(html).toMatch(/前往会话处理|Respond in conversation/)
+    expect(html).not.toMatch(/通过并继续|Approve &amp; continue/)
   })
 
-  it('renders inline TaskDecisionPanel banner for attention=decision', () => {
+  it('routes decisions to the owning conversation', () => {
     const task = makeTask(11, {
       status: 'needs_me',
       attention: 'decision',
@@ -240,11 +240,9 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     const html = renderDetail(task)
     expect(html).toContain('task-needs-banner')
     expect(html).toContain('data-attention="decision"')
-    expect(html).toContain('task-decision')
-    expect(html).toContain('Nav style?')
-    expect(html).toContain('Tabs')
-    expect(html).toContain('Sidebar')
-    expect(html).not.toContain('checked=""')
+    expect(html).toContain('Choose navigation layout')
+    expect(html).toMatch(/前往会话处理|Respond in conversation/)
+    expect(html).not.toContain('type="radio"')
     for (const phase of ['processing', 'discussing'] as const) {
       const panel = renderDetail({ ...task, status: 'in_progress', attention: undefined, phase,
         discussion: task.pending, pending: undefined })
@@ -252,10 +250,8 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
         expect(panel).toMatch(/正在处理你的回复|processing your reply/)
         expect(panel).not.toMatch(/Nav style|等待原会话|确认方案并继续|type="radio"/)
       } else {
-        expect(panel).toContain('D1@1')
-        expect(panel).toContain('Nav style?')
-        expect(panel).toMatch(/其他|Other/)
-        expect(panel).toMatch(/继续讨论|Discuss/)
+        expect(panel).toMatch(/前往会话处理|Respond in conversation/)
+        expect(panel).not.toContain('type="radio"')
       }
     }
   })
@@ -300,7 +296,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(renderDetail(task)).toMatch(/重试拆分|Retry planning/)
   })
 
-  it('renders error and retry/chat/edit actions for attention=failed', () => {
+  it('renders error and a link to the failed conversation for attention=failed', () => {
     const task = makeTask(14, {
       status: 'needs_me',
       attention: 'failed',
@@ -319,7 +315,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('task-needs-banner')
     expect(html).toContain('data-attention="failed"')
     expect(html).toContain('Executor exited unexpectedly')
-    expect(html).toMatch(/重试|Retry/)
+    expect(html).not.toMatch(/重试|Retry/)
     expect(html).toMatch(/查看对话|Open conversation/)
     expect(html).not.toMatch(/编辑任务|Edit task/)
   })
@@ -347,9 +343,9 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
       ]
     })
     const html = renderDetail(task)
-    expect(html).toContain('task-decision')
+    expect(html).toMatch(/前往会话处理|Respond in conversation/)
     const bannerStart = html.indexOf('class="task-needs-banner"')
-    const bannerEnd = html.indexOf('</section>', html.indexOf('class="task-decision"'))
+    const bannerEnd = html.indexOf('</section>', bannerStart)
     const bannerHtml = html.slice(bannerStart, bannerEnd)
     expect(bannerHtml.split(errText).length - 1).toBe(1)
   })
@@ -400,7 +396,7 @@ describe('TaskReview unified TaskDelivery rendering', () => {
     expect(html).toContain('aaaaaaaaaaaa')
     expect(html).toContain('Zero hardcoded colors')
     expect(html).toMatch(/>验收通过<|>Accept</)
-    expect(html).toMatch(/验收并合入 integration|Accept and merge into integration/)
+    expect(html).not.toMatch(/验收并合入|Accept and merge/)
     const preview = renderToStaticMarkup(
       <TaskReview task={task} active busy={false} approve={vi.fn()}
         initialDelivery={{...delivery, change: {...delivery.change!, reviewOnly: true}}} />

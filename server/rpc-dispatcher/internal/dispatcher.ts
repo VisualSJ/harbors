@@ -1,3 +1,4 @@
+import { createInteractionHandlers, workCard } from './handlers-interaction.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
@@ -58,13 +59,15 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         ? agentSupervisor.pendingApprovalCount(session.sessionId)
         : 0
     const latest=session.createdByBotId?deps.workers?.latest(session.sessionId):undefined
-    const linked = session.botId && session.management !== 'archived' && deps.workers
+    const linked = session.botId && session.management !== 'archived'
       ? deps.tasks?.list().find(t => t.linked?.includes(session.sessionId)) : undefined
     const execution = session.botId && session.management !== 'archived'
       ? deps.workers?.execution(session, id => agentSupervisor.pendingApprovalCount(id),
           linked && executionEvidence(linked))
       : undefined
-    return { ...session, execution, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
+    const interaction = session.management !== 'archived'
+      ? deps.interactions?.pending(session.sessionId) ?? workCard(linked, session.sessionId) : undefined
+    return { ...session, interaction, execution, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
   }
 
   const connections = new Map<string, ConnectionState>()
@@ -86,7 +89,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
     if (!control.canWrite(conn, sessionId) || !sessionService.acceptsRuntimeInput(sessionId)) return false
     const parent = sessionService.getSession(sessionId)?.createdBySessionId
-    return !parent || !deps.tasks?.readOnly(parent)
+    return !parent || (!deps.tasks?.readOnly(parent) && !deps.interactions?.pending(parent))
   }
 
   function releaseFlow(id: SessionId) {
@@ -117,7 +120,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createWorkspaceHandlers(ctx),
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
-    ...agents, ...createWorkerHandlers(ctx,agents),
+    ...agents, ...createWorkerHandlers(ctx,agents), ...createInteractionHandlers(ctx, agents),
     [RPC_METHOD.MEMORY]: async ({id,params}) => {
       if (!deps.manageMemory) return rpcErr(id, createHarborError('UNAVAILABLE', 'Memory unavailable'))
       try {
@@ -224,6 +227,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
           throw Error('请由用户在任务中心确认合入')
+        if (input.session && ['track','link'].includes(input.action) && deps.interactions?.pending(input.session))
+          throw Error('请先处理原会话中的请求')
         ctx.deps.tasks.validateActor(input, id => sessionService.getSession(id))
         return rpcOk(id, ctx.deps.tasks.command(input))
       } catch (error) {
@@ -261,6 +266,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         fact.type === 'session.exited' ||
         fact.type === 'session.archived'
       ) {
+        if (fact.type === 'session.removed') deps.interactions?.remove(fact.sessionId)
         const id = fact.type === 'session.archived' ? fact.session.sessionId : fact.sessionId
         control.clear(id)
         paused.delete(id)

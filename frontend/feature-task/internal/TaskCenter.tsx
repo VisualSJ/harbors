@@ -183,14 +183,10 @@ export function TaskCenter({
     )
     if (res.ok) {
       await refresh(host)
-      if (action !== 'answer' && action !== 'ask' && action !== 'update') view(action === 'delete' ? undefined : res.value?.id, host)
+      view(action === 'delete' ? undefined : res.value?.id, host)
     } else {
-      const newDecision = action === 'ask' || extra.selections?.some(value => typeof value === 'string')
-      setError(newDecision && res.error.message === '无效任务参数'
-        ? l('请更新任务所在设备的 Harbors 后台，再提交追问或自定义答案。', 'Update Harbors on the task host to discuss or submit custom answers.')
-        : res.error.message === 'Orchestration unavailable. No work queued.'
-          ? l('编排不可用，未加入执行队列。', res.error.message) : res.error.message)
-      if (action === 'answer' || action === 'ask') await refresh()
+      setError(res.error.message === 'Orchestration unavailable. No work queued.'
+        ? l('编排不可用，未加入执行队列。', res.error.message) : res.error.message)
     }
     setBusy(false)
   }
@@ -301,12 +297,7 @@ export function TaskCenter({
     if (canEdit && !recurring) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
       const last = task.runs.at(-1)
-      if (!orchestrationPaused && task.attention === 'failed' && !task.pending && !task.discussion &&
-          last?.kind === 'work' && last.session && !task.workerRuns?.some(r => r.status === 'uncertain')) {
-        menu.push({ id: 'fresh', label: l('在新会话继续', 'Continue in new chat'),
-          onSelect: () => void send('start', { fresh: true }) })
-      }
-      if (!orchestrationPaused && !last?.uncertain && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
+      if (!orchestrationPaused && !last?.uncertain && !task.linked?.length && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
         menu.push(
           children.length
             ? {
@@ -443,15 +434,6 @@ export function TaskCenter({
               setScheduling(true)
             }}
             onOpenSession={openSession}
-            onResolveWorker={async (worker, dispatch) => {
-              if (busy || readOnly || stale(selectedHost)) return
-              setBusy(true)
-              setError('')
-              const result = await taskApi.resolveWorker(worker, dispatch)
-              if (!result.ok) setError(result.error.message)
-              await refresh(selectedHost)
-              setBusy(false)
-            }}
             onCommand={(action, extra) => void send(action, extra)}
           />
         ) : (

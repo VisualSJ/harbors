@@ -862,6 +862,7 @@
   }
 }
 @container tasks (max-width: 520px) {
+  .recurring-rule > div { flex-basis: calc(100% - 44px); }
   .task-shortcuts .hb-segmented__option { gap: 3px; font-size: var(--font-size-meta); }
   .task-shortcuts .hb-badge { padding-inline: 4px; }
   .recurring-rule > .hb-btn:first-of-type { margin-left: auto; }
@@ -952,12 +953,6 @@
 .task-needs-banner[data-attention='decision'] {
   border-color: color-mix(in srgb, var(--material-orange) 42%, transparent);
   background: color-mix(in srgb, var(--material-orange) 8%, var(--bg-subtle));
-  padding: 0;
-}
-.task-needs-banner[data-attention='decision'] .task-decision {
-  margin-bottom: 0;
-  border: 0;
-  background: transparent;
 }
 .task-needs-banner[data-attention='review'] {
   border-color: var(--info-border);
@@ -1150,75 +1145,6 @@
   }
 }
 
-.task-decision {
-  scroll-margin-block: 14px;
-  margin-bottom: 10px;
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-subtle);
-  overflow-wrap: anywhere;
-}
-.task-decision .task-bar {
-  justify-content: space-between;
-}
-.task-decision .task-bar small {
-  flex: 1 1 150px;
-}
-.task-decision strong {
-  color: var(--material-orange);
-}
-.task-decision--processing strong {
-  color: var(--accent-fg);
-}
-.task-decision blockquote {
-  margin: 0;
-  padding-left: 12px;
-  border-left: 2px solid var(--border-default);
-  white-space: pre-wrap;
-  max-height: 12em;
-  overflow: auto;
-}
-.task-decision textarea {
-  width: 100%;
-  min-width: 0;
-}
-.task-decision fieldset textarea {
-  margin-block: 4px 8px;
-}
-.task-decision fieldset {
-  min-width: 0;
-  padding: 6px 0 0;
-  margin: 0;
-  border: 0;
-}
-.task-decision legend {
-  font-weight: 550;
-  padding: 0;
-}
-.hb-tasks .task-decision label {
-  display: flex;
-  align-items: center;
-  padding-block: 4px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-.hb-tasks .task-decision input[type='radio'] {
-  width: 14px;
-  min-height: 0;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  flex: none;
-  accent-color: var(--accent-fg);
-}
-.task-decision label small {
-  flex: none;
-  color: var(--accent-fg);
-}
-
 .recurring-overview {
   width: 100%;
   min-width: 0;
@@ -1264,16 +1190,6 @@
 .task-entry + .task-entry {
   margin-top: 0;
 }
-@container tasks (max-width: 520px) {
-  .recurring-rule > div { flex-basis: calc(100% - 44px); }
-  .task-decision .task-bar:last-child small {
-    flex-basis: 100%;
-  }
-  .task-decision .task-bar:last-child {
-    justify-content: flex-end;
-  }
-}
-
 .task-proposal {
   display: grid;
   gap: 6px;

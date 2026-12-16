@@ -49,7 +49,7 @@ export function BotSidebarSection({
   pinItem,
   onRemoveBot
 }: BotSidebarSectionProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
 
   return (
     <div className="hb-sidebar__section">
@@ -84,6 +84,7 @@ export function BotSidebarSection({
                 (n, s) => n + (s.execution?.pendingApprovalCount ?? s.pendingApprovalCount ?? (s.status === 'waiting_approval' ? 1 : 0)),
                 0
               )
+              const requests = botChats.filter(s => s.interaction).length
               const botSubtitle =
                 managedCount > 0
                   ? t('sidebar.botManagedCount', {
@@ -128,7 +129,9 @@ export function BotSidebarSection({
                   hostTitle={hostLabel?.(bot.botId)}
                   items={items}
                   subtitle={
-                    pending > 0 ? (
+                    requests ? (
+                      <Badge variant="warning">{locale === 'zh' ? '待处理' : 'Pending'} ({requests + pending})</Badge>
+                    ) : pending > 0 ? (
                       <Badge variant="warning">{t('history.pendingCount', { count: pending })}</Badge>
                     ) : (
                       botSubtitle

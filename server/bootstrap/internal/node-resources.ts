@@ -3,13 +3,13 @@ import type { RpcDispatcherDeps } from '../../rpc-dispatcher/index.js'
 
 export function nodeResources({
   admit, available = () => true,
-  tasks,
+  interactions, tasks,
   workspaceService,
   botService,
   sessionService,
   agentSupervisor,
   workers
-}: Required<Pick<RpcDispatcherDeps, 'tasks' | 'workspaceService' | 'botService' | 'sessionService' | 'agentSupervisor'>> & Pick<RpcDispatcherDeps, 'workers'> & {
+}: Required<Pick<RpcDispatcherDeps, 'tasks' | 'workspaceService' | 'botService' | 'sessionService' | 'agentSupervisor'>> & Pick<RpcDispatcherDeps, 'workers' | 'interactions'> & {
   admit?: RpcDispatcherDeps['admitBusiness']
   available?: (id: 'task' | 'bot') => boolean
 }) {
@@ -73,7 +73,7 @@ export function nodeResources({
       const sent = await agentSupervisor.sendTurn(
         session.sessionId,
         input.text,
-        { decision, readOnly: tasks.readOnly(session.sessionId),
+        { decision, readOnly: !!interactions?.pending(session.sessionId) || tasks.readOnly(session.sessionId),
           workerContext: workers?.context(session.sessionId, tasks.notificationState(session.sessionId).binding) }
       )
       if (!sent.ok) throw Error(sent.error.message)

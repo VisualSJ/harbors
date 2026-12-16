@@ -36,7 +36,7 @@ it('disables a builtin via authenticated Unix CLI and cold boots without orchest
     daemon = await start()
     const original = await cli('status', '--business')
     expect(original).toMatchObject({ revision: 'builtin', business: { enabled: true, execution: 1 } })
-    expect(jobs).toEqual(['reports'])
+    expect(jobs).toEqual(['scheduler', 'reports'])
     const disabled = await cli('disable', 'bot')
     expect(disabled).toMatchObject({ revision: 'builtin', business: { enabled: false, execution: null } })
     expect(await cli('disable', 'bot')).toEqual(disabled)

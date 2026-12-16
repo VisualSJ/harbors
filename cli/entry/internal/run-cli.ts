@@ -63,6 +63,7 @@ const HELP_TEXT = [
   '  worker   list | get | start --parent ID --workspace NAME --prompt TEXT | send --id ID --prompt TEXT',
   '           start/send: [--task ID | --no-task] [--request-id ID]',
   '  worker   stop | dispatches --id ID | read --dispatch ID | wait --dispatch ID [--timeout-ms N]',
+  '  session request --question TEXT [--choices JSON] [--replace ID] | --review TEXT',
   '  session  start | send | read | hibernate | stop              Manage sessions (alias: agent)',
   '  session  list [--include-archived] | get | capabilities',
   '  session  rename <id> --title <name> | archive <id> | restore <id>',

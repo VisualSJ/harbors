@@ -88,6 +88,8 @@ export const RPC_METHOD = {
   WORKER_WAIT: 'worker.wait',
   AGENT_CREATE: 'agent.create',
   AGENT_SEND_TURN: 'agent.sendTurn',
+  SESSION_REQUEST: 'session.request',
+  SESSION_RESPOND: 'session.respond',
   AGENT_APPROVE: 'agent.approve',
   AGENT_SET_CONFIG: 'agent.setConfig',
   AGENT_HIBERNATE: 'agent.hibernate',
