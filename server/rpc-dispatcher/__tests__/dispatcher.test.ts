@@ -654,11 +654,24 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   expect(tasks.list().find(t => t.id === tracked.id)?.phase).toBe('processing')
   expect((await ask()).error).toBeDefined()
   sessionService.updateAgentState('acp', {status:'waiting_approval'})
-  const allow = () => dispatcher.handler.onRpcRequest(client, {
-    id:'allow', method:RPC_METHOD.AGENT_APPROVE, params:{sessionId:'acp', requestId:'one',decision:'allow'}
+  sessionService.createAgentSessionRecord({
+    sessionId: 'child', agentMode: 'structured', workspaceId: 'ws', agentKind: 'acp', cwd: dir,
+    status: 'waiting_approval', createdBySessionId: 'acp', createdByBotId: 'bot'
   })
+  const decide = (sessionId: string, decision: 'allow' | 'deny', requestId: string) =>
+    dispatcher.handler.onRpcRequest(client, {
+      id: requestId, method: RPC_METHOD.AGENT_APPROVE, params: { sessionId, requestId, decision }
+    })
+
+  // Only the live request on the asking conversation has an approval exception.
+  expect((await decide('child', 'allow', 'nested')).error?.code).toBe('CONFLICT')
+  sendTurn.mockClear()
+  expect((await send({ sessionId: 'child', content: 'more work' })).error?.code).toBe('CONFLICT')
+  expect(sendTurn).not.toHaveBeenCalled()
   expect(approve).not.toHaveBeenCalled()
-  expect((await allow()).error).toBeUndefined()
-  expect(approve).toHaveBeenCalledWith('acp','one','allow',undefined)
+  expect((await decide('child', 'deny', 'nested')).error).toBeUndefined()
+  expect(approve).toHaveBeenCalledWith('child', 'nested', 'deny', undefined)
+  expect((await decide('acp', 'allow', 'one')).error).toBeUndefined()
+  expect(approve).toHaveBeenCalledWith('acp', 'one', 'allow', undefined)
   expect(tasks.list().find(t => t.id === tracked.id)?.discussion).toBe('A?')
 })

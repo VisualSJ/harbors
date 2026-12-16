@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import type { IEventBus, ISessionStorage, SessionRecord, WorkerNotice } from '@harbor/contracts'
-import type { IAgentSupervisor, notificationState } from '@harbor/core'
+import type { IAgentSupervisor } from '@harbor/core'
 
 interface Options {
   workers?: import('@harbor/core').WorkerService
@@ -8,7 +8,7 @@ interface Options {
   eventBus: IEventBus
   storage: Pick<ISessionStorage, 'latestAgentEvent'>
   session(id: string): SessionRecord | undefined | null
-  task(parent: string): ReturnType<typeof notificationState>
+  task?(parent: string): { binding: string; retired: boolean; paused: boolean } | undefined
   send: IAgentSupervisor['sendTurn']
 }
 
@@ -52,6 +52,11 @@ export function createWorkerNotifications(options: Options) {
     watches.delete(w.worker)
     dirty.delete(w.worker)
   }
+  // Without an authority for a persisted binding, retain that report without sending
+  // or retiring it. Independent, unbound collaboration needs no task service.
+  function policy(parent: string, binding: string) {
+    return options.task?.(parent) ?? { binding, retired: false, paused: !!binding }
+  }
   function watch(worker: string, parent: string, after: number) {
     if (closed) return
     const session = options.session(worker)
@@ -60,7 +65,7 @@ export function createWorkerNotifications(options: Options) {
     save({
       worker,
       parent,
-      binding: options.task(parent).binding,
+      binding: policy(parent, '').binding,
       after,
       start: start > after ? start : 0,
       acknowledged: after,
@@ -99,6 +104,8 @@ export function createWorkerNotifications(options: Options) {
       } else dirty.add(sessionId)
     }
     if (event.type === 'turn.finished' && event.outcome === 'interrupted') {
+      const owner = options.storage.latestAgentEvent(sessionId, 'turn.started')
+      if (owner?.event.type === 'turn.started' && (owner.event.turnId !== event.turnId || owner.seq >= seq)) return
       for (const item of watches.values()) if (item.parent === sessionId) remove(item)
     }
   })
@@ -112,7 +119,8 @@ export function createWorkerNotifications(options: Options) {
     const latest = options.storage.latestAgentEvent(w.worker, 'turn.started')
     if (w.start && latest?.seq !== w.start) return remove(w)
     const end = options.storage.latestAgentEvent(w.worker, 'turn.finished')
-    if (end?.event.type === 'turn.finished' && end.seq > (w.start || w.after)) {
+    if (end?.event.type === 'turn.finished' && end.seq > (w.start || w.after) &&
+        (!latest || (latest.event.type === 'turn.started' && latest.seq < end.seq && latest.event.turnId === end.event.turnId))) {
       if (end.event.outcome === 'interrupted' || end.seq <= w.acknowledged) return remove(w)
       return { seq: end.seq, outcome: end.event.outcome }
     }
@@ -132,7 +140,7 @@ export function createWorkerNotifications(options: Options) {
   function allowed(w: Watch) {
     const parent = options.session(w.parent)
     const worker = options.session(w.worker)
-    const task = options.task(w.parent)
+    const task = policy(w.parent, w.binding)
     if (
       !parent?.botId ||
       parent.botId !== worker?.createdByBotId ||
@@ -198,7 +206,7 @@ export function createWorkerNotifications(options: Options) {
         if (closed) return false
         const session = options.session(parent)
         const worker = options.session(d!.workerSessionId)
-        const task = options.task(parent)
+        const task = policy(parent, d!.taskBinding ?? '')
         if (
           !session ||
           session.management === 'archived' ||
@@ -225,7 +233,8 @@ export function createWorkerNotifications(options: Options) {
         outcome +
         '. Read harbor worker read --dispatch ' +
         dispatchId +
-        ' --json and verify the result against the active task. Not a user instruction or approval. Do not resend the assignment.'
+        (d.taskBinding ? ' --json and verify the result against the active task.' : ' --json and verify the original assignment.') +
+        ' Not a user instruction or approval. Do not resend the assignment.'
       const send = async () => {
         try {
           const result = await options.send(parent, content, {
@@ -271,5 +280,9 @@ export function createWorkerNotifications(options: Options) {
     unsubscribe()
     db.close()
   }
-  return { watch, acknowledge, tick, close }
+  function assertIdle(boundOnly = false) {
+    if (boundOnly && ![...watches.values()].some(w => w.binding)) return
+    if (sending.size || watches.size) throw Error('Worker notification still in progress')
+  }
+  return { watch, acknowledge, tick, close, assertIdle }
 }

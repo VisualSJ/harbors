@@ -154,13 +154,16 @@ export function TaskFormModal({
           </div>
           <div className="task-fields">
             <label>
-              {l('负责人', 'Owner')}
+              {l('执行方式', 'Execution mode')}
               <Select
                 disabled={!!draft.id && !!draft.linked?.length}
                 value={draft.bot || '-'}
-                options={[{ value: '-', label: l('未分配', 'Unassigned') }, ...botOptions]}
+                options={[{ value: '-', label: l('人工处理', 'Manual') }, ...botOptions]}
                 onValueChange={(v) => onChange({ ...draft, bot: v === '-' ? '' : v })}
               />
+              <small>{draft.bot
+                ? l('选择 Bot 不会自动启动任务。', 'Selecting a bot does not start work.')
+                : l('无需 Bot 或会话。创建后可领取并提交验收。', 'No bot or chat required. Take the task and submit it for review.')}</small>
             </label>
             <label>
               {l('项目', 'Project')}

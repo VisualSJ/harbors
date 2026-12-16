@@ -266,6 +266,7 @@ worker_notifications 表按 Worker 保存当前派发的游标、来源、关联
 
 仅允许已认证的本机 Unix CLI。WebSocket 不开放此方法。本地工作台经 CLI 代理查询状态、读取当前资源和按 revision 重启或回滚。安装仅通过 CLI。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
 
+- `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。仅本机 CLI 可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-control-proposal.md)。
 - `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。
 - `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 2，其他插件为 1） 及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
 - `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。

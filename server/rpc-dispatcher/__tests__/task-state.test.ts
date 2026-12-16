@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { SessionRecord, TaskRecord } from '@harbor/contracts'
-import { taskState } from '../internal/task-state.js'
+import { taskState } from '@harbor/core'
 
 it('routes to the exact pending request, then returns to discussion or follow-up', () => {
   const t = {

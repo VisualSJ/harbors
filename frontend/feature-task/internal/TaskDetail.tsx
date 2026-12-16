@@ -42,6 +42,7 @@ export interface TaskDetailProps {
   note: string
   onNoteChange: (value: string) => void
   onViewTask: (id: number) => void
+  orchestrationPaused?: boolean
   readOnly?: boolean
   onEditTask: (draft: TaskDraft) => void
   onOpenSchedule: () => void
@@ -63,6 +64,7 @@ export function TaskDetail({
   note,
   onNoteChange,
   onViewTask,
+  orchestrationPaused,
   readOnly,
   onEditTask,
   onOpenSchedule,
@@ -75,7 +77,7 @@ export function TaskDetail({
 
   const resources = useResources({host:task.host ?? resourceHost(task.bot),taskId:task.id})
   const person = (t: TaskRecord) =>
-    bots.find((b) => b.botId === t.bot)?.name || t.bot || (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
+    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('人工处理', 'Manual')
 
   const children = rows.filter((t) => t.parent === task.id)
   const currentStep = task.steps?.findIndex(s => s.title === task.stage) ?? -1
@@ -83,6 +85,7 @@ export function TaskDetail({
   const chatSession = lastRun?.session ?? task.linked?.at(-1)
   const chatBot = lastRun?.bot ?? task.bot
   const canEdit = canEditTask(task)
+  const manual = !task.bot && canEdit && task.status !== 'cancelled'
   const canSchedule =
     !recurringRuleId(task) && canEdit &&
     !(task.status === 'in_progress' && task.phase === 'tracking') &&
@@ -239,7 +242,8 @@ export function TaskDetail({
     <Button
       size="sm"
       variant={primary ? 'primary' : 'secondary'}
-      disabled={busy || (needsNote && !note.trim())}
+      disabled={busy || (needsNote && !note.trim()) ||
+        (orchestrationPaused && ['start', 'workflow', 'resume', 'ask', 'answer'].includes(key))}
       onClick={() => onCommand(key, needsNote ? { note } : {})}
     >
       {label}
@@ -251,8 +255,11 @@ export function TaskDetail({
     <article key={task.id} className="task-detail" inert={readOnly}>
       <div className="task-heading">
         <h2>{task.title}</h2>
-        {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('自己处理', 'Take task'))}
-        {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('标记完成', 'Mark done'), true)}
+        {task.bot && orchestrationPaused && <span role="status">
+          {l('此主机已停用编排，仍可手动管理任务。', 'Orchestration is disabled on this host. Manual task management is available.')}
+        </span>}
+        {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('领取任务', 'Take task'), true)}
+        {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('直接完成', 'Mark done'))}
         {task.status === 'in_progress' && !isDecision && !request && chatSession && (
           <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
             {l('查看会话', 'Open conversation')}
@@ -281,6 +288,9 @@ export function TaskDetail({
           <dt>{l('优先级', 'Priority')}</dt>
           <dd>P{task.priority}</dd>
           <dt>{l('负责人', 'Owner')}</dt>
+          <dd>{task.history.some(h => h.action === 'take' && h.author === 'user')
+            ? l('已人工领取', 'Claimed manually') : l('未分配', 'Unassigned')}</dd>
+          <dt>{l('执行方式', 'Execution mode')}</dt>
           <dd>
             {task.bot && <BotIcon size={14} />}
             {person(task)}
@@ -739,14 +749,18 @@ export function TaskDetail({
 
         {!task.archived && (
           <div className="task-comment">
+            {manual && <small className="task-manual-hint">
+              {l('需要验收时，请写明交付内容和核对方法。直接完成会跳过验收。',
+                'For review, describe the result and how to verify it. Mark done skips review.')}
+            </small>}
             <textarea
               rows={1}
               aria-label={l('备注', 'Note')}
-              placeholder={l('添加评论…', 'Add a comment…')}
+              placeholder={manual ? l('交付说明或评论…', 'Delivery summary or comment…') : l('添加评论…', 'Add a comment…')}
               value={note}
               onChange={(e) => onNoteChange(e.target.value)}
             />
-            {canEdit && actionButton('submit', l('提交验收', 'Submit for review'), false, true)}
+            {canEdit && actionButton('submit', l('提交验收', 'Submit for review'), manual, true)}
             <Button
               size="sm"
               variant={note.trim() ? 'primary' : 'ghost'}

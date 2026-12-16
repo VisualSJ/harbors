@@ -1,1 +1,1 @@
-export * from './internal/service.js'
+export { createWorkerService, type WorkerService } from './internal/service.js'

@@ -1,0 +1,77 @@
+// @vitest-environment happy-dom
+import { act, Suspense, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { it, expect, vi, onTestFinished } from 'vitest'
+import { taskPlugin } from '../index.js'
+import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { createTaskService } from '../../../core/dist/index.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+it('manual workflow through the task center', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'manual-ui-'))
+  const db = createTaskService(join(dir,'tasks.db'), { start: vi.fn(), send: vi.fn(), project: vi.fn(), inspect: vi.fn(), release: vi.fn() })
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    db.close()
+    rmSync(dir,{recursive:true,force:true})
+  })
+  const actions: string[] = []
+  vi.spyOn(client,'callHost').mockImplementation(async (host, method, p:any) => {
+    expect(host).toBe('')
+    if (method === 'task.list') return {ok:true,value:structuredClone(db.list())}
+    if (method === 'task.material') return {ok:true,value:db.material(p.id,p.file,p.version)}
+    expect(method).toBe('task.change')
+    actions.push(p.action)
+    return {ok:true,value:structuredClone(db.command(p))}
+  })
+  const { Entry,View } = taskPlugin.page
+  function App() {
+    const [active, open] = useState(false)
+    return <><Entry active={active} onSelect={()=>open(true)}/>{active && <Suspense><View active projects={[]} sessions={[]} bots={[]} openSession={vi.fn()}/></Suspense>}</>
+  }
+  await act(async()=>root.render(<App/>))
+  const click = async (label: RegExp) => {
+    const buttons = [...document.querySelectorAll('button')]
+    const btn = buttons.filter(b=>label.test(b.getAttribute('aria-label') || b.textContent.trim())).at(-1)
+    if(!btn || btn.disabled) throw Error(String(label)+' '+document.body.textContent.slice(-550))
+    await act(async()=>btn.click())
+  }
+  async function type(label:RegExp,text:string) {
+    const el=[...document.querySelectorAll('input,textarea')].find(x=>label.test(x.getAttribute('placeholder')||''))
+    if (!el) throw Error(String(label)+' '+document.body.textContent.slice(-400))
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,text)
+      el.dispatchEvent(new Event('input',{bubbles:true}))
+    })
+  }
+  await act(async()=>document.querySelector<HTMLButtonElement>('.task-entry')!.click())
+  await act(async()=>{await import('../internal/TaskCenter.js')})
+  await click(/新建任务|New task/)
+  await type(/要完成什么|What needs/,'Synthetic')
+  await click(/创建任务|Create task/)
+  expect(document.body.textContent).toMatch(/未分配|Unassigned/)
+  await click(/领取任务|Take task/)
+  expect(document.body.textContent).toMatch(/已人工领取|Claimed manually/)
+  for (const text of ['v1','v2']) {
+    await type(/交付说明|Delivery summary/,text)
+    await click(/提交验收|Submit for review/)
+    await act(async()=>{await import('../internal/TaskReview.js')})
+    expect(db.list()[0]?.attention).toBe('review')
+    if(text==='v1') {
+      await click(/打回修改|Request changes/)
+      await type(/填写需要|Describe what/,'please revise')
+      await click(/确认打回|Send feedback/)
+    }
+  }
+  await click(/验收通过|^Accept$/)
+  expect(db.list()[0]?.attention).toBe('review')
+  await click(/验收通过|^Accept$/)
+  expect(db.list()[0]?.status).toBe('done')
+  expect(actions).toEqual(['create','take','submit','reject','submit','accept'])
+})

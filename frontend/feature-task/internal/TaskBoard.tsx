@@ -86,7 +86,7 @@ export function TaskBoard({
   const person = (t: BoardTask) =>
     bots.find((b) => b.botId === t.bot)?.name ||
     t.bot ||
-    (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))
+    l('人工处理', 'Manual')
 
   const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
     ? [

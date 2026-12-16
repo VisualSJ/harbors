@@ -121,3 +121,14 @@ it('drops notifications on task changes, review or explicit interruption of the 
   await f.tick()
   expect(f.send).not.toHaveBeenCalled()
 })
+
+it('ignores a late completion from an earlier turn in a legacy watch', async () => {
+  const f = setup()
+  f.start()
+  f.emit('w', { type: 'turn.finished', turnId: 'earlier', outcome: 'completed' })
+  await f.tick()
+  expect(f.send).not.toHaveBeenCalled()
+  f.finish()
+  await f.tick()
+  expect(f.send).toHaveBeenCalledTimes(1)
+})

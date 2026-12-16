@@ -18,6 +18,8 @@ export const PluginManifest = z.object({
   (!m.backend || m.id !== 'chat'))
 export type PluginBundle = z.infer<typeof PluginManifest>
 export interface PluginStatus {
+  /** Local status opt-in only. Never a grant to bundle code. */
+  business?: { version: 1; generation: string; enabled: boolean; execution: 1 | null }
   id: PluginId
   frontend?: { version: string; hash: string; integrity: string; generation: string }
   backend?: { version: string; hash: string }

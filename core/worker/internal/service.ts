@@ -1,7 +1,7 @@
 import { createOutbox } from './outbox.js'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import type { AgentEvent, IEventBus, SessionRecord, SessionExecution, WorkerDispatch, TaskRecord } from '@harbor/contracts'
+import type { AgentEvent, IEventBus, SessionRecord, SessionExecution, WorkerDispatch } from '@harbor/contracts'
 
 const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, parent_session_id parentSessionId,
  bot_id botId, task_id taskId, task_binding taskBinding, previous_dispatch_id previousDispatchId,
@@ -9,7 +9,7 @@ const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, pare
  end_seq endSeq, error_message errorMessage, created_at_ms createdAtMs, started_at_ms startedAtMs,
  finished_at_ms finishedAtMs`
 
-interface Assignment {
+export interface Assignment {
   workerSessionId: string
   parentSessionId: string
   botId: string
@@ -21,7 +21,26 @@ interface Assignment {
   binding: string
 }
 
-export function createWorkerService(path: string, bus: IEventBus, deferRecovery = false) {
+interface ExecutionEvidence {
+  id: number
+  linked?: readonly string[]
+  resolved(dispatch: string, worker: string, finished: number): boolean
+}
+
+interface WorkerSummary {
+  worker: string
+  title: string
+  count: number
+  latest: string
+  status: WorkerDispatch['status']
+  failures: string[]
+  failureInfo: { id: string; reason?: string; notStarted: boolean }[]
+  blocked: boolean
+}
+
+export type WorkerService = ReturnType<typeof createWorkerService>
+export function createWorkerService(path: string, bus: IEventBus, deferRecovery = false,
+  latestTurn?: (id: string) => { seq: number; id: string } | undefined) {
   const db = new DatabaseSync(path)
   db.exec(`CREATE TABLE IF NOT EXISTS worker_dispatches (
     dispatch_id TEXT NOT NULL PRIMARY KEY, worker_session_id TEXT NOT NULL, parent_session_id TEXT NOT NULL,
@@ -116,8 +135,14 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     const d = get(id)
     if (d) changed(d.parentSessionId)
   }
+  const turns = new Map<string, { seq: number; id: string }>()
   function record(worker: string, seq: number, at: number, event: AgentEvent) {
-    if (event.type === 'turn.finished' && event.outcome === 'interrupted') {
+    const current = event.type === 'turn.finished' && event.outcome === 'interrupted'
+      ? latestTurn?.(worker) ?? turns.get(worker) : turns.get(worker)
+    if (!latestTurn && event.type === 'turn.started' && (!current || seq > current.seq))
+      turns.set(worker, { seq, id: event.turnId })
+    if (event.type === 'turn.finished' && event.outcome === 'interrupted' &&
+        (!current || (current.id === event.turnId && current.seq < seq))) {
       outbox.retire(worker)
       changed(worker)
     }
@@ -133,7 +158,8 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     )
       return
     const d = open(worker)
-    if (!d || seq <= d.beforeSeq) return
+    if (!d || seq <= d.beforeSeq || (d.startSeq && seq < d.startSeq)) return
+    if (event.type === 'approval.requested' && event.turnId && d.turnId && event.turnId !== d.turnId) return
     db.exec('BEGIN IMMEDIATE')
     try {
       applyEvent(d, seq, at, event)
@@ -198,7 +224,7 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
           db.prepare("UPDATE worker_dispatches SET status='running',error_message=NULL WHERE dispatch_id=?").run(d.dispatchId)
         continue
       }
-      if (state === 'stopped' && current.startSeq && current.source === 'bot' && current.taskId) {
+      if (state === 'stopped' && current.startSeq && current.source === 'bot' && (current.taskId || !current.taskBinding)) {
         // Return partial work to the owner for verification, never repeat a Worker assignment.
         const seq = Number(db.prepare('SELECT max(seq) seq FROM agent_events WHERE session_id=?').get(d.workerSessionId)?.seq)
         db.exec('BEGIN IMMEDIATE')
@@ -215,9 +241,13 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
       const session = db.prepare('SELECT 1 FROM sessions WHERE session_id=?').get(d.workerSessionId)
       fail(d.dispatchId, 'Daemon restarted. Verify the result before continuing.', !!session)
     }
+    deferRecovery = false
   }
   if (!deferRecovery) recover()
   const off = bus.subscribe((e) => {
+    // A standby may observe events before it owns the dispatch journal.
+    // Replay persisted Agent facts during recover instead of mutating live claims.
+    if (deferRecovery) return
     if (e.kind === 'agent') {
       const { sessionId, seq, timestampMs, event } = e.payload
       record(sessionId, seq, timestampMs, event)
@@ -226,8 +256,10 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
       const d = open(e.payload.sessionId)
       if (d) resolve(d.dispatchId, true)
     }
-    if (e.kind === 'session' && e.payload.type === 'session.removed')
+    if (e.kind === 'session' && e.payload.type === 'session.removed') {
+      turns.delete(e.payload.sessionId)
       db.prepare('DELETE FROM worker_dispatches WHERE worker_session_id=?').run(e.payload.sessionId)
+    }
   })
   function acknowledge(worker: string, parent: string, seq: number) {
     const d = rows('worker_session_id=? AND parent_session_id=? AND start_seq<=?', worker, parent, seq)[0]
@@ -290,24 +322,24 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     WHERE d.parent_session_id=? AND
       (d.finished_at_ms IS NULL OR n.status IS NOT NULL OR (d.status='failed' AND d.task_id=?))
     ORDER BY d.rowid`)
-  function execution(session: SessionRecord, approvals: (id: string) => number, task?: TaskRecord): SessionExecution {
+  function execution(session: SessionRecord, approvals: (id: string) => number, task?: ExecutionEvidence): SessionExecution {
     const id = session.sessionId
     const work = outstanding.all(id, task?.id ?? null)
     const waits = work.filter(w => w.status === 'waiting_approval')
     const own = Math.max(approvals(id), Number(session.status === 'waiting_approval'))
     const count = own + waits.reduce((sum,w) => sum + Math.max(1, approvals(String(w.worker))), 0)
-    const needsVerification = work.some(w => w.status === 'uncertain' || w.notice === 'unknown')
+    const unknown = work.find(w => w.status === 'uncertain' || w.notice === 'unknown' ||
+      (deferRecovery && w.notice === 'sending'))
+    const needsVerification = !!unknown
     const pendingWork = work.some(w => w.finished === null || w.notice)
-    const failure = work.find(w => w.status === 'failed' && !task?.history.some(h =>
-      h.action === 'execution' && h.dispatch === w.id && h.worker === w.worker &&
-      h.time >= Number(w.finished) && h.note.trim()))
+    const failure = work.find(w => w.status === 'failed' &&
+      !task?.resolved(String(w.id), String(w.worker), Number(w.finished)))
     const state = (status: SessionExecution['status'], target = id, reason?: SessionExecution['reason']) =>
       ({ status, sessionId: target, pendingApprovalCount: count, reason, pendingWork, needsVerification, failedWork: !!failure })
     if (count) return own ? state('waiting_approval') : state('waiting_approval', String(waits[0]!.worker), 'worker')
     if (session.status === 'waiting_input') return state('waiting_input')
     const input = work.find(w => w.status === 'waiting_input')
     if (input) return state('waiting_input', String(input.worker), 'worker')
-    const unknown = work.find(w => w.status === 'uncertain' || w.notice === 'unknown')
     if (unknown) return state('error', String(unknown.worker), 'uncertain')
     if (session.status === 'running') return state('running')
     const active = work.find(w => w.finished === null)
@@ -317,22 +349,14 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     if (failure) return state('error', String(failure.worker), 'failure')
     return state(session.status)
   }
-  function taskRuns(task: TaskRecord): NonNullable<TaskRecord['workerRuns']> {
-    const runs = new Map<string, NonNullable<TaskRecord['workerRuns']>[number]>()
+  function taskRuns(task: ExecutionEvidence) {
+    const runs = new Map<string, WorkerSummary>()
 
     // A later unrelated success cannot resolve a failed assignment.
     for (const d of rows('task_id=?', task.id).reverse()) {
       const worker = d.workerSessionId
       const previous = runs.get(worker)
-      const failed =
-        d.status === 'failed' &&
-        !task.history.some(
-          (h) =>
-            h.dispatch === d.dispatchId && h.worker === worker &&
-            h.action === 'execution' &&
-            h.time >= (d.finishedAtMs ?? Infinity) &&
-            h.note.trim()
-        )
+      const failed = d.status === 'failed' && !task.resolved(d.dispatchId, worker, d.finishedAtMs ?? Infinity)
       const failures = previous?.failures ?? []
       const failureInfo = previous?.failureInfo ?? []
       if (failed) {
@@ -354,10 +378,19 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
   }
   return {
     recover,
+    assertIdle(boundOnly = false) {
+      const active = db.prepare(`SELECT 1 FROM worker_dispatches d
+        WHERE (?=0 OR d.task_id IS NOT NULL OR d.task_binding IS NOT NULL)
+          AND (d.finished_at_ms IS NULL OR EXISTS (
+            SELECT 1 FROM worker_dispatch_notifications n WHERE n.dispatch_id=d.dispatch_id
+              AND n.status IN ('pending','sending','unknown'))) LIMIT 1`)
+      if (active.get(Number(boundOnly)))
+        throw Error('Worker dispatch or report needs reconciliation')
+    },
     onChange(listener: (parent: string) => void) { refresh = listener },
     execution,
     // Keep unfinished work visible even when its original conversation was detached.
-    executionForTask(task: TaskRecord, lookup: (id: string) => SessionRecord | undefined, approvals: (id: string) => number) {
+    executionForTask(task: ExecutionEvidence, lookup: (id: string) => SessionRecord | undefined, approvals: (id: string) => number) {
       const parents = new Set(task.linked)
       for (const row of db.prepare(`SELECT DISTINCT parent_session_id id FROM worker_dispatches
         WHERE task_id=? AND (finished_at_ms IS NULL OR status='failed')`).all(task.id))
@@ -396,4 +429,3 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     }
   }
 }
-export type WorkerService = ReturnType<typeof createWorkerService>

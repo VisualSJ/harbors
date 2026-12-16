@@ -139,8 +139,8 @@ function Review({
         <div className="task-reject-box">
           <small>
             {l(
-              '若已关联负责人会话，打回后将自动请求修改。',
-              'A linked owner will be asked to revise automatically.'
+              '若已关联 Bot 会话，打回后将自动请求修改。',
+              'A linked bot will be asked to revise automatically.'
             )}
           </small>
           <textarea

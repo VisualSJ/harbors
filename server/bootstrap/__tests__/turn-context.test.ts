@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
-import { taskSnapshot } from '../internal/turn-context.js'
+import { taskSnapshot } from '@harbor/core'
 
 it('refreshes version and feedback, drops stale bindings and bounds history', () => {
   const task = { id: 5, version: 1, title: 'Bits', acceptance: 'inspect', runs: [],

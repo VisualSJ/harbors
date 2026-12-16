@@ -128,6 +128,19 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     )
   }
 
+  it('separates manual ownership from execution and preserves direct completion', () => {
+    const initial = renderDetail(makeTask(3, { bot: '' }), [])
+    expect(initial).toMatch(/领取任务|Take task/)
+    expect(initial).toMatch(/直接完成|Mark done/)
+    expect(initial).toMatch(/交付说明或评论|Delivery summary or comment/)
+    const claimed = renderDetail(makeTask(3, { bot: '', status: 'in_progress', phase: 'tracking',
+      history: [{ action: 'take', author: 'user', note: '', time: 1 }] }), [])
+    expect(claimed).toMatch(/已人工领取|Claimed manually/)
+    expect(claimed).toMatch(/提交验收|Submit for review/)
+    expect(claimed).not.toMatch(/领取任务|Take task/)
+    expect(renderDetail(makeTask(4))).toMatch(/未分配|Unassigned/)
+  })
+
   it('separates current progress from past runs and resolves activity on the task host', () => {
     const bot = '@' + 'a'.repeat(64) + '/bot_rd'
     const url = 'https://meego.larkoffice.com/ictoc/issue/detail/123?from=board'

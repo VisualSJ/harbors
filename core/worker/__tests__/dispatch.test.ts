@@ -125,3 +125,24 @@ it('counts active slots per conversation, Bot and daemon, including uncertain wo
     workers.close()
   }
 })
+
+it('ignores late interruption and approval facts from E1 while E2 owns the conversation', () => {
+  const bus = createEventBus()
+  const workers = createWorkerService(':memory:', bus)
+  const emit = (sessionId: string, seq: number, event: AgentEvent) =>
+    bus.publish({ kind: 'agent', payload: { sessionId, workspaceId: 'test', seq, timestampMs: seq, event } })
+  try {
+    emit('p', 1, { type: 'turn.started', turnId: 'E1' })
+    emit('p', 2, { type: 'turn.started', turnId: 'E2' })
+    const { dispatchId } = workers.start({ workerSessionId: 'w', parentSessionId: 'p', botId: 'b',
+      title: 'new', requestId: 'new', source: 'bot', beforeSeq: 3, binding: '' })
+    emit('w', 4, { type: 'turn.started', turnId: 'new' })
+    emit('p', 3, { type: 'turn.finished', turnId: 'E1', outcome: 'interrupted' })
+    emit('w', 5, { type: 'approval.requested', turnId: 'old', requestId: 'previous',
+      title: 'prior', action: 'test', detail: {} })
+    expect(workers.get(dispatchId)?.status).toBe('running')
+    emit('w', 6, { type: 'turn.finished', turnId: 'new', outcome: 'completed' })
+    emit('w', 6, { type: 'turn.finished', turnId: 'new', outcome: 'completed' })
+    expect(workers.outbox.due()).toMatchObject([{ dispatchId, seq: 6 }])
+  } finally { workers.close() }
+})

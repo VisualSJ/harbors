@@ -8,6 +8,7 @@ import {
   probeDaemonSocket,
   readDaemonPid,
   resolveDaemonPaths,
+  checkBusinessCompatibility,
   resolveServerEntry,
   resolveHarborHome,
   spawnDaemon
@@ -371,6 +372,8 @@ export async function runDaemonCommand(
     case 'restart': {
       const parsed = parseDaemonStartOptions(input.flags)
       if (!parsed.ok) return { exitCode: 2, error: parsed.error }
+      const compatible = await checkBusinessCompatibility(input.harborHome ?? resolveHarborHome(), resolveServerEntry())
+      if (!compatible.ok) return { exitCode: 1, error: compatible.error }
       const stopped = await handleStop({ ...input, flags: { ...input.flags, preserve: true } })
       if (stopped.exitCode !== 0) return stopped
       if ((stopped.data as { stopped: boolean }).stopped) {

@@ -29,6 +29,7 @@ export interface RpcDispatcherDeps {
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
     Promise<import('@harbor/contracts').RequestResults['memory.manage']>
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
+  readonly admitBusiness?: (method: string, params: Record<string, unknown>) => (() => void) | undefined
   readonly plugins?: (params: Record<string, unknown>) => Promise<unknown>
   readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly modelOptions?: (kind?: string) => Promise<AgentModelOptions[]>

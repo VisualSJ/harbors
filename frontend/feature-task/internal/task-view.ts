@@ -140,7 +140,8 @@ export function taskView(
   query: string,
   project: string,
   bot: string,
-  filter: string
+  filter: string,
+  manualOnly = false
 ) {
   const progress = new Map<number, { done: number; total: number }>()
   const progressByHost = new Map<string, typeof progress>([['',progress]])
@@ -158,7 +159,7 @@ export function taskView(
     }
     return (
       (!project || project === t.project) &&
-      (!bot || bot === t.bot) &&
+      (manualOnly ? !t.bot : !bot || bot === t.bot) &&
       ['#' + t.id, t.title, t.description, ...t.tags].join(' ').toLowerCase().includes(term)
     )
   })

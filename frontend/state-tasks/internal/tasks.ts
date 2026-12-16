@@ -58,7 +58,7 @@ export const tasks = {
           project: fields.project && onHostId(host, fields.project)
         }
     } catch {
-      return err(createHarborError('INVALID_ARGUMENT', '项目和负责人必须在同一台主机'))
+      return err(createHarborError('INVALID_ARGUMENT', '项目和执行 Bot 必须在同一台主机'))
     }
     return client.callHost<TaskRecord>(host, RPC_METHOD.TASK_CHANGE, { ...command, fields })
   },
@@ -104,7 +104,7 @@ export function useTaskList(
   selectedHost = '',
   hosts: readonly Feed[] = []
 ) {
-  const [results, setResults] = useState<Record<string, { rows: HostedTask[]; error?: string; synced?: number }>>({})
+  const [results, setResults] = useState<Record<string, { rows: HostedTask[]; paused?: boolean; error?: string; synced?: number }>>({})
   const seq = useRef(new Map<string, number>())
   const full = hosts.filter(h => !h.offline).map(h => h.id)
   const allowed = ['', ...hosts.map(h => h.id)]
@@ -118,7 +118,14 @@ export function useTaskList(
     try {
       if (!res.ok) throw Error(res.error.message)
       const rows = res.value.map((t) => hostedTask(host, t))
-      setResults((old) => ({ ...old, [host]: { rows, synced: Date.now() } }))
+      // Query only the selected task's host. Never infer a peer's capability
+      // from the local plugin setting or from an empty Bot catalog.
+      const bound = host === selectedHost && rows.some(row => row.id === selected && row.bot)
+      const catalog = bound ? await client.callHost(host, RPC_METHOD.BOT_LIST, {}) : undefined
+      if (seq.current.get(host) !== n) return
+      const paused = catalog?.ok === false && catalog.error.code === 'UNAVAILABLE' &&
+        catalog.error.message === 'Orchestration unavailable. No work queued.'
+      setResults((old) => ({ ...old, [host]: { rows, paused, synced: Date.now() } }))
     } catch (e) {
       setResults((old) => ({
         ...old,
@@ -131,11 +138,15 @@ export function useTaskList(
     setResults((old) => Object.fromEntries(Object.entries(old).filter(([id]) => allowed.includes(id))))
     if (!active) return
     const pending = new Set<string>()
+    const dirty = new Set<string>()
     const update = (targets: string[]) =>
       targets.forEach((id) => {
-        if (pending.has(id)) return
+        if (pending.has(id)) { dirty.add(id); return }
         pending.add(id)
-        void refresh(id).finally(() => pending.delete(id))
+        void refresh(id).finally(() => {
+          pending.delete(id)
+          if (dirty.delete(id)) update([id])
+        })
       })
     update(ids)
     const timer = setInterval(() => update(['']), 4000)
@@ -146,6 +157,7 @@ export function useTaskList(
       if (!topic || topic === 'tasks' || (topic === 'catalog' && selected !== undefined)) update(host ? [host] : full)
     })
     return () => {
+      dirty.clear()
       unsubscribe()
       clearInterval(fallback)
       clearInterval(timer)
@@ -165,7 +177,8 @@ export function useTaskList(
     .filter(Boolean)
     .join(' · ')
   const stale = (id: string) => !!results[id]?.error || !!hosts.find(h => h.id === id)?.offline
-  return { rows, stale, loaded: !!results[''] || !!rows.length, loadError, refresh }
+  const disabled = (id: string) => results[id]?.error === 'Task management is disabled'
+  return { rows, stale, disabled, orchestrationPaused: results[selectedHost]?.paused, loaded: !!results[''] || !!rows.length, loadError, refresh }
 }
 
 export function useTaskContext(session: string, busy: boolean, action: 'read' | 'proposal' = 'read') {

@@ -175,6 +175,29 @@ export function resolveServerEntry(env: NodeJS.ProcessEnv = process.env): string
   return resolve(dirname(fileURLToPath(import.meta.url)), '../../../../server/dist/index.js')
 }
 
+// An offline deployment compatibility check, not an authorization or signature check.
+// Read the exact build entry without importing it or starting the target daemon.
+export async function checkBusinessCompatibility(home: string, entry?: string): Promise<Result<void>> {
+  let text: string
+  try { text = await readFile(join(home, 'config', 'business-v1.json'), 'utf8') }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return ok(undefined)
+    return err(createHarborError('UNAVAILABLE', 'Cannot read business selection'))
+  }
+  try {
+    const state = JSON.parse(text)
+    if (state?.version !== 1 || typeof state.generation !== 'string' || !state.generation ||
+        typeof state.bot !== 'boolean' || typeof state.task !== 'boolean' || Object.keys(state).length !== 4)
+      throw Error('Invalid selection')
+    if (state.bot && state.task) return ok(undefined)
+    if (entry && (await readFile(entry, 'utf8')).startsWith('/*! harbors-business-selection-v1 */'))
+      return ok(undefined)
+  } catch {
+    return err(createHarborError('UNAVAILABLE', 'Cannot verify business selection or target host'))
+  }
+  return err(createHarborError('CONFLICT', 'Unsafe downgrade: legacy host ignores business selection'))
+}
+
 async function ensureSecureRuntimeDirs(paths: DaemonPaths): Promise<Result<void>> {
   if (existsSync(paths.runDir)) {
     const trust = await verifySocketDirTrust(paths.runDir)
@@ -248,6 +271,9 @@ export async function spawnDaemon(
       )
     )
   }
+
+  const compatible = await checkBusinessCompatibility(paths.harborHome, serverEntry)
+  if (!compatible.ok) return compatible
 
   let logFd: number | undefined
   try {

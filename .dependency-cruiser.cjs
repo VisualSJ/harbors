@@ -155,6 +155,27 @@ module.exports = {
       from: { path: '^core/', pathNot: '^core/(task/|index\\.ts$)' },
       to: { path: '^core/task/' }
     },
+    // Business owners must also stay independent through public barrels.
+    // core-task-isolated and frontend-task-composition-only guard the reverse edges.
+    {
+      name: 'task-no-orchestration-implementation',
+      severity: 'error',
+      from: { path: '^core/task/' },
+      to: { path: '^core/(bot/|worker/|index\\.ts$)' }
+    },
+    {
+      name: 'orchestration-no-core-barrel',
+      severity: 'error',
+      from: { path: '^core/(bot|worker)/' },
+      to: { path: '^core/index\\.ts$' }
+    },
+    {
+      name: 'task-ui-no-orchestration-implementation',
+      severity: 'error',
+      from: { path: '^frontend/(feature-task|state-tasks)/' },
+      to: { path: '^frontend/(feature-bot|state-bots)/' }
+    },
+
     // 11. server/ 内部单向 DAG
     {
       name: 'server-level0-isolated',

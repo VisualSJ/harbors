@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { PluginManifest, pluginIds, pluginProtocol } from '../contracts/dist/index.js'
 
 const { positionals: [action, target, version, side = 'both'], values } = parseArgs({
-  allowPositionals: true, options: { key: { type: 'string' }, home: { type: 'string' }, out: { type: 'string' } }
+  allowPositionals: true, options: { business: { type: 'boolean' }, key: { type: 'string' }, home: { type: 'string' }, out: { type: 'string' } }
 })
 const front = {
   diff: 'frontend/feature-diff/index.ts', task: 'frontend/feature-task/release.ts',
@@ -78,13 +78,31 @@ async function main() {
     await writeFile(join(directory, 'publisher.pem'), key.export({ format: 'pem', type: 'spki' }), { flag: 'wx' })
     return
   }
-  if (!['install', 'status', 'rollback', 'restart', 'uninstall'].includes(action)) {
-    throw Error('Expected keygen, trust, build, install, status, restart, rollback or uninstall')
+  if (action === 'check-downgrade') {
+    const { checkBusinessCompatibility } = await import('../cli/dist/daemon-launcher/index.js')
+    const result = await checkBusinessCompatibility(harborHome)
+    if (!result.ok) throw Error(result.error.message)
+    return
   }
-  const params = action === 'install' ? { action, archive: await readFile(target, 'utf8') } : { action, id: target, side: action === 'restart' ? version : undefined }
-  const result = await connectRpcClient({ harborHome })
+  const toggle = action === 'enable' || action === 'disable'
+  if (toggle && !['bot', 'task'].includes(target)) throw Error('Expected task or bot')
+  if (!toggle && !['install', 'status', 'rollback', 'restart', 'uninstall'].includes(action)) {
+    throw Error('Expected keygen, trust, build, install, status, restart, rollback, uninstall, enable, disable or check-downgrade')
+  }
+  let params = action === 'install' ? { action, archive: await readFile(target, 'utf8') } : { action, id: target, side: action === 'restart' ? version : undefined }
+  const result = await connectRpcClient({ harborHome, autoStart: !(toggle || (action === 'status' && values.business)) })
   if (!result.ok) throw Error(result.error.message)
   try {
+    if (toggle || (action === 'status' && values.business)) {
+      const status = await result.value.call('daemon.plugins', { action: 'status', businessVersion: 1 })
+      if (!status.ok) throw Error(status.error.message)
+      if (!toggle) return console.log(JSON.stringify(status.value, null, 2))
+      const row = status.value.find(item => item.id === target)
+      if (row?.business?.version !== 1 || typeof row.business.generation !== 'string' ||
+          !row.business.generation || !row.revision) throw Error('Host does not support business control v1')
+      params = { action: 'setEnabled', businessVersion: 1, id: target, enabled: action === 'enable',
+        generation: row.business.generation, revision: row.revision }
+    }
     const reply = await result.value.call('daemon.plugins', params)
     if (!reply.ok) throw Error(reply.error.message)
     console.log(JSON.stringify(reply.value, null, 2))

@@ -1,3 +1,4 @@
+import { createExecutionPort } from './execution-port.js'
 import { createResources } from './resources.js'
 import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
@@ -5,10 +6,10 @@ import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { material, historicalDelivery, mergeChange, reviewChange, reportPreview } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
-import { createWorkerNotifications } from './worker-notifications.js'
+import { createBusinessControl, validateBusinessSelection } from './business-control.js'
+import { createBusinessPlugins } from './business-plugins.js'
 import { createLanService } from './lan.js'
 import { createProjectMemory } from './project-memory.js'
-import { taskSnapshot } from './turn-context.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -25,6 +26,7 @@ import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from
 import {
   projectMemory as notes,
   createWorkerService,
+  executionEvidence,
   builtInSessionTypes,
   createAgentSupervisor,
   type TaskExecutor,
@@ -214,6 +216,8 @@ export async function startHarborDaemon(
   const harborHome = resolveHarborHome(options.harborHome)
   const paths = resolveRuntimePaths(harborHome)
 
+  // Reject damaged or future selections before any service opens its live stores.
+  validateBusinessSelection(paths.configDir)
   const dirsToPrepare = [
     paths.harborHome,
     paths.runDir,
@@ -273,7 +277,10 @@ export async function startHarborDaemon(
   for (const pluginErr of pluginLoadResult.errors) {
     process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
   }
-  const workers = createWorkerService(paths.dbPath, eventBus, true)
+  const workers = createWorkerService(paths.dbPath, eventBus, true, id => {
+    const start = storage.latestAgentEvent(id, 'turn.started')
+    if (start?.event.type === 'turn.started') return { seq: start.seq, id: start.event.turnId }
+  })
   const sessionService = createSessionService({
     workerBlocker:workers.archiveBlocker,
     types: builtInSessionTypes,
@@ -287,22 +294,16 @@ export async function startHarborDaemon(
   })
   const memory = createProjectMemory(paths.harborHome, (id, initialWorkspace) => {
     const session = sessionService.getSession(id)
-    const task = tasks.context({ session: id, action: 'read' }).task
+    const task = business?.available('task') ? tasks.context({ session: id, action: 'read' }).task : undefined
     const workspace = initialWorkspace ?? session?.workspaceId
     const project = session?.createdByBotId ? workspace : task?.project || workspace
     const path = project && project !== '__harbor_bots__' ? workspaceService.get(project)?.path : undefined
     return { path, task }
   })
-  const linkedSessions = new Set<string>()
+  let business: ReturnType<typeof createBusinessPlugins> | undefined
   const agentSupervisor = createAgentSupervisor({
     prepareMemory: memory.prepare,
-    turnContext(id) {
-      const task = tasks.context({ session: id, action: 'read' }).task
-      const previous = linkedSessions.has(id)
-      if (task && !task.archived) linkedSessions.add(id)
-      else linkedSessions.delete(id)
-      return taskSnapshot(task, previous)
-    },
+    turnContext: id => business?.context(id) ?? '',
     attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
     diagnostics,
@@ -400,7 +401,7 @@ export async function startHarborDaemon(
     }
     return cursor === tail.seq && !tools.size && !approvals.size
   }
-  workers.recover(d => {
+  const recoverWorkers = () => workers.recover(d => {
     const id = d.workerSessionId
     const start = storage.latestAgentEvent(id, 'turn.started')
     if (start?.event.type !== 'turn.started' || start.seq !== d.startSeq || start.event.turnId !== d.turnId) return
@@ -446,16 +447,29 @@ export async function startHarborDaemon(
     return storage.defaults.list().find(row => row.scope === 'workspace' && row.id === id)?.values.targetBranch
   }
   const executor: TaskExecutor = {
-    turnFinished(id, seq) {
-      const start = storage.latestAgentEvent(id, 'turn.started')
-      const end = storage.latestAgentEvent(id, 'turn.finished')
-      return start?.seq === seq && start.event.type === 'turn.started' &&
-        !!end && end.seq > seq && end.event.type === 'turn.finished' && end.event.turnId === start.event.turnId
-    },
+    ...createExecutionPort({
+      storage, supervisor: agentSupervisor, session: id => sessionService.getSession(id),
+      acquire() {
+        if (!business) throw Error('Orchestration unavailable')
+        return business.acquireExecution()
+      },
+      async start(bot, title) {
+        const result = await botService.createSession(bot, title)
+        if (!result.ok) throw Error(result.error.message)
+        return result.value.sessionId
+      },
+      async send(session, message, beforeSend) {
+        const workerContext = workers.context(session, tasks.notificationState(session).binding)
+        const result = await agentSupervisor.sendTurn(session, message, { workerContext, beforeSend })
+        if (!result.ok) throw Object.assign(Error(result.error.message), {
+          uncertain: ['TIMEOUT', 'OUTCOME_UNKNOWN'].includes(result.error.code)
+        })
+      }
+    }),
     canRecover(id, seq, bot) {
       return sessionService.getSession(id)?.botId === bot && interruptedByRestart(id, seq)
     },
-    execution: task => workers.executionForTask(task, id => sessionService.getSession(id),
+    execution: task => workers.executionForTask(executionEvidence(task), id => sessionService.getSession(id),
       id => agentSupervisor.pendingApprovalCount(id)),
     failedLaunch(task,parent,worker){
       const d=workers.latest(worker)
@@ -490,63 +504,10 @@ export async function startHarborDaemon(
       if (branch && branch !== target) throw Error('交付目标已变更，请重新核对')
       mergeChange(projectRoot(id), commit, base, target)
     },
-    async start(bot, title) {
-      const result = await botService.createSession(bot, title)
-      if (!result.ok) throw Error(result.error.message)
-      return result.value.sessionId
-    },
-    checkResume(id, bot) {
-      const session = sessionService.getSession(id)
-      if (!session || session.management === 'archived' || session.botId !== bot)
-        throw Error('提问会话不可用，请先恢复原会话')
-      if (!['idle', 'dormant'].includes(session.status))
-        throw Error('原会话忙碌或正在等待授权，请先查看对话')
-    },
-    latestTurn(id, through) {
-      const start = storage.latestAgentEvent(id, 'turn.started', through)
-      if (start?.event.type !== 'turn.started' || !start.event.userPrompt) return
-      const end = storage.latestAgentEvent(id, 'turn.finished')
-      return { seq: start.seq, time: start.timestampMs, scope: start.event.decisionScope,
-        prompt: start.event.userPrompt, message: start.event.decisionMessage, finished: (end?.seq ?? 0) > start.seq }
-    },
-    turnSequence: id => storage.latestAgentEvent(id, 'turn.started')?.seq ?? 0,
-    async send(session, message, beforeSend) {
-      const workerContext=workers.context(session,tasks.notificationState(session).binding)
-      const result = await agentSupervisor.sendTurn(session, message, {workerContext, beforeSend})
-      if (!result.ok) throw Object.assign(Error(result.error.message), {
-        uncertain: ['TIMEOUT', 'OUTCOME_UNKNOWN'].includes(result.error.code)
-      })
-    },
     project(id) {
       const workspace = workspaceService.get(id)
       if (!workspace) throw Error('项目已移除')
       return JSON.stringify({ id, name: workspace.name, path: workspace.path, targetBranch: targetBranch(id) })
-    },
-    inspect(id) {
-      const session = sessionService.getSession(id)
-      if (!session) return { status: 'failed', text: '会话已移除' }
-      if (session.status === 'waiting_input' || session.status === 'waiting_approval')
-        return { status: 'waiting' }
-      const last = storage.latestAgentEvent(id, 'turn.finished')
-      const start = storage.latestAgentEvent(id, 'turn.started')
-      if (last?.event.type === 'turn.finished' && (!start || last.seq > start.seq)) {
-        if (last.event.outcome !== 'completed')
-          return { status: 'failed', text: last.event.errorMessage || last.event.outcome }
-        const tool = storage.latestAgentEvent(id, 'tool.finished', last.seq)
-        if (tool && start && tool.seq > start.seq && tool.event.type === 'tool.finished' &&
-            tool.event.turnId === last.event.turnId && !tool.event.ok &&
-            /sandbox_apply: Operation not permitted/i.test(tool.event.outputSummary)) {
-          return { status: 'failed', text: '执行环境拒绝了最后一条命令。请查看对话核对进度，检查环境后重试，或从更多菜单在新会话继续。' }
-        }
-        const summary = agentSupervisor.readLatestSummary(id)
-        return summary.ok ? { status: 'finished', text: summary.value.assistantReply }
-          : { status: 'failed', text: summary.error.message }
-      }
-      return { status: ['error', 'exited', 'dormant'].includes(session.status) ? 'failed' : 'running' }
-    },
-    isSessionLive: (id) => agentSupervisor.hasLiveSession(id),
-    async release(id) {
-      if (sessionService.getSession(id)?.status === 'idle') await agentSupervisor.hibernate(id)
     }
   }
   const slots = createPluginSlots(paths.configDir, paths.dbPath, executor, {
@@ -564,14 +525,22 @@ export async function startHarborDaemon(
     const parent = sessionService.getSession(id)?.createdBySessionId
     return tasks.hasReviewPreview(id, parent)
   }
-  const notifications = createWorkerNotifications({
-    workers, path: paths.dbPath, eventBus, storage,
-    session: id => sessionService.getSession(id),
-    task: id => tasks.notificationReady(id),
-    send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
-  })
+  const control = createBusinessControl(paths.configDir, releases.request, enabled => createBusinessPlugins({
+    tasks, workers, eventBus, recoverWorkers,
+    hasLiveExecution: () => sessionService.listSessions().some(s =>
+      (s.botId || s.createdByBotId) && s.management !== 'archived' &&
+      (s.status === 'running' || s.status === 'waiting_input' || s.status === 'waiting_approval' ||
+       !!agentSupervisor.pendingApprovalCount(s.sessionId))),
+    queue: {
+      path: paths.dbPath, storage,
+      session: id => sessionService.getSession(id),
+      send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
+    }
+  }, enabled), notifyNodes)
+  business = control.runtime
+  const { notifications, tick, available, admit } = business
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
-    nodeResources({tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
+    nodeResources({admit, available, tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
     (host, topic) => eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } }),
     (nodeId,send,viaPhone) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments,viaPhone))
   let update: ReturnType<typeof setTimeout> | undefined
@@ -588,7 +557,7 @@ export async function startHarborDaemon(
     session: id => sessionService.getSession(id),
     history: id => storage.listAgentEvents(id),
     project: id => workspaceService.get(id)?.path,
-    task: id => tasks.list().find(t=>t.id === id),
+    task: id => available('task') ? tasks.list().find(t=>t.id === id) : undefined,
     delivery: tasks.saved,
     document: (id,ref,version) => Buffer.from(tasks.asset(id,ref,version).data,'base64').toString('utf8')
   })
@@ -596,15 +565,6 @@ export async function startHarborDaemon(
     if (event.kind === 'agent') resources.observe(event.payload)
     if (event.kind === 'session' && event.payload.type === 'session.removed') resources.remove(event.payload.sessionId)
     if (event.kind === 'agent') memory.observe(event.payload)
-    if (event.kind === 'agent' && event.payload.event.type === 'turn.finished' &&
-        event.payload.event.outcome !== 'completed') {
-      tasks.stopContinuation(event.payload.sessionId, event.payload.event.outcome)
-    }
-    if (event.kind === 'agent' && event.payload.event.type === 'turn.started' && event.payload.event.workerNotice) {
-      const notice = event.payload.event.workerNotice
-      if (!notice.dispatchId || workers.get(notice.dispatchId)?.taskId)
-        tasks.workerTurn(event.payload.sessionId, event.payload.seq)
-    }
     if (!nodes.connected()) return
     if (event.kind === 'settings') nodes.publish('settings')
     if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session' || (event.kind === 'agent' &&
@@ -618,12 +578,11 @@ export async function startHarborDaemon(
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
   attachmentTimer.unref()
   const taskTimer = setInterval(() => {
-    if (nodes.connected()) {
+    if (available('task') && nodes.connected()) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
       if (versions !== taskVersions) { taskVersions = versions; nodes.publish('tasks') }
     }
-    try { tasks.tick() } catch (error) { console.error('Task scheduler failed', error) }
-    try { notifications.tick() } catch (error) { console.error('Worker notification failed', error) }
+    tick()
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
@@ -650,7 +609,8 @@ export async function startHarborDaemon(
       return notes.inspect(lib, action === 'delete' ? 'MEMORY.md' : name)
     },
     attachments: storage.attachments,
-    plugins: releases.request,
+    plugins: control.request,
+    admitBusiness: admit,
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,
@@ -710,7 +670,7 @@ export async function startHarborDaemon(
       clearTimeout(update)
       nodes.close()
       releases.close()
-      notifications.close()
+      business?.close()
       const activeWs = wsServer
       const activeUnix = unixServer
       wsServer = null
@@ -793,6 +753,9 @@ export async function startHarborDaemon(
       throw new Error(`Failed to start Unix transport: ${unixRes.error.message}`)
     }
     unixServer = unixRes.value
+    // Only the successful publisher can claim the previous owner's outbox.
+    control.verifySelection()
+    business.claim()
 
     metadata = {
       ...metadata,

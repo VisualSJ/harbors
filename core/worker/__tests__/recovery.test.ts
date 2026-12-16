@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it, onTestFinished } from 'vitest'
-import type { AgentEvent, SessionRecord, TaskRecord } from '@harbor/contracts'
+import type { AgentEvent, SessionRecord } from '@harbor/contracts'
 import { createEventBus } from '../../event-bus/index.js'
 import { createWorkerService } from '../index.js'
 
@@ -55,28 +55,6 @@ it('reconciles a committed result once, retains uncertain sends and never invent
   expect(workers.archiveBlocker('p')).toBeUndefined()
 })
 
-it('blocks unhandled failures, accepts a later resolution and excludes unrelated work', () => {
-  const bus = createEventBus()
-  const workers = createWorkerService(':memory:', bus)
-  onTestFinished(() => workers.close())
-  const d = workers.start(args)
-  workers.fail(d.dispatchId, 'failed')
-  const task = { id: 9, history: [] } as unknown as TaskRecord
-  expect(workers.taskRuns(task)[0]?.blocked).toBe(true)
-  task.history.push({
-    time: Date.now(),
-    action: 'execution',
-    worker: 'w',
-    dispatch: d.dispatchId,
-    note: 'verified mitigation',
-    author: 'b'
-  })
-  expect(workers.taskRuns(task)[0]?.blocked).toBe(false)
-  workers.start({ ...args, requestId: 'two', unlinked: true })
-  expect(workers.byTask(9)).toHaveLength(1)
-  expect(workers.latest('w')?.taskId).toBeNull()
-})
-
 it('suppresses late reports after owner interruption without suppressing later assignments', () => {
   const bus = createEventBus()
   const workers = createWorkerService(':memory:', bus)
@@ -92,19 +70,6 @@ it('suppresses late reports after owner interruption without suppressing later a
   emit('w',4,{type:'turn.started',turnId:'next'})
   emit('w',5,{type:'turn.finished',turnId:'next',outcome:'completed'})
   expect(workers.outbox.due()).toMatchObject([{dispatchId:fresh.dispatchId}])
-})
-
-it('requires an explicit resolution for the failed dispatch even after unrelated success', () => {
-  const bus = createEventBus()
-  const workers = createWorkerService(':memory:',bus)
-  onTestFinished(()=>workers.close())
-  const failure = workers.start(args)
-  workers.fail(failure.dispatchId,'migration failed')
-  workers.start({...args,requestId:'docs'})
-  bus.publish({kind:'agent',payload:{sessionId:'w',workspaceId:'ws',seq:1,timestampMs:1,event:{type:'turn.started',turnId:'docs'}}})
-  bus.publish({kind:'agent',payload:{sessionId:'w',workspaceId:'ws',seq:2,timestampMs:2,event:{type:'turn.finished',turnId:'docs',outcome:'completed'}}})
-  const task = {id:9,history:[]} as unknown as TaskRecord
-  expect(workers.taskRuns(task)[0]).toMatchObject({status:'completed',blocked:true,failures:[failure.dispatchId]})
 })
 
 it('keeps attached Workers running and reports interrupted task work to its owner only once', () => {
@@ -174,20 +139,65 @@ it('stays active across parallel Workers, hibernation, delivery and a parent tur
   expect(state().status).toBe('idle')
 })
 
-it('keeps uncertain and unresolved dispatches visible until checked', () => {
-  const workers = createWorkerService(':memory:', createEventBus())
-  onTestFinished(() => workers.close())
-  const task = { id: 9, history: [] } as unknown as TaskRecord
-  const state = () => workers.execution({ sessionId: 'p', status: 'idle' } as SessionRecord, () => 0, task)
-  const first = workers.start(args)
-  workers.fail(first.dispatchId, 'timeout', true)
-  expect(state().reason).toBe('uncertain')
-  workers.resolve(first.dispatchId)
-  expect(state().status).toBe('idle')
-  const second = workers.start({ ...args, requestId: 'two' })
-  workers.fail(second.dispatchId, 'failed')
-  expect(state().reason).toBe('failure')
-  task.history.push({ time: Date.now(), action: 'execution', worker: 'w',
-    dispatch: second.dispatchId, note: 'checked', author: 'b' })
-  expect(state().status).toBe('idle')
+it.each(['missing', 'wrong-parent', 'wrong-dispatch', 'wrong-seq', 'exact'])(
+  'keeps a live claim intact until takeover and checks the durable receipt (%s)', (kind) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hb-claim-'))
+    const path = join(dir, 'state.db')
+    const db = new DatabaseSync(path)
+    db.exec('CREATE TABLE agent_events(session_id TEXT,seq INTEGER,timestamp_ms INTEGER,event_json TEXT)')
+    const owner = createWorkerService(path, createEventBus())
+    const { dispatchId } = owner.start(args)
+    owner.fail(dispatchId, 'fixture')
+    owner.outbox.notify(owner.get(dispatchId)!, 7, 'failed')
+    expect(owner.outbox.transition(dispatchId, 7, 'pending', 'sending')).toBe(true)
+    const status = () => db.prepare('SELECT status FROM worker_dispatch_notifications').get()?.status
+    const standby = createWorkerService(path, createEventBus(), true)
+    onTestFinished(() => {
+      standby.close()
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    })
+    expect(status()).toBe('sending')
+    expect(() => owner.assertIdle()).toThrow()
+    if (kind !== 'missing') {
+      db.prepare('INSERT INTO agent_events VALUES(?,?,?,?)').run(
+        kind === 'wrong-parent' ? 'other' : 'p', 88, 10, JSON.stringify({
+          type: 'turn.started', workerNotice: {
+            dispatchId: kind === 'wrong-dispatch' ? 'other' : dispatchId,
+            seq: kind === 'wrong-seq' ? 8 : 7
+          }
+        }))
+    }
+    owner.close()
+    standby.recover()
+    standby.recover()
+    expect(status()).toBe(kind === 'exact' ? 'sent' : 'unknown')
+    expect(standby.outbox.due()).toEqual([])
+    expect(standby.byParent('p')).toHaveLength(1)
+  }
+)
+
+it('preserves the request key and current owner turn through restart and ignores earlier interruption', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-request-'))
+  const path = join(dir, 'state.db')
+  const db = new DatabaseSync(path)
+  db.exec('CREATE TABLE agent_events(session_id TEXT,seq INTEGER,timestamp_ms INTEGER,event_json TEXT)')
+  const bus = createEventBus()
+  let workers = createWorkerService(path, bus)
+  onTestFinished(() => {
+    workers.close()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const dispatch = workers.start(args)
+  workers.fail(dispatch.dispatchId, 'test', false, 8)
+  workers.outbox.notify(dispatch, 8, 'failed')
+  workers.close()
+  workers = createWorkerService(path, bus, false, () => ({ seq: 9, id: 'E2' }))
+  expect(workers.prior('p', args.requestId)?.dispatchId).toBe(dispatch.dispatchId)
+  expect(() => workers.start({ ...args, workerSessionId: 'second' })).toThrow()
+  expect(workers.byParent('p')).toHaveLength(1)
+  bus.publish({ kind: 'agent', payload: { sessionId: 'p', workspaceId: 'ws', seq: 10, timestampMs: 20,
+    event: { type: 'turn.finished', turnId: 'E1', outcome: 'interrupted' } } })
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: dispatch.dispatchId, seq: 8 }])
 })

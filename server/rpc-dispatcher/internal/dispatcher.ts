@@ -1,4 +1,3 @@
-import { taskState } from './task-state.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
@@ -10,7 +9,7 @@ import {
   type SessionId,
   type SessionRecord
 } from '@harbor/contracts'
-import { RuntimeDiagnostics } from '@harbor/core'
+import { executionEvidence, taskState, RuntimeDiagnostics } from '@harbor/core'
 import type {
   RpcReceiver,
   TransportConnection,
@@ -59,9 +58,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         ? agentSupervisor.pendingApprovalCount(session.sessionId)
         : 0
     const latest=session.createdByBotId?deps.workers?.latest(session.sessionId):undefined
+    const linked = session.botId && session.management !== 'archived' && deps.workers
+      ? deps.tasks?.list().find(t => t.linked?.includes(session.sessionId)) : undefined
     const execution = session.botId && session.management !== 'archived'
       ? deps.workers?.execution(session, id => agentSupervisor.pendingApprovalCount(id),
-          deps.tasks?.list().find(t => t.linked?.includes(session.sessionId)))
+          linked && executionEvidence(linked))
       : undefined
     return { ...session, execution, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
   }
@@ -178,7 +179,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
-      const workerRuns = deps.workers?.taskRuns(t)
+      const workerRuns = deps.workers?.taskRuns(executionEvidence(t))
       t = { ...t, ...taskState(t, key => {
         const session = sessionService.getSession(key)
         return session && withApprovals(session)
@@ -376,7 +377,13 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcErr(id, createHarborError('NOT_FOUND', `Unknown RPC method: ${method}`))
       }
 
-      return routeHandler({ id, method, params, conn, state, remote })
+      let release: (() => void) | undefined
+      try { release = deps.admitBusiness?.(method, params) }
+      catch (error) {
+        return rpcErr(id, createHarborError('UNAVAILABLE', error instanceof Error ? error.message : 'Plugin unavailable'))
+      }
+      try { return await routeHandler({ id, method, params, conn, state, remote }) }
+      finally { release?.() }
     },
 
     onPtyWrite(conn: DispatcherConnection, sessionId: SessionId, data: Uint8Array): void {

@@ -89,7 +89,7 @@ async function refresh() {
       if (deferred()) break
       try { await load(item) } catch { error = 'Update failed: ' + item.id }
     }
-  } catch { error = 'Plugin service unavailable' }
+  } catch { snapshot = []; error = 'Plugin service unavailable' }
   finally {
     polling = false
     for (const listener of listeners) listener()
@@ -130,9 +130,16 @@ export function ReleaseSettings() {
   return <section className="hb-pref-form">
     <p>{zh ? '关闭设置后应用界面更新。回滚会同时恢复上次发布前的前后端版本。' :
       'View updates apply after closing Settings. Rollback restores both sides of the previous release.'}</p>
-    {error && <design.Banner variant="warning">{error}</design.Banner>}
+    {error && <design.Banner variant="warning">{error === 'Plugin service unavailable'
+      ? (zh ? '插件服务离线，状态未知' : 'Plugin service offline · unknown') : error}</design.Banner>}
     {snapshot.map(item => <div key={item.id} className="hb-pref-actions">
       <strong>{item.id}</strong>
+      {(item.id === 'task' || item.id === 'bot') && <span>
+        {!item.business ? (zh ? '旧宿主，状态未知' : 'Legacy host · unknown')
+          : item.business.version !== 1 || typeof item.business.enabled !== 'boolean'
+            ? (zh ? '状态未知' : 'Unknown')
+            : item.business.enabled ? (zh ? '已启用' : 'Enabled') : (zh ? '已停用' : 'Disabled')}
+      </span>}
       <span>{zh ? '前端' : 'UI'} {item.frontend?.version ?? builtin}</span>
       <span>{zh ? '后端' : 'Server'} {item.backend?.version ?? builtin}</span>
       <design.Button disabled={busy || (!item.frontend && !item.backend)} onClick={() => void change(item, 'restart')}>

@@ -9,8 +9,7 @@ export function createOutbox(db: DatabaseSync, changed: (id: string) => void) {
     attempts INTEGER NOT NULL DEFAULT 0,retry_at_ms INTEGER,created_at_ms INTEGER NOT NULL,
     consumed_at_ms INTEGER, PRIMARY KEY(dispatch_id,event_seq));
     CREATE TABLE IF NOT EXISTS worker_silenced(dispatch_id TEXT NOT NULL PRIMARY KEY REFERENCES worker_dispatches(dispatch_id) ON DELETE CASCADE);
-    CREATE INDEX IF NOT EXISTS worker_due ON worker_dispatch_notifications(status,retry_at_ms);
-    UPDATE worker_dispatch_notifications SET status='unknown' WHERE status='sending';`)
+    CREATE INDEX IF NOT EXISTS worker_due ON worker_dispatch_notifications(status,retry_at_ms);`)
   function notify(d: WorkerDispatch, seq: number, outcome: WorkerNotice['outcome']) {
     if (d.source !== 'bot' || db.prepare('SELECT 1 FROM worker_silenced WHERE dispatch_id=?').get(d.dispatchId)) return
     if (outcome !== 'waiting_input')
@@ -22,7 +21,14 @@ export function createOutbox(db: DatabaseSync, changed: (id: string) => void) {
     ).run(d.dispatchId, seq, outcome, Date.now())
   }
   // A durable parent turn is the receipt, even when shutdown interrupted the RPC response.
+  let claimed = false
   function recover() {
+    // Only initial ownership may classify sends interrupted by the previous process.
+    // A standby connection or a later receipt scan must not touch a live claim.
+    if (!claimed) {
+      db.exec("UPDATE worker_dispatch_notifications SET status='unknown' WHERE status='sending'")
+      claimed = true
+    }
     const unknown = db.prepare(`SELECT n.dispatch_id id,n.event_seq seq,d.parent_session_id parent
       FROM worker_dispatch_notifications n JOIN worker_dispatches d USING(dispatch_id)
       WHERE n.status='unknown'`).all()

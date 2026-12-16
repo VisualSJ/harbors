@@ -124,3 +124,11 @@ it('counts live waits once and separates review from work in progress', () => {
   expect(ids('attention:approval')).toEqual([5])
   expect(ids('attention:review')).toEqual([4])
 })
+
+it('filters manual work independently of bot IDs and counts all children', () => {
+  const rows = [task(1, { bot: '' }), task(2, { bot: 'manual', parent: 1, status: 'done' })]
+  const view = taskView(rows, '', 'P', '', '', true)
+  expect(view.visible.map(t => t.id)).toEqual([1])
+  expect(view.progress.get(1)).toEqual({ done: 1, total: 1 })
+  expect(taskView(rows, '', 'P', 'manual', '').visible.map(t => t.id)).toEqual([2])
+})

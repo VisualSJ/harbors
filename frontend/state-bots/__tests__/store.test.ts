@@ -173,3 +173,14 @@ it('parses memory hashes and overriddenInstructionFiles, sends only dirty fields
   applyBotEvent({ type: 'bot.removed', botId: bot.botId })
   expect(useBotsStore.getState().memoryConflictByBot[bot.botId]).toBeUndefined()
 })
+
+it('keeps manual work available only on explicit orchestration shutdown', async () => {
+  useBotsStore.setState({ bots: [bot], activeBotId: bot.botId })
+  vi.spyOn(sharedProtocolClient, 'call')
+    .mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'Disconnected')))
+    .mockResolvedValueOnce(err(createHarborError('UNAVAILABLE', 'Orchestration unavailable. No work queued.')))
+  const { loadBots } = useBotsStore.getState()
+  expect(await loadBots()).toBe(false)
+  expect(await loadBots()).toBe(true)
+  expect(useBotsStore.getState()).toMatchObject({ bots: [], error: null })
+})

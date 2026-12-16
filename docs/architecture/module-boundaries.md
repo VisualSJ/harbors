@@ -205,9 +205,20 @@ frontend/
 | `isolated-layers-only-contracts` | PTY、适配器、Core、CLI、前端之间的违规引用 |
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
+| `task-no-orchestration-implementation`、`orchestration-no-core-barrel`、`core-task-isolated` | 禁止任务与 Bot、Worker 互引及从 Core 聚合入口绕行 |
+| `task-ui-no-orchestration-implementation`、`frontend-task-composition-only` | 任务和 Bot 的视图、状态不得相互导入。存量语义耦合见[实施记录](../roadmap/business-plugins-implementation.md) |
 
 ## 业务插件运行时
+
+- 服务端的 [业务运行时](../../server/bootstrap/internal/business-runtime.ts) 按主机隔离固定能力与作业，组合根提供唯一时钟。选择签名版本不隐含启用授权。本机启停 v1 已批准，远端发现与公开执行协议仍需评审，详见[实施记录](../roadmap/business-plugins-implementation.md)。
 
 - `frontend/main.tsx` 组合内置视图、共享状态和 `frontend/plugin-runtime`。后者在前端层内只依赖设计系统和 plugin-api。业务视图通过 plugin-api 使用宿主提供的状态保留能力。
 - `server/bootstrap` 是唯一接入 `server/plugin-runtime` 的服务端组合根。运行时负责验签、版本和发布指针，通过注入的预检函数准备实例，不引用 core 或 RPC 实现。调度、会话和连接由宿主持有。
 - 上述边界由 `pnpm check:arch` 检查。签名包入口、兼容要求与验证流程见[插件发布指南](../guides/plugin-releases.md)。
+
+### 业务插件的执行事实和启动顺序
+
+- Task 拥有历史格式、用户决策、交付和实时状态投影。由 Task 生成只含关联 ID、已关联会话副本及处置证据查询的快照。Worker 不接收任务历史或验收信息，派发完成只产生事实。旧签名包继续使用原 TaskExecutor，Git 和审批没有进入内部执行端口。
+- Bot 静态指令只保留通用协作约束。Task 在发送时向所属 Bot 贡献指令和任务上下文，关联解除时撤回快照。旧包的静态文字不授予权限。RPC 和节点写入均以目标主机的有效授权为准。
+- 成功发布 Unix socket 并复核选择后才能接管 Worker 回报队列。编排停用时不执行恢复。重新启用后先核对，再执行调度或接收新执行。待接管实例不改变活跃发送。任务绑定仍约束原会话，独立 Worker 不阻塞无关任务插件的停用。
+- SQLite 兼容列 task_id、task_binding、旧 Worker 观察队列、SDK 1 签名槽位和旧 RPC 响应仍用于回读与核对。旧包不自动获得新能力。模块入口仅供受信组合，未发布新远端契约。

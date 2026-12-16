@@ -22,7 +22,7 @@ export async function servePlugins(req: IncomingMessage, res: ServerResponse, se
       { action: 'assets', id: action[2], revision: action[3] })
     return reply.ok && reply.value ? res.end(JSON.stringify(reply.value.css)) : res.writeHead(404).end()
   }
-  const params = url === '/api/plugins' && req.method === 'GET' ? { action: 'status' }
+  const params = url === '/api/plugins' && req.method === 'GET' ? { action: 'status', businessVersion: 1 }
     : req.method === 'POST' && action && action[1] !== 'css'
       ? { action: action[1], id: action[2], revision: action[3] } : null
   if (!params) return res.writeHead(404).end()

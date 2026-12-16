@@ -9,6 +9,7 @@ export {
   readDaemonPid,
   readDaemonToken,
   probeDaemonSocket,
+  checkBusinessCompatibility,
   resolveServerEntry,
   spawnDaemon,
   ensureDaemonRunning,

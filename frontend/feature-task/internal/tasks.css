@@ -779,6 +779,13 @@
   gap: 4px;
   padding: 3px;
 }
+.task-manual-hint {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  padding: 6px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
 .hb-tasks .task-comment textarea {
   flex: 1 1 120px;
   padding: 4px 6px;

@@ -80,6 +80,7 @@ export function TaskCenter({
   const [query, search] = useReleaseState('query', '')
   const [filter, setFilter] = useReleaseState('filter', '')
   const [bot, setBot] = useReleaseState('bot', '')
+  const [manual, setManual] = useReleaseState('manual-only', false)
   const [project, setProject] = useReleaseState('project', '')
   const [filtersOpen, setFiltersOpen] = useReleaseState('filtersOpen', false)
   const [board, setBoard] = useReleaseState('board', false)
@@ -89,7 +90,7 @@ export function TaskCenter({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const { rows: allRows, loaded, loadError, refresh, stale } = useTaskList(active, selected, selectedHost, hosts)
+  const { rows: allRows, loaded, loadError, refresh, stale, disabled, orchestrationPaused } = useTaskList(active, selected, selectedHost, hosts)
   const writable = hosts.filter(h => !stale(h.id))
   const creatorOptions = hostOptions.filter(o => o.value === 'local' || writable.some(h => h.id === o.value))
   const readOnly = stale(selectedHost)
@@ -101,7 +102,9 @@ export function TaskCenter({
   const filteredRows = all.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
   const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
   const owner = project ? resourceHost(project) : bot ? resourceHost(bot) : initialHost
-  const creationHint = unavailable || (owner && !writable.some((h) => h.id === owner)) ? '设备未连接' : ''
+  const disabledText = l('任务管理已停用', 'Task management is disabled')
+  const creationHint = disabled(owner) ? disabledText
+    : unavailable || stale(owner) ? l('设备未连接', 'Device offline') : ''
 
   useEffect(() => {
     if (!request || request === lastRequest) return
@@ -146,7 +149,7 @@ export function TaskCenter({
     const host = draft ? draftHost : selectedHost
     const peer = hosts.find((h) => h.id === host)
     if (stale(host) || (host && !peer)) {
-      setError('设备未连接')
+      setError(disabled(host) ? disabledText : '设备未连接')
       return
     }
     setBusy(true)
@@ -166,7 +169,8 @@ export function TaskCenter({
       const newDecision = action === 'ask' || extra.selections?.some(value => typeof value === 'string')
       setError(newDecision && res.error.message === '无效任务参数'
         ? l('请更新任务所在设备的 Harbors 后台，再提交追问或自定义答案。', 'Update Harbors on the task host to discuss or submit custom answers.')
-        : res.error.message)
+        : res.error.message === 'Orchestration unavailable. No work queued.'
+          ? l('编排不可用，未加入执行队列。', res.error.message) : res.error.message)
       if (action === 'answer' || action === 'ask') await refresh()
     }
     setBusy(false)
@@ -186,7 +190,7 @@ export function TaskCenter({
       />
     </div>
   )
-  const { views, visible, progress, progressByHost } = taskView(filteredRows, query, project, bot, filter)
+  const { views, visible, progress, progressByHost } = taskView(filteredRows, query, project, bot, filter, manual)
   const detailProgress = progressByHost.get(selectedHost) ?? new Map()
 
   const shortcuts = [
@@ -200,13 +204,14 @@ export function TaskCenter({
     filterHost('all')
     search('')
     setBot('')
+    setManual(false)
     setProject('')
     setFilter('')
   }
 
   const matchesHost = (id: string) => hostFilter === 'all' || (resourceHost(id) || 'local') === hostFilter
   const botOptions = bots.filter(b=>matchesHost(b.botId)).map((b) => ({
-    value: b.botId,
+    value: 'bot:' + b.botId,
     label: b.name + (hosts.length ? ' · ' + hostName(resourceHost(b.botId)) : '')
   }))
   const projectOptions = projects.filter(w=>matchesHost(w.workspaceId)).map((w) => ({
@@ -214,7 +219,7 @@ export function TaskCenter({
     label: w.name + (hosts.length ? ' · ' + hostName(resourceHost(w.workspaceId)) : '')
   }))
   const shortcutIndex = shortcuts.findIndex(([key]) => key === filter)
-  const filtered = Boolean(project || bot || shortcutIndex < 0)
+  const filtered = Boolean(project || bot || manual || shortcutIndex < 0)
   const title = recurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')
 
   const children = task ? rows.filter((t) => t.parent === task.id) : []
@@ -237,12 +242,12 @@ export function TaskCenter({
     if (canEdit && !recurring) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
       const last = task.runs.at(-1)
-      if (task.attention === 'failed' && !task.pending && !task.discussion &&
+      if (!orchestrationPaused && task.attention === 'failed' && !task.pending && !task.discussion &&
           last?.kind === 'work' && last.session && !task.workerRuns?.some(r => r.status === 'uncertain')) {
         menu.push({ id: 'fresh', label: l('在新会话继续', 'Continue in new chat'),
           onSelect: () => void send('start', { fresh: true }) })
       }
-      if (!last?.uncertain && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
+      if (!orchestrationPaused && !last?.uncertain && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
         menu.push(
           children.length
             ? {
@@ -361,7 +366,7 @@ export function TaskCenter({
       </header>
 
       <div className="task-page-body" ref={body}>
-        {loadError && <div role="alert">{loadError}</div>}
+        {loadError && <div role="alert">{loadError.replaceAll('Task management is disabled', disabledText)}</div>}
         {recurring && !task && hostSelector}
         {recurring && !task && creationHint && <p role="status">{creationHint}</p>}
         {task ? (
@@ -373,6 +378,7 @@ export function TaskCenter({
             bots={bots}
             projects={projects}
             sessions={sessions}
+            orchestrationPaused={orchestrationPaused}
             readOnly={readOnly}
             active={active && !readOnly}
             busy={busy || readOnly}
@@ -452,6 +458,7 @@ export function TaskCenter({
                 </Button>
                 <Button
                   variant="primary"
+                  disabled={stale('') && !writable.length}
                   aria-label={l('新建任务', 'New task')}
                   title={l('新建任务', 'New task')}
                   onClick={() => {
@@ -480,12 +487,18 @@ export function TaskCenter({
                   }}
                 />
                 <Select
-                  ariaLabel={l('负责人', 'Owner')}
-                  value={bot || '-'}
-                  options={[{ value: '-', label: l('所有负责人', 'All owners') }, ...botOptions]}
+                  ariaLabel={l('执行方式', 'Execution mode')}
+                  value={manual ? 'manual' : bot ? 'bot:' + bot : '-'}
+                  options={[
+                    { value: '-', label: l('全部执行方式', 'All execution modes') },
+                    { value: 'manual', label: l('人工处理', 'Manual') },
+                    ...botOptions
+                  ]}
                   onValueChange={(v) => {
-                    setBot(v === '-' ? '' : v)
-                    if (v !== '-' && resourceHost(v) !== resourceHost(project)) setProject('')
+                    const id = v.startsWith('bot:') ? v.slice(4) : ''
+                    setManual(v === 'manual')
+                    setBot(id)
+                    if (id && resourceHost(id) !== resourceHost(project)) setProject('')
                   }}
                 />
                 <Select
@@ -536,8 +549,8 @@ export function TaskCenter({
                   <span>
                     {creationHint ||
                       l(
-                        '点击右上角的「＋」，写下目标并分配给 Bot。',
-                        'Use + to set a goal and assign a bot.'
+                        '点击「＋」创建任务，可自己处理或交给 Bot。',
+                        'Use + to create a manual task or choose a bot.'
                       )}
                   </span>
                 )}
