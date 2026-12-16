@@ -187,10 +187,10 @@
   background: transparent;
   color: var(--text-secondary);
   transition:
-    background 120ms var(--ease-ui),
-    border-color 120ms var(--ease-ui),
-    color 120ms var(--ease-ui),
-    opacity 120ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui),
+    opacity var(--motion-fast) var(--ease-ui);
 }
 
 .hb-sidebar__row:hover {
@@ -292,9 +292,9 @@
   flex-shrink: 0;
   opacity: 0;
   transition:
-    opacity 120ms var(--ease-ui),
-    background 120ms var(--ease-ui),
-    color 120ms var(--ease-ui);
+    opacity var(--motion-fast) var(--ease-ui),
+    background var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui);
 }
 
 .hb-sidebar__row:hover .hb-sidebar__remove-btn,
@@ -930,10 +930,10 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .hb-sidebar {
-    transition: margin-left 200ms var(--ease-ui), transform 200ms var(--ease-ui);
+    transition: margin-left var(--motion-layout) var(--ease-ui), transform var(--motion-layout) var(--ease-ui);
   }
   .hb-shell > .hb-topbar {
-    transition: height 200ms var(--ease-ui);
+    transition: height var(--motion-layout) var(--ease-ui);
   }
 }
 @media (max-width: 760px) {

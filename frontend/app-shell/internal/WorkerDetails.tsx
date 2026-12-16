@@ -1,6 +1,6 @@
 import type { SessionRecord, WorkerDispatch } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
-import { Badge, Banner, Button, useI18n } from '../../design-system/index.js'
+import { Badge, Banner, Button, ConfirmDialog, useI18n } from '../../design-system/index.js'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 const labels = {
@@ -28,6 +28,7 @@ export function WorkerDetails({
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const [now, setNow] = useState(Date.now)
+  const [confirmId, setConfirmId] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ id: string; text: string }>()
   useEffect(() => {
@@ -121,17 +122,7 @@ export function WorkerDetails({
             <Button
               size="sm"
               disabled={busy}
-              onClick={() => {
-                if (
-                  window.confirm(
-                    l(
-                      '已核实该工作不再运行？确认后将标记为中断，不会重试。',
-                      'Verified stopped? Mark interrupted without retrying?'
-                    )
-                  )
-                )
-                  void act('worker.resolve', { dispatchId: d.dispatchId, confirm: true })
-              }}
+              onClick={() => setConfirmId(d.dispatchId)}
             >
               {l('确认已停止', 'Confirm stopped')}
             </Button>
@@ -139,6 +130,14 @@ export function WorkerDetails({
           {result?.id === d.dispatchId && <pre>{result.text}</pre>}
         </details>
       ))}
+      {confirmId && !busy && rows[0]?.dispatchId === confirmId && rows[0].status === 'uncertain' && session.activity === 'idle' && (
+        <ConfirmDialog title={l('核对 Worker', 'Check Worker')}
+          confirmLabel={l('标记中断', 'Mark interrupted')}
+          onClose={() => setConfirmId(undefined)}
+          onConfirm={() => void act('worker.resolve', { dispatchId: confirmId, confirm: true })}>
+          {l('已核实该工作不再运行？确认后将标记为中断，不会重试。', 'Verified stopped? Mark interrupted without retrying?')}
+        </ConfirmDialog>
+      )}
     </section>
   )
 }

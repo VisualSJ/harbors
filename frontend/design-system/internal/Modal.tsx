@@ -121,3 +121,23 @@ export function Modal({
     </RadixDialog.Root>
   )
 }
+
+export function ConfirmDialog({ title, children, confirmLabel, onConfirm, onClose }: {
+  title: string
+  children: ReactNode
+  confirmLabel: string
+  onConfirm: () => void
+  onClose: () => void
+}) {
+  const t = useT()
+  return (
+    <Modal open size="sm" title={title} onClose={onClose}
+      footer={<>
+        <Button onClick={onClose}>{t('common.cancel')}</Button>
+        <Button variant="primary" onClick={() => { onClose(); onConfirm() }}>{confirmLabel}</Button>
+      </>}
+    >
+      {children}
+    </Modal>
+  )
+}

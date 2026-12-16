@@ -94,6 +94,10 @@
   --font-size-meta: 11px;
   --font-sans: -apple-system, BlinkMacSystemFont, 'Inter', 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'SF Mono', 'Berkeley Mono', Menlo, Monaco, Consolas, monospace;
+  --motion-fast: 120ms;
+  --motion-normal: 150ms;
+  --motion-layout: 200ms;
+  --motion-pulse: 1.8s;
   --ease-ui: cubic-bezier(0.2, 0, 0, 1);
 
   /* Orca-aligned Agent Chat layout & typography scale */
@@ -294,11 +298,11 @@ body,
   letter-spacing: -0.005em;
   cursor: pointer;
   transition:
-    background 130ms var(--ease-ui),
-    border-color 130ms var(--ease-ui),
-    color 130ms var(--ease-ui),
-    box-shadow 130ms var(--ease-ui),
-    opacity 130ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui),
+    box-shadow var(--motion-fast) var(--ease-ui),
+    opacity var(--motion-fast) var(--ease-ui);
   white-space: nowrap;
   user-select: none;
 }
@@ -481,7 +485,7 @@ body,
 }
 
 .hb-status-dot--pulse {
-  animation: hb-pulse 1.4s ease-in-out infinite;
+  animation: hb-pulse var(--motion-pulse) ease-in-out infinite;
 }
 
 .hb-status-dot--pulse::after {
@@ -492,7 +496,7 @@ body,
   background: inherit;
   opacity: 0.75;
   pointer-events: none;
-  animation: hb-pulse-ring 1.4s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+  animation: hb-pulse-ring var(--motion-pulse) cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
 }
 
 @keyframes hb-pulse {
@@ -547,9 +551,9 @@ body,
   cursor: pointer;
   user-select: none;
   transition:
-    background 130ms var(--ease-ui),
-    color 130ms var(--ease-ui),
-    box-shadow 130ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui),
+    box-shadow var(--motion-fast) var(--ease-ui);
 }
 
 .hb-theme-toggle__btn:hover:not(.hb-theme-toggle__btn--active) {
@@ -662,7 +666,7 @@ body,
   touch-action: none;
   flex-shrink: 0;
   background: var(--border-subtle);
-  transition: background 140ms var(--ease-ui);
+  transition: background var(--motion-normal) var(--ease-ui);
   position: relative;
 }
 

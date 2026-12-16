@@ -160,7 +160,8 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('href="' + url + '"')
     expect(html).toContain('Meego · #123')
     expect(html).toMatch(/task-latest.*<strong>Current<\/strong>.*<code.*code<\/code>.*task-criteria/s)
-    expect(html).toMatch(/<details class="task-runs"><summary>[^<]+ · 1<\/summary>.*Old run/s)
+    expect(html).toMatch(/task-runs.*aria-expanded="false".* · 1/s)
+    expect(html).not.toContain('Old run')
     expect(html).not.toContain('execution-only')
     expect(html).toMatch(/task-event.*<strong>Mini-Codex<\/strong>/s)
   })
@@ -170,7 +171,8 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     const html = renderDetail(makeTask(9, { workerRuns: [{
       worker: 'w', title: 'Long title', latest: id, status: 'failed', blocked: true, count: 1, failures: [id]
     }] }))
-    expect(html).toMatch(/task-worker.*Long title.*<details><summary>1 .*<\/summary><code>dispatch_a+<\/code>/s)
+    expect(html).toMatch(/task-worker.*Long title.*aria-expanded="false".*1 (次失败待核对|unresolved failures)/s)
+    expect(html).not.toContain('<code>' + id + '</code>')
   })
 
   it('keeps non-Codex review and queue notices inside the task body', () => {

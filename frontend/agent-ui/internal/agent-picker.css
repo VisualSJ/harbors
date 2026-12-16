@@ -23,9 +23,9 @@
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background 120ms var(--ease-ui),
-    border-color 120ms var(--ease-ui),
-    box-shadow 120ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    box-shadow var(--motion-fast) var(--ease-ui);
 }
 
 .hb-agent-option:hover {

@@ -3,7 +3,7 @@ import './internal/primitives.css'
 import './internal/materials.css'
 
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './internal/Button.js'
-export { Badge, type BadgeProps, type BadgeVariant } from './internal/Badge.js'
+export { Badge, HostLabel, type BadgeProps, type BadgeVariant } from './internal/Badge.js'
 export { StatusDot, StatusIcon, type StatusDotProps, type StatusDotTone } from './internal/StatusDot.js'
 export {
   Panel,
@@ -35,6 +35,7 @@ export {
 } from './internal/i18n.js'
 export {
   Modal,
+  ConfirmDialog,
   getModalClassName,
   type ModalProps,
   type ModalSize,

@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { pendingDecisions, type TaskRecord } from '@harbor/contracts'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { useReleaseState } from '../../plugin-api/index.js'
-import { Button, ChevronRightIcon, useI18n } from '../../design-system/index.js'
+import { Banner, Button, ChevronRightIcon, useI18n } from '../../design-system/index.js'
 import { formatTaskDate, hasOpenRun } from './task-view.js'
 
 export interface TaskDecisionPanelProps {
@@ -55,7 +55,7 @@ export function TaskDecisionPanel({
     <section className="task-decision task-decision--processing" role="status">
       <div className="task-bar">
         <strong>{owner} {l('正在处理你的回复', 'is processing your reply')}</strong>
-        {sent && <small>{formatTaskDate(sent.time)}</small>}
+        {sent && <small>{formatTaskDate(sent.time, locale)}</small>}
         {session && (
           <Button variant="ghost" size="sm" onClick={() => openSession(task.bot, session)}>
             {l('查看原对话', 'Open conversation')} <ChevronRightIcon size={13} />
@@ -63,7 +63,7 @@ export function TaskDecisionPanel({
         )}
       </div>
       {task.processingReply && <blockquote>{task.processingReply}</blockquote>}
-      {error && <p role="alert">{error}</p>}
+      {error && <Banner variant="danger">{error}</Banner>}
     </section>
   )
 
@@ -74,7 +74,7 @@ export function TaskDecisionPanel({
           {owner} · {task.checkpoint ? task.stage
             : task.discussion ? l('讨论中', 'Discussing') : l('需要你做决策', 'Needs your decision')}
         </strong>
-        {question && <small>{formatTaskDate(question.time)}</small>}
+        {question && <small>{formatTaskDate(question.time, locale)}</small>}
         {session && (
           <Button variant="ghost" size="sm" onClick={() => openSession(task.bot, session)}>
             {l('查看原对话', 'Open conversation')} <ChevronRightIcon size={13} />
@@ -158,7 +158,7 @@ export function TaskDecisionPanel({
         }
         onChange={(e) => setNote(e.target.value)}
       />
-      {error && <p role="alert">{error}</p>}
+      {error && <Banner variant="danger">{error}</Banner>}
       <div className="task-bar">
         <small>
           {!linked

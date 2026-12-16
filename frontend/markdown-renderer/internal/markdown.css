@@ -94,7 +94,7 @@
   line-height: 1.45;
   cursor: pointer;
   vertical-align: baseline;
-  transition: opacity 120ms var(--ease-ui);
+  transition: opacity var(--motion-fast) var(--ease-ui);
 }
 
 .hb-md__file-link:hover {

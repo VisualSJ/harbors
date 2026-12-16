@@ -20,3 +20,7 @@ export function Badge({
     </span>
   )
 }
+
+export function HostLabel({ name, title = name }: { name: string; title?: string }) {
+  return <small className="hb-node-label" title={title}>{name}</small>
+}

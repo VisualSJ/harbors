@@ -1,6 +1,6 @@
 import type { DiagnosticPage, DiagnosticsSnapshot, Result } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Banner, Button, CpuIcon, Input, Panel, useT } from '../../design-system/index.js'
+import { Badge, Banner, Button, CpuIcon, Input, Panel, SegmentedControl, useT } from '../../design-system/index.js'
 import { failed, matches, mergeRows, stats, type Row } from './feed.js'
 import './developer.css'
 
@@ -160,10 +160,16 @@ export function DeveloperTools(props: Props) {
     </>}>
     <div className="hb-dev">
       <div className="hb-dev__bar">
-        <Button size="sm" variant={runtime ? 'ghost' : 'secondary'} aria-pressed={!runtime}
-          onClick={() => setRuntime(false)}>{t('dev.feed')} · {rows.length}</Button>
-        <Button size="sm" variant={runtime ? 'secondary' : 'ghost'} aria-pressed={runtime}
-          onClick={() => setRuntime(true)}>{t('dev.runtime')}</Button>
+        <SegmentedControl
+          size="sm"
+          ariaLabel={t('dev.title')}
+          value={runtime ? 'runtime' : 'feed'}
+          onChange={v => setRuntime(v === 'runtime')}
+          options={[
+            { value: 'feed', label: t('dev.feed'), badge: rows.length },
+            { value: 'runtime', label: t('dev.runtime') }
+          ]}
+        />
         <Badge variant={drops ? 'warning' : 'neutral'}>{t('dev.dropped', { count: drops })}</Badge>
       </div>
       {error && <Banner variant="warning">{t('dev.unavailable')}</Banner>}

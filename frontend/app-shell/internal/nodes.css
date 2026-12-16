@@ -37,7 +37,7 @@
   min-height: 32px;
   height: auto;
 }
-.hb-nodes [role='alert'] {
+.hb-nodes [role='alert']:not(.hb-banner) {
   color: var(--text-primary);
   font-weight: 600;
 }
@@ -64,6 +64,9 @@
   border: 0;
   border-radius: 6px;
   cursor: pointer;
+}
+button.hb-node-device, .hb-node-session {
+  transition: background var(--motion-fast) var(--ease-ui);
 }
 button.hb-node-device:hover,
 .hb-node-session:hover {
@@ -110,16 +113,6 @@ div.hb-node-device { cursor: default; }
 .hb-node-connections .hb-node-grant {
   margin-left: auto;
   color: var(--text-secondary);
-}
-.hb-node-label {
-  max-width: 45%;
-  min-width: 0;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 400;
 }
 .hb-node-content {
   padding: 16px 18px 4px;

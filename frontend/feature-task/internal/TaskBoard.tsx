@@ -1,6 +1,7 @@
-import type { RefObject } from 'react'
+import type { ReactNode } from 'react'
 import type { BotRecord, TaskRecord, TaskStatus, WorkspaceInfo } from '@harbor/contracts'
 import {
+  HostLabel,
   BotIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -41,6 +42,8 @@ export function TaskStatusBadge({
       <span
         className="task-status task-status--phase"
         data-status="in_progress"
+        data-signal={task.signal}
+        data-working={task.signal === 'working' || (!task.signal && task.phase === 'running' && !task.sending && !task.uncertain)}
         data-phase={task.phase ?? 'tracking'}
       >
         {label}
@@ -64,7 +67,6 @@ export interface TaskBoardProps {
   progressByHost?: Map<string, TaskBoardProps['progress']>
   bots: readonly Pick<BotRecord, 'botId' | 'name'>[]
   projects: readonly Pick<WorkspaceInfo, 'workspaceId' | 'name'>[]
-  boardRoot?: RefObject<HTMLDivElement | null>
   hostName?: (id: string) => string
   onSelect: (id: number, host: string) => void
 }
@@ -77,7 +79,6 @@ export function TaskBoard({
   progressByHost,
   bots,
   projects,
-  boardRoot,
   hostName,
   onSelect
 }: TaskBoardProps) {
@@ -133,7 +134,7 @@ export function TaskBoard({
   }
 
   return (
-    <div ref={boardRoot} className="task-board" data-list={!board}>
+    <div className="task-board" data-list={!board}>
       {groups.map(([laneKey, name, states, LaneIcon]) => {
         const items = visible.filter(t => {
           if (!board) return true
@@ -155,71 +156,78 @@ export function TaskBoard({
               const count = t.host ? progressByHost?.get(t.host)?.get(t.id) : progress.get(t.id)
               const hint = cardHint(t)
               return (
-                <button
-                  type="button"
-                  className="task-card"
-                  data-task-id={(t.host ?? '') + ':' + t.id}
-                  data-attention={t.uncertain ? 'interrupted' : attentionFor(t)}
-                  key={(t.host ?? '') + ':' + t.id}
-                  onClick={() => onSelect(t.id, t.host ?? '')}
-                >
-                  <span className="task-number">#{t.id}</span>
-                  <span className="task-copy">
-                    <b title={t.title}>{t.title}</b>
-                    <small className="task-meta">
-                      <span>
-                        {[
-                          hostName?.(t.host ?? ''),
-                          'P' + t.priority,
-                          projects.find((p) => p.workspaceId === t.project)?.name,
-                          ...t.tags,
-                          t.schedule &&
-                            (t.schedule.minutes ? '↻' : l('定时', 'Scheduled')) +
-                              ' ' +
-                              formatTaskDate(t.schedule.at),
-                          t.due && l('截止', 'Due') + ' ' + formatTaskDate(t.due)
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                      {hint && (
-                        <span
-                          title={hint.text}
-                          className={
-                            hint.tone === 'error'
-                              ? 'task-error-hint'
-                              : hint.tone === 'attention'
-                                ? 'task-question'
-                                : ''
-                          }
-                        >
-                          {hint.text}
-                        </span>
-                      )}
-                    </small>
-                    {count && (
-                      <span className="task-progress">
-                        {l('子任务', 'Subtasks')} {count.done}/{count.total}
-                        <progress
-                          aria-label={l('已完成子任务', 'Completed subtasks')}
-                          value={count.done}
-                          max={count.total}
-                        />
+                <TaskRow key={(t.host ?? '') + ':' + t.id} task={t} onSelect={onSelect}
+                  owner={<>{t.bot && <BotIcon size={14} />}{person(t)}</>}>
+                  <small className="task-meta">
+                    {hostName && <HostLabel name={hostName(t.host ?? '')} />}
+                    <span>
+                      {[
+                        'P' + t.priority,
+                        projects.find((p) => p.workspaceId === t.project)?.name,
+                        ...t.tags,
+                        t.schedule &&
+                          (t.schedule.minutes ? '↻' : l('定时', 'Scheduled')) +
+                            ' ' +
+                            formatTaskDate(t.schedule.at, locale),
+                        t.due && l('截止', 'Due') + ' ' + formatTaskDate(t.due, locale)
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    {hint && (
+                      <span
+                        title={hint.text}
+                        className={
+                          hint.tone === 'error'
+                            ? 'task-error-hint'
+                            : hint.tone === 'attention'
+                              ? 'task-question'
+                              : ''
+                        }
+                      >
+                        {hint.text}
                       </span>
                     )}
-                  </span>
-                  <span className="task-owner">
-                    {t.bot && <BotIcon size={14} />}
-                    {person(t)}
-                  </span>
-                  <TaskStatusBadge task={t} />
-                  <ChevronRightIcon size={15} aria-hidden />
-                </button>
+                  </small>
+                  {count && (
+                    <span className="task-progress">
+                      {l('子任务', 'Subtasks')} {count.done}/{count.total}
+                      <progress
+                        aria-label={l('已完成子任务', 'Completed subtasks')}
+                        value={count.done}
+                        max={count.total}
+                      />
+                    </span>
+                  )}
+                </TaskRow>
               )
             })}
           </section>
         )
       })}
     </div>
+  )
+}
+
+export function TaskRow({ task, onSelect, children, owner }: {
+  task: BoardTask
+  onSelect: TaskBoardProps['onSelect']
+  children: ReactNode
+  owner?: ReactNode
+}) {
+  return (
+    <button type="button" className="task-card"
+      data-task-id={(task.host ?? '') + ':' + task.id}
+      data-attention={task.uncertain ? 'interrupted' : attentionFor(task)}
+      onClick={() => onSelect(task.id, task.host ?? '')}>
+      <span className="task-number">#{task.id}</span>
+      <span className="task-copy">
+        <b title={task.title}>{task.title}</b>
+        {children}
+      </span>
+      {owner && <span className="task-owner">{owner}</span>}
+      <TaskStatusBadge task={task} />
+      <ChevronRightIcon size={15} aria-hidden />
+    </button>
   )
 }

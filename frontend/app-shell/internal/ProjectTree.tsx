@@ -1,6 +1,7 @@
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { useMemo, type ReactElement } from 'react'
 import {
+  HostLabel,
   PinIcon,
   SettingsIcon,
   Badge,
@@ -207,9 +208,7 @@ export function ProjectRow({
           </span>
           {!!pending && <Badge variant="warning">{t('history.pendingCount', { count: pending })}</Badge>}
           {host && (
-            <small className="hb-node-label" title={host}>
-              {host}
-            </small>
+            <HostLabel name={host} title={host} />
           )}
         </button>
         <DropdownMenu

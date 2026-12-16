@@ -4,6 +4,7 @@ import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 import {
   DropdownMenu,
   MoreIcon,
+  HostLabel,
   PinIcon,
   StatusIcon,
   useI18n,
@@ -60,9 +61,7 @@ export function BotRow({
             <span className="hb-sidebar__item-sub">{subtitle}</span>
           </div>
           {host && (
-            <small className="hb-node-label" title={hostTitle ?? host}>
-              {host}
-            </small>
+            <HostLabel name={host} title={hostTitle ?? host} />
           )}
         </div>
       </button>

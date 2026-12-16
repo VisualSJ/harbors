@@ -149,10 +149,10 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
   return { ...catalog, items }
 }
 
-function catalogSummary(entry?: Entry) {
+function catalogSummary(entry: Entry | undefined, t: ReturnType<typeof useT>) {
   const data = entry?.catalog
   if (!data) return entry?.error
-  return data.bots.length + ' 个 Bot · ' + data.workspaces.length + ' 个项目'
+  return t('nodes.catalog', { bots: data.bots.length, projects: data.workspaces.length })
 }
 
 export function NodeStatusMenu({
@@ -203,8 +203,8 @@ export function NodeStatusMenu({
           <div key={p.nodeId}>
             <StatusDot tone={connected(p) ? 'idle' : 'muted'} />
             {peerName(p)}
-            <span className="hb-node-grant">{connectionLabel(p)}</span>
-            {connected(p) && <small>{catalogSummary(items[p.nodeId]) ?? '正在读取…'}</small>}
+            <span className="hb-node-grant">{connectionLabel(p, t)}</span>
+            {connected(p) && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
           </div>
         ))}
         <div className="hb-node-connections__actions">

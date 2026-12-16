@@ -1,5 +1,5 @@
 import type { BotRecord, TaskCommand, TaskRecord, WorkspaceInfo } from '@harbor/contracts'
-import { Button, ChevronDownIcon, Modal, Select, useI18n } from '../../design-system/index.js'
+import { Banner, Button, ChevronDownIcon, Modal, Select, useI18n } from '../../design-system/index.js'
 import { formatLocalDatetime } from './task-view.js'
 
 export type TaskDraft = Partial<TaskRecord> & { tagInput?: string }
@@ -90,7 +90,7 @@ export function TaskFormModal({
         <div className="task-grid task-grid--modal">
           <div className="task-writing">
             {hostField}
-            {error && <div role="alert">{error}</div>}
+            {error && <Banner variant="danger">{error}</Banner>}
             <label>
               {l('任务标题', 'Title')}
               <input
@@ -256,7 +256,7 @@ export function TaskScheduleModal({ open, busy, error, onClose, onSubmit }: Task
         {l('开始时间', 'Start')}
         <input type="datetime-local" required name="at" />
       </label>
-      {error && <div role="alert">{error}</div>}
+      {error && <Banner variant="danger">{error}</Banner>}
     </Modal>
   )
 }

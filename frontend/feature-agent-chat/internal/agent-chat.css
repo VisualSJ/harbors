@@ -66,9 +66,9 @@
   border-radius: var(--radius-pill);
   cursor: pointer;
   transition:
-    background 130ms var(--ease-ui),
-    border-color 130ms var(--ease-ui),
-    color 130ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat__starter-pill:hover:not(:disabled) {
@@ -133,8 +133,8 @@
   cursor: pointer;
   user-select: none;
   transition:
-    background 120ms var(--ease-ui),
-    color 120ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat-row:hover {
@@ -153,8 +153,8 @@
   color: var(--chat-fg-faint);
   transform: rotate(0deg);
   transition:
-    transform 140ms var(--ease-ui),
-    opacity 120ms var(--ease-ui);
+    transform var(--motion-normal) var(--ease-ui),
+    opacity var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat-row:hover .hb-chat-row__chevron,
@@ -292,7 +292,7 @@
   border-radius: var(--radius-pill);
   background: var(--status-running);
   flex-shrink: 0;
-  animation: hb-pulse 1.5s ease-in-out infinite;
+  animation: hb-pulse var(--motion-pulse) ease-in-out infinite;
 }
 
 .hb-chat-tool__glyph {
@@ -427,9 +427,9 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background 120ms var(--ease-ui),
-    color 120ms var(--ease-ui),
-    border-color 120ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat__meta-pill:hover {
@@ -469,10 +469,10 @@
   pointer-events: none;
   transform: translate(-50%, 6px);
   transition:
-    opacity 150ms var(--ease-ui),
-    transform 150ms var(--ease-ui),
-    visibility 150ms var(--ease-ui),
-    border-color 120ms var(--ease-ui);
+    opacity var(--motion-normal) var(--ease-ui),
+    transform var(--motion-normal) var(--ease-ui),
+    visibility var(--motion-normal) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat__jump-btn--visible {
@@ -598,8 +598,8 @@
   border: 1px solid var(--chat-composer-border);
   box-shadow: var(--chat-composer-shadow);
   transition:
-    border-color 130ms var(--ease-ui),
-    box-shadow 130ms var(--ease-ui);
+    border-color var(--motion-fast) var(--ease-ui),
+    box-shadow var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat__composer-card:focus-within {
@@ -709,10 +709,10 @@
   flex-shrink: 0;
   user-select: none;
   transition:
-    background 130ms var(--ease-ui),
-    border-color 130ms var(--ease-ui),
-    color 130ms var(--ease-ui),
-    opacity 130ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui),
+    opacity var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat__primary-btn:disabled {
@@ -786,10 +786,10 @@
   cursor: pointer;
   flex-shrink: 0;
   transition:
-    background 130ms var(--ease-ui),
-    border-color 130ms var(--ease-ui),
-    color 130ms var(--ease-ui),
-    opacity 130ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    border-color var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui),
+    opacity var(--motion-fast) var(--ease-ui);
 }
 
 .hb-chat__config-btn:hover:not(:disabled) {

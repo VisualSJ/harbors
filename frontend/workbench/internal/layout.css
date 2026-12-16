@@ -240,7 +240,7 @@
 @media (prefers-reduced-motion: no-preference) {
   .hb-dock-tab {
     transition:
-      background-color 160ms var(--ease-ui),
-      box-shadow 180ms var(--ease-ui);
+      background-color var(--motion-normal) var(--ease-ui),
+      box-shadow var(--motion-normal) var(--ease-ui);
   }
 }

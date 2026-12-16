@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { hostKey, resourceHost, taskOperation } from '@harbor/contracts'
 import type {
   BotRecord,
@@ -8,7 +8,8 @@ import type {
   WorkspaceInfo
 } from '@harbor/contracts'
 import {
-  ArrowUpIcon,
+  Banner, ArrowUpIcon,
+  ConfirmDialog, Disclosure, Modal, Textarea,
   BotIcon,
   Button,
   ChevronDownIcon,
@@ -100,9 +101,13 @@ export function TaskDetail({
   const isReview = !request && isNeedsMe && task.attention === 'review'
   const isDecision = !request && (isNeedsMe && task.attention === 'decision') || (!!task.discussion && !task.archived && !isNeedsMe)
   const isApproval = request || (isNeedsMe && task.attention === 'approval')
+  const [interrupt, setInterrupt] = useState<string>()
+  const [outcomeId, setOutcomeId] = useState<string>()
+  const [outcome, setOutcome] = useState('')
   const uncertainWorker = task.workerRuns?.find(run => run.status === 'uncertain')
   const blocked = task.signal === 'blocked' || task.signal === 'checkWorker'
   const failures = task.workerRuns?.flatMap(run => (run.failureInfo ?? []).map(f => ({ ...f, worker: run.worker, title: run.title }))) ?? []
+  const failure = failures.find(f => f.id === outcomeId)
   const isFailed = !request && isNeedsMe && task.attention === 'failed'
   const showDecisionPanel = (isDecision || isFailed) && !!(task.pending || task.discussion)
 
@@ -165,7 +170,7 @@ export function TaskDetail({
           </strong>{' '}
           {events[h.action] ?? l('更新了任务', 'updated the task')}
         </div>
-        <small>{formatTaskDate(h.time)}</small>
+        <small>{formatTaskDate(h.time, locale)}</small>
         {[h.session].map((id) => {
           if (!id) return null
           const source = sessions.find((s) => s.sessionId === id)
@@ -209,6 +214,33 @@ export function TaskDetail({
 
   return (
     <ResourceContext.Provider value={resources}>
+    {active && !readOnly && !busy && uncertainWorker && interrupt === uncertainWorker.latest && onResolveWorker && (
+      <ConfirmDialog title={l('核对 Worker', 'Check Worker')}
+        confirmLabel={l('标记中断', 'Mark interrupted')}
+        onClose={() => setInterrupt(undefined)}
+        onConfirm={() => onResolveWorker(uncertainWorker.worker, uncertainWorker.latest)}>
+        {l('已核对原 Worker 停止且没有未完成的操作？将记录为中断，不会重新派发。',
+          'Verified the Worker has stopped? Record interruption without replaying it.')}
+      </ConfirmDialog>
+    )}
+    {active && !readOnly && failure && chatSession && (
+      <Modal open size="sm" title={l('记录处理结论', 'Record outcome')}
+        subtitle={failure.title}
+        onClose={() => setOutcomeId(undefined)}
+        onSubmit={event => {
+          event.preventDefault()
+          if (busy || !outcome.trim()) return
+          onCommand('update', { event: 'execution', session: chatSession, worker: failure.worker, dispatch: failure.id, note: outcome.trim() })
+          setOutcomeId(undefined)
+        }}
+        footer={<Button type="submit" variant="primary" disabled={busy || !outcome.trim()}>
+          {l('记录处理结论', 'Record outcome')}
+        </Button>}>
+        <label>{l('已核实结果且无需重试时，请填写处理结论。', 'If no retry is needed, record the verified outcome.')}
+          <Textarea required rows={4} value={outcome} onChange={event => setOutcome(event.target.value)} />
+        </label>
+      </Modal>
+    )}
     <article key={task.id} className="task-detail" inert={readOnly}>
       <div className="task-heading">
         <h2>{task.title}</h2>
@@ -258,14 +290,14 @@ export function TaskDetail({
             {projects.find((p) => p.workspaceId === task.project)?.name ?? l('无项目', 'None')}
           </dd>
           <dt>{l('截止时间', 'Due')}</dt>
-          <dd>{task.due ? formatTaskDate(task.due) : '—'}</dd>
+          <dd>{task.due ? formatTaskDate(task.due, locale) : '—'}</dd>
           {(task.schedule || canSchedule) && (
             <>
               <dt>{l('定时', 'Schedule')}</dt>
               <dd>
                 {task.schedule ? (
                   <span>
-                    {formatTaskDate(task.schedule.at)}
+                    {formatTaskDate(task.schedule.at, locale)}
                     {task.schedule.minutes && (
                       <small>
                         {' '}
@@ -298,13 +330,13 @@ export function TaskDetail({
           )}
         </dl>
         {!!task.workerRuns?.length && (
-          <details className="task-workers" open={typeof window === 'undefined' || window.innerWidth > 680}>
-            <summary>
+          <Disclosure className="task-workers" defaultOpen={task.workerRuns.some(run => run.blocked || run.failures?.length)}
+            summary={<>
               Workers · {task.workerRuns.length}
               {task.workerRuns.some(run => run.blocked || run.failures?.length) && (
                 <span> · {l('需关注', 'Needs attention')}</span>
               )}
-            </summary>
+            </>}>
             {task.workerRuns.map(run => {
               const source = sessions.find(s => s.sessionId === run.worker)
               const status = locale === 'zh' ? {
@@ -322,15 +354,14 @@ export function TaskDetail({
                     {' · '}{run.count} {l('次派发', run.count === 1 ? 'dispatch' : 'dispatches')}
                   </small>
                   {!!run.failures?.length && (
-                    <details>
-                      <summary>{run.failures.length} {l('次失败待核对', 'unresolved failures')}</summary>
+                    <Disclosure summary={<>{run.failures.length} {l('次失败待核对', 'unresolved failures')}</>}>
                       {run.failures.map(id => <code key={id}>{id}</code>)}
-                    </details>
+                    </Disclosure>
                   )}
                 </div>
               )
             })}
-          </details>
+          </Disclosure>
         )}
       </aside>
 
@@ -346,7 +377,7 @@ export function TaskDetail({
                   {l('查看 Worker', 'View Worker')}
                 </Button>
                 {onResolveWorker && <Button size="sm" disabled={busy}
-                  onClick={() => onResolveWorker(uncertainWorker.worker, uncertainWorker.latest)}>
+                  onClick={() => setInterrupt(uncertainWorker.latest)}>
                   {l('已核实停止，标记中断', 'Verified stopped · mark interrupted')}
                 </Button>}
               </div>
@@ -359,8 +390,8 @@ export function TaskDetail({
                     {sessions.some(s => s.sessionId === f.worker) &&
                       <Button size="sm" onClick={() => onOpenSession('', f.worker)}>{l('查看 Worker', 'View Worker')}</Button>}
                     {chatSession && <Button size="sm" disabled={busy} onClick={() => {
-                      const conclusion = window.prompt(l('已核实结果且无需重试时，请填写处理结论。', 'If no retry is needed, record the verified outcome.'))?.trim()
-                      if (conclusion) onCommand('update', { event: 'execution', session: chatSession, worker: f.worker, dispatch: f.id, note: conclusion })
+                      setOutcome('')
+                      setOutcomeId(f.id)
                     }}>{l('记录处理结论', 'Record outcome')}</Button>}
                   </div>
                 </div>)}
@@ -423,7 +454,7 @@ export function TaskDetail({
                     </Button>
                   )}
                 </div>
-                {error && <p role="alert">{error}</p>}
+                {error && <Banner variant="danger">{error}</Banner>}
                 <Suspense fallback={null}>
                   <TaskReview
                     key={task.id + '-' + task.version}
@@ -543,7 +574,7 @@ export function TaskDetail({
             #{d.id} {d.title} · {d.archived ? l('已归档', 'Archived') : statusLabel(d, locale)}
           </Button>)}
         </section>}
-        {error && !isDecision && !isReview && !showDecisionPanel && <div role="alert">{error}</div>}
+        {error && !isDecision && !isReview && !showDecisionPanel && <Banner variant="danger">{error}</Banner>}
         {task.steps && (
           <section>
             <h3>{l('进度', 'Progress')}</h3>
@@ -578,7 +609,7 @@ export function TaskDetail({
             <div className="task-bar">
               <h3>{l('最新进展', 'Latest progress')}</h3>
               <small>
-                {formatTaskDate(update?.time ?? currentRun.end ?? currentRun.start)}
+                {formatTaskDate(update?.time ?? currentRun.end ?? currentRun.start, locale)}
                 {currentRun.end && ' · ' + Math.round((currentRun.end - currentRun.start) / 1000) + ' s'}
               </small>
             </div>
@@ -660,10 +691,7 @@ export function TaskDetail({
         </div>
 
         {!!pastRuns.length && (
-          <details className="task-runs">
-            <summary>
-              {l('历史执行记录', 'Run history')} · {pastRuns.length}
-            </summary>
+          <Disclosure className="task-runs" summary={<>{l('历史执行记录', 'Run history')} · {pastRuns.length}</>}>
             {pastRuns
               .map((r, i) => (
                 <section key={r.start}>
@@ -673,7 +701,7 @@ export function TaskDetail({
                       {pastRuns.length - i}
                     </strong>
                     <small>
-                      {formatTaskDate(r.start)}{' '}
+                      {formatTaskDate(r.start, locale)}{' '}
                       {r.end && ' · ' + Math.round((r.end - r.start) / 1000) + ' s'}
                     </small>
                     {r.session && (
@@ -686,7 +714,7 @@ export function TaskDetail({
                   {r.result && <MarkdownContent content={taskMarkdown(r.result)} loadImages={false} />}
                 </section>
               ))}
-          </details>
+          </Disclosure>
         )}
 
         {!!activity.length && (
@@ -694,10 +722,9 @@ export function TaskDetail({
             <h3>{l('操作历史', 'Activity')}</h3>
             {activity.slice(0, 5)}
             {activity.length > 5 && (
-              <details>
-                <summary>{l('更早的操作', 'Earlier activity')} · {activity.length - 5}</summary>
+              <Disclosure summary={<>{l('更早的操作', 'Earlier activity')} · {activity.length - 5}</>}>
                 {activity.slice(5)}
-              </details>
+              </Disclosure>
             )}
           </section>
         )}

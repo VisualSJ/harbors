@@ -75,7 +75,8 @@ export function CopyButton({
   const t = useT()
   const resolvedLabel = label ?? t('common.copy')
   const resolvedCopiedLabel = copiedLabel ?? t('common.copied')
-  const [copied, setCopied] = useState(false)
+  const [result, setResult] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const copied = result === 'copied'
   const timerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -86,34 +87,28 @@ export function CopyButton({
     }
   }, [])
 
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!text || disabled) return
-
-    const markCopied = () => {
-      setCopied(true)
-      onCopied?.()
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current)
-      }
-      timerRef.current = window.setTimeout(() => {
-        setCopied(false)
-        timerRef.current = null
-      }, resetMs)
+    let success = false
+    try {
+      await navigator.clipboard.writeText(text)
+      success = true
+    } catch {
+      // Clipboard access can be denied by the browser.
     }
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(markCopied, markCopied)
-      return
-    }
-    markCopied()
+    setResult(success ? 'copied' : 'failed')
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => setResult('idle'), resetMs)
+    if (success) onCopied?.()
   }
 
+  const feedback = result === 'failed' ? t('common.copyFailed') : resolvedLabel
   const classes = ['hb-copy-btn', copied ? 'hb-copy-btn--copied' : '', className]
     .filter(Boolean)
     .join(' ')
 
   const computedAriaLabel =
-    ariaLabel ?? resolveCopyButtonLabel(copied, resolvedLabel, resolvedCopiedLabel)
+    result === 'idle' ? ariaLabel ?? resolvedLabel : resolveCopyButtonLabel(copied, feedback, resolvedCopiedLabel)
 
   return (
     <Button
@@ -121,6 +116,7 @@ export function CopyButton({
       variant={variant}
       disabled={disabled || !text}
       className={classes}
+      aria-live="polite"
       aria-label={computedAriaLabel}
       onClick={handleCopy}
     >
@@ -130,7 +126,7 @@ export function CopyButton({
           aria-hidden={copied || undefined}
         >
           <CopyGlyph />
-          <span>{resolvedLabel}</span>
+          <span>{feedback}</span>
         </span>
         <span
           className={`hb-copy-btn__layer${copied ? '' : ' hb-copy-btn__layer--hidden'}`}

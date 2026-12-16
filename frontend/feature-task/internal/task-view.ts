@@ -112,9 +112,9 @@ export function statusLabel(
   }
 }
 
-export function formatTaskDate(value: number): string {
+export function formatTaskDate(value: number, locale: 'zh' | 'en'): string {
   const d = new Date(value)
-  return d.toLocaleString(undefined, {
+  return d.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', {
     year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
     month: 'short',
     day: 'numeric',
@@ -199,7 +199,7 @@ export function taskView(
                       ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
                       : active
   ).sort(newestTaskFirst)
-  return { views, visible, progress, progressByHost }
+  return { views, visible, progress, progressByHost, matches }
 }
 
 // The lightweight Markdown renderer escapes HTML. Adapt common README layout

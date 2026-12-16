@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { type TaskDelivery } from '@harbor/contracts'
-import { Button, Modal, useI18n } from '../../design-system/index.js'
+import { Button, Modal, SegmentedControl, useI18n } from '../../design-system/index.js'
 import { useResources } from '../../state-resources/index.js'
 import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { tasks as taskApi, type HostedTask } from '../../state-tasks/index.js'
@@ -255,27 +255,17 @@ function Review({
                 : task.status === 'done' ? l('已验收，未执行合入', 'Accepted without merge') : l('目标分支 · ', 'Target · ') + target}
         </code>
       )}
-      {change && (
-        <div className="task-review-tabs">
-          {change.preview && (
-            <Button
-              size="sm"
-              variant={tab === 'preview' ? 'secondary' : 'ghost'}
-              aria-pressed={tab === 'preview'}
-              onClick={() => setTab('preview')}
-            >
-              {change.file}
-            </Button>
-          )}
-          <Button
-            size="sm"
-            variant={tab === 'diff' ? 'secondary' : 'ghost'}
-            aria-pressed={tab === 'diff'}
-            onClick={() => setTab('diff')}
-          >
-            Diff
-          </Button>
-        </div>
+      {change?.preview && (
+        <SegmentedControl<'preview' | 'diff'>
+          ariaLabel={l('查看变更', 'View changes')}
+          size="sm"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'preview', label: change.file, title: change.file },
+            { value: 'diff', label: 'Diff' }
+          ]}
+        />
       )}
       {tab === 'diff' && change ? (
         <TaskPatch source={source} change={change} />

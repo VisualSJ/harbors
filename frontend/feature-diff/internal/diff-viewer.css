@@ -24,8 +24,8 @@
   cursor: pointer;
   width: 100%;
   transition:
-    background 120ms var(--ease-ui),
-    color 120ms var(--ease-ui);
+    background var(--motion-fast) var(--ease-ui),
+    color var(--motion-fast) var(--ease-ui);
 }
 
 .hb-diff-file:hover {
