@@ -87,3 +87,20 @@ it('routes worker requests by original conversation, task and dispatch ID',async
     expect((await run('worker','start','--workspace','repo','--prompt','recurse')).code).toBe(1)
   }finally{vi.unstubAllEnvs()}
 })
+
+it('keeps agent project membership fixed and scopes memory commands to the current session', async () => {
+  vi.stubEnv('HARBOR_SESSION_ID','owner')
+  vi.stubEnv('HARBOR_BOT_ID','bot')
+  vi.stubEnv('HARBOR_BOT_SESSION_ID','owner')
+  try {
+    expect((await run('ws','create','temporary')).code).toBe(1)
+    expect((await run('project','rm','repo')).code).toBe(1)
+    expect((await run('memory','save','topic','--project','other','--text','x')).code).not.toBe(0)
+    expect((await run('worker','start','--workspace','repo','--cwd','/tmp/wt','--prompt','review')).code).toBe(0)
+    expect(call).toHaveBeenLastCalledWith('worker.start',expect.objectContaining({workspaceId:'repo',cwd:'/tmp/wt'}),60000)
+    expect((await run('memory','update','build','--revision','a'.repeat(64),'--text','pnpm build')).code).toBe(0)
+    expect(call).toHaveBeenLastCalledWith('memory.manage', {
+      action:'update',sessionId:'owner',name:'build.md',version:'a'.repeat(64),text:'pnpm build'
+    })
+  } finally { vi.unstubAllEnvs() }
+})

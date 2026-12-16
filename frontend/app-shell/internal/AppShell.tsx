@@ -1,12 +1,13 @@
+import { readNavigation, saveNavigation } from './navigation.js'
 import { NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
 import { hostKey, resourceHost, resolveDefaults, type DefaultsRow } from '@harbor/contracts'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
-import { useCallback, useEffect, useMemo, useLayoutEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useLayoutEffect, useState, useTransition, type ReactNode } from 'react'
 import {
   Button, EmptyState, Panel, Select,
-  PlusIcon, SettingsIcon,
+  PlusIcon, SettingsIcon, BotIcon, FolderIcon, Popover,
   TooltipProvider,
   useI18n,
   type I18nKey
@@ -26,7 +27,7 @@ import { useBotsStore } from '../../state-bots/index.js'
 import { dispatchPtyData, useTerminalsStore } from '../../state-terminals/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
 import {
-  layoutStorageKey,
+  layoutStorageKey, loadLayout,
   useWorkbench,
   type Resource
 } from '../../workbench/index.js'
@@ -79,6 +80,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [syncFailed, setSyncFailed] = useState(false)
   const [pendingSession, setPendingSession] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(() => window.innerWidth < 760 || localStorage.getItem('harbor.sidebar.left') === 'closed')
+  const [desktop, setDesktop] = useState(() => window.innerWidth > 760)
+  const [openGroup, setOpenGroup] = useState<'bots' | 'projects' | null>(null)
+  const compact = desktop && collapsed && Boolean(connectionKey)
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 760px)')
+    const handleChange = () => {
+      setDesktop(!media.matches)
+      setOpenGroup(null)
+    }
+    media.addEventListener('change', handleChange)
+    return () => media.removeEventListener('change', handleChange)
+  }, [])
   const [rightOpen, setRightOpen] = useState(() => window.innerWidth > 960 && localStorage.getItem('harbor.sidebar.right') === 'open')
   useEffect(() => {
     if (window.innerWidth >= 760) localStorage.setItem('harbor.sidebar.left', collapsed ? 'closed' : 'open')
@@ -115,6 +128,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [botToRemove, setBotToRemove] = useState<BotRecord | null>(null)
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
+  const [pagePending, switchPage] = useTransition()
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
   const [pageRequest, requestPage] = useState<{ id: number; host?: string }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
@@ -386,8 +400,26 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
   const leftToggle = (
     <LeftSidebarToggle collapsed={collapsed} pendingTotal={pendingTotal}
-      onToggleSidebar={() => setCollapsed(value => !value)} />
+      onToggleSidebar={() => { setOpenGroup(null); setCollapsed(value => !value) }} />
   )
+  const layoutKey = connectionKey ? layoutStorageKey(conn) : null
+  const [restored, setRestored] = useState('')
+  const saved = useMemo(() => {
+    if (!layoutKey) return
+    const navigation = readNavigation(layoutKey)
+    const layout = loadLayout(layoutKey, () => true, () => false)
+    const hosts = new Set(layout?.instances.map(ref => resourceHost(ref.sessionId || ref.workspaceId)))
+    hosts.add(resourceHost(navigation.scope?.replace(/^(bot|project):/, '')))
+    hosts.add(resourceHost(navigation.settings?.target))
+    hosts.delete('')
+    return { navigation, hosts }
+  }, [layoutKey, connectionKey])
+  // Layout restoration prunes unknown resources. Wait for the saved peers' first catalog,
+  // including publication of their sessions into the combined session store.
+  const waiting = restored !== connectionKey && (multiHost || conn.serverInfo?.canManageLan) &&
+    !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
+      (network.hosts.some(h => h.id === host) && (!network.items[host] ||
+        network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
   const tools = useWorkbench(configuredPlugins, {
     hidden: !!activePage,
     onOpenView: () => setActivePage(null),
@@ -395,7 +427,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     diagnostics: clientDiagnostics,
     resources,
     tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
-    tabLeading: connectionKey && collapsed && leftToggle,
+    tabLeading: connectionKey && collapsed && !compact && leftToggle,
     scopeTools: { trigger: !rightOpen && sidebarToggle, render: renderRightSidebar },
     tabTrailing: (resource) => {
       const bot = resource.sessionId ? botsBySession.get(resource.sessionId) : undefined
@@ -444,7 +476,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           ]
         : [],
     workspaceId: activeBotId ? BOT_INTERNAL_WORKSPACE_ID : activeWorkspace?.workspaceId ?? null,
-    storageKey: connectionKey ? layoutStorageKey(conn) : null,
+    storageKey: waiting ? null : layoutKey,
     connectionKey
   })
 
@@ -453,16 +485,36 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (activePage && !tools.activePlugins.includes(activePage)) setActivePage(null)
   }, [activePage, tools.activePlugins])
 
+  useLayoutEffect(() => {
+    if (!saved || !connectionKey || waiting || restored === connectionKey) return
+    const {page,scope,settings} = saved.navigation
+    setRestored(connectionKey)
+    setActivePage(pages.find(plugin => plugin.id === page) ?? null)
+    if (settings) openSettings(settings)
+    if (scope?.startsWith('bot:') && botsById.has(scope.slice(4))) setActiveBot(scope.slice(4))
+    if (scope?.startsWith('project:') && workspacesById.has(scope.slice(8))) {
+      setActiveBot(null)
+      setActiveWorkspace(scope.slice(8))
+    }
+  }, [connectionKey, waiting, saved, restored, pages, botsById, workspacesById, setActiveBot, setActiveWorkspace])
+
+  const scope = activeBotId ? botScope(activeBotId) : activeWorkspaceId ? projectScope(activeWorkspaceId) : undefined
+  useLayoutEffect(() => {
+    if (layoutKey && restored === connectionKey) {
+      saveNavigation(layoutKey, {page:activePage?.id, scope, settings:settings ?? undefined})
+    }
+  }, [layoutKey, restored, connectionKey, activePage, scope, settings])
+
   // Restoring a tab or following a link also selects its owner in the sidebar.
   const focusedScope = tools.focusedResource?.tabScope
   useLayoutEffect(() => {
-    if (!connectionKey || !focusedScope) return
+    if (!connectionKey || restored !== connectionKey || !focusedScope) return
     if (focusedScope.startsWith('bot:')) setActiveBot(focusedScope.slice(4))
     else {
       setActiveBot(null)
       setActiveWorkspace(focusedScope.slice('project:'.length))
     }
-  }, [connectionKey, focusedScope, setActiveBot, setActiveWorkspace])
+  }, [connectionKey, restored, focusedScope, setActiveBot, setActiveWorkspace])
 
   // A create RPC and its session.created notification may be delivered in either order.
   useEffect(() => {
@@ -494,12 +546,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   const showPage = (plugin: PagePlugin, id?: number, host?:string) => {
-    setActivePage(plugin)
-    requestPage(id === undefined ? undefined : { id, host })
+    switchPage(() => {
+      setActivePage(plugin)
+      requestPage(id === undefined ? undefined : { id, host })
+    })
     if (window.innerWidth < 760) setCollapsed(true)
   }
 
   const handleSelectBot = (botId: string) => {
+    setOpenGroup(null)
     setActivePage(null)
     setActiveBot(botId)
     const chats = conversations(botId)
@@ -523,6 +578,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   const handleSelectWorkspace = (workspaceId: string) => {
+    setOpenGroup(null)
     setActivePage(null)
     setActiveBot(null)
     setActiveWorkspace(workspaceId)
@@ -568,7 +624,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [sessions, selectedResource])
 
   function renderRightSidebar(actions?: ReactNode): ReactNode {
-    if (!rightOpen || !selectedResource || !pickerRows) return null
+    if (!selectedResource || !pickerRows) return null
     const isBot = 'botId' in selectedResource
     const id = isBot ? selectedResource.botId : selectedResource.workspaceId
     const host = resourceHost(id)
@@ -628,7 +684,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         render={renderRow} />
     </>
     return (
-      <WorkspaceSidebar key={scope} toggle={sidebarToggle} name={[selectedResource.name,resourceLabel?.(id)].filter(Boolean).join(' · ')} bot={isBot}
+      <WorkspaceSidebar key={scope} open={rightOpen} toggle={sidebarToggle} name={[selectedResource.name,resourceLabel?.(id)].filter(Boolean).join(' · ')} bot={isBot}
         tool={toolsByScope[scope]} onToolChange={tool=>setToolFor(scope,tool)}
         workers={workerPanel}
         diffWorkspace={!isBot && tools.activePlugins.some(p => p.id === 'harbor.diff') ? id : undefined}
@@ -757,11 +813,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           window.alert(error instanceof Error ? error.message : String(error))
         }
       },
-      conversationGoal: pages.map(plugin => {
+      conversationGoal: (fallback, disabled) => pages.reduce<ReactNode>((child, plugin) => {
         const Accessory = plugin.page.Accessory
-        return Accessory && <Accessory key={plugin.id + sessionId} session={sessionId} bot={selectedBot.name} machine={hostLabel(sessionId)}
-          show={id => showPage(plugin, id, host)} />
-      }),
+        return Accessory ? <Accessory key={plugin.id + sessionId} session={sessionId} record={session}
+          fallback={child} disabled={disabled} bot={selectedBot.name} machine={hostLabel(sessionId)}
+          show={id => showPage(plugin, id, host)} /> : child
+      }, fallback),
     }
   }
 
@@ -776,7 +833,26 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   // Keep connection controls outside the inert sidebar during sign-in.
   const hasTabBar = !activePage && tools.hasSelection
-  const inlineNavigation = Boolean(connectionKey) && (!collapsed || hasTabBar)
+  const inlineNavigation = Boolean(connectionKey) && (!collapsed || compact || hasTabBar)
+  function sidebarGroup(group: 'bots' | 'projects', content: ReactNode) {
+    if (!compact) return content
+    const isBot = group === 'bots'
+    const label = t(isBot ? 'sidebar.bots' : 'sidebar.projects')
+    const Icon = isBot ? BotIcon : FolderIcon
+    const selected = !activePage && (isBot ? !!activeBotId : !activeBotId && !!activeWorkspaceId)
+    return (
+      <Popover side="right" className="hb-sidebar-popup" open={openGroup === group}
+        onOpenChange={open => setOpenGroup(open ? group : null)}
+        trigger={
+          <Button variant="ghost" size="sm" title={label} aria-label={label}
+            aria-current={selected ? 'true' : undefined}>
+            <Icon size={19} aria-hidden />
+          </Button>
+        }>
+        {content}
+      </Popover>
+    )
+  }
   const brand = <SidebarBrand collapsed={collapsed}>{leftToggle}</SidebarBrand>
   const openConnection = () => openSettings({ section: 'connection' })
   const connectionActions = (
@@ -817,13 +893,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               onClick={() => setCollapsed(true)}
             />
           )}
-          <aside id="hb-sidebar" className="hb-sidebar" data-folded={collapsed} aria-hidden={collapsed || !connectionKey} inert={collapsed || !connectionKey}>
-            {connectionKey && brand}
+          <aside id="hb-sidebar" className="hb-sidebar" data-compact={compact} data-folded={collapsed && !compact}
+            aria-hidden={!connectionKey || (collapsed && !compact)} inert={!connectionKey || (collapsed && !compact)}>
+            {connectionKey && (compact ? leftToggle : brand)}
             {connectionKey && pages.map(plugin => {
               const Entry = plugin.page.Entry
-              return <Entry key={plugin.id} hosts={network.taskHosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
+              return <Entry key={plugin.id} compact={compact} hosts={network.taskHosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
             })}
-            {tools.activePlugins.includes(botPlugin) && <botPlugin.Sidebar
+            {tools.activePlugins.includes(botPlugin) && sidebarGroup('bots', <botPlugin.Sidebar
               bots={bots}
               hostLabel={resourceLabel}
               {...botOrder}
@@ -841,11 +918,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 setRightOpen(true)
               }}
               onRemoveBot={handleRequestRemoveBot}
-            />}
+            />)}
 
             <div className="hb-sidebar__divider" />
 
-            <ProjectTree
+            {sidebarGroup('projects', <ProjectTree
               workspaces={workspaces}
               hostLabel={resourceLabel}
               sessions={projectSessions}
@@ -867,21 +944,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 setToolFor(projectScope(id),'settings')
                 setRightOpen(true)
               }}
-            />
+            />)}
 
             <div className="hb-sidebar__footer">
               <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
                 onClick={() => openSettings({section: 'appearance'})}>
-                <SettingsIcon size={16} aria-hidden /><span className="hb-settings-label">{t('settings.title')}</span>
+                <SettingsIcon size={compact ? 19 : 16} aria-hidden />
+                {!compact && <span className="hb-settings-label">{t('settings.title')}</span>}
               </Button>
-              {tools.menu}
-              {connectionKey && connectionActions}
+              {!compact && tools.menu}
+              {connectionKey && !compact && connectionActions}
             </div>
           </aside>
 
-          <main className="hb-main" inert={!connectionKey}>
+          <main className="hb-main" inert={!connectionKey || !!waiting} aria-busy={pagePending || !!waiting}>
             {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
-              plugin={plugin} localName={localName} hosts={network.taskHosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
+              plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} hosts={network.taskHosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
               request={activePage === plugin ? pageRequest : undefined} sessions={sessions}
               openSession={(bot, id) => {
                 const target = sessionsById.get(id)
@@ -962,7 +1040,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         )}
 
         {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel}}><DefaultsContext.Provider value={defaults}>
-          <settingsPlugin.Center initial={settings} sections={tools.settings}
+          <settingsPlugin.Center initial={settings} onLocation={openSettings} sections={tools.settings}
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} workspace={activeWorkspaceId ?? undefined}
             bot={activeBotId ?? undefined}

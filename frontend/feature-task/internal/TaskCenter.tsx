@@ -32,7 +32,22 @@ import {
   taskView
 } from './task-view.js'
 
+function readSelection(key?: string) {
+  if (!key) return
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? '{}')
+    const id = (value: unknown, fallback = '') => typeof value === 'string' && value.length <= 256 ? value : fallback
+    return {
+      selected: Number.isSafeInteger(saved.selected) && saved.selected > 0 ? Number(saved.selected) : undefined,
+      host: id(saved.selectedHost), hostFilter: id(saved.hostFilter, 'all'),
+      filter: id(saved.filter, 'needs_me'), bot: id(saved.bot), project: id(saved.project),
+      manual: saved.manual === true, board: saved.board === true, recurring: saved.showRecurring === true
+    }
+  } catch { return }
+}
+
 export interface Props {
+  storageKey?: string
   active: boolean
   request?: { id: number; host?: string }
   hosts?: readonly TaskHost[]
@@ -45,6 +60,7 @@ export interface Props {
 }
 
 export function TaskCenter({
+  storageKey,
   active,
   bots,
   projects,
@@ -58,14 +74,15 @@ export function TaskCenter({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
+  const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
   const backBar = useRef<HTMLSpanElement>(null)
   const origin = useRef<{ key: string; scroll: number } | null>(null)
   const [runFilter, setRunFilter] = useReleaseState('runFilter', 'all')
   const [limit, setLimit] = useReleaseState('runLimit', 30)
   const [ruleDraft, setRuleDraft] = useState<Partial<HostedTask>>()
-  const [selectedHost, selectHost] = useReleaseState('taskHost', '')
-  const [hostFilter, filterHost] = useReleaseState('hostFilter', 'all')
+  const [selectedHost, selectHost] = useReleaseState('taskHost', saved?.host ?? '')
+  const [hostFilter, filterHost] = useReleaseState('hostFilter', saved?.hostFilter ?? 'all')
   const [draftHost, setDraftHost] = useReleaseState('draftHost', '')
   const hostName = (id: string) =>
     id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : (localName ?? l('本机', 'This computer'))
@@ -77,15 +94,15 @@ export function TaskCenter({
     ...hosts.map((h) => ({ value: h.id, label: h.name + (h.offline ? l(' · 离线', ' · offline') : '') })),
     ...(unavailable ? [{ value: hostFilter, label: l('主机不可用', 'Host unavailable') }] : [])
   ]
-  const [selected, select] = useReleaseState<number | undefined>('selected', undefined)
+  const [selected, select] = useReleaseState<number | undefined>('selected', saved?.selected ?? undefined)
   const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
   const [query, search] = useReleaseState('query', '')
-  const [filter, setFilter] = useReleaseState('filter', 'needs_me')
-  const [bot, setBot] = useReleaseState('bot', '')
-  const [manual, setManual] = useReleaseState('manual-only', false)
-  const [project, setProject] = useReleaseState('project', '')
+  const [filter, setFilter] = useReleaseState('filter', saved?.filter ?? 'needs_me')
+  const [bot, setBot] = useReleaseState('bot', saved?.bot ?? '')
+  const [manual, setManual] = useReleaseState('manual-only', saved?.manual ?? false)
+  const [project, setProject] = useReleaseState('project', saved?.project ?? '')
   const [filtersOpen, setFiltersOpen] = useReleaseState('filtersOpen', false)
-  const [board, setBoard] = useReleaseState('board', false)
+  const [board, setBoard] = useReleaseState('board', saved?.board ?? false)
   const [scheduling, setScheduling] = useReleaseState('scheduling', false)
   const [note, setNote] = useReleaseState('note', '')
   const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
@@ -102,7 +119,15 @@ export function TaskCenter({
   const writable = hosts.filter(h => !stale(h.id))
   const creatorOptions = hostOptions.filter(o => o.value === 'local' || writable.some(h => h.id === o.value))
   const readOnly = stale(selectedHost)
-  const [showRecurring, setRecurring] = useReleaseState('recurring', false)
+  const [showRecurring, setRecurring] = useReleaseState('recurring', saved?.recurring ?? false)
+  useLayoutEffect(() => {
+    if (!active || !storageKey) return
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify({
+        selected, selectedHost, hostFilter, filter, bot, project, manual, board, showRecurring
+      }))
+    } catch { /* Keep in-memory selection if storage is blocked. */ }
+  }, [active, storageKey, selected, selectedHost, hostFilter, filter, bot, project, manual, board, showRecurring])
   const selectedTask = allRows.find((t) => (t.host ?? '') === selectedHost && t.id === selected)
   const recurring = selectedTask ? !!recurringRuleId(selectedTask) : showRecurring
   const rows = allRows.filter((t) => (t.host ?? '') === selectedHost)

@@ -78,6 +78,7 @@ interface Props {
   pluginActions?: readonly PluginAction[]
   workbenchActions?: readonly {id:string; label:I18nKey; open:()=>boolean}[]
   sections: SettingSection[]
+  onLocation?: (location: Location) => void
   initial: Location
   onClose: () => void
   remote: boolean
@@ -117,7 +118,7 @@ function Section({ definition, location, close, report, active }: {
   </div>
 }
 
-function SettingsCenter({ initial, sections, conn, remote, bot, workspace, onClose, pluginActions = [], workbenchActions = [] }: Props) {
+function SettingsCenter({ initial, onLocation, sections, conn, remote, bot, workspace, onClose, pluginActions = [], workbenchActions = [] }: Props) {
   const t = useT()
   const resources = useContext(SettingsResources)
   const localBots = useBotsStore(s => s.bots)
@@ -153,6 +154,8 @@ function SettingsCenter({ initial, sections, conn, remote, bot, workspace, onClo
   const empty = !!definition?.target && !target
   useEffect(() => {
     if (!definition || offline || empty) return
+    if (initial.section !== definition.id || initial.target !== target || initial.tab !== current.tab)
+      onLocation?.({section:definition.id, target, tab:current.tab})
     visit(old => old[key] && old[key].tab === current.tab ? old : { ...old, [key]: { section: definition.id, target, tab: current.tab } })
   }, [key, definition, target, current.tab, offline, empty])
   const dirty = Object.values(flags).some(f => f.dirty)

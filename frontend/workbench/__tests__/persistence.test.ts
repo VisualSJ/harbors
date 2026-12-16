@@ -79,3 +79,11 @@ it('safely skips corrupt, incompatible and unavailable caches', () => {
   expect(loadLayout(key, () => true, isPty)).toBeNull()
   expect(() => saveLayout(key, emptyLayout(), [])).not.toThrow()
 })
+
+it('keeps a deliberately empty selection when another project has open tabs', () => {
+  newWindow()
+  saveLayout(key, {...place(emptyLayout(),chat.id), focused:null}, [chat])
+  const saved = loadLayout(key, () => true, isPty)
+  expect(saved?.layout.focused).toBeNull()
+  expect(saved?.instances).toEqual([chat])
+})

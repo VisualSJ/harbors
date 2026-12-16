@@ -42,14 +42,14 @@
 - 重构优化：`refactor/<topic>`
 - 文档规范：`docs/<topic>`
 
-### 创建方式（任选其一）
+### 创建临时工作区
 
 ```bash
-# 方式 A：使用 git worktree
+# 临时目录由 Git 管理
 git worktree add -b feat/<topic> ../harbors-wt-<topic> main
 
-# 方式 B：使用 Harbors CLI（由守护进程统一管理）
-harbor ws create --repo <主工作区路径> --branch feat/<topic>
+# 在 Bot 会话中派发时使用原项目 ID 和临时目录的绝对路径
+harbor worker start --workspace <原项目ID> --cwd <工作区绝对路径> --prompt "<任务说明>"
 ```
 
 进入新 worktree 后，如依赖未链接或有锁文件变动，先执行 `pnpm install`。

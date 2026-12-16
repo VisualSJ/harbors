@@ -1,7 +1,12 @@
 import type { AgentEventEnvelope } from '@harbor/contracts'
-import type { Fact } from './store.js'
+export interface Fact {
+  topic: string
+  text: string
+  source: string
+  files: string[]
+}
 
-const sensitive = /token|secret|cookie|passw|auth|credential|签名|密码|密钥|凭据|私钥|key\b|bearer|https?:|@|[A-Za-z0-9_+/=-]{24,}/i
+export const sensitive = /token|secret|cookie|passw|auth|credential|签名|密码|密钥|凭据|私钥|key\b|bearer|https?:|@|[A-Za-z0-9_+/=-]{24,}/i
 const success = /(?:^|Command output:\\n|\n)\s*\{\s*"status"\s*:\s*"(success|passed|ok|completed)"/i
 const failed = /command not found|permission denied|not supported|unknown|failed|error":\s*[^n]|exited with code [1-9]|"exit_code":\s*[1-9]|"ok":\s*false/i
 

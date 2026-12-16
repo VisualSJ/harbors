@@ -2,8 +2,7 @@ import type { TaskAttention, TaskPhase, TaskRecord, TaskStatus } from '@harbor/c
 
 export const lanes = {
   todo: ['todo'],
-  needs_me: ['needs_me'],
-  in_progress: ['in_progress'],
+  in_progress: ['in_progress', 'needs_me'],
   closed: ['done', 'cancelled']
 } satisfies Record<string, TaskStatus[]>
 
@@ -164,7 +163,7 @@ export function taskView(
   })
   const active = matches.filter((t) => !t.archived)
   const needsMe = active.filter((t) => !!attentionFor(t))
-  const inProgress = active.filter((t) => t.status === 'in_progress' && !attentionFor(t))
+  const inProgress = active.filter((t) => lanes.in_progress.some(status => status === t.status))
   const todo = active.filter((t) => t.status === 'todo')
   const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
@@ -228,4 +227,10 @@ export function taskMarkdown(source: string) {
       return line.replace(/^<summary>(?:<strong>)?([^<]+)(?:<\/strong>)?<\/summary>$/i, '**$1**')
     })
     .join('\n')
+}
+
+// Match the submitting conversation, even if another conversation ran a later step.
+export function reviewOwner(task: TaskRecord) {
+  return task.history.findLast(h => h.action === 'submit')?.session ??
+    (task.linked?.length === 1 ? task.linked[0] : task.actionSession)
 }

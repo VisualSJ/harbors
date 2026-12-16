@@ -306,6 +306,8 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 pending → running → completed / failed / interrupted。执行中可 waiting_input 或 waiting_approval。启动时核对原会话已提交的 turnId 和事件序号，有已提交的结束记录时按原结果结算。确认因重启中断的任务 Worker 向负责人报告未完成，保留记录供核对。无法确认时保留 uncertain，禁止自动重派。旧 Turn 留在 Agent 历史中。
 
+worker.start 与 agent.create 接受可选的 cwd。workspaceId 始终指向已登记项目，cwd 默认使用该项目目录。服务端按真实路径校验子目录和 Git worktree 归属，拒绝无关仓库及越界符号链接。会话保存实际 cwd，休眠恢复沿用它，不对该目录执行 workspace.register。
+
 worker.start / worker.send 复用 agent.create / agent.sendTurn 参数，start 要求 parentSessionId 和 initialPrompt。worker.stop 中断当前轮，worker.list 按 parentSessionId、workspaceId、botId、taskId 筛选，worker.get / worker.dispatches 按 sessionId 查询。worker.read / worker.wait 按 dispatchId 读取事件边界内的原始结果，原会话成功读取才消费，等待超时不取消。CLI 支持 harbor worker start、send、list、get、stop、dispatches、read、wait，派发重试指定相同 --request-id。
 
 新派发按 (dispatch_id,event_seq) 在 worker_dispatch_notifications 保存结果通知。旧 worker_notifications 表继续处理升级前的监视记录。派发结果和通知同事务写入。发送前认领，结果未知保留 unknown，不自动重放。Bot 新消息附带本会话可用的 Worker 摘要，系统上下文不写入用户原始消息。
@@ -328,7 +330,9 @@ worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构�
 
 ### 本地记忆管理
 
-`memory.manage` 仅向本机开放，workspace 或 bot 二选一，传已登记标识。action 支持 read、save、delete、enable、disable、associate。name 默认 MEMORY.md，主题限定为单层 Markdown 文件名。save 携带 text，save 和 delete 均要求最近读取的 version（正文 SHA-256）；索引不能删除。associate 只允许选择同一远端摘要的候选目录。响应含 path、files、matches、name、text、version、enabled、status。手工维护显示 manual，自动经验显示 verified 或 stale。项目记忆管理不会启动 Agent。
+本机用户使用 `memory.manage` 时，workspace 或 bot 二选一，传已登记标识。支持 read、save、delete、enable、disable、associate。name 默认 MEMORY.md，主题限定为单层 Markdown 文件名。save 携带 text，save 和 delete 均要求最近读取的 version（正文 SHA-256），索引不能删除。associate 只允许选择同一远端摘要的候选目录。项目主题还支持 lock、unlock、restore，均需 version，restore 需指定 history 中的 revision。响应含 path、files、matches、name、text、version、enabled、status，项目主题另提供 locked、history、removed 和来源 source。状态包括 manual、agent、verified 和 stale。
+
+会话调用 `memory.manage` 传 sessionId，禁止同时指定 workspace 或 bot。服务端从 Worker 或项目会话的 workspaceId、Bot 当前绑定任务的项目确定存储范围。search 用 text 查询并返回 results，save 新建主题，update 写入新正文，feedback 接受 success 或 failure，forget 淘汰主题。后三项需要当前 version。修改不接受索引、已锁定主题和关闭学习的项目。
 
 ### 跨主机资源读取
 

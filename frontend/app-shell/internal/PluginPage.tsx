@@ -1,10 +1,11 @@
-import { type ComponentType, Suspense, useEffect, useState } from 'react'
+import { type ComponentType, type ReactNode, Suspense, useEffect, useState } from 'react'
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { EmptyState, useT } from '../../design-system/index.js'
 import type { WorkbenchPlugin } from '../../workbench/index.js'
 import { PluginBoundary } from '../../design-system/index.js'
 
 interface PageProps {
+  storageKey?: string
   active: boolean
   request?: { id: number; host?:string }
   hosts?: readonly import('../../plugin-api/index.js').TaskHost[]
@@ -17,10 +18,10 @@ interface PageProps {
 }
 
 export interface Page {
-  Entry: ComponentType<{ active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
+  Entry: ComponentType<{ compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
   interruptedTask?: (session: string) => Promise<number | undefined>
-  Accessory?: ComponentType<{ session: string; bot: string; machine: string; show: (id: number) => void }>
+  Accessory?: ComponentType<{ record?: SessionRecord; fallback?: ReactNode; disabled?: boolean; session: string; bot: string; machine: string; show: (id: number) => void }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {
@@ -36,13 +37,13 @@ export function PluginPage({ plugin, ...props }: { plugin: PagePlugin } & PagePr
   useEffect(() => {
     if (props.active) setVisited(true)
   }, [props.active])
-  if (!props.active && !visited) return null
+  // Keep Suspense mounted so a transition can retain the previous page during the first import.
   const View = plugin.page.View
   const failure = props.active && <EmptyState title={t('workbench.failed', { label: t(plugin.label) })} />
   return (
     <PluginBoundary fallback={failure}>
-      <Suspense fallback={props.active && <div role="status">{t('workbench.loading')}</div>}>
-        <View {...props} />
+      <Suspense fallback={props.active && <div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>}>
+        {(props.active || visited) && <View {...props} />}
       </Suspense>
     </PluginBoundary>
   )

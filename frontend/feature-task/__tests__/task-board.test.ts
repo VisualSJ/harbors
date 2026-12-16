@@ -55,7 +55,7 @@ it('separates queue from schedules and scopes counts to search, project and owne
   expect(view('attention:approval').visible.map((t) => t.id)).toEqual([4])
   expect(view('attention:failed').visible.map((t) => t.id)).toEqual([5])
   expect(view('scheduled').visible.map((t) => t.id)).toEqual([2])
-  expect(view('in_progress').visible.map((t) => t.id)).toEqual([1])
+  expect(view('in_progress').visible.map((t) => t.id)).toEqual([5, 4, 3, 1])
   expect(view('phase:queued').visible.map((t) => t.id)).toEqual([1])
   expect(view('todo').visible.map((t) => t.id)).toEqual([2])
   expect(view('archive').visible.map((t) => t.id)).toEqual([6])
@@ -110,7 +110,7 @@ it('keeps equal task numbers visible and counts children only on their own host'
   expect(view.progressByHost.get('mini')?.get(1)).toEqual({ done: 0, total: 1 })
 })
 
-it('counts live waits once and separates review from work in progress', () => {
+it('includes live waits and reviews in progress and keeps attention independently filterable', () => {
   const rows = [
     task(1,{status:'in_progress',phase:'tracking',signal:'checkWorker'}),
     task(2,{status:'in_progress',phase:'tracking',signal:'worker'}),
@@ -120,7 +120,7 @@ it('counts live waits once and separates review from work in progress', () => {
   ]
   const ids = (filter:string) => taskView(rows,'','','',filter).visible.map(t => t.id).sort()
   expect(ids('needs_me')).toEqual([1,3,4,5])
-  expect(ids('in_progress')).toEqual([2])
+  expect(ids('in_progress')).toEqual([1,2,3,4,5])
   expect(ids('attention:approval')).toEqual([5])
   expect(ids('attention:review')).toEqual([4])
 })

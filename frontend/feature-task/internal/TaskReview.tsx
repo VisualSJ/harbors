@@ -103,10 +103,10 @@ function Review({
     return () => {
       live = false
     }
-  }, [active, task.id, sessionId, version, initialDelivery])
+  }, [active, host, task.id, sessionId, version, initialDelivery])
 
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
-  const canReview = approve && !prior && isReview && !task.archived
+  const canReview = (approve || reject) && !prior && isReview && !task.archived
   const target = delivery?.change?.target ?? 'main'
   const acceptLabel = l('验收通过', 'Accept')
 
@@ -119,7 +119,7 @@ function Review({
               {l('打回修改', 'Request changes')}
             </Button>
           )}
-          {delivery && (
+          {delivery && approve && (
             <Button variant="primary" size="sm" disabled={busy} onClick={() => setConfirm(true)}>
               {acceptLabel}
             </Button>
@@ -280,7 +280,7 @@ function Review({
         </section>
       )}
       {actions}
-      {canReview && (
+      {canReview && approve && (
         <Modal
           open={active && !!confirm}
           title={acceptLabel}

@@ -1,5 +1,5 @@
 import type { AgentConfigChoice, AgentConfigOption } from '@harbor/contracts'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import {
   Banner,
   Button,
@@ -173,6 +173,7 @@ export function shouldSubmitComposerKey(event: {
 
 export interface ComposerDockProps {
   readonly sessionId?: string
+  readonly conversationGoal?: (fallback: ReactNode, disabled: boolean) => ReactNode
   readonly interaction?: import('@harbor/contracts').SessionInteraction
   readonly attachmentCapabilities?: SessionAttachmentCapabilities
   readonly visible: boolean
@@ -208,6 +209,7 @@ export interface ComposerDockProps {
 
 export function ComposerDock({
   interaction,
+  conversationGoal,
   sessionId,
   attachmentCapabilities,
   visible,
@@ -315,6 +317,10 @@ export function ComposerDock({
     }
   }
 
+  const disabled = busy || !canSend || isExited
+  const request = interaction && sessionId
+    ? <InteractionCard key={interaction.id} sessionId={sessionId} card={interaction} disabled={disabled} />
+    : null
   return (
     <div className="hb-chat__dock">
       <div className="hb-chat__dock-inner"
@@ -349,9 +355,7 @@ export function ComposerDock({
           onDecision={onApprove}
         />
 
-        {interaction && sessionId && !pendingApprovals.length && (
-          <InteractionCard key={interaction.id} sessionId={sessionId} card={interaction} disabled={busy || !canSend || isExited} />
-        )}
+        {!pendingApprovals.length && (visible && conversationGoal ? conversationGoal(request, disabled) : request)}
 
         {sessionError ? (
           <Banner

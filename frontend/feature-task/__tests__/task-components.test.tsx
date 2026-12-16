@@ -53,10 +53,11 @@ const makeTask = (id: number, overrides: Partial<TaskRecord> = {}): TaskRecord =
   ...overrides
 })
 
-describe('TaskBoard 4-lane layout and attention/phase badges', () => {
-  it('renders 4 lanes with unmistakable attention badges and subtle phase badges', () => {
+describe('TaskBoard 3-lane layout and attention/phase badges', () => {
+  it('pins attention tasks and live waits in the middle lane without duplicating tasks', () => {
     const visible: TaskRecord[] = [
       makeTask(1, { status: 'todo' }),
+      makeTask(6, { status: 'in_progress', phase: 'queued' }),
       makeTask(2, { status: 'needs_me', attention: 'approval' }),
       makeTask(3, { status: 'needs_me', attention: 'decision', pending: 'Choose color token' }),
       makeTask(4, { status: 'needs_me', attention: 'review', delivery: { summary: 'Ready' } }),
@@ -67,10 +68,10 @@ describe('TaskBoard 4-lane layout and attention/phase badges', () => {
       }),
       makeTask(21, { status: 'needs_me', attention: 'failed', attentionSummary: 'Compact error' }),
       makeTask(22, { status: 'needs_me', attention: 'review', attentionSummary: 'Compact review' }),
-      makeTask(6, { status: 'in_progress', phase: 'queued' }),
       makeTask(7, { status: 'in_progress', phase: 'running' }),
       makeTask(8, { status: 'in_progress', phase: 'tracking' }),
       makeTask(9, { status: 'in_progress', phase: 'discussing', discussion: 'Talking' }),
+      makeTask(11, { status: 'in_progress', phase: 'tracking', signal: 'checkWorker' }),
       makeTask(10, { status: 'done' })
     ]
 
@@ -86,12 +87,12 @@ describe('TaskBoard 4-lane layout and attention/phase badges', () => {
       />
     )
 
-    expect(html).not.toContain('data-lane="review"')
-    expect(html.indexOf('data-attention="review"')).toBeLessThan(html.indexOf('data-lane="todo"'))
-    expect(html).toContain('data-lane="todo"')
-    expect(html).toContain('data-lane="needs_me"')
-    expect(html).toContain('data-lane="in_progress"')
-    expect(html).toContain('data-lane="closed"')
+    expect(Array.from(html.matchAll(/data-lane="([^"]+)"/g), m => m[1])).toEqual([
+      'todo', 'in_progress', 'closed'
+    ])
+    const cards = html.split('<section ').slice(1).map(section =>
+      Array.from(section.matchAll(/data-task-id=":(\d+)"/g), m => Number(m[1])))
+    expect(cards).toEqual([[1], [2, 3, 4, 5, 21, 22, 11, 6, 7, 8, 9], [10]])
 
     for (const attention of ['approval', 'decision', 'review', 'failed']) {
       expect(html).toContain(`data-attention="${attention}"`)

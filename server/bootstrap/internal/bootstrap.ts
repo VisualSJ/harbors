@@ -294,14 +294,15 @@ export async function startHarborDaemon(
     eventBus,
     sessionService
   })
-  const memory = createProjectMemory(paths.harborHome, (id, initialWorkspace) => {
+  function memoryScope(id: string, initialWorkspace?: string) {
     const session = sessionService.getSession(id)
     const task = business?.available('task') ? tasks.context({ session: id, action: 'read' }).task : undefined
     const workspace = initialWorkspace ?? session?.workspaceId
     const project = session?.createdByBotId ? workspace : task?.project || workspace
     const path = project && project !== '__harbor_bots__' ? workspaceService.get(project)?.path : undefined
     return { path, task }
-  })
+  }
+  const memory = createProjectMemory(paths.harborHome, memoryScope)
   let business: ReturnType<typeof createBusinessPlugins> | undefined
   const agentSupervisor = createAgentSupervisor({
     prepareMemory: memory.prepare,
@@ -310,7 +311,10 @@ export async function startHarborDaemon(
       const guidance = pending && !pending.busy
         ? 'Pending request ' + pending.id + '. Discussion only. To revise a question use harbor session request --replace ' + pending.id + ' --question "...".'
         : 'When human input is necessary, use harbor session request --question "..." [--choices JSON] (array of {question,options,reason?}) then stop. For final review use harbor session request --review "summary and verification" then stop. Never self-approve. Use the linked delivery command for rich artifacts.'
-      return (business?.context(id) ?? '') + '\n[Harbors] ' + guidance
+      const experience = memoryScope(id).path
+        ? '\n[Harbors] Use relevant project experience without redundant queries. After verified work, maintain reusable project facts, never credentials, permissions or transcripts. Use harbor memory search "keywords" --json when needed. Use harbor memory save <topic> --text "lesson" for new facts. For existing topics use update --text "corrected lesson", feedback --text success|failure or forget, each with <topic> --revision <version from search>. Respect locked notes. Do not change memory during read-only work.'
+        : ''
+      return (business?.context(id) ?? '') + '\n[Harbors] ' + guidance + experience
     },
     attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
@@ -602,12 +606,28 @@ export async function startHarborDaemon(
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
+      if (input.sessionId) {
+        const id = input.sessionId
+        const session = sessionService.getSession(id)
+        const { path, task } = memoryScope(id)
+        if (!session || session.management !== 'active' || !path || task?.archived)
+          throw Error('A current project session is required')
+        const identity = await notes.identify(path)
+        if (memoryScope(id).path !== path) throw Error('Project changed')
+        if (action !== 'search' && (interactions.pending(id) || tasks.readOnly(id) || tasks.reviewing(id)))
+          throw Error('Memory changes are unavailable during discussion or review')
+        const source = [session.botId ?? session.createdByBotId, id, task && 'Task ' + task.id].filter(Boolean).join(' / ')
+        return notes.agentTopic(notes.locate(paths.harborHome, identity), source, input)
+      }
       const record = bot && botService.get(bot)
       if (bot && !record) throw Error('Bot unavailable')
       if (input.workspace === '__harbor_bots__') throw Error('Select a project')
       const lib = record ? {dir: record.homePath, root: record.homePath}
         : notes.locate(paths.harborHome, await notes.identify(projectRoot(input.workspace!)),
             action === 'associate' ? input.associate : undefined)
+      if (action === 'search') return {...notes.inspect(lib), results: notes.search(lib, input.text ?? '')}
+      if (action === 'lock' || action === 'unlock' || action === 'restore')
+        notes.manageTopic(lib, name, input.version ?? '', action, input.revision)
       if (action === 'enable' || action === 'disable') notes.enable(lib, action === 'enable')
       if (action === 'save' || action === 'delete') {
         if (bot && name === 'MEMORY.md') {

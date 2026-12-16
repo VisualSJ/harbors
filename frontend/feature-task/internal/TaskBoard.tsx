@@ -5,7 +5,6 @@ import {
   BotIcon,
   CheckIcon,
   ChevronRightIcon,
-  CircleAlertIcon,
   ClockIcon,
   LayersIcon,
   TaskListIcon,
@@ -91,7 +90,6 @@ export function TaskBoard({
 
   const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
     ? [
-        ['needs_me', l('关注', 'Attention'), lanes.needs_me, CircleAlertIcon],
         ['todo', l('待处理', 'To do'), lanes.todo, ClockIcon],
         ['in_progress', l('进行中', 'In progress'), lanes.in_progress, LayersIcon],
         ['closed', l('已结束', 'Closed'), lanes.closed, CheckIcon]
@@ -136,12 +134,12 @@ export function TaskBoard({
   return (
     <div className="task-board" data-list={!board}>
       {groups.map(([laneKey, name, states, LaneIcon]) => {
-        const items = visible.filter(t => {
-          if (!board) return true
-          const attention = attentionFor(t)
-          if (attention) return laneKey === 'needs_me'
-          return states.includes(t.status)
-        }).sort((a, b) => Number(b.signal === 'blocked') - Number(a.signal === 'blocked'))
+        const items = visible.filter(t => states.includes(t.status))
+        if (laneKey === 'in_progress') {
+          items.sort((a, b) => Number(!!attentionFor(b)) - Number(!!attentionFor(a)))
+        } else if (!board) {
+          items.sort((a, b) => Number(b.signal === 'blocked') - Number(a.signal === 'blocked'))
+        }
         if (!items.length && filter) return null
         return (
           <section key={laneKey} data-lane={laneKey} data-empty={!items.length}>

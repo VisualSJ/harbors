@@ -161,6 +161,13 @@
   border-radius: 7px;
   background: transparent;
 }
+.task-entry[data-compact='true'] {
+  position: relative;
+  justify-content: center;
+  width: 36px;
+  margin: 0;
+  padding: 0;
+}
 .task-entry:hover {
   background: var(--bg-hover);
 }
@@ -325,7 +332,7 @@
 .task-meta .hb-node-label { flex: none; margin-right: 0; }
 .task-board {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -339,9 +346,6 @@
 }
 .task-board [data-lane='in_progress'] {
   --lane: var(--accent-fg);
-}
-.task-board [data-lane='needs_me'] {
-  --lane: var(--material-orange);
 }
 .task-board [data-lane='closed'] {
   --lane: var(--material-green);
@@ -1206,3 +1210,31 @@
 .task-proposal small { color: var(--text-secondary); }
 .task-proposal span { white-space: pre-wrap; }
 .task-proposal [role="alert"] { color: var(--danger-fg); }
+
+.task-conversation-review {
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+}
+.task-conversation-review > .task-bar { justify-content: space-between; }
+.task-conversation-review > .task-bar .hb-btn:first-child {
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
+}
+.task-conversation-review__body {
+  max-height: min(42dvh, 520px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.task-conversation-review .task-review { border-bottom: 0; padding-bottom: 0; }
+.task-conversation-review .task-review-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0;
+  background: var(--bg-panel);
+}
+.task-conversation-review [role="alert"] { color: var(--danger-fg); }

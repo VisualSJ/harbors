@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import type { AgentEventEnvelope } from '@harbor/contracts'
-import { locate, identify, edit, enable, inspect, recall, remember, collectEvidence, correction } from '../index.js'
+import { agentTopic, manageTopic, locate, identify, edit, enable, inspect, recall, remember, collectEvidence, correction } from '../index.js'
 
 const temp: string[] = []
 function setup() {
@@ -87,4 +87,38 @@ it('replays Bits results, avoids false successes, respects retries, manual edits
   expect(recall(lib,'Bits')).toBe('')
   expect(correction('项目纠正：token abc','source')).toBeUndefined()
   expect(correction('项目纠正：先验收再交付','source')?.text).toBe('先验收再交付')
+})
+
+it('lets Workers share, correct and retire experience without replacing user edits', async () => {
+  const {home,repo} = setup()
+  const lib = locate(home,await identify(repo))
+  const name = 'build.md'
+  const save = {name,action:'save',text:'Run pnpm build'}
+  const note = agentTopic(lib,'worker',save)
+  expect(note.source).toBe('worker')
+  expect(recall(lib,'build')).toContain('pnpm')
+  expect(() => agentTopic(lib,'bot',save)).toThrow()
+  expect(() => agentTopic(lib,'bot',{...save,name:'other.md'})).toThrow()
+  expect(() => agentTopic(lib,'bot',{...save,name:'auth.md',text:'token abc'})).toThrow()
+  const feedback = {name,action:'feedback',version:note.version}
+  agentTopic(lib,'bot',{...feedback,text:'failure'})
+  expect(recall(lib,'build')).not.toContain('pnpm')
+  agentTopic(lib,'bot',{...feedback,text:'success'})
+  const update = {name,action:'update',version:note.version,text:'Run pnpm build:frontend'}
+  const current = agentTopic(lib,'bot',update)
+  expect(() => agentTopic(lib,'worker',update)).toThrow()
+  expect(current.history).toHaveLength(1)
+  manageTopic(lib,name,current.version,'lock')
+  const forget = {name,action:'forget',version:current.version}
+  expect(() => agentTopic(lib,'worker',forget)).toThrow()
+  manageTopic(lib,name,current.version,'unlock')
+  agentTopic(lib,'worker',forget)
+  expect(recall(lib,'build')).toBe('')
+  const removed = inspect(lib,name)
+  expect(removed.removed).toContain(name)
+  manageTopic(lib,name,removed.version,'restore',current.history[0])
+  expect(inspect(lib,name)).toMatchObject({text:save.text,locked:true})
+  expect(() => agentTopic(lib,'worker',update)).toThrow()
+  enable(lib,false)
+  expect(() => agentTopic(lib,'worker',{...save,name:'new.md'})).toThrow()
 })

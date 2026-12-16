@@ -275,6 +275,7 @@ export async function runAgentCommand(
         input.worker?RPC_METHOD.WORKER_START:RPC_METHOD.AGENT_CREATE,
         {
           workspaceId,
+          cwd: stringFlag(input.flags, 'cwd'),
           ...(input.worker?{parentSessionId:parent}:{}),
           requestId:stringFlag(input.flags,'request-id'),taskId:input.flags['no-task']?null:
             input.flags.task===undefined?undefined:Number(stringFlag(input.flags,'task')),

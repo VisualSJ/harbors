@@ -950,3 +950,16 @@
   font-size: var(--font-size-meta);
   font-weight: 400;
 }
+
+.hb-panel-loading {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  color: var(--text-muted);
+  font-size: var(--font-size-body);
+  animation: hb-loading-delay var(--motion-layout) step-end;
+}
+@keyframes hb-loading-delay {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}

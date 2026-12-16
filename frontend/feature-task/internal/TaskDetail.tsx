@@ -25,7 +25,7 @@ import { useResources } from '../../state-resources/index.js'
 import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
 import type { TaskDraft } from './TaskFormModal.js'
-import { canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
+import { reviewOwner, canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
 
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
@@ -111,8 +111,10 @@ export function TaskDetail({
       (task.status === 'done' && !!lastRun?.session) ||
       task.history.some((h) => h.deliveryVersion))
 
-  const ownerSession = task.actionSession ?? task.history.findLast(h =>
-    h.action === (isReview ? 'submit' : 'question'))?.session ?? chatSession
+  const ownerSession = isReview ? reviewOwner(task)
+    : task.actionSession ?? task.history.findLast(h => h.action === 'question')?.session ?? chatSession
+  const owner = sessions.find(s => s.sessionId === ownerSession)
+  const available = owner && owner.management !== 'archived' && owner.dispatchStatus !== 'uncertain'
   const openRequest = ownerSession && (
     <Button size="sm" onClick={() => onOpenSession(task.bot, ownerSession)}>
       {l('前往会话处理', 'Respond in conversation')}
@@ -388,8 +390,14 @@ export function TaskDetail({
               <div className="task-needs-banner__review">
                 <div className="task-needs-banner__head">
                   <strong>{l('交付已提交 · 待你验收', 'Delivery submitted · Ready for review')}</strong>
-                  {openRequest}
+                  {available && openRequest}
                 </div>
+                {ownerSession && !available && <Banner variant="warning">
+                  {l('原会话暂不可用，请检查主机连接和会话状态。', 'Original conversation unavailable. Check the host and session.')}
+                </Banner>}
+                {available && !owner.interaction && <small>
+                  {l('会话未返回验收卡片，将从交付记录恢复。', 'Review card missing. The conversation will use this delivery record.')}
+                </small>}
                 {error && <Banner variant="danger">{error}</Banner>}
                 <Suspense fallback={null}>
                   <TaskReview

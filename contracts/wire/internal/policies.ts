@@ -44,10 +44,16 @@ const schemas = {
   }).strict().refine(p => p.taskId ? !p.sessionId && !p.turnId : !!p.sessionId && !!p.turnId && !p.version),
   'memory.manage': z.object({
     workspace: id.optional(), bot: id.optional(), name: z.string().min(1).max(100).optional(),
-    action: z.enum(['read','save','delete','enable','disable','associate']),
+    sessionId: id.optional(), revision: id.optional(),
+    action: z.enum(['read','save','delete','enable','disable','associate','lock','unlock','restore',
+      'search','update','feedback','forget']),
     text: z.string().max(131072).optional(), version: z.string().length(64).optional(),
     associate: id.optional()
-  }).strict().refine(p => !!p.workspace !== !!p.bot &&
+  }).strict().refine(p => p.sessionId
+    ? !p.workspace && !p.bot && ['search','save','update','feedback','forget'].includes(p.action)
+    : !['update','feedback','forget'].includes(p.action) &&
+    (!['lock','unlock','restore'].includes(p.action) || !!p.workspace) &&
+    !!p.workspace !== !!p.bot &&
     (p.action !== 'save' || p.text !== undefined) &&
     (p.action !== 'associate' || (!!p.associate && !!p.workspace))),
   'settings.read': z.object({}).strict(),
@@ -78,6 +84,8 @@ export interface RequestResults {
   'memory.manage': {
     path: string; files: string[]; matches: string[]; name: string; text: string
     version: string; enabled: boolean; status: string
+    locked?: boolean; history?: string[]; removed?: string[]; source?: string
+    results?: { name:string; text:string; version:string; status:string; locked?:boolean }[]
   }
   'settings.read': {
     rows: DefaultsRow[]

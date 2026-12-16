@@ -198,7 +198,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
         if (!view?.resource) return null
         const { item, resource } = view
         if (item.owner.plugin.localOnly && !trustedLocal) return null
-        if (item.phase === 'loading') return <div role="status">{t('workbench.loading')}</div>
+        if (item.phase === 'loading') return <div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>
         const retry = (
           <EmptyState title={t('workbench.failed', { label: t(item.definition.menu.label) })}
             actions={<Button onClick={() => host.retry(item)}>{t('workbench.retry')}</Button>} />

@@ -8,12 +8,25 @@ import type { ParsedArgv } from './argv-parser.js'
 
 export async function runMemory(input: Pick<ParsedArgv, 'subcommand' | 'flags' | 'positionals' | 'harborHome'>) {
   const { subcommand: action = 'list', flags, positionals: [arg] } = input
-  if (process.env.HARBOR_WORKER_OWNER || process.env.HARBOR_BOT_ID)
+  const sessionId = process.env.HARBOR_SESSION_ID
+  const scoped = !!sessionId && ['search','save','update','feedback','forget'].includes(action)
+  if ((process.env.HARBOR_WORKER_OWNER || process.env.HARBOR_BOT_ID || sessionId) && !scoped)
     return {exitCode:1,error:createHarborError('UNAUTHORIZED','Memory management requires a local user')}
   const client = await connectRpcClient({harborHome:input.harborHome})
   if (!client.ok) return {exitCode:1,error:client.error}
   const rpc = client.value
   try {
+    if (scoped) {
+      if (flags.project || flags.bot) throw Error('Use the current project only')
+      const name = action !== 'search' && arg ? arg.replace(/\.md$/, '') + '.md' : undefined
+      const text = action === 'search' ? arg : typeof flags.text === 'string' ? flags.text : undefined
+      const version = typeof flags.revision === 'string' ? flags.revision : undefined
+      const result = await rpc.call<RequestResults['memory.manage']>(RPC_METHOD.MEMORY,
+        {action,sessionId,name,text,version})
+      if (!result.ok) throw Error(result.error.message)
+      const note = result.value
+      return {exitCode:0,data:note.results ?? {name,version:note.version,status:note.status,action}}
+    }
     const bot = typeof flags.bot === 'string' ? flags.bot : undefined
     let workspace = typeof flags.project === 'string' ? flags.project : undefined
     if (!bot && !workspace) {
@@ -29,6 +42,12 @@ export async function runMemory(input: Pick<ParsedArgv, 'subcommand' | 'flags' |
       const res = await rpc.call<RequestResults['memory.manage']>(RPC_METHOD.MEMORY,{bot,workspace,name,...params})
       if (!res.ok) throw Error(res.error.message)
       return res.value
+    }
+    if (action === 'search') {
+      const response = await rpc.call<RequestResults['memory.manage']>(RPC_METHOD.MEMORY,
+        {bot,workspace,action,text:arg})
+      if (!response.ok) throw Error(response.error.message)
+      return {exitCode:0,data:response.value.results}
     }
     if (action === 'enable' || action === 'disable' || action === 'associate') {
       return {exitCode:0,data:await request({action,associate:action === 'associate' ? arg : undefined})}

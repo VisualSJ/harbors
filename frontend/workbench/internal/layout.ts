@@ -195,6 +195,6 @@ export function restoreLayout(raw: unknown, validIds: ReadonlySet<string>): Layo
   }
   const root = read(raw.root, 0)
   const groups = leaves(root)
-  const focused = groups.find(g => g.active === raw.focused)?.active ?? groups[0]?.active ?? null
+  const focused = raw.focused === null ? null : groups.find(g => g.active === raw.focused)?.active ?? groups[0]?.active ?? null
   return { root, focused, maximized: null }
 }

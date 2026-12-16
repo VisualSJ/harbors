@@ -1,3 +1,4 @@
+import { workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
 import {
@@ -136,13 +137,14 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'mode must be "structured" or "pty"'))
       }
 
-      let cwd = asNonEmptyString(params.cwd)
-      if (!cwd) {
-        const ws = workspaceService.get(workspaceId)
-        if (!ws) {
-          return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`))
-        }
-        cwd = ws.path
+      const project = workspaceService.get(workspaceId)
+      if (!project) return rpcErr(id, createHarborError('NOT_FOUND', 'Workspace not found: ' + workspaceId))
+      let cwd = project.path
+      if (params.cwd !== undefined && params.cwd !== cwd) {
+        const requested = asNonEmptyString(params.cwd)
+        if (!requested) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Expected a working directory'))
+        try { cwd = await workerDirectory(project.path, requested) }
+        catch { return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid project working directory')) }
       }
 
       const title = asOptionalString(params.title)
@@ -152,14 +154,11 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       const parent = createdBySessionId ? sessionService.getSession(createdBySessionId) : undefined
       const createdByBotId = asNonEmptyString(params.createdByBotId) ?? parent?.botId ?? undefined
       if (params.createdBySessionId !== undefined) {
-        const project = workspaceService.get(workspaceId)
         if (
           !parent?.botId ||
           parent.botId !== createdByBotId ||
           parent.management !== 'active' ||
-          !botService?.get(parent.botId) ||
-          !project ||
-          project.path !== cwd
+          !botService?.get(parent.botId)
         ) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Worker origin or project'))
         }

@@ -8,3 +8,4 @@ export {
 } from './internal/removal-safety.js'
 export type { SafeWorktreeRemovalCheck } from './internal/removal-safety.js'
 export { recoverWorkspaceRemovals } from './internal/destroy.js'
+export { workerDirectory } from './internal/worker-directory.js'

@@ -5,10 +5,12 @@ import { attentionFor } from './task-view.js'
 import './tasks.css'
 
 export function TaskEntry({
+  compact,
   active,
   onSelect,
   hosts
 }: {
+  compact?: boolean
   active: boolean
   onSelect: () => void
   hosts?: readonly TaskHost[]
@@ -21,15 +23,18 @@ export function TaskEntry({
     <button
       type="button"
       className="task-entry"
+      data-compact={compact}
+      title={compact ? t('nav.tasks') : undefined}
+      aria-label={compact ? t('nav.tasks') : undefined}
       aria-current={active ? 'page' : undefined}
       onClick={onSelect}
     >
       <span className="task-emblem">
         <TaskIcon size={19} aria-hidden />
       </span>
-      {t('nav.tasks')}
+      {!compact && t('nav.tasks')}
       {!active && pending > 0 && <Badge variant="warning">{pending}</Badge>}
-      <ChevronRightIcon size={15} aria-hidden />
+      {!compact && <ChevronRightIcon size={15} aria-hidden />}
     </button>
   )
 }

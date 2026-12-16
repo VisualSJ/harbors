@@ -74,6 +74,10 @@ export async function runWorkspaceCommand(
     }
   }
 
+  if ((process.env.HARBOR_SESSION_ID || process.env.HARBOR_BOT_ID || process.env.HARBOR_WORKER_OWNER) && ['create', 'rm', 'remove'].includes(sub)) {
+    return { exitCode: 1, error: createHarborError('UNAUTHORIZED',
+      'Only users manage registered projects. Use git worktree add and worker start --workspace <project> --cwd <path>.') }
+  }
   if (sub === 'create') {
     const name = stringFlag(input.flags, 'name') ?? input.positionals[0]
     if (!name) {

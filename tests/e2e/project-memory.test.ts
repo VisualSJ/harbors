@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { realpath, symlink, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it, vi } from 'vitest'
@@ -49,4 +50,50 @@ it('edits project notes over RPC and strips injected memory from recorded prompt
     await daemon.shutdown()
     await rm(harborHome,{recursive:true,force:true})
   }
+},15000)
+
+it('runs a Worker in a Git worktree without registering it and shares only the parent project memory', async () => {
+  const home = await mkdtemp(join(tmpdir(),'hb-worker-dir-'))
+  const dir = join(home,'config','agents')
+  const project = join(home,'project')
+  const wt = join(home,'other checkout')
+  await mkdir(dir,{recursive:true})
+  await mkdir(project)
+  const git = (...args:string[]) => execFileSync('git',args,{cwd:project,stdio:'ignore'})
+  git('init')
+  git('-c','user.name=Test','-c','user.email=test@example.test','commit','--allow-empty','-m','initial')
+  git('worktree','add','--detach',wt)
+  await symlink(dir,join(wt,'escape'))
+  await writeFile(join(dir,'fixture.mjs'),plugin)
+  const daemon = await startHarborDaemon({harborHome:home,wsHost:'127.0.0.1',wsPort:0})
+  try {
+    const client = await connectRpcClient({harborHome:home,autoStart:false})
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
+      const bot = await rpc.call<{mainSessionId:string}>(M.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
+      const ws = await rpc.call<{workspaceId:string}>(M.WORKSPACE_REGISTER,{repoPath:project})
+      if (!bot.ok || !ws.ok) throw Error('Setup failed')
+      const workspaceId = ws.value.workspaceId
+      const launch = (cwd:string) => rpc.call<{sessionId:string;cwd:string}>(M.WORKER_START,{
+        workspaceId, cwd, parentSessionId:bot.value.mainSessionId, initialPrompt:'review', agentKind:'task-fixture'
+      })
+      expect(await launch(join(wt,'escape'))).toMatchObject({ok:false})
+      const worker = await launch(wt)
+      if (!worker.ok) throw Error(worker.error.message)
+      expect(worker.value.cwd).toBe(await realpath(wt))
+      const rows = await rpc.call<{workspaceId:string}[]>(M.WORKSPACE_LIST,{})
+      expect(rows.ok && rows.value.filter(w=>w.workspaceId!=='__harbor_bots__')).toHaveLength(1)
+      const sessionId = worker.value.sessionId
+      const save = {action:'save',name:'build.md',text:'Build via pnpm',sessionId}
+      expect(await rpc.call(M.MEMORY,{...save,workspace:workspaceId})).toMatchObject({ok:false})
+      expect(await rpc.call(M.MEMORY,{action:'disable',sessionId})).toMatchObject({ok:false})
+      expect(await rpc.call(M.MEMORY,save)).toMatchObject({ok:true})
+      expect(await rpc.call(M.MEMORY,{action:'search',sessionId,text:'pnpm'})).toMatchObject({
+        ok:true,value:{results:[{name:'build.md',text:save.text}]}
+      })
+      expect(await rpc.call(M.MEMORY,{action:'read',workspace:workspaceId,name:save.name}))
+        .toMatchObject({ok:true,value:{text:save.text,status:'agent'}})
+    } finally { await rpc.close() }
+  } finally { await daemon.shutdown(); await rm(home,{recursive:true,force:true}) }
 },15000)

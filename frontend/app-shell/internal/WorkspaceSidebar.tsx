@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ReactNode } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   ChevronRightIcon,
@@ -33,19 +33,8 @@ export function RightSidebarToggle({ open, toggle }: { open: boolean; toggle: ()
   )
 }
 
-export function WorkspaceSidebar({
-  toggle,
-  name,
-  bot,
-  diffWorkspace,
-  workers,
-  tool,
-  onToolChange,
-  settings,
-  current,
-  actions,
-  children
-}: {
+interface WorkspaceSidebarProps {
+  open: boolean
   toggle: ReactNode
   name: string
   bot: boolean
@@ -57,13 +46,57 @@ export function WorkspaceSidebar({
   current?: string
   actions?: ReactNode
   children: ReactNode
-}) {
+}
+
+export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
+  const { open } = props
+  const t = useT()
+  const panel = useRef<HTMLElement>(null)
+  const [mounted, setMounted] = useState(open)
+  useLayoutEffect(() => {
+    if (open) {
+      setMounted(true)
+      return
+    }
+    // Keep the contents during the slide, then release session and diff views.
+    const transitions = panel.current?.getAnimations?.() ?? []
+    if (!transitions.length) {
+      setMounted(false)
+      return
+    }
+    let cancelled = false
+    void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
+      if (!cancelled) setMounted(false)
+    })
+    return () => { cancelled = true }
+  }, [open])
+  return (
+    <aside ref={panel} id="hb-workspace-sidebar" className="hb-workspace-sidebar"
+      data-open={open} inert={!open} aria-label={t('tools.name')}>
+      {(open || mounted) && <SidebarContents {...props} />}
+    </aside>
+  )
+}
+
+function SidebarContents({
+  toggle,
+  name,
+  bot,
+  diffWorkspace,
+  workers,
+  tool,
+  onToolChange,
+  settings,
+  current,
+  actions,
+  children
+}: WorkspaceSidebarProps) {
   const t = useT()
   const choice = tool ?? 'sessions'
   const selected =
     (choice === 'diff' && !diffWorkspace) || (choice === 'workers' && !workers) ? 'sessions' : choice
   return (
-    <aside id="hb-workspace-sidebar" className="hb-workspace-sidebar" aria-label={t('tools.name')}>
+    <>
       <header className="hb-workspace-sidebar__header">
         <SegmentedControl<WorkspaceTool>
           size="sm"
@@ -102,7 +135,7 @@ export function WorkspaceSidebar({
       )}
       {selected === 'diff' && diffWorkspace && (
         <PluginBoundary fallback={<p>{t('chat.diffUnavailable')}</p>}>
-          <Suspense fallback={<p role="status">{t('workbench.loading')}</p>}>
+          <Suspense fallback={<div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>}>
             <Diff key={diffWorkspace} workspaceId={diffWorkspace} />
           </Suspense>
         </PluginBoundary>
@@ -113,7 +146,7 @@ export function WorkspaceSidebar({
           {settings}
         </div>
       )}
-    </aside>
+    </>
   )
 }
 
