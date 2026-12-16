@@ -12,6 +12,10 @@ export function guardedCommand(
   const roots: string[] = JSON.parse(env.HARBOR_REVIEW_ROOTS)
   const rules: string[] = []
   for (const root of new Set(roots)) {
+    if (env.HARBOR_BOT_ID && existsSync(root)) {
+      rules.push('(deny file-write* (subpath ' + JSON.stringify(realpathSync(root)) + '))')
+      continue
+    }
     if (!existsSync(join(root, '.git', 'HEAD'))) continue
     const path = realpathSync(root)
     const sub = (name: string) => '(subpath ' + JSON.stringify(join(path, name)) + ')'

@@ -4,7 +4,7 @@ import { nodeResources } from '../internal/node-resources.js'
 
 it('uses the same read-only decision turn and processing state on a remote node', async () => {
   const tasks = createTaskService(':memory:', {
-    start:vi.fn(),send:vi.fn(),project:vi.fn(),release:vi.fn(),inspect:vi.fn()
+    start:vi.fn(),send:vi.fn(),release:vi.fn(),inspect:vi.fn()
   })
   onTestFinished(()=>tasks.close())
   const session = 's'

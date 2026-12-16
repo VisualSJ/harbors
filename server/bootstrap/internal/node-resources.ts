@@ -20,7 +20,7 @@ export function nodeResources({
       const shared = new Set(workspaces.map(w => w.workspaceId))
       return NodeSnapshot.parse({
         workspaces,
-        tasks: (available('task') ? tasks.list() : []).map(t => ({ ...t, project: shared.has(t.project) ? t.project : undefined })),
+        tasks: (available('task') ? tasks.list() : []),
         bots: available('bot') ? botService.list() : [],
         sessions: (available('bot') ? sessionService.listSessions() : []).flatMap((s) => {
           const botId = s.createdByBotId || s.botId
@@ -42,9 +42,6 @@ export function nodeResources({
     if (input.op === 'task') {
       const command = input.command
       if (command.action === 'create' ? command.id !== undefined : !command.id) throw Error('任务编号无效')
-      const project = command.fields?.project
-      if (project && (command.action !== 'create' ||
-          project === '__harbor_bots__' || !workspaceService.get(project))) throw Error('工作区不可用')
       tasks.validateActor(command, (id) => sessionService.getSession(id))
       const release = admit?.('task.change', command)
       try { tasks.command(command) } finally { release?.() }

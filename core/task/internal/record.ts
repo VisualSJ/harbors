@@ -11,14 +11,14 @@ function lifecycle(status: string) {
 }
 
 export function taskDocument(t: TaskRecord) {
-  const { id, title, description, acceptance, project, bot, priority, tags, parent, depends,
+  const { id, title, description, acceptance, bot, priority, tags, parent, depends,
     due, source, version, archived, created, author, linked, schedule } = t
   const history: TaskRecord['history'] = []
   for (const event of t.history) {
     const op = taskOperation(event)
     if (op) history.push(op)
   }
-  return { id, title, description, acceptance, project, bot, priority, tags, parent, depends,
+  return { id, title, description, acceptance, bot, priority, tags, parent, depends,
     due, source, version, archived, created, author, linked, schedule, status: lifecycle(t.status), history }
 }
 

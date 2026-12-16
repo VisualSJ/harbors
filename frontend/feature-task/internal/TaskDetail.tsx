@@ -297,24 +297,8 @@ export function TaskDetail({
             {task.bot && <BotIcon size={14} />}
             {assignee}
           </dd>
-          <dt>{l('项目', 'Project')}</dt>
-          <dd>
-            {canEdit && !task.linked?.length ? (
-              <Select
-                ariaLabel={l('项目', 'Project')}
-                value={task.project || '-'}
-                disabled={busy}
-                options={[
-                  { value: '-', label: l('无项目', 'None') },
-                  ...projects.map((p) => ({ value: p.workspaceId, label: p.name }))
-                ]}
-                onValueChange={(v) => changeField({ project: v === '-' ? '' : v })}
-              />
-            ) : (
-              (projects.find((p) => p.workspaceId === task.project)?.name ??
-              (task.project ? l('项目不可用', 'Project unavailable') : '—'))
-            )}
-          </dd>
+          <dt>{l('涉及项目', 'Projects')}</dt>
+          <dd>{task.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、') || '—'}</dd>
           <dt>{l('截止时间', 'Due')}</dt>
           <dd>
             {canEdit ? (
@@ -711,7 +695,7 @@ export function TaskDetail({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => onEditTask({ parent: task.id, project: task.project, bot: task.bot })}
+              onClick={() => onEditTask({ parent: task.id, bot: task.bot })}
             >
               <PlusIcon size={14} />
               {l('添加子任务', 'Add subtask')}

@@ -51,7 +51,6 @@ export function TaskProposal({ session, bot, machine, show, record, fallback, di
     <section className="task-proposal" key={proposal.id}>
       <small>{l('建议创建任务', 'Proposed task')} · {machine} · {bot}</small>
       <strong>{proposal.title}</strong>
-      {proposal.project && <span>{l('项目', 'Project')} · {proposal.project}</span>}
       {proposal.note && <span>{proposal.note}</span>}
       {proposal.acceptance && <span>{l('验收标准', 'Acceptance criteria')} · {proposal.acceptance}</span>}
       <small>{l('创建后进入待处理，何时执行由你决定。', 'Created as a to-do. You choose when to start.')}</small>

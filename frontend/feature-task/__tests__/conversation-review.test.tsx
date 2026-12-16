@@ -13,7 +13,7 @@ it.each([true,false])('shows one remote delivery and responds only through the s
   const record = {sessionId:session,management:'active',status:'idle',interaction} as SessionRecord
   const task = {
     id:6,version:7,deliveryVersion:5,status:'needs_me',attention:'review',title:'Topic',
-    bot:'bot',project:'',linked:['owner'],runs:[],history:[{action:'submit',session:'owner'}],
+    bot:'bot',linked:['owner'],runs:[],history:[{action:'submit',session:'owner'}],
     acceptance:'Criteria', delivery:{summary:'Summary', reviewGuide:['Verify'], limitations:['Limit']}
   }
   const node = document.body.appendChild(document.createElement('div'))

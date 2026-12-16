@@ -31,7 +31,6 @@ export function filterTaskList(
   options: {
     all?: boolean
     bot?: string
-    project?: string
     status?: string
     attention?: string
   }
@@ -40,7 +39,6 @@ export function filterTaskList(
     (t) =>
       (!t.archived || Boolean(options.all)) &&
       (!options.bot || options.bot === t.bot) &&
-      (!options.project || options.project === t.project) &&
       (!options.status || options.status === t.status) &&
       (!options.attention || (t.status === 'needs_me' && options.attention === t.attention))
   )
@@ -61,12 +59,13 @@ export async function runTask(
     exitCode: 2,
     error: createHarborError('INVALID_ARGUMENT', message)
   })
+  if ('project' in input.flags) return invalid('Tasks do not take --project. Select a workspace when starting a Worker.')
   if (process.env.HARBOR_WORKER_OWNER && !['list', 'get'].includes(sub))
     return invalid('Workers cannot change task state')
   if (sub === 'delete' && !input.flags.confirm)
     return invalid('Use --confirm to permanently delete an archived task')
   const fields: Record<string, unknown> = {}
-  for (const key of ['title', 'description', 'acceptance', 'bot', 'project', 'source'])
+  for (const key of ['title', 'description', 'acceptance', 'bot', 'source'])
     if (flag(key) !== undefined) fields[key] = flag(key)
   if (flag('priority')) fields.priority = Number(flag('priority'))
   if (flag('parent') !== undefined) fields.parent = flag('parent') ? Number(flag('parent')) : null
@@ -93,8 +92,8 @@ export async function runTask(
   }
   const author = process.env.HARBOR_BOT_ID || undefined
   const propose = !!author && (sub === 'create' || sub === 'suggest')
-  if (propose && Object.keys(fields).some(key => !['title', 'description', 'acceptance', 'project', 'bot'].includes(key)))
-    return invalid('Bot proposals support title, description, acceptance and project only')
+  if (propose && Object.keys(fields).some(key => !['title', 'description', 'acceptance', 'bot'].includes(key)))
+    return invalid('Bot proposals support title, description, acceptance only')
   if (propose && fields.bot && fields.bot !== author) return invalid('Propose a task for the current Bot')
   const context = propose || ['current', 'suggest', 'dismiss'].includes(sub)
   const session = author ? process.env.HARBOR_BOT_SESSION_ID : flag('session')
@@ -195,7 +194,6 @@ export async function runTask(
         title: flag('title'),
         note: flag('description') ?? flag('note'),
         acceptance: flag('acceptance'),
-        project: flag('project')
       })
       if (res.ok && propose) return { exitCode: 0, data: {
         status: res.value.suggestion ? 'awaiting_user_confirmation' : 'dismissed',
@@ -219,7 +217,6 @@ export async function runTask(
       const data = filterTaskList(result.value, {
         all: Boolean(input.flags.all),
         bot: flag('bot'),
-        project: flag('project'),
         status: flag('status'),
         attention: flag('attention')
       })

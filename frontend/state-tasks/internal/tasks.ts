@@ -27,7 +27,7 @@ export function hostedTask(host: string, t: TaskRecord): HostedTask {
     host,
     bot: key(t.bot),
     actionSession: t.actionSession && key(t.actionSession),
-    project: key(t.project),
+    workerProjects: t.workerProjects?.map(key),
     linked: t.linked?.map(key),
     continuation: t.continuation && { ...t.continuation, session: key(t.continuation.session) },
     runs: t.runs.map((r) => ({ ...r, bot: key(r.bot), session: r.session && key(r.session) })),
@@ -55,10 +55,10 @@ export const tasks = {
         fields = {
           ...fields,
           bot: fields.bot && onHostId(host, fields.bot),
-          project: fields.project && onHostId(host, fields.project)
+
         }
     } catch {
-      return err(createHarborError('INVALID_ARGUMENT', '项目和执行 Bot 必须在同一台主机'))
+      return err(createHarborError('INVALID_ARGUMENT', '执行 Bot 必须在任务所在主机'))
     }
     return client.callHost<TaskRecord>(host, RPC_METHOD.TASK_CHANGE, { ...command, fields })
   },
@@ -86,7 +86,7 @@ export const tasks = {
       if (data.length === part.size) return {ok:true,value:{data,mime:part.mime}}
     }
   },
-  material: ({ host = '', ...source }: Source & { file?: string }) =>
+  material: ({ host = '', ...source }: Source & { file?: string; dispatch?: string }) =>
     client.callHost<TaskDelivery | null>(host, RPC_METHOD.TASK_MATERIAL, source),
   summary: (sessionId: string) =>
     client.call<{ assistantReply: string }>(RPC_METHOD.AGENT_READ_SUMMARY, { sessionId })

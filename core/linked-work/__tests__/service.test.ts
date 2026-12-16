@@ -15,7 +15,7 @@ function report(summary: string, commit?: string) {
     summary,
     reviewGuide: ['checked'],
     limitations: ['none'],
-    ...(commit ? { commit } : {})
+    ...(commit ? { changes: [{dispatchId:'dispatch', commit}] } : {})
   })
 }
 function assertInvariants(t: TaskRecord) {
@@ -44,7 +44,7 @@ function setup(extra: Partial<TaskExecutor> = {}) {
     async send(_, text) {
       messages.push(text)
     },
-    project: (id) => id,
+    deliverySource: () => ({projectId:'repo',projectName:'repo',worker:'worker'}),
     inspect: (id) => outcomes.get(id) ?? { status: 'running' },
     async release() {},
     ...extra
@@ -99,7 +99,7 @@ describe('Task ownership and workflows', () => {
     const f = setup()
     const id = f.make('Manual', '')
     const { version } = f.db.command({ action: 'take', id })
-    const fields = { bot: 'a', project: 'ws' }
+    const fields = { bot: 'a' }
     expect(() => f.db.command({ action: 'delegate', id, version: version - 1, fields })).toThrow()
     expect(f.db.list()[0]).toMatchObject({ bot: '', phase: 'tracking', version })
     const task = f.db.command({ action: 'delegate', id, version, fields, note: 'Keep the fixtures' })
@@ -159,7 +159,7 @@ describe('Task ownership and workflows', () => {
       }
     })
     const id = f.make('review')
-    f.db.command({ action: 'edit', id, fields: { project: 'repo' } })
+
     f.db.command({ action: 'start', id })
     await f.tick()
     f.db.command({
@@ -171,7 +171,7 @@ describe('Task ownership and workflows', () => {
     })
     await f.tick()
     const version = f.db.list()[0]!.version
-    const request = { action: 'acceptMerge', id, commit, version } as const
+    const request = { action: 'acceptMerge', id, commit, version, dispatch: 'dispatch' } as const
     f.db.command({ action: 'comment', id, note: '现在什么情况？' })
     expect(() => f.db.command(request)).toThrow()
     const current = { ...request, version: version + 1 }
@@ -182,7 +182,7 @@ describe('Task ownership and workflows', () => {
     expect(f.db.list()[0]).toMatchObject({ status: 'needs_me', attention: 'review' })
     expect(merges).toBe(0)
     dirty = false
-    expect(f.db.command(current).status).toBe('done')
+    expect(f.db.command(current).status).toBe('needs_me')
     expect(() => f.db.command(current)).toThrow()
     expect(merges).toBe(1)
   })
@@ -805,7 +805,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
     const baseFields = {
       description: '',
       acceptance: '',
-      project: '',
+
       bot: 'a',
       priority: 2,
       tags: [],
@@ -912,7 +912,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
         return 's1'
       },
       async send() {},
-      project: (id) => id,
+      deliverySource: () => ({projectId:'repo',projectName:'repo',worker:'worker'}),
       inspect: () => ({ status: 'running' }),
       async release() {}
     }
@@ -1420,14 +1420,14 @@ it('allows accepting an exact revision without touching Git', async () => {
   const commit = 'a'.repeat(40)
   const f = setup({review: () => ({base:'b'.repeat(40),target:'integration/test'}), merge(){throw Error('unexpected merge')}})
   const id = f.make('review')
-  f.db.command({action:'edit', id, fields:{project:'repo'}})
+
   f.db.command({action:'start', id})
   await f.tick()
   f.db.command({action:'submit', id, author:'a', session:'a1', note:report('ready', commit)})
   await f.tick()
   const version = f.db.list()[0]!.version
   expect(() => f.db.command({action:'accept', id, version, commit:'b'.repeat(40)})).toThrow()
-  expect(f.db.command({action:'accept', id, version, commit}).status).toBe('done')
+  expect(f.db.command({action:'accept', id, version}).status).toBe('done')
 })
 
 describe('session-driven dispatch', () => {
@@ -1545,4 +1545,35 @@ it('keeps comments local and stores only lifecycle and operations in the task do
   f.restart()
   expect(f.db.list()[0]?.delivery?.summary).toBe('session-only')
   expect(f.db.list()[0]?.history.filter(h=>h.action==='comment')).toHaveLength(1)
+})
+
+it('keeps independent Worker changes across restart and merges only the selected revision', async () => {
+  const merged: string[] = []
+  const f = setup({
+    deliverySource: (_, id) => id === 'foreign' ? undefined :
+      {projectId:id, projectName:id, worker:'worker-' + id},
+    review: () => ({base:'a'.repeat(40),target:'main'}),
+    inspectChange: (project,base) => ({base,diff:project}),
+    merge: project => { merged.push(project) }
+  })
+  const id = f.make('multi')
+  f.db.command({ action:'start', id })
+  await f.tick()
+  const submit = (ids: string[]) => f.db.command({action:'submit',id,author:'a',session:'a1',
+    note: JSON.stringify({summary:'ready',changes:ids.map((dispatchId,i) =>
+      ({dispatchId,commit:String(i+1).repeat(40)}))})})
+  expect(() => submit(['foreign'])).toThrow()
+  expect(() => submit(['api','api'])).toThrow()
+  const { version } = submit(['api','web'])
+  f.restart()
+  expect(f.db.material(id, undefined, version, 'web')?.change?.diff).toBe('web')
+  const command = {action:'acceptMerge',id,version,dispatch:'web',commit:'2'.repeat(40)} as const
+  expect(() => f.db.command({...command,dispatch:'api'})).toThrow()
+  const next = f.db.command(command)
+  expect(next.attention).toBe('review')
+  f.restart()
+  expect(f.db.list()[0]?.history.at(-1)?.dispatch).toBe('web')
+  expect(() => f.db.command({...command,version:next.version})).toThrow()
+  expect(f.db.command({action:'accept',id,version:next.version}).status).toBe('done')
+  expect(merged).toEqual(['web'])
 })

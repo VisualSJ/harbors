@@ -217,13 +217,13 @@ harbor task accept 1
 
 ```bash
 # 1. 任务管理（task）
-harbor task list [--all] [--bot <id>] [--project <id>] [--status <todo|in_progress|needs_me|done|cancelled>] [--attention <approval|decision|review|failed>]
+harbor task list [--all] [--bot <id>] [--status <todo|in_progress|needs_me|done|cancelled>] [--attention <approval|decision|review|failed>]
 harbor task get <id>
 harbor task create --title <text> [--description <text>] [--acceptance <text>] \
-  [--bot <id>] [--project <id>] [--priority 0..3] [--tags a,b] \
+  [--bot <id>] [--priority 0..3] [--tags a,b] \
   [--parent <id>] [--depends 1,2] [--due <ISO_DATE>] [--source <url>]
-harbor task edit <id> [--title ...] [--description ...] [--acceptance ...] [--bot ...] [--project ...] [--priority 0..3] [--tags ...] [--parent <id>] [--depends 1,2] [--due <ISO_DATE>]
-harbor task import <https://github.com/OWNER/REPO/issues/N> [--bot <id>] [--project <id>] [--priority 0..3] [--tags a,b]
+harbor task edit <id> [--title ...] [--description ...] [--acceptance ...] [--bot ...] [--priority 0..3] [--tags ...] [--parent <id>] [--depends 1,2] [--due <ISO_DATE>]
+harbor task import <https://github.com/OWNER/REPO/issues/N> [--bot <id>] [--priority 0..3] [--tags a,b]
 harbor task plan <id>                     # 仅拆分，生成待处理子任务
 harbor task workflow <id>                 # 启动父任务与所有未完成子任务组
 harbor task start <id>                    # 启动单个任务

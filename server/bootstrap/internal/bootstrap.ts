@@ -304,8 +304,7 @@ export async function startHarborDaemon(
     const session = sessionService.getSession(id)
     const task = business?.available('task') ? tasks.context({ session: id, action: 'read' }).task : undefined
     const workspace = initialWorkspace ?? session?.workspaceId
-    const project = session?.createdByBotId ? workspace : task?.project || workspace
-    const path = project && project !== '__harbor_bots__' ? workspaceService.get(project)?.path : undefined
+    const path = workspace && workspace !== '__harbor_bots__' ? workspaceService.get(workspace)?.path : undefined
     return { path, task }
   }
   const memory = createProjectMemory(paths.harborHome, memoryScope)
@@ -527,10 +526,16 @@ export async function startHarborDaemon(
       if (branch && branch !== target) throw Error('交付目标已变更，请重新核对')
       mergeChange(projectRoot(id), commit, base, target)
     },
-    project(id) {
-      const workspace = workspaceService.get(id)
-      if (!workspace) throw Error('项目已移除')
-      return JSON.stringify({ id, name: workspace.name, path: workspace.path, targetBranch: targetBranch(id) })
+    deliverySource(task, dispatch) {
+      const d = workers.get(dispatch)
+      if (!d || d.status !== 'completed' || d.taskId !== task.id || d.botId !== task.bot ||
+          !task.linked?.includes(d.parentSessionId) ||
+          d.taskBinding !== tasks.notificationState(d.parentSessionId).binding) return
+      const worker = sessionService.getSession(d.workerSessionId)
+      if (!worker || worker.createdByBotId !== task.bot || worker.createdBySessionId !== d.parentSessionId ||
+          worker.workspaceId === '__harbor_bots__') return
+      const project = workspaceService.get(worker.workspaceId)
+      if (project) return { projectId: worker.workspaceId, projectName: project.name, worker: d.workerSessionId }
     }
   }
   const slots = createPluginSlots(paths.configDir, paths.dbPath, executor, {

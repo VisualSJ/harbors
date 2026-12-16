@@ -92,7 +92,6 @@ export const NodeOperation = z.discriminatedUnion('op', [
               title: z.string().trim().min(1).max(160),
               description: z.string().max(16000).optional(),
               bot: z.string().max(256).optional(),
-              project: id.optional()
             })
             .strict()
             .optional()
@@ -116,7 +115,6 @@ export const NodeSnapshot = z.object({
       bot: z.string(),
       description: z.string(),
       stage: z.string().optional(),
-      project: z.string().optional()
     })
   ),
   bots: z.array(z.object({ botId: id, name: id })),

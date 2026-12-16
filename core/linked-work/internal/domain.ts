@@ -72,7 +72,6 @@ export function split(rows: TaskRecord[], parent: TaskRecord, result: string, ne
         title: item.title,
         description: item.description ?? '',
         acceptance: item.acceptance ?? '',
-        project: parent.project,
         bot: parent.bot,
         priority: parent.priority,
         parent: parent.id,
@@ -120,7 +119,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   if (c.choices && !(c.action === 'update' && ['question', 'revised'].includes(c.event ?? ''))) throw Error('仅提问可以附带选项')
   if (c.action === 'ask') throw Error('请从任务卡片发送追问')
   if ((c.selections || c.replaceChoices) && c.action !== 'answer') throw Error('仅确认方案可以选择选项')
-  if (c.dispatch && !(c.action === 'update' && c.event === 'execution' && c.worker)) throw Error('派发编号仅用于记录 Worker 处理结论')
+  if (c.dispatch && c.action !== 'acceptMerge' && !(c.action === 'update' && c.event === 'execution' && c.worker)) throw Error('派发编号仅用于记录 Worker 处理结论')
   if (c.steps && !(c.action === 'update' && c.event === 'stage')) throw Error('仅更新阶段时可以调整计划')
   if (c.verdict && c.action !== 'answer') throw Error('请在任务中心审核阶段')
   const author = c.author || 'user'
@@ -378,7 +377,6 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
         throw Error('请核对任务版本、当前状态和会话关联')
       if (blockers(rows, t).length) throw Error('请先完成子任务和前置任务')
       t.bot = bot
-      t.project = c.fields?.project ?? t.project
       setProgress(t, 'queued')
       break
     }
@@ -448,6 +446,15 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       requireState(inReview(t) && !blockers(rows, t).length)
       if (!t.delivery) throw Error('缺少交付材料，请补充后再验收')
       if (c.action === 'acceptMerge') {
+        if (t.delivery.changes) {
+          const item = t.delivery.changes.find(x => x.dispatchId === c.dispatch)
+          const submitted = t.history.findLastIndex(h => h.action === 'submit')
+          if (!item || item.change.reviewOnly || t.delivery.historical || c.commit !== item.commit ||
+              c.version !== t.version || t.history.slice(submitted + 1).some(h =>
+                h.action === 'acceptMerge' && h.dispatch === c.dispatch))
+            throw Error('请确认当前交付版本后再合入')
+          break
+        }
         if (
           !t.delivery.change || t.delivery.historical || t.delivery.change.reviewOnly ||
           !c.commit ||
@@ -455,6 +462,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
           c.version !== t.version
         )
           throw Error('请确认当前交付版本后再合入')
+      } else if (t.delivery.changes && (c.version !== t.version || c.commit)) {
+        throw Error('请确认当前交付版本后再验收')
       } else if (t.delivery.commit && (c.commit !== t.delivery.commit || c.version !== t.version)) {
         throw Error('请确认当前交付版本后再验收')
       }
@@ -480,7 +489,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     delete t.delivery
     delete t.deliveryVersion
   }
-  if (['cancel', 'accept', 'acceptMerge', 'archive'].includes(c.action)) {
+  if (['cancel', 'accept', 'archive'].includes(c.action) || (c.action === 'acceptMerge' && !t.delivery?.changes)) {
     t.linked = []
     delete t.continuation
     delete t.waitReason

@@ -44,7 +44,6 @@ export function add(rows: TaskRecord[], id: number, fields: Partial<TaskFields>,
   const data = TaskFieldsSchema.parse({
     description: '',
     acceptance: '',
-    project: '',
     bot: '',
     tags: [],
     priority: 2,

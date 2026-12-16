@@ -46,7 +46,7 @@ export default function TaskReview(props: TaskReviewProps) {
         </div>
       )}
       {(prior || isReview || task.status === 'done' || task.delivery) && (
-        <Review key={prior ?? 'current'} {...props} prior={prior} />
+        <Review key={prior ?? task.deliveryVersion ?? 'current'} {...props} prior={prior} />
       )}
     </>
   )
@@ -63,7 +63,10 @@ function Review({
 }: TaskReviewProps & { prior?: number }) {
   const version = prior ?? task.deliveryVersion
   const { host } = task
-  const source = { id: task.id, version, host }
+  const [dispatch, selectDispatch] = useState<string>()
+  const [mergeError, setMergeError] = useState('')
+  const [merging, setMerging] = useState(false)
+  const source = { id: task.id, version, host, dispatch }
   const resources = useResources({host,taskId:task.id,version})
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -86,6 +89,7 @@ function Review({
       const reply = await taskApi.material({
         id: task.id,
         host,
+        dispatch,
         version
       })
       if (!live) return
@@ -103,10 +107,13 @@ function Review({
     return () => {
       live = false
     }
-  }, [active, host, task.id, sessionId, version, initialDelivery])
+  }, [active, host, task.id, sessionId, version, initialDelivery, dispatch])
 
   if (delivery === undefined) return <small>{l('正在核对交付材料…', 'Checking delivery…')}</small>
   const canReview = (approve || reject) && !prior && isReview && !task.archived
+  const selected = delivery?.changes?.find(c => c.dispatchId === dispatch) ?? delivery?.changes?.[0]
+  const merged = task.history.slice(task.history.findLastIndex(h => h.action === 'submit') + 1)
+    .some(h => h.action === 'acceptMerge' && (selected ? h.dispatch === selected.dispatchId : h.note === delivery?.commit))
   const target = delivery?.change?.target ?? 'main'
   const acceptLabel = l('验收通过', 'Accept')
 
@@ -234,12 +241,44 @@ function Review({
           </ul>
         </section>
       )}
+      {selected && (
+        <section>
+          <h3>{l('项目变更', 'Project changes')}</h3>
+          <div className="task-review-tabs">
+            {delivery.changes?.map(item => (
+              <Button key={item.dispatchId} size="sm" disabled={merging}
+                variant={item === selected ? 'secondary' : 'ghost'}
+                onClick={() => {
+                  if (selected === item) return
+                  setDelivery(undefined)
+                  setMergeError('')
+                  selectDispatch(item.dispatchId)
+                }}>
+                {item.projectName} · {item.commit.slice(0, 12)}
+              </Button>
+            ))}
+          </div>
+          {canReview && !merged && !historical && !change?.reviewOnly && (
+            <Button size="sm" disabled={busy || merging} onClick={async () => {
+              if (!window.confirm(l('仅将此提交快进合入，不完成任务', 'Fast-forward only this change without closing the task') +
+                '\n' + selected.projectName + ' → ' + target + '\n' + selected.commit)) return
+              setMerging(true)
+              try {
+                const result = await taskApi.change({ action: 'acceptMerge', id: task.id,
+                  version: task.version, dispatch: selected.dispatchId, commit: selected.commit }, host)
+                setMergeError(result.ok ? '' : result.error.message)
+              } finally { setMerging(false) }
+            }}>{l('合入该提交', 'Merge this commit')}</Button>
+          )}
+          {mergeError && <p role="alert">{mergeError}</p>}
+        </section>
+      )}
       {commit && (
         <code title={commit}>
           {commit.slice(0, 12)} ·{' '}
           {prior
             ? l('历史版本', 'Previous version')
-            : historical || task.history.some(h => h.action === 'acceptMerge' && h.note === commit)
+            : historical || merged
               ? l('已合入 ', 'Merged into ') + target
               : change?.reviewOnly
                 ? l('仅供核对，不能据此合入 · ', 'Review only · ') + target
@@ -259,7 +298,7 @@ function Review({
         />
       )}
       {tab === 'diff' && change ? (
-        <TaskPatch source={source} change={change} />
+        <TaskPatch key={selected?.dispatchId} source={source} change={change} />
       ) : tab === 'preview' && change?.preview ? (
         <div className="task-document" key="preview">
           {change.file?.toLowerCase().endsWith('.md') ? (

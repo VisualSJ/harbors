@@ -161,7 +161,7 @@ export function TaskBoard({
                     <span>
                       {[
                         'P' + t.priority,
-                        projects.find((p) => p.workspaceId === t.project)?.name,
+                        t.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、'),
                         ...t.tags,
                         t.schedule &&
                           (t.schedule.minutes ? '↻' : l('定时', 'Scheduled')) +

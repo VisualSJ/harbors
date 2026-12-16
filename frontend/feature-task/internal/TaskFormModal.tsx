@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { BotRecord, TaskCommand, TaskRecord, WorkspaceInfo } from '@harbor/contracts'
+import type { BotRecord, TaskCommand, TaskRecord } from '@harbor/contracts'
 import { Banner, Button, ChevronDownIcon, Modal, Select, useI18n } from '../../design-system/index.js'
 import { formatLocalDatetime } from './task-view.js'
 
@@ -11,7 +11,6 @@ export interface TaskFormModalProps {
   draft?: TaskDraft
   rows: readonly TaskRecord[]
   bots: readonly Pick<BotRecord, 'botId' | 'name'>[]
-  projects: readonly Pick<WorkspaceInfo, 'workspaceId' | 'name'>[]
   busy: boolean
   error?: string
   onChange: (next: TaskDraft) => void
@@ -25,7 +24,6 @@ export function TaskFormModal({
   draft,
   rows,
   bots,
-  projects,
   busy,
   error,
   onChange,
@@ -35,7 +33,6 @@ export function TaskFormModal({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const botOptions = bots.map((b) => ({ value: b.botId, label: b.name }))
-  const projectOptions = projects.map((p) => ({ value: p.workspaceId, label: p.name }))
   const title = draft?.id
     ? l('编辑任务', 'Edit task')
     : draft?.parent
@@ -64,7 +61,6 @@ export function TaskFormModal({
             description: value('description'),
             acceptance: value('acceptance'),
             bot: draft.bot ?? '',
-            project: draft.project ?? '',
             priority: draft.priority ?? 2,
             tags: value('tags')
               .split(/[,，]/)
@@ -143,7 +139,7 @@ export function TaskFormModal({
           </div>
           <details
             className="task-more"
-            open={!!(draft.project || draft.bot || draft.parent || draft.depends?.length || draft.tags?.length)}
+            open={!!(draft.bot || draft.parent || draft.depends?.length || draft.tags?.length)}
           >
             <summary>
               <ChevronDownIcon size={14} />
@@ -162,14 +158,6 @@ export function TaskFormModal({
                   <small>{l('仅设置执行人，不会自动启动。', 'Assigns without starting.')}</small>
                 </label>
               )}
-              <label>
-                {l('关联项目（可选）', 'Project (optional)')}
-                <Select
-                  value={draft.project || '-'}
-                  options={[{ value: '-', label: l('无项目', 'None') }, ...projectOptions]}
-                  onValueChange={(v) => onChange({ ...draft, project: v === '-' ? '' : v })}
-                />
-              </label>
               <label>
                 {l('标签，逗号分隔', 'Tags, comma separated')}
                 <input
@@ -231,13 +219,12 @@ export function TaskFormModal({
 export function TaskActionModal({
   task,
   bots,
-  projects,
   busy,
   error,
   onClose,
   onSubmit,
   action
-}: Pick<TaskFormModalProps, 'bots' | 'projects' | 'busy' | 'error' | 'onClose'> & {
+}: Pick<TaskFormModalProps, 'bots' | 'busy' | 'error' | 'onClose'> & {
   task: TaskRecord
   action: 'delegate' | 'submit'
   onSubmit: (command: Partial<TaskCommand>) => void
@@ -245,7 +232,6 @@ export function TaskActionModal({
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [bot, setBot] = useState(bots.find((b) => b.botId === task.bot)?.botId ?? '')
-  const [project, setProject] = useState(task.project)
   const [note, setNote] = useState('')
   const [version] = useState(task.version)
   const delegate = action === 'delegate'
@@ -263,7 +249,7 @@ export function TaskActionModal({
       onSubmit={(e) => {
         e.preventDefault()
         if (busy || changed || (delegate ? !bot : !note.trim())) return
-        onSubmit({ version, note: note.trim(), ...(delegate && { fields: { bot, project } }) })
+        onSubmit({ version, note: note.trim(), ...(delegate && { fields: { bot } }) })
       }}
       footer={
         <>
@@ -300,17 +286,6 @@ export function TaskActionModal({
                 {l('当前主机没有 Bot，请先创建。', 'Create a bot on this host first.')}
               </Banner>
             )}
-            <label>
-              {l('关联项目（可选）', 'Project (optional)')}
-              <Select
-                value={project || '-'}
-                onValueChange={(v) => setProject(v === '-' ? '' : v)}
-                options={[
-                  { value: '-', label: l('无项目', 'None') },
-                  ...projects.map((p) => ({ value: p.workspaceId, label: p.name }))
-                ]}
-              />
-            </label>
           </>
         )}
         <label>

@@ -215,11 +215,11 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await a.list(B)).tasks[0]?.title).toBe('B')
     const scoped = {
       op: 'task',
-      command: { action: 'create', fields: { title: 'scoped', project: workspaceId } }
+      command: { action: 'create', fields: { title: 'scoped' } }
     }
     expect((await b.list(A)).workspaces).toEqual([{ workspaceId, name: 'test' }])
     await b.send(A, scoped)
-    expect((await b.list(A)).tasks.at(-1)?.project).toBe(workspaceId)
+    expect((await b.list(A)).tasks.at(-1)).not.toHaveProperty('project')
     expect((await a.list(B)).workspaces).toEqual([])
     await writeFile(join(repoPath,'sample.png'), Buffer.from('89504e470d0a1a0a','hex'))
     const { result: worker } = (await remote('agent.create', {

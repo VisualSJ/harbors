@@ -82,6 +82,7 @@ function migrateDelivery(raw: unknown): TaskDelivery {
     )
   }
   if (limitations.length) result.limitations = limitations
+  if (Array.isArray(data.changes)) result.changes = data.changes as TaskDelivery['changes']
   if (typeof data.commit === 'string' && data.commit) result.commit = data.commit
   if (typeof data.criteria === 'string') result.criteria = data.criteria
   if (typeof data.projectId === 'string') result.projectId = data.projectId
@@ -200,11 +201,11 @@ export interface TaskExecutor {
   review?(project: string, commit: string): NonNullable<TaskDelivery['change']>
   preview?(project: string, delivery: TaskDelivery, file?: string): TaskDelivery | undefined
   merge?(project: string, commit: string, base: string, target?: string): void
-  project(id: string): string
+  deliverySource?(task: TaskRecord, dispatch: string): {projectId: string; projectName: string; worker: string} | undefined
   release(session: string): Promise<void>
 }
 
-function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string) {
+function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun) {
   const related = rows.filter(
     (x) => x.parent === t.id || t.depends.includes(x.id) || x.id === t.parent
   )
@@ -212,11 +213,11 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
     run.kind === 'plan'
       ? 'Plan only. Do not execute, edit files or create tasks. Return only a JSON array of up to 20 objects with title, description, acceptance and after (array of 1-based indices of prerequisite steps).'
       : [
-          'Own this task or delegate. Follow project rules in a separate worktree. Decide routine details yourself. Progress questions are read-only. Never self-accept, merge, push, clean up or delegate those actions, even if requested by repository rules.',
+          'Coordinate this task. Delegate all project changes and commits to a Worker in a separate worktree. Never edit project files yourself. Decide routine details yourself. Progress questions are read-only. Never self-accept, merge, push, clean up or delegate those actions, even if requested by repository rules.',
           'For product or interaction changes get separate user approval for the proposal and any UI prototype before implementation. For multi-step work use harbor task update <id> --event stage --note "Product" --steps \'[{"title":"Product","review":true},{"title":"UI","review":true},{"title":"Implementation"},{"title":"Verification"}]\'. Adapt steps, preserve existing review gates. Advance one stage by exact title.',
           'At a review gate use --event checkpoint --note "proposal, tradeoffs, review guide and preview if relevant" then stop. Revise on feedback. Stage approval grants no tool permissions or acceptance.',
           'For missing input or consequential choices batch up to six questions via harbor session request --question "blocker and next step" [--choices \'[{"question":"...","options":["recommended","alternative"],"reason":"..."}]\'] then stop. Never repeat settled questions.',
-          'Report blockers immediately. Otherwise finish by verifying and committing changes, then harbor task submit <id> --delivery \'{"summary":"cause, fix, impact, verification"}\'. Include commit (full SHA) for code, optional reviewGuide and limitations (string arrays), artifacts (type, title, url or local ref). Keep previews available. Chat alone is not delivery.'
+          'Report blockers immediately. Otherwise verify Worker results, then harbor task submit <id> --delivery \'{"summary":"cause, fix, impact, verification"}\'. Include changes: [{dispatchId,commit}] using completed Worker dispatches and full SHAs for code, optional reviewGuide and limitations (string arrays), artifacts (type, title, url or local ref). Keep previews available. Chat alone is not delivery.'
         ].join(' '),
     /^schedule #\d+$/.test(t.author)
       ? 'This is one recurring run. For routine checks with no findings record a short progress note and end the turn without submitting for acceptance. Surface exceptions with a question or an explicit delivery for review.'
@@ -228,7 +229,6 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
       description: t.description,
       acceptance: t.acceptance,
       instructions: t.history.findLast(h => ['delegate','start','workflow','plan'].includes(h.action))?.note || undefined,
-      project,
       due: t.due,
       source: t.source,
       stage: t.stage,
@@ -276,9 +276,16 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
   function saved(id: number, version: number) {
     const row = work.delivery(id, version) ?? legacyDelivery?.get(id, version)
     if (!row) throw Error('交付版本不存在')
-    return migrateDelivery(JSON.parse(String(row.data)))
+    const delivery = migrateDelivery(JSON.parse(String(row.data)))
+    if (!delivery.changes && !delivery.projectId) delivery.projectId = legacyProjects.get(id)
+    return delivery
   }
-  let rows = repository.list().map(t => migrateRecord(restoreWork(t, work.read(t.id))))
+  const legacyProjects = new Map<number, string>()
+  let rows = repository.list().map(raw => {
+    const { project, ...t } = raw as TaskRecord & { project?: string }
+    if (project) legacyProjects.set(t.id, project)
+    return migrateRecord(restoreWork(t, work.read(t.id)))
+  })
   for (const t of rows) if (t.deliveryVersion) t.delivery = saved(t.id, t.deliveryVersion)
   let sequence = repository.sequence
   if (handoff) sequence = Math.max(sequence, handoff.sequence)
@@ -409,11 +416,11 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     if (action === 'proposal') return { suggestion: proposal }
     if (action === 'suggest') {
       if (!input.title || !input.author) throw Error('需要 Bot 和目标标题')
-      if (input.project) executor.project(input.project)
+
       if (dismissed.get(session) !== input.title) {
         suggestions.set(session, {
           id: randomUUID(), title: input.title, note: input.note ?? '', bot: input.author,
-          project: input.project, acceptance: input.acceptance
+          acceptance: input.acceptance
         })
       }
     }
@@ -423,10 +430,10 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         throw Error('建议已处理或已更新，请检查最新内容')
       if (action === 'confirm') {
         if (input.proposalId !== proposal.id || proposal.bot !== owner) throw Error('请核对原会话和建议')
-        if (proposal.project) executor.project(proposal.project)
+
         const created = command({ action: 'create', fields: {
           title: proposal.title, description: proposal.note, bot: proposal.bot,
-          project: proposal.project ?? '', acceptance: proposal.acceptance ?? ''
+          acceptance: proposal.acceptance ?? ''
         } })
         suggestions.delete(session)
         return { createdId: created.id }
@@ -442,40 +449,53 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
   }
   function report(t: TaskRecord, text: string, uploads?: TaskCommand['uploads']): TaskDelivery {
     if (/agent executor error/i.test(text)) throw Error('执行异常，不能交付')
-    let data: TaskDelivery
+    let parsed: ReturnType<typeof TaskPackageSchema.parse>
     try {
-      data = TaskPackageSchema.parse(JSON.parse(text))
+      parsed = TaskPackageSchema.parse(JSON.parse(text))
     } catch {
-      throw Error('请用 --delivery 提交说明和适合该目标的验收材料')
+      throw Error('请用 --delivery 提交说明，代码成果使用 changes 数组，每项填写 dispatchId 和完整 commit')
     }
-    if (data.commit) {
-      if (!t.project || !executor.review || !executor.merge) throw Error('无法核对项目提交')
-      const { base, target, reviewOnly } = executor.review(t.project, data.commit)
-      data.change = { base, target, reviewOnly }
-    }
+    const { changes, ...report } = parsed
+    const data: TaskDelivery = report
+    const seen = new Set<string>()
+    if (changes) data.changes = changes.map(({ dispatchId, commit }) => {
+      const source = executor.deliverySource?.(t, dispatchId)
+      if (!source || !executor.review) throw Error('无法核对当前任务的 Worker 派发记录')
+      if (seen.has(dispatchId)) throw Error('同一次派发请提交最终 commit')
+      seen.add(dispatchId)
+      const { base, target, reviewOnly } = executor.review(source.projectId, commit)
+      return { ...source, dispatchId, commit, change: { base, target, reviewOnly } }
+    })
     storeAssets(path, t.id, data.artifacts ?? [], uploads)
     return data
   }
-  function material(id: number, file?: string, version?: number) {
+  function material(id: number, file?: string, version?: number, dispatch?: string) {
     const t = requireTask(rows, id)
     const d = version ? saved(id, version) : t.delivery
+    const project = legacyProjects.get(id)
     if (d) {
+      if (d.changes) {
+        const item = dispatch ? d.changes.find(c => c.dispatchId === dispatch) : d.changes[0]
+        if (!item || !executor.inspectChange) throw Error('交付来源不可用')
+        return { ...d, projectId: item.projectId, commit: item.commit,
+          change: { ...item.change, ...executor.inspectChange(item.projectId, item.change.base, item.commit, file) } }
+      }
       if (!d.commit && d.projectId && executor.preview)
         return executor.preview(d.projectId, d, file) ?? d
-      if (d.change && d.commit && !d.change.diff && executor.inspectChange)
+      if (d.change && d.commit && d.projectId && !d.change.diff && executor.inspectChange)
         return {
           ...d,
-          change: { ...d.change, ...executor.inspectChange(d.projectId ?? t.project, d.change.base, d.commit, file) }
+          change: { ...d.change, ...executor.inspectChange(d.projectId, d.change.base, d.commit, file) }
         }
       return d
     }
     const session = t.runs.at(-1)?.session
-    if ((inReview(t) || t.status === 'done') && t.project && session) {
-      const legacy = executor.historical?.(t.project, session)
+    if ((inReview(t) || t.status === 'done') && project && session) {
+      const legacy = executor.historical?.(project, session)
       if (file && legacy?.change && legacy.commit && executor.inspectChange)
         return {
           ...legacy,
-          change: executor.inspectChange(t.project, legacy.change.base, legacy.commit, file)
+          change: executor.inspectChange(project, legacy.change.base, legacy.commit, file)
         }
       return legacy
     }
@@ -528,7 +548,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     if (input.id) {
       const t = requireTask(copy, input.id)
       if (input.dispatch && !input.author && input.version !== t.version) throw Error('请核对最新派发记录')
-      if (input.dispatch && !executor.validFailure?.(t, input.session!, input.worker!, input.dispatch))
+      if (input.action === 'update' && input.dispatch && !executor.validFailure?.(t, input.session!, input.worker!, input.dispatch))
         throw Error('请核对原会话、Worker 和失败派发编号')
       if (input.action === 'update' && input.session && readOnly(input.session) &&
           !t.pending && !t.discussion && ['stage','execution','deliverable','checkpoint','question'].includes(input.event ?? ''))
@@ -587,7 +607,6 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
           ? report(t, text, input.uploads)
           : { summary: text }
       t.deliveryVersion = t.version
-      t.delivery.projectId = t.project
       t.delivery.criteria = t.acceptance
       const event = t.history.at(-1)!
       event.note = t.delivery.summary.slice(0, 320)
@@ -598,7 +617,9 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     if (input.action === 'acceptMerge') {
       if (!executor.merge) throw Error('当前服务不支持合入')
       const delivery = t.delivery!
-      executor.merge(delivery.projectId ?? t.project, delivery.commit!, delivery.change!.base, delivery.change!.target)
+      const item = delivery.changes?.find(c => c.dispatchId === input.dispatch) ?? delivery
+      if (!item.projectId || !item.commit || !item.change) throw Error('缺少可核实的交付来源')
+      executor.merge(item.projectId, item.commit, item.change.base, item.change.target)
     }
     if ((input.action === 'track' || input.action === 'link') && input.session) {
       const previous = current(input.session)
@@ -806,7 +827,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
           ' Preserve restrictions. Never duplicate work, self-accept, merge or push.')
         return
       }
-      const message = prompt(rows, t, run, t.project ? executor.project(t.project) : '')
+      const message = prompt(rows, t, run)
       const session = await executor.start(t.bot, ('#' + t.id + ' ' + t.title).slice(0, 120))
       if (closed) return
       const current = structuredClone(requireTask(rows, t.id))
@@ -834,12 +855,12 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
             ...schedule,
             at: schedule.at + (Math.floor((now - schedule.at) / period) + 1) * period
           }
-          const { title, description, acceptance, bot, project, tags, priority, depends, source } =
+          const { title, description, acceptance, bot, tags, priority, depends, source } =
             template
           const instance = add(
             [],
             next(),
-            { title, description, acceptance, bot, project, tags, priority, depends, source },
+            { title, description, acceptance, bot, tags, priority, depends, source },
             'schedule #' + template.id
           )
           setProgress(instance, 'queued')

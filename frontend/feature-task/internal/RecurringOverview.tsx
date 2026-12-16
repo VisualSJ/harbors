@@ -2,7 +2,7 @@ import { resourceHost } from '@harbor/contracts'
 import type { TaskHost } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import { useState } from 'react'
-import type { BotRecord, TaskCommand, WorkspaceInfo } from '@harbor/contracts'
+import type { BotRecord, TaskCommand } from '@harbor/contracts'
 import { Banner, Button, ClockIcon, EmptyState, HostLabel, Modal, Select, TaskListIcon, useI18n } from '../../design-system/index.js'
 import { tasks } from '../../state-tasks/index.js'
 import { TaskRow } from './TaskBoard.js'
@@ -23,7 +23,6 @@ interface Props {
   filtered: boolean
   reset: () => void
   bots: readonly BotRecord[]
-  projects: readonly WorkspaceInfo[]
   active: boolean
   loaded: boolean
   refresh: (host?: string) => Promise<void>
@@ -37,7 +36,6 @@ export function RecurringOverview({
   localName = '本机',
   filter, setFilter, limit, setLimit, draft, setDraft, stale, filtered, reset,
   bots,
-  projects,
   active,
   loaded,
   refresh,
@@ -186,7 +184,6 @@ export function RecurringOverview({
             version: draft.version,
             fields: {
               bot: draft.bot,
-              project: draft.project ?? '',
               title: String(data.get('title')),
               description: String(data.get('description'))
             },
@@ -215,7 +212,7 @@ export function RecurringOverview({
                   ...choices.map((h) => ({ value: h.id, label: h.name }))
                 ]}
                 onValueChange={(v) =>
-                  setDraft({ ...draft, host: v === 'local' ? '' : v, project: '', bot: '' })
+                  setDraft({ ...draft, host: v === 'local' ? '' : v, bot: '' })
                 }
               />
             </label>
@@ -243,19 +240,6 @@ export function RecurringOverview({
                   ...bots
                     .filter((b) => resourceHost(b.botId) === (draft.host ?? ''))
                     .map((b) => ({ value: b.botId, label: b.name }))
-                ]}
-              />
-            </label>
-            <label>
-              {l('项目', 'Project')}
-              <Select
-                value={draft.project || '-'}
-                onValueChange={(project) => setDraft({ ...draft, project: project === '-' ? '' : project })}
-                options={[
-                  { value: '-', label: l('无项目', 'None') },
-                  ...projects
-                    .filter((p) => resourceHost(p.workspaceId) === (draft.host ?? ''))
-                    .map((p) => ({ value: p.workspaceId, label: p.name }))
                 ]}
               />
             </label>

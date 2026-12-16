@@ -182,7 +182,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     [RPC_METHOD.TASK_MATERIAL]: ({ id, params }) => {
       try {
         if (typeof params.id !== 'number') throw Error()
-        return rpcOk(id, deps.tasks?.material(params.id,typeof params.file === 'string' ? params.file : undefined,typeof params.version === 'number' ? params.version : undefined) ?? null)
+        return rpcOk(id, deps.tasks?.material(params.id,typeof params.file === 'string' ? params.file : undefined,typeof params.version === 'number' ? params.version : undefined, typeof params.dispatch === 'string' ? params.dispatch : undefined) ?? null)
       } catch {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无法核实交付版本，请查看关联会话'))
       }
@@ -196,6 +196,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const lastRun = t.runs.at(-1)
       if (lastRun?.sending || lastRun?.uncertain)
         t = { ...t, sending: lastRun.sending, uncertain: lastRun.uncertain }
+      if (workerRuns?.length) t = { ...t, workerProjects: [...new Set(workerRuns.flatMap(run => {
+        const workspace = sessionService.getSession(run.worker)?.workspaceId
+        return workspace && workspace !== '__harbor_bots__' ? [workspace] : []
+      }))] }
       if (params.compact === true && params.selected !== t.id) {
         const summary = t.attention === 'failed' ? t.runs.at(-1)?.error
           : t.attention === 'review' ? t.delivery?.summary : undefined
@@ -218,9 +222,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         const input = parsed.data
         if (input.action === 'delegate') {
           if (!input.fields?.bot || !deps.botService?.get(input.fields.bot)) throw Error('请选择当前主机的 Bot')
-          const project = input.fields.project ?? ctx.deps.tasks.list().find(t => t.id === input.id)?.project
-          if (project && (project === '__harbor_bots__' || !deps.workspaceService.get(project)))
-            throw Error('关联项目不可用')
         }
         if (input.action === 'archive') {
           const task = deps.tasks?.list().find(t => t.id === input.id)

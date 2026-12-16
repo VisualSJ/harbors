@@ -503,7 +503,7 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     agentMode: 'structured', cwd: '/unused', status: 'exited'
   })
   const tasks = createTaskService(':memory:', {
-    start: vi.fn(), send: vi.fn(), project: vi.fn(), release: vi.fn(), inspect: vi.fn()
+    start: vi.fn(), send: vi.fn(), release: vi.fn(), inspect: vi.fn()
   })
   onTestFinished(() => tasks.close())
   const dispatcher = createRpcDispatcher({
@@ -595,7 +595,7 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   const approve = vi.fn().mockResolvedValue(ok(undefined))
   const agentSupervisor = { sendTurn, approve, pendingApprovalCount: () => 1, lastAgentSeq: () => 0 } as unknown as IAgentSupervisor
   const tasks = createTaskService(':memory:', {
-    start: vi.fn(), send: vi.fn(), project: vi.fn(), release: vi.fn(), inspect: vi.fn()
+    start: vi.fn(), send: vi.fn(), release: vi.fn(), inspect: vi.fn()
   })
   const dispatcher = createRpcDispatcher({
     attachments, tasks, eventBus, ptyRuntime, sessionService, agentSupervisor,

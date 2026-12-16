@@ -36,7 +36,7 @@ const makeTask = (id: number, overrides: Partial<TaskRecord> = {}): TaskRecord =
   title: `Task #${id}`,
   description: 'Implement task center v2',
   acceptance: 'All tests pass\nZero hardcoded colors',
-  project: 'ws_1',
+  workerProjects: ['ws_1'],
   bot: 'bot_rd',
   priority: 1,
   tags: ['ui'],

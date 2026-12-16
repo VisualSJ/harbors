@@ -162,7 +162,7 @@ export function taskView(
       counts.set(t.parent, count)
     }
     return (
-      (!project || project === t.project) &&
+      (!project || t.workerProjects?.includes(project)) &&
       (manualOnly ? !t.bot : !bot || bot === t.bot) &&
       ['#' + t.id, t.title, t.description, ...t.tags].join(' ').toLowerCase().includes(term)
     )

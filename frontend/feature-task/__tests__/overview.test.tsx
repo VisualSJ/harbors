@@ -10,7 +10,7 @@ it('keeps counts, expanded page and focus when returning from a recurring run', 
   const task = (id: number) => ({
     id, title: 'Task ' + id, priority: 2, description: '', status: 'done', author: 'user',
     history: [{ time: now, author: 'user', action: 'create', note: '' }],
-    stage: '', archived: false, acceptance: '', project: '', created: now - id * 60000,
+    stage: '', archived: false, acceptance: '',  created: now - id * 60000,
     depends: [], parent: null, tags: [], runs: [], version: 1, bot: ''
   })
   const rows = [

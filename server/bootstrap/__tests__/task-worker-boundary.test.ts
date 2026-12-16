@@ -22,7 +22,7 @@ it('holds a Worker report across decision and restart, then drains it once witho
     const eventBus = createEventBus()
     const storage = createSqliteStorage(path)
     const tasks = createTaskService(path, {
-      start, send: resume, inspect: vi.fn(), project: vi.fn(), release: vi.fn()
+      start, send: resume, inspect: vi.fn(), release: vi.fn()
     })
     const workers = createWorkerService(path, eventBus)
     const session = (sessionId: string): SessionRecord => ({

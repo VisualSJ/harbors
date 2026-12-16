@@ -24,7 +24,8 @@ export function workCard(work: TaskRecord | undefined, session: string): Session
     const id = prefix + 'v' + work.deliveryVersion
     if (!delivery) return { id, kind: 'review', missingDelivery: true, text: '缺少交付材料，请打回补充。' }
     return { id, kind: 'review', version: work.deliveryVersion, commit: delivery.commit,
-      text: [delivery.summary, delivery.criteria, ...delivery.reviewGuide ?? [],
+      text: [delivery.summary, delivery.criteria,
+        ...delivery.changes?.map(c => c.projectName + ' · ' + c.commit) ?? [], ...delivery.reviewGuide ?? [],
         ...delivery.artifacts?.map(a => a.title + ('url' in a ? ' · ' + a.url : '')) ?? [],
         ...delivery.limitations ?? []].filter(Boolean).join('\n') }
   }

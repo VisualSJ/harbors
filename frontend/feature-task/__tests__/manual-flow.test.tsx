@@ -11,7 +11,7 @@ import { join } from 'node:path'
 
 it('manual workflow through the task center', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'manual-ui-'))
-  const db = createTaskService(join(dir,'tasks.db'), { start: vi.fn(), send: vi.fn(), project: vi.fn(), inspect: vi.fn(), release: vi.fn() })
+  const db = createTaskService(join(dir,'tasks.db'), { start: vi.fn(), send: vi.fn(), inspect: vi.fn(), release: vi.fn() })
   const root = createRoot(document.body.appendChild(document.createElement('div')))
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
   onTestFinished(() => {

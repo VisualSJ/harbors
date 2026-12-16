@@ -30,7 +30,7 @@ function fixture(enabled: BusinessId[]) {
   const workers = createWorkerService(path, eventBus)
   const start = vi.fn()
   const { tasks, releases, bots } = createPluginSlots(dir, path, {
-    start, send: vi.fn(), inspect: vi.fn(), project: vi.fn(), release: vi.fn()
+    start, send: vi.fn(), inspect: vi.fn(), release: vi.fn()
   }, { storage, eventBus, botsRootDir: dir,
     sessionService: {} as BotServiceOptions['sessionService'] },
   { listKinds: () => [] } as unknown as IAgentRegistry)

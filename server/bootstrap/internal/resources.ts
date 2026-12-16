@@ -154,7 +154,7 @@ export function createResources(src: Sources) {
     if (!t) return denied()
     const d = version ? src.delivery(id, version) : t.delivery
     const cwd = t.runs.at(-1)?.session
-    const base = src.project?.(d?.projectId || t.project) ?? (cwd ? src.session(cwd)?.cwd : undefined) ?? ''
+    const base = (d?.projectId ? src.project?.(d.projectId) : undefined) ?? (cwd ? src.session(cwd)?.cwd : undefined) ?? ''
     const refs = new Set<string>()
     if (parent?.startsWith('artifact://')) {
       const doc = d?.artifacts?.find((a) => a.type === 'markdown' && a.ref === parent)

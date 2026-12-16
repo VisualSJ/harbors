@@ -9,7 +9,7 @@ const makeTask = (id: number, overrides: Partial<TaskRecord> = {}): TaskRecord =
   title: `Task ${id}`,
   description: '',
   acceptance: '',
-  project: 'p1',
+  workerProjects: ['p1'],
   bot: 'bot1',
   priority: 2,
   tags: [],

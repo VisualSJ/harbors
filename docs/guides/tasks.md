@@ -27,17 +27,17 @@ harbor task update 12 --event checkpoint --note '建议保留五个任务视图�
 
 ## 如何验收
 
-询问进度、Bot 自检和会话结束均不授予合入权限。打开处于 `needs_me(review)` 状态的任务详情，在顶部「交付已提交 · 待你验收」卡片内核对交付摘要（`summary`）、验收步骤（`reviewGuide`）、已知限制（`limitations`）、附件预览和每条验收标准。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，可直接点「打回修改」填写原因。验收时再次确认提交号，只快进本地 main，不推送、不清理分支。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
+询问进度、Bot 自检和会话结束均不授予合入权限。打开处于 `needs_me(review)` 状态的任务详情，在顶部「交付已提交 · 待你验收」卡片内核对交付摘要（`summary`）、验收步骤（`reviewGuide`）、已知限制（`limitations`）、附件预览和每条验收标准。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，可直接点「打回修改」填写原因。合入时逐项确认项目、目标分支与提交号，只快进本地分支，不推送、不清理分支。验收通过只完成任务。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
 
 ### 由负责人选择验收材料
 
-Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入 `needs_me(review)` 待验收。普通回复即使包含完整报告也只会回到 `in_progress(tracking)` 跟进中。执行异常进入 `needs_me(failed)`。交付结构统一为 `TaskDelivery`：简单工作填写 `summary` 即可（手动纯文本提交直接映射为 `{ summary }`），复杂工作可附 `reviewGuide`、`limitations`、`artifacts` 与 `commit`。以下示例中的附件路径相对于 CLI 当前目录。
+Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入 `needs_me(review)` 待验收。普通回复即使包含完整报告也只会回到 `in_progress(tracking)` 跟进中。执行异常进入 `needs_me(failed)`。交付结构统一为 `TaskDelivery`：简单工作填写 `summary` 即可（手动纯文本提交直接映射为 `{ summary }`），复杂工作可附 `reviewGuide`、`limitations`、`artifacts` 与 `changes`。以下示例中的附件路径相对于 CLI 当前目录。
 
 ```sh
 harbor task submit 12 --delivery '{"summary":"完成任务中心改版","reviewGuide":["打开预览并切换看板"],"limitations":["仅验证桌面布局"],"artifacts":[{"type":"browser","title":"体验新版","url":"http://localhost:5174"},{"type":"comparison","title":"前后对比","before":"before.png","after":"after.png"},{"type":"markdown","title":"设计说明","ref":"design.md"}]}'
 ```
 
-browser 允许点选后嵌入，link 仅提供外链，二者仅接受 HTTP(S)。不允许嵌入时可直接打开链接。localhost 指浏览器所在设备。请让负责人保持预览进程运行，避免验收前删除工作区。报告、截图与下载附件分别使用 markdown、image、file 和本机路径 ref。单件最多 4 MiB，每次提交合计最多 8 MiB，支持 PNG、JPEG、WebP、GIF。交付版本独立保存，打回后仍可查看上版。若需将 Git 成果合入 main，在交付对象中附 commit 字段，值为完整 40 位提交号。未提供提交号的验收不执行 Git 操作。
+browser 允许点选后嵌入，link 仅提供外链，二者仅接受 HTTP(S)。不允许嵌入时可直接打开链接。localhost 指浏览器所在设备。请让负责人保持预览进程运行，避免验收前删除工作区。报告、截图与下载附件分别使用 markdown、image、file 和本机路径 ref。单件最多 4 MiB，每次提交合计最多 8 MiB，支持 PNG、JPEG、WebP、GIF。交付版本独立保存，打回后仍可查看上版。代码交付使用 changes 数组，每项包含已完成的派发编号 dispatchId 和完整 40 位 commit。每次派发提交最终 SHA。可按项目切换 Diff 并分别确认快进合入。验收只结束任务，不执行 Git 操作。
 
 
 ## 已关联会话与命令行
@@ -61,8 +61,8 @@ harbor task submit 12 --delivery '{"summary":"完成检索验证","reviewGuide":
 
 ## 从目标到验收
 
-1. 新建任务只需填写标题。项目、标签、父任务和前置任务在「更多属性」中设置。创建后不会自动执行。「自己处理」后可单独提交验收，评论不触发验收。「更多」菜单中的「直接完成」需要确认，会跳过验收。
-2. 点击「交给 Bot」，选择任务所在主机的 Bot，可选项目并补充要求，确认后排队执行。需要先指定 Bot 用于定时或拆分时，可在编辑任务的「更多属性」中设置执行人。
+1. 新建任务只需填写标题。标签、父任务和前置任务在「更多属性」中设置。创建后不会自动执行。「自己处理」后可单独提交验收，评论不触发验收。「更多」菜单中的「直接完成」需要确认，会跳过验收。
+2. 点击「交给 Bot」，选择任务所在主机的 Bot，可补充要求。涉及项目根据实际 Worker 派发汇总，确认后排队执行。需要先指定 Bot 用于定时或拆分时，可在编辑任务的「更多属性」中设置执行人。
 3. 复杂任务可先点「仅拆分」。Bot 生成的子任务保持待处理。调整负责人和前置依赖后点「启动任务组」。每个 Bot 同时处理一个任务，最多三个不同 Bot 同时工作。前置任务和子任务验收通过后，下游自动接收结果摘要。只启动父任务时，未完成的子任务需要单独安排。
 4. 在执行记录中查看 Bot 对话、处理审批或输入。需要中止正在运行的工作时，在对应会话中操作。取消排队任务只影响该任务，子任务独立管理。
 5. 检查交付结果后验收，或填写原因并打回。打回后，系统会将修改要求排入原提交会话，等待当前轮次结束后发送。同一交付只请求一次。自己处理的任务打回后可按修改要求继续处理并重新提交。任务归档保留执行历史，独立于会话归档。

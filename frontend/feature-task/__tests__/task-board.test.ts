@@ -8,7 +8,7 @@ const task = (id: number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
   title: 'Draft',
   description: '',
   priority: 2,
-  project: 'P',
+  workerProjects: ['P'],
   bot: 'A',
   archived: false,
   tags: [],
@@ -47,7 +47,7 @@ it('separates queue from schedules and scopes counts to search, project and owne
     task(4, { status: 'needs_me', attention: 'approval' }),
     task(5, { status: 'needs_me', attention: 'failed' }),
     task(6, { archived: true, status: 'needs_me', attention: 'failed' }),
-    task(7, { project: 'Q' }),
+    task(7, { workerProjects: ['Q'] }),
     task(8, { bot: 'B' }),
     task(9, { title: 'Other' })
   ]

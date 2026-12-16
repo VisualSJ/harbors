@@ -40,6 +40,11 @@ it('lets a Worker deliver a worktree commit but keeps main intact until explicit
     writeFileSync(join(repo, 'README.md'), 'before')
     run(repo, false, 'add', '.')
     run(repo, false, 'commit', '-m', 'base')
+    const bot = guardedCommand('git', ['update-ref', 'refs/heads/bot-edit', 'HEAD'], {
+      HARBOR_BOT_ID: 'owner', HARBOR_REVIEW_ROOTS: JSON.stringify([repo])
+    })
+    if (process.platform === 'darwin')
+      expect(() => execFileSync(...bot, {cwd:repo, stdio:'pipe'})).toThrow()
     run(repo, true, 'worktree', 'add', '-b', 'feature', wt)
     writeFileSync(join(wt, 'README.md'), 'after')
     run(wt, true, 'commit', '-am', 'feature')

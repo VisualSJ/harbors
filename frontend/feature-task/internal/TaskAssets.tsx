@@ -5,7 +5,7 @@ import { tasks as taskApi } from '../../state-tasks/index.js'
 import { MarkdownContent, ResourceLink, ResourceContext, isLoopback } from '../../markdown-renderer/index.js'
 import { taskMarkdown } from './task-view.js'
 
-type Source = { id: number; version?: number; host?:string }
+type Source = { id: number; version?: number; host?:string; dispatch?:string }
 function useLabel() {
   const { locale } = useI18n()
   return (zh: string, en: string) => (locale === 'zh' ? zh : en)

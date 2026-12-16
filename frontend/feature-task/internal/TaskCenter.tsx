@@ -526,7 +526,7 @@ export function TaskCenter({
                   onClick={() => {
                     setError('')
                     if (recurring) {
-                      setRuleDraft({ host: owner, project:'', bot:'', schedule: { at: Date.now() + 60000, minutes: 20 } })
+                      setRuleDraft({ host: owner, bot:'', schedule: { at: Date.now() + 60000, minutes: 20 } })
                       return
                     }
                     setDraftHost(owner)
@@ -606,7 +606,6 @@ export function TaskCenter({
                 hosts={hosts}
                 localName={hostName('')}
                 bots={bots}
-                projects={projects}
                 loaded={loaded}
                 active={active}
                 refresh={refresh}
@@ -653,7 +652,6 @@ export function TaskCenter({
 
       {active && dialog && task && <TaskActionModal action={dialog} task={task}
         bots={bots.filter(b=>resourceHost(b.botId) === selectedHost)}
-        projects={projects.filter(p=>resourceHost(p.workspaceId) === selectedHost)}
         busy={busy || readOnly} error={error}
         onClose={()=>{setDialog(undefined);setError('')}}
         onSubmit={extra=>void send(dialog,extra)} />}
@@ -663,7 +661,6 @@ export function TaskCenter({
         draft={draft}
         rows={allRows.filter((t) => (t.host ?? '') === draftHost)}
         bots={bots.filter((b) => resourceHost(b.botId) === draftHost)}
-        projects={projects.filter((w) => resourceHost(w.workspaceId) === draftHost)}
         hostField={hosts.length > 0 && !draft?.id && !draft?.parent &&
           <label>
             {l('任务主机', 'Host')}
@@ -680,10 +677,10 @@ export function TaskCenter({
                   : creatorOptions
               }
               onValueChange={(v) => {
-                if ((draft?.project || draft?.bot || draft?.depends?.length) &&
-                    !window.confirm(l('切换主机会清空当前项目、执行人和前置任务，继续吗？','Changing host clears the project, assignee and dependencies. Continue?'))) return
+                if ((draft?.bot || draft?.depends?.length) &&
+                    !window.confirm(l('切换主机会清空执行人和前置任务，继续吗？','Changing host clears assignee and dependencies. Continue?'))) return
                 setDraftHost(v === 'local' ? '' : v)
-                edit({ ...draft, bot: '', project: '', parent: null, depends: [] })
+                edit({ ...draft, bot: '', parent: null, depends: [] })
                 setError('')
               }}
             />

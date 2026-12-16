@@ -8,7 +8,6 @@ export const TaskFieldsSchema = z
     title,
     description: body,
     acceptance: body,
-    project: z.string().max(256),
     bot: z.string().max(256),
     priority: z.number().int().min(0).max(3),
     tags: z.array(z.string().trim().min(1).max(48)).max(20),
@@ -25,7 +24,6 @@ export const TaskContextSchema = z
     session: sessionRef,
     action: z.enum(['read', 'suggest', 'dismiss', 'confirm', 'proposal']),
     proposalId: z.string().uuid().optional(),
-    project: sessionRef.optional(),
     acceptance: body.optional(),
     title: title.optional(),
     note: body.optional(),
@@ -38,7 +36,7 @@ export interface TaskContext {
   canDiscuss?: boolean
   needsSync?: boolean
   createdId?: number
-  suggestion?: { id: string; title: string; note: string; bot: string; project?: string; acceptance?: string }
+  suggestion?: { id: string; title: string; note: string; bot: string; acceptance?: string }
 }
 export const GoalEventSchema = z.enum([
   'stage',
@@ -192,10 +190,10 @@ export const TaskPackageSchema = z
     artifacts: z.array(TaskArtifactSchema).max(20).optional(),
     reviewGuide: z.array(requiredText).max(50).optional(),
     limitations: z.array(requiredText).max(50).optional(),
-    commit: z
-      .string()
-      .regex(/^[a-f0-9]{40}$/)
-      .optional()
+    changes: z.array(z.object({
+      dispatchId: sessionRef,
+      commit: z.string().regex(/^[a-f0-9]{40}$/)
+    }).strict()).min(1).max(20).optional()
   })
   .strict()
 export interface TaskDelivery {
@@ -203,6 +201,14 @@ export interface TaskDelivery {
   artifacts?: TaskArtifact[]
   reviewGuide?: string[]
   limitations?: string[]
+  changes?: {
+    dispatchId: string
+    commit: string
+    projectId: string
+    projectName: string
+    worker: string
+    change: NonNullable<TaskDelivery['change']>
+  }[]
   commit?: string
   criteria?: string
   projectId?: string
@@ -229,6 +235,7 @@ export interface TaskRecord extends TaskFields {
   signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker'
   actionSession?: string
   /** Joined by task.list, never written into the task document. */
+  workerProjects?: string[]
   workerRuns?: {failures?:string[]; failureInfo?: {id:string; reason?:string; notStarted:boolean}[]; worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
   /** Only for compact list rows. Never persisted by the task service. */
   attentionSummary?: string
@@ -297,8 +304,9 @@ const operations = new Set([
 ])
 
 // Preserve task operations and provenance, never an answer, review or execution payload.
-export function taskOperation({ time, action, author, note, session }: TaskRecord['history'][number]): TaskRecord['history'][number] | undefined {
+export function taskOperation({ time, action, author, note, session, dispatch }: TaskRecord['history'][number]): TaskRecord['history'][number] | undefined {
   if (action === 'session') return { time, action: 'link', author, note: '', session: session || note }
+  if (action === 'acceptMerge' && dispatch) return
   if (action === 'accept' || action === 'acceptMerge')
     return { time, action: 'complete', author, note: '' }
   if (!operations.has(action)) return
