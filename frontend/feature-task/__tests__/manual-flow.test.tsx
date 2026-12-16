@@ -33,7 +33,8 @@ it('manual workflow through the task center', async () => {
   const { Entry,View } = taskPlugin.page
   function App() {
     const [active, open] = useState(false)
-    return <><Entry active={active} onSelect={()=>open(true)}/>{active && <Suspense><View active projects={[]} sessions={[]} bots={[]} openSession={vi.fn()}/></Suspense>}</>
+    const [count, setCount] = useState<number>()
+    return <><Entry attentionCount={count} active={active} onSelect={()=>open(true)}/>{active && <Suspense><View active onAttentionChange={setCount} projects={[]} sessions={[]} bots={[]} openSession={vi.fn()}/></Suspense>}</>
   }
   await act(async()=>root.render(<App/>))
   const click = async (label: RegExp) => {
@@ -67,6 +68,7 @@ it('manual workflow through the task center', async () => {
     await click(/提交验收|Submit for review/)
     await act(async()=>{await import('../internal/TaskReview.js')})
     expect(db.list()[0]?.attention).toBe('review')
+    expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
     if(text==='v1') {
       await click(/打回修改|Request changes/)
       await type(/填写需要|Describe what/,'please revise')
@@ -79,5 +81,6 @@ it('manual workflow through the task center', async () => {
   expect(db.list()[0]?.attention).toBe('review')
   await click(/验收通过|^Accept$/)
   expect(db.list()[0]?.status).toBe('done')
+  expect(document.querySelector('.task-entry .hb-badge')).toBeNull()
   expect(actions).toEqual(['create','take','submit','reject','submit','accept'])
 })

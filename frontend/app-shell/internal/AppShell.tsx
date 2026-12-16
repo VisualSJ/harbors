@@ -51,7 +51,7 @@ import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import { LeftSidebarToggle, SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
-import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../agent-ui/index.js'
+import { agentStatusIndicator, agentStatusLabel, sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 import './app-shell.css'
 
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
@@ -129,7 +129,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [workerParent, setWorkerParent] = useState<string>()
   const [conversationBot, setConversationBot] = useState<string>()
   const [pagePending, switchPage] = useTransition()
+  const [pageAttention, setPageAttention] = useState<number>()
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
+  useLayoutEffect(() => setPageAttention(undefined), [activePage, connectionKey])
   const [pageRequest, requestPage] = useState<{ id: number; host?: string }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
@@ -388,11 +390,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         return { instanceId: settingsPlugin.id }
       } }
     } : plugin), [plugins])
-  const pendingTotal = sessions.reduce(
-    (total, session) =>
-      total + (session.pendingApprovalCount ?? (session.status === 'waiting_approval' ? 1 : 0)),
-    0
-  )
+  const pendingTotal = sessions.reduce((total, session) => total + sessionAttentionCount(session), 0)
   const leftToggle = (
     <LeftSidebarToggle collapsed={collapsed} pendingTotal={pendingTotal}
       onToggleSidebar={() => { setOpenGroup(null); setCollapsed(value => !value) }} />
@@ -891,7 +889,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             {connectionKey && (compact ? leftToggle : brand)}
             {connectionKey && pages.map(plugin => {
               const Entry = plugin.page.Entry
-              return <Entry key={plugin.id} compact={compact} hosts={network.taskHosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
+              return <Entry key={connectionKey + plugin.id} compact={compact}
+                attentionCount={activePage === plugin ? pageAttention : undefined} hosts={network.taskHosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
             })}
             {tools.activePlugins.includes(botPlugin) && sidebarGroup('bots', <botPlugin.Sidebar
               bots={bots}
@@ -952,6 +951,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
           <main className="hb-main" inert={!connectionKey || !!waiting} aria-busy={pagePending || !!waiting}>
             {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
+              onAttentionChange={setPageAttention}
               plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} hosts={network.taskHosts} defaultHost={nodes.preferred} active={activePage === plugin} bots={bots} projects={workspaces}
               request={activePage === plugin ? pageRequest : undefined} sessions={sessions}
               openSession={(bot, id) => {

@@ -1,6 +1,13 @@
 import type { AgentStatus, SessionRecord } from '@harbor/contracts'
 import type { StatusDotTone, TranslatorFn } from '../../design-system/index.js'
 
+export function sessionAttentionCount(session: SessionRecord) {
+  if (session.management === 'archived') return 0
+  const status = session.execution?.status ?? session.status
+  const approvals = session.execution?.pendingApprovalCount ?? session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
+  return approvals + (session.interaction ? 1 : 0)
+}
+
 // A shell can detect a CLI transiently. Keep its creation purpose stable.
 export function sessionPurpose(session: Pick<SessionRecord, 'sessionKind' | 'agentMode'>) {
   return session.sessionKind ?? (session.agentMode === 'structured' ? 'agent' : 'terminal')

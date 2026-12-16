@@ -1,4 +1,5 @@
 import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import { sessionAttentionCount } from '../../agent-ui/index.js'
 import { useMemo, type ReactElement } from 'react'
 import {
   HostLabel,
@@ -54,13 +55,7 @@ export function projectSessionsByWorkspace(sessions: readonly SessionRecord[]) {
       id,
       {
         running: rows.some((s) => s.status === 'running' && s.management !== 'archived'),
-        pending: rows.reduce(
-          (count, session) =>
-            session.management === 'archived'
-              ? count
-              : count + (session.pendingApprovalCount ?? (session.status === 'waiting_approval' ? 1 : 0)),
-          0
-        ),
+        pending: rows.reduce((count, session) => count + sessionAttentionCount(session), 0),
         exited: rows
           .filter(
             (session) =>
@@ -206,7 +201,7 @@ export function ProjectRow({
           <span className="hb-sidebar__item-title">
             {items.some((i) => i.id === 'unpin') && <PinIcon size={11} aria-hidden />} {name}
           </span>
-          {!!pending && <Badge variant="warning">{t('history.pendingCount', { count: pending })}</Badge>}
+          {!!pending && <Badge variant="warning" title={t('sidebar.attention', { count: pending })}>{pending}</Badge>}
           {host && (
             <HostLabel name={host} title={host} />
           )}

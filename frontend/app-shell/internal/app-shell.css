@@ -245,8 +245,7 @@
 
 .hb-sidebar__item-title-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 6px;
   min-width: 0;
 }
@@ -258,7 +257,9 @@
   font-weight: 500;
 }
 
+.hb-sidebar__item-title-row .hb-badge { flex: none; }
 .hb-sidebar__item-time {
+  margin-left: auto;
   font-size: 10.5px;
   color: var(--text-muted);
   flex-shrink: 0;
@@ -585,7 +586,7 @@
   width: 26px;
   justify-content: center;
 }
-.hb-project .hb-sidebar__item-title { flex: 1; }
+.hb-project .hb-node-label { margin-left: auto; }
 .hb-project .hb-badge { flex-shrink: 0; }
 
 .hb-session-area:not([hidden]) {

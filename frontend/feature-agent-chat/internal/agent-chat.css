@@ -144,7 +144,6 @@
 
 .hb-chat-row:focus-visible {
   outline: none;
-  box-shadow: var(--chat-focus-ring);
 }
 
 .hb-chat-row__chevron {
@@ -604,7 +603,7 @@
 
 .hb-chat__composer-card:focus-within {
   border-color: var(--border-focus);
-  box-shadow: var(--chat-composer-shadow), var(--focus-ring);
+  box-shadow: var(--chat-composer-shadow);
 }
 
 .hb-chat__composer-card--disabled {
@@ -982,7 +981,6 @@
 
 .hb-chat__composer-card[data-dragging] {
   border-color: var(--border-focus);
-  box-shadow: var(--focus-ring);
   background: var(--bg-elevated);
 }
 
@@ -1042,7 +1040,6 @@
 .hb-chat__attachments button { cursor: pointer; }
 .hb-chat__attachments button:disabled { cursor: wait; }
 .hb-chat__attachments button:hover { background: var(--chat-row-hover); }
-.hb-chat__attachments button:focus-visible { box-shadow: var(--chat-focus-ring); }
 .hb-chat__chip[data-status="error"],
 .hb-chat__attachment-warning { color: var(--danger-fg); }
 .hb-chat__attachment-warning {

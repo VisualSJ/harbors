@@ -71,7 +71,6 @@
 | `--border-default` | 次要控件、分段控制器外壳边框 | `#2a364b` | `#d6cebc` |
 | `--border-strong` | 输入框、活跃列表项、弹窗轮廓、悬停强化边框 | `#384761` | `#c4baa5` |
 | `--border-focus` | 键盘焦点与输入框聚焦边框 | `#58a6ff` | `#1f6f6d` |
-| `--focus-ring` | 全局 `:focus-visible` 键盘焦点光环 | `0 0 0 2px rgba(88, 166, 255, 0.32)` | `0 0 0 2px rgba(31, 111, 109, 0.24)` |
 
 ### 3.3 文字层级与对比度（Text Hierarchy）
 
@@ -213,7 +212,7 @@
 - **克制、瞬时反馈**：悬停与颜色使用 `--motion-fast`（120ms），选中、浮层和弹窗使用 `--motion-normal`（150ms），侧栏布局使用 `--motion-layout`（200ms），统一使用 `--ease-ui`，绝不使用拖沓的弹性动画阻塞键盘流。
 - **状态脉动限制**：仅 `running` 与 `waiting_approval` 两个需要持续关注的活跃态允许 `hb-pulse` 呼吸动效（`--motion-pulse`，1.8s）。
 - **尊重减弱动效**：在 `@media (prefers-reduced-motion: reduce)` 下自动关闭脉动与过渡动画。
-- **键盘可见焦点**：统一使用 `:focus-visible` 搭配 `--focus-ring`，鼠标点击不产生多余外框，键盘 Tab 导航清晰可见。
+- **键盘可见焦点**：鼠标点击不显示外框。键盘导航用 `:focus-visible` 背景高亮，输入控件保留聚焦边框，强制颜色模式下保留系统焦点指示。
 
 ---
 

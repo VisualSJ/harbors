@@ -18,7 +18,6 @@
   --border-default: #414147;
   --border-strong: #56565e;
   --border-focus: #75b8ff;
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--border-focus) 42%, transparent);
 
   /* Typography colors */
   --text-primary: #f7f7fa;
@@ -121,7 +120,6 @@
   --chat-code-border: var(--border-subtle);
   --chat-code-header: #29292c;
   --chat-row-hover: rgba(153, 167, 189, 0.08);
-  --chat-focus-ring: inset 0 0 0 1.5px rgba(88, 166, 255, 0.55);
   --chat-approval-surface: #302a21;
   --chat-approval-border: rgba(245, 158, 11, 0.42);
   --chat-composer-surface: #303035;
@@ -150,7 +148,6 @@
   --border-default: #d8dae3;
   --border-strong: #b7bac6;
   --border-focus: #0067d5;
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--border-focus) 42%, transparent);
 
   /* Typography */
   --text-primary: #19191d;
@@ -226,7 +223,6 @@
   --chat-code-border: var(--border-subtle);
   --chat-code-header: #e9ebf0;
   --chat-row-hover: rgba(87, 79, 69, 0.07);
-  --chat-focus-ring: inset 0 0 0 1.5px rgba(0, 103, 220, 0.5);
   --chat-approval-surface: #fffaed;
   --chat-approval-border: rgba(184, 107, 9, 0.38);
   --chat-composer-surface: #f8f9fb;
@@ -262,9 +258,8 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-:where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+:focus {
   outline: none;
-  box-shadow: var(--focus-ring);
 }
 
 ::-webkit-scrollbar {

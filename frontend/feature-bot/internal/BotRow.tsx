@@ -2,6 +2,7 @@ import type { AgentStatus } from '@harbor/contracts'
 import type { ReactNode } from 'react'
 import { agentStatusIndicator, agentStatusLabel } from '../../agent-ui/index.js'
 import {
+  Badge,
   DropdownMenu,
   MoreIcon,
   HostLabel,
@@ -15,6 +16,7 @@ interface BotRowProps {
   name: string
   description?: string
   status?: AgentStatus
+  pending?: number
   subtitle: ReactNode
   host?: string
   hostTitle?: string
@@ -28,6 +30,7 @@ export function BotRow({
   name,
   description,
   status,
+  pending = 0,
   subtitle,
   host,
   hostTitle,
@@ -55,8 +58,11 @@ export function BotRow({
             </span>
           </StatusIcon>
           <div className="hb-sidebar__item-text" title={description}>
-            <span className="hb-sidebar__item-title">
-              {items.some((i) => i.id === 'unpin') && <PinIcon size={11} aria-hidden />} {name}
+            <span className="hb-sidebar__item-title-row">
+              <span className="hb-sidebar__item-title">
+                {items.some((i) => i.id === 'unpin') && <PinIcon size={11} aria-hidden />} {name}
+              </span>
+              {pending > 0 && <Badge variant="warning" title={t('sidebar.attention', { count: pending })}>{pending}</Badge>}
             </span>
             <span className="hb-sidebar__item-sub">{subtitle}</span>
           </div>

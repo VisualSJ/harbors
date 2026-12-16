@@ -11,7 +11,7 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
-import { agentStatusIndicator, agentStatusLabel, sessionPurpose } from '../../agent-ui/index.js'
+import { agentStatusIndicator, agentStatusLabel, sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 
 export interface ProjectSessionRowProps {
   readonly session: SessionRecord
@@ -53,7 +53,7 @@ export function ProjectSessionRow({
         : ChatIcon
   const dot = agentStatusIndicator(status)
   const statusTitle = agentStatusLabel(status, t)
-  const pendingCount = session.execution?.pendingApprovalCount ?? session.pendingApprovalCount ?? (status === 'waiting_approval' ? 1 : 0)
+  const pendingCount = sessionAttentionCount(session)
   const title = session.title || session.agentKind || session.sessionId
   const sessionTitle = title
   const subtitle = formatSessionSubtitle(session, status, locale)
@@ -93,21 +93,15 @@ export function ProjectSessionRow({
           <div className="hb-sidebar__item-text">
             <div className="hb-sidebar__item-title-row">
               <span className="hb-sidebar__item-title">{sessionTitle}</span>
+              {pendingCount > 0 && (
+                <Badge variant="warning" title={t('sidebar.attention', { count: pendingCount })}>{pendingCount}</Badge>
+              )}
               <span className="hb-sidebar__item-time hb-tabular">{relativeTime}</span>
             </div>
             {context && <span className="hb-sidebar__item-sub">{context}</span>}
             {source && <span className="hb-sidebar__item-sub">{source}</span>}
           </div>
         </div>
-        {!archived && session.interaction && !pendingCount && (
-          <Badge variant="warning">{session.interaction.kind === 'review'
-            ? (locale === 'zh' ? '待验收' : 'Review') : (locale === 'zh' ? '待确认' : 'Confirm')}</Badge>
-        )}
-        {!archived && pendingCount > 0 && (
-          <span title={t('history.pendingCount', { count: pendingCount })}>
-            <Badge variant="warning">{pendingCount}</Badge>
-          </span>
-        )}
       </button>
       {!archived && onToggleTab && (
         <button

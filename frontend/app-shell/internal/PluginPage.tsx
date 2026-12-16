@@ -7,6 +7,7 @@ import { PluginBoundary } from '../../design-system/index.js'
 interface PageProps {
   storageKey?: string
   active: boolean
+  onAttentionChange?: (count: number) => void
   request?: { id: number; host?:string }
   hosts?: readonly import('../../plugin-api/index.js').TaskHost[]
   localName?: string
@@ -18,7 +19,7 @@ interface PageProps {
 }
 
 export interface Page {
-  Entry: ComponentType<{ compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
+  Entry: ComponentType<{ attentionCount?: number; compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
   interruptedTask?: (session: string) => Promise<number | undefined>
   Accessory?: ComponentType<{ record?: SessionRecord; fallback?: ReactNode; disabled?: boolean; session: string; bot: string; machine: string; show: (id: number) => void }>

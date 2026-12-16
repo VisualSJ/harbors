@@ -133,11 +133,6 @@
   display: none;
 }
 
-.hb-dock-tab [role="tab"]:focus-visible {
-  outline: 1px solid var(--border-focus);
-  outline-offset: -2px;
-}
-
 .hb-dock-tab [role="tab"]:active {
   cursor: grabbing;
 }

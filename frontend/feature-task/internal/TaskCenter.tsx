@@ -23,7 +23,7 @@ import { TaskBoard } from './TaskBoard.js'
 import { TaskDetail } from './TaskDetail.js'
 import { TaskActionModal, TaskFormModal, TaskScheduleModal, type TaskDraft } from './TaskFormModal.js'
 import {
-  attentionLabel,
+  attentionFor, attentionLabel,
   canEditTask, dependenciesOf,
   hasOpenRun,
   isActiveRun,
@@ -47,6 +47,7 @@ function readSelection(key?: string) {
 }
 
 export interface Props {
+  onAttentionChange?: (count: number) => void
   storageKey?: string
   active: boolean
   request?: { id: number; host?: string }
@@ -61,6 +62,7 @@ export interface Props {
 
 export function TaskCenter({
   storageKey,
+  onAttentionChange,
   active,
   bots,
   projects,
@@ -131,6 +133,11 @@ export function TaskCenter({
   }, [active, storageKey, selected, selectedHost, hostFilter, filter, bot, project, manual, board, showRecurring])
   const selectedTask = allRows.find((t) => (t.host ?? '') === selectedHost && t.id === selected)
   const recurring = selectedTask ? !!recurringRuleId(selectedTask) : showRecurring
+  const attentionCount = allRows.filter(row => !row.archived && attentionFor(row)).length
+  useEffect(() => {
+    if (active && loaded) onAttentionChange?.(attentionCount)
+  }, [active, loaded, attentionCount, onAttentionChange])
+
   const rows = allRows.filter((t) => (t.host ?? '') === selectedHost)
   const filteredRows = allRows.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
   const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter

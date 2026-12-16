@@ -45,7 +45,7 @@ export function LeftSidebarToggle({
     >
       <SidebarIcon size={18} aria-hidden />
       {collapsed && pendingTotal > 0 && (
-        <span title={t('history.pendingCount', { count: pendingTotal })}>
+        <span title={t('sidebar.attention', { count: pendingTotal })}>
           <Badge variant="warning">{pendingTotal}</Badge>
         </span>
       )}

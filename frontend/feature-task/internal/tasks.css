@@ -168,6 +168,13 @@
   margin: 0;
   padding: 0;
 }
+.task-entry[data-compact='true'] .hb-badge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  padding: 0 4px;
+  line-height: 15px;
+}
 .task-entry:hover {
   background: var(--bg-hover);
 }

@@ -7,6 +7,7 @@ it('uses the same operable bot row for local and connected devices', () => {
     const html = renderToStaticMarkup(
       <BotRow
         name="Mini"
+        pending={3}
         status="idle"
         host={host}
         subtitle="Agent · 1 Worker"
@@ -17,6 +18,8 @@ it('uses the same operable bot row for local and connected devices', () => {
     )
     expect(html).toContain('hb-sidebar__row--active')
     expect(html).toContain('hb-bot-avatar')
+    expect(html).toMatch(/Mini<\/span><span class="hb-badge hb-badge--warning"[^>]*>3<\/span>/)
+    expect(html).toContain('Agent · 1 Worker')
     expect(html).toContain('hb-status-dot--idle')
     expect(html).toContain('>' + host + '</small>')
     expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(1)

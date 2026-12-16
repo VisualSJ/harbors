@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react'
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
-  Badge,
   BotIcon,
   Tooltip,
   PlusIcon,
@@ -13,6 +12,7 @@ import {
   useI18n,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
+import { sessionAttentionCount } from '../../agent-ui/index.js'
 import { botConversationStatus } from './status.js'
 import { BotRow } from './BotRow.js'
 
@@ -49,7 +49,7 @@ export function BotSidebarSection({
   pinItem,
   onRemoveBot
 }: BotSidebarSectionProps) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
 
   return (
     <div className="hb-sidebar__section">
@@ -80,11 +80,7 @@ export function BotSidebarSection({
               const botChats = conversations(bot.botId)
               const status = botConversationStatus(botChats)
               const managedCount = managedCountByBot.get(bot.botId) ?? 0
-              const pending = botChats.reduce(
-                (n, s) => n + (s.execution?.pendingApprovalCount ?? s.pendingApprovalCount ?? (s.status === 'waiting_approval' ? 1 : 0)),
-                0
-              )
-              const requests = botChats.filter(s => s.interaction).length
+              const pending = botChats.reduce((n, s) => n + sessionAttentionCount(s), 0)
               const botSubtitle =
                 managedCount > 0
                   ? t('sidebar.botManagedCount', {
@@ -128,15 +124,8 @@ export function BotSidebarSection({
                   host={hostLabel?.(bot.botId)}
                   hostTitle={hostLabel?.(bot.botId)}
                   items={items}
-                  subtitle={
-                    requests ? (
-                      <Badge variant="warning">{locale === 'zh' ? '待处理' : 'Pending'} ({requests + pending})</Badge>
-                    ) : pending > 0 ? (
-                      <Badge variant="warning">{t('history.pendingCount', { count: pending })}</Badge>
-                    ) : (
-                      botSubtitle
-                    )
-                  }
+                  pending={pending}
+                  subtitle={botSubtitle}
                 />
               )
             })

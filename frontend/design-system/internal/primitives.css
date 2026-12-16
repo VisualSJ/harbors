@@ -201,7 +201,6 @@
 .hb-input:focus-visible,
 .hb-textarea:focus-visible {
   border-color: var(--border-focus);
-  box-shadow: var(--focus-ring);
 }
 
 .hb-input:disabled,
@@ -641,7 +640,6 @@
 
 .hb-radix-select__trigger--pill[data-state='open'] {
   border-color: var(--border-focus);
-  box-shadow: var(--focus-ring);
 }
 
 .hb-radix-select__trigger--accent {
@@ -677,7 +675,6 @@
 
 .hb-radix-select__trigger:focus-visible {
   border-color: var(--border-focus);
-  box-shadow: var(--focus-ring);
 }
 
 .hb-radix-select__trigger:disabled {

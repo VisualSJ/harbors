@@ -154,9 +154,16 @@
     linear-gradient(var(--border-default), var(--border-default)) 16% 65%/62% 8% no-repeat,
     var(--bg-panel);
 }
-:is(button, a, summary, [role='menuitem'], [role='tab']):focus-visible {
-  outline: 2px solid var(--border-focus);
-  outline-offset: -2px;
+/* Preserve keyboard focus without drawing a second border around selected items. */
+:is(button, a, summary, [role='menuitem'], [role='tab'], [tabindex]):focus-visible {
+  --focus-tint: color-mix(in srgb, currentColor 15%, transparent);
+  background-image: linear-gradient(var(--focus-tint), var(--focus-tint));
+}
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 @media (max-width: 720px) {
   .hb-modal:not(.hb-modal--security) .hb-modal__header {
