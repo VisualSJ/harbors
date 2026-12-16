@@ -1030,6 +1030,7 @@
   display: grid;
   gap: 8px;
 }
+.task-needs-banner[data-attention='blocked'],
 .task-needs-banner[data-attention='approval'] {
   border-color: var(--warning-border);
   background: var(--warning-bg);

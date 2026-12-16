@@ -1,3 +1,4 @@
+import { createMessageQueues } from './message-queue.js'
 import { createChatAttachments, type ChatAttachmentStore } from './chat-attachments.js'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -134,7 +135,7 @@ function toBotRecord(row: SqlRow): BotRecord {
   }
 }
 
-export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore; attachments: ChatAttachmentStore } {
+export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore; attachments: ChatAttachmentStore; queues: ReturnType<typeof createMessageQueues> } {
   if (dbPath !== ':memory:') {
     mkdirSync(dirname(dbPath), { recursive: true })
   }
@@ -226,7 +227,9 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     throw error
   }
 
-  const attachments = createChatAttachments(db, dbPath === ':memory:' ? undefined : dirname(dbPath))
+  const queues = createMessageQueues(db)
+  const attachments = createChatAttachments(db, dbPath === ':memory:' ? undefined : dirname(dbPath), (session, id) =>
+    queues.get(session).items.some(item => item.attachments.some(a => a.id === id)))
   const upsertWorkspaceStmt = db.prepare(`
     INSERT INTO workspaces (
       workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
@@ -403,7 +406,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
 
   return {
     defaults,
-    attachments,
+    attachments, queues,
     upsertWorkspace(workspace: WorkspaceInfo): void {
       upsertWorkspaceStmt.run(
         workspace.workspaceId,
@@ -451,6 +454,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         const row = getSessionStmt.get(sessionId)
         if (!row) return
         if (row.management !== 'archived') throw new Error('Cannot delete an active session')
+        db.prepare('DELETE FROM session_queues WHERE session_id=?').run(sessionId)
         db.prepare('DELETE FROM chat_attachments WHERE session_id=?').run(sessionId)
         index.remove(sessionId)
         deleteSessionEventsStmt.run(sessionId)

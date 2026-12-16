@@ -357,3 +357,11 @@ harbor session request --review '已完成修改。请核对预览与测试结�
 - 会话列表、详情及更新事件中的 `interaction` 为当前卡片。原生工具授权优先，继续走 `agent.approve`。确认、讨论和验收都不能代替工具授权。
 - `session.respond` 仅接受已授权工作台的 WebSocket 请求，含 `sessionId`、`requestId`、`action`、可选 `note` 和 `selections`。选项按题目顺序提交零起始下标或自定义文本。`discuss` 只读追问并保留问题，`confirm` 确认后继续，`reject` 必须附修改意见，`accept` 通过验收，不执行 Git 操作。阶段检查点只接受确认或提出修改意见。旧版本及重复提交会被拒绝。
 - 独立会话请求保存在 `session_interactions`，重启可以恢复未处理请求。删除会话时清理记录。关联工作从同一份会话工作记录生成卡片，兼容旧的提问与交付命令。验收通过只在任务文档留下完成操作，不将卡片、答案或交付材料复制到任务。
+
+### 会话消息队列
+
+工作台通过 WebSocket 调用 `agent.queue`，按 `sessionId` 路由到所属节点。动作 `list` 返回 `version`、当前轮次起始序号 `turn`、`items`，以及可选的 `paused` 和 `sending`。写操作必须携带读到的版本，冲突后重新读取。
+
+- `add` 追加正文和本会话附件引用。`edit`、`delete`、`move` 用消息 `id` 定位，移动目标 `to` 从零开始。
+- `insert` 携带 `turn`，将新消息或指定队列项移至队首并请求中断。确认当前轮次结束后再发送，入队成功只表示消息已保存。
+- `pause` 暂停后续发送，`resume` 在核对任务关联后继续。送达未知时先核对历史，避免重复操作。

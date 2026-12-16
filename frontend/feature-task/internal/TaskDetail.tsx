@@ -435,10 +435,10 @@ export function TaskDetail({
         </Banner>}
         {orchestrationPaused && canEdit && <Banner variant="warning">{l('当前主机已暂停 Bot 执行。','Bot execution is paused on this host.')}</Banner>}
         {(blocked || (uncertainWorker && !request && !task.archived && task.status !== 'done' && task.status !== 'cancelled')) && (
-          <section className="task-needs-banner" data-attention="interrupted">
+          <section className="task-needs-banner" data-attention={uncertainWorker || failures.length ? 'interrupted' : 'blocked'}>
             <strong>{uncertainWorker ? l('先核对 Worker 是否已停止', 'Check the Worker first')
               : failures.length ? l('需要核对 Worker 结果', 'Review Worker failures')
-              : l('本轮已结束，尚未提交验收', 'Turn ended without a delivery')}</strong>
+              : l('待推进', 'Needs progress')}</strong>
             {uncertainWorker ? (
               <div className="task-bar">
                 <Button size="sm" disabled={busy} onClick={() => onOpenSession('', uncertainWorker.worker)}>
@@ -455,7 +455,7 @@ export function TaskDetail({
                       <Button size="sm" onClick={() => onOpenSession('', f.worker)}>{l('查看 Worker', 'View Worker')}</Button>}
                   </div>
                 </div>)}
-                <p>{l('当前没有任务在执行。请到原会话查看进展。', 'No active work. Check progress in the conversation.')}</p>
+                <p>{l('本轮执行已停止，任务尚未交付。可在原会话继续。', 'This turn ended without delivery. Continue in the original conversation.')}</p>
                 <div className="task-bar">
                   {chatSession && <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
                     {l('查看对话', 'Open chat')}

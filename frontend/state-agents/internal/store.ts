@@ -1,3 +1,4 @@
+import { removeTextDraft } from './composer.js'
 import { resourceHost } from '@harbor/contracts'
 import {
   RPC_METHOD,
@@ -325,7 +326,10 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
   },
 
   removeAgentSession: (sessionId) => {
-    if (!resourceHost(sessionId)) removed.add(sessionId)
+    if (!resourceHost(sessionId)) {
+      removed.add(sessionId)
+      removeTextDraft(sessionId)
+    }
     history.remove(sessionId)
     for (const item of get().draftsBySession[sessionId] ?? []) item.controller.abort()
     set((state) => {

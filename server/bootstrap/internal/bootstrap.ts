@@ -470,6 +470,7 @@ export async function startHarborDaemon(
       if (session) eventBus.publish({kind:'session', payload:{type:'session.updated',session}})
     },
     ...createExecutionPort({
+      stoppedByUser: (id, seq) => storage.queues.get(id).stopSeq === seq,
       storage, supervisor: agentSupervisor, session: id => sessionService.getSession(id),
       acquire() {
         if (!business) throw Error('Orchestration unavailable')
@@ -650,6 +651,16 @@ export async function startHarborDaemon(
     attachments: storage.attachments,
     plugins: control.request,
     admitBusiness: admit,
+    queues: storage.queues,
+    queueTurn: id => {
+      const start = storage.latestAgentEvent(id, 'turn.started')
+      const end = storage.latestAgentEvent(id, 'turn.finished')
+      return {
+        seq: start?.seq ?? 0,
+        outcome: start?.event.type === 'turn.started' && end?.event.type === 'turn.finished' &&
+          start.seq < end.seq && start.event.turnId === end.event.turnId ? end.event.outcome : undefined
+      }
+    },
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,

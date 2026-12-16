@@ -1,3 +1,4 @@
+import { createQueueHandler } from './message-queue.js'
 import { createInteractionHandlers, workCard } from './handlers-interaction.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
@@ -116,8 +117,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     detach
   }
 
-  const agents=createAgentHandlers(ctx)
+  const { methods: agents, queued } = createAgentHandlers(ctx)
+  const queue = createQueueHandler(ctx, queued)
   const methods: RpcMethodTable = {
+    [RPC_METHOD.AGENT_QUEUE]: queue.handle,
     ...createSettingsHandlers(ctx),
     ...createSystemHandlers(ctx),
     ...createWorkspaceHandlers(ctx),
@@ -458,6 +461,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       onRpcRequest: guardRequests(diagnostics, runtime, handler.onRpcRequest)
     },
     dispose(): void {
+      queue.dispose()
       unsubPtyData()
       unsubEventBus()
       connections.clear()

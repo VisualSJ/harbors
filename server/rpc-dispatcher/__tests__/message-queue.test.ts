@@ -1,0 +1,71 @@
+import { DatabaseSync } from 'node:sqlite'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { createMessageQueues } from '@harbor/core'
+import { createQueueHandler } from '../internal/message-queue.js'
+import type { DispatcherContext, RpcCallContext } from '../internal/rpc-helpers.js'
+
+function setup() {
+  vi.useFakeTimers()
+  const db = new DatabaseSync(':memory:')
+  const queues = createMessageQueues(db)
+  const session = { status: 'running', agentMode: 'structured', pending: false }
+  const turn = { seq: 1, outcome: '' }
+  const ctx = { deps: { queues, queueTurn: () => ({ ...turn }), sessionService: { getSession: () => session },
+    agentSupervisor: { pendingApprovalCount: () => 0 }, interactions: { pending: () => session.pending } },
+    denied: () => undefined } as unknown as DispatcherContext
+  const sent: unknown[] = []
+  const handler = createQueueHandler(ctx, async (id, params, before) => {
+    if (params.interrupt) sent.push('stop')
+    else {
+      expect(before?.()).toBe(true)
+      sent.push(params.content)
+      turn.seq++
+      turn.outcome = 'completed'
+    }
+    return { id, result: {} }
+  })
+  onTestFinished(() => { handler.dispose(); db.close(); vi.useRealTimers() })
+  const read = () => queues.get('s')
+  const call = (action: string, extra = {}) => handler.handle({ id: 'r',
+    params: { sessionId: 's', version: read().version, turn: turn.seq, action, ...extra },
+    conn: { transport: 'ws', clientKind: 'frontend' } } as unknown as RpcCallContext)
+  return { call, session, turn, sent, queues, read, db }
+}
+
+it('waits for interruption and pending interactions before delivering the priority item and FIFO', async () => {
+  const { call, session, turn, sent, read } = setup()
+  await call('add', { content: 'a' })
+  await call('add', { content: 'b' })
+  const id = read().items[1]!.id
+  expect((await call('delete', { id, version: 0 })).error).toBeTruthy()
+  await call('edit', { id, content: 'B' })
+  await call('move', { id, to: 0 })
+  await call('insert', { content: 'first' })
+  await vi.advanceTimersByTimeAsync(700)
+  expect(sent).toEqual(['stop'])
+  session.pending = true
+  session.status = 'idle'
+  turn.outcome = 'interrupted'
+  await vi.advanceTimersByTimeAsync(700)
+  expect(sent).toEqual(['stop'])
+  session.pending = false
+  await vi.advanceTimersByTimeAsync(1900)
+  expect(sent).toEqual(['stop', 'first', 'B', 'a'])
+  expect(read().items).toHaveLength(0)
+})
+
+it('does not replay uncertain delivery on restart or suppress a future failure after resume', async () => {
+  const { call, session, turn, sent, queues, read, db } = setup()
+  await call('add', { content: 'a' })
+  const q = read()
+  queues.put('s', { ...q, sending: q.items[0]!.id })
+  expect(createMessageQueues(db).get('s').paused).toBe('unknown')
+  await call('resume')
+  session.status = 'idle'
+  turn.outcome = 'failed'
+  await vi.advanceTimersByTimeAsync(700)
+  expect(read().paused).toBe('failed')
+  expect(sent).toEqual([])
+  await call('delete', { id: q.items[0]!.id })
+  expect(read().items).toHaveLength(0)
+})

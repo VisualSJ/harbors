@@ -5,6 +5,7 @@ type ExecutionPort = Pick<TaskExecutor, 'start' | 'send' | 'inspect' | 'turnFini
   'latestTurn' | 'turnSequence' | 'checkResume' | 'isSessionLive' | 'release'>
 type Events = Pick<ISessionStorage, 'latestAgentEvent'>
 interface Dependencies {
+  stoppedByUser?(id: string, seq: number): boolean
   storage: Events
   supervisor: Pick<IAgentSupervisor, 'hasLiveSession' | 'hibernate' | 'readLatestSummary'>
   session(id: string): SessionRecord | undefined | null
@@ -72,6 +73,8 @@ export function createExecutionPort(deps: Dependencies): ExecutionPort {
       const start = storage.latestAgentEvent(id, 'turn.started')
       const last = completion(start)
       if (last?.event.type === 'turn.finished') {
+        if (last.event.outcome === 'interrupted' && start && deps.stoppedByUser?.(id, start.seq))
+          return { status: 'stopped' }
         if (last.event.outcome !== 'completed')
           return { status: 'failed', text: last.event.errorMessage || last.event.outcome }
         const tool = storage.latestAgentEvent(id, 'tool.finished', last.seq)

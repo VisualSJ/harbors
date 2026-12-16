@@ -201,3 +201,24 @@ it('explains when the agent must read a file by path', async () => {
   await transfer('change', new File(['%PDF-1.4'], pdf.name, { type: pdf.mimeType }))
   expect(find('.hb-chat__chip').textContent).toContain('Agent needs file access')
 })
+
+it('keeps drafts separate across sessions and clears only acknowledged text', async () => {
+  const input = () => document.querySelector('textarea')!
+  const type = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), value)
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await pane(true, 'draft1')
+  type('hello')
+  await pane(true, 'draft2')
+  expect(input().value).toBe('')
+  await pane(true, 'draft1')
+  expect(input().value).toBe('hello')
+  send.mockResolvedValueOnce(false)
+  await act(async () => submit().click())
+  expect(input().value).toBe('hello')
+  await act(async () => submit().click())
+  await pane(true, 'draft2')
+  await pane(true, 'draft1')
+  expect(input().value).toBe('')
+})

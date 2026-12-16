@@ -2,7 +2,7 @@ import { WorkerDetails } from './WorkerDetails.js'
 import type { SessionAction, SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, useI18n } from '../../design-system/index.js'
-import { useAgentsStore } from '../../state-agents/index.js'
+import { useAgentsStore, removeTextDraft } from '../../state-agents/index.js'
 import { useTerminalsStore, type SessionCommand } from '../../state-terminals/index.js'
 
 interface Props {
@@ -77,6 +77,7 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
     setError(null)
     setBusy(true)
     const result = await manage(sessionId, command)
+    if (result.ok && command.action === 'delete') removeTextDraft(sessionId)
     if (!mounted.current) return
     setBusy(false)
     setConfirmation(null)

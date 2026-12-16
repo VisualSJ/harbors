@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import type { AgentEvent, AgentEventEnvelope, SessionRecord } from '@harbor/contracts'
 import { createExecutionPort } from '../internal/execution-port.js'
 
-function fixture() {
+function fixture(stoppedByUser?: (id: string, seq: number) => boolean) {
   const events: AgentEventEnvelope[] = []
   const emit = (event: AgentEvent) => events.push({
     sessionId: 'p', workspaceId: 'w', seq: events.length + 1, timestampMs: events.length, event
@@ -13,6 +13,7 @@ function fixture() {
   const acquire = vi.fn(() => release)
   const session = vi.fn((): SessionRecord | undefined => ({ status: 'idle', botId: 'owner' }) as SessionRecord)
   const port = createExecutionPort({
+    stoppedByUser,
     storage: { latestAgentEvent: (id, type, through = Infinity) =>
       events.findLast(e => e.sessionId === id && e.event.type === type && e.seq <= through) },
     supervisor: { readLatestSummary, hibernate: vi.fn(), hasLiveSession: vi.fn() },
@@ -76,4 +77,13 @@ it('reports waiting and failed execution facts independently of delivery or acce
   expect(port.inspect('p').status).toBe('failed')
   expect(send).not.toHaveBeenCalled()
   expect(readLatestSummary).not.toHaveBeenCalled()
+})
+
+it('only treats an interruption recorded for this exact turn as a user stop', () => {
+  const { port, emit } = fixture((id, seq) => id === 'p' && seq === 1)
+  for (const turnId of ['one', 'two']) {
+    emit({type:'turn.started', turnId, userPrompt:'work'})
+    emit({type:'turn.finished', turnId, outcome:'interrupted'})
+    expect(port.inspect('p').status).toBe(turnId === 'one' ? 'stopped' : 'failed')
+  }
 })

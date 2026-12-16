@@ -1,3 +1,4 @@
+import { QueueStrip, type QueueControl } from './QueueStrip.js'
 import type { AgentConfigChoice, AgentConfigOption } from '@harbor/contracts'
 import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import {
@@ -172,6 +173,9 @@ export function shouldSubmitComposerKey(event: {
 }
 
 export interface ComposerDockProps {
+  readonly queue?: QueueControl
+  readonly running?: boolean
+  readonly enqueue?: boolean
   readonly sessionId?: string
   readonly conversationGoal?: (fallback: ReactNode, disabled: boolean) => ReactNode
   readonly interaction?: import('@harbor/contracts').SessionInteraction
@@ -197,7 +201,7 @@ export interface ComposerDockProps {
   readonly outcomeUnknown: boolean
   readonly statusErrorReason: string | null
   readonly onDraftChange: (value: string) => void
-  readonly onSubmit: (rawText: string, attachments?: readonly ChatAttachmentRef[]) => void
+  readonly onSubmit: (rawText: string, attachments?: readonly ChatAttachmentRef[], insert?: boolean) => void
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
   readonly onResetConfig?: () => Promise<void>
@@ -215,6 +219,7 @@ export function ComposerDock({
   visible,
   focused,
   draft,
+  queue, running, enqueue,
   modeKey,
   placeholder,
   hint,
@@ -251,14 +256,16 @@ export function ComposerDock({
   const drafts = useAgentsStore(s => sessionId ? s.draftsBySession[sessionId] : undefined) ?? []
   const caps = supported && sessionId && (attachmentCapabilities?.images || attachmentCapabilities?.files)
     ? attachmentCapabilities : undefined
-  const canAttach = !!caps && visible && !isExited && (canSend || canInterrupt)
+  const canQueue = !!enqueue && !!queue?.queue
+  const canInsert = canQueue && !!running && canInterrupt && !queue?.queue?.paused && !interaction && !pendingApprovals.length
+  const canAttach = !!caps && visible && !isExited && (canSend || canInterrupt || canQueue)
   const incompatible = drafts.find(d => !(d.image ? caps?.images : caps?.files))
   const warning = incompatible ? t(incompatible.image ? 'chat.noImages' : 'chat.noFiles') : rejection
-  const canSubmit = visible && canSend && !busy && !isExited && !warning &&
+  const canSubmit = visible && (enqueue ? canQueue : canSend) && !busy && !queue?.busy && !isExited && !warning &&
     (!!draft.trim() || drafts.length > 0) && drafts.every(d => d.status === 'ready')
-  const submit = () => {
-    if (!canSubmit) return
-    onSubmit(draft, drafts.map(d => ({ id: d.meta!.id })))
+  const submit = (insert = false) => {
+    if (!canSubmit || (insert && !canInsert)) return
+    onSubmit(draft, drafts.map(d => ({ id: d.meta!.id })), insert)
   }
 
   const addFiles = (files: File[]) => {
@@ -313,7 +320,7 @@ export function ComposerDock({
     if (!visible || !focused) return
     if (shouldSubmitComposerKey(event)) {
       event.preventDefault()
-      submit()
+      submit(!!running && (event.metaKey || event.ctrlKey))
     }
   }
 
@@ -389,6 +396,7 @@ export function ComposerDock({
           </Banner>
         ) : null}
 
+        {queue && <QueueStrip control={queue} insert={canInsert} />}
         <div
           data-dragging={dragging || undefined}
           className={`hb-chat__composer-card${
@@ -501,31 +509,26 @@ export function ComposerDock({
               value={draft}
               onChange={(e) => onDraftChange(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={busy || !canSend}
+              disabled={isExited || (!canSend && !running && !canInterrupt)}
             />
 
             <div className="hb-chat__composer-actions">
-              {canInterrupt && !canSend ? (
-                <button
-                  type="button"
-                  title={t('chat.stop')}
-                  aria-label={t('chat.stop')}
-                  className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                  disabled={busy}
-                  onClick={onStop}
-                >
-                  <StopSquareIcon />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  title={t('chat.send')}
-                  aria-label={t('chat.send')}
+              {canInsert && (!!draft.trim() || drafts.length > 0) &&
+                <Button variant="ghost" size="sm" disabled={!canSubmit} title={t('chat.insertHint')}
+                  onClick={() => submit(true)}>{t('chat.insert')}</Button>}
+              {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0))) && (
+                <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                  aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                   className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                  disabled={!canSubmit}
-                  onClick={submit}
-                >
+                  disabled={!canSubmit} onClick={() => submit()}>
                   <ArrowUpIcon />
+                </button>
+              )}
+              {canInterrupt && !canSend && (
+                <button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+                  className="hb-chat__primary-btn hb-chat__primary-btn--stop"
+                  disabled={busy || queue?.busy} onClick={onStop}>
+                  <StopSquareIcon />
                 </button>
               )}
             </div>

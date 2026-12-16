@@ -81,6 +81,20 @@ function setup(extra: Partial<TaskExecutor> = {}) {
   }
 }
 describe('Task ownership and workflows', () => {
+  it('keeps the same conversation in tracking after a user stop without replaying work', async () => {
+    const f = setup()
+    const id = f.make('work')
+    f.db.command({action:'start', id})
+    await f.tick()
+    f.outcomes.set('a1', {status:'stopped'})
+    await f.tick()
+    f.restart()
+    await f.tick()
+    expect(f.db.list()[0]).toMatchObject({id, status:'in_progress', phase:'tracking', linked:['a1']})
+    expect(f.db.list()[0]?.runs[0]?.error).toBeUndefined()
+    expect(f.messages).toHaveLength(1)
+  })
+
   it('hands off manual work in one versioned command and forwards instructions', async () => {
     const f = setup()
     const id = f.make('Manual', '')

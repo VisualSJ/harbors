@@ -1,5 +1,4 @@
 import { resourceHost } from '@harbor/contracts'
-import { useReleaseState } from '../../plugin-api/index.js'
 import type { AgentStatus, SessionId, SessionRecord } from '@harbor/contracts'
 import { useEffect, useState, type ReactNode } from 'react'
 import {
@@ -18,7 +17,7 @@ import {
   useT,
   type I18nKey
 } from '../../design-system/index.js'
-import { useAgentsStore, type ChatAttachmentRef } from '../../state-agents/index.js'
+import { useAgentsStore, useTextDraft, useSessionQueue, type ChatAttachmentRef } from '../../state-agents/index.js'
 import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
 import { TurnView } from './TurnView.js'
@@ -77,7 +76,7 @@ function SessionChat({
 }: AgentChatPaneProps) {
   const t = useT()
   const [diffFailed, setDiffFailed] = useState(false)
-  const [draft, setDraft] = useReleaseState('draft:' + sessionId, '')
+  const { text: draft, change: setDraft, sent } = useTextDraft(sessionId, visible)
 
   const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const busy = useAgentsStore((s) => (sessionId ? Boolean(s.busyBySession[sessionId]) : false))
@@ -138,6 +137,8 @@ function SessionChat({
   const isPlainTerminal = mode === 'none'
   const isStructured = mode === 'structured'
   const isRunning = status === 'running'
+  const queue = useSessionQueue(sessionId, visible && isStructured && record?.management !== 'archived', isRunning)
+  const enqueue = isRunning || (!!queue.queue?.items.length && !queue.queue.paused && status !== 'waiting_input' && !record?.interaction)
   const isExited = status === 'exited'
   const firstTurn = status === 'dormant' && !!record?.botId && !record.externalSessionId && !record.resumable
   const unavailable =
@@ -189,13 +190,19 @@ function SessionChat({
     )
   }
 
-  const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = []) => {
+  const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = [], insert = false) => {
     const text = rawText.trim()
-    if (!visible || (!text && !attachments.length) || busy || isExited || !canSend) return
-    pinToBottom()
-    const ok = await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)
-    if (ok) {
-      setDraft((current) => (current === rawText ? '' : current))
+    if (!visible || (!text && !attachments.length) || busy || isExited || queue.busy) return
+    if (enqueue) {
+      if (await queue.update(insert ? 'insert' : 'add', { content: text, attachments })) {
+        for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
+          if (attachments.some(a => a.id === item.meta?.id)) useAgentsStore.getState().removeAttachment(sessionId, item.key)
+        }
+        sent(rawText)
+      }
+    } else if (canSend && !insert) {
+      pinToBottom()
+      if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) sent(rawText)
     }
   }
 
@@ -417,6 +424,9 @@ function SessionChat({
 
         {isStructured ? (
           <ComposerDock
+            queue={queue}
+            enqueue={enqueue}
+            running={isRunning}
             conversationGoal={conversationGoal}
             interaction={record?.interaction}
             sessionId={sessionId}

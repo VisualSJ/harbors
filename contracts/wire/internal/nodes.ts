@@ -39,6 +39,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'agent.history',
         'agent.subscribe',
         'agent.unsubscribe',
+        'agent.queue',
         'agent.sendTurn',
         'agent.approve',
         'session.respond',

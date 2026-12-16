@@ -188,7 +188,7 @@ export interface TaskExecutor {
   checkResume?(session: string, bot: string): void
   latestTurn?(session: string, through?: number): { seq: number; time?: number; scope?: readonly string[]; prompt: string; message?: string; finished: boolean } | undefined
   turnSequence?(session: string): number
-  inspect(session: string): { status: 'waiting' | 'running' | 'finished' | 'failed'; text?: string }
+  inspect(session: string): { status: 'stopped' | 'waiting' | 'running' | 'finished' | 'failed'; text?: string }
   isSessionLive?(session: string): boolean
   historical?(project: string, session: string): TaskDelivery | undefined
   inspectChange?(
@@ -659,6 +659,18 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     if (input.action === 'submit') resuming.delete(t.id)
     return t
   }
+  function stopped(original: TaskRecord) {
+    const t = structuredClone(original)
+    const run = t.runs.at(-1)!
+    run.end = Date.now()
+    delete t.continuation
+    delete t.waitReason
+    if (t.pending) setAttention(t, 'decision')
+    else setProgress(t, t.discussion ? 'discussing' : 'tracking')
+    log(t, 'interrupted', '用户已停止本轮执行')
+    save(t)
+  }
+
   function finish(original: TaskRecord, error?: string, result?: string, uncertain = false) {
     const t = structuredClone(original)
     const run = t.runs.at(-1)!
@@ -716,6 +728,10 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     }
     if (session && !run.sending && run.turnSeq && executor.turnFinished?.(session, run.turnSeq)) {
       const result = executor.inspect(session)
+      if (result.status === 'stopped') {
+        stopped(t)
+        continue
+      }
       if (result.status === 'finished' || result.status === 'failed') {
         delete run.uncertain
         finish(t, result.status === 'finished' ? undefined : result.text || '执行失败', result.text)
@@ -883,7 +899,8 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         continue
       }
       const state = executor.inspect(session)
-      if (state.status === 'finished') finish(original, undefined, state.text)
+      if (state.status === 'stopped') stopped(original)
+      else if (state.status === 'finished') finish(original, undefined, state.text)
       else if (state.status === 'failed') finish(original, state.text || '执行失败')
       else {
         const waiting = original.status === 'needs_me' && original.attention === 'approval'
@@ -1033,6 +1050,13 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     readOnly,
     stopContinuation(session: string, outcome: string) {
       const original = current(session)
+      const run = original?.runs.at(-1)
+      if (original && running(original) && run?.session === session && run.turnSeq &&
+          outcome === 'interrupted' && executor.turnFinished?.(session, run.turnSeq) &&
+          executor.inspect(session).status === 'stopped') {
+        stopped(original)
+        return
+      }
       if (!original || original.continuation?.session !== session || !queued(original)) return
       const t = structuredClone(original)
       delete t.continuation

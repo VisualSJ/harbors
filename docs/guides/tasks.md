@@ -155,3 +155,9 @@ harbor task decision.skip 12 --decision D2 --revision 1 --message "$MESSAGE" --q
 Bot 在项目中异步派发结构化 Worker 后，可以结束当前轮。Worker 完成本轮、失败或等待输入时，Harbors 会在原 Bot 会话显示系统通知并让 Bot 读取结果。忙碌时排队，可恢复的休眠会话自动唤醒。多个 Worker 同时返回时按会话串行处理。等待工具授权仍由用户处理，Worker 完成本轮不代表任务验收。负责人收到结果后启动的轮次也会显示执行、审批和失败状态。处理失败时使用具体的派发编号，例如 `harbor task update 13 --event execution --worker sess_example --dispatch dispatch_example --note "已核对并修复"`。其他派发成功不会清除该失败。
 
 原 Bot 使用 harbor session read 读过本轮结果，或使用 --wait 成功取得结果，就不会重复收到对应通知。等待超时不会取消 Worker，也无需重新派发。用户中断对应轮次、归档会话或切换任务后不会用旧结果唤醒会话。普通终端和未由 Bot 派发的会话不触发通知。
+
+### 执行中补充消息
+
+在执行中的会话按 Enter 排队，Shift+Enter 换行。支持中断时，⌘+Enter（Windows/Linux 用 Ctrl+Enter）会「中断并继续」，在原会话优先发送新消息。已执行的操作不会回滚。需要审批、决策或验收时，先处理对应卡片。
+
+点击停止会暂停队列。普通执行任务在确认手动中断后显示「待推进」，可以在原会话继续沟通。需要发送剩余消息时点「继续队列」。未发送的文字草稿只保存在当前浏览器。

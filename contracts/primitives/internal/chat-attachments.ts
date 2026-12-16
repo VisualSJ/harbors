@@ -37,3 +37,16 @@ export const CHAT_TEXT_TYPES = [
   'application/yaml', 'text/yaml', 'application/x-yaml', 'application/x-sh', 'text/x-python',
   'text/x-c', 'text/x-c++src', 'text/x-java-source', 'text/x-go', 'text/x-rust'
 ] as const
+
+export interface QueuedMessage {
+  id: string
+  content: string
+  attachments: ChatAttachmentMeta[]
+}
+
+export interface SessionQueue {
+  version: number
+  items: QueuedMessage[]
+  sending?: string
+  paused?: 'stopped' | 'failed' | 'unknown' | 'changed'
+}

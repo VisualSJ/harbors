@@ -47,7 +47,7 @@ const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex
 
 export type ChatAttachmentStore = ReturnType<typeof createChatAttachments>
 
-export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
+export function createChatAttachments(db: DatabaseSync, dataDir?: string, queued?: (session: string, id: string) => boolean) {
   db.exec(`CREATE TABLE IF NOT EXISTS chat_attachments (
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL,
     size INTEGER NOT NULL, kind TEXT NOT NULL, sha256 TEXT NOT NULL, created_at_ms INTEGER NOT NULL,
@@ -165,7 +165,7 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string) {
       .all(now - 86400000)
     for (const row of rows) {
       const id = String(row.id)
-      if (pending.has(id) || !safeId.test(id)) continue
+      if (pending.has(id) || !safeId.test(id) || queued?.(String(row.session_id), id)) continue
       let removed = true
       for (const area of ['chat-inputs', 'chat-attachments'] as const) {
         try { rmSync(join(directory(String(row.session_id), false, area), id), { force: true }) }

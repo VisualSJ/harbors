@@ -23,7 +23,7 @@ import {
   type RpcMethodTable
 } from './rpc-helpers.js'
 
-export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
+export function createAgentHandlers(ctx: DispatcherContext) {
   const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
   const { withApprovals, denied } = ctx
 
@@ -115,7 +115,157 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
   const handleSubscription = ({ id, method, params, state, remote }: RpcCallContext) =>
     state.agentSubscriptions.handle(id, method, params, remote)
 
-  return {
+  async function send(id: string, params: Record<string, unknown>,
+    conn: RpcCallContext['conn'] | undefined, interactionReply?: boolean, beforeSend?: () => boolean) {
+    const frontend = !conn || (conn.transport === 'ws' && (conn.clientKind === 'frontend' || conn.multiHost === true))
+    const sessionId = asNonEmptyString(params.sessionId)
+    const content = asOptionalString(params.content)
+    if (!sessionId || content === undefined) {
+      return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId and content are required'))
+    }
+    const source = asNonEmptyString(params.fromBotSession)
+    const worker = sessionService.getSession(sessionId)
+    if (source) {
+      if (conn?.transport !== 'unix' || conn.clientKind !== 'cli' || worker?.createdBySessionId !== source)
+        return rpcErr(
+          id,
+          createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch')
+        )
+      const owner = sessionService.getSession(source)?.botId
+      if (!owner || worker?.createdByBotId !== owner)
+        return reviewLocked(id)
+    }
+    const interrupt = asOptionalBoolean(params.interrupt)
+    const refs = params.attachments === undefined ? [] : params.attachments
+    const invalid = (message: string) => rpcErr(id, createHarborError('INVALID_ARGUMENT', message))
+    if (
+      !Array.isArray(refs) ||
+      refs.length > CHAT_ATTACHMENT_LIMITS.count ||
+      refs.some((ref) => !ref || typeof ref.id !== 'string' || Object.keys(ref).length !== 1)
+    )
+      return invalid('Expected at most eight attachment IDs')
+    if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
+    const stopping = interrupt && !content.trim()
+    if (!stopping && worker?.createdBySessionId && tasks?.reviewing(worker.createdBySessionId)) return reviewLocked(id)
+    if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
+    if (worker?.botId && !content.trim() && refs.length && ctx.deps.tasks?.readOnly(sessionId))
+      return invalid('A decision reply requires text')
+    if (!stopping && source && ctx.deps.tasks?.readOnly(source)) return decisionLocked(id, source)
+    const parent = worker?.createdBySessionId
+    const pending = ctx.deps.interactions?.pending(sessionId)
+    if (!stopping && ((parent && ctx.deps.interactions?.pending(parent)) ||
+        (pending && !interactionReply && (source || pending.busy)))) return decisionLocked(id, parent || sessionId)
+    // A queued continuation waits for this dispatch. Only an explicit user reply
+    // to the same live input request can pass the queue lock.
+    const inputDispatch = parent && !source && !stopping && worker?.status === 'waiting_input'
+      ? workers?.open(sessionId) : undefined
+    const replying = !!(parent && inputDispatch?.status === 'waiting_input' &&
+      inputDispatch.parentSessionId === parent && inputDispatch.taskBinding && params.taskId !== null &&
+      frontend && tasks?.canReplyWhileQueued(parent, inputDispatch.taskBinding))
+    if (!stopping && parent && tasks?.readOnly(parent) && !replying) return decisionLocked(id, parent)
+    if (!stopping && parent && workers) {
+      const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
+      if (prior)
+        return prior.workerSessionId === sessionId
+          ? rpcOk(id, {
+              sessionId,
+              workerId: sessionId,
+              dispatchId: prior.dispatchId,
+              dispatchStatus: prior.status,
+              beforeSeq: prior.beforeSeq
+            })
+          : rpcErr(id, createHarborError('CONFLICT', 'Request already assigned to a different Worker'))
+    }
+    const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
+    if (rejected) return rejected
+    const store = ctx.deps.queues
+    if (stopping && conn && store) {
+      const q = store.get(sessionId)
+      q.stopSeq = ctx.deps.queueTurn?.(sessionId).seq
+      delete q.insertSeq
+      if (q.items.length && !q.paused) q.paused = 'stopped'
+      store.put(sessionId, q)
+    }
+    const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
+    const chat =
+      worker?.botId &&
+      !source &&
+      !worker.createdByBotId && frontend
+    const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
+    const decision =
+      chat && content.trim() && worker.botId
+        ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content, params.discussionOnly === true)
+        : undefined
+    if (params.discussionOnly === true && !decision && !(interactionReply && pending)) return invalid('提问会话已变更，请刷新后重试')
+    const batch = refs.length
+      ? ctx.deps.attachments?.acquire(
+          sessionId,
+          refs.map((ref) => ref.id)
+        )
+      : undefined
+    if (refs.length && !batch) return invalid('Invalid or unavailable attachments, or total exceeds 20 MiB')
+    let res
+    let dispatch: WorkerDispatch | undefined
+    try {
+      for (const attachment of batch?.attachments ?? []) {
+        const capability = attachment.kind === 'image' ? 'images' : 'files'
+        if (!worker?.attachmentCapabilities?.[capability])
+          return invalid('Session does not support ' + capability)
+      }
+      if (!stopping && parent && workers) {
+        const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, !!source, replying)
+        if (!('dispatchId' in entry)) return entry
+        dispatch = entry
+      }
+      const workerContext =
+        chat && !stopping
+          ? workers?.context(sessionId, tasks?.notificationState(sessionId).binding ?? '')
+          : undefined
+      const userMessage = !stopping && !source && !parent && frontend && !!content.trim() || undefined
+      const readOnly = stopping ? undefined : (pending && (!interactionReply || params.discussionOnly === true))
+        || tasks?.readOnly(sessionId)
+      res = await track(dispatch, () =>
+        agentSupervisor.sendTurn(
+          sessionId,
+          content,
+          beforeSend || userMessage || batch || decision || workerContext || interrupt !== undefined || readOnly
+            ? { beforeSend, userMessage, interrupt, decision, workerContext, attachments: batch?.attachments, readOnly }
+            : undefined
+        )
+      )
+    } finally {
+      batch?.finish(res?.ok === true)
+    }
+    if (!dispatch && res.ok && source && !stopping)
+      ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
+    if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId, decision.message)
+    if (res.ok && waiting) {
+      try {
+        ctx.deps.tasks?.command({
+          action: 'discuss',
+          id: waiting.id,
+          version: waiting.version,
+          session: sessionId
+        })
+      } catch {
+        return rpcErr(id, createHarborError('CONFLICT', '已停止会话，任务状态有变化，请核对待决事项'))
+      }
+    }
+    return fromResult(id, res, () => ({
+      sessionId,
+      sent: true,
+      beforeSeq,
+      ...(dispatch
+        ? {
+            workerId: sessionId,
+            dispatchId: dispatch.dispatchId,
+            dispatchStatus: workers?.get(dispatch.dispatchId)?.status
+          }
+        : {})
+    }))
+  }
+
+  const methods: RpcMethodTable = {
     [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
 
     [RPC_METHOD.AGENT_CREATE]: async ({ id, params, conn }) => {
@@ -247,150 +397,8 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       }))
     },
 
-    [RPC_METHOD.AGENT_SEND_TURN]: async ({ id, params, conn, interactionReply }) => {
-      const sessionId = asNonEmptyString(params.sessionId)
-      const content = asOptionalString(params.content)
-      if (!sessionId || content === undefined) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId and content are required'))
-      }
-      const source = asNonEmptyString(params.fromBotSession)
-      const worker = sessionService.getSession(sessionId)
-      if (source) {
-        if (conn.transport !== 'unix' || conn.clientKind !== 'cli' || worker?.createdBySessionId !== source)
-          return rpcErr(
-            id,
-            createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch')
-          )
-        const owner = sessionService.getSession(source)?.botId
-        if (!owner || worker?.createdByBotId !== owner)
-          return reviewLocked(id)
-      }
-      const interrupt = asOptionalBoolean(params.interrupt)
-      const refs = params.attachments === undefined ? [] : params.attachments
-      const invalid = (message: string) => rpcErr(id, createHarborError('INVALID_ARGUMENT', message))
-      if (
-        !Array.isArray(refs) ||
-        refs.length > CHAT_ATTACHMENT_LIMITS.count ||
-        refs.some((ref) => !ref || typeof ref.id !== 'string' || Object.keys(ref).length !== 1)
-      )
-        return invalid('Expected at most eight attachment IDs')
-      if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
-      const stopping = interrupt && !content.trim()
-      if (!stopping && worker?.createdBySessionId && tasks?.reviewing(worker.createdBySessionId)) return reviewLocked(id)
-      if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
-      if (worker?.botId && !content.trim() && refs.length && ctx.deps.tasks?.readOnly(sessionId))
-        return invalid('A decision reply requires text')
-      if (!stopping && source && ctx.deps.tasks?.readOnly(source)) return decisionLocked(id, source)
-      const parent = worker?.createdBySessionId
-      const pending = ctx.deps.interactions?.pending(sessionId)
-      if (!stopping && ((parent && ctx.deps.interactions?.pending(parent)) ||
-          (pending && !interactionReply && (source || pending.busy)))) return decisionLocked(id, parent || sessionId)
-      // A queued continuation waits for this dispatch. Only an explicit user reply
-      // to the same live input request can pass the queue lock.
-      const inputDispatch = parent && !source && !stopping && worker?.status === 'waiting_input'
-        ? workers?.open(sessionId) : undefined
-      const replying = !!(parent && inputDispatch?.status === 'waiting_input' &&
-        inputDispatch.parentSessionId === parent && inputDispatch.taskBinding && params.taskId !== null &&
-        conn.transport === 'ws' && (conn.clientKind === 'frontend' || conn.multiHost) &&
-        tasks?.canReplyWhileQueued(parent, inputDispatch.taskBinding))
-      if (!stopping && parent && tasks?.readOnly(parent) && !replying) return decisionLocked(id, parent)
-      if (!stopping && parent && workers) {
-        const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
-        if (prior)
-          return prior.workerSessionId === sessionId
-            ? rpcOk(id, {
-                sessionId,
-                workerId: sessionId,
-                dispatchId: prior.dispatchId,
-                dispatchStatus: prior.status,
-                beforeSeq: prior.beforeSeq
-              })
-            : rpcErr(id, createHarborError('CONFLICT', 'Request already assigned to a different Worker'))
-      }
-      const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
-      if (rejected) return rejected
-      const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
-      const chat =
-        worker?.botId &&
-        !source &&
-        !worker.createdByBotId &&
-        conn.transport === 'ws' &&
-        (conn.clientKind === 'frontend' || conn.multiHost === true)
-      const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
-      const decision =
-        chat && content.trim() && worker.botId
-          ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content, params.discussionOnly === true)
-          : undefined
-      if (params.discussionOnly === true && !decision && !(interactionReply && pending)) return invalid('提问会话已变更，请刷新后重试')
-      const batch = refs.length
-        ? ctx.deps.attachments?.acquire(
-            sessionId,
-            refs.map((ref) => ref.id)
-          )
-        : undefined
-      if (refs.length && !batch) return invalid('Invalid or unavailable attachments, or total exceeds 20 MiB')
-      let res
-      let dispatch: WorkerDispatch | undefined
-      try {
-        for (const attachment of batch?.attachments ?? []) {
-          const capability = attachment.kind === 'image' ? 'images' : 'files'
-          if (!worker?.attachmentCapabilities?.[capability])
-            return invalid('Session does not support ' + capability)
-        }
-        if (!stopping && parent && workers) {
-          const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, !!source, replying)
-          if (!('dispatchId' in entry)) return entry
-          dispatch = entry
-        }
-        const workerContext =
-          chat && !stopping
-            ? workers?.context(sessionId, tasks?.notificationState(sessionId).binding ?? '')
-            : undefined
-        const userMessage = !stopping && !source && !parent && conn.transport === 'ws' &&
-          (conn.clientKind === 'frontend' || conn.multiHost === true) && !!content.trim() || undefined
-        const readOnly = stopping ? undefined : (pending && (!interactionReply || params.discussionOnly === true))
-          || tasks?.readOnly(sessionId)
-        res = await track(dispatch, () =>
-          agentSupervisor.sendTurn(
-            sessionId,
-            content,
-            userMessage || batch || decision || workerContext || interrupt !== undefined || readOnly
-              ? { userMessage, interrupt, decision, workerContext, attachments: batch?.attachments, readOnly }
-              : undefined
-          )
-        )
-      } finally {
-        batch?.finish(res?.ok === true)
-      }
-      if (!dispatch && res.ok && source && !stopping)
-        ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
-      if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId, decision.message)
-      if (res.ok && waiting) {
-        try {
-          ctx.deps.tasks?.command({
-            action: 'discuss',
-            id: waiting.id,
-            version: waiting.version,
-            session: sessionId
-          })
-        } catch {
-          return rpcErr(id, createHarborError('CONFLICT', '已停止会话，任务状态有变化，请核对待决事项'))
-        }
-      }
-      return fromResult(id, res, () => ({
-        sessionId,
-        sent: true,
-        beforeSeq,
-        ...(dispatch
-          ? {
-              workerId: sessionId,
-              dispatchId: dispatch.dispatchId,
-              dispatchStatus: workers?.get(dispatch.dispatchId)?.status
-            }
-          : {})
-      }))
-    },
-
+    [RPC_METHOD.AGENT_SEND_TURN]: ({ id, params, conn, interactionReply }) =>
+      send(id, params, conn, interactionReply),
     [RPC_METHOD.AGENT_APPROVE]: async ({ id, params, conn }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const requestId = asNonEmptyString(params.requestId)
@@ -546,4 +554,6 @@ export function createAgentHandlers(ctx: DispatcherContext): RpcMethodTable {
       return fromResult(id, res)
     }
   }
+  return { methods, queued: (id: string, params: Record<string, unknown>, beforeSend?: () => boolean) =>
+    send(id, params, undefined, false, beforeSend) }
 }
