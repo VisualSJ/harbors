@@ -184,7 +184,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         const session = sessionService.getSession(key)
         return session && withApprovals(session)
       }) }
-      if (t.signal === 'blocked' && ctx.deps.tasks?.canFollowUp?.(t)) t.signal = 'followup'
       const lastRun = t.runs.at(-1)
       if (lastRun?.sending || lastRun?.uncertain)
         t = { ...t, sending: lastRun.sending, uncertain: lastRun.uncertain }

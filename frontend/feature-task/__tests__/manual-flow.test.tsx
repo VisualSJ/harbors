@@ -52,6 +52,9 @@ it('manual workflow through the task center', async () => {
   }
   await act(async()=>document.querySelector<HTMLButtonElement>('.task-entry')!.click())
   await act(async()=>{await import('../internal/TaskCenter.js')})
+  const tabs = Array.from(document.querySelectorAll('.task-shortcuts button'))
+  expect(tabs.map(tab => tab.getAttribute('data-filter'))).toEqual(['needs_me', 'all', 'recurring'])
+  expect(tabs[0]?.getAttribute('aria-pressed')).toBe('true')
   await click(/新建任务|New task/)
   await type(/要完成什么|What needs/,'Synthetic')
   await click(/创建任务|Create task/)

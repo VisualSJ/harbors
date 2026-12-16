@@ -269,7 +269,7 @@
 .task-shortcuts {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   width: 100%;
   padding: 2px;
 }

@@ -219,13 +219,12 @@ export interface TaskRun {
   uncertain?: boolean
   turnSeq?: number
   recovery?: boolean
-  followUps?: number
   answerEvent?: number
   sendCursor?: { before: number; hash: string }
 }
 export interface TaskRecord extends TaskFields {
   /** Live projections for both compact and full lists. Never persisted. */
-  signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker' | 'followup'
+  signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker'
   actionSession?: string
   /** Joined by task.list, never written into the task document. */
   workerRuns?: {failures?:string[]; failureInfo?: {id:string; reason?:string; notStarted:boolean}[]; worker:string; title:string; count:number; latest:string; status:import('../../events/index.js').DispatchStatus; blocked:boolean}[]
@@ -245,7 +244,7 @@ export interface TaskRecord extends TaskFields {
   delivery?: TaskDelivery
   deliveryVersion?: number
   runs: TaskRun[]
-  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry' | 'recovery' | 'answer' | 'followup'; after?: number; fromSeq?: number }
+  continuation?: { session: string; reason: 'reject' | 'decision' | 'retry' | 'recovery' | 'answer'; after?: number; fromSeq?: number }
   waitReason?: string
   // Active bindings are separate from permanent provenance in history.
   linked?: string[]
@@ -288,4 +287,18 @@ export function pendingDecisions(t: TaskRecord) {
     const choice = entry.choices?.[ref.index]
     return { ...ref, session: entry.session, question: choice?.question ?? entry.note, choice }
   })
+}
+
+const operations = new Set([
+  'create', 'edit', 'comment', 'take', 'complete', 'cancel', 'archive', 'restore',
+  'track', 'link', 'unlink', 'start', 'workflow', 'schedule', 'unschedule', 'pause', 'resume', 'trigger'
+])
+
+// Preserve task operations and provenance, never an answer, review or execution payload.
+export function taskOperation({ time, action, author, note, session }: TaskRecord['history'][number]): TaskRecord['history'][number] | undefined {
+  if (action === 'session') return { time, action: 'link', author, note: '', session: session || note }
+  if (action === 'accept' || action === 'acceptMerge')
+    return { time, action: 'complete', author, note: '' }
+  if (!operations.has(action)) return
+  return { time, action, author, note, ...(session ? { session } : {}) }
 }

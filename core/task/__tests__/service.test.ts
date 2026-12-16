@@ -55,6 +55,7 @@ function setup(extra: Partial<TaskExecutor> = {}) {
     rmSync(dir, { recursive: true, force: true })
   })
   return {
+    path,
     get db() {
       return db
     },
@@ -1452,7 +1453,7 @@ describe('session-driven dispatch', () => {
     expect(f.db.command({ action:'reconcile', id, version:failed.version, checked:true }).attention).toBe('decision')
   })
 
-  it('follows up only when idle, twice at most, and respects a newer user turn', async () => {
+  it('does not wake an idle conversation or fail an undelivered task', async () => {
     for (const interrupt of [true,false]) {
       let seq = 0
       let pendingWork = true
@@ -1474,9 +1475,33 @@ describe('session-driven dispatch', () => {
       pendingWork = false
       if (interrupt) seq++
       for (let i=0; i<9; i++) await f.tick(Date.now()+20000)
-      expect(seq).toBe(interrupt ? 2 : 3)
-      expect(f.db.list()[0]?.attention).toBe(interrupt ? undefined : 'failed')
-      expect(f.db.list()[0]?.runs.length).toBe(interrupt ? 1 : 3)
+      expect(seq).toBe(interrupt ? 2 : 1)
+      expect(f.db.list()[0]?.attention).toBeUndefined()
+      expect(f.db.list()[0]?.runs.length).toBe(1)
     }
   })
+})
+
+it('keeps comments local and stores only lifecycle and operations in the task document', async () => {
+  const f = setup()
+  const id = f.make('isolation')
+  f.db.command({ action: 'comment', id, note: 'local-only-note' })
+  f.db.command({ action: 'start', id })
+  await f.tick()
+  expect(f.messages).toHaveLength(1)
+  expect(f.messages[0]).not.toContain('local-only-note')
+  f.db.command({ action: 'submit', id, session: 'a1', author: 'a', note: report('session-only') })
+  const raw = new DatabaseSync(f.path, { readOnly: true })
+  try {
+    const text = String(raw.prepare('SELECT data FROM tasks WHERE id=?').get(id)?.data)
+    expect(text).not.toContain('session-only')
+    const doc = JSON.parse(text)
+    expect(doc.status).toBe('in_progress')
+    expect(doc.history.map((h: {action:string}) => h.action)).toEqual(['create','comment','start','link'])
+    for (const key of ['runs', 'attention', 'phase', 'delivery', 'deliveryVersion']) expect(doc).not.toHaveProperty(key)
+    expect(raw.prepare('SELECT data FROM session_work').get()?.data).not.toContain('local-only-note')
+  } finally { raw.close() }
+  f.restart()
+  expect(f.db.list()[0]?.delivery?.summary).toBe('session-only')
+  expect(f.db.list()[0]?.history.filter(h=>h.action==='comment')).toHaveLength(1)
 })

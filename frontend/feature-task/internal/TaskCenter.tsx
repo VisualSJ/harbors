@@ -78,7 +78,7 @@ export function TaskCenter({
   const [selected, select] = useReleaseState<number | undefined>('selected', undefined)
   const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
   const [query, search] = useReleaseState('query', '')
-  const [filter, setFilter] = useReleaseState('filter', '')
+  const [filter, setFilter] = useReleaseState('filter', 'needs_me')
   const [bot, setBot] = useReleaseState('bot', '')
   const [manual, setManual] = useReleaseState('manual-only', false)
   const [project, setProject] = useReleaseState('project', '')
@@ -194,10 +194,9 @@ export function TaskCenter({
   const detailProgress = progressByHost.get(selectedHost) ?? new Map()
 
   const shortcuts = [
-    ['', l('全部任务', 'All tasks'), views.all.length],
-    ['needs_me', l('待我关注', 'Needs me'), views.needsMe.length],
-    ['attention:review', l('待验收', 'Review'), views.needsMe.filter(t => t.attention === 'review').length],
-    ['recurring', l('循环任务', 'Recurring tasks'), undefined]
+    ['needs_me', l('关注', 'Attention'), views.needsMe.length],
+    ['', l('全部', 'All'), views.all.length],
+    ['recurring', l('循环', 'Recurring'), undefined]
   ] as const
 
   function resetFilters() {
@@ -349,7 +348,7 @@ export function TaskCenter({
                 aria-pressed={
                   recurring
                     ? key === 'recurring'
-                    : key === (filter === 'attention:review' ? filter : filter === 'needs_me' || filter.startsWith('attention:') ? 'needs_me' : '')
+                    : key === (filter === 'needs_me' || filter.startsWith('attention:') ? 'needs_me' : '')
                 }
                 data-filter={key || 'all'}
                 data-urgent={!recurring && key === 'needs_me' && (count ?? 0) > 0 ? 'true' : undefined}
@@ -510,7 +509,7 @@ export function TaskCenter({
                     { value: 'attention:approval', label: '· ' + attentionLabel('approval', locale) },
                     { value: 'attention:decision', label: '· ' + attentionLabel('decision', locale) },
                     { value: 'attention:review', label: '· ' + attentionLabel('review', locale) },
-                    { value: 'attention:blocked', label: l('· 执行受阻', '· Blocked') },
+                    { value: 'attention:blocked', label: l('· 待推进', '· Needs progress') },
                     { value: 'attention:failed', label: '· ' + attentionLabel('failed', locale) },
                     { value: 'in_progress', label: l('进行中', 'In progress') },
                     { value: 'phase:queued', label: '· ' + phaseLabel('queued', locale) },
@@ -540,11 +539,11 @@ export function TaskCenter({
                 <LayersIcon size={30} aria-hidden />
                 <strong>
                   {filteredRows.length
-                    ? l('没有符合条件的任务', 'No matching tasks')
+                    ? filter === 'needs_me' ? l('暂无需要关注的任务', 'Nothing needs attention') : l('没有符合条件的任务', 'No matching tasks')
                     : l('还没有任务', 'No tasks yet')}
                 </strong>
                 {filteredRows.length ? (
-                  <Button onClick={resetFilters}>{l('清除筛选', 'Clear filters')}</Button>
+                  <Button onClick={resetFilters}>{filter === 'needs_me' ? l('查看全部任务', 'View all tasks') : l('清除筛选', 'Clear filters')}</Button>
                 ) : (
                   <span>
                     {creationHint ||

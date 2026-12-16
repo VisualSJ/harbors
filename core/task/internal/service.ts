@@ -1,3 +1,5 @@
+import { createSessionWorkStore } from '../../session/index.js'
+import { taskDocument, executionJournal, restoreWork } from './record.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { pendingDecisions } from '@harbor/contracts'
 import { readAsset, storeAssets, removeAssets } from './artifacts.js'
@@ -98,6 +100,13 @@ function migrateRecord(raw: unknown): TaskRecord {
     pendingEvent?: number
     discussing?: boolean
     status: string
+  }
+  t.runs ??= []
+  if (t.status === 'in_progress' && !t.phase) t.phase = 'tracking'
+  if (String(t.continuation?.reason) === 'followup') {
+    delete t.continuation
+    delete t.waitReason
+    setProgress(t, 'tracking')
   }
   if (pendingEvent !== undefined) {
     const question = t.history[pendingEvent]
@@ -235,7 +244,7 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
           worker: h.worker
         })),
       feedback: t.history
-        .filter((h) => ['comment', 'reject'].includes(h.action))
+        .filter((h) => h.action === 'reject')
         .slice(-10)
         .map((h) => h.note.slice(0, 2000)),
       prior: t.runs.at(-2)?.result?.slice(0, 4000),
@@ -264,20 +273,19 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
   db.exec(
     'CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)'
   )
-  db.exec(
-    'CREATE TABLE IF NOT EXISTS task_deliveries(task INTEGER, version INTEGER, data TEXT NOT NULL, PRIMARY KEY(task,version))'
-  )
-  const deliveryRow = db.prepare('SELECT data FROM task_deliveries WHERE task=? AND version=?')
+  const legacy = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_deliveries'").get()
+  const legacyDelivery = legacy && db.prepare('SELECT data FROM task_deliveries WHERE task=? AND version=?')
+  const work = createSessionWorkStore(db)
   function saved(id: number, version: number) {
-    const row = deliveryRow.get(id, version)
+    const row = work.delivery(id, version) ?? legacyDelivery?.get(id, version)
     if (!row) throw Error('交付版本不存在')
     return migrateDelivery(JSON.parse(String(row.data)))
   }
   const write = db.prepare('INSERT OR REPLACE INTO tasks(id,data) VALUES(?,?)')
   let rows = db
-    .prepare('SELECT data FROM tasks ORDER BY id')
+    .prepare('SELECT id,data FROM tasks ORDER BY id')
     .all()
-    .map((r) => migrateRecord(JSON.parse(String(r.data))))
+    .map((r) => migrateRecord(restoreWork(JSON.parse(String(r.data)), work.read(Number(r.id)))))
   for (const t of rows) if (t.deliveryVersion) t.delivery = saved(t.id, t.deliveryVersion)
   let sequence = Number(
     db.prepare("SELECT seq FROM sqlite_sequence WHERE name='tasks'").get()?.seq ?? 0
@@ -289,26 +297,12 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const t of updates) {
-        if (t.delivery && t.deliveryVersion) {
-          if (t.version === t.deliveryVersion && !deliveryRow.get(t.id, t.deliveryVersion))
-            db.prepare('INSERT INTO task_deliveries VALUES(?,?,?)').run(
-              t.id,
-              t.deliveryVersion,
-              JSON.stringify(t.delivery)
-            )
-        }
-        const summary = t.pending ?? t.discussion
-        const pendingEvent = summary
-          ? t.history.findLastIndex(h => h.action === 'question' && h.note === summary)
-          : -1
-        write.run(t.id, JSON.stringify({
-          ...t,
-          delivery: t.deliveryVersion ? undefined : t.delivery,
-          pending: pendingEvent < 0 ? t.pending : undefined,
-          discussion: pendingEvent < 0 ? t.discussion : undefined,
-          discussing: pendingEvent >= 0 && t.discussion ? true : undefined,
-          pendingEvent: pendingEvent < 0 ? undefined : pendingEvent
-        }))
+        const document = taskDocument(t)
+        const session = t.runs.at(-1)?.session ?? t.linked?.at(-1) ?? null
+        if (t.delivery && t.deliveryVersion === t.version)
+          work.submit(t.id, t.version, t.history.at(-1)?.session ?? session, JSON.stringify(t.delivery))
+        work.save(t.id, session, executionJournal(t))
+        write.run(t.id, JSON.stringify(document))
       }
       db.exec('COMMIT')
     } catch (e) {
@@ -655,7 +649,8 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     if (input.action === 'delete') {
       db.exec('BEGIN IMMEDIATE')
       try {
-        db.prepare('DELETE FROM task_deliveries WHERE task=?').run(t.id)
+        work.remove(t.id)
+        if (legacy) db.prepare('DELETE FROM task_deliveries WHERE task=?').run(t.id)
         db.prepare('DELETE FROM tasks WHERE id=?').run(t.id)
         db.exec('COMMIT')
       } catch (e) {
@@ -765,12 +760,6 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     delete t.continuation
     delete t.waitReason
     const run: TaskRun = { start: Date.now(), bot: t.bot, kind: nextTurn ? 'work' : kind, sending: true }
-    if (run.kind === 'work' && !/^schedule #\d+$/.test(t.author)) {
-      const previous = t.runs.at(-1)
-      if (nextTurn?.reason === 'followup') run.followUps = (previous?.followUps ?? 0) + 1
-      else if (nextTurn?.reason === 'recovery') run.followUps = previous?.followUps
-      else run.followUps = 0
-    }
     if (nextTurn?.reason === 'answer') run.answerEvent = t.history.findLastIndex(h => h.action === 'answer')
     if (nextTurn?.reason === 'retry') run.answerEvent = t.runs.at(-1)?.answerEvent
     t.runs.push(run)
@@ -793,8 +782,6 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         const instruction = answer
           ? 'Continue this task using the confirmed decision. Respect stage gates. If changes were requested, revise and resubmit the same stage. This is not acceptance or tool approval. ' +
             JSON.stringify({ question: t.history.slice(0, run.answerEvent).findLast(h => h.action === 'question')?.note, decision: answer.note })
-          : nextTurn.reason === 'followup'
-          ? 'The last turn ended without delivery. Check actual progress and existing results. Continue only unfinished work. Submit the result, request a decision or report a concrete blocker. Do not duplicate prior actions.'
           : nextTurn.reason === 'recovery'
           ? 'Harbors restarted during your previous turn. Resume this same task. First inspect existing results, ' +
             'Worker dispatches and external effects. Record verified outcomes. Do not repeat completed or uncertain actions. Ask before proceeding if unsure.'
@@ -821,33 +808,6 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       const current = requireTask(rows, t.id)
       if ((active(current) || hasOpenRun(current)) && current.runs.length === t.runs.length) finish(current, String(e))
     }
-  }
-  function canFollowUp(t: TaskRecord) {
-    const run = t.runs.at(-1)
-    if (t.phase !== 'tracking' || t.archived || t.pending || t.discussion || t.continuation ||
-        !run?.end || run.error || run.uncertain || run.followUps === undefined ||
-        !run.session || !run.turnSeq || !t.linked?.includes(run.session) || run.bot !== t.bot ||
-        t.history.findLast(h => h.action !== 'comment')?.action !== 'tracking' ||
-        executor.turnSequence?.(run.session) !== run.turnSeq || blockers(rows, t).length) return false
-    const states = execution(t)
-    return states.length > 0 && states.every(s => !s.pendingWork && !s.failedWork && !s.needsVerification &&
-      (s.status === 'idle' || s.status === 'dormant'))
-  }
-  function followUp(t: TaskRecord, now: number) {
-    const run = t.runs.at(-1)
-    if (!run?.end || !run.session || run.followUps === undefined || now - run.end < 15000 || !canFollowUp(t)) return
-    const next = structuredClone(t)
-    if (run.followUps >= 2) {
-      setAttention(next, 'failed')
-      const reason = '已自动跟进两次，仍未交付或提出问题。请核对进度后决定是否继续。'
-      next.runs.at(-1)!.error = reason
-      log(next, 'failed', reason)
-    } else {
-      setProgress(next, 'queued')
-      next.continuation = { reason: 'followup', session: run.session, fromSeq: run.turnSeq }
-      log(next, 'followup')
-    }
-    save(next)
   }
   function tick(now = Date.now()) {
     if (closed) return
@@ -892,10 +852,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         save(t)
         continue
       }
-      if (!running(original)) {
-        followUp(original, now)
-        continue
-      }
+      if (!running(original)) continue
       const session = original.runs.at(-1)?.session
       if (!session) {
         if (now - original.runs.at(-1)!.start >= 60000) finish(original, '会话创建超时，请核对后再试', undefined, true)
@@ -964,8 +921,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         finish(detached, '原会话已解绑，请核对后重新关联或在新会话重试')
         continue
       }
-      if ((nextTurn?.reason === 'followup' && executor.turnSequence?.(nextTurn.session) !== nextTurn.fromSeq) ||
-          (nextTurn?.after !== undefined && executor.interrupted?.(nextTurn.session, nextTurn.after))) {
+      if (nextTurn?.after !== undefined && executor.interrupted?.(nextTurn.session, nextTurn.after)) {
         const stopped = structuredClone(t)
         delete stopped.continuation
         delete stopped.waitReason
@@ -984,15 +940,6 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         continue
       }
       const states = execution(t)
-      if (nextTurn?.reason === 'followup' && states.some(s => s.failedWork || s.status === 'error')) {
-        const stopped = structuredClone(t)
-        delete stopped.continuation
-        delete stopped.waitReason
-        setProgress(stopped, 'tracking')
-        log(stopped, 'interrupted', '会话异常，已停止自动跟进')
-        save(stopped)
-        continue
-      }
       if (states.some(s => s.needsVerification)) {
         const blocked = structuredClone(t)
         const session = blocked.continuation?.session ?? blocked.runs.at(-1)?.session
@@ -1030,7 +977,6 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     material,
     saved,
     list: () => rows,
-    canFollowUp,
     canReplyWhileQueued(session: string, binding: string) {
       const t = current(session)
       return !!t && queued(t) && !!t.continuation && !readOnly(session, true) &&
@@ -1102,8 +1048,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       const original = current(session)
       if (!original || original.phase !== 'tracking' || running(original) || readOnly(session)) return
       const t = structuredClone(original)
-      t.runs.push({ kind: 'work', session, bot: t.bot, start: Date.now(), turnSeq: seq,
-        followUps: t.runs.at(-1)?.followUps })
+      t.runs.push({ kind: 'work', session, bot: t.bot, start: Date.now(), turnSeq: seq })
       setProgress(t, 'running')
       log(t, 'workerTurn', '', t.bot)
       t.history.at(-1)!.session = session

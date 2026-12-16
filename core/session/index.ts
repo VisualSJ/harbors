@@ -9,3 +9,4 @@ export type {
 } from './internal/session-service.js'
 export { builtInSessionTypes } from './internal/lifecycle.js'
 export type { SessionRuntime, SessionTypeDefinition } from './internal/lifecycle.js'
+export { createSessionWorkStore } from './internal/work-store.js'

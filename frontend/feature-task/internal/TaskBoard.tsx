@@ -90,10 +90,9 @@ export function TaskBoard({
 
   const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
     ? [
+        ['needs_me', l('关注', 'Attention'), lanes.needs_me, CircleAlertIcon],
         ['todo', l('待处理', 'To do'), lanes.todo, ClockIcon],
         ['in_progress', l('进行中', 'In progress'), lanes.in_progress, LayersIcon],
-        ['needs_me', l('待我处理', 'Needs me'), lanes.needs_me, CircleAlertIcon],
-        ['review', l('待验收', 'Review'), lanes.needs_me, TaskListIcon],
         ['closed', l('已结束', 'Closed'), lanes.closed, CheckIcon]
       ]
     : [
@@ -139,9 +138,9 @@ export function TaskBoard({
         const items = visible.filter(t => {
           if (!board) return true
           const attention = attentionFor(t)
-          if (attention) return laneKey === (attention === 'review' ? 'review' : 'needs_me')
+          if (attention) return laneKey === 'needs_me'
           return states.includes(t.status)
-        })
+        }).sort((a, b) => Number(b.signal === 'blocked') - Number(a.signal === 'blocked'))
         if (!items.length && filter) return null
         return (
           <section key={laneKey} data-lane={laneKey} data-empty={!items.length}>

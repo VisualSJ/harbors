@@ -27,8 +27,8 @@ export function taskState(
   if (sessions.some(s => s.reason === 'uncertain' || s.reason === 'failure')) return { signal: 'checkWorker' }
   if (active?.reason) return { signal: 'worker' }
   if (active) return { signal: 'working', actionSession: active.sessionId }
-  // An explicitly tracked conversation and a quiet scheduled check need no intervention.
+  // Manual tasks and quiet scheduled checks need no intervention.
   const last = t.runs.at(-1)
-  if (last?.kind === 'work' && last.end && !/^schedule #\d+$/.test(t.author)) return { signal: 'blocked' }
+  if (((last?.kind === 'work' && last.end) || t.linked?.length) && !/^schedule #\d+$/.test(t.author)) return { signal: 'blocked' }
   return {}
 }

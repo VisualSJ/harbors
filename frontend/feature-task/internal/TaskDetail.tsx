@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { hostKey, resourceHost } from '@harbor/contracts'
+import { hostKey, resourceHost, taskOperation } from '@harbor/contracts'
 import type {
   BotRecord,
   SessionRecord,
@@ -115,10 +115,6 @@ export function TaskDetail({
   const pendingQuestion = showDecisionPanel
     ? task.history.findLast((h) => h.action === 'question')
     : undefined
-  const questionNotes = new Set(
-    task.history.filter((h) => h.action === 'question').map((h) => h.note)
-  )
-
   const issue = task.description.trim().match(/^https:\/\/meego\.larkoffice\.com\/ictoc\/issue\/detail\/(\d+)\/?(?:[?#]\S*)?$/)
   const currentRun = task.status === 'in_progress' && task.phase !== 'queued' && !isDecision && !lastRun?.error
     ? lastRun : undefined
@@ -136,64 +132,26 @@ export function TaskDetail({
     track: l('从讨论转为任务', 'tracked the conversation'),
     link: l('关联了会话', 'linked a conversation'),
     unlink: l('解除了关联', 'unlinked a conversation'),
-    stage: l('更新了阶段', 'changed stage'),
-    progress: l('更新了进展', 'reported progress'),
-    answer: l('回复并请求继续', 'responded and requested continuation'),
-    decision: l('记录了决策', 'recorded a decision'),
-    execution: l('记录了执行过程', 'recorded work'),
-    question: l('提出了待决事项', 'asked for a decision'),
-    discuss: l('取消了本次等待，回到会话讨论', 'dismissed the wait to discuss in chat'),
-    processing: l('发来了回复', 'sent a reply'),
-    skipped: l('已授权跳过', 'authorized skip'),
-    discussed: l('继续讨论', 'continued discussion'),
-    requested: l('再次征询决定', 'requested decision again'),
-    discussing: l('进入会话讨论', 'entered discussion'),
-    revised: l('调整了方案', 'revised a proposal'),
-    resolved: l('在原会话确认了方案', 'recorded a chat decision'),
-    deliverable: l('提交了交付物', 'provided a deliverable'),
     create: l('创建了任务', 'created the task'),
     edit: l('修改了任务', 'edited the task'),
     start: l('启动了任务', 'started the task'),
-    plan: l('请求拆分任务', 'requested a plan'),
     workflow: l('启动了任务组', 'started the workflow'),
     comment: l('添加了评论', 'commented'),
-    acceptMerge: l('通过验收并合入', 'approved and merged'),
-    accept: l('通过了验收', 'approved the task'),
-    submit: l('提交了验收', 'submitted for review'),
-    reject: l('要求修改', 'requested changes'),
     archive: l('归档了任务', 'archived the task'),
     restore: l('恢复了任务', 'restored the task'),
     cancel: l('取消了任务', 'cancelled the task'),
     schedule: l('设置了定时', 'scheduled the task'),
     unschedule: l('取消了定时', 'removed the schedule'),
-    session: l('开启了会话', 'opened a session'),
     trigger: l('触发了定时任务', 'triggered a run'),
-    running: l('正在发送任务', 'sending task'),
-    started: l('已启动执行轮次', 'started working'),
-    workerTurn: l('收到 Worker 回传并继续', 'continued after a Worker report'),
-    followup: l('已请求自动跟进', 'requested a follow-up'),
-    interrupted: l('已停止自动继续', 'stopped automatic continuation'),
-    recovering: l('正在恢复执行', 'recovering execution'),
-    recovered: l('已在原会话继续', 'resumed the original conversation'),
-    reconcile: l('已核对执行结果', 'verified execution outcome'),
-    waiting: l('等待继续', 'waiting to continue'),
-    approval: l('正在等待审批或输入', 'needs approval or input'),
-    tracking: l('回到跟进中', 'returned to tracking'),
-    review: l('提交了验收', 'submitted for review'),
-    failed: l('执行失败', 'failed'),
-    done: l('完成了任务', 'completed the task'),
-    queued: l('加入了队列', 'queued the task'),
-    todo: l('回到待处理', 'returned to to-do'),
-    cancelled: l('取消了执行', 'cancelled the run')
+    pause: l('暂停循环', 'paused the schedule'),
+    resume: l('恢复循环', 'resumed the schedule')
   }
 
   const activity = task.history
-    .map((h, index) => ({ h, index }))
-    .filter(
-      ({ h }) =>
-        h !== pendingQuestion &&
-        !(h.action === 'tracking' && h.note && questionNotes.has(h.note))
-    )
+    .flatMap((event, index) => {
+      const h = taskOperation(event)
+      return h ? [{ h, index }] : []
+    })
     .reverse()
     .map(({ h, index }) => (
       <div className="task-event" key={index}>
@@ -208,8 +166,7 @@ export function TaskDetail({
           {events[h.action] ?? l('更新了任务', 'updated the task')}
         </div>
         <small>{formatTaskDate(h.time)}</small>
-        {h.decisions && <small className="task-event-decisions">{h.decisions.join(' · ')}</small>}
-        {[h.session, h.worker].map((id) => {
+        {[h.session].map((id) => {
           if (!id) return null
           const source = sessions.find((s) => s.sessionId === id)
           return (
@@ -221,11 +178,11 @@ export function TaskDetail({
               title={id}
               onClick={() => onOpenSession(source?.botId || '', id)}
             >
-              {id === h.worker ? 'Worker' : l('会话', 'Chat')} · {source?.title || id}
+              {l('会话', 'Chat')} · {source?.title || id}
             </Button>
           )
         })}
-        {h.note && h.action !== 'session' && !(h.action === 'submit' && task.delivery) && (
+        {h.note && (
           h.action === 'progress'
             ? h !== update && h.note !== latest && <MarkdownContent content={taskMarkdown(h.note)} loadImages={false} />
             : <p>{h.note}</p>
@@ -575,8 +532,6 @@ export function TaskDetail({
           </section>
         )}
 
-        {task.signal === 'followup' && <p role="status">{l('本轮尚未交付，系统将核对会话状态，最多自动跟进两次。', 'No delivery yet. Harbors will check the conversation and follow up at most twice.')}</p>}
-        {task.continuation?.reason === 'followup' && <p role="status">{l('正在等待原会话继续处理。', 'Waiting for the original conversation to continue.')}</p>}
         {task.waitReason && <p role="status">{task.waitReason}</p>}
         {task.continuation?.reason === 'recovery' && (
           <p role="status">{l('正在恢复执行，Bot 将在原会话核对进度后继续。', 'Recovering execution. The Bot will check progress in the original conversation before continuing.')}</p>
@@ -736,11 +691,11 @@ export function TaskDetail({
 
         {!!activity.length && (
           <section className="task-history">
-            <h3>{l('任务动态', 'Activity')}</h3>
+            <h3>{l('操作历史', 'Activity')}</h3>
             {activity.slice(0, 5)}
             {activity.length > 5 && (
               <details>
-                <summary>{l('更早动态', 'Earlier activity')} · {activity.length - 5}</summary>
+                <summary>{l('更早的操作', 'Earlier activity')} · {activity.length - 5}</summary>
                 {activity.slice(5)}
               </details>
             )}
