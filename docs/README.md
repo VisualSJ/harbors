@@ -58,6 +58,8 @@ docs/
 │   ├── iteration-review.md                    # 迭代后的架构与测试复查记录
 │   └── testing-strategy.md                    # 五层测试体系与回归验收
 └── roadmap/                                   # 演进规划
+    ├── bot-session-worker.md                  # 角色、会话和委派的设计讨论
+    ├── business-plugins-implementation.md     # 业务插件实施记录
     └── milestones.md                          # Phase 1 ~ Phase 3 里程碑与验收标准
 ```
 
@@ -69,7 +71,7 @@ docs/
 - **开发底层 PTY / Daemon / 通信协议**：重点看 [runtime-layout.md](./architecture/runtime-layout.md)、[wire-protocol.md](./protocol/wire-protocol.md)、[ADR-0002](./adr/ADR-0002-headless-pty-daemon.md)。
 - **接入新的 AI Agent CLI 或开发原生 Agent UI**：重点看 [agent-event-schema.md](./protocol/agent-event-schema.md)、[ADR-0003](./adr/ADR-0003-dual-track-agent-runtime.md)、[adding-a-module.md](./guides/adding-a-module.md)。
 - **开发前端界面与主题组件**：重点看 [design-system.md](./design/design-system.md) 与 [module-boundaries.md](./architecture/module-boundaries.md)。
-- **规划排期与拆分任务**：查看 [milestones.md](./roadmap/milestones.md) 和 [业务插件实施记录](./roadmap/business-plugins-implementation.md)。
+- **规划排期与拆分任务**：查看 [角色、会话和委派的设计讨论](./roadmap/bot-session-worker.md)、[milestones.md](./roadmap/milestones.md) 和 [业务插件实施记录](./roadmap/business-plugins-implementation.md)。
 
 ---
 
