@@ -21,10 +21,10 @@ import { type HostedTask, tasks as taskApi, useTaskList } from '../../state-task
 import { RecurringOverview } from './RecurringOverview.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskDetail } from './TaskDetail.js'
-import { TaskFormModal, TaskScheduleModal, type TaskDraft } from './TaskFormModal.js'
+import { TaskActionModal, TaskFormModal, TaskScheduleModal, type TaskDraft } from './TaskFormModal.js'
 import {
   attentionLabel,
-  canEditTask,
+  canEditTask, dependenciesOf,
   hasOpenRun,
   isActiveRun,
   phaseLabel,
@@ -40,7 +40,7 @@ function readSelection(key?: string) {
     return {
       selected: Number.isSafeInteger(saved.selected) && saved.selected > 0 ? Number(saved.selected) : undefined,
       host: id(saved.selectedHost), hostFilter: id(saved.hostFilter, 'all'),
-      filter: id(saved.filter, 'needs_me'), bot: id(saved.bot), project: id(saved.project),
+      filter: id(saved.filter), bot: id(saved.bot), project: id(saved.project),
       manual: saved.manual === true, board: saved.board === true, recurring: saved.showRecurring === true
     }
   } catch { return }
@@ -97,7 +97,7 @@ export function TaskCenter({
   const [selected, select] = useReleaseState<number | undefined>('selected', saved?.selected ?? undefined)
   const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
   const [query, search] = useReleaseState('query', '')
-  const [filter, setFilter] = useReleaseState('filter', saved?.filter ?? 'needs_me')
+  const [filter, setFilter] = useReleaseState('filter', saved?.filter ?? '')
   const [bot, setBot] = useReleaseState('bot', saved?.bot ?? '')
   const [manual, setManual] = useReleaseState('manual-only', saved?.manual ?? false)
   const [project, setProject] = useReleaseState('project', saved?.project ?? '')
@@ -112,6 +112,7 @@ export function TaskCenter({
     extra: Partial<TaskCommand>
     version: number
   }>()
+  const [dialog, setDialog] = useState<'delegate'|'submit'>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -133,7 +134,7 @@ export function TaskCenter({
   const rows = allRows.filter((t) => (t.host ?? '') === selectedHost)
   const filteredRows = allRows.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
   const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
-  const owner = project ? resourceHost(project) : bot ? resourceHost(bot) : initialHost
+  const owner = initialHost
   const disabledText = l('任务管理已停用', 'Task management is disabled')
   const creationHint = disabled(owner) ? disabledText
     : unavailable || stale(owner) ? l('设备未连接', 'Device offline') : ''
@@ -172,6 +173,7 @@ export function TaskCenter({
 
   function view(id?: number, host = selectedHost) {
     confirm(undefined)
+    setDialog(undefined)
     selectHost(id === undefined ? '' : host)
     setDraftHost(id === undefined ? '' : host)
     setScheduling(false)
@@ -183,6 +185,10 @@ export function TaskCenter({
 
   async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}) {
     if (busy) return
+    if (action === 'complete' && !extra.checked && task) {
+      confirm({message:l('直接完成将跳过验收，确认完成这项任务？','Mark done without review?'),action,extra,version:task.version})
+      return
+    }
     if (!extra.checked && task?.runs.at(-1)?.uncertain && ['start', 'plan', 'reconcile'].includes(action)) {
       const message = action === 'reconcile'
         ? l('已核对结果，结束等待？这不会重新执行或标记完成。', 'Stop waiting without restarting or completing the task?')
@@ -208,6 +214,11 @@ export function TaskCenter({
     )
     if (res.ok) {
       await refresh(host)
+      if (action === 'create') {
+        resetFilters()
+        setRecurring(false)
+      }
+      if (action === 'edit' && !draft) return setBusy(false)
       view(action === 'delete' ? undefined : res.value?.id, host)
     } else {
       setError(res.error.message === 'Orchestration unavailable. No work queued.'
@@ -321,6 +332,8 @@ export function TaskCenter({
     }
     if (canEdit && !recurring) {
       menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
+      if (!task.bot && (task.status === 'todo' || task.phase === 'tracking') && !dependenciesOf(rows,task).length)
+        menu.push({id:'complete',label:l('直接完成','Mark done'),onSelect:()=>void send('complete')})
       const last = task.runs.at(-1)
       if (!orchestrationPaused && !last?.uncertain && !task.linked?.length && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
         menu.push(
@@ -355,7 +368,9 @@ export function TaskCenter({
       })
     } else {
       if (
-        !task.schedule &&
+        !task.schedule && !task.pending && !task.discussion && !task.checkpoint &&
+        task.attention !== 'review' && task.signal !== 'approval' && task.signal !== 'input' &&
+        !task.runs.at(-1)?.uncertain &&
         !isActiveRun(task) &&
         !hasOpenRun(task) &&
         !(task.status === 'in_progress' && task.phase === 'queued')
@@ -439,14 +454,15 @@ export function TaskCenter({
             task={task}
             rows={rows}
             progress={detailProgress}
-            bots={bots}
-            projects={projects}
+            bots={bots.filter(b=>resourceHost(b.botId) === selectedHost)}
+            projects={projects.filter(p=>resourceHost(p.workspaceId) === selectedHost)}
             sessions={sessions}
+            onAction={action=>{setError('');setDialog(action)}}
             orchestrationPaused={orchestrationPaused}
             readOnly={readOnly}
             active={active && !readOnly}
             busy={busy || readOnly}
-            error={!scheduling && !draft ? error : ''}
+            error={!scheduling && !draft && !dialog ? error : ''}
             note={note}
             onNoteChange={setNote}
             onViewTask={(id) => view(id)}
@@ -503,14 +519,11 @@ export function TaskCenter({
                   onClick={() => {
                     setError('')
                     if (recurring) {
-                      setRuleDraft({ host: owner, project, bot, schedule: { at: Date.now() + 60000, minutes: 20 } })
+                      setRuleDraft({ host: owner, project:'', bot:'', schedule: { at: Date.now() + 60000, minutes: 20 } })
                       return
                     }
                     setDraftHost(owner)
-                    edit({
-                      project: resourceHost(project) === owner ? project : '',
-                      bot: resourceHost(bot) === owner ? bot : ''
-                    })
+                    edit({})
                   }}
                 >
                   <PlusIcon size={17} aria-hidden />
@@ -623,13 +636,20 @@ export function TaskCenter({
       </div>
 
       {active && confirmation && task && !busy && !readOnly && confirmation.version === task.version && (
-        <ConfirmDialog title={l('核对执行进度', 'Check progress')}
-          confirmLabel={confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
+        <ConfirmDialog title={confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
+          confirmLabel={confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
           onClose={() => confirm(undefined)}
           onConfirm={() => void send(confirmation.action, { ...confirmation.extra, checked: true })}>
           {confirmation.message}
         </ConfirmDialog>
       )}
+
+      {active && dialog && task && <TaskActionModal action={dialog} task={task}
+        bots={bots.filter(b=>resourceHost(b.botId) === selectedHost)}
+        projects={projects.filter(p=>resourceHost(p.workspaceId) === selectedHost)}
+        busy={busy || readOnly} error={error}
+        onClose={()=>{setDialog(undefined);setError('')}}
+        onSubmit={extra=>void send(dialog,extra)} />}
 
       <TaskFormModal
         open={active && !!draft}
@@ -637,9 +657,9 @@ export function TaskCenter({
         rows={allRows.filter((t) => (t.host ?? '') === draftHost)}
         bots={bots.filter((b) => resourceHost(b.botId) === draftHost)}
         projects={projects.filter((w) => resourceHost(w.workspaceId) === draftHost)}
-        hostField={
+        hostField={hosts.length > 0 && !draft?.id && !draft?.parent &&
           <label>
-            {l("执行主机", "Run on")}
+            {l('任务主机', 'Host')}
             <Select
               ariaLabel={l("执行主机", "Run on")}
               value={draftHost || 'local'}
@@ -653,6 +673,8 @@ export function TaskCenter({
                   : creatorOptions
               }
               onValueChange={(v) => {
+                if ((draft?.project || draft?.bot || draft?.depends?.length) &&
+                    !window.confirm(l('切换主机会清空当前项目、执行人和前置任务，继续吗？','Changing host clears the project, assignee and dependencies. Continue?'))) return
                 setDraftHost(v === 'local' ? '' : v)
                 edit({ ...draft, bot: '', project: '', parent: null, depends: [] })
                 setError('')

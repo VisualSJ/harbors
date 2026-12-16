@@ -213,6 +213,17 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       try {
         const input = parsed.data
+        if (input.action === 'delegate') {
+          if (!input.fields?.bot || !deps.botService?.get(input.fields.bot)) throw Error('请选择当前主机的 Bot')
+          const project = input.fields.project ?? ctx.deps.tasks.list().find(t => t.id === input.id)?.project
+          if (project && (project === '__harbor_bots__' || !deps.workspaceService.get(project)))
+            throw Error('关联项目不可用')
+        }
+        if (input.action === 'archive') {
+          const task = deps.tasks?.list().find(t => t.id === input.id)
+          if (task?.linked?.some(s => deps.interactions?.pending(s) || agentSupervisor.pendingApprovalCount(s)))
+            throw Error('请先处理关联会话的待办')
+        }
         if (['accept', 'reject'].includes(input.action) && input.version === undefined)
           throw Error('请先查看 task get，再用 --task-version 指定核对过的任务版本')
         if (input.action === 'update' && input.event === 'resolved' && !input.author &&

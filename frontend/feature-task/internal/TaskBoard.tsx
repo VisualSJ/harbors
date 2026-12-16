@@ -86,7 +86,7 @@ export function TaskBoard({
   const person = (t: BoardTask) =>
     bots.find((b) => b.botId === t.bot)?.name ||
     t.bot ||
-    l('人工处理', 'Manual')
+    (t.status === 'todo' || t.status === 'cancelled' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
   const groups: [string, string, TaskStatus[], typeof ClockIcon][] = board
     ? [
@@ -155,7 +155,7 @@ export function TaskBoard({
               const hint = cardHint(t)
               return (
                 <TaskRow key={(t.host ?? '') + ':' + t.id} task={t} onSelect={onSelect}
-                  owner={<>{t.bot && <BotIcon size={14} />}{person(t)}</>}>
+                  owner={<>{t.bot && <BotIcon size={14} />}<span title={person(t)}>{person(t)}</span></>}>
                   <small className="task-meta">
                     {hostName && <HostLabel name={hostName(t.host ?? '')} />}
                     <span>
@@ -172,6 +172,7 @@ export function TaskBoard({
                         .filter(Boolean)
                         .join(' · ')}
                     </span>
+                    {board && count && <span className="task-count">{l('子任务', 'Subtasks')} {count.done}/{count.total}</span>}
                     {hint && (
                       <span
                         title={hint.text}
@@ -187,7 +188,7 @@ export function TaskBoard({
                       </span>
                     )}
                   </small>
-                  {count && (
+                  {!board && count && (
                     <span className="task-progress">
                       {l('子任务', 'Subtasks')} {count.done}/{count.total}
                       <progress

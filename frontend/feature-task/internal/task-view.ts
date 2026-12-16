@@ -23,7 +23,13 @@ export function newestTaskFirst(a: TaskRecord, b: TaskRecord) {
 }
 
 export function canAssignTask(t: TaskRecord) {
-  return canEditTask(t) && !!t.bot && t.status === 'todo' && !hasOpenRun(t) && !recurringRuleId(t)
+  return canEditTask(t) && !t.linked?.length && !hasOpenRun(t) && !recurringRuleId(t) &&
+    !t.runs.at(-1)?.uncertain && (t.status === 'todo' || t.phase === 'tracking')
+}
+
+export function dependenciesOf(rows: readonly TaskRecord[], task: TaskRecord) {
+  return rows.filter(r => r.status !== 'done' &&
+    (task.depends.includes(r.id) || (r.parent === task.id && r.status !== 'cancelled')))
 }
 
 export function canEditTask(t: TaskRecord): boolean {
@@ -146,7 +152,7 @@ export function taskView(
   const term = query.trim().toLowerCase()
   const matches = rows.filter((t) => {
     // Dependencies include all direct children, even outside the selected owner or project.
-    if (t.parent) {
+    if (t.parent && t.status !== 'cancelled') {
       const host=t.host??''
       const counts=progressByHost.get(host)??new Map<number,{done:number;total:number}>()
       progressByHost.set(host,counts)

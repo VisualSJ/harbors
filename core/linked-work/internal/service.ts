@@ -227,6 +227,7 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun, project: string
       title: t.title,
       description: t.description,
       acceptance: t.acceptance,
+      instructions: t.history.findLast(h => ['delegate','start','workflow','plan'].includes(h.action))?.note || undefined,
       project,
       due: t.due,
       source: t.source,
@@ -544,10 +545,12 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         throw Error('本轮只读，不能交付')
       if ((t.pending || t.discussion) && ['submit', 'accept', 'acceptMerge', 'complete'].includes(input.action))
         throw Error(decisionBlock(t))
-      if (['submit','accept','acceptMerge','complete'].includes(input.action)) {
+      if (['archive','delegate','submit','accept','acceptMerge','complete'].includes(input.action)) {
         if (execution(t).some(s => s.pendingWork || s.needsVerification || s.failedWork))
           throw Error('Worker 工作尚未结束、回报未处理或结果待核对，请先查看会话')
       }
+      if (input.action === 'archive' && t.linked?.some(id => executor.sessionBusy?.(id)))
+        throw Error('请先处理关联会话中的请求或等待本轮结束')
       const target = structuredClone(t)
       if (
         input.action === 'accept' &&
@@ -615,10 +618,10 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       const ids = new Set([t.id])
       const updates = [t]
       for (const parent of ids) {
-        for (const child of copy.filter((x) => x.parent === parent && x.status !== 'done')) {
+        for (const child of copy.filter((x) => x.parent === parent && x.status !== 'done' && x.status !== 'cancelled')) {
           ids.add(child.id)
-          if (child.archived || child.status === 'cancelled' || child.runs.at(-1)?.uncertain)
-            throw Error('请先核对已归档、取消或结果未知的子任务 #' + child.id)
+          if (child.archived || child.runs.at(-1)?.uncertain)
+            throw Error('请先核对已归档或结果未知的子任务 #' + child.id)
           if (child.phase === 'tracking')
             throw Error('子任务 #' + child.id + ' 仅在跟进，请先确认是否启动或提交验收')
           if (
@@ -627,6 +630,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
           )
             continue
 
+          if (!child.bot) throw Error('请先处理人工子任务 #' + child.id)
           copy[copy.indexOf(child)] = structuredClone(child)
           const queuedChild = change(copy, { action: 'start', id: child.id, author: input.author }, next)
           const prior = child.runs.at(-1)
@@ -745,7 +749,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
   async function launch(task: TaskRecord) {
     const t = structuredClone(task)
     const kind =
-      t.history.findLast((h) => ['plan', 'start', 'workflow'].includes(h.action))?.action === 'plan'
+      t.history.findLast((h) => ['plan', 'start', 'workflow', 'delegate'].includes(h.action))?.action === 'plan'
         ? 'plan'
         : 'work'
     const nextTurn = t.continuation

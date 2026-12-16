@@ -81,6 +81,33 @@ function setup(extra: Partial<TaskExecutor> = {}) {
   }
 }
 describe('Task ownership and workflows', () => {
+  it('hands off manual work in one versioned command and forwards instructions', async () => {
+    const f = setup()
+    const id = f.make('Manual', '')
+    const { version } = f.db.command({ action: 'take', id })
+    const fields = { bot: 'a', project: 'ws' }
+    expect(() => f.db.command({ action: 'delegate', id, version: version - 1, fields })).toThrow()
+    expect(f.db.list()[0]).toMatchObject({ bot: '', phase: 'tracking', version })
+    const task = f.db.command({ action: 'delegate', id, version, fields, note: 'Keep the fixtures' })
+    expect(task).toMatchObject({ ...fields, phase: 'queued', version: version + 1 })
+    await f.tick()
+    expect(f.messages.join('')).toContain('Keep the fixtures')
+  })
+
+  it('ignores cancelled children only for implicit dependencies and protects reviews', () => {
+    const f = setup()
+    const id = f.make('Parent', '')
+    const child = f.db.command({ action: 'create', fields: { title: 'Child', parent: id } }).id
+    const other = f.make('Explicit', '', [child])
+    f.db.command({ action: 'cancel', id: child })
+    expect(() => f.db.command({ action: 'take', id: other })).toThrow()
+    f.db.command({ action: 'take', id })
+    expect(f.db.command({ action: 'reopen', id: child }).status).toBe('todo')
+    f.db.command({ action: 'cancel', id: child })
+    f.db.command({ action: 'submit', id, note: 'Ready' })
+    expect(() => f.db.command({ action: 'archive', id })).toThrow()
+  })
+
   it('never treats a status reply, partial evidence or an executor error as delivery', async () => {
     for (const text of [
       '现在进展如何？正在等待 Worker',

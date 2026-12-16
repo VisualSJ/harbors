@@ -122,6 +122,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
         note=""
         onNoteChange={vi.fn()}
         onViewTask={vi.fn()}
+        onAction={vi.fn()}
         onEditTask={vi.fn()}
         onOpenSchedule={vi.fn()}
         onOpenSession={vi.fn()}
@@ -130,17 +131,18 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     )
   }
 
-  it('separates manual ownership from execution and preserves direct completion', () => {
+  it('separates assignment, comments and review', () => {
     const initial = renderDetail(makeTask(3, { bot: '' }), [])
-    expect(initial).toMatch(/领取任务|Take task/)
-    expect(initial).toMatch(/直接完成|Mark done/)
-    expect(initial).toMatch(/交付说明或评论|Delivery summary or comment/)
+    expect(initial).toMatch(/自己处理|Take task/)
+    expect(initial).toMatch(/交给 Bot|Assign to bot/)
+    expect(initial).not.toMatch(/直接完成|Mark done|提交验收|Submit for review/)
+    expect(initial).not.toMatch(/交付说明或评论|Delivery summary or comment/)
     const claimed = renderDetail(makeTask(3, { bot: '', status: 'in_progress', phase: 'tracking',
       history: [{ action: 'take', author: 'user', note: '', time: 1 }] }), [])
-    expect(claimed).toMatch(/已人工领取|Claimed manually/)
+    expect(claimed).toMatch(/转交 Bot|Hand off to bot/)
     expect(claimed).toMatch(/提交验收|Submit for review/)
-    expect(claimed).not.toMatch(/领取任务|Take task/)
-    expect(renderDetail(makeTask(4))).toMatch(/未分配|Unassigned/)
+    expect(claimed).not.toMatch(/自己处理|Take task/)
+    expect(renderDetail(makeTask(4))).toMatch(/RD Bot/)
   })
 
   it('separates current progress from past runs and resolves activity on the task host', () => {
@@ -315,7 +317,7 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     expect(html).toContain('task-needs-banner')
     expect(html).toContain('data-attention="failed"')
     expect(html).toContain('Executor exited unexpectedly')
-    expect(html).not.toMatch(/重试|Retry/)
+    expect(html).toMatch(/重试|Retry/)
     expect(html).toMatch(/查看对话|Open conversation/)
     expect(html).not.toMatch(/编辑任务|Edit task/)
   })

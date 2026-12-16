@@ -16,7 +16,7 @@ import {
   ChevronRightIcon,
   CircleAlertIcon,
   ClockIcon,
-  FolderIcon,
+  Select,
   PlusIcon,
   ShieldAlertIcon,
   useI18n
@@ -25,7 +25,7 @@ import { useResources } from '../../state-resources/index.js'
 import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
 import type { TaskDraft } from './TaskFormModal.js'
-import { reviewOwner, canAssignTask, canEditTask, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
+import { reviewOwner, canAssignTask, canEditTask, dependenciesOf, formatLocalDatetime, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
 
 const TaskReview = lazy(() => import('./TaskReview.js'))
 
@@ -44,6 +44,7 @@ export interface TaskDetailProps {
   onViewTask: (id: number) => void
   orchestrationPaused?: boolean
   readOnly?: boolean
+  onAction: (action: 'delegate' | 'submit') => void
   onEditTask: (draft: TaskDraft) => void
   onOpenSchedule: () => void
   onOpenSession: (bot: string, id: string) => void
@@ -65,7 +66,7 @@ export function TaskDetail({
   onViewTask,
   orchestrationPaused,
   readOnly,
-  onEditTask,
+  onEditTask, onAction,
   onOpenSchedule,
   onOpenSession,
   onCommand
@@ -74,16 +75,18 @@ export function TaskDetail({
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
   const resources = useResources({host:task.host ?? resourceHost(task.bot),taskId:task.id})
-  const person = (t: TaskRecord) =>
-    bots.find((b) => b.botId === t.bot)?.name || t.bot || l('人工处理', 'Manual')
-
+  const assignee = task.bot ? bots.find(b=>b.botId===task.bot)?.name ?? task.bot :
+    task.status === 'todo' || task.status === 'cancelled' ? l('未分配','Unassigned') : l('我','Me')
   const children = rows.filter((t) => t.parent === task.id)
   const currentStep = task.steps?.findIndex(s => s.title === task.stage) ?? -1
   const lastRun = task.runs.at(-1)
   const chatSession = lastRun?.session ?? task.linked?.at(-1)
   const chatBot = lastRun?.bot ?? task.bot
   const canEdit = canEditTask(task)
-  const manual = !task.bot && canEdit && task.status !== 'cancelled'
+  const manual = !task.bot && canEdit && task.status === 'in_progress' && task.phase === 'tracking'
+  const lastReview = !task.bot && (manual || task.status === 'todo')
+    ? task.history.findLast(h => h.action === 'reject' || h.action === 'submit') : undefined
+  const changeField = (fields: TaskCommand['fields']) => onCommand('edit',{fields})
   const canSchedule =
     !recurringRuleId(task) && canEdit &&
     !(task.status === 'in_progress' && task.phase === 'tracking') &&
@@ -91,7 +94,10 @@ export function TaskDetail({
     !task.parent &&
     !children.length
 
-  const dependencies = rows.filter(r => (r.parent === task.id || task.depends.includes(r.id)) && r.status !== 'done')
+  const dependencies = dependenciesOf(rows,task)
+  const blockedByTasks = dependencies.length > 0
+  const canDelegate = canAssignTask(task) && !orchestrationPaused
+  const canGroup = task.status === 'todo' && task.bot && children.some(t=>t.status!=='done' && t.status!=='cancelled')
   const ownerKind = sessions.find(s => s.sessionId === chatSession)?.agentKind ?? bots.find(b => b.botId === task.bot)?.agentKind
   const request = task.signal === 'approval' || task.signal === 'input'
   const isNeedsMe = (request || task.status === 'needs_me') && !task.archived
@@ -132,6 +138,8 @@ export function TaskDetail({
   const childCount = progress.get(task.id)
 
   const events: Record<string, string> = {
+    delegate: l('交给 Bot 执行','assigned to a bot'),
+    reopen: l('重新打开了任务','reopened the task'),
     take: l('开始自己处理', 'started working'),
     complete: l('标记完成', 'marked complete'),
     track: l('从讨论转为任务', 'tracked the conversation'),
@@ -195,44 +203,67 @@ export function TaskDetail({
       </div>
     ))
 
-  const actionButton = (
-    key: TaskCommand['action'],
-    label: string,
-    primary = false,
-    needsNote = false
-  ) => (
-    <Button
-      size="sm"
-      variant={primary ? 'primary' : 'secondary'}
-      disabled={busy || (needsNote && !note.trim()) ||
-        (orchestrationPaused && ['start', 'workflow', 'resume', 'ask', 'answer'].includes(key))}
-      onClick={() => onCommand(key, needsNote ? { note } : {})}
-    >
-      {label}
-    </Button>
-  )
-
   return (
     <ResourceContext.Provider value={resources}>
     <article key={task.id} className="task-detail" inert={readOnly}>
       <div className="task-heading">
         <h2>{task.title}</h2>
-        {task.bot && orchestrationPaused && <span role="status">
-          {l('此主机已停用编排，仍可手动管理任务。', 'Orchestration is disabled on this host. Manual task management is available.')}
-        </span>}
-        {canEdit && !task.bot && task.status === 'todo' && actionButton('take', l('领取任务', 'Take task'), true)}
-        {canEdit && !task.bot && task.status !== 'cancelled' && actionButton('complete', l('直接完成', 'Mark done'))}
-        {task.status === 'in_progress' && !isDecision && !request && chatSession && (
-          <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
-            {l('查看会话', 'Open conversation')}
-          </Button>
-        )}
-        {canEdit && task.status === 'cancelled' && !!task.bot && !recurringRuleId(task) &&
-          actionButton(children.length ? 'workflow' : 'start', l('重新启动', 'Restart'))}
-        {canAssignTask(task) &&
-          (children.length
-            ? actionButton('workflow', l('启动任务组', 'Start workflow'), true)
-            : actionButton('start', l('交给 Bot', 'Start'), true))}
+        <div className="task-bar task-primary-actions">
+          {canEdit && task.status === 'cancelled' && !recurringRuleId(task) && (
+            <Button size="sm" disabled={busy || !!lastRun?.uncertain} onClick={() => onCommand('reopen')}>
+              {l('重新打开', 'Reopen')}
+            </Button>
+          )}
+          {canAssignTask(task) && task.status === 'todo' && (
+            <Button
+              size="sm"
+              variant={task.bot ? 'secondary' : 'primary'}
+              disabled={busy || blockedByTasks}
+              onClick={() => onCommand('take')}
+            >
+              {l('自己处理', 'Take task')}
+            </Button>
+          )}
+          {manual && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy || blockedByTasks}
+              onClick={() => onAction('submit')}
+            >
+              {l('提交验收', 'Submit for review')}
+            </Button>
+          )}
+          {canDelegate && !canGroup && (
+            <Button
+              size="sm"
+              variant={task.bot ? 'primary' : 'secondary'}
+              disabled={busy || blockedByTasks}
+              onClick={() => onAction('delegate')}
+            >
+              <BotIcon size={14} />
+              {manual ? l('转交 Bot', 'Hand off to bot') : l('交给 Bot', 'Assign to bot')}
+            </Button>
+          )}
+          {canDelegate && canGroup && (
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={
+                busy ||
+                children.some((c) => c.status !== 'done' && c.status !== 'cancelled' && (!c.bot || c.archived))
+              }
+              onClick={() => onCommand('workflow')}
+            >
+              {l('启动任务组', 'Start workflow')}
+            </Button>
+          )}
+          {task.status === 'in_progress' && !isDecision && !request && chatSession && !blocked && (
+            <Button size="sm" onClick={() => onOpenSession(chatBot, chatSession)}>
+              {l('查看会话', 'Open conversation')}
+            </Button>
+          )}
+        </div>
       </div>
       <aside className="task-fields">
         <dl>
@@ -248,22 +279,63 @@ export function TaskDetail({
             </>
           )}
           <dt>{l('优先级', 'Priority')}</dt>
-          <dd>P{task.priority}</dd>
-          <dt>{l('负责人', 'Owner')}</dt>
-          <dd>{task.history.some(h => h.action === 'take' && h.author === 'user')
-            ? l('已人工领取', 'Claimed manually') : l('未分配', 'Unassigned')}</dd>
-          <dt>{l('执行方式', 'Execution mode')}</dt>
+          <dd>
+            {canEdit ? (
+              <Select
+                ariaLabel={l('优先级', 'Priority')}
+                value={String(task.priority)}
+                disabled={busy}
+                options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: 'P' + n }))}
+                onValueChange={(v) => changeField({ priority: Number(v) })}
+              />
+            ) : (
+              'P' + task.priority
+            )}
+          </dd>
+          <dt>{l('执行人', 'Assignee')}</dt>
           <dd>
             {task.bot && <BotIcon size={14} />}
-            {person(task)}
+            {assignee}
           </dd>
           <dt>{l('项目', 'Project')}</dt>
           <dd>
-            <FolderIcon size={14} />
-            {projects.find((p) => p.workspaceId === task.project)?.name ?? l('无项目', 'None')}
+            {canEdit && !task.linked?.length ? (
+              <Select
+                ariaLabel={l('项目', 'Project')}
+                value={task.project || '-'}
+                disabled={busy}
+                options={[
+                  { value: '-', label: l('无项目', 'None') },
+                  ...projects.map((p) => ({ value: p.workspaceId, label: p.name }))
+                ]}
+                onValueChange={(v) => changeField({ project: v === '-' ? '' : v })}
+              />
+            ) : (
+              (projects.find((p) => p.workspaceId === task.project)?.name ??
+              (task.project ? l('项目不可用', 'Project unavailable') : '—'))
+            )}
           </dd>
           <dt>{l('截止时间', 'Due')}</dt>
-          <dd>{task.due ? formatTaskDate(task.due, locale) : '—'}</dd>
+          <dd>
+            {canEdit ? (
+              <input
+                key={task.due ?? '-'}
+                type="datetime-local"
+                aria-label={l('截止时间', 'Due')}
+                disabled={busy}
+                defaultValue={formatLocalDatetime(task.due)}
+                onBlur={(e) => {
+                  const value = e.currentTarget.value
+                  if (e.currentTarget.validity.valid && value !== formatLocalDatetime(task.due))
+                    changeField({ due: value ? Date.parse(value) : null })
+                }}
+              />
+            ) : task.due ? (
+              formatTaskDate(task.due, locale)
+            ) : (
+              '—'
+            )}
+          </dd>
           {(task.schedule || canSchedule) && (
             <>
               <dt>{l('定时', 'Schedule')}</dt>
@@ -295,10 +367,29 @@ export function TaskDetail({
               </dd>
             </>
           )}
-          {!!task.tags.length && (
+          {(canEdit || !!task.tags.length) && (
             <>
               <dt>{l('标签', 'Tags')}</dt>
-              <dd>{task.tags.join(' · ')}</dd>
+              <dd>
+                {canEdit ? (
+                  <input
+                    key={task.tags.join(',')}
+                    aria-label={l('标签', 'Tags')}
+                    placeholder={l('添加标签', 'Add tags')}
+                    disabled={busy}
+                    defaultValue={task.tags.join(', ')}
+                    onBlur={(e) => {
+                      const tags = e.currentTarget.value
+                        .split(/[,，]/)
+                        .map((v) => v.trim())
+                        .filter(Boolean)
+                      if (tags.join(',') !== task.tags.join(',')) changeField({ tags })
+                    }}
+                  />
+                ) : (
+                  task.tags.join(' · ')
+                )}
+              </dd>
             </>
           )}
         </dl>
@@ -339,6 +430,10 @@ export function TaskDetail({
       </aside>
 
       <div className="task-writing">
+        {lastReview?.action === 'reject' && <Banner variant="warning">
+          {l('修改要求', 'Requested changes')} · {lastReview.note}
+        </Banner>}
+        {orchestrationPaused && canEdit && <Banner variant="warning">{l('当前主机已暂停 Bot 执行。','Bot execution is paused on this host.')}</Banner>}
         {(blocked || (uncertainWorker && !request && !task.archived && task.status !== 'done' && task.status !== 'cancelled')) && (
           <section className="task-needs-banner" data-attention="interrupted">
             <strong>{uncertainWorker ? l('先核对 Worker 是否已停止', 'Check the Worker first')
@@ -458,7 +553,7 @@ export function TaskDetail({
                 ) : lastRun?.error && <p role="alert">{lastRun.error}</p>}
                 {!showDecisionPanel && (
                   <div className="task-bar">
-                    {!chatSession && !uncertainWorker && (
+                    {!uncertainWorker && !orchestrationPaused && (
                       canEdit && task.bot &&
                       <Button
                         variant="primary"
@@ -496,8 +591,9 @@ export function TaskDetail({
           <p role="status">{l('正在恢复执行，Bot 将在原会话核对进度后继续。', 'Recovering execution. The Bot will check progress in the original conversation before continuing.')}</p>
         )}
         {task.continuation?.reason === 'reject' && <p>{l('修改要求', 'Requested changes')} · {task.history.findLast(h => h.action === 'reject')?.note}</p>}
-        {task.phase === 'queued' && dependencies.length > 0 && <section>
-          <strong>{l('等待前置任务', 'Waiting for dependencies')}</strong>
+        {blockedByTasks && !task.archived && !['cancelled','done'].includes(task.status) && <section className="task-blockers">
+          <strong>{l('等待子任务或前置任务完成', 'Waiting for subtasks or dependencies')}</strong>
+          {dependencies.some(d=>d.status==='cancelled') && <p>{l('已取消的前置任务需重新打开或在编辑中解除依赖。','Reopen cancelled prerequisites or remove them in Edit.')}</p>}
           {dependencies.map(d => <Button key={d.id} variant="ghost" size="sm" onClick={() => onViewTask(d.id)}>
             #{d.id} {d.title} · {d.archived ? l('已归档', 'Archived') : statusLabel(d, locale)}
           </Button>)}
@@ -526,12 +622,18 @@ export function TaskDetail({
           </section>
         )}
         {task.source && <small>{task.source}</small>}
-        {issue ? (
-          <a className="task-issue" href={issue[0]} target="_blank" rel="noreferrer">
-            ↗ Meego · #{issue[1]}
-          </a>
-        ) : task.description && <MarkdownContent content={taskMarkdown(task.description)} loadImages={false} />}
-
+        {(issue || task.description) && (
+          <section className="task-description">
+            <h3>{l('任务描述', 'Description')}</h3>
+            {issue ? (
+              <a className="task-issue" href={issue[0]} target="_blank" rel="noreferrer">
+                ↗ Meego · #{issue[1]}
+              </a>
+            ) : (
+              task.description && <MarkdownContent content={taskMarkdown(task.description)} loadImages={false} />
+            )}
+          </section>
+        )}
         {currentRun && latest && (
           <section className="task-latest">
             <div className="task-bar">
@@ -646,7 +748,7 @@ export function TaskDetail({
 
         {!!activity.length && (
           <section className="task-history">
-            <h3>{l('操作历史', 'Activity')}</h3>
+            <h3>{l('动态记录', 'Activity')}</h3>
             {activity.slice(0, 5)}
             {activity.length > 5 && (
               <Disclosure summary={<>{l('更早的操作', 'Earlier activity')} · {activity.length - 5}</>}>
@@ -656,33 +758,28 @@ export function TaskDetail({
           </section>
         )}
 
-        {!task.archived && (
-          <div className="task-comment">
-            {manual && <small className="task-manual-hint">
-              {l('需要验收时，请写明交付内容和核对方法。直接完成会跳过验收。',
-                'For review, describe the result and how to verify it. Mark done skips review.')}
-            </small>}
-            <textarea
-              rows={1}
-              aria-label={l('备注', 'Note')}
-              placeholder={manual ? l('交付说明或评论…', 'Delivery summary or comment…') : l('添加评论…', 'Add a comment…')}
-              value={note}
-              onChange={(e) => onNoteChange(e.target.value)}
-            />
-            {manual && actionButton('submit', l('提交验收', 'Submit for review'), manual, true)}
-            <Button
-              size="sm"
-              variant={note.trim() ? 'primary' : 'ghost'}
-              disabled={busy || !note.trim()}
-              title={l('评论', 'Comment')}
-              aria-label={l('评论', 'Comment')}
-              onClick={() => onCommand('comment', { note })}
-            >
-              <ArrowUpIcon size={15} />
-            </Button>
-          </div>
-        )}
       </div>
+        {!task.archived && (
+            <div className="task-comment">
+              <textarea
+                rows={1}
+                aria-label={l('评论', 'Comment')}
+                placeholder={l('添加评论…', 'Add a comment…')}
+                value={note}
+                onChange={(e) => onNoteChange(e.target.value)}
+              />
+              <Button
+                size="sm"
+                variant={note.trim() ? 'primary' : 'ghost'}
+                disabled={busy || !note.trim()}
+                title={l('评论', 'Comment')}
+                aria-label={l('评论', 'Comment')}
+                onClick={() => onCommand('comment', { note })}
+              >
+                <ArrowUpIcon size={15} />
+              </Button>
+            </div>
+          )}
     </article>
     </ResourceContext.Provider>
   )

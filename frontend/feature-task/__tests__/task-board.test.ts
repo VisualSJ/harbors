@@ -32,7 +32,9 @@ it('orders by creation time across hosts, including lower IDs and priorities', (
 
 it('offers assignment only before the Bot starts', () => {
   expect(canAssignTask(task(1))).toBe(true)
-  for (const phase of ['tracking','queued','running'] as const)
+  expect(canAssignTask(task(1,{status:'in_progress',phase:'tracking'}))).toBe(true)
+  expect(canAssignTask(task(1,{status:'in_progress',phase:'tracking',linked:['s']}))).toBe(false)
+  for (const phase of ['queued','running'] as const)
     expect(canAssignTask(task(1,{status:'in_progress',phase}))).toBe(false)
   expect(canAssignTask(task(1,{status:'cancelled'}))).toBe(false)
 })
@@ -69,14 +71,14 @@ it('separates queue from schedules and scopes counts to search, project and owne
   ])
 })
 
-it('counts only done children, independent of filters and archive', () => {
+it('excludes cancelled children from progress and counts archived completions', () => {
   const rows = [
     task(1),
     task(2, { parent: 1, status: 'done', archived: true }),
     task(3, { parent: 1, status: 'cancelled' }),
     task(4, { parent: 1, status: 'needs_me', attention: 'review' })
   ]
-  expect(taskView(rows, '#1', '', '', '').progress.get(1)).toEqual({ done: 1, total: 3 })
+  expect(taskView(rows, '#1', '', '', '').progress.get(1)).toEqual({ done: 1, total: 2 })
 })
 
 it('surfaces a pending decision in the needs_me inbox without creating another task', () => {

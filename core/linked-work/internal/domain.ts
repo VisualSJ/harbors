@@ -167,7 +167,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
   if (c.author && (c.author !== t.bot || !c.session || !t.linked?.includes(c.session)))
     throw Error('此会话未获授权')
   if ((t.pending || t.discussion) && (
-    ['plan', 'start', 'workflow', 'schedule', 'submit', 'complete', 'accept', 'acceptMerge'].includes(c.action) ||
+    ['delegate', 'plan', 'start', 'workflow', 'schedule', 'submit', 'complete', 'accept', 'acceptMerge'].includes(c.action) ||
     (c.action === 'update' && ['stage', 'execution', 'deliverable', 'checkpoint'].includes(c.event ?? ''))
   )) throw Error(decisionBlock(t))
   switch (c.action) {
@@ -343,6 +343,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       break
     }
     case 'archive':
+      if (t.pending || t.discussion || t.checkpoint || inReview(t) || t.runs.at(-1)?.uncertain)
+        throw Error('请先处理待决事项、验收或未核对的执行结果，再归档任务')
       requireState(!active(t) && !hasOpenRun(t) && !queued(t) && !t.schedule)
       t.archived = true
       break
@@ -363,8 +365,26 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       else setProgress(t, t.discussion ? 'discussing' : 'tracking')
       break
     }
+    case 'reopen':
+      requireState(t.status === 'cancelled' && !t.schedule && !t.runs.at(-1)?.uncertain)
+      if (t.parent && !editable(requireTask(rows, t.parent))) throw Error('请先恢复父任务')
+      setTodo(t)
+      break
+    case 'delegate': {
+      const bot = c.fields?.bot?.trim()
+      if (!bot || c.version !== t.version || t.linked?.length || t.schedule || hasOpenRun(t) ||
+          t.runs.at(-1)?.uncertain || !(t.status === 'todo' ||
+            (t.status === 'in_progress' && t.phase === 'tracking')))
+        throw Error('请核对任务版本、当前状态和会话关联')
+      if (blockers(rows, t).length) throw Error('请先完成子任务和前置任务')
+      t.bot = bot
+      t.project = c.fields?.project ?? t.project
+      setProgress(t, 'queued')
+      break
+    }
     case 'take':
-      requireState(t.status === 'todo' && !t.schedule && !t.bot && !blockers(rows, t).length)
+      requireState(t.status === 'todo' && !t.schedule && !t.linked?.length && !blockers(rows, t).length)
+      t.bot = ''
       setProgress(t, 'tracking')
       break
     case 'complete':
@@ -447,14 +467,16 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       if (owner && t.linked?.includes(owner)) {
         t.continuation = { session: owner, reason: 'reject' }
         setProgress(t, 'queued')
-      } else if (t.linked?.length) setProgress(t, 'tracking')
-      else setTodo(t)
+      } else if (t.linked?.length || (!t.bot &&
+        t.history.findLast(h => ['take', 'delegate', 'cancel', 'reopen'].includes(h.action))?.action === 'take')) {
+        setProgress(t, 'tracking')
+      } else setTodo(t)
       break
     case 'comment':
       requireState(!!c.note?.trim())
       break
   }
-  if (['reject', 'cancel', 'edit', 'start', 'workflow', 'plan'].includes(c.action)) {
+  if (['reject', 'cancel', 'edit', 'start', 'workflow', 'delegate', 'plan'].includes(c.action)) {
     delete t.delivery
     delete t.deliveryVersion
   }

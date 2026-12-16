@@ -38,7 +38,7 @@ export function validateGraph(rows: TaskRecord[]) {
   if (ready.length !== rows.length) throw Error('任务层级或依赖存在循环')
 }
 export function blockers(rows: TaskRecord[], t: TaskRecord) {
-  return rows.filter((x) => (t.depends.includes(x.id) || x.parent === t.id) && x.status !== 'done')
+  return rows.filter((x) => (t.depends.includes(x.id) || (x.parent === t.id && x.status !== 'cancelled')) && x.status !== 'done')
 }
 export function add(rows: TaskRecord[], id: number, fields: Partial<TaskFields>, author: string) {
   const data = TaskFieldsSchema.parse({

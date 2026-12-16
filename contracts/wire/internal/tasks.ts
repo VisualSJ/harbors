@@ -71,6 +71,8 @@ export const TaskCommandSchema = z
       'restore',
       'cancel',
       'reconcile',
+      'delegate',
+      'reopen',
       'take',
       'complete',
       'start',
@@ -291,7 +293,7 @@ export function pendingDecisions(t: TaskRecord) {
 
 const operations = new Set([
   'create', 'edit', 'comment', 'take', 'complete', 'cancel', 'archive', 'restore',
-  'track', 'link', 'unlink', 'start', 'workflow', 'schedule', 'unschedule', 'pause', 'resume', 'trigger'
+  'track', 'link', 'unlink', 'delegate', 'reopen', 'start', 'workflow', 'schedule', 'unschedule', 'pause', 'resume', 'trigger'
 ])
 
 // Preserve task operations and provenance, never an answer, review or execution payload.
