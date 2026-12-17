@@ -131,11 +131,11 @@ interface ExecutionProvider {
 
 | 行为 | 基线证据与新增断言 |
 | --- | --- |
-| 暂停和只读 | [RPC 用例](../../server/rpc-dispatcher/__tests__/dispatcher.test.ts) 扩展讨论中审批。子会话不能发送或放行，可以拒绝。原讨论的待批请求仍能由前端放行 |
-| 回报交接 | [新增集成测试](../../server/bootstrap/__tests__/task-worker-boundary.test.ts) 使用临时 SQLite、真实任务与 Worker 服务和通知队列，替代会话查询和发送。等待用户决定时完成，重开后仍有一条待回报。答复后仍只读，回报仅送原父会话一次，再次重开无重复。只驱动通知时钟 |
-| 调度与派发 | [Task](../../core/task/__tests__/service.test.ts) 覆盖繁忙时保存决定、等齐回报、确认中断只续一次、证据不足不重放和热交接。[派发](../../core/worker/__tests__/dispatch.test.ts) 与[恢复](../../core/worker/__tests__/recovery.test.ts) 覆盖请求去重及未确认发送的核对 |
+| 暂停和只读 | [RPC 用例](../../tests/unit/server/rpc-dispatcher/dispatcher.test.ts) 扩展讨论中审批。子会话不能发送或放行，可以拒绝。原讨论的待批请求仍能由前端放行 |
+| 回报交接 | [新增集成测试](../../tests/unit/server/bootstrap/task-worker-boundary.test.ts) 使用临时 SQLite、真实任务与 Worker 服务和通知队列，替代会话查询和发送。等待用户决定时完成，重开后仍有一条待回报。答复后仍只读，回报仅送原父会话一次，再次重开无重复。只驱动通知时钟 |
+| 调度与派发 | [Task](../../tests/unit/core/linked-work/service.test.ts) 覆盖繁忙时保存决定、等齐回报、确认中断只续一次、证据不足不重放和热交接。[派发](../../tests/unit/core/worker/dispatch.test.ts) 与[恢复](../../tests/unit/core/worker/recovery.test.ts) 覆盖请求去重及未确认发送的核对 |
 | 审核与交付 | 同一 Task 套件覆盖自定义阶段审核、返工、按版本验收、父会话收齐结果才允许交付。[工作区保护](../../tests/e2e/task-git.test.ts) 验证 Bot 只读和 Worker 写入范围 |
-| 兼容 | [CLI](../../cli/entry/__tests__/task-cli.test.ts) 和 [RPC](../../server/rpc-dispatcher/__tests__/dispatcher.test.ts) 沿用旧入口。[签名包](../../server/plugin-runtime/__tests__/releases.test.ts) 保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
+| 兼容 | [CLI](../../tests/unit/cli/entry/task-cli.test.ts) 和 [RPC](../../tests/unit/server/rpc-dispatcher/dispatcher.test.ts) 沿用旧入口。[签名包](../../tests/unit/server/plugin-runtime/releases.test.ts) 保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
 | 静态隔离 | [依赖配置](../../.dependency-cruiser.cjs) 和[隔离样例](../../tests/e2e/business-boundaries.test.ts) 检查类型引用、动态导入、聚合入口和前后端反向边，同时保留模块内正常导入 |
 
 **例外清单**。上述模块间没有需要放行的现存直接导入。静态分析不能识别经共享 DTO、函数注入、事件或 SQL 形成的语义依赖。第 2 节列出的存量路径只供过渡，禁止扩张。
@@ -171,7 +171,7 @@ interface ExecutionProvider {
 | P1 | [每主机运行时](../../server/bootstrap/internal/business-runtime.ts)隔离身份、固定授权、版本检查、在途占用、作业、上下文、订阅清理。重复启用不叠加，激活失败逆序释放，停用被拒仍由原实例处理。[服务装配](../../server/bootstrap/internal/business-plugins.ts)接入真实定时器、事件、任务上下文、本机分派及节点操作 | 现有主机默认两项开启。启停目前是内部装配入口。外部管理、持久选择和前端状态发现需另审 |
 | P2 | Worker 报告由 bot 的作业处理。首轮恢复才把中断发送置为待核实，重复扫描不改活跃认领。持久父会话、dispatchId、seq 均吻合才确认送达。派发计算只消费处置证据，历史格式集中在[兼容适配](../../core/task/internal/execution-evidence.ts) | 存储、基础事件记录、启动恢复和 Bot 资料同步仍常驻。旧绑定、任务指令和适配器仍在。未发布独立执行 API |
 | P3 | 编排缺席时跳过调度。人工任务可创建、领取、提交、驳回和按版本验收。启动、计划、工作流、定时、委托及会触发自动续派的操作在写入前拒绝。已接受的决定和历史不清空 | 暂用现有人工任务和未绑定 Bot 的表示。命名人员、与 Bot 并存的负责人字段、前端操作提示和旧包适配待完成。关联会话的自动返工当前保守拒绝 |
-| P4 | [组合测试](../../server/bootstrap/__tests__/business-plugins.test.ts)覆盖四种内部初始组合、重复切换、挂起发送、旧签名 Bot 禁用时卸载、RPC 与节点入口。[运行时测试](../../server/bootstrap/__tests__/business-runtime.test.ts)覆盖冲突、错误版本、跨主机隔离和过期释放 | 仍需真实守护进程冷启动、UI 切换、远程节点、旧客户端、故障升级回滚和主分支复测。不能据此删除兼容逻辑 |
+| P4 | [组合测试](../../tests/unit/server/bootstrap/business-plugins.test.ts)覆盖四种内部初始组合、重复切换、挂起发送、旧签名 Bot 禁用时卸载、RPC 与节点入口。[运行时测试](../../tests/unit/server/bootstrap/business-runtime.test.ts)覆盖冲突、错误版本、跨主机隔离和过期释放 | 仍需真实守护进程冷启动、UI 切换、远程节点、旧客户端、故障升级回滚和主分支复测。不能据此删除兼容逻辑 |
 
 **下一步评审范围**
 
@@ -266,7 +266,7 @@ pnpm check
 )
 ```
 
-在浏览器设置中确认只有编排停用，侧栏进入任务中心，创建无 Bot 的 Synthetic，核对未分配，领取，交付 v1，打回，交付 v2，历史切换与二次确认验收。刷新后核对记录，重启后 bot 仍停用。可对照 frontend/feature-task/__tests__/manual-flow.test.tsx。独立的 business-builtin 用例核对初始 revision 为 builtin、HTTP 拒写及重新启动时编排作业注册数为零。全量和实际验收绿后方可提交并合入本地 main，合后重跑 pnpm check 和 pnpm build:frontend。不得推送、部署或重启现有服务。
+在浏览器设置中确认只有编排停用，侧栏进入任务中心，创建无 Bot 的 Synthetic，核对未分配，领取，交付 v1，打回，交付 v2，历史切换与二次确认验收。刷新后核对记录，重启后 bot 仍停用。可对照 tests/unit/frontend/feature-task/manual-flow.test.tsx。独立的 business-builtin 用例核对初始 revision 为 builtin、HTTP 拒写及重新启动时编排作业注册数为零。全量和实际验收绿后方可提交并合入本地 main，合后重跑 pnpm check 和 pnpm build:frontend。不得推送、部署或重启现有服务。
 
 ## Mac 本地复核
 

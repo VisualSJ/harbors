@@ -14,8 +14,9 @@
    <layer>/<module-name>/
    ├── index.ts          # 唯一对外出口，只导出最小公有 API
    ├── types.ts          # （可选）模块内或对外类型定义
-   ├── internal/         # 所有私有实现文件
-   └── __tests__/        # 该模块的独立测试
+   └── internal/         # 所有私有实现文件
+
+   tests/unit/<layer>/<module-name>/  # 独立单元测试
    ```
 3. **严格遵守依赖方向**
    - **禁止**引入被层级矩阵禁止的其他顶层目录；
@@ -63,7 +64,7 @@
 1. 在独立的 `frontend/feature-*/` 模块导出接收绑定资源 ID 的 React 面板。通过对应 `state-*/index.ts` 请求数据。把订阅、请求结果和清理函数放在面板生命周期内。
 2. 在 `frontend/main.tsx` 的清单声明稳定的 `WorkbenchPlugin` 对象。`panels` 中每项声明 `id`、`kind`、`commandId`、`menu` 和按需加载函数 `load`。在加载器中把 `PanelContext.resource`、`visible`、`focused` 等映射为业务组件属性。类型为 `workspace` 的面板绑定项目，`structured` 和 `pty` 面板绑定会话。菜单标签使用双语 key。
 3. 在插件 `activate(scope)` 中可用 `scope.onFact` 观察本地变更，用 `scope.onDispose` 登记插件清理。每次加载有独立的 `load(scope)` 清理范围，React 组件的副作用使用自身 effect 清理。清理按逆序执行，避免在模块顶层创建计时器和订阅。移除清单条目并重新构建可撤销接入。
-4. 在 `frontend/workbench/__tests__` 核对命令归属、重启和加载失败行为。在 feature 内测试工作区切换与卸载后的迟到结果。按[测试策略](./testing-strategy.md)检查真实入口和后台会话连续性。
+4. 在 `tests/unit/frontend/workbench` 核对命令归属、重启和加载失败行为。在 feature 内测试工作区切换与卸载后的迟到结果。按[测试策略](./testing-strategy.md)检查真实入口和后台会话连续性。
 
 ### 面板生命周期检查表
 

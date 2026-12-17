@@ -1,0 +1,224 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useAgentsStore, createEmptyAgentSession } from '../../../../frontend/state-agents/index.js'
+import { AgentChatPane } from '../../../../frontend/feature-agent-chat/internal/AgentChatPane.js'
+import { TurnView } from '../../../../frontend/feature-agent-chat/internal/TurnView.js'
+
+const image = { id: 'pic', name: 'shot.png', mimeType: 'image/png', kind: 'image' as const, size: 12 }
+const file = { id: 'doc', name: 'review.md', mimeType: 'text/markdown', kind: 'file' as const, size: 2048 }
+const screenshot = new File(['pic'], image.name, { type: image.mimeType })
+const upload = vi.fn(useAgentsStore.getState().uploadAttachment)
+const send = vi.fn(useAgentsStore.getState().sendTurn)
+const load = vi.fn(useAgentsStore.getState().loadAttachmentBlob)
+const revoke = vi.fn()
+let root: Root
+const find = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+const submit = () => find('.hb-chat__primary-btn--send')
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('IntersectionObserver', undefined)
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(revoke)
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  upload.mockResolvedValue({ ok: true, value: image })
+  send.mockResolvedValue(true)
+  load.mockResolvedValue({ ok: true, value: { blob: new Blob(), contentType: image.mimeType } })
+  useAgentsStore.setState({
+    chatAttachmentsSupported: true, sendTurn: send, uploadAttachment: upload, loadAttachmentBlob: load
+  })
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  document.body.replaceChildren()
+  useAgentsStore.getState().reset()
+  vi.restoreAllMocks()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function pane(images = true, id = 's') {
+  await act(async () => {
+    const session = createEmptyAgentSession(id, 'w', { mode: 'structured', attachmentCapabilities: { files: true, images } })
+    useAgentsStore.setState({ bySession: { [id]: session } })
+    root.render(<AgentChatPane sessionId={id} />)
+  })
+}
+
+async function transfer(type: 'change' | 'paste' | 'drop', input = screenshot, text = '') {
+  const data = new DataTransfer()
+  data.items.add(input)
+  if (text) data.setData('text/plain', text)
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  const target = type === 'change' ? find('input[type=file]') : find('textarea')
+  if (type === 'change') Object.defineProperty(target, 'files', { value: data.files, configurable: true })
+  else Object.assign(event, { clipboardData: data, dataTransfer: data })
+  await act(async () => { target.dispatchEvent(event) })
+  return event
+}
+
+it.each(['change', 'paste', 'drop'] as const)('uploads on %s and submits attachments without text', async type => {
+  await pane()
+  expect(find('input').getAttribute('accept')).toContain('image/png')
+  expect(submit().disabled).toBe(true)
+  const event = await transfer(type)
+  if (type === 'drop') expect(event.defaultPrevented).toBe(true)
+  expect(upload).toHaveBeenCalledWith('s', screenshot, expect.any(AbortSignal))
+  expect(submit().disabled).toBe(false)
+  await act(async () => {
+    if (type === 'paste') find('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    else submit().click()
+  })
+  expect(send).toHaveBeenCalledWith('s', '', { attachments: [{ id: 'pic' }] })
+})
+
+it('rejects unsupported images without consuming text and hides the picker on legacy connections', async () => {
+  await pane(false)
+  expect((await transfer('paste', screenshot, 'notes')).defaultPrevented).toBe(false)
+  expect(find('[role=alert]').textContent).toContain('does not support images')
+  await transfer('drop')
+  await transfer('change')
+  expect(upload).not.toHaveBeenCalled()
+  expect(submit().disabled).toBe(true)
+  act(() => useAgentsStore.setState({ chatAttachmentsSupported: false }))
+  expect(find('input')).toBeNull()
+})
+
+it('blocks failed uploads, retries, preserves the draft across tabs and releases previews', async () => {
+  await pane()
+  upload.mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'large', details: { status: 413 } } })
+  await transfer('change')
+  expect(submit().disabled).toBe(true)
+  expect(find('.hb-chat__chip').textContent).toContain('File too large')
+  await act(async () => find('[aria-label="Retry upload"]').click())
+  expect(upload).toHaveBeenCalledTimes(2)
+  await pane(true, 'other')
+  expect(revoke).toHaveBeenCalledWith('blob:preview')
+  expect(submit().disabled).toBe(true)
+  await pane()
+  expect(submit().disabled).toBe(false)
+  act(() => find('[aria-label="Remove"]').click())
+  expect(revoke).toHaveBeenCalledTimes(2)
+  expect(submit().disabled).toBe(true)
+})
+
+it('renders an attachment-only bubble, enlarges the fetched image and downloads a file on demand', async () => {
+  let filename = ''
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    filename = this.download
+  })
+  await act(async () => root.render(<TurnView sessionId="s" active={false} turn={{
+    turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image, file]
+  }} />))
+  expect(find('.hb-chat__user-bubble').textContent).toContain('2.0 KiB')
+  expect(load).toHaveBeenCalledTimes(1)
+  expect(load).toHaveBeenCalledWith('s', 'pic', expect.any(AbortSignal))
+  await act(async () => find('.hb-chat__thumbnail').click())
+  expect(find('.hb-chat__preview').getAttribute('src')).toBe('blob:preview')
+  await act(async () => find('[aria-label="Close"]').click())
+  await act(async () => find('button.hb-chat__chip').click())
+  expect(load).toHaveBeenCalledWith('s', 'doc', expect.any(AbortSignal))
+  expect(click).toHaveBeenCalledOnce()
+  expect(filename).toBe('review.md')
+  await act(async () => root.render(null))
+  expect(revoke).toHaveBeenCalledWith('blob:preview')
+})
+
+it('blocks Enter while uploading and ignores completion after removal', async () => {
+  await pane()
+  let done!: () => void
+  upload.mockImplementationOnce(() => new Promise(resolve => {
+    done = () => resolve({ ok: true, value: image })
+  }))
+  await transfer('paste')
+  expect(submit().disabled).toBe(true)
+  act(() => { find('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+  expect(send).not.toHaveBeenCalled()
+  act(() => find('[aria-label="Remove"]').click())
+  expect(upload.mock.calls[0]![2]?.aborted).toBe(true)
+  await act(async () => done())
+  expect(find('.hb-chat__chip')).toBeNull()
+})
+
+it('validates type, count, per-item and aggregate size before uploading', async () => {
+  await pane()
+  const sized = (name: string, size: number) => Object.defineProperty(new File(['data'], name), 'size', { value: size })
+  await transfer('drop', sized('bad.exe', 2))
+  expect(find('[role=alert]').textContent).toContain('Unsupported')
+  await transfer('drop', sized('huge.png', 4194305))
+  expect(find('[role=alert]').textContent).toContain('4 MiB')
+  await transfer('change', sized('huge.txt', 10485761))
+  expect(find('[role=alert]').textContent).toContain('10 MiB')
+  expect(upload).not.toHaveBeenCalled()
+  upload.mockResolvedValue({ ok: true, value: file })
+  await transfer('change', sized('a.txt', 10485760))
+  await transfer('change', sized('b.txt', 10485760))
+  await transfer('paste')
+  expect(find('[role=alert]').textContent).toContain('20 MiB')
+  await pane(true, 'new')
+  for (let i = 0; i < 9; i++) await transfer('drop')
+  expect(find('[role=alert]').textContent).toContain('8 attachments')
+  expect(upload).toHaveBeenCalledTimes(10)
+})
+
+it('retains the filename when a history attachment is missing', async () => {
+  load.mockResolvedValue({ ok: false, error: { code: 'UNAVAILABLE', message: 'gone' } })
+  await act(async () => root.render(<TurnView sessionId="s" active={false} turn={{
+    turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image, file]
+  }} />))
+  await act(async () => find('button.hb-chat__chip').click())
+  expect(find('.hb-chat__user-bubble').textContent).toContain('shot.png · Attachment unavailable')
+  expect(find('.hb-chat__user-bubble').textContent).toContain('review.md · Attachment unavailable')
+})
+
+it('loads nearby images only and retries failed requests', async () => {
+  let change!: (entries: { isIntersecting: boolean }[]) => void
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof change) { change = cb }
+    observe() {}
+    disconnect() {}
+  })
+  load.mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } })
+  await act(async () => root.render(<TurnView sessionId="s" active={false} turn={{
+    turnId: 't', messages: [], tools: [], status: 'completed', startedAtMs: 1, attachments: [image]
+  }} />))
+  expect(load).not.toHaveBeenCalled()
+  await act(async () => change([{ isIntersecting: true }]))
+  await act(async () => find('.hb-chat__missing').click())
+  expect(load).toHaveBeenCalledTimes(2)
+  expect(find('.hb-chat__thumbnail img')).toBeTruthy()
+  await act(async () => change([{ isIntersecting: false }]))
+  expect(revoke).toHaveBeenCalledWith('blob:preview')
+})
+
+it('explains when the agent must read a file by path', async () => {
+  await pane()
+  const pdf = { ...file, name: 'report.pdf', mimeType: 'application/pdf' }
+  upload.mockResolvedValueOnce({ ok: true, value: pdf })
+  await transfer('change', new File(['%PDF-1.4'], pdf.name, { type: pdf.mimeType }))
+  expect(find('.hb-chat__chip').textContent).toContain('Agent needs file access')
+})
+
+it('keeps drafts separate across sessions and clears only acknowledged text', async () => {
+  const input = () => document.querySelector('textarea')!
+  const type = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), value)
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await pane(true, 'draft1')
+  type('hello')
+  await pane(true, 'draft2')
+  expect(input().value).toBe('')
+  await pane(true, 'draft1')
+  expect(input().value).toBe('hello')
+  send.mockResolvedValueOnce(false)
+  await act(async () => submit().click())
+  expect(input().value).toBe('hello')
+  await act(async () => submit().click())
+  await pane(true, 'draft2')
+  await pane(true, 'draft1')
+  expect(input().value).toBe('')
+})

@@ -86,4 +86,4 @@
 - **缓解措施 / 门禁**：
   - 将 `core/bot/internal/` 拆分为 `instruction-builder.ts`、`memory-store.ts` 与 `bot-service.ts`，保持单一职责；
   - 通过 `.dependency-cruiser.cjs` 持续守护 `core/` 单向 DAG；
-  - 在 `core/bot/__tests__/` 覆盖三文件差异、旧版 checksum 升级、手改跳过上报、`GLOBAL.md` 注入、512B 标题提取与 30 篇截断、未闭合代码块自动闭合、CAS 乐观锁冲突与 `onlyIfModified` 短路等关键场景。
+  - 在 `tests/unit/core/bot/` 覆盖三文件差异、旧版 checksum 升级、手改跳过上报、`GLOBAL.md` 注入、512B 标题提取与 30 篇截断、未闭合代码块自动闭合、CAS 乐观锁冲突与 `onlyIfModified` 短路等关键场景。

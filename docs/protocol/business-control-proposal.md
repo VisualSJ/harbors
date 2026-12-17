@@ -55,6 +55,6 @@
 
 ## 验证范围
 
-- [运行时与管理测试](../../server/bootstrap/__tests__/business-plugins.test.ts)覆盖旧查询兼容、错误版本、过期写、额外字段、真实分派器拒绝 WebSocket、四种组合先热切换再重建运行时、损坏文件、改名失败、挂起发送和 SDK 1 包切换。
-- [执行测试](../../server/bootstrap/__tests__/execution-port.test.ts)覆盖迟到 E1 在 E2 完成前后均不篡改结果、执行占用、重复请求、拒绝派发和不确定结果。[独立协作测试](../../server/bootstrap/__tests__/standalone-worker.test.ts)使用临时 SQLite 重开服务，验证未挂任务的 Worker 只汇报一次且旧绑定不丢失。
+- [运行时与管理测试](../../tests/unit/server/bootstrap/business-plugins.test.ts)覆盖旧查询兼容、错误版本、过期写、额外字段、真实分派器拒绝 WebSocket、四种组合先热切换再重建运行时、损坏文件、改名失败、挂起发送和 SDK 1 包切换。
+- [执行测试](../../tests/unit/server/bootstrap/execution-port.test.ts)覆盖迟到 E1 在 E2 完成前后均不篡改结果、执行占用、重复请求、拒绝派发和不确定结果。[独立协作测试](../../tests/unit/server/bootstrap/standalone-worker.test.ts)使用临时 SQLite 重开服务，验证未挂任务的 Worker 只汇报一次且旧绑定不丢失。
 - 仍需完整进程重启、真实授权节点、网络断连、浏览器交互和升级降级测试。运行时重建不等同于重启守护进程。

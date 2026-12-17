@@ -287,7 +287,7 @@ harbors/
 ├── server/          L3   @harbor/server         唯一组合根与后台守护进程：bootstrap、auth、socket-publisher、rpc-dispatcher、transport-unix/ws、LAN 网关
 ├── cli/             L4-A @harbor/cli            harbor CLI 客户端（运行时经 Unix Socket 连接 server）
 ├── frontend/        L4-B @harbor/frontend       React + Vite + xterm.js 工作台前端（运行时经 WebSocket/WSS 连接 server）
-├── tests/                端到端与真实 CLI 集成测试套件
+├── tests/                单元测试、端到端与真实 CLI 集成测试套件
 └── docs/                 系统架构、协议规范、设计系统、ADR 与开发指南
 ```
 
@@ -317,6 +317,7 @@ pnpm start:backend      # 独立启动/复用后台 daemon
 pnpm start:frontend     # 启动或复用本机工作台 (默认 127.0.0.1:4310)
 pnpm check:tests        # 测试套件类型检查
 pnpm check:arch         # dependency-cruiser 单向 DAG 边界检查
+pnpm test:main          # 主流程逐文件行和分支覆盖率 100%，限时 60 秒
 pnpm test               # 运行单元测试与 E2E 测试 (Vitest)
 pnpm test:watch         # 监听模式运行 Vitest
 pnpm test:real-cli      # 运行本机已安装真实 Agent CLI 集成测试

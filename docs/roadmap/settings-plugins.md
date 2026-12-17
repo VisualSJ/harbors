@@ -15,7 +15,7 @@
 - 在插件的 `settings` 中声明 [SettingSection](../../frontend/plugin-api/internal/settings.ts)。`navigation.group.label` 使用稳定的翻译键作为分组标识，同组复用相同的键和顺序。分组和入口分别按 `order` 升序排列，同序按分组键或入口 ID 排列。省略 `navigation` 的旧入口进入「高级」。
 - `navigation.icon` 指定图标，`navigation.label` 可覆盖菜单标题，`navigation.tabs` 展开同一页面的子入口。原始标题仍参与搜索。`primary` 标记资源侧栏的完整配置入口。参见 [Bot 声明](../../frontend/feature-bot/internal/plugin.tsx)。
 - `visible` 根据宿主提供的能力控制展示，不能扩大服务端授权。使用已有对象类型时指定 `target` 即可。新增对象类型还需要在装配处提供选项、当前对象和占位文案。
-- [设置中心测试](../../frontend/feature-settings/__tests__/settings.test.tsx)覆盖导航、搜索、可见性、插件启停和目标失效。[侧栏测试](../../frontend/app-shell/__tests__/settings.test.tsx)覆盖 Bot 归属、多主机条件和子页跳转。
+- [设置中心测试](../../tests/unit/frontend/feature-settings/settings.test.tsx)覆盖导航、搜索、可见性、插件启停和目标失效。[侧栏测试](../../tests/unit/frontend/app-shell/settings.test.tsx)覆盖 Bot 归属、多主机条件和子页跳转。
 
 ## 改造前的差距
 

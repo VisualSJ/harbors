@@ -244,17 +244,18 @@
 ```text
 frontend/design-system/
 ├── index.ts                  # 唯一对外导出入口（组件 + 主题控制 API + 终端主题函数）
-├── internal/
-│   ├── tokens.css            # 双主题 CSS Variables + 基础排版 + 原语样式
-│   ├── theme.ts              # HarborTheme 状态管理、localStorage 持久化、useHarborTheme、getTerminalTheme
-│   ├── ThemeToggle.tsx       # Dark / Warm 分段切换组件
-│   ├── Button.tsx            # 5 种变体 × 2 种尺寸按钮
-│   ├── Badge.tsx             # 6 种语义状态徽章
-│   ├── StatusDot.tsx         # 6 态生命周期指示点
-│   ├── Panel.tsx             # 标准带顶栏/操作区的工作面板
-│   └── SplitPane.tsx         # 支持拖拽缩放与双击复位的双分栏容器
-└── __tests__/
-    └── theme.test.ts         # 主题切换与 16 色终端 ANSI 映射单元测试
+└── internal/
+    ├── tokens.css            # 双主题 CSS Variables + 基础排版 + 原语样式
+    ├── theme.ts              # HarborTheme 状态管理、localStorage 持久化、useHarborTheme、getTerminalTheme
+    ├── ThemeToggle.tsx       # Dark / Warm 分段切换组件
+    ├── Button.tsx            # 5 种变体 × 2 种尺寸按钮
+    ├── Badge.tsx             # 6 种语义状态徽章
+    ├── StatusDot.tsx         # 6 态生命周期指示点
+    ├── Panel.tsx             # 标准带顶栏/操作区的工作面板
+    └── SplitPane.tsx         # 支持拖拽缩放与双击复位的双分栏容器
+
+tests/unit/frontend/design-system/
+└── theme.test.ts         # 主题切换与 16 色终端 ANSI 映射单元测试
 ```
 
 - **边界约束**：`design-system/` 属于前端 Level 0 模块，严禁引用 `protocol-client/`、`state-*`、`feature-*` 或 `app-shell/`；外部模块严禁穿透 `design-system/internal/*`。

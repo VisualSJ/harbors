@@ -59,8 +59,9 @@ flowchart TD
 <module-name>/
 ├── index.ts          # 唯一合法对外导出入口 (Public API Barrel)
 ├── types.ts          # （可选）模块公有/局部类型
-├── internal/         # 私有实现文件（外部禁止深层引用）
-└── __tests__/        # 该模块的独立单元测试
+└── internal/         # 私有实现文件（外部禁止深层引用）
+
+tests/unit/<layer>/<module-name>/  # 独立单元测试
 ```
 
 ---

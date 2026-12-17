@@ -52,3 +52,6 @@ jobs:
 
       - name: Run Vitest suite
         run: pnpm test
+
+      - name: Check main flow coverage and runtime
+        run: pnpm test:main
