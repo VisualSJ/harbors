@@ -327,7 +327,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           const entry = catalog.find((item) => item.kind === kind)
           ptyCommand = entry?.resolvedBinaryPath ?? entry?.defaultCommand ?? kind
         }
-        const guarded = createdByBotId && ctx.deps.guardWorker?.(ptyCommand, argsOverride ?? [])
+        const guarded = createdByBotId && ctx.deps.guardWorker?.(ptyCommand, argsOverride ?? [], workspaceId)
         const termRes = await sessionService.createTerminalSession({
           workspaceId,
           cwd,

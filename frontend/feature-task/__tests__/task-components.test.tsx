@@ -365,13 +365,11 @@ describe('TaskReview unified TaskDelivery rendering', () => {
     expect(review(true)).not.toContain('<button')
   })
 
-  it('renders summary, reviewGuide, limitations, commit, criteria and accept/reject controls', () => {
+  it('renders summary, reviewGuide, limitations, criteria and accept/reject controls', () => {
     const delivery: TaskDelivery = {
       summary: 'Completed v2 task center redesign',
       reviewGuide: ['Switch between list and board views', 'Inspect all 4 Needs Me banners'],
       limitations: ['Mobile portrait polish deferred'],
-      commit: 'a'.repeat(40),
-      change: {base: 'b'.repeat(40), target: 'integration/0.0.2'},
       criteria: 'Zero hardcoded colors\nAll tests green'
     }
     const task = makeTask(20, {
@@ -395,15 +393,10 @@ describe('TaskReview unified TaskDelivery rendering', () => {
     expect(html).toContain('Completed v2 task center redesign')
     expect(html).toContain('Switch between list and board views')
     expect(html).toContain('Mobile portrait polish deferred')
-    expect(html).toContain('aaaaaaaaaaaa')
     expect(html).toContain('Zero hardcoded colors')
     expect(html).toMatch(/>验收通过<|>Accept</)
     expect(html).not.toMatch(/验收并合入|Accept and merge/)
-    const preview = renderToStaticMarkup(
-      <TaskReview task={task} active busy={false} approve={vi.fn()}
-        initialDelivery={{...delivery, change: {...delivery.change!, reviewOnly: true}}} />
-    )
-    expect(preview).not.toMatch(/验收并合入|Accept and merge/)
+    expect(html).not.toMatch(/合入该提交|Merge this commit|Diff/)
     expect(html).toMatch(/打回修改|Request changes/)
   })
 })

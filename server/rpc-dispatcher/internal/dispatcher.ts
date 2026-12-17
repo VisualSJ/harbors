@@ -182,7 +182,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     [RPC_METHOD.TASK_MATERIAL]: ({ id, params }) => {
       try {
         if (typeof params.id !== 'number') throw Error()
-        return rpcOk(id, deps.tasks?.material(params.id,typeof params.file === 'string' ? params.file : undefined,typeof params.version === 'number' ? params.version : undefined, typeof params.dispatch === 'string' ? params.dispatch : undefined) ?? null)
+        return rpcOk(id, deps.tasks?.material(params.id, typeof params.version === 'number' ? params.version : undefined) ?? null)
       } catch {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无法核实交付版本，请查看关联会话'))
       }
@@ -209,9 +209,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (t.phase === 'processing' && params.selected === t.id)
         t = { ...t, processingReply: deps.tasks?.processingReply(t) }
       if(workerRuns?.length)t={...t,workerRuns}
-      if (!t.delivery?.change) return t
-      const { change: _, ...delivery } = t.delivery
-      return { ...t, delivery }
+      return t
     })),
     [RPC_METHOD.TASK_CHANGE]: async (call) => {
       const { id, params, conn } = call
@@ -243,8 +241,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           if (response.error) return response
           return rpcOk(id, ctx.deps.tasks.list().find(t => t.id === input.id))
         }
-        if (input.action === 'acceptMerge' && (conn.transport !== 'ws' || input.author))
-          throw Error('请由用户在任务中心确认合入')
         if (input.session && ['track','link'].includes(input.action) && deps.interactions?.pending(input.session))
           throw Error('请先处理原会话中的请求')
         ctx.deps.tasks.validateActor(input, id => sessionService.getSession(id))

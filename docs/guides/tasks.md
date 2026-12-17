@@ -8,9 +8,9 @@
 
 简单修复可直接执行并提交验收。复杂工作由 Bot 根据目标和项目规则安排阶段。产品方案和 UI 原型可分别审核，任务详情的「进度」显示当前阶段、已确认阶段和后续计划。Bot 可调整尚未开始的阶段，必须保留已声明的审核项。
 
-在「待我关注」打开方案，点「通过并继续」后 Bot 在原会话继续。若需改动，填写意见并点「提出修改意见」，Bot 留在当前阶段修改并再次提交。阶段通过只确认这份方案。工具授权、最终交付和代码合入仍分别确认。
+在「待我关注」打开方案，点「通过并继续」后 Bot 在原会话继续。若需改动，填写意见并点「提出修改意见」，Bot 留在当前阶段修改并再次提交。阶段通过只确认这份方案。工具授权和最终验收仍需分别确认。
 
-以下命令由负责人在执行会话中使用。先记录计划并提交产品方案。
+例如，用户要求分阶段审核时，负责人可在执行会话中记录计划并提交产品方案。
 
 ```sh
 harbor task update 12 --event stage --note 产品方案 --steps '[{"title":"产品方案","review":true},{"title":"UI 原型","review":true},{"title":"实施"},{"title":"验证"}]'
@@ -27,17 +27,17 @@ harbor task update 12 --event checkpoint --note '建议保留五个任务视图�
 
 ## 如何验收
 
-询问进度、Bot 自检和会话结束均不授予合入权限。打开处于 `needs_me(review)` 状态的任务详情，在顶部「交付已提交 · 待你验收」卡片内核对交付摘要（`summary`）、验收步骤（`reviewGuide`）、已知限制（`limitations`）、附件预览和每条验收标准。Git 交付另有本地提交的 Diff 和首份 Markdown 或文本文件预览。若需修改，可直接点「打回修改」填写原因。合入时逐项确认项目、目标分支与提交号，只快进本地分支，不推送、不清理分支。验收通过只完成任务。历史报告只有一个完整提交号且能从 main 核实时可回看，需自行核对它是否对应本次交付。
+在「待你验收」卡片核对交付摘要、验收步骤、已知限制、附件和验收标准。需要返工时点「打回修改」并填写原因。验收通过只完成任务。
 
 ### 由负责人选择验收材料
 
-Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入 `needs_me(review)` 待验收。普通回复即使包含完整报告也只会回到 `in_progress(tracking)` 跟进中。执行异常进入 `needs_me(failed)`。交付结构统一为 `TaskDelivery`：简单工作填写 `summary` 即可（手动纯文本提交直接映射为 `{ summary }`），复杂工作可附 `reviewGuide`、`limitations`、`artifacts` 与 `changes`。以下示例中的附件路径相对于 CLI 当前目录。
+Worker 向负责人返回成果。负责人明确调用 `harbor task submit` 后，任务才会进入 `needs_me(review)` 待验收。普通回复即使包含完整报告也只会回到 `in_progress(tracking)` 跟进中。执行异常进入 `needs_me(failed)`。交付结构统一为 `TaskDelivery`：简单工作填写 `summary` 即可（手动纯文本提交直接映射为 `{ summary }`），复杂工作可附 `reviewGuide`、`limitations` 与 `artifacts`。以下示例中的附件路径相对于 CLI 当前目录。
 
 ```sh
 harbor task submit 12 --delivery '{"summary":"完成任务中心改版","reviewGuide":["打开预览并切换看板"],"limitations":["仅验证桌面布局"],"artifacts":[{"type":"browser","title":"体验新版","url":"http://localhost:5174"},{"type":"comparison","title":"前后对比","before":"before.png","after":"after.png"},{"type":"markdown","title":"设计说明","ref":"design.md"}]}'
 ```
 
-browser 允许点选后嵌入，link 仅提供外链，二者仅接受 HTTP(S)。不允许嵌入时可直接打开链接。localhost 指浏览器所在设备。请让负责人保持预览进程运行，避免验收前删除工作区。报告、截图与下载附件分别使用 markdown、image、file 和本机路径 ref。单件最多 4 MiB，每次提交合计最多 8 MiB，支持 PNG、JPEG、WebP、GIF。交付版本独立保存，打回后仍可查看上版。代码交付使用 changes 数组，每项包含已完成的派发编号 dispatchId 和完整 40 位 commit。每次派发提交最终 SHA。可按项目切换 Diff 并分别确认快进合入。验收只结束任务，不执行 Git 操作。
+browser 允许点选后嵌入，link 仅提供外链，二者仅接受 HTTP(S)。不允许嵌入时可直接打开链接。localhost 指浏览器所在设备。请让负责人保持预览进程运行，避免验收前删除工作区。报告、截图与下载附件分别使用 markdown、image、file 和本机路径 ref。单件最多 4 MiB，每次提交合计最多 8 MiB，支持 PNG、JPEG、WebP、GIF。交付版本独立保存，打回后仍可查看上版。研发成果可以在摘要里说明提交号，也可附上评审链接。具体流程由用户授权和项目规则决定。
 
 
 ## 已关联会话与命令行

@@ -19,7 +19,6 @@ type Sources = {
   dir: string
   brain?: string
   roots: () => string[]
-  project?: (id: string) => string | undefined
   session: (id: string) => SessionRecord | undefined | null
   history: (id: string) => readonly AgentEventEnvelope[]
   task: (id: number) => TaskRecord | undefined
@@ -154,7 +153,7 @@ export function createResources(src: Sources) {
     if (!t) return denied()
     const d = version ? src.delivery(id, version) : t.delivery
     const cwd = t.runs.at(-1)?.session
-    const base = (d?.projectId ? src.project?.(d.projectId) : undefined) ?? (cwd ? src.session(cwd)?.cwd : undefined) ?? ''
+    const base = (cwd ? src.session(cwd)?.cwd : undefined) ?? ''
     const refs = new Set<string>()
     if (parent?.startsWith('artifact://')) {
       const doc = d?.artifacts?.find((a) => a.type === 'markdown' && a.ref === parent)

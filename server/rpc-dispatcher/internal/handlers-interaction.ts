@@ -23,9 +23,9 @@ export function workCard(work: TaskRecord | undefined, session: string): Session
        (work.linked.length === 1 ? work.linked[0] : undefined)) === session) {
     const id = prefix + 'v' + work.deliveryVersion
     if (!delivery) return { id, kind: 'review', missingDelivery: true, text: '缺少交付材料，请打回补充。' }
-    return { id, kind: 'review', version: work.deliveryVersion, commit: delivery.commit,
+    return { id, kind: 'review', version: work.deliveryVersion,
       text: [delivery.summary, delivery.criteria,
-        ...delivery.changes?.map(c => c.projectName + ' · ' + c.commit) ?? [], ...delivery.reviewGuide ?? [],
+        ...delivery.reviewGuide ?? [],
         ...delivery.artifacts?.map(a => a.title + ('url' in a ? ' · ' + a.url : '')) ?? [],
         ...delivery.limitations ?? []].filter(Boolean).join('\n') }
   }
@@ -99,8 +99,7 @@ export function createInteractionHandlers(ctx: DispatcherContext, agents: RpcMet
             tasks.discussionSession({...target, action:'ask', note})
             await send(note!, true)
           } else if (card.kind === 'review') {
-            tasks.command({...target, action:action === 'accept' ? 'accept' : 'reject', note,
-              commit:action === 'accept' ? card.commit : undefined})
+            tasks.command({...target, action:action === 'accept' ? 'accept' : 'reject', note})
           } else {
             tasks.command({...target, action:'answer', note, selections,
               verdict:card.checkpoint ? (action === 'confirm' ? 'approve' : 'revise') : undefined})

@@ -77,7 +77,6 @@ export const TaskCommandSchema = z
       'plan',
       'workflow',
       'accept',
-      'acceptMerge',
       'reject',
       'comment',
       'schedule',
@@ -112,10 +111,6 @@ export const TaskCommandSchema = z
       z.string().trim().min(1).max(4000)
     ])).max(6).optional(),
     version: ref.optional(),
-    commit: z
-      .string()
-      .regex(/^[a-f0-9]{40}$/)
-      .optional(),
     fields: TaskFieldsSchema.partial().optional(),
     note: body.optional(),
     uploads: z.record(z.string().regex(/^[a-f0-9]{64}$/), z.string().max(5600000)).optional(),
@@ -189,11 +184,7 @@ export const TaskPackageSchema = z
     summary: requiredText,
     artifacts: z.array(TaskArtifactSchema).max(20).optional(),
     reviewGuide: z.array(requiredText).max(50).optional(),
-    limitations: z.array(requiredText).max(50).optional(),
-    changes: z.array(z.object({
-      dispatchId: sessionRef,
-      commit: z.string().regex(/^[a-f0-9]{40}$/)
-    }).strict()).min(1).max(20).optional()
+    limitations: z.array(requiredText).max(50).optional()
   })
   .strict()
 export interface TaskDelivery {
@@ -201,19 +192,7 @@ export interface TaskDelivery {
   artifacts?: TaskArtifact[]
   reviewGuide?: string[]
   limitations?: string[]
-  changes?: {
-    dispatchId: string
-    commit: string
-    projectId: string
-    projectName: string
-    worker: string
-    change: NonNullable<TaskDelivery['change']>
-  }[]
-  commit?: string
   criteria?: string
-  projectId?: string
-  historical?: boolean
-  change?: { base: string; target?: string; reviewOnly?: boolean; files?: string[]; diff?: string; preview?: string; file?: string }
 }
 export interface TaskRun {
   kind: 'plan' | 'work'

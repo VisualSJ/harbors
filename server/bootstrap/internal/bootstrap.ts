@@ -4,7 +4,6 @@ import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
-import { material, historicalDelivery, mergeChange, reviewChange, reportPreview } from './task-git.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createBusinessControl, validateBusinessSelection } from './business-control.js'
 import { createBusinessPlugins } from './business-plugins.js'
@@ -332,9 +331,12 @@ export async function startHarborDaemon(
     processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
-    protectedRoots: (): string[] => workspaceService.list().map(w => w.path),
+    protectedRoots,
     beforeSessionSpawn: botSync.beforeSessionSpawn
   })
+  function protectedRoots(workspace?: string): string[] {
+    return workspaceService.list().filter(w => w.workspaceId !== workspace).map(w => w.path)
+  }
   let previewActive = (_id:string) => false
   sessionService.registerRuntime({
     kind: 'structured',
@@ -460,9 +462,6 @@ export async function startHarborDaemon(
     if (!workspace) throw Error('项目已移除')
     return workspace.path
   }
-  function targetBranch(id: string) {
-    return storage.defaults.list().find(row => row.scope === 'workspace' && row.id === id)?.values.targetBranch
-  }
   const executor: TaskExecutor = {
     interactionChanged(id) {
       const session = sessionService.getSession(id)
@@ -509,33 +508,6 @@ export async function startHarborDaemon(
     interrupted(id, after) {
       const end = storage.latestAgentEvent(id, 'turn.finished')
       return !!end && end.seq > after && end.event.type === 'turn.finished' && end.event.outcome === 'interrupted'
-    },
-    historical(id, session) {
-      const summary = agentSupervisor.readLatestSummary(session)
-      if (!summary.ok || summary.value.errorMessage || summary.value.historyIncomplete) return
-      return historicalDelivery(projectRoot(id), summary.value.assistantReply)
-    },
-    inspectChange: (id,base,commit,file) => material(projectRoot(id),base,commit,file),
-    preview(id, delivery, file) {
-      const root = workspaceService.get(id)?.path
-      return root ? reportPreview(root, delivery, targetBranch(id), file) : undefined
-    },
-    review: (id, commit) => reviewChange(projectRoot(id), commit, targetBranch(id)),
-    merge(id, commit, base, target = 'main') {
-      const branch = targetBranch(id)
-      if (branch && branch !== target) throw Error('交付目标已变更，请重新核对')
-      mergeChange(projectRoot(id), commit, base, target)
-    },
-    deliverySource(task, dispatch) {
-      const d = workers.get(dispatch)
-      if (!d || d.status !== 'completed' || d.taskId !== task.id || d.botId !== task.bot ||
-          !task.linked?.includes(d.parentSessionId) ||
-          d.taskBinding !== tasks.notificationState(d.parentSessionId).binding) return
-      const worker = sessionService.getSession(d.workerSessionId)
-      if (!worker || worker.createdByBotId !== task.bot || worker.createdBySessionId !== d.parentSessionId ||
-          worker.workspaceId === '__harbor_bots__') return
-      const project = workspaceService.get(worker.workspaceId)
-      if (project) return { projectId: worker.workspaceId, projectName: project.name, worker: d.workerSessionId }
     }
   }
   const slots = createPluginSlots(paths.configDir, paths.dbPath, executor, {
@@ -584,7 +556,6 @@ export async function startHarborDaemon(
     roots: () => workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
     session: id => sessionService.getSession(id),
     history: id => storage.listAgentEvents(id),
-    project: id => workspaceService.get(id)?.path,
     task: id => available('task') ? tasks.list().find(t=>t.id === id) : undefined,
     delivery: tasks.saved,
     document: (id,ref,version) => Buffer.from(tasks.asset(id,ref,version).data,'base64').toString('utf8')
@@ -670,8 +641,8 @@ export async function startHarborDaemon(
     modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,
     workers, notifications,
-    guardWorker: (command, args) => guardedCommand(command, args, {
-      HARBOR_REVIEW_ROOTS: JSON.stringify(workspaceService.list().map(w => w.path))
+    guardWorker: (command, args, workspace) => guardedCommand(command, args, {
+      HARBOR_REVIEW_ROOTS: JSON.stringify(protectedRoots(workspace))
     }),
     diagnostics,
     onNodeRequest: nodes.request,

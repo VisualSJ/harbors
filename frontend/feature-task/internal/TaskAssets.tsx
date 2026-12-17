@@ -1,11 +1,11 @@
 import { useContext, useEffect, useState } from 'react'
-import { type TaskArtifact, type TaskDelivery } from '@harbor/contracts'
-import { Button, Select, useI18n } from '../../design-system/index.js'
+import { type TaskArtifact } from '@harbor/contracts'
+import { Button, useI18n } from '../../design-system/index.js'
 import { tasks as taskApi } from '../../state-tasks/index.js'
 import { MarkdownContent, ResourceLink, ResourceContext, isLoopback } from '../../markdown-renderer/index.js'
 import { taskMarkdown } from './task-view.js'
 
-type Source = { id: number; version?: number; host?:string; dispatch?:string }
+type Source = { id: number; version?: number; host?:string }
 function useLabel() {
   const { locale } = useI18n()
   return (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -137,67 +137,5 @@ export function TaskAssets({ items, source }: { items: TaskArtifact[]; source: S
       </div>
       <Item item={current} source={source} key={index} />
     </section>
-  )
-}
-
-export function TaskPatch({
-  change,
-  source
-}: {
-  change: NonNullable<TaskDelivery['change']>
-  source: Source
-}) {
-  const l = useLabel()
-  const [file, select] = useState(change.file ?? '')
-  const [diff, setDiff] = useState<string | null | undefined>(change.diff)
-  useEffect(() => {
-    if (!file || (file === change.file && change.diff)) {
-      setDiff(change.diff ?? null)
-      return
-    }
-    let live = true
-    setDiff(undefined)
-    void taskApi.material({ ...source, file }).then((reply) => {
-      if (live) setDiff(reply.ok ? (reply.value?.change?.diff ?? null) : null)
-    })
-    return () => {
-      live = false
-    }
-  }, [file, source.id, source.version, change.file, change.diff])
-  return (
-    <>
-      {!!change.files?.length && change.files.length > 1 && (
-        <>
-          <small>
-            {change.files.length} {l('个变更文件', 'changed files')}
-          </small>
-          <Select
-            value={file}
-            ariaLabel={l('变更文件', 'Changed file')}
-            options={change.files.map((path) => ({ value: path, label: path }))}
-            onValueChange={select}
-          />
-        </>
-      )}
-      {diff === undefined ? (
-        <small>{l('读取差异…', 'Loading…')}</small>
-      ) : !diff ? (
-        <p>
-          {l(
-            '单文件差异过大或不可用，请在本地核对提交。',
-            'Diff too large or unavailable. Review locally.'
-          )}
-        </p>
-      ) : (
-        <pre className="task-patch">
-          {diff.split('\n').map((line, i) => (
-            <span key={i} data-op={line[0]}>
-              {line}
-              {'\n'}
-            </span>
-          ))}
-        </pre>
-      )}
-    </>
   )
 }

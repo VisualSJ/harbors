@@ -204,9 +204,9 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 - `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
 - `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
 - 任务状态统一收敛为 5 个主状态（`todo | in_progress | needs_me | done | cancelled`）与显式子状态：`in_progress` 必带 `phase`（`queued | running | tracking | processing | discussing`）且无 `attention`；`needs_me` 必带 `attention`（`approval | decision | review | failed`）且无 `phase`；`todo / done / cancelled` 同时清空 `phase` 与 `attention`。
-- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文。工作会话空闲且未交付时，面板优先显示「待推进」，Task 不再自动发送跟进消息。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。非 Git 成果通过 accept 转 `done`，reject 记录反馈，有明确提交会话或唯一手动关联时进入 queued 并请求修改，已人工领取的任务返回 tracking，无法确定负责人时保留 tracking 或 todo。RPC 的 accept、reject 必填 version，CLI 使用 --task-version。
-- task.material 按 id、可选交付 version、派发编号 dispatch 和变更 file 获取交付详情。task.list 按 Worker 归属返回只读 workerProjects，省略顶层 change，compact 为 true 时仅 selected 任务返回正文、执行与历史。其余待验收或失败任务按需返回 attentionSummary（交付摘要或最近执行错误，最多 320 个 UTF-16 码元），无摘要则省略。交付结构统一为单一 `TaskDelivery`：task.change 的 submit 通过 note 接收 `TaskPackageSchema` JSON（`summary` 必填，`artifacts`、`reviewGuide`、`limitations`、`changes` 可选，每项包含 dispatchId 和完整 commit，由服务端核实已完成派发与项目，记录项目、Worker、目标分支与基线），用户手动纯文本提交直接映射为 `{ summary }`；读取 SQLite 旧版 `TaskReport` 交付时将说明、成果、验证和 evidence 证据文本去重合入 summary，风险映射至 limitations，不再写入旧字段。上传的本地文件由 CLI 编为 uploads（SHA-256 到 Base64），清单中替换为 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。历史会话中唯一且可核实已在 main 历史里的完整 SHA 仅用于回看。客户端应提示用户核对关联性。
-- acceptMerge 仅供 WebSocket 任务中心显式提交 id、version、commit。多项目交付还需 dispatch，单项成功后保持待验收。校验无阻塞、未归档、处于 `needs_me(review)`、提交与基线匹配、工作区干净且能快进。失败保留 `needs_me(review)`。已合入的历史材料由用户用 accept 确认版本，不再合入。Git 与 SQLite 不共享事务，响应丢失时先检查目标分支和任务状态。
+- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文。工作会话空闲且未交付时，面板优先显示「待推进」，Task 不再自动发送跟进消息。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。成果通过 accept 转 `done`，reject 记录反馈，有明确提交会话或唯一手动关联时进入 queued 并请求修改，已人工领取的任务返回 tracking，无法确定负责人时保留 tracking 或 todo。RPC 的 accept、reject 必填 version，CLI 使用 --task-version。
+- `task.material` 按 id 和可选交付 version 获取交付详情。task.list 按 Worker 归属返回只读 workerProjects。compact 为 true 时仅 selected 任务返回正文、执行与历史，其余待验收或失败任务按需返回 attentionSummary。
+- submit 的 note 接收 TaskPackageSchema JSON，必填 summary，可附 artifacts、reviewGuide 和 limitations。手动纯文本提交映射为 summary。旧报告中的说明、证据和提交引用以摘要文本显示，风险映射到 limitations。上传文件由 CLI 编为 uploads（SHA-256 到 Base64），清单使用 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。
 - 无定时、无关联会话且前置条件满足的待处理任务可通过 take 清除预设 Bot 并进入人工跟进。个人任务可通过 complete 从待处理或跟进中直接完成。两项操作都不创建执行会话。
 - `task.change` 的 delegate 要求 id、当前 version 和 fields.bot，可附补充要求 note。只允许未关联会话、无定时且满足依赖的待处理或跟进中任务。服务端校验本机 Bot，一次写入执行人和排队状态。执行需要编排权限。reopen 将已取消且执行结果明确的任务恢复为待处理，不启动执行。
 - 已取消子任务不参与父任务进度和隐式依赖。显式前置依赖仍须完成或手动解除。归档前须处理待决事项、验收、关联会话待办和未核对的执行结果。
@@ -219,7 +219,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字�
 
 - `task.list` 在完整和精简行中投影可选 `signal`。原会话或 Worker 的 `approval`、`input` 优先，`actionSession` 指向需要操作的会话。其次区分 `decision`、`working`、`worker`、`blocked` 和 `checkWorker`。这些展示字段不写入历史，也不触发重试。仅跟踪会话和正常结束的例行检查不因空闲被标为受阻。
 - 仅在普通讨论的原会话中，已授权的前端可逐项处理真实的工具请求。处理请求保留待决事项。Worker 的 `failureInfo` 标注派发编号、启动情况和失败原因。核实后用 `update/execution` 提交当前版本、关联会话、Worker、派发编号和结论。结果不明时另用 `worker.resolve` 确认闲置派发已中断。
-- 项目设置可指定 `targetBranch`。交付时固定 `change.target` 和基线，默认使用该项目当前检出的本地分支。旧交付缺少目标时沿用 main。`accept` 确认当前版本和结构化提交，不执行 Git 操作。只有 `acceptMerge` 可快进合入，要求目标仍匹配且已检出。非快进或报告中唯一可核实的完整 SHA 只提供 `reviewOnly` 预览，文本预览不写提交引用、不改变原交付。
+- 验收只更新任务状态。旧版合入动作与 Git 专属交付字段不再接受。
 - `answer` 可显式携带 `replaceChoices=true` 和非空 `note` 一次替换所有剩余选项，不能同时选择旧答案或替代阶段审核。仍须用户确认当前版本。
 
 ### 任务决策续跑

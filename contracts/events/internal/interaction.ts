@@ -6,7 +6,6 @@ export interface SessionInteraction {
   readonly choices?: readonly { question: string; options: readonly string[]; reason?: string }[]
   readonly checkpoint?: boolean
   readonly missingDelivery?: boolean
-  readonly commit?: string
   readonly version?: number
   readonly busy?: boolean
 }

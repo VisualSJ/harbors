@@ -25,7 +25,7 @@ it('manual workflow through the task center', async () => {
   vi.spyOn(client,'callHost').mockImplementation(async (host, method, p:any) => {
     expect(host).toBe('')
     if (method === 'task.list') return {ok:true,value:structuredClone(db.list())}
-    if (method === 'task.material') return {ok:true,value:db.material(p.id,p.file,p.version)}
+    if (method === 'task.material') return {ok:true,value:db.material(p.id,p.version)}
     expect(method).toBe('task.change')
     actions.push(p.action)
     return {ok:true,value:structuredClone(db.command(p))}

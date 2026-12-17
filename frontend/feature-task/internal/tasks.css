@@ -1146,8 +1146,7 @@
   max-width: 100%;
   overflow: hidden;
 }
-.task-document,
-.task-patch {
+.task-document {
   margin: 0;
   max-height: 44vh;
   overflow: auto;
@@ -1155,24 +1154,7 @@
   background: var(--bg-subtle);
   border-radius: var(--radius-md);
   font-size: var(--font-size-body);
-}
-.task-document {
   --markdown-font-size: var(--font-size-body);
-}
-.task-patch {
-  font-size: var(--font-size-control);
-}
-.task-patch [data-op='+'] {
-  color: var(--material-green);
-}
-.task-patch [data-op='-'] {
-  color: var(--material-red);
-}
-.task-proof {
-  margin-top: 8px;
-}
-.task-proof p {
-  color: var(--text-secondary);
 }
 .task-writing .hb-disclosure__trigger {
   cursor: pointer;

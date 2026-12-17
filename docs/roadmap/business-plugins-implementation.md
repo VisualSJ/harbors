@@ -71,7 +71,7 @@ interface ExecutionProvider {
 - 委托携带目标、必要上下文、授权范围和幂等请求标识。编排插件返回执行 ID，任务插件保存关联。编排侧无需解析任务编号、历史或验收状态。
 - 编排插件发布启动、等待输入、完成、失败和取消等事实。任务插件按执行 ID 去重，重启或漏收通知时通过 `inspect` 核对。结果不确定时先核对，避免重复执行。
 - 任务暂停、只读讨论等限制必须在迁移中保留。任务插件决定授权范围，编排插件按通用执行授权限制后续派发。停用或断连不得扩大既有授权。
-- Git 交付预览、合并和项目访问从执行契约中分离，沿用各自的受控服务。人工任务应能在没有 Bot 和来源会话时创建、推进、提交和验收。
+- Task 不提供 Git 预览与合并，项目操作交给 Worker。人工任务应能在没有 Bot 和来源会话时创建、推进、提交和验收。
 
 ## 4. 插件平台最小能力
 
@@ -134,7 +134,7 @@ interface ExecutionProvider {
 | 暂停和只读 | [RPC 用例](../../server/rpc-dispatcher/__tests__/dispatcher.test.ts) 扩展讨论中审批。子会话不能发送或放行，可以拒绝。原讨论的待批请求仍能由前端放行 |
 | 回报交接 | [新增集成测试](../../server/bootstrap/__tests__/task-worker-boundary.test.ts) 使用临时 SQLite、真实任务与 Worker 服务和通知队列，替代会话查询和发送。等待用户决定时完成，重开后仍有一条待回报。答复后仍只读，回报仅送原父会话一次，再次重开无重复。只驱动通知时钟 |
 | 调度与派发 | [Task](../../core/task/__tests__/service.test.ts) 覆盖繁忙时保存决定、等齐回报、确认中断只续一次、证据不足不重放和热交接。[派发](../../core/worker/__tests__/dispatch.test.ts) 与[恢复](../../core/worker/__tests__/recovery.test.ts) 覆盖请求去重及未确认发送的核对 |
-| 审核与交付 | 同一 Task 套件覆盖产品和 UI 分审、返工、按版本验收、父会话收齐结果才允许交付。[Git 集成](../../tests/e2e/task-git.test.ts) 验证提交后未授权不合并 |
+| 审核与交付 | 同一 Task 套件覆盖自定义阶段审核、返工、按版本验收、父会话收齐结果才允许交付。[工作区保护](../../tests/e2e/task-git.test.ts) 验证 Bot 只读和 Worker 写入范围 |
 | 兼容 | [CLI](../../cli/entry/__tests__/task-cli.test.ts) 和 [RPC](../../server/rpc-dispatcher/__tests__/dispatcher.test.ts) 沿用旧入口。[签名包](../../server/plugin-runtime/__tests__/releases.test.ts) 保持签名验证、回滚及既有拒绝策略，包括不兼容的 v1 Task |
 | 静态隔离 | [依赖配置](../../.dependency-cruiser.cjs) 和[隔离样例](../../tests/e2e/business-boundaries.test.ts) 检查类型引用、动态导入、聚合入口和前后端反向边，同时保留模块内正常导入 |
 
@@ -219,7 +219,7 @@ interface ExecutionProvider {
 
 | 规格或阶段 | 已验证 | 证据及未过项 |
 | --- | --- | --- |
-| P0 边界、基线和门禁 | 通过跨模块私有引用、聚合绕行和反向依赖检查。暂停、只读、审批、按版本交付、未经授权不合并继续有用例 | business-boundaries、service、dispatcher、task-git。全量门禁待可用环境 |
+| P0 边界、基线和门禁 | 通过跨模块私有引用、聚合绕行和反向依赖检查。暂停、只读、审批、按版本交付、工作区保护继续有用例 | business-boundaries、service、dispatcher、task-git。全量门禁待可用环境 |
 | P1 身份、版本、能力、作业、释放 | 重复启停不重复注册，版本冲突拒绝，激活失败释放，停用拒绝保留所有者，禁用卸载不启动作业 | business-runtime、business-plugins。四种组合为真实服务组件和重建运行时，完整 daemon 冷热待验 |
 | P1 权限及管理面 | 旧 status 形状、本机 v1 协商、原始 WebSocket 认证后拒写、HTTP 代理只读、网页离线与旧宿主状态通过 | business-status、plugin-assets、business-selection。HTTP 用替代 CLI，真实内置 CLI 用例首启受阻 |
 | P2 执行与独立协作 | 仅编排时独立派发、失败核对、重启后一次回报。请求键跨重启保留，E1 的迟到结果、审批和中断不变更 E2 | standalone-worker、dispatch、execution-port、recovery。已完成的执行不自动验收。草案的通用外部执行 API 未发布 |

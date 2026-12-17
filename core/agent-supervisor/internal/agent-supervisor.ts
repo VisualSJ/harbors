@@ -267,7 +267,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           model: input.model ?? (input.argsOverride || input.commandOverride ? undefined : defaults.model),
           effort: !input.model && !input.commandOverride && !input.argsOverride ? defaults.effort : undefined,
           isBotHome: Boolean(input.botId),
-          env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir, input.createdByBotId, options.protectedRoots),
+          env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir, input.createdByBotId, options.protectedRoots, input.workspaceId),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride,
           processHost

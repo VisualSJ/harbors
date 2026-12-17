@@ -61,7 +61,6 @@ const schemas = {
     scope: z.enum(['global', 'workspace', 'bot', 'worker']), id: z.string().max(256),
     version: z.number().int().nonnegative().safe(),
     values: z.object({
-      targetBranch: z.string().trim().min(1).max(240).regex(/^(?![-/])[^\s~^:?*\[\\]+$/).optional(),
       agent: token.optional(), modelAgent: token.optional(), model: token.optional(),
       effort: z.string().regex(/^[a-z_]{1,32}$/).optional()
     }).strict()

@@ -56,7 +56,6 @@ export function InteractionCard({ card, sessionId, disabled }: {
       {!collapsed && <>
         <div className="hb-interaction__body">
           <div>{card.text}</div>
-          {card.commit && <code>{card.commit}</code>}
           {choices.map((item, i) => (
             <fieldset key={i} disabled={busy}>
               <legend>{item.question}</legend>

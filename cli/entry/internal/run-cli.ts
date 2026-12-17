@@ -53,7 +53,7 @@ const HELP_TEXT = [
   '  task update <id> --event stage|checkpoint|progress|decision|execution|question|deliverable --note ... [--worker ID] [--choices JSON] [--steps JSON]',
   '  task list [--all] [--status todo|in_progress|needs_me|done|cancelled] [--attention approval|decision|review|failed] | get <id> | import <GitHub Issue URL>',
   '  task create | edit <id> --title ... [--bot ID --priority 0..3 --parent ID --depends 1,2]',
-  '  task submit <id> --delivery JSON  (summary, artifacts, reviewGuide, limitations, changes[{dispatchId,commit}])',
+  '  task submit <id> --delivery JSON  (summary, artifacts, reviewGuide, limitations)',
   '  task accept | reject <id> --task-version N [--note ...] (use version from task get)',
   '  task start <id> [--checked --task-version N] [--fresh] | task reconcile <id> --checked --task-version N | task update <id> --event execution --worker ID --dispatch ID --note ...',
   '  task take | complete | plan | workflow | start | submit | comment | cancel | archive | restore | delete <id> [--note ...]',

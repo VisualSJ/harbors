@@ -52,7 +52,7 @@ export interface RpcDispatcherDeps {
     watch(worker: string, parent: string, after: number): void
     acknowledge(worker: string, parent: string, seq: number): void
   }
-  readonly guardWorker?: (command: string, args: readonly string[]) => [string, readonly string[]]
+  readonly guardWorker?: (command: string, args: readonly string[], workspace: string) => [string, readonly string[]]
   readonly tasks?: ReturnType<typeof import('@harbor/core').createTaskService>
   readonly botService?: IBotService
   readonly eventBus: IEventBus

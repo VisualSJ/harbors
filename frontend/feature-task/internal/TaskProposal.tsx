@@ -89,8 +89,7 @@ function ConversationReview({ task, session, record, disabled, onDone, show }: {
     // Older peers expose only the versioned task. Never retry a failed session response as a task command.
     const result = card
       ? await respondToInteraction({sessionId:session, requestId:card.id, action, note})
-      : await tasks.change({id:task.id, version:task.version, action, note,
-          commit:action === 'accept' ? task.delivery?.commit : undefined}, task.host)
+      : await tasks.change({id:task.id, version:task.version, action, note}, task.host)
     if (result.ok) onDone()
     else {
       setError(result.error.message)

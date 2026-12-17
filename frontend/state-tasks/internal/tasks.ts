@@ -86,7 +86,7 @@ export const tasks = {
       if (data.length === part.size) return {ok:true,value:{data,mime:part.mime}}
     }
   },
-  material: ({ host = '', ...source }: Source & { file?: string; dispatch?: string }) =>
+  material: ({ host = '', ...source }: Source) =>
     client.callHost<TaskDelivery | null>(host, RPC_METHOD.TASK_MATERIAL, source),
   summary: (sessionId: string) =>
     client.call<{ assistantReply: string }>(RPC_METHOD.AGENT_READ_SUMMARY, { sessionId })

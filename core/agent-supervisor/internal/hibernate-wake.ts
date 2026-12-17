@@ -24,7 +24,7 @@ export interface HibernateWakeDeps {
   readonly getSavedConfig: (sessionId: SessionId) => readonly AgentConfigOption[]
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
-  readonly protectedRoots?: () => string[]
+  readonly protectedRoots?: (workspace?: string) => string[]
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
   readonly isDisposed: () => boolean
 }
@@ -146,7 +146,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         ...(fresh && session.launch),
         isBotHome: Boolean(session.botId),
         processHost,
-        env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir, session.createdByBotId, deps.protectedRoots)
+        env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir, session.createdByBotId, deps.protectedRoots, session.workspaceId)
       })
 
       if (!spawned.ok) {

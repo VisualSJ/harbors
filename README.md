@@ -77,7 +77,7 @@ stateDiagram-v2
     needs_me --> in_progress: 审批通过 / answer / discuss / 重试 / reject(已关联)
     in_progress --> todo: plan 拆分完成生成子任务
     todo --> needs_me: 手动任务 submit 提交验收 (review)
-    needs_me --> done: 用户 accept / acceptMerge 验收通过（禁止 Bot 自验收）
+    needs_me --> done: 用户 accept 验收通过（禁止 Bot 自验收）
     needs_me --> todo: 用户 reject 打回（未关联会话）
     todo --> cancelled: cancel
     in_progress --> cancelled: cancel（非活跃运行）

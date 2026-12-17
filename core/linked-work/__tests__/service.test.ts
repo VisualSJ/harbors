@@ -3,19 +3,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, it, expect, afterEach } from 'vitest'
-import type { TaskRecord } from '@harbor/contracts'
+import { TaskCommandSchema, TaskPackageSchema, type TaskRecord } from '@harbor/contracts'
 import { createTaskService, type TaskExecutor } from '../index.js'
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!()
 })
-function report(summary: string, commit?: string) {
+function report(summary: string) {
   return JSON.stringify({
     summary,
     reviewGuide: ['checked'],
     limitations: ['none'],
-    ...(commit ? { changes: [{dispatchId:'dispatch', commit}] } : {})
   })
 }
 function assertInvariants(t: TaskRecord) {
@@ -44,7 +43,6 @@ function setup(extra: Partial<TaskExecutor> = {}) {
     async send(_, text) {
       messages.push(text)
     },
-    deliverySource: () => ({projectId:'repo',projectName:'repo',worker:'worker'}),
     inspect: (id) => outcomes.get(id) ?? { status: 'running' },
     async release() {},
     ...extra
@@ -147,46 +145,6 @@ describe('Task ownership and workflows', () => {
       expect(f.messages).toHaveLength(1)
     }
   })
-  it('binds human approval to the reviewed revision and never merges on inquiry or failure', async () => {
-    const commit = '1'.repeat(40)
-    let merges = 0
-    let dirty = true
-    const f = setup({
-      review: () => ({ base: '2'.repeat(40), diff: '+ delivered' }),
-      merge: () => {
-        if (dirty) throw Error('dirty')
-        merges++
-      }
-    })
-    const id = f.make('review')
-
-    f.db.command({ action: 'start', id })
-    await f.tick()
-    f.db.command({
-      action: 'submit',
-      id: 1,
-      author: 'a',
-      session: 'a1',
-      note: report('ready', commit)
-    })
-    await f.tick()
-    const version = f.db.list()[0]!.version
-    const request = { action: 'acceptMerge', id, commit, version, dispatch: 'dispatch' } as const
-    f.db.command({ action: 'comment', id, note: '现在什么情况？' })
-    expect(() => f.db.command(request)).toThrow()
-    const current = { ...request, version: version + 1 }
-    expect(() => f.db.command({ ...current, author: 'a', session: 'a1' })).toThrow()
-    expect(() => f.db.command({ ...current, commit: '3'.repeat(40) })).toThrow()
-    expect(() => f.db.command({ action: 'accept', id })).toThrow()
-    expect(() => f.db.command(current)).toThrow('dirty')
-    expect(f.db.list()[0]).toMatchObject({ status: 'needs_me', attention: 'review' })
-    expect(merges).toBe(0)
-    dirty = false
-    expect(f.db.command(current).status).toBe('needs_me')
-    expect(() => f.db.command(current)).toThrow()
-    expect(merges).toBe(1)
-  })
-
   it('requires a linked Bot to submit actual evidence after an incomplete turn', async () => {
     const f = setup()
     const id = f.make('proof')
@@ -882,6 +840,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
       2,
       JSON.stringify({
         summary: 'Legacy summary',
+        changes: [{ projectName: 'api', commit: '1'.repeat(40) }, { projectName: 'web', commit: '2'.repeat(40) }],
         artifact: 'Legacy artifact report',
         evidence: ['check 1'],
         verification: 'pnpm test passed',
@@ -899,6 +858,7 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
         delivery: {
           summary: '手动提交',
           artifact: 'Manual body',
+          commit: '3'.repeat(40),
           evidence: [],
           verification: '请人工核实',
           risks: '未提供'
@@ -912,7 +872,6 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
         return 's1'
       },
       async send() {},
-      deliverySource: () => ({projectId:'repo',projectName:'repo',worker:'worker'}),
       inspect: () => ({ status: 'running' }),
       async release() {}
     }
@@ -951,6 +910,9 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
 
     const migratedDelivery = current.material(8) as unknown as Record<string, unknown>
     expect(migratedDelivery.summary).toContain('Legacy summary')
+    expect(migratedDelivery.summary).toContain('api · ' + '1'.repeat(40))
+    expect(migratedDelivery.summary).toContain('web · ' + '2'.repeat(40))
+    expect(migratedDelivery.changes).toBeUndefined()
     expect(migratedDelivery.summary).toContain('Legacy artifact report')
     expect(migratedDelivery.summary).toContain('check 1')
     expect(migratedDelivery.summary).toContain('pnpm test passed')
@@ -961,7 +923,8 @@ describe('v2 5-status state machine invariants and SQLite migration', () => {
     expect(migratedDelivery.evidence).toBeUndefined()
 
     const embeddedDelivery = current.material(10) as unknown as Record<string, unknown>
-    expect(embeddedDelivery.summary).toBe('Manual body')
+    expect(embeddedDelivery.summary).toBe('Manual body\n\n' + '3'.repeat(40))
+    expect(embeddedDelivery.commit).toBeUndefined()
     expect(embeddedDelivery.limitations).toBeUndefined()
     expect(embeddedDelivery.artifact).toBeUndefined()
 
@@ -1075,7 +1038,7 @@ describe('Adaptive task stages', () => {
     expect(f.messages).toEqual([])
   })
 
-  it('requires separate product and UI approvals, supports changes, and keeps final acceptance separate', async () => {
+  it('honors explicitly requested approval stages, supports changes, and keeps final acceptance separate', async () => {
     const f = setup()
     const id = f.make('Product')
     f.db.command({ action: 'start', id })
@@ -1208,7 +1171,7 @@ describe('durable task continuation', () => {
     expect(f.messages).toHaveLength(1)
     expect(f.messages[0]).toContain('file a ticket')
     expect(f.db.list()[0]?.runs.at(-1)?.session).toBe('owner')
-    expect(f.db.material(id, undefined, review.version)?.summary).toBe('v1')
+    expect(f.db.material(id, review.version)?.summary).toBe('v1')
   })
 
   it('does not send after an interrupted final confirmation', async () => {
@@ -1417,16 +1380,15 @@ it('only replaces pending options with a versioned explicit user plan', async ()
 })
 
 it('allows accepting an exact revision without touching Git', async () => {
-  const commit = 'a'.repeat(40)
-  const f = setup({review: () => ({base:'b'.repeat(40),target:'integration/test'}), merge(){throw Error('unexpected merge')}})
+  const f = setup()
   const id = f.make('review')
 
   f.db.command({action:'start', id})
   await f.tick()
-  f.db.command({action:'submit', id, author:'a', session:'a1', note:report('ready', commit)})
+  f.db.command({action:'submit', id, author:'a', session:'a1', note:report('ready')})
   await f.tick()
   const version = f.db.list()[0]!.version
-  expect(() => f.db.command({action:'accept', id, version, commit:'b'.repeat(40)})).toThrow()
+  expect(() => f.db.command({action:'accept', id, version:version-1})).toThrow()
   expect(f.db.command({action:'accept', id, version}).status).toBe('done')
 })
 
@@ -1547,33 +1509,7 @@ it('keeps comments local and stores only lifecycle and operations in the task do
   expect(f.db.list()[0]?.history.filter(h=>h.action==='comment')).toHaveLength(1)
 })
 
-it('keeps independent Worker changes across restart and merges only the selected revision', async () => {
-  const merged: string[] = []
-  const f = setup({
-    deliverySource: (_, id) => id === 'foreign' ? undefined :
-      {projectId:id, projectName:id, worker:'worker-' + id},
-    review: () => ({base:'a'.repeat(40),target:'main'}),
-    inspectChange: (project,base) => ({base,diff:project}),
-    merge: project => { merged.push(project) }
-  })
-  const id = f.make('multi')
-  f.db.command({ action:'start', id })
-  await f.tick()
-  const submit = (ids: string[]) => f.db.command({action:'submit',id,author:'a',session:'a1',
-    note: JSON.stringify({summary:'ready',changes:ids.map((dispatchId,i) =>
-      ({dispatchId,commit:String(i+1).repeat(40)}))})})
-  expect(() => submit(['foreign'])).toThrow()
-  expect(() => submit(['api','api'])).toThrow()
-  const { version } = submit(['api','web'])
-  f.restart()
-  expect(f.db.material(id, undefined, version, 'web')?.change?.diff).toBe('web')
-  const command = {action:'acceptMerge',id,version,dispatch:'web',commit:'2'.repeat(40)} as const
-  expect(() => f.db.command({...command,dispatch:'api'})).toThrow()
-  const next = f.db.command(command)
-  expect(next.attention).toBe('review')
-  f.restart()
-  expect(f.db.list()[0]?.history.at(-1)?.dispatch).toBe('web')
-  expect(() => f.db.command({...command,version:next.version})).toThrow()
-  expect(f.db.command({action:'accept',id,version:next.version}).status).toBe('done')
-  expect(merged).toEqual(['web'])
+it('rejects obsolete merge commands and structured Git deliveries', () => {
+  expect(TaskCommandSchema.safeParse({action:'acceptMerge', id:1, version:1}).success).toBe(false)
+  expect(TaskPackageSchema.safeParse({summary:'ready', changes:[{dispatchId:'worker', commit:'1'.repeat(40)}]}).success).toBe(false)
 })
