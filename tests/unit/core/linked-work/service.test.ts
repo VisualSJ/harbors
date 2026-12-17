@@ -1607,3 +1607,19 @@ describe('completed conversations', () => {
     expect(f.db.command({action:'reopen',id,version:done.version}).status).toBe('todo')
   })
 })
+
+it('persists a calendar day across restarts without scheduling or starting work', () => {
+  const env = setup()
+  const create = (planned: string) => TaskCommandSchema.parse({ action: 'create', fields: { title: 'Plan', planned } })
+  expect(() => create('2026-02-29')).toThrow()
+  expect(() => create('2026-12-17T00:00:00Z')).toThrow()
+  const created = env.db.command(create('2024-02-29'))
+  env.restart()
+  const saved = env.db.list()[0]!
+  expect(saved).toMatchObject({ id: created.id, planned: '2024-02-29', status: 'todo', due: null, runs: [] })
+  expect(saved.schedule).toBeUndefined()
+  env.db.command({ action: 'edit', id: saved.id, version: saved.version, fields: { planned: null } })
+  env.restart()
+  expect(env.db.list()[0]?.planned).toBeNull()
+  expect(env.messages).toEqual([])
+})

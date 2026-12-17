@@ -12,13 +12,12 @@ import {
   SearchIcon,
   Select,
   SlidersIcon,
-  SplitRightIcon,
-  TaskListIcon,
   type DropdownMenuItemSpec,
   useI18n
 } from '../../design-system/index.js'
 import { type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import { RecurringOverview } from './RecurringOverview.js'
+import { localDay, workflowChildren, taskKey } from './task-planning.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskDetail } from './TaskDetail.js'
 import { TaskActionModal, TaskFormModal, TaskScheduleModal, type TaskDraft } from './TaskFormModal.js'
@@ -40,7 +39,8 @@ function readSelection(key?: string) {
       selected: Number.isSafeInteger(saved.selected) && saved.selected > 0 ? Number(saved.selected) : undefined,
       host: id(saved.selectedHost), hostFilter: id(saved.hostFilter, 'all'),
       filter: id(saved.filter), bot: id(saved.bot), project: id(saved.project),
-      manual: saved.manual === true, board: saved.board === true, recurring: saved.showRecurring === true
+      layout: saved.layout === 'tree' || saved.layout === 'board' ? String(saved.layout) : 'list',
+      manual: saved.manual === true, recurring: saved.showRecurring === true
     }
   } catch { return }
 }
@@ -105,7 +105,19 @@ export function TaskCenter({
   const [manual, setManual] = useReleaseState('manual-only', saved?.manual ?? false)
   const [project, setProject] = useReleaseState('project', saved?.project ?? '')
   const [filtersOpen, setFiltersOpen] = useReleaseState('filtersOpen', false)
-  const [board, setBoard] = useReleaseState('board', saved?.board ?? false)
+  const [layout, setLayout] = useReleaseState('layout', saved?.layout ?? 'list')
+  const [today, setToday] = useState(localDay)
+  useEffect(() => {
+    if (!active) return
+    const refreshDay = () => setToday(localDay())
+    refreshDay()
+    const timer = window.setInterval(refreshDay, 30000)
+    window.addEventListener('focus', refreshDay)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshDay)
+    }
+  }, [active])
   const [scheduling, setScheduling] = useReleaseState('scheduling', false)
   const [note, setNote] = useReleaseState('note', '')
   const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
@@ -128,10 +140,10 @@ export function TaskCenter({
     if (!active || !storageKey) return
     try {
       sessionStorage.setItem(storageKey, JSON.stringify({
-        selected, selectedHost, hostFilter, filter, bot, project, manual, board, showRecurring
+        selected, selectedHost, hostFilter, filter, bot, project, manual, layout, showRecurring
       }))
     } catch { /* Keep in-memory selection if storage is blocked. */ }
-  }, [active, storageKey, selected, selectedHost, hostFilter, filter, bot, project, manual, board, showRecurring])
+  }, [active, storageKey, selected, selectedHost, hostFilter, filter, bot, project, manual, layout, showRecurring])
   const selectedTask = allRows.find((t) => (t.host ?? '') === selectedHost && t.id === selected)
   const recurring = selectedTask ? !!recurringRuleId(selectedTask) : showRecurring
   const attentionCount = allRows.filter(row => !row.archived && attentionFor(row)).length
@@ -191,8 +203,19 @@ export function TaskCenter({
     setError('')
   }
 
-  async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}) {
+  async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}, again = false) {
     if (busy) return
+    if (!extra.checked && task && action === 'workflow') {
+      const pending = workflowChildren(rows, task)
+      const ready = pending.filter(t => t.status === 'todo' && t.bot && !t.archived && !t.schedule &&
+        !t.uncertain && !relations.waiting.has(taskKey(t)))
+      const message = l('按依赖顺序排队，每个 Bot 同时处理一项。未结束的子任务',
+        'Queue in dependency order, one task per bot. Open subtasks') + ' · ' + pending.length +
+        l('。无前置阻塞的待办', '. Unblocked to-dos') + ' · ' +
+        (ready.map(t => '#' + t.id + ' ' + t.title).join(', ') || l('暂无', 'None'))
+      confirm({ message, action, extra, version: task.version })
+      return
+    }
     if (!extra.checked && task && (action === 'backlog' || action === 'cancel')) {
       const message = action === 'backlog'
         ? l('退回待处理将解除执行关联，保留会话和历史记录。', 'Return to to-do and detach the conversation? History will be kept.')
@@ -229,7 +252,12 @@ export function TaskCenter({
     )
     if (res.ok) {
       await refresh(host)
-      if (action === 'create') {
+      if (action === 'create' && again) {
+        edit({ planned: draft?.planned })
+        setBusy(false)
+        return
+      }
+      if (action === 'create' && (filter !== 'today' || draft?.planned !== today)) {
         resetFilters()
         setRecurring(false)
       }
@@ -262,7 +290,7 @@ export function TaskCenter({
       />
     </div>
   )
-  const { views, visible, matches, progress, progressByHost } = taskView(filteredRows, query, project, bot, filter, manual)
+  const { views, visible, matches, progress, progressByHost, relations } = taskView(filteredRows, query, project, bot, filter, manual, today)
   const detailProgress = progressByHost.get(selectedHost) ?? new Map()
   const recurringRows = matches.filter(t => recurringRuleId(t))
   const needsAttention = filter === 'needs_me' || filter.startsWith('attention:')
@@ -294,6 +322,13 @@ export function TaskCenter({
     value: w.workspaceId,
     label: w.name + (hosts.length ? ' · ' + hostName(resourceHost(w.workspaceId)) : '')
   }))
+  const scopes = [
+    { value: 'inbox', label: l('收件箱', 'Inbox'), count: views.inbox.length },
+    { value: 'today', label: l('今天', 'Today'), count: views.today.length },
+    { value: 'ready', label: l('可开始', 'Ready'), count: views.ready.length },
+    { value: 'working', label: l('执行中', 'Active'), count: views.working.length },
+    { value: 'closed', label: l('已结束', 'Closed'), count: views.closed.length }
+  ]
   const statuses = [
     { value: '-', label: l('全部状态', 'All statuses') },
     { value: 'needs_me', label: l('待我关注', 'Needs me') },
@@ -302,19 +337,26 @@ export function TaskCenter({
     })),
     { value: 'in_progress', label: l('进行中', 'In progress') },
     { value: 'todo', label: l('待处理', 'To do') },
-    { value: 'closed', label: l('已结束', 'Closed') },
+    ...scopes,
+    { value: 'waiting', label: l('等待依赖', 'Waiting on tasks') },
+    { value: 'delegated', label: l('已委托', 'Delegated') },
+    { value: 'due', label: l('今天到期或逾期', 'Due today or overdue') },
+    { value: 'overduePlan', label: l('计划已过期', 'Past plans') },
     { value: 'completed', label: l('已完成', 'Completed') },
     { value: 'cancelled', label: l('已取消', 'Cancelled') },
     { value: 'scheduled', label: l('定时', 'Scheduled') },
     { value: 'archive', label: l('归档', 'Archived') }
   ]
-  const advanced = filter && filter !== 'needs_me'
+  const scope = scopes.find(item => item.value === filter)
+  const advanced = filter && !scope && filter !== 'needs_me'
   const filtered = Boolean(project || bot || manual || (!recurring && advanced))
   const hasCriteria = !!(query.trim() || filtered)
   const offline = unavailable || (hostFilter !== 'all' && stale(initialHost))
   const hostEmpty = hostFilter !== 'all' && !filteredRows.length
   const emptyTitle = offline ? creationHint :
     hostEmpty ? l('该主机暂无任务', 'No tasks on this host') :
+    scope && !hasCriteria ? (filter === 'today' ? l('今天还没有计划，创建任务或设置计划日期', 'Plan a task for today to see it here') :
+      l('暂无任务 · ', 'No tasks · ') + scope.label) :
     hasCriteria ? l('没有符合条件的任务', 'No matching tasks') :
     !filteredRows.length ? l('还没有任务', 'No tasks yet') :
     needsAttention ? l('暂无需要关注的任务', 'Nothing needs attention') :
@@ -511,14 +553,6 @@ export function TaskCenter({
                   <SlidersIcon size={17} aria-hidden />
                   {filtered && <span className="task-filter-dot" />}
                 </Button>
-                {!recurring && (<Button
-                  variant="ghost"
-                  aria-label={board ? l('列表', 'List') : l('看板', 'Board')}
-                  title={board ? l('列表', 'List') : l('看板', 'Board')}
-                  onClick={() => setBoard(!board)}
-                >
-                  {board ? <TaskListIcon size={18} aria-hidden /> : <SplitRightIcon size={17} aria-hidden />}
-                </Button>)}
                 <Button
                   variant="primary"
                   disabled={!!creationHint || !!ruleDraft}
@@ -531,7 +565,7 @@ export function TaskCenter({
                       return
                     }
                     setDraftHost(owner)
-                    edit({})
+                    edit(filter === 'today' ? { planned: today } : {})
                   }}
                 >
                   <PlusIcon size={17} aria-hidden />
@@ -539,6 +573,33 @@ export function TaskCenter({
               </div>
             </div>
 
+            {!recurring && <div className="task-perspectives">
+              <div className="task-scopes" role="group" aria-label={l('任务范围', 'Task scope')}>
+                {(needsAttention ? (['decision', 'approval', 'review', 'blocked'] as const).map(kind => ({
+                  value: 'attention:' + kind, label: attentionLabel(kind, locale),
+                  count: views.needsMe.filter(t => attentionFor(t) === kind).length
+                })) : scopes).map(item =>
+                  <Button key={item.value} size="sm" variant={filter === item.value ? 'secondary' : 'ghost'}
+                    aria-pressed={filter === item.value}
+                    onClick={() => setFilter(filter === item.value ? (needsAttention ? 'needs_me' : '') : item.value)}>
+                    {item.label} <small>{item.count}</small>
+                  </Button>)}
+              </div>
+              <Select ariaLabel={l('展示方式', 'Layout')} value={layout}
+                options={[
+                  { value: 'list', label: l('列表', 'List') },
+                  { value: 'board', label: l('看板', 'Board') },
+                  { value: 'tree', label: l('层级', 'Tree') }
+                ]}
+                onValueChange={setLayout} />
+            </div>}
+            {filter === 'ready' && !recurring && <small className="task-planning-note">
+              {l('按优先级和截止时间推荐，选择任务后可自己处理或交给 Bot。', 'Ordered by priority and deadline. Take a task or assign it to a bot.')}
+            </small>}
+            {filter === 'today' && !recurring && views.overduePlan.length > 0 &&
+              <Button variant="ghost" size="sm" onClick={() => setFilter('overduePlan')}>
+                {l('回顾之前未完成的计划', 'Review past plans')} · {views.overduePlan.length}
+              </Button>}
             {filtersOpen && (
               <div className="task-filters">
                 <Select
@@ -628,7 +689,9 @@ export function TaskCenter({
             ) : (
               <TaskBoard
                 visible={visible}
-                board={board}
+                tree={layout === 'tree'}
+                relations={relations}
+                board={layout === 'board'}
                 filter={filter}
                 progress={progress}
                 progressByHost={progressByHost}
@@ -643,8 +706,8 @@ export function TaskCenter({
       </div>
 
       {active && confirmation && task && !busy && !readOnly && confirmation.version === task.version && (
-        <ConfirmDialog title={['backlog','cancel'].includes(confirmation.action) ? l('更改任务状态','Change task status') : confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
-          confirmLabel={['backlog','cancel'].includes(confirmation.action) ? l('确认','Confirm') : confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
+        <ConfirmDialog title={confirmation.action === 'workflow' ? l('启动任务组', 'Start workflow') : ['backlog','cancel'].includes(confirmation.action) ? l('更改任务状态','Change task status') : confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
+          confirmLabel={confirmation.action === 'workflow' ? l('确认启动', 'Start') : ['backlog','cancel'].includes(confirmation.action) ? l('确认','Confirm') : confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
           onClose={() => confirm(undefined)}
           onConfirm={() => void send(confirmation.action, { ...confirmation.extra, checked: true })}>
           {confirmation.message}
@@ -694,7 +757,7 @@ export function TaskCenter({
           edit(undefined)
           setError('')
         }}
-        onSubmit={(action, command) => void send(action, command)}
+        onSubmit={(action, command, again) => void send(action, command, again)}
       />
 
       {canSchedule && (

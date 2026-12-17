@@ -25,6 +25,7 @@ import { useResources } from '../../state-resources/index.js'
 import { MarkdownContent, ResourceContext } from '../../markdown-renderer/index.js'
 import { TaskStatusBadge } from './TaskBoard.js'
 import type { TaskDraft } from './TaskFormModal.js'
+import { localDay } from './task-planning.js'
 import { reviewOwner, canAssignTask, canEditTask, dependenciesOf, formatLocalDatetime, formatTaskDate, recurringRuleId, statusLabel, taskMarkdown } from './task-view.js'
 
 const TaskReview = lazy(() => import('./TaskReview.js'))
@@ -333,6 +334,8 @@ export function TaskDetail({
               'P' + task.priority
             )}
           </dd>
+          <dt>{l('发起人', 'Created by')}</dt>
+          <dd>{task.author === 'user' ? l('我', 'Me') : task.author}</dd>
           <dt>{l('执行人', 'Assignee')}</dt>
           <dd>
             {task.bot && <BotIcon size={14} />}
@@ -340,6 +343,21 @@ export function TaskDetail({
           </dd>
           <dt>{l('涉及项目', 'Projects')}</dt>
           <dd>{task.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、') || '—'}</dd>
+          <dt>{l('计划日期', 'Planned day')}</dt>
+          <dd>
+            {canEdit && !recurringRuleId(task) ? <input type="date"
+              key={task.planned ?? 'unplanned'} aria-label={l('计划日期', 'Planned day')}
+              disabled={busy} defaultValue={task.planned ?? ''}
+              onBlur={e => {
+                const input = e.currentTarget
+                if (input.validity.valid && input.value !== (task.planned ?? ''))
+                  changeField({ planned: input.value || null })
+              }} /> : task.planned || '—'}
+            {canEdit && !recurringRuleId(task) && task.planned !== localDay() &&
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => changeField({ planned: localDay() })}>
+                {l('安排到今天', 'Plan for today')}
+              </Button>}
+          </dd>
           <dt>{l('截止时间', 'Due')}</dt>
           <dd>
             {canEdit ? (
@@ -418,6 +436,14 @@ export function TaskDetail({
             </>
           )}
         </dl>
+        {!!task.runs.length && <Disclosure summary={l('执行概况', 'Execution overview')}>
+          <dl>
+            <dt>{l('执行轮次', 'Runs')}</dt><dd>{task.runs.length}</dd>
+            <dt>{l('首次开始', 'First start')}</dt><dd>{formatTaskDate(task.runs[0]!.start, locale)}</dd>
+            <dt>{l('返工次数', 'Revisions requested')}</dt><dd>{task.history.filter(h => h.action === 'reject').length}</dd>
+            <dt>{l('参与 Worker', 'Workers')}</dt><dd>{task.workerRuns?.length ?? 0}</dd>
+          </dl>
+        </Disclosure>}
         {!!task.workerRuns?.length && (
           <Disclosure className="task-workers" defaultOpen={task.workerRuns.some(run => run.blocked || run.failures?.length)}
             summary={<>
@@ -500,6 +526,7 @@ export function TaskDetail({
               <div className="task-needs-banner__card">
                 <strong>{task.phase === 'processing'
                   ? l('正在处理你的回复', 'Bot is processing your reply')
+                  : task.checkpoint ? l('阶段审核', 'Stage review') + (task.stage ? ' · ' + task.stage : '')
                   : l('待确认', 'Awaiting confirmation')}</strong>
                 <p>{task.pending ?? task.discussion}</p>
                 {openRequest}
@@ -715,6 +742,11 @@ export function TaskDetail({
               {l('父任务', 'Parent')} #{task.parent}
             </Button>
           )}
+          {rows.filter(row => row.depends.includes(task.id)).map(row =>
+            <Button key={'downstream-' + row.id} variant="ghost" size="sm" onClick={() => onViewTask(row.id)}>
+              {l('下游', 'Required by')} #{row.id} {row.title} · {statusLabel(row, locale)}
+            </Button>
+          )}
           {task.depends.map((id) => {
             const dependency = rows.find((t) => t.id === id)
             return (
@@ -725,7 +757,7 @@ export function TaskDetail({
                 disabled={!dependency}
                 onClick={() => onViewTask(id)}
               >
-                {l('依赖', 'Requires')} #{id} {dependency && statusLabel(dependency, locale)}
+                {l('依赖', 'Requires')} #{id} {dependency && dependency.title + ' · ' + statusLabel(dependency, locale)}
               </Button>
             )
           })}
@@ -742,6 +774,8 @@ export function TaskDetail({
           {children.map((t) => (
             <Button variant="ghost" size="sm" key={t.id} onClick={() => onViewTask(t.id)}>
               ↳ #{t.id} {t.title} · {statusLabel(t, locale)}
+              {' · '}{bots.find(b => b.botId === t.bot)?.name || t.bot || (t.status === 'todo' ? l('未分配', 'Unassigned') : l('我', 'Me'))}
+              {t.depends.length > 0 && ' · ' + l('依赖 ', 'Requires ') + t.depends.map(id => '#' + id).join(', ')}
             </Button>
           ))}
           {canEdit && !recurringRuleId(task) && (

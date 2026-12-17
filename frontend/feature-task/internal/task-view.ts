@@ -1,3 +1,4 @@
+import { localDay, taskKey, taskRelations } from './task-planning.js'
 import type { TaskRecord, TaskStatus } from '@harbor/contracts'
 
 export const lanes = {
@@ -106,8 +107,10 @@ export function taskView(
   project: string,
   bot: string,
   filter: string,
-  manualOnly = false
+  manualOnly = false,
+  today = localDay()
 ) {
+  const relations = taskRelations(rows)
   const progress = new Map<number, { done: number; total: number }>()
   const progressByHost = new Map<string, typeof progress>([['',progress]])
   const term = query.trim().toLowerCase()
@@ -135,7 +138,19 @@ export function taskView(
   const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
   const archive = matches.filter((t) => t.archived)
+  const open = active.filter(t => !recurringRuleId(t) && t.status !== 'done' && t.status !== 'cancelled')
+  const planning = {
+    inbox: open.filter(t => t.status === 'todo' && !t.planned && !t.schedule && !t.parent && !t.bot && t.due == null && !t.depends.length),
+    today: open.filter(t => t.planned === today),
+    ready: open.filter(t => t.status === 'todo' && canAssignTask(t) && !t.uncertain && (!t.planned || t.planned <= today) && !relations.waiting.has(taskKey(t))),
+    waiting: open.filter(t => relations.waiting.has(taskKey(t))),
+    delegated: open.filter(t => t.bot && t.status !== 'todo'),
+    due: open.filter(t => t.due != null && localDay(new Date(t.due)) <= today),
+    overduePlan: open.filter(t => t.planned && t.planned < today),
+    working: open.filter(t => t.status === 'in_progress' || t.status === 'needs_me')
+  }
   const views = {
+    ...planning,
     needsMe,
     all: active,
     inProgress,
@@ -144,26 +159,17 @@ export function taskView(
     scheduled,
     archive
   }
-  const visible = (
-    filter === 'archive'
-      ? archive
-      : filter === 'needs_me'
-        ? needsMe
-        : filter === 'in_progress'
-          ? inProgress
-          : filter === 'todo'
-            ? todo
-            : filter === 'closed'
-              ? closed
-              : filter === 'scheduled'
-                ? scheduled
-                : filter.startsWith('attention:')
-                  ? needsMe.filter((t) => attentionFor(t) === filter.slice(10))
-                  : filter
-                    ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
-                    : active
-  ).sort(newestTaskFirst)
-  return { views, visible, progress, progressByHost, matches }
+  const filters: Record<string, typeof active> = {
+    ...planning, archive, needs_me: needsMe, in_progress: inProgress, todo, closed, scheduled
+  }
+  const visible = Object.hasOwn(filters, filter) ? filters[filter]!
+    : filter.startsWith('attention:') ? needsMe.filter(t => attentionFor(t) === filter.slice(10))
+    : filter ? active.filter(t => t.status === (filter === 'completed' ? 'done' : filter))
+    : active
+  if (filter === 'ready') {
+    visible.sort((a, b) => a.priority - b.priority || (a.due ?? Infinity) - (b.due ?? Infinity) || newestTaskFirst(a, b))
+  } else visible.sort(newestTaskFirst)
+  return { views, visible, progress, progressByHost, matches, relations }
 }
 
 // The lightweight Markdown renderer escapes HTML. Adapt common README layout

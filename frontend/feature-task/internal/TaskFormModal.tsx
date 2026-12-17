@@ -15,7 +15,7 @@ export interface TaskFormModalProps {
   error?: string
   onChange: (next: TaskDraft) => void
   onClose: () => void
-  onSubmit: (action: 'create' | 'edit', command: Partial<TaskCommand>) => void
+  onSubmit: (action: 'create' | 'edit', command: Partial<TaskCommand>, again?: boolean) => void
 }
 
 export function TaskFormModal({
@@ -66,11 +66,13 @@ export function TaskFormModal({
               .split(/[,，]/)
               .map((s) => s.trim())
               .filter(Boolean),
+            source: String(data.get('source') ?? ''),
+            planned: value('planned') || null,
             due: value('due') ? Date.parse(value('due')) : null,
             parent: draft.parent ?? null,
             depends: data.getAll('depends').map(Number)
           }
-        })
+        }, (e.nativeEvent as SubmitEvent).submitter?.getAttribute('name') === 'again-submit')
       }}
       footer={
         <>
@@ -80,6 +82,10 @@ export function TaskFormModal({
           <Button variant="primary" type="submit" disabled={busy}>
             {draft?.id ? l('保存更改', 'Save changes') : l('创建任务', 'Create task')}
           </Button>
+          {!draft?.id && !draft?.parent && <Button variant="secondary" type="submit" name="again-submit" disabled={busy}
+            onClick={e => e.currentTarget.form?.querySelector<HTMLInputElement>('input[name=title]')?.focus()}>
+            {l('创建并继续', 'Save and add another')}
+          </Button>}
         </>
       }
     >
@@ -90,6 +96,14 @@ export function TaskFormModal({
             {l('任务标题', 'Title')}
             <input
               placeholder={l('要完成什么？', 'What needs to be done?')}
+              autoFocus
+              onKeyDown={e => {
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+                e.preventDefault()
+                const form = e.currentTarget.form!
+                const again = (e.ctrlKey || e.metaKey) && form.querySelector<HTMLButtonElement>('button[name=again-submit]')
+                form.requestSubmit(again || undefined)
+              }}
               name="title"
               required
               maxLength={160}
@@ -97,26 +111,29 @@ export function TaskFormModal({
               onChange={(e) => onChange({ ...draft, title: e.target.value })}
             />
           </label>
-          <label>
-            {l('需求描述', 'Description')}
-            <textarea
-              rows={4}
-              placeholder={l('写下目标和背景…', 'Describe the goal…')}
-              name="description"
-              value={draft.description ?? ''}
-              onChange={(e) => onChange({ ...draft, description: e.target.value })}
-            />
-          </label>
-          <label>
-            {l('验收标准', 'Acceptance criteria')}
-            <textarea
-              rows={3}
-              placeholder={l('每行一条验收标准…', 'One criterion per line…')}
-              name="acceptance"
-              value={draft.acceptance ?? ''}
-              onChange={(e) => onChange({ ...draft, acceptance: e.target.value })}
-            />
-          </label>
+          <details className="task-more" open={!!(draft.id || draft.description || draft.acceptance)}>
+            <summary><ChevronDownIcon size={14} />{l('描述与验收标准', 'Description and acceptance criteria')}</summary>
+            <label>
+              {l('需求描述', 'Description')}
+              <textarea
+                rows={4}
+                placeholder={l('写下目标和背景…', 'Describe the goal…')}
+                name="description"
+                value={draft.description ?? ''}
+                onChange={(e) => onChange({ ...draft, description: e.target.value })}
+              />
+            </label>
+            <label>
+              {l('验收标准', 'Acceptance criteria')}
+              <textarea
+                rows={3}
+                placeholder={l('每行一条验收标准…', 'One criterion per line…')}
+                name="acceptance"
+                value={draft.acceptance ?? ''}
+                onChange={(e) => onChange({ ...draft, acceptance: e.target.value })}
+              />
+            </label>
+          </details>
           {hostField}
           <div className="task-quick">
             <label>
@@ -128,18 +145,24 @@ export function TaskFormModal({
               />
             </label>
             <label>
+              {l('计划日期', 'Planned day')}
+              <input type="date" name="planned" value={draft.planned ?? ''}
+                onChange={e => onChange({ ...draft, planned: e.target.value || null })} />
+              <small>{l('仅用于安排，不会自动启动。', 'For planning only. Does not start work.')}</small>
+            </label>
+            <label>
               {l('截止时间', 'Due')}
               <input
                 name="due"
                 type="datetime-local"
-                defaultValue={formatLocalDatetime(draft.due)}
+                value={formatLocalDatetime(draft.due)}
                 onChange={(e) => onChange({ ...draft, due: e.target.value ? Date.parse(e.target.value) : null })}
               />
             </label>
           </div>
           <details
             className="task-more"
-            open={!!(draft.bot || draft.parent || draft.depends?.length || draft.tags?.length)}
+            open={!!(draft.source || draft.bot || draft.parent || draft.depends?.length || draft.tags?.length)}
           >
             <summary>
               <ChevronDownIcon size={14} />
@@ -165,6 +188,11 @@ export function TaskFormModal({
                   value={draft.tagInput ?? draft.tags?.join(', ') ?? ''}
                   onChange={(e) => onChange({ ...draft, tagInput: e.target.value })}
                 />
+              </label>
+              <label>
+                {l('来源链接或说明', 'Source link or note')}
+                <input name="source" maxLength={512} value={draft.source ?? ''}
+                  onChange={e => onChange({ ...draft, source: e.target.value })} />
               </label>
               <label>
                 {l('父任务', 'Parent')}

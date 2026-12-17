@@ -31,9 +31,12 @@ it('executes through a Bot conversation and preserves evidence before approval',
       if (!bot.ok) throw Error(bot.error.message)
       const res = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
         action: 'create',
-        fields: { title: 'fixture goal', bot: bot.value.botId }
+        fields: { title: 'fixture goal', planned: '2031-01-01', bot: bot.value.botId }
       })
       if (!res.ok) throw Error(res.error.message)
+      const compact = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
+      expect(compact).toMatchObject({ ok: true, value: [{ planned: '2031-01-01', status: 'todo', due: null }] })
+      expect(res.value.schedule).toBeUndefined()
       expect(
         (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: res.value.id })).ok
       ).toBe(true)

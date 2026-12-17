@@ -72,6 +72,7 @@ export async function runTask(
   if (flag('tags') !== undefined) fields.tags = flag('tags')!.split(',').filter(Boolean)
   if (flag('depends') !== undefined)
     fields.depends = flag('depends')!.split(',').filter(Boolean).map(Number)
+  if (flag('planned') !== undefined) fields.planned = flag('planned') || null
   if (flag('due') !== undefined) fields.due = flag('due') ? Date.parse(flag('due')!) : null
   if (sub === 'import') {
     if (!arg || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/.test(arg))

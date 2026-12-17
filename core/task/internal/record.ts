@@ -12,14 +12,14 @@ function lifecycle(status: string) {
 
 export function taskDocument(t: TaskRecord) {
   const { id, title, description, acceptance, bot, priority, tags, parent, depends,
-    due, source, version, archived, created, author, linked, schedule } = t
+    planned, due, source, version, archived, created, author, linked, schedule } = t
   const history: TaskRecord['history'] = []
   for (const event of t.history) {
     const op = taskOperation(event)
     if (op) history.push(op)
   }
   return { id, title, description, acceptance, bot, priority, tags, parent, depends, followUpOf: t.followUpOf,
-    due, source, version, archived, created, author, linked, schedule, status: lifecycle(t.status), history }
+    planned, due, source, version, archived, created, author, linked, schedule, status: lifecycle(t.status), history }
 }
 
 export function createTaskRepository(db: DatabaseSync) {

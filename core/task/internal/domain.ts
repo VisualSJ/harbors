@@ -49,6 +49,7 @@ export function add(rows: TaskRecord[], id: number, fields: Partial<TaskFields>,
     priority: 2,
     parent: null,
     depends: [],
+    planned: null,
     due: null,
     source: '',
     ...fields

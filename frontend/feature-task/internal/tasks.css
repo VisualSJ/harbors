@@ -1284,3 +1284,39 @@
 .task-next-actions [role="alert"] { color: var(--danger-fg); }
 .task-next-actions label { display: grid; gap: 6px; }
 .task-next-actions input { width: 100%; }
+
+.task-perspectives, .task-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.task-perspectives {
+  justify-content: space-between;
+  gap: 8px;
+}
+.task-scopes small { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.task-page .task-perspectives .hb-radix-select__trigger { flex: 0 0 92px; width: 92px; }
+.task-branch > .hb-btn { padding: 0; }
+.task-feedback { padding: 10px; background: var(--bg-subtle); border-radius: var(--radius-md); }
+.task-create .task-more[open] > label { display: grid; gap: 6px; margin-top: 10px; }
+.task-branch {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+}
+.task-next {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-control);
+}
+.task-next[data-tone] { color: var(--text-primary); font-weight: 550; }
+.task-planning-note { color: var(--text-secondary); padding-inline: 8px; }
+.task-board[data-list='false']:has(> section:nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container tasks (max-width: 680px) {
+  .task-detail:has(.task-needs-banner) .task-fields { order: 1; margin-bottom: 14px; }
+  .task-scopes { flex: 1 1 180px; }
+  .task-perspectives { align-items: start; }
+}

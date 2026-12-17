@@ -189,11 +189,23 @@ function Review({
     )
 
   const { summary, artifacts, reviewGuide, limitations } = delivery
+  const submitted = task.history.findLastIndex(event => event.action === 'submit' && event.deliveryVersion === version)
+  const earlier = submitted < 0 ? [] : task.history.slice(0, submitted)
+  const versions = earlier.filter(event => event.deliveryVersion)
+  const previous = earlier.findLast(event => event.action === 'reject' || event.action === 'submit')
+  const lastSummary = versions.at(-1)?.note
   const criteria = (delivery.criteria ?? task.acceptance).split(/\r?\n/).filter((line) => line.trim())
   return (
     <ResourceContext.Provider value={resources}>
     <section className="task-review">
-      <h3>{l('交付成果', 'Delivery')}</h3>
+      <h3>{l('交付成果', 'Delivery')}{submitted >= 0 && ' · ' + l('第 ', 'Revision ') +
+        (versions.length + 1) + l(' 版', '')}</h3>
+      {submitted >= 0 && previous?.action === 'reject' && previous.note &&
+        <p className="task-feedback">{l('上次修改要求', 'Previous feedback')} · {previous.note}</p>}
+      {lastSummary && <details>
+        <summary>{l('对照上一版摘要', 'Compare with previous summary')}</summary>
+        <p>{lastSummary}</p>
+      </details>}
       <MarkdownContent content={summary} loadImages={false} />
       {!!artifacts?.length && <TaskAssets items={artifacts} source={source} />}
       {!!reviewGuide?.length && (

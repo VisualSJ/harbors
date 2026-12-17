@@ -56,9 +56,13 @@ it('manual workflow through the task center', async () => {
   const tabs = Array.from(document.querySelectorAll('.task-shortcuts button'))
   expect(tabs.map(tab => tab.getAttribute('role'))).toEqual(['radio', 'radio', 'radio'])
   expect(tabs[1]?.getAttribute('aria-checked')).toBe('true')
+  await click(/今天|Today/)
   await click(/新建任务|New task/)
   await type(/要完成什么|What needs/,'Synthetic')
+  const planned = document.querySelector<HTMLInputElement>('input[name=planned]')!.value
+  expect(planned).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   await click(/创建任务|Create task/)
+  expect(db.list()[0]).toMatchObject({ planned, status: 'todo', due: null })
   expect(document.body.textContent).toMatch(/未分配|Unassigned/)
   await click(/自己处理|Take task/)
   expect(document.body.textContent).toMatch(/转交 Bot|Hand off to bot/)
@@ -69,6 +73,10 @@ it('manual workflow through the task center', async () => {
     await act(async()=>{await import('../../../../frontend/feature-task/internal/TaskReview.js')})
     expect(db.list()[0]?.attention).toBe('review')
     expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
+    if (text === 'v2') {
+      expect(document.querySelector('.task-feedback')?.textContent).toContain('please revise')
+      expect(document.querySelector('.task-review details')?.textContent).toContain('v1')
+    }
     if(text==='v1') {
       await click(/打回修改|Request changes/)
       await type(/填写需要|Describe what/,'please revise')

@@ -13,6 +13,7 @@ export const TaskFieldsSchema = z
     tags: z.array(z.string().trim().min(1).max(48)).max(20),
     parent: ref.nullable(),
     depends: z.array(ref).max(50),
+    planned: z.string().date().nullable().optional(),
     due: z.number().int().nonnegative().max(8640000000000000).nullable(),
     source: z.string().max(512)
   })

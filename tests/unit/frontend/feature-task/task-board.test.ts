@@ -1,3 +1,4 @@
+import { localDay, taskTree, workflowChildren } from '../../../../frontend/feature-task/internal/task-planning.js'
 import { it, expect } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
 import { canAssignTask, statusLabel, taskView, lanes, recurringRuleId } from '../../../../frontend/feature-task/internal/task-view.js'
@@ -158,4 +159,62 @@ it('uses the same eight labels for badges and filters regardless of stage or exe
   expect(ids('attention:decision')).toEqual([10,9,3])
   expect(ids('attention:blocked')).toEqual([14,13,6])
   expect(ids('in_progress')).toEqual([12,11,2])
+})
+
+it('keeps personal planning separate from deadlines, schedules and recurring work', () => {
+  const today = '2026-12-17'
+  const rows = [
+    task(1, { planned: today }), task(2, { planned: '2026-12-18' }),
+    task(3, { planned: '2026-12-16' }), task(4, { bot: '' }),
+    task(5, { due: new Date(2026, 11, 17, 23, 59).getTime() }),
+    task(6, { schedule: { at: 10 } }), task(7, { author: 'schedule #6', planned: today }),
+    task(8, { status: 'done', planned: today }), task(9, { archived: true, planned: today }),
+    task(10, { status: 'needs_me', attention: 'review', planned: today }),
+    task(11, { status: 'in_progress', phase: 'tracking', bot: '', planned: today })
+  ]
+  const ids = (filter: string) => taskView(rows, '', '', '', filter, false, today).visible.map(t => t.id)
+  expect(ids('today')).toEqual([11, 10, 1])
+  expect(ids('overduePlan')).toEqual([3])
+  expect(ids('due')).toEqual([5])
+  expect(ids('inbox')).toEqual([4])
+  expect(ids('delegated')).toEqual([10])
+  expect(ids('working')).toEqual([11, 10])
+  expect(ids('ready').sort()).toEqual([1, 3, 4, 5])
+  expect(taskView(rows, '', '', '', 'today', false, '2026-12-18').visible.map(t => t.id)).toEqual([2])
+})
+
+it('resolves readiness across hidden dependencies only on the same host', () => {
+  const rows = [
+    task(1, { bot: 'other', status: 'cancelled', parent: 2 }),
+    task(2), task(3, { depends: [1] }), task(4, { parent: 3, bot: 'other' }),
+    { ...task(1, { status: 'done', archived: true }), host: 'mini' },
+    { ...task(3, { depends: [1] }), host: 'mini' },
+    task(5, { depends: [99] }), task(6, { linked: ['session'] })
+  ]
+  const view = taskView(rows, '', '', 'A', 'ready')
+  expect(view.visible.map(t => [t.host, t.id])).toEqual([['mini', 3], [undefined, 2]])
+  expect([...view.relations.waiting.get(':3')!]).toEqual([1, 4])
+  expect(taskView(rows, '', '', 'A', 'waiting').visible.map(t => t.id)).toEqual([5, 3])
+})
+
+it('preserves descendants when filtering out a parent and isolates expansion by host', () => {
+  const rows = [task(1), task(2, { parent: 1 }), task(3, { parent: 2 })]
+  const both = [...rows, ...rows.map(row => ({ ...row, host: 'mini' }))]
+  expect(taskTree(both, new Set([':1'])).map(x => [x.row.id, x.depth, x.expandable])).toEqual([
+    [1, 0, true], [1, 0, true], [2, 1, true], [3, 2, false]
+  ])
+  expect(taskTree(rows.slice(1), new Set()).map(x => x.depth)).toEqual([0, 1])
+  expect(localDay(new Date(2026, 0, 2, 0, 1))).toBe('2026-01-02')
+})
+
+it('previews nested workflow branches and recommends available tasks by priority then deadline', () => {
+  const root = task(1)
+  const rows = [
+    root, task(2, { parent: 1, status: 'done' }), task(3, { parent: 2, status: 'cancelled' }),
+    task(4, { parent: 1 }), task(5, { parent: 4, priority: 0 }), task(6, { parent: 4, due: 50 }),
+    task(7, { parent: 4, due: 100 }), task(8, { parent: 4 })
+  ]
+  const remote = { ...task(9, { parent: 1 }), host: 'mini' }
+  expect(workflowChildren([...rows, remote], root).map(row => row.id)).toEqual([4, 5, 6, 7, 8])
+  expect(taskView(rows, '', '', '', 'ready').visible.map(row => row.id)).toEqual([5, 6, 7, 8])
 })
