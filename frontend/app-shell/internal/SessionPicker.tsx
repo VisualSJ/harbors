@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { SessionRecord } from '@harbor/contracts'
 import { groupWorkers } from '../../agent-ui/index.js'
-import { Disclosure, Input, SearchIcon, useT } from '../../design-system/index.js'
+import { Button, SegmentedControl, Disclosure, Input, SearchIcon, useT } from '../../design-system/index.js'
 import { groupSessions } from './app-shell-helpers.js'
 
 export function sessionsForPicker(
@@ -22,6 +22,11 @@ export function sessionsForPicker(
 }
 
 type PickerRow = {
+  createdBySessionId?: string | null
+  createdByBotId?: string | null
+  sessionKind?: string
+  agentMode?: string
+  execution?: SessionRecord['execution']
   sessionId: string
   title: string
   status?: string
@@ -49,9 +54,9 @@ export function pickerGroups<T extends PickerRow>(
   for (const row of [...chats, ...workers]) {
     if (assigned.has(row.sessionId)) continue
     assigned.add(row.sessionId)
-    const state = row.status ?? ''
+    const state = row.execution?.status ?? row.status ?? ''
     if (
-      row.interaction || row.pendingApprovalCount ||
+      row.interaction || row.execution?.pendingApprovalCount || row.pendingApprovalCount ||
       ['waiting_input', 'waiting_approval', 'error', 'pending', 'failed'].includes(state) ||
       ['pending', 'waiting_input', 'waiting_approval', 'failed', 'uncertain'].includes(
         row.dispatchStatus ?? ''
@@ -76,71 +81,109 @@ export function pickerGroups<T extends PickerRow>(
   }))
 }
 
+type Filter = 'all' | 'sessions' | 'workers' | 'pty'
+export type PickerState = { query?: string; filter?: Filter; scroll?: number; expanded?: Record<string, boolean> }
+
 export function SessionPicker<T extends PickerRow>({
-  chats,
-  workers,
-  archived = [],
-  activeId,
-  render
+  chats, workers, archived = [], activeId, render, name, bot, memory
 }: {
   chats: readonly T[]
   workers: readonly T[]
   archived?: readonly T[]
   activeId?: string
+  name?: string
+  bot?: boolean
+  memory?: PickerState
   render: (session: T) => ReactNode
 }) {
   const t = useT()
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(memory?.query ?? '')
+  const [filter, setFilter] = useState<Filter>(memory?.filter ?? 'all')
+  const [expanded, setExpanded] = useState(memory?.expanded ?? {})
+  const list = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = memory?.scroll ?? 0
+  }, [memory])
+  function change(text: string, next: Filter) {
+    setQuery(text)
+    setFilter(next)
+    if (memory) Object.assign(memory, { query: text, filter: next, scroll: 0 })
+    if (list.current) list.current.scrollTop = 0
+  }
   const term = query.trim().toLowerCase()
-  const groups = pickerGroups(chats, workers, archived)
-  const matches = groups
-    .map(({ key, rows }) => ({
-      key,
-      rows: term ? rows.filter((row) => row.title.toLowerCase().includes(term)) : rows
-    }))
-    .filter((group) => group.rows.length)
-  return (
-    <div className="hb-session-picker">
-      <label className="hb-session-picker__search">
-        <SearchIcon size={14} aria-hidden />
-        <Input
-          type="search"
-          aria-label={t('session.search')}
-          placeholder={t('session.search')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-      </label>
-      <div className="hb-session-picker__list" key={term}>
-        {matches.map(({ key, rows }) => {
-          const title = t(key)
-          if (!term && (key === 'tools.finished' || key === 'session.archived')) {
-            const current = rows.some((row) => row.sessionId === activeId)
-            return (
-              <section key={key}>
-                <Disclosure
-                  key={String(current)}
-                  summary={title}
-                  trailing={rows.length}
-                  defaultOpen={current}
-                >
-                  {rows.map(render)}
-                </Disclosure>
-              </section>
-            )
-          }
-          return (
-            <section key={key}>
-              <div className="hb-session-picker__group">
-                {title}
-                <span className="hb-tabular">{rows.length}</span>
-              </div>
-              {rows.map(render)}
-            </section>
-          )
-        })}
-        {!matches.length && <p className="hb-session-picker__empty">{t('layout.noSessions')}</p>}
-      </div>
+  const workerIds = new Set(workers.map(row => row.sessionId))
+  function matches(row: T) {
+    const worker = row.createdByBotId || workerIds.has(row.sessionId)
+    const terminal = row.sessionKind === 'terminal' || (!row.sessionKind && row.agentMode === 'pty')
+    return (!term || row.title.toLowerCase().includes(term)) &&
+      (filter === 'all' || (worker ? filter === 'workers' : terminal ? filter === 'pty' : filter === 'sessions'))
+  }
+  const groups = pickerGroups(chats.filter(matches), workers.filter(matches), archived.filter(matches))
+  const nested = new Map<string, T[]>()
+  if (bot && !term && filter === 'all') {
+    const parents = new Set(groups.filter(group => group.key !== 'tools.finished' && group.key !== 'session.archived')
+      .flatMap(group => group.rows.filter(row => !workerIds.has(row.sessionId)).map(row => row.sessionId)))
+    for (const group of groups) {
+      if (group.key === 'tools.waiting' || group.key === 'session.archived') continue
+      group.rows = group.rows.filter(row => {
+        const parent = row.createdBySessionId
+        if (!parent || !workerIds.has(row.sessionId) || !parents.has(parent)) return true
+        const children = nested.get(parent) ?? []
+        children.push(row)
+        nested.set(parent, children)
+        return false
+      })
+    }
+  }
+  function disclosure(key: string, title: string, rows: T[], initial: boolean) {
+    const current = rows.some(row => row.sessionId === activeId)
+    return <Disclosure summary={title} trailing={rows.length}
+      open={expanded[key] ?? (initial || current)}
+      onOpenChange={open => {
+        const next = { ...expanded, [key]: open }
+        setExpanded(next)
+        if (memory) memory.expanded = next
+      }}>{rows.map(render)}</Disclosure>
+  }
+  const prompt = name ? t('tools.scopeSearch', { name }) : t('session.search')
+  return <div className="hb-session-picker">
+    <label className="hb-session-picker__search">
+      <SearchIcon size={14} aria-hidden />
+      <Input type="search" aria-label={prompt} placeholder={prompt} value={query}
+        onChange={e => change(e.target.value, filter)} />
+    </label>
+    <SegmentedControl<Filter> size="sm" fullWidth ariaLabel={t('tools.sessions')}
+      value={filter} onChange={next => change(query, next)}
+      options={[
+        {value: 'all', label: t('tools.all')},
+        {value: 'sessions', label: t('tools.sessions')},
+        {value: 'workers', label: 'Workers'},
+        ...(!bot ? [{value: 'pty' as const, label: t('nav.terminal')}] : [])
+      ]} />
+    <div className="hb-session-picker__list" ref={list}
+      onScroll={e => { if (memory) memory.scroll = e.currentTarget.scrollTop }}>
+      {groups.map(({key, rows}) => {
+        if (!rows.length) return null
+        if (!term && (key === 'tools.finished' || key === 'session.archived')) {
+          return <section key={key}>{disclosure(key, t(key), rows, false)}</section>
+        }
+        return <section key={key}>
+          <div className="hb-session-picker__group">{t(key)}<span>{rows.length}</span></div>
+          {rows.map(row => {
+            const children = nested.get(row.sessionId)
+            return <div key={row.sessionId}>
+              {render(row)}
+              {children && <div className="hb-worker-children">
+                {disclosure('parent:' + row.sessionId, 'Workers', children, true)}
+              </div>}
+            </div>
+          })}
+        </section>
+      })}
+      {!groups.some(group => group.rows.length) && <div className="hb-session-picker__empty">
+        <p>{t('layout.noSessions')}</p>
+        {(term || filter !== 'all') && <Button size="sm" onClick={() => change('', 'all')}>{t('tools.clear')}</Button>}
+      </div>}
     </div>
-  )
+  </div>
 }

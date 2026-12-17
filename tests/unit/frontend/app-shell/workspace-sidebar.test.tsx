@@ -74,3 +74,32 @@ it('search includes collapsed finished and archived rows and clearing restores t
   search('')
   expect(document.body.textContent).not.toContain('Match')
 })
+
+it('keeps waiting workers visible, nests siblings once and restores each search independently', () => {
+  const chats = [{ sessionId: 'a', title: 'Parent' }]
+  const workers = [
+    { sessionId: 'b', title: 'Build', createdBySessionId: 'a', status: 'running' },
+    { sessionId: 'c', title: 'Approve', createdBySessionId: 'a', status: 'waiting_approval' }
+  ]
+  const memory = [{}, {}]
+  const render = (i: number) => act(() => root.render(
+    <SessionPicker key={i} bot chats={chats} workers={workers} memory={memory[i]}
+      render={row => <span key={row.sessionId}>{row.title}</span>} />
+  ))
+  render(0)
+  expect(document.querySelector('.hb-worker-children')?.textContent).toContain('Build')
+  expect(document.querySelector('.hb-worker-children')?.textContent).not.toContain('Approve')
+  expect(document.body.textContent.match(/Build/g)).toHaveLength(1)
+  expect(document.body.textContent.indexOf('Approve')).toBeLessThan(document.body.textContent.indexOf('Parent'))
+  const input = document.querySelector('input')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'build')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  render(1)
+  expect(document.querySelector('input')?.value).toBe('')
+  render(0)
+  expect(document.querySelector('input')?.value).toBe('build')
+  expect(document.body.textContent).not.toContain('Parent')
+  expect(document.body.textContent).toContain('Build')
+})

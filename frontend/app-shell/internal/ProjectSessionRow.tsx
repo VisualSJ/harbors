@@ -3,8 +3,8 @@ import {
   Badge,
   BotIcon,
   ChatIcon,
-  EyeIcon,
-  EyeOffIcon,
+  PinIcon,
+  PinOffIcon,
   FileTextIcon,
   StatusIcon,
   TerminalIcon,
@@ -21,7 +21,7 @@ export interface ProjectSessionRowProps {
   readonly nowMs: number
   readonly sessionsById: ReadonlyMap<string, SessionRecord>
   readonly botsById: ReadonlyMap<string, BotRecord>
-  readonly onSelect: (sessionId: string) => void
+  readonly onSelect: (sessionId: string, beside: boolean) => void
   readonly hiddenFromTabs?: boolean
   readonly onToggleTab?: (sessionId: string) => void
   readonly onInspect: (sessionId: string) => void
@@ -42,7 +42,7 @@ export function ProjectSessionRow({
 }: ProjectSessionRowProps) {
   const { locale, t } = useI18n()
   const archived = session.management === 'archived'
-  const Eye = hiddenFromTabs ? EyeOffIcon : EyeIcon
+  const Pin = hiddenFromTabs ? PinIcon : PinOffIcon
   const toggleLabel = t(hiddenFromTabs ? 'tabs.showSession' : 'tabs.hideSession')
   const status = session.execution?.status ?? session.status
   const isExited = status === 'exited'
@@ -84,7 +84,7 @@ export function ProjectSessionRow({
         aria-current={active || undefined}
         title={[sessionTitle, context ?? subtitle, source].filter(Boolean).join(' · ')}
         disabled={!archived && !available}
-        onClick={() => (archived ? onInspect(session.sessionId) : onSelect(session.sessionId))}
+        onClick={e => archived ? onInspect(session.sessionId) : onSelect(session.sessionId, e.shiftKey)}
       >
         <div className="hb-sidebar__item-main">
           <StatusIcon {...dot} title={statusTitle}>
@@ -107,11 +107,12 @@ export function ProjectSessionRow({
         <button
           type="button"
           className="hb-sidebar__remove-btn hb-sidebar__details"
+          aria-pressed={!hiddenFromTabs}
           aria-label={toggleLabel + ' · ' + sessionTitle}
           title={toggleLabel}
           onClick={() => onToggleTab(session.sessionId)}
         >
-          <Eye size={14} aria-hidden />
+          <Pin size={14} aria-hidden />
         </button>
       )}
       <button

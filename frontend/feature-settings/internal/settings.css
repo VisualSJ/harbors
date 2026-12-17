@@ -44,18 +44,21 @@
 
 /* The outer dialog never measures a plugin's content to determine its size. */
 .hb-modal-positioner:has(.hb-prefs) {
-  width: min(940px, calc(100vw - 40px));
+  width: 100vw;
   max-width: none;
 }
 .hb-modal.hb-prefs {
   width: 100%;
-  height: min(680px, 90dvh);
+  height: var(--hb-window-height, 100dvh);
+  max-height: var(--hb-window-height, 100dvh);
+  border: 0;
+  border-radius: 0;
   overflow: hidden;
 }
 .hb-prefs > .hb-modal__body { padding: 0; flex: 1; overflow: hidden; }
 .hb-prefs .hb-pref-layout {
   display: grid;
-  grid-template-columns: 202px minmax(0,1fr);
+  grid-template-columns: clamp(210px, 20vw, 280px) minmax(0,1fr);
   height: 100%;
   min-height: 0;
 }

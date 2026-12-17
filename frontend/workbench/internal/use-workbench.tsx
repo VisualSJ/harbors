@@ -4,7 +4,7 @@ import {
   Button, Popover, LayersIcon, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
-import { LayoutSurface, type ExtraScopeTab, type ScopeTools } from './LayoutSurface.js'
+import { LayoutSurface, type ExtraScopeTab } from './LayoutSurface.js'
 
 class PanelBoundary extends Component<{
   children: ReactNode
@@ -21,7 +21,6 @@ interface Context {
   readonly hidden?: boolean
   readonly onOpenView?: () => void
   readonly tabActions?: (resource: Resource) => ReactNode
-  readonly scopeTools?: ScopeTools
   readonly tabLeading?: ReactNode
   readonly tabTrailing?: (resource: Resource) => ReactNode
   readonly tabMenuItems?: (resource: Resource) => readonly DropdownMenuItemSpec[]
@@ -72,6 +71,25 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     registrations.clear()
   }, [host, registrations])
 
+  const [beside, setBeside] = useState<string>()
+  const [pins, setPins] = useState<string[]>([])
+  useLayoutEffect(() => {
+    setBeside(undefined)
+    if (!storageKey) return
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storageKey + '.pins') ?? '[]')
+      setPins(Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : [])
+    } catch { setPins([]) }
+  }, [storageKey])
+  useLayoutEffect(() => {
+    if (beside && !instances.some(item => item.id === beside)) setBeside(undefined)
+  }, [beside, instances])
+  function pin(session: string, value: boolean) {
+    const next = value ? [...pins, session] : pins.filter(id => id !== session)
+    setPins(next)
+    if (storageKey) sessionStorage.setItem(storageKey + '.pins', JSON.stringify(next))
+    if (value && host.isDismissed(session)) host.toggleSessionTab(session)
+  }
   const [viewsOpen, setViewsOpen] = useState(false)
   const pluginActions = plugins
     .filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly))
@@ -144,9 +162,19 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     <LayoutSurface
       layout={context.hidden ? { ...layout, focused: null } : layout}
       onChange={host.change}
-      onClose={host.closeTab}
+      beside={beside}
+      onSplitChange={setBeside}
+      showTab={id => {
+        const session = views.get(id)?.resource?.sessionId
+        return !session || pins.includes(session)
+      }}
+      onClose={id => {
+        const session = views.get(id)?.resource?.sessionId
+        if (session && pins.includes(session)) pin(session, false)
+        if (id === beside) setBeside(undefined)
+        host.closeTab(id)
+      }}
       tabLeading={context.tabLeading}
-      scopeTools={context.scopeTools}
       scope={id => views.get(id)?.resource?.tabScope}
       statusDot={id => views.get(id)?.resource?.statusDot}
       closable={id => views.get(id)?.resource?.closable !== false}
@@ -158,10 +186,10 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           openTabIds.map((id) => views.get(id)?.resource?.sessionId).filter((s): s is string => Boolean(s))
         )
         return resources
-          .filter((r) => r.tabScope === activeScope && r.sessionId && !openSessionIds.has(r.sessionId) && !host.isDismissed(r.sessionId))
+          .filter((r) => r.tabScope === activeScope && r.sessionId && pins.includes(r.sessionId) && !openSessionIds.has(r.sessionId) && !host.isDismissed(r.sessionId))
           .map((r) => ({
             id: r.sessionId!,
-            onClose: r.closable ? () => host.dismissLazyTab(r.sessionId!) : undefined,
+            onClose: r.closable ? () => pin(r.sessionId!, false) : undefined,
             title: r.title,
             fullTitle: r.scopeLabel ? r.scopeLabel + ' · ' + r.title : r.title,
             statusDot: r.statusDot,
@@ -174,7 +202,14 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       }}
       menuItems={id => {
         const resource = views.get(id)?.resource
-        return resource ? (context.tabMenuItems?.(resource) ?? []) : []
+        if (!resource) return []
+        const items = [...(context.tabMenuItems?.(resource) ?? [])]
+        const session = resource.sessionId
+        if (session) items.push({
+          id: 'pin', label: t(pins.includes(session) ? 'tabs.hideSession' : 'tabs.showSession'),
+          onSelect: () => pin(session, !pins.includes(session))
+        })
+        return items
       }}
       fullTitle={id => {
         const resource = views.get(id)?.resource
@@ -221,8 +256,16 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     settings: owners.flatMap(owner => owner.plugin.settings ?? []),
     focusedSessionId: context.hidden ? undefined : views.get(layout.focused ?? '')?.resource?.sessionId,
     openSession: host.openSession,
-    toggleSessionTab: host.toggleSessionTab,
-    isDismissed: host.isDismissed,
+    openWorkspaceView: (command: string, id: string) => {
+      const owner = owners.find(o => o.plugin.panels.some(p => p.kind === 'workspace' && p.commandId === command))
+      const resource = resources.find(r => r.workspaceId === id && r.kind === 'workspace')
+      if (owner && resource && storageKey) host.execute(owner, command, resource)
+    },
+    toggleSessionTab: (session: string) => pin(session, !pins.includes(session)),
+    pinned: (session: string) => pins.includes(session),
+    isBeside: (session: string) => !!beside && views.get(beside)?.resource?.sessionId === session,
+    endComparison: () => setBeside(undefined),
+    compareWorkspace: () => setBeside(layout.focused ?? undefined),
     supports: (kind: Resource['kind']) => owners.some(o => o.plugin.panels.some(p => p.kind === kind))
   }
 }

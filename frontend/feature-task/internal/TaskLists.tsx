@@ -46,17 +46,17 @@ export function TaskLists({ lists, current, choose }: Props) {
     <nav className="task-lists" aria-label={label}>
       <h2>{label}</h2>
       {lists.map(({ value, label, icon: Icon, count }) => (
-        <button
-          type="button"
-          key={value}
-          data-list-key={value}
-          aria-current={current.value === value ? 'page' : undefined}
-          onClick={() => choose(value)}
-        >
-          <Icon size={17} aria-hidden />
-          {label}
-          <small>{count}</small>
-        </button>
+        <div key={value}>
+          {value === 'needs_me' && <h2>{locale === 'zh' ? '我的工作' : 'My work'}</h2>}
+          {value === 'recurring' && <h2>{locale === 'zh' ? '管理' : 'Manage'}</h2>}
+          <button type="button" data-list-key={value}
+            aria-current={current.value === value ? 'page' : undefined}
+            onClick={() => choose(value)}>
+            <Icon size={17} aria-hidden />
+            {label}
+            <small>{count}</small>
+          </button>
+        </div>
       ))}
     </nav>
   )

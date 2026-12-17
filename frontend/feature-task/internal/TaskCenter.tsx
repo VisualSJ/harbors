@@ -3,7 +3,7 @@ import type { BotRecord, SessionRecord, TaskCommand, WorkspaceInfo } from '@harb
 import { resourceHost } from '@harbor/contracts'
 import { type TaskHost, useReleaseState } from '../../plugin-api/index.js'
 import {
-  Badge, Banner, Button, ConfirmDialog, EmptyState,
+  Badge, Banner, Button, ColumnResize, SidebarIcon, RightSidebarIcon, ConfirmDialog, EmptyState,
   ChevronRightIcon,
   DropdownMenu,
   LayersIcon,
@@ -80,6 +80,10 @@ export function TaskCenter({
   const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
   const backBar = useRef<HTMLSpanElement>(null)
+  const [folded, fold] = useState(() => localStorage.getItem('harbor.task.fold') === '1')
+  const [compare, setCompare] = useState(() => localStorage.getItem('harbor.task.compare') === '1')
+  const trail = useRef<number[]>([])
+  const notes = useRef(new Map<string, string>())
   const origin = useRef<{ key: string; scroll: number } | null>(null)
   const [runFilter, setRunFilter] = useReleaseState('runFilter', 'all')
   const [limit, setLimit] = useReleaseState('runLimit', 30)
@@ -164,18 +168,22 @@ export function TaskCenter({
 
   useEffect(() => {
     if (!request || request === lastRequest) return
+    trail.current = []
     rememberRequest(request)
     setRecurring(false)
     filterHost('all')
     view(request.id, request.host ?? '')
   }, [request])
 
-  const task = rows.find((t) => t.id === selected && t.history.length > 0)
+  const task = selectedTask?.history.length ? selectedTask : undefined
+  const inspecting = !!selectedTask
+  const lastDetail = useRef('')
 
   useLayoutEffect(() => {
     if (!active) return
+    const key = selected === undefined ? '' : selectedHost + ':' + selected
     if (selected !== undefined) {
-      body.current?.scrollTo(0, 0)
+      if (lastDetail.current !== key) body.current?.scrollTo(0, 0)
       backBar.current?.querySelector('button')?.focus({ preventScroll: true })
     } else if (origin.current !== null) {
       const { key, scroll } = origin.current
@@ -187,9 +195,11 @@ export function TaskCenter({
       }
       origin.current = null
     }
+    lastDetail.current = key
   }, [active, selectedHost, selected, task?.id])
 
   function openRow(id: number, host: string) {
+    trail.current = []
     origin.current = { key: host + ':' + id, scroll: body.current?.scrollTop ?? 0 }
     view(id, host)
   }
@@ -202,7 +212,8 @@ export function TaskCenter({
     setScheduling(false)
     select(id)
     edit(undefined)
-    setNote('')
+    setNote(notes.current.get(host + ':' + id) ?? '')
+    if (id === undefined) trail.current = []
     setError('')
   }
 
@@ -265,6 +276,7 @@ export function TaskCenter({
         setRecurring(false)
       }
       if (action === 'edit' && !draft) return setBusy(false)
+      if (task) notes.current.delete(selectedHost + ':' + task.id)
       view(action === 'delete' ? undefined : res.value?.id, host)
     } else {
       setError(res.error.message === 'Orchestration unavailable. No work queued.'
@@ -302,6 +314,12 @@ export function TaskCenter({
   const lists = useTaskLists(views, rules.length)
   const current = lists.find(item => item.value === (recurring ? 'recurring' : needsAttention ? 'needs_me' : filter)) ?? lists[0]!
   function choose(value: string) {
+    if (busy) return
+    if (selected !== undefined) {
+      view(undefined)
+      if (value === current.value) return
+      origin.current = null
+    }
     setError('')
     setRecurring(value === 'recurring')
     setFilter(value === 'all' || value === 'recurring' ? '' : value)
@@ -455,14 +473,34 @@ export function TaskCenter({
     }
   }
 
+  const toggleLabel = folded ? l('展开任务清单', 'Show task lists') : l('收起任务清单', 'Hide task lists')
+  const toggleLists = <Button className="task-toggle" size="sm" variant="ghost" title={toggleLabel}
+    aria-label={toggleLabel} aria-expanded={!folded} onClick={() => {
+      localStorage.setItem('harbor.task.fold', folded ? '0' : '1')
+      fold(!folded)
+    }}><SidebarIcon size={16} /></Button>
+  const compareLabel = l('并排查看任务', 'Show tasks side by side')
   return (
     <section
+      data-folded={folded}
       data-plugin-busy={busy || undefined}
       hidden={!active}
       aria-label={title}
-      className={task ? 'hb-tasks task-page task-inspector' : 'hb-tasks task-page task-overview'}
+      className={inspecting ? 'hb-tasks task-page task-inspector' : 'hb-tasks task-page task-overview'}
     >
-      {task ? <header className="task-page-header">
+      {!folded && <>
+        <TaskLists lists={lists} current={current} choose={choose} />
+        <ColumnResize name="lists" min={170} max={280} initial={204} label={l('任务清单','Task lists')} />
+      </>}
+      {selectedTask && compare && !recurring && visible.length > 0 && <nav className="task-neighbors" aria-label={current.label}>
+        {visible.map(row => <button key={taskKey(row)} disabled={busy}
+          aria-current={row.id === selectedTask.id && (row.host ?? '') === selectedHost || undefined}
+          onClick={() => { trail.current = []; view(row.id, row.host ?? '') }}>
+          <small>{hosts.length > 0 && hostName(row.host ?? '')} #{row.id}</small>{row.title}
+        </button>)}
+      </nav>}
+      <div className="task-work">
+      {selectedTask && <header className="task-page-header">
           <span className="task-title" ref={backBar}>
             <Button
               variant="ghost"
@@ -470,20 +508,27 @@ export function TaskCenter({
               title={l('返回', 'Back')}
               aria-label={l('返回', 'Back')}
               disabled={busy}
-              onClick={() => view(undefined)}
+              onClick={() => view(trail.current.pop())}
             >
               <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
             </Button>
-            <span className="task-path">{current.label} /</span>#{task.id}{' '}
+            {toggleLists}
+            <span className="task-path">{current.label} /</span>
+            <TaskListTitle lists={lists} current={current} choose={choose} />#{selectedTask.id}{' '}
             {hosts.length > 0 && (
               <span className="task-host" title={hostName(selectedHost)}>· {hostName(selectedHost)}</span>
             )}
+            {!recurring && visible.length > 0 && <Button className="task-compare" size="sm" variant="ghost"
+              title={compareLabel} aria-label={compareLabel} aria-pressed={compare} onClick={() => {
+                localStorage.setItem('harbor.task.compare', compare ? '0' : '1')
+                setCompare(!compare)
+              }}><RightSidebarIcon size={16} /></Button>}
             <DropdownMenu
               items={menu}
               trigger={
                 <Button
                   variant="ghost"
-                  disabled={busy || readOnly}
+                  disabled={busy || readOnly || !task}
                   aria-label={l('更多操作', 'More actions')}
                   title={l('更多操作', 'More actions')}
                 >
@@ -492,11 +537,13 @@ export function TaskCenter({
               }
             />
           </span>
-      </header> : <TaskLists lists={lists} current={current} choose={choose} />}
+      </header>}
 
       <div className="task-page-body" ref={body}>
         {loadError && <Banner variant="danger">{loadError.replaceAll('Task management is disabled', disabledText)}</Banner>}
-        {task ? (
+        {inspecting && !task ? (
+          !loadError && <p role="status">{l('正在加载任务…', 'Loading task…')}</p>
+        ) : task ? (
           <TaskDetail
             key={selectedHost + ':' + task.id}
             task={task}
@@ -512,8 +559,8 @@ export function TaskCenter({
             busy={busy || readOnly}
             error={!scheduling && !draft && !dialog ? error : ''}
             note={note}
-            onNoteChange={setNote}
-            onViewTask={(id) => view(id)}
+            onNoteChange={value => { notes.current.set(selectedHost + ':' + task.id, value); setNote(value) }}
+            onViewTask={id => { trail.current.push(task.id); view(id) }}
             onEditTask={(nextDraft) => {
               setError('')
               edit(nextDraft)
@@ -528,6 +575,7 @@ export function TaskCenter({
         ) : (
           <>
             <div className="task-tools">
+              {toggleLists}
               <TaskListTitle lists={lists} current={current} choose={choose} />
               <div className="task-search">
                 <SearchIcon size={17} aria-hidden />{' '}
@@ -713,6 +761,7 @@ export function TaskCenter({
         )}
       </div>
 
+      </div>
       {active && confirmation && task && !busy && !readOnly && confirmation.version === task.version && (
         <ConfirmDialog title={confirmation.action === 'workflow' ? l('启动任务组', 'Start workflow') : ['backlog','cancel'].includes(confirmation.action) ? l('更改任务状态','Change task status') : confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
           confirmLabel={confirmation.action === 'workflow' ? l('确认启动', 'Start') : ['backlog','cancel'].includes(confirmation.action) ? l('确认','Confirm') : confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}

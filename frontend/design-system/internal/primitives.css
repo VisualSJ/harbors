@@ -960,3 +960,21 @@
   from { visibility: hidden; }
   to { visibility: visible; }
 }
+
+.hb-column-resize {
+  flex: 0 0 7px;
+  margin-inline: -3.5px;
+  position: relative;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+}
+.hb-column-resize:is(:focus-visible, :active, :hover)::before {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: var(--accent-fg);
+}
+@media (max-width: 960px) {
+  .hb-column-resize { display: none; }
+}

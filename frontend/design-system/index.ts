@@ -113,3 +113,4 @@ export {
 export { HistoryPager, PastApprovals } from './internal/HistoryPager.js'
 
 export { PluginBoundary } from './internal/PluginBoundary.js'
+export { ColumnResize } from './internal/ColumnResize.js'

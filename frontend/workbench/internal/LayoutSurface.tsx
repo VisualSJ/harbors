@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
-  Button, ChevronDownIcon, CloseIcon, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
+  Button, CloseIcon, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusIcon, ChatIcon, TerminalIcon, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -16,11 +16,6 @@ export interface ExtraScopeTab {
   readonly onSelect: () => void
 }
 
-export interface ScopeTools {
-  readonly trigger: ReactNode
-  readonly render: (actions: ReactNode) => ReactNode
-}
-
 interface LayoutSurfaceProps {
   readonly layout: Layout
   readonly onChange: (next: Layout) => void
@@ -30,7 +25,9 @@ interface LayoutSurfaceProps {
   readonly statusDot?: (id: string) => ResourceStatusDot | undefined
   readonly closable?: (id: string) => boolean
   readonly extraTabs?: (activeId: string, openTabIds: readonly string[]) => readonly ExtraScopeTab[]
-  readonly scopeTools?: ScopeTools
+  readonly showTab?: (id: string) => boolean
+  readonly beside?: string
+  readonly onSplitChange?: (id?: string) => void
   readonly tabLeading?: ReactNode
   readonly tabTrailing?: (id: string) => ReactNode
   readonly menuItems?: (id: string) => readonly DropdownMenuItemSpec[]
@@ -49,7 +46,7 @@ export function LayoutSurface({
   statusDot,
   closable,
   extraTabs,
-  scopeTools,
+  showTab, beside, onSplitChange,
   tabLeading,
   tabTrailing,
   menuItems,
@@ -60,26 +57,37 @@ export function LayoutSurface({
   const prefix = useId()
   const surface = useRef<HTMLDivElement>(null)
   const [slot, setSlot] = useState<HTMLDivElement | null>(null)
+  const [sideSlot, setSideSlot] = useState<HTMLDivElement | null>(null)
   const dragging = useRef<string | null>(null)
   useLayoutEffect(() => {
     surface.current?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [layout.focused])
 
+  const [wide, setWide] = useState(false)
+  useLayoutEffect(() => {
+    const node = surface.current
+    if (!node || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(([entry]) => setWide(!!entry && entry.contentRect.width >= 680))
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
   if (layout.root?.kind !== 'group') return null
+  const split = wide && layout.focused && beside && beside !== layout.focused &&
+    layout.root.tabs.includes(beside) && scope?.(beside) === scope?.(layout.focused) ? beside : undefined
   const focus = (id: string) => onChange(activate(layout, id))
 
   function header(group: TabGroup) {
     const active = group.active
     const current = scope?.(active)
-    const opened = group.tabs.filter(id => scope?.(id) === current)
+    const opened = group.tabs.filter(id => scope?.(id) === current && (id === active || id === split || !showTab || showTab(id)))
     const extra = extraTabs?.(active, opened) ?? []
     const tabs: ExtraScopeTab[] = opened.map(id => ({
       id,
       title: title(id),
       fullTitle: fullTitle?.(id),
       statusDot: statusDot?.(id),
-      onSelect: () => focus(id),
+      onSelect: () => { if (id === split) onSplitChange?.(); focus(id) },
       onClose: !closable || closable(id) ? () => onClose(id) : undefined
     }))
     tabs.push(...extra)
@@ -91,6 +99,10 @@ export function LayoutSurface({
     }
     const customItems = menuItems?.(active) ?? []
     const layoutItems: DropdownMenuItemSpec[] = []
+    if (wide && current && onSplitChange) layoutItems.push({
+      id: 'split', label: t(beside ? 'tools.unsplit' : 'layout.splitRight'),
+      onSelect: () => onSplitChange(beside ? undefined : active)
+    })
     const earlier = opened[index - 1]
     const later = index >= 0 && opened[index + 1]
     if (earlier) layoutItems.push({
@@ -103,7 +115,6 @@ export function LayoutSurface({
       layoutItems.push({ id: 'close', label: t('layout.closeTab'), onSelect: () => onClose(active) })
     }
     const allMenuItems = [...customItems, ...layoutItems]
-    const tools = current ? scopeTools : undefined
     const controls = (
       <>
         {actions?.(active)}
@@ -112,7 +123,7 @@ export function LayoutSurface({
           <DropdownMenu
             trigger={
               <Button size="sm" variant="ghost" aria-label={t('layout.tabActions')} title={t('layout.tabActions')}>
-                {tools ? <>{t('layout.tabActions')}<ChevronDownIcon size={13} aria-hidden /></> : <MoreIcon size={15} aria-hidden />}
+                <MoreIcon size={15} aria-hidden />
               </Button>
             }
             items={allMenuItems}
@@ -180,34 +191,40 @@ export function LayoutSurface({
           ) : null}
         </div>
         <div className="hb-dock-bar__right">
-          {tools ? tools.trigger : controls}
+          {controls}
         </div>
       </div>
     )
-    return { bar, sidebar: tools?.render(controls) }
+    return bar
   }
 
   const top = layout.focused ? header(layout.root) : null
   // Retain mounted panels and their drafts even when another scope or an empty project is selected.
   return (
-    <>
-    <div className="hb-dock" ref={surface} hidden={!layout.focused}>
-      {top?.bar}
+    <div className="hb-dock" data-split={!!split} ref={surface} hidden={!layout.focused}>
+      {top}
+      {wide && beside && layout.focused === beside && <button className="hb-split-hint"
+        onClick={() => onSplitChange?.()}>{t('tools.splitHint')} ×</button>}
+      {split && <div className="hb-split-title">
+        <span title={title(split)}>{title(split)}</span>
+        <div className="hb-dock-bar__slot" ref={setSideSlot} />
+        <Button size="sm" variant="ghost" title={t('tools.unsplit')} aria-label={t('tools.unsplit')}
+          onClick={() => onSplitChange?.()}><CloseIcon size={14} /></Button>
+      </div>}
       {layout.root.tabs.map(id => {
-        const visible = layout.focused === id
+        const focused = layout.focused === id
+        const visible = focused || split === id
         return (
           <div
             key={id} id={prefix + '-view-' + id} role="tabpanel" aria-labelledby={prefix + '-tab-' + id}
-            inert={!visible} className="hb-dock-panel"
+            inert={!visible} data-beside={id === split} className="hb-dock-panel"
           >
-            <PanelHeaderSlotContext.Provider value={{ container: slot, active: visible }}>
-              {renderPanel(id, visible, visible)}
+            <PanelHeaderSlotContext.Provider value={{ container: id === split ? sideSlot : slot, active: visible }}>
+              {renderPanel(id, visible, focused)}
             </PanelHeaderSlotContext.Provider>
           </div>
         )
       })}
     </div>
-    {top?.sidebar}
-    </>
   )
 }

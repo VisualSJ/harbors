@@ -5,7 +5,7 @@
   -webkit-backdrop-filter: var(--overlay-filter);
 }
 .task-page:not([hidden]) {
-  container: tasks / inline-size;
+  container: task-frame / inline-size;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -196,7 +196,8 @@
   gap: 8px;
   scroll-padding-top: 64px;
 }
-.task-overview:not([hidden]) { flex-direction: row; }
+.task-page:not([hidden]) { flex-direction: row; }
+.task-work { display: flex; flex-direction: column; flex: 1; min-width: 0; container: tasks / inline-size; }
 .task-overview .task-page-body {
   min-width: 0;
   padding: 0 clamp(20px, 4cqi, 64px) 28px;
@@ -1294,7 +1295,7 @@
 
 /* One set of lists, with a compact switcher when the workbench is narrow. */
 .task-lists {
-  flex: 0 0 184px;
+  flex: 0 0 var(--lists-width, 204px);
   padding: 24px 12px;
   overflow-y: auto;
   background: var(--bg-subtle);
@@ -1329,12 +1330,12 @@
   font-variant-numeric: tabular-nums;
   font-size: var(--font-size-control);
 }
-.task-lists [data-list-key='needs_me'], .task-lists [data-list-key='closed'] { margin-block-start: 22px; }
-.task-overview [data-list-key] svg { color: var(--list-color, var(--accent-fg)); }
-.task-overview [data-list-key='today'], .task-overview [data-list-key='needs_me'] { --list-color: var(--material-orange); }
-.task-overview [data-list-key='delegated'], .task-overview [data-list-key='recurring'] { --list-color: var(--material-purple); }
-.task-overview [data-list-key='ready'], .task-overview [data-list-key='closed'] { --list-color: var(--material-green); }
-.task-overview [data-list-key='archive'] { --list-color: var(--text-secondary); }
+.task-lists div h2 { margin: 22px 10px 8px; }
+.task-page [data-list-key] svg { color: var(--list-color, var(--accent-fg)); }
+.task-page [data-list-key='today'], .task-page [data-list-key='needs_me'] { --list-color: var(--material-orange); }
+.task-page [data-list-key='delegated'], .task-page [data-list-key='recurring'] { --list-color: var(--material-purple); }
+.task-page [data-list-key='ready'], .task-page [data-list-key='closed'] { --list-color: var(--material-green); }
+.task-page [data-list-key='archive'] { --list-color: var(--text-secondary); }
 .task-list-title { margin-inline-end: auto; }
 .task-list-title h1 {
   display: flex;
@@ -1344,7 +1345,7 @@
   margin: 0;
   font-weight: 650;
 }
-.task-overview .task-list-switch { display: none; }
+.task-page .task-list-switch { display: none; }
 .task-page .task-actions .hb-radix-select__trigger { width: auto; min-width: 82px; }
 .task-capture {
   display: flex;
@@ -1429,8 +1430,7 @@
   outline-offset: -2px;
 }
 @container tasks (max-width: 920px) {
-  .task-lists, .task-list-title h1 { display: none; }
-  .task-page .task-list-switch { display: inline-flex; width: auto; font-weight: 600; }
+
   .task-tools { padding-block: 14px 6px; }
 }
 @container tasks (max-width: 740px) {
@@ -1439,4 +1439,36 @@
   .task-tools::after { content: ''; order: 2; flex-basis: 100%; height: 0; margin-block: -4px; }
   .task-actions { gap: 3px; }
   .task-page .task-actions .hb-radix-select__trigger { min-width: 0; }
+}
+
+.task-page-header .task-list-title { display: none; margin: 0; }
+.task-page[data-folded=true] :is(.task-list-title h1, .task-path) { display: none; }
+.task-page[data-folded=true] :is(.task-list-title, .task-list-switch) { display: inline-flex; width: auto; }
+.task-neighbors {
+  flex: 0 0 236px;
+  overflow-y: auto;
+  padding: 12px 8px;
+  border-inline-end: 1px solid var(--border-subtle);
+}
+.task-neighbors button {
+  display: grid;
+  text-align: start;
+  width: 100%;
+  padding: 12px;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+.task-neighbors button:hover { background: var(--bg-hover); }
+.task-neighbors [aria-current], .task-compare[aria-pressed=true] { background: var(--accent-soft); }
+@container task-frame (max-width: 1210px) {
+  .task-neighbors, .task-page-header .task-compare { display: none; }
+}
+@container task-frame (max-width: 780px) {
+  .task-lists, .task-page > .hb-column-resize, .task-list-title h1, .task-path, .task-work .task-toggle { display: none; }
+  .task-work :is(.task-list-title, .task-list-switch) { display: inline-flex; width: auto; min-width: 0; }
 }

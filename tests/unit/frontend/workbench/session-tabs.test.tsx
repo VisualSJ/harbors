@@ -32,27 +32,23 @@ it('keeps full session titles while showing compact captions and status icons on
   expect(html).toContain('hb-status-dot--pulse')
 })
 
-it('keeps just the sidebar toggle in the tab bar and moves actions into the sidebar', () => {
+it('keeps the active tab, pins and session actions in the header without listing every session', () => {
+  const layout = place(place(place(emptyLayout(), 'unselected'), 'pinned'), 'active')
   const html = renderToStaticMarkup(
-    <LayoutSurface
-      layout={place(emptyLayout(), 'project-chat')}
-      onChange={() => {}}
-      onClose={() => {}}
-      title={() => 'Project chat'}
-      scope={() => 'project:a'}
-      scopeTools={{
-        trigger: <button>Open sidebar</button>,
-        render: actions => <aside>{actions}</aside>
-      }}
+    <LayoutSurface layout={layout} onChange={() => {}} onClose={() => {}}
+      title={id => id} scope={() => 'project:a'} showTab={id => id === 'pinned'}
+      tabLeading={<button>Open sessions</button>}
       actions={() => <button>Worker actions</button>}
       menuItems={() => [{ id: 'details', label: 'Details', onSelect: () => {} }]}
-      renderPanel={() => null}
+      renderPanel={id => <div>Mounted {id}</div>}
     />
   )
-  const [bar, sidebar] = html.split('<aside>')
-  expect(bar).toContain('Open sidebar')
-  expect(bar).not.toContain('aria-haspopup="menu"')
-  expect(bar).not.toContain('Worker actions')
-  expect(sidebar).toContain('Worker actions')
-  expect(sidebar).toContain('aria-haspopup="menu"')
+  expect(html).toContain('Open sessions')
+  expect(html).toContain('Worker actions')
+  expect(html).toContain('aria-haspopup="menu"')
+  expect(html.match(/role="tab"/g)).toHaveLength(2)
+  expect(html).toContain('title="active"')
+  expect(html).toContain('title="pinned"')
+  expect(html).not.toContain('title="unselected"')
+  expect(html).toContain('Mounted unselected')
 })

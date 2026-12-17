@@ -21,6 +21,7 @@ interface PageProps {
 export interface Page {
   Entry: ComponentType<{ attentionCount?: number; compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
+  search?: ComponentType<{hosts: PageProps['hosts']; query: string; selected: number; open: (id: number, host?: string) => void}>
   interruptedTask?: (session: string) => Promise<number | undefined>
   Accessory?: ComponentType<{ guard?: import('../../plugin-api/index.js').ChatSendGuard; record?: SessionRecord; fallback?: ReactNode; disabled?: boolean; session: string; bot: string; machine: string; show: (id: number) => void }>
 }

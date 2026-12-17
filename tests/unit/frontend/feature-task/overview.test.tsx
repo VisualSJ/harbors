@@ -53,6 +53,8 @@ it('keeps counts, expanded page and focus when returning from a recurring run', 
   const more = [...el.querySelectorAll('button')].find(b => /Load more|加载更多/.test(b.textContent))
   await act(async () => more!.click())
   await click('[data-task-id=":45"]')
+  const nav = el.querySelector('.task-lists')!
+  expect(nav.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('recurring')
   await click('.task-runs .hb-disclosure__trigger')
   expect(el.querySelector('.task-runs')?.textContent).toContain('Old run')
   await click('.task-worker .hb-disclosure__trigger')
@@ -60,6 +62,14 @@ it('keeps counts, expanded page and focus when returning from a recurring run', 
   await click('.task-title button')
   expect(el.querySelectorAll('[data-task-id]')).toHaveLength(45)
   expect(document.activeElement?.getAttribute('data-task-id')).toBe(':45')
+  expect(el.querySelector('.task-lists')).toBe(nav)
+  await click('[data-task-id=":45"]')
+  await click('.task-lists [data-list-key=recurring]')
+  expect(document.activeElement?.getAttribute('data-task-id')).toBe(':45')
+  await click('[data-task-id=":45"]')
+  await click('.task-lists [data-list-key=needs_me]')
+  expect(el.querySelector('.task-inspector')).toBeNull()
+  expect(nav.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('needs_me')
   expect(badges()).toEqual(['2', '47', '1'])
 })
 

@@ -1,182 +1,34 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import {
-  Button,
-  ChevronRightIcon,
-  RightSidebarIcon,
-  SegmentedControl,
-  PluginBoundary,
-  useT
-} from '../../design-system/index.js'
-import { settingsLinks } from '../../feature-settings/index.js'
-import { liveView, type SettingSection } from '../../plugin-api/index.js'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { Button, ColumnResize, TaskListIcon, useT } from '../../design-system/index.js'
 
-const Diff = lazy(async () => ({
-  default: liveView('diff', 'DiffViewerPane', (await import('../../feature-diff/index.js')).DiffViewerPane)
-}))
-
-export type WorkspaceTool = 'workers' | 'sessions' | 'diff' | 'settings'
-
-export function RightSidebarToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
+export function SessionToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
   const t = useT()
   const title = t(open ? 'tools.collapse' : 'tools.expand')
-  return (
-    <Button
-      size="sm"
-      variant="ghost"
-      aria-label={title}
-      title={title}
-      aria-expanded={open}
-      aria-controls="hb-workspace-sidebar"
-      onClick={toggle}
-    >
-      <RightSidebarIcon size={18} aria-hidden />
-    </Button>
-  )
+  return <Button size="sm" variant="ghost" aria-label={title} title={title} aria-expanded={open}
+    aria-controls="hb-workspace-sidebar" onClick={toggle}><TaskListIcon size={16} aria-hidden /></Button>
 }
 
-interface WorkspaceSidebarProps {
-  open: boolean
-  toggle: ReactNode
-  name: string
-  bot: boolean
-  diffWorkspace?: string
-  workers?: ReactNode
-  tool?: WorkspaceTool
-  onToolChange: (tool: WorkspaceTool) => void
-  settings: ReactNode
-  current?: string
-  actions?: ReactNode
-  children: ReactNode
-}
-
-export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
-  const { open } = props
-  const t = useT()
-  const panel = useRef<HTMLElement>(null)
-  const [mounted, setMounted] = useState(open)
-  useLayoutEffect(() => {
-    if (open) {
-      setMounted(true)
-      return
-    }
-    // Keep the contents during the slide, then release session and diff views.
-    const transitions = panel.current?.getAnimations?.() ?? []
-    if (!transitions.length) {
-      setMounted(false)
-      return
-    }
-    let cancelled = false
-    void Promise.allSettled(transitions.map(animation => animation.finished)).then(() => {
-      if (!cancelled) setMounted(false)
-    })
-    return () => { cancelled = true }
-  }, [open])
-  return (
-    <aside ref={panel} id="hb-workspace-sidebar" className="hb-workspace-sidebar"
-      data-open={open} inert={!open} aria-label={t('tools.name')}>
-      {(open || mounted) && <SidebarContents {...props} />}
-    </aside>
-  )
-}
-
-function SidebarContents({
-  toggle,
-  name,
-  bot,
-  diffWorkspace,
-  workers,
-  tool,
-  onToolChange,
-  settings,
-  current,
-  actions,
-  children
-}: WorkspaceSidebarProps) {
-  const t = useT()
-  const choice = tool ?? 'sessions'
-  const selected =
-    (choice === 'diff' && !diffWorkspace) || (choice === 'workers' && !workers) ? 'sessions' : choice
-  return (
-    <>
-      <header className="hb-workspace-sidebar__header">
-        <SegmentedControl<WorkspaceTool>
-          size="sm"
-          fullWidth
-          ariaLabel={t('tools.name')}
-          value={selected}
-          onChange={onToolChange}
-          options={[
-            { value: 'sessions', label: t('tools.sessions') },
-            ...(bot && workers ? [{ value: 'workers' as const, label: 'Workers' }] : []),
-            ...(diffWorkspace ? [{ value: 'diff' as const, label: t('tools.diff') }] : []),
-            { value: 'settings', label: t('settings.title') }
-          ]}
-        />
-        {toggle}
-      </header>
-      <div className="hb-workspace-sidebar__sessions" hidden={selected !== 'sessions'}>
-        <strong className="hb-workspace-sidebar__name" title={name}>
-          {name}
-        </strong>
-        {children}
-        {actions && (
-          <footer className="hb-workspace-sidebar__footer">
-            <div title={current}>{current || t('tools.current')}</div>
-            <div className="hb-workspace-sidebar__actions">{actions}</div>
-          </footer>
-        )}
-      </div>
-      {workers && (
-        <div className="hb-workspace-sidebar__sessions" hidden={selected !== 'workers'}>
-          <strong className="hb-workspace-sidebar__name" title={name}>
-            {name}
-          </strong>
-          {workers}
-        </div>
-      )}
-      {selected === 'diff' && diffWorkspace && (
-        <PluginBoundary fallback={<p>{t('chat.diffUnavailable')}</p>}>
-          <Suspense fallback={<div className="hb-panel-loading" role="status">{t('workbench.loading')}</div>}>
-            <Diff key={diffWorkspace} workspaceId={diffWorkspace} />
-          </Suspense>
-        </PluginBoundary>
-      )}
-      {selected === 'settings' && (
-        <div className="hb-workspace-sidebar__settings">
-          <strong>{name}</strong>
-          {settings}
-        </div>
-      )}
-    </>
-  )
-}
-
-export function ResourceSettings({
-  description,
-  sections,
-  children,
-  open
-}: {
-  description: string
-  sections: readonly SettingSection[]
-  children: ReactNode
-  open: (section: string, tab?: string) => void
+export function WorkspaceSidebar({ open, toggle, name, actions, children }: {
+  open: boolean; toggle: () => void; name: string; actions: ReactNode; children: ReactNode
 }) {
   const t = useT()
-  return (
-    <>
-      <p>{description}</p>
+  const panel = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (open && window.innerWidth <= 960) panel.current?.focus({preventScroll: true})
+  }, [open])
+  return <>
+    {open && <button className="hb-session-scrim" aria-label={t('tools.collapse')} onClick={toggle} />}
+    <aside ref={panel} tabIndex={-1} id="hb-workspace-sidebar" className="hb-workspace-sidebar" hidden={!open}
+      aria-label={t('tools.name')} onKeyDown={e => {
+        if (e.key === 'Escape' && !e.defaultPrevented && window.innerWidth <= 960) toggle()
+      }}>
+      <header className="hb-workspace-sidebar__header">
+        <strong title={name}>{name}</strong>
+        {actions}
+        <SessionToggle open={open} toggle={toggle} />
+      </header>
       {children}
-      {sections.map(section => section.primary
-        ? <button type="button" key={section.id} className="hb-sidebar__item" onClick={() => open(section.id)}>
-            {t('tools.fullSettings')}<ChevronRightIcon size={15} aria-hidden />
-          </button>
-        : settingsLinks(section).map(link => (
-          <button type="button" key={JSON.stringify([section.id,link.tab])} className="hb-sidebar__item"
-            onClick={() => open(section.id, link.tab)}>
-            {t(link.label)}<ChevronRightIcon size={15} aria-hidden />
-          </button>
-        )))}
-    </>
-  )
+    </aside>
+    {open && <ColumnResize name="sessions" label={t('tools.name')} min={236} max={380} initial={282} />}
+  </>
 }

@@ -42,3 +42,16 @@ export function TaskEntry({
     </button>
   )
 }
+
+export function TaskSearch({ hosts, query, selected, open }: {
+  hosts?: readonly TaskHost[]; query: string; selected: number; open: (id: number, host?: string) => void
+}) {
+  const t = useT()
+  const { rows } = useTaskList(true, undefined, '', hosts)
+  return <>{rows.filter(row => ('#' + row.id + ' ' + row.title).toLowerCase().includes(query))
+    .map((row, index) => <button key={(row.host ?? '') + ':' + row.id} data-selected={selected === index}
+      onClick={() => open(row.id, row.host)}>
+      <span>#{row.id} {row.title}</span>
+      <small>{[t('nav.tasks'), hosts?.find(h => h.id === row.host)?.name].filter(Boolean).join(' · ')}</small>
+    </button>)}</>
+}
