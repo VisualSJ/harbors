@@ -27,7 +27,6 @@ import {
   canEditTask, dependenciesOf,
   hasOpenRun,
   isActiveRun,
-  phaseLabel,
   newestTaskFirst, recurringRuleId,
   taskView
 } from './task-view.js'
@@ -99,7 +98,9 @@ export function TaskCenter({
   const [selected, select] = useReleaseState<number | undefined>('selected', saved?.selected ?? undefined)
   const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
   const [query, search] = useReleaseState('query', '')
-  const [filter, setFilter] = useReleaseState('filter', saved?.filter ?? '')
+  const [storedFilter, setFilter] = useReleaseState('filter', saved?.filter ?? '')
+  const filter = storedFilter.startsWith('phase:') ? 'in_progress'
+    : storedFilter === 'attention:failed' ? 'attention:blocked' : storedFilter
   const [bot, setBot] = useReleaseState('bot', saved?.bot ?? '')
   const [manual, setManual] = useReleaseState('manual-only', saved?.manual ?? false)
   const [project, setProject] = useReleaseState('project', saved?.project ?? '')
@@ -296,17 +297,10 @@ export function TaskCenter({
   const statuses = [
     { value: '-', label: l('全部状态', 'All statuses') },
     { value: 'needs_me', label: l('待我关注', 'Needs me') },
-    { value: 'attention:approval', label: '· ' + attentionLabel('approval', locale) },
-    { value: 'attention:decision', label: '· ' + attentionLabel('decision', locale) },
-    { value: 'attention:review', label: '· ' + attentionLabel('review', locale) },
-    { value: 'attention:blocked', label: l('· 待推进', '· Needs progress') },
-    { value: 'attention:failed', label: '· ' + attentionLabel('failed', locale) },
+    ...(['decision', 'approval', 'review', 'blocked'] as const).map(kind => ({
+      value: 'attention:' + kind, label: '· ' + attentionLabel(kind, locale)
+    })),
     { value: 'in_progress', label: l('进行中', 'In progress') },
-    { value: 'phase:queued', label: '· ' + phaseLabel('queued', locale) },
-    { value: 'phase:running', label: '· ' + phaseLabel('running', locale) },
-    { value: 'phase:tracking', label: '· ' + phaseLabel('tracking', locale) },
-    { value: 'phase:processing', label: '· ' + phaseLabel('processing', locale) },
-    { value: 'phase:discussing', label: '· ' + phaseLabel('discussing', locale) },
     { value: 'todo', label: l('待处理', 'To do') },
     { value: 'closed', label: l('已结束', 'Closed') },
     { value: 'completed', label: l('已完成', 'Completed') },

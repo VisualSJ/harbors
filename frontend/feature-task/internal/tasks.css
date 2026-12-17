@@ -497,48 +497,22 @@
 }
 .task-status--attention {
   font-weight: 600;
-}
-.task-status--attention[data-attention='approval'] {
   color: var(--warning-fg);
   background: var(--warning-bg);
   border-color: var(--warning-border);
 }
-.task-status--attention[data-attention='decision'] {
-  color: var(--material-orange);
-  background: color-mix(in srgb, var(--material-orange) 15%, transparent);
-  border-color: color-mix(in srgb, var(--material-orange) 40%, transparent);
-}
-.task-status--attention[data-attention='review'] {
-  color: var(--info-fg);
-  background: var(--info-bg);
-  border-color: var(--info-border);
-}
-.task-status--attention:is([data-attention='failed'], [data-attention='interrupted']) {
+.task-status--attention[data-attention='blocked'] {
   color: var(--danger-fg);
   background: var(--danger-bg);
   border-color: var(--danger-border);
 }
-.task-status--attention[data-attention='blocked'] {
-  color: var(--warning-fg);
-  background: var(--warning-bg);
-  border-color: var(--warning-border);
-}
-.task-status--phase:is([data-phase='running'], [data-phase='processing'], [data-signal='working']) {
+.task-status--phase {
   color: var(--accent-fg);
 }
 @media (prefers-reduced-motion: no-preference) {
   .task-status[data-working='true']::before {
     animation: hb-pulse var(--motion-pulse) ease-in-out infinite;
   }
-}
-.task-status--phase[data-phase='queued'] {
-  color: var(--accent-fg);
-}
-.task-status--phase[data-phase='tracking'][data-signal='worker'] {
-  color: var(--accent-fg);
-}
-.task-status--phase[data-phase='discussing']:not([data-signal='working']) {
-  color: var(--material-orange);
 }
 .task-status[data-status='done'] {
   color: var(--material-green);

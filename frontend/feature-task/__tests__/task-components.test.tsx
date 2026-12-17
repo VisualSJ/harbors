@@ -93,7 +93,7 @@ describe('TaskBoard 3-lane layout and attention/phase badges', () => {
       Array.from(section.matchAll(/data-task-id=":(\d+)"/g), m => Number(m[1])))
     expect(cards).toEqual([[1], [2, 3, 4, 5, 21, 22, 11, 6, 7, 8, 9], [10]])
 
-    for (const attention of ['approval', 'decision', 'review', 'failed']) {
+    for (const attention of ['approval', 'decision', 'review', 'blocked']) {
       expect(html).toContain(`data-attention="${attention}"`)
     }
     for (const phase of ['queued', 'running', 'tracking', 'discussing']) {
@@ -215,6 +215,8 @@ describe('TaskDetail pinned top Needs Me action banners', () => {
     }))
     expect(html).toContain('aria-current="step"')
     expect(html).toContain('New proposal')
+    expect(html).not.toMatch(/UI · 待审核|UI · Review/)
+    expect(html).toMatch(/待确认|Needs confirmation/)
     expect(html).toContain('Implement')
     expect(html).toMatch(/前往会话处理|Respond in conversation/)
     expect(html).not.toMatch(/通过并继续|Approve &amp; continue/)

@@ -17,20 +17,18 @@ export function TaskStatusBadge({
 }: {
   task: Pick<
     TaskRecord,
-    'status' | 'phase' | 'attention' | 'checkpoint' | 'stage' | 'sending' | 'uncertain' | 'continuation' | 'signal'
+    'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'signal'
   >
 }) {
   const { locale } = useI18n()
-  const label =
-    task.checkpoint && task.attention === 'decision'
-      ? task.stage + (locale === 'zh' ? ' · 待审核' : ' · Review')
-      : statusLabel(task, locale)
-  if (attentionFor(task)) {
+  const label = statusLabel(task, locale)
+  const attention = attentionFor(task)
+  if (attention) {
     return (
       <span
         className="task-status task-status--attention"
         data-status="needs_me"
-        data-attention={task.uncertain ? 'interrupted' : attentionFor(task)}
+        data-attention={attention}
       >
         {label}
       </span>
@@ -138,7 +136,7 @@ export function TaskBoard({
         if (laneKey === 'in_progress') {
           items.sort((a, b) => Number(!!attentionFor(b)) - Number(!!attentionFor(a)))
         } else if (!board) {
-          items.sort((a, b) => Number(b.signal === 'blocked') - Number(a.signal === 'blocked'))
+          items.sort((a, b) => Number(attentionFor(b) === 'blocked') - Number(attentionFor(a) === 'blocked'))
         }
         if (!items.length && filter) return null
         return (
@@ -217,7 +215,7 @@ export function TaskRow({ task, onSelect, children, owner }: {
   return (
     <button type="button" className="task-card"
       data-task-id={(task.host ?? '') + ':' + task.id}
-      data-attention={task.uncertain ? 'interrupted' : attentionFor(task)}
+      data-attention={attentionFor(task)}
       onClick={() => onSelect(task.id, task.host ?? '')}>
       <span className="task-number">#{task.id}</span>
       <span className="task-copy">

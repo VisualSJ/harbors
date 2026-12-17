@@ -611,6 +611,8 @@ export function TaskDetail({
           </section>
         )}
 
+        {task.sending && task.phase === 'running' && <p role="status">{l('发送中', 'Sending')}</p>}
+        {task.phase === 'queued' && !task.waitReason && !task.continuation && <p role="status">{l('排队中', 'Queued')}</p>}
         {task.waitReason && <p role="status">{task.waitReason}</p>}
         {task.continuation?.reason === 'recovery' && (
           <p role="status">{l('正在恢复执行，Bot 将在原会话核对进度后继续。', 'Recovering execution. The Bot will check progress in the original conversation before continuing.')}</p>
@@ -637,7 +639,7 @@ export function TaskDetail({
                     {step.title}
                     <small>
                       {step.approved ? l('已确认', 'Approved')
-                        : current ? (task.checkpoint ? l('待审核', 'Review') : statusLabel(task, locale))
+                        : current ? statusLabel(task, locale)
                         : !done && step.review ? l('需确认', 'Review required') : ''}
                     </small>
                   </li>

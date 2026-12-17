@@ -1,4 +1,4 @@
-import type { TaskAttention, TaskPhase, TaskRecord, TaskStatus } from '@harbor/contracts'
+import type { TaskRecord, TaskStatus } from '@harbor/contracts'
 
 export const lanes = {
   todo: ['todo'],
@@ -45,75 +45,36 @@ export function canEditTask(t: TaskRecord): boolean {
   )
 }
 
-export function attentionLabel(attention: TaskAttention, locale: 'zh' | 'en'): string {
-  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  switch (attention) {
-    case 'approval':
-      return l('待审批', 'Needs approval')
-    case 'decision':
-      return l('待决策', 'Needs decision')
-    case 'review':
-      return l('待验收', 'Needs review')
-    case 'failed':
-      return l('执行失败', 'Failed')
-  }
-}
+type TaskDisplay = Pick<TaskRecord, 'status' | 'attention' | 'signal' | 'uncertain'>
 
-export function phaseLabel(phase: TaskPhase, locale: 'zh' | 'en'): string {
-  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  switch (phase) {
-    case 'queued':
-      return l('排队中', 'Queued')
-    case 'running':
-      return l('执行中', 'Running')
-    case 'tracking':
-      return l('跟进中', 'Tracking')
-    case 'processing':
-      return l('处理中', 'Processing')
-    case 'discussing':
-      return l('讨论中', 'Discussing')
-  }
-}
-
-export function attentionFor(t: Pick<TaskRecord, 'signal' | 'attention' | 'status'>) {
-  if (t.signal === 'approval' || t.signal === 'input') return 'approval'
-  if (t.signal === 'decision') return 'decision'
-  if (t.signal === 'blocked' || t.signal === 'checkWorker') return 'blocked'
-  return t.status === 'needs_me' ? t.attention : undefined
-}
-
-export function statusLabel(
-  t: Pick<TaskRecord, 'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'continuation' | 'signal'>,
-  locale: 'zh' | 'en'
-): string {
-  const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  switch (t.signal) {
-    case 'approval': return l('待审批', 'Needs approval')
-    case 'input': return l('待补充输入', 'Needs input')
-    case 'decision': return l('待确认方案', 'Needs decision')
-    case 'worker': return l('等待 Worker', 'Waiting for Worker')
-    case 'working': return t.phase === 'discussing' ? l('正在回复', 'Replying') : l('会话执行中', 'Chat running')
-    case 'checkWorker': return l('Worker 待核对', 'Check Worker')
-    case 'blocked': return l('待推进', 'Needs progress')
-  }
-  if (t.uncertain) return l('执行中断', 'Interrupted')
-  if (t.continuation?.reason === 'recovery') return l('正在恢复执行', 'Recovering')
-  if (t.sending && t.phase === 'running') return l('发送中', 'Sending')
-  if (t.continuation && t.phase === 'queued') return t.continuation.reason === 'reject'
-    ? l('等待修改', 'Changes queued') : l('等待继续', 'Waiting to continue')
+export function attentionFor(t: TaskDisplay) {
+  if (t.status !== 'in_progress' && t.status !== 'needs_me') return
+  if (t.signal === 'approval') return 'approval'
+  if (t.signal === 'decision' || t.signal === 'input') return 'decision'
+  if (t.signal === 'blocked' || t.signal === 'checkWorker' || t.uncertain) return 'blocked'
   if (t.status === 'needs_me') {
-    return t.attention ? attentionLabel(t.attention, locale) : l('待我关注', 'Needs me')
+    if (t.attention === 'failed' || !t.attention) return 'blocked'
+    return t.attention
   }
-  if (t.status === 'in_progress') {
-    return t.phase ? phaseLabel(t.phase, locale) : l('执行中', 'In progress')
+}
+
+export function attentionLabel(attention: NonNullable<ReturnType<typeof attentionFor>>, locale: 'zh' | 'en') {
+  switch (attention) {
+    case 'decision': return locale === 'zh' ? '待确认' : 'Needs confirmation'
+    case 'approval': return locale === 'zh' ? '待授权' : 'Needs authorization'
+    case 'review': return locale === 'zh' ? '待验收' : 'Needs review'
+    case 'blocked': return locale === 'zh' ? '待推进' : 'Needs progress'
   }
+}
+
+export function statusLabel(t: TaskDisplay, locale: 'zh' | 'en') {
+  const attention = attentionFor(t)
+  if (attention) return attentionLabel(attention, locale)
   switch (t.status) {
-    case 'todo':
-      return l('待处理', 'To do')
-    case 'done':
-      return l('已完成', 'Done')
-    case 'cancelled':
-      return l('已取消', 'Cancelled')
+    case 'todo': return locale === 'zh' ? '待处理' : 'To do'
+    case 'done': return locale === 'zh' ? '已完成' : 'Completed'
+    case 'cancelled': return locale === 'zh' ? '已取消' : 'Cancelled'
+    default: return locale === 'zh' ? '进行中' : 'In progress'
   }
 }
 
@@ -169,7 +130,7 @@ export function taskView(
   })
   const active = matches.filter((t) => !t.archived)
   const needsMe = active.filter((t) => !!attentionFor(t))
-  const inProgress = active.filter((t) => lanes.in_progress.some(status => status === t.status))
+  const inProgress = active.filter((t) => t.status === 'in_progress' && !attentionFor(t))
   const todo = active.filter((t) => t.status === 'todo')
   const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
@@ -198,11 +159,9 @@ export function taskView(
                 ? scheduled
                 : filter.startsWith('attention:')
                   ? needsMe.filter((t) => attentionFor(t) === filter.slice(10))
-                  : filter.startsWith('phase:')
-                    ? inProgress.filter((t) => t.phase === filter.slice(6))
-                    : filter
-                      ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
-                      : active
+                  : filter
+                    ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
+                    : active
   ).sort(newestTaskFirst)
   return { views, visible, progress, progressByHost, matches }
 }
