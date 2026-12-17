@@ -38,7 +38,7 @@ import {
   NewBotConversationModal,
   RemoveBotModal
 } from '../../feature-bot/index.js'
-import { RunPage, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
+import { availableSettings, RunPage, settingsPlugin, type SettingsLocation } from '../../feature-settings/index.js'
 import { botPlugin } from './bot-plugin.js'
 import { SettingsResources, DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
@@ -618,23 +618,28 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const pickerRows = useMemo(() => selectedResource && sessionsForPicker(sessions, selectedResource),
     [sessions, selectedResource])
 
+  const sections = availableSettings(tools.settings, {
+    remote, multiHost, canManageLan: conn.serverInfo?.canManageLan === true,
+    hasPluginActions: tools.pluginActions.length > 0
+  })
+
   function renderRightSidebar(actions?: ReactNode): ReactNode {
     if (!selectedResource || !pickerRows) return null
     const isBot = 'botId' in selectedResource
     const id = isBot ? selectedResource.botId : selectedResource.workspaceId
     const host = resourceHost(id)
     const scope = isBot ? botScope(id) : projectScope(id)
-    const defaultsId = isBot ? 'bot-run' : 'project'
+    const resourceSections = sections.filter(s => s.target === (isBot ? 'bot' : 'workspace'))
+    const primary = resourceSections.find(s => s.primary)
     const settingsPanel = (
       <SettingsResources.Provider value={{bots, projects:workspaces, hostLabel}}><DefaultsContext.Provider value={defaults}>
         <ResourceSettings
           description={hostLabel(id) + " · " + (isBot
             ? selectedResource.purpose
             : [selectedResource.branch, selectedResource.path].filter(Boolean).join(' · '))}
-          sections={tools.settings.filter(s => s.target === (isBot ? 'bot' : 'workspace') && s.id !== defaultsId && (!s.localOnly || !remote || (multiHost && ['project-memory','bot-notes'].includes(s.id))))}
-          open={(section,tab) => openSettings({section, tab, target: id})}
-          defaultsId={defaultsId}>
-          <RunPage key={scope} scope={isBot ? 'bot' : 'workspace'} target={id} drafts={quickDrafts} status={()=>{}} close={()=>{}} />
+          sections={resourceSections}
+          open={(section,tab) => openSettings({section, tab, target: id})}>
+          {primary && <RunPage key={scope} scope={isBot ? 'bot' : 'workspace'} target={id} drafts={quickDrafts} status={()=>{}} close={()=>{}} />}
         </ResourceSettings>
       </DefaultsContext.Provider></SettingsResources.Provider>
     )
@@ -1035,10 +1040,15 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         )}
 
         {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel}}><DefaultsContext.Provider value={defaults}>
-          <settingsPlugin.Center initial={settings} onLocation={openSettings} sections={tools.settings}
+          <settingsPlugin.Center initial={settings} onLocation={openSettings} sections={sections}
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
-            conn={conn} remote={remote} workspace={activeWorkspaceId ?? undefined}
-            bot={activeBotId ?? undefined}
+            conn={conn} sources={{
+              bot: { placeholder: 'prefs.chooseBot', current: activeBotId ?? undefined,
+                options: bots.map(b => ({ value: b.botId, label: b.name + ' · ' + hostLabel(b.botId) })) },
+              workspace: { placeholder: 'prefs.chooseProject', current: activeWorkspaceId ?? undefined,
+                options: workspaces.filter(w => w.workspaceId !== '__harbor_bots__')
+                  .map(w => ({ value: w.workspaceId, label: w.name + ' · ' + hostLabel(w.workspaceId) })) }
+            }}
             onClose={() => { clearBotError(); openSettings(null) }} />
         </DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
 

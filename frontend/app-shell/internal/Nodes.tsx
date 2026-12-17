@@ -55,6 +55,7 @@ export const nodesPlugin = {
       id: 'nodes',
       group: 'service',
       label: 'nodes.title',
+      navigation: { label: 'nodes.manage', group: { label: 'prefs.devices', order: 40 }, order: 10 },
       keywords: '设备 主机 节点 配对 邀请 host remote',
       localOnly: true,
       Page: NodePanel

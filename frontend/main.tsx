@@ -8,9 +8,9 @@ import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
 import { liveView } from './plugin-api/index.js'
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { settingsPlugin, terminalSection } from './feature-settings/index.js'
+import { settingsPlugin, terminalSection, RunPage, MemoryPage } from './feature-settings/index.js'
 import { botPlugin, nodesPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
-import { CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
+import { FolderIcon, CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
@@ -21,9 +21,27 @@ const localReleases = startReleases({
 const plugins: readonly ShellPlugin[] = [
   ...(localReleases ? [{
     id: 'harbor.releases', label: 'plugins.title', required: true, panels: [],
-    settings: [{ id: 'releases', label: 'plugins.title', group: 'service', localOnly: true, Page: ReleaseSettings }]
+    settings: [{ id: 'releases', label: 'plugins.title', group: 'service', localOnly: true,
+      navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 20 }, Page: ReleaseSettings }]
   } as const] : []),
   settingsPlugin, nodesPlugin, botPlugin, taskPlugin,
+  {
+    id: 'harbor.agent-defaults', label: 'prefs.global', required: true, panels: [],
+    settings: [{ id: 'global', group: 'runtime', label: 'prefs.global',
+      navigation: { group: { label: 'prefs.general', order: 10 }, order: 20, icon: CpuIcon },
+      Page: props => <RunPage {...props} scope="global" /> }]
+  },
+  {
+    id: 'harbor.projects', label: 'sidebar.projects', required: true, panels: [],
+    settings: [
+      { id: 'project', group: 'runtime', label: 'prefs.project', target: 'workspace', primary: true,
+        navigation: { label: 'prefs.projectLabel', group: { label: 'sidebar.projects', order: 30 }, order: 10, icon: FolderIcon },
+        Page: props => <RunPage {...props} scope="workspace" /> },
+      { id: 'project-memory', group: 'runtime', label: 'memory.project', target: 'workspace',
+        navigation: { group: { label: 'sidebar.projects', order: 30 }, order: 20, icon: FolderIcon },
+        visible: ctx => !ctx.remote || ctx.multiHost, Page: MemoryPage }
+    ]
+  },
   {
     id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
     panels: [{

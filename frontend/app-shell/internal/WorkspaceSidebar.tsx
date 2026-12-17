@@ -7,6 +7,7 @@ import {
   PluginBoundary,
   useT
 } from '../../design-system/index.js'
+import { settingsLinks } from '../../feature-settings/index.js'
 import { liveView, type SettingSection } from '../../plugin-api/index.js'
 
 const Diff = lazy(async () => ({
@@ -153,13 +154,11 @@ function SidebarContents({
 export function ResourceSettings({
   description,
   sections,
-  defaultsId,
   children,
   open
 }: {
   description: string
   sections: readonly SettingSection[]
-  defaultsId: string
   children: ReactNode
   open: (section: string, tab?: string) => void
 }) {
@@ -168,36 +167,16 @@ export function ResourceSettings({
     <>
       <p>{description}</p>
       {children}
-      <button type="button" className="hb-sidebar__item" onClick={() => open(defaultsId)}>
-        {t('tools.fullSettings')}
-        <ChevronRightIcon size={15} aria-hidden />
-      </button>
-      {sections.some((s) => s.id === 'bot') &&
-        (
-          [
-            ['profile', 'bot.profile'],
-            ['soul', 'bot.persona'],
-            ['memory', 'bot.memoryButton']
-          ] as const
-        ).map(([tab, label]) => (
-          <button type="button" key={tab} className="hb-sidebar__item" onClick={() => open('bot', tab)}>
-            {t(label)}
-            <ChevronRightIcon size={15} aria-hidden />
+      {sections.map(section => section.primary
+        ? <button type="button" key={section.id} className="hb-sidebar__item" onClick={() => open(section.id)}>
+            {t('tools.fullSettings')}<ChevronRightIcon size={15} aria-hidden />
           </button>
-        ))}
-      {sections
-        .filter((s) => s.id !== 'bot')
-        .map((section) => (
-          <button
-            type="button"
-            key={section.id}
-            className="hb-sidebar__item"
-            onClick={() => open(section.id)}
-          >
-            {t(section.id === 'worker' ? 'prefs.workerLabel' : section.label)}
-            <ChevronRightIcon size={15} aria-hidden />
+        : settingsLinks(section).map(link => (
+          <button type="button" key={JSON.stringify([section.id,link.tab])} className="hb-sidebar__item"
+            onClick={() => open(section.id, link.tab)}>
+            {t(link.label)}<ChevronRightIcon size={15} aria-hidden />
           </button>
-        ))}
+        )))}
     </>
   )
 }

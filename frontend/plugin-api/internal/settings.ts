@@ -17,12 +17,27 @@ export interface SettingsPageProps {
   close: () => void
   status: (dirty: boolean, busy: boolean) => void
 }
+export interface SettingsContext {
+  remote: boolean
+  multiHost: boolean
+  canManageLan: boolean
+  hasPluginActions: boolean
+}
 export interface SettingSection {
   id: string
   label: I18nKey
   group: 'device' | 'runtime' | 'service'
   keywords?: string
-  target?: 'workspace' | 'bot'
+  target?: string
+  primary?: boolean
+  navigation?: {
+    group: { label: I18nKey; order: number }
+    order: number
+    label?: I18nKey
+    icon?: ComponentType<{ size: number }>
+    tabs?: readonly { tab: string; label: I18nKey }[]
+  }
+  visible?: (context: SettingsContext) => boolean
   localOnly?: boolean
   offline?: boolean
   Page?: ComponentType<SettingsPageProps>

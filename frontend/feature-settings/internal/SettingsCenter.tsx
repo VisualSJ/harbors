@@ -1,19 +1,15 @@
 import { PluginBoundary } from '../../design-system/index.js'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import {
-  Banner, BotIcon, Button, CpuIcon, Field, FolderIcon, Input, LayersIcon, Modal, PaletteIcon,
+  Banner, Button, CpuIcon, Field, Input, Modal, PaletteIcon,
   Select, ServerIcon, SettingsIcon, TerminalIcon, useT, type I18nKey
 } from '../../design-system/index.js'
-import { useBotsStore } from '../../state-bots/index.js'
-import { useWorkspacesStore } from '../../state-workspaces/index.js'
+import { settingsGroups, settingsLinks } from './navigation.js'
 import type { ConnectionSnapshot } from '../../state-settings/index.js'
 import type { SettingSection } from '../../plugin-api/index.js'
 import { LanManager } from './LanManager.js'
 import { ConnectionPage } from './ConnectionModal.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
-import { MemoryPage } from './MemoryPage.js'
-import { RunPage } from './RunDefaults.js'
-import { SettingsResources } from '../../state-settings/index.js'
 import './settings.css'
 
 const Connection = createContext<ConnectionSnapshot | null>(null)
@@ -24,30 +20,26 @@ function ConnectionSettings() {
 
 export const terminalSection: SettingSection = {
   id: 'terminal', group: 'device', label: 'nav.terminal', keywords: 'font size palette 字体 字号 配色',
+  navigation: { group: { label: 'prefs.general', order: 10 }, order: 30, icon: TerminalIcon },
   offline: true, useFields: useTerminalFields, Page: TerminalPreview
 }
 export const settingsPlugin = {
   id: 'harbor.settings', label: 'settings.title', required: true, panels: [],
   settings: [
-    { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题', offline: true, Page: Appearance },
-    { id: 'global', group: 'runtime', label: 'prefs.global', Page: props => <RunPage {...props} scope="global" /> },
-    { id: 'project', group: 'runtime', label: 'prefs.project', target: 'workspace', Page: props => <RunPage {...props} scope="workspace" /> },
-    { id: 'project-memory', group: 'runtime', label: 'memory.project', target: 'workspace', localOnly: true,
-      Page: props => <MemoryPage {...props} /> },
-    { id: 'bot-notes', group: 'runtime', label: 'memory.bot', target: 'bot', localOnly: true,
-      Page: props => <MemoryPage {...props} bot /> },
+    { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题',
+      navigation: { group: { label: 'prefs.general', order: 10 }, order: 10, icon: PaletteIcon },
+      offline: true, Page: Appearance },
     { id: 'phone', group: 'service', label: 'prefs.phone', localOnly: true,
-      keywords: '手机 局域网 授权 phone LAN', Page: () => <LanManager /> },
-    { id: 'connection', group: 'service', label: 'conn.local', offline: true, localOnly: true, Page: ConnectionSettings },
-    { id: 'plugins', group: 'service', label:'prefs.plugins', offline:true, Page: PluginSettings }
+      navigation: { group: { label: 'prefs.devices', order: 40 }, order: 20 },
+      visible: ctx => ctx.canManageLan, keywords: '手机 局域网 授权 phone LAN', Page: () => <LanManager /> },
+    { id: 'connection', group: 'service', label: 'conn.local', offline: true, localOnly: true,
+      navigation: { group: { label: 'prefs.devices', order: 40 }, order: 30, icon: ServerIcon }, Page: ConnectionSettings },
+    { id: 'plugins', group: 'service', label: 'prefs.plugins', offline: true, Page: PluginSettings,
+      navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 10 }, visible: ctx => ctx.hasPluginActions }
   ] satisfies SettingSection[],
   Center: SettingsCenter
 } as const
 
-const icons: Record<string, typeof SettingsIcon> = {
-  appearance: PaletteIcon, terminal: TerminalIcon, global: CpuIcon, project: FolderIcon, 'project-memory': FolderIcon, 'bot-notes': BotIcon,
-  bot: BotIcon, 'bot-run': CpuIcon, worker: LayersIcon, connection: ServerIcon
-}
 type Location = { section: string; target?: string; tab?: string }
 export type SettingsLocation = Location
 type PluginAction = { id:string; label:string; onSelect:()=>void }
@@ -58,20 +50,10 @@ function PluginSettings() {
     <Button key={action.id} disabled={disabled} onClick={action.onSelect}>{action.label}</Button>)}</div>
 }
 
-const navGroups = [
-  {label:'prefs.general', ids:['appearance','global','terminal']},
-  {label:'sidebar.bots', ids:['bot','bot-notes','bot-run','worker']},
-  {label:'sidebar.projects', ids:['project','project-memory']},
-  {label:'prefs.devices', ids:['nodes','phone','connection']},
-  {label:'prefs.advanced', ids:['plugins','releases']}
-] as const
-const botTabs = [
-  {tab:'profile',label:'bot.profile'},
-  {tab:'soul',label:'bot.persona'},
-  {tab:'memory',label:'bot.memoryButton'}
-] as const
-const sectionLabels:Record<string,I18nKey> = {
-  'bot-run':'prefs.botRunLabel',worker:'prefs.workerLabel',project:'prefs.projectLabel',nodes:'nodes.manage'
+interface TargetSource {
+  placeholder: I18nKey
+  current?: string
+  options: {value: string; label: string}[]
 }
 
 interface Props {
@@ -81,10 +63,8 @@ interface Props {
   onLocation?: (location: Location) => void
   initial: Location
   onClose: () => void
-  remote: boolean
   conn: ConnectionSnapshot
-  workspace?: string
-  bot?: string
+  sources: Record<string, TargetSource>
 }
 function Fields({ useFields }: { useFields: NonNullable<SettingSection['useFields']> }) {
   const t = useT()
@@ -118,46 +98,62 @@ function Section({ definition, location, close, report, active }: {
   </div>
 }
 
-function SettingsCenter({ initial, onLocation, sections, conn, remote, bot, workspace, onClose, pluginActions = [], workbenchActions = [] }: Props) {
+function SettingsCenter({ initial, onLocation, sections, conn, sources, onClose, pluginActions = [], workbenchActions = [] }: Props) {
   const t = useT()
-  const resources = useContext(SettingsResources)
-  const localBots = useBotsStore(s => s.bots)
-  const localSpaces = useWorkspacesStore(s => s.workspaces)
-  const bots = resources?.bots ?? localBots
-  const spaces = resources?.projects ?? localSpaces
-  const label = (name:string,id:string) => resources ? name+' · '+resources.hostLabel(id) : name
   const initialTarget = sections.find(s => s.id === initial.section)?.target
   const [current, navigate] = useState(initial)
-  const [chosenBot, chooseBot] = useState(initialTarget === 'bot' ? initial.target ?? bot : bot)
-  const [chosenProject, chooseProject] = useState(initialTarget === 'workspace' ? initial.target ?? workspace : workspace)
+  const [chosen, choose] = useState<Record<string, string>>({})
   const [query, search] = useState('')
   const [list, showList] = useState(false)
   useEffect(() => {
     navigate(initial)
-    if (initial.target && initialTarget === 'workspace') chooseProject(initial.target)
-    if (initial.target && initialTarget === 'bot') chooseBot(initial.target)
+    if (initial.target && initialTarget) {
+      const id = initial.target
+      choose(old => old[initialTarget] === id ? old : { ...old, [initialTarget]: id })
+    }
     showList(false)
   }, [initial, initialTarget])
   const [confirm, setConfirm] = useState(false)
   const [flags, setFlags] = useState<Record<string, Flag>>({})
   const [reports] = useState(() => new Map<string, (flag?: Flag) => void>())
   const [visited, visit] = useState<Record<string, Location>>({})
-  const available = sections.filter(s => !(remote && s.localOnly && !(conn.serverInfo?.multiHost === true && ['project-memory','bot-notes'].includes(s.id))) &&
-    (s.id !== 'phone' || conn.serverInfo?.canManageLan === true) && (s.id !== 'plugins' || pluginActions.length))
-  const definition = available.find(s => s.id === current.section) ?? available[0]
-  const targets = definition?.target === 'bot' ? bots.map(b => ({value:b.botId, label:label(b.name,b.botId)}))
-    : definition?.target === 'workspace' ? spaces.filter(w => w.workspaceId !== '__harbor_bots__').map(w => ({value:w.workspaceId, label:label(w.name,w.workspaceId)})) : []
-  const selected = definition?.target === 'bot' ? chosenBot : definition?.target === 'workspace' ? chosenProject : undefined
+  function availablePage(location: Location) {
+    const section = sections.find(s => s.id === location.section)
+    if (section?.target && !sources[section.target]?.options.some(option => option.value === location.target)) return
+    return section
+  }
+  useEffect(() => {
+    const removed = Object.keys(visited).filter(id => !availablePage(visited[id]!))
+    if (!removed.length) return
+    visit(old => {
+      const next = { ...old }
+      for (const id of removed) delete next[id]
+      return next
+    })
+    for (const id of removed) reports.delete(id)
+  }, [sections, sources, visited])
+  const definition = sections.find(s => s.id === current.section) ?? sections[0]
+  const kind = definition?.target
+  const source = kind ? sources[kind] : undefined
+  const requested = current.section === definition?.id ? current.target : undefined
+  const selected = requested ?? (kind ? chosen[kind] ?? source?.current : undefined)
+  const targets = source?.options ?? []
   const target = (selected ? targets.find(x => x.value === selected) : targets[0])?.value
+  const tabs = definition?.navigation?.tabs
+  const tab = tabs?.length
+    ? tabs.find(item => current.section === definition?.id && item.tab === current.tab)?.tab ?? tabs[0]?.tab
+    : current.section === definition?.id ? current.tab : undefined
   const key = JSON.stringify([definition?.id, target])
   const offline = conn.state !== 'connected' && !definition?.offline
   const empty = !!definition?.target && !target
   useEffect(() => {
-    if (!definition || offline || empty) return
-    if (initial.section !== definition.id || initial.target !== target || initial.tab !== current.tab)
-      onLocation?.({section:definition.id, target, tab:current.tab})
-    visit(old => old[key] && old[key].tab === current.tab ? old : { ...old, [key]: { section: definition.id, target, tab: current.tab } })
-  }, [key, definition, target, current.tab, offline, empty])
+    if (!definition) return
+    if (current.section !== definition.id) navigate({ section: definition.id })
+    if (offline || empty) return
+    if (initial.section !== definition.id || initial.target !== target || initial.tab !== tab)
+      onLocation?.({section:definition.id, target, tab})
+    visit(old => old[key] && old[key].tab === tab ? old : { ...old, [key]: { section: definition.id, target, tab } })
+  }, [key, definition, current.section, target, tab, offline, empty])
   const dirty = Object.values(flags).some(f => f.dirty)
   const busy = Object.values(flags).some(f => f.busy)
   function close() {
@@ -166,24 +162,12 @@ function SettingsCenter({ initial, onLocation, sections, conn, remote, bot, work
     else onClose()
   }
   if (!definition) return null
-  const tab = definition.id === 'bot' ? current.tab ?? 'profile' : undefined
-  const title = t(botTabs.find(item => item.tab === tab)?.label ?? sectionLabels[definition.id] ?? definition.label)
+  const title = t(settingsLinks(definition).find(link => link.tab === tab)?.label ?? definition.label)
   const term = query.trim().toLowerCase()
-  const groups = navGroups.map(group => {
-    const advanced = group.label === 'prefs.advanced'
-    const ids: string[] = [...group.ids]
-    if (advanced) ids.push(...available.filter(s => !navGroups.some(g => g.ids.some(id => id === s.id))).map(s => s.id))
-    const entries = ids.flatMap(id => {
-      const section = available.find(s => s.id === id)
-      if (!section) return []
-      const links: {tab?:string; label:I18nKey}[] = id === 'bot' ? [...botTabs] : [{label:sectionLabels[id] ?? section.label}]
-      return links.filter(link => [id, t(group.label), t(link.label), t(section.label), section.keywords,
-        section.group === 'runtime' ? '模型 推理 model reasoning Agent' : ''].join(' ').toLowerCase().includes(term))
-        .map(link => ({...link,id}))
-    })
-    const actions = advanced ? workbenchActions.filter(action => t(action.label).toLowerCase().includes(term)) : []
-    return {label:group.label, entries, actions}
-  }).filter(group => group.entries.length || group.actions.length)
+  const groups = Array.from(settingsGroups(sections, t, term), ([label, entries]) => ({
+    label, entries, actions: label === 'prefs.advanced'
+      ? workbenchActions.filter(action => t(action.label).toLowerCase().includes(term)) : []
+  })).filter(group => group.entries.length || group.actions.length)
   return <Modal open title={t('settings.title')} className="hb-prefs" onClose={close} closeOnBackdrop={!dirty}
     footer={confirm ? <>
       <span>{t('bot.confirmDiscard')}</span>
@@ -198,12 +182,13 @@ function SettingsCenter({ initial, onLocation, sections, conn, remote, bot, work
         {groups.map(group => (
           <div key={group.label}>
             <h4>{t(group.label)}</h4>
-            {group.entries.map(s => {
-              const Icon = icons[s.id] ?? SettingsIcon
-              return <button key={s.tab ?? s.id} type="button" aria-current={definition.id === s.id && tab === s.tab ? 'page' : undefined}
-                onClick={() => { navigate({section:s.id,tab:s.tab}); showList(false); setConfirm(false) }}>
-                <Icon size={16} aria-hidden />{t(s.label)}
-                {Object.entries(visited).some(([id,v]) => v.section === s.id && flags[id]?.dirty) && ' •'}
+            {group.entries.map(({section, tab: pageTab, label}) => {
+              const Icon = section.navigation?.icon ?? SettingsIcon
+              return <button key={JSON.stringify([section.id,pageTab])} type="button"
+                aria-current={definition.id === section.id && tab === pageTab ? 'page' : undefined}
+                onClick={() => { navigate({section:section.id,tab:pageTab}); showList(false) }}>
+                <Icon size={16} aria-hidden />{t(label)}
+                {Object.entries(visited).some(([id,v]) => v.section === section.id && flags[id]?.dirty) && ' •'}
               </button>
             })}
             {group.actions.map(action => <button key={action.id} type="button" disabled={dirty || busy || conn.state !== 'connected'}
@@ -215,15 +200,17 @@ function SettingsCenter({ initial, onLocation, sections, conn, remote, bot, work
         <header>
           <button className="hb-pref-back" onClick={() => showList(true)}>‹ {t('prefs.back')}</button>
           <h2>{title}</h2>
-          {!!targets.length && <Select ariaLabel={title} placeholder={t(definition.target === 'bot' ? 'prefs.chooseBot' : 'prefs.chooseProject')} options={targets} value={target ?? ''}
-            onValueChange={definition.target === 'bot' ? chooseBot : chooseProject} />}
+          {kind && source && !!targets.length && <Select ariaLabel={title} placeholder={t(source.placeholder)}
+            options={targets} value={target ?? ''} onValueChange={value => {
+              choose(old => ({ ...old, [kind]: value }))
+              navigate({section: definition.id, tab, target: value})
+            }} />}
         </header>
         {offline ? <p>{t('prefs.offline')}</p> : empty ? <p>{t(selected ? 'prefs.missing' : 'prefs.noTarget')}</p> : null}
         <Connection.Provider value={conn}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
           {Object.entries(visited).map(([id, location]) => {
-            const s = available.find(v => v.id === location.section)
-            if (!s || (s.target === 'bot' && !bots.some(b => b.botId === location.target)) ||
-              (s.target === 'workspace' && !spaces.some(w => w.workspaceId === location.target))) return null
+            const s = availablePage(location)
+            if (!s) return null
             if (!reports.has(id)) reports.set(id, flag => setFlags(old => {
               const next = { ...old }
               if (flag) next[id] = flag

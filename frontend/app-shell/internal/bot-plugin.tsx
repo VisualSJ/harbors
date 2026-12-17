@@ -1,4 +1,4 @@
 import { createBotPlugin } from '../../feature-bot/index.js'
-import { RunPage } from '../../feature-settings/index.js'
+import { MemoryPage, RunPage } from '../../feature-settings/index.js'
 
-export const botPlugin = createBotPlugin(RunPage)
+export const botPlugin = createBotPlugin(RunPage, MemoryPage)

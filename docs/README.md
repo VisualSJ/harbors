@@ -12,6 +12,7 @@
 两台 daemon 互联请阅读[节点配对、授权与协议](protocol/nodes.md)。
 
 独立更新前后端请阅读[业务插件独立发布与回滚](guides/plugin-releases.md)。新增插件或调整模块边界前，先阅读[插件与模块边界规范](guides/plugin-boundaries.md)。
+为业务插件添加设置时，参见[设置中心插件化设计与验收](roadmap/settings-plugins.md)。
 
 ## 知识库目录导航
 
@@ -60,7 +61,8 @@ docs/
 └── roadmap/                                   # 演进规划
     ├── bot-session-worker.md                  # 角色、会话和委派的设计讨论
     ├── business-plugins-implementation.md     # 业务插件实施记录
-    └── milestones.md                          # Phase 1 ~ Phase 3 里程碑与验收标准
+    ├── milestones.md                          # Phase 1 ~ Phase 3 里程碑与验收标准
+    └── settings-plugins.md                    # 设置中心插件化设计与验收
 ```
 
 ---
