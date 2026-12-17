@@ -154,6 +154,7 @@ export interface PendingApprovalEntry {
 }
 
 export interface ActiveStructuredHandle {
+  appliedMode?: string
   sending?: boolean
   readonly liveSession: IStructuredAgentSession
   readonly unsubscribe: () => void

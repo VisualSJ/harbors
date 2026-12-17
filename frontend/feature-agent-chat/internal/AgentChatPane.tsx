@@ -1,6 +1,7 @@
 import { resourceHost } from '@harbor/contracts'
 import type { AgentStatus, SessionId, SessionRecord } from '@harbor/contracts'
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ChatSendGuard } from '../../plugin-api/index.js'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Badge,
   Banner,
@@ -33,7 +34,7 @@ export interface AgentChatPaneProps {
   readonly sessionTitle?: string
   readonly sessionSubtitle?: string
   readonly workspaceName?: string
-  readonly conversationGoal?: (fallback: ReactNode, disabled: boolean) => ReactNode
+  readonly conversationGoal?: (fallback: ReactNode, disabled: boolean, guard: ChatSendGuard) => ReactNode
   readonly extraHeaderActions?: ReactNode
   readonly emptyDescription?: string
   readonly starterPromptKeys?: readonly I18nKey[]
@@ -88,6 +89,7 @@ function SessionChat({
   const sessionError = useAgentsStore((s) =>
     sessionId ? (s.errorBySession[sessionId] ?? null) : null
   )
+  const sendGuard = useRef<ChatSendGuard>({})
   const sendTurn = useAgentsStore((s) => s.sendTurn)
   const approve = useAgentsStore((s) => s.approve)
   const setConfigOption = useAgentsStore((s) => s.setConfigOption)
@@ -193,17 +195,21 @@ function SessionChat({
   const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = [], insert = false) => {
     const text = rawText.trim()
     if (!visible || (!text && !attachments.length) || busy || isExited || queue.busy) return
-    if (enqueue) {
-      if (await queue.update(insert ? 'insert' : 'add', { content: text, attachments })) {
-        for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
-          if (attachments.some(a => a.id === item.meta?.id)) useAgentsStore.getState().removeAttachment(sessionId, item.key)
+    const send = async () => {
+      if (enqueue) {
+        if (await queue.update(insert ? 'insert' : 'add', { content: text, attachments })) {
+          for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
+            if (attachments.some(a => a.id === item.meta?.id)) useAgentsStore.getState().removeAttachment(sessionId, item.key)
+          }
+          sent(rawText)
         }
-        sent(rawText)
+      } else if (canSend && !insert) {
+        pinToBottom()
+        if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) sent(rawText)
       }
-    } else if (canSend && !insert) {
-      pinToBottom()
-      if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) sent(rawText)
     }
+    if (sendGuard.current.beforeSend) sendGuard.current.beforeSend(text, send)
+    else await send()
   }
 
   const handleStop = async () => {
@@ -427,7 +433,7 @@ function SessionChat({
             queue={queue}
             enqueue={enqueue}
             running={isRunning}
-            conversationGoal={conversationGoal}
+            conversationGoal={conversationGoal && ((child, disabled) => conversationGoal(child, disabled, sendGuard.current))}
             interaction={record?.interaction}
             sessionId={sessionId}
             attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
@@ -444,7 +450,8 @@ function SessionChat({
             canApprove={canApprove}
             isExited={isExited}
             updatingConfig={updatingConfig}
-            configOptions={agentSession?.configOptions ?? []}
+            configOptions={agentSession?.configOptions.filter(o =>
+              o.id !== 'mode' || !(record?.botId || record?.createdByBotId) || record.agentKind !== 'antigravity') ?? []}
             agentModeLabel={agentModeLabel}
             workspaceName={workspaceName}
             pendingApprovals={pendingApprovals}

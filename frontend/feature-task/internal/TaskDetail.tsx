@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { hostKey, resourceHost, taskOperation } from '@harbor/contracts'
+import { completedSessions, hostKey, resourceHost, taskOperation } from '@harbor/contracts'
 import type {
   BotRecord,
   SessionRecord,
@@ -80,8 +80,9 @@ export function TaskDetail({
   const children = rows.filter((t) => t.parent === task.id)
   const currentStep = task.steps?.findIndex(s => s.title === task.stage) ?? -1
   const lastRun = task.runs.at(-1)
-  const chatSession = lastRun?.session ?? task.linked?.at(-1)
-  const chatBot = lastRun?.bot ?? task.bot
+  const historySessions = completedSessions(task)
+  const chatSession = task.linked?.at(-1) ?? lastRun?.session ?? historySessions.at(-1)
+  const chatBot = task.bot || lastRun?.bot || ''
   const canEdit = canEditTask(task)
   const manual = !task.bot && canEdit && task.status === 'in_progress' && task.phase === 'tracking'
   const lastReview = !task.bot && (manual || task.status === 'todo')
@@ -139,6 +140,7 @@ export function TaskDetail({
 
   const events: Record<string, string> = {
     delegate: l('交给 Bot 执行','assigned to a bot'),
+    backlog: l('退回待处理', 'returned to to-do'),
     reopen: l('重新打开了任务','reopened the task'),
     take: l('开始自己处理', 'started working'),
     complete: l('标记完成', 'marked complete'),
@@ -147,6 +149,7 @@ export function TaskDetail({
     unlink: l('解除了关联', 'unlinked a conversation'),
     create: l('创建了任务', 'created the task'),
     edit: l('修改了任务', 'edited the task'),
+    criteria: l('更新了验收标准', 'updated acceptance criteria'),
     start: l('启动了任务', 'started the task'),
     workflow: l('启动了任务组', 'started the workflow'),
     comment: l('添加了评论', 'commented'),
@@ -158,6 +161,35 @@ export function TaskDetail({
     trigger: l('触发了定时任务', 'triggered a run'),
     pause: l('暂停循环', 'paused the schedule'),
     resume: l('恢复循环', 'resumed the schedule')
+  }
+
+  const transitions: { value: string; label: string; apply: () => void }[] = []
+  if (!task.archived && !recurringRuleId(task) && !task.schedule && !lastRun?.uncertain &&
+      (!lastRun || lastRun.end !== undefined) && !request && !isDecision && !isReview &&
+      (!task.signal || task.signal === 'blocked')) {
+    const option = (value: string, label: string, apply: () => void) => transitions.push({ value, label, apply })
+    if (task.status === 'done' || task.status === 'cancelled') {
+      option('reopen', l('待处理 · 重新打开', 'To do · Reopen'), () => onCommand('reopen'))
+      for (const id of historySessions) {
+        const original = sessions.find(s => s.sessionId === id && s.management !== 'archived' && s.botId === task.bot)
+        if (original && !orchestrationPaused && !rows.some(row => row.linked?.includes(id)))
+          option(id, l('进行中 · 继续原会话', 'In progress · Resume chat') +
+            (historySessions.length > 1 ? ' · ' + (original.title || id) : ''), () => onCommand('reopen', { session: id }))
+      }
+    } else if (canEdit) {
+      if (task.status === 'todo' && !blockedByTasks) {
+        option('take', l('进行中 · 自己处理', 'In progress · Take task'), () => onCommand('take'))
+        if (task.bot && !orchestrationPaused)
+          option('start', l('进行中 · 启动 Bot', 'In progress · Start bot'), () => onCommand('start'))
+      }
+      if (task.phase === 'tracking')
+        option('backlog', l('退回待处理', 'Return to to-do'), () => onCommand('backlog'))
+      if (manual && !blockedByTasks)
+        option('submit', l('提交验收', 'Submit for review'), () => onAction('submit'))
+      if (!task.bot && !blockedByTasks && (manual || task.status === 'todo'))
+        option('complete', l('直接完成', 'Mark done'), () => onCommand('complete'))
+      option('cancel', l('取消任务', 'Cancel task'), () => onCommand('cancel'))
+    }
   }
 
   const activity = task.history
@@ -209,6 +241,11 @@ export function TaskDetail({
       <div className="task-heading">
         <h2>{task.title}</h2>
         <div className="task-bar task-primary-actions">
+          {task.status === 'done' && chatSession && sessions.some(s => s.sessionId === chatSession) && (
+            <Button size="sm" onClick={() => onOpenSession(task.bot, chatSession)}>
+              {l('查看原会话', 'Open original chat')}
+            </Button>
+          )}
           {canEdit && task.status === 'cancelled' && !recurringRuleId(task) && (
             <Button size="sm" disabled={busy || !!lastRun?.uncertain} onClick={() => onCommand('reopen')}>
               {l('重新打开', 'Reopen')}
@@ -269,7 +306,11 @@ export function TaskDetail({
         <dl>
           <dt>{l('状态', 'Status')}</dt>
           <dd>
-            <TaskStatusBadge task={task} />
+            {transitions.length ? <Select ariaLabel={l('更改任务状态', 'Change task status')}
+              value="current" disabled={busy} tone={blocked ? 'warning' : 'neutral'}
+              options={[{value: 'current', label: statusLabel(task, locale), disabled: true}, ...transitions]}
+              onValueChange={value => transitions.find(item => item.value === value)?.apply()} />
+              : <TaskStatusBadge task={task} />}
             {task.archived && <small>{l('已归档', 'Archived')}</small>}
           </dd>
           {task.stage && !task.steps && (
@@ -657,6 +698,16 @@ export function TaskDetail({
         )}
 
         <div className="task-links">
+          {task.followUpOf && rows.some(row => row.id === task.followUpOf) && (
+            <Button variant="ghost" size="sm" onClick={() => onViewTask(task.followUpOf!)}>
+              {l('原任务', 'Original task')} #{task.followUpOf}
+            </Button>
+          )}
+          {rows.filter(row => row.followUpOf === task.id).map(row =>
+            <Button key={row.id} variant="ghost" size="sm" onClick={() => onViewTask(row.id)}>
+              {l('后续任务', 'Follow-up')} #{row.id} {row.title}
+            </Button>
+          )}
           {task.parent && (
             <Button variant="ghost" size="sm" onClick={() => onViewTask(task.parent!)}>
               {l('父任务', 'Parent')} #{task.parent}

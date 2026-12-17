@@ -170,10 +170,13 @@ export function createBotService(options: BotServiceOptions): IBotService {
         const name = input.name.trim()
         if (!name) return err(createHarborError('INVALID_ARGUMENT', 'Bot name must not be empty'))
         const purpose = input.purpose.trim()
-        if (existing.name === name && existing.purpose === purpose) return ok(existing)
+        const safetyMode = input.safetyMode ?? existing.safetyMode
+        const workerSafetyMode = input.workerSafetyMode ?? existing.workerSafetyMode
+        if (existing.name === name && existing.purpose === purpose &&
+            existing.safetyMode === safetyMode && existing.workerSafetyMode === workerSafetyMode) return ok(existing)
         // Profile metadata is independent of the live session and user-authored SOUL.md,
         // while managed instruction headers refresh to reflect the latest name/purpose.
-        const next = { ...existing, name, purpose }
+        const next = { ...existing, name, purpose, safetyMode, workerSafetyMode }
         await memoryStore.syncInstructions(next).catch(() => {})
         return ok(publishUpdate(next))
       })

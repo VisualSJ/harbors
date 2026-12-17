@@ -254,6 +254,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       result: BotRecord
     }
     const {result:{sessionId:blankId}} = await remote('bot.createSession',{botId:blank.botId}) as {result:{sessionId:string}}
+    const original = await a.call<TaskRecord>('task.change', {
+      action: 'track', session: blankId, fields: {title: 'Completed work', bot: blank.botId}
+    })
+    const submitted = await a.call<TaskRecord>('task.change', {
+      action:'submit', id:original.id, session:blankId, author:blank.botId, note:JSON.stringify({summary:'Delivered'})
+    })
+    const completed = await a.call<TaskRecord>('task.change', {action:'accept',id:original.id,version:submitted.version})
     const proposed = await a.call<{ suggestion: { id: string } }>('task.context', {
       action: 'suggest', session: sessionId, author: bot.botId, title: 'Investigate', acceptance: 'Show evidence'
     })
@@ -295,7 +302,21 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'progress', sessionId: blankId })).resolves.toMatchObject({
       prompt: 'first turn'
     })
-    const origin = blankId
+    await expect(remote('task.context',{action:'read',session:blankId})).resolves.toMatchObject({
+      result:{previous:{id:completed.id,firstReply:false}}
+    })
+    const reopen = { action:'reopen', id:completed.id, version:completed.version, session:blankId }
+    await expect(remote('task.change',{...reopen,session:sessionId})).resolves.toHaveProperty('error')
+    await expect(remote('task.change',reopen)).resolves.toMatchObject({
+      result:{phase:'tracking', linked:[blankId]}
+    })
+    const resumed = await remote('agent.create', {
+      workspaceId, agentKind:'task-fixture', createdBySessionId:blankId, initialPrompt:'worker job'
+    }) as {result:{sessionId:string}}
+    await expect(remote('worker.dispatches',{sessionId:resumed.result.sessionId})).resolves.toMatchObject({
+      result:[{taskId:completed.id, parentSessionId:blankId}]
+    })
+    const origin = (await a.call<{sessionId:string}>('bot.createSession',{botId:blank.botId})).sessionId
     const tracked = await a.call<TaskRecord>('task.change', {
       action: 'track', session: origin, fields: { title: 'Decision test', bot: blank.botId }
     })

@@ -22,7 +22,7 @@ export interface Page {
   Entry: ComponentType<{ attentionCount?: number; compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
   interruptedTask?: (session: string) => Promise<number | undefined>
-  Accessory?: ComponentType<{ record?: SessionRecord; fallback?: ReactNode; disabled?: boolean; session: string; bot: string; machine: string; show: (id: number) => void }>
+  Accessory?: ComponentType<{ guard?: import('../../plugin-api/index.js').ChatSendGuard; record?: SessionRecord; fallback?: ReactNode; disabled?: boolean; session: string; bot: string; machine: string; show: (id: number) => void }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {

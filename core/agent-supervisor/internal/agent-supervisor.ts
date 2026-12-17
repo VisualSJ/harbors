@@ -14,6 +14,7 @@ import {
   type SessionRecord,
   type TraceContext
 } from '@harbor/contracts'
+import { applySafety, safetyMode } from './safety.js'
 import { createAgentEventBridge } from './event-bridge.js'
 import { createExternalSessionManager } from './external-sessions.js'
 import { createHibernateWakeController } from './hibernate-wake.js'
@@ -72,7 +73,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     isDisposed
   })
 
+  function managedMode(session: SessionRecord) {
+    const owner = session.createdByBotId || session.botId
+    return owner ? safetyMode(storage.getBot?.(owner), session) : undefined
+  }
+
   const lifecycle = createHibernateWakeController({
+    managedMode,
     attachmentDir: options.attachmentDir,
     sessionService,
     agentRegistry,
@@ -136,6 +143,20 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       const stopping = turnOptions?.interrupt && !content.trim()
       if (!stopping && handle.value.sending) {
         return err(createHarborError('CONFLICT', 'A message is being sent to this session'))
+      }
+      const session = sessionService.getSession(sessionId)
+      const mode = session && managedMode(session)
+      if (mode && !turnOptions?.interrupt && handle.value.appliedMode !== mode) {
+        handle.value.sending = true
+        try {
+          const checked = await applySafety(handle.value, mode)
+          if (!checked.ok) return checked
+          const latest = sessionService.getSession(sessionId)
+          if (registry.activeStructured.get(sessionId) !== handle.value || !latest || managedMode(latest) !== mode)
+            return err(createHarborError('CONFLICT', '会话或执行权限已变化，请重试'))
+        } finally {
+          handle.value.sending = false
+        }
       }
       if (turnOptions?.beforeSend && !turnOptions.beforeSend()) {
         registry.refreshIdleTimer(sessionId)
@@ -228,10 +249,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         input.title?.trim() ||
         (hasPrompt && input.initialPrompt ? summarizePromptTitle(input.initialPrompt) : null) ||
         undefined
-      const effectiveSafetyMode =
-        input.defaultSafetyMode?.trim() ||
-        (input.botId || input.createdByBotId ? 'auto' : undefined)
-
+      const restrictWorker = input.createdByBotId && input.defaultSafetyMode === 'default'
 
       if (disposed || !sessionService.canStartRuntime('agent', 'structured')) {
         return err(createHarborError('UNAVAILABLE', 'Structured runtime unavailable'))
@@ -292,6 +310,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
+          ...(restrictWorker && { launch: { restrictWorker: true } }),
           createdByBotId: input.createdByBotId ?? null
         })
 
@@ -307,8 +326,14 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           detectedBy: 'adapter'
         })
 
-        if (effectiveSafetyMode) {
-          await liveSession.setConfigOption?.('mode', effectiveSafetyMode).catch(() => {})
+        if (!input.botId && !input.createdByBotId && input.defaultSafetyMode) {
+          await liveSession.setConfigOption?.('mode', input.defaultSafetyMode).catch(() => {})
+        } else if (!hasPrompt) {
+          const checked = await applySafety(handle, managedMode(session))
+          if (!checked.ok) {
+            await registry.stopHandle(sessionId, handle)
+            return checked
+          }
         }
         if (hasPrompt && input.initialPrompt) {
           const result = await sendTurn(sessionId, input.initialPrompt)
@@ -420,6 +445,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             )
           )
         }
+        const session = sessionService.getSession(sessionId)
+        if (configId === 'mode' && session && managedMode(session))
+          return err(createHarborError('CONFLICT', '请在 Bot 设置中更改执行权限'))
         const res = await liveSession.setConfigOption(configId, value)
         registry.refreshIdleTimer(sessionId)
         return res

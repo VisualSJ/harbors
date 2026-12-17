@@ -51,6 +51,11 @@ it('executes through a Bot conversation and preserves evidence before approval',
       )
       const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!list.ok) throw Error(list.error.message)
+      const criteria = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'update', event: 'criteria', id: res.value.id, author: bot.value.botId,
+        session: list.value[0]?.runs[0]?.session, note: 'Preview opens'
+      })
+      expect(criteria).toMatchObject({ ok: true, value: { acceptance: 'Preview opens' } })
       const submitted = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
         action: 'submit',
         id: res.value.id,
@@ -64,7 +69,7 @@ it('executes through a Bot conversation and preserves evidence before approval',
       })
       expect(submitted).toMatchObject({
         ok: true,
-        value: { status: 'needs_me', attention: 'review', delivery: { summary: 'delivered' } }
+        value: { status: 'needs_me', attention: 'review', delivery: { summary: 'delivered', criteria: 'Preview opens' } }
       })
       if (!submitted.ok) throw Error(submitted.error.message)
       const reject = {action:'reject', id:res.value.id, version:submitted.value.version, note:'file the bug ticket'}

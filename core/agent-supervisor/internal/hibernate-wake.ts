@@ -12,9 +12,11 @@ import {
 import type { ISessionService } from '../../session/index.js'
 import type { AgentEventBridge } from './event-bridge.js'
 import type { RuntimeRegistry } from './runtime-registry.js'
+import { applySafety, type safetyMode } from './safety.js'
 import { buildSessionEnv, type ActiveStructuredHandle } from './types.js'
 
 export interface HibernateWakeDeps {
+  readonly managedMode: (session: SessionRecord) => ReturnType<typeof safetyMode>
   readonly attachmentDir?: (sessionId: SessionId) => string
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
@@ -172,7 +174,8 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       }
       const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
 
-      if (fresh && session.botId) await liveSession.setConfigOption?.('mode', 'auto').catch(() => {})
+      const mode = deps.managedMode(session)
+      if (mode) savedConfigSelections.delete('mode')
 
       // Replay saved runtime config selections (model first so dependent options update cleanly)
       if (savedConfigSelections.size > 0 && liveSession.setConfigOption) {
@@ -191,6 +194,15 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         }
       }
 
+      const checked = await applySafety(handle, mode)
+      if (!checked.ok) {
+        const stopped = await registry.stopHandle(sessionId, handle)
+        if (!stopped.ok) return stopped
+        eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+          type: 'session.status', status: 'dormant', reason: checked.error.message
+        })
+        return checked
+      }
       if (isDisposed() || registry.activeStructured.get(sessionId) !== handle) {
         return err(createHarborError('CONFLICT', 'Agent exited during resume'))
       }

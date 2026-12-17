@@ -66,6 +66,11 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     if (!currentSession || currentSession.management === 'archived') return ok(null)
 
     let event: AgentEvent = rawEvent
+    if (event.type === 'config.updated') {
+      const handle = registry.activeStructured.get(sessionId)
+      const mode = event.options.find(o => o.id === 'mode')
+      if (handle && mode && mode.currentValue !== handle.appliedMode) delete handle.appliedMode
+    }
     if (currentSession.createdByBotId && event.type === 'turn.started' && event.userPrompt?.startsWith(workerPolicy)) {
       event = { ...event, userPrompt: event.userPrompt.slice(workerPolicy.length) }
     }

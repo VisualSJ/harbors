@@ -23,7 +23,7 @@ harbor memory forget bits --confirm
 
 ## 会话主动维护
 
-Worker 和项目会话使用所属项目，Bot 使用当前任务关联的项目。不同 Worktree 共用项目经验。Bot 自身偏好仍写在 Bot Home，不为 Worker 建立私有长期记忆。没有项目绑定时不会猜测目标。以下命令在 Harbors 会话内使用。
+Worker 和项目会话使用所属项目。Bot 在 Bot Home 中不会因关联任务自动获得项目记忆，需要时由对应项目的 Worker 核对和维护。不同 Worktree 共用项目经验。Bot 自身偏好仍写在 Bot Home，不为 Worker 建立私有长期记忆。没有项目绑定时不会猜测目标。以下命令在 Harbors 会话内使用。
 
 ```sh
 harbor memory search "构建" --json

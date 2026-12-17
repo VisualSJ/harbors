@@ -246,6 +246,9 @@ export async function runAgentCommand(
     const createdByBotId = envBotId || stringFlag(input.flags, 'bot')
     const createdBySessionId = envBotId && envBotId === createdByBotId
       ? process.env.HARBOR_BOT_SESSION_ID?.trim() : undefined
+    const safety = stringFlag(input.flags, 'safety')
+    if (safety !== undefined && (!input.worker || safety !== 'default'))
+      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Worker only supports --safety default') }
     const defaultKind = createdByBotId ? 'antigravity' : 'claude'
     const agentKind = stringFlag(input.flags, 'kind') ?? input.positionals[0] ?? defaultKind
     const modeFlag = stringFlag(input.flags, 'mode') ?? 'structured'
@@ -286,7 +289,8 @@ export async function runAgentCommand(
           ...(initialPrompt ? { initialPrompt } : {}),
           ...(model ? { model } : {}),
           ...(createdBySessionId ? { createdBySessionId } : {}),
-          ...(createdByBotId ? { createdByBotId, defaultSafetyMode: 'auto' } : {})
+          ...(createdByBotId ? { createdByBotId } : {}),
+          ...(safety && { defaultSafetyMode: safety })
         },
         60_000
       )

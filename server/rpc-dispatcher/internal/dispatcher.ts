@@ -241,7 +241,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           if (response.error) return response
           return rpcOk(id, ctx.deps.tasks.list().find(t => t.id === input.id))
         }
-        if (input.session && ['track','link'].includes(input.action) && deps.interactions?.pending(input.session))
+        if (input.session && (['track','link','reopen','followup'].includes(input.action) ||
+            (input.action === 'update' && input.event === 'criteria')) &&
+            (deps.interactions?.pending(input.session) || agentSupervisor.pendingApprovalCount(input.session)))
           throw Error('请先处理原会话中的请求')
         ctx.deps.tasks.validateActor(input, id => sessionService.getSession(id))
         return rpcOk(id, ctx.deps.tasks.command(input))

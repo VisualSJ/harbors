@@ -10,3 +10,8 @@ export interface TaskHost {
   id: string
   name: string
 }
+
+// A conversation accessory may ask the user to choose a destination before sending.
+export interface ChatSendGuard {
+  beforeSend?: (text: string, send: () => Promise<void>) => void
+}

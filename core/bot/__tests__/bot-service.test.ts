@@ -210,6 +210,45 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
     }
   }
 
+  it('enforces inheritance, user overrides and stricter Worker requests across wake and live turns', async () => {
+    const { botService, storage, agentSupervisor, sessionService, modeConfigsBySession, tmpDir } = await setup()
+    try {
+      const created = await botService.create({ name: 'Policy', agentKind: 'antigravity' })
+      if (!created.ok) throw Error(created.error.message)
+      const bot = created.value
+      const start = async (defaultSafetyMode: string) => {
+        const worker = await agentSupervisor.createStructuredAgent({
+          workspaceId: 'ws', cwd: tmpDir, kind: 'antigravity', createdByBotId: bot.botId, defaultSafetyMode
+        })
+        if (!worker.ok) throw Error(worker.error.message)
+        return worker.value.sessionId
+      }
+      await botService.update({ ...bot, safetyMode: 'default' })
+      const id = await start('auto')
+      expect(modeConfigsBySession.get(id)).toBe('default')
+      expect((await agentSupervisor.setConfigOption(id, 'mode', 'auto')).ok).toBe(false)
+      expect((await agentSupervisor.hibernate(id)).ok).toBe(true)
+      await botService.update({ ...bot, safetyMode: 'default', workerSafetyMode: 'auto' })
+      expect((await agentSupervisor.sendTurn(id, 'check')).ok).toBe(true)
+      expect(modeConfigsBySession.get(id)).toBe('auto')
+      await agentSupervisor.waitForIdle(id, { afterSeq: 0, timeoutMs: 5000 })
+      await botService.update({ ...bot, workerSafetyMode: 'inherit' })
+      expect((await agentSupervisor.sendTurn(id, 'check again')).ok).toBe(true)
+      expect(modeConfigsBySession.get(id)).toBe('default')
+      await botService.update({ ...bot, safetyMode: 'auto' })
+      const restricted = await start('default')
+      expect(modeConfigsBySession.get(restricted)).toBe('default')
+      expect((await agentSupervisor.hibernate(restricted)).ok).toBe(true)
+      modeConfigsBySession.delete(restricted)
+      expect((await agentSupervisor.sendTurn(restricted, 'review')).ok).toBe(true)
+      expect(modeConfigsBySession.get(restricted)).toBe('default')
+    } finally {
+      await agentSupervisor.dispose()
+      sessionService.dispose()
+      storage.close()
+    }
+  })
+
   it('keeps the original engine and model per chat, including a failed first launch', async () => {
     const {botService, storage, sessionService, agentSupervisor, spawnedCalls} = await setup()
     try {
@@ -365,7 +404,7 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(updatedAgentsDoc).toContain('UI Rules')
 
       const geminiDoc = await fs.readFile(path.join(botA.homePath, 'GEMINI.md'), 'utf8')
-      expect(geminiDoc).toContain('BypassSandbox: true')
+      expect(geminiDoc).toContain('Use the configured permissions')
       expect(geminiDoc).not.toContain('Always compose UI from frontend/design-system.')
 
       // 3. Bot A orchestrates a child session in a project, waits for turn completion, and hibernates it

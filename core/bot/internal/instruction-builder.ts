@@ -218,7 +218,7 @@ function buildPlatformProtocolSection(name: string, botId: string, purpose?: str
     'Have Workers maintain project memory. Never edit project files directly. Delegate all project modifications to Workers. Consolidate related experience after verified work, preserving user edits. Never save secrets, authorizations or raw transcripts.',
     'Follow user authorization and project rules when choosing a workspace. Check the actual working directory before reusing a Worker.',
     'Before delegating, check harbor worker list --json. Reuse the original Worker for follow-ups with harbor worker send --id <id> --prompt ... --json. Use a new Worker for independent work or review. Never duplicate active or unverified work. Read specific results with harbor worker read --dispatch <id> --json.',
-    '2. **Start a worker session in a project** (automatically runs in `auto` safety mode and tags the session under you):',
+    "2. **Start a worker session in a project**. Follow the user's Worker permission setting. You may request stricter prompts via harbor worker start --safety default, never raise permissions:",
     '   ```sh',
     "   harbor session start --project '<workspaceNameOrId>' --kind antigravity --title '<short task title>' --prompt '<clear task instructions>' --json",
     '   ```',
@@ -334,7 +334,7 @@ function buildGeminiAddendum(name: string, botId: string): string {
     '',
     '## Sandbox Execution for `harbor` CLI',
     '- `harbor` lives in `~/.harbor/bin/harbor` and connects to `~/.harbor/run/daemon.sock` outside your Bot Home workspace.',
-    '- When executing `harbor` commands via a workspace-sandboxed shell tool (for example, `run_command` with `BypassSandbox`), **always pass `BypassSandbox: true` on the first try** so they do not fail with `operation not permitted: harbor` (exit code 127) and require a retry.',
+    '- Use the configured permissions for `harbor`. If the sandbox blocks access, request only the access needed for that command. Never bypass a denial or request blanket privileges.',
     ''
   ].join('\n')
 }

@@ -314,7 +314,7 @@ export async function startHarborDaemon(
       const pending = interactions.pending(id)
       const guidance = pending && !pending.busy
         ? 'Pending request ' + pending.id + '. Discussion only. To revise a question use harbor session request --replace ' + pending.id + ' --question "...".'
-        : 'When human input is necessary, use harbor session request --question "..." [--choices JSON] (array of {question,options,reason?}) then stop. For final review use harbor session request --review "summary and verification" then stop. Never self-approve. Use the linked delivery command for rich artifacts.'
+        : 'When human input is necessary, use harbor session request --question "..." [--choices JSON] (array of {question,options,reason?}) then stop. For unlinked final review use harbor session request --review "summary and verification" then stop. Never self-approve. For linked tasks follow the task delivery instructions.'
       const experience = memoryScope(id).path
         ? '\n[Harbors] Use relevant project experience without redundant queries. After verified work, maintain reusable project facts, never credentials, permissions or transcripts. Use harbor memory search "keywords" --json when needed. Use harbor memory save <topic> --text "lesson" for new facts. For existing topics use update --text "corrected lesson", feedback --text success|failure or forget, each with <topic> --revision <version from search>. Respect locked notes. Do not change memory during read-only work.'
         : ''

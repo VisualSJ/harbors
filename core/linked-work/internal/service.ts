@@ -2,7 +2,7 @@ import { createSessionWorkStore } from '../../session/index.js'
 import { createTaskRepository, add, blockers, log, requireTask } from '../../task/index.js'
 import { executionJournal, restoreWork } from './journal.js'
 import { createHash, randomUUID } from 'node:crypto'
-import { pendingDecisions } from '@harbor/contracts'
+import { completedSessions, pendingDecisions } from '@harbor/contracts'
 import { readAsset, storeAssets, removeAssets } from './artifacts.js'
 import {
   TaskPackageSchema,
@@ -198,13 +198,13 @@ function prompt(rows: TaskRecord[], t: TaskRecord, run: TaskRun) {
   )
   return [
     run.kind === 'plan'
-      ? 'Plan only. Do not execute, edit files or create tasks. Return only a JSON array of up to 20 objects with title, description, acceptance and after (array of 1-based indices of prerequisite steps).'
+      ? 'Plan only. Derive each step’s acceptance from the agreed outcome and project context. Do not execute, edit files or create tasks. Return only a JSON array of up to 20 objects with title, description, acceptance and after (array of 1-based indices of prerequisite steps).'
       : [
-          'Coordinate this task. Delegate project edits to Workers. Follow user authorization and project instructions. Decide routine details yourself. Progress questions are read-only. Never self-accept or bypass permissions through delegation.',
+          'Coordinate this task. First establish the expected deliverable, completion criteria and how to verify them from the task, user agreements and applicable project rules. Delegate project edits to Workers. Follow user authorization and project instructions. Decide routine details yourself. Progress questions are read-only. Never self-accept or bypass permissions through delegation.',
           'When using stages, preserve agreed review gates and advance one stage at a time by exact title.',
           'At a review gate use --event checkpoint --note "summary and review guidance" then stop. Revise on feedback. Stage approval grants no tool permissions or acceptance.',
           'For missing input or consequential choices batch up to six questions via harbor session request --question "blocker and next step" [--choices \'[{"question":"...","options":["recommended","alternative"],"reason":"..."}]\'] then stop. Never repeat settled questions.',
-          'Report blockers immediately. Otherwise verify Worker results and submit the outcome via harbor task submit <id> --delivery JSON with summary and optional reviewGuide, limitations and artifacts. Chat alone is not delivery.'
+          'Report blockers immediately. Verify Worker results against the latest acceptance and feedback. Report gaps as progress. Only submit verified outcomes via harbor task submit <id> --delivery JSON with summary and optional reviewGuide, limitations and artifacts. Chat alone is not delivery.'
         ].join(' '),
     /^schedule #\d+$/.test(t.author)
       ? 'This is one recurring run. For routine checks with no findings record a short progress note and end the turn without submitting for acceptance. Surface exceptions with a question or an explicit delivery for review.'
@@ -425,9 +425,19 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       suggestions.delete(session)
     }
     const task = current(session)
+    let previous: TaskContext['previous']
+    if (!task && input.action === 'read') {
+      for (const row of rows) {
+        if (row.archived || (owner && row.bot !== owner) || !completedSessions(row).includes(session)) continue
+        const closedAt = row.history.findLast(h => ['accept', 'acceptMerge', 'complete'].includes(h.action))?.time
+        if (!closedAt || (previous && previous.closedAt >= closedAt)) continue
+        previous = { id: row.id, title: row.title, version: row.version, closedAt, firstReply: true }
+      }
+      if (previous) previous.firstReply = (executor.latestTurn?.(session)?.time ?? 0) <= previous.closedAt
+    }
     const pending = task && !task.checkpoint && pendingDecisions(task).some(d => d.session === session)
     const last = pending && executor.latestTurn?.(session)
-    return { task, suggestion: suggestions.get(session), canDiscuss: !!pending,
+    return { task, ...(previous && { previous }), suggestion: suggestions.get(session), canDiscuss: !!pending,
       needsSync: !!last && last.finished && !!last.message }
   }
   function report(t: TaskRecord, text: string, uploads?: TaskCommand['uploads']): TaskDelivery {
@@ -492,17 +502,21 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
     const copy = rows.slice()
     if (input.id) {
       const t = requireTask(copy, input.id)
+      if (input.session && (input.action === 'reopen' || input.action === 'followup')) {
+        if (current(input.session)) throw Error('会话已有执行中的任务，请先核对')
+        executor.checkResume?.(input.session, t.bot)
+      }
       if (input.dispatch && !input.author && input.version !== t.version) throw Error('请核对最新派发记录')
       if (input.action === 'update' && input.dispatch && !executor.validFailure?.(t, input.session!, input.worker!, input.dispatch))
         throw Error('请核对原会话、Worker 和失败派发编号')
       if (input.action === 'update' && input.session && readOnly(input.session) &&
-          !t.pending && !t.discussion && ['stage','execution','deliverable','checkpoint','question'].includes(input.event ?? ''))
+          !t.pending && !t.discussion && ['criteria','stage','execution','deliverable','checkpoint','question'].includes(input.event ?? ''))
         throw Error('请等待本轮只读讨论结束')
       if (t.runs.at(-1)?.uncertain && ['start','plan','workflow','schedule','answer','submit','link'].includes(input.action) &&
           !(['start','plan'].includes(input.action) && input.checked && input.version === t.version)) throw Error('执行结果未知，请先核对原会话和当前版本')
       if (input.author && hasOpenRun(t) && t.runs.at(-1)?.session !== input.session &&
           input.action === 'update' && input.event !== 'progress') throw Error('请在当前执行会话中更新任务')
-      if (['archive', 'cancel', 'start'].includes(input.action) && (t.discussion || t.phase === 'tracking') &&
+      if (['archive', 'cancel', 'start', 'backlog'].includes(input.action) && (t.discussion || t.phase === 'tracking') &&
           t.linked?.some(s => executor.sessionBusy?.(s))) throw Error('请先处理关联会话中的请求或等待本轮结束')
       if (t.runs.at(-1)?.uncertain && (input.action === 'discuss' ||
           (input.action === 'update' && input.event !== 'progress'))) throw Error('执行结果未知，请先核对原会话')
@@ -510,7 +524,7 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
         throw Error('本轮只读，不能交付')
       if ((t.pending || t.discussion) && ['submit', 'accept', 'complete'].includes(input.action))
         throw Error(decisionBlock(t))
-      if (['archive','delegate','submit','accept','complete'].includes(input.action)) {
+      if (['archive','delegate','submit','accept','complete','backlog','reopen'].includes(input.action)) {
         if (execution(t).some(s => s.pendingWork || s.needsVerification || s.failedWork))
           throw Error('Worker 工作尚未结束、回报未处理或结果待核对，请先查看会话')
       }
@@ -967,11 +981,13 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       !t.checkpoint && t.pending && t.linked?.includes(session) &&
       t.history.findLast(h => h.action === 'question')?.session === session),
     validateActor(input: TaskCommand, getSession: (id: string) => SessionRecord | null | undefined) {
-      if (input.author || ['track', 'link', 'unlink', 'update', 'discuss'].includes(input.action)) {
+      if (input.author || (input.action === 'reopen' && input.session) || ['followup', 'track', 'link', 'unlink', 'update', 'discuss'].includes(input.action)) {
         const session = input.session && getSession(input.session)
         const owner = input.action === 'track' ? input.fields?.bot :
           rows.find(t => t.id === input.id)?.bot
         if (!session || !owner || session.botId !== owner ||
+          (input.event === 'criteria' && session.createdBySessionId) ||
+          (['reopen', 'followup'].includes(input.action) && (session.createdBySessionId || input.worker)) ||
           (input.action !== 'unlink' && session.management === 'archived') ||
           (input.author && input.author !== owner)) throw Error('需要同一负责人的有效会话')
         if(input.worker){
@@ -1015,13 +1031,15 @@ export function createTaskService(path: string, executor: TaskExecutor, handoff?
       log(t, 'interrupted', '已停止自动继续 · ' + outcome)
       save(t)
     },
-    workerTurn(session: string, seq: number) {
+    workerTurn(session: string, seq: number, fromChat = false) {
       const original = current(session)
       if (!original || original.phase !== 'tracking' || running(original) || readOnly(session)) return
+      // A resumed conversation starts work only after the adapter acknowledges the new turn.
+      if (fromChat && !original.followUpOf && !original.history.some(h => h.action === 'reopen')) return
       const t = structuredClone(original)
       t.runs.push({ kind: 'work', session, bot: t.bot, start: Date.now(), turnSeq: seq })
       setProgress(t, 'running')
-      log(t, 'workerTurn', '', t.bot)
+      log(t, fromChat ? 'chatTurn' : 'workerTurn', '', t.bot)
       t.history.at(-1)!.session = session
       save(t)
     },

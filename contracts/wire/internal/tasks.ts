@@ -33,6 +33,7 @@ export const TaskContextSchema = z
 export type TaskContextRequest = z.infer<typeof TaskContextSchema>
 export interface TaskContext {
   task?: TaskRecord
+  previous?: Pick<TaskRecord, 'id' | 'title' | 'version'> & { closedAt: number; firstReply: boolean }
   canDiscuss?: boolean
   needsSync?: boolean
   createdId?: number
@@ -50,6 +51,7 @@ export const GoalEventSchema = z.enum([
   'skipped',
   'discussed',
   'requested',
+  'criteria',
   'deliverable'
 ])
 export type GoalEvent = z.infer<typeof GoalEventSchema>
@@ -71,6 +73,8 @@ export const TaskCommandSchema = z
       'reconcile',
       'delegate',
       'reopen',
+      'followup',
+      'backlog',
       'take',
       'complete',
       'start',
@@ -210,6 +214,7 @@ export interface TaskRun {
   sendCursor?: { before: number; hash: string }
 }
 export interface TaskRecord extends TaskFields {
+  followUpOf?: number
   /** Live projections for both compact and full lists. Never persisted. */
   signal?: 'approval' | 'input' | 'decision' | 'worker' | 'blocked' | 'working' | 'checkWorker'
   actionSession?: string
@@ -262,6 +267,21 @@ export interface TaskRecord extends TaskFields {
   }[]
 }
 
+// Reconstruct the last completed cycle from the permanent operation log.
+// Older versions used "session" for the initial link.
+export function completedSessions(t: TaskRecord): string[] {
+  if (t.status !== 'done' || !t.bot) return []
+  const sessions = new Set<string>()
+  for (const h of t.history) {
+    if (h.action === 'reopen' || h.action === 'backlog') sessions.clear()
+    const id = h.session || (h.action === 'session' ? h.note : '')
+    if (!id) continue
+    if (h.action === 'unlink') sessions.delete(id)
+    if (['track', 'link', 'session'].includes(h.action)) sessions.add(id)
+  }
+  return [...sessions]
+}
+
 /** Project question text from history, including pre-decision task records. */
 export function pendingDecisions(t: TaskRecord) {
   if (!t.pending && !t.discussion) return []
@@ -278,8 +298,8 @@ export function pendingDecisions(t: TaskRecord) {
 }
 
 const operations = new Set([
-  'create', 'edit', 'comment', 'take', 'complete', 'cancel', 'archive', 'restore',
-  'track', 'link', 'unlink', 'delegate', 'reopen', 'start', 'workflow', 'schedule', 'unschedule', 'pause', 'resume', 'trigger'
+  'create', 'edit', 'criteria', 'comment', 'take', 'complete', 'cancel', 'archive', 'restore',
+  'track', 'link', 'unlink', 'delegate', 'backlog', 'reopen', 'start', 'workflow', 'schedule', 'unschedule', 'pause', 'resume', 'trigger'
 ])
 
 // Preserve task operations and provenance, never an answer, review or execution payload.

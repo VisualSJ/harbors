@@ -583,6 +583,17 @@ describe('structured runtime ownership and session coordination', () => {
     await supervisor.dispose()
   })
 
+  it('blocks delivery of a prompt when an explicit Worker mode cannot be applied', async () => {
+    const { supervisor, params, sessionService } = createRuntimeFixture()
+    const result = await supervisor.createStructuredAgent({
+      ...params, createdByBotId: 'b', defaultSafetyMode: 'default', initialPrompt: 'do not send'
+    })
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('无法应用执行权限') } })
+    const id = sessionService.listSessions()[0]!.sessionId
+    expect(supervisor.listAgentEvents(id).some(e => e.event.type === 'turn.started')).toBe(false)
+    await supervisor.dispose()
+  })
+
   it('retains a published session and diagnostics if the initial prompt fails', async () => {
     const { sessionService, supervisor, controls, params, facts } = createRuntimeFixture()
     controls.failSend = true

@@ -114,10 +114,11 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
       expect((await update(params)).error?.code).toBe('INVALID_ARGUMENT')
     }
     expect((await update({ ...edit, botId: 'missing' })).error?.code).toBe('NOT_FOUND')
-    const reply = await update({ ...edit, mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
+    expect((await update({ ...edit, workerSafetyMode: 'always' })).error?.code).toBe('INVALID_ARGUMENT')
+    const reply = await update({ ...edit, safetyMode: 'default', workerSafetyMode: 'auto', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
-    expect(stored).toMatchObject({ ...edit, homePath: '/unused', agentKind: 'generic' })
+    expect(stored).toMatchObject({ ...edit, safetyMode: 'default', workerSafetyMode: 'auto', homePath: '/unused', agentKind: 'generic' })
     for (const client of [local, remote]) {
       expect(client.sendEvent).toHaveBeenCalledExactlyOnceWith({
         kind: 'bot', payload: { type: 'bot.updated', bot: stored }

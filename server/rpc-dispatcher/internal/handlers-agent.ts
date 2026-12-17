@@ -316,9 +316,20 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       if (createdBySessionId && (ctx.deps.tasks?.readOnly(createdBySessionId) || ctx.deps.interactions?.pending(createdBySessionId))) return decisionLocked(id, createdBySessionId)
       if (createdBySessionId && ctx.deps.tasks?.reviewing(createdBySessionId)) return reviewLocked(id)
       const defaultSafetyMode = asNonEmptyString(params.defaultSafetyMode)
+      if (createdByBotId && defaultSafetyMode && !['auto', 'default'].includes(defaultSafetyMode))
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Worker safety mode'))
       const env = asOptionalStringRecord(params.env)
       const commandOverride = asNonEmptyString(params.commandOverride)
       const argsOverride = asOptionalStringArray(params.argsOverride)
+
+      if (createdByBotId) {
+        const owner = botService?.get(createdByBotId)
+        const policy = owner?.workerSafetyMode && owner.workerSafetyMode !== 'inherit'
+          ? owner.workerSafetyMode : owner?.safetyMode
+        if ((defaultSafetyMode === 'default' || (policy && policy !== 'compat')) &&
+            (mode === 'pty' || commandOverride || argsOverride))
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', '指定 Worker 权限需要标准结构化 Agent'))
+      }
 
       if (mode === 'pty') {
         let ptyCommand = commandOverride

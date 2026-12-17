@@ -192,6 +192,13 @@ export function TaskCenter({
 
   async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}) {
     if (busy) return
+    if (!extra.checked && task && (action === 'backlog' || action === 'cancel')) {
+      const message = action === 'backlog'
+        ? l('退回待处理将解除执行关联，保留会话和历史记录。', 'Return to to-do and detach the conversation? History will be kept.')
+        : l('确定取消这项任务？', 'Cancel this task?')
+      confirm({message, action, extra, version:task.version})
+      return
+    }
     if (action === 'complete' && !extra.checked && task) {
       confirm({message:l('直接完成将跳过验收，确认完成这项任务？','Mark done without review?'),action,extra,version:task.version})
       return
@@ -642,8 +649,8 @@ export function TaskCenter({
       </div>
 
       {active && confirmation && task && !busy && !readOnly && confirmation.version === task.version && (
-        <ConfirmDialog title={confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
-          confirmLabel={confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
+        <ConfirmDialog title={['backlog','cancel'].includes(confirmation.action) ? l('更改任务状态','Change task status') : confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
+          confirmLabel={['backlog','cancel'].includes(confirmation.action) ? l('确认','Confirm') : confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
           onClose={() => confirm(undefined)}
           onConfirm={() => void send(confirmation.action, { ...confirmation.extra, checked: true })}>
           {confirmation.message}

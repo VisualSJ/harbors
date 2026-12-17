@@ -77,6 +77,8 @@ export function createBusinessPlugins(
           if (fact.type === 'turn.finished' && fact.outcome !== 'completed' &&
               matchesTurn(queue.storage.latestAgentEvent(sessionId, 'turn.started'), event.payload))
             tasks.stopContinuation(sessionId, fact.outcome)
+          if (fact.type === 'turn.started' && !fact.workerNotice && (fact.userPrompt || fact.attachments?.length))
+            tasks.workerTurn(sessionId, seq, true)
           if (fact.type === 'turn.started' && fact.workerNotice) {
             const notice = fact.workerNotice
             if (notice.dispatchId) {

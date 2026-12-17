@@ -812,10 +812,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           window.alert(error instanceof Error ? error.message : String(error))
         }
       },
-      conversationGoal: (fallback, disabled) => pages.reduce<ReactNode>((child, plugin) => {
+      conversationGoal: (fallback, disabled, guard) => pages.reduce<ReactNode>((child, plugin) => {
         const Accessory = plugin.page.Accessory
         return Accessory ? <Accessory key={plugin.id + sessionId} session={sessionId} record={session}
-          fallback={child} disabled={disabled} bot={selectedBot.name} machine={hostLabel(sessionId)}
+          fallback={child} guard={guard} disabled={disabled} bot={selectedBot.name} machine={hostLabel(sessionId)}
           show={id => showPage(plugin, id, host)} /> : child
       }, fallback),
     }

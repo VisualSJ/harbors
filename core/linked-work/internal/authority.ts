@@ -5,6 +5,7 @@ import type { TaskRecord } from '@harbor/contracts'
 export function requiresExecution(input: Record<string, unknown>, list: () => readonly TaskRecord[]) {
   const action = input.action
   if (typeof action !== 'string') return false
+  if (action === 'followup' || (action === 'reopen' && input.session)) return true
   if (['delegate', 'start', 'plan', 'workflow', 'schedule', 'resume', 'ask', 'answer', 'track'].includes(action)) return true
   if ((action === 'create' || action === 'edit') && input.minutes !== undefined) return true
   if (action === 'update' && input.author && ['resolved', 'skipped'].includes(String(input.event))) return true

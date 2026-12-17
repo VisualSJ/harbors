@@ -79,6 +79,39 @@ function setup(extra: Partial<TaskExecutor> = {}) {
   }
 }
 describe('Task ownership and workflows', () => {
+  it('keeps user criteria and only revises the owner supplement across restarts', () => {
+    const f = setup()
+    const { id } = f.db.command({ action: 'track', session: 'orig',
+      fields: { title: 'Example', bot: 'a', acceptance: 'User' } })
+    const update = { action: 'update', id, author: 'a', session: 'orig', event: 'criteria', note: 'First' } as const
+    const first = f.db.command(update)
+    expect(first.acceptance).toBe('User\nFirst')
+    expect(f.db.command(update).version).toBe(first.version)
+    f.restart()
+    expect(f.db.command({ ...update, note: 'Second' }).acceptance).toBe('User\nSecond')
+    expect(() => f.db.command({ ...update, version: first.version })).toThrow()
+    f.db.command({ action: 'edit', id, fields: { acceptance: 'Edited\nSecond' } })
+    f.restart()
+    expect(f.db.command(update).acceptance).toBe('Edited\nSecond\nFirst')
+    expect(() => f.db.command({ ...update, note: 'x'.repeat(16000) })).toThrow()
+    const review = f.db.command({ action: 'submit', id, session: 'orig', author: 'a', note: report('ok') })
+    expect(review.delivery?.criteria).toBe('Edited\nSecond\nFirst')
+    expect(() => f.db.command(update)).toThrow()
+    f.restart()
+    expect(f.db.list()[0]?.delivery?.criteria).toBe(review.delivery?.criteria)
+  })
+
+  it('restricts criteria to an authorized owner outside pending decisions', () => {
+    const f = setup()
+    const { id } = f.db.command({ action: 'track', session: 'orig', fields: { title: 'Example', bot: 'a' } })
+    const update = { action: 'update', id, author: 'a', session: 'orig', event: 'criteria', note: 'Check' } as const
+    for (const change of [{author: 'b'}, {author: undefined}, {session: 'other'}, {worker: 'w'}])
+      expect(() => f.db.command({ ...update, ...change })).toThrow()
+    f.db.command({ ...update, event: 'question' })
+    expect(() => f.db.command(update)).toThrow()
+    expect(f.db.list()[0]?.acceptance).toBe('')
+  })
+
   it('keeps the same conversation in tracking after a user stop without replaying work', async () => {
     const f = setup()
     const id = f.make('work')
@@ -1512,4 +1545,65 @@ it('keeps comments local and stores only lifecycle and operations in the task do
 it('rejects obsolete merge commands and structured Git deliveries', () => {
   expect(TaskCommandSchema.safeParse({action:'acceptMerge', id:1, version:1}).success).toBe(false)
   expect(TaskPackageSchema.safeParse({summary:'ready', changes:[{dispatchId:'worker', commit:'1'.repeat(40)}]}).success).toBe(false)
+})
+
+describe('completed conversations', () => {
+  function completed() {
+    const f = setup()
+    const session = 'original'
+    const task = f.db.command({action: 'track', session, fields: {title: 'Fix', bot: 'a'}})
+    const id = task.id
+    const binding = f.db.notificationState(session).binding
+    const v1 = f.db.command({action: 'submit', id, session, author: 'a', note: report('first')}).version
+    const done = f.db.command({action: 'accept', id, version: v1})
+    f.restart()
+    return {f, id, session, binding, v1, version: done.version}
+  }
+
+  it('preserves historical delivery, binds a new cycle without replay, and records the actual next turn', () => {
+    const {f, id, session, binding, v1, version} = completed()
+    expect(f.db.notificationState(session).binding).toBe('')
+    expect(f.db.context({session,action:'read'}).previous).toMatchObject({id,version,firstReply:true})
+    expect(() => f.db.command({action:'reopen', id, session, version: v1})).toThrow()
+    expect(() => f.db.command({action:'reopen', id, session:'other', version})).toThrow()
+    expect(f.db.command({action:'reopen', id, session, version})).toMatchObject({phase:'tracking',linked:[session]})
+    expect(f.db.material(id)).toBeUndefined()
+    const next = f.db.notificationState(session).binding
+    expect(next).not.toBe(binding)
+    expect(next).toMatch(/^1\//)
+    f.restart()
+    expect(f.db.notificationState(session).binding).toBe(next)
+    expect(f.messages).toHaveLength(0)
+    f.db.workerTurn(session, 42, true)
+    expect(f.db.list()[0]?.runs).toMatchObject([{turnSeq:42,session}])
+    const v2 = f.db.command({action:'submit', id, session, author:'a', note:report('second')}).version
+    f.db.command({action:'accept', id, version:v2})
+    f.restart()
+    expect(f.db.material(id, v1)?.summary).toBe('first')
+    expect(f.db.material(id)?.summary).toBe('second')
+  })
+
+  it('keeps downstream dependencies stable and links a distinct follow-up only once', () => {
+    const {f, id, session, version} = completed()
+    f.db.command({action:'create', fields:{title:'Dependent',depends:[id]}})
+    expect(() => f.db.command({action:'reopen', id, session, version})).toThrow(/下游/)
+    const follow = {action:'followup', id, session, version, fields:{title:'File an issue'}} as const
+    const child = f.db.command(follow)
+    expect(() => f.db.command(follow)).toThrow()
+    f.restart()
+    expect(f.db.context({session,action:'read'}).task).toMatchObject({id:child.id,followUpOf:id,phase:'tracking'})
+    expect(f.db.list()[0]?.status).toBe('done')
+    expect(f.db.notificationState(session).binding.startsWith(child.id+'/')).toBe(true)
+  })
+
+  it('allows manual status changes without skipping a pending review', () => {
+    const f = setup()
+    const {id} = f.db.command({action:'create',fields:{title:'Manual'}})
+    const taken = f.db.command({action:'take',id})
+    expect(f.db.command({action:'backlog',id,version:taken.version}).status).toBe('todo')
+    const review = f.db.command({action:'submit',id,note:'done'})
+    expect(() => f.db.command({action:'backlog',id,version:review.version})).toThrow()
+    const done = f.db.command({action:'accept',id,version:review.version})
+    expect(f.db.command({action:'reopen',id,version:done.version}).status).toBe('todo')
+  })
 })

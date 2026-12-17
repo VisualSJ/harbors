@@ -65,6 +65,8 @@ describe('sqlite storage round-trip invariants', () => {
         botId: 'bot_alpha',
         name: 'Alpha Steward',
         purpose: 'Retain repo conventions and coordinate sessions',
+        safetyMode: 'default',
+        workerSafetyMode: 'auto',
         agentKind: 'antigravity',
         homePath: path.join(tmpDir, 'bots/bot_alpha'),
         createdAtMs: 1050,

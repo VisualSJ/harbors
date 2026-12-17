@@ -1301,3 +1301,12 @@
   background: var(--bg-panel);
 }
 .task-conversation-review [role="alert"] { color: var(--danger-fg); }
+
+.task-next-actions {
+  padding: 4px 16px 16px;
+  display: grid;
+  gap: 10px;
+}
+.task-next-actions [role="alert"] { color: var(--danger-fg); }
+.task-next-actions label { display: grid; gap: 6px; }
+.task-next-actions input { width: 100%; }

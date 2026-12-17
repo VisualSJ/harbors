@@ -21,7 +21,7 @@ export interface CreateBotParams {
   readonly model?: string
 }
 
-export type UpdateBotParams = Pick<BotRecord, 'botId' | 'name' | 'purpose'>
+export type UpdateBotParams = Pick<BotRecord, 'botId' | 'name' | 'purpose' | 'safetyMode' | 'workerSafetyMode'>
 
 export interface UpdateBotMemoryParams {
   readonly botId: BotId
@@ -333,8 +333,10 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     return created
   },
 
-  updateBot: ({ botId, name, purpose }) =>
-    requestDetail('updatingByBot', RPC_METHOD.BOT_UPDATE, { botId, name, purpose }, extractBotRecord),
+  updateBot: ({ botId, name, purpose, safetyMode, workerSafetyMode }) =>
+    requestDetail('updatingByBot', RPC_METHOD.BOT_UPDATE, {
+      botId, name, purpose, ...(safetyMode && { safetyMode }), ...(workerSafetyMode && { workerSafetyMode })
+    }, extractBotRecord),
 
   removeBot: async (botId) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()

@@ -195,7 +195,7 @@ describe('ADR-0013 layered bot instructions, memory index, and CAS locking', () 
 
       // GEMINI.md: Antigravity-only addendum, does NOT repeat SOUL.md / MEMORY.md / full CLI tutorial
       expect(gemini).toContain(`# Harbors Antigravity Addendum — ${bot.name} (${bot.botId})`)
-      expect(gemini).toContain('BypassSandbox: true')
+      expect(gemini).toContain('Use the configured permissions')
       expect(gemini).toContain('./AGENTS.md')
       expect(gemini).not.toContain('## Current `SOUL.md`')
       expect(gemini).not.toContain('## Current `MEMORY.md`')

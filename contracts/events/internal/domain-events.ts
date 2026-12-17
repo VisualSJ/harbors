@@ -95,7 +95,7 @@ export interface SessionRecord {
   readonly agentKind: AgentKind | null
   readonly status: AgentStatus
   readonly externalSessionId?: string | null
-  readonly launch?: { model?: string; effort?: string }
+  readonly launch?: { model?: string; effort?: string; restrictWorker?: boolean }
   readonly dispatchStatus?: import('./worker.js').DispatchStatus
   readonly keepAlive?: boolean
   readonly resumable?: boolean
@@ -109,6 +109,8 @@ export interface SessionRecord {
 }
 
 export interface BotRecord {
+  readonly safetyMode?: 'compat' | 'default' | 'auto'
+  readonly workerSafetyMode?: 'inherit' | 'default' | 'auto'
   readonly botId: BotId
   readonly name: string
   readonly purpose: string

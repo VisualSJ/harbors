@@ -77,7 +77,7 @@ export interface CreateBotInput {
   readonly model?: string
 }
 
-export type UpdateBotInput = Pick<BotRecord, 'botId' | 'name' | 'purpose'>
+export type UpdateBotInput = Pick<BotRecord, 'botId' | 'name' | 'purpose' | 'safetyMode' | 'workerSafetyMode'>
 
 export interface UpdateBotMemoryInput {
   readonly botId: BotId

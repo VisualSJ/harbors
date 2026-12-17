@@ -52,7 +52,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       return fromResult(id, res)
     },
 
-    [RPC_METHOD.BOT_UPDATE]: async ({ id, params }) => {
+    [RPC_METHOD.BOT_UPDATE]: async ({ id, params, conn }) => {
       if (!botService) {
         return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
       }
@@ -65,7 +65,14 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           createHarborError('INVALID_ARGUMENT', 'botId, name and purpose are required')
         )
       }
-      return fromResult(id, await botService.update({ botId, name, purpose }))
+      const { safetyMode, workerSafetyMode } = params
+      if ((safetyMode !== undefined || workerSafetyMode !== undefined) &&
+          (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost)))
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请在工作台修改执行权限'))
+      if ((safetyMode !== undefined && safetyMode !== 'compat' && safetyMode !== 'default' && safetyMode !== 'auto') ||
+          (workerSafetyMode !== undefined && workerSafetyMode !== 'inherit' && workerSafetyMode !== 'default' && workerSafetyMode !== 'auto'))
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot or Worker safety mode'))
+      return fromResult(id, await botService.update({ botId, name, purpose, safetyMode, workerSafetyMode }))
     },
 
     [RPC_METHOD.BOT_REMOVE]: async ({ id, params }) => {

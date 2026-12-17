@@ -138,8 +138,9 @@ describe('bootstrap bot instruction sync lifecycle', () => {
           async resolveApproval() {
             return ok(undefined)
           },
-          async setConfigOption() {
-            return ok([])
+          async setConfigOption(id, value) {
+            return ok([{ id, name: 'Mode', category: 'mode', type: 'select', currentValue: value,
+              options: [{ value, name: value }] }])
           },
           async stop() {
             return ok(undefined)
@@ -351,7 +352,7 @@ describe('bootstrap bot instruction sync lifecycle', () => {
       expect(agents).not.toContain('BypassSandbox')
 
       expect(gemini).toContain('# Harbors Antigravity Addendum — Legacy Bot (bot_legacy01)')
-      expect(gemini).toContain('BypassSandbox: true')
+      expect(gemini).toContain('Use the configured permissions')
       expect(gemini).not.toContain('Carry over.')
 
       // Hand-edited file must stay untouched

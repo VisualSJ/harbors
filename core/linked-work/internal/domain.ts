@@ -1,5 +1,6 @@
 import { add, blockers, log, requireTask, validateGraph } from '../../task/index.js'
 import {
+  completedSessions,
   pendingDecisions,
   TaskCommandSchema,
   TaskPlanSchema,
@@ -167,7 +168,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
     throw Error('此会话未获授权')
   if ((t.pending || t.discussion) && (
     ['delegate', 'plan', 'start', 'workflow', 'schedule', 'submit', 'complete', 'accept'].includes(c.action) ||
-    (c.action === 'update' && ['stage', 'execution', 'deliverable', 'checkpoint'].includes(c.event ?? ''))
+    (c.action === 'update' && ['criteria', 'stage', 'execution', 'deliverable', 'checkpoint'].includes(c.event ?? ''))
   )) throw Error(decisionBlock(t))
   switch (c.action) {
     case 'link':
@@ -255,6 +256,27 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       )
       if (t.checkpoint && decision) throw Error(decisionBlock(t))
       if (decision && t.attention === 'approval') throw Error('请先处理工具审批')
+      if (c.event === 'criteria') {
+        requireState(!!c.author && !c.worker && !t.continuation && !t.checkpoint &&
+          (t.phase === 'running' || t.phase === 'tracking') &&
+          !(hasOpenRun(t) && t.runs.at(-1)?.kind === 'plan'))
+        const prior = t.history.findLast(h => h.action === 'criteria')
+        const supplement = c.note.trim()
+        if (supplement === t.acceptance.trim()) return t
+        // Only replace the exact suffix this Bot wrote since the last human revision.
+        let base = t.acceptance
+        if (prior?.session && prior.author === author) {
+          if (base === prior.note) base = ''
+          else if (base.endsWith('\n' + prior.note)) base = base.slice(0, -prior.note.length - 1)
+        }
+        const acceptance = base ? base + '\n' + supplement : supplement
+        if (acceptance === t.acceptance) return t
+        if (acceptance.length > 16000) throw Error('验收标准合计不能超过 16000 字')
+        t.acceptance = acceptance
+        log(t, 'criteria', supplement, author)
+        t.history.at(-1)!.session = c.session
+        return t
+      }
       if (c.event === 'stage') advanceStage(t, c.note.trim(), c.steps)
       if (c.event === 'checkpoint') {
         const step = t.steps?.find(s => s.title === t.stage)
@@ -335,6 +357,8 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       if (t.linked?.length && c.fields?.bot !== undefined && t.bot !== c.fields.bot)
         throw Error('请先解除已有会话关联')
       const oldParent = t.parent
+      if (c.fields?.acceptance !== undefined && c.fields.acceptance !== t.acceptance &&
+          t.history.findLast(h => h.action === 'criteria')?.session) log(t, 'criteria', '', 'user')
       Object.assign(t, c.fields)
       if (t.parent && t.parent !== oldParent && !editable(requireTask(rows, t.parent)))
         throw Error('父任务不可编辑')
@@ -352,7 +376,7 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       t.archived = false
       break
     case 'delete':
-      requireState(t.archived && !rows.some((x) => x.parent === t.id || x.depends.includes(t.id)))
+      requireState(t.archived && !rows.some((x) => x.parent === t.id || x.followUpOf === t.id || x.depends.includes(t.id)))
       rows.splice(rows.indexOf(t), 1)
       break
     case 'reconcile': {
@@ -364,9 +388,47 @@ export function change(rows: TaskRecord[], raw: TaskCommand, next: () => number)
       else setProgress(t, t.discussion ? 'discussing' : 'tracking')
       break
     }
-    case 'reopen':
-      requireState(t.status === 'cancelled' && !t.schedule && !t.runs.at(-1)?.uncertain)
-      if (t.parent && !editable(requireTask(rows, t.parent))) throw Error('请先恢复父任务')
+    case 'followup':
+    case 'reopen': {
+      requireState(!t.schedule && !t.runs.at(-1)?.uncertain && !hasOpenRun(t))
+      if (t.status === 'done') {
+        requireState(c.version === t.version)
+        if (c.session && !completedSessions(t).includes(c.session)) throw Error('请选择原任务会话')
+        if (c.action === 'followup') {
+          if (!c.session || !c.fields?.title) throw Error('请选择原会话并填写后续任务标题')
+          const child = add(rows, next(), { title: c.fields.title, bot: t.bot }, author)
+          child.followUpOf = t.id
+          child.linked = [c.session]
+          setProgress(child, 'tracking')
+          log(child, 'track', '', author)
+          child.history.at(-1)!.session = c.session
+          return child
+        }
+        if (rows.some(x => x.depends.includes(t.id) && x.status !== 'cancelled'))
+          throw Error('已有下游任务依赖本次交付，请创建后续任务')
+        delete t.delivery
+        delete t.deliveryVersion
+        delete t.steps
+        delete t.stage
+      } else requireState(t.status === 'cancelled' && !c.session && c.action === 'reopen')
+      if (t.parent && !editable(requireTask(rows, t.parent))) throw Error('请先恢复父任务或创建后续任务')
+      if (c.session) {
+        requireState(!blockers(rows, t).length)
+        t.linked = [c.session]
+        setProgress(t, 'tracking')
+        log(t, 'reopen', '', author)
+        log(t, 'link', '', author)
+        t.history.at(-1)!.session = c.session
+        return t
+      }
+      setTodo(t)
+      break
+    }
+    case 'backlog':
+      requireState(c.version === t.version && t.status === 'in_progress' && t.phase === 'tracking' &&
+        !t.schedule && !t.pending && !t.discussion && !t.continuation && !hasOpenRun(t) && !t.runs.at(-1)?.uncertain)
+      t.linked = []
+      delete t.waitReason
       setTodo(t)
       break
     case 'delegate': {
