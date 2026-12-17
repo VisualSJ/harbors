@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import type { BotRecord, TaskRecord, TaskStatus, WorkspaceInfo } from '@harbor/contracts'
 import {
-  HostLabel, Button, ChevronDownIcon,
+  HostLabel, Button, ChevronDownIcon, CircleAlertIcon,
   BotIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -11,7 +11,8 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { taskKey, taskTree, type taskRelations } from './task-planning.js'
-import { attentionFor, formatTaskDate, lanes, statusLabel } from './task-view.js'
+import { PlanDay } from './TaskPlanningControls.js'
+import { canEditTask, recurringRuleId, attentionFor, formatTaskDate, lanes, statusLabel } from './task-view.js'
 
 export function TaskStatusBadge({
   task
@@ -58,6 +59,9 @@ export function TaskStatusBadge({
 type BoardTask = import('../../state-tasks/index.js').HostedTask
 
 export interface TaskBoardProps {
+  busy?: boolean
+  canPlan?: (row: BoardTask) => boolean
+  onPlan?: (row: BoardTask, day: string | null) => Promise<boolean>
   visible: BoardTask[]
   tree?: boolean
   relations?: ReturnType<typeof taskRelations>
@@ -72,7 +76,7 @@ export interface TaskBoardProps {
 }
 
 export function TaskBoard({
-  visible,
+  visible, busy, canPlan, onPlan,
   tree, relations,
   board,
   filter,
@@ -98,19 +102,25 @@ export function TaskBoard({
     (t.status === 'todo' || t.status === 'cancelled' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
   const lane = (states: TaskStatus[]) => visible.filter(t => states.includes(t.status))
-  const groups: [string, string, BoardTask[], typeof ClockIcon][] = board
-    ? [
-        ['todo', l('待处理', 'To do'), lane(lanes.todo), ClockIcon],
-        ['in_progress', l('进行中', 'In progress'), lane(lanes.in_progress), LayersIcon],
-        ['closed', l('已结束', 'Closed'), lane(lanes.closed), CheckIcon]
-      ]
-    : filter === 'today' && !tree
-      ? [
-          ['attention', l('待我处理', 'Needs me'), visible.filter(t => attentionFor(t)), ClockIcon],
-          ['mine', l('我来安排', 'My work'), visible.filter(t => !attentionFor(t) && !t.bot), TaskListIcon],
-          ['bots', l('交给 Bot', 'With bots'), visible.filter(t => !attentionFor(t) && t.bot), LayersIcon]
-        ]
-      : [['list', tree ? l('任务层级', 'Task hierarchy') : l('任务列表', 'Task list'), [...visible], TaskListIcon]]
+  type Group = [string, string, BoardTask[], typeof ClockIcon]
+  function groups(): Group[] {
+    const closed: Group = ['closed', l('已结束', 'Closed'), lane(lanes.closed), CheckIcon]
+    if (board) return [
+      ['todo', l('待处理', 'To do'), lane(lanes.todo), ClockIcon],
+      ['in_progress', l('进行中', 'In progress'), lane(lanes.in_progress), LayersIcon],
+      closed
+    ]
+    if (tree || (filter && filter !== 'today'))
+      return [['list', l('任务列表', 'Task list'), [...visible], TaskListIcon]]
+    const attention: Group = ['attention', l('待我处理', 'Needs me'), visible.filter(t => attentionFor(t)), CircleAlertIcon]
+    const open = visible.filter(t => !attentionFor(t) && t.status !== 'done' && t.status !== 'cancelled')
+    if (filter === 'today') return [
+      attention,
+      ['mine', l('我来安排', 'My work'), open.filter(t => !t.bot), TaskListIcon],
+      ['bots', l('交给 Bot', 'With bots'), open.filter(t => t.bot), BotIcon]
+    ]
+    return [attention, ['open', l('未完成', 'Open'), open, TaskListIcon], closed]
+  }
 
   function cardHint(t: BoardTask): { text: string; tone?: 'attention' | 'error' } | undefined {
     if (t.signal === 'approval') return { text: l('在原会话核对工具请求', 'Check the tool request in chat'), tone: 'attention' }
@@ -151,14 +161,14 @@ export function TaskBoard({
 
   return (
     <div className="task-board" data-list={!board}>
-      {groups.map(([laneKey, name, items, LaneIcon]) => {
+      {groups().map(([laneKey, name, items, LaneIcon]) => {
         if (laneKey === 'in_progress') {
           items.sort((a, b) => Number(!!attentionFor(b)) - Number(!!attentionFor(a)))
         } else if (!board) {
           items.sort((a, b) => Number(attentionFor(b) === 'blocked') - Number(attentionFor(a) === 'blocked'))
         }
         const entries = tree ? taskTree(items, collapsed) : items.map(row => ({ row, depth: 0, expandable: false }))
-        if (!items.length && filter) return null
+        if (!items.length && (!board || filter)) return null
         return (
           <section key={laneKey} data-lane={laneKey} data-empty={!items.length}>
             <h3>
@@ -173,7 +183,9 @@ export function TaskBoard({
               const parent = t.parent && relations?.byKey.get(taskKey(t, t.parent))
               const count = t.host ? progressByHost?.get(t.host)?.get(t.id) : progress.get(t.id)
               const hint = cardHint(t)
-              const card = (
+              const editable = !board && onPlan && canPlan?.(t) && canEditTask(t) &&
+                !recurringRuleId(t) && t.status !== 'cancelled'
+              const row = (
                 <TaskRow key={key} task={t} onSelect={onSelect}
                   owner={<>{t.bot && <BotIcon size={14} />}<span title={person(t)}>{person(t)}</span></>}>
                   {hint && <small className="task-next" data-tone={hint.tone} title={hint.text}>{hint.text}</small>}
@@ -182,8 +194,8 @@ export function TaskBoard({
                     <span>
                       {[
                         parent && !depth && '#' + parent.id + ' ' + parent.title,
-                        t.planned && l('计划 ', 'Planned ') + t.planned,
-                        'P' + t.priority,
+                        filter !== 'today' && t.planned && l('计划 ', 'Planned ') + t.planned,
+                        (t.priority !== 2 || board) && 'P' + t.priority,
                         t.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、'),
                         ...t.tags,
                         t.schedule &&
@@ -209,6 +221,11 @@ export function TaskBoard({
                   )}
                 </TaskRow>
               )
+              const card = editable ? <div className="task-plannable" key={key}>
+                {row}
+                <PlanDay key={t.version} title={t.title} planned={t.planned} busy={!!busy}
+                  save={day => onPlan(t, day)} />
+              </div> : row
               if (!tree) return card
               return <div key={key} className="task-branch" style={{ paddingInlineStart: Math.min(depth, 5) * 14 }}>
                 {expandable ? <Button size="sm" variant="ghost" aria-expanded={!collapsed.has(key)}
@@ -237,7 +254,7 @@ export function TaskRow({ task, onSelect, children, owner }: {
       data-task-id={(task.host ?? '') + ':' + task.id}
       data-attention={attentionFor(task)}
       onClick={() => onSelect(task.id, task.host ?? '')}>
-      <span className="task-number">#{task.id}</span>
+      <span className="task-number" data-priority={task.priority}>#{task.id}</span>
       <span className="task-copy">
         <b title={task.title}>{task.title}</b>
         {children}

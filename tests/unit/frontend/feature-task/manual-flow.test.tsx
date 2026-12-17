@@ -53,10 +53,10 @@ it('manual workflow through the task center', async () => {
   }
   await act(async()=>document.querySelector<HTMLButtonElement>('.task-entry')!.click())
   await act(async()=>{await import('../../../../frontend/feature-task/internal/TaskCenter.js')})
-  const tabs = Array.from(document.querySelectorAll('.task-shortcuts button'))
-  expect(tabs.map(tab => tab.getAttribute('role'))).toEqual(['radio', 'radio', 'radio'])
-  expect(tabs[1]?.getAttribute('aria-checked')).toBe('true')
-  await click(/今天|Today/)
+  const lists = document.querySelector('.task-lists')!
+  expect(lists.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('all')
+  await act(async () => lists.querySelector<HTMLButtonElement>('[data-list-key=today]')!.click())
+  expect(lists.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('today')
   await click(/新建任务|New task/)
   await type(/要完成什么|What needs/,'Synthetic')
   const planned = document.querySelector<HTMLInputElement>('input[name=planned]')!.value

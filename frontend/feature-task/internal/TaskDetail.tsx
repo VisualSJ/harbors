@@ -303,183 +303,6 @@ export function TaskDetail({
           )}
         </div>
       </div>
-      <aside className="task-fields">
-        <dl>
-          <dt>{l('状态', 'Status')}</dt>
-          <dd>
-            {transitions.length ? <Select ariaLabel={l('更改任务状态', 'Change task status')}
-              value="current" disabled={busy} tone={blocked ? 'warning' : 'neutral'}
-              options={[{value: 'current', label: statusLabel(task, locale), disabled: true}, ...transitions]}
-              onValueChange={value => transitions.find(item => item.value === value)?.apply()} />
-              : <TaskStatusBadge task={task} />}
-            {task.archived && <small>{l('已归档', 'Archived')}</small>}
-          </dd>
-          {task.stage && !task.steps && (
-            <>
-              <dt>{l('阶段', 'Stage')}</dt>
-              <dd>{task.stage}</dd>
-            </>
-          )}
-          <dt>{l('优先级', 'Priority')}</dt>
-          <dd>
-            {canEdit ? (
-              <Select
-                ariaLabel={l('优先级', 'Priority')}
-                value={String(task.priority)}
-                disabled={busy}
-                options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: 'P' + n }))}
-                onValueChange={(v) => changeField({ priority: Number(v) })}
-              />
-            ) : (
-              'P' + task.priority
-            )}
-          </dd>
-          <dt>{l('发起人', 'Created by')}</dt>
-          <dd>{task.author === 'user' ? l('我', 'Me') : task.author}</dd>
-          <dt>{l('执行人', 'Assignee')}</dt>
-          <dd>
-            {task.bot && <BotIcon size={14} />}
-            {assignee}
-          </dd>
-          <dt>{l('涉及项目', 'Projects')}</dt>
-          <dd>{task.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、') || '—'}</dd>
-          <dt>{l('计划日期', 'Planned day')}</dt>
-          <dd>
-            {canEdit && !recurringRuleId(task) ? <input type="date"
-              key={task.planned ?? 'unplanned'} aria-label={l('计划日期', 'Planned day')}
-              disabled={busy} defaultValue={task.planned ?? ''}
-              onBlur={e => {
-                const input = e.currentTarget
-                if (input.validity.valid && input.value !== (task.planned ?? ''))
-                  changeField({ planned: input.value || null })
-              }} /> : task.planned || '—'}
-            {canEdit && !recurringRuleId(task) && task.planned !== localDay() &&
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => changeField({ planned: localDay() })}>
-                {l('安排到今天', 'Plan for today')}
-              </Button>}
-          </dd>
-          <dt>{l('截止时间', 'Due')}</dt>
-          <dd>
-            {canEdit ? (
-              <input
-                key={task.due ?? '-'}
-                type="datetime-local"
-                aria-label={l('截止时间', 'Due')}
-                disabled={busy}
-                defaultValue={formatLocalDatetime(task.due)}
-                onBlur={(e) => {
-                  const value = e.currentTarget.value
-                  if (e.currentTarget.validity.valid && value !== formatLocalDatetime(task.due))
-                    changeField({ due: value ? Date.parse(value) : null })
-                }}
-              />
-            ) : task.due ? (
-              formatTaskDate(task.due, locale)
-            ) : (
-              '—'
-            )}
-          </dd>
-          {(task.schedule || canSchedule) && (
-            <>
-              <dt>{l('定时', 'Schedule')}</dt>
-              <dd>
-                {task.schedule ? (
-                  <span>
-                    {formatTaskDate(task.schedule.at, locale)}
-                    {task.schedule.minutes && (
-                      <small>
-                        {' '}
-                        · {l('每', 'Every ')}
-                        {task.schedule.minutes}
-                        {l(' 分钟', ' min')}
-                      </small>
-                    )}
-                  </span>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    aria-label={l('设置定时', 'Schedule')}
-                    onClick={onOpenSchedule}
-                  >
-                    <ClockIcon size={14} />
-                    {l('未设置', 'Not set')}
-                    <ChevronDownIcon size={12} />
-                  </Button>
-                )}
-              </dd>
-            </>
-          )}
-          {(canEdit || !!task.tags.length) && (
-            <>
-              <dt>{l('标签', 'Tags')}</dt>
-              <dd>
-                {canEdit ? (
-                  <input
-                    key={task.tags.join(',')}
-                    aria-label={l('标签', 'Tags')}
-                    placeholder={l('添加标签', 'Add tags')}
-                    disabled={busy}
-                    defaultValue={task.tags.join(', ')}
-                    onBlur={(e) => {
-                      const tags = e.currentTarget.value
-                        .split(/[,，]/)
-                        .map((v) => v.trim())
-                        .filter(Boolean)
-                      if (tags.join(',') !== task.tags.join(',')) changeField({ tags })
-                    }}
-                  />
-                ) : (
-                  task.tags.join(' · ')
-                )}
-              </dd>
-            </>
-          )}
-        </dl>
-        {!!task.runs.length && <Disclosure summary={l('执行概况', 'Execution overview')}>
-          <dl>
-            <dt>{l('执行轮次', 'Runs')}</dt><dd>{task.runs.length}</dd>
-            <dt>{l('首次开始', 'First start')}</dt><dd>{formatTaskDate(task.runs[0]!.start, locale)}</dd>
-            <dt>{l('返工次数', 'Revisions requested')}</dt><dd>{task.history.filter(h => h.action === 'reject').length}</dd>
-            <dt>{l('参与 Worker', 'Workers')}</dt><dd>{task.workerRuns?.length ?? 0}</dd>
-          </dl>
-        </Disclosure>}
-        {!!task.workerRuns?.length && (
-          <Disclosure className="task-workers" defaultOpen={task.workerRuns.some(run => run.blocked || run.failures?.length)}
-            summary={<>
-              Workers · {task.workerRuns.length}
-              {task.workerRuns.some(run => run.blocked || run.failures?.length) && (
-                <span> · {l('需关注', 'Needs attention')}</span>
-              )}
-            </>}>
-            {task.workerRuns.map(run => {
-              const source = sessions.find(s => s.sessionId === run.worker)
-              const status = locale === 'zh' ? {
-                pending: '启动中', running: '执行中', waiting_input: '等待输入', waiting_approval: '等待审批',
-                completed: '完成', failed: '失败', interrupted: '已中断', uncertain: '待核实'
-              }[run.status] : run.status.replaceAll('_', ' ')
-              return (
-                <div className="task-worker" key={run.worker}>
-                  <Button size="sm" variant="ghost" disabled={!source} title={run.latest}
-                    onClick={() => onOpenSession('', run.worker)}>
-                    <span>{source?.title || run.title}</span>
-                  </Button>
-                  <small>
-                    <span data-blocked={run.blocked}>{run.blocked && '⚠ '}{status}</span>
-                    {' · '}{run.count} {l('次派发', run.count === 1 ? 'dispatch' : 'dispatches')}
-                  </small>
-                  {!!run.failures?.length && (
-                    <Disclosure summary={<>{run.failures.length} {l('次失败待核对', 'unresolved failures')}</>}>
-                      {run.failures.map(id => <code key={id}>{id}</code>)}
-                    </Disclosure>
-                  )}
-                </div>
-              )
-            })}
-          </Disclosure>
-        )}
-      </aside>
-
       <div className="task-writing">
         {lastReview?.action === 'reject' && <Banner variant="warning">
           {l('修改要求', 'Requested changes')} · {lastReview.note}
@@ -830,6 +653,183 @@ export function TaskDetail({
         )}
 
       </div>
+      <aside className="task-fields">
+        <dl>
+          <dt>{l('状态', 'Status')}</dt>
+          <dd>
+            {transitions.length ? <Select ariaLabel={l('更改任务状态', 'Change task status')}
+              value="current" disabled={busy} tone={blocked ? 'warning' : 'neutral'}
+              options={[{value: 'current', label: statusLabel(task, locale), disabled: true}, ...transitions]}
+              onValueChange={value => transitions.find(item => item.value === value)?.apply()} />
+              : <TaskStatusBadge task={task} />}
+            {task.archived && <small>{l('已归档', 'Archived')}</small>}
+          </dd>
+          {task.stage && !task.steps && (
+            <>
+              <dt>{l('阶段', 'Stage')}</dt>
+              <dd>{task.stage}</dd>
+            </>
+          )}
+          <dt>{l('优先级', 'Priority')}</dt>
+          <dd>
+            {canEdit ? (
+              <Select
+                ariaLabel={l('优先级', 'Priority')}
+                value={String(task.priority)}
+                disabled={busy}
+                options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: 'P' + n }))}
+                onValueChange={(v) => changeField({ priority: Number(v) })}
+              />
+            ) : (
+              'P' + task.priority
+            )}
+          </dd>
+          <dt>{l('发起人', 'Created by')}</dt>
+          <dd>{task.author === 'user' ? l('我', 'Me') : task.author}</dd>
+          <dt>{l('执行人', 'Assignee')}</dt>
+          <dd>
+            {task.bot && <BotIcon size={14} />}
+            {assignee}
+          </dd>
+          <dt>{l('涉及项目', 'Projects')}</dt>
+          <dd>{task.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、') || '—'}</dd>
+          <dt>{l('计划日期', 'Planned day')}</dt>
+          <dd>
+            {canEdit && !recurringRuleId(task) ? <input type="date"
+              key={task.planned ?? 'unplanned'} aria-label={l('计划日期', 'Planned day')}
+              disabled={busy} defaultValue={task.planned ?? ''}
+              onBlur={e => {
+                const input = e.currentTarget
+                if (input.validity.valid && input.value !== (task.planned ?? ''))
+                  changeField({ planned: input.value || null })
+              }} /> : task.planned || '—'}
+            {canEdit && !recurringRuleId(task) && task.planned !== localDay() &&
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => changeField({ planned: localDay() })}>
+                {l('安排到今天', 'Plan for today')}
+              </Button>}
+          </dd>
+          <dt>{l('截止时间', 'Due')}</dt>
+          <dd>
+            {canEdit ? (
+              <input
+                key={task.due ?? '-'}
+                type="datetime-local"
+                aria-label={l('截止时间', 'Due')}
+                disabled={busy}
+                defaultValue={formatLocalDatetime(task.due)}
+                onBlur={(e) => {
+                  const value = e.currentTarget.value
+                  if (e.currentTarget.validity.valid && value !== formatLocalDatetime(task.due))
+                    changeField({ due: value ? Date.parse(value) : null })
+                }}
+              />
+            ) : task.due ? (
+              formatTaskDate(task.due, locale)
+            ) : (
+              '—'
+            )}
+          </dd>
+          {(task.schedule || canSchedule) && (
+            <>
+              <dt>{l('定时', 'Schedule')}</dt>
+              <dd>
+                {task.schedule ? (
+                  <span>
+                    {formatTaskDate(task.schedule.at, locale)}
+                    {task.schedule.minutes && (
+                      <small>
+                        {' '}
+                        · {l('每', 'Every ')}
+                        {task.schedule.minutes}
+                        {l(' 分钟', ' min')}
+                      </small>
+                    )}
+                  </span>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={l('设置定时', 'Schedule')}
+                    onClick={onOpenSchedule}
+                  >
+                    <ClockIcon size={14} />
+                    {l('未设置', 'Not set')}
+                    <ChevronDownIcon size={12} />
+                  </Button>
+                )}
+              </dd>
+            </>
+          )}
+          {(canEdit || !!task.tags.length) && (
+            <>
+              <dt>{l('标签', 'Tags')}</dt>
+              <dd>
+                {canEdit ? (
+                  <input
+                    key={task.tags.join(',')}
+                    aria-label={l('标签', 'Tags')}
+                    placeholder={l('添加标签', 'Add tags')}
+                    disabled={busy}
+                    defaultValue={task.tags.join(', ')}
+                    onBlur={(e) => {
+                      const tags = e.currentTarget.value
+                        .split(/[,，]/)
+                        .map((v) => v.trim())
+                        .filter(Boolean)
+                      if (tags.join(',') !== task.tags.join(',')) changeField({ tags })
+                    }}
+                  />
+                ) : (
+                  task.tags.join(' · ')
+                )}
+              </dd>
+            </>
+          )}
+        </dl>
+        {!!task.runs.length && <Disclosure summary={l('执行概况', 'Execution overview')}>
+          <dl>
+            <dt>{l('执行轮次', 'Runs')}</dt><dd>{task.runs.length}</dd>
+            <dt>{l('首次开始', 'First start')}</dt><dd>{formatTaskDate(task.runs[0]!.start, locale)}</dd>
+            <dt>{l('返工次数', 'Revisions requested')}</dt><dd>{task.history.filter(h => h.action === 'reject').length}</dd>
+            <dt>{l('参与 Worker', 'Workers')}</dt><dd>{task.workerRuns?.length ?? 0}</dd>
+          </dl>
+        </Disclosure>}
+        {!!task.workerRuns?.length && (
+          <Disclosure className="task-workers" defaultOpen={task.workerRuns.some(run => run.blocked || run.failures?.length)}
+            summary={<>
+              Workers · {task.workerRuns.length}
+              {task.workerRuns.some(run => run.blocked || run.failures?.length) && (
+                <span> · {l('需关注', 'Needs attention')}</span>
+              )}
+            </>}>
+            {task.workerRuns.map(run => {
+              const source = sessions.find(s => s.sessionId === run.worker)
+              const status = locale === 'zh' ? {
+                pending: '启动中', running: '执行中', waiting_input: '等待输入', waiting_approval: '等待审批',
+                completed: '完成', failed: '失败', interrupted: '已中断', uncertain: '待核实'
+              }[run.status] : run.status.replaceAll('_', ' ')
+              return (
+                <div className="task-worker" key={run.worker}>
+                  <Button size="sm" variant="ghost" disabled={!source} title={run.latest}
+                    onClick={() => onOpenSession('', run.worker)}>
+                    <span>{source?.title || run.title}</span>
+                  </Button>
+                  <small>
+                    <span data-blocked={run.blocked}>{run.blocked && '⚠ '}{status}</span>
+                    {' · '}{run.count} {l('次派发', run.count === 1 ? 'dispatch' : 'dispatches')}
+                  </small>
+                  {!!run.failures?.length && (
+                    <Disclosure summary={<>{run.failures.length} {l('次失败待核对', 'unresolved failures')}</>}>
+                      {run.failures.map(id => <code key={id}>{id}</code>)}
+                    </Disclosure>
+                  )}
+                </div>
+              )
+            })}
+          </Disclosure>
+        )}
+      </aside>
+
         {!task.archived && (
             <div className="task-comment">
               <textarea
