@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
@@ -9,12 +9,18 @@ import {
   BotIcon,
   TerminalIcon,
   Panel,
+  Popover,
   ServerIcon,
   SidebarIcon,
+  StatusDot,
   StatusIcon,
   useI18n
 } from '../../design-system/index.js'
-import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
+import {
+  sharedProtocolClient,
+  type ConnectionSnapshot,
+  type StoredTargetBinding
+} from '../../protocol-client/index.js'
 import { LanManager } from '../../feature-settings/index.js'
 import { connectionTone, HarborMark } from './shell-status.js'
 
@@ -78,19 +84,7 @@ export function ConnectionActions({
       {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
         <LanManager onOpen={onOpenPhone} />
       )}
-      {remote ? (
-        <span
-          className="hb-topbar__status hb-topbar__icon-status"
-          role="status"
-          aria-label={connMeta.label}
-          title={connMeta.label}
-        >
-          <StatusIcon tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label}>
-            <ServerIcon size={15} aria-hidden />
-          </StatusIcon>
-          <span className={isConnected ? "hb-topbar__connected" : undefined}>{connMeta.label}</span>
-        </span>
-      ) : isConnected && deviceMenu ? deviceMenu : (
+      {isConnected && deviceMenu ? deviceMenu : (
         <Button
           size="sm"
           variant={isConnected ? 'ghost' : 'secondary'}
@@ -106,6 +100,163 @@ export function ConnectionActions({
         </Button>
       )}
     </div>
+  )
+}
+
+export function RemoteHubHostMenu({
+  targets,
+  currentNodeId,
+  compact = false,
+  onSelectHost,
+  onSwitchHost,
+  onOpenConnection
+}: {
+  readonly targets: readonly StoredTargetBinding[]
+  readonly currentNodeId: string | null
+  readonly compact?: boolean
+  readonly onSelectHost: (nodeId: string) => void
+  readonly onSwitchHost: () => void
+  readonly onOpenConnection: () => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const current = targets.find((item) => item.nodeId === currentNodeId)
+  const currentLabel = current?.name || (currentNodeId ? currentNodeId.slice(0, 12) : t('conn.connected'))
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      align={compact ? 'start' : 'end'}
+      side={compact ? 'right' : 'top'}
+      className="hb-node-status"
+      trigger={
+        <Button
+          variant="ghost"
+          size="sm"
+          className={compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}
+          aria-label={`${t('hub.savedHostsTitle')} · ${currentLabel}`}
+          title={`${t('hub.savedHostsTitle')} · ${currentLabel}`}
+        >
+          <StatusIcon tone="idle">
+            <ServerIcon size={compact ? 17 : 15} aria-hidden />
+          </StatusIcon>
+          {!compact && targets.length >= 2 && <span>{targets.length}</span>}
+        </Button>
+      }
+    >
+      <div className="hb-node-connections">
+        <strong>{t('hub.savedHostsTitle')}</strong>
+        {targets.map((target) => {
+          const isCurrent = target.nodeId === currentNodeId
+          const label = target.name || target.nodeId.slice(0, 12)
+          return (
+            <div key={target.nodeId}>
+              <StatusDot tone={isCurrent ? 'idle' : 'muted'} />
+              <bdi>{label}</bdi>
+              {isCurrent ? (
+                <span className="hb-node-grant">{t('hub.currentHostBadge')}</span>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setOpen(false)
+                    onSelectHost(target.nodeId)
+                  }}
+                >
+                  {t('hub.connectHost')}
+                </Button>
+              )}
+            </div>
+          )
+        })}
+        <div className="hb-node-connections__actions">
+          {targets.length >= 2 && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setOpen(false)
+                onSwitchHost()
+              }}
+            >
+              {t('hub.switchHost')}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            onClick={() => {
+              setOpen(false)
+              onOpenConnection()
+            }}
+          >
+            {t('prefs.devices')}
+          </Button>
+        </div>
+      </div>
+    </Popover>
+  )
+}
+
+export function BrowserSavedHostsSection({
+  targets,
+  currentNodeId,
+  onSelectHost,
+  onSwitchHost,
+  onForgetHost
+}: {
+  readonly targets: readonly StoredTargetBinding[]
+  readonly currentNodeId: string | null
+  readonly onSelectHost: (nodeId: string) => void
+  readonly onSwitchHost: () => void
+  readonly onForgetHost: (nodeId: string) => void
+}) {
+  const { t } = useI18n()
+  if (targets.length === 0) return null
+
+  return (
+    <section className="hb-pref-form" data-testid="browser-saved-hosts">
+      <div className="hb-lan-row">
+        <strong>{t('hub.savedHostsTitle')}</strong>
+        {targets.length >= 2 && (
+          <Button size="sm" variant="secondary" onClick={onSwitchHost}>
+            {t('hub.switchHost')}
+          </Button>
+        )}
+      </div>
+      {targets.map((target) => {
+        const shortId = target.nodeId.slice(0, 12)
+        const label = target.name || shortId
+        const isCurrent = target.nodeId === currentNodeId
+        return (
+          <article key={target.nodeId} className="hb-lan-card hb-lan-row">
+            <div className="hb-lan-stack">
+              <div className="hb-pair__host-title">
+                <strong><bdi>{label}</bdi></strong>
+                {target.name && <code>{shortId}</code>}
+                {isCurrent && <Badge variant="success">{t('hub.currentHostBadge')}</Badge>}
+              </div>
+              <small>
+                {t('hub.lastConnected', {
+                  time: new Date(target.lastConnectedAtMs ?? target.pairedAtMs).toLocaleString()
+                })}
+              </small>
+            </div>
+            <div className="hb-pair__host-actions">
+              {!isCurrent && (
+                <Button size="sm" variant="primary" onClick={() => onSelectHost(target.nodeId)}>
+                  {t('hub.connectHost')}
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => onForgetHost(target.nodeId)}>
+                {t('hub.forgetHost')}
+              </Button>
+            </div>
+          </article>
+        )
+      })}
+    </section>
   )
 }
 

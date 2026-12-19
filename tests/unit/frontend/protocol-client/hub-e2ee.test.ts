@@ -14,8 +14,15 @@ import {
   fetchLocalImageBlobUrl,
   isHubClient,
   isLanClient,
+  listStoredHubTargets,
   readInitialConnectionConfig,
+  readStoredHubTarget,
+  removeStoredHubTarget,
+  requestHubHostPicker,
   resetHubClientMemoryForTests,
+  resolveHubEndpointConfig,
+  saveStoredHubTarget,
+  selectHubTarget,
   verifyHubBundleIntegrity
 } from '../../../../frontend/protocol-client/index.js'
 
@@ -203,4 +210,107 @@ it('verifies /integrity-manifest.json and loaded script SHA-256 against the trus
   expect(
     (await verifyHubBundleIntegrity(trustedManifest, [officialReleaseKey.publicKey])).ok
   ).toBe(false)
+})
+
+it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts without overwriting, and requires explicit selection when >=2 hosts exist', () => {
+  const loc = new URL('https://relay.itharbors.com/')
+  const localData = new Map<string, string>()
+  const sessionData = new Map<string, string>()
+
+  vi.stubGlobal('location', loc)
+  vi.stubGlobal('window', { isSecureContext: true, location: loc })
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => localData.get(k) ?? null,
+    setItem: (k: string, v: string) => localData.set(k, v),
+    removeItem: (k: string) => localData.delete(k)
+  })
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => sessionData.get(k) ?? null,
+    setItem: (k: string, v: string) => sessionData.set(k, v),
+    removeItem: (k: string) => sessionData.delete(k)
+  })
+  vi.stubGlobal('document', {
+    querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
+  })
+
+  // 1. Bare visit (0 paired hosts, no #pair) -> welcome mode (no dead-end pairing target)
+  expect(resolveHubEndpointConfig()).toEqual({
+    mode: 'welcome',
+    targetNodeId: null,
+    hubWsUrl: 'wss://relay.itharbors.com/ws'
+  })
+
+  // 2. Migrate legacy single-slot storage seamlessly and auto-connect when only 1 host is paired
+  const nodeA = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
+  localData.set(
+    'harbor.hub.target.v1:https://relay.itharbors.com',
+    JSON.stringify({
+      nodeId: nodeA,
+      hubWsUrl: 'wss://relay.itharbors.com/ws',
+      pairedAtMs: 1_000
+    })
+  )
+  expect(listStoredHubTargets()).toHaveLength(1)
+  expect(resolveHubEndpointConfig()).toMatchObject({
+    mode: 'connect',
+    targetNodeId: nodeA
+  })
+
+  // 3. Pairing a second host preserves BOTH hosts instead of overwriting Host A
+  const nodeB = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
+  saveStoredHubTarget({
+    nodeId: nodeB,
+    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    pairedAtMs: 2_000,
+    lastConnectedAtMs: 2_000,
+    name: 'Cloud Linux'
+  })
+  saveStoredHubTarget({
+    nodeId: nodeA,
+    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    pairedAtMs: 1_000,
+    lastConnectedAtMs: 1_500,
+    name: 'Home Mac'
+  })
+  expect(listStoredHubTargets().map((item) => ({ nodeId: item.nodeId, name: item.name }))).toEqual([
+    { nodeId: nodeB, name: 'Cloud Linux' },
+    { nodeId: nodeA, name: 'Home Mac' }
+  ])
+
+  // 4. Fresh tab with >=2 saved hosts (no sessionStorage selection yet) -> explicit 'pick' mode!
+  sessionData.clear()
+  resetHubClientMemoryForTests()
+  expect(listStoredHubTargets()).toHaveLength(2)
+  expect(readStoredHubTarget()).toBeNull()
+  expect(resolveHubEndpointConfig()).toEqual({
+    mode: 'pick',
+    targetNodeId: null,
+    hubWsUrl: 'wss://relay.itharbors.com/ws'
+  })
+
+  // 5. Selecting Host A connects to Host A and persists across refreshes in the same tab
+  expect(selectHubTarget(nodeA)).toBe(true)
+  expect(resolveHubEndpointConfig()).toEqual({
+    mode: 'connect',
+    targetNodeId: nodeA,
+    targetName: 'Home Mac',
+    hubWsUrl: 'wss://relay.itharbors.com/ws'
+  })
+
+  // 6. Requesting the host picker returns to 'pick' mode cleanly
+  requestHubHostPicker()
+  expect(resolveHubEndpointConfig().mode).toBe('pick')
+
+  // 7. Removing the active host keeps the remaining host intact and stays in 'pick' mode (no silent jump)
+  selectHubTarget(nodeA)
+  removeStoredHubTarget(nodeA)
+  expect(listStoredHubTargets().map((t) => t.nodeId)).toEqual([nodeB])
+  expect(resolveHubEndpointConfig().mode).toBe('pick')
+
+  // Selecting or removing the final host transitions cleanly
+  selectHubTarget(nodeB)
+  expect(resolveHubEndpointConfig().targetNodeId).toBe(nodeB)
+  removeStoredHubTarget(nodeB)
+  expect(listStoredHubTargets()).toEqual([])
+  expect(resolveHubEndpointConfig().mode).toBe('welcome')
 })

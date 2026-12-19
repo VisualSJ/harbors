@@ -26,6 +26,13 @@ import {
   fetchLocalImageBlobUrl,
   isHubClient,
   isLanClient,
+  listStoredHubTargets,
+  onHubTargetsChanged,
+  removeStoredHubTarget,
+  requestHubHostPicker,
+  resolveHubEndpointConfig,
+  saveStoredHubTarget,
+  selectHubTarget,
   workbenchGrantKey,
   sharedProtocolClient,
   type ConnectionSnapshot
@@ -64,7 +71,15 @@ import { ScopeRail } from './ScopeRail.js'
 import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
-import { LeftSidebarToggle, SidebarBrand, ConnectionActions, ShellBanners, WorkspaceEmptyState } from './ShellChrome.js'
+import {
+  BrowserSavedHostsSection,
+  ConnectionActions,
+  LeftSidebarToggle,
+  RemoteHubHostMenu,
+  ShellBanners,
+  SidebarBrand,
+  WorkspaceEmptyState
+} from './ShellChrome.js'
 import { agentStatusIndicator, agentStatusLabel, sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 import './app-shell.css'
 
@@ -84,6 +99,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [connectionKey, setConnectionKey] = useState('')
   const multiHost = remote && conn.serverInfo?.multiHost === true
   const nodes = useNodes(multiHost || (!remote && conn.serverInfo?.canManageLan === true) ? connectionKey : '')
+  const hubRemote = isHubClient()
+  const [, bumpHubTargets] = useState(0)
+  useEffect(() => {
+    if (!hubRemote) return
+    return onHubTargetsChanged(() => bumpHubTargets((n) => n + 1))
+  }, [hubRemote])
+  const savedHubTargets = hubRemote ? listStoredHubTargets() : []
+  const currentHubNodeId = hubRemote ? resolveHubEndpointConfig().targetNodeId : null
+  useEffect(() => {
+    if (!hubRemote || !currentHubNodeId || !nodes.status?.name) return
+    const existing = listStoredHubTargets().find((item) => item.nodeId === currentHubNodeId)
+    if (existing && existing.name !== nodes.status.name) {
+      saveStoredHubTarget({ ...existing, name: nodes.status.name })
+    }
+  }, [hubRemote, currentHubNodeId, nodes.status?.name])
   const network = useNodeCatalog(nodes.status, connectionKey)
   const [creationHost,setCreationHost] = useState('')
   const localName = nodes.status?.name || t('sidebar.localHost')
@@ -1149,6 +1179,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
       openSettings({ section: 'connection' })
     }} />
+  ) : hubRemote && savedHubTargets.length >= 2 && connectionKey ? (
+    <RemoteHubHostMenu
+      targets={savedHubTargets}
+      currentNodeId={currentHubNodeId}
+      compact
+      onSelectHost={(nodeId) => selectHubTarget(nodeId)}
+      onSwitchHost={() => requestHubHostPicker()}
+      onOpenConnection={() => {
+        if (overlaySessions) {
+          setNarrowFullSidebar(false)
+          setSessionsOpen(false)
+        }
+        openSettings({ section: 'connection' })
+      }}
+    />
   ) : undefined
 
   const scopeRail = (
@@ -1351,7 +1396,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return () => clearTimeout(timer)
   }, [remote, conn.state, conn.needsLaunch])
 
-  const hubRemote = isHubClient()
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
       if (hubRemote || (!remote && !localWorkbench)) return null
@@ -1521,9 +1565,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const openConnection = () => openSettings({ section: 'connection' })
   const connectionActions = (
     <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={conn} onOpenConnection={openConnection}
-      deviceMenu={!remote && nodes.status?.enabled && (
+      deviceMenu={!remote && nodes.status?.enabled ? (
         <NodeStatusMenu status={nodes.status} items={network.items} onOpenConnection={openConnection} />
-      )}
+      ) : hubRemote && savedHubTargets.length >= 2 ? (
+        <RemoteHubHostMenu
+          targets={savedHubTargets}
+          currentNodeId={currentHubNodeId}
+          onSelectHost={(nodeId) => selectHubTarget(nodeId)}
+          onSwitchHost={() => requestHubHostPicker()}
+          onOpenConnection={openConnection}
+        />
+      ) : undefined}
     />
   )
   const botSectionContent = tools.activePlugins.includes(botPlugin) ? (
@@ -1836,6 +1888,24 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} canManageLan={conn.serverInfo?.canManageLan === true}
             nodesPanel={<NodePanel />}
+            remoteHostsPanel={hubRemote ? (
+              <BrowserSavedHostsSection
+                targets={savedHubTargets}
+                currentNodeId={currentHubNodeId}
+                onSelectHost={(nodeId) => {
+                  openSettings(null)
+                  selectHubTarget(nodeId)
+                }}
+                onSwitchHost={() => {
+                  openSettings(null)
+                  requestHubHostPicker()
+                }}
+                onForgetHost={(nodeId) => {
+                  if (nodeId === currentHubNodeId) openSettings(null)
+                  removeStoredHubTarget(nodeId)
+                }}
+              />
+            ) : undefined}
             sources={{
               bot: { placeholder: 'prefs.chooseBot', current: activeBotId ?? undefined,
                 options: bots.map(b => ({ value: b.botId, label: hasConfiguredPeers ? b.name + ' · ' + hostLabel(b.botId) : b.name })) }

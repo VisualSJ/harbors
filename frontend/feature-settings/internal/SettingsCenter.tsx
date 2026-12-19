@@ -17,6 +17,7 @@ interface DevicesContextValue {
   readonly remote: boolean
   readonly canManageLan: boolean
   readonly nodesPanel?: ReactNode
+  readonly remoteHostsPanel?: ReactNode
 }
 
 const DevicesContext = createContext<DevicesContextValue | null>(null)
@@ -42,7 +43,10 @@ function DevicesAndConnectionsSettings() {
             <AuthorizedBrowsersSection controller={hubController} />
           </>
         ) : (
-          <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
+          <>
+            {ctx.remoteHostsPanel}
+            <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
+          </>
         )}
       </section>
     </div>
@@ -110,6 +114,7 @@ interface Props {
   remote?: boolean
   canManageLan?: boolean
   nodesPanel?: ReactNode
+  remoteHostsPanel?: ReactNode
 }
 function Fields({ useFields }: { useFields: NonNullable<SettingSection['useFields']> }) {
   const t = useT()
@@ -155,7 +160,8 @@ function SettingsCenter({
   workbenchActions = [],
   remote = false,
   canManageLan = false,
-  nodesPanel
+  nodesPanel,
+  remoteHostsPanel
 }: Props) {
   const t = useT()
   const initial = normalizeLocation(rawInitial)
@@ -296,7 +302,7 @@ function SettingsCenter({
             }} />}
         </header>
         {offline ? <p>{t('prefs.offline')}</p> : empty ? <p>{t(selected ? 'prefs.missing' : 'prefs.noTarget')}</p> : null}
-        <DevicesContext.Provider value={{ conn, remote, canManageLan, nodesPanel }}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
+        <DevicesContext.Provider value={{ conn, remote, canManageLan, nodesPanel, remoteHostsPanel }}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
           {Object.entries(visited).map(([id, location]) => {
             const s = availablePage(location)
             if (!s) return null

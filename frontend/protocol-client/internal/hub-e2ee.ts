@@ -25,7 +25,9 @@ import {
 
 const DEVICE_IDENTITY_KEY = 'harbor.hub.deviceIdentity.v1'
 const PAIRED_TARGET_PREFIX = 'harbor.hub.target.v1:'
+const PAIRED_TARGETS_PREFIX = 'harbor.hub.targets.v1:'
 const SESSION_PAIR_KEY = 'harbor.hub.activePair.v1'
+const SESSION_SELECTED_NODE_KEY = 'harbor.hub.selectedNode.v1'
 
 export interface SocketLike {
   readyState: number
@@ -38,11 +40,15 @@ export interface SocketLike {
   close(code?: number, reason?: string): void
 }
 
-interface StoredTargetBinding {
+export interface StoredTargetBinding {
   readonly nodeId: string
   readonly hubWsUrl: string
   readonly pairedAtMs: number
+  readonly lastConnectedAtMs?: number
+  readonly name?: string
 }
+
+export type HubGateMode = 'welcome' | 'pick' | 'pair' | 'connect'
 
 interface LiveHubE2eeSession {
   readonly ws: WebSocket
@@ -57,12 +63,27 @@ interface LiveHubE2eeSession {
 
 let inMemoryIdentity: Ed25519KeyPair | null = null
 let inMemoryPairPayload: PairLinkPayload | null = null
-let inMemoryTargetBinding: StoredTargetBinding | null = null
+let inMemoryTargetBindings: StoredTargetBinding[] = []
+let inMemorySelectedNodeId: string | null = null
+let hostPickerRequested = false
+const transientHostNames = new Map<string, string>()
 let liveAuthorizedSession: LiveHubE2eeSession | null = null
 let pendingStateOverride: LanAccess | null = null
 let pendingSocketCleanup: (() => void) | null = null
 let integrityTamperedMessage: string | null = null
 const integrityListeners = new Set<(message: string | null) => void>()
+const hubTargetListeners = new Set<() => void>()
+
+function notifyHubTargetsChanged(): void {
+  for (const fn of hubTargetListeners) fn()
+}
+
+export function onHubTargetsChanged(listener: () => void): () => void {
+  hubTargetListeners.add(listener)
+  return () => {
+    hubTargetListeners.delete(listener)
+  }
+}
 
 export function getIntegrityTamperedMessage(): string | null {
   return integrityTamperedMessage
@@ -98,7 +119,11 @@ export function consumePairFragmentFromLocation(): PairLinkPayload | null {
   if (typeof location !== 'undefined' && typeof location.hash === 'string' && location.hash.includes('pair=')) {
     const parsed = parsePairUrl(location.href || location.hash)
     if (parsed.ok) {
+      if (liveAuthorizedSession && liveAuthorizedSession.targetNodeId !== parsed.value.nodeId) {
+        dropLiveHubSockets()
+      }
       inMemoryPairPayload = parsed.value
+      hostPickerRequested = false
       pendingStateOverride = null
       setIntegrityTamperedMessage(null)
       try {
@@ -114,6 +139,7 @@ export function consumePairFragmentFromLocation(): PairLinkPayload | null {
       } catch {
         // Ignore history restrictions in synthetic test environments
       }
+      notifyHubTargetsChanged()
       return parsed.value
     }
   }
@@ -180,44 +206,225 @@ export function getOrCreateBrowserDeviceIdentity(): Ed25519KeyPair & { readonly 
   }
 }
 
-export function readStoredHubTarget(): StoredTargetBinding | null {
+function normalizeTargetBinding(raw: unknown): StoredTargetBinding | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Partial<StoredTargetBinding>
+  if (!isValidHex64(item.nodeId) || typeof item.hubWsUrl !== 'string' || !item.hubWsUrl) {
+    return null
+  }
+  const pairedAtMs = Number.isFinite(Number(item.pairedAtMs)) ? Number(item.pairedAtMs) : Date.now()
+  const lastConnectedAtMs = Number.isFinite(Number(item.lastConnectedAtMs))
+    ? Number(item.lastConnectedAtMs)
+    : undefined
+  const trimmedName = typeof item.name === 'string' ? item.name.trim() : ''
+  return {
+    nodeId: item.nodeId,
+    hubWsUrl: item.hubWsUrl,
+    pairedAtMs,
+    ...(lastConnectedAtMs !== undefined ? { lastConnectedAtMs } : {}),
+    ...(trimmedName ? { name: trimmedName } : {})
+  }
+}
+
+function sortTargetBindings(list: readonly StoredTargetBinding[]): StoredTargetBinding[] {
+  return [...list].sort(
+    (a, b) => (b.lastConnectedAtMs ?? b.pairedAtMs) - (a.lastConnectedAtMs ?? a.pairedAtMs)
+  )
+}
+
+export function listStoredHubTargets(): readonly StoredTargetBinding[] {
+  const byNode = new Map<string, StoredTargetBinding>()
+  const origin = safeOriginKey()
+
+  for (const mem of inMemoryTargetBindings) {
+    byNode.set(mem.nodeId, mem)
+  }
+
   try {
-    const raw =
-      typeof localStorage !== 'undefined'
-        ? localStorage.getItem(PAIRED_TARGET_PREFIX + safeOriginKey())
-        : null
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StoredTargetBinding>
-      if (parsed && isValidHex64(parsed.nodeId) && typeof parsed.hubWsUrl === 'string' && parsed.hubWsUrl) {
-        return {
-          nodeId: parsed.nodeId,
-          hubWsUrl: parsed.hubWsUrl,
-          pairedAtMs: Number(parsed.pairedAtMs ?? Date.now())
+    if (typeof localStorage !== 'undefined') {
+      const legacyRaw = localStorage.getItem(PAIRED_TARGET_PREFIX + origin)
+      if (legacyRaw) {
+        const legacy = normalizeTargetBinding(JSON.parse(legacyRaw))
+        if (legacy) byNode.set(legacy.nodeId, legacy)
+      }
+      const listRaw = localStorage.getItem(PAIRED_TARGETS_PREFIX + origin)
+      if (listRaw) {
+        const parsed = JSON.parse(listRaw)
+        if (Array.isArray(parsed)) {
+          for (const entry of parsed) {
+            const normalized = normalizeTargetBinding(entry)
+            if (!normalized) continue
+            const prev = byNode.get(normalized.nodeId)
+            byNode.set(normalized.nodeId, {
+              ...prev,
+              ...normalized,
+              pairedAtMs: prev ? Math.min(prev.pairedAtMs, normalized.pairedAtMs) : normalized.pairedAtMs,
+              ...(normalized.name ?? prev?.name ? { name: normalized.name ?? prev?.name } : {})
+            })
+          }
         }
       }
     }
   } catch {
-    // Fallback to memory
+    // Fallback to memory entries
   }
-  return inMemoryTargetBinding
+
+  return sortTargetBindings(Array.from(byNode.values()))
 }
 
-function saveStoredHubTarget(binding: StoredTargetBinding): void {
-  inMemoryTargetBinding = binding
+function persistStoredHubTargets(list: readonly StoredTargetBinding[]): void {
+  const sorted = sortTargetBindings(list)
+  inMemoryTargetBindings = sorted
+  const origin = safeOriginKey()
   try {
-    localStorage?.setItem(PAIRED_TARGET_PREFIX + safeOriginKey(), JSON.stringify(binding))
+    if (sorted.length === 0) {
+      localStorage?.removeItem(PAIRED_TARGETS_PREFIX + origin)
+    } else {
+      localStorage?.setItem(PAIRED_TARGETS_PREFIX + origin, JSON.stringify(sorted))
+    }
+    localStorage?.removeItem(PAIRED_TARGET_PREFIX + origin)
   } catch {
-    // Ignore
+    // Ignore quota / private-mode errors
   }
+}
+
+export function getSelectedHubTargetId(): string | null {
+  if (inMemorySelectedNodeId && isValidHex64(inMemorySelectedNodeId)) {
+    return inMemorySelectedNodeId
+  }
+  try {
+    const raw =
+      typeof sessionStorage !== 'undefined'
+        ? sessionStorage.getItem(SESSION_SELECTED_NODE_KEY)
+        : null
+    if (raw && isValidHex64(raw)) {
+      inMemorySelectedNodeId = raw
+      return raw
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null
+}
+
+function writeSelectedHubTargetId(nodeId: string | null): void {
+  inMemorySelectedNodeId = nodeId
+  try {
+    if (nodeId) {
+      sessionStorage?.setItem(SESSION_SELECTED_NODE_KEY, nodeId)
+    } else {
+      sessionStorage?.removeItem(SESSION_SELECTED_NODE_KEY)
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function dropLiveHubSockets(): void {
+  pendingStateOverride = null
+  pendingSocketCleanup?.()
+  pendingSocketCleanup = null
+  if (liveAuthorizedSession && !liveAuthorizedSession.closed) {
+    try {
+      liveAuthorizedSession.ws.close(1000, 'target switched')
+    } catch {
+      // Ignore
+    }
+  }
+  liveAuthorizedSession = null
+}
+
+export function selectHubTarget(nodeId: string): boolean {
+  const target = listStoredHubTargets().find((item) => item.nodeId === nodeId)
+  if (!target) return false
+  clearConsumedPairTicket()
+  hostPickerRequested = false
+  if (liveAuthorizedSession && liveAuthorizedSession.targetNodeId !== nodeId) {
+    dropLiveHubSockets()
+  }
+  writeSelectedHubTargetId(nodeId)
+  notifyHubTargetsChanged()
+  return true
+}
+
+export function requestHubHostPicker(): void {
+  clearConsumedPairTicket()
+  writeSelectedHubTargetId(null)
+  hostPickerRequested = listStoredHubTargets().length > 0
+  dropLiveHubSockets()
+  notifyHubTargetsChanged()
+}
+
+export function isHubHostPickerRequested(): boolean {
+  return hostPickerRequested
+}
+
+export function cancelActiveHubPairing(): void {
+  clearConsumedPairTicket()
+  dropLiveHubSockets()
+  notifyHubTargetsChanged()
+}
+
+export function readStoredHubTarget(nodeId?: string): StoredTargetBinding | null {
+  const targets = listStoredHubTargets()
+  if (nodeId) {
+    return targets.find((item) => item.nodeId === nodeId) ?? null
+  }
+  if (hostPickerRequested) return null
+  const selectedId = getSelectedHubTargetId()
+  if (selectedId) {
+    const match = targets.find((item) => item.nodeId === selectedId)
+    if (match) return match
+  }
+  if (targets.length === 1) return targets[0]!
+  return null
+}
+
+export function saveStoredHubTarget(binding: StoredTargetBinding): void {
+  const existing = listStoredHubTargets()
+  const prev = existing.find((item) => item.nodeId === binding.nodeId)
+  const resolvedName =
+    binding.name?.trim() || prev?.name || transientHostNames.get(binding.nodeId)
+  const merged: StoredTargetBinding = {
+    nodeId: binding.nodeId,
+    hubWsUrl: binding.hubWsUrl,
+    pairedAtMs: prev ? Math.min(prev.pairedAtMs, binding.pairedAtMs) : binding.pairedAtMs,
+    lastConnectedAtMs: binding.lastConnectedAtMs ?? Date.now(),
+    ...(resolvedName ? { name: resolvedName } : {})
+  }
+  const rest = existing.filter((item) => item.nodeId !== binding.nodeId)
+  persistStoredHubTargets([merged, ...rest])
+  hostPickerRequested = false
+  writeSelectedHubTargetId(binding.nodeId)
+  notifyHubTargetsChanged()
+}
+
+export function removeStoredHubTarget(nodeId: string): void {
+  const existing = listStoredHubTargets()
+  const next = existing.filter((item) => item.nodeId !== nodeId)
+  persistStoredHubTargets(next)
+  transientHostNames.delete(nodeId)
+  if (getSelectedHubTargetId() === nodeId) {
+    writeSelectedHubTargetId(null)
+  }
+  if (liveAuthorizedSession?.targetNodeId === nodeId) {
+    dropLiveHubSockets()
+  }
+  if (next.length === 0) {
+    hostPickerRequested = false
+  } else if (!getSelectedHubTargetId()) {
+    hostPickerRequested = true
+  }
+  notifyHubTargetsChanged()
 }
 
 export function clearStoredHubTarget(): void {
-  inMemoryTargetBinding = null
-  try {
-    localStorage?.removeItem(PAIRED_TARGET_PREFIX + safeOriginKey())
-  } catch {
-    // Ignore
-  }
+  persistStoredHubTargets([])
+  transientHostNames.clear()
+  writeSelectedHubTargetId(null)
+  hostPickerRequested = false
+  dropLiveHubSockets()
+  notifyHubTargetsChanged()
 }
 
 export function isHubClient(): boolean {
@@ -236,28 +443,65 @@ export function isHubClient(): boolean {
 }
 
 export function resolveHubEndpointConfig(): {
+  readonly mode: HubGateMode
   readonly targetNodeId: string | null
+  readonly targetName?: string
   readonly hubWsUrl: string
   readonly inviteId?: string
   readonly oneTimeSecret?: string
 } {
   const pair = consumePairFragmentFromLocation()
+  const targets = listStoredHubTargets()
   if (pair) {
+    const knownName =
+      targets.find((item) => item.nodeId === pair.nodeId)?.name ??
+      transientHostNames.get(pair.nodeId)
     return {
+      mode: 'pair',
       targetNodeId: pair.nodeId,
+      ...(knownName ? { targetName: knownName } : {}),
       hubWsUrl: pair.hubWsUrl || defaultHubWsUrl(),
       inviteId: pair.inviteId,
       oneTimeSecret: pair.oneTimeSecret
     }
   }
-  const stored = readStoredHubTarget()
-  if (stored) {
+  if (targets.length === 0) {
     return {
-      targetNodeId: stored.nodeId,
-      hubWsUrl: stored.hubWsUrl || defaultHubWsUrl()
+      mode: 'welcome',
+      targetNodeId: null,
+      hubWsUrl: defaultHubWsUrl()
+    }
+  }
+  if (hostPickerRequested) {
+    return {
+      mode: 'pick',
+      targetNodeId: null,
+      hubWsUrl: defaultHubWsUrl()
+    }
+  }
+  const selectedId = getSelectedHubTargetId()
+  if (selectedId) {
+    const selected = targets.find((item) => item.nodeId === selectedId)
+    if (selected) {
+      return {
+        mode: 'connect',
+        targetNodeId: selected.nodeId,
+        ...(selected.name ? { targetName: selected.name } : {}),
+        hubWsUrl: selected.hubWsUrl || defaultHubWsUrl()
+      }
+    }
+  }
+  if (targets.length === 1) {
+    const only = targets[0]!
+    return {
+      mode: 'connect',
+      targetNodeId: only.nodeId,
+      ...(only.name ? { targetName: only.name } : {}),
+      hubWsUrl: only.hubWsUrl || defaultHubWsUrl()
     }
   }
   return {
+    mode: 'pick',
     targetNodeId: null,
     hubWsUrl: defaultHubWsUrl()
   }
@@ -266,18 +510,11 @@ export function resolveHubEndpointConfig(): {
 export function resetHubClientMemoryForTests(): void {
   inMemoryIdentity = null
   inMemoryPairPayload = null
-  inMemoryTargetBinding = null
-  pendingStateOverride = null
-  pendingSocketCleanup?.()
-  pendingSocketCleanup = null
-  if (liveAuthorizedSession && !liveAuthorizedSession.closed) {
-    try {
-      liveAuthorizedSession.ws.close()
-    } catch {
-      // Ignore
-    }
-  }
-  liveAuthorizedSession = null
+  inMemoryTargetBindings = []
+  inMemorySelectedNodeId = null
+  hostPickerRequested = false
+  transientHostNames.clear()
+  dropLiveHubSockets()
   setIntegrityTamperedMessage(null)
 }
 
@@ -304,10 +541,6 @@ export async function hubBrowserAccess(
     return current
   }
 
-  if (action === 'status' && liveAuthorizedSession && !liveAuthorizedSession.closed && !liveAuthorizedSession.adopted) {
-    return { state: 'authorized' }
-  }
-
   const endpoint = resolveHubEndpointConfig()
   if (!endpoint.targetNodeId) {
     return { state: 'unpaired' }
@@ -316,13 +549,23 @@ export async function hubBrowserAccess(
   const hubWsUrl = endpoint.hubWsUrl
   const identity = getOrCreateBrowserDeviceIdentity()
 
+  if (
+    action === 'status' &&
+    liveAuthorizedSession &&
+    liveAuthorizedSession.targetNodeId === targetNodeId &&
+    !liveAuthorizedSession.closed &&
+    !liveAuthorizedSession.adopted
+  ) {
+    return { state: 'authorized' }
+  }
+
   // If action === 'status' and we only have a fresh #pair link (not yet requested & not previously paired),
   // check whether this browser's public key is already authorized; if Hub rejects admission before pairing request,
   // report 'unpaired' cleanly so the user can click "请求访问" (or confirm their device name).
   const useInvite =
     action === 'request'
       ? Boolean(endpoint.inviteId && endpoint.oneTimeSecret)
-      : Boolean(endpoint.inviteId && !readStoredHubTarget())
+      : Boolean(endpoint.inviteId && !readStoredHubTarget(targetNodeId))
 
   pendingSocketCleanup?.()
   pendingSocketCleanup = null
@@ -334,6 +577,7 @@ export async function hubBrowserAccess(
     const initNonce = randomHex(32)
     let derivedE2ee: E2eeChannel | null = null
     let localSasCode: string | undefined
+    let responderName: string | undefined
 
     let ws: WebSocket
     try {
@@ -472,6 +716,11 @@ export async function hubBrowserAccess(
             fail('MITM detected: responder Ed25519 fingerprint does not match target nodeId')
             return
           }
+          if (typeof payload.responderName === 'string' && payload.responderName.trim()) {
+            responderName = payload.responderName.trim()
+            transientHostNames.set(targetNodeId, responderName)
+            notifyHubTargetsChanged()
+          }
 
           const transcriptHash = computeE2eeTranscriptHash({
             initiatorId: identity.deviceId,
@@ -531,11 +780,14 @@ export async function hubBrowserAccess(
 
         if (payload.kind === 'e2ee.state') {
           if (payload.state === 'authorized' && derivedE2ee) {
+            const now = Date.now()
             clearConsumedPairTicket()
             saveStoredHubTarget({
               nodeId: targetNodeId,
               hubWsUrl,
-              pairedAtMs: Date.now()
+              pairedAtMs: now,
+              lastConnectedAtMs: now,
+              ...(responderName ? { name: responderName } : {})
             })
             if (liveAuthorizedSession && liveAuthorizedSession.ws !== ws && !liveAuthorizedSession.closed) {
               try {
@@ -584,6 +836,10 @@ export async function hubBrowserAccess(
 
           if (payload.state === 'denied' || payload.state === 'expired') {
             clearConsumedPairTicket()
+          }
+          if (payload.state === 'revoked') {
+            clearConsumedPairTicket()
+            removeStoredHubTarget(targetNodeId)
           }
           if (!settled) {
             finish({ state: payload.state === 'revoked' ? 'denied' : payload.state }, false)
@@ -723,7 +979,7 @@ export function createHubE2eeSocket(): SocketLike {
           session.closed = true
           if (liveAuthorizedSession === session) liveAuthorizedSession = null
           if (closeCode === 4003) {
-            clearStoredHubTarget()
+            removeStoredHubTarget(targetNodeId)
           }
           try {
             ws.close()
@@ -746,7 +1002,7 @@ export function createHubE2eeSocket(): SocketLike {
       if (liveAuthorizedSession === session) liveAuthorizedSession = null
       const code = session.closeCode ?? ev.code ?? 1006
       if (code === 4003) {
-        clearStoredHubTarget()
+        removeStoredHubTarget(targetNodeId)
       }
       virtualSocket.onclose?.({ code, reason: ev.reason ?? '' })
     }
