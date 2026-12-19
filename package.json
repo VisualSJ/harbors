@@ -2,7 +2,27 @@
   "name": "harbors",
   "version": "0.1.0",
   "private": true,
+  "description": "Local-first multi-host, multi-agent workspace and persistent terminal for Claude Code, Codex, Antigravity, and ACP.",
+  "license": "Apache-2.0",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/itharbors/harbors.git"
+  },
+  "homepage": "https://github.com/itharbors/harbors#readme",
+  "bugs": {
+    "url": "https://github.com/itharbors/harbors/issues"
+  },
+  "keywords": [
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "acp",
+    "git-worktree",
+    "terminal",
+    "local-first"
+  ],
   "engines": {
     "node": ">=22.5.0"
   },

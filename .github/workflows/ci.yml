@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -38,11 +41,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build TypeScript workspace
+      - name: Build backend, CLI & frontend
         run: pnpm build
-
-      - name: Build frontend bundle
-        run: pnpm build:frontend
 
       - name: Typecheck test suites
         run: pnpm check:tests
