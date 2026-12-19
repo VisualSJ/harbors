@@ -234,7 +234,7 @@ export function createBusinessPlugins(
     const session = (method === 'agent.sendTurn' || method === 'worker.send' || approving) &&
       typeof params.sessionId === 'string' ? queue.session(params.sessionId) : undefined
     const stop = params.interrupt === true && typeof params.content === 'string' && !params.content.trim()
-    const execution = method.startsWith('bot.') || method.startsWith('worker.') ||
+    const execution = method.startsWith('bot.') || method.startsWith('worker.') || method.startsWith('evolution.') ||
       (method === 'agent.create' && (params.createdBySessionId !== undefined || params.botId !== undefined)) ||
       (method === 'agent.sendTurn' && !stop && !!(session?.botId || session?.createdBySessionId || params.fromBotSession)) ||
       (approving && !!(session?.botId || session?.createdBySessionId)) ||

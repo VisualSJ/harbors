@@ -120,7 +120,10 @@ export const RPC_METHOD = {
   BOT_REMOVE: 'bot.remove',
   MEMORY: 'memory.manage',
   BOT_GET_MEMORY: 'bot.getMemory',
-  BOT_SET_MEMORY: 'bot.setMemory'
+  BOT_SET_MEMORY: 'bot.setMemory',
+  EVOLUTION_STATUS: 'evolution.status',
+  EVOLUTION_DISMISS: 'evolution.dismiss',
+  EVOLUTION_RUN: 'evolution.run'
 } as const
 
 export type RpcMethod = (typeof RPC_METHOD)[keyof typeof RPC_METHOD]

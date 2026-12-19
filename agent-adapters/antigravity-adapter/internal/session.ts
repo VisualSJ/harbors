@@ -129,8 +129,12 @@ export async function createAntigravitySession(
   const remoteModeOpt = rawInitialConfigOptions.find((o) => o.id === 'mode')
   const remoteModeChoices: readonly AgentConfigChoice[] = remoteModeOpt?.options ?? []
   const remoteAdvertisedMode = remoteModeChoices.length > 0
-  const requestedInitialMode =
-    'safetyMode' in options && options.safetyMode ? options.safetyMode : undefined
+  const replyOnly = 'replyOnly' in options && options.replyOnly === true
+  const requestedInitialMode = replyOnly
+    ? 'plan'
+    : 'safetyMode' in options && options.safetyMode
+      ? options.safetyMode
+      : undefined
   let currentMode: string =
     requestedInitialMode ??
     (Array.isArray(reattach?.meta.configOptions)
@@ -279,14 +283,29 @@ export async function createAntigravitySession(
     syncMeta()
   }
 
-  const isTurboBypass = (): boolean => normalizePermissionTier(currentMode, 'antigravity') === 'bypass'
+  const isTurboBypass = (): boolean => !replyOnly && normalizePermissionTier(currentMode, 'antigravity') === 'bypass'
 
   transport.activateRuntime({
     onMessage: (parsed) => {
+      const rec = asRecord(parsed)
+      const rpcId =
+        rec && (typeof rec.id === 'string' || typeof rec.id === 'number') ? rec.id : undefined
+      if (replyOnly && rec && asString(rec.method) === 'session/request_permission' && rpcId !== undefined) {
+        void proc.write(
+          encodeAntigravityJsonRpcResponse(rpcId, {
+            outcome: { outcome: 'cancelled' }
+          })
+        )
+        emitEvent({
+          type: 'turn.finished',
+          turnId: state.turnId,
+          outcome: 'failed',
+          errorMessage: 'Permission request is forbidden in replyOnly mode'
+        })
+        void proc.terminate(true)
+        return
+      }
       if (isTurboBypass()) {
-        const rec = asRecord(parsed)
-        const rpcId =
-          rec && (typeof rec.id === 'string' || typeof rec.id === 'number') ? rec.id : undefined
         if (rec && asString(rec.method) === 'session/request_permission' && rpcId !== undefined) {
           const params = asRecord(rec.params)
           const optionId = pickTurboAllowOptionId(params?.options)
@@ -299,6 +318,21 @@ export async function createAntigravitySession(
         }
       }
       const events = parseAntigravityAcpMessage(parsed, state)
+      if (replyOnly) {
+        const forbidden = events.find(
+          (ev) => ev.type === 'approval.requested' || ev.type === 'tool.started'
+        )
+        if (forbidden) {
+          emitEvent({
+            type: 'turn.finished',
+            turnId: state.turnId,
+            outcome: 'failed',
+            errorMessage: 'Tool or permission request is forbidden in replyOnly mode'
+          })
+          void proc.terminate(true)
+          return
+        }
+      }
       for (const ev of events) {
         emitEvent(ev)
       }

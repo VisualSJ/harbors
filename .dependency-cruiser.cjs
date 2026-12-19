@@ -159,7 +159,19 @@ module.exports = {
       name: 'task-no-orchestration-implementation',
       severity: 'error',
       from: { path: '^core/task/' },
-      to: { path: '^core/(event-bus/|storage/|workspace/|session/|agent-supervisor/|bot/|worker/|index\\.ts$)' }
+      to: { path: '^core/(event-bus/|storage/|workspace/|session/|agent-supervisor/|bot/|worker/|evolution/|index\\.ts$)' }
+    },
+    {
+      name: 'core-evolution-isolated',
+      severity: 'error',
+      from: { path: '^core/', pathNot: '^core/(evolution/|index\\.ts$)' },
+      to: { path: '^core/evolution/' }
+    },
+    {
+      name: 'evolution-no-core-implementation',
+      severity: 'error',
+      from: { path: '^core/evolution/' },
+      to: { path: '^core/(event-bus/|storage/|workspace/|session/|agent-supervisor/|bot/|worker/|task/|index\\.ts$)' }
     },
     {
       name: 'orchestration-no-core-barrel',

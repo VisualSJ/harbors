@@ -5,6 +5,7 @@ import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { createAutostartManager } from './autostart.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
+import { runReplyOnlyAdapterTurn } from './evolution-runner.js'
 import { createBusinessControl, validateBusinessSelection } from './business-control.js'
 import { createBusinessPlugins } from './business-plugins.js'
 import { createLanService } from './lan.js'
@@ -22,12 +23,14 @@ import {
 import {
   onHostId,
   PROTOCOL_VERSION,
+  resolveDefaults,
   resourceHost,
   type DaemonPidMetadata,
   type NodeDelegateResult,
   type NodeSnapshot
 } from '@harbor/contracts'
 import {
+  createEvolutionService,
   manageBotTopicNote,
   createWorkerService,
   builtInSessionTypes,
@@ -768,8 +771,77 @@ export async function startHarborDaemon(
     session: id => sessionService.getSession(id),
     history: id => storage.listAgentEvents(id)
   })
+  const evolution = process.env.HARBOR_DISABLE_EVOLUTION === '1'
+    ? undefined
+    : createEvolutionService({
+        getBot: (botId) => botService.get(botId),
+        listBots: () => botService.list(),
+        getBotDefaults: (botId) => {
+          const bot = botService.get(botId)
+          if (!bot) return {}
+          const resolved = resolveDefaults(storage.defaults.list(), {
+            botId,
+            botAgent: bot.agentKind,
+            botSafetyMode: bot.safetyMode
+          })
+          return {
+            agentKind: resolved.agent ?? bot.agentKind,
+            ...(resolved.model ? { model: resolved.model } : {}),
+            ...(resolved.effort ? { effort: resolved.effort } : {})
+          }
+        },
+        getBotMemory: (botId) => botService.getMemory(botId),
+        setBotMemory: (input) => botService.setMemory(input),
+        manageBotNote: async (botId, input) => {
+          const bot = botService.get(botId)
+          if (!bot) throw Error(`Bot not found: ${botId}`)
+          const outcome = await manageBotTopicNote(bot.homePath, input)
+          if (input.action === 'save') {
+            await botService.syncInstructions(botId).catch(() => {})
+          }
+          return outcome
+        },
+        getSession: (sessionId) => sessionService.getSession(sessionId),
+        listSessionsByBot: (botId) =>
+          sessionService
+            .listSessions()
+            .filter(
+              (s) =>
+                s.management !== 'archived' &&
+                !s.sideOfSessionId &&
+                (s.botId === botId || s.createdByBotId === botId)
+            ),
+        listAgentEvents: (sessionId, afterSeq) => storage.listAgentEvents(sessionId, afterSeq),
+        listDispatchesByBot: (botId) => {
+          const botSessions = sessionService
+            .listSessions()
+            .filter((s) => s.botId === botId && !s.sideOfSessionId)
+          return botSessions.flatMap((s) => workers.byParent(s.sessionId))
+        },
+        getDispatch: (dispatchId) => workers.get(dispatchId),
+        runReplyOnlyTurn: (req) => runReplyOnlyAdapterTurn(agentRegistry, req)
+      })
   const unsubscribeEvents = eventBus.subscribe(event => {
-    if (event.kind === 'agent') resources.observe(event.payload)
+    if (event.kind === 'agent') {
+      resources.observe(event.payload)
+      if (
+        evolution &&
+        available('bot') &&
+        event.payload.event.type === 'turn.finished' &&
+        !evolution.isInternalSession(event.payload.sessionId)
+      ) {
+        const latestDispatch = workers.latest(event.payload.sessionId)
+        if (
+          latestDispatch &&
+          (latestDispatch.status === 'completed' || latestDispatch.status === 'failed') &&
+          latestDispatch.endSeq === event.payload.seq
+        ) {
+          evolution.notifyDispatchFinished(latestDispatch)
+        } else {
+          evolution.notifyBotTurnFinished(event.payload.sessionId, event.payload.seq)
+        }
+      }
+    }
     if (event.kind === 'session' && event.payload.type === 'session.removed') resources.remove(event.payload.sessionId)
     if (!nodes.connected()) return
     if (event.kind === 'settings') nodes.publish('settings')
@@ -920,6 +992,7 @@ export async function startHarborDaemon(
     sessionService,
     agentSupervisor,
     botService,
+    evolution,
     eventBus,
     getMetadata: () => metadata,
     getProcessHostStatus: async () => {
@@ -978,6 +1051,7 @@ export async function startHarborDaemon(
       clearTimeout(taskSyncDebounce)
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
+      evolution?.dispose()
       tasks.close()
       dispatcher.dispose()
       workers.close()

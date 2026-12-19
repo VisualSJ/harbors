@@ -81,6 +81,7 @@ export interface RpcDispatcherDeps {
   readonly stopLocalTaskSessions?: (sessionIds: readonly string[]) => Promise<string[]>
   readonly readSessionPreview?: (sessionId: SessionId) => string | undefined
   readonly botService?: IBotService
+  readonly evolution?: import('@harbor/core').EvolutionService
   readonly eventBus: IEventBus
   readonly getMetadata: () => DaemonPidMetadata
   readonly getProcessHostStatus?: () => Promise<Readonly<Record<string, unknown>>>

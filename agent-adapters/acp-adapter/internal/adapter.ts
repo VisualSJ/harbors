@@ -74,12 +74,14 @@ function buildAcpSession(
   options?: {
     readonly reattachFrom?: HostedProcessInfo
     readonly skipStartupHandshake?: boolean
+    readonly replyOnly?: boolean
   }
 ): {
   readonly session: IStructuredAgentSession
   readonly runStartupAndBind: (spawnOptions: StructuredAgentSpawnOptions) => Promise<Result<IStructuredAgentSession>>
 } {
   const reattach = options?.reattachFrom
+  const replyOnly = options?.replyOnly === true
   const custom = asRecord(reattach?.meta.custom)
   let startupPhase = options?.skipStartupHandshake !== true
   let startupStderrBytes = 0
@@ -109,6 +111,7 @@ function buildAcpSession(
       ? (reattach!.meta.configOptions as readonly AgentConfigOption[])
       : []
   const isBypassMode = (): boolean => {
+    if (replyOnly) return false
     const modeVal = latestConfigOptions.find((o) => o.id === 'mode')?.currentValue
     return normalizePermissionTier(modeVal, 'acp') === 'bypass'
   }
@@ -254,6 +257,21 @@ function buildAcpSession(
           return
         }
       }
+      if (replyOnly && method === 'session/request_permission' && rpcId !== undefined) {
+        void proc.write(
+          encodeJsonRpcResponse(rpcId, {
+            outcome: { outcome: 'cancelled' }
+          })
+        )
+        emitEvent({
+          type: 'turn.finished',
+          turnId: state.turnId,
+          outcome: 'failed',
+          errorMessage: 'Permission request is forbidden in replyOnly mode'
+        })
+        void proc.terminate(true)
+        return
+      }
       if (method === 'session/request_permission' && rpcId !== undefined && isBypassMode()) {
         void proc.write(
           encodeJsonRpcResponse(rpcId, {
@@ -264,6 +282,21 @@ function buildAcpSession(
       }
     }
     const events = parseAcpJsonRpcMessage(parsed, state)
+    if (replyOnly) {
+      const forbidden = events.find(
+        (ev) => ev.type === 'approval.requested' || ev.type === 'tool.started'
+      )
+      if (forbidden) {
+        emitEvent({
+          type: 'turn.finished',
+          turnId: state.turnId,
+          outcome: 'failed',
+          errorMessage: 'Tool or permission request is forbidden in replyOnly mode'
+        })
+        void proc.terminate(true)
+        return
+      }
+    }
     for (const ev of events) {
       emitEvent(ev)
     }
@@ -696,7 +729,9 @@ export function createAcpAdapter(): IAgentAdapter {
         return spawned
       }
 
-      const { runStartupAndBind } = buildAcpSession(spawned.value, options.sessionId)
+      const { runStartupAndBind } = buildAcpSession(spawned.value, options.sessionId, {
+        replyOnly: options.replyOnly
+      })
       return runStartupAndBind(options)
     },
 

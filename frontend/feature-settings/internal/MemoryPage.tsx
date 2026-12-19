@@ -1,20 +1,52 @@
-import { useCallback, useEffect, useState } from 'react'
-import type { RequestParams, RequestResults } from '@harbor/contracts'
-import { Banner, Button, Field, Input, Select, Textarea, useT } from '../../design-system/index.js'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import {
+  countPendingMemoryEntries,
+  hostKey,
+  parseMemoryEntries,
+  removeMemoryEntry,
+  resourceHost,
+  toggleMemoryCheckbox,
+  type MemoryEntry,
+  type RequestParams,
+  type RequestResults
+} from '@harbor/contracts'
+import {
+  Badge,
+  Banner,
+  Button,
+  Field,
+  Input,
+  SegmentedControl,
+  Select,
+  Textarea,
+  useT
+} from '../../design-system/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
-import { settings } from '../../state-settings/index.js'
+import { SettingsResources, settings } from '../../state-settings/index.js'
 
-export function MemoryPage({ target, status }: SettingsPageProps & { bot?: boolean }) {
+type ViewMode = 'checklist' | 'source'
+
+export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?: boolean }) {
   const t = useT()
+  const resources = useContext(SettingsResources)
   const [note, setNote] = useState<RequestResults['memory.manage']>()
+  const [evoStatus, setEvoStatus] = useState<RequestResults['evolution.status']>()
   const [draft, setDraft] = useState('')
   const [topic, setTopic] = useState('')
+  const [view, setView] = useState<ViewMode>('checklist')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [scanning, setScanning] = useState(false)
   const [saved, setSaved] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const dirty = !!note && draft !== note.text
-  useEffect(() => status(dirty, busy), [status, dirty, busy])
+  useEffect(() => status(dirty, busy || scanning), [status, dirty, busy, scanning])
+
+  const loadEvolutionStatus = useCallback(async () => {
+    const res = await settings.evolutionStatus(target)
+    if (res.ok) setEvoStatus(res.value)
+  }, [target])
 
   const request = useCallback(async (input: Omit<RequestParams<'memory.manage'>, 'bot'>) => {
     setBusy(true)
@@ -23,24 +55,166 @@ export function MemoryPage({ target, status }: SettingsPageProps & { bot?: boole
     const result = await settings.memory({ ...input, bot: target })
     setBusy(false)
     setError(result.ok ? '' : result.error.message)
-    if (!result.ok) return
+    if (!result.ok) return null
     setNote(result.value)
     setDraft(result.value.text)
     if (input.action !== 'search') setTopic('')
     setSaved(input.action === 'save')
+    return result.value
   }, [target])
-  useEffect(() => { void request({ action: 'read' }) }, [request])
-  const locked = busy || dirty
+
+  useEffect(() => {
+    void request({ action: 'read' })
+    void loadEvolutionStatus()
+  }, [request, loadEvolutionStatus])
+
+  const entries = useMemo(() => parseMemoryEntries(draft), [draft])
+  const filePendingCount = useMemo(() => countPendingMemoryEntries(draft), [draft])
+  const totalPendingCount = Math.max(filePendingCount, evoStatus?.pendingCount ?? 0)
+  const visibleEntries = useMemo(
+    () => entries.filter((e) => e.kind !== 'blank'),
+    [entries]
+  )
+
+  const handleToggleEntry = useCallback(async (entry: MemoryEntry) => {
+    if (!note || busy) return
+    const nextText = toggleMemoryCheckbox(draft, entry.lineIndex)
+    if (nextText === draft) return
+    setDraft(nextText)
+    setNotice('')
+    const savedNote = await request({
+      action: 'save',
+      version: note.version,
+      name: note.name,
+      text: nextText
+    })
+    if (savedNote) {
+      void loadEvolutionStatus()
+    }
+  }, [note, busy, draft, request, loadEvolutionStatus])
+
+  const handleDismissEntry = useCallback(async (entry: MemoryEntry) => {
+    if (!note || busy) return
+    const nextText = removeMemoryEntry(draft, entry.lineIndex)
+    setDraft(nextText)
+    setNotice('')
+    const savedNote = await request({
+      action: 'save',
+      version: note.version,
+      name: note.name,
+      text: nextText
+    })
+    if (savedNote) {
+      const dismissed = await settings.evolutionDismiss({
+        bot: target,
+        text: entry.text
+      })
+      if (dismissed.ok) {
+        setEvoStatus(dismissed.value)
+      }
+    }
+  }, [note, busy, draft, request, target])
+
+  const handleOpenEvidence = useCallback((sessionId: string) => {
+    if (!resources?.openSession) return
+    const botHost = resourceHost(target)
+    const qualified = botHost && !resourceHost(sessionId) ? hostKey(botHost, sessionId) : sessionId
+    close()
+    resources.openSession(qualified)
+  }, [resources, target, close])
+
+  const handleScanNow = useCallback(async (resume = false) => {
+    if (scanning || busy) return
+    setScanning(true)
+    setError('')
+    setNotice('')
+    const res = await settings.evolutionRun({ bot: target, resume, force: true })
+    setScanning(false)
+    if (!res.ok) {
+      setError(res.error.message)
+      return
+    }
+    if (res.value.addedCount > 0) {
+      setNotice(t('memory.evolutionExtracted', { count: res.value.addedCount }))
+      await request({ action: 'read', name: note?.name })
+    } else if (res.value.status === 'failed' || res.value.status === 'paused') {
+      setError(res.value.reason ?? t('memory.evolutionNoSignal'))
+    } else {
+      setNotice(t('memory.evolutionNoSignal'))
+    }
+    await loadEvolutionStatus()
+  }, [scanning, busy, target, t, request, note?.name, loadEvolutionStatus])
+
+  const locked = busy || scanning || dirty
+
+  // Collapse contiguous code lines into one compact indicator in Checklist view.
+  const checklistBlocks = useMemo(() => {
+    const out: Array<
+      | { readonly type: 'entry'; readonly entry: MemoryEntry }
+      | { readonly type: 'code'; readonly key: number }
+    > = []
+    let inCodeRun = false
+    for (const entry of visibleEntries) {
+      if (entry.inCodeBlock) {
+        if (!inCodeRun) {
+          out.push({ type: 'code', key: entry.lineIndex })
+          inCodeRun = true
+        }
+        continue
+      }
+      inCodeRun = false
+      out.push({ type: 'entry', entry })
+    }
+    return out
+  }, [visibleEntries])
+
   return <div className="hb-pref-form">
     {error && <Banner variant="danger">{error}</Banner>}
+    {notice && <Banner variant="info">{notice}</Banner>}
+    {evoStatus?.paused && (
+      <Banner variant="warning">
+        <div className="hb-memory-banner-row">
+          <span>{t('memory.evolutionPaused', { reason: evoStatus.pausedReason ?? '' })}</span>
+          <Button size="sm" disabled={busy || scanning} onClick={() => void handleScanNow(true)}>
+            {t('memory.evolutionResume')}
+          </Button>
+        </div>
+      </Banner>
+    )}
     {!note && !busy && <Button onClick={() => void request({ action: 'read' })}>{t('prefs.retry')}</Button>}
     {note && <>
+      <div className="hb-memory-toolbar">
+        <SegmentedControl
+          ariaLabel={t('memory.file')}
+          value={view}
+          onChange={setView}
+          size="sm"
+          options={[
+            { value: 'checklist', label: t('memory.viewChecklist') },
+            { value: 'source', label: t('memory.viewSource') }
+          ]}
+        />
+        <div className="hb-memory-toolbar__meta">
+          {totalPendingCount > 0 && (
+            <Badge variant="warning">{t('memory.pendingSummary', { count: totalPendingCount })}</Badge>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy || scanning || dirty}
+            onClick={() => void handleScanNow(false)}
+          >
+            {scanning ? t('memory.evolutionScanning') : t('memory.evolutionScan')}
+          </Button>
+        </div>
+      </div>
+
       <Field label={t('memory.file')} hint={note.path}>
         <Select value={note.name} disabled={locked}
           options={[...new Set([...note.files, note.name])].map(value => ({ label: value, value }))}
-          onValueChange={name => void request({ action: 'read', name })} />
+          onValueChange={name => { setNotice(''); void request({ action: 'read', name }) }} />
       </Field>
-      <div className="hb-pref-actions">
+      <div className="hb-memory-search-row">
         <Input value={topic} placeholder={t('memory.search')} disabled={locked} maxLength={80}
           onChange={e => setTopic(e.target.value)} />
         <Button disabled={locked || !topic.trim()} onClick={() =>
@@ -48,24 +222,112 @@ export function MemoryPage({ target, status }: SettingsPageProps & { bot?: boole
         <Button disabled={locked || !topic.trim()} onClick={() =>
           void request({ action: 'read', name: topic.trim().replace(/\.md$/, '') + '.md' })}>{t('memory.add')}</Button>
       </div>
-      {note.results && <div className="hb-pref-actions">
-        {!note.results.length && t('prefs.none')}
-        {note.results.map(hit => <Button key={hit.name} disabled={locked}
+      {note.results && <div className="hb-memory-search-results">
+        {!note.results.length && <span>{t('prefs.none')}</span>}
+        {note.results.map(hit => <Button key={hit.name} size="sm" disabled={locked}
           onClick={() => void request({ action: 'read', name: hit.name })}>{hit.name}</Button>)}
       </div>}
-      <Field label={t('memory.manual')} hint={t('memory.hint')}>
-        <Textarea monospace rows={12} value={draft} disabled={busy}
-          onChange={e => { setDraft(e.target.value); setConfirm(false); setSaved(false) }} />
-      </Field>
+
+      {view === 'checklist' ? (
+        <div className="hb-memory-checklist" role="list" aria-label={note.name}>
+          {checklistBlocks.length === 0 && (
+            <p className="hb-memory-empty">{t('memory.emptyChecklist')}</p>
+          )}
+          {checklistBlocks.map((block) => {
+            if (block.type === 'code') {
+              return (
+                <div key={`code-${block.key}`} className="hb-memory-code-note">
+                  {t('memory.codeBlockNote')}
+                </div>
+              )
+            }
+            const { entry } = block
+            if (entry.kind === 'heading') {
+              return (
+                <div key={entry.lineIndex} className="hb-memory-heading">
+                  {entry.text}
+                </div>
+              )
+            }
+            if (entry.kind === 'plain') {
+              return (
+                <div key={entry.lineIndex} className="hb-memory-row hb-memory-row--plain" role="listitem">
+                  <span className="hb-memory-row__text">{entry.text}</span>
+                </div>
+              )
+            }
+            return (
+              <div
+                key={entry.lineIndex}
+                role="listitem"
+                className={`hb-memory-row ${entry.pending ? 'hb-memory-row--pending' : 'hb-memory-row--checked'}`}
+              >
+                <label className="hb-memory-row__label">
+                  <input
+                    type="checkbox"
+                    className="hb-memory-row__checkbox"
+                    checked={entry.checked}
+                    disabled={busy || scanning}
+                    onChange={() => void handleToggleEntry(entry)}
+                  />
+                  <span className="hb-memory-row__body">
+                    <span className="hb-memory-row__text">{entry.text}</span>
+                    <span className="hb-memory-row__badges">
+                      {entry.pending && <Badge variant="warning">{t('memory.pendingBadge')}</Badge>}
+                      {entry.isReplacement && (
+                        <Badge variant="info">{t('memory.replacesBadge')}</Badge>
+                      )}
+                    </span>
+                  </span>
+                </label>
+                <div className="hb-memory-row__actions">
+                  {entry.evidenceSessionId && resources?.openSession && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || scanning}
+                      onClick={() => handleOpenEvidence(entry.evidenceSessionId!)}
+                    >
+                      {t('memory.openSourceSession')}
+                    </Button>
+                  )}
+                  {entry.pending && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t('memory.dismiss')}
+                      title={t('memory.dismiss')}
+                      disabled={busy || scanning}
+                      onClick={() => void handleDismissEntry(entry)}
+                    >
+                      ✕
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <Field label={t('memory.manual')} hint={t('memory.hint')}>
+          <Textarea monospace rows={12} value={draft} disabled={busy || scanning}
+            onChange={e => { setDraft(e.target.value); setConfirm(false); setSaved(false) }} />
+        </Field>
+      )}
+
       <div className="hb-pref-actions">
-        <Button disabled={busy} onClick={() => void request({ action: 'read', name: note.name })}>{t('prefs.retry')}</Button>
+        <Button disabled={busy || scanning} onClick={() => { setNotice(''); void request({ action: 'read', name: note.name }); void loadEvolutionStatus() }}>{t('prefs.retry')}</Button>
         {note.name !== 'MEMORY.md' && note.files.includes(note.name) &&
           <Button variant="danger" disabled={locked} onClick={() => confirm
             ? void request({ action: 'delete', version: note.version, name: note.name }) : setConfirm(true)}>
             {t(confirm ? 'memory.confirm' : 'memory.remove')}</Button>}
-        <Button variant="primary" disabled={busy || !dirty} onClick={() =>
-          void request({ action: 'save', version: note.version, name: note.name, text: draft })}>
-          {t(saved ? 'memory.saved' : 'common.save')}</Button>
+        {view === 'source' && (
+          <Button variant="primary" disabled={busy || scanning || !dirty} onClick={() =>
+            void request({ action: 'save', version: note.version, name: note.name, text: draft }).then((okNote) => {
+              if (okNote) void loadEvolutionStatus()
+            })}>
+            {t(saved ? 'memory.saved' : 'common.save')}</Button>
+        )}
       </div>
     </>}
   </div>

@@ -68,9 +68,28 @@ function execArgs(
   readOnly = false,
   safetyMode?: PermissionTier
 ) {
-  const { argsOverride, isBotHome, model } = init
+  const { argsOverride, isBotHome, model, replyOnly } = init
   if (argsOverride) return argsOverride
   const configArgs = init.config?.args()
+  if (replyOnly) {
+    const args = ['exec', '--ephemeral', '--json', '--skip-git-repo-check']
+    if (configArgs) args.push(...configArgs)
+    else if (model) args.push('--model', model)
+    args.push(
+      '-c',
+      'sandbox_mode="read-only"',
+      '-c',
+      'approval_policy="never"',
+      '-c',
+      'features.shell_tool=false',
+      '-c',
+      'features.plugins=false',
+      '-c',
+      'features.memories=false'
+    )
+    args.push('-')
+    return args
+  }
   const args = thread ? ['exec', 'resume', '--json'] : ['exec', '--json']
   // Harbors creates bot homes for memory and instructions outside Git.
   if (isBotHome) args.push('--skip-git-repo-check')
@@ -114,6 +133,7 @@ interface CodexControllerInit {
   readonly processHost?: IProcessHostClient
   readonly config?: CodexConfigController
   readonly isBotHome?: boolean
+  readonly replyOnly?: boolean
   readonly model?: string
   readonly initialSafetyMode?: PermissionTier
   readonly argsOverride?: readonly string[]
@@ -218,7 +238,14 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           syncMeta()
         }
         if (event.type === 'approval.requested') {
-          failure = 'Codex exec cannot answer interactive approvals. Use a terminal session.'
+          failure = init.replyOnly
+            ? 'Tool or permission request is forbidden in replyOnly mode'
+            : 'Codex exec cannot answer interactive approvals. Use a terminal session.'
+          void terminateExecution(run)
+          return
+        }
+        if (init.replyOnly && event.type === 'tool.started') {
+          failure = 'Tool invocation is forbidden in replyOnly mode'
           void terminateExecution(run)
           return
         }
@@ -417,10 +444,11 @@ export async function createExecSession(
     processHost: options.processHost,
     config,
     isBotHome: options.isBotHome,
+    replyOnly: options.replyOnly,
     model: options.model,
-    initialSafetyMode: options.safetyMode,
+    initialSafetyMode: options.replyOnly ? 'plan' : options.safetyMode,
     argsOverride: options.argsOverride,
-    initialThread: thread
+    initialThread: options.replyOnly ? undefined : thread
   })
 
   controller.events.emit({

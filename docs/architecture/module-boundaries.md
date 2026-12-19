@@ -118,6 +118,7 @@ core/
 ├── agent-supervisor/    # [Level 2] 双轨 Agent 生命周期协调、休眠唤醒与摘要等待 -> session, event-bus
 ├── worker/              # [Level 2] 派发、续派、结果通知与并发控制 -> session, event-bus
 ├── task/                # [独立扩展] 个人任务看板：任务文档、依赖图、周期规则与操作历史（零会话/Bot/Worker 依赖）
+├── evolution/           # [独立扩展] Bot 记忆后台提炼：0 Token 信号筛选、replyOnly 提取与 Checkbox CAS 候选写入（零核心子模块依赖）
 ├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与对话创建 -> session
 └── index.ts             # 导出领域服务构造器（由外部注入 contracts/ports 实现）
 ```
@@ -211,6 +212,7 @@ frontend/
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
 | `task-no-orchestration-implementation`、`orchestration-no-core-barrel`、`core-task-isolated` | 禁止 `core/task` 与会话、Bot、Worker 互引及从 Core 聚合入口绕行 |
+| `core-evolution-isolated`、`evolution-no-core-implementation` | 禁止 `core/evolution` 与 `core/` 其余子模块互引，所有读写与提取能力仅由 `server/bootstrap` 组合根注入 |
 | `task-ui-no-orchestration-implementation`、`frontend-task-composition-only` | 任务与聊天、Bot 的视图和状态不得相互导入 |
 
 ## 业务插件运行时

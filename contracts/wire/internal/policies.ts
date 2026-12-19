@@ -45,6 +45,19 @@ const schemas = {
   'diagnostics.read': z.object({
     after: z.number().int().nonnegative().safe().optional(),
     limit: z.number().int().positive().max(500).optional()
+  }).strict(),
+  'evolution.status': z.object({
+    bot: id
+  }).strict(),
+  'evolution.dismiss': z.object({
+    bot: id,
+    text: z.string().trim().min(1).max(400),
+    signature: z.string().trim().min(1).max(160).optional()
+  }).strict(),
+  'evolution.run': z.object({
+    bot: id,
+    resume: z.boolean().optional(),
+    force: z.boolean().optional()
   }).strict()
 }
 
@@ -70,6 +83,28 @@ export interface RequestResults {
   'agent.approve': Omit<z.infer<typeof approval>, 'reason'>
   'daemon.autostart': DaemonAutostartResult
   'diagnostics.read': DiagnosticsSnapshot
+  'evolution.status': {
+    botId: string
+    enabled: boolean
+    running: boolean
+    queued: boolean
+    pendingCount: number
+    paused: boolean
+    pausedReason?: string
+    consecutiveFailures: number
+    lastScannedAtMs: number
+    lastRunAtMs?: number
+    lastOutcome?: 'extracted' | 'no_signal' | 'empty' | 'skipped' | 'failed'
+    lastError?: string
+    dismissedCount: number
+  }
+  'evolution.dismiss': RequestResults['evolution.status']
+  'evolution.run': {
+    botId: string
+    status: 'extracted' | 'no_signal' | 'empty' | 'skipped' | 'failed' | 'paused'
+    addedCount: number
+    reason?: string
+  }
 }
 
 export type RequestParams<M extends keyof RequestResults> = z.infer<(typeof schemas)[M]>
@@ -90,7 +125,7 @@ const reads = new Set<RpcMethod>([
   'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
-  'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory'
+  'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory', 'evolution.status'
 ])
 const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
 export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.freeze(
@@ -98,6 +133,6 @@ export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.f
     route: 'daemon',
     permission: /^(daemon|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
     readonly: reads.has(method),
-    timeoutMs: method === 'agent.waitTurn' || method==='worker.wait' ? 185000 : longer.has(method) ? 60000 : 15000
+    timeoutMs: method === 'agent.waitTurn' || method === 'worker.wait' || method === 'evolution.run' ? 185000 : longer.has(method) ? 60000 : 15000
   })])) as Record<RpcMethod, RequestPolicy>
 )

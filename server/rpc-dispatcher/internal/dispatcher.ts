@@ -227,6 +227,51 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Memory error'))
       }
     },
+    [RPC_METHOD.EVOLUTION_STATUS]: async ({ id, params }) => {
+      if (!deps.evolution) return rpcErr(id, createHarborError('UNAVAILABLE', 'Evolution service unavailable'))
+      const bot = asNonEmptyString(params.bot)
+      if (!bot) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot is required'))
+      try {
+        return rpcOk(id, await deps.evolution.getStatus(bot))
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Evolution status error'))
+      }
+    },
+    [RPC_METHOD.EVOLUTION_DISMISS]: async ({ id, params }) => {
+      if (!deps.evolution) return rpcErr(id, createHarborError('UNAVAILABLE', 'Evolution service unavailable'))
+      const bot = asNonEmptyString(params.bot)
+      const text = asNonEmptyString(params.text)
+      if (!bot || !text) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot and text are required'))
+      try {
+        return rpcOk(
+          id,
+          await deps.evolution.dismissCandidate({
+            botId: bot,
+            text,
+            signature: asNonEmptyString(params.signature)
+          })
+        )
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Evolution dismiss error'))
+      }
+    },
+    [RPC_METHOD.EVOLUTION_RUN]: async ({ id, params }) => {
+      if (!deps.evolution) return rpcErr(id, createHarborError('UNAVAILABLE', 'Evolution service unavailable'))
+      const bot = asNonEmptyString(params.bot)
+      if (!bot) return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'bot is required'))
+      try {
+        return rpcOk(
+          id,
+          await deps.evolution.runNow({
+            botId: bot,
+            resume: params.resume === true,
+            force: params.force === true
+          })
+        )
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Evolution run error'))
+      }
+    },
     [RPC_METHOD.RESOURCE_READ]: async ({id, params, conn}) => {
       if (!deps.readResource || conn.transport !== 'ws' ||
           (conn.clientKind !== 'frontend' && conn.clientKind !== 'remote'))
@@ -460,10 +505,11 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (
           method.startsWith('daemon.') ||
           method.startsWith('lan.') ||
+          method.startsWith('evolution.') ||
           method === RPC_METHOD.NODE_MANAGE ||
           method === RPC_METHOD.NODE_CALL
         ) {
-          return deny('受管 Agent 进程无权调用守护进程、局域网配对或节点管理接口')
+          return deny('受管 Agent 进程无权调用守护进程、局域网配对、后台提炼或节点管理接口')
         }
         if (method === RPC_METHOD.SESSION_DELETE || method === RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT) {
           return deny('受管 Agent 进程无权删除或升格会话')
