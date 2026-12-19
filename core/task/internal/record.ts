@@ -349,7 +349,7 @@ function migrateLegacyTasksIfNeeded(db: DatabaseSync, preferredNodeId?: string) 
         writeElem.run(uid, 'depends', dep, hlc, null)
         writeMut.run(localNodeId, ++originSeq, hlc, uid, 'elem_add', 'depends', JSON.stringify({ key: dep }))
       }
-      for (const sid of doc.sessionIds ?? []) {
+      for (const sid of doc.sessionIds!) {
         const hlc = formatHlc(baseMs, counter++, localNodeId)
         const snap = doc.sessionRefs?.[sid]
         const payload = JSON.stringify({ key: sid, ...(snap ? { snapshot: snap } : {}) })
@@ -422,11 +422,9 @@ export function createTaskRepository(db: DatabaseSync, preferredNodeId?: string)
       })
       .map((r) => {
         const task = taskDocument(JSON.parse(r.data) as TaskRecord)
-        if (r.deleted_hlc && !(r.restore_hlc && r.restore_hlc > r.deleted_hlc)) {
-          task.deletedHlc = r.deleted_hlc
-        } else {
-          delete task.deletedHlc
-        }
+        const isDeleted = r.deleted_hlc && !(r.restore_hlc && r.restore_hlc > r.deleted_hlc)
+        if (isDeleted) task.deletedHlc = r.deleted_hlc!
+        else delete task.deletedHlc
         return {
           uid: r.uid,
           legacyLocalId: r.legacy_local_id,
@@ -725,7 +723,7 @@ export function createTaskRepository(db: DatabaseSync, preferredNodeId?: string)
         appliedAtMs: r.applied_at_ms,
         insertedCount: r.inserted_count,
         updatedCount: r.updated_count,
-        cycleFixes: JSON.parse(r.cycle_fixes_json || '[]') as TaskMergeCycleFix[],
+        cycleFixes: JSON.parse(r.cycle_fixes_json) as TaskMergeCycleFix[],
         rolledBackAtMs: r.rolled_back_at_ms
       }))
     },

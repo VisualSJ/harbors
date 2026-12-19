@@ -296,3 +296,79 @@ it('performs local-only physical purge rollback on accidental merge without emit
     sharedB.close()
   }
 })
+
+it('migrates legacy rows with numeric/string depends, sessionIds, comments, fallbacks, and rolls back corrupt legacy rows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'task-migrate-full-'))
+  const file = join(dir, 'tasks.db')
+  const badFile = join(dir, 'bad.db')
+  try {
+    const legacy = new DatabaseSync(file)
+    legacy.exec('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+    legacy.prepare('INSERT INTO tasks(id, data) VALUES(?, ?)').run(
+      1,
+      JSON.stringify({
+        id: 1,
+        title: 'Root',
+        depends: [999, 'ext-dep'],
+        parent: 888,
+        sessionIds: ['s-snap', 's-plain'],
+        sessionRefs: { 's-snap': { hostId: NODE_A, hostName: 'Mac', title: 'S', kind: 'project' } },
+        created: 0,
+        author: 42,
+        history: [
+          { time: 0, action: 'comment', note: 'hello', author: 'user' },
+          { time: 5, action: 'create', note: '', author: 'user' }
+        ]
+      })
+    )
+    legacy.prepare('INSERT INTO tasks(id, data) VALUES(?, ?)').run(
+      2,
+      JSON.stringify({
+        id: 2,
+        title: 'Child',
+        depends: [1],
+        parent: 1,
+        author: 'schedule #777',
+        status: 'todo',
+        created: 1_000,
+        history: [{ time: 2_000, action: 'comment', note: 'timed', author: 'user' }]
+      })
+    )
+    legacy.prepare('INSERT INTO tasks(id, data) VALUES(?, ?)').run(
+      3,
+      JSON.stringify({
+        id: 3,
+        title: 'NoDependsArray',
+        parent: null,
+        author: 'user',
+        created: 1_000,
+        history: []
+      })
+    )
+    legacy.close()
+
+    const svc = createTaskService(file, { nodeId: NODE_A, now: () => 5_000 })
+    try {
+      const list = svc.list()
+      expect(list).toHaveLength(3)
+      const root = list.find((t) => t.legacyLocalId === 1)!
+      expect(root.parent).toBe('888')
+      expect(root.depends).toEqual(['999', 'ext-dep'])
+      expect(root.sessionIds).toEqual(['s-snap', 's-plain'])
+      expect(root.author).toBe('user')
+      const child = list.find((t) => t.legacyLocalId === 2)!
+      expect(child.depends).toEqual([root.id])
+      expect(child.author).toBe('schedule 777')
+    } finally {
+      svc.close()
+    }
+
+    const bad = new DatabaseSync(badFile)
+    bad.exec('CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)')
+    bad.prepare('INSERT INTO tasks(id, data) VALUES(?, ?)').run(1, '{not-json')
+    bad.close()
+    expect(() => createTaskService(badFile, { nodeId: NODE_A })).toThrow()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

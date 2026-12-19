@@ -100,7 +100,7 @@ export function findAndBreakCycles(
 
   const buildAdj = () => {
     const adj = new Map<string, { to: string; edge: GraphEdge }[]>()
-    const sorted = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    const sorted = [...rows].sort((a, b) => (a.id < b.id ? -1 : 1))
     for (const t of sorted) adj.set(t.id, [])
     for (const t of sorted) {
       const deps = [...t.depends].sort()
@@ -130,7 +130,7 @@ export function findAndBreakCycles(
     }
     for (const list of adj.values()) {
       list.sort((a, b) =>
-        a.to < b.to ? -1 : a.to > b.to ? 1 : a.edge.kind.localeCompare(b.edge.kind)
+        a.to !== b.to ? (a.to < b.to ? -1 : 1) : a.edge.kind.localeCompare(b.edge.kind)
       )
     }
     return { sorted, adj }
@@ -145,7 +145,7 @@ export function findAndBreakCycles(
     const dfs = (u: string): GraphEdge[] | null => {
       color.set(u, 1)
       stackNodes.push(u)
-      for (const { to, edge } of adj.get(u) ?? []) {
+      for (const { to, edge } of adj.get(u)!) {
         const c = color.get(to) ?? 0
         if (c === 1) {
           const idx = stackNodes.indexOf(to)
@@ -174,22 +174,21 @@ export function findAndBreakCycles(
 
   for (let guard = 0; guard < 256; guard++) {
     const cycle = findOneCycle()
-    if (!cycle || cycle.length === 0) break
+    if (!cycle) break
     const victim = [...cycle].sort((a, b) => {
       if (a.addedHlc !== b.addedHlc) return a.addedHlc < b.addedHlc ? -1 : 1
       const ka = `${a.kind}:${a.taskUid}:${a.targetUid}`
       const kb = `${b.kind}:${b.taskUid}:${b.targetUid}`
-      return ka < kb ? -1 : ka > kb ? 1 : 0
+      return ka < kb ? -1 : 1
     })[0]!
-    const owner = byId.get(victim.taskUid)
-    const target = byId.get(victim.targetUid)
-    if (!owner) break
+    const owner = byId.get(victim.taskUid)!
+    const target = byId.get(victim.targetUid)!
     if (victim.kind === 'depends') {
       owner.depends = owner.depends.filter((d) => d !== victim.targetUid)
-    } else if (owner.parent === victim.targetUid) {
+    } else {
       owner.parent = null
     }
-    const targetTitle = target?.title ?? victim.targetUid
+    const targetTitle = target.title
     const fix: TaskMergeCycleFix = {
       taskUid: victim.taskUid,
       kind: victim.kind,

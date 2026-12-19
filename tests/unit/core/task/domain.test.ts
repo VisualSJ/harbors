@@ -1,6 +1,15 @@
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
-import { add, blockers, formatTaskPrompt, log, requireTask, validateGraph } from '../../../../core/task/internal/domain.js'
+import {
+  add,
+  blockers,
+  findAndBreakCycles,
+  formatTaskPrompt,
+  log,
+  requireTask,
+  resolveTaskRef,
+  validateGraph
+} from '../../../../core/task/internal/domain.js'
 import { createTaskRepository, taskDocument } from '../../../../core/task/internal/record.js'
 import type { TaskRecord } from '@harbor/contracts'
 
@@ -116,6 +125,138 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
     expect(repo.list().map((t) => t.title)).toEqual(['Review', 'Saved'])
     repo.remove('1')
     expect(repo.list().map((t) => t.id)).toEqual(['2'])
+  } finally {
+    db.close()
+  }
+})
+
+it('covers resolveTaskRef edge cases, deterministic cycle breaker branches, and repository helpers', () => {
+  const rows: TaskRecord[] = []
+  const a = add(rows, 'alpha-1', { title: 'A', sessionRefs: { s1: { hostId: 'h', hostName: 'Mac', title: 'Chat', kind: 'project' } } }, 'user', { legacyLocalId: 11 })
+  const b = add(rows, 'alpha-2', { title: 'B', parent: 'alpha-1', depends: ['missing-id', 'alpha-1'] }, 'user', { legacyLocalId: 12 })
+  const c = add(rows, 'beta-1', { title: 'C', depends: ['alpha-2', 'alpha-1'] }, 'user')
+  // Distinct non-cycling nodes so DFS visits color === 2 and backtracks cleanly
+  add(rows, 'gamma-1', { title: 'G', depends: ['beta-1'] }, 'user')
+  add(rows, 'delta-1', { title: 'D' }, 'user')
+
+  expect(resolveTaskRef(rows, undefined)).toBeUndefined()
+  expect(resolveTaskRef(rows, null)).toBeUndefined()
+  expect(resolveTaskRef(rows, '   ')).toBeUndefined()
+  expect(resolveTaskRef(rows, 11)?.id).toBe('alpha-1')
+  expect(resolveTaskRef(rows, 999)).toBeUndefined()
+  expect(resolveTaskRef(rows, 'beta')?.id).toBe('beta-1')
+  expect(resolveTaskRef(rows, 'zzz')).toBeUndefined()
+  expect(() => resolveTaskRef(rows, 'alpha')).toThrow('任务编号前缀不唯一')
+
+  // Break parent-child cycle with equal HLC tie-break (parent edge < depends? or depends < parent)
+  const fixes = findAndBreakCycles(rows, () => '000000000000100-0000-node')
+  expect(fixes.length).toBeGreaterThanOrEqual(1)
+  expect(fixes.some((f) => f.kind === 'depends')).toBe(true)
+
+  // Explicit parent-cycle break where parent edge has strictly smaller HLC
+  const pRows: TaskRecord[] = []
+  add(pRows, 'n-a', { title: 'Parent' }, 'user')
+  add(pRows, 'n-b', { title: 'Child', parent: 'n-a', depends: ['n-a'] }, 'user')
+  // Equal HLC on both depends & parent edges exercises both tie-break and adjacency sort arms
+  const eqRows: TaskRecord[] = []
+  add(eqRows, 'm-a', { title: 'MA', depends: ['m-b', 'm-d'] }, 'user')
+  add(eqRows, 'm-b', { title: 'MB', parent: 'm-a', depends: ['m-a'] }, 'user')
+  add(eqRows, 'm-c', { title: 'MC', parent: 'm-a' }, 'user')
+  add(eqRows, 'm-d', { title: 'MD' }, 'user')
+  findAndBreakCycles(eqRows, () => '000000000000010-0000-a')
+  const revEqRows: TaskRecord[] = []
+  add(revEqRows, 'k-1', { title: 'K1', depends: ['k-2'] }, 'user')
+  add(revEqRows, 'k-2', { title: 'K2', depends: ['k-1'] }, 'user')
+  findAndBreakCycles(revEqRows, () => '000000000000010-0000-a')
+  const pFixes = findAndBreakCycles(pRows, (kind) =>
+    kind === 'parent' ? '000000000000010-0000-a' : '000000000000020-0000-a'
+  )
+  expect(pFixes).toHaveLength(1)
+  expect(pFixes[0]!.kind).toBe('parent')
+  expect(pRows[1]!.parent).toBeNull()
+
+  // Tie-break when second edge is lexicographically smaller than first edge & distinct depends HLC ordering
+  const tRows: TaskRecord[] = []
+  add(tRows, 'z-1', { title: 'Z', depends: ['a-1'] }, 'user')
+  add(tRows, 'a-1', { title: 'A', depends: ['z-1'] }, 'user')
+  const tFixes = findAndBreakCycles(tRows, (_kind, taskUid) =>
+    taskUid === 'a-1' ? '000000000000050-0000-a' : '000000000000010-0000-a'
+  )
+  expect(tFixes).toHaveLength(1)
+  expect(tFixes[0]!.taskUid).toBe('z-1')
+
+  // Sparse taskDocument fallbacks (missing id, title, history, author, due, version, created, status)
+  const emptyDoc = taskDocument({ due: 12345 } as unknown as TaskRecord)
+  expect(emptyDoc).toMatchObject({
+    id: '',
+    title: '',
+    due: 12345,
+    version: 0,
+    author: 'user',
+    status: 'todo',
+    history: []
+  })
+  expect(a.sessionRefs?.s1?.title).toBe('Chat')
+  expect(b.legacyLocalId).toBe(12)
+  expect(c.depends).toEqual(['alpha-2', 'alpha-1'])
+
+  // Exercise uncovered repository CRUD/compaction helpers
+  const db = new DatabaseSync(':memory:')
+  try {
+    const repo = createTaskRepository(db)
+    const nodeId = repo.getOrCreateLocalNodeId()
+    expect(repo.getOrCreateLocalNodeId()).toBe(nodeId)
+    repo.save(a, { deletedHlc: null, restoreHlc: null })
+    repo.save({ ...b, legacyLocalId: undefined, id: 'del-restored' }, { deletedHlc: '000000000000010-0000-a', restoreHlc: '000000000000020-0000-a' })
+    repo.save({ ...b, legacyLocalId: undefined, id: 'del-recent' }, { deletedHlc: `${String(Date.now()).padStart(15, '0')}-0000-a`, restoreHlc: null })
+    repo.save({ ...b, legacyLocalId: undefined, id: 'del-bad-hlc' }, { deletedHlc: 'not-a-number-xx-0000-a', restoreHlc: null })
+    repo.save({ ...b, legacyLocalId: undefined, id: 'del-old' }, { deletedHlc: '000000000001000-0000-a', restoreHlc: null })
+    expect(repo.list().map((t) => t.id)).toEqual(['alpha-1', 'del-restored'])
+    expect(repo.listAllRows().find((r) => r.uid === 'del-old')?.task.deletedHlc).toBe('000000000001000-0000-a')
+
+    repo.setFieldClock('del-old', 'title', '000000000001000-0000-a')
+    repo.deleteFieldClock('del-old', 'title')
+    repo.upsertSetElement({ taskUid: 'del-old', setName: 'tags', elemKey: 't', addedHlc: '1', removedHlc: null, payloadJson: null })
+    repo.deleteSetElement('del-old', 'tags', 't')
+    repo.insertMutation({
+      originNodeId: nodeId,
+      originSeq: 1,
+      hlc: '000000000001000-0000-a',
+      taskUid: 'del-old',
+      opKind: 'set_scalar',
+      fieldOrSet: 'title',
+      payloadJson: '"Old"'
+    })
+    expect(repo.exportMutationsSince({}).mutations).toHaveLength(1)
+    repo.deleteMutationsForTaskAndOrigin('del-old')
+    expect(repo.exportMutationsSince({}).mutations).toHaveLength(0)
+
+    repo.insertMergeBatch({
+      batchId: 'b-old',
+      peerNodeId: 'peer',
+      peerNameSnapshot: 'Peer',
+      appliedAtMs: 1_000,
+      insertedCount: 1,
+      updatedCount: 0,
+      cycleFixes: [],
+      rolledBackAtMs: null
+    })
+    repo.updateBatchCycleFixes('b-old', [])
+    expect(repo.listUndoEntries([])).toEqual([])
+    const compacted = repo.compactTombstonesAndReflog(1_000)
+    expect(compacted).toEqual({ prunedTombstones: 1, prunedBatches: 1 })
+    // Also exercise explicit nowMs and rolledBackAtMs branch
+    repo.insertMergeBatch({
+      batchId: 'b-rb',
+      peerNodeId: 'peer',
+      peerNameSnapshot: 'Peer',
+      appliedAtMs: 9_000_000,
+      insertedCount: 0,
+      updatedCount: 0,
+      cycleFixes: [],
+      rolledBackAtMs: 1_000
+    })
+    expect(repo.compactTombstonesAndReflog(1_000, 10_000)).toEqual({ prunedTombstones: 0, prunedBatches: 1 })
   } finally {
     db.close()
   }
