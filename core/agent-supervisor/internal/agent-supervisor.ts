@@ -26,6 +26,7 @@ import { createExternalSessionManager } from './external-sessions.js'
 import { createHibernateWakeController } from './hibernate-wake.js'
 import { createTurnReader } from './history.js'
 import { createPtyObserver } from './pty-observer.js'
+import { createAgentQuotaTracker } from './quota-tracker.js'
 import { createRuntimeRegistry } from './runtime-registry.js'
 import {
   buildSessionEnv,
@@ -70,6 +71,14 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
   const history = createTurnReader(storage, eventBus, registry.pendingApprovalCount)
   const commandCache = createComposerCommandCache()
+  const quotaTracker = createAgentQuotaTracker({
+    agentRegistry,
+    onUpdated: (snapshot) => {
+      if (!disposed) {
+        eventBus.publish({ kind: 'quota', payload: { type: 'quota.updated', snapshot } })
+      }
+    }
+  })
 
   const eventBridge = createAgentEventBridge({
     storage,
@@ -78,6 +87,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     diagnostics,
     registry,
     onCommandsUpdated: (kind, cmds) => commandCache.recordProtocolCommands(kind, cmds),
+    onQuotaUpdated: (kind, snapshot, mergeWindows) =>
+      quotaTracker.recordPassive(kind, snapshot, mergeWindows),
     isDisposed
   })
 
@@ -214,6 +225,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     catalog(): Promise<readonly AgentCatalogEntry[]> {
       return agentRegistry.catalog()
+    },
+
+    async queryQuotas(input) {
+      if (disposed) return []
+      return quotaTracker.query(input)
     },
 
     async discoverCommands(input): Promise<readonly import('@harbor/contracts').AgentComposerCommand[]> {
@@ -815,6 +831,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     async dispose(disposeOpts?: { readonly preserveHosted?: boolean }): Promise<void> {
       disposed = true
       history.dispose()
+      quotaTracker.clear()
       unsubscribeRemoval()
       await registry.disposeAll(disposeOpts)
       eventBridge.clear()

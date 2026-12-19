@@ -36,3 +36,13 @@ export type { LanAccess, LanRequest, LanDevice, LanStatus } from './internal/lan
 export type { AgentHistoryQuery, AgentHistoryGap, AgentHistoryPage } from './internal/history.js'
 export * from './internal/defaults.js'
 export * from './internal/worker.js'
+export type {
+  AgentQuotaSource,
+  AgentQuotaMode,
+  AgentQuotaStatus,
+  AgentQuotaWindowState,
+  AgentQuotaWindow,
+  AgentQuotaCredit,
+  AgentQuotaSnapshot,
+  AgentQuotaEvent
+} from './internal/quota.js'

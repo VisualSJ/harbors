@@ -1,7 +1,7 @@
 import type { DiagnosticBuffer } from '@harbor/contracts'
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
-  Button, Popover, LayersIcon, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
+  Button, EmptyState, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
 import { LayoutSurface } from './LayoutSurface.js'
@@ -71,7 +71,6 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     registrations.clear()
   }, [host, registrations])
 
-  const [viewsOpen, setViewsOpen] = useState(false)
   const pluginActions = plugins
     .filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly))
     .map(plugin => ({
@@ -89,37 +88,6 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
         return true
       }
     })))
-  const menu = (
-    <Popover open={viewsOpen} onOpenChange={setViewsOpen} side="top" trigger={
-      <Button variant="ghost" size="sm" aria-label={t('nav.workspaceViews')} title={t('nav.workspaceViews')}>
-        <LayersIcon size={16} aria-hidden />
-      </Button>
-    }>
-      <nav className="hb-workspace-tools" aria-label={t('nav.workspaceViews')}>
-        {owners.flatMap(owner => owner.plugin.localOnly && !trustedLocal ? [] : owner.plugin.panels.filter(def => def.kind === 'workbench').map(def => {
-          const { menu } = def
-          const label = t(menu.label)
-          return (
-            <Button key={menu.id} size="sm" disabled={!storageKey}
-              onClick={() => {
-                setViewsOpen(false)
-                if (host.execute(owner, def.commandId, workbenchResource)) context.onOpenView?.()
-              }} aria-label={label} title={label}>
-              {menu.icon}<span>{label}</span>
-            </Button>
-          )
-        }))}
-        <DropdownMenu trigger={
-          <Button size="sm" variant="ghost" aria-label={t('layout.tools')} title={t('layout.tools')}>
-            <SlidersIcon size={15} aria-hidden /><span>{t('layout.tools')}</span>
-          </Button>
-        } items={[
-          { id: 'reset', label: t('layout.reset'), onSelect: host.reset, disabled: !layout.root || !storageKey },
-          ...pluginActions
-        ]} />
-      </nav>
-    </Popover>
-  )
 
   const views = new Map(instances.map(item => {
     const resource = item.definition.kind === 'workbench' ? workbenchResource : resources.find(r => r.workspaceId === item.workspaceId &&
@@ -182,7 +150,7 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
   )
 
   return {
-    menu, panel, pluginActions, workbenchActions, hasSelection: Boolean(layout.focused),
+    panel, pluginActions, workbenchActions, hasSelection: Boolean(layout.focused),
     selectScope: host.selectScope,
     focusedResource: focusedView?.resource,
     requestSettings: host.requestSettings,

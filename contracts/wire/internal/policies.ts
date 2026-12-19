@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { DefaultsRow } from '../../events/index.js'
+import type { AgentQuotaSnapshot, DefaultsRow } from '../../events/index.js'
 import type { DiagnosticsSnapshot } from './diagnostics.js'
 import { DaemonAutostartParamsSchema, RPC_METHOD, type DaemonAutostartResult, type RpcMethod } from './rpc-schema.js'
 
@@ -41,6 +41,10 @@ const schemas = {
     offset: z.number().int().nonnegative().safe().optional()
   }).strict(),
   'agent.approve': approval,
+  'agent.quota': z.object({
+    agentKind: token.optional(),
+    refresh: z.boolean().optional()
+  }).strict(),
   'daemon.autostart': DaemonAutostartParamsSchema,
   'diagnostics.read': z.object({
     after: z.number().int().nonnegative().safe().optional(),
@@ -68,6 +72,7 @@ export interface RequestResults {
     nextOffset: number | null
   }
   'agent.approve': Omit<z.infer<typeof approval>, 'reason'>
+  'agent.quota': { readonly quotas: readonly AgentQuotaSnapshot[] }
   'daemon.autostart': DaemonAutostartResult
   'diagnostics.read': DiagnosticsSnapshot
 }
@@ -88,7 +93,7 @@ export interface RequestPolicy {
 const reads = new Set<RpcMethod>([
   'worker.bots','worker.list','worker.get','worker.dispatches',
   'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
-  'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.listExternal',
+  'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.quota', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory'
 ])

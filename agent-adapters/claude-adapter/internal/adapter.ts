@@ -625,6 +625,8 @@ const CLAUDE_MANIFEST: AgentAdapterManifest = {
   supportsConfig: true,
   supportsInterrupt: true,
   supportsResume: true,
+  supportsQuota: true,
+  quotaMode: 'passive',
   installHint: 'npm install -g @anthropic-ai/claude-code',
   source: 'builtin'
 }

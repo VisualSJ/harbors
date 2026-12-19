@@ -191,6 +191,27 @@ export function validateAgentPlugin(
       )
     )
   }
+  if (m.supportsQuota !== undefined && typeof m.supportsQuota !== 'boolean') {
+    return err(
+      createHarborError(
+        'INVALID_ARGUMENT',
+        `Invalid agent plugin (${sourcePath}): manifest.supportsQuota must be a boolean when provided`
+      )
+    )
+  }
+  if (
+    m.quotaMode !== undefined &&
+    m.quotaMode !== 'active' &&
+    m.quotaMode !== 'passive' &&
+    m.quotaMode !== 'both'
+  ) {
+    return err(
+      createHarborError(
+        'INVALID_ARGUMENT',
+        `Invalid agent plugin (${sourcePath}): manifest.quotaMode must be 'active', 'passive', or 'both' when provided`
+      )
+    )
+  }
 
   if (typeof candidate.createAdapter !== 'function') {
     return err(
@@ -227,6 +248,14 @@ function stampPluginAdapter(
     supportsStructured,
     manifest,
     listModels: typeof rawAdapter.listModels === 'function' ? () => rawAdapter.listModels!() : undefined,
+    resolveBinary: typeof rawAdapter.resolveBinary === 'function' ? (env) => rawAdapter.resolveBinary!(env) : undefined,
+    getQuota: typeof rawAdapter.getQuota === 'function' ? (options) => rawAdapter.getQuota!(options) : undefined,
+    listExternalSessions: typeof rawAdapter.listExternalSessions === 'function'
+      ? (options) => rawAdapter.listExternalSessions!(options)
+      : undefined,
+    attachStructured: typeof rawAdapter.attachStructured === 'function'
+      ? (options) => rawAdapter.attachStructured!(options)
+      : undefined,
     spawnStructured: (options) => rawAdapter.spawnStructured(options)
   }
 }

@@ -337,7 +337,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         payload: { ...event.payload, session: withApprovals(event.payload.session) }
       }
     }
-    if (event.kind === 'settings' || event.kind === 'workspace' || event.kind === 'session' || event.kind === 'bot') {
+    if (event.kind === 'settings' || event.kind === 'workspace' || event.kind === 'session' || event.kind === 'bot' || event.kind === 'quota') {
       for (const state of connections.values()) {
         if (event.kind === 'session') {
           const fact = event.payload

@@ -1,5 +1,6 @@
 import type { SessionAttachmentCapabilities, ChatAttachmentMeta } from '../../primitives/index.js'
 import type { AgentKind, RequestId, SessionId, TurnId, WorkspaceId } from '../../primitives/index.js'
+import type { AgentQuotaSnapshot } from './quota.js'
 
 export interface WorkerNotice {
   readonly dispatchId?: string
@@ -139,6 +140,11 @@ export type AgentEvent =
       readonly externalSessionId: string
       readonly resumable: boolean
       readonly title?: string
+    }
+  | {
+      readonly type: 'quota.updated'
+      readonly snapshot: AgentQuotaSnapshot
+      readonly mergeWindows?: boolean
     }
 
 export interface AgentEventEnvelope {

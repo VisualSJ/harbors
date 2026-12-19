@@ -2,13 +2,17 @@ import {
   sanitizeComposerCommands,
   type AgentComposerCommand,
   type AgentEvent,
+  type AgentQuotaWindow,
   type TurnId
 } from '@harbor/contracts'
 import {
   asNumber,
   asRecord,
   asString,
+  clampPercent,
+  deriveQuotaWindowState,
   extractSuggestedPrompt,
+  normalizeUnixTimestampMs,
   summarizeOutput
 } from '../../event-normalizer/index.js'
 
@@ -130,6 +134,67 @@ function parseStreamDelta(
     }
   }
   return []
+}
+
+function parseClaudeRateLimitWindow(
+  info: Record<string, unknown>
+): { readonly window: AgentQuotaWindow; readonly overageDetail?: string } {
+  const rawType = asString(info.rateLimitType) ?? asString(info.rate_limit_type) ?? 'default'
+  const normalizedType = rawType.trim().toLowerCase()
+
+  let label = rawType.trim()
+  let windowMinutes: number | undefined
+  if (normalizedType === 'five_hour' || normalizedType === '5h') {
+    label = '5h'
+    windowMinutes = 300
+  } else if (normalizedType === 'seven_day' || normalizedType === '7d' || normalizedType === 'weekly') {
+    label = '7d'
+    windowMinutes = 10080
+  } else if (normalizedType.startsWith('seven_day_')) {
+    const suffix = rawType.trim().slice('seven_day_'.length).replace(/_/g, ' ')
+    label = `7d (${suffix})`
+    windowMinutes = 10080
+  } else if (normalizedType === 'daily' || normalizedType === '24h') {
+    label = '24h'
+    windowMinutes = 1440
+  }
+
+  const rawUtil = asNumber(info.utilization)
+  let usedPercent: number | undefined
+  let remainingPercent: number | undefined
+  if (rawUtil !== undefined) {
+    // Claude emits utilization as a [0, 1] fraction; guard against [0, 100] values too.
+    usedPercent = clampPercent(rawUtil <= 1 ? rawUtil * 100 : rawUtil)
+    remainingPercent = clampPercent(100 - usedPercent)
+  }
+
+  const statusText = (asString(info.status) ?? '').trim().toLowerCase()
+  const resetsAtMs = normalizeUnixTimestampMs(info.resetsAt ?? info.resets_at)
+  const isUsingOverage = info.isUsingOverage === true || info.is_using_overage === true
+  const overageStatus = asString(info.overageStatus) ?? asString(info.overage_status)
+  const overageDetail = isUsingOverage
+    ? 'Using overage'
+    : overageStatus === 'rejected' && statusText === 'rejected'
+      ? 'Overage unavailable'
+      : undefined
+
+  return {
+    window: {
+      id: normalizedType || 'default',
+      label,
+      ...(remainingPercent !== undefined ? { remainingPercent } : {}),
+      ...(usedPercent !== undefined ? { usedPercent } : {}),
+      ...(windowMinutes !== undefined ? { windowMinutes } : {}),
+      ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
+      state: deriveQuotaWindowState({
+        remainingPercent,
+        exhausted: statusText === 'rejected',
+        warning: statusText === 'allowed_warning' || statusText === 'warning'
+      }),
+      ...(overageDetail ? { detail: overageDetail } : {})
+    },
+    ...(overageDetail ? { overageDetail } : {})
+  }
 }
 
 export function parseClaudeStreamMessage(
@@ -295,6 +360,26 @@ export function parseClaudeStreamMessage(
           action,
           title,
           detail
+        }
+      ]
+    }
+
+    case 'rate_limit_event': {
+      const info = asRecord(msg.rate_limit_info) ?? asRecord(msg.rateLimitInfo)
+      if (info === null) return []
+      const { window } = parseClaudeRateLimitWindow(info)
+      return [
+        {
+          type: 'quota.updated',
+          mergeWindows: true,
+          snapshot: {
+            agentKind: 'claude',
+            source: 'passive',
+            supportsActiveRefresh: false,
+            status: 'available',
+            windows: [window],
+            updatedAtMs: Date.now()
+          }
         }
       ]
     }

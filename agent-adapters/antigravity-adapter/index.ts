@@ -1,4 +1,5 @@
 export { createAntigravityAdapter } from './internal/adapter.js'
+export { parseAntigravityUsageOutput, queryAntigravityQuota } from './internal/quota.js'
 export {
   createAntigravityAcpState,
   encodeAntigravityJsonRpcError,

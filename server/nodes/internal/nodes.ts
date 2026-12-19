@@ -179,6 +179,14 @@ export function createNodes(
           return
         }
         const event = data as ServerEvent
+        if (event.kind === 'quota') {
+          if (!event.payload || event.payload.type !== 'quota.updated' || !event.payload.snapshot) return
+          browser.sendEvent({
+            kind: 'quota',
+            payload: { ...event.payload, hostId: host }
+          })
+          return
+        }
         if (event.kind !== 'agent' && event.kind !== 'agent.historyGap' && event.kind !== 'terminal') return
         if (!event.payload || typeof event.payload.sessionId !== 'string' || !event.payload.sessionId) return
         const sessionId = hostKey(host, event.payload.sessionId)

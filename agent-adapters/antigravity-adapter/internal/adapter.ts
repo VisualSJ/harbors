@@ -11,6 +11,7 @@ import {
 import { createAcpRpcTransport, performAcpHandshake } from './acp-client.js'
 import { listAntigravityExternalSessions } from './external-discovery.js'
 import { attachAntigravityProcess, spawnAntigravityProcess } from './process.js'
+import { queryAntigravityQuota } from './quota.js'
 import { createAntigravitySession } from './session.js'
 
 const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
@@ -26,6 +27,8 @@ const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
   supportsInterrupt: true,
   supportsResume: true,
   supportsExternalDiscovery: true,
+  supportsQuota: true,
+  quotaMode: 'active',
   installHint: 'Install Antigravity CLI (agy) and ensure ~/.local/bin is on PATH',
   source: 'builtin'
 }
@@ -127,6 +130,7 @@ export function createAntigravityAdapter(): IAgentAdapter {
       )
     },
 
-    listExternalSessions: listAntigravityExternalSessions
+    listExternalSessions: listAntigravityExternalSessions,
+    getQuota: queryAntigravityQuota
   }
 }

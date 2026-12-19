@@ -2,6 +2,7 @@ import type { SessionAttachmentCapabilities } from '../../primitives/index.js'
 import type { TraceContext } from '../../primitives/index.js'
 import type { AgentKind, AgentMode, BotId, SessionId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentEventEnvelope, AgentStatus } from './agent-events.js'
+import type { AgentQuotaEvent } from './quota.js'
 import type { LegacySafetyMode, PermissionTier } from './defaults.js'
 
 export interface ForegroundProcessSnapshot {
@@ -170,6 +171,7 @@ export type ServerEvent = { readonly trace?: TraceContext } & (
   | { readonly kind: 'terminal'; readonly payload: TerminalControlState & { readonly type: 'terminal.control' } }
   | { readonly kind: 'agent'; readonly payload: AgentEventEnvelope }
   | { readonly kind: 'agent.historyGap'; readonly payload: { readonly sessionId: SessionId; readonly seq: number } }
+  | { readonly kind: 'quota'; readonly payload: AgentQuotaEvent }
   | { readonly kind: 'workspace'; readonly payload: WorkspaceEvent }
   | { readonly kind: 'session'; readonly payload: SessionLifecycleEvent }
   | { readonly kind: 'bot'; readonly payload: BotEvent }

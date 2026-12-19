@@ -8,6 +8,8 @@ import {
   type AgentComposerCommand,
   type AgentConfigOption,
   type AgentKind,
+  type AgentQuotaEvent,
+  type AgentQuotaSnapshot,
   type ExternalAgentSessionSummary,
   type HarborError,
   type PermissionTier,
@@ -60,6 +62,14 @@ export interface DraftAttachment {
   readonly meta?: ChatAttachmentMeta
 }
 
+export interface HostQuotaState {
+  readonly items: readonly AgentQuotaSnapshot[]
+  readonly loading: boolean
+  readonly refreshingKind: string | null
+  readonly error: string | null
+  readonly fetchedAtMs?: number
+}
+
 let nextAttachmentKey = 0
 
 export interface AgentsState extends AgentHistoryActions {
@@ -77,12 +87,18 @@ export interface AgentsState extends AgentHistoryActions {
   readonly outcomeUnknownBySession: Readonly<Record<SessionId, boolean>>
   readonly catalog: readonly AgentCatalogEntry[]
   readonly loadingCatalog: boolean
+  readonly quotasByHost: Readonly<Record<string, HostQuotaState>>
   readonly externalWorkspaceId: WorkspaceId | null
   readonly externalSessions: readonly ExternalAgentSessionSummary[]
   readonly loadingExternal: boolean
   readonly error: string | null
 
   loadCatalog: () => Promise<void>
+  loadQuotas: (
+    host?: string,
+    options?: { readonly refresh?: boolean; readonly agentKind?: AgentKind }
+  ) => Promise<void>
+  applyQuotaEvent: (event: AgentQuotaEvent) => void
   fetchComposerCommands: (input: {
     readonly sessionId?: SessionId
     readonly workspaceId?: WorkspaceId
@@ -152,6 +168,7 @@ const removed = new Set<SessionId>()
 let generation = 0
 let catalogRequest = 0
 let externalListRequest = 0
+const quotaRequestsByHost = new Map<string, number>()
 const history = createAgentHistory({
   current: id => useAgentsStore.getState().bySession[id],
   removed: id => removed.has(id),
@@ -196,6 +213,7 @@ const initialState = {
   outcomeUnknownBySession: {} as Readonly<Record<SessionId, boolean>>,
   catalog: [] as readonly AgentCatalogEntry[],
   loadingCatalog: false,
+  quotasByHost: {} as Readonly<Record<string, HostQuotaState>>,
   externalWorkspaceId: null as WorkspaceId | null,
   externalSessions: [] as readonly ExternalAgentSessionSummary[],
   loadingExternal: false,
@@ -615,6 +633,131 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }
     }),
   clearError: () => set({ error: null }),
+  loadQuotas: async (host = '', options) => {
+    const key = host || ''
+    const request = (quotaRequestsByHost.get(key) ?? 0) + 1
+    quotaRequestsByHost.set(key, request)
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    const currentGen = generation
+    const agentKind = options?.agentKind
+
+    set((state) => {
+      const prev = state.quotasByHost[key]
+      return {
+        quotasByHost: {
+          ...state.quotasByHost,
+          [key]: {
+            items: prev?.items ?? [],
+            loading: !agentKind,
+            refreshingKind: agentKind ?? null,
+            error: null,
+            ...(prev?.fetchedAtMs !== undefined ? { fetchedAtMs: prev.fetchedAtMs } : {})
+          }
+        }
+      }
+    })
+
+    const params: Record<string, unknown> = {}
+    if (agentKind) params.agentKind = agentKind
+    if (options?.refresh) params.refresh = true
+
+    const res = key
+      ? await sharedProtocolClient.callHost<{ readonly quotas?: readonly AgentQuotaSnapshot[] }>(
+          key,
+          RPC_METHOD.AGENT_QUOTA,
+          params
+        )
+      : await sharedProtocolClient.call<{ readonly quotas?: readonly AgentQuotaSnapshot[] }>(
+          RPC_METHOD.AGENT_QUOTA,
+          params
+        )
+
+    if (
+      currentGen !== generation ||
+      quotaRequestsByHost.get(key) !== request ||
+      connection !== sharedProtocolClient.getConnectionSnapshot()
+    ) {
+      return
+    }
+
+    if (!res.ok) {
+      set((state) => {
+        const prev = state.quotasByHost[key]
+        return {
+          quotasByHost: {
+            ...state.quotasByHost,
+            [key]: {
+              items: prev?.items ?? [],
+              loading: false,
+              refreshingKind: null,
+              error: res.error.message,
+              ...(prev?.fetchedAtMs !== undefined ? { fetchedAtMs: prev.fetchedAtMs } : {})
+            }
+          }
+        }
+      })
+      return
+    }
+
+    const incoming = Array.isArray(res.value?.quotas) ? res.value.quotas : []
+    set((state) => {
+      const prev = state.quotasByHost[key]
+      let nextItems: readonly AgentQuotaSnapshot[]
+      if (agentKind) {
+        const existing = prev?.items ?? []
+        const incomingByKind = new Map(incoming.map((item) => [item.agentKind, item]))
+        const replaced = existing.map((item) => incomingByKind.get(item.agentKind) ?? item)
+        for (const item of incoming) {
+          if (!existing.some((e) => e.agentKind === item.agentKind)) {
+            replaced.push(item)
+          }
+        }
+        nextItems = replaced
+      } else {
+        nextItems = incoming
+      }
+      return {
+        quotasByHost: {
+          ...state.quotasByHost,
+          [key]: {
+            items: nextItems,
+            loading: false,
+            refreshingKind: null,
+            error: null,
+            fetchedAtMs: Date.now()
+          }
+        }
+      }
+    })
+  },
+
+  applyQuotaEvent: (event) => {
+    if (event.type !== 'quota.updated') return
+    const key = event.hostId || ''
+    const snapshot = event.snapshot
+    set((state) => {
+      const prev = state.quotasByHost[key]
+      const existing = prev?.items ?? []
+      const idx = existing.findIndex((item) => item.agentKind === snapshot.agentKind)
+      const nextItems =
+        idx >= 0
+          ? existing.map((item, i) => (i === idx ? snapshot : item))
+          : [...existing, snapshot]
+      return {
+        quotasByHost: {
+          ...state.quotasByHost,
+          [key]: {
+            items: nextItems,
+            loading: prev?.loading ?? false,
+            refreshingKind: prev?.refreshingKind ?? null,
+            error: prev?.error ?? null,
+            fetchedAtMs: prev?.fetchedAtMs ?? snapshot.updatedAtMs
+          }
+        }
+      }
+    })
+  },
+
   fetchComposerCommands: async ({ sessionId, workspaceId, agentKind }) => {
     const res = await sharedProtocolClient.call<{
       readonly commands?: readonly AgentComposerCommand[]
@@ -640,6 +783,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     generation++
     catalogRequest++
     externalListRequest++
+    quotaRequestsByHost.clear()
     for (const items of Object.values(get().draftsBySession)) {
       for (const item of items) item.controller.abort()
     }
