@@ -3,6 +3,7 @@ import {
   NodeSnapshot,
   normalizePermissionTier,
   resolveDefaults,
+  TaskSyncDeltaSchema,
   type NodeOperation,
   type PermissionTier,
   type SessionDelegationOrigin
@@ -14,6 +15,8 @@ export function nodeResources({
   available = () => true,
   defaults,
   tasks,
+  onTaskClockDrift,
+  onTaskSynced,
   workspaceService,
   botService,
   sessionService,
@@ -23,6 +26,8 @@ export function nodeResources({
   Pick<RpcDispatcherDeps, 'tasks' | 'workers' | 'defaults'> & {
     admit?: RpcDispatcherDeps['admitBusiness']
     available?: (id: 'task' | 'bot') => boolean
+    onTaskClockDrift?: (peerNodeId: string, driftMs?: number) => void
+    onTaskSynced?: (peerNodeId: string) => void
   }) {
   const starting = new Set<string>()
   return async (
@@ -53,6 +58,34 @@ export function nodeResources({
           ]
         })
       })
+    }
+    if (input.op === 'taskSync') {
+      if (!tasks || !available('task')) throw Error('Task management is disabled')
+      const callerId = caller?.nodeId
+      if (!callerId) throw Error('缺少账本同步来源节点身份')
+      const release = admit?.('task.change', {})
+      try {
+        let clockDriftMs: number | undefined
+        if (input.mutations?.length) {
+          const applied = tasks.applySyncBatch(
+            callerId,
+            caller?.name || callerId.slice(0, 8),
+            input.mutations
+          )
+          clockDriftMs = applied.clockDriftMs
+          if (clockDriftMs) onTaskClockDrift?.(callerId, clockDriftMs)
+          if (applied.applied) onTaskSynced?.(callerId)
+        }
+        const delta = tasks.exportSyncDelta(input.versionVector, 500)
+        return TaskSyncDeltaSchema.parse({
+          versionVector: delta.versionVector,
+          mutations: delta.mutations,
+          ...(delta.hasMore ? { hasMore: true } : {}),
+          ...(clockDriftMs ? { clockDriftMs } : {})
+        })
+      } finally {
+        release?.()
+      }
     }
     if (input.op === 'task') {
       if (!tasks) throw Error('Task management is disabled')

@@ -10,6 +10,8 @@ import {
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 import { useTerminalsStore } from '../../state-terminals/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
+import { subscribeRemoteBotUpdated } from '../../state-bots/index.js'
+import { subscribeRemoteWorkspaceUpdated } from '../../state-workspaces/index.js'
 import { Button, StatusDot, StatusIcon, ServerIcon, Popover, useT } from '../../design-system/index.js'
 import { connected, connectionLabel, message } from './Nodes.js'
 import type { PeerHost } from '../../plugin-api/index.js'
@@ -67,6 +69,50 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     requests.current.clear()
     return () => requests.current.clear()
   }, [connection])
+  useEffect(() => {
+    const unsubBot = subscribeRemoteBotUpdated((bot) => {
+      const host = resourceHost(bot.botId)
+      if (!host) return
+      setItems((old) => {
+        const entry = old[host]
+        if (!entry?.catalog) return old
+        return {
+          ...old,
+          [host]: {
+            ...entry,
+            catalog: {
+              ...entry.catalog,
+              bots: entry.catalog.bots.map((item) => (item.botId === bot.botId ? bot : item))
+            }
+          }
+        }
+      })
+    })
+    const unsubWs = subscribeRemoteWorkspaceUpdated((workspace) => {
+      const host = resourceHost(workspace.workspaceId)
+      if (!host) return
+      setItems((old) => {
+        const entry = old[host]
+        if (!entry?.catalog) return old
+        return {
+          ...old,
+          [host]: {
+            ...entry,
+            catalog: {
+              ...entry.catalog,
+              workspaces: entry.catalog.workspaces.map((item) =>
+                item.workspaceId === workspace.workspaceId ? workspace : item
+              )
+            }
+          }
+        }
+      })
+    })
+    return () => {
+      unsubBot()
+      unsubWs()
+    }
+  }, [])
   useEffect(() => {
     const allowed =
       connection && status?.enabled && status.pairingVersion === 2 ? status.peers.filter(connected) : []
@@ -166,10 +212,12 @@ function catalogSummary(entry: Entry | undefined, t: ReturnType<typeof useT>) {
 export function NodeStatusMenu({
   status,
   items,
+  compact = false,
   onOpenConnection
 }: {
   status: NodeStatus
   items: Record<string, Entry>
+  compact?: boolean
   onOpenConnection: () => void
 }) {
   const t = useT()
@@ -180,21 +228,21 @@ export function NodeStatusMenu({
     <Popover
       open={open}
       onOpenChange={setOpen}
-      align="end"
-      side="top"
+      align={compact ? 'start' : 'end'}
+      side={compact ? 'right' : 'top'}
       className="hb-node-status"
       trigger={
         <Button
           variant="ghost"
           size="sm"
-          className="hb-topbar__icon-btn"
+          className={compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}
           aria-label={t('nodes.devices') + ' · ' + count}
-          title={t('nodes.devices')}
+          title={t('nodes.devices') + ' · ' + count}
         >
           <StatusIcon tone="idle">
-            <ServerIcon size={15} aria-hidden />
+            <ServerIcon size={compact ? 17 : 15} aria-hidden />
           </StatusIcon>
-          <span>{count}</span>
+          {!compact && <span>{count}</span>}
         </Button>
       }
     >

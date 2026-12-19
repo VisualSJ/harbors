@@ -31,6 +31,7 @@ export type {
 } from './internal/agent-port.js'
 export type {
   WorktreeCreateInput,
+  UpdateWorkspaceInput,
   WorktreeRemoveInput,
   ISessionStorage,
   IWorkspaceService,

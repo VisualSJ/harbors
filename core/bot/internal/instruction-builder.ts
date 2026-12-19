@@ -221,7 +221,8 @@ function buildPlatformProtocolSection(name: string, botId: string, purpose?: str
     '```',
     '- Project Workers run only on this host and inherit this conversation\'s live agent, model, effort, and permissions automatically. Omit `--agent`, `--model`, and `--effort` by default; pass them only when the user explicitly requests a specific tool, model, or effort level—never guess model names.',
     '- Cross-host collaboration delegates to a Bot on the target host (1-hop max) and always uses the target Bot\'s own configuration (do not pass `--agent`, `--model`, or `--effort` with `--bot`).',
-    '- Dispatches notify this conversation automatically when completed, failed, or waiting for input. End your turn instead of polling, and check `harbor worker list --json` before retrying an uncertain request.',
+    '- Dispatches notify this conversation automatically when completed, failed, interrupted, or waiting for input. End your turn instead of polling, and check `harbor worker list --json` before retrying an uncertain request.',
+    '- When a dispatch notification reports `interrupted` (manually stopped by the user), stop and wait for the user\'s next instruction — do not automatically retry or re-dispatch the assignment.',
     '- If a target project directory contains uncommitted changes or conflicts not expected by this conversation, remind the user and ask for confirmation in chat before overwriting.'
   )
   return { id: 'platform-protocol', content: lines.join('\n') }

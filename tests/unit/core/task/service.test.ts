@@ -106,7 +106,7 @@ it('runs personal recurring rules and one-time scheduled reminders without Bot e
     expect(spawned).toMatchObject({
       title: 'Weekly review',
       status: 'todo',
-      author: `schedule #${rule.id}`,
+      author: `schedule ${rule.id}`,
       tags: ['habit']
     })
     expect(all.find((t) => t.id === rule.id)?.schedule?.at).toBe(1_000 + 120 * 60_000)

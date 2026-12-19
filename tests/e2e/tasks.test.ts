@@ -101,7 +101,7 @@ it('spawns personal to-do items from recurring task rules via the daemon schedul
           expect(spawned).toMatchObject({
             title: 'Weekly inbox zero',
             status: 'todo',
-            author: `schedule #${rule.value.id}`,
+            author: `schedule ${rule.value.id}`,
             tags: ['routine']
           })
         },

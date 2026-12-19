@@ -166,7 +166,7 @@ it('folds completed Workers under each Bot parent with 5/+8 stepped pagination w
   expect(document.body.textContent).not.toContain('Done Worker #14')
 })
 
-it('folds completed Workers into Completed delegations in project scope and keeps currently open Worker active', () => {
+it('folds completed Workers under Completed delegations in project scope and keeps viewed history in place without jumping', () => {
   const nowMs = 10_000_000_000
   const chats = [{ sessionId: 'chat-1', title: 'Project Chat', updatedAtMs: nowMs - 1000 }]
   const workers = [
@@ -203,7 +203,12 @@ it('folds completed Workers into Completed delegations in project scope and keep
   expect(document.body.textContent).toContain('Running Worker')
   expect(document.body.textContent).not.toContain('Finished Worker')
 
-  // Selecting the completed historical Worker keeps it directly visible in the top Sessions group
+  // Viewing the completed historical Worker keeps it inside Completed delegations (auto-expanded) instead of jumping to Sessions
+  const grouped = pickerGroups(chats, workers, [], [], { nowMs, activeId: 'w-done' })
+  const byKey = new Map(grouped.map((g) => [g.key, g.rows.map((r) => r.sessionId)]))
+  expect(byKey.get('tools.sessions')).toEqual(['w-active', 'chat-1'])
+  expect(byKey.get('tools.completedDelegations')).toEqual(['w-done'])
+
   act(() =>
     root.render(
       <SessionPicker
@@ -218,7 +223,7 @@ it('folds completed Workers into Completed delegations in project scope and keep
   expect(document.body.textContent).toContain('Finished Worker')
 })
 
-it('auto-folds 24h idle chats into Older while protecting pinned, active, running, and active-worker parents', () => {
+it('auto-folds 24h idle chats and exited or 24h idle unpinned terminals into Older without jumping when viewed', () => {
   const nowMs = 10_000_000_000
   const oldTs = nowMs - OLDER_IDLE_MS - 60_000
   const freshTs = nowMs - 60_000
@@ -226,6 +231,8 @@ it('auto-folds 24h idle chats into Older while protecting pinned, active, runnin
   type TestRow = {
     sessionId: string
     title: string
+    sessionKind?: string
+    runtimeKind?: string
     status?: string
     dispatchStatus?: string
     createdBySessionId?: string
@@ -238,7 +245,11 @@ it('auto-folds 24h idle chats into Older while protecting pinned, active, runnin
     { sessionId: 'old-pinned', title: 'Old Pinned Chat', status: 'dormant', updatedAtMs: oldTs },
     { sessionId: 'old-open', title: 'Old Open Chat', status: 'dormant', updatedAtMs: oldTs },
     { sessionId: 'old-running', title: 'Old Running Chat', status: 'running', updatedAtMs: oldTs },
-    { sessionId: 'old-parent', title: 'Old Parent With Active Child', status: 'dormant', updatedAtMs: oldTs }
+    { sessionId: 'old-parent', title: 'Old Parent With Active Child', status: 'dormant', updatedAtMs: oldTs },
+    { sessionId: 'term-fresh', title: 'Fresh Shell', sessionKind: 'terminal', runtimeKind: 'pty', status: 'idle', updatedAtMs: freshTs },
+    { sessionId: 'term-exited', title: 'Exited Shell', sessionKind: 'terminal', runtimeKind: 'pty', status: 'exited', updatedAtMs: freshTs },
+    { sessionId: 'term-old', title: 'Old Shell', sessionKind: 'terminal', runtimeKind: 'pty', status: 'idle', updatedAtMs: oldTs },
+    { sessionId: 'term-pinned', title: 'Pinned Shell', sessionKind: 'terminal', runtimeKind: 'pty', status: 'idle', updatedAtMs: oldTs }
   ]
   const workers: TestRow[] = [
     {
@@ -251,7 +262,7 @@ it('auto-folds 24h idle chats into Older while protecting pinned, active, runnin
     }
   ]
 
-  const grouped = pickerGroups(chats, workers, [], ['old-pinned'], {
+  const grouped = pickerGroups(chats, workers, [], ['old-pinned', 'term-pinned'], {
     nowMs,
     activeId: 'old-open',
     activeParentIds: new Set(['old-parent'])
@@ -259,12 +270,16 @@ it('auto-folds 24h idle chats into Older while protecting pinned, active, runnin
   const byKey = new Map(grouped.map((g) => [g.key, g.rows.map((r) => r.sessionId)]))
   expect(byKey.get('tools.sessions')).toContain('fresh')
   expect(byKey.get('tools.sessions')).toContain('old-pinned')
-  expect(byKey.get('tools.sessions')).toContain('old-open')
   expect(byKey.get('tools.sessions')).toContain('old-running')
   expect(byKey.get('tools.sessions')).toContain('old-parent')
-  expect(byKey.get('tools.older')).toEqual(['old-idle'])
+  expect(byKey.get('tools.sessions')).not.toContain('old-open')
+  expect(byKey.get('nav.terminal')).toEqual(['term-pinned', 'term-fresh'])
+  expect(byKey.get('tools.older')).toEqual(
+    expect.arrayContaining(['old-idle', 'old-open', 'term-exited', 'term-old'])
+  )
 
-  // Verify local search penetrates both Older and Completed delegations
+  // P-009: SessionPicker drops its local search box and active-hidden banner;
+  // collapsed groups stay folded and discovery lives in global WorkspaceSearch.
   act(() =>
     root.render(
       <SessionPicker
@@ -283,8 +298,8 @@ it('auto-folds 24h idle chats into Older while protecting pinned, active, runnin
             updatedAtMs: oldTs
           }
         ]}
-        pinnedIds={['old-pinned']}
-        activeId="old-open"
+        pinnedIds={['old-pinned', 'term-pinned']}
+        activeId="fresh"
         render={(row) => <span key={row.sessionId}>{row.title}</span>}
       />
     )
@@ -292,14 +307,8 @@ it('auto-folds 24h idle chats into Older while protecting pinned, active, runnin
 
   expect(document.body.textContent).not.toContain('Old Idle Chat')
   expect(document.body.textContent).not.toContain('Old Completed Delegation')
-
-  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'old')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  expect(document.body.textContent).toContain('Old Idle Chat')
-  expect(document.body.textContent).toContain('Old Completed Delegation')
+  expect(document.querySelector('input[type="search"]')).toBeNull()
+  expect(document.querySelector('.hb-session-picker__active-hint')).toBeNull()
 })
 
 it('renders TurnView workerNotice as a clickable jump button to open historical Worker conversations', () => {

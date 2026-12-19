@@ -90,13 +90,15 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
   expect(lists.querySelector('[data-list-key=today] small')?.textContent).toBe('1')
 
   // Click row to expand inline in 0ms, then add a checklist item
+  const createdUid = db.list()[0]!.id
+  const taskAttr = `:${createdUid}`
   await act(async () => {
-    document.querySelector<HTMLButtonElement>('[data-task-id=":1"]')!.click()
+    document.querySelector<HTMLButtonElement>(`[data-task-id="${taskAttr}"]`)!.click()
   })
-  expect(document.querySelector('[data-task-expanded=":1"]')).not.toBeNull()
+  expect(document.querySelector(`[data-task-expanded="${taskAttr}"]`)).not.toBeNull()
   // Verify instant design-system Tooltip renders on attribute bar icon focus and auto-hides when Popover opens
   const deadlineBtn = document.querySelector<HTMLButtonElement>(
-    '[data-task-expanded=":1"] button[aria-label="截止日期"], [data-task-expanded=":1"] button[aria-label="Deadline"]'
+    `[data-task-expanded="${taskAttr}"] button[aria-label="截止日期"], [data-task-expanded="${taskAttr}"] button[aria-label="Deadline"]`
   )!
   expect(deadlineBtn.getAttribute('title')).toBeNull()
   await act(async () => {

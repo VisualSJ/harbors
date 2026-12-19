@@ -5,7 +5,6 @@ import {
   InboxIcon,
   LayersIcon,
   RotateCcwIcon,
-  Select,
   StarIcon,
   ZapIcon,
   useI18n
@@ -116,26 +115,26 @@ export function TaskLists({ lists, current, choose }: Props) {
   )
 }
 
-export function TaskListTitle({ lists, current, choose }: Props) {
-  const { locale } = useI18n()
+export function TaskListTitle({
+  lists: _lists,
+  current,
+  compact = false
+}: Props & { readonly compact?: boolean }) {
   const Icon = current.icon
+  if (compact) {
+    return (
+      <span className="task-topbar-title" data-list-key={current.value}>
+        <Icon size={15} fill={current.filled ? 'currentColor' : 'none'} aria-hidden />
+        <span>{current.label}</span>
+      </span>
+    )
+  }
   return (
     <div className="task-list-title" data-list-key={current.value}>
       <h1>
         <Icon size={21} fill={current.filled ? 'currentColor' : 'none'} aria-hidden />
         <span>{current.label}</span>
       </h1>
-      <Select
-        className="task-list-switch"
-        ariaLabel={locale === 'zh' ? '切换清单' : 'Switch list'}
-        leadingIcon={<Icon size={16} fill={current.filled ? 'currentColor' : 'none'} />}
-        value={current.value}
-        onValueChange={choose}
-        options={lists.map(({ value, label, count, showCount }) => ({
-          value,
-          label: showCount && count > 0 ? `${label} · ${count}` : label
-        }))}
-      />
     </div>
   )
 }

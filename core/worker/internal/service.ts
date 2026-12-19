@@ -20,8 +20,13 @@ export interface Assignment {
 }
 
 export type WorkerService = ReturnType<typeof createWorkerService>
-export function createWorkerService(path: string, bus: IEventBus, deferRecovery = false,
-  latestTurn?: (id: string) => { seq: number; id: string } | undefined) {
+export function createWorkerService(
+  path: string,
+  bus: IEventBus,
+  deferRecovery = false,
+  latestTurn?: (id: string) => { seq: number; id: string } | undefined,
+  hasFollowUp?: (sessionId: string, seq: number, outcome: 'completed' | 'interrupted') => boolean
+) {
   const db = new DatabaseSync(path)
   db.exec(`CREATE TABLE IF NOT EXISTS worker_dispatches (
     dispatch_id TEXT NOT NULL PRIMARY KEY, worker_session_id TEXT NOT NULL, parent_session_id TEXT NOT NULL,
@@ -132,6 +137,13 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     if (d) changed(d.parentSessionId)
   }
   const turns = new Map<string, { seq: number; id: string }>()
+  const interruptFollowUps = new Set<string>()
+  function expectInterruptFollowUp(workerSessionId: string): () => void {
+    interruptFollowUps.add(workerSessionId)
+    return () => {
+      interruptFollowUps.delete(workerSessionId)
+    }
+  }
   function record(worker: string, seq: number, at: number, event: AgentEvent) {
     const current = event.type === 'turn.finished' && event.outcome === 'interrupted'
       ? latestTurn?.(worker) ?? turns.get(worker) : turns.get(worker)
@@ -169,19 +181,32 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
   function applyEvent(d: WorkerDispatch, seq: number, at: number, event: AgentEvent) {
     const id = d.dispatchId
     if (event.type === 'turn.started' && (!d.startSeq || d.status === 'waiting_input' || !d.turnId)) {
+      interruptFollowUps.delete(d.workerSessionId)
       db.prepare(
         "UPDATE worker_dispatches SET status='running',turn_id=?,start_seq=COALESCE(start_seq,?),started_at_ms=COALESCE(started_at_ms,?) WHERE dispatch_id=?"
       ).run(event.turnId, seq, at, id)
     } else if (event.type === 'turn.finished' && event.turnId === d.turnId) {
-      if (event.outcome === 'completed' && outstanding.all(d.workerSessionId).length > 0) {
+      if (
+        event.outcome === 'completed' &&
+        (outstanding.all(d.workerSessionId).length > 0 ||
+          Boolean(hasFollowUp?.(d.workerSessionId, seq, 'completed')))
+      ) {
         db.prepare("UPDATE worker_dispatches SET status='running',turn_id=NULL WHERE dispatch_id=?").run(id)
         return
+      }
+      if (event.outcome === 'interrupted') {
+        const hasPendingReplacement =
+          interruptFollowUps.delete(d.workerSessionId) ||
+          Boolean(hasFollowUp?.(d.workerSessionId, seq, 'interrupted'))
+        if (hasPendingReplacement) {
+          db.prepare("UPDATE worker_dispatches SET status='running',turn_id=NULL WHERE dispatch_id=?").run(id)
+          return
+        }
       }
       db.prepare(
         'UPDATE worker_dispatches SET status=?,end_seq=?,finished_at_ms=?,error_message=? WHERE dispatch_id=?'
       ).run(event.outcome, seq, at, event.errorMessage ?? null, id)
-      if (event.outcome !== 'interrupted') outbox.notify(d, seq, event.outcome)
-      else outbox.consume(id, seq)
+      outbox.notify(d, seq, event.outcome)
     } else if (event.type === 'agent.exited' && event.confirmed) {
       outbox.notify(d, seq, 'failed')
       fail(id, 'Agent exited before reporting a result', false, seq)
@@ -440,6 +465,7 @@ export function createWorkerService(path: string, bus: IEventBus, deferRecovery 
     context,
     get,
     prior,
+    expectInterruptFollowUp,
     start,
     fail,
     open,

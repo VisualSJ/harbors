@@ -34,13 +34,13 @@
 | **`Textarea`** | `internal/FormControls.tsx` | `monospace?`, `invalid?`, `autoResize?` | 原生 `TextareaHTMLAttributes` + `invalid`, `monospace`, `autoResize`, `maxAutoHeight`, `ref` | 表单内的多行 Prompt 或备注输入 | 单行标识符、路径或 Token 输入（请用 `Input`） |
 | **`Select`** | `internal/Select.tsx` (`radix-ui` Select) | `variant`: `default \| pill`<br>`tone`: `neutral \| accent \| warning` | `value`, `onValueChange`, `options` (`{ value, label, description?, disabled? }[]`), `leadingIcon?`, `side?`, `align?`, `variant`, `tone` | 所有下拉选择（表单字段、对话底栏模型/速度/安全审核配置），Portal 浮层自动避障、支持选项描述与双主题样式 | 2–4 个高频主视图切换（请用 `SegmentedControl`）；**严禁使用原生 `<select>`** |
 | **`Banner`** | `internal/Banner.tsx` | `variant`: `info \| warning \| danger \| success`<br>`layout`: `card \| strip` | `variant`, `layout`, `title?`, `action?`, `children` | 顶栏全宽断连/模式告警（`layout="strip"`）、弹窗或面板内安装引导/错误卡片（`layout="card"`） | 简短状态标签（请用 `Badge`）、整页空状态（请用 `EmptyState`） |
-| **`SegmentedControl`** | `internal/SegmentedControl.tsx` | `size`: `sm \| md`<br>`fullWidth?: boolean` | `options` (`{ value, label, badge?, disabled?, title? }[]`), `value`, `onChange`, `ariaLabel`, `size`, `fullWidth` | 视图模式切换（如任务看板的列表/看板/层级切换）、第一栏多机主机快速筛选 | 超过 5 个选项或带长描述的复杂卡片选择 |
+| **`SegmentedControl`** | `internal/SegmentedControl.tsx` | `size`: `sm \| md`<br>`fullWidth?: boolean` | `options` (`{ value, label, badge?, disabled?, title? }[]`), `value`, `onChange`, `ariaLabel`, `size`, `fullWidth` | 2–4 个固定枚举的视图模式或轻量筛选切换（如任务中心的列表/看板/层级切换，或 `全部 / 重要 / 关联会话` 筛选） | 动态增长列表（如多主机选择请用 `Select` 下拉框，第一栏不设主机分段筛选条）或带长描述的卡片选择 |
 | **`EmptyState`** | `internal/EmptyState.tsx` | `compact?: boolean` | `icon?`, `title`, `description?`, `actions?`, `compact?` | 项目无会话引导、空白新对话启动建议、搜索无结果、侧栏紧凑空态（`compact`） | 运行时错误告警（请用 `Banner variant="danger"`） |
 | **`CopyButton`** | `internal/CopyButton.tsx` | `size`: `sm \| md`<br>`variant`: `ButtonVariant` | `text`, `label?` (`Copy`), `copiedLabel?` (`Copied`), `size`, `variant`, `resetMs?`, `ariaLabel?`, `onCopied?` | 代码块复制、助手回复复制、命令/Token 复制 | 不涉及剪贴板的普通提交动作（请用 `Button`） |
 | **`Tooltip` / `TooltipProvider`** | `internal/Tooltip.tsx` (`radix-ui` Tooltip) | `side`: `top \| right \| bottom \| left` | `content`, `side?`, `align?`, `disabled?`, `children` | 按钮/状态图标的即时主题化悬停说明 | 长段表单校验错误（请用 `Field error` 或 `Banner`） |
 | **`DropdownMenu`** | `internal/Overlays.tsx` (`radix-ui` DropdownMenu) | `side`: `top \| bottom` | `trigger`, `items` (`{ id, label, description?, icon?, danger?, onSelect }[]`), `align?`, `side?` | 更多操作菜单、右键上下文菜单 | 需要回显选中值的表单/配置选择器（请用 `Select`） |
 | **`Popover`** | `internal/Overlays.tsx` (`radix-ui` Popover) | `side`: `top \| right \| bottom \| left` | `trigger`, `open?`, `onOpenChange?`, `align?`, `side?`, `children` | 轻量自定义浮层面板（设置浮窗、Slash 命令面板等） | 阻塞式确认流程（请用 `Modal`） |
-| **`Icons`** | `internal/Icons.tsx` (`lucide-react`) | 统一 `strokeWidth` 线宽 | `CpuIcon`, `ZapIcon`, `ShieldIcon`, `SlidersIcon`, `CheckIcon`, `ChevronDownIcon` 等 | 全站统一线框图标 | 业务模块内手写内联 `<svg>` |
+| **`Icons` & 范围图标集** | `internal/Icons.tsx` (`lucide-react`) | 统一 `strokeWidth` 线宽 | `CpuIcon`, `ZapIcon`, `ShieldIcon` 及精选 Bot / 项目专属线框图标注册表（`SCOPE_ICONS` / `ScopeIconPicker`） | 全站统一线框图标，以及 Bot 与项目自选专属图标（自动跟随 Dark/Warm 双主题前景色） | 业务模块内手写内联 `<svg>` 或引入违和的彩色图片图标 |
 | **`Disclosure`** | `internal/Disclosure.tsx` (`radix-ui` Collapsible) | `variant`: `quiet \| card` | `open?`, `defaultOpen?`, `onOpenChange?`, `summary`, `trailing?`, `variant`, `disabled?`, `children` | 弹窗内高级选项折叠（如 `高级选项`）、轻量可展开详情行 | 需要模态阻断的确认流程（请用 `Modal`） |
 
 > **主题控制 API（同从 `design-system/index.ts` 导出）**：`initTheme`、`getTheme`、`setTheme`、`toggleTheme`、`subscribeTheme`、`useHarborTheme`、`getTerminalTheme` 与类型 `HarborTheme`。
@@ -77,5 +77,6 @@
 4. **键盘导航与实时区域（Keyboard & Live Regions）**
    - `SegmentedControl` 使用 `role="radiogroup"` + `role="radio"`，支持 `ArrowLeft` / `ArrowRight` / `Home` / `End` 键盘漫游并自动跳过 `disabled` 项。
    - `Banner` 对 `warning` / `danger` 自动赋予 `role="alert"`，对 `info` / `success` 赋予 `role="status"`。
-   - `Disclosure` 维护 `aria-expanded` 与 `aria-controls`，前导箭头展开顺时针旋转 `90°`。
-   - 所有动效均在 `@media (prefers-reduced-motion: reduce)` 下自动关闭。
+   - `Disclosure` 维护 `aria-expanded` 与 `aria-controls`，前导箭头展开顺时针旋转 `90°`，内容面板配合 `grid-template-rows: 0fr ↔ 1fr` 与透明度平滑展开/收起。
+   - `Modal`、`Popover`、`DropdownMenu`、抽屉与半屏底卡均须支持 `open ↔ closed` 双向进退场过渡（退场过渡结束后再卸载，避免无过渡瞬时消失）；侧向宽度伸缩容器须锁定内部定宽裁剪以防止动画期间文字逐帧重排折行。
+   - 所有动效均使用 [`tokens.css`](../../frontend/design-system/internal/tokens.css) 中的 `--motion-*` 与 `--ease-ui` 变量，并在 `@media (prefers-reduced-motion: reduce)` 下自动关闭。

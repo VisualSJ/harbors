@@ -196,4 +196,54 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     ).toBe('Request Review')
     expect(localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'bypass' }, t)).toBe('Turbo')
   })
+
+  it('places config controls and send/stop button in the bottom footer row below the textarea row when expanded', () => {
+    const html = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          draft: 'hello'
+        })}
+      />
+    )
+    const inputRowIdx = html.indexOf('class="hb-chat__input-row"')
+    const footerIdx = html.indexOf('class="hb-chat__composer-footer"')
+    const textareaIdx = html.indexOf('class="hb-chat__textarea"')
+    const configBarIdx = html.indexOf('class="hb-chat__config-bar"')
+    const sendBtnIdx = html.indexOf('hb-chat__primary-btn hb-chat__primary-btn--send')
+
+    expect(html).toContain('hb-chat__composer-card--expanded')
+    expect(inputRowIdx).toBeGreaterThan(-1)
+    expect(footerIdx).toBeGreaterThan(inputRowIdx)
+    expect(textareaIdx).toBeGreaterThan(inputRowIdx)
+    expect(textareaIdx).toBeLessThan(footerIdx)
+    expect(configBarIdx).toBeGreaterThan(footerIdx)
+    expect(sendBtnIdx).toBeGreaterThan(configBarIdx)
+  })
+
+  it('renders compact single-row composer with muted mode label when empty and unfocused', () => {
+    const html = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          configOptions: [
+            ...SAMPLE_CONFIG_OPTIONS,
+            {
+              id: 'mode',
+              type: 'select',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'auto',
+              options: [{ value: 'auto', name: 'Auto' }]
+            }
+          ]
+        })}
+      />
+    )
+    expect(html).toContain('hb-chat__composer-card--compact')
+    expect(html).toContain('hb-chat__composer-compact-actions')
+    expect(html).toContain('hb-chat__compact-mode')
+    expect(html).toContain('>Auto</button>')
+    expect(html).toContain('aria-hidden="true"')
+  })
 })

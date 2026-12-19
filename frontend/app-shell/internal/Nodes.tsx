@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { NodeStatus } from '@harbor/contracts'
 import {
-  Banner, Button, CopyButton, Disclosure, useT, type TranslatorFn, t as translate,
+  Banner, Button, ConfirmDialog, CopyButton, Disclosure, useT, type TranslatorFn, t as translate,
   Select,
   HomeIcon,
   ServerIcon,
@@ -127,6 +127,7 @@ export function NodePanel() {
   const [peerName, setPeerName] = useState('')
   const [name, setName] = useState<string>()
   const [confirmRemoval, setConfirmRemoval] = useState(false)
+  const [confirmSyncPeer, setConfirmSyncPeer] = useState<{ nodeId: string; name: string; localTaskCount: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
@@ -384,6 +385,71 @@ export function NodePanel() {
                     </>
                   )}
                 </section>
+              )}
+              {device.allowWorkbench && (
+                <section className="hb-nodes-settings">
+                  <strong>{t('nodes.syncTasks')}</strong>
+                  <p>{t('nodes.syncTasksHint')}</p>
+                  <p>
+                    {device.syncTasks && device.peerSyncTasks
+                      ? t('nodes.syncTasksOn')
+                      : device.syncTasks
+                        ? t('nodes.syncTasksWaitPeer')
+                        : device.peerSyncTasks
+                          ? t('nodes.syncTasksPeerOnly')
+                          : t('nodes.syncTasksOff')}
+                  </p>
+                  {device.syncClockDriftMs ? (
+                    <Banner variant="warning">
+                      {t('nodes.syncTasksClockDrift', {
+                        minutes: Math.max(1, Math.round(device.syncClockDriftMs / 60000))
+                      })}
+                    </Banner>
+                  ) : null}
+                  {device.syncTasks ? (
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void manage('syncTasks', { nodeId: device.nodeId, enabled: false })}
+                    >
+                      {t('nodes.syncTasksDisable')}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy || !connected(device)}
+                      onClick={() => {
+                        setConfirmSyncPeer({
+                          nodeId: device.nodeId,
+                          name: device.name || device.alias || short(device.nodeId),
+                          localTaskCount: status.localTaskCount ?? 0
+                        })
+                      }}
+                    >
+                      {t('nodes.syncTasksEnable')}
+                    </Button>
+                  )}
+                </section>
+              )}
+              {confirmSyncPeer && (
+                <ConfirmDialog
+                  title={t('nodes.syncTasksConfirmTitle', { name: confirmSyncPeer.name })}
+                  confirmLabel={t('nodes.syncTasksEnable')}
+                  onClose={() => setConfirmSyncPeer(null)}
+                  onConfirm={() => {
+                    const target = confirmSyncPeer
+                    setConfirmSyncPeer(null)
+                    void manage('syncTasks', { nodeId: target.nodeId, enabled: true })
+                  }}
+                >
+                  <p className="hb-confirm-copy">
+                    {t('nodes.syncTasksConfirmDesc', {
+                      name: confirmSyncPeer.name,
+                      count: confirmSyncPeer.localTaskCount
+                    })}
+                  </p>
+                </ConfirmDialog>
               )}
               <section className="hb-nodes-settings">
                 <strong>{t('nodes.management')}</strong>

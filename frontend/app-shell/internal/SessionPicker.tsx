@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { SessionRecord } from '@harbor/contracts'
 import { groupWorkers } from '../../agent-ui/index.js'
-import { Button, Disclosure, Input, SearchIcon, useT } from '../../design-system/index.js'
+import { Disclosure, useT } from '../../design-system/index.js'
 import { delegationOrigin, groupSessions } from './app-shell-helpers.js'
 
 export function sessionsForPicker(
@@ -63,8 +63,7 @@ function needsAttention(row: PickerRow): boolean {
   )
 }
 
-export function isWorkerActive(row: PickerRow, activeId?: string): boolean {
-  if (activeId && row.sessionId === activeId) return true
+export function isWorkerActive(row: PickerRow, _activeId?: string): boolean {
   if (needsAttention(row)) return true
   const state = row.execution?.status ?? row.status ?? ''
   return state === 'running' || row.dispatchStatus === 'running'
@@ -84,7 +83,6 @@ export function pickerGroups<T extends PickerRow>(
   options?: PickerGroupOptions
 ) {
   const nowMs = options?.nowMs ?? Date.now()
-  const activeId = options?.activeId
   const activeParentIds = options?.activeParentIds
   const pinnedSet = new Set(pinnedOrder ?? [])
   const groups = {
@@ -105,9 +103,19 @@ export function pickerGroups<T extends PickerRow>(
     if (needsAttention(row)) {
       groups['tools.waiting'].push(row)
     } else if (isTerminalRow(row)) {
-      groups['nav.terminal'].push(row)
+      const exited = state === 'exited' || row.status === 'exited'
+      const keepTerminal =
+        !exited &&
+        (pinnedSet.has(row.sessionId) ||
+          row.updatedAtMs === undefined ||
+          nowMs - row.updatedAtMs < OLDER_IDLE_MS)
+      if (keepTerminal) {
+        groups['nav.terminal'].push(row)
+      } else {
+        groups['tools.older'].push(row)
+      }
     } else if (isWorker) {
-      if (isWorkerActive(row, activeId)) {
+      if (isWorkerActive(row)) {
         groups['tools.sessions'].push(row)
       } else {
         groups['tools.completedDelegations'].push(row)
@@ -115,7 +123,6 @@ export function pickerGroups<T extends PickerRow>(
     } else {
       const keepRecent =
         pinnedSet.has(row.sessionId) ||
-        row.sessionId === activeId ||
         Boolean(activeParentIds?.has(row.sessionId)) ||
         state === 'running' ||
         row.updatedAtMs === undefined ||
@@ -153,7 +160,6 @@ export function SessionPicker<T extends PickerRow>({
   archived = [],
   activeId,
   render,
-  name,
   bot,
   memory,
   localNodeId,
@@ -173,28 +179,20 @@ export function SessionPicker<T extends PickerRow>({
   render: (session: T) => ReactNode
 }) {
   const t = useT()
-  const [query, setQuery] = useState(memory?.query ?? '')
   const [expanded, setExpanded] = useState(memory?.expanded ?? {})
   const [completedLimits, setCompletedLimits] = useState<Record<string, number>>({})
   const list = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (list.current) list.current.scrollTop = memory?.scroll ?? 0
   }, [memory])
-  function change(text: string) {
-    setQuery(text)
-    if (memory) Object.assign(memory, { query: text, scroll: 0 })
-    if (list.current) list.current.scrollTop = 0
-  }
   function setExpandedKey(key: string, open: boolean) {
     const next = { ...expanded, [key]: open }
     setExpanded(next)
     if (memory) memory.expanded = next
   }
-  const term = query.trim().toLowerCase()
   const workerIds = new Set(workers.map((row) => row.sessionId))
-  const matches = (row: T) => !term || row.title.toLowerCase().includes(term)
   const activeParentIds = new Set<string>()
-  if (bot && !term) {
+  if (bot) {
     for (const row of workers) {
       if (!isWorkerActive(row, activeId)) continue
       const parent = delegationOrigin(row, localNodeId)?.parentSessionId ?? row.createdBySessionId
@@ -202,15 +200,15 @@ export function SessionPicker<T extends PickerRow>({
     }
   }
   const groups = pickerGroups(
-    chats.filter(matches),
-    workers.filter(matches),
-    archived.filter(matches),
+    chats,
+    workers,
+    archived,
     pinnedIds,
     { activeId, nowMs, activeParentIds }
   )
   const nestedActive = new Map<string, T[]>()
   const nestedCompleted = new Map<string, T[]>()
-  if (bot && !term) {
+  if (bot) {
     const parents = new Set(
       groups
         .filter(
@@ -240,7 +238,8 @@ export function SessionPicker<T extends PickerRow>({
     const activeChildren = nestedActive.get(row.sessionId) ?? []
     const completedChildren = nestedCompleted.get(row.sessionId) ?? []
     const doneKey = 'done:' + row.sessionId
-    const doneExpanded = expanded[doneKey] ?? false
+    const hasActiveCompleted = Boolean(activeId && completedChildren.some((c) => c.sessionId === activeId))
+    const doneExpanded = expanded[doneKey] ?? hasActiveCompleted
     const limit = completedLimits[row.sessionId] ?? COMPLETED_INITIAL_LIMIT
     const visibleCompleted = doneExpanded ? completedChildren.slice(0, limit) : []
     const remaining = completedChildren.length - visibleCompleted.length
@@ -322,7 +321,8 @@ export function SessionPicker<T extends PickerRow>({
     const current = rows.some(
       (row) =>
         row.sessionId === activeId ||
-        (nestedActive.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false)
+        (nestedActive.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false) ||
+        (nestedCompleted.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false)
     )
     return (
       <Disclosure
@@ -335,20 +335,8 @@ export function SessionPicker<T extends PickerRow>({
       </Disclosure>
     )
   }
-  const prompt = name ? t('tools.scopeSearch', { name }) : t('session.search')
-  const flatMatches = term ? groups.flatMap((group) => group.rows) : null
   return (
     <div className="hb-session-picker">
-      <label className="hb-session-picker__search">
-        <SearchIcon size={14} aria-hidden />
-        <Input
-          type="search"
-          aria-label={prompt}
-          placeholder={prompt}
-          value={query}
-          onChange={(e) => change(e.target.value)}
-        />
-      </label>
       <div
         className="hb-session-picker__list"
         ref={list}
@@ -356,44 +344,29 @@ export function SessionPicker<T extends PickerRow>({
           if (memory) memory.scroll = e.currentTarget.scrollTop
         }}
       >
-        {flatMatches ? (
-          flatMatches.length > 0 ? (
-            <section>
-              {flatMatches.map((row) => (
-                <div key={row.sessionId}>{render(row)}</div>
-              ))}
+        {groups.map(({ key, rows }) => {
+          if (!rows.length) return null
+          if (bot && key === 'nav.terminal') return null
+          if (
+            key === 'tools.older' ||
+            key === 'tools.completedDelegations' ||
+            key === 'session.archived'
+          ) {
+            return <section key={key}>{disclosure(key, t(key), rows, false)}</section>
+          }
+          return (
+            <section key={key}>
+              <div className="hb-session-picker__group">
+                {t(key)}
+                <span>{rows.length}</span>
+              </div>
+              {rows.map(renderItemWithChildren)}
             </section>
-          ) : null
-        ) : (
-          groups.map(({ key, rows }) => {
-            if (!rows.length) return null
-            if (bot && key === 'nav.terminal') return null
-            if (
-              key === 'tools.older' ||
-              key === 'tools.completedDelegations' ||
-              key === 'session.archived'
-            ) {
-              return <section key={key}>{disclosure(key, t(key), rows, false)}</section>
-            }
-            return (
-              <section key={key}>
-                <div className="hb-session-picker__group">
-                  {t(key)}
-                  <span>{rows.length}</span>
-                </div>
-                {rows.map(renderItemWithChildren)}
-              </section>
-            )
-          })
-        )}
+          )
+        })}
         {!groups.some((group) => group.rows.length) && (
           <div className="hb-session-picker__empty">
             <p>{t('layout.noSessions')}</p>
-            {term && (
-              <Button size="sm" onClick={() => change('')}>
-                {t('tools.clear')}
-              </Button>
-            )}
           </div>
         )}
       </div>

@@ -47,7 +47,7 @@ export function isAgentEvent(event: unknown): event is AgentEvent {
       const notice = event.workerNotice
       return id(event.turnId) && optionalText(event.userPrompt) && validAttachments(event.attachments) &&
         (notice === undefined || (object(notice) && id(notice.worker) && text(notice.title) &&
-          Number.isSafeInteger(notice.seq) && oneOf(notice.outcome, 'completed', 'failed', 'waiting_input')))
+          Number.isSafeInteger(notice.seq) && oneOf(notice.outcome, 'completed', 'failed', 'waiting_input', 'interrupted')))
     }
     case 'message.delta':
       return id(event.turnId) && id(event.messageId) && text(event.delta) &&

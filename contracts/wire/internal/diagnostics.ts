@@ -13,7 +13,7 @@ const names = new Set<string>([
   ...Object.values(RPC_METHOD), ...streams, 'settings.open', 'settings.changed', 'diff.open', 'diff.opened', 'event.listener', 'event.reporter', 'event', 'workbench.request',
   'agent.detected', 'agent.exited', 'agent.historyGap', 'agent.session_bound', 'session.status',
   'session.created', 'session.updated', 'session.archived', 'session.restored', 'session.removed',
-  'session.exited', 'workspace.created', 'workspace.removed', 'bot.created', 'bot.updated', 'bot.removed',
+  'session.exited', 'workspace.created', 'workspace.updated', 'workspace.removed', 'bot.created', 'bot.updated', 'bot.removed',
   'approval.requested', 'approval.resolved', 'turn.started', 'turn.finished', 'tool.started',
   'tool.finished', 'config.updated', 'commands.updated', 'opened', 'activated', 'visibilityChanged', 'closed', 'layout.changed',
   'plugin.activate', 'plugin.deactivate', 'panel.load', 'panel.dispose', 'panel.render', 'connection'

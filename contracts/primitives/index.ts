@@ -16,3 +16,4 @@ export {
   type HarborError
 } from './internal/types.js'
 export * from './internal/chat-attachments.js'
+export * from './internal/scope-icons.js'

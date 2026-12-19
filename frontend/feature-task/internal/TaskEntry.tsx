@@ -1,4 +1,4 @@
-import { Badge, ChevronRightIcon, TaskIcon, useT } from '../../design-system/index.js'
+import { Badge, TaskIcon, useT } from '../../design-system/index.js'
 import type { PeerHost } from '../../plugin-api/index.js'
 import { useTaskList } from '../../state-tasks/index.js'
 import './tasks.css'
@@ -32,11 +32,10 @@ export function TaskEntry({
       onClick={onSelect}
     >
       <span className="task-emblem">
-        <TaskIcon size={19} aria-hidden />
+        <TaskIcon size={17} aria-hidden />
       </span>
-      {!compact && t('nav.tasks')}
+      {!compact && <span className="task-entry__label">{t('nav.tasks')}</span>}
       {working > 0 && <Badge variant="neutral" title={hint}>{working}</Badge>}
-      {!compact && <ChevronRightIcon size={15} aria-hidden />}
     </button>
   )
 }
@@ -45,22 +44,23 @@ export function TaskSearch({ hosts, query, selected, open }: {
   hosts?: readonly PeerHost[]
   query: string
   selected: number
-  open: (id: number, host?: string) => void
+  open: (id: string, host?: string) => void
 }) {
   const t = useT()
   const { rows } = useTaskList(true, undefined, '', hosts)
+  const term = query.trim().toLowerCase()
   return (
     <>
       {rows
-        .filter((row) => ('#' + row.id + ' ' + row.title).toLowerCase().includes(query))
+        .filter((row) => ('#' + row.id + ' ' + (row.legacyLocalId ?? '') + ' ' + row.title).toLowerCase().includes(term))
         .map((row, index) => (
           <button
-            key={(row.host ?? '') + ':' + row.id}
+            key={row.id}
             data-selected={selected === index}
-            onClick={() => open(row.id, row.host)}
+            onClick={() => open(String(row.id), '')}
           >
-            <span>#{row.id} {row.title}</span>
-            <small>{[t('nav.tasks'), hosts?.find((h) => h.id === row.host)?.name].filter(Boolean).join(' · ')}</small>
+            <span>#{String(row.id).slice(0, 12)} {row.title}</span>
+            <small>{t('nav.tasks')}</small>
           </button>
         ))}
     </>

@@ -6,7 +6,19 @@ import type {
   SessionRecord
 } from '@harbor/contracts'
 import { useEffect, useState, type FormEvent } from 'react'
-import { Banner, Button, Field, Input, Modal, Select, Textarea, useI18n } from '../../design-system/index.js'
+import {
+  Banner,
+  Button,
+  Field,
+  Input,
+  Modal,
+  ScopeIcon,
+  ScopeIconPicker,
+  Select,
+  Textarea,
+  useI18n,
+  type ScopeIconKey
+} from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { AgentPicker, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
@@ -35,6 +47,7 @@ export function CreateBotModal({
   const [model, setModel] = useState('')
   const [botNameInput, setBotNameInput] = useState('')
   const [botPurposeInput, setBotPurposeInput] = useState('')
+  const [botIcon, setBotIcon] = useState<ScopeIconKey | null>(null)
   const [pickedBotAgent, setPickedBotAgent] = useState<AgentKind>()
 
   const creatingBot = useBotsStore((s) => s.creatingBot)
@@ -45,6 +58,7 @@ export function CreateBotModal({
   useEffect(() => {
     if (open) {
       setModel('')
+      setBotIcon(null)
       setPickedBotAgent(undefined)
     }
   }, [open, host])
@@ -63,12 +77,14 @@ export function CreateBotModal({
       host,
       name: botNameInput.trim(),
       purpose: botPurposeInput.trim() || undefined,
+      icon: botIcon,
       agentKind: botAgentKindInput,
       model: model.trim() || undefined
     })
     if (created) {
       setBotNameInput('')
       setBotPurposeInput('')
+      setBotIcon(null)
       onCreated(created)
     }
   }
@@ -95,13 +111,34 @@ export function CreateBotModal({
       <p className="hb-modal-mode-hint">{t('botModal.hint')}</p>
 
       <Field label={t('botModal.nameLabel')} htmlFor="hb-bot-name" required>
-        <Input
-          id="hb-bot-name"
-          value={botNameInput}
-          onChange={(e) => setBotNameInput(e.target.value)}
-          placeholder={t('botModal.namePlaceholder')}
-          required
-        />
+        <div className="hb-scope-name-field">
+          <ScopeIconPicker
+            kind="bot"
+            value={botIcon}
+            seed={botNameInput || 'bot'}
+            onSelect={setBotIcon}
+            side="bottom"
+            align="start"
+            tooltip={t('scopeIcon.title')}
+            trigger={
+              <Button
+                variant="secondary"
+                size="md"
+                className="hb-scope-icon-field-btn"
+                aria-label={t('scopeIcon.title')}
+              >
+                <ScopeIcon kind="bot" icon={botIcon} seed={botNameInput || 'bot'} size={17} />
+              </Button>
+            }
+          />
+          <Input
+            id="hb-bot-name"
+            value={botNameInput}
+            onChange={(e) => setBotNameInput(e.target.value)}
+            placeholder={t('botModal.namePlaceholder')}
+            required
+          />
+        </div>
       </Field>
 
       <Field label={t('botModal.purposeLabel')} htmlFor="hb-bot-purpose" hint={t('botModal.purposeHint')}>

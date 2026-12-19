@@ -24,7 +24,7 @@ interface PageProps {
   storageKey?: string
   active: boolean
   onAttentionChange?: (count: number) => void
-  request?: { id: number; host?: string }
+  request?: { id: string; host?: string }
   hosts?: readonly PeerHost[]
   localName?: string
   defaultHost?: string
@@ -37,7 +37,7 @@ interface PageProps {
 export interface Page {
   Entry: ComponentType<{ attentionCount?: number; compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
-  search?: ComponentType<{ hosts: PageProps['hosts']; query: string; selected: number; open: (id: number, host?: string) => void }>
+  search?: ComponentType<{ hosts: PageProps['hosts']; query: string; selected: number; open: (id: string, host?: string) => void }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {

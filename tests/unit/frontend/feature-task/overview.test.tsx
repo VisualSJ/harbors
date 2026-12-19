@@ -10,7 +10,7 @@ it('hides zero counts in the 7 lists, shows Today urgent red badge, and opens se
   const now = Date.now()
   const today = localDay()
   const task = (id: number) => ({
-    id,
+    id: String(id),
     title: 'Task ' + id,
     priority: 2,
     description: '',
@@ -84,7 +84,7 @@ it('hides zero counts in the 7 lists, shows Today urgent red badge, and opens se
   expect(el.querySelectorAll('[data-task-id]')).toHaveLength(45)
 })
 
-it('expands multi-host tasks inline and keeps inline creation in the current list', async () => {
+it('operates on the single local roaming ledger without polling remote compute nodes and shows offline session snapshots', async () => {
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -94,11 +94,12 @@ it('expands multi-host tasks inline and keeps inline creation in the current lis
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+  const remoteSid = '@' + 'a'.repeat(64) + '/sess-9'
   const task = {
-    id: 8,
+    id: 'local-8',
     version: 4,
     status: 'todo',
-    title: 'Same ID',
+    title: 'Roaming Task',
     created: Date.now(),
     author: 'user',
     history: [{ action: 'create', time: 1, author: 'user', note: '' }],
@@ -111,12 +112,27 @@ it('expands multi-host tasks inline and keeps inline creation in the current lis
     planned: null,
     due: null,
     source: '',
-    archived: false
+    archived: false,
+    sessionIds: [remoteSid],
+    sessionRefs: {
+      [remoteSid]: {
+        hostId: 'a'.repeat(64),
+        hostName: 'Mini',
+        scopeName: 'API',
+        title: 'Debug worker',
+        kind: 'project',
+        lastState: 'idle'
+      }
+    }
   }
+  const polledHosts: string[] = []
   const changes: unknown[] = []
   let fail = false
   vi.spyOn(client, 'callHost').mockImplementation(async (host, method, args: any) => {
-    if (method === 'task.list') return { ok: true, value: [structuredClone(task)] }
+    if (method === 'task.list') {
+      polledHosts.push(host)
+      return { ok: true, value: [structuredClone(task)] }
+    }
     expect(method).toBe('task.change')
     changes.push([host, args])
     if (fail) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Try later' } }
@@ -126,29 +142,34 @@ it('expands multi-host tasks inline and keeps inline creation in the current lis
   const click = async (selector: string) =>
     act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
 
-  // Switch to Anytime to see unplanned tasks across hosts, expand `mini:8` inline, and edit its title
+  // Pure compute nodes are NEVER polled for personal task.list!
+  expect(polledHosts.every((h) => h === '')).toBe(true)
+
+  // Switch to Anytime, expand `:local-8` inline, edit its title, and confirm no host selector exists
   await click('.task-lists [data-list-key=anytime]')
-  await click('[data-task-id="mini:8"]')
-  const expandedTitle = el.querySelector<HTMLInputElement>('[data-task-expanded="mini:8"] .task-inline-card__title')!
-  expect(expandedTitle.value).toBe('Same ID')
+  await click('[data-task-id=":local-8"]')
+  const expandedTitle = el.querySelector<HTMLInputElement>('[data-task-expanded=":local-8"] .task-inline-card__title')!
+  expect(expandedTitle.value).toBe('Roaming Task')
+  expect(el.textContent).toMatch(/Mini（离线）|Mini \(offline\)/)
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(expandedTitle, 'Updated on Mini')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(expandedTitle, 'Updated locally')
     expandedTitle.dispatchEvent(new Event('input', { bubbles: true }))
     expandedTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
   expect(changes[0]).toEqual([
-    'mini',
+    '',
     expect.objectContaining({
       action: 'edit',
-      id: 8,
+      id: 'local-8',
       version: 4,
-      fields: expect.objectContaining({ title: 'Updated on Mini' })
+      fields: expect.objectContaining({ title: 'Updated locally' })
     })
   ])
 
-  // Switch to Today and test inline create error preservation + successful submission staying in Today
+  // Switch to Today and test inline create has zero host picker and stays in Today
   await click('.task-lists [data-list-key=today]')
   await click('.task-bottom-bar__btn--primary')
+  expect(el.querySelector('.task-inline-host')).toBeNull()
   const createInput = el.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(createInput, '  New idea  ')

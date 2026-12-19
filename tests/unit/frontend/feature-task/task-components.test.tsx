@@ -10,8 +10,8 @@ import { TaskInlineEditCard } from '../../../../frontend/feature-task/internal/T
 import { taskRelations } from '../../../../frontend/feature-task/internal/task-planning.js'
 import type { TaskLinkedSessionOption } from '../../../../frontend/feature-task/internal/task-view.js'
 
-const makeTask = (id: number, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
-  id,
+const makeTask = (id: string | number, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
+  id: String(id),
   version: 2,
   status: 'todo',
   title: `Item ${id}`,
@@ -35,7 +35,7 @@ describe('TaskBoard Things 3 rows & 3-lane personal kanban layout', () => {
   it('places todo, in_progress and closed (done + cancelled) tasks in 3 distinct lanes with checkboxes, pie rings and zero #ID noise', () => {
     const visible: TaskRecord[] = [
       makeTask(1, { status: 'todo' }),
-      makeTask(2, { status: 'todo', depends: [1] }),
+      makeTask(2, { status: 'todo', depends: ['1'] }),
       makeTask(3, { status: 'in_progress' }),
       makeTask(4, { status: 'done' }),
       makeTask(5, { status: 'cancelled' })
@@ -47,7 +47,7 @@ describe('TaskBoard Things 3 rows & 3-lane personal kanban layout', () => {
         relations={taskRelations(visible)}
         board={true}
         filter=""
-        progress={new Map([[1, { done: 1, total: 2 }]])}
+        progress={new Map([['1', { done: 1, total: 2 }]])}
         onComplete={vi.fn()}
         onSelect={vi.fn()}
       />
@@ -124,7 +124,7 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     const prereq = makeTask(1, { title: 'Draft outline', status: 'todo' })
     const blocked = makeTask(2, {
       title: 'Publish post',
-      depends: [1],
+      depends: ['1'],
       description: 'Read [spec](https://example.com/spec)',
       history: Array.from({ length: 7 }, (_, i) => ({
         time: 1700000000000 + i,

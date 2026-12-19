@@ -24,7 +24,7 @@ interface Props {
   active: boolean
   loaded: boolean
   refresh: (host?: string) => Promise<void>
-  view: (id: number, host: string) => void
+  view: (id: string, host: string) => void
 }
 
 export function RecurringOverview({

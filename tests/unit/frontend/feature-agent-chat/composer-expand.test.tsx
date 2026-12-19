@@ -1,0 +1,167 @@
+// @vitest-environment happy-dom
+import type { AgentConfigOption } from '@harbor/contracts'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { ComposerDock, type ComposerDockProps } from '../../../../frontend/feature-agent-chat/internal/ComposerDock.js'
+
+const MODE_OPTIONS: readonly AgentConfigOption[] = [
+  {
+    id: 'mode',
+    type: 'select',
+    name: 'Mode',
+    category: 'mode',
+    currentValue: 'auto',
+    options: [
+      { value: 'plan', name: 'Plan' },
+      { value: 'auto', name: 'Auto' }
+    ]
+  }
+]
+
+function makeProps(overrides: Partial<ComposerDockProps> = {}): ComposerDockProps {
+  return {
+    visible: true,
+    focused: true,
+    draft: '',
+    placeholder: 'Ask agent...',
+    busy: false,
+    canSend: true,
+    canInterrupt: false,
+    canConfigure: true,
+    canApprove: true,
+    isExited: false,
+    updatingConfig: false,
+    configOptions: MODE_OPTIONS,
+    agentModeLabel: 'structured',
+    inlineConfig: true,
+    pendingApprovals: [],
+    sessionError: null,
+    outcomeUnknown: false,
+    statusErrorReason: null,
+    onDraftChange: vi.fn(),
+    onSubmit: vi.fn(),
+    onStop: vi.fn(),
+    onApprove: vi.fn(),
+    onConfigChange: vi.fn(),
+    onDismissError: vi.fn(),
+    ...overrides
+  }
+}
+
+let root: ReturnType<typeof createRoot>
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  )
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+})
+
+it('expands compact composer on focus, keeps open while Select menu is open on blur, and collapses on Escape or close', async () => {
+  act(() =>
+    root.render(
+      <TooltipProvider>
+        <ComposerDock {...makeProps()} />
+      </TooltipProvider>
+    )
+  )
+
+  const card = document.querySelector('.hb-chat__composer-card')!
+  const footerCollapse = document.querySelector('.hb-chat__composer-footer-collapse')!
+  const textarea = document.querySelector<HTMLTextAreaElement>('textarea.hb-chat__textarea')!
+
+  expect(card.className).toContain('hb-chat__composer-card--compact')
+  expect(footerCollapse.getAttribute('aria-hidden')).toBe('true')
+
+  // Focus expands to two rows
+  act(() => {
+    textarea.focus()
+    textarea.dispatchEvent(new FocusEvent('focus', { bubbles: true }))
+  })
+  expect(card.className).toContain('hb-chat__composer-card--expanded')
+  expect(footerCollapse.getAttribute('aria-hidden')).toBe('false')
+
+  // First Escape dismisses ghost suggestion (if visible); next Escape collapses empty non-running composer
+  act(() => {
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  if (document.querySelector('.hb-chat__ghost-layer')) {
+    throw new Error('Expected ghost suggestion layer to dismiss on first Escape')
+  }
+  if (card.className.includes('hb-chat__composer-card--expanded')) {
+    act(() => {
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+  }
+  expect(card.className).toContain('hb-chat__composer-card--compact')
+
+  // Click empty card expands & open Select locks expansion across blur
+  act(() => {
+    card.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  })
+  expect(card.className).toContain('hb-chat__composer-card--expanded')
+
+  const modeTrigger = document.querySelector<HTMLButtonElement>('.hb-radix-select__trigger')!
+  act(() => {
+    modeTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    modeTrigger.click()
+  })
+  expect(modeTrigger.getAttribute('data-state')).toBe('open')
+
+  act(() => {
+    textarea.dispatchEvent(new FocusEvent('blur', { bubbles: true, relatedTarget: document.body }))
+  })
+  expect(card.className).toContain('hb-chat__composer-card--expanded')
+
+  // Close Select via Escape: Radix returns focus to trigger inside card (stays expanded),
+  // then moving focus outside the card collapses composer back to compact.
+  const outsideBtn = document.body.appendChild(document.createElement('button'))
+  act(() => {
+    const content = document.querySelector('.hb-radix-select__content')
+    if (content) {
+      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    } else {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    }
+  })
+  await act(async () => {
+    await Promise.resolve()
+  })
+  expect(modeTrigger.getAttribute('data-state')).toBe('closed')
+  act(() => {
+    outsideBtn.focus()
+    modeTrigger.dispatchEvent(new FocusEvent('blur', { bubbles: true, relatedTarget: outsideBtn }))
+  })
+  expect(card.className).toContain('hb-chat__composer-card--compact')
+  outsideBtn.remove()
+})
+
+it('stays expanded when quotes are attached even without focus', () => {
+  act(() =>
+    root.render(
+      <TooltipProvider>
+        <ComposerDock
+          {...makeProps({
+            quotes: [{ id: 'q_1', text: 'Quoted snippet', source: 'assistant' }]
+          })}
+        />
+      </TooltipProvider>
+    )
+  )
+  expect(document.querySelector('.hb-chat__composer-card')?.className).toContain(
+    'hb-chat__composer-card--expanded'
+  )
+})

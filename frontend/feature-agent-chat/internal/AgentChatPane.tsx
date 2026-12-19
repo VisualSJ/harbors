@@ -22,10 +22,7 @@ import {
   HistoryPager,
   Panel,
   PastApprovals,
-  SideChatIcon,
-  StatusIcon,
-  ChatIcon,
-  TerminalIcon,
+  StatusDot,
   useOverlayHistory,
   useT,
   type I18nKey
@@ -80,6 +77,7 @@ export interface AgentChatPaneProps {
   readonly sideSessions?: readonly SessionRecord[]
   readonly onCreateSideChat?: (input: CreateSideChatInput) => Promise<SessionRecord | null>
   readonly onPromoteSideChat?: (sideSessionId: SessionId) => Promise<void>
+  readonly onDeleteSideChat?: (sideSessionId: SessionId) => Promise<void>
   readonly onArchiveSideChat?: (sideSessionId: SessionId) => Promise<void>
 }
 
@@ -115,6 +113,7 @@ function SessionChat({
   sideSessions = [],
   onCreateSideChat,
   onPromoteSideChat,
+  onDeleteSideChat,
   onArchiveSideChat,
   workerAction, onLaunchAgent, onImportExternal, onContinueInterrupted
 }: AgentChatPaneProps) {
@@ -123,7 +122,7 @@ function SessionChat({
   const [quotes, setQuotes] = useState<readonly ChatQuoteItem[]>([])
   const [focusSignal, setFocusSignal] = useState(0)
   const [sideOpen, setSideOpen] = useState(false)
-  const [activeSideId, setActiveSideId] = useState<SessionId | null>(null)
+  const [createdSideSession, setCreatedSideSession] = useState<SessionRecord | null>(null)
   const [sideDraft, setSideDraft] = useState('')
   const [sideQuotes, setSideQuotes] = useState<readonly ChatQuoteItem[]>([])
   const [sideFocusSignal, setSideFocusSignal] = useState(0)
@@ -134,11 +133,23 @@ function SessionChat({
     return true
   })
 
+  const activeSideRecord = sideSessions[0] ?? createdSideSession
+  const activeSideId = activeSideRecord?.sessionId ?? null
+  const sideLiveState = useAgentsStore((s) => (activeSideId ? s.bySession[activeSideId] : undefined))
+  const sidePendingApprovals =
+    (activeSideRecord?.pendingApprovalCount ?? 0) +
+    (sideLiveState?.approvals.filter((a) => a.status === 'pending').length ?? 0)
+  const sideStatus = activeSideRecord
+    ? activeSideRecord.capabilities
+      ? activeSideRecord.status
+      : (sideLiveState?.status ?? 'idle')
+    : 'idle'
+
   useEffect(() => {
-    if (activeSideId && !sideSessions.some((s) => s.sessionId === activeSideId)) {
-      setActiveSideId(sideSessions[0]?.sessionId ?? null)
+    if (sideSessions.length > 0 && createdSideSession) {
+      setCreatedSideSession(null)
     }
-  }, [activeSideId, sideSessions])
+  }, [sideSessions.length, createdSideSession])
 
   const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const busy = useAgentsStore((s) => (sessionId ? Boolean(s.busyBySession[sessionId]) : false))
@@ -220,13 +231,13 @@ function SessionChat({
       <Panel
         title={
           <span className="hb-chat__title-row">
-            <StatusIcon tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label}>
-              <TerminalIcon size={15} aria-hidden />
-            </StatusIcon>
+            {statusMeta.tone !== 'idle' && statusMeta.tone !== 'muted' ? (
+              <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+            ) : null}
             <span>{sessionTitle || sessionId}</span>
           </span>
         }
-        actions={<Badge variant={statusMeta.badge}>{statusMeta.label}</Badge>}
+        actions={statusMeta.tone === 'muted' ? <Badge variant={statusMeta.badge}>{statusMeta.label}</Badge> : undefined}
       >
         <div className="hb-chat">
           {sessionError ? (
@@ -323,17 +334,13 @@ function SessionChat({
 
   const openSideWithQuote = (payload: MessageQuotePayload) => {
     if (!sideChatSupported) return
-    const currentTurns = activeSideId ? (useAgentsStore.getState().bySession[activeSideId]?.turns ?? []) : []
-    if (!activeSideId || currentTurns.length > 0) {
-      setActiveSideId(null)
-    }
     setSideOpen(true)
     addSideQuote(payload)
   }
 
   const handleQuoteFromSideToMain = (payload: MessageQuotePayload) => {
     addMainQuote({ ...payload, source: 'side' })
-    if (typeof window !== 'undefined' && window.innerWidth <= 760) {
+    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
       setSideOpen(false)
     }
   }
@@ -341,11 +348,10 @@ function SessionChat({
   const createAndSendSideChat = async (
     questionText: string,
     carriedQuotes: readonly ChatQuoteItem[],
-    attachments: readonly ChatAttachmentRef[] = [],
-    forceNew = false
+    attachments: readonly ChatAttachmentRef[] = []
   ) => {
     if (!sideChatSupported || !onCreateSideChat || hostOffline) return
-    const existingTargetId = forceNew ? null : activeSideId
+    const existingTargetId = activeSideId
     const targetSession = existingTargetId
       ? useAgentsStore.getState().bySession[existingTargetId]
       : undefined
@@ -370,7 +376,7 @@ function SessionChat({
           ...(effort ? { effort } : {})
         })
         if (!created) return
-        setActiveSideId(created.sessionId)
+        setCreatedSideSession(created)
         setSideDraft('')
         setSideQuotes([])
         await sendTurn(
@@ -402,26 +408,17 @@ function SessionChat({
     const carriedQuotes = quotes
     if (carriedQuotes.length > 0) setQuotes([])
     if (!question.trim() && carriedQuotes.length === 0) {
-      if (!activeSideId && sideSessions.length > 0) {
-        setActiveSideId(sideSessions[0]!.sessionId)
-      }
       setSideFocusSignal((n) => n + 1)
       return
     }
-    setActiveSideId(null)
-    void createAndSendSideChat(question, carriedQuotes, [], true)
+    void createAndSendSideChat(question, carriedQuotes, [])
   }
 
   const handleToggleSideDrawer = () => {
     if (!sideChatSupported) return
     setSideOpen((prev) => {
       const next = !prev
-      if (next) {
-        if (!activeSideId && sideSessions.length > 0) {
-          setActiveSideId(sideSessions[0]!.sessionId)
-        }
-        setSideFocusSignal((n) => n + 1)
-      }
+      if (next) setSideFocusSignal((n) => n + 1)
       return next
     })
   }
@@ -429,16 +426,17 @@ function SessionChat({
   const handlePromoteActiveSide = async (sideId: SessionId) => {
     if (!onPromoteSideChat) return
     setSideOpen(false)
+    setCreatedSideSession(null)
     await onPromoteSideChat(sideId)
   }
 
-  const handleArchiveActiveSide = async (sideId: SessionId) => {
-    if (!onArchiveSideChat) return
-    await onArchiveSideChat(sideId)
-    if (activeSideId === sideId) {
-      const remaining = sideSessions.filter((s) => s.sessionId !== sideId)
-      setActiveSideId(remaining[0]?.sessionId ?? null)
-    }
+  const handleClearActiveSide = async (sideId: SessionId) => {
+    const clearFn = onDeleteSideChat ?? onArchiveSideChat
+    if (!clearFn) return
+    setCreatedSideSession(null)
+    setSideDraft('')
+    setSideQuotes([])
+    await clearFn(sideId)
   }
 
   const activeKind = record?.agentKind ?? agentSession?.agentKind ?? null
@@ -554,9 +552,9 @@ function SessionChat({
       className="hb-chat-panel"
       title={
         <span className="hb-chat__title-row">
-          <StatusIcon tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label}>
-            <ChatIcon size={15} aria-hidden />
-          </StatusIcon>
+          {statusMeta.tone !== 'idle' && statusMeta.tone !== 'muted' ? (
+            <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} />
+          ) : null}
           <span>{sessionTitle || agentSession?.agentKind || sessionId}</span>
         </span>
       }
@@ -568,7 +566,7 @@ function SessionChat({
               {t('chat.pendingApprovalsCount', { count: pendingApprovals.length })}
             </Badge>
           ) : null}
-          {sideChatSupported ? (
+          {sideChatSupported && activeSideRecord ? (
             <Button
               size="sm"
               variant={sideOpen ? 'secondary' : 'ghost'}
@@ -578,11 +576,12 @@ function SessionChat({
               title={t('chat.sideChatButton')}
               onClick={handleToggleSideDrawer}
             >
-              <SideChatIcon size={15} aria-hidden />
-              <span>{t('chat.sideChatButton')}</span>
-              {sideSessions.length > 0 ? (
-                <Badge variant="neutral">{sideSessions.length}</Badge>
+              {sidePendingApprovals > 0 ? (
+                <StatusDot tone="warning" pulse />
+              ) : sideStatus === 'running' ? (
+                <StatusDot tone="running" pulse />
               ) : null}
+              <span>{t('chat.sideChatButton')}</span>
             </Button>
           ) : null}
           {extraHeaderActions}
@@ -837,8 +836,7 @@ function SessionChat({
           open={sideOpen}
           hostOffline={hostOffline}
           parentRecord={record}
-          sideSessions={sideSessions}
-          activeSideId={activeSideId}
+          sideSession={activeSideRecord}
           draft={sideDraft}
           quotes={sideQuotes}
           focusSignal={sideFocusSignal}
@@ -846,18 +844,14 @@ function SessionChat({
           modelOptions={modelOptions}
           resolveLocalImageUrl={resolveLocalImageUrl}
           loadLocalImageUrl={loadLocalImageUrl}
-          onSelectSide={(nextId) => {
-            setActiveSideId(nextId)
-            setSideFocusSignal((n) => n + 1)
-          }}
           onClose={() => setSideOpen(false)}
           onDraftChange={setSideDraft}
           onAddQuote={addSideQuote}
           onRemoveQuote={removeSideQuote}
           onQuoteToMain={handleQuoteFromSideToMain}
-          onSubmit={(text, attachments) => createAndSendSideChat(text, sideQuotes, attachments, false)}
+          onSubmit={(text, attachments) => createAndSendSideChat(text, sideQuotes, attachments)}
           onPromote={handlePromoteActiveSide}
-          onArchive={onArchiveSideChat ? handleArchiveActiveSide : undefined}
+          onClear={onDeleteSideChat || onArchiveSideChat ? handleClearActiveSide : undefined}
         />
       ) : null}
       </div>

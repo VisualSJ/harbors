@@ -44,6 +44,7 @@ export interface WorkspaceInfo {
   readonly name: string
   readonly branch: string
   readonly isMainWorktree: boolean
+  readonly icon?: string | null
   readonly createdAtMs: number
 }
 
@@ -64,7 +65,7 @@ export interface SessionExecution {
   readonly pendingWork: boolean
   readonly needsVerification: boolean
   readonly failedWork: boolean
-  readonly reason?: 'worker' | 'report' | 'uncertain' | 'failure'
+  readonly reason?: 'worker' | 'report' | 'uncertain' | 'failure' | 'side'
 }
 
 export interface SessionDelegationOrigin {
@@ -120,6 +121,7 @@ export interface BotRecord {
   readonly botId: BotId
   readonly name: string
   readonly purpose: string
+  readonly icon?: string | null
   readonly agentKind: AgentKind
   readonly homePath: string
   readonly createdAtMs: number
@@ -150,6 +152,7 @@ export type BotEvent =
 
 export type WorkspaceEvent =
   | { readonly type: 'workspace.created'; readonly workspace: WorkspaceInfo }
+  | { readonly type: 'workspace.updated'; readonly workspace: WorkspaceInfo }
   | { readonly type: 'workspace.removed'; readonly workspaceId: WorkspaceId }
 
 export type SessionLifecycleEvent =

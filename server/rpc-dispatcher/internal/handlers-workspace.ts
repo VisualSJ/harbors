@@ -1,4 +1,4 @@
-import { createHarborError, RPC_METHOD } from '@harbor/contracts'
+import { createHarborError, isScopeIconKey, RPC_METHOD } from '@harbor/contracts'
 import { listDirectories, searchWorkspaceFiles, workerDirectory } from '@harbor/core'
 import {
   asNonEmptyString,
@@ -71,8 +71,12 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
       if (!repoPath) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'repoPath is required'))
       }
+      const iconRaw = params.icon
+      if (iconRaw !== undefined && iconRaw !== null && !isScopeIconKey(iconRaw)) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid workspace icon'))
+      }
       const name = asOptionalString(params.name)
-      const res = await workspaceService.registerExisting(repoPath, name)
+      const res = await workspaceService.registerExisting(repoPath, name, iconRaw ?? null)
       return fromResult(id, res)
     },
 
@@ -82,8 +86,24 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
       if (!repoPath || !name) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'repoPath and name are required'))
       }
+      const iconRaw = params.icon
+      if (iconRaw !== undefined && iconRaw !== null && !isScopeIconKey(iconRaw)) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid workspace icon'))
+      }
       const baseRef = asOptionalString(params.baseRef)
-      const res = await workspaceService.create({ repoPath, name, baseRef })
+      const res = await workspaceService.create({ repoPath, name, baseRef, ...(iconRaw !== undefined ? { icon: iconRaw } : {}) })
+      return fromResult(id, res)
+    },
+
+    [RPC_METHOD.WORKSPACE_UPDATE]: async ({ id, params }) => {
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      if (!workspaceId) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'workspaceId is required'))
+      }
+      if (!Object.hasOwn(params, 'icon') || (params.icon !== null && !isScopeIconKey(params.icon))) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'icon must be a valid icon key or null'))
+      }
+      const res = await workspaceService.update({ workspaceId, icon: params.icon as string | null })
       return fromResult(id, res)
     },
 

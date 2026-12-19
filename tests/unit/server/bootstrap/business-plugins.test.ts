@@ -518,10 +518,11 @@ it('isolates two host catalogs and rejects remote actions using the destination 
   expect(await b.node({ op: 'list' })).toMatchObject({ tasks: [] })
   b.host.setEnabled('task', true)
   await b.node(create)
-  expect(b.tasks.list()[0]!.id).toBe(id)
+  const bId = b.tasks.list()[0]!.id
+  expect(bId).not.toBe(id)
   a.host.setEnabled('task', false)
   expect(await a.node({ op: 'list' })).toMatchObject({ tasks: [] })
-  expect(await b.node({ op: 'list' })).toMatchObject({ tasks: [{ id, status: 'todo' }] })
+  expect(await b.node({ op: 'list' })).toMatchObject({ tasks: [{ id: bId, status: 'todo' }] })
 })
 
 it.each(['UNAVAILABLE', 'OUTCOME_UNKNOWN', 'TIMEOUT', 'throw'] as const)(

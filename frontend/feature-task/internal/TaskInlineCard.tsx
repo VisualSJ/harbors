@@ -51,7 +51,7 @@ export interface InlineCreateInitial {
   readonly assigneeBotId?: string | null
   readonly sessionIds?: readonly string[]
   readonly priority?: number
-  readonly parent?: number | null
+  readonly parent?: string | null
 }
 
 export function TaskInlineCreateCard({

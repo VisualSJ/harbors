@@ -1,5 +1,11 @@
 import { z } from 'zod'
-import { TaskCommandSchema, TaskStatusSchema } from './tasks.js'
+import {
+  TaskCommandSchema,
+  TaskMutationSchema,
+  TaskRefSchema,
+  TaskStatusSchema,
+  VersionVectorSchema
+} from './tasks.js'
 
 export const NodeGrant = z.enum(['none', 'read', 'write'])
 export type NodeGrant = z.infer<typeof NodeGrant>
@@ -17,6 +23,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'workspace.list',
         'workspace.register',
         'workspace.create',
+        'workspace.update',
         'workspace.remove',
         'bot.update',
         'bot.remove',
@@ -63,6 +70,9 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'pty.fencedWrite',
         'task.list',
         'task.change',
+        'task.syncLog',
+        'task.unmergePreview',
+        'task.unmerge',
         'resource.read',
         'worker.bots',
         'worker.dispatches',
@@ -80,7 +90,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
     .object({
       op: z.literal('delegate'),
       action: z.enum(['start', 'send', 'stop', 'status']),
-      reservedSessionId: z.string().regex(/^sess_[a-f0-9-]{36}$/).optional(),
+      reservedSessionId: z.string().regex(/^sess_(?:[a-f0-9-]{36}|task_[A-Za-z0-9_-]{1,120})$/).optional(),
       botId: id.optional(),
       sessionId: id.optional(),
       afterSeq: z.number().int().nonnegative().safe().optional(),
@@ -96,6 +106,13 @@ export const NodeOperation = z.discriminatedUnion('op', [
         })
         .strict()
         .optional()
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal('taskSync'),
+      versionVector: VersionVectorSchema,
+      mutations: z.array(TaskMutationSchema).max(500).optional()
     })
     .strict(),
   z
@@ -140,7 +157,7 @@ export const NodeSnapshot = z.object({
   workspaces: z.array(z.object({ workspaceId: id, name: z.string() })).optional(),
   tasks: z.array(
     z.object({
-      id: z.number().int().positive(),
+      id: TaskRefSchema,
       title: z.string(),
       status: TaskStatusSchema,
       version: z.number(),
@@ -206,6 +223,7 @@ export interface NodeStatus {
   discovery: boolean
   nodeId: string
   port: number
+  localTaskCount?: number
   hosts: string[]
   nearby: NodeAddress[]
   peers: {
@@ -216,6 +234,9 @@ export interface NodeStatus {
     paused?: boolean
     allowWorkbench?: boolean
     workbench?: boolean
+    syncTasks?: boolean
+    peerSyncTasks?: boolean
+    syncClockDriftMs?: number
     supportsControl: boolean
     address?: string
   }[]
