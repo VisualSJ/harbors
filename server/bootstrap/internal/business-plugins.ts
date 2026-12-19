@@ -4,6 +4,7 @@ import {
   resourceHost,
   taskReservedSessionId,
   type IEventBus,
+  type PermissionTier,
   type Result,
   type TaskSessionSnapshot
 } from '@harbor/contracts'
@@ -22,7 +23,8 @@ export interface TaskBotLauncher {
   startConversation(
     botId: string,
     title: string,
-    prompt: string
+    prompt: string,
+    options?: { readonly safetyMode?: PermissionTier }
   ): Promise<{ readonly sessionId: string; kickoff(): Promise<Result<void>> } | null>
   startRemoteConversation?(
     hostId: string,
@@ -145,7 +147,12 @@ export function createBusinessPlugins(
           if (!claimed || !runtime.available('task') || !runtime.available('bot')) return
           releaseTask = runtime.acquire('task.manage', 1)
           releaseBot = runtime.acquire('bot.execute', 1)
-          const started = await taskLauncher.startConversation(rawBotId, title, prompt)
+          const started = await taskLauncher.startConversation(
+            rawBotId,
+            title,
+            prompt,
+            ready.launchSafetyMode ? { safetyMode: ready.launchSafetyMode } : undefined
+          )
           if (!started) return
           const linked = tasks.linkSession(ready.id, ready.version, started.sessionId)
           if (!linked) return

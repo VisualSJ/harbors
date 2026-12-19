@@ -51,6 +51,7 @@
 
 ### 3.1 守护进程与健康检查
 - `daemon.status`：返回 `pid`, `bootId`, `protocolVersion`, `uptimeMs`, `activeSessions`。
+- `daemon.autostart`：`{ action: 'status' | 'enable' | 'disable' }` → 返回 `{ supported: boolean, enabled: boolean, platform: string, servicePath?: string, reason?: string }`。管理当前操作系统用户登录时的后台守护进程自启动项（macOS `~/Library/LaunchAgents/dev.harbors.daemon.plist`、Linux `~/.config/systemd/user/harbors-daemon.service`）；**严格仅限本机认证通道（Unix CLI 或本机桌面回环工作台）执行 `enable / disable`**，局域网远程连接、跨节点转发与受管 Agent 子进程调用一律拒绝（远程工作台仅可只读获取状态或由 `hello` 标志识别无权修改）。
 - `daemon.shutdown`：触发优雅停机（落盘状态并按策略清理/保留会话）。
 
 ### 3.2 Workspace / Worktree 管理
@@ -203,24 +204,28 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [接入指南](../guides/contributing/messages-and-diagnostics.md)。
 
-## 任务管理（可选个人任务看板）
+## 任务管理（可选个人任务看板与漫游账本）
 
-v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 `task.manage` 业务插件开关控制（停用时返回 `UNAVAILABLE`）。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。
+v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 `task.manage` 业务插件开关控制（停用时返回 `UNAVAILABLE`）。任务采用全局唯一紧凑 `TaskUid`（兼容解析本机旧整数别名 `legacyLocalId` 与唯一短前缀）。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。
 
-- `task.list` 返回包含归档项在内的 `TaskRecord[]`（`compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionMirrors`，仅裁剪非选中项的 `history: []`）。任务中心打开时按需轮询刷新，切离或隐藏时停止轮询。
-- `task.change` 接收 `action`、任务编号 `id`（`create` 除外）、可选乐观锁 `version`、`fields`、`sessionId`（`link` / `unlink`）、`note`、`at`、`minutes`，返回变更后的 `TaskRecord`（`delete` 返回被删记录）。时间戳为 Unix 毫秒。写入结果未知时先查询，禁止自动重发。
-- 任务状态统一收敛为四态：`todo | in_progress | done | cancelled`，无交付验收子状态与会话锁；单向活书签列表 `sessionIds: string[]`（向后兼容首项 `sessionId`）仅保存在任务插件侧，核心会话与 Bot 零感知。
-- `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选同主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；已取消子任务不阻塞父任务，未完成的子任务与前置依赖仍须完成后才能开始推进或标记完成。
+- `task.list`：`{ compact?: boolean, selected?: string | number }` → 返回当前接入主机漫游账本中的 `TaskRecord[]`（含归档项；`compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionRefs`、`sessionMirrors`、`sourceRuleId`、`missedScheduleAtMs`、`launchSafetyMode` 与 `schedule` 以支撑原地瞬开和多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。纯计算节点不被前端轮询 `task.list`。
+- `task.change`：接收 `action`、任务引用 `id`（`create` 除外）、可选乐观锁 `version`、`fields`、`sessionId` / `sessionSnapshot`（`link` / `unlink`）、`note`、`at`、`minutes`、结构化 `recurrence` 与可选 `keepCurrentInstance`（从普通任务排期浮层设重复时保留当前待办实例并原子创建/关联循环母版），返回变更后的 `TaskRecord`（`runNow` 返回新派生的待办实例，`delete` 返回被删记录）。写入结果未知时先查询，禁止自动重发。
+- 任务状态统一收敛为四态：`todo | in_progress | done | cancelled`，无交付验收子状态与会话锁；单向跨机活书签列表 `sessionIds: string[]`（向后兼容首项 `sessionId`，远端引用格式 `@<nodeId>/<sessionId>` 并附 `sessionRefs` 离线显示快照）仅保存在任务插件侧，核心会话与 Bot 零感知。
+- `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选本机或跨主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；已取消子任务不阻塞父任务。
 - 状态与备注动作：
   - `create` / `edit`：新建或修改未归档任务内容。
-  - `link` / `unlink`：手动单向关联或解绑已有会话书签（`sessionId`，支持项目对话、Bot 对话、Worker 与持久终端）；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
+  - `link` / `unlink`：手动单向关联或解绑已有会话书签（支持本机与跨机项目对话、Bot 对话、Worker 与持久终端）；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
   - `start` / `take`：满足依赖的 `todo` 任务进入 `in_progress`。
-  - `backlog` / `reopen`：`backlog` 退回 `todo`；正常已完成任务的 `reopen`（含撤销勾选）完整保留全部 `sessionIds` 并在有关联会话且无阻塞时恢复为 `in_progress`；存在 `launchError` 时的 `reopen` 仅清除失败的首条自动派发会话并保留手动追加的其余书签。
-  - `complete` / `cancel`：将任务直接标记为 `done` 或 `cancelled` 并清除未触发的一次性定时。
+  - `backlog` / `reopen`：`backlog` 退回 `todo` 并清空会话关联；正常已完成任务的 `reopen`（含撤销勾选）完整保留全部 `sessionIds` 并在有关联会话且无阻塞时恢复为 `in_progress`；存在 `launchError` 时的 `reopen` 仅清除失败的首条自动派发会话并保留手动追加的其余书签。
+  - `complete` / `cancel`：将任务直接标记为 `done` 或 `cancelled`（若该任务由 `after_completion` 循环母版派生，同时按母版 `afterDays` 与 `timeZone` 排定母版下一周期）。
   - `comment`：追加个人备注到 `history`，不触发任何会话消息。
   - `archive` / `restore` / `delete`：控制归档可见性；永久删除要求已归档且无其他子任务或前置依赖引用。
-- 定时与循环规则：
-  - `schedule` / `unschedule` / `pause` / `resume` 管理一次性提醒（到期在无依赖阻塞时自动转入 `in_progress`）或周期规则（带 `minutes` 间隔，到期自动生成一条 `planned` 为当天、`author` 为 `schedule #<规则编号>` 的独立个人待办，停机期间错过的多个周期只补生成一次）。循环规则不能包含父任务或前置依赖。
+- 定时、日历循环规则与停机错过补跑护栏：
+  - `schedule` / `unschedule` / `pause` / `resume` / `runNow` / `confirmMissedRun` 管理一次性提醒或循环母版（`recurrence.mode: 'calendar'` 支持 `daily | weekdays | weekly | monthly | custom_minutes` 绑定 IANA `timeZone` 与 `timeOfDay`；`mode: 'after_completion'` 支持完成后隔 `afterDays` 天；向后兼容旧 `{ at, minutes }`）。循环母版不能包含父任务或前置依赖。
+  - 派生实例使用确定性 ID（日历槽 `rec-<ruleUid>-<slotKey>`、完成后间隔 `rec-<ruleUid>-after-<doneUid>`），自动重置 Checklist 勾选项为未勾选（`- [ ]`）并携带 `sourceRuleId`。调度器强制执行双层硬护栏：① 同一母版存在未完结（`todo / in_progress`）未归档实例时严格 `Forbid` 不叠生新卡、不重跑 Bot；② 停机错过多个周期再启动时合并至多评估最近 1 期（超 7 天陈旧停机截止）。按 `missedPolicy`（`catch_up_once | remind_only | skip`）处理滞后窗口：需人工确认时写入 `missedScheduleAtMs` 暂停自动跑 Bot，待调用 `confirmMissedRun` 后再按 `launchSafetyMode`（指派本机或同步账本主机 Bot 时生效；纯计算节点跨机 `delegate` 仍遵循远端 Bot 自身默认权限）拉起原生 Bot 对话。
+- 本机合并审计与无痕物理剥离回滚：
+  - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
+  - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。
 - 服务端与 CLI 拒绝携带 Bot 或 Worker 身份环境变量的 `harbor task` 调用。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
 
 ### Worker 结果通知
@@ -297,11 +302,6 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 ### Bot 专题记忆管理（`memory.manage`）
 
 平台仅受管 **Bot 记忆**（项目规范与本地记忆完全归代码仓文件与原生 Agent 原厂机制管理，不提供项目级 `memory.manage` 或 `harbor memory` CLI）。桌面端与所有已配对授权的手机浏览器均可在设置中心「Bot 专题笔记」通过 `memory.manage` 传入必填 `bot` 标识及 `action`（`read`、`save`、`delete`、`search`）：`name` 默认 `MEMORY.md`，专题笔记限定为 `memory/` 目录下的单层 `.md` 文件名；`save` 与 `delete` 校验当前正文的 SHA-256 `version`，`MEMORY.md` 不可删除，更新后自动触发该 Bot 规则文件索引同步。
-
-### 任务管理（可选任务看板扩展 `task.list` / `task.change`）
-
-- `task.list`：`{ compact?: boolean, selected?: number }` → 返回当前主机 `TaskRecord[]`（`compact: true` 时保留 `description`、`acceptance`、`sessionIds` 与 `sessionMirrors` 以支撑原地瞬开与多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。字段包含 `id`、`version`、`status`（`todo | in_progress | done | cancelled`）、`title`、`description`、`acceptance`、`priority`、`tags`、`parent`、`depends`、`planned`、`due`、`source`、可选同主机指派 `assigneeBotId`、单向关联会话列表 `sessionIds: string[]`（旧记录单值 `sessionId` 读取时自动升级并保持向后兼容同步首项）、可选首条消息失败或结果未知说明 `launchError`（保留原会话，暂停自动派发，核对后可用 `reopen` 仅清除失败的首条自动派发关联并保留手动追加的其余会话；正常已完成任务的 `reopen` 撤销默认保留全部 `sessionIds`）、可选定时/循环 `schedule` 以及运行时只读投影 `sessionMirrors: Record<string, TaskSessionMirror>` 与兼容首项 `sessionMirror`（`{ state: 'running' | 'waiting_approval' | 'waiting_input' | 'idle' | 'exited' | 'error', preview?: string }`）。
-- `task.change`：支持 `create | edit | link | unlink | start | take | backlog | reopen | complete | cancel | comment | schedule | unschedule | pause | resume | archive | restore | delete`。手动 `link` / `unlink` 传入 `sessionId` 仅增删任务侧活书签（不向会话发消息、不关闭/删除原会话，停用 `bot` 插件时仍可绑定项目对话与终端）。当 `task` 与 `bot` 插件同时启用时，就绪且指派了有效同主机 `assigneeBotId` 的任务**仅在 `sessionIds` 为空且无未核对 `launchError` 时**自动在该 Bot 下创建第 1 段纯净普通结构化对话（`bot.createSession` + 首轮普通消息）并写入 `sessionIds`，之后仍可继续手动追加关联其他已有会话，对话结束后保持 `in_progress` 直至人工执行 `complete` 勾选完成。
 
 ### 跨主机资源读取
 

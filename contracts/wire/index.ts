@@ -27,6 +27,7 @@ export {
   HelloParamsSchema,
   RpcRequestSchema,
   BotSetMemoryParamsSchema,
+  DaemonAutostartParamsSchema,
   RPC_METHOD,
   type ClientCapability,
   type HelloParams,
@@ -34,6 +35,8 @@ export {
   type RpcResponse,
   type RpcMethod,
   type BotSetMemoryParams,
+  type DaemonAutostartParams,
+  type DaemonAutostartResult,
   type DaemonPidMetadata
 } from './internal/rpc-schema.js'
 export {

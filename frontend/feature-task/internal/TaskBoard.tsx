@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { TaskRecord, TaskSessionMirror, TaskStatus } from '@harbor/contracts'
+import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
 import {
   Button,
   CheckIcon,
@@ -18,10 +18,10 @@ import { localDay, taskKey, taskTree, type taskRelations } from './task-planning
 import {
   canEditTask,
   checklistCounts,
+  formatMissedTime,
   formatShortDay,
   formatShortDue,
   lanes,
-  recurringRuleId,
   statusLabel,
   summarizeTaskSessions,
   upcomingDayOf,
@@ -91,6 +91,7 @@ export interface TaskBoardProps {
   onOpenSession?: (sessionId: string) => void
   onComplete?: (row: BoardTask) => void
   onReopen?: (row: BoardTask) => void
+  onConfirmMissedRun?: (row: BoardTask) => void
   onSelect: (id: string, host: string) => void
 }
 
@@ -115,6 +116,7 @@ export function TaskBoard({
   onOpenSession,
   onComplete,
   onReopen,
+  onConfirmMissedRun,
   onSelect
 }: TaskBoardProps) {
   const { locale } = useI18n()
@@ -225,7 +227,7 @@ export function TaskBoard({
               })
               const isBlocked = Boolean(relations?.waiting.get(key)?.size)
               const isClosed = t.status === 'done' || t.status === 'cancelled'
-              const writable = (canPlan?.(t) ?? true) && canEditTask(t) && !recurringRuleId(t)
+              const writable = (canPlan?.(t) ?? true) && canEditTask(t) && !isRecurringSchedule(t.schedule)
               const canToggleCheck = isClosed ? Boolean(onReopen && writable) : Boolean(onComplete && writable && !isBlocked)
               const dueInfo = t.due != null ? formatShortDue(t.due, today, locale) : undefined
               const showTodayStar = filter !== 'today' && t.planned === today && !isClosed
@@ -293,16 +295,33 @@ export function TaskBoard({
                         )}
                         {hostName && <HostLabel name={hostName(t.host ?? '')} />}
                       </span>
-                      {(hint || (board && summary?.preview)) && (
+                      {(hint || (t.missedScheduleAtMs !== undefined && !isClosed) || (board && summary?.preview)) && (
                         <small className="task-next" title={hint?.text ?? summary?.preview}>
-                          {hint ? hint.text : summary?.preview}
+                          {hint
+                            ? hint.text
+                            : t.missedScheduleAtMs !== undefined && !isClosed
+                              ? formatMissedTime(t.missedScheduleAtMs, locale)
+                              : summary?.preview}
                         </small>
                       )}
                     </span>
                   </button>
 
-                  {(count || summary || dueInfo) && (
+                  {(count || summary || dueInfo || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
                     <span className="task-row__trail">
+                      {t.missedScheduleAtMs !== undefined && !isClosed && writable && onConfirmMissedRun && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busy}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onConfirmMissedRun(t)
+                          }}
+                        >
+                          {l('立即运行', 'Run now')}
+                        </Button>
+                      )}
                       {count && (
                         <SubtaskPieRing
                           done={count.done}

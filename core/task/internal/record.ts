@@ -87,11 +87,21 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.originNodeId === 'string' && t.originNodeId.trim() ? t.originNodeId.trim() : undefined
   const deletedHlc =
     typeof t.deletedHlc === 'string' && t.deletedHlc.trim() ? t.deletedHlc.trim() : null
+  const sourceRuleId = typeof t.sourceRuleId === 'string' && t.sourceRuleId ? t.sourceRuleId : undefined
+  const missedScheduleAtMs =
+    typeof t.missedScheduleAtMs === 'number' ? t.missedScheduleAtMs : undefined
+  const launchSafetyMode =
+    typeof t.launchSafetyMode === 'string' && t.launchSafetyMode
+      ? (t.launchSafetyMode as TaskRecord['launchSafetyMode'])
+      : undefined
   return {
     id,
     ...(legacyLocalId !== undefined ? { legacyLocalId } : {}),
     ...(originNodeId ? { originNodeId } : {}),
     ...(deletedHlc ? { deletedHlc } : {}),
+    ...(sourceRuleId ? { sourceRuleId } : {}),
+    ...(missedScheduleAtMs !== undefined ? { missedScheduleAtMs } : {}),
+    ...(launchSafetyMode ? { launchSafetyMode } : {}),
     title: typeof t.title === 'string' ? t.title : '',
     description: typeof t.description === 'string' ? t.description : '',
     acceptance: typeof t.acceptance === 'string' ? t.acceptance : '',
@@ -242,6 +252,9 @@ const SCALAR_FIELDS = [
   'status',
   'archived',
   'launchError',
+  'sourceRuleId',
+  'missedScheduleAtMs',
+  'launchSafetyMode',
   'schedule',
   'created',
   'author',

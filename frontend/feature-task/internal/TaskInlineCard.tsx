@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { TaskCommand, TaskRecord, TaskSessionMirror } from '@harbor/contracts'
+import {
+  isRecurringSchedule,
+  type TaskCommand,
+  type TaskRecurrence,
+  type TaskRecord,
+  type TaskSessionMirror
+} from '@harbor/contracts'
 import {
   Banner,
   BotIcon,
@@ -26,6 +32,7 @@ import { DueDatePopover, PlannedDatePopover } from './TaskDatePopover.js'
 import { TaskLinkedSessionsList, TaskSessionLinkPopover } from './TaskSessionLinks.js'
 import {
   canEditTask,
+  formatMissedTime,
   formatShortDay,
   formatShortDue,
   parseChecklist,
@@ -78,7 +85,11 @@ export function TaskInlineCreateCard({
   onHostChange?: (host: string) => void
   busy?: boolean
   error?: string
-  onCreate: (fields: NonNullable<TaskCommand['fields']>, keepOpen: boolean) => Promise<boolean>
+  onCreate: (
+    fields: NonNullable<TaskCommand['fields']>,
+    keepOpen: boolean,
+    recurrence?: TaskRecurrence
+  ) => Promise<boolean>
   onCancel: () => void
 }) {
   const { locale } = useI18n()
@@ -95,6 +106,7 @@ export function TaskInlineCreateCard({
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(initial.assigneeBotId ?? null)
   const [sessionIds, setSessionIds] = useState<string[]>(() => [...(initial.sessionIds ?? [])])
   const [priority, setPriority] = useState<number>(initial.priority ?? 2)
+  const [recurrence, setRecurrence] = useState<TaskRecurrence | undefined>(undefined)
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
 
@@ -118,7 +130,8 @@ export function TaskInlineCreateCard({
         priority,
         parent: initial.parent ?? null
       },
-      keepOpen
+      keepOpen,
+      recurrence
     )
     if (ok && keepOpen) {
       setTitle('')
@@ -128,6 +141,7 @@ export function TaskInlineCreateCard({
       setDue(null)
       setTags([])
       setSessionIds([])
+      setRecurrence(undefined)
       titleRef.current?.focus()
     }
   }
@@ -231,6 +245,9 @@ export function TaskInlineCreateCard({
             value={planned}
             today={today}
             tooltip={l('计划日期', 'Planned day')}
+            recurrence={recurrence}
+            hasBot={Boolean(assigneeBotId)}
+            onSelectRecurrence={setRecurrence}
             trigger={
               <button
                 type="button"
@@ -423,6 +440,7 @@ export function TaskInlineEditCard({
   sessions = [],
   sessionsById,
   knownTags = [],
+  sourceRuleRecurrence,
   botName,
   mirror,
   resolveSessionMirror,
@@ -445,6 +463,7 @@ export function TaskInlineEditCard({
   sessions?: readonly TaskLinkedSessionOption[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   knownTags?: readonly string[]
+  sourceRuleRecurrence?: TaskRecurrence
   botName?: (botId: string) => string | undefined
   mirror?: TaskSessionMirror
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -516,6 +535,7 @@ export function TaskInlineEditCard({
   })
 
   const isDone = task.status === 'done' || task.status === 'cancelled'
+  const isRule = isRecurringSchedule(task.schedule)
   const dueInfo = task.due != null ? formatShortDue(task.due, today, locale) : undefined
   const assignedLabel = task.assigneeBotId ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : undefined
   const mergedTags = Array.from(new Set([...knownTags, ...task.tags]))
@@ -528,7 +548,7 @@ export function TaskInlineEditCard({
   })
 
   const moreItems: DropdownMenuItemSpec[] = []
-  if (editable) {
+  if (editable && !isRule) {
     if (task.status === 'todo' && !blocked) {
       moreItems.push({
         id: 'start',
@@ -611,6 +631,16 @@ export function TaskInlineEditCard({
       }}
     >
       {error && <Banner variant="danger">{error}</Banner>}
+      {task.missedScheduleAtMs !== undefined && task.status === 'todo' && (
+        <Banner variant="warning">
+          {formatMissedTime(task.missedScheduleAtMs, locale)}{' '}
+          {editable && (
+            <Button size="sm" variant="primary" disabled={busy || blocked} onClick={() => onCommand('confirmMissedRun')}>
+              {l('立即运行', 'Run now')}
+            </Button>
+          )}
+        </Banner>
+      )}
       {task.launchError && task.status === 'todo' && (
         <Banner variant="danger">
           {task.launchError}{' '}
@@ -623,27 +653,29 @@ export function TaskInlineEditCard({
       )}
 
       <div className="task-inline-card__head">
-        <Tooltip
-          content={
-            isDone
-              ? l('重新打开', 'Reopen')
-              : blocked
-                ? l('等待前置任务完成', 'Waiting on prerequisites')
-                : l('标记完成', 'Mark done')
-          }
-        >
-          <button
-            type="button"
-            className="task-checkbox"
-            data-checked={isDone || undefined}
-            data-blocked={(!isDone && blocked) || undefined}
-            disabled={!editable || (!isDone && blocked)}
-            aria-label={(isDone ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + task.title}
-            onClick={onToggleComplete}
+        {!isRule && (
+          <Tooltip
+            content={
+              isDone
+                ? l('重新打开', 'Reopen')
+                : blocked
+                  ? l('等待前置任务完成', 'Waiting on prerequisites')
+                  : l('标记完成', 'Mark done')
+            }
           >
-            {isDone && <CheckIcon size={11} strokeWidth={3} />}
-          </button>
-        </Tooltip>
+            <button
+              type="button"
+              className="task-checkbox"
+              data-checked={isDone || undefined}
+              data-blocked={(!isDone && blocked) || undefined}
+              disabled={!editable || (!isDone && blocked)}
+              aria-label={(isDone ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + task.title}
+              onClick={onToggleComplete}
+            >
+              {isDone && <CheckIcon size={11} strokeWidth={3} />}
+            </button>
+          </Tooltip>
+        )}
         <input
           className="task-inline-card__title"
           aria-label={l('任务标题', 'Task title')}
@@ -724,6 +756,15 @@ export function TaskInlineEditCard({
             today={today}
             disabled={!editable}
             tooltip={l('计划日期', 'Planned day')}
+            recurrence={task.schedule?.recurrence ?? sourceRuleRecurrence}
+            hasBot={Boolean(task.assigneeBotId)}
+            onSelectRecurrence={(nextRec) => {
+              if (nextRec) {
+                onCommand('schedule', { recurrence: nextRec, keepCurrentInstance: !isRule })
+              } else if (task.schedule || task.sourceRuleId) {
+                onCommand('unschedule', { keepCurrentInstance: !isRule })
+              }
+            }}
             trigger={
               <button
                 type="button"

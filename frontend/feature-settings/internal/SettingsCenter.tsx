@@ -29,7 +29,7 @@ function DevicesAndConnectionsSettings() {
     <div className="hb-pref-devices-stack">
       <section className="hb-settings-group" aria-label={t('prefs.connSection')}>
         <h3>1. {t('prefs.connSection')}</h3>
-        <ConnectionPage conn={ctx.conn} />
+        <ConnectionPage conn={ctx.conn} remote={ctx.remote} />
       </section>
 
       <section className="hb-settings-group" aria-label={t('prefs.meshSection')}>

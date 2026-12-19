@@ -2,7 +2,13 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { dirname, join } from 'node:path'
-import { createHarborError, parseAllowedOrigins, RPC_METHOD, type HarborError } from '@harbor/contracts'
+import {
+  createHarborError,
+  parseAllowedOrigins,
+  RPC_METHOD,
+  type DaemonAutostartResult,
+  type HarborError
+} from '@harbor/contracts'
 import {
   connectRpcClient,
   probeDaemonSocket,
@@ -363,6 +369,41 @@ async function handleStatus(input: DaemonCommandInput): Promise<DaemonCommandRes
   }
 }
 
+async function handleAutostart(input: DaemonCommandInput): Promise<DaemonCommandResult> {
+  const action = input.positionals[0] ?? 'status'
+  if (action !== 'status' && action !== 'enable' && action !== 'disable') {
+    return {
+      exitCode: 2,
+      error: createHarborError(
+        'INVALID_ARGUMENT',
+        `Unknown autostart action "${action}". Usage: harbor daemon autostart <status|enable|disable> [--json]`
+      )
+    }
+  }
+  const harborHome = input.harborHome ?? resolveHarborHome()
+  const serverEntry =
+    typeof input.flags['server-entry'] === 'string' ? input.flags['server-entry'] : undefined
+  const clientRes = await connectRpcClient({ harborHome, ...(serverEntry ? { serverEntry } : {}) })
+  if (!clientRes.ok) {
+    return { exitCode: 1, error: clientRes.error }
+  }
+  try {
+    const res = await clientRes.value.call<DaemonAutostartResult>(RPC_METHOD.DAEMON_AUTOSTART, { action })
+    if (!res.ok) return { exitCode: 1, error: res.error }
+    const data = res.value
+    const lines = !data.supported
+      ? [`Autostart unsupported on ${data.platform}: ${data.reason ?? 'unknown reason'}`]
+      : [
+          `Autostart (${data.platform}): ${data.enabled ? 'enabled' : 'disabled'}`,
+          ...(data.servicePath ? [`  file: ${data.servicePath}`] : []),
+          ...(data.reason ? [`  note: ${data.reason}`] : [])
+        ]
+    return { exitCode: 0, data, text: lines.join('\n') }
+  } finally {
+    await clientRes.value.close()
+  }
+}
+
 export async function runDaemonCommand(
   input: DaemonCommandInput
 ): Promise<DaemonCommandResult> {
@@ -389,12 +430,14 @@ export async function runDaemonCommand(
       return handleStop(input)
     case 'status':
       return handleStatus(input)
+    case 'autostart':
+      return handleAutostart(input)
     default:
       return {
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          `Unknown daemon subcommand "${input.subcommand ?? ''}". Usage: harbor daemon <start|restart|stop|status> [--json]`
+          `Unknown daemon subcommand "${input.subcommand ?? ''}". Usage: harbor daemon <start|restart|stop|status|autostart> [--json]`
         )
       }
   }

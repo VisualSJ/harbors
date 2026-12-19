@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { DefaultsRow } from '../../events/index.js'
 import type { DiagnosticsSnapshot } from './diagnostics.js'
-import { RPC_METHOD, type RpcMethod } from './rpc-schema.js'
+import { DaemonAutostartParamsSchema, RPC_METHOD, type DaemonAutostartResult, type RpcMethod } from './rpc-schema.js'
 
 export interface AgentModelOptions {
   kind: string
@@ -41,6 +41,7 @@ const schemas = {
     offset: z.number().int().nonnegative().safe().optional()
   }).strict(),
   'agent.approve': approval,
+  'daemon.autostart': DaemonAutostartParamsSchema,
   'diagnostics.read': z.object({
     after: z.number().int().nonnegative().safe().optional(),
     limit: z.number().int().positive().max(500).optional()
@@ -67,6 +68,7 @@ export interface RequestResults {
     nextOffset: number | null
   }
   'agent.approve': Omit<z.infer<typeof approval>, 'reason'>
+  'daemon.autostart': DaemonAutostartResult
   'diagnostics.read': DiagnosticsSnapshot
 }
 

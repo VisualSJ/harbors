@@ -4,8 +4,10 @@ import {
   createHarborError,
   RPC_METHOD,
   TaskCommandSchema,
+  TaskRecurrenceSchema,
   TaskStatusSchema,
   TaskUnmergeRequestSchema,
+  type TaskRecurrence,
   type TaskRecord,
   type TaskSyncLogResponse,
   type TaskUnmergePreview,
@@ -49,6 +51,81 @@ function matchTaskRef(rows: readonly TaskRecord[], ref?: string): TaskRecord | u
   }
   const matches = rows.filter((t) => String(t.id).startsWith(clean))
   return matches.length === 1 ? matches[0] : undefined
+}
+
+function parseCliRecurrence(flag: (key: string) => string | undefined):
+  | { readonly ok: true; readonly recurrence?: TaskRecurrence }
+  | { readonly ok: false; readonly message: string } {
+  const every = flag('every')?.trim()
+  const time = flag('time')?.trim()
+  const daysRaw = flag('days')?.trim()
+  const domRaw = flag('day-of-month')?.trim()
+  const onMissRaw = flag('on-miss')?.trim()
+  const safety = flag('safety')?.trim()
+  if (!every && !time && !daysRaw && !domRaw && !onMissRaw && !safety) {
+    return { ok: true }
+  }
+  if (!every) {
+    return { ok: false, message: 'Use --every <daily|weekdays|weekly|monthly|after:Nd> with recurrence flags' }
+  }
+  let missedPolicy: TaskRecurrence['missedPolicy']
+  if (onMissRaw) {
+    if (onMissRaw === 'catch-up' || onMissRaw === 'catch_up_once') missedPolicy = 'catch_up_once'
+    else if (onMissRaw === 'remind' || onMissRaw === 'remind_only') missedPolicy = 'remind_only'
+    else if (onMissRaw === 'skip') missedPolicy = 'skip'
+    else return { ok: false, message: 'Invalid --on-miss. Expected catch-up|remind|skip' }
+  }
+
+  let base: Record<string, unknown>
+  const afterMatch = /^after:(\d+)d?$/i.exec(every)
+  const dailyMatch = /^daily(?::(\d+))?$/i.exec(every)
+  if (afterMatch) {
+    base = { mode: 'after_completion', afterDays: Number(afterMatch[1]) }
+  } else if (dailyMatch) {
+    base = {
+      mode: 'calendar',
+      frequency: 'daily',
+      ...(dailyMatch[1] ? { interval: Number(dailyMatch[1]) } : {})
+    }
+  } else if (every === 'weekdays') {
+    base = { mode: 'calendar', frequency: 'weekdays' }
+  } else if (every === 'weekly') {
+    const daysOfWeek = daysRaw
+      ? daysRaw
+          .split(',')
+          .map((s) => Number(s.trim()))
+          .filter((n) => Number.isInteger(n))
+      : undefined
+    base = {
+      mode: 'calendar',
+      frequency: 'weekly',
+      ...(daysOfWeek?.length ? { daysOfWeek } : {})
+    }
+  } else if (every === 'monthly') {
+    const dayOfMonth =
+      domRaw === 'last' ? 'last' : domRaw !== undefined ? Number(domRaw) : undefined
+    base = {
+      mode: 'calendar',
+      frequency: 'monthly',
+      ...(dayOfMonth !== undefined ? { dayOfMonth } : {})
+    }
+  } else {
+    return {
+      ok: false,
+      message: 'Invalid --every. Expected daily|daily:N|weekdays|weekly|monthly|after:Nd'
+    }
+  }
+
+  const parsed = TaskRecurrenceSchema.safeParse({
+    ...base,
+    ...(time ? { timeOfDay: time } : {}),
+    ...(missedPolicy ? { missedPolicy } : {}),
+    ...(safety ? { launchSafetyMode: safety } : {})
+  })
+  if (!parsed.success) {
+    return { ok: false, message: 'Invalid recurrence flags. Check --time HH:mm, --days 1..7, --day-of-month 1..31|last, --safety tier' }
+  }
+  return { ok: true, recurrence: parsed.data }
 }
 
 export async function runTask(
@@ -175,15 +252,19 @@ export async function runTask(
     if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
       return invalid('Invalid --status. Expected todo|in_progress|done|cancelled')
   }
+  const recParsed = sub === 'schedule' || sub === 'create' || sub === 'edit' ? parseCliRecurrence(flag) : { ok: true as const }
+  if (!recParsed.ok) return invalid(recParsed.message)
+  const action = sub === 'import' ? 'create' : sub === 'run-now' ? 'runNow' : sub === 'confirm-missed' ? 'confirmMissedRun' : sub
   const parsed = TaskCommandSchema.safeParse({
-    action: sub === 'import' ? 'create' : sub,
+    action,
     id: arg && sub !== 'import' ? arg.trim() : undefined,
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
     note: flag('note'),
     version: flag('task-version') ? Number(flag('task-version')) : undefined,
     at: flag('at') ? Date.parse(flag('at')!) : undefined,
-    minutes: flag('minutes') ? Number(flag('minutes')) : undefined
+    minutes: flag('minutes') ? Number(flag('minutes')) : undefined,
+    ...(recParsed.recurrence ? { recurrence: recParsed.recurrence } : {})
   })
   if (!read && !parsed.success)
     return invalid('Invalid task command or fields. See harbor --help')

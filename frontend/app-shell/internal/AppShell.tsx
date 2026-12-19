@@ -1662,6 +1662,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                         assignees={taskAssignees}
                         sessions={taskSessions}
                         onOpenSession={handleSelectSession}
+                        onOpenSettings={(section) => openSettings({ section })}
                         resolveSessionMirror={resolveTaskSessionMirror}
                         request={activePage === plugin ? pageRequest : undefined} />)}
                     </div>

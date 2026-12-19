@@ -1,4 +1,4 @@
-import { RPC_METHOD, createHarborError } from '@harbor/contracts'
+import { DaemonAutostartParamsSchema, RPC_METHOD, createHarborError } from '@harbor/contracts'
 import { rpcOk, rpcErr, type DispatcherContext, type RpcMethodTable } from './rpc-helpers.js'
 
 export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
@@ -25,6 +25,27 @@ export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
         activePtySessions: ptyRuntime.listSessionIds().length,
         ...(processHost ? { processHost } : {})
       })
+    },
+
+    [RPC_METHOD.DAEMON_AUTOSTART]: async ({ id, conn, params, remote }) => {
+      if (conn.clientKind === 'remote' || conn.clientKind === 'hook' || !ctx.deps.manageAutostart) {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', '仅限本机桌面端或本机 CLI 管理开机自启'))
+      }
+      const parsed = DaemonAutostartParamsSchema.safeParse(params)
+      if (!parsed.success) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效的 autostart 操作参数'))
+      }
+      if (remote && parsed.data.action !== 'status') {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理开机自启开关'))
+      }
+      try {
+        return rpcOk(id, await ctx.deps.manageAutostart(parsed.data.action))
+      } catch (error) {
+        return rpcErr(
+          id,
+          createHarborError('UNAVAILABLE', error instanceof Error ? error.message : '开机自启状态更新失败')
+        )
+      }
     },
 
     [RPC_METHOD.DAEMON_SHUTDOWN]: ({ id, params }) => {

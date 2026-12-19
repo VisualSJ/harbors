@@ -232,6 +232,14 @@ export const EN_MESSAGES = {
   'conn.localBusy': 'Another request is waiting for confirmation. Try again after it closes.',
   'conn.launch': 'Open this workbench with harbor start in a local terminal to authorize this browser.',
   'conn.retrying': 'Local service unavailable. Reconnecting automatically…',
+  'conn.autostart.label': 'Start background daemon at login',
+  'conn.autostart.hint': 'Keep recurring tasks running after restarts without opening the browser.',
+  'conn.autostart.enable': 'Enable',
+  'conn.autostart.disable': 'Disable',
+  'conn.autostart.enabled': 'Enabled',
+  'conn.autostart.disabled': 'Disabled',
+  'conn.autostart.remoteHint': 'Manage autostart on the local computer.',
+  'conn.autostart.unsupported': 'Autostart is not supported on this platform. Start the daemon manually with harbor daemon start.',
 
   // LAN access
   'lan.title': 'LAN access',
@@ -1138,6 +1146,14 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'conn.localBusy': '另一个请求正在等待确认，请在处理后重试。',
   'conn.launch': '此浏览器尚未授权或授权已失效。请在本机终端运行 harbor start 重新打开工作台。',
   'conn.retrying': '暂时无法连接本机服务，正在自动重连…',
+  'conn.autostart.label': '登录系统时自动在后台启动守护进程',
+  'conn.autostart.hint': '电脑重启后无需打开网页，循环任务也会按时在后台执行。',
+  'conn.autostart.enable': '开启',
+  'conn.autostart.disable': '关闭',
+  'conn.autostart.enabled': '已开启',
+  'conn.autostart.disabled': '未开启',
+  'conn.autostart.remoteHint': '请在本机电脑管理开机后台自启开关。',
+  'conn.autostart.unsupported': '当前系统暂不支持自动注册后台自启服务，可手动运行 harbor daemon start。',
 
   // LAN access
   'lan.title': '局域网访问',

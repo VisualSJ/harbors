@@ -1,4 +1,4 @@
-import { taskOperation, type TaskCommand, type TaskRecord, type TaskSessionMirror } from '@harbor/contracts'
+import { isRecurringSchedule, taskOperation, type TaskCommand, type TaskRecord, type TaskSessionMirror } from '@harbor/contracts'
 import {
   ArrowUpIcon,
   Banner,
@@ -24,6 +24,7 @@ import { localDay } from './task-planning.js'
 import {
   canEditTask,
   dependenciesOf,
+  formatMissedTime,
   formatShortDay,
   formatShortDue,
   formatTaskDate,
@@ -84,7 +85,7 @@ export function TaskDetail({
   const today = localDay()
 
   const children = rows.filter((t) => t.parent === task.id)
-  const isRule = Boolean(task.schedule?.minutes)
+  const isRule = isRecurringSchedule(task.schedule)
   const canEdit = !readOnly && canEditTask(task)
   const changeField = (fields: TaskCommand['fields']) => onCommand('edit', { fields })
 
@@ -93,7 +94,7 @@ export function TaskDetail({
   const childCount = progress.get(task.id)
   const checklist = parseChecklist(task.acceptance)
   const dueInfo = task.due != null ? formatShortDue(task.due, today, locale) : undefined
-  const candidates = rows.filter((t) => t.id !== task.id && !t.schedule?.minutes)
+  const candidates = rows.filter((t) => t.id !== task.id && !isRecurringSchedule(t.schedule))
   const linkedIds = taskSessionIds(task)
   const resolvedSessions = resolveLinkedSessions(task, {
     sessionsById,
@@ -120,7 +121,10 @@ export function TaskDetail({
     unschedule: l('取消了定时', 'removed the schedule'),
     trigger: l('按计划触发', 'triggered on schedule'),
     pause: l('暂停了周期规则', 'paused the schedule'),
-    resume: l('恢复了周期规则', 'resumed the schedule')
+    resume: l('恢复了周期规则', 'resumed the schedule'),
+    run_now: l('手动试跑了一期', 'triggered a manual run'),
+    confirm_missed_run: l('确认启动了错过周期的运行', 'confirmed missed run'),
+    cycle_fix: l('自动解除了离线循环依赖', 'resolved offline dependency cycle')
   }
 
   const activity = task.history
@@ -210,6 +214,22 @@ export function TaskDetail({
               </Button>
             ))}
           </section>
+        )}
+
+        {task.missedScheduleAtMs !== undefined && task.status === 'todo' && (
+          <Banner variant="warning">
+            {formatMissedTime(task.missedScheduleAtMs, locale)}{' '}
+            {canEdit && (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || blockedByTasks}
+                onClick={() => onCommand('confirmMissedRun')}
+              >
+                {l('立即运行', 'Run now')}
+              </Button>
+            )}
+          </Banner>
         )}
 
         {task.launchError && task.status === 'todo' && (

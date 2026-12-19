@@ -1,3 +1,4 @@
+import { isRecurringSchedule } from '@harbor/contracts'
 import { Badge, TaskIcon, useT } from '../../design-system/index.js'
 import type { PeerHost } from '../../plugin-api/index.js'
 import { useTaskList } from '../../state-tasks/index.js'
@@ -18,7 +19,9 @@ export function TaskEntry({
 }) {
   const t = useT()
   const { rows } = useTaskList(!active, undefined, '', hosts)
-  const working = attentionCount ?? rows.filter((row) => !row.archived && !row.schedule?.minutes && row.status === 'in_progress').length
+  const working =
+    attentionCount ??
+    rows.filter((row) => !row.archived && !isRecurringSchedule(row.schedule) && row.status === 'in_progress').length
   const hint = working > 0 ? t('sidebar.attention', { count: working }) : ''
   const label = [t('nav.tasks'), hint].filter(Boolean).join(' · ')
   return (

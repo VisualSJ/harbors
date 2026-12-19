@@ -1,5 +1,12 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
-import type { TaskRecord, TaskSessionMirror, TaskStatus } from '@harbor/contracts'
+import {
+  isRecurringSchedule,
+  type TaskRecurrence,
+  type TaskRecord,
+  type TaskSchedule,
+  type TaskSessionMirror,
+  type TaskStatus
+} from '@harbor/contracts'
 
 export const lanes = {
   todo: ['todo'],
@@ -379,9 +386,118 @@ export function formatLocalDatetime(value?: number | null): string {
   return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
-// Existing runs carry the scheduler's author, including runs whose rule was removed.
-export function recurringRuleId(t: Pick<TaskRecord, 'id' | 'author' | 'schedule'>): string | undefined {
-  if (t.schedule?.minutes) return String(t.id)
+export function formatMissedTime(ms: number, locale: 'zh' | 'en'): string {
+  const d = new Date(ms)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return locale === 'zh' ? `错过 ${hh}:${mm} 预定运行` : `Missed ${hh}:${mm} run`
+}
+
+export function formatRecurrenceSummary(
+  schedule: TaskSchedule | undefined,
+  locale: 'zh' | 'en'
+): string {
+  if (!schedule) return ''
+  const rec = schedule.recurrence
+  if (!rec) {
+    if (schedule.minutes) {
+      return locale === 'zh' ? `每 ${schedule.minutes} 分钟` : `Every ${schedule.minutes} min`
+    }
+    return formatTaskDate(schedule.at, locale)
+  }
+  const time = rec.timeOfDay || '09:00'
+  if (rec.mode === 'after_completion') {
+    const n = rec.afterDays ?? 1
+    return locale === 'zh'
+      ? `完成后隔 ${n} 天 ${time}`
+      : `${n}d after completion at ${time}`
+  }
+  const freq = rec.frequency ?? 'daily'
+  if (freq === 'custom_minutes') {
+    const mins = rec.minutes ?? schedule.minutes ?? 60
+    return locale === 'zh' ? `每 ${mins} 分钟` : `Every ${mins} min`
+  }
+  if (freq === 'weekdays') {
+    return locale === 'zh' ? `每个工作日 ${time}` : `Weekdays ${time}`
+  }
+  if (freq === 'weekly') {
+    const zhNames = ['', '一', '二', '三', '四', '五', '六', '日']
+    const enNames = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+    const days = [...(rec.daysOfWeek ?? [1])].sort((a, b) => a - b)
+    const label =
+      locale === 'zh'
+        ? `每周${days.map((d) => zhNames[d] ?? d).join('、')}`
+        : `Weekly ${days.map((d) => enNames[d] ?? d).join(', ')}`
+    return `${label} ${time}`
+  }
+  if (freq === 'monthly') {
+    const dom = rec.dayOfMonth ?? 1
+    if (dom === 'last') {
+      return locale === 'zh' ? `每月月末 ${time}` : `Last day of month ${time}`
+    }
+    return locale === 'zh' ? `每月 ${dom} 号 ${time}` : `Monthly on day ${dom} at ${time}`
+  }
+  const interval = rec.interval ?? 1
+  if (interval === 1) {
+    return locale === 'zh' ? `每天 ${time}` : `Daily ${time}`
+  }
+  return locale === 'zh' ? `每 ${interval} 天 ${time}` : `Every ${interval} days ${time}`
+}
+
+export function defaultRecurrenceForPreset(
+  preset: string,
+  hasBot: boolean,
+  timeOfDay = '09:00',
+  todayStr = localDay()
+): TaskRecurrence | undefined {
+  const [y, m, d] = todayStr.split('-').map(Number)
+  const dateObj = y && m && d ? new Date(y, m - 1, d) : new Date()
+  const isoWd = dateObj.getDay() === 0 ? 7 : dateObj.getDay()
+  const baseMissed = hasBot ? 'remind_only' : 'catch_up_once'
+  const baseSafety = hasBot ? ('plan' as const) : undefined
+  const timeZone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+    } catch {
+      return 'UTC'
+    }
+  })()
+  if (preset === 'daily') {
+    return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+  }
+  if (preset === 'weekdays') {
+    return { mode: 'calendar', frequency: 'weekdays', timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+  }
+  if (preset === 'weekly') {
+    return { mode: 'calendar', frequency: 'weekly', daysOfWeek: [isoWd], timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+  }
+  if (preset === 'monthly') {
+    return { mode: 'calendar', frequency: 'monthly', dayOfMonth: dateObj.getDate(), timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+  }
+  if (preset === 'after_7d') {
+    return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+  }
+  return undefined
+}
+
+export function hasActiveRuleInstance(
+  rows: readonly Pick<TaskRecord, 'sourceRuleId' | 'author' | 'archived' | 'status'>[],
+  ruleId: string
+): boolean {
+  return rows.some(
+    (t) =>
+      !t.archived &&
+      (t.status === 'todo' || t.status === 'in_progress') &&
+      (t.sourceRuleId === ruleId || (!t.sourceRuleId && t.author === `schedule ${ruleId}`))
+  )
+}
+
+// Existing runs carry sourceRuleId or the scheduler's author, including runs whose rule was removed.
+export function recurringRuleId(
+  t: Pick<TaskRecord, 'id' | 'author' | 'schedule' | 'sourceRuleId'>
+): string | undefined {
+  if (isRecurringSchedule(t.schedule)) return String(t.id)
+  if (t.sourceRuleId) return String(t.sourceRuleId)
   const match = /^schedule (?:#([1-9]\d*)|([A-Za-z0-9_-]+))$/.exec(t.author)
   return match?.[1] ?? match?.[2] ?? undefined
 }
@@ -393,7 +509,7 @@ export function upcomingDayOf(t: Pick<TaskRecord, 'planned' | 'due' | 'schedule'
     const dueDay = localDay(new Date(t.due))
     if (dueDay > today) candidates.push(dueDay)
   }
-  if (t.schedule && !t.schedule.minutes) {
+  if (t.schedule && !isRecurringSchedule(t.schedule)) {
     const schedDay = localDay(new Date(t.schedule.at))
     if (schedDay > today) candidates.push(schedDay)
   }
@@ -428,7 +544,7 @@ export function taskView(
       .includes(term)
   })
   const active = matches.filter((t) => !t.archived)
-  const personalActive = active.filter((t) => !t.schedule?.minutes)
+  const personalActive = active.filter((t) => !isRecurringSchedule(t.schedule))
   const inProgress = personalActive.filter((t) => t.status === 'in_progress')
   const todo = personalActive.filter((t) => t.status === 'todo')
   const closed = personalActive.filter((t) => t.status === 'done' || t.status === 'cancelled')

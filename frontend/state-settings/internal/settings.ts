@@ -89,6 +89,8 @@ export const settings = {
       : client.request('settings.save', row)
   },
   connect: () => client.connect(),
+  autostart: (action: 'status' | 'enable' | 'disable') =>
+    client.request('daemon.autostart', { action }),
   lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
   onLanChanged: (refresh: () => void) =>
     client.onServerEvent((event) => {

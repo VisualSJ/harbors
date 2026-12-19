@@ -57,6 +57,7 @@ export const RPC_METHOD = {
   TERMINAL_CONTROL: 'terminal.control',
   DAEMON_PLUGINS: 'daemon.plugins',
   DAEMON_STATUS: 'daemon.status',
+  DAEMON_AUTOSTART: 'daemon.autostart',
   DAEMON_SHUTDOWN: 'daemon.shutdown',
   WORKSPACE_DIRECTORIES: 'workspace.directories',
   WORKSPACE_FILES: 'workspace.files',
@@ -133,6 +134,21 @@ export const BotSetMemoryParamsSchema = z.object({
 })
 
 export type BotSetMemoryParams = z.infer<typeof BotSetMemoryParamsSchema>
+
+export const DaemonAutostartParamsSchema = z
+  .object({
+    action: z.enum(['status', 'enable', 'disable'])
+  })
+  .strict()
+export type DaemonAutostartParams = z.infer<typeof DaemonAutostartParamsSchema>
+
+export interface DaemonAutostartResult {
+  readonly supported: boolean
+  readonly enabled: boolean
+  readonly platform: string
+  readonly servicePath?: string
+  readonly reason?: string
+}
 
 export interface DaemonPidMetadata {
   readonly pid: number

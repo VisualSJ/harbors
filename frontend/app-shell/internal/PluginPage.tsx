@@ -31,6 +31,7 @@ interface PageProps {
   assignees?: readonly PageAssigneeOption[]
   sessions?: readonly PageSessionOption[]
   onOpenSession?: (sessionId: string) => void
+  onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
 

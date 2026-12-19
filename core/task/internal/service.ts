@@ -11,7 +11,9 @@ import {
   type TaskMergeBatch,
   type TaskMergeCycleFix,
   type TaskMutation,
+  type TaskRecurrence,
   type TaskRecord,
+  type TaskSchedule,
   type TaskSessionSnapshot,
   type TaskUnmergePreview,
   type TaskUnmergePreviewItem,
@@ -28,6 +30,20 @@ import {
   resolveTaskRef,
   validateGraph
 } from './domain.js'
+import {
+  BOT_CATCH_UP_MAX_LAG_MS,
+  ON_TIME_WINDOW_MS,
+  STALE_CUTOFF_MS,
+  computeAfterCompletionAt,
+  effectiveMissedPolicy,
+  isRecurringSchedule,
+  latestDueCalendarOccurrence,
+  nextCalendarOccurrenceAfter,
+  nextCalendarOccurrenceAtOrAfter,
+  normalizeRecurrence,
+  resetChecklistChecks,
+  zonedDayString
+} from './recurrence.js'
 import {
   createTaskRepository,
   normalizeSessionIds,
@@ -68,6 +84,9 @@ const SCALAR_KEYS = [
   'status',
   'archived',
   'launchError',
+  'sourceRuleId',
+  'missedScheduleAtMs',
+  'launchSafetyMode',
   'schedule',
   'created',
   'author',
@@ -256,7 +275,8 @@ export function createTaskService(
           entry.action === 'restore' || entry.action === 'trigger' || entry.action === 'link' ||
           entry.action === 'unlink' || entry.action === 'start' || entry.action === 'take' ||
           entry.action === 'backlog' || entry.action === 'schedule' || entry.action === 'unschedule' ||
-          entry.action === 'pause' || entry.action === 'resume') {
+          entry.action === 'pause' || entry.action === 'resume' || entry.action === 'run_now' ||
+          entry.action === 'confirm_missed_run') {
         const hlc = nextLocalHlc()
         const mut = recordMutation(next.id, 'comment_add', 'history', entry, hlc)
         entry.mutationKey = `${mut.originNodeId}:${mut.originSeq}`
@@ -298,7 +318,137 @@ export function createTaskService(
   }
 
   function assertNotRecurringRule(task: TaskRecord) {
-    if (task.schedule?.minutes) throw Error('循环规则本身仅支持编辑、暂停、恢复或归档')
+    if (isRecurringSchedule(task.schedule)) throw Error('循环规则本身仅支持编辑、暂停、恢复或归档')
+  }
+
+  function hasActiveDerivedInstance(list: readonly TaskRecord[], ruleId: string): boolean {
+    return list.some(
+      (t) =>
+        !t.archived &&
+        (t.status === 'todo' || t.status === 'in_progress') &&
+        (t.sourceRuleId === ruleId || (!t.sourceRuleId && t.author === `schedule ${ruleId}`))
+    )
+  }
+
+  function rulePlannedDay(atMs: number, schedule?: TaskSchedule): string {
+    if (schedule?.recurrence?.timeZone) {
+      return zonedDayString(atMs, schedule.recurrence.timeZone)
+    }
+    return localDay(new Date(atMs))
+  }
+
+  function buildNextCycleSchedule(
+    recurrenceInput: TaskRecurrence,
+    hasBot: boolean,
+    nowMs: number,
+    existing?: TaskSchedule
+  ): TaskSchedule {
+    const anchor = existing?.anchor ?? nowMs
+    const norm = normalizeRecurrence(recurrenceInput, undefined, hasBot, anchor)
+    const at =
+      norm.mode === 'after_completion'
+        ? computeAfterCompletionAt(nowMs, norm)
+        : nextCalendarOccurrenceAfter(nowMs, norm, anchor)
+    return {
+      at,
+      anchor,
+      ...(norm.frequency === 'custom_minutes' && norm.minutes ? { minutes: norm.minutes } : {}),
+      recurrence: norm,
+      ...(existing?.paused ? { paused: true } : {})
+    }
+  }
+
+  function buildSchedule(
+    input: { at?: number; minutes?: number; recurrence?: TaskRecurrence },
+    hasBot: boolean,
+    nowMs: number,
+    existing?: TaskSchedule
+  ): TaskSchedule {
+    if (input.recurrence) {
+      const anchor = input.at ?? existing?.anchor ?? nowMs
+      const norm = normalizeRecurrence(input.recurrence, input.minutes, hasBot, anchor)
+      const at =
+        input.at ??
+        (norm.mode === 'after_completion'
+          ? computeAfterCompletionAt(nowMs, norm)
+          : nextCalendarOccurrenceAtOrAfter(nowMs, norm, anchor))
+      return {
+        at,
+        anchor,
+        ...(norm.frequency === 'custom_minutes' && norm.minutes ? { minutes: norm.minutes } : {}),
+        recurrence: norm,
+        ...(existing?.paused ? { paused: true } : {})
+      }
+    }
+    if (input.minutes !== undefined) {
+      const at = input.at ?? existing?.at
+      if (!at || !Number.isFinite(at) || at <= 0) throw Error('定时时间无效')
+      const anchor = input.at ?? existing?.anchor ?? at
+      return {
+        at,
+        anchor,
+        minutes: input.minutes,
+        ...(existing?.paused ? { paused: true } : {})
+      }
+    }
+    const at = input.at ?? existing?.at
+    if (!at || !Number.isFinite(at) || at <= 0) throw Error('定时时间无效')
+    return {
+      at,
+      ...(existing?.minutes ? { anchor: existing.anchor ?? at, minutes: existing.minutes } : {}),
+      ...(existing?.recurrence ? { anchor: existing.anchor ?? at, recurrence: existing.recurrence } : {}),
+      ...(existing?.paused ? { paused: true } : {})
+    }
+  }
+
+  function spawnRecurringInstance(
+    candidate: TaskRecord[],
+    rule: TaskRecord,
+    deterministicUid: string,
+    spawnAtMs: number,
+    today: string,
+    missedScheduleAtMs?: number
+  ): TaskRecord {
+    const spawned = add(
+      candidate,
+      deterministicUid,
+      {
+        title: rule.title,
+        description: rule.description,
+        acceptance: resetChecklistChecks(rule.acceptance),
+        priority: rule.priority,
+        tags: rule.tags,
+        planned: today,
+        source: rule.source,
+        assigneeBotId: rule.assigneeBotId ?? null
+      },
+      `schedule ${rule.id}`,
+      { nowMs: spawnAtMs, originNodeId: localNodeId }
+    )
+    spawned.sourceRuleId = rule.id
+    if (rule.assigneeBotId && rule.schedule?.recurrence?.launchSafetyMode) {
+      spawned.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
+    }
+    if (missedScheduleAtMs !== undefined) {
+      spawned.missedScheduleAtMs = missedScheduleAtMs
+    }
+    return spawned
+  }
+
+  function rescheduleAfterCompletionRule(
+    candidate: TaskRecord[],
+    derivedTask: TaskRecord,
+    doneAtMs: number,
+    mutated: { prev?: TaskRecord; next: TaskRecord }[]
+  ) {
+    if (!derivedTask.sourceRuleId) return
+    const rule = candidate.find((t) => t.id === derivedTask.sourceRuleId)
+    if (!rule || rule.archived || rule.schedule?.recurrence?.mode !== 'after_completion') return
+    const prevRule = structuredClone(rule)
+    const nextAt = computeAfterCompletionAt(doneAtMs, rule.schedule.recurrence)
+    rule.schedule = { ...rule.schedule, at: nextAt }
+    log(rule, 'schedule', '', 'system', undefined, doneAtMs)
+    mutated.push({ prev: prevRule, next: rule })
   }
 
   function checkVersion(task: TaskRecord, version?: number) {
@@ -353,25 +503,57 @@ export function createTaskService(
       if (!input.fields?.title?.trim()) throw Error('请填写任务标题')
       const resolvedFields = resolveFieldRefs(input.fields)!
       const candidate = [...rows]
+      const nowMs = now()
       const created = add(candidate, mintUid(), resolvedFields, 'user', {
-        nowMs: now(),
+        nowMs,
         originNodeId: localNodeId
       })
-      if (input.at !== undefined) {
-        if (!Number.isFinite(input.at) || input.at <= 0) throw Error('定时时间无效')
-        if (input.minutes !== undefined && (created.parent || created.depends.length)) {
+      if (input.keepCurrentInstance && input.recurrence !== undefined) {
+        const rule = add(
+          candidate,
+          mintUid(),
+          {
+            title: created.title,
+            description: created.description,
+            acceptance: resetChecklistChecks(created.acceptance),
+            priority: created.priority,
+            tags: created.tags,
+            planned: null,
+            due: null,
+            source: created.source,
+            assigneeBotId: created.assigneeBotId ?? null
+          },
+          'user',
+          { nowMs, originNodeId: localNodeId }
+        )
+        rule.schedule = buildNextCycleSchedule(input.recurrence, Boolean(rule.assigneeBotId), nowMs)
+        log(rule, 'schedule', note, 'user', undefined, nowMs)
+        created.sourceRuleId = rule.id
+        if (!created.planned) {
+          created.planned = rulePlannedDay(nowMs, rule.schedule)
+        }
+        if (created.assigneeBotId && rule.schedule.recurrence?.launchSafetyMode) {
+          created.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
+        }
+        validateGraph(candidate)
+        if ((created.sessionIds?.length ?? 0) > 0 && !blockers(candidate, created).length) {
+          created.status = 'in_progress'
+        }
+        commitLocal([{ next: rule }, { next: created }])
+        return structuredClone(rows.find((r) => r.id === created.id)!)
+      }
+      if (input.at !== undefined || input.recurrence !== undefined || input.minutes !== undefined) {
+        const isRec = input.recurrence !== undefined || input.minutes !== undefined
+        if (isRec && (created.parent || created.depends.length)) {
           throw Error('循环规则不能包含父任务或前置依赖')
         }
-        created.schedule = {
-          at: input.at,
-          ...(input.minutes ? { anchor: input.at, minutes: input.minutes } : {})
-        }
-        log(created, 'schedule', note, 'user', undefined, now())
+        created.schedule = buildSchedule(input, Boolean(created.assigneeBotId), nowMs)
+        log(created, 'schedule', note, 'user', undefined, nowMs)
       }
       validateGraph(candidate)
       if (
         (created.sessionIds?.length ?? 0) > 0 &&
-        !created.schedule?.minutes &&
+        !isRecurringSchedule(created.schedule) &&
         !blockers(candidate, created).length
       ) {
         created.status = 'in_progress'
@@ -395,6 +577,19 @@ export function createTaskService(
     const prevSnap = structuredClone(current)
     const candidate = rows.map((t) => (t.id === current.id ? structuredClone(t) : t))
     const task = candidate.find((t) => t.id === current.id)!
+    const extraMutated: { prev?: TaskRecord; next: TaskRecord }[] = []
+
+    if (input.action === 'runNow') {
+      assertUnarchived(task)
+      if (!isRecurringSchedule(task.schedule)) throw Error('只有循环规则支持立即运行一次')
+      const nowMs = now()
+      const today = rulePlannedDay(nowMs, task.schedule)
+      const manualUid = `rec-${task.id}-manual-${nowMs.toString(36)}-${(++uidSeq).toString(36)}`
+      log(task, 'run_now', note, 'user', undefined, nowMs)
+      const spawned = spawnRecurringInstance(candidate, task, manualUid, nowMs, today)
+      commitLocal([{ prev: prevSnap, next: task }, { next: spawned }])
+      return structuredClone(rows.find((r) => r.id === spawned.id)!)
+    }
 
     switch (input.action) {
       case 'archive': {
@@ -430,7 +625,7 @@ export function createTaskService(
           if (merged.parent === task.id || merged.depends.includes(task.id)) {
             throw Error('任务层级或依赖存在循环')
           }
-          if ((task.schedule?.minutes || input.minutes) && (merged.parent || merged.depends.length)) {
+          if ((isRecurringSchedule(task.schedule) || input.minutes || input.recurrence) && (merged.parent || merged.depends.length)) {
             throw Error('循环规则不能包含父任务或前置依赖')
           }
           const existingSessions = normalizeSessionIds(task.sessionIds, task.sessionId)
@@ -448,16 +643,11 @@ export function createTaskService(
             mergedRefs
           )
         }
-        if (input.at !== undefined || input.minutes !== undefined) {
-          const at = input.at ?? task.schedule?.at
-          if (!at || !Number.isFinite(at)) throw Error('定时时间无效')
-          const minutes = input.minutes ?? task.schedule?.minutes
-          const anchor = minutes ? (input.at ?? task.schedule?.anchor ?? at) : undefined
-          task.schedule = {
-            at,
-            ...(minutes ? { anchor, minutes } : {}),
-            ...(task.schedule?.paused ? { paused: true } : {})
+        if (input.at !== undefined || input.minutes !== undefined || input.recurrence !== undefined) {
+          if ((input.minutes !== undefined || input.recurrence !== undefined) && (task.parent || task.depends.length)) {
+            throw Error('循环规则不能包含父任务或前置依赖')
           }
+          task.schedule = buildSchedule(input, Boolean(task.assigneeBotId), now(), task.schedule)
         }
         validateGraph(candidate)
         log(task, 'edit', note, 'user', undefined, now())
@@ -471,6 +661,7 @@ export function createTaskService(
         if (blockers(candidate, task).length) throw Error('请先完成子任务或前置依赖任务')
         task.status = 'in_progress'
         delete task.launchError
+        delete task.missedScheduleAtMs
         log(task, input.action, note, 'user', undefined, now())
         break
       }
@@ -544,7 +735,10 @@ export function createTaskService(
         if (blockers(candidate, task).length) throw Error('请先完成未结束的子任务或前置依赖')
         task.status = 'done'
         delete task.schedule
-        log(task, 'complete', note, 'user', undefined, now())
+        delete task.missedScheduleAtMs
+        const doneAt = now()
+        log(task, 'complete', note, 'user', undefined, doneAt)
+        rescheduleAfterCompletionRule(candidate, task, doneAt, extraMutated)
         break
       }
       case 'cancel': {
@@ -555,7 +749,20 @@ export function createTaskService(
         }
         task.status = 'cancelled'
         delete task.schedule
-        log(task, 'cancel', note, 'user', undefined, now())
+        delete task.missedScheduleAtMs
+        const cancelledAt = now()
+        log(task, 'cancel', note, 'user', undefined, cancelledAt)
+        rescheduleAfterCompletionRule(candidate, task, cancelledAt, extraMutated)
+        break
+      }
+      case 'confirmMissedRun': {
+        assertUnarchived(task)
+        assertNotRecurringRule(task)
+        if (task.status !== 'todo' || task.missedScheduleAtMs === undefined) {
+          throw Error('该任务无需确认补跑')
+        }
+        delete task.missedScheduleAtMs
+        log(task, 'confirm_missed_run', note, 'user', undefined, now())
         break
       }
       case 'comment': {
@@ -566,20 +773,86 @@ export function createTaskService(
       }
       case 'schedule': {
         assertUnarchived(task)
-        if (!input.at || !Number.isFinite(input.at)) throw Error('请指定有效的计划触发时间')
-        if (input.minutes !== undefined && (task.parent || task.depends.length)) {
+        if (input.at === undefined && input.recurrence === undefined) {
+          throw Error('请指定有效的计划触发时间')
+        }
+        const nowMs = now()
+        if (input.keepCurrentInstance && input.recurrence !== undefined && !isRecurringSchedule(task.schedule)) {
+          const existingRule = task.sourceRuleId
+            ? candidate.find((t) => t.id === task.sourceRuleId && !t.archived && isRecurringSchedule(t.schedule))
+            : undefined
+          if (existingRule) {
+            const prevRule = structuredClone(existingRule)
+            existingRule.schedule = buildNextCycleSchedule(
+              input.recurrence,
+              Boolean(existingRule.assigneeBotId),
+              nowMs,
+              existingRule.schedule
+            )
+            log(existingRule, 'schedule', note, 'user', undefined, nowMs)
+            extraMutated.push({ prev: prevRule, next: existingRule })
+            if (task.assigneeBotId && existingRule.schedule.recurrence?.launchSafetyMode) {
+              task.launchSafetyMode = existingRule.schedule.recurrence.launchSafetyMode
+            }
+            log(task, 'edit', note, 'user', undefined, nowMs)
+            break
+          }
+          const newRule = add(
+            candidate,
+            mintUid(),
+            {
+              title: task.title,
+              description: task.description,
+              acceptance: resetChecklistChecks(task.acceptance),
+              priority: task.priority,
+              tags: task.tags,
+              planned: null,
+              due: null,
+              source: task.source,
+              assigneeBotId: task.assigneeBotId ?? null
+            },
+            'user',
+            { nowMs, originNodeId: localNodeId }
+          )
+          newRule.schedule = buildNextCycleSchedule(input.recurrence, Boolean(newRule.assigneeBotId), nowMs)
+          log(newRule, 'schedule', note, 'user', undefined, nowMs)
+          extraMutated.push({ next: newRule })
+          task.sourceRuleId = newRule.id
+          if (!task.planned) {
+            task.planned = rulePlannedDay(nowMs, newRule.schedule)
+          }
+          if (task.assigneeBotId && newRule.schedule.recurrence?.launchSafetyMode) {
+            task.launchSafetyMode = newRule.schedule.recurrence.launchSafetyMode
+          }
+          log(task, 'schedule', note, 'user', undefined, nowMs)
+          break
+        }
+        if ((input.minutes !== undefined || input.recurrence !== undefined) && (task.parent || task.depends.length)) {
           throw Error('循环规则不能包含父任务或前置依赖')
         }
-        task.schedule = {
-          at: input.at,
-          ...(input.minutes ? { anchor: input.at, minutes: input.minutes } : {})
-        }
-        log(task, 'schedule', note, 'user', undefined, now())
+        task.schedule = buildSchedule(input, Boolean(task.assigneeBotId), nowMs)
+        log(task, 'schedule', note, 'user', undefined, nowMs)
         break
       }
       case 'unschedule': {
         assertUnarchived(task)
-        if (!task.schedule) return structuredClone(task)
+        if (!task.schedule) {
+          if (input.keepCurrentInstance && task.sourceRuleId) {
+            const linkedRule = candidate.find(
+              (t) => t.id === task.sourceRuleId && !t.archived && isRecurringSchedule(t.schedule)
+            )
+            if (linkedRule) {
+              const prevRule = structuredClone(linkedRule)
+              linkedRule.archived = true
+              log(linkedRule, 'archive', note, 'user', undefined, now())
+              extraMutated.push({ prev: prevRule, next: linkedRule })
+            }
+            delete task.sourceRuleId
+            log(task, 'unschedule', note, 'user', undefined, now())
+            break
+          }
+          return structuredClone(task)
+        }
         delete task.schedule
         log(task, 'unschedule', note, 'user', undefined, now())
         break
@@ -601,7 +874,7 @@ export function createTaskService(
       }
     }
 
-    commitLocal([{ prev: prevSnap, next: task }])
+    commitLocal([{ prev: prevSnap, next: task }, ...extraMutated])
     return structuredClone(rows.find((r) => r.id === task.id)!)
   }
 
@@ -610,38 +883,118 @@ export function createTaskService(
     const allWithDeleted = repo.listAllRows()
     const existingUids = new Set(allWithDeleted.map((r) => r.uid))
     const candidate = rows.map((t) => structuredClone(t))
-    const today = localDay(new Date(tickNow))
 
     for (const rule of [...candidate]) {
       const sched = rule.schedule
       if (rule.archived || !sched || sched.paused || sched.at > tickNow) continue
       const prevRule = structuredClone(rule)
-      if (sched.minutes) {
-        const step = sched.minutes * 60_000
+      if (isRecurringSchedule(sched)) {
+        const hasBot = Boolean(rule.assigneeBotId)
+        const rec = sched.recurrence
+        if (rec?.mode === 'after_completion') {
+          // Hard guardrail 1: Forbid overlap — wait while the latest derived instance is still open.
+          if (hasActiveDerivedInstance(candidate, rule.id)) continue
+          const lagMs = tickNow - sched.at
+          const policy = effectiveMissedPolicy(rec, hasBot)
+          if (policy === 'skip' && lagMs > ON_TIME_WINDOW_MS) {
+            rule.schedule = { ...sched, at: computeAfterCompletionAt(tickNow, rec) }
+            log(rule, 'trigger', 'missed_skipped', 'system', undefined, tickNow)
+            mutated.push({ prev: prevRule, next: rule })
+            continue
+          }
+          const latestDone = candidate
+            .filter(
+              (t) =>
+                (t.sourceRuleId === rule.id || (!t.sourceRuleId && t.author === `schedule ${rule.id}`)) &&
+                (t.status === 'done' || t.status === 'cancelled')
+            )
+            .sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1))[0]
+          const deterministicUid = latestDone
+            ? `rec-${rule.id}-after-${latestDone.id}`
+            : `rec-${rule.id}-after-initial`
+          if (existingUids.has(deterministicUid)) {
+            rule.schedule = { ...sched, at: computeAfterCompletionAt(tickNow, rec) }
+            mutated.push({ prev: prevRule, next: rule })
+            continue
+          }
+          existingUids.add(deterministicUid)
+          const needsConfirm =
+            lagMs <= STALE_CUTOFF_MS &&
+            hasBot &&
+            ((policy === 'remind_only' && lagMs > ON_TIME_WINDOW_MS) ||
+              (policy === 'catch_up_once' && lagMs > BOT_CATCH_UP_MAX_LAG_MS))
+          const skipStale = lagMs > STALE_CUTOFF_MS && !(!hasBot && policy === 'catch_up_once')
+          log(rule, 'trigger', '', 'system', undefined, tickNow)
+          if (skipStale) {
+            rule.schedule = { ...sched, at: computeAfterCompletionAt(tickNow, rec) }
+            mutated.push({ prev: prevRule, next: rule })
+          } else {
+            mutated.push({ prev: prevRule, next: rule })
+            const spawned = spawnRecurringInstance(
+              candidate,
+              rule,
+              deterministicUid,
+              tickNow,
+              rulePlannedDay(tickNow, sched),
+              needsConfirm ? sched.at : undefined
+            )
+            mutated.push({ next: spawned })
+          }
+          continue
+        }
+
+        const effectiveRec: TaskRecurrence =
+          rec ?? {
+            mode: 'calendar',
+            frequency: 'custom_minutes',
+            minutes: sched.minutes!
+          }
         const anchor = sched.anchor ?? sched.at
-        const slotIndex = Math.floor((tickNow - anchor) / step)
-        const nextAt = anchor + (slotIndex + 1) * step
-        const deterministicUid = `rec-${rule.id}-${slotIndex}`
-        rule.schedule = { ...sched, anchor, at: nextAt }
+        const { occMs, slotKey, nextAtMs } = latestDueCalendarOccurrence(
+          sched.at,
+          tickNow,
+          effectiveRec,
+          anchor
+        )
+        const deterministicUid = `rec-${rule.id}-${slotKey}`
+
+        // Hard guardrail 1: Forbid overlap — never spawn a 2nd card or launch a 2nd Bot while active.
+        if (hasActiveDerivedInstance(candidate, rule.id)) {
+          if (nextAtMs > sched.at) {
+            rule.schedule = { ...sched, anchor, at: nextAtMs }
+            mutated.push({ prev: prevRule, next: rule })
+          }
+          continue
+        }
+
+        // Hard guardrail 2: Coalesce missed runs to at most 1 latest occurrence + 7-day stale cutoff.
+        rule.schedule = { ...sched, anchor, at: nextAtMs }
         log(rule, 'trigger', '', 'system', undefined, tickNow)
         mutated.push({ prev: prevRule, next: rule })
-        if (!existingUids.has(deterministicUid)) {
+
+        const lagMs = tickNow - occMs
+        const policy = effectiveMissedPolicy(rec, hasBot)
+        let shouldSpawn = true
+        let missedScheduleAtMs: number | undefined
+        if (lagMs > STALE_CUTOFF_MS) {
+          shouldSpawn = !hasBot && policy === 'catch_up_once'
+        } else if (policy === 'skip' && lagMs > ON_TIME_WINDOW_MS) {
+          shouldSpawn = false
+        } else if (policy === 'remind_only' && hasBot && lagMs > ON_TIME_WINDOW_MS) {
+          missedScheduleAtMs = occMs
+        } else if (policy === 'catch_up_once' && hasBot && lagMs > BOT_CATCH_UP_MAX_LAG_MS) {
+          missedScheduleAtMs = occMs
+        }
+
+        if (shouldSpawn && !existingUids.has(deterministicUid)) {
           existingUids.add(deterministicUid)
-          const spawned = add(
+          const spawned = spawnRecurringInstance(
             candidate,
+            rule,
             deterministicUid,
-            {
-              title: rule.title,
-              description: rule.description,
-              acceptance: rule.acceptance,
-              priority: rule.priority,
-              tags: rule.tags,
-              planned: today,
-              source: rule.source,
-              assigneeBotId: rule.assigneeBotId ?? null
-            },
-            `schedule ${rule.id}`,
-            { nowMs: tickNow, originNodeId: localNodeId }
+            tickNow,
+            rulePlannedDay(tickNow, sched),
+            missedScheduleAtMs
           )
           mutated.push({ next: spawned })
         }
@@ -666,6 +1019,7 @@ export function createTaskService(
       linked.length === 0 &&
       !t.launchError &&
       !t.schedule &&
+      t.missedScheduleAtMs === undefined &&
       (!t.planned || t.planned <= today) &&
       !blockers(rows, t).length
     )
@@ -836,7 +1190,14 @@ export function createTaskService(
               if (field === 'assigneeBotId' && typeof val === 'string') {
                 val = localizeRefOnImport(val, localNodeId)
               }
-              if (val === null && (field === 'launchError' || field === 'schedule')) {
+              if (
+                val === null &&
+                (field === 'launchError' ||
+                  field === 'schedule' ||
+                  field === 'sourceRuleId' ||
+                  field === 'missedScheduleAtMs' ||
+                  field === 'launchSafetyMode')
+              ) {
                 delete task[field]
               } else {
                 ;(task as unknown as Record<string, unknown>)[field] = val
@@ -1175,7 +1536,14 @@ export function createTaskService(
         if (entry.entryKind === 'scalar_prev' && entry.prevStateJson) {
           const prev = JSON.parse(entry.prevStateJson) as { value: unknown; hlc: string | null }
           const field = entry.fieldOrSet as ScalarKey
-          if (prev.value === null && (field === 'launchError' || field === 'schedule')) {
+          if (
+            prev.value === null &&
+            (field === 'launchError' ||
+              field === 'schedule' ||
+              field === 'sourceRuleId' ||
+              field === 'missedScheduleAtMs' ||
+              field === 'launchSafetyMode')
+          ) {
             delete task[field]
           } else {
             ;(task as unknown as Record<string, unknown>)[field] = prev.value

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { PermissionTier } from '../../events/index.js'
 
 export const TaskUidSchema = z.string().trim().min(1).max(128)
 export type TaskUid = z.infer<typeof TaskUidSchema>
@@ -61,6 +62,50 @@ export const TaskStatusSchema = z.enum([
 ])
 export type TaskStatus = z.infer<typeof TaskStatusSchema>
 
+export const TaskRecurrenceModeSchema = z.enum(['calendar', 'after_completion'])
+export type TaskRecurrenceMode = z.infer<typeof TaskRecurrenceModeSchema>
+
+export const TaskRecurrenceFrequencySchema = z.enum([
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'custom_minutes'
+])
+export type TaskRecurrenceFrequency = z.infer<typeof TaskRecurrenceFrequencySchema>
+
+export const TaskRecurrenceMissedPolicySchema = z.enum([
+  'catch_up_once',
+  'remind_only',
+  'skip'
+])
+export type TaskRecurrenceMissedPolicy = z.infer<typeof TaskRecurrenceMissedPolicySchema>
+
+export const TaskRecurrenceSafetySchema = z.enum([
+  'plan',
+  'default',
+  'accept-edits',
+  'auto',
+  'bypass'
+])
+
+export const TaskRecurrenceSchema = z
+  .object({
+    mode: TaskRecurrenceModeSchema,
+    frequency: TaskRecurrenceFrequencySchema.optional(),
+    interval: z.number().int().min(1).max(365).optional(),
+    daysOfWeek: z.array(z.number().int().min(1).max(7)).min(1).max(7).optional(),
+    dayOfMonth: z.union([z.number().int().min(1).max(31), z.literal('last')]).optional(),
+    minutes: positiveInt.max(525600).optional(),
+    afterDays: z.number().int().min(1).max(365).optional(),
+    timeOfDay: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
+    timeZone: z.string().trim().min(1).max(100).optional(),
+    missedPolicy: TaskRecurrenceMissedPolicySchema.optional(),
+    launchSafetyMode: TaskRecurrenceSafetySchema.optional()
+  })
+  .strict()
+export type TaskRecurrence = z.infer<typeof TaskRecurrenceSchema>
+
 export const TaskCommandSchema = z
   .object({
     action: z.enum([
@@ -79,6 +124,8 @@ export const TaskCommandSchema = z
       'unschedule',
       'pause',
       'resume',
+      'runNow',
+      'confirmMissedRun',
       'archive',
       'restore',
       'delete'
@@ -90,7 +137,9 @@ export const TaskCommandSchema = z
     sessionSnapshot: TaskSessionSnapshotSchema.optional(),
     note: body.optional(),
     at: positiveInt.max(8640000000000000).optional(),
-    minutes: positiveInt.max(525600).optional()
+    minutes: positiveInt.max(525600).optional(),
+    recurrence: TaskRecurrenceSchema.optional(),
+    keepCurrentInstance: z.boolean().optional()
   })
   .strict()
 export type TaskCommand = z.input<typeof TaskCommandSchema>
@@ -105,7 +154,12 @@ export interface TaskSchedule {
   at: number
   anchor?: number
   minutes?: number
+  recurrence?: TaskRecurrence
   paused?: boolean
+}
+
+export function isRecurringSchedule(schedule?: Pick<TaskSchedule, 'minutes' | 'recurrence'>): boolean {
+  return Boolean(schedule && (schedule.recurrence || schedule.minutes))
 }
 
 export interface TaskRecord extends TaskFields {
@@ -113,6 +167,9 @@ export interface TaskRecord extends TaskFields {
   legacyLocalId?: number
   originNodeId?: string
   deletedHlc?: string | null
+  sourceRuleId?: TaskUid
+  missedScheduleAtMs?: number
+  launchSafetyMode?: PermissionTier
   version: number
   status: TaskStatus
   archived: boolean
@@ -332,6 +389,8 @@ const operations = new Set([
   'unschedule',
   'pause',
   'resume',
+  'run_now',
+  'confirm_missed_run',
   'trigger',
   'cycle_fix'
 ])

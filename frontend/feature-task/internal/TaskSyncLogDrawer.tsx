@@ -187,6 +187,17 @@ export function TaskSyncLogDrawer({
           }
         >
           <div className="task-sync-log">
+            {log &&
+            log.peers.filter(
+              (p) => p.enabled && !preview.peerNodeIds.includes(p.peerNodeId)
+            ).length > 0 ? (
+              <Banner variant="warning">
+                {l(
+                  '当前设备仍与其他已开启账本共享的主机保持同步。若那些主机也与本次剥离的来源设备互通，建议一并关闭中继共享，防止数据经第三台设备再次摆渡回流。',
+                  'This device still syncs its task ledger with other peers. If any of those peers also syncs with the unmerged source node, disable relay sharing there too so changes are not echoed back.'
+                )}
+              </Banner>
+            ) : null}
             <p>
               {l(
                 `将先关闭与目标设备的账本共享开关，再在本地物理抹除 ${preview.purelyIntroduced.length} 条纯引入任务，并将 ${preview.updatedExisting.length} 条原有任务还原为合入前状态。不会向对方发送任何删除指令。`,

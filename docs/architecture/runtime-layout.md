@@ -105,7 +105,7 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 | `HARBOR_WS_PORT` | `--port <port>` | `0`（随机可用端口） | WebSocket / HTTP 监听端口（`0..65535`） |
 | `HARBOR_ALLOWED_ORIGINS` | `--allowed-origins <origins>` | 空 | 逗号分隔的允许 Origin 白名单（支持精确 Origin 如 `https://workbench.example.com`、`app://harbors`，以及显式传入 `file://` 以放行 Electron `loadFile` 的 `null`/`file://` Origin） |
 
-- **纯后端启动**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。
+- **纯后端启动与可选开机用户级自启**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。用户可通过 `harbor daemon autostart enable`（或本机桌面设置中心「设备与连接」）按需开启登录系统自动拉起守护进程（macOS 写入 `~/Library/LaunchAgents/dev.harbors.daemon.plist`，Linux 写入 `~/.config/systemd/user/harbors-daemon.service`，默认关闭，不强行写入系统目录；`harbor daemon autostart disable` 彻底卸载服务项）。
 - **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm --filter @harbor/frontend start`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。
 
 ### 工作台构建目录
@@ -124,4 +124,4 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 
 ## 多主机工作台
 
-内置插件 `harbor.nodes` 在通用设置中注册本机设备管理页。应用外壳只聚合已由所属设备明确授权控制且在线的主机资源，待确认或旧版设备仅显示连接状态，由任务插件按主机分别读取任务。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区、会话和任务的持久数据保留在所属主机。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。
+内置插件 `harbor.nodes` 在通用设置中注册本机设备管理页。应用外壳只聚合已由所属设备明确授权控制且在线的主机计算资源（项目、Bot 与会话），待确认或旧版设备仅显示连接状态。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。

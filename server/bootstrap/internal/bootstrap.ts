@@ -3,6 +3,7 @@ import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createNodes } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
+import { createAutostartManager } from './autostart.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { createBusinessControl, validateBusinessSelection } from './business-control.js'
 import { createBusinessPlugins } from './business-plugins.js'
@@ -481,8 +482,12 @@ export async function startHarborDaemon(
         if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
         return s.status === 'running'
       },
-      async startConversation(botId, title, prompt) {
-        const created = await botService.createSession(botId, title)
+      async startConversation(botId, title, prompt, options) {
+        const created = await botService.createSession(
+          botId,
+          title,
+          options?.safetyMode ? { safetyMode: options.safetyMode } : undefined
+        )
         if (!created.ok) return null
         const { sessionId } = created.value
         return {
@@ -820,6 +825,10 @@ export async function startHarborDaemon(
     },
     attachments: storage.attachments,
     plugins: control.request,
+    manageAutostart: createAutostartManager({
+      harborHome: paths.harborHome,
+      entryPath: fileURLToPath(new URL('../../index.js', import.meta.url))
+    }).handle,
     admitBusiness: admit,
     queues: storage.queues,
     queueTurn: id => {

@@ -36,6 +36,9 @@ export interface RpcDispatcherDeps {
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
   readonly admitBusiness?: (method: string, params: Record<string, unknown>) => (() => void) | undefined
   readonly plugins?: (params: Record<string, unknown>) => Promise<unknown>
+  readonly manageAutostart?: (
+    action: import('@harbor/contracts').DaemonAutostartParams['action']
+  ) => Promise<import('@harbor/contracts').DaemonAutostartResult>
   readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly modelOptions?: (kind?: string) => Promise<AgentModelOptions[]>
   readonly diagnostics?: Readonly<RuntimeDiagnostics>

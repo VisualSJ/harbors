@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { TaskCommand, TaskSessionMirror } from '@harbor/contracts'
+import { isRecurringSchedule, type TaskCommand, type TaskSessionMirror } from '@harbor/contracts'
 import { PageSlotPortal, type PeerHost, usePageShellSlots, useReleaseState } from '../../plugin-api/index.js'
 import {
   Banner,
@@ -77,6 +77,7 @@ export interface Props {
   assignees?: readonly { readonly id: string; readonly name: string; readonly host: string }[]
   sessions?: readonly TaskLinkedSessionOption[]
   onOpenSession?: (sessionId: string) => void
+  onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
 
@@ -91,6 +92,7 @@ export function TaskCenter({
   assignees = [],
   sessions = [],
   onOpenSession,
+  onOpenSettings,
   resolveSessionMirror
 }: Props) {
   const { locale } = useI18n()
@@ -227,7 +229,7 @@ export function TaskCenter({
   }, [active, storageKey, drawerId, drawerHost, filter, layout, showRecurring])
 
   const workingCount = allRows.filter(
-    (row) => !row.archived && !row.schedule?.minutes && row.status === 'in_progress'
+    (row) => !row.archived && !isRecurringSchedule(row.schedule) && row.status === 'in_progress'
   ).length
   useEffect(() => {
     if (active && loaded) onAttentionChange?.(workingCount)
@@ -247,7 +249,7 @@ export function TaskCenter({
     rememberRequest(request)
     setRecurring(false)
     const target = allRows.find((r) => (r.host ?? '') === (request.host ?? '') && r.id === request.id)
-    if (target?.schedule?.minutes) {
+    if (isRecurringSchedule(target?.schedule)) {
       setRecurring(true)
     } else {
       setFilter('anytime')
@@ -262,7 +264,7 @@ export function TaskCenter({
     today
   )
   const recurringRows = matches.filter((t) => recurringRuleId(t))
-  const rules = recurringRows.filter((t) => t.schedule?.minutes && !t.archived).sort(newestTaskFirst)
+  const rules = recurringRows.filter((t) => isRecurringSchedule(t.schedule) && !t.archived).sort(newestTaskFirst)
   const lists = useTaskLists(views, rules.length)
   const activeListKey = showRecurring ? 'recurring' : filter === 'archive' ? 'logbook' : filter
   const current = lists.find((item) => item.value === activeListKey) ?? lists[1]!
@@ -306,7 +308,18 @@ export function TaskCenter({
     }
     setError('')
     if (showRecurring) {
-      setRuleDraft({ host: initialHost, schedule: { at: Date.now() + 60000, minutes: 20 } })
+      setRuleDraft({
+        host: initialHost,
+        schedule: {
+          at: Date.now() + 86_400_000,
+          recurrence: {
+            mode: 'calendar',
+            frequency: 'weekdays',
+            timeOfDay: '09:00',
+            missedPolicy: 'catch_up_once'
+          }
+        }
+      })
       return
     }
     if (filter === 'logbook' || filter === 'archive') {
@@ -722,7 +735,7 @@ export function TaskCenter({
                 setCreating(null)
                 setError('')
               }}
-              onCreate={async (fields, keepOpen) => {
+              onCreate={async (fields, keepOpen, recurrence) => {
                 const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
                 for (const sid of fields.sessionIds ?? []) {
                   const snap = buildSessionSnapshot(sid)
@@ -730,7 +743,8 @@ export function TaskCenter({
                 }
                 const ok = await mutateTask('', {
                   action: 'create',
-                  fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields
+                  fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields,
+                  ...(recurrence ? { recurrence, keepCurrentInstance: true } : {})
                 })
                 if (ok && !keepOpen) {
                   setCreating(null)
@@ -760,10 +774,15 @@ export function TaskCenter({
               }}
               hosts={hosts}
               localName={hostName('')}
+              assignees={displayAssignees}
+              knownTags={knownTags}
+              archivedRules={matches.filter((t) => isRecurringSchedule(t.schedule) && t.archived).sort(newestTaskFirst)}
+              botName={botName}
               loaded={loaded}
               active={active}
               refresh={refresh}
               view={openDrawer}
+              onOpenSettings={onOpenSettings}
             />
           ) : !visible.length && !creating ? (
             <EmptyState
@@ -803,6 +822,9 @@ export function TaskCenter({
                 const host = row.host ?? ''
                 const rowRows = allRows.filter((r) => (r.host ?? '') === host)
                 const isBlocked = dependenciesOf(rowRows, row).length > 0
+                const linkedRule = row.sourceRuleId
+                  ? allRows.find((r) => r.id === row.sourceRuleId && !r.archived && isRecurringSchedule(r.schedule))
+                  : undefined
                 return (
                   <TaskInlineEditCard
                     key={taskKey(row)}
@@ -812,6 +834,7 @@ export function TaskCenter({
                     sessions={displaySessions}
                     sessionsById={sessionsById}
                     knownTags={knownTags}
+                    sourceRuleRecurrence={linkedRule?.schedule?.recurrence}
                     botName={botName}
                     resolveSessionMirror={resolveSessionMirror}
                     blocked={isBlocked}
@@ -878,6 +901,13 @@ export function TaskCenter({
               onReopen={(row) => {
                 void mutateTask(row.host ?? '', {
                   action: 'reopen',
+                  id: row.id,
+                  version: row.version
+                })
+              }}
+              onConfirmMissedRun={(row) => {
+                void mutateTask(row.host ?? '', {
+                  action: 'confirmMissedRun',
                   id: row.id,
                   version: row.version
                 })

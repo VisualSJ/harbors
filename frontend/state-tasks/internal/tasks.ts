@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   RPC_METHOD,
+  type DaemonAutostartResult,
   type Result,
   type TaskCommand,
   type TaskRecord,
@@ -28,7 +29,9 @@ export const tasks = {
   unmergePreview: (req: TaskUnmergeRequest): Promise<Result<TaskUnmergePreview>> =>
     client.call<TaskUnmergePreview>(RPC_METHOD.TASK_UNMERGE_PREVIEW, req),
   unmerge: (req: TaskUnmergeRequest): Promise<Result<TaskUnmergeResult>> =>
-    client.call<TaskUnmergeResult>(RPC_METHOD.TASK_UNMERGE, req)
+    client.call<TaskUnmergeResult>(RPC_METHOD.TASK_UNMERGE, req),
+  autostartStatus: (): Promise<Result<DaemonAutostartResult>> =>
+    client.call<DaemonAutostartResult>(RPC_METHOD.DAEMON_AUTOSTART, { action: 'status' })
 }
 
 /**

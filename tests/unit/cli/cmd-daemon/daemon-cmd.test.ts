@@ -109,13 +109,15 @@ const server = createServer((socket) => {
       const result =
         req.method === 'hello'
           ? { authenticated: true, protocolVersion: 1 }
-          : {
-              pid: process.pid,
-              bootId: 'boot-test',
-              protocolVersion: 1,
-              wsUrl: 'ws://0.0.0.0:45123/ws',
-              activeSessions: 0
-            }
+          : req.method === 'daemon.autostart'
+            ? { supported: true, enabled: req.params?.action === 'enable', platform: 'darwin', servicePath: '/tmp/dev.harbors.daemon.plist' }
+            : {
+                pid: process.pid,
+                bootId: 'boot-test',
+                protocolVersion: 1,
+                wsUrl: 'ws://0.0.0.0:45123/ws',
+                activeSessions: 0
+              }
       const body = Buffer.from(JSON.stringify({ id: req.id, result }), 'utf8')
       const header = Buffer.allocUnsafe(5)
       header.writeUInt32BE(body.length, 0)
@@ -209,5 +211,28 @@ setInterval(() => {}, 1000)
     expect(statusRes.text).toContain(tokenPath)
     expect(statusRes.text).not.toContain(tokenSecret)
     expect((statusRes.data as Record<string, unknown>).localWsUrl).toBe('ws://127.0.0.1:45123/ws')
+
+    // Stop fake server and verify `harbor daemon autostart status` auto-starts cleanly when daemon was stopped
+    if (childPid !== null) {
+      try {
+        process.kill(childPid, 'SIGKILL')
+      } catch {
+        // ignore
+      }
+      childPid = null
+    }
+    rmSync(join(tempHome, 'run'), { recursive: true, force: true })
+
+    const autostartFromCold = await runDaemonCommand({
+      subcommand: 'autostart',
+      positionals: ['status'],
+      flags: { 'server-entry': fakeServerPath },
+      json: false,
+      harborHome: tempHome
+    })
+    expect(autostartFromCold.exitCode).toBe(0)
+    expect(autostartFromCold.text).toContain('Autostart (darwin): disabled')
+    const respawnedPid = JSON.parse(readFileSync(resolveDaemonPaths(tempHome).pidPath, 'utf8')).pid as number
+    childPid = respawnedPid
   })
 })

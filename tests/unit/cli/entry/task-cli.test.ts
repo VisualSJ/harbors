@@ -96,4 +96,38 @@ describe('CLI personal task list filtering and status formatting', () => {
       else process.env.HARBOR_BOT_ID = prevBot
     }
   })
+
+  it('validates natural-calendar recurrence flags on task schedule before opening RPC', async () => {
+    const missingEvery = await runTask({
+      subcommand: 'schedule',
+      positionals: ['rule-1'],
+      flags: { time: '09:00' }
+    })
+    expect(missingEvery.exitCode).toBe(2)
+    expect('error' in missingEvery ? missingEvery.error?.message : '').toContain('--every')
+
+    const badEvery = await runTask({
+      subcommand: 'schedule',
+      positionals: ['rule-1'],
+      flags: { every: 'biweekly' }
+    })
+    expect(badEvery.exitCode).toBe(2)
+    expect('error' in badEvery ? badEvery.error?.message : '').toContain('--every')
+
+    const badOnMiss = await runTask({
+      subcommand: 'schedule',
+      positionals: ['rule-1'],
+      flags: { every: 'daily', 'on-miss': 'blast' }
+    })
+    expect(badOnMiss.exitCode).toBe(2)
+    expect('error' in badOnMiss ? badOnMiss.error?.message : '').toContain('--on-miss')
+
+    const badTime = await runTask({
+      subcommand: 'schedule',
+      positionals: ['rule-1'],
+      flags: { every: 'weekdays', time: '25:99' }
+    })
+    expect(badTime.exitCode).toBe(2)
+    expect('error' in badTime ? badTime.error?.message : '').toContain('--time')
+  })
 })

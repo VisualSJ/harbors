@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Input, Modal, StatusDot, useT } from '../../design-system/index.js'
 import type { PagePlugin } from './PluginPage.js'
 
@@ -36,9 +36,31 @@ export function WorkspaceSearch({
   const [query, setQuery] = useState('')
   const term = query.trim().toLowerCase()
   const [index, select] = useState(0)
+  const resultsRef = useRef<HTMLDivElement>(null)
   const matches = items
     .filter(item => (item.label + ' ' + item.context).toLowerCase().includes(term))
     .sort((a, b) => Number(Boolean(b.priority)) - Number(Boolean(a.priority)))
+
+  const syncSelectedDom = useCallback((activeIdx: number) => {
+    const container = resultsRef.current
+    if (!container) return
+    const buttons = container.querySelectorAll<HTMLButtonElement>('button')
+    const clamped = buttons.length > 0 ? Math.min(Math.max(0, activeIdx), buttons.length - 1) : 0
+    buttons.forEach((btn, idx) => {
+      if (idx === clamped) btn.setAttribute('data-selected', 'true')
+      else btn.removeAttribute('data-selected')
+    })
+  }, [])
+
+  useLayoutEffect(() => {
+    syncSelectedDom(index)
+    const container = resultsRef.current
+    if (!container || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => syncSelectedDom(index))
+    observer.observe(container, { childList: true })
+    return () => observer.disconnect()
+  }, [index, term, prioritizePages, matches.length, syncSelectedDom])
+
   const pageMatchesNode = term
     ? pages.map(page => {
         const Results = page.page.search
@@ -47,7 +69,7 @@ export function WorkspaceSearch({
             key={page.id}
             hosts={hosts}
             query={term}
-            selected={prioritizePages ? index : index - matches.length}
+            selected={-1}
             open={(id, host) => { close(); show(page, id, host) }}
           />
         )
@@ -60,18 +82,19 @@ export function WorkspaceSearch({
       onChange={e => { setQuery(e.target.value); select(0) }}
       onKeyDown={e => {
         if (e.nativeEvent.isComposing) return
-        const results = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('.hb-search-results button')
+        const results = resultsRef.current?.querySelectorAll<HTMLButtonElement>('button')
         if (!results?.length) return
-        if (e.key === 'Enter') results[index]?.click()
+        const clamped = Math.min(Math.max(0, index), results.length - 1)
+        if (e.key === 'Enter') results[clamped]?.click()
         if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
         e.preventDefault()
-        const next = (index + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length
+        const next = (clamped + (e.key === 'ArrowDown' ? 1 : -1) + results.length) % results.length
         select(next)
         results[next]?.scrollIntoView({block:'nearest'})
       }} />
-    <div className="hb-search-results">
+    <div ref={resultsRef} className="hb-search-results">
       {prioritizePages && pageMatchesNode}
-      {matches.map((item, i) => <button key={i} data-selected={index === i}
+      {matches.map((item, i) => <button key={i} data-selected={!prioritizePages && index === i ? true : undefined}
         onClick={() => { close(); item.open() }}>
         <span>{item.label}</span><small>{item.context}</small>
       </button>)}
