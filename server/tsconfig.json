@@ -8,7 +8,8 @@
     { "path": "../contracts" },
     { "path": "../core" },
     { "path": "../pty" },
-    { "path": "../agent-adapters" }
+    { "path": "../agent-adapters" },
+    { "path": "../hub" }
   ],
   "include": ["./**/*.ts"],
   "exclude": ["./dist", "./node_modules", "./**/__tests__/**"]

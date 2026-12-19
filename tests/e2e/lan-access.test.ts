@@ -1,241 +1,499 @@
 import { EventEmitter, once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { request } from 'node:https'
-import { createRequire } from 'node:module'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
+import { WebSocket } from 'ws'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import {
-  FRAME_KIND, FrameDecoder, PROTOCOL_VERSION, RPC_METHOD, createTrace, decodeJsonPayload, encodeJsonFrame,
-  type NodeStatus, type LanAccess, type LanStatus, type Result, type RpcResponse, type ServerEvent, type WorkspaceInfo
+  computeE2eeTranscriptHash,
+  computeInviteProof,
+  createE2eeChannel,
+  createTrace,
+  decodeJsonPayload,
+  deriveE2eeSessionKeys,
+  encodeJsonFrame,
+  FRAME_KIND,
+  FrameDecoder,
+  generateEd25519KeyPair,
+  generateX25519KeyPair,
+  nodeIdFromPublicKey,
+  parsePairUrl,
+  PROTOCOL_VERSION,
+  randomHex,
+  RPC_METHOD,
+  signE2eeTranscript,
+  signHubChallenge,
+  verifyE2eeTranscript,
+  type Ed25519KeyPair,
+  type HubServerMessage,
+  type HubStatus,
+  type IntegrityManifest,
+  type Result,
+  type RpcResponse,
+  type ServerEvent,
+  type WorkspaceInfo
 } from '../../contracts/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
-
-// Use the server's ws dependency so certificate trust is scoped to this client.
-const Socket = createRequire(new URL('../../server/package.json', import.meta.url))('ws') as new (
-  url: string, options: { ca: Buffer; origin: string; headers: { Cookie: string } }
-) => EventEmitter & { send(data: Uint8Array): void }
-const host = '127.0.0.1'
 
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(result.error.message)
   return result.value
 }
 
-function browser(url: string, ca: Buffer) {
-  const { origin, hostname } = new URL(url)
-  expect(hostname).toBe(host)
-  function access(action: 'status' | 'request', Cookie = '') {
-    return new Promise<{ status: LanAccess; cookie: string }>((resolve, reject) => {
-      const req = request(origin + '/api/access', {
-        method: 'POST', ca, agent: false, headers: { Origin: origin, 'Content-Type': 'application/json', Cookie }
-      }, res => {
-        let text = ''
-        res.setEncoding('utf8')
-        res.on('data', chunk => { text += chunk })
-        res.once('end', () => {
-          if (res.statusCode !== 200) return reject(new Error('Access HTTP ' + res.statusCode))
-          const issued = res.headers['set-cookie']?.find(value => !value.includes('Max-Age=0'))
-          resolve({ status: JSON.parse(text), cookie: issued?.split(';')[0] ?? '' })
-        })
-      })
-      req.once('error', reject)
-      req.end(JSON.stringify({ action, name: 'Phone' }))
-    })
-  }
+async function openE2eeBrowser(input: {
+  readonly hubWsUrl: string
+  readonly targetNodeId: string
+  readonly identity: Ed25519KeyPair
+  readonly name: string
+  readonly inviteId?: string
+  readonly oneTimeSecret?: string
+  readonly action?: 'status' | 'request'
+}) {
+  const clientId = nodeIdFromPublicKey(input.identity.publicKey)
+  const channelId = `bc_${randomHex(10)}`
+  const eph = generateX25519KeyPair()
+  const nonce = randomHex(32)
+  const ws = new WebSocket(input.hubWsUrl)
+  const stateEvents: Array<{
+    state: string
+    code?: string
+    expiresAtMs?: number
+    multiHost?: boolean
+  }> = []
+  const stateBus = new EventEmitter()
+  const replies = new EventEmitter()
+  const events: ServerEvent[] = []
+  const decoder = new FrameDecoder()
+  let e2ee: ReturnType<typeof createE2eeChannel> | undefined
+  let sasCode = ''
 
-  async function connect(Cookie: string) {
-    const socket = new Socket(origin.replace('https:', 'wss:') + '/ws', { ca, origin, headers: { Cookie } })
-    await once(socket, 'open')
-    const decoder = new FrameDecoder()
-    const replies = new EventEmitter()
-    const events: ServerEvent[] = []
-    socket.on('message', (data: Buffer) => {
-      for (const frame of unwrap(decoder.push(data))) {
-        if (frame.kind === FRAME_KIND.CTRL_EVENT) events.push(unwrap(decodeJsonPayload<ServerEvent>(frame.payload)))
-        if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
-          const reply = unwrap(decodeJsonPayload<RpcResponse>(frame.payload))
-          replies.emit(reply.id, reply)
+  ws.on('message', (raw: Buffer) => {
+    const msg = JSON.parse(raw.toString('utf8')) as HubServerMessage
+    if (msg.type === 'hub.challenge') {
+      ws.send(
+        JSON.stringify({
+          type: 'hub.auth_client',
+          clientId,
+          publicKey: input.identity.publicKey,
+          signature: signHubChallenge('client', msg.nonce, clientId, input.targetNodeId, input.identity.secretKey),
+          targetNodeId: input.targetNodeId,
+          ...(input.inviteId ? { inviteId: input.inviteId } : {})
+        })
+      )
+      return
+    }
+    if (msg.type === 'hub.welcome') {
+      ws.send(
+        JSON.stringify({
+          type: 'hub.relay',
+          toId: input.targetNodeId,
+          channelId,
+          payload: {
+            kind: 'e2ee.init',
+            initiatorKind: 'device',
+            initiatorName: input.name,
+            initiatorPublicKey: input.identity.publicKey,
+            ephPublicKey: eph.publicKey,
+            nonce,
+            ...(input.inviteId ? { inviteId: input.inviteId } : {}),
+            action: input.action ?? 'request'
+          }
+        })
+      )
+      return
+    }
+    if (msg.type === 'hub.relay' && msg.fromId === input.targetNodeId && msg.channelId === channelId) {
+      const p = msg.payload
+      if (p.kind === 'e2ee.resp') {
+        expect(nodeIdFromPublicKey(p.responderPublicKey)).toBe(input.targetNodeId)
+        const transcriptHash = computeE2eeTranscriptHash({
+          initiatorId: clientId,
+          initiatorPublicKey: input.identity.publicKey,
+          initiatorEphPublicKey: eph.publicKey,
+          initiatorNonce: nonce,
+          responderNodeId: input.targetNodeId,
+          responderPublicKey: p.responderPublicKey,
+          responderEphPublicKey: p.ephPublicKey,
+          responderNonce: p.nonce
+        })
+        expect(verifyE2eeTranscript('responder', transcriptHash, p.signature, p.responderPublicKey)).toBe(true)
+        const keys = unwrap(deriveE2eeSessionKeys('initiator', eph.secretKey, p.ephPublicKey, transcriptHash))
+        sasCode = keys.sasCode
+        e2ee = createE2eeChannel({
+          channelId,
+          role: 'initiator',
+          sendKey: keys.sendKey,
+          recvKey: keys.recvKey
+        })
+        ws.send(
+          JSON.stringify({
+            type: 'hub.relay',
+            toId: input.targetNodeId,
+            channelId,
+            payload: {
+              kind: 'e2ee.auth',
+              signature: signE2eeTranscript('initiator', transcriptHash, input.identity.secretKey),
+              ...(input.oneTimeSecret
+                ? { inviteProof: computeInviteProof(input.oneTimeSecret, transcriptHash) }
+                : {})
+            }
+          })
+        )
+        return
+      }
+      if (p.kind === 'e2ee.state') {
+        stateEvents.push(p)
+        stateBus.emit('state', p)
+        return
+      }
+      if (p.kind === 'e2ee.frame' && e2ee) {
+        const plain = unwrap(e2ee.open(p.seq, p.data))
+        for (const frame of unwrap(decoder.push(plain))) {
+          if (frame.kind === FRAME_KIND.CTRL_EVENT) {
+            events.push(unwrap(decodeJsonPayload<ServerEvent>(frame.payload)))
+          }
+          if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
+            const reply = unwrap(decodeJsonPayload<RpcResponse>(frame.payload))
+            replies.emit(reply.id, reply)
+          }
         }
       }
-    })
-    let seq = 0
-    async function call(method: string, params?: unknown): Promise<RpcResponse> {
-      const id = String(++seq)
-      const reply = once(replies, id, { signal: AbortSignal.timeout(3000) })
-      socket.send(unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params })))
-      return (await reply)[0]
     }
-    const hello = await call(RPC_METHOD.HELLO, {
-      protocolVersion: PROTOCOL_VERSION, token: 'paired-browser', clientKind: 'cli'
-    })
-    expect(hello.result).toMatchObject({ authenticated: true, chatAttachments: true, clientKind: 'remote', deviceId: expect.any(String) })
-    for (const field of ['canManageLan', 'socketPath', 'wsUrl']) expect(hello.result).not.toHaveProperty(field)
-    return { socket, call, events, hello: hello.result }
+  })
+
+  const [initialState] = (await once(stateBus, 'state', {
+    signal: AbortSignal.timeout(5000)
+  })) as [{ state: string; code?: string; multiHost?: boolean }]
+
+  let rpcSeq = 0
+  async function call(method: string, params?: unknown): Promise<RpcResponse> {
+    if (!e2ee) throw new Error('E2EE channel not ready')
+    const id = String(++rpcSeq)
+    const waitReply = once(replies, id, { signal: AbortSignal.timeout(3000) })
+    const frameBytes = unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params }))
+    const sealed = e2ee.seal(frameBytes)
+    ws.send(
+      JSON.stringify({
+        type: 'hub.relay',
+        toId: input.targetNodeId,
+        channelId,
+        payload: { kind: 'e2ee.frame', seq: sealed.seq, data: sealed.data }
+      })
+    )
+    return (await waitReply)[0]
   }
-  return { access, connect }
+
+  async function waitNextState() {
+    const [next] = (await once(stateBus, 'state', {
+      signal: AbortSignal.timeout(5000)
+    })) as [{ state: string; code?: string; multiHost?: boolean }]
+    return next
+  }
+
+  async function sendHello() {
+    const hello = await call(RPC_METHOD.HELLO, {
+      protocolVersion: PROTOCOL_VERSION,
+      token: 'e2ee-paired-browser',
+      clientKind: 'frontend'
+    })
+    expect(hello.result).toMatchObject({
+      authenticated: true,
+      chatAttachments: true,
+      clientKind: 'remote',
+      deviceId: clientId,
+      frontendIntegrity: expect.objectContaining({
+        version: 1,
+        rootHash: expect.stringMatching(/^[a-f0-9]{64}$/)
+      })
+    })
+    for (const field of ['canManageLan', 'socketPath', 'wsUrl']) {
+      expect(hello.result).not.toHaveProperty(field)
+    }
+    return hello.result as Record<string, unknown>
+  }
+
+  return {
+    ws,
+    clientId,
+    getSasCode: () => sasCode,
+    initialState,
+    stateEvents,
+    waitNextState,
+    sendHello,
+    call,
+    events
+  }
 }
 
-it('restricts LAN management and device events to the host while sharing workspace events over WSS', async () => {
-  const harborHome = await mkdtemp(join(tmpdir(), 'hb-ln-'))
+it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local RPC boundaries, serves encrypted attachments/integrity, and revokes with 4003/4004', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-hub-e2ee-'))
   const frontendDistDir = join(harborHome, 'dist')
   const repoPath = join(harborHome, 'work')
   let daemon: HarborDaemonHandle | undefined
   let local: HarborRpcClient | undefined
-  vi.stubEnv('HARBOR_LAN_CERT', undefined)
-  vi.stubEnv('HARBOR_LAN_KEY', undefined)
+
   async function boot() {
     daemon = await startHarborDaemon({
-      harborHome, wsHost: host, wsPort: 0, nodeLoopbackOnly: true, lanLoopbackOnly: true, frontendDistDir
+      harborHome,
+      wsHost: '127.0.0.1',
+      wsPort: 0,
+      nodeLoopbackOnly: true,
+      lanLoopbackOnly: true,
+      frontendDistDir
     })
-    local = unwrap(await connectRpcClient({
-      harborHome, socketPath: daemon.metadata.socketPath, token: daemon.token, autoStart: false
-    }))
+    local = unwrap(
+      await connectRpcClient({
+        harborHome,
+        socketPath: daemon.metadata.socketPath,
+        token: daemon.token,
+        autoStart: false
+      })
+    )
     return local
   }
+
   try {
     await mkdir(repoPath)
     await mkdir(join(frontendDistDir, 'assets'), { recursive: true })
     await writeFile(join(frontendDistDir, 'index.html'), '<head><script src="/assets/app.js"></script></head>')
     await writeFile(join(frontendDistDir, 'assets', 'app.js'), 'void 0')
+
     const cli = await boot()
     const changes: ServerEvent[] = []
-    cli.onFrame(frame => {
-      if (frame.kind === FRAME_KIND.CTRL_EVENT) changes.push(unwrap(decodeJsonPayload<ServerEvent>(frame.payload)))
+    cli.onFrame((frame) => {
+      if (frame.kind === FRAME_KIND.CTRL_EVENT) {
+        changes.push(unwrap(decodeJsonPayload<ServerEvent>(frame.payload)))
+      }
     })
-    const status = async () => unwrap(await cli.call<LanStatus>(RPC_METHOD.LAN_STATUS))
-    expect(await status()).toMatchObject({ enabled: false, devices: [], pending: [], hosts: [host] })
-    expect(await cli.call(RPC_METHOD.LAN_ENABLE, { host: 'invalid' })).toMatchObject({
-      ok: false, error: { code: 'INVALID_ARGUMENT' }
-    })
-    expect((await status()).enabled).toBe(false)
-    const enabled = unwrap(await cli.call<LanStatus>(RPC_METHOD.LAN_ENABLE, { host }))
-    const ca = await readFile(enabled.certificatePath!)
-    const first = browser(enabled.url!, ca)
-    changes.length = 0
-    const ticket = await first.access('request')
-    const pending = (await status()).pending[0]!
-    expect(changes).toEqual([{ kind: 'lan', payload: { type: 'lan.changed' } }])
-    expect(pending).toMatchObject({ name: 'Phone', code: ticket.status.code, ip: host })
-    unwrap(await cli.call(RPC_METHOD.LAN_DECIDE, { requestId: pending.requestId, allow: true }))
-    const device = await first.access('status', ticket.cookie)
-    expect(device.status.state).toBe('authorized')
-    const remote = await first.connect(device.cookie)
-    const { deviceId } = (await status()).devices[0]!
 
+    const hubStatus = async () => unwrap(await cli.call<HubStatus>(RPC_METHOD.HUB_STATUS, {}))
+    expect(await hubStatus()).toMatchObject({ allowLan: false, devices: [], pending: [], upstreams: [] })
+
+    // Enable zero-certificate LAN Hub over plain HTTP / WS
+    const enabled = unwrap(
+      await cli.call<HubStatus>(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: true })
+    )
+    expect(enabled.allowLan).toBe(true)
+    expect(enabled.lanInviteUrl).toContain('#pair=')
+
+    // Verify Hub never exposes plaintext /api/local-image and serves /integrity-manifest.json
+    const httpOrigin = enabled.lanUrls[0]!
+    expect((await fetch(`${httpOrigin}/api/local-image?path=/etc/passwd`)).status).toBe(404)
+    const servedIntegrity = (await (await fetch(`${httpOrigin}/integrity-manifest.json`)).json()) as IntegrityManifest
+    expect(servedIntegrity.version).toBe(1)
+
+    // 1. Unapproved browser sending encrypted RPC before SAS decision MUST be blocked immediately (4003)
+    const impatientPhoneKey = generateEd25519KeyPair()
+    const parsedInvite1 = unwrap(parsePairUrl(enabled.lanInviteUrl!))
+    const impatient = await openE2eeBrowser({
+      hubWsUrl: parsedInvite1.hubWsUrl!,
+      targetNodeId: parsedInvite1.nodeId,
+      identity: impatientPhoneKey,
+      name: 'ImpatientPhone',
+      inviteId: parsedInvite1.inviteId,
+      oneTimeSecret: parsedInvite1.oneTimeSecret
+    })
+    expect(impatient.initialState).toMatchObject({
+      state: 'pending',
+      code: impatient.getSasCode()
+    })
+    const impatientClosed = once(impatient.ws, 'close')
+    void impatient.call(RPC_METHOD.WORKSPACE_LIST).catch(() => {})
+    expect((await impatientClosed)[0]).toBe(4003)
+    // Deny the stale pending entry
+    const stalePending = (await hubStatus()).pending[0]!
+    unwrap(
+      await cli.call(RPC_METHOD.HUB_MANAGE, {
+        action: 'decidePairing',
+        requestId: stalePending.requestId,
+        allow: false
+      })
+    )
+
+    // 2. Pair a single-host phone via #pair + 6-digit SAS verification
+    const inviteRes = unwrap(
+      await cli.call<HubStatus & { invite: { url: string } }>(RPC_METHOD.HUB_MANAGE, {
+        action: 'createInvite',
+        hubId: 'lan'
+      })
+    )
+    const parsedInvite2 = unwrap(parsePairUrl(inviteRes.invite.url))
+    const phoneKey = generateEd25519KeyPair()
     changes.length = 0
-    await first.access('request')
-    const { requestId } = (await status()).pending[0]!
-    expect(changes).toEqual([{ kind: 'lan', payload: { type: 'lan.changed' } }])
+
+    const phone = await openE2eeBrowser({
+      hubWsUrl: parsedInvite2.hubWsUrl!,
+      targetNodeId: parsedInvite2.nodeId,
+      identity: phoneKey,
+      name: 'Phone',
+      inviteId: parsedInvite2.inviteId,
+      oneTimeSecret: parsedInvite2.oneTimeSecret
+    })
+    expect(phone.initialState.state).toBe('pending')
+    const pendingReq = (await hubStatus()).pending[0]!
+    expect(pendingReq).toMatchObject({
+      kind: 'device',
+      name: 'Phone',
+      code: phone.getSasCode()
+    })
+    expect(changes).toContainEqual(expect.objectContaining({ kind: 'hub', payload: { type: 'hub.changed' } }))
+
+    const waitAuth = phone.waitNextState()
+    unwrap(
+      await cli.call(RPC_METHOD.HUB_MANAGE, {
+        action: 'decidePairing',
+        requestId: pendingReq.requestId,
+        allow: true,
+        multiHost: false
+      })
+    )
+    expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: false })
+    const helloInfo = await phone.sendHello()
+    expect(helloInfo.frontendIntegrity).toEqual(servedIntegrity)
+    const deviceId = phone.clientId
+
+    // 3. Single-host E2EE phone is strictly blocked from all local/hub/node management RPCs
     for (const method of [
-      RPC_METHOD.NODE_STATUS, RPC_METHOD.NODE_MANAGE, RPC_METHOD.NODE_CALL,
-      RPC_METHOD.LAN_STATUS, RPC_METHOD.LAN_ENABLE, RPC_METHOD.LAN_DISABLE, RPC_METHOD.LAN_DECIDE,
-      RPC_METHOD.LAN_REVOKE, RPC_METHOD.LAN_MULTI_HOST, RPC_METHOD.WORKSPACE_DIRECTORIES, RPC_METHOD.DIAGNOSTICS_READ, RPC_METHOD.DAEMON_STATUS, RPC_METHOD.DAEMON_SHUTDOWN, RPC_METHOD.AGENT_HOOK
+      RPC_METHOD.HUB_STATUS,
+      RPC_METHOD.HUB_MANAGE,
+      RPC_METHOD.NODE_STATUS,
+      RPC_METHOD.NODE_MANAGE,
+      RPC_METHOD.NODE_CALL,
+      RPC_METHOD.LAN_STATUS,
+      RPC_METHOD.LAN_ENABLE,
+      RPC_METHOD.LAN_DISABLE,
+      RPC_METHOD.WORKSPACE_DIRECTORIES,
+      RPC_METHOD.DIAGNOSTICS_READ,
+      RPC_METHOD.DAEMON_STATUS,
+      RPC_METHOD.DAEMON_SHUTDOWN,
+      RPC_METHOD.AGENT_HOOK
     ]) {
-      const response = await remote.call(method, { host, deviceId, requestId, allow: true })
-      expect(response.error?.code, method).toBe('UNAUTHORIZED')
+      const reply = await phone.call(method, {})
+      expect(reply.error?.code, method).toBe('UNAUTHORIZED')
     }
-    expect((await status()).pending).toHaveLength(1)
-    unwrap(await cli.call(RPC_METHOD.LAN_DECIDE, { requestId, allow: false }))
-    const fullTicket = await first.access('request')
-    const fullRequest = (await status()).pending[0]!
-    unwrap(await cli.call(RPC_METHOD.LAN_DECIDE, { requestId: fullRequest.requestId, allow: true, multiHost: true }))
-    const fullDevice = await first.access('status', fullTicket.cookie)
-    const fullPhone = await first.connect(fullDevice.cookie)
-    expect(fullPhone.hello).toMatchObject({ multiHost: true })
-    expect((await fullPhone.call('node.status')).error).toBeUndefined()
-    const fullId = (await status()).devices.find(d => d.deviceId !== deviceId)!.deviceId
-    const revokedPhone = once(fullPhone.socket, 'close')
-    unwrap(await cli.call(RPC_METHOD.LAN_REVOKE, { deviceId: fullId }))
-    await revokedPhone
-    changes.length = 0
+
+    // 4. Pair a multiHost=true tablet, verify node.status works, then revoke and confirm 4003 disconnect!
+    const inviteRes3 = unwrap(
+      await cli.call<HubStatus & { invite: { url: string } }>(RPC_METHOD.HUB_MANAGE, {
+        action: 'createInvite',
+        hubId: 'lan'
+      })
+    )
+    const parsedInvite3 = unwrap(parsePairUrl(inviteRes3.invite.url))
+    const tabletKey = generateEd25519KeyPair()
+    const tablet = await openE2eeBrowser({
+      hubWsUrl: parsedInvite3.hubWsUrl!,
+      targetNodeId: parsedInvite3.nodeId,
+      identity: tabletKey,
+      name: 'Tablet',
+      inviteId: parsedInvite3.inviteId,
+      oneTimeSecret: parsedInvite3.oneTimeSecret
+    })
+    const tabletReq = (await hubStatus()).pending[0]!
+    const tabletWait = tablet.waitNextState()
+    unwrap(
+      await cli.call(RPC_METHOD.HUB_MANAGE, {
+        action: 'decidePairing',
+        requestId: tabletReq.requestId,
+        allow: true,
+        multiHost: true
+      })
+    )
+    await tabletWait
+    const tabletHello = await tablet.sendHello()
+    expect(tabletHello).toMatchObject({ multiHost: true })
+    expect((await tablet.call(RPC_METHOD.NODE_STATUS)).error).toBeUndefined()
+
+    const tabletClosed = once(tablet.ws, 'close')
+    unwrap(
+      await cli.call(RPC_METHOD.HUB_MANAGE, {
+        action: 'revokeDevice',
+        deviceId: tablet.clientId
+      })
+    )
+    expect((await tabletClosed)[0]).toBe(4003)
+
+    // Revoked tablet public key is immediately rejected by Hub admission on reconnect
+    const revokedRetry = new WebSocket(parsedInvite3.hubWsUrl!)
+    const [revChRaw] = await once(revokedRetry, 'message')
+    const revCh = JSON.parse(String(revChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    revokedRetry.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: tablet.clientId,
+        publicKey: tabletKey.publicKey,
+        signature: signHubChallenge('client', revCh.nonce, tablet.clientId, parsedInvite3.nodeId, tabletKey.secretKey),
+        targetNodeId: parsedInvite3.nodeId
+      })
+    )
+    expect((await once(revokedRetry, 'close'))[0]).toBe(4001)
+
+    // 5. Workspace events, Bot creation, memory, and encrypted chunked attachments work over E2EE
     const parent = createTrace()
-    const workspace = unwrap(await cli.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath }, undefined, { parent }))
-    // The list reply follows all earlier broadcasts on the same ordered socket.
-    expect((await remote.call(RPC_METHOD.WORKSPACE_LIST)).result).toEqual([workspace])
-    const fact = {
-      kind: 'workspace', payload: { type: 'workspace.created', workspace },
-      trace: expect.objectContaining({ traceId: parent.traceId })
-    }
-    expect(changes).toContainEqual(expect.objectContaining(fact))
-    expect(remote.events).toEqual([expect.objectContaining(fact)])
-    expect((await remote.call(RPC_METHOD.DIAGNOSTICS_READ, {})).error?.code).toBe('UNAUTHORIZED')
-    const botReply = await remote.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    const workspace = unwrap(
+      await cli.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath }, undefined, { parent })
+    )
+    expect((await phone.call(RPC_METHOD.WORKSPACE_LIST)).result).toEqual([workspace])
+    expect(phone.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'workspace',
+        payload: { type: 'workspace.created', workspace },
+        trace: expect.objectContaining({ traceId: parent.traceId })
+      })
+    )
+    const botReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
     expect(botReply.error).toBeUndefined()
     const phoneBotId = (botReply.result as { botId: string }).botId
-    expect((await remote.call(RPC_METHOD.MEMORY, { bot: phoneBotId, action: 'read' })).error).toBeUndefined()
+    const sessReply = await phone.call(RPC_METHOD.BOT_CREATE_SESSION, { botId: phoneBotId })
+    const sessId = (sessReply.result as { sessionId: string }).sessionId
 
-    const disconnected = once(remote.socket, 'close')
-    unwrap(await cli.call(RPC_METHOD.LAN_DISABLE))
-    expect((await disconnected)[0]).toBe(4004)
-    await expect(first.access('status').then(response => response.status)).rejects.toThrow('ECONNREFUSED')
-    expect(await status()).toMatchObject({ enabled: false, devices: [{ deviceId }] })
+    const uploaded = await phone.call('attachment.upload', {
+      sessionId: sessId,
+      id: 'att_1',
+      name: 'secret.txt',
+      mimeType: 'text/plain',
+      offset: 0,
+      data: Buffer.from('zero-plaintext-hub').toString('base64'),
+      final: true
+    })
+    expect(uploaded.error).toBeUndefined()
+    const attId = (uploaded.result as { id: string }).id
+    const readBack = await phone.call('attachment.read', { sessionId: sessId, id: attId, offset: 0 })
+    expect(readBack.result).toMatchObject({
+      data: Buffer.from('zero-plaintext-hub').toString('base64')
+    })
+
+    // 6. Returning paired phone reconnects via Ed25519 signature with ZERO inviteId / ZERO re-pairing!
+    phone.ws.close()
+    const reconnectedPhone = await openE2eeBrowser({
+      hubWsUrl: parsedInvite2.hubWsUrl!,
+      targetNodeId: parsedInvite2.nodeId,
+      identity: phoneKey,
+      name: 'Phone',
+      action: 'status'
+    })
+    expect(reconnectedPhone.initialState).toMatchObject({ state: 'authorized' })
+    await reconnectedPhone.sendHello()
+    expect((await reconnectedPhone.call(RPC_METHOD.WORKSPACE_LIST)).result).toEqual([workspace])
+
+    // 7. Turning off LAN Hub closes connected LAN browser with 4004 while retaining device trust across daemon restarts
+    const lanStoppedClose = once(reconnectedPhone.ws, 'close')
+    unwrap(await cli.call(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: false }))
+    expect((await lanStoppedClose)[0]).toBe(4004)
+
     await cli.close()
     await daemon!.shutdown()
 
     const restarted = await boot()
-    expect(unwrap(await restarted.call<LanStatus>(RPC_METHOD.LAN_STATUS))).toMatchObject({
-      enabled: false, pending: [], devices: [{ deviceId }]
+    expect(unwrap(await restarted.call<HubStatus>(RPC_METHOD.HUB_STATUS, {}))).toMatchObject({
+      allowLan: false,
+      pending: [],
+      devices: [expect.objectContaining({ deviceId, name: 'Phone' })]
     })
-    const reopened = unwrap(await restarted.call<LanStatus>(RPC_METHOD.LAN_ENABLE, { host }))
-    const second = browser(reopened.url!, ca)
-    expect((await second.access('status', device.cookie)).status.state).toBe('authorized')
-    const resumed = await second.connect(device.cookie)
-    expect((await resumed.call(RPC_METHOD.WORKSPACE_LIST)).result).toEqual([workspace])
-    expect((await resumed.call('node.status')).error?.code).toBe('UNAUTHORIZED')
-    const changed = once(resumed.socket, 'close')
-    unwrap(await restarted.call(RPC_METHOD.LAN_MULTI_HOST, { deviceId, enabled: true }))
-    expect((await changed)[0]).toBe(1012)
-    const phone = await second.connect(device.cookie)
-    expect(phone.hello).toMatchObject({ multiHost: true })
-    expect((await phone.call('node.manage', {action:'enable'})).error?.code).toBe('UNAUTHORIZED')
-    expect((await phone.call('lan.multiHost', {deviceId, enabled:false})).error?.code).toBe('UNAUTHORIZED')
-    const home = join(harborHome, 'peer')
-    const peer = await startHarborDaemon({harborHome: home, wsHost: host, wsPort: 0, nodeLoopbackOnly: true})
-    try {
-      const pc = unwrap(await connectRpcClient({harborHome: home, autoStart:false}))
-      try {
-        const here = unwrap(await restarted.call<NodeStatus>('node.manage', {action:'enable'}))
-        const {nodeId} = unwrap(await pc.call<NodeStatus>('node.manage', {action:'enable'}))
-        const link = unwrap(await pc.call<string>('node.manage', {action:'invite', host}))
-        unwrap(await restarted.call('node.manage', {action:'pair', link}))
-        const call = (method:string, params={}) =>
-          phone.call('node.call', {nodeId, input:{op:'workbench', method, params}})
-        expect((await call('task.list')).error).toBeDefined()
-        unwrap(await pc.call('node.manage', {action:'authorize', nodeId:here.nodeId}))
-        await vi.waitFor(async () => expect((await phone.call('node.status')).result).toMatchObject({
-          hosts:[], nearby:[], peers:[{nodeId,workbench:true}]
-        }))
-        expect((await call('task.list')).result).toMatchObject({result:[]})
-        expect((await call('device.rename', {name:'Denied'})).error).toBeDefined()
-        expect((await call('task.change',{action:'create', fields:{title:'Phone task'}})).result)
-          .toMatchObject({result:{id:expect.any(String), title:'Phone task'}})
-        expect(unwrap(await pc.call('task.list'))).toMatchObject([{title:'Phone task'}])
-        expect((await phone.call('task.list')).result).toEqual([])
-      } finally {
-        await pc.close()
-      }
-    } finally {
-      await peer.shutdown()
-    }
-    const closed = once(phone.socket, 'close')
-    await restarted.close()
-    await daemon!.shutdown()
-    expect((await closed)[0]).toBe(1012)
-    const restored = await boot()
-    const current = unwrap(await restored.call<LanStatus>(RPC_METHOD.LAN_STATUS))
-    expect(current).toMatchObject({enabled:true, devices:[{deviceId, multiHost:true}]})
-    const reconnected = await browser(current.url!, ca).connect(device.cookie)
-    const restricted = once(reconnected.socket, 'close')
-    unwrap(await restored.call(RPC_METHOD.LAN_MULTI_HOST, { deviceId, enabled:false }))
-    expect((await restricted)[0]).toBe(1012)
-    const limited = await browser(current.url!, ca).connect(device.cookie)
-    expect((await limited.call('node.status')).error?.code).toBe('UNAUTHORIZED')
   } finally {
-    await local?.close()
-    await daemon?.shutdown()
-    vi.unstubAllEnvs()
+    await local?.close().catch(() => {})
+    await daemon?.shutdown().catch(() => {})
     await rm(harborHome, { recursive: true, force: true })
   }
-}, 30_000)
+}, 25_000)

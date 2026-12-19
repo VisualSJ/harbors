@@ -6,18 +6,19 @@
 
 ## 1. 两条核心铁律
 
-1. **顶层物理隔离**：底层 `pty`、底层 `agent-adapters`、核心 `core`、命令行 `cli`、前端 `frontend` 分别位于独立顶层文件夹与独立 Workspace 包中，**严禁互相静态引用**。
+1. **顶层物理隔离**：底层 `pty`、底层 `agent-adapters`、零业务网关 `hub`、核心 `core`、命令行 `cli`、前端 `frontend` 分别位于独立顶层文件夹与独立 Workspace 包中，**严禁互相静态引用**。
 2. **一文件夹一逻辑模块 + 严格单向 DAG**：每一层内部按“一个文件夹 = 一个逻辑模块”划分；外部只能从模块根 `index.ts` 导入公有接口，严禁穿透 `internal/`、严禁同级模块互引、严禁任何循环依赖。
 
 ---
 
-## 2. 顶层 7 大物理隔离目录与依赖矩阵
+## 2. 顶层 8 大物理隔离目录与依赖矩阵
 
 ```mermaid
 flowchart TD
     Contracts["contracts (L0 契约层)"]
     Pty["pty (L1-A 底层 PTY 引擎)"]
     Agents["agent-adapters (L1-B 底层 Agent 适配)"]
+    Hub["hub (L1-C 统一前端网页与盲交换网关)"]
     Core["core (L2 核心领域服务)"]
     Server["server (L3 唯一组合根 & 后台守护进程)"]
     CLI["cli (L4-A 命令行客户端)"]
@@ -25,29 +26,33 @@ flowchart TD
 
     Pty --> Contracts
     Agents --> Contracts
+    Hub --> Contracts
     Core --> Contracts
 
     Server --> Contracts
     Server --> Core
     Server --> Pty
     Server --> Agents
+    Server --> Hub
 
     CLI --> Contracts
     Frontend --> Contracts
 
     CLI -. "Unix Socket (运行时协议)" .-> Server
-    Frontend -. "WebSocket (运行时协议)" .-> Server
+    Frontend -. "WebSocket + E2EE (运行时协议)" .-> Hub
+    Server -. "出站 WebSocket + E2EE (多 Hub 接入)" .-> Hub
 ```
 
 | 当前层级 | 允许静态 `import` | 严格禁止静态 `import` |
 | :--- | :--- | :--- |
-| **`contracts/`** | 无（零内部依赖） | 其他全部 6 层 |
-| **`pty/`** | 仅 `contracts/` | `agent-adapters/`, `core/`, `server/`, `cli/`, `frontend/` |
-| **`agent-adapters/`** | 仅 `contracts/` | `pty/`, `core/`, `server/`, `cli/`, `frontend/` |
-| **`core/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `server/`, `cli/`, `frontend/` |
-| **`server/`** | `contracts/`, `core/`, `pty/`, `agent-adapters/` | `cli/`, `frontend/`（且任何层不可反向依赖 `server/`） |
-| **`cli/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `core/`, `server/`, `frontend/` |
-| **`frontend/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `core/`, `server/`, `cli/` |
+| **`contracts/`** | 无（零内部依赖） | 其他全部 7 层 |
+| **`pty/`** | 仅 `contracts/` | `agent-adapters/`, `hub/`, `core/`, `server/`, `cli/`, `frontend/` |
+| **`agent-adapters/`** | 仅 `contracts/` | `pty/`, `hub/`, `core/`, `server/`, `cli/`, `frontend/` |
+| **`hub/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `core/`, `server/`, `cli/`, `frontend/` |
+| **`core/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `hub/`, `server/`, `cli/`, `frontend/` |
+| **`server/`** | `contracts/`, `core/`, `pty/`, `agent-adapters/`, `hub/` | `cli/`, `frontend/`（且任何层不可反向依赖 `server/`） |
+| **`cli/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `hub/`, `core/`, `server/`, `frontend/` |
+| **`frontend/`** | 仅 `contracts/` | `pty/`, `agent-adapters/`, `hub/`, `core/`, `server/`, `cli/` |
 
 ---
 
@@ -108,6 +113,17 @@ agent-adapters/
 ```
 > 每个 `*-adapter/` 文件夹都是完全孤立的模块，禁止互相引用。
 
+### 4.3.1 `hub/`（L1-C 统一前端网页与盲交换网关层，详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)）
+```text
+hub/
+├── auth-gate/           # [Level 0] --secret HMAC 准入与 --public Ed25519 挑战防伪、多维配额限流及 4 MiB 帧上限 -> contracts
+├── router/              # [Level 0] 内存态节点验签登记、--public 强制 paired_only 全隐身过滤、E2EE 信封盲转与 RTT 测量 -> contracts
+├── web-host/            # [Level 0] 可选托管静态 frontend/dist（SPA 回退 + 安全响应头）与带可选官方发布签名的 /integrity-manifest.json -> contracts
+├── server/              # [Level 1] 组合 HTTP/HTTPS + WebSocket (/ws) 网关实例 createHubServer -> auth-gate, router, web-host
+├── cli.ts               # [Level 2] 独立服务器启动与密钥生成可执行入口 harbor-hub (start --public|--secret / keygen)
+└── index.ts             # 仅导出 createHubServer 等公有装配接口（零 SQLite、零 PTY、零 Agent 依赖）
+```
+
 ### 4.4 `core/`（L2 核心领域服务层）
 ```text
 core/
@@ -128,16 +144,16 @@ core/
 ### 4.5 `server/`（L3 后台隐藏守护服务 & 唯一组合根）
 ```text
 server/
-├── auth/                # [Level 0] 本机 Token 与目录安全、配对凭据、设备授权及证书
-├── nodes/               # [Level 0] 独立 TLS 节点连接、配对、重连和 DNS-SD 发现 -> contracts
+├── auth/                # [Level 0] 本机 Token 与目录安全、Ed25519 节点/浏览设备公钥授权表及 SAS 核验
+├── nodes/               # [Level 0] 多 Hub 并发出站连接池、按 nodeId 去重与最低 RTT 自动择优切路、E2EE 节点通道 -> contracts, hub
 ├── plugin-runtime/      # [Level 0] 签名业务插件验签、版本切换与发布指针管理（仅由 bootstrap 装配）
 ├── socket-publisher/    # [Level 0] 原子 Unix Socket 发布 (bind .p -> link -> probe -> rename)
 ├── transport-common/    # [Level 0] 鉴权后帧路由、连接契约、回包编码与送达观察 -> contracts
 ├── process-host/        # [Level 1] Detached 子进程 Sidecar 与客户端（无业务状态，仅依赖 contracts/pty/auth/socket-publisher）
 ├── transport-unix/      # [Level 1] 本地 Unix Socket / Named Pipe 传输 -> auth, socket-publisher, transport-common
-├── transport-ws/        # [Level 1] 回环 WS 与独立局域网 HTTPS/WSS 入口、只读静态资源 -> auth, transport-common
+├── transport-ws/        # [Level 1] 内嵌本机 127.0.0.1 / 局域网共享 Hub 网关装配与本机静态资源入口 -> auth, transport-common, hub
 ├── rpc-dispatcher/      # [Level 1] 协议路由、订阅分发与二进制帧转发 -> core
-├── bootstrap/           # [Level 2] 唯一组合根：注入 pty + agent-adapters + process-host -> core + transports
+├── bootstrap/           # [Level 2] 唯一组合根：注入 pty + agent-adapters + process-host + hub -> core + transports
 ├── process-host.ts      # Detached Sidecar 独立可执行入口 (server/dist/process-host.js)
 └── index.ts
 ```
@@ -147,10 +163,10 @@ server/
 cli/
 ├── daemon-launcher/     # [Level 0] 探测并无界面拉起后台 server
 ├── rpc-client/          # [Level 1] 本地 Socket 连接、重试与错误处理 -> daemon-launcher
-├── cmd-daemon/          # [Level 2] harbor daemon start|stop|status -> rpc-client
+├── cmd-daemon/          # [Level 2] harbor daemon / harbor hub 连接与配对管理 -> rpc-client
 ├── cmd-workspace/       # [Level 2] harbor ws create|ls|rm -> rpc-client
 ├── cmd-terminal/        # [Level 2] harbor term new|attach|ls|send -> rpc-client
-├── cmd-agent/           # [Level 2] harbor session 管理、Agent 编排和历史读取 -> rpc-client
+├── cmd-agent/           # [Level 2] harbor session / harbor agent 插件与编排管理 -> rpc-client
 ├── entry/               # [Level 3] 参数解析与子命令注册 -> cmd-*
 └── index.ts
 ```
@@ -159,7 +175,7 @@ cli/
 ```text
 frontend/
 ├── design-system/       # [Level 0] 无业务基础 UI 组件与样式 Token（唯一允许引用 radix-ui / lucide-react）
-├── protocol-client/     # [Level 0] 回环 WS 与同源 HTTPS 配对、WSS 客户端、RPC/Binary 编解码 -> contracts
+├── protocol-client/     # [Level 0] 回环 WS 与统一 Hub E2EE 通道（#pair + 6 位 SAS 握手、AEAD 帧编解码、构建哈希清单校验）-> contracts
 ├── plugin-api/          # [Level 1] 本地消息契约、校验器与设置贡献类型 -> design-system
 ├── state-settings/      # [Level 1] 默认值、连接与 LAN 管理请求 -> protocol-client
 ├── state-workspaces/    # [Level 1] Worktree 状态与按调用方返回的 Diff 查询 -> protocol-client
@@ -201,14 +217,14 @@ frontend/
 ## 5. 三层机器强制门禁
 
 1. **包边界**由各层的 `package.json` 和工作区依赖声明约束。跨层调用使用包入口，同层跨模块调用使用模块的 `index.ts`。
-2. **编译检查**由 `pnpm build` 按七个 TypeScript 项目引用顺序执行。随后 `pnpm check:tests` 分别按 NodeNext 与浏览器 Bundler 环境检查测试代码。两者均检查未使用的局部变量与参数。
+2. **编译检查**由 `pnpm build` 按八个 TypeScript 项目引用顺序执行。随后 `pnpm check:tests` 分别按 NodeNext 与浏览器 Bundler 环境检查测试代码。两者均检查未使用的局部变量与参数。
 3. **源码巡检**由 `pnpm check:arch` 执行。专用的 `tsconfig.arch.json` 将 `@harbor/*` 指回源码入口，让跨包依赖和类型导入都进入检查。跳过生成的 `dist`、`dist-types` 和测试目录。修改解析规则时可临时在 feature 中导入 `@harbor/core`，验证能触发跨层错误，然后移除该导入。
 
 | 规则 | 检查范围 |
 | --- | --- |
 | `no-unresolved`、`no-circular` | 无法解析的导入和循环依赖 |
 | `no-deep-internal-import` | 穿透其他模块的私有目录 |
-| `isolated-layers-only-contracts` | PTY、适配器、Core、CLI、前端之间的违规引用 |
+| `isolated-layers-only-contracts`、`hub-only-contracts` | `pty`、`agent-adapters`、`hub`、`core`、`cli`、`frontend` 之间的违规互引，以及确保 `hub/` 仅依赖 `contracts/`（仅 `server/` 可内嵌引用 `hub/`） |
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
 | `task-no-orchestration-implementation`、`orchestration-no-core-barrel`、`core-task-isolated` | 禁止 `core/task` 与会话、Bot、Worker 互引及从 Core 聚合入口绕行 |

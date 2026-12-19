@@ -1,14 +1,13 @@
 import { createResources } from './resources.js'
-import { openNodeWorkbench } from './node-workbench.js'
+import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
-import { createNodes } from '../../nodes/index.js'
+import { createNodes, type RemoteBrowserDispatcherBridge } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { createAutostartManager } from './autostart.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { runReplyOnlyAdapterTurn } from './evolution-runner.js'
 import { createBusinessControl, validateBusinessSelection } from './business-control.js'
 import { createBusinessPlugins } from './business-plugins.js'
-import { createLanService } from './lan.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -43,7 +42,7 @@ import {
   recoverWorkspaceRemovals
 } from '@harbor/core'
 import { createPtyRuntime } from '@harbor/pty'
-import { ensurePrivateDir, loadOrCreateToken } from '../../auth/index.js'
+import { createDeviceRegistry, ensurePrivateDir, loadOrCreateToken } from '../../auth/index.js'
 import {
   createInlineProcessHost,
   ensureProcessHost,
@@ -453,7 +452,6 @@ export async function startHarborDaemon(
   let shutdownPromise: Promise<void> | null = null
   let stopHostOnShutdown = false
 
-  let lan: ReturnType<typeof createLanService>
   const slots = createPluginSlots(paths.configDir, paths.dbPath, {
     storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
   }, agentRegistry)
@@ -609,8 +607,27 @@ export async function startHarborDaemon(
     }
   }
 
-  const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
-    nodeResources({
+  const publishHubChanged = () => {
+    eventBus.publish({ kind: 'hub', payload: { type: 'hub.changed' } })
+    eventBus.publish({ kind: 'lan', payload: { type: 'lan.changed' } })
+  }
+  const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
+  let browserBridge: RemoteBrowserDispatcherBridge | undefined
+  const deviceRegistry = createDeviceRegistry(
+    join(paths.dataDir, 'devices.db'),
+    publishHubChanged,
+    (deviceId) => nodes.disconnectDevice(deviceId)
+  )
+
+  const nodes = createNodes({
+    dataDir: paths.dataDir,
+    loopbackOnly: !!options.nodeLoopbackOnly,
+    lanLoopbackOnly: !!options.lanLoopbackOnly,
+    frontendDistDir: options.frontendDistDir,
+    devices: deviceRegistry,
+    getBrowserBridge: () => browserBridge,
+    onHubChanged: publishHubChanged,
+    execute: nodeResources({
       admit,
       available,
       defaults: storage.defaults,
@@ -629,15 +646,24 @@ export async function startHarborDaemon(
       agentSupervisor,
       workers
     }),
-    (host, topic) => {
+    changed: (host, topic) => {
       const nid = nodes.nodeId()
       if (nid) tasks.setNodeId(nid)
       eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } })
       if (!topic || topic === 'tasks') scheduleTaskSync(host)
       void reconcileRemoteDispatches()
     },
-    (nodeId,send,viaPhone) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments,viaPhone),
-    () => (available('task') ? tasks.list().length : 0))
+    openWorkbench: (nodeId, send, viaPhone) =>
+      openNodeWorkbench(
+        dispatcher.handler,
+        nodeId,
+        send,
+        () => readModelOptions(agentRegistry),
+        storage.attachments,
+        viaPhone
+      ),
+    getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
+  })
   let reconcilingRemote = false
   async function reconcileRemoteDispatches(targetDispatchId?: string) {
     if (!available('bot')) return
@@ -1009,7 +1035,16 @@ export async function startHarborDaemon(
     resolvePeerHost: host => resolvePeer(host).peer.nodeId,
     delegatePeer,
     reconcileRemote: reconcileRemoteDispatches,
-    onLanRequest: (method, params) => lan.request(method, params),
+    onHubRequest: async (method, params) => {
+      if (method === 'hub.status') {
+        return { ok: true, value: nodes.hubStatus() }
+      }
+      if (method === 'hub.manage') {
+        return nodes.manageHub(params)
+      }
+      return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown hub method: ${method}` } }
+    },
+    onLanRequest: (method, params) => nodes.lanRequest(method, params),
     ptyRuntime,
     workspaceService,
     sessionService,
@@ -1037,13 +1072,27 @@ export async function startHarborDaemon(
     onShutdown: (shutdownOpts) => shutdown(shutdownOpts)
   })
 
-  lan = createLanService({
-    attachments: storage.attachments,
-    dataDir: paths.dataDir, bootId, handler: dispatcher.handler,
-    workspaceRoots: () => workspaceService.list().map(ws => ws.path),
-    changed: () => eventBus.publish({ kind: 'lan', payload: { type: 'lan.changed' } }),
-    loopbackOnly: options.lanLoopbackOnly, distDir: options.frontendDistDir
-  })
+  browserBridge = {
+    bootId,
+    getFrontendIntegrity: () => nodes.getFrontendIntegrity(),
+    onConnect: (conn) => dispatcher.handler.onConnect(conn),
+    onDisconnect: (conn) => {
+      browserAttachmentUploads.delete(conn.id)
+      dispatcher.handler.onDisconnect(conn)
+    },
+    onRpcRequest: (conn, req) => dispatcher.handler.onRpcRequest(conn, req),
+    onPtyWrite: (conn, sid, data) => dispatcher.handler.onPtyWrite(conn, sid, data),
+    onPtyFencedWrite: (conn, sid, pgid, data) => dispatcher.handler.onPtyFencedWrite(conn, sid, pgid, data),
+    onPtyFlow: (conn, sid, action) => dispatcher.handler.onPtyFlow(conn, sid, action),
+    transferAttachment(connId, method, params) {
+      let map = browserAttachmentUploads.get(connId)
+      if (!map) {
+        map = new Map()
+        browserAttachmentUploads.set(connId, map)
+      }
+      return transferAttachmentChunk(storage.attachments, map, method, params)
+    }
+  }
 
   const shutdown = (shutdownOpts?: { readonly stopProcessHost?: boolean }): Promise<void> => {
     if (shutdownOpts?.stopProcessHost) {
@@ -1057,7 +1106,6 @@ export async function startHarborDaemon(
       const preserveHosted = processHostMode === 'external' && !stopHostOnShutdown
       unsubscribeEvents()
       clearTimeout(update)
-      nodes.close()
       releases.close()
       business?.close()
       const activeWs = wsServer
@@ -1066,10 +1114,12 @@ export async function startHarborDaemon(
       unixServer = null
 
       await Promise.allSettled([
-        lan.close(),
+        nodes.close(),
         activeWs ? activeWs.close() : Promise.resolve(),
         activeUnix ? activeUnix.close() : Promise.resolve()
       ])
+      browserAttachmentUploads.clear()
+      deviceRegistry.close()
 
       clearTimeout(taskSyncDebounce)
       clearInterval(taskTimer)
@@ -1156,7 +1206,6 @@ export async function startHarborDaemon(
     await nodes.restore().catch(() => console.error('Node listener unavailable'))
     if (nodes.nodeId()) tasks.setNodeId(nodes.nodeId())
     scheduleTaskSync()
-    await lan.restore()
     await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)
   } catch (cause) {
     await shutdown().catch(() => {})

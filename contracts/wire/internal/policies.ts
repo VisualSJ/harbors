@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { AgentQuotaSnapshot, DefaultsRow } from '../../events/index.js'
 import type { DiagnosticsSnapshot } from './diagnostics.js'
 import { AgentPluginsParamsSchema, type AgentPluginsResult } from './agent-plugins.js'
+import { HubManageParamsSchema, type HubInviteResult, type HubStatus } from './hub.js'
 import { DaemonAutostartParamsSchema, RPC_METHOD, type DaemonAutostartResult, type RpcMethod } from './rpc-schema.js'
 
 export interface AgentModelOptions {
@@ -43,6 +44,8 @@ const schemas = {
   }).strict(),
   'agent.approve': approval,
   'agent.plugins': AgentPluginsParamsSchema,
+  'hub.status': z.object({}).strict(),
+  'hub.manage': HubManageParamsSchema,
   'agent.quota': z.object({
     agentKind: token.optional(),
     refresh: z.boolean().optional()
@@ -88,6 +91,8 @@ export interface RequestResults {
   }
   'agent.approve': Omit<z.infer<typeof approval>, 'reason'>
   'agent.plugins': AgentPluginsResult
+  'hub.status': HubStatus
+  'hub.manage': HubStatus & { readonly invite?: HubInviteResult }
   'agent.quota': { readonly quotas: readonly AgentQuotaSnapshot[] }
   'daemon.autostart': DaemonAutostartResult
   'diagnostics.read': DiagnosticsSnapshot
@@ -130,7 +135,7 @@ export interface RequestPolicy {
 }
 const reads = new Set<RpcMethod>([
   'worker.bots','worker.list','worker.get','worker.dispatches',
-  'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
+  'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'hub.status', 'lan.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.quota', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory', 'evolution.status'
@@ -139,7 +144,7 @@ const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn'
 export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.freeze(
   Object.fromEntries(Object.values(RPC_METHOD).map(method => [method, Object.freeze({
     route: 'daemon',
-    permission: /^(daemon|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
+    permission: /^(daemon|hub|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
     readonly: reads.has(method),
     timeoutMs: method === 'agent.waitTurn' || method === 'worker.wait' || method === 'evolution.run' ? 185000 : longer.has(method) ? 60000 : 15000
   })])) as Record<RpcMethod, RequestPolicy>

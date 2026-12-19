@@ -28,5 +28,5 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 
 ## 路线图、需求与演进决策
 
-- **技术决策史**：[架构决策索引（ADR-0001..0018）](adr/README.md) 记录关键技术选型、权衡与取舍；外部对标见 [Orca 和 tmux 调研](research/orca-and-tmux-benchmark.md)。
+- **技术决策史**：[架构决策索引（ADR-0001..0019）](adr/README.md) 记录关键技术选型、权衡与取舍；外部对标见 [Orca 和 tmux 调研](research/orca-and-tmux-benchmark.md)。
 - **路线与需求管理**：[路线图与方案归档索引](roadmap/README.md) 汇总[阶段里程碑](roadmap/milestones.md)、[产品与技术需求池](roadmap/backlog.md)、[方案设计模板](roadmap/specs/TEMPLATE.md)及已完结的阶段历史归档（如[业务插件化实施归档](roadmap/archive/2026-12-business-plugins.md)）。

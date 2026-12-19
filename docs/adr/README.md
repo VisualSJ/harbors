@@ -16,7 +16,7 @@
 | [ADR-0006](./ADR-0006-workbench-plugins.md) | 在工作台按需装配内置业务插件 | Accepted | 2026-12-12 |
 | [ADR-0007](./ADR-0007-panel-lifecycle.md) | 分离工作台布局、面板实例与插件生命周期 | Accepted | 2026-12-12 |
 | [ADR-0008](./ADR-0008-session-lifecycle.md) | 持久会话、运行时所有权与归档 | Accepted | 2026-12-13 |
-| [ADR-0009](./ADR-0009-lan-access.md) | 本机批准的局域网浏览器访问 | Accepted | 2026-12-13 |
+| [ADR-0009](./ADR-0009-lan-access.md) | 本机批准的局域网浏览器访问 | Superseded by [ADR-0019](./ADR-0019-unified-multi-hub-e2ee-gateway.md) | 2026-12-13 |
 | [ADR-0010](./ADR-0010-agent-history.md) | 工作历史按需读取和恢复 | Accepted | 2026-12-13 |
 | [ADR-0011](./ADR-0011-messages-and-diagnostics.md) | 定向调用、事实通知和可观测性 | Accepted | 2026-12-13 |
 | [ADR-0012](./ADR-0012-bot-conversations.md) | Bot 多会话和项目 Worker 的归属 | Accepted | 2026-12-13 |
@@ -26,3 +26,4 @@
 | [ADR-0016](./ADR-0016-worker-dispatch.md) | Worker 派发、结果回传与资源回收 | Accepted | 2026-12-15 |
 | [ADR-0017](./ADR-0017-business-plugin-boundaries.md) | 隔离任务管理与 Agent 编排 | Accepted | 2026-12-16 |
 | [ADR-0018](./ADR-0018-roaming-task-ledger-and-local-merge-reflog.md) | 采用基于 SQLite HLC 的显式对等漫游任务账本与本机独立合并回滚日志 | Accepted | 2026-12-19 |
+| [ADR-0019](./ADR-0019-unified-multi-hub-e2ee-gateway.md) | 采用独立 `hub/` 前端网关层、多 Hub 并发择优路由与全场景应用层端到端加密（合并局域网与公网接入） | Accepted | 2026-12-20 |

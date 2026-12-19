@@ -1,0 +1,23 @@
+{
+  "name": "@harbor/hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "harbor-hub": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@harbor/contracts": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2"
+  }
+}

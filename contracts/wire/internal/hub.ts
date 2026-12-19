@@ -1,0 +1,338 @@
+import { z } from 'zod'
+
+export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
+export const OFFICIAL_HUB_ID = 'official' as const
+export const OFFICIAL_HUB_NAME = 'relay.itharbors.com' as const
+export const OFFICIAL_HUB_URL = 'wss://relay.itharbors.com/ws' as const
+export const OFFICIAL_HUB_WEB_URL = 'https://relay.itharbors.com' as const
+
+const hex64 = z.string().regex(/^[a-f0-9]{64}$/)
+const hex128 = z.string().regex(/^[a-f0-9]{128}$/)
+const safeId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/)
+const inviteIdSchema = z.string().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/)
+
+export const HubVisibilitySchema = z.enum(['paired_only', 'discoverable'])
+export type HubVisibility = z.infer<typeof HubVisibilitySchema>
+
+export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('e2ee.init'),
+      initiatorKind: z.enum(['device', 'node']),
+      initiatorName: z.string().max(160).optional(),
+      initiatorPublicKey: hex64,
+      ephPublicKey: hex64,
+      nonce: hex64,
+      inviteId: inviteIdSchema.optional(),
+      action: z.enum(['status', 'request']).optional()
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('e2ee.resp'),
+      responderNodeId: hex64,
+      responderName: z.string().max(160).optional(),
+      responderPublicKey: hex64,
+      ephPublicKey: hex64,
+      nonce: hex64,
+      signature: hex128
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('e2ee.auth'),
+      signature: hex128,
+      inviteProof: hex64.optional()
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('e2ee.state'),
+      state: z.enum(['unpaired', 'pending', 'authorized', 'denied', 'expired', 'revoked']),
+      code: z.string().regex(/^\d{6}$/).optional(),
+      expiresAtMs: z.number().int().nonnegative().optional(),
+      multiHost: z.boolean().optional(),
+      reason: z.string().max(256).optional()
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('e2ee.frame'),
+      seq: z.number().int().positive().safe(),
+      data: z.string().min(1).max(MAX_HUB_FRAME_BYTES)
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('e2ee.close'),
+      code: z.number().int().min(1000).max(4999).optional(),
+      reason: z.string().max(256).optional()
+    })
+    .strict()
+])
+
+export type HubEnvelopePayload = z.infer<typeof HubEnvelopePayloadSchema>
+
+export const HubClientMessageSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('hub.auth'),
+      role: z.literal('node'),
+      nodeId: hex64,
+      publicKey: hex64,
+      signature: hex128,
+      secretHmac: hex64.optional(),
+      name: z.string().max(160).optional(),
+      visibility: HubVisibilitySchema.default('paired_only'),
+      allowedClients: z.array(hex64).max(1024).default([]),
+      activeInvites: z.array(inviteIdSchema).max(128).default([])
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('hub.auth_client'),
+      clientId: hex64,
+      publicKey: hex64,
+      signature: hex128,
+      targetNodeId: hex64,
+      inviteId: inviteIdSchema.optional(),
+      secretHmac: hex64.optional()
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('hub.sync_policy'),
+      name: z.string().max(160).optional(),
+      visibility: HubVisibilitySchema,
+      allowedClients: z.array(hex64).max(1024),
+      activeInvites: z.array(inviteIdSchema).max(128)
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('hub.query_directory'),
+      targetNodeIds: z.array(hex64).max(512).optional()
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('hub.relay'),
+      toId: hex64,
+      channelId: safeId,
+      payload: HubEnvelopePayloadSchema
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('hub.ping'),
+      ts: z.number().nonnegative().safe()
+    })
+    .strict()
+])
+
+export type HubClientMessage = z.infer<typeof HubClientMessageSchema>
+
+export interface HubDirectoryEntry {
+  readonly nodeId: string
+  readonly publicKey: string
+  readonly name?: string
+  readonly visibility: HubVisibility
+}
+
+export type HubServerMessage =
+  | {
+      readonly type: 'hub.challenge'
+      readonly nonce: string
+      readonly serverTimeMs: number
+    }
+  | {
+      readonly type: 'hub.welcome'
+      readonly connectionId: string
+      readonly actorId: string
+      readonly role: 'node' | 'client'
+      readonly serverTimeMs: number
+    }
+  | {
+      readonly type: 'hub.directory'
+      readonly nodes: readonly HubDirectoryEntry[]
+    }
+  | {
+      readonly type: 'hub.relay'
+      readonly fromId: string
+      readonly toId: string
+      readonly channelId: string
+      readonly payload: HubEnvelopePayload
+    }
+  | {
+      readonly type: 'hub.peer_offline'
+      readonly targetId: string
+      readonly channelId?: string
+    }
+  | {
+      readonly type: 'hub.pong'
+      readonly ts: number
+      readonly serverTimeMs: number
+    }
+  | {
+      readonly type: 'hub.error'
+      readonly code: string
+      readonly message: string
+    }
+
+export interface HubUpstreamConfig {
+  readonly hubId: string
+  readonly name: string
+  readonly url: string
+  readonly secret?: string
+  readonly enabled: boolean
+  readonly visibility: HubVisibility
+}
+
+export interface HubUpstreamStatus {
+  readonly hubId: string
+  readonly name: string
+  readonly url: string
+  readonly isPublic?: boolean
+  readonly enabled: boolean
+  readonly visibility: HubVisibility
+  readonly online: boolean
+  readonly rttMs?: number
+  readonly lastError?: string
+}
+
+export interface HubPendingPairing {
+  readonly requestId: string
+  readonly kind: 'device' | 'node'
+  readonly peerId: string
+  readonly publicKey: string
+  readonly name: string
+  readonly hubId: string
+  readonly hubName: string
+  readonly code: string
+  readonly expiresAtMs: number
+}
+
+export interface HubAuthorizedDevice {
+  readonly deviceId: string
+  readonly publicKey?: string
+  readonly name: string
+  readonly hubId?: string
+  readonly hubName: string
+  readonly ip?: string
+  readonly approvedAtMs: number
+  readonly lastSeenAtMs?: number
+  readonly expiresAtMs: number
+  readonly multiHost?: boolean
+}
+
+export interface HubInviteResult {
+  readonly inviteId: string
+  readonly hubId: string
+  readonly hubName: string
+  readonly url: string
+  readonly expiresAtMs: number
+}
+
+export interface HubStatus {
+  readonly nodeId: string
+  readonly publicKey: string
+  readonly name?: string
+  readonly allowLan: boolean
+  readonly lanPort?: number
+  readonly lanUrls: readonly string[]
+  readonly lanWsUrl?: string
+  readonly lanSecret?: string
+  readonly lanInviteUrl?: string
+  readonly lanInviteExpiresAtMs?: number
+  readonly allowOfficial: boolean
+  readonly officialUrl: string
+  readonly officialWebUrl: string
+  readonly officialOnline: boolean
+  readonly officialRttMs?: number
+  readonly officialLastError?: string
+  readonly officialInviteUrl?: string
+  readonly officialInviteExpiresAtMs?: number
+  readonly restoreError?: string
+  readonly upstreams: readonly HubUpstreamStatus[]
+  readonly pending: readonly HubPendingPairing[]
+  readonly devices: readonly HubAuthorizedDevice[]
+}
+
+const optionalHubSecret = z
+  .string()
+  .trim()
+  .max(512)
+  .refine((s) => s.length === 0 || s.length >= 8, 'Hub secret must be empty (public mode) or at least 8 chars')
+  .optional()
+
+export const HubManageParamsSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('setLan'),
+      enabled: z.boolean(),
+      host: z.string().trim().min(1).max(256).optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setOfficial'),
+      enabled: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('addUpstream'),
+      name: z.string().trim().min(1).max(120),
+      url: z.string().trim().min(5).max(1024),
+      secret: optionalHubSecret,
+      visibility: HubVisibilitySchema.optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('updateUpstream'),
+      hubId: safeId,
+      name: z.string().trim().min(1).max(120).optional(),
+      url: z.string().trim().min(5).max(1024).optional(),
+      secret: optionalHubSecret,
+      enabled: z.boolean().optional(),
+      visibility: HubVisibilitySchema.optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('removeUpstream'),
+      hubId: safeId
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('createInvite'),
+      hubId: z.string().trim().min(1).max(128).optional(),
+      host: z.string().trim().min(1).max(256).optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('decidePairing'),
+      requestId: z.string().trim().min(1).max(128),
+      allow: z.boolean(),
+      multiHost: z.boolean().optional()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setDeviceMultiHost'),
+      deviceId: z.string().trim().min(1).max(128),
+      enabled: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('revokeDevice'),
+      deviceId: z.string().trim().min(1).max(128)
+    })
+    .strict()
+])
+
+export type HubManageParams = z.infer<typeof HubManageParamsSchema>

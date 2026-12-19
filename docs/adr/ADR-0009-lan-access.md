@@ -1,6 +1,6 @@
 # ADR-0009 本机批准的局域网浏览器访问
 
-- **状态** Accepted
+- **状态** Superseded by [ADR-0019](./ADR-0019-unified-multi-hub-e2ee-gateway.md)（其设备级短期短码人工批准、权限边界与移动端终端默认只读接管原则已由 ADR-0019 完整继承；原独立私有 IPv4 HTTPS 网关与 OpenSSL 自签 `Harbors.crt` 根证书流程已被统一 `hub/` 前端网关与应用层端到端加密机制取代）
 - **日期** 2026-12-13
 - **关联** [会话](./ADR-0008-session-lifecycle.md)、[通信协议](../protocol/wire-protocol.md)、[使用指南](../guides/usage/lan-access.md)
 

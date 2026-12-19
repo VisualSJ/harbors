@@ -47,6 +47,8 @@ export const RPC_METHOD = {
   SETTINGS_READ: 'settings.read',
   SETTINGS_SAVE: 'settings.save',
   DIAGNOSTICS_READ: 'diagnostics.read',
+  HUB_STATUS: 'hub.status',
+  HUB_MANAGE: 'hub.manage',
   NODE_STATUS: 'node.status', NODE_MANAGE: 'node.manage', NODE_CALL: 'node.call',
   LAN_STATUS: 'lan.status',
   LAN_ENABLE: 'lan.enable',

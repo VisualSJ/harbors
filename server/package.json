@@ -16,12 +16,11 @@
     "@harbor/agent-adapters": "workspace:*",
     "@harbor/contracts": "workspace:*",
     "@harbor/core": "workspace:*",
+    "@harbor/hub": "workspace:*",
     "@harbor/pty": "workspace:*",
-    "multicast-dns": "^7.2.5",
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "@types/multicast-dns": "^7.2.4",
     "@types/ws": "^8.5.14"
   }
 }

@@ -1,5 +1,5 @@
 import { settingsRoute, type SettingSection } from '../../plugin-api/index.js'
-import type { DiagnosticBuffer, DiagnosticInput, TraceContext } from '@harbor/contracts'
+import { randomUuid, type DiagnosticBuffer, type DiagnosticInput, type TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
 import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
 import { activate, emptyLayout, panelIds, place, remove, singlePane, visibleIds, type Layout } from './layout.js'
@@ -512,7 +512,7 @@ export class WorkbenchHost {
       else this.change(next)
       return found.id
     }
-    const id = crypto.randomUUID()
+    const id = randomUuid()
     const item = this.create(owner, def, {
       id, panelId: def.id, workspaceId: resource.workspaceId, sessionId: resource.sessionId
     }, trace)

@@ -1,0 +1,313 @@
+import { performance } from 'node:perf_hooks'
+import { WebSocket } from 'ws'
+import {
+  computeHubAuthHmac,
+  MAX_HUB_FRAME_BYTES,
+  signHubChallenge,
+  type HubClientMessage,
+  type HubDirectoryEntry,
+  type HubEnvelopePayload,
+  type HubServerMessage,
+  type HubVisibility
+} from '@harbor/contracts'
+import type { NodeIdentity } from './identity.js'
+
+const BACKOFF_STEPS_MS = [1000, 2000, 5000, 30000] as const
+const PING_INTERVAL_MS = 10_000
+
+export interface HubNodePolicySnapshot {
+  readonly name?: string
+  readonly visibility: HubVisibility
+  readonly allowedClients: readonly string[]
+  readonly activeInvites: readonly string[]
+}
+
+export interface HubConnectorCallbacks {
+  onStatusChange(hubId: string, online: boolean, lastError?: string): void
+  onRttUpdate(hubId: string, rttMs: number): void
+  onDirectory(hubId: string, nodes: readonly HubDirectoryEntry[]): void
+  onRelay(hubId: string, fromId: string, channelId: string, payload: HubEnvelopePayload): void
+  onPeerOffline(hubId: string, targetId: string, channelId?: string): void
+}
+
+export interface HubConnectorOptions {
+  readonly hubId: string
+  readonly name: string
+  readonly url: string
+  readonly secret?: string
+  readonly isLan: boolean
+  readonly identity: NodeIdentity
+  readonly getPolicy: () => HubNodePolicySnapshot
+  readonly callbacks: HubConnectorCallbacks
+}
+
+export interface HubConnectorHandle {
+  readonly hubId: string
+  readonly name: string
+  readonly url: string
+  readonly isLan: boolean
+  isOnline(): boolean
+  getRttMs(): number | undefined
+  getLastError(): string | undefined
+  waitUntilConnected(timeoutMs?: number): Promise<boolean>
+  syncPolicy(): void
+  queryDirectory(targetNodeIds?: readonly string[]): void
+  sendRelay(toId: string, channelId: string, payload: HubEnvelopePayload): boolean
+  measureRttNow(): void
+  close(): void
+}
+
+export function createHubConnector(options: HubConnectorOptions): HubConnectorHandle {
+  let ws: WebSocket | null = null
+  let closed = false
+  let authenticated = false
+  let rttMs: number | undefined
+  let lastError: string | undefined
+  let attempt = 0
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let pingTimer: ReturnType<typeof setInterval> | undefined
+  const pendingPings = new Map<number, number>()
+  let pingCounter = 1
+  const connectWaiters = new Set<(ok: boolean) => void>()
+
+  function resolveWaiters(okVal: boolean): void {
+    if (!connectWaiters.size) return
+    for (const waiter of [...connectWaiters]) {
+      connectWaiters.delete(waiter)
+      waiter(okVal)
+    }
+  }
+
+  function sendRaw(msg: HubClientMessage): boolean {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    try {
+      ws.send(JSON.stringify(msg))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function sendPing(): void {
+    if (!authenticated) return
+    const id = pingCounter++
+    pendingPings.set(id, performance.now())
+    if (pendingPings.size > 8) {
+      const oldest = pendingPings.keys().next().value
+      if (oldest !== undefined) pendingPings.delete(oldest)
+    }
+    sendRaw({ type: 'hub.ping', ts: id })
+  }
+
+  function scheduleReconnect(errMsg?: string): void {
+    if (closed) return
+    const wasOnline = authenticated
+    authenticated = false
+    pendingPings.clear()
+    if (pingTimer) {
+      clearInterval(pingTimer)
+      pingTimer = undefined
+    }
+    if (errMsg) lastError = errMsg
+    if (wasOnline || errMsg) {
+      options.callbacks.onStatusChange(options.hubId, false, lastError)
+    }
+    if (reconnectTimer) return
+    const delay = BACKOFF_STEPS_MS[Math.min(attempt, BACKOFF_STEPS_MS.length - 1)]!
+    attempt += 1
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined
+      connect()
+    }, delay)
+    reconnectTimer.unref()
+  }
+
+  function connect(): void {
+    if (closed) return
+    let socket: WebSocket
+    try {
+      socket = new WebSocket(options.url, {
+        maxPayload: MAX_HUB_FRAME_BYTES,
+        handshakeTimeout: 5000
+      })
+    } catch (error) {
+      resolveWaiters(false)
+      scheduleReconnect((error as Error).message || 'Invalid Hub URL')
+      return
+    }
+    ws = socket
+
+    socket.on('error', (errObj) => {
+      if (ws !== socket) return
+      lastError = errObj.message || 'Hub connection error'
+    })
+
+    socket.on('close', (code, reasonBuf) => {
+      if (ws !== socket) return
+      ws = null
+      const reason = reasonBuf?.toString('utf8') || (code === 4001 ? 'Hub 准入密钥校验失败' : undefined)
+      if (!authenticated) resolveWaiters(false)
+      scheduleReconnect(reason ?? lastError)
+    })
+
+    socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
+      if (ws !== socket) return
+      let msg: HubServerMessage
+      try {
+        const text = Array.isArray(raw)
+          ? Buffer.concat(raw).toString('utf8')
+          : Buffer.isBuffer(raw)
+            ? raw.toString('utf8')
+            : Buffer.from(raw).toString('utf8')
+        msg = JSON.parse(text) as HubServerMessage
+      } catch {
+        return
+      }
+
+      switch (msg.type) {
+        case 'hub.challenge': {
+          const policy = options.getPolicy()
+          const secretHmac =
+            options.secret && options.secret.length > 0
+              ? computeHubAuthHmac(options.secret, msg.nonce, options.identity.nodeId)
+              : undefined
+          const signature = signHubChallenge(
+            'node',
+            msg.nonce,
+            options.identity.nodeId,
+            options.identity.nodeId,
+            options.identity.secretKey
+          )
+          sendRaw({
+            type: 'hub.auth',
+            role: 'node',
+            nodeId: options.identity.nodeId,
+            publicKey: options.identity.publicKey,
+            signature,
+            ...(secretHmac ? { secretHmac } : {}),
+            ...(policy.name ? { name: policy.name } : {}),
+            visibility: policy.visibility,
+            allowedClients: [...policy.allowedClients],
+            activeInvites: [...policy.activeInvites]
+          })
+          return
+        }
+        case 'hub.welcome': {
+          authenticated = true
+          attempt = 0
+          lastError = undefined
+          options.callbacks.onStatusChange(options.hubId, true)
+          resolveWaiters(true)
+          sendPing()
+          if (pingTimer) clearInterval(pingTimer)
+          pingTimer = setInterval(sendPing, PING_INTERVAL_MS)
+          pingTimer.unref()
+          return
+        }
+        case 'hub.pong': {
+          const started = pendingPings.get(msg.ts)
+          if (started !== undefined) {
+            pendingPings.delete(msg.ts)
+            rttMs = Math.max(0, Math.round(performance.now() - started))
+            options.callbacks.onRttUpdate(options.hubId, rttMs)
+          }
+          return
+        }
+        case 'hub.directory':
+          options.callbacks.onDirectory(options.hubId, msg.nodes)
+          return
+        case 'hub.relay':
+          options.callbacks.onRelay(options.hubId, msg.fromId, msg.channelId, msg.payload)
+          return
+        case 'hub.peer_offline':
+          options.callbacks.onPeerOffline(options.hubId, msg.targetId, msg.channelId)
+          return
+        case 'hub.error':
+          lastError = msg.message
+          return
+      }
+    })
+  }
+
+  connect()
+
+  return {
+    hubId: options.hubId,
+    name: options.name,
+    url: options.url,
+    isLan: options.isLan,
+    isOnline: () => authenticated && ws !== null && ws.readyState === WebSocket.OPEN,
+    getRttMs: () => rttMs,
+    getLastError: () => lastError,
+    waitUntilConnected(timeoutMs = 5000): Promise<boolean> {
+      if (authenticated && ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(true)
+      if (closed) return Promise.resolve(false)
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          connectWaiters.delete(onDone)
+          resolve(false)
+        }, timeoutMs)
+        timer.unref()
+        const onDone = (okVal: boolean) => {
+          clearTimeout(timer)
+          resolve(okVal)
+        }
+        connectWaiters.add(onDone)
+      })
+    },
+    syncPolicy(): void {
+      if (!authenticated) return
+      const policy = options.getPolicy()
+      sendRaw({
+        type: 'hub.sync_policy',
+        ...(policy.name ? { name: policy.name } : {}),
+        visibility: policy.visibility,
+        allowedClients: [...policy.allowedClients],
+        activeInvites: [...policy.activeInvites]
+      })
+    },
+    queryDirectory(targetNodeIds): void {
+      if (!authenticated) return
+      sendRaw({
+        type: 'hub.query_directory',
+        ...(targetNodeIds ? { targetNodeIds: [...targetNodeIds] } : {})
+      })
+    },
+    sendRelay(toId, channelId, payload): boolean {
+      if (!authenticated) return false
+      return sendRaw({
+        type: 'hub.relay',
+        toId,
+        channelId,
+        payload
+      })
+    },
+    measureRttNow(): void {
+      sendPing()
+    },
+    close(): void {
+      if (closed) return
+      closed = true
+      authenticated = false
+      resolveWaiters(false)
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = undefined
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer)
+        pingTimer = undefined
+      }
+      pendingPings.clear()
+      const current = ws
+      ws = null
+      if (current) {
+        try {
+          current.close(1000, 'Connector closed')
+        } catch {
+          current.terminate()
+        }
+      }
+    }
+  }
+}

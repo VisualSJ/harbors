@@ -32,6 +32,7 @@ export default defineConfig({
       '@harbor/contracts': resolve('contracts/index.ts'),
       '@harbor/core': resolve('core/index.ts'),
       '@harbor/agent-adapters': resolve('agent-adapters/index.ts'),
+      '@harbor/hub': resolve('hub/index.ts'),
       '@harbor/pty': resolve('pty/index.ts')
     }
   },

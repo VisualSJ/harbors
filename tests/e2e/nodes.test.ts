@@ -365,42 +365,82 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
   }
 }, 30000)
 
-it('discovers over loopback multicast without granting access and pins nearby invitations', async () => {
+it('keeps paired_only stealth by default on shared Hubs and pairs discoverable hosts via 6-digit SAS verification', async () => {
+  const { createHubServer } = await import('../../hub/index.js')
+  const sharedHub = await createHubServer({
+    host: '127.0.0.1',
+    port: 0,
+    secret: 'shared-hub-secret-99887766',
+    staticDir: null
+  })
   const root = await mkdtemp(join(tmpdir(), 'hb-d-'))
   const a = await boot(join(root, 'a'))
-  let b = await boot(join(root, 'b'))
+  const b = await boot(join(root, 'b'))
   try {
-    const A = (await a.manage('enable')).nodeId
-    await b.manage('enable')
-    await b.manage('discover', { enabled: true })
-    await a.manage('discover', { enabled: true })
-    await vi.waitFor(async () => expect((await b.status()).nearby.map((n) => n.nodeId)).toContain(A), {
-      timeout: 6000
+    await a.manage('rename', { name: 'AlphaHost' })
+    await b.manage('rename', { name: 'BetaHost' })
+    const A = (await a.status()).nodeId
+    const B = (await b.status()).nodeId
+
+    // Both connect to the shared Hub in default paired_only stealth mode -> neither sees the other!
+    const addA = await a.call<{ upstreams: Array<{ hubId: string }> }>('hub.manage', {
+      action: 'addUpstream',
+      name: 'SharedHub',
+      url: sharedHub.wsUrl,
+      secret: 'shared-hub-secret-99887766',
+      visibility: 'paired_only'
     })
-    await expect(b.list(A)).rejects.toThrow()
-    const link = await a.invite()
-    await expect(b.manage('pair', { nearby: A, link: link.replace(A, '1'.repeat(64)) })).rejects.toThrow()
-    await b.manage('pair', { nearby: A, link })
-    await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', { nodeId: (await b.status()).nodeId })
-    await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
-    const path = join(b.daemon.paths.dataDir, 'nodes/state.json')
-    await b.close()
-    const state = JSON.parse(await readFile(path, 'utf8'))
-    state.peers[0].target.port = 1
-    await writeFile(path, JSON.stringify(state))
-    b = await boot(join(root, 'b'))
+    await b.call('hub.manage', {
+      action: 'addUpstream',
+      name: 'SharedHub',
+      url: sharedHub.wsUrl,
+      secret: 'shared-hub-secret-99887766',
+      visibility: 'paired_only'
+    })
+    expect((await b.status()).discoverable).toEqual([])
+
+    // Alpha switches visibility on SharedHub to discoverable -> Beta discovers Alpha without gaining control!
+    const hubIdOnA = addA.upstreams[0]!.hubId
+    await a.call('hub.manage', {
+      action: 'updateUpstream',
+      hubId: hubIdOnA,
+      visibility: 'discoverable'
+    })
     await vi.waitFor(
-      async () =>
-        expect((await b.status()).peers[0]).toMatchObject({
-          online: true,
-          address: '127.0.0.1:' + (await a.status()).port
-        }),
-      { timeout: 10000 }
+      async () => expect((await b.status()).discoverable?.map((n) => n.nodeId)).toContain(A),
+      { timeout: 6000 }
     )
-    expect((await b.manage('discover', { enabled: false })).nearby).toEqual([])
+    await expect(b.list(A)).rejects.toThrow()
+
+    // Beta requests collaboration with discoverable Alpha -> enters 6-digit SAS pending queue on Alpha!
+    const requestPromise = b.manage('requestPeer', { nodeId: A })
+    let sasRequestId = ''
+    await vi.waitFor(async () => {
+      const hs = await a.call<{ pending: Array<{ requestId: string; kind: string; peerId: string; code: string }> }>(
+        'hub.status',
+        {}
+      )
+      expect(hs.pending).toHaveLength(1)
+      expect(hs.pending[0]).toMatchObject({
+        kind: 'node',
+        peerId: B,
+        code: expect.stringMatching(/^\d{6}$/)
+      })
+      sasRequestId = hs.pending[0]!.requestId
+    })
+
+    // Alpha approves the 6-digit SAS request -> peer binding established, still requires explicit authorize for workbench!
+    await a.call('hub.manage', {
+      action: 'decidePairing',
+      requestId: sasRequestId,
+      allow: true
+    })
+    await requestPromise
+    await expect(b.list(A)).rejects.toThrow()
+    await a.manage('authorize', { nodeId: B })
+    await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
   } finally {
-    await Promise.all([a.close(), b.close()])
+    await Promise.all([a.close(), b.close(), sharedHub.close()])
     await rm(root, { recursive: true, force: true })
   }
 }, 25000)

@@ -48,4 +48,4 @@
 - **交付物**：
   - **多 Agent 编排**：引入任务 DAG、事件驱动 Mailbox 与 Agent-to-Agent Handoff；
   - **底层原生加固**：将 `pty/process-spawn/` 升级为独立 Rust `native/pty-host` 二进制，支持 Daemon 无损热升级交接与原生 Windows ConPTY 强化；
-  - **桌面与远程形态**：按需以 Tauri/Electron 封装 `frontend/`，并探索基于加密中继（E2EE v2）的远程/移动端接入。
+  - **桌面与远程形态**：按需以 Tauri/Electron 封装 `frontend/`，并通过独立零信任 `hub/` 前端网关层与应用层端到端加密（E2EE）统一局域网及跨公网多机/移动端接入（[ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)）。

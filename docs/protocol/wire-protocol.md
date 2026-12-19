@@ -110,7 +110,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
 - `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
 - `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
-- **HTTP 本地图片安全预览**：守护进程同端口提供 `GET /api/local-image?path=<absPath>`（支持 `Authorization: Bearer <token>` 鉴权，并向后兼容 `?token=<bearerToken>`；仅限图片白名单后缀、`<= 25 MiB`、`nosniff`）。同时处理 `OPTIONS` CORS 预检并为通过 `allowedOrigins` / 回环校验的 `Origin` 返回 `Access-Control-Allow-Origin`、`Access-Control-Allow-Headers: Authorization`、`Access-Control-Allow-Methods: GET, HEAD, OPTIONS` 与 `Vary: Origin`；独立前端跨域请求应使用 `Authorization: Bearer` 转换为 `Blob URL`，不在远程 URL 中拼接明文 token。
+- **本地图片安全预览（本机 HTTP 与 Hub E2EE 分块双通道）**：本机回环直连下支持 `GET /api/local-image?path=<absPath>`（`Authorization: Bearer <token>` 鉴权、图片白名单后缀、`<= 25 MiB`、`nosniff`）；经由任何局域网或公网 `Hub` E2EE 通道连接的浏览设备，一律通过加密通道内的受控图片分块读取 RPC 拉取二进制块并在浏览器本地合成为 `Blob URL` 渲染，严禁向公网/局域网 Hub 发起明文图片 HTTP 请求或在 URL 中暴露任何 token。
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `icon?`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
@@ -121,7 +121,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
   - **设置基准与单会话底栏隔离**：所有新建项目对话初始四项配置（Agent 工具、模型、思考等级、权限模式）严格取主机「全局默认 Agent 配置」；所有新建或任务中心自动启动的 Bot 对话严格取「该 Bot 自身默认运行配置（未覆盖项继承全局）」。任何会话建立后，人在本机桌面、已配对手机或跨机工作台均可通过 `agent.setConfig` 在底栏随时自由切换配置，严格只保存并作用于当前这一条会话自身（含休眠唤醒回放），绝不回写全局默认或 Bot 默认。
   - **同机项目 Worker 实时继承 + 按需覆盖**：`worker.start` / `harbor worker start` 不提供 `--safety` / `safetyMode` 参数；不传配置参数时，同机项目 Worker 100% 实时继承触发它的父 Bot 会话此刻生效的四件套（Agent 工具、模型、思考等级、权限档位）；同时支持可选 `--agent` / `--model` / `--effort`（仅在用户点名时单次覆盖；跨引擎启动时未指定模型/思考采用目标引擎默认项，五档原厂权限语义直接平移映射，仅目标适配器声明不支持该档时安全回退 `default`）。向已有 Worker 追加派发（`worker.send`）或唤醒时，完整保留该 Worker 会话自身配置不被父会话覆盖。
   - **跨 Bot 委派（含跨主机 `op: 'delegate'`）**：始终使用目标子 Bot 自身配置的默认四件套（含 `agentKind`、`model`、`effort`、`safetyMode`），拒绝在 `--bot` 委派时传入 `--agent / --model / --effort` 覆盖参数。
-- **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
+- **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
 - `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
 - Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
@@ -136,26 +136,12 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 2. **自动化写入必须使用围栏**：编排器或 CLI 自动注入命令时必须优先使用 `PTY_FENCED_WRITE`，当 `fg_pgid` 不匹配时服务端拒绝写入并返回冲突错误。
 3. **背压防雪崩**：服务端对每个客户端连接维护有界发送队列；慢客户端未及时消费时触发丢弃/降级或保护性断连，绝不拖慢后台 PTY 进程与其他正常客户端。
 
-## 5. 局域网接入与重连（v1 增量）
+## 5. 统一 Hub 端到端加密浏览接入与断线重连（ADR-0019）
 
-- 本机经认证执行 `lan.status`、`lan.enable {host}`、`lan.disable`、`lan.decide {requestId,allow,multiHost?}`、`lan.multiHost {deviceId,enabled}`、`lan.revoke {deviceId}`，均返回 LanStatus。仅本机收到 `kind=lan` 的 `lan.changed`，重新查询取得设备和待核对列表。管理身份取自服务端连接，客户端自报的 clientKind 不授予权限。
-- 手机同源 JSON POST `/api/access`，action 为 request（可带 name）或 status。返回 state（unpaired、pending、denied、expired、authorized），等待时附 code 与 expiresAtMs。120 秒内在电脑核对并批准，原浏览器一次领取 30 天授权。凭据仅经 Secure、HttpOnly、SameSite=Strict Cookie 传输。二维码和网页地址都不携带凭据。
-- 同源 `/ws` 升级校验有效授权。沿用 hello，token 字段固定为无权限的协议标志 `paired-browser`。本机和设备入口不互认凭据。远程不能使用 daemon.*、lan.* 或 agent.hook。撤销按设备使全部连接失效。
-- 工作台按可见会话恢复，先取 session.list 和有效的 pendingApprovalCount，再补齐各自连续序号后的记录。只重发读取和订阅，写操作不自动重发。手机禁止订阅 all。电脑批准配对时明确传入 multiHost，省略或非 true 时仅授权入口所在电脑。只有对应申请成功领用时才写入该范围，旧授权不变。电脑按设备开启多机操作后，手机可访问授权节点工作台、浏览项目目录和编辑记忆。切换范围及后台重启时以 1012 通知手机重新连接，手动关闭入口用 4004，撤销设备用 4003。
-- 兼容旧版非分页 agent.subscribe 数组响应。最多 500 条且总计不超过 2 MiB，内容不全或过大明确返回 BACKPRESSURE。本机 all 支持 afterSeqBySession 映射和 liveOnly。新版 CLI 的 `session events` 全局模式先开 liveOnly，再按 ID 逐页合并，按时间和序号输出，缺口写入标准错误。
-- `terminal.attach` 的快照附本连接的 control。已附着的连接可请求 `terminal.control {sessionId,action}`，action 为 take 或 release。状态包含 sessionId、writable、remoteControlled 和 revision。仅相关连接收到 `kind=terminal`、`type=terminal.control` 的控制状态。服务端按连接复核输入、流控和尺寸调整。
-
-本机 `hello` 的结果增加 `canManageLan: true`。远端返回 `multiHost`、`clientKind: "remote"`、`bootId` 和公开的 `deviceId`，不返回本机 Socket 路径。既有客户端可以忽略新增字段。局域网监听不支持使用本机凭据的旧客户端。
-
-| 管理结果 | 字段与含义 |
-| --- | --- |
-| `LanStatus` | `enabled`、候选地址 `hosts`、`pending` 和 `devices`。自动恢复失败时附 `restoreError`。开启时附 `url` 与 `fingerprint`。自动模式另附 `certificatePath`，指纹为公开根证书的 SHA-256。自备模式显示服务器证书的 SHA-256。 |
-| `pending[]` | `requestId`、`name`、`ip`、`userAgent`、`code`、`expiresAtMs`。名称和浏览器信息由申请方提供。短码仅用于人眼比对。 |
-| `devices[]` | `deviceId`、`name`、配对时的 `ip`、`approvedAtMs`、`expiresAtMs`、`multiHost`。设备 ID 无鉴权能力。 |
-
-`lan.decide` 仅记录一次决定。原申请端持短期 Cookie 轮询状态并领取授权，其他浏览器无法凭申请 ID 或核对码领取。过期或已处理的决定返回 `CONFLICT`。静态网页不含业务数据，图片请求 `GET /api/local-image?path=…` 需要有效设备 Cookie，路径必须位于已注册工作区内。
-
-应用关闭码 `4003` 表示设备授权结束，`4004` 表示电脑主动停用入口。收到任一关闭码后清理前端业务状态并停止重连。普通断线保留视图，先查授权再重连。网关定期发送 WebSocket Ping 并清理未响应的连接，以释放悬挂的终端控制权。
+- **替代旧局域网自签 HTTPS 网关**：原 `ADR-0009` 基于独立 `:4310` 自签 `Harbors.crt` 根证书与 Cookie 的局域网接入已统一升级为 `hub/` 前端网关 + 同构应用层端到端加密（E2EE）机制（详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 与 [nodes.md](./nodes.md)）。本机经认证通过 `hub.status` 与 `hub.manage` 管理内置局域网共享开关（`allowLan`）、外部公网/局域网 Hub 连接列表、`#pair` 一次性配对码生成、6 位 SAS 短码批准以及已授权浏览设备吊销（管理身份严格取自服务端本机认证连接，远端浏览设备与受管 Agent 子进程一律拒绝）。
+- **`#pair` 零证书配对与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对，经 Hub 建立临时 `X25519` 前向保密握手并展示由公钥转录哈希派生的 **6 位 SAS 验证码**；120 秒内在本机电脑核对批准（可选 `multiHost: true` 完整工作台或仅本机）后绑定该设备公钥（默认 30 天闲置过期）。后续刷新或从手机主屏幕 PWA 打开时直接凭设备私钥双向验签秒连，无需 Cookie 或安装任何根证书。
+- **前端构建完整性反向验签（含跨小版本官方发布公钥签名兼容）**：已配对浏览器建立 E2EE 通道后核对远端 `/integrity-manifest.json` 与当前静态脚本 SHA-256——若清单 `rootHash` 与受信守护进程 `frontendIntegrity.rootHash` 完全一致则直接通过；若官方云端（如 `relay.itharbors.com`）与本机存在小版本差异导致 `rootHash` 不同，但清单携带通过内置受信官方发布公钥 `Ed25519` 验签的有效 `signature`（且静态脚本自身 SHA-256 与该已签名清单一致）亦安全放行；凡既不匹配目标守护进程 `rootHash` 又无有效官方签名（或脚本内容与清单 SHA-256 不符）时，立即阻断控制连接并告警。
+- **按可见会话无损恢复与终端接管控制**：断线或切换 Hub 路径重连后先取 `session.list` 与有效 `pendingApprovalCount`，再按 `afterSeq` 游标补齐缺失记录；只重发读取和订阅，写操作绝不自动盲目重发（远端浏览器禁止订阅全局 `all`）。`terminal.attach` 快照附带当前连接的 `control` 状态，远端浏览设备默认只读防滚屏误触，显式调用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管输入或释放控制（本机也可随时取回控制）。应用关闭码 `4003` 表示设备公钥授权已被撤销，`4004` 表示目标主机已关闭该接入通道（收到后清理前端业务状态并停止重连）。
 
 
 ## 6. 历史页与实时流

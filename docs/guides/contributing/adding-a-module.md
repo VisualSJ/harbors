@@ -7,7 +7,7 @@
 ## 1. 新增任意逻辑模块的标准 Checklist
 
 1. **确定归属层级**
-   - 对照 [module-boundaries.md](../../architecture/module-boundaries.md) 确认该模块属于哪一个顶层隔离目录（`contracts` / `pty` / `agent-adapters` / `core` / `server` / `cli` / `frontend`）。
+   - 对照 [module-boundaries.md](../../architecture/module-boundaries.md) 确认该模块属于哪一个顶层隔离目录（`contracts` / `pty` / `agent-adapters` / `hub` / `core` / `server` / `cli` / `frontend`）。
    - 确认该模块只负责**单一逻辑职责**；若横跨两个职责，必须拆成两个独立文件夹。
 2. **按标准骨架创建文件夹**
    ```text

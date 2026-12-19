@@ -115,10 +115,17 @@ export const settings = {
   connect: () => client.connect(),
   autostart: (action: 'status' | 'enable' | 'disable') =>
     client.request('daemon.autostart', { action }),
+  hubStatus: () => client.request('hub.status', {}),
+  hubManage: (input: import('@harbor/contracts').RequestParams<'hub.manage'>) =>
+    client.request('hub.manage', input),
+  onHubChanged: (refresh: () => void) =>
+    client.onServerEvent((event) => {
+      if (event.kind === 'hub' || event.kind === 'lan') refresh()
+    }),
   lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
   onLanChanged: (refresh: () => void) =>
     client.onServerEvent((event) => {
-      if (event.kind === 'lan') refresh()
+      if (event.kind === 'lan' || event.kind === 'hub') refresh()
     })
 }
 

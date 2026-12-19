@@ -1,89 +1,268 @@
-import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { hostname, networkInterfaces } from 'node:os'
-import { join } from 'node:path'
-import { connect, createServer, type Server, type TLSSocket } from 'node:tls'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
+  buildPairUrl,
+  createHarborError,
+  err,
   hostKey,
-  type ServerEvent,
+  HubManageParamsSchema,
   NodeDelegateResult,
   NodeGrant,
   NodeOperation,
   NodeProgress,
   NodeSnapshot,
+  OFFICIAL_HUB_ID,
+  OFFICIAL_HUB_NAME,
+  OFFICIAL_HUB_URL,
+  OFFICIAL_HUB_WEB_URL,
+  ok,
+  parsePairUrl,
+  randomHex,
+  RPC_METHOD,
   TaskSyncDeltaSchema,
-  type NodeAddress,
-  type NodeStatus
+  workbenchBuilds,
+  type HubInviteResult,
+  type HubManageParams,
+  type HubPendingPairing,
+  type HubStatus,
+  type HubUpstreamConfig,
+  type HubUpstreamStatus,
+  type HubVisibility,
+  type IntegrityManifest,
+  type LanStatus,
+  type NodeDiscoverableHost,
+  type NodeStatus,
+  type Result,
+  type ServerEvent
 } from '@harbor/contracts'
-import { identity, fingerprint } from './identity.js'
-import { discover } from './discovery.js'
-import { connection, type Link } from './link.js'
+import {
+  createHubServer,
+  readOrBuildIntegrityManifest,
+  type HubServerHandle
+} from '@harbor/hub'
+import {
+  createBrowserE2eeManager,
+  type HubDeviceStorePort,
+  type PendingDeviceSasApproval,
+  type RemoteBrowserDispatcherBridge
+} from './browser-e2ee.js'
+import { createHubConnector, type HubConnectorHandle } from './hub-connector.js'
+import { loadOrCreateNodeIdentity, type NodeIdentity } from './identity.js'
+import {
+  createPeerHandshakeManager,
+  type PeerPermissionsPayload,
+  type PeerRouteLink,
+  type PendingSasApproval
+} from './peer-e2ee.js'
 
-interface Peer {
+const INVITE_TTL_MS = 120_000
+const hostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/
+
+interface StoredPeer {
   nodeId: string
+  publicKey?: string
   grant: NodeGrant
   name?: string
   alias?: string
   paused?: boolean
   allowWorkbench?: boolean
   syncTasks?: boolean
-  target?: NodeAddress
 }
-interface Browser {
-  readonly deviceId?: string
-  readonly multiHost?: boolean
-  id: string
-  sendEvent(event: ServerEvent): boolean
-  sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
-}
-interface Channel {
-  call(input: Extract<NodeOperation, { op: 'workbench' }>): Promise<unknown>
-  close(): void
-}
-interface State {
+
+interface StoredNodesState {
   defaultHost?: string
   name?: string
   enabled: boolean
+  allowLan?: boolean
+  allowOfficial?: boolean
   discovery: boolean
   port: number
-  peers: Peer[]
+  lanSecret?: string
+  upstreams?: HubUpstreamConfig[]
+  peers: StoredPeer[]
 }
-const hostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/
-const prefix = 'harbors://pair/'
-const ttl = 300000
 
-export function createNodes(
-  dataDir: string,
-  loopback: boolean,
-  execute: (input: NodeOperation, caller?: { readonly nodeId: string; readonly name?: string }) => Promise<unknown>,
-  changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void,
-  openWorkbench: (nodeId: string, send: (data: unknown) => void, viaPhone: boolean) => Channel,
-  getLocalTaskCount?: () => number
-) {
-  const dir = join(dataDir, 'nodes')
-  const path = join(dir, 'state.json')
-  let state: State = { enabled: false, discovery: false, port: 0, peers: [] }
+interface BrowserSubscriber {
+  readonly deviceId?: string
+  readonly multiHost?: boolean
+  readonly id: string
+  sendEvent(event: ServerEvent): boolean
+  sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
+}
+
+export interface WorkbenchChannelHandle {
+  call(input: Extract<NodeOperation, { op: 'workbench' }>): Promise<unknown>
+  close(): void
+}
+
+interface InviteTicket {
+  readonly inviteId: string
+  readonly hubId: string
+  readonly hubName: string
+  readonly oneTimeSecret: string
+  readonly url: string
+  readonly expiresAtMs: number
+  boundPeerId?: string
+}
+
+export interface CreateNodesOptions {
+  readonly dataDir: string
+  readonly loopbackOnly: boolean
+  readonly lanLoopbackOnly?: boolean
+  readonly frontendDistDir?: string
+  readonly devices?: HubDeviceStorePort
+  readonly getBrowserBridge?: () => RemoteBrowserDispatcherBridge | undefined
+  readonly onHubChanged?: () => void
+  readonly execute: (
+    input: NodeOperation,
+    caller?: { readonly nodeId: string; readonly name?: string }
+  ) => Promise<unknown>
+  readonly changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void
+  readonly openWorkbench: (
+    nodeId: string,
+    send: (data: unknown) => void,
+    viaPhone: boolean
+  ) => WorkbenchChannelHandle
+  readonly getLocalTaskCount?: () => number
+}
+
+function resolveProductionFrontendDist(configured?: string): string | null {
+  if (configured?.trim()) {
+    const abs = resolve(configured.trim())
+    return existsSync(join(abs, 'index.html')) ? abs : null
+  }
+  const envDist = process.env.HARBOR_FRONTEND_DIST?.trim()
+  if (envDist) {
+    const abs = resolve(envDist)
+    return existsSync(join(abs, 'index.html')) ? abs : null
+  }
+  for (const url of workbenchBuilds(import.meta.url)) {
+    const dir = fileURLToPath(url)
+    if (existsSync(join(dir, 'index.html'))) return dir
+  }
+  return null
+}
+
+function normalizeWsUrl(rawUrl: string): Result<{ readonly wsUrl: string; readonly httpOrigin: string }> {
+  try {
+    const trimmed = rawUrl.trim()
+    const withProto = /^[a-z]+:\/\//i.test(trimmed) ? trimmed : `ws://${trimmed}`
+    const parsed = new URL(withProto)
+    if (!['ws:', 'wss:', 'http:', 'https:'].includes(parsed.protocol)) {
+      return err(createHarborError('INVALID_ARGUMENT', 'Hub 地址须使用 ws://、wss://、http:// 或 https://'))
+    }
+    const wsProto = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:'
+    const httpProto = wsProto === 'wss:' ? 'https:' : 'http:'
+    const wsPath = parsed.pathname === '/' || !parsed.pathname ? '/ws' : parsed.pathname
+    return ok({
+      wsUrl: `${wsProto}//${parsed.host}${wsPath}`,
+      httpOrigin: `${httpProto}//${parsed.host}`
+    })
+  } catch {
+    return err(createHarborError('INVALID_ARGUMENT', '无效的 Hub 地址'))
+  }
+}
+
+export function createNodes(options: CreateNodesOptions) {
+  const dir = join(options.dataDir, 'nodes')
+  const statePath = join(dir, 'state.json')
+  const isLanLoopback = Boolean(options.lanLoopbackOnly || options.loopbackOnly)
+
+  let state: StoredNodesState = {
+    enabled: false,
+    allowLan: false,
+    allowOfficial: false,
+    discovery: false,
+    port: 0,
+    lanSecret: randomHex(32),
+    upstreams: [],
+    peers: []
+  }
   let unavailable = false
-  let keys: ReturnType<typeof identity> | undefined
-  let server: Server | undefined
-  let dns: ReturnType<typeof discover> | undefined
-  let invite: { token: string; expires: number } | undefined
-  let timer: ReturnType<typeof setInterval> | undefined
-  // Keep only the offline identities this phone connection already saw while authorized.
-  const visiblePeers = new Map<string, Set<string>>()
-  const browsers = new Map<string, Map<string, Browser>>()
-  const links = new Map<string, Link>()
-  const clockDrifts = new Map<string, number>()
-  const dialing = new Set<string>()
-  const sockets = new Set<TLSSocket>()
-  const peer = (id: unknown) => state.peers.find((p) => p.nodeId === id)
+  let closed = false
+  let identity: NodeIdentity | undefined
+  let embeddedLanHub: HubServerHandle | null = null
+  let embeddedLanBindHost = '0.0.0.0'
+  let restoreError: string | undefined
+  let autoLanInvite: InviteTicket | undefined
+  let autoOfficialInvite: InviteTicket | undefined
 
-  const deviceName = () =>
-    state.name ||
-    hostname()
-      .replace(/\.local$/, '')
-      .slice(0, 48)
-  function permissions(p?: Peer) {
+  function resolveOfficialEndpoints(): { readonly wsUrl: string; readonly webUrl: string } {
+    const envUrl = process.env.HARBOR_OFFICIAL_HUB_URL?.trim()
+    if (envUrl) {
+      const norm = normalizeWsUrl(envUrl)
+      if (norm.ok) {
+        return { wsUrl: norm.value.wsUrl, webUrl: norm.value.httpOrigin }
+      }
+    }
+    return { wsUrl: OFFICIAL_HUB_URL, webUrl: OFFICIAL_HUB_WEB_URL }
+  }
+
+  const connectors = new Map<string, HubConnectorHandle>()
+  const directoriesByHub = new Map<string, readonly { nodeId: string; publicKey: string; name?: string; visibility: HubVisibility }[]>()
+  const routesByPeer = new Map<string, Map<string, PeerRouteLink>>()
+  const selectedHubByPeer = new Map<string, string>()
+  const dialingPeerHub = new Set<string>()
+  const invites = new Map<string, InviteTicket>()
+  const pendingSas = new Map<string, PendingSasApproval | PendingDeviceSasApproval>()
+
+  const visiblePeers = new Map<string, Set<string>>()
+  const browserSubscribers = new Map<string, Map<string, BrowserSubscriber>>()
+  const inboundWorkbenchChannels = new Map<string, Map<string, WorkbenchChannelHandle>>()
+  const clockDrifts = new Map<string, number>()
+
+  let sweepTimer: ReturnType<typeof setInterval> | undefined
+
+  function ensureIdentity(): NodeIdentity {
+    if (!identity) {
+      identity = loadOrCreateNodeIdentity(dir)
+    }
+    return identity
+  }
+
+  function findPeer(id: unknown): StoredPeer | undefined {
+    return state.peers.find((p) => p.nodeId === id)
+  }
+
+  function deviceName(): string {
+    return (
+      state.name ||
+      hostname()
+        .replace(/\.local$/, '')
+        .slice(0, 48) ||
+      'Harbor Host'
+    )
+  }
+
+  function listLanHosts(): string[] {
+    if (isLanLoopback) return ['127.0.0.1']
+    const ips = Object.values(networkInterfaces())
+      .flatMap((list) => list ?? [])
+      .filter((i) => i.family === 'IPv4' && !i.internal)
+      .map((i) => i.address)
+      .filter((ip) =>
+        /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)
+      )
+    return ips.length > 0 ? [...new Set(ips)] : ['127.0.0.1']
+  }
+
+  function emitHubChanged(): void {
+    options.onHubChanged?.()
+  }
+
+  function saveState(notifyNode = true): void {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const tmp = `${statePath}.tmp`
+    writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
+    renameSync(tmp, statePath)
+    if (notifyNode) options.changed()
+    emitHubChanged()
+  }
+
+  function localPermissions(peerNodeId: string): PeerPermissionsPayload {
+    const p = findPeer(peerNodeId)
     const allow = p?.allowWorkbench === true
     return {
       name: deviceName(),
@@ -93,461 +272,1544 @@ export function createNodes(
       syncTasks: allow && p?.syncTasks === true
     }
   }
-  function save() {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(path + '.tmp', JSON.stringify(state), { mode: 0o600 })
-    renameSync(path + '.tmp', path)
-    changed()
+
+  function getHubDisplayName(hubId: string): string {
+    if (hubId === 'lan') return '本机局域网'
+    if (hubId === OFFICIAL_HUB_ID) return OFFICIAL_HUB_NAME
+    return (state.upstreams ?? []).find((u) => u.hubId === hubId)?.name ?? hubId
   }
-  function hosts() {
-    if (loopback) return ['127.0.0.1']
-    return Object.values(networkInterfaces())
-      .flatMap((list) => list ?? [])
-      .filter((i) => i.family === 'IPv4' && !i.internal)
-      .map((i) => i.address)
-      .filter((ip) =>
-        /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)
-      )
+
+  function sweepExpiredTickets(): void {
+    const now = Date.now()
+    let dirty = false
+    for (const [id, inv] of invites) {
+      if (inv.expiresAtMs <= now) {
+        invites.delete(id)
+        if (autoLanInvite?.inviteId === id) autoLanInvite = undefined
+        if (autoOfficialInvite?.inviteId === id) autoOfficialInvite = undefined
+        dirty = true
+      }
+    }
+    for (const [id, req] of pendingSas) {
+      if (req.expiresAtMs <= now) {
+        pendingSas.delete(id)
+        dirty = true
+      }
+    }
+    try {
+      options.devices?.sweep()
+    } catch {
+      // Never crash daemon on device sweep
+    }
+    if (dirty) {
+      syncAllHubPolicies()
+      emitHubChanged()
+    }
   }
-  function status(): NodeStatus {
+
+  function buildAllowedClients(): string[] {
+    const peerIds = state.peers.filter((p) => !p.paused).map((p) => p.nodeId)
+    const deviceIds = options.devices?.allowedDeviceIds() ?? []
+    return [...new Set([...peerIds, ...deviceIds])]
+  }
+
+  function buildActiveInvitesForHub(hubId: string): string[] {
+    const now = Date.now()
+    const out: string[] = []
+    for (const inv of invites.values()) {
+      if (inv.expiresAtMs > now && (inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local'))) {
+        out.push(inv.inviteId)
+      }
+    }
+    return out
+  }
+
+  function syncAllHubPolicies(): void {
+    for (const connector of connectors.values()) {
+      connector.syncPolicy()
+    }
+  }
+
+  // Multipath optimal route selection with LAN preference, lowest RTT, and 15ms/30% hysteresis
+  function selectOptimalRoute(peerNodeId: string): PeerRouteLink | undefined {
+    const peerRecord = findPeer(peerNodeId)
+    if (!peerRecord || peerRecord.paused) {
+      selectedHubByPeer.delete(peerNodeId)
+      return undefined
+    }
+    const hubMap = routesByPeer.get(peerNodeId)
+    if (!hubMap || hubMap.size === 0) {
+      selectedHubByPeer.delete(peerNodeId)
+      return undefined
+    }
+
+    const candidates: {
+      readonly hubId: string
+      readonly link: PeerRouteLink
+      readonly isLan: boolean
+      readonly rttMs: number
+      readonly measured: boolean
+    }[] = []
+
+    for (const [hubId, link] of hubMap) {
+      const conn = connectors.get(hubId)
+      if (!link.isReady() || !conn || !conn.isOnline()) continue
+      const measuredRtt = conn.getRttMs()
+      candidates.push({
+        hubId,
+        link,
+        isLan: conn.isLan,
+        rttMs: measuredRtt ?? (conn.isLan ? 1 : 9999),
+        measured: measuredRtt !== undefined
+      })
+    }
+
+    if (candidates.length === 0) {
+      selectedHubByPeer.delete(peerNodeId)
+      return undefined
+    }
+
+    candidates.sort((a, b) => {
+      if (a.isLan !== b.isLan) return a.isLan ? -1 : 1
+      return a.rttMs - b.rttMs
+    })
+
+    const best = candidates[0]!
+    const currentHubId = selectedHubByPeer.get(peerNodeId)
+    const current = currentHubId ? candidates.find((c) => c.hubId === currentHubId) : undefined
+
+    if (!current) {
+      selectedHubByPeer.set(peerNodeId, best.hubId)
+      return best.link
+    }
+
+    if (best.hubId === current.hubId) {
+      return current.link
+    }
+
+    // Hysteresis: switch to LAN immediately when healthy, or when new route is >= 15ms or >= 30% faster
+    const switchToLan = best.isLan && !current.isLan
+    const significantlyFaster =
+      best.measured &&
+      current.measured &&
+      (current.rttMs - best.rttMs >= 15 || best.rttMs <= current.rttMs * 0.7)
+
+    if (switchToLan || significantlyFaster) {
+      selectedHubByPeer.set(peerNodeId, best.hubId)
+      return best.link
+    }
+
+    return current.link
+  }
+
+  function onlineCandidateRoutes(peerNodeId: string): PeerRouteLink[] {
+    const hubMap = routesByPeer.get(peerNodeId)
+    if (!hubMap) return []
+    const out: PeerRouteLink[] = []
+    for (const [hubId, link] of hubMap) {
+      const conn = connectors.get(hubId)
+      if (link.isReady() && conn?.isOnline()) out.push(link)
+    }
+    return out
+  }
+
+  function closeInboundWorkbenchChannels(peerNodeId: string, channelId?: string): void {
+    const map = inboundWorkbenchChannels.get(peerNodeId)
+    if (!map) return
+    for (const [cid, ch] of [...map]) {
+      if (!channelId || cid === channelId) {
+        map.delete(cid)
+        ch.close()
+      }
+    }
+    if (map.size === 0) inboundWorkbenchChannels.delete(peerNodeId)
+  }
+
+  const peerHandshakes = createPeerHandshakeManager({
+    get identity() {
+      return ensureIdentity()
+    },
+    sendRelay(hubId, toId, channelId, payload) {
+      return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
+    },
+    getKnownPeer: (nodeId) => findPeer(nodeId),
+    getLocalPermissions: (peerNodeId) => localPermissions(peerNodeId),
+    consumeInviteSecret(inviteId) {
+      sweepExpiredTickets()
+      const inv = invites.get(inviteId)
+      if (!inv) return undefined
+      invites.delete(inviteId)
+      if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
+      if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
+      syncAllHubPolicies()
+      return inv.oneTimeSecret
+    },
+    onAutoPairWithInvite(peerNodeId, peerPublicKey, peerName) {
+      let existing = findPeer(peerNodeId)
+      if (!existing) {
+        existing = {
+          nodeId: peerNodeId,
+          publicKey: peerPublicKey,
+          grant: 'none',
+          ...(peerName ? { name: peerName } : {})
+        }
+        state.peers = [...state.peers, existing]
+      } else {
+        existing.publicKey = existing.publicKey ?? peerPublicKey
+        if (peerName && !existing.name) existing.name = peerName
+      }
+      saveState(false)
+      syncAllHubPolicies()
+    },
+    onQueueSasApproval(pending) {
+      pendingSas.set(pending.requestId, pending)
+      emitHubChanged()
+    },
+    onRouteEstablished(route) {
+      const peerRecord = findPeer(route.peerNodeId)
+      if (peerRecord) {
+        let mutated = false
+        if (!peerRecord.publicKey) {
+          peerRecord.publicKey = route.peerPublicKey
+          mutated = true
+        }
+        if (route.name && route.name !== peerRecord.name) {
+          peerRecord.name = route.name
+          mutated = true
+        }
+        if (mutated) saveState(false)
+      }
+      let hubMap = routesByPeer.get(route.peerNodeId)
+      if (!hubMap) {
+        hubMap = new Map()
+        routesByPeer.set(route.peerNodeId, hubMap)
+      }
+      const previous = hubMap.get(route.hubId)
+      if (previous && previous !== route) {
+        previous.close()
+      }
+      hubMap.set(route.hubId, route)
+      selectOptimalRoute(route.peerNodeId)
+      options.changed(route.peerNodeId)
+      emitHubChanged()
+    },
+    onRouteUpdated(route, topic) {
+      const peerRecord = findPeer(route.peerNodeId)
+      if (peerRecord && route.name && route.name !== peerRecord.name) {
+        peerRecord.name = route.name
+        saveState(false)
+      }
+      const optimal = selectOptimalRoute(route.peerNodeId)
+      if (!optimal?.workbench) {
+        browserSubscribers.delete(route.peerNodeId)
+      }
+      options.changed(route.peerNodeId, topic)
+    },
+    onRouteClosed(route) {
+      const hubMap = routesByPeer.get(route.peerNodeId)
+      if (hubMap?.get(route.hubId) === route) {
+        hubMap.delete(route.hubId)
+        if (hubMap.size === 0) routesByPeer.delete(route.peerNodeId)
+      }
+      const prevSelected = selectedHubByPeer.get(route.peerNodeId)
+      const nextOptimal = selectOptimalRoute(route.peerNodeId)
+      if (!nextOptimal) {
+        // All Hub routes to this peer went offline -> release browser stream mappings & inbound channels
+        browserSubscribers.delete(route.peerNodeId)
+        closeInboundWorkbenchChannels(route.peerNodeId)
+        options.changed(route.peerNodeId)
+      } else if (prevSelected !== nextOptimal.hubId) {
+        // Instant <100ms multipath failover to backup Hub!
+        options.changed(route.peerNodeId)
+      }
+      emitHubChanged()
+    },
+    async onExecuteRequest(peerNodeId, input) {
+      const peerRecord = findPeer(peerNodeId)
+      const active = selectOptimalRoute(peerNodeId)
+      if (!peerRecord || peerRecord.paused || !peerRecord.allowWorkbench || !active?.supportsControl) {
+        throw new Error('未授权工作台控制')
+      }
+      if (input.op === 'taskSync' && !(peerRecord.syncTasks === true && active.syncTasks === true)) {
+        throw new Error('未开启任务账本共享')
+      }
+      if (input.op === 'workbench') {
+        if (input.method === 'device.rename') {
+          if (input.viaPhone) throw new Error('仅限已授权的电脑')
+          await manageNodes({ action: 'rename', name: input.params?.name })
+          return { result: true }
+        }
+        const channelId = input.channel
+        if (!channelId) throw new Error('Missing workbench channel')
+        let peerChannels = inboundWorkbenchChannels.get(peerNodeId)
+        if (!peerChannels) {
+          peerChannels = new Map()
+          inboundWorkbenchChannels.set(peerNodeId, peerChannels)
+        }
+        let wbChannel = peerChannels.get(channelId)
+        if (!wbChannel) {
+          if (peerChannels.size >= 64) throw new Error('Too many workbench channels')
+          wbChannel = options.openWorkbench(
+            peerNodeId,
+            (streamData) => {
+              const currentPeer = findPeer(peerNodeId)
+              const liveRoute = selectOptimalRoute(peerNodeId)
+              if (
+                currentPeer?.allowWorkbench === true &&
+                liveRoute &&
+                inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) === wbChannel
+              ) {
+                liveRoute.sendStream(channelId, streamData)
+              }
+            },
+            input.viaPhone === true
+          )
+          peerChannels.set(channelId, wbChannel)
+        }
+        const result = await wbChannel.call(input)
+        if (
+          inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) !== wbChannel ||
+          !selectOptimalRoute(peerNodeId)
+        ) {
+          throw new Error('连接已断开')
+        }
+        return result
+      }
+      const result = await options.execute(input, {
+        nodeId: peerRecord.nodeId,
+        name: peerRecord.alias || peerRecord.name
+      })
+      if (!peerRecord.allowWorkbench || !selectOptimalRoute(peerNodeId)) {
+        throw new Error('连接已断开')
+      }
+      return result
+    },
+    onStreamPacket(peerNodeId, channelId, data) {
+      if (!data || typeof data !== 'object') return
+      const browser = browserSubscribers.get(peerNodeId)?.get(channelId)
+      if (!browser) return
+      const packet = data as {
+        kind: string
+        sessionId: string
+        data: string
+        seq: number
+        fgPgid: number
+      }
+      if (packet.kind === 'pty') {
+        if (
+          typeof packet.sessionId === 'string' &&
+          typeof packet.data === 'string' &&
+          Number.isSafeInteger(packet.seq) &&
+          Number.isInteger(packet.fgPgid)
+        ) {
+          browser.sendPtyData(
+            hostKey(peerNodeId, packet.sessionId),
+            packet.seq,
+            packet.fgPgid,
+            Buffer.from(packet.data, 'base64')
+          )
+        }
+        return
+      }
+      const event = data as ServerEvent
+      if (event.kind === 'quota') {
+        if (!event.payload || event.payload.type !== 'quota.updated' || !event.payload.snapshot) return
+        browser.sendEvent({
+          kind: 'quota',
+          payload: { ...event.payload, hostId: peerNodeId }
+        })
+        return
+      }
+      if (event.kind !== 'agent' && event.kind !== 'agent.historyGap' && event.kind !== 'terminal') return
+      if (!event.payload || typeof event.payload.sessionId !== 'string' || !event.payload.sessionId) return
+      const sessionId = hostKey(peerNodeId, event.payload.sessionId)
+      if (event.kind === 'agent') {
+        if (typeof event.payload.workspaceId !== 'string' || !event.payload.event) return
+        browser.sendEvent({
+          kind: 'agent',
+          payload: {
+            ...event.payload,
+            sessionId,
+            workspaceId: hostKey(peerNodeId, event.payload.workspaceId)
+          }
+        })
+      } else if (event.kind === 'terminal') {
+        browser.sendEvent({ kind: 'terminal', payload: { ...event.payload, sessionId } })
+      } else {
+        browser.sendEvent({ kind: 'agent.historyGap', payload: { ...event.payload, sessionId } })
+      }
+    },
+    onReleaseChannel(peerNodeId, channelId) {
+      closeInboundWorkbenchChannels(peerNodeId, channelId)
+    }
+  })
+
+  let browserE2ee: ReturnType<typeof createBrowserE2eeManager> | undefined
+
+  function getBrowserE2ee(): ReturnType<typeof createBrowserE2eeManager> | undefined {
+    if (browserE2ee) return browserE2ee
+    const bridge = options.getBrowserBridge?.()
+    if (!options.devices || !bridge) return undefined
+    browserE2ee = createBrowserE2eeManager({
+      identity: ensureIdentity(),
+      devices: options.devices,
+      bridge,
+      getLocalName: deviceName,
+      getHubName: getHubDisplayName,
+      verifyAndBindInvite(inviteId, deviceId) {
+        sweepExpiredTickets()
+        const inv = invites.get(inviteId)
+        if (!inv) return undefined
+        if (inv.boundPeerId && inv.boundPeerId !== deviceId) return undefined
+        inv.boundPeerId = deviceId
+        return inv.oneTimeSecret
+      },
+      consumeInvite(inviteId) {
+        invites.delete(inviteId)
+        if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
+        if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
+        syncAllHubPolicies()
+      },
+      sendRelay(hubId, toId, channelId, payload) {
+        return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
+      },
+      onQueueSasApproval(pending) {
+        pendingSas.set(pending.requestId, pending)
+        emitHubChanged()
+      },
+      onAuthPolicyChanged() {
+        syncAllHubPolicies()
+        emitHubChanged()
+      }
+    })
+    return browserE2ee
+  }
+
+  function tryDialPairedPeersOnHub(hubId: string): void {
+    const conn = connectors.get(hubId)
+    if (!conn || !conn.isOnline()) return
+    const myId = ensureIdentity().nodeId
+    const visibleOnHub = new Set((directoriesByHub.get(hubId) ?? []).map((e) => e.nodeId))
+
+    for (const p of state.peers) {
+      if (p.paused || p.nodeId === myId) continue
+      const existing = routesByPeer.get(p.nodeId)?.get(hubId)
+      if (existing?.isReady()) continue
+      const dialKey = `${hubId}:${p.nodeId}`
+      if (dialingPeerHub.has(dialKey)) continue
+      if (!visibleOnHub.has(p.nodeId)) continue
+      // Deterministic tie-breaker when both see each other simultaneously
+      if (myId > p.nodeId) continue
+
+      dialingPeerHub.add(dialKey)
+      void peerHandshakes
+        .initiatePeerChannel({
+          hubId,
+          targetNodeId: p.nodeId,
+          localName: deviceName(),
+          timeoutMs: 5000
+        })
+        .catch(() => {})
+        .finally(() => {
+          dialingPeerHub.delete(dialKey)
+        })
+    }
+  }
+
+  function attachHubConnector(config: {
+    readonly hubId: string
+    readonly name: string
+    readonly url: string
+    readonly secret?: string
+    readonly visibility: HubVisibility
+    readonly isLan: boolean
+  }): HubConnectorHandle {
+    const prev = connectors.get(config.hubId)
+    if (prev) prev.close()
+
+    const connector = createHubConnector({
+      hubId: config.hubId,
+      name: config.name,
+      url: config.url,
+      secret: config.secret,
+      isLan: config.isLan,
+      identity: ensureIdentity(),
+      getPolicy: () => {
+        const latestVisibility: HubVisibility =
+          config.hubId === OFFICIAL_HUB_ID
+            ? 'paired_only'
+            : config.hubId === 'lan'
+              ? state.discovery
+                ? 'discoverable'
+                : 'paired_only'
+              : (state.upstreams ?? []).find((u) => u.hubId === config.hubId)?.visibility ?? config.visibility
+        return {
+          name: deviceName(),
+          visibility: latestVisibility,
+          allowedClients: buildAllowedClients(),
+          activeInvites: buildActiveInvitesForHub(config.hubId)
+        }
+      },
+      callbacks: {
+        onStatusChange(hubId, online) {
+          if (!online) {
+            directoriesByHub.delete(hubId)
+            peerHandshakes.dropHub(hubId)
+            getBrowserE2ee()?.disconnectHub(hubId, 1001, false)
+          } else {
+            tryDialPairedPeersOnHub(hubId)
+          }
+          options.changed()
+          emitHubChanged()
+        },
+        onRttUpdate(hubId) {
+          // Re-evaluate multipath route preferences when RTT updates
+          let switched = false
+          for (const p of state.peers) {
+            const before = selectedHubByPeer.get(p.nodeId)
+            selectOptimalRoute(p.nodeId)
+            if (selectedHubByPeer.get(p.nodeId) !== before) switched = true
+          }
+          if (switched) options.changed()
+          emitHubChanged()
+          void hubId
+        },
+        onDirectory(hubId, entries) {
+          directoriesByHub.set(hubId, entries)
+          tryDialPairedPeersOnHub(hubId)
+          options.changed()
+          emitHubChanged()
+        },
+        onRelay(hubId, fromId, channelId, payload) {
+          const isDeviceInit = payload.kind === 'e2ee.init' && payload.initiatorKind === 'device'
+          const bMgr = getBrowserE2ee()
+          if (isDeviceInit && bMgr) {
+            bMgr.handleRelay(hubId, fromId, channelId, payload)
+            return
+          }
+          if (bMgr && bMgr.handleRelay(hubId, fromId, channelId, payload)) {
+            return
+          }
+          peerHandshakes.handleRelay(hubId, fromId, channelId, payload)
+        },
+        onPeerOffline(hubId, targetId, channelId) {
+          peerHandshakes.handlePeerOffline(hubId, targetId, channelId)
+          getBrowserE2ee()?.handleClientOffline(hubId, targetId, channelId)
+        }
+      }
+    })
+
+    connectors.set(config.hubId, connector)
+    return connector
+  }
+
+  function issueInviteInternal(hubId?: string, preferredHost?: string): Result<HubInviteResult> {
+    sweepExpiredTickets()
+    const id = ensureIdentity()
+    const targetHubId = !hubId || hubId === 'local' ? 'lan' : hubId
+
+    if (targetHubId === 'lan') {
+      if (!embeddedLanHub) {
+        return err(createHarborError('CONFLICT', '请先开启「允许局域网设备连入本机」'))
+      }
+      const lanHosts = listLanHosts()
+      const chosenHost =
+        preferredHost && (lanHosts.includes(preferredHost) || preferredHost === '127.0.0.1')
+          ? preferredHost
+          : embeddedLanBindHost !== '0.0.0.0'
+            ? embeddedLanBindHost
+            : lanHosts[0] ?? '127.0.0.1'
+      const inviteId = `inv_${randomHex(12)}`
+      const oneTimeSecret = randomHex(32)
+      const expiresAtMs = Date.now() + INVITE_TTL_MS
+      const baseUrl = `http://${chosenHost}:${embeddedLanHub.port}`
+      const wsUrl = `ws://${chosenHost}:${embeddedLanHub.port}/ws`
+      const url = buildPairUrl({
+        baseUrl,
+        nodeId: id.nodeId,
+        inviteId,
+        oneTimeSecret,
+        hubWsUrl: wsUrl,
+        hubSecret: state.lanSecret
+      })
+      const ticket: InviteTicket = {
+        inviteId,
+        hubId: 'lan',
+        hubName: '本机局域网',
+        oneTimeSecret,
+        url,
+        expiresAtMs
+      }
+      invites.set(inviteId, ticket)
+      autoLanInvite = ticket
+      syncAllHubPolicies()
+      return ok({
+        inviteId,
+        hubId: 'lan',
+        hubName: '本机局域网',
+        url,
+        expiresAtMs
+      })
+    }
+
+    if (targetHubId === OFFICIAL_HUB_ID) {
+      const conn = connectors.get(OFFICIAL_HUB_ID)
+      if (!state.allowOfficial || !conn || !conn.isOnline()) {
+        return err(createHarborError('UNAVAILABLE', '请先开启并连接官方云端中继 (relay.itharbors.com)'))
+      }
+      const officialEndpoints = resolveOfficialEndpoints()
+      const inviteId = `inv_${randomHex(12)}`
+      const oneTimeSecret = randomHex(32)
+      const expiresAtMs = Date.now() + INVITE_TTL_MS
+      const url = buildPairUrl({
+        baseUrl: officialEndpoints.webUrl,
+        nodeId: id.nodeId,
+        inviteId,
+        oneTimeSecret,
+        hubWsUrl: officialEndpoints.wsUrl
+      })
+      const ticket: InviteTicket = {
+        inviteId,
+        hubId: OFFICIAL_HUB_ID,
+        hubName: OFFICIAL_HUB_NAME,
+        oneTimeSecret,
+        url,
+        expiresAtMs
+      }
+      invites.set(inviteId, ticket)
+      autoOfficialInvite = ticket
+      syncAllHubPolicies()
+      return ok({
+        inviteId,
+        hubId: OFFICIAL_HUB_ID,
+        hubName: OFFICIAL_HUB_NAME,
+        url,
+        expiresAtMs
+      })
+    }
+
+    const upstream = (state.upstreams ?? []).find((u) => u.hubId === targetHubId)
+    if (!upstream) {
+      return err(createHarborError('NOT_FOUND', `未找到 Hub: ${targetHubId}`))
+    }
+    const conn = connectors.get(upstream.hubId)
+    if (!conn || !conn.isOnline()) {
+      return err(createHarborError('UNAVAILABLE', `Hub「${upstream.name}」当前未连接`))
+    }
+    const norm = normalizeWsUrl(upstream.url)
+    if (!norm.ok) return norm
+
+    const inviteId = `inv_${randomHex(12)}`
+    const oneTimeSecret = randomHex(32)
+    const expiresAtMs = Date.now() + INVITE_TTL_MS
+    const url = buildPairUrl({
+      baseUrl: norm.value.httpOrigin,
+      nodeId: id.nodeId,
+      inviteId,
+      oneTimeSecret,
+      hubWsUrl: norm.value.wsUrl
+    })
+    const ticket: InviteTicket = {
+      inviteId,
+      hubId: upstream.hubId,
+      hubName: upstream.name,
+      oneTimeSecret,
+      url,
+      expiresAtMs
+    }
+    invites.set(inviteId, ticket)
+    syncAllHubPolicies()
+    return ok({
+      inviteId,
+      hubId: upstream.hubId,
+      hubName: upstream.name,
+      url,
+      expiresAtMs
+    })
+  }
+
+  async function startEmbeddedLanHub(preferredHost?: string): Promise<void> {
+    if (embeddedLanHub) return
+    ensureIdentity()
+    if (!state.lanSecret || state.lanSecret.length < 16) {
+      state.lanSecret = randomHex(32)
+    }
+    const bindHost = isLanLoopback
+      ? '127.0.0.1'
+      : preferredHost && listLanHosts().includes(preferredHost)
+        ? preferredHost
+        : '0.0.0.0'
+    const staticDir = resolveProductionFrontendDist(options.frontendDistDir)
+    const desiredPort = isLanLoopback ? (state.port || 0) : (state.port || 8787)
+
+    let hub: HubServerHandle
+    try {
+      hub = await createHubServer({
+        host: bindHost,
+        port: desiredPort,
+        secret: state.lanSecret,
+        staticDir
+      })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || desiredPort === 0) {
+        throw error
+      }
+      hub = await createHubServer({
+        host: bindHost,
+        port: 0,
+        secret: state.lanSecret,
+        staticDir
+      })
+    }
+
+    embeddedLanHub = hub
+    embeddedLanBindHost = bindHost
+    state.port = hub.port
+    state.enabled = true
+    state.allowLan = true
+    restoreError = undefined
+
+    const selfConnectHost = bindHost === '0.0.0.0' ? '127.0.0.1' : bindHost
+    const lanConn = attachHubConnector({
+      hubId: 'lan',
+      name: '本机局域网',
+      url: `ws://${selfConnectHost}:${hub.port}/ws`,
+      secret: state.lanSecret,
+      visibility: state.discovery ? 'discoverable' : 'paired_only',
+      isLan: true
+    })
+    await lanConn.waitUntilConnected(3000)
+
+    if (!autoLanInvite || autoLanInvite.expiresAtMs <= Date.now()) {
+      issueInviteInternal('lan', preferredHost)
+    }
+    ensureSweepTimer()
+    saveState()
+  }
+
+  async function stopEmbeddedLanHub(): Promise<void> {
+    const oldHub = embeddedLanHub
+    embeddedLanHub = null
+    autoLanInvite = undefined
+    for (const [id, inv] of [...invites]) {
+      if (inv.hubId === 'lan') invites.delete(id)
+    }
+    for (const [id, req] of [...pendingSas]) {
+      if (req.hubId === 'lan') pendingSas.delete(id)
+    }
+    getBrowserE2ee()?.disconnectHub('lan', 4004, true)
+    peerHandshakes.dropHub('lan')
+    const lanConn = connectors.get('lan')
+    if (lanConn) {
+      connectors.delete('lan')
+      lanConn.close()
+    }
+    directoriesByHub.delete('lan')
+    if (oldHub) {
+      await oldHub.close(4004)
+    }
+    state.allowLan = false
+    state.enabled = Boolean(state.allowOfficial) || (state.upstreams ?? []).some((u) => u.enabled)
+    saveState()
+  }
+
+  function startEnabledUpstreams(): void {
+    ensureIdentity()
+    ensureSweepTimer()
+    const desiredIds = new Set<string>(embeddedLanHub ? ['lan'] : [])
+    if (state.allowOfficial) {
+      desiredIds.add(OFFICIAL_HUB_ID)
+      const officialEndpoints = resolveOfficialEndpoints()
+      const existingOfficial = connectors.get(OFFICIAL_HUB_ID)
+      if (!existingOfficial || existingOfficial.url !== officialEndpoints.wsUrl) {
+        attachHubConnector({
+          hubId: OFFICIAL_HUB_ID,
+          name: OFFICIAL_HUB_NAME,
+          url: officialEndpoints.wsUrl,
+          visibility: 'paired_only',
+          isLan: false
+        })
+      }
+    } else {
+      autoOfficialInvite = undefined
+    }
+    for (const upstream of state.upstreams ?? []) {
+      if (!upstream.enabled) continue
+      desiredIds.add(upstream.hubId)
+      const norm = normalizeWsUrl(upstream.url)
+      if (!norm.ok) continue
+      const existing = connectors.get(upstream.hubId)
+      if (existing && existing.url === norm.value.wsUrl) continue
+      attachHubConnector({
+        hubId: upstream.hubId,
+        name: upstream.name,
+        url: norm.value.wsUrl,
+        ...(upstream.secret ? { secret: upstream.secret } : {}),
+        visibility: upstream.secret ? upstream.visibility : 'paired_only',
+        isLan: false
+      })
+    }
+    for (const [hubId, conn] of [...connectors]) {
+      if (!desiredIds.has(hubId)) {
+        connectors.delete(hubId)
+        directoriesByHub.delete(hubId)
+        peerHandshakes.dropHub(hubId)
+        getBrowserE2ee()?.disconnectHub(hubId, 1001, false)
+        conn.close()
+      }
+    }
+    state.enabled =
+      Boolean(embeddedLanHub) ||
+      Boolean(state.allowOfficial) ||
+      (state.upstreams ?? []).some((u) => u.enabled)
+  }
+
+  function ensureSweepTimer(): void {
+    if (sweepTimer) return
+    sweepTimer = setInterval(() => {
+      if (closed) return
+      sweepExpiredTickets()
+      for (const hubId of connectors.keys()) {
+        tryDialPairedPeersOnHub(hubId)
+      }
+    }, 2000)
+    sweepTimer.unref()
+  }
+
+  function buildDiscoverableHosts(): NodeDiscoverableHost[] {
+    const myId = ensureIdentity().nodeId
+    const pairedSet = new Set(state.peers.map((p) => p.nodeId))
+    const seen = new Map<string, NodeDiscoverableHost>()
+    for (const [hubId, entries] of directoriesByHub) {
+      const hubName = getHubDisplayName(hubId)
+      for (const entry of entries) {
+        if (entry.nodeId === myId || pairedSet.has(entry.nodeId) || seen.has(entry.nodeId)) continue
+        seen.set(entry.nodeId, {
+          nodeId: entry.nodeId,
+          publicKey: entry.publicKey,
+          ...(entry.name ? { name: entry.name } : {}),
+          hubId,
+          hubName
+        })
+      }
+    }
+    return [...seen.values()]
+  }
+
+  function buildNodeStatus(): NodeStatus {
+    const id = ensureIdentity()
+    const discoverable = buildDiscoverableHosts()
+    const hasActiveHub = Boolean(embeddedLanHub) || [...connectors.values()].some((c) => c.isOnline())
     return {
       pairingVersion: 2,
       defaultHost: state.defaultHost,
       name: deviceName(),
-      enabled: !!server,
-      nodeId: keys?.nodeId ?? '',
-      discovery: !!dns,
-      port: state.port,
-      ...(getLocalTaskCount ? { localTaskCount: getLocalTaskCount() } : {}),
-      hosts: hosts(),
-      nearby: dns?.list() ?? [],
-      peers: state.peers.map(({ nodeId, target, name, alias, paused, allowWorkbench, syncTasks }) => ({
-        name,
-        alias,
-        paused: !!paused,
-        allowWorkbench: allowWorkbench === true,
-        workbench: links.get(nodeId)?.workbench === true,
-        syncTasks: allowWorkbench === true && syncTasks === true,
-        peerSyncTasks: links.get(nodeId)?.syncTasks === true,
-        ...(clockDrifts.get(nodeId) ? { syncClockDriftMs: clockDrifts.get(nodeId) } : {}),
-        supportsControl: links.get(nodeId)?.supportsControl === true,
-        nodeId,
-        online: links.has(nodeId),
-        address: target && target.host + ':' + target.port
-      }))
+      publicKey: id.publicKey,
+      enabled: state.enabled || hasActiveHub,
+      nodeId: id.nodeId,
+      discovery: state.discovery,
+      port: embeddedLanHub?.port ?? state.port,
+      ...(options.getLocalTaskCount ? { localTaskCount: options.getLocalTaskCount() } : {}),
+      hosts: listLanHosts(),
+      nearby: discoverable.map((d) => ({
+        nodeId: d.nodeId,
+        host: '127.0.0.1',
+        port: embeddedLanHub?.port ?? state.port
+      })),
+      discoverable,
+      peers: state.peers.map(({ nodeId, publicKey, name, alias, paused, allowWorkbench, syncTasks }) => {
+        const optimal = selectOptimalRoute(nodeId)
+        const candidates = onlineCandidateRoutes(nodeId)
+        const activeConn = optimal ? connectors.get(optimal.hubId) : undefined
+        const activeHubName = optimal ? getHubDisplayName(optimal.hubId) : undefined
+        return {
+          nodeId,
+          ...(publicKey ? { publicKey } : {}),
+          name,
+          alias,
+          paused: Boolean(paused),
+          allowWorkbench: allowWorkbench === true,
+          workbench: optimal?.workbench === true,
+          syncTasks: allowWorkbench === true && syncTasks === true,
+          peerSyncTasks: optimal?.syncTasks === true,
+          ...(clockDrifts.get(nodeId) ? { syncClockDriftMs: clockDrifts.get(nodeId) } : {}),
+          supportsControl: optimal ? optimal.supportsControl : true,
+          online: Boolean(optimal),
+          ...(optimal ? { activeHubId: optimal.hubId } : {}),
+          ...(activeHubName ? { activeHubName } : {}),
+          ...(activeConn?.getRttMs() !== undefined ? { rttMs: activeConn.getRttMs() } : {}),
+          ...(candidates.length > 0 ? { candidateHubCount: candidates.length } : {}),
+          ...(activeHubName
+            ? {
+                address:
+                  optimal?.hubId === 'lan' && embeddedLanHub
+                    ? `${embeddedLanBindHost === '0.0.0.0' ? listLanHosts()[0] ?? '127.0.0.1' : embeddedLanBindHost}:${embeddedLanHub.port}`
+                    : activeHubName
+              }
+            : {})
+        }
+      })
     }
   }
-  function attach(socket: TLSSocket, pin: string, target?: NodeAddress, token?: string, paired?: () => void) {
-    sockets.add(socket)
-    let owner: Peer | undefined
-    const channels = new Map<string, Channel>()
-    const link = connection(socket, pin, {
-      changed(topic) {
-        if (owner && links.get(owner.nodeId) === link && !link.workbench) browsers.delete(owner.nodeId)
-        if (owner && links.get(owner.nodeId) === link && link.name && link.name !== owner.name) {
-          owner.name = link.name
-          return save()
-        }
-        changed(owner?.nodeId, topic)
-      },
-      release(id) {
-        for (const [key, channel] of channels)
-          if (!id || id === key) {
-            channels.delete(key)
-            channel.close()
-          }
-      },
-      stream(id, data) {
-        if (!owner || links.get(owner.nodeId) !== link || !data || typeof data !== 'object') return
-        const browser = browsers.get(owner.nodeId)?.get(id)
-        if (!browser) return
-        const host = owner.nodeId
-        const packet = data as { kind: string; sessionId: string; data: string; seq: number; fgPgid: number }
-        if (packet.kind === 'pty') {
-          if (
-            typeof packet.sessionId === 'string' &&
-            typeof packet.data === 'string' &&
-            Number.isSafeInteger(packet.seq) &&
-            Number.isInteger(packet.fgPgid)
+
+  function buildHubStatus(): HubStatus {
+    sweepExpiredTickets()
+    const id = ensureIdentity()
+    const lanHosts = listLanHosts()
+    const lanPort = embeddedLanHub?.port
+    const lanUrls =
+      embeddedLanHub && lanPort
+        ? (embeddedLanBindHost !== '0.0.0.0' ? [embeddedLanBindHost] : lanHosts).map(
+            (h) => `http://${h}:${lanPort}`
           )
-            browser.sendPtyData(
-              hostKey(host, packet.sessionId),
-              packet.seq,
-              packet.fgPgid,
-              Buffer.from(packet.data, 'base64')
-            )
-          return
-        }
-        const event = data as ServerEvent
-        if (event.kind === 'quota') {
-          if (!event.payload || event.payload.type !== 'quota.updated' || !event.payload.snapshot) return
-          browser.sendEvent({
-            kind: 'quota',
-            payload: { ...event.payload, hostId: host }
-          })
-          return
-        }
-        if (event.kind !== 'agent' && event.kind !== 'agent.historyGap' && event.kind !== 'terminal') return
-        if (!event.payload || typeof event.payload.sessionId !== 'string' || !event.payload.sessionId) return
-        const sessionId = hostKey(host, event.payload.sessionId)
-        if (event.kind === 'agent') {
-          if (typeof event.payload.workspaceId !== 'string' || !event.payload.event) return
-          browser.sendEvent({
-            kind: event.kind,
-            payload: { ...event.payload, sessionId, workspaceId: hostKey(host, event.payload.workspaceId) }
-          })
-        } else if (event.kind === 'terminal')
-          browser.sendEvent({ kind: event.kind, payload: { ...event.payload, sessionId } })
-        else browser.sendEvent({ kind: event.kind, payload: { ...event.payload, sessionId } })
-      },
-      hello(nodeId, message, active) {
-        if (!server || nodeId === keys?.nodeId || links.has(nodeId) || (target && nodeId !== target.nodeId))
-          throw Error()
-        let record = peer(nodeId)
-        if ((token || message.token !== undefined) && !active.supportsControl) throw Error()
-        if (!target && message.token !== undefined) {
-          if (!invite || invite.expires <= Date.now() || invite.token !== message.token) throw Error()
-          invite = undefined
-        }
-        if (target ? token : message.token !== undefined) {
-          record = { nodeId, grant: 'none', target }
-          state.peers = state.peers.filter((p) => p.nodeId !== nodeId).concat(record)
-          save()
-        } else {
-          if (!record || record.paused || !!record.target !== !!target) throw Error()
-          if (target && target !== record.target) {
-            record.target = target
-            save()
-          }
-        }
-        if (active.name && active.name !== record.name) {
-          record.name = active.name
-          save()
-        }
-        owner = record
-        links.set(nodeId, active)
-        if (!target) active.send({ type: 'hello', ...permissions(owner) })
-        paired?.()
-        changed()
-      },
-      async execute(input) {
-        if (!owner || links.get(owner.nodeId) !== link || !link.supportsControl || !owner.allowWorkbench)
-          throw Error('未授权工作台控制')
-        if (input.op === 'taskSync' && !(owner.syncTasks === true && link.syncTasks === true))
-          throw Error('未开启任务账本共享')
-        if (input.op === 'workbench') {
-          if (input.method === 'device.rename') {
-            if (input.viaPhone) throw Error('仅限已授权的电脑')
-            await manage({ action: 'rename', name: input.params?.name })
-            return { result: true }
-          }
-          const { channel: id } = input
-          if (!id) throw Error()
-          let channel = channels.get(id)
-          if (!channel) {
-            if (channels.size >= 64) throw Error()
-            channel = openWorkbench(
-              owner.nodeId,
-              (data) => {
-                if (
-                  owner &&
-                  permissions(owner).workbench &&
-                  links.get(owner.nodeId) === link &&
-                  channels.get(id) === channel
-                )
-                  link.send({ type: 'stream', channel: id, data })
-              },
-              input.viaPhone === true
-            )
-            channels.set(id, channel)
-          }
-          const result = await channel.call(input)
-          if (channels.get(id) !== channel || links.get(owner.nodeId) !== link) throw Error('连接已断开')
-          return result
-        }
-        const result = await execute(input, { nodeId: owner.nodeId, name: owner.alias || owner.name })
-        if (!owner.allowWorkbench || links.get(owner.nodeId) !== link) throw Error('连接已断开')
-        return result
-      },
-      closed(active) {
-        sockets.delete(socket)
-        if (owner && links.get(owner.nodeId) === active) {
-          browsers.delete(owner.nodeId)
-          links.delete(owner.nodeId)
-          changed()
-        }
+        : []
+    const primaryHost = embeddedLanBindHost !== '0.0.0.0' ? embeddedLanBindHost : lanHosts[0] ?? '127.0.0.1'
+
+    if (embeddedLanHub && (!autoLanInvite || autoLanInvite.expiresAtMs <= Date.now())) {
+      issueInviteInternal('lan', primaryHost)
+    }
+
+    const officialEndpoints = resolveOfficialEndpoints()
+    const officialConn = connectors.get(OFFICIAL_HUB_ID)
+    const officialOnline = Boolean(state.allowOfficial && officialConn?.isOnline())
+    if (officialOnline && (!autoOfficialInvite || autoOfficialInvite.expiresAtMs <= Date.now())) {
+      issueInviteInternal(OFFICIAL_HUB_ID)
+    }
+
+    const upstreams: HubUpstreamStatus[] = (state.upstreams ?? []).map((u) => {
+      const conn = connectors.get(u.hubId)
+      return {
+        hubId: u.hubId,
+        name: u.name,
+        url: u.url,
+        isPublic: !u.secret,
+        enabled: u.enabled,
+        visibility: u.secret ? u.visibility : 'paired_only',
+        online: Boolean(conn?.isOnline()),
+        ...(conn?.getRttMs() !== undefined ? { rttMs: conn.getRttMs() } : {}),
+        ...(conn?.getLastError() ? { lastError: conn.getLastError() } : {})
       }
     })
-    if (target) link.send({ type: 'hello', token, ...permissions(token ? undefined : peer(target.nodeId)) })
-  }
-  function dial(target: NodeAddress, token?: string) {
-    const { nodeId, host, port } = target
-    if (
-      !keys ||
-      !server ||
-      links.has(nodeId) ||
-      dialing.has(nodeId) ||
-      nodeId === keys.nodeId ||
-      (loopback && host !== '127.0.0.1')
-    )
-      throw Error('节点已连接、正在连接或地址无效')
-    dialing.add(nodeId)
-    const credentials = keys
-    return new Promise<void>((resolve, reject) => {
-      // Both endpoints pin the TLS leaf certificate. No application bytes before the pin matches.
-      const socket = connect({ ...credentials, host, port, minVersion: 'TLSv1.3', rejectUnauthorized: false })
-      sockets.add(socket)
-      const timeout = setTimeout(() => socket.destroy(), 6000)
-      const done = () => {
-        clearTimeout(timeout)
-        dialing.delete(nodeId)
-      }
-      socket.once('error', () => socket.destroy())
-      socket.once('close', () => {
-        sockets.delete(socket)
-        if (!settled) {
-          done()
-          reject(Error('连接失败，请核对节点身份、地址和邀请有效期'))
-        }
-      })
-      let settled = false
-      socket.once('secureConnect', () => {
-        const cert = socket.getPeerX509Certificate()
-        if (!cert || fingerprint(cert) !== nodeId || !server || (!token && !peer(nodeId)))
-          return socket.destroy()
-        attach(socket, nodeId, target, token, () => {
-          settled = true
-          done()
-          resolve()
-        })
-      })
-    })
-  }
-  async function reconnect() {
-    for (const p of state.peers) {
-      if (p.paused || !p.target || links.has(p.nodeId) || dialing.has(p.nodeId)) continue
-      const target = p.target
-      void dial(target).catch(() => {
-        const nearby = dns
-          ?.list()
-          .find((a) => a.nodeId === p.nodeId && (a.host !== target.host || a.port !== target.port))
-        if (nearby && peer(p.nodeId) === p && !links.has(p.nodeId) && !dialing.has(p.nodeId))
-          void dial(nearby).catch(() => {})
-      })
+
+    const pending: HubPendingPairing[] = [...pendingSas.values()].map((item) => ({
+      requestId: item.requestId,
+      kind: item.kind,
+      peerId: item.peerId,
+      publicKey: item.publicKey,
+      name: item.name,
+      hubId: item.hubId,
+      hubName: getHubDisplayName(item.hubId),
+      code: item.code,
+      expiresAtMs: item.expiresAtMs
+    }))
+
+    return {
+      nodeId: id.nodeId,
+      publicKey: id.publicKey,
+      name: deviceName(),
+      allowLan: Boolean(embeddedLanHub),
+      ...(lanPort ? { lanPort } : {}),
+      lanUrls,
+      ...(embeddedLanHub && lanPort ? { lanWsUrl: `ws://${primaryHost}:${lanPort}/ws` } : {}),
+      ...(embeddedLanHub && state.lanSecret ? { lanSecret: state.lanSecret } : {}),
+      ...(embeddedLanHub && autoLanInvite ? { lanInviteUrl: autoLanInvite.url, lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
+      allowOfficial: Boolean(state.allowOfficial),
+      officialUrl: officialEndpoints.wsUrl,
+      officialWebUrl: officialEndpoints.webUrl,
+      officialOnline,
+      ...(officialConn?.getRttMs() !== undefined ? { officialRttMs: officialConn.getRttMs() } : {}),
+      ...(state.allowOfficial && officialConn?.getLastError() ? { officialLastError: officialConn.getLastError() } : {}),
+      ...(officialOnline && autoOfficialInvite
+        ? {
+            officialInviteUrl: autoOfficialInvite.url,
+            officialInviteExpiresAtMs: autoOfficialInvite.expiresAtMs
+          }
+        : {}),
+      ...(restoreError ? { restoreError } : {}),
+      upstreams,
+      pending,
+      devices: options.devices?.listHubDevices() ?? []
     }
   }
-  function discovery() {
-    dns?.close()
-    dns = state.discovery && keys ? discover(keys.nodeId, state.port, loopback, hosts, changed) : undefined
-  }
-  async function start() {
-    if (server) return
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    keys = identity(dir)
-    const listener = createServer(
-      {
-        ...keys,
-        minVersion: 'TLSv1.3',
-        requestCert: true,
-        rejectUnauthorized: false,
-        handshakeTimeout: 5000
-      },
-      (socket) => {
-        const cert = socket.getPeerX509Certificate()
-        if (server !== listener || !cert) return socket.destroy()
-        attach(socket, fingerprint(cert))
+
+  async function manageHub(rawParams: unknown): Promise<Result<HubStatus & { readonly invite?: HubInviteResult }>> {
+    if (closed) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
+    const parsed = HubManageParamsSchema.safeParse(rawParams)
+    if (!parsed.success) {
+      return err(createHarborError('INVALID_ARGUMENT', '无效的 hub.manage 参数'))
+    }
+    const input: HubManageParams = parsed.data
+
+    try {
+      switch (input.action) {
+        case 'setLan': {
+          if (input.enabled) {
+            if (input.host && !listLanHosts().includes(input.host)) {
+              return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
+            }
+            if (!embeddedLanHub) {
+              await startEmbeddedLanHub(input.host)
+            }
+          } else {
+            await stopEmbeddedLanHub()
+          }
+          return ok(buildHubStatus())
+        }
+        case 'setOfficial': {
+          state.allowOfficial = input.enabled
+          if (!input.enabled) {
+            autoOfficialInvite = undefined
+            for (const [invId, inv] of [...invites]) {
+              if (inv.hubId === OFFICIAL_HUB_ID) invites.delete(invId)
+            }
+            for (const [reqId, req] of [...pendingSas]) {
+              if (req.hubId === OFFICIAL_HUB_ID) pendingSas.delete(reqId)
+            }
+          }
+          startEnabledUpstreams()
+          saveState()
+          if (input.enabled) {
+            await connectors.get(OFFICIAL_HUB_ID)?.waitUntilConnected(1500)
+          }
+          return ok(buildHubStatus())
+        }
+        case 'addUpstream': {
+          const norm = normalizeWsUrl(input.url)
+          if (!norm.ok) return norm
+          if (isLanLoopback && !norm.value.wsUrl.includes('127.0.0.1') && !norm.value.wsUrl.includes('localhost')) {
+            return err(createHarborError('INVALID_ARGUMENT', '测试回环模式仅允许连接本机回环 Hub'))
+          }
+          const list = state.upstreams ?? []
+          if (list.some((u) => normalizeWsUrl(u.url).ok && (normalizeWsUrl(u.url) as { ok: true; value: { wsUrl: string } }).value.wsUrl === norm.value.wsUrl)) {
+            return err(createHarborError('CONFLICT', '该 Hub 地址已存在'))
+          }
+          const cleanSecret = input.secret?.trim() || undefined
+          const created: HubUpstreamConfig = {
+            hubId: `hub_${randomHex(6)}`,
+            name: input.name.trim(),
+            url: norm.value.wsUrl,
+            ...(cleanSecret ? { secret: cleanSecret } : {}),
+            enabled: true,
+            visibility: cleanSecret ? (input.visibility ?? 'paired_only') : 'paired_only'
+          }
+          state.upstreams = [...list, created]
+          startEnabledUpstreams()
+          saveState()
+          await connectors.get(created.hubId)?.waitUntilConnected(1500)
+          return ok(buildHubStatus())
+        }
+        case 'updateUpstream': {
+          const list = state.upstreams ?? []
+          const idx = list.findIndex((u) => u.hubId === input.hubId)
+          if (idx === -1) return err(createHarborError('NOT_FOUND', '未找到指定 Hub'))
+          const current = list[idx]!
+          let nextUrl = current.url
+          if (input.url !== undefined) {
+            const norm = normalizeWsUrl(input.url)
+            if (!norm.ok) return norm
+            nextUrl = norm.value.wsUrl
+          }
+          const nextSecret =
+            input.secret !== undefined ? input.secret.trim() || undefined : current.secret
+          const updated: HubUpstreamConfig = {
+            hubId: current.hubId,
+            name: input.name !== undefined ? input.name.trim() : current.name,
+            url: nextUrl,
+            ...(nextSecret ? { secret: nextSecret } : {}),
+            enabled: input.enabled !== undefined ? input.enabled : current.enabled,
+            visibility: nextSecret
+              ? input.visibility !== undefined
+                ? input.visibility
+                : current.visibility
+              : 'paired_only'
+          }
+          const urlOrSecretChanged = updated.url !== current.url || updated.secret !== current.secret
+          if (urlOrSecretChanged) {
+            const oldConn = connectors.get(updated.hubId)
+            if (oldConn) {
+              connectors.delete(updated.hubId)
+              oldConn.close()
+            }
+          }
+          state.upstreams = list.map((item, i) => (i === idx ? updated : item))
+          startEnabledUpstreams()
+          syncAllHubPolicies()
+          saveState()
+          return ok(buildHubStatus())
+        }
+        case 'removeUpstream': {
+          const list = state.upstreams ?? []
+          if (!list.some((u) => u.hubId === input.hubId)) {
+            return err(createHarborError('NOT_FOUND', '未找到指定 Hub'))
+          }
+          state.upstreams = list.filter((u) => u.hubId !== input.hubId)
+          for (const [invId, inv] of [...invites]) {
+            if (inv.hubId === input.hubId) invites.delete(invId)
+          }
+          for (const [reqId, req] of [...pendingSas]) {
+            if (req.hubId === input.hubId) pendingSas.delete(reqId)
+          }
+          startEnabledUpstreams()
+          saveState()
+          return ok(buildHubStatus())
+        }
+        case 'createInvite': {
+          const invited = issueInviteInternal(input.hubId, input.host)
+          if (!invited.ok) return invited
+          emitHubChanged()
+          return ok({ ...buildHubStatus(), invite: invited.value })
+        }
+        case 'decidePairing': {
+          sweepExpiredTickets()
+          const item = pendingSas.get(input.requestId)
+          if (!item) {
+            if (options.devices?.decide?.(input.requestId, input.allow, input.multiHost === true)) {
+              emitHubChanged()
+              return ok(buildHubStatus())
+            }
+            return err(createHarborError('NOT_FOUND', '配对请求不存在或已过期'))
+          }
+          pendingSas.delete(input.requestId)
+          if (input.allow) {
+            if (item.kind === 'device') {
+              item.approve(input.multiHost === true)
+            } else {
+              item.approve()
+            }
+          } else {
+            item.deny()
+          }
+          options.changed()
+          emitHubChanged()
+          return ok(buildHubStatus())
+        }
+        case 'setDeviceMultiHost': {
+          if (!options.devices?.setMultiHost(input.deviceId, input.enabled)) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          emitHubChanged()
+          return ok(buildHubStatus())
+        }
+        case 'revokeDevice': {
+          getBrowserE2ee()?.disconnectDevice(input.deviceId, 4003)
+          if (!options.devices?.revoke(input.deviceId)) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          syncAllHubPolicies()
+          emitHubChanged()
+          return ok(buildHubStatus())
+        }
       }
-    )
-    await new Promise<void>((resolve, reject) => {
-      listener.once('error', reject)
-      listener.listen(state.port, loopback ? '127.0.0.1' : '0.0.0.0', () => resolve())
-    })
-    const addr = listener.address()
-    if (!addr || typeof addr === 'string') throw Error('监听失败')
-    server = listener
-    state.port = addr.port
-    state.enabled = true
-    save()
-    discovery()
-    timer = setInterval(reconnect, 3000)
-    await reconnect()
+    } catch (error) {
+      return err(
+        createHarborError('UNAVAILABLE', error instanceof Error ? error.message : 'Hub 操作失败')
+      )
+    }
   }
-  function close() {
-    clearInterval(timer)
-    invite = undefined
-    dns?.close()
-    dns = undefined
-    server?.close()
-    server = undefined
-    browsers.clear()
-    links.clear()
-    for (const socket of sockets) socket.destroy()
+
+  async function pairNodeWithLink(rawLink: string, expectedNearby?: unknown): Promise<NodeStatus> {
+    const parsed = parsePairUrl(rawLink)
+    if (!parsed.ok) {
+      throw new Error('邀请无效')
+    }
+    const { nodeId: targetNodeId, inviteId, oneTimeSecret, hubWsUrl, hubSecret } = parsed.value
+    const myId = ensureIdentity().nodeId
+    if (targetNodeId === myId) {
+      throw new Error('不能与本机自身配对')
+    }
+    if (expectedNearby !== undefined) {
+      const discoverable = buildDiscoverableHosts().find((d) => d.nodeId === expectedNearby)
+      if (!discoverable || discoverable.nodeId !== targetNodeId) {
+        throw new Error('附近节点身份不匹配')
+      }
+    }
+
+    // Find an existing connected Hub matching hubWsUrl, or auto-add upstream if hubWsUrl + hubSecret provided
+    let targetHubId: string | undefined
+    if (hubWsUrl) {
+      for (const [hid, conn] of connectors) {
+        if (conn.url === hubWsUrl && conn.isOnline()) {
+          targetHubId = hid
+          break
+        }
+      }
+      if (!targetHubId && hubSecret) {
+        const list = state.upstreams ?? []
+        let upstream = list.find((u) => u.url === hubWsUrl)
+        if (!upstream) {
+          upstream = {
+            hubId: `hub_${randomHex(6)}`,
+            name: `节点 Hub (${new URL(hubWsUrl).host})`,
+            url: hubWsUrl,
+            secret: hubSecret,
+            enabled: true,
+            visibility: state.discovery ? 'discoverable' : 'paired_only'
+          }
+          state.upstreams = [...list, upstream]
+        } else if (!upstream.enabled || upstream.secret !== hubSecret) {
+          upstream = { ...upstream, enabled: true, secret: hubSecret }
+          state.upstreams = list.map((u) => (u.hubId === upstream!.hubId ? upstream! : u))
+        }
+        startEnabledUpstreams()
+        saveState(false)
+        const okConn = await connectors.get(upstream.hubId)?.waitUntilConnected(5000)
+        if (!okConn) {
+          throw new Error('无法连接配对链接指向的 Hub')
+        }
+        targetHubId = upstream.hubId
+      }
+    }
+
+    if (!targetHubId) {
+      // Try first online Hub
+      const firstOnline = [...connectors.values()].find((c) => c.isOnline())
+      if (!firstOnline) {
+        throw new Error('当前无已连接的 Hub，请先添加并连接共同的 Hub')
+      }
+      targetHubId = firstOnline.hubId
+    }
+
+    const dialKey = `${targetHubId}:${targetNodeId}`
+    dialingPeerHub.add(dialKey)
+    try {
+      await peerHandshakes.initiatePeerChannel({
+        hubId: targetHubId,
+        targetNodeId,
+        localName: deviceName(),
+        inviteId,
+        oneTimeSecret,
+        timeoutMs: 8000
+      })
+    } finally {
+      dialingPeerHub.delete(dialKey)
+    }
+
+    return buildNodeStatus()
   }
-  async function manage(p: Record<string, unknown>) {
+
+  async function manageNodes(p: Record<string, unknown>): Promise<NodeStatus | string> {
+    ensureIdentity()
+
     if (p.action === 'defaultHost') {
-      if (typeof p.nodeId !== 'string' || (p.nodeId && !links.get(p.nodeId)?.workbench))
-        throw Error('主机未连接')
+      if (
+        typeof p.nodeId !== 'string' ||
+        (p.nodeId && !selectOptimalRoute(p.nodeId)?.workbench)
+      ) {
+        throw new Error('主机未连接')
+      }
       state.defaultHost = p.nodeId
-      save()
-      return status()
+      saveState()
+      return buildNodeStatus()
     }
+
     if (p.action === 'rename') {
       if (
         typeof p.name !== 'string' ||
         !p.name.trim() ||
         p.name.trim().length > 48 ||
         /[\p{Cc}\p{Cf}]/u.test(p.name)
-      )
-        throw Error('请输入 1 至 48 个字符的设备名称')
-      state.name = p.name.trim()
-      save()
-      for (const [id, link] of links) link.send({ type: 'changed', ...permissions(peer(id)) })
-      return status()
-    }
-    if (p.action === 'enable') {
-      await start()
-      return status()
-    }
-    if (!server || !keys) throw Error('请先开启节点互联')
-    if (p.action === 'disable') {
-      close()
-      state.enabled = false
-    } else if (p.action === 'discover') {
-      state.discovery = p.enabled === true
-      discovery()
-    } else if (p.action === 'invite') {
-      const host = p.host
-      if (typeof host !== 'string' || !hostPattern.test(host)) throw Error('请输入 IP 或主机名')
-      invite = { token: randomBytes(32).toString('hex'), expires: Date.now() + ttl }
-      return prefix + [keys.nodeId, host, state.port, invite.token].join('/')
-    } else if (p.action === 'pair') {
-      if (typeof p.link !== 'string' || !p.link.startsWith(prefix) || p.link.length > 512)
-        throw Error('邀请无效')
-      const [nodeId, host, rawPort, token, extra] = p.link.slice(prefix.length).split('/')
-      const port = Number(rawPort)
-      if (
-        !nodeId ||
-        !/^[a-f0-9]{64}$/.test(nodeId) ||
-        !host ||
-        !hostPattern.test(host) ||
-        !Number.isInteger(port) ||
-        port < 1 ||
-        port > 65535 ||
-        extra !== undefined ||
-        !token ||
-        !/^[a-f0-9]{64}$/.test(token)
-      )
-        throw Error('邀请无效')
-      const nearby = dns?.list().find((a) => a.nodeId === p.nearby)
-      if (p.nearby !== undefined && (!nearby || nearby.nodeId !== nodeId)) throw Error('附近节点身份不匹配')
-      await dial(nearby ?? { nodeId, host, port }, token)
-      return status()
-    } else {
-      const record = peer(p.nodeId)
-      if (!record) throw Error('未知节点')
-      const active = links.get(record.nodeId)
-      if (p.action === 'pause' && typeof p.paused === 'boolean') {
-        record.paused = p.paused
-        if (record.paused) {
-          links.delete(record.nodeId)
-          browsers.delete(record.nodeId)
-          active?.close()
-        } else void reconnect()
-      } else if (p.action === 'authorize' || p.action === 'deauthorize') {
-        const allow = p.action === 'authorize'
-        if (allow && (!active?.supportsControl || record.paused)) throw Error('请确认两台设备均已更新并在线')
-        // Persist the decision before disclosing any resources to the peer.
-        const previous = { ...record }
-        record.grant = allow ? 'write' : 'none'
-        record.allowWorkbench = allow
-        if (!allow) record.syncTasks = false
-        try {
-          save()
-        } catch (error) {
-          Object.assign(record, previous)
-          throw error
-        }
-        if (!allow) {
-          clockDrifts.delete(record.nodeId)
-          active?.release()
-        }
-        active?.send({ type: 'changed', ...permissions(record) })
-      } else if (p.action === 'syncTasks' && typeof p.enabled === 'boolean') {
-        const enable = p.enabled
-        if (enable && (!record.allowWorkbench || !active?.supportsControl || record.paused)) {
-          throw Error('请先开启工作台互控并确保两台设备均在线')
-        }
-        const previous = { ...record }
-        record.syncTasks = enable
-        try {
-          save()
-        } catch (error) {
-          Object.assign(record, previous)
-          throw error
-        }
-        if (!enable) clockDrifts.delete(record.nodeId)
-        active?.send({ type: 'changed', topic: 'tasks', ...permissions(record) })
-        console.info('[nodes]', record.nodeId.slice(0, 12), 'syncTasks', enable)
-        return status()
-      } else if (p.action === 'revoke') {
-        browsers.delete(record.nodeId)
-        clockDrifts.delete(record.nodeId)
-        if (state.defaultHost === record.nodeId) state.defaultHost = ''
-        state.peers = state.peers.filter((item) => item !== record)
-        links.delete(record.nodeId)
-        active?.close()
-      } else throw Error('未知操作')
-      if (['authorize', 'deauthorize', 'revoke', 'pause'].includes(p.action as string)) {
-        console.info('[nodes]', record.nodeId.slice(0, 12), p.action, p.paused ?? '')
+      ) {
+        throw new Error('请输入 1 至 48 个字符的设备名称')
       }
-      if (p.action === 'authorize' || p.action === 'deauthorize') return status()
+      state.name = p.name.trim()
+      saveState()
+      syncAllHubPolicies()
+      for (const peerRec of state.peers) {
+        const perms = localPermissions(peerRec.nodeId)
+        for (const route of onlineCandidateRoutes(peerRec.nodeId)) {
+          route.sendPermissions('changed', perms)
+        }
+      }
+      return buildNodeStatus()
     }
-    save()
-    return status()
+
+    if (p.action === 'enable') {
+      await startEmbeddedLanHub()
+      startEnabledUpstreams()
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'disable') {
+      await stopEmbeddedLanHub()
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'discover') {
+      state.discovery = p.enabled === true
+      for (const u of state.upstreams ?? []) {
+        if (u.name.startsWith('节点 Hub (')) {
+          ;(u as { visibility: HubVisibility }).visibility = state.discovery ? 'discoverable' : 'paired_only'
+        }
+      }
+      saveState()
+      syncAllHubPolicies()
+      for (const conn of connectors.values()) conn.queryDirectory()
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'invite') {
+      const host = typeof p.host === 'string' ? p.host : undefined
+      if (host !== undefined && !hostPattern.test(host)) {
+        throw new Error('请输入 IP 或主机名')
+      }
+      const targetHub = typeof p.hubId === 'string' ? p.hubId : embeddedLanHub ? 'lan' : [...connectors.keys()][0]
+      if (!targetHub) {
+        throw new Error('请先开启局域网接入或连接外部 Hub')
+      }
+      const res = issueInviteInternal(targetHub, host)
+      if (!res.ok) throw new Error(res.error.message)
+      return res.value.url
+    }
+
+    if (p.action === 'pair') {
+      if (typeof p.link !== 'string' || !p.link.trim()) {
+        throw new Error('邀请无效')
+      }
+      return pairNodeWithLink(p.link, p.nearby)
+    }
+
+    if (p.action === 'requestPeer') {
+      if (typeof p.link === 'string' && p.link.trim()) {
+        return pairNodeWithLink(p.link, p.nearby)
+      }
+      const targetNodeId = typeof p.nodeId === 'string' ? p.nodeId.trim() : ''
+      if (!/^[a-f0-9]{64}$/.test(targetNodeId) || targetNodeId === ensureIdentity().nodeId) {
+        throw new Error('无效的目标主机节点 ID')
+      }
+      const requestedHubId = typeof p.hubId === 'string' ? p.hubId : undefined
+      const discoverable = buildDiscoverableHosts().find(
+        (d) => d.nodeId === targetNodeId && (!requestedHubId || d.hubId === requestedHubId)
+      )
+      const hubId = requestedHubId ?? discoverable?.hubId ?? [...connectors.keys()][0]
+      if (!hubId || !connectors.get(hubId)?.isOnline()) {
+        throw new Error('未找到与目标主机共同在线的 Hub')
+      }
+      const dialKey = `${hubId}:${targetNodeId}`
+      dialingPeerHub.add(dialKey)
+      try {
+        await peerHandshakes.initiatePeerChannel({
+          hubId,
+          targetNodeId,
+          localName: deviceName(),
+          timeoutMs: 125_000
+        })
+      } finally {
+        dialingPeerHub.delete(dialKey)
+      }
+      return buildNodeStatus()
+    }
+
+    const record = findPeer(p.nodeId)
+    if (!record) throw new Error('未知节点')
+    const active = selectOptimalRoute(record.nodeId)
+
+    if (p.action === 'pause' && typeof p.paused === 'boolean') {
+      record.paused = p.paused
+      if (record.paused) {
+        routesByPeer.delete(record.nodeId)
+        selectedHubByPeer.delete(record.nodeId)
+        browserSubscribers.delete(record.nodeId)
+        closeInboundWorkbenchChannels(record.nodeId)
+        peerHandshakes.closePeer(record.nodeId)
+      }
+      saveState()
+      syncAllHubPolicies()
+      if (!record.paused) {
+        for (const hubId of connectors.keys()) tryDialPairedPeersOnHub(hubId)
+      }
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'authorize' || p.action === 'deauthorize') {
+      const allow = p.action === 'authorize'
+      if (allow && (!active?.supportsControl || record.paused)) {
+        throw new Error('请确认两台设备均已更新并在线')
+      }
+      const previous = { ...record }
+      record.grant = allow ? 'write' : 'none'
+      record.allowWorkbench = allow
+      if (!allow) record.syncTasks = false
+      try {
+        saveState()
+      } catch (error) {
+        Object.assign(record, previous)
+        throw error
+      }
+      if (!allow) {
+        clockDrifts.delete(record.nodeId)
+        closeInboundWorkbenchChannels(record.nodeId)
+        for (const route of onlineCandidateRoutes(record.nodeId)) {
+          route.sendRelease()
+        }
+      }
+      const perms = localPermissions(record.nodeId)
+      for (const route of onlineCandidateRoutes(record.nodeId)) {
+        route.sendPermissions('changed', perms)
+      }
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'syncTasks' && typeof p.enabled === 'boolean') {
+      const enable = p.enabled
+      if (enable && (!record.allowWorkbench || !active?.supportsControl || record.paused)) {
+        throw new Error('请先开启工作台互控并确保两台设备均在线')
+      }
+      const previous = { ...record }
+      record.syncTasks = enable
+      try {
+        saveState()
+      } catch (error) {
+        Object.assign(record, previous)
+        throw error
+      }
+      if (!enable) clockDrifts.delete(record.nodeId)
+      const perms = localPermissions(record.nodeId)
+      for (const route of onlineCandidateRoutes(record.nodeId)) {
+        route.sendPermissions('changed', perms, 'tasks')
+      }
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'revoke') {
+      browserSubscribers.delete(record.nodeId)
+      clockDrifts.delete(record.nodeId)
+      closeInboundWorkbenchChannels(record.nodeId)
+      if (state.defaultHost === record.nodeId) state.defaultHost = ''
+      state.peers = state.peers.filter((item) => item !== record)
+      routesByPeer.delete(record.nodeId)
+      selectedHubByPeer.delete(record.nodeId)
+      peerHandshakes.closePeer(record.nodeId)
+      saveState()
+      syncAllHubPolicies()
+      return buildNodeStatus()
+    }
+
+    throw new Error('未知操作')
   }
+
+  function toCompatLanStatus(): LanStatus {
+    const hs = buildHubStatus()
+    return {
+      ...(hs.restoreError ? { restoreError: hs.restoreError } : {}),
+      enabled: hs.allowLan,
+      hosts: listLanHosts(),
+      ...(hs.lanInviteUrl ? { url: hs.lanInviteUrl } : hs.lanUrls[0] ? { url: hs.lanUrls[0] } : {}),
+      fingerprint: hs.nodeId,
+      pending: hs.pending
+        .filter((p) => p.kind === 'device')
+        .map((p) => ({
+          requestId: p.requestId,
+          name: p.name,
+          ip: p.hubName,
+          userAgent: 'E2EE Browser',
+          code: p.code,
+          expiresAtMs: p.expiresAtMs
+        })),
+      devices: hs.devices.map((d) => ({
+        deviceId: d.deviceId,
+        name: d.name,
+        ip: d.hubName,
+        approvedAtMs: d.approvedAtMs,
+        expiresAtMs: d.expiresAtMs,
+        ...(d.multiHost ? { multiHost: true } : {})
+      }))
+    }
+  }
+
   let managing = false
+
   return {
-    async restore() {
-      if (!existsSync(path)) return
-      // A damaged optional node store must not prevent local work or be overwritten.
+    async restore(): Promise<void> {
+      ensureIdentity()
+      if (!existsSync(statePath)) return
       unavailable = true
-      const saved: State = JSON.parse(readFileSync(path, 'utf8'))
+      const saved = JSON.parse(readFileSync(statePath, 'utf8')) as StoredNodesState
       if (
         !Array.isArray(saved.peers) ||
         typeof saved.enabled !== 'boolean' ||
         !saved.peers.every((p) => typeof p.nodeId === 'string' && NodeGrant.safeParse(p.grant).success)
-      )
-        throw Error('节点配置损坏')
-      // Legacy read/write and shared-project grants never imply command execution.
-      saved.peers = saved.peers.map(({ nodeId, name, alias, target, paused, grant, allowWorkbench, syncTasks }) => {
-        const allowed = grant === 'write' && allowWorkbench === true
-        return {
-          nodeId,
-          name,
-          alias,
-          target,
-          paused,
-          grant: allowed ? 'write' : 'none',
-          allowWorkbench: allowed,
-          syncTasks: allowed && syncTasks === true
+      ) {
+        throw new Error('节点配置损坏')
+      }
+      saved.peers = saved.peers.map(
+        ({ nodeId, publicKey, name, alias, paused, grant, allowWorkbench, syncTasks }) => {
+          const allowed = grant === 'write' && allowWorkbench === true
+          return {
+            nodeId,
+            ...(publicKey ? { publicKey } : {}),
+            name,
+            alias,
+            paused,
+            grant: allowed ? 'write' : 'none',
+            allowWorkbench: allowed,
+            syncTasks: allowed && syncTasks === true
+          }
         }
-      })
-      state = saved
+      )
+      state = {
+        ...saved,
+        allowOfficial: Boolean(saved.allowOfficial),
+        lanSecret: saved.lanSecret || randomHex(32),
+        upstreams: Array.isArray(saved.upstreams) ? saved.upstreams : []
+      }
       unavailable = false
-      if (state.enabled) await start()
+      if (state.allowLan || (state.enabled && !state.allowOfficial && (state.upstreams?.length ?? 0) === 0)) {
+        try {
+          await startEmbeddedLanHub()
+        } catch (error) {
+          restoreError = error instanceof Error ? error.message : 'Unable to start LAN Hub'
+        }
+      }
+      startEnabledUpstreams()
     },
-    close,
-    nodeId: () => keys?.nodeId ?? '',
-    connected: () => links.size > 0,
+
+    async close(): Promise<void> {
+      if (closed) return
+      closed = true
+      if (sweepTimer) {
+        clearInterval(sweepTimer)
+        sweepTimer = undefined
+      }
+      invites.clear()
+      pendingSas.clear()
+      browserE2ee?.closeAll()
+      peerHandshakes.closeAll()
+      for (const conn of connectors.values()) {
+        conn.close()
+      }
+      connectors.clear()
+      directoriesByHub.clear()
+      routesByPeer.clear()
+      selectedHubByPeer.clear()
+      browserSubscribers.clear()
+      for (const peerId of [...inboundWorkbenchChannels.keys()]) {
+        closeInboundWorkbenchChannels(peerId)
+      }
+      const oldLan = embeddedLanHub
+      embeddedLanHub = null
+      if (oldLan) {
+        await oldLan.close(1001).catch(() => {})
+      }
+    },
+
+    nodeId: () => ensureIdentity().nodeId,
+    getFrontendIntegrity(): IntegrityManifest | null {
+      if (embeddedLanHub) return embeddedLanHub.getIntegrityManifest()
+      const dist = resolveProductionFrontendDist(options.frontendDistDir)
+      return dist ? readOrBuildIntegrityManifest(dist) : null
+    },
+    connected: () => state.peers.some((p) => Boolean(selectOptimalRoute(p.nodeId))),
     isLedgerPeer: (nodeId: string) => {
-      const p = peer(nodeId)
-      const active = links.get(nodeId)
-      return Boolean(p && !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks)
+      const p = findPeer(nodeId)
+      const active = selectOptimalRoute(nodeId)
+      return Boolean(
+        p && !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
+      )
     },
     ledgerPeers: () =>
       state.peers
         .filter((p) => {
-          const active = links.get(p.nodeId)
+          const active = selectOptimalRoute(p.nodeId)
           return !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
         })
         .map((p) => ({ nodeId: p.nodeId, name: p.alias || p.name || p.nodeId.slice(0, 8) })),
@@ -558,105 +1820,195 @@ export function createNodes(
     clockDrifts: () =>
       [...clockDrifts.entries()].map(([peerNodeId, driftMs]) => ({ peerNodeId, driftMs })),
     disableTaskSyncPeer(nodeId: string) {
-      const record = peer(nodeId)
+      const record = findPeer(nodeId)
       if (!record || !record.syncTasks) return
       record.syncTasks = false
       clockDrifts.delete(nodeId)
-      save()
-      links.get(nodeId)?.send({ type: 'changed', topic: 'tasks', ...permissions(record) })
-    },
-    nodeStatus: () => (unavailable ? undefined : status()),
-    async callPeer(nodeId: string, rawInput: NodeOperation) {
-      if (unavailable || !server) throw Error('节点不可用')
-      const input = NodeOperation.parse(rawInput)
-      if (nodeId === keys?.nodeId) {
-        return execute(input, { nodeId, name: state.name })
+      saveState()
+      const perms = localPermissions(nodeId)
+      for (const route of onlineCandidateRoutes(nodeId)) {
+        route.sendPermissions('changed', perms, 'tasks')
       }
-      const active = links.get(nodeId)
-      if (!active) throw Error('节点离线')
-      if (!active.workbench) throw Error('请在对方设备上确认连接')
-      if (input.op === 'taskSync' && !(peer(nodeId)?.syncTasks === true && active.syncTasks === true)) {
-        throw Error('未开启任务账本共享')
+    },
+    nodeStatus: () => (unavailable ? undefined : buildNodeStatus()),
+    hubStatus: () => buildHubStatus(),
+    manageHub,
+
+    async lanRequest(method: string, params: Record<string, unknown>): Promise<Result<LanStatus>> {
+      if (method === RPC_METHOD.LAN_STATUS) {
+        return ok(toCompatLanStatus())
+      }
+      if (method === RPC_METHOD.LAN_ENABLE) {
+        const host = typeof params.host === 'string' ? params.host : undefined
+        if (host !== undefined && !listLanHosts().includes(host)) {
+          return err(createHarborError('INVALID_ARGUMENT', 'Select a current private network address'))
+        }
+        if (embeddedLanHub) {
+          return err(createHarborError('CONFLICT', 'LAN Hub is already enabled'))
+        }
+        const res = await manageHub({ action: 'setLan', enabled: true, ...(host ? { host } : {}) })
+        return res.ok ? ok(toCompatLanStatus()) : res
+      }
+      if (method === RPC_METHOD.LAN_DISABLE) {
+        const res = await manageHub({ action: 'setLan', enabled: false })
+        return res.ok ? ok(toCompatLanStatus()) : res
+      }
+      if (method === RPC_METHOD.LAN_DECIDE) {
+        if (typeof params.requestId !== 'string' || typeof params.allow !== 'boolean') {
+          return err(createHarborError('INVALID_ARGUMENT', 'Expected requestId and allow'))
+        }
+        const res = await manageHub({
+          action: 'decidePairing',
+          requestId: params.requestId,
+          allow: params.allow,
+          ...(typeof params.multiHost === 'boolean' ? { multiHost: params.multiHost } : {})
+        })
+        return res.ok ? ok(toCompatLanStatus()) : res
+      }
+      if (method === RPC_METHOD.LAN_MULTI_HOST) {
+        if (typeof params.deviceId !== 'string' || typeof params.enabled !== 'boolean') {
+          return err(createHarborError('INVALID_ARGUMENT', 'Expected deviceId and enabled'))
+        }
+        const res = await manageHub({
+          action: 'setDeviceMultiHost',
+          deviceId: params.deviceId,
+          enabled: params.enabled
+        })
+        return res.ok ? ok(toCompatLanStatus()) : res
+      }
+      if (method === RPC_METHOD.LAN_REVOKE) {
+        if (typeof params.deviceId !== 'string') {
+          return err(createHarborError('INVALID_ARGUMENT', 'Expected deviceId'))
+        }
+        const res = await manageHub({ action: 'revokeDevice', deviceId: params.deviceId })
+        return res.ok ? ok(toCompatLanStatus()) : res
+      }
+      return err(createHarborError('NOT_FOUND', `Unknown LAN method: ${method}`))
+    },
+
+    disconnectDevice(deviceId: string): void {
+      getBrowserE2ee()?.disconnectDevice(deviceId, 4003)
+      syncAllHubPolicies()
+    },
+
+    async callPeer(nodeId: string, rawInput: NodeOperation) {
+      if (unavailable) throw new Error('节点不可用')
+      const input = NodeOperation.parse(rawInput)
+      const myId = ensureIdentity().nodeId
+      if (nodeId === myId) {
+        return options.execute(input, { nodeId, name: state.name })
+      }
+      const active = selectOptimalRoute(nodeId)
+      if (!active) throw new Error('节点离线')
+      if (!active.workbench) throw new Error('请在对方设备上确认连接')
+      if (input.op === 'taskSync' && !(findPeer(nodeId)?.syncTasks === true && active.syncTasks === true)) {
+        throw new Error('未开启任务账本共享')
       }
       const result = await active.call(input)
-      if (links.get(nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
+      const after = selectOptimalRoute(nodeId)
+      if (!after || !after.workbench) throw new Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)
       if (input.op === 'progress') return NodeProgress.parse(result)
       if (input.op === 'delegate') return NodeDelegateResult.parse(result)
       if (input.op === 'taskSync') return TaskSyncDeltaSchema.parse(result)
       return result
     },
+
     publish(topic: 'tasks' | 'settings' | 'catalog') {
       for (const p of state.peers) {
         if (!p.allowWorkbench) continue
-        if (topic === 'tasks' && !(p.syncTasks && links.get(p.nodeId)?.syncTasks)) continue
-        links.get(p.nodeId)?.send({ type: 'changed', topic, ...permissions(p) })
+        const optimal = selectOptimalRoute(p.nodeId)
+        if (!optimal) continue
+        if (topic === 'tasks' && !(p.syncTasks && optimal.syncTasks)) continue
+        const perms = localPermissions(p.nodeId)
+        for (const route of onlineCandidateRoutes(p.nodeId)) {
+          route.sendPermissions('changed', perms, topic)
+        }
       }
     },
-    disconnect(id: string) {
-      visiblePeers.delete(id)
-      for (const [nodeId, clients] of browsers)
-        if (clients.delete(id)) links.get(nodeId)?.send({ type: 'release', channel: id })
+
+    disconnect(connId: string) {
+      visiblePeers.delete(connId)
+      for (const [peerId, clients] of browserSubscribers) {
+        if (clients.delete(connId)) {
+          selectOptimalRoute(peerId)?.sendRelease(connId)
+        }
+      }
     },
-    async request(method: string, p: Record<string, unknown>, conn: Browser) {
-      if (unavailable) throw Error('节点配置不可用，请检查 data/nodes/state.json')
-      if (conn.deviceId && (!conn.multiHost || method === 'node.manage')) throw Error('仅限本机')
+
+    async request(method: string, p: Record<string, unknown>, conn: BrowserSubscriber) {
+      if (unavailable) throw new Error('节点配置不可用，请检查 data/nodes/state.json')
+      if (conn.deviceId && (!conn.multiHost || method === 'node.manage')) {
+        throw new Error('仅限本机')
+      }
       if (method === 'node.status') {
-        const current = status()
+        const current = buildNodeStatus()
         if (!conn.deviceId) return current
         const seen = visiblePeers.get(conn.id)
-        const peers = current.peers.filter(p => !p.paused && (p.workbench || (!p.online && seen?.has(p.nodeId))))
-        visiblePeers.set(conn.id, new Set(peers.map(p => p.nodeId)))
+        const peers = current.peers.filter(
+          (item) => !item.paused && (item.workbench || (!item.online && seen?.has(item.nodeId)))
+        )
+        visiblePeers.set(conn.id, new Set(peers.map((item) => item.nodeId)))
         return {
           ...current,
           hosts: [],
           nearby: [],
+          discoverable: [],
           port: 0,
           discovery: false,
-          peers: peers
-            .map(({ nodeId, name, online, supportsControl, workbench }) => ({
+          peers: peers.map(
+            ({ nodeId, name, online, supportsControl, workbench, activeHubName, rttMs }) => ({
               nodeId,
               name,
               online,
               supportsControl,
-              workbench
-            }))
+              workbench,
+              ...(activeHubName ? { activeHubName } : {}),
+              ...(rttMs !== undefined ? { rttMs } : {})
+            })
+          )
         }
       }
       if (method === 'node.manage') {
-        if (managing) throw Error('正在管理节点')
+        if (managing) throw new Error('正在管理节点')
         managing = true
         try {
-          return await manage(p)
+          return await manageNodes(p)
         } finally {
           managing = false
         }
       }
-      if (method !== 'node.call' || !server || typeof p.nodeId !== 'string') throw Error('节点不可用')
+      if (method !== 'node.call' || typeof p.nodeId !== 'string') {
+        throw new Error('节点不可用')
+      }
       const input = NodeOperation.parse(p.input)
+      const myId = ensureIdentity().nodeId
       if (
         conn.deviceId &&
-        (input.op !== 'workbench' || input.method === 'device.rename' || p.nodeId === keys?.nodeId)
-      )
-        throw Error('仅允许访问远程工作台')
-      if (p.nodeId === keys?.nodeId) return execute(input)
-      const active = links.get(p.nodeId)
-      if (!active) throw Error('节点离线')
-      if (!active.workbench) throw Error('请在对方设备上确认连接')
+        (input.op !== 'workbench' || input.method === 'device.rename' || p.nodeId === myId)
+      ) {
+        throw new Error('仅允许访问远程工作台')
+      }
+      if (p.nodeId === myId) return options.execute(input)
+      const active = selectOptimalRoute(p.nodeId)
+      if (!active) throw new Error('节点离线')
+      if (!active.workbench) throw new Error('请在对方设备上确认连接')
       if (input.op === 'workbench') {
-        let clients = browsers.get(p.nodeId)
-        if (!clients) browsers.set(p.nodeId, (clients = new Map()))
+        let clients = browserSubscribers.get(p.nodeId)
+        if (!clients) browserSubscribers.set(p.nodeId, (clients = new Map()))
         clients.set(conn.id, conn)
         const result = await active.call({
           ...input,
           channel: conn.id,
           viaPhone: conn.deviceId ? true : undefined
         })
-        if (links.get(p.nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
+        const after = selectOptimalRoute(p.nodeId)
+        if (!after || !after.workbench) throw new Error('访问权限已变化')
         return result
       }
       const result = await active.call(input)
-      if (links.get(p.nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
+      const after = selectOptimalRoute(p.nodeId)
+      if (!after || !after.workbench) throw new Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)
       if (input.op === 'progress') return NodeProgress.parse(result)
       if (input.op === 'delegate') return NodeDelegateResult.parse(result)

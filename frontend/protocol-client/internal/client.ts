@@ -1,6 +1,15 @@
-import { CHAT_ATTACHMENT_LIMITS } from '@harbor/contracts'
+import { CHAT_ATTACHMENT_LIMITS, randomUuid, resourceHost } from '@harbor/contracts'
 import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
-import { resourceHost } from '@harbor/contracts'
+import {
+  createHubE2eeSocket,
+  getIntegrityTamperedMessage,
+  hubBrowserAccess,
+  isHubClient,
+  resolveHubEndpointConfig,
+  setIntegrityTamperedMessage,
+  verifyHubBundleIntegrity,
+  type SocketLike
+} from './hub-e2ee.js'
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
   CLIENT_CAPABILITIES,
@@ -111,6 +120,7 @@ export function getHostBridge(): HarborHostBridge | undefined {
 }
 
 export function isLanClient(): boolean {
+  if (isHubClient()) return true
   return typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-access"][content="lan"]')
 }
 
@@ -195,6 +205,9 @@ function isLoopbackEndpoint(url: string): boolean {
 }
 
 export async function lanAccess(action: 'status' | 'request', name?: string): Promise<LanAccess> {
+  if (isHubClient()) {
+    return hubBrowserAccess(action, name)
+  }
   if (!isLanClient() || !window.isSecureContext || location.protocol !== 'https:') {
     throw new Error('Trusted HTTPS required')
   }
@@ -217,6 +230,10 @@ export async function lanAccess(action: 'status' | 'request', name?: string): Pr
 }
 
 export function readInitialConnectionConfig(): ProtocolClientConfig {
+  if (isHubClient()) {
+    const endpoint = resolveHubEndpointConfig()
+    return { wsUrl: endpoint.hubWsUrl, token: 'e2ee-paired-browser' }
+  }
   if (isLanClient()) return { wsUrl: 'wss://' + location.host + '/ws', token: 'paired-browser' }
   const local = workbenchMeta()
   if (local) {
@@ -288,7 +305,7 @@ export function saveConnectionConfig(config: ProtocolClientConfig): void {
 
 export class HarborProtocolClient {
   private config: ProtocolClientConfig
-  private socket: WebSocket | null = null
+  private socket: SocketLike | null = null
   private readonly decoder = new FrameDecoder()
   private cancelConnect?: () => void
   private nextRpcId = 1
@@ -321,7 +338,15 @@ export class HarborProtocolClient {
   }
 
   async connect(override?: Partial<ProtocolClientConfig>): Promise<Result<ConnectionSnapshot>> {
-    if (isLanClient()) {
+    const hubMode = isHubClient()
+    if (hubMode) {
+      if (getIntegrityTamperedMessage()) {
+        const msg = getIntegrityTamperedMessage()!
+        this.updateSnapshot({ state: 'error', wsUrl: '', error: msg, serverInfo: null })
+        return err(createHarborError('UNAUTHORIZED', msg))
+      }
+      this.config = readInitialConnectionConfig()
+    } else if (isLanClient()) {
       this.config = readInitialConnectionConfig()
       if (location.protocol !== 'https:' || !window.isSecureContext) {
         return err(createHarborError('UNAUTHORIZED', 'Trusted HTTPS required'))
@@ -363,9 +388,9 @@ export class HarborProtocolClient {
       return err(createHarborError('UNAUTHORIZED', errorMsg))
     }
 
-    let ws: WebSocket
+    let ws: SocketLike
     try {
-      ws = new WebSocket(this.config.wsUrl)
+      ws = hubMode ? createHubE2eeSocket() : (new WebSocket(this.config.wsUrl) as unknown as SocketLike)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Failed to open WebSocket'
       this.updateSnapshot({
@@ -420,7 +445,7 @@ export class HarborProtocolClient {
           },
           DEFAULT_RPC_TIMEOUT_MS,
           true
-        ).then((helloRes) => {
+        ).then(async (helloRes) => {
           if (this.socket !== ws) return
           if (!helloRes.ok) {
             const msg = helloRes.error.message || 'Authentication failed'
@@ -436,6 +461,24 @@ export class HarborProtocolClient {
           }
           const serverInfo =
             helloRes.value && typeof helloRes.value === 'object' ? helloRes.value : null
+          if (hubMode && serverInfo?.frontendIntegrity) {
+            const check = await verifyHubBundleIntegrity(serverInfo.frontendIntegrity)
+            if (this.socket !== ws) return
+            if (!check.ok) {
+              const reason = check.reason ?? '远程 Hub 前端构建完整性校验失败'
+              setIntegrityTamperedMessage(reason)
+              const secErr = createHarborError('UNAUTHORIZED', reason)
+              this.updateSnapshot({
+                state: 'error',
+                wsUrl: this.config.wsUrl,
+                error: reason,
+                serverInfo: null
+              })
+              settle(err(secErr))
+              ws.close(4003, 'integrity mismatch')
+              return
+            }
+          }
           this.updateSnapshot({
             state: 'connected',
             wsUrl: this.config.wsUrl,
@@ -446,7 +489,7 @@ export class HarborProtocolClient {
         })
       }
 
-      ws.onmessage = (event: MessageEvent) => {
+      ws.onmessage = (event) => {
         if (this.socket !== ws) return
         void this.handleIncomingMessage(event.data, ws)
       }
@@ -464,7 +507,7 @@ export class HarborProtocolClient {
         settle(err(createHarborError('UNAVAILABLE', msg)))
       }
 
-      ws.onclose = (event: CloseEvent) => {
+      ws.onclose = (event) => {
         if (this.socket !== ws) return
         this.socket = null
         this.decoder.reset()
@@ -478,7 +521,7 @@ export class HarborProtocolClient {
             needsLaunch: event.code === 4001 && !!workbenchMeta(),
             revoked: event.code === 4003,
             lanStopped: event.code === 4004,
-            error: event.wasClean ? null : reason,
+            error: (event as { wasClean?: boolean }).wasClean ? null : reason,
             serverInfo: null
           })
         }
@@ -507,8 +550,8 @@ export class HarborProtocolClient {
 
   async uploadChatAttachment(sessionId: SessionId, file: File, options?: FetchOptions): Promise<Result<ChatAttachmentMeta>> {
     try {
-      if (resourceHost(sessionId)) {
-        const id = crypto.randomUUID()
+      if (resourceHost(sessionId) || isHubClient()) {
+        const id = randomUuid()
         const chunk = 256 * 1024
         for (let offset = 0; offset < file.size; offset += chunk) {
           const bytes = new Uint8Array(await file.slice(offset,offset+chunk).arrayBuffer())
@@ -541,7 +584,7 @@ export class HarborProtocolClient {
   async fetchChatAttachment(sessionId: SessionId, attachmentId: string, options?: FetchOptions):
     Promise<Result<{ blob: Blob; contentType: string; filename?: string }>> {
     try {
-      if (resourceHost(sessionId)) {
+      if (resourceHost(sessionId) || isHubClient()) {
         const chunks: BlobPart[] = []
         let offset = 0
         while (offset < CHAT_ATTACHMENT_LIMITS.file) {
@@ -786,7 +829,7 @@ export class HarborProtocolClient {
     })
   }
 
-  private async handleIncomingMessage(raw: unknown, source: WebSocket): Promise<void> {
+  private async handleIncomingMessage(raw: unknown, source: SocketLike): Promise<void> {
     let bytes: Uint8Array
     if (raw instanceof ArrayBuffer) {
       bytes = new Uint8Array(raw)
@@ -887,6 +930,7 @@ export function buildLocalImagePreviewUrl(
   config: ProtocolClientConfig,
   localPath: string
 ): string | null {
+  if (isHubClient()) return null
   const wsUrl = config.wsUrl.trim()
   const token = config.token.trim()
   const trimmedPath = localPath.trim()
@@ -933,7 +977,7 @@ export async function fetchLocalImageBlobUrl(
   localPath: string,
   options?: LocalImageFetchOptions
 ): Promise<string | null> {
-  if (!localPath.trim()) return null
+  if (!localPath.trim() || isHubClient()) return null
   try {
     const query = new URLSearchParams({ path: localPath.trim() })
     const response = await daemonFetch(config, '/api/local-image?' + query, {

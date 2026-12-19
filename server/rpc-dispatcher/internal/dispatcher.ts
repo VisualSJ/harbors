@@ -354,7 +354,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   })
 
   const unsubEventBus = eventBus.subscribe((event) => {
-    if (event.kind === 'lan' || event.kind === 'node') {
+    if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
       for (const { conn } of connections.values()) {
         if (conn.clientKind !== 'hook' && (endpoint(conn) !== 'device' ||
             (event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote'))) delivery.send(conn, event)
@@ -510,12 +510,13 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         if (
           method.startsWith('daemon.') ||
+          method.startsWith('hub.') ||
           method.startsWith('lan.') ||
           method.startsWith('evolution.') ||
           method === RPC_METHOD.NODE_MANAGE ||
           method === RPC_METHOD.NODE_CALL
         ) {
-          return deny('受管 Agent 进程无权调用守护进程、局域网配对、后台提炼或节点管理接口')
+          return deny('受管 Agent 进程无权调用守护进程、Hub 与局域网配对、后台提炼或节点管理接口')
         }
         if (method === RPC_METHOD.SESSION_DELETE || method === RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT) {
           return deny('受管 Agent 进程无权删除或升格会话')
@@ -592,7 +593,17 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
       }
 
+      if (method.startsWith('hub.') && deps.onHubRequest) {
+        if (remote || conn.clientKind === 'hook') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
+        }
+        return fromResult(id, await deps.onHubRequest(method, params))
+      }
+
       if (method.startsWith('lan.') && deps.onLanRequest) {
+        if (remote || conn.clientKind === 'hook') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
+        }
         return fromResult(id, await deps.onLanRequest(method, params))
       }
 

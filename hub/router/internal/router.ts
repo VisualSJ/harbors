@@ -1,0 +1,375 @@
+import type {
+  HubDirectoryEntry,
+  HubEnvelopePayload,
+  HubServerMessage,
+  HubVisibility
+} from '@harbor/contracts'
+
+export interface HubSocketPeer {
+  readonly connectionId: string
+  send(message: HubServerMessage): void
+  close(code?: number, reason?: string): void
+}
+
+interface RegisteredNode {
+  readonly connectionId: string
+  readonly nodeId: string
+  readonly publicKey: string
+  name?: string
+  visibility: HubVisibility
+  allowedClients: Set<string>
+  activeInvites: Set<string>
+  readonly peer: HubSocketPeer
+}
+
+interface RegisteredClient {
+  readonly connectionId: string
+  readonly clientId: string
+  readonly publicKey: string
+  readonly targetNodeId: string
+  readonly inviteId?: string
+  readonly hasValidHubSecret: boolean
+  readonly peer: HubSocketPeer
+}
+
+export interface HubRouterOptions {
+  readonly publicMode?: boolean
+  readonly maxChannelsPerNode?: number
+}
+
+export type ClientRegisterOutcome = 'admitted' | 'unauthorized' | 'quota_exceeded'
+
+export interface HubRouter {
+  registerNode(input: {
+    readonly peer: HubSocketPeer
+    readonly nodeId: string
+    readonly publicKey: string
+    readonly name?: string
+    readonly visibility: HubVisibility
+    readonly allowedClients: readonly string[]
+    readonly activeInvites: readonly string[]
+  }): void
+  registerClient(input: {
+    readonly peer: HubSocketPeer
+    readonly clientId: string
+    readonly publicKey: string
+    readonly targetNodeId: string
+    readonly inviteId?: string
+    readonly hasValidHubSecret: boolean
+  }): ClientRegisterOutcome
+  syncNodePolicy(
+    connectionId: string,
+    policy: {
+      readonly name?: string
+      readonly visibility: HubVisibility
+      readonly allowedClients: readonly string[]
+      readonly activeInvites: readonly string[]
+    }
+  ): void
+  queryDirectory(connectionId: string, targetNodeIds?: readonly string[]): readonly HubDirectoryEntry[]
+  relay(
+    fromConnectionId: string,
+    toId: string,
+    channelId: string,
+    payload: HubEnvelopePayload
+  ): void
+  unregister(connectionId: string): void
+  closeAll(code?: number, reason?: string): void
+}
+
+export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
+  const publicMode = Boolean(options.publicMode)
+  const maxChannelsPerNode = options.maxChannelsPerNode ?? (publicMode ? 16 : 256)
+
+  const nodesById = new Map<string, RegisteredNode>()
+  const nodesByConn = new Map<string, RegisteredNode>()
+  const clientsByConn = new Map<string, RegisteredClient>()
+  const clientsByActor = new Map<string, Set<RegisteredClient>>()
+  const clientCountByTargetNode = new Map<string, number>()
+  const channelToClientConn = new Map<string, string>()
+  const authorizedNodePairChannels = new Set<string>()
+
+  function effectiveVisibility(requested: HubVisibility): HubVisibility {
+    return publicMode ? 'paired_only' : requested
+  }
+
+  function isNodeVisibleToNode(target: RegisteredNode, observerNodeId: string): boolean {
+    if (target.nodeId === observerNodeId) return false
+    return (!publicMode && target.visibility === 'discoverable') || target.allowedClients.has(observerNodeId)
+  }
+
+  function buildDirectoryForNode(observerNodeId: string, filterIds?: readonly string[]): HubDirectoryEntry[] {
+    const filter = filterIds && filterIds.length > 0 ? new Set(filterIds) : null
+    const list: HubDirectoryEntry[] = []
+    for (const node of nodesById.values()) {
+      if (filter && !filter.has(node.nodeId)) continue
+      if (!isNodeVisibleToNode(node, observerNodeId)) continue
+      list.push({
+        nodeId: node.nodeId,
+        publicKey: node.publicKey,
+        ...(node.name ? { name: node.name } : {}),
+        visibility: node.visibility
+      })
+    }
+    return list
+  }
+
+  function pushDirectoryUpdates(): void {
+    for (const observer of nodesById.values()) {
+      observer.peer.send({
+        type: 'hub.directory',
+        nodes: buildDirectoryForNode(observer.nodeId)
+      })
+    }
+  }
+
+  function canClientAccessNode(
+    target: RegisteredNode | undefined,
+    clientId: string,
+    inviteId: string | undefined,
+    hasValidHubSecret: boolean
+  ): target is RegisteredNode {
+    if (!target) return false
+    if (target.allowedClients.has(clientId)) return true
+    if (inviteId && target.activeInvites.has(inviteId)) return true
+    if (!publicMode && hasValidHubSecret && target.visibility === 'discoverable') return true
+    return false
+  }
+
+  return {
+    registerNode(input): void {
+      const existing = nodesById.get(input.nodeId)
+      if (existing && existing.connectionId !== input.peer.connectionId) {
+        nodesByConn.delete(existing.connectionId)
+        existing.peer.close(4000, 'Replaced by newer node session')
+      }
+      const record: RegisteredNode = {
+        connectionId: input.peer.connectionId,
+        nodeId: input.nodeId,
+        publicKey: input.publicKey,
+        name: input.name,
+        visibility: effectiveVisibility(input.visibility),
+        allowedClients: new Set(input.allowedClients),
+        activeInvites: new Set(input.activeInvites),
+        peer: input.peer
+      }
+      nodesById.set(input.nodeId, record)
+      nodesByConn.set(input.peer.connectionId, record)
+      pushDirectoryUpdates()
+    },
+
+    registerClient(input): ClientRegisterOutcome {
+      const target = nodesById.get(input.targetNodeId)
+      if (!canClientAccessNode(target, input.clientId, input.inviteId, input.hasValidHubSecret)) {
+        return 'unauthorized'
+      }
+      const activeForTarget = clientCountByTargetNode.get(input.targetNodeId) ?? 0
+      if (activeForTarget >= maxChannelsPerNode) {
+        return 'quota_exceeded'
+      }
+      clientCountByTargetNode.set(input.targetNodeId, activeForTarget + 1)
+
+      const record: RegisteredClient = {
+        connectionId: input.peer.connectionId,
+        clientId: input.clientId,
+        publicKey: input.publicKey,
+        targetNodeId: input.targetNodeId,
+        inviteId: input.inviteId,
+        hasValidHubSecret: input.hasValidHubSecret,
+        peer: input.peer
+      }
+      clientsByConn.set(input.peer.connectionId, record)
+      let set = clientsByActor.get(input.clientId)
+      if (!set) {
+        set = new Set()
+        clientsByActor.set(input.clientId, set)
+      }
+      set.add(record)
+      return 'admitted'
+    },
+
+    syncNodePolicy(connectionId, policy): void {
+      const node = nodesByConn.get(connectionId)
+      if (!node) return
+      node.name = policy.name
+      node.visibility = effectiveVisibility(policy.visibility)
+      node.allowedClients = new Set(policy.allowedClients)
+      node.activeInvites = new Set(policy.activeInvites)
+      pushDirectoryUpdates()
+    },
+
+    queryDirectory(connectionId, targetNodeIds): readonly HubDirectoryEntry[] {
+      const node = nodesByConn.get(connectionId)
+      if (!node) return []
+      return buildDirectoryForNode(node.nodeId, targetNodeIds)
+    },
+
+    relay(fromConnectionId, toId, channelId, payload): void {
+      const senderNode = nodesByConn.get(fromConnectionId)
+      if (senderNode) {
+        const targetClientConnId = channelToClientConn.get(`${senderNode.nodeId}:${channelId}`)
+        if (targetClientConnId) {
+          const targetClient = clientsByConn.get(targetClientConnId)
+          if (targetClient && targetClient.clientId === toId) {
+            targetClient.peer.send({
+              type: 'hub.relay',
+              fromId: senderNode.nodeId,
+              toId,
+              channelId,
+              payload
+            })
+            if (payload.kind === 'e2ee.close') {
+              channelToClientConn.delete(`${senderNode.nodeId}:${channelId}`)
+              if (payload.code === 4003 || payload.code === 4004) {
+                targetClient.peer.close(payload.code, payload.reason ?? 'Closed by host')
+              }
+            }
+            return
+          }
+        }
+
+        const clientGroup = clientsByActor.get(toId)
+        if (clientGroup && clientGroup.size > 0) {
+          let delivered = false
+          for (const client of clientGroup) {
+            if (client.targetNodeId !== senderNode.nodeId) continue
+            client.peer.send({
+              type: 'hub.relay',
+              fromId: senderNode.nodeId,
+              toId,
+              channelId,
+              payload
+            })
+            delivered = true
+            if (payload.kind === 'e2ee.close' && (payload.code === 4003 || payload.code === 4004)) {
+              client.peer.close(payload.code, payload.reason ?? 'Closed by host')
+            }
+          }
+          if (delivered) return
+        }
+
+        const targetNode = nodesById.get(toId)
+        const pairChannelKey = `${[senderNode.nodeId, toId].sort().join(':')}:${channelId}`
+        const allowed =
+          targetNode &&
+          (isNodeVisibleToNode(targetNode, senderNode.nodeId) ||
+            authorizedNodePairChannels.has(pairChannelKey) ||
+            (payload.kind === 'e2ee.init' &&
+              Boolean(payload.inviteId && targetNode.activeInvites.has(payload.inviteId))))
+
+        if (!targetNode || !allowed) {
+          senderNode.peer.send({
+            type: 'hub.peer_offline',
+            targetId: toId,
+            channelId
+          })
+          return
+        }
+        if (payload.kind === 'e2ee.init') {
+          authorizedNodePairChannels.add(pairChannelKey)
+        } else if (payload.kind === 'e2ee.close') {
+          authorizedNodePairChannels.delete(pairChannelKey)
+        }
+        targetNode.peer.send({
+          type: 'hub.relay',
+          fromId: senderNode.nodeId,
+          toId,
+          channelId,
+          payload
+        })
+        return
+      }
+
+      const senderClient = clientsByConn.get(fromConnectionId)
+      if (senderClient) {
+        if (toId !== senderClient.targetNodeId) {
+          senderClient.peer.send({
+            type: 'hub.peer_offline',
+            targetId: toId,
+            channelId
+          })
+          return
+        }
+        const targetNode = nodesById.get(senderClient.targetNodeId)
+        if (!targetNode) {
+          senderClient.peer.send({
+            type: 'hub.peer_offline',
+            targetId: toId,
+            channelId
+          })
+          return
+        }
+        channelToClientConn.set(`${targetNode.nodeId}:${channelId}`, senderClient.connectionId)
+        targetNode.peer.send({
+          type: 'hub.relay',
+          fromId: senderClient.clientId,
+          toId,
+          channelId,
+          payload
+        })
+      }
+    },
+
+    unregister(connectionId): void {
+      const node = nodesByConn.get(connectionId)
+      if (node) {
+        nodesByConn.delete(connectionId)
+        if (nodesById.get(node.nodeId)?.connectionId === connectionId) {
+          nodesById.delete(node.nodeId)
+        }
+        for (const client of clientsByConn.values()) {
+          if (client.targetNodeId === node.nodeId) {
+            client.peer.send({
+              type: 'hub.peer_offline',
+              targetId: node.nodeId
+            })
+          }
+        }
+        pushDirectoryUpdates()
+        return
+      }
+
+      const client = clientsByConn.get(connectionId)
+      if (client) {
+        clientsByConn.delete(connectionId)
+        const currentCount = clientCountByTargetNode.get(client.targetNodeId) ?? 0
+        if (currentCount <= 1) clientCountByTargetNode.delete(client.targetNodeId)
+        else clientCountByTargetNode.set(client.targetNodeId, currentCount - 1)
+
+        const group = clientsByActor.get(client.clientId)
+        if (group) {
+          group.delete(client)
+          if (group.size === 0) clientsByActor.delete(client.clientId)
+        }
+        const targetNode = nodesById.get(client.targetNodeId)
+        for (const [key, connId] of channelToClientConn) {
+          if (connId === connectionId) {
+            channelToClientConn.delete(key)
+            const channelId = key.slice(key.indexOf(':') + 1)
+            targetNode?.peer.send({
+              type: 'hub.peer_offline',
+              targetId: client.clientId,
+              channelId
+            })
+          }
+        }
+      }
+    },
+
+    closeAll(code = 1001, reason = 'Hub shutting down'): void {
+      for (const client of clientsByConn.values()) {
+        client.peer.close(code, reason)
+      }
+      for (const node of nodesByConn.values()) {
+        node.peer.close(code, reason)
+      }
+      nodesById.clear()
+      nodesByConn.clear()
+      clientsByConn.clear()
+      clientsByActor.clear()
+      clientCountByTargetNode.clear()
+      channelToClientConn.clear()
+      authorizedNodePairChannels.clear()
+    }
+  }
+}

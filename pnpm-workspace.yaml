@@ -2,6 +2,7 @@ packages:
   - contracts
   - pty
   - agent-adapters
+  - hub
   - core
   - server
   - cli

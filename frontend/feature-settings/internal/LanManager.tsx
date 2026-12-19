@@ -1,185 +1,644 @@
-import { RPC_METHOD, type LanStatus } from '@harbor/contracts'
+import type { HubInviteResult, HubManageParams, HubStatus, HubVisibility } from '@harbor/contracts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Badge, Banner, Button, CopyButton, Field, Select, SmartphoneIcon, StatusIcon, useT
+  Badge,
+  Banner,
+  Button,
+  CopyButton,
+  Disclosure,
+  Field,
+  Input,
+  PlusIcon,
+  Select,
+  SmartphoneIcon,
+  StatusIcon,
+  useT
 } from '../../design-system/index.js'
-import { settings, type LanMethod } from '../../state-settings/index.js'
+import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
+import { ConnectionPage } from './ConnectionModal.js'
 
-function LanAddress({ url }: { url: string }) {
+function PairQrCard({ url, title }: { readonly url: string; readonly title?: string }) {
   const t = useT()
   const [qr, setQr] = useState<typeof import('qrcode.react') | null>()
   useEffect(() => {
-    // Keep the manual address usable even if the optional QR chunk fails to load.
     void import('qrcode.react').then(setQr, () => setQr(null))
   }, [])
 
   return (
     <section className="hb-lan-address">
-      {qr && <qr.QRCodeSVG value={url} title={t('lan.qr')} size={156} marginSize={4} />}
+      {qr && <qr.QRCodeSVG value={url} title={t('lan.qr')} size={148} marginSize={4} />}
       <div className="hb-lan-stack">
-        <h3>{t('lan.open')}</h3>
-        <div className="hb-lan-row">
+        <strong>{title ?? t('lan.open')}</strong>
+        <div className="hb-adapter-card__cmd">
           <code>{url}</code>
           <CopyButton text={url} />
         </div>
         <p>{t(qr === null ? 'lan.manual' : 'lan.scan')}</p>
-        <p>{t('lan.stopHint')}</p>
       </div>
     </section>
   )
 }
 
-export function LanManager({ onOpen }: { onOpen?: () => void }) {
-  const t = useT()
-  const [status, setStatus] = useState<LanStatus>()
-  const [scopes, setScopes] = useState<Record<string, string>>({})
-  const [selectedHost, setSelectedHost] = useState('')
+export interface HubStatusController {
+  readonly status?: HubStatus
+  readonly activeInvite?: HubInviteResult
+  readonly error: string
+  readonly busy: boolean
+  runManage(params: HubManageParams): Promise<boolean>
+  clearActiveInvite(): void
+}
+
+export function useHubStatusController(enabled: boolean): HubStatusController {
+  const [status, setStatus] = useState<HubStatus>()
+  const [activeInvite, setActiveInvite] = useState<HubInviteResult>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const revision = useRef(0)
-  const host = status?.hosts.includes(selectedHost) ? selectedHost : status?.hosts[0]
-  const pending = status?.pending.length ?? 0
 
-  const run = useCallback(async (method: LanMethod, params?: unknown) => {
-    const version = ++revision.current
-    const mutation = method !== RPC_METHOD.LAN_STATUS
-    if (mutation) setBusy(true)
-    setError('')
-    const result = await settings.lan(method, params)
-    if (mutation) setBusy(false)
-    if (!result.ok) {
-      if (mutation || version === revision.current) setError(result.error.message)
-    } else if (version === revision.current) {
-      setStatus(result.value)
+  const refresh = useCallback(async () => {
+    if (!enabled) return
+    const ver = ++revision.current
+    const res = await settings.hubStatus()
+    if (ver !== revision.current) return
+    if (res.ok) {
+      setStatus(res.value)
+      setError('')
+    } else {
+      setError(res.error.message)
     }
-  }, [])
+  }, [enabled])
 
   useEffect(() => {
-    const unsubscribe = settings.onLanChanged(() => void run(RPC_METHOD.LAN_STATUS))
-    void run(RPC_METHOD.LAN_STATUS)
+    if (!enabled) {
+      setStatus(undefined)
+      setError('')
+      return
+    }
+    const unsubscribe = settings.onHubChanged(() => void refresh())
+    void refresh()
     return () => {
       revision.current++
       unsubscribe()
     }
-  }, [run])
+  }, [enabled, refresh])
 
-  if (onOpen) return (
+  const runManage = useCallback(async (params: HubManageParams): Promise<boolean> => {
+    const ver = ++revision.current
+    setBusy(true)
+    setError('')
+    const res = await settings.hubManage(params)
+    setBusy(false)
+    if (!res.ok) {
+      setError(res.error.message)
+      return false
+    }
+    if (ver === revision.current) {
+      setStatus(res.value)
+      if (res.value.invite) {
+        setActiveInvite(res.value.invite)
+      }
+    }
+    return true
+  }, [])
+
+  return {
+    status,
+    activeInvite,
+    error,
+    busy,
+    runManage,
+    clearActiveInvite: () => setActiveInvite(undefined)
+  }
+}
+
+export function LanManager({ onOpen }: { onOpen?: () => void }) {
+  const t = useT()
+  const controller = useHubStatusController(true)
+  const status = controller.status
+  const pendingCount = status?.pending.length ?? 0
+  const anyOnline = Boolean(
+    status?.allowLan ||
+      (status?.allowOfficial && status?.officialOnline) ||
+      status?.upstreams.some((u) => u.online)
+  )
+
+  if (onOpen) {
+    return (
       <Button
         size="sm"
-        variant={pending ? 'primary' : 'ghost'}
+        variant={pendingCount ? 'primary' : 'ghost'}
         className="hb-topbar__icon-btn"
-        aria-label={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
-        title={t('lan.title') + (status?.enabled ? ' · ' + t('lan.enabled') : '')}
+        aria-label={t('prefs.devices') + (anyOnline ? ' · ' + t('hub.online') : '')}
+        title={t('prefs.devices') + (anyOnline ? ' · ' + t('hub.online') : '')}
         onClick={onOpen}
       >
-        <StatusIcon tone={status?.enabled ? 'idle' : undefined} title={t('lan.enabled')}>
+        <StatusIcon tone={anyOnline ? 'idle' : undefined} title={t('hub.online')}>
           <SmartphoneIcon size={15} aria-hidden />
         </StatusIcon>
         <span className="hb-lan-notice" aria-live="polite">
-          {pending > 0 && <Badge variant="warning">{pending}</Badge>}
+          {pendingCount > 0 && <Badge variant="warning">{pendingCount}</Badge>}
         </span>
       </Button>
-  )
+    )
+  }
+
   return (
-    <section className="hb-pref-form hb-lan-manager">
-        <Banner variant="warning">{t('lan.risk')}</Banner>
-        <p>{t('lan.restore')}</p>
-        {status?.restoreError && <Banner variant="warning" action={<Button onClick={()=>void run(RPC_METHOD.LAN_DISABLE)}>{t('lan.forget')}</Button>}>{status.restoreError}</Banner>}
-        {error && <Banner variant="danger">{error}</Banner>}
-        {!status && !error && <p role="status">{t('common.refreshing')}</p>}
-        {status && !status.enabled && (
-          <Field label={t('lan.host')} htmlFor="hb-lan-host" hint={t('lan.hostHint')}>
-            <Select id="hb-lan-host" value={host ?? ''} onValueChange={setSelectedHost}
-              options={status.hosts.map(value => ({ value, label: value }))}
-              disabled={!host || busy} placeholder={t('lan.noHost')} monospace />
-          </Field>
-        )}
-        {pending > 0 && (
-          <section className="hb-lan-stack" aria-live="polite">
-            <h3>{t('lan.pending', { count: pending })}</h3>
-            <p>{t('lan.confirm')}</p>
-            {status?.pending.map(request => (
-              <article key={request.requestId} className="hb-lan-card">
-                <div className="hb-lan-row">
-                  <strong><bdi>{request.name}</bdi></strong>
-                  <code>{request.ip}</code>
+    <HubGatewaySection
+      conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
+      remote={false}
+      controller={controller}
+    />
+  )
+}
+
+export function HubGatewaySection({
+  conn,
+  remote,
+  controller
+}: {
+  readonly conn: ConnectionSnapshot
+  readonly remote: boolean
+  readonly controller: HubStatusController
+}) {
+  const t = useT()
+  const { status, activeInvite, error, busy, runManage } = controller
+  const [addingHub, setAddingHub] = useState(false)
+  const [hubName, setHubName] = useState('')
+  const [hubUrl, setHubUrl] = useState('')
+  const [hubSecret, setHubSecret] = useState('')
+  const [hubVis, setHubVis] = useState<HubVisibility>('paired_only')
+
+  const pending = status?.pending ?? []
+
+  async function handleAddHub() {
+    const cleanSecret = hubSecret.trim()
+    if (!hubName.trim() || !hubUrl.trim() || (cleanSecret.length > 0 && cleanSecret.length < 8)) return
+    const ok = await runManage({
+      action: 'addUpstream',
+      name: hubName.trim(),
+      url: hubUrl.trim(),
+      ...(cleanSecret ? { secret: cleanSecret } : {}),
+      visibility: cleanSecret ? hubVis : 'paired_only'
+    })
+    if (ok) {
+      setHubName('')
+      setHubUrl('')
+      setHubSecret('')
+      setHubVis('paired_only')
+      setAddingHub(false)
+    }
+  }
+
+  return (
+    <div className="hb-pref-form">
+      {!remote && pending.length > 0 && (
+        <section className="hb-adapters-section" aria-live="polite" data-testid="hub-pending-sas">
+          <h4 className="hb-adapters-section__title hb-adapters-section__title--warning">
+            {t('hub.pendingTitle', { count: pending.length })}
+          </h4>
+          <p>{t('hub.pendingHint')}</p>
+          <div className="hb-adapters-list">
+            {pending.map((req) => (
+              <article key={req.requestId} className="hb-adapter-card hb-adapter-card--rejected">
+                <div className="hb-adapter-card__header">
+                  <div className="hb-adapter-card__title-group">
+                    <span className="hb-adapter-card__name">{req.name}</span>
+                    <Badge variant="warning">
+                      {t(req.kind === 'device' ? 'hub.kindDevice' : 'hub.kindNode')}
+                    </Badge>
+                    <Badge variant="neutral">{t('hub.viaRoute', { hub: req.hubName })}</Badge>
+                  </div>
+                  <small>
+                    {t('lan.expires', { time: new Date(req.expiresAtMs).toLocaleTimeString() })}
+                  </small>
                 </div>
-                <small><bdi>{request.userAgent}</bdi></small>
-                <Field label={t('lan.scope')} htmlFor={'scope-' + request.requestId}
-                  hint={scopes[request.requestId] !== 'local' ? t('lan.fullHint') : undefined}>
-                  <Select id={'scope-' + request.requestId}
-                    options={[{value:'full', label:t('lan.full')}, {value:'local', label:t('lan.single')}]}
-                    disabled={busy} value={scopes[request.requestId] ?? 'full'}
-                    onValueChange={value => setScopes(prev => ({...prev, [request.requestId]: value}))} />
-                </Field>
                 <div className="hb-lan-row">
-                  <strong className="hb-lan-code">{request.code}</strong>
-                  <small>{t('lan.expires', { time: new Date(request.expiresAtMs).toLocaleTimeString() })}</small>
-                  <Button disabled={busy} onClick={() => void run(RPC_METHOD.LAN_DECIDE, {
-                    requestId: request.requestId, allow: false
-                  })}>{t('lan.deny')}</Button>
-                  <Button variant="primary" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_DECIDE, {
-                    requestId: request.requestId, allow: true, multiHost: scopes[request.requestId] !== 'local'
-                  })}>{t('lan.allow')}</Button>
+                  <strong className="hb-lan-code" data-testid="sas-code">{req.code}</strong>
+                  <div className="hb-adapters-toolbar__actions">
+                    {req.kind === 'device' ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={busy}
+                          onClick={() =>
+                            void runManage({
+                              action: 'decidePairing',
+                              requestId: req.requestId,
+                              allow: true,
+                              multiHost: true
+                            })
+                          }
+                        >
+                          {t('hub.allowFull')}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            void runManage({
+                              action: 'decidePairing',
+                              requestId: req.requestId,
+                              allow: true,
+                              multiHost: false
+                            })
+                          }
+                        >
+                          {t('hub.allowLocal')}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={busy}
+                        onClick={() =>
+                          void runManage({
+                            action: 'decidePairing',
+                            requestId: req.requestId,
+                            allow: true
+                          })
+                        }
+                      >
+                        {t('hub.allowNode')}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() =>
+                        void runManage({
+                          action: 'decidePairing',
+                          requestId: req.requestId,
+                          allow: false
+                        })
+                      }
+                    >
+                      {t('lan.deny')}
+                    </Button>
+                  </div>
                 </div>
               </article>
             ))}
-          </section>
-        )}
-        {status?.enabled && (
-          <>
-            <section className="hb-lan-stack">
-              <h3>{t('lan.trust')}</h3>
-              <p>{t(status.certificatePath ? 'lan.install' : 'lan.custom')}</p>
-              {status.certificatePath && (
-                <div className="hb-lan-row">
-                  <code>{status.certificatePath}</code>
-                  <CopyButton text={status.certificatePath} />
-                </div>
-              )}
-              {status.fingerprint && <code>SHA-256 · {status.fingerprint}</code>}
-            </section>
-            {status.url && <LanAddress url={status.url} />}
-          </>
-        )}
-        {status && (
-          <section className="hb-lan-stack">
-            <h3>{t('lan.devices', { count: status.devices.length })}</h3>
-            {status.devices.length > 0 && <p>{t('lan.scopeHint')}</p>}
-            {status.devices.map(device => (
-              <article key={device.deviceId} className="hb-lan-card hb-lan-row">
-                <div className="hb-lan-stack">
-                  <strong><bdi>{device.name}</bdi> · <code>{device.ip}</code></strong>
-                  <small>{t(device.multiHost ? 'lan.multi' : 'lan.single')}</small>
-                  <small>{t('lan.approved', { time: new Date(device.approvedAtMs).toLocaleString() })}</small>
-                  <small>{t('lan.expires', { time: new Date(device.expiresAtMs).toLocaleString() })}</small>
-                </div>
-                <Button disabled={busy}
-                  onClick={()=>void run(RPC_METHOD.LAN_MULTI_HOST,{deviceId:device.deviceId, enabled:!device.multiHost})}>
-                  {t(device.multiHost ? 'lan.restrict' : 'lan.expand')}
-                </Button>
-                <Button variant="danger" disabled={busy}
-                  onClick={() => void run(RPC_METHOD.LAN_REVOKE, { deviceId: device.deviceId })}>
-                  {t('lan.revoke')}
-                </Button>
-              </article>
-            ))}
-          </section>
-        )}
-      <div className="hb-pref-actions">
-            <Button variant="ghost" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_STATUS)}>
-              {t('common.refresh')}
-            </Button>
-            {status && (status.enabled ? (
-              <Button variant="danger" disabled={busy} onClick={() => void run(RPC_METHOD.LAN_DISABLE)}>
-                {t('lan.disable')}
+          </div>
+        </section>
+      )}
+
+      <ConnectionPage conn={conn} remote={remote} />
+
+      {remote ? (
+        <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
+      ) : (
+        <>
+          {error && <Banner variant="danger">{error}</Banner>}
+          {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
+
+          <article className="hb-adapter-card" data-testid="hub-lan-card">
+            <div className="hb-adapter-card__header">
+              <div className="hb-adapter-card__title-group">
+                <span className="hb-adapter-card__name">{t('hub.lanTitle')}</span>
+                <Badge variant={status?.allowLan ? 'success' : 'neutral'}>
+                  {t(status?.allowLan ? 'hub.lanOn' : 'hub.lanOff')}
+                </Badge>
+              </div>
+              <Button
+                size="sm"
+                variant={status?.allowLan ? 'secondary' : 'primary'}
+                disabled={busy || !status}
+                onClick={() =>
+                  void runManage({ action: 'setLan', enabled: !status?.allowLan })
+                }
+              >
+                {t(status?.allowLan ? 'hub.lanDisable' : 'hub.lanEnable')}
               </Button>
+            </div>
+            <p className="hb-adapter-card__desc">{t('hub.lanDesc')}</p>
+
+            {status?.allowLan && status.lanInviteUrl && (
+              <>
+                <PairQrCard url={status.lanInviteUrl} />
+                <div className="hb-adapters-toolbar">
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void runManage({ action: 'createInvite', hubId: 'lan' })}
+                  >
+                    {t('hub.refreshInvite')}
+                  </Button>
+                </div>
+                {status.lanWsUrl && status.lanSecret && (
+                  <Disclosure summary={t('hub.peerHubInfo')}>
+                    <div className="hb-adapter-card__cmd">
+                      <span className="hb-adapter-card__cmd-label">WS</span>
+                      <code>{status.lanWsUrl}</code>
+                      <CopyButton text={status.lanWsUrl} />
+                    </div>
+                    <div className="hb-adapter-card__cmd">
+                      <span className="hb-adapter-card__cmd-label">Secret</span>
+                      <code>{status.lanSecret}</code>
+                      <CopyButton text={status.lanSecret} />
+                    </div>
+                  </Disclosure>
+                )}
+              </>
+            )}
+          </article>
+
+          <article className="hb-adapter-card" data-testid="hub-official-card">
+            <div className="hb-adapter-card__header">
+              <div className="hb-adapter-card__title-group">
+                <span className="hb-adapter-card__name">{t('hub.officialTitle')}</span>
+                <Badge
+                  variant={
+                    !status?.allowOfficial
+                      ? 'neutral'
+                      : status.officialOnline
+                        ? 'success'
+                        : 'warning'
+                  }
+                >
+                  {!status?.allowOfficial
+                    ? t('hub.lanOff')
+                    : status.officialOnline
+                      ? status.officialRttMs !== undefined
+                        ? t('hub.onlineRtt', { rtt: status.officialRttMs })
+                        : t('hub.online')
+                      : t('hub.reconnecting')}
+                </Badge>
+                <Badge variant="neutral">{t('hub.publicModeBadge')}</Badge>
+              </div>
+              <Button
+                size="sm"
+                variant={status?.allowOfficial ? 'secondary' : 'primary'}
+                disabled={busy || !status}
+                onClick={() =>
+                  void runManage({ action: 'setOfficial', enabled: !status?.allowOfficial })
+                }
+              >
+                {t(status?.allowOfficial ? 'hub.officialDisable' : 'hub.officialEnable')}
+              </Button>
+            </div>
+            <p className="hb-adapter-card__desc">{t('hub.officialDesc')}</p>
+            <div className="hb-adapter-card__path">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
+
+            {status?.allowOfficial && status.officialLastError && !status.officialOnline && (
+              <small className="hb-adapter-card__reason">{status.officialLastError}</small>
+            )}
+
+            {status?.allowOfficial && status.officialOnline && (status.officialInviteUrl || activeInvite?.hubId === 'official') && (
+              <>
+                <PairQrCard
+                  url={(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl)!}
+                />
+                <div className="hb-adapters-toolbar">
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void runManage({ action: 'createInvite', hubId: 'official' })}
+                  >
+                    {t('hub.refreshInvite')}
+                  </Button>
+                </div>
+              </>
+            )}
+          </article>
+
+          <section className="hb-adapters-section" data-testid="hub-upstreams-section">
+            <div className="hb-adapters-toolbar">
+              <div>
+                <h4 className="hb-adapters-section__title">{t('hub.upstreamsTitle')}</h4>
+                <p>{t('hub.upstreamsDesc')}</p>
+              </div>
+              <Button
+                size="sm"
+                variant={addingHub ? 'secondary' : 'primary'}
+                disabled={busy}
+                onClick={() => setAddingHub((v) => !v)}
+              >
+                <PlusIcon size={14} aria-hidden />
+                {t('hub.addHub')}
+              </Button>
+            </div>
+
+            {addingHub && (
+              <div className="hb-adapters-mount-box" data-testid="hub-add-form">
+                <div className="hb-settings-grid">
+                  <Field label={t('hub.hubName')} htmlFor="hb-new-hub-name">
+                    <Input
+                      id="hb-new-hub-name"
+                      value={hubName}
+                      placeholder="Home NAS / Cloud Hub"
+                      onChange={(e) => setHubName(e.target.value)}
+                    />
+                  </Field>
+                  <Field label={t('hub.hubUrl')} htmlFor="hb-new-hub-url">
+                    <Input
+                      id="hb-new-hub-url"
+                      value={hubUrl}
+                      placeholder="wss://hub.example.com/ws"
+                      onChange={(e) => setHubUrl(e.target.value)}
+                    />
+                  </Field>
+                  <Field label={t('hub.hubSecret')} htmlFor="hb-new-hub-secret">
+                    <Input
+                      id="hb-new-hub-secret"
+                      type="password"
+                      value={hubSecret}
+                      placeholder={t('hub.hubSecretPlaceholder')}
+                      onChange={(e) => setHubSecret(e.target.value)}
+                    />
+                  </Field>
+                  <Field label={t('hub.visibility')} htmlFor="hb-new-hub-vis">
+                    <Select
+                      id="hb-new-hub-vis"
+                      value={hubSecret.trim() ? hubVis : 'paired_only'}
+                      disabled={!hubSecret.trim()}
+                      onValueChange={(v) => setHubVis(v as HubVisibility)}
+                      options={[
+                        { value: 'paired_only', label: t('hub.visPaired') },
+                        { value: 'discoverable', label: t('hub.visDiscoverable') }
+                      ]}
+                    />
+                  </Field>
+                </div>
+                <div className="hb-adapters-toolbar__actions">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={
+                      busy ||
+                      !hubName.trim() ||
+                      !hubUrl.trim() ||
+                      (hubSecret.trim().length > 0 && hubSecret.trim().length < 8)
+                    }
+                    onClick={() => void handleAddHub()}
+                  >
+                    {t('hub.saveHub')}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setAddingHub(false)}>
+                    {t('common.cancel')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
+              <PairQrCard
+                url={activeInvite.url}
+                title={`${activeInvite.hubName} · ${t('hub.remoteInvite')}`}
+              />
+            )}
+
+            {(status?.upstreams.length ?? 0) === 0 ? (
+              <div className="hb-memory-empty">{t('hub.noUpstreams')}</div>
             ) : (
-              <Button variant="primary" disabled={busy || !host} onClick={() => void run(RPC_METHOD.LAN_ENABLE, { host })}>
-                {t('lan.enable')}
-              </Button>
-            ))}
-      </div>
+              <div className="hb-adapters-list">
+                {status?.upstreams.map((u) => (
+                  <article key={u.hubId} className="hb-adapter-card" data-hub-id={u.hubId}>
+                    <div className="hb-adapter-card__header">
+                      <div className="hb-adapter-card__title-group">
+                        <span className="hb-adapter-card__name">{u.name}</span>
+                        <Badge
+                          variant={!u.enabled ? 'neutral' : u.online ? 'success' : 'warning'}
+                        >
+                          {!u.enabled
+                            ? t('hub.paused')
+                            : u.online
+                              ? u.rttMs !== undefined
+                                ? t('hub.onlineRtt', { rtt: u.rttMs })
+                                : t('hub.online')
+                              : t('hub.reconnecting')}
+                        </Badge>
+                        <Badge variant="neutral">
+                          {u.isPublic
+                            ? t('hub.publicModeBadge')
+                            : t(u.visibility === 'discoverable' ? 'hub.visDiscoverable' : 'hub.visPaired')}
+                        </Badge>
+                      </div>
+                      <div className="hb-adapters-toolbar__actions">
+                        {u.online && u.enabled && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() =>
+                              void runManage({ action: 'createInvite', hubId: u.hubId })
+                            }
+                          >
+                            {t('hub.remoteInvite')}
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            void runManage({
+                              action: 'updateUpstream',
+                              hubId: u.hubId,
+                              enabled: !u.enabled
+                            })
+                          }
+                        >
+                          {t(u.enabled ? 'hub.pause' : 'hub.resume')}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            void runManage({ action: 'removeUpstream', hubId: u.hubId })
+                          }
+                        >
+                          {t('hub.remove')}
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="hb-adapter-card__path">{u.url}</div>
+                    {u.lastError && !u.online && u.enabled && (
+                      <small className="hb-adapter-card__reason">{u.lastError}</small>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function AuthorizedBrowsersSection({
+  controller
+}: {
+  readonly controller: HubStatusController
+}) {
+  const t = useT()
+  const { status, busy, runManage } = controller
+  const devices = status?.devices ?? []
+
+  return (
+    <section className="hb-adapters-section" data-testid="hub-authorized-browsers">
+      <h4 className="hb-adapters-section__title">{t('hub.browsersTitle')}</h4>
+      {devices.length === 0 ? (
+        <div className="hb-memory-empty">{t('hub.noBrowsers')}</div>
+      ) : (
+        <div className="hb-adapters-list">
+          {devices.map((device) => (
+            <article key={device.deviceId} className="hb-adapter-card">
+              <div className="hb-adapter-card__header">
+                <div className="hb-adapter-card__title-group">
+                  <span className="hb-adapter-card__name">
+                    <bdi>{device.name}</bdi>
+                  </span>
+                  <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
+                  <Badge variant={device.multiHost ? 'success' : 'neutral'}>
+                    {t(device.multiHost ? 'hub.multiHostOn' : 'hub.multiHostOff')}
+                  </Badge>
+                </div>
+                <div className="hb-adapters-toolbar__actions">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      void runManage({
+                        action: 'setDeviceMultiHost',
+                        deviceId: device.deviceId,
+                        enabled: !device.multiHost
+                      })
+                    }
+                  >
+                    {t('hub.multiHostToggle')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy}
+                    onClick={() =>
+                      void runManage({
+                        action: 'revokeDevice',
+                        deviceId: device.deviceId
+                      })
+                    }
+                  >
+                    {t('hub.revokeBrowser')}
+                  </Button>
+                </div>
+              </div>
+              <small className="hb-adapter-card__path">
+                ID: {device.deviceId.slice(0, 16)} ·{' '}
+                {t('lan.approved', {
+                  approved: new Date(device.approvedAtMs).toLocaleDateString(),
+                  expires: new Date(device.expiresAtMs).toLocaleDateString()
+                })}
+              </small>
+            </article>
+          ))}
+        </div>
+      )}
     </section>
   )
 }

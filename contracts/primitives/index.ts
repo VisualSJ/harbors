@@ -1,4 +1,5 @@
 export {
+  randomUuid,
   createTrace,
   type TraceContext,
   ok,

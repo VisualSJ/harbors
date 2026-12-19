@@ -1,5 +1,17 @@
 export { authorizeLocalBrowser, workbenchGrantKey } from './internal/local-browser.js'
 export {
+  clearStoredHubTarget,
+  consumePairFragmentFromLocation,
+  getIntegrityTamperedMessage,
+  getOrCreateBrowserDeviceIdentity,
+  isHubClient,
+  onIntegrityTampered,
+  readStoredHubTarget,
+  resetHubClientMemoryForTests,
+  setIntegrityTamperedMessage,
+  verifyHubBundleIntegrity
+} from './internal/hub-e2ee.js'
+export {
   HarborProtocolClient,
   getHostBridge,
   isAllowedEndpoint,

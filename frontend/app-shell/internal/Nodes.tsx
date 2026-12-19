@@ -1,7 +1,16 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import type { NodeStatus } from '@harbor/contracts'
+import { parsePairUrl, type NodeStatus } from '@harbor/contracts'
 import {
-  Banner, Button, ConfirmDialog, CopyButton, Disclosure, useT, type TranslatorFn, t as translate,
+  Badge,
+  Banner,
+  Button,
+  ConfirmDialog,
+  CopyButton,
+  Disclosure,
+  Input,
+  useT,
+  type TranslatorFn,
+  t as translate,
   Select,
   HomeIcon,
   ServerIcon,
@@ -26,14 +35,18 @@ export function connectionLabel(p: Peer, t: TranslatorFn) {
   return p.address ? t('nodes.waitPeer') : t('nodes.waitLocal')
 }
 function connectionHint(p: Peer, t: TranslatorFn) {
+  const routeText =
+    p.online && p.activeHubName
+      ? (p.rttMs !== undefined
+          ? t('hub.viaRouteRtt', { hub: p.activeHubName, rtt: p.rttMs })
+          : t('hub.viaRoute', { hub: p.activeHubName })) + ' · '
+      : ''
   if (p.paused) return t('nodes.resumeHint')
   if (!p.online) return t('nodes.offlineHint')
-  if (!p.supportsControl) return t('nodes.updateHint')
-  if (connected(p)) return p.allowWorkbench ? t('nodes.both') : t('nodes.outbound')
-  if (p.allowWorkbench) return t('nodes.inbound')
-  return p.address
-    ? t('nodes.peerHint')
-    : t('nodes.localHint')
+  if (!p.supportsControl) return routeText + t('nodes.updateHint')
+  if (connected(p)) return routeText + (p.allowWorkbench ? t('nodes.both') : t('nodes.outbound'))
+  if (p.allowWorkbench) return routeText + t('nodes.inbound')
+  return routeText + (p.address ? t('nodes.peerHint') : t('nodes.localHint'))
 }
 export const short = (id: string) => id.slice(0, 12)
 export const message = (e: unknown) => (e instanceof Error ? e.message : translate('nodes.failure'))
@@ -89,6 +102,7 @@ export function useNodes(connection: string) {
     }
     void update()
     const off = client.onServerEvent((e) => {
+      if (e.kind === 'hub') dirty = true
       if (e.kind === 'node' && (!e.payload.topic || e.payload.topic === 'catalog')) dirty = true
     })
     let ticks = 0
@@ -127,10 +141,20 @@ export function NodePanel() {
   const [peerName, setPeerName] = useState('')
   const [name, setName] = useState<string>()
   const [confirmRemoval, setConfirmRemoval] = useState(false)
-  const [confirmSyncPeer, setConfirmSyncPeer] = useState<{ nodeId: string; name: string; localTaskCount: number } | null>(null)
+  const [confirmSyncPeer, setConfirmSyncPeer] = useState<{
+    nodeId: string
+    name: string
+    localTaskCount: number
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
+  const [host, setHost] = useState<string>()
+  const [invite, setInvite] = useState('')
+  const [link, setLink] = useState('')
+  const [invitedFrom, setInvitedFrom] = useState<string[]>([])
+  const [nearby, setNearby] = useState('')
+
   function openDevice(peer: Peer) {
     setPage('home')
     setError('')
@@ -144,16 +168,13 @@ export function NodePanel() {
     setPage('home')
     setError('')
   }
-  const [host, setHost] = useState<string>()
-  const [invite, setInvite] = useState('')
-  const [link, setLink] = useState('')
-  const [invitedFrom, setInvitedFrom] = useState<string[]>([])
+
   useEffect(() => {
     if (page !== 'invite' || !invite) return
-    const incoming = status?.peers.find((p) => !p.address && p.online && !invitedFrom.includes(p.nodeId))
+    const incoming = status?.peers.find((p) => p.online && !invitedFrom.includes(p.nodeId))
     if (incoming) openDevice(incoming)
   }, [status, page, invite, invitedFrom])
-  const [nearby, setNearby] = useState('')
+
   async function renamePeer(device: Peer) {
     setBusy(true)
     setError('')
@@ -182,15 +203,20 @@ export function NodePanel() {
         }
         if (action === 'rename') setName(undefined)
         changed(value)
-        if (action === 'pair') {
+        if (action === 'pair' || action === 'requestPeer') {
+          const parsedLink = link.trim() ? parsePairUrl(link.trim()) : null
+          const targetId =
+            parsedLink && parsedLink.ok
+              ? parsedLink.value.nodeId
+              : (fields as { nodeId?: string }).nodeId
           setLink('')
           setNearby('')
-          const peer = value.peers.find((p) => p.nodeId === link.trim().split('/')[3])
+          const peer = targetId ? value.peers.find((p) => p.nodeId === targetId) : undefined
           if (peer) openDevice(peer)
           else home()
         }
-        if (action === 'revoke' || !value.enabled) home()
-        if (!value.enabled || !value.discovery) setNearby('')
+        if (action === 'revoke') home()
+        if (!value.discovery) setNearby('')
         if (!value.enabled) setInvite('')
       }
     } catch (e) {
@@ -199,395 +225,424 @@ export function NodePanel() {
       setBusy(false)
     }
   }
+
   if (!status) return <p>{loadError || error || t('nodes.loading')}</p>
   if (status.pairingVersion !== 2) return <p>{t('nodes.version')}</p>
-  const { enabled, peers, nodeId, hosts, discovery } = status
+  const { enabled, peers, nodeId, hosts, discovery, discoverable = [] } = status
   const device = peers.find((p) => p.nodeId === selected)
+
   return (
     <div className="hb-nodes">
       {(error || loadError) && <Banner variant="danger">{error || loadError}</Banner>}
+
       {!device && page === 'home' && (
         <div className="hb-nodes-row">
-          {t('nodes.localName')}
-          <input
+          <span>{t('nodes.localName')}</span>
+          <Input
             aria-label={t('nodes.localName')}
             maxLength={48}
             value={name ?? status.name ?? ''}
             onChange={(e) => setName(e.target.value)}
           />
           <Button
+            size="sm"
             disabled={busy || !name?.trim() || name.trim() === status.name}
-            onClick={() => manage('rename', { name })}
+            onClick={() => void manage('rename', { name })}
           >
             {t('nodes.saveName')}
           </Button>
         </div>
       )}
-      {!enabled ? (
-        <>
-          <strong>{t('nodes.disabled')}</strong>
-          <p>{t('nodes.enableHint')}</p>
-          <Button variant="primary" disabled={busy} onClick={() => manage('enable')}>
-            {t('nodes.enable')}
+
+      {(device || page !== 'home') && (
+        <div className="hb-nodes-row">
+          <Button variant="ghost" size="sm" onClick={home}>
+            {t('nodes.back')}
           </Button>
-        </>
-      ) : (
+          <strong>
+            {device
+              ? device.nodeId === nodeId
+                ? t('nodes.local')
+                : device.name || device.alias || t('nodes.remote')
+              : { home: '', add: t('nodes.add'), invite: t('nodes.invite'), settings: t('nodes.settings') }[page]}
+          </strong>
+        </div>
+      )}
+
+      {page === 'home' && !device && (
         <>
-          {(device || page !== 'home') && (
-            <div className="hb-nodes-row">
-              <Button variant="ghost" size="sm" onClick={home}>
-                {t('nodes.back')}
+          <div className="hb-nodes-row">
+            <Button size="sm" variant="primary" onClick={() => setPage('add')}>
+              <PlusIcon size={15} />
+              {t('nodes.add')}
+            </Button>
+            {enabled ? (
+              <Button size="sm" onClick={() => setPage('invite')}>
+                {t('nodes.invite')}
               </Button>
-              <strong>
-                {device
-                  ? device.nodeId === nodeId
-                    ? t('nodes.local')
-                    : device.name || device.alias || t('nodes.remote')
-                  : { home: '', add: t('nodes.add'), invite: t('nodes.invite'), settings: t('nodes.settings') }[page]}
-              </strong>
-            </div>
-          )}
-          {page === 'home' && !device && (
-            <>
-              <div className="hb-nodes-row">
-                <Button variant="primary" onClick={() => setPage('add')}>
-                  <PlusIcon size={15} />
-                  {t('nodes.add')}
-                </Button>
-                <Button onClick={() => setPage('invite')}>{t('nodes.invite')}</Button>
-              </div>
-              <div className="hb-nodes-row hb-nodes-heading">
-                <strong>{t('nodes.myDevices')} {peers.length + 1}</strong>
-                <span>{t('nodes.enabled')}</span>
-              </div>
-            </>
-          )}
-          {page === 'home' && !device && (
-            <>
-              <div className="hb-node-device">
-                <HomeIcon size={20} />
-                <span className="hb-node-info">
-                  <strong>{t('nodes.local')}</strong>
-                  {status.name}
-                </span>
-                <StatusDot tone="running" />
-                {t('nodes.online')}
-              </div>
-              {peers.map((p) => (
-                <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
-                  <ServerIcon size={20} />
-                  <span className="hb-node-info">
-                    <strong>{p.name || p.alias || t('nodes.remote')}</strong>
-                    {connectionHint(p, t)}
+            ) : (
+              <Button size="sm" disabled={busy} onClick={() => void manage('enable')}>
+                {t('hub.lanEnable')}
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => setPage('settings')}>
+              <SettingsIcon size={15} />
+              {t('nodes.settings')}
+            </Button>
+          </div>
+
+          <div className="hb-nodes-row hb-nodes-heading">
+            <strong>
+              {t('nodes.myDevices')} {peers.length + 1}
+            </strong>
+            <span>{enabled ? t('nodes.enabled') : t('hub.lanOff')}</span>
+          </div>
+
+          <div className="hb-node-device">
+            <HomeIcon size={20} />
+            <span className="hb-node-info">
+              <strong>{t('nodes.local')}</strong>
+              {status.name} · {short(nodeId)}
+            </span>
+            <StatusDot tone="running" />
+            {t('nodes.online')}
+          </div>
+
+          {peers.map((p) => (
+            <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
+              <ServerIcon size={20} />
+              <span className="hb-node-info">
+                <strong>{p.name || p.alias || t('nodes.remote')}</strong>
+                {connectionHint(p, t)}
+              </span>
+              {p.online && (p.candidateHubCount ?? 0) > 1 && (
+                <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
+              )}
+              <StatusDot
+                tone={
+                  connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
+                    ? 'running'
+                    : 'muted'
+                }
+              />
+              {connectionLabel(p, t)}
+              <ChevronRightIcon size={16} />
+            </button>
+          ))}
+
+          {discoverable.length > 0 && (
+            <section className="hb-nodes-settings" data-testid="discoverable-hosts">
+              <strong>{t('hub.discoverableHosts')}</strong>
+              {discoverable.map((cand) => (
+                <div key={cand.nodeId} className="hb-nodes-row">
+                  <ServerIcon size={16} />
+                  <span>
+                    <strong>{cand.name || short(cand.nodeId)}</strong> · {short(cand.nodeId)} ·{' '}
+                    {t('hub.viaRoute', { hub: cand.hubName })}
                   </span>
-                  <StatusDot
-                    tone={
-                      connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
-                        ? 'running'
-                        : 'muted'
-                    }
-                  />
-                  {connectionLabel(p, t)}
-                  <ChevronRightIcon size={16} />
-                </button>
-              ))}
-              <div className="hb-nodes-row">
-                {t('nodes.defaultHost')}
-                <Select
-                  ariaLabel={t('nodes.defaultHost')}
-                  value={defaultHost || 'local'}
-                  disabled={busy}
-                  options={[
-                    { value: 'local', label: status.name || t('nodes.local') },
-                    ...peers
-                      .filter(connected)
-                      .map((p) => ({ value: p.nodeId, label: p.name || p.alias || t('nodes.remote') })),
-                    ...(defaultHost && !peers.some((p) => p.nodeId === defaultHost && connected(p))
-                      ? [
-                          {
-                            value: defaultHost,
-                            label:
-                              (peers.find((p) => p.nodeId === defaultHost)?.name ?? t('nodes.original')) + ' · ' + t('nodes.offline'),
-                            disabled: true
-                          }
-                        ]
-                      : [])
-                  ]}
-                  onValueChange={(id) => void manage('defaultHost', { nodeId: id === 'local' ? '' : id })}
-                />
-                <span>{t('nodes.defaultHint')}</span>
-              </div>
-            </>
-          )}
-          {device && (
-            <>
-              {connected(device) && (
-                <div className="hb-nodes-row">
-                  {t('nodes.deviceName')}
-                  <input
-                    aria-label={t('nodes.deviceName')}
-                    maxLength={48}
-                    value={peerName}
-                    onChange={(e) => setPeerName(e.target.value)}
-                  />
-                  <Button
-                    onClick={() => void renamePeer(device)}
-                    disabled={busy || !peerName.trim() || peerName.trim() === device.name}
-                  >
-                    {t('nodes.saveName')}
-                  </Button>
-                  <small>{t('nodes.renameHint')}</small>
-                </div>
-              )}
-              <Disclosure summary={t('nodes.connectionInfo')}>
-                <p>{t('nodes.deviceId')}　{device.nodeId}</p>
-                {device.address && <p>{t('nodes.address')}　{device.address}</p>}
-              </Disclosure>
-              <section className="hb-nodes-settings">
-                <strong>{connectionLabel(device, t)}</strong>
-                <p>{connectionHint(device, t)}</p>
-                {!connected(device) && device.online && device.supportsControl && (
-                  <p>{t('nodes.localId')}　{short(nodeId)}　{t('nodes.verifyId')}</p>
-                )}
-              </section>
-              {(device.allowWorkbench || (device.online && device.supportsControl)) && (
-                <section className="hb-nodes-settings">
-                  <strong>
-                    {device.allowWorkbench
-                      ? t('nodes.allowed')
-                      : device.address || connected(device)
-                        ? t('nodes.reverse')
-                        : t('nodes.request')}
-                  </strong>
-                  <p>
-                    {t('nodes.trustHint')}
-                  </p>
-                  {device.allowWorkbench ? (
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => manage('deauthorize', { nodeId: device.nodeId })}
-                    >
-                      {t('nodes.revoke')}
-                    </Button>
-                  ) : (
-                    <>
-                      <p>
-                        {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
-                      </p>
-                      <Button
-                        variant="primary"
-                        disabled={busy}
-                        onClick={() => manage('authorize', { nodeId: device.nodeId })}
-                      >
-                        {t('nodes.allow')}
-                      </Button>
-                    </>
-                  )}
-                </section>
-              )}
-              {device.allowWorkbench && (
-                <section className="hb-nodes-settings">
-                  <strong>{t('nodes.syncTasks')}</strong>
-                  <p>{t('nodes.syncTasksHint')}</p>
-                  <p>
-                    {device.syncTasks && device.peerSyncTasks
-                      ? t('nodes.syncTasksOn')
-                      : device.syncTasks
-                        ? t('nodes.syncTasksWaitPeer')
-                        : device.peerSyncTasks
-                          ? t('nodes.syncTasksPeerOnly')
-                          : t('nodes.syncTasksOff')}
-                  </p>
-                  {device.syncClockDriftMs ? (
-                    <Banner variant="warning">
-                      {t('nodes.syncTasksClockDrift', {
-                        minutes: Math.max(1, Math.round(device.syncClockDriftMs / 60000))
-                      })}
-                    </Banner>
-                  ) : null}
-                  {device.syncTasks ? (
-                    <Button
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void manage('syncTasks', { nodeId: device.nodeId, enabled: false })}
-                    >
-                      {t('nodes.syncTasksDisable')}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy || !connected(device)}
-                      onClick={() => {
-                        setConfirmSyncPeer({
-                          nodeId: device.nodeId,
-                          name: device.name || device.alias || short(device.nodeId),
-                          localTaskCount: status.localTaskCount ?? 0
-                        })
-                      }}
-                    >
-                      {t('nodes.syncTasksEnable')}
-                    </Button>
-                  )}
-                </section>
-              )}
-              {confirmSyncPeer && (
-                <ConfirmDialog
-                  title={t('nodes.syncTasksConfirmTitle', { name: confirmSyncPeer.name })}
-                  confirmLabel={t('nodes.syncTasksEnable')}
-                  onClose={() => setConfirmSyncPeer(null)}
-                  onConfirm={() => {
-                    const target = confirmSyncPeer
-                    setConfirmSyncPeer(null)
-                    void manage('syncTasks', { nodeId: target.nodeId, enabled: true })
-                  }}
-                >
-                  <p className="hb-confirm-copy">
-                    {t('nodes.syncTasksConfirmDesc', {
-                      name: confirmSyncPeer.name,
-                      count: confirmSyncPeer.localTaskCount
-                    })}
-                  </p>
-                </ConfirmDialog>
-              )}
-              <section className="hb-nodes-settings">
-                <strong>{t('nodes.management')}</strong>
-                <p>{t('nodes.disconnectHint')}</p>
-                <div className="hb-nodes-row">
                   <Button
                     size="sm"
+                    variant="secondary"
                     disabled={busy}
-                    onClick={() => manage('pause', { nodeId: device.nodeId, paused: !device.paused })}
+                    onClick={() =>
+                      void manage('requestPeer', { nodeId: cand.nodeId, hubId: cand.hubId })
+                    }
                   >
-                    {device.paused ? t('nodes.resume') : t('nodes.disconnect')}
+                    {t('hub.requestPeer')}
                   </Button>
-                  {confirmRemoval ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={busy}
-                        onClick={() => manage('revoke', { nodeId: device.nodeId })}
-                      >
-                        {t('nodes.confirmRemove')}
-                      </Button>
-                      <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(false)}>
-                        {t('common.cancel')}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(true)}>
-                      {t('nodes.remove')}
-                    </Button>
-                  )}
                 </div>
-              </section>
-            </>
+              ))}
+            </section>
           )}
-          {page === 'home' && !device && (
-            <div className="hb-nodes-settings">
-              <Button variant="ghost" onClick={() => setPage('settings')}>
-                <SettingsIcon size={15} />
-                {t('nodes.settings')}
-              </Button>
+
+          {peers.length > 0 && (
+            <div className="hb-nodes-row">
+              <span>{t('nodes.defaultHost')}</span>
+              <Select
+                ariaLabel={t('nodes.defaultHost')}
+                value={defaultHost || 'local'}
+                disabled={busy}
+                options={[
+                  { value: 'local', label: status.name || t('nodes.local') },
+                  ...peers
+                    .filter(connected)
+                    .map((p) => ({ value: p.nodeId, label: p.name || p.alias || t('nodes.remote') })),
+                  ...(defaultHost && !peers.some((p) => p.nodeId === defaultHost && connected(p))
+                    ? [
+                        {
+                          value: defaultHost,
+                          label:
+                            (peers.find((p) => p.nodeId === defaultHost)?.name ?? t('nodes.original')) +
+                            ' · ' +
+                            t('nodes.offline'),
+                          disabled: true
+                        }
+                      ]
+                    : [])
+                ]}
+                onValueChange={(id) => void manage('defaultHost', { nodeId: id === 'local' ? '' : id })}
+              />
+              <span>{t('nodes.defaultHint')}</span>
             </div>
           )}
-          {page === 'settings' && (
-            <>
-              <p>
-                {t('nodes.local')} · {short(nodeId)}　{t('nodes.port')} {status.port}
-              </p>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={discovery}
-                  disabled={busy}
-                  onChange={(e) => manage('discover', { enabled: e.target.checked })}
-                />
-                {t('nodes.discover')}
-              </label>
+        </>
+      )}
 
-              <p>{t('nodes.disableHint')}</p>
-              <Button disabled={busy} onClick={() => manage('disable')}>
-                {t('nodes.disable')}
+      {device && (
+        <>
+          {connected(device) && (
+            <div className="hb-nodes-row">
+              <span>{t('nodes.deviceName')}</span>
+              <Input
+                aria-label={t('nodes.deviceName')}
+                maxLength={48}
+                value={peerName}
+                onChange={(e) => setPeerName(e.target.value)}
+              />
+              <Button
+                size="sm"
+                onClick={() => void renamePeer(device)}
+                disabled={busy || !peerName.trim() || peerName.trim() === device.name}
+              >
+                {t('nodes.saveName')}
               </Button>
-            </>
+              <small>{t('nodes.renameHint')}</small>
+            </div>
           )}
-
-          {page === 'invite' && (
-            <>
+          <Disclosure summary={t('nodes.connectionInfo')}>
+            <p>
+              {t('nodes.deviceId')}　{device.nodeId}
+            </p>
+            {device.activeHubName && (
               <p>
-                {t('nodes.inviteHint')}
+                {device.rttMs !== undefined
+                  ? t('hub.viaRouteRtt', { hub: device.activeHubName, rtt: device.rttMs })
+                  : t('hub.viaRoute', { hub: device.activeHubName })}
+                {(device.candidateHubCount ?? 0) > 1
+                  ? ` (${t('hub.backupRoutes', { count: device.candidateHubCount ?? 0 })})`
+                  : ''}
               </p>
-              <div className="hb-nodes-row">
-                <input
-                  list="node-hosts"
-                  aria-label={t('nodes.localAddress')}
-                  placeholder={t('nodes.host')}
-                  value={host ?? hosts[0] ?? ''}
-                  onChange={(e) => setHost(e.target.value)}
-                />
-                <datalist id="node-hosts">
-                  {hosts.map((ip) => (
-                    <option key={ip} value={ip} />
-                  ))}
-                </datalist>
+            )}
+          </Disclosure>
+          <section className="hb-nodes-settings">
+            <strong>{connectionLabel(device, t)}</strong>
+            <p>{connectionHint(device, t)}</p>
+            {!connected(device) && device.online && device.supportsControl && (
+              <p>
+                {t('nodes.localId')}　{short(nodeId)}　{t('nodes.verifyId')}
+              </p>
+            )}
+          </section>
+          {(device.allowWorkbench || (device.online && device.supportsControl)) && (
+            <section className="hb-nodes-settings">
+              <strong>
+                {device.allowWorkbench
+                  ? t('nodes.allowed')
+                  : device.address || connected(device)
+                    ? t('nodes.reverse')
+                    : t('nodes.request')}
+              </strong>
+              <p>{t('nodes.trustHint')}</p>
+              {device.allowWorkbench ? (
                 <Button
                   size="sm"
                   disabled={busy}
-                  onClick={() => manage('invite', { host: host || hosts[0] })}
+                  onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}
                 >
-                  {t('nodes.generate')}
+                  {t('nodes.revoke')}
                 </Button>
-              </div>
-              {invite && (
-                <div className="hb-nodes-row">
-                  <input readOnly aria-label={t('nodes.localInvite')} value={invite} onFocus={(e) => e.target.select()} />
-                  <CopyButton key={invite} variant="secondary" text={invite} />
-                </div>
+              ) : (
+                <>
+                  <p>
+                    {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
+                  </p>
+                  <Button
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => void manage('authorize', { nodeId: device.nodeId })}
+                  >
+                    {t('nodes.allow')}
+                  </Button>
+                </>
               )}
-            </>
+            </section>
           )}
-          {page === 'add' && (
-            <>
+          {device.allowWorkbench && (
+            <section className="hb-nodes-settings">
+              <strong>{t('nodes.syncTasks')}</strong>
+              <p>{t('nodes.syncTasksHint')}</p>
               <p>
-                {t('nodes.addHint')}
+                {device.syncTasks && device.peerSyncTasks
+                  ? t('nodes.syncTasksOn')
+                  : device.syncTasks
+                    ? t('nodes.syncTasksWaitPeer')
+                    : device.peerSyncTasks
+                      ? t('nodes.syncTasksPeerOnly')
+                      : t('nodes.syncTasksOff')}
               </p>
-              {discovery && (
-                <div className="hb-nodes-row">
-                  <Select
-                    ariaLabel={t('nodes.nearby')}
-                    value={nearby || 'direct'}
-                    onValueChange={(id) => setNearby(id === 'direct' ? '' : id)}
-                    options={[
-                      { value: 'direct', label: t('nodes.direct') },
-                      ...status.nearby.map((n) => ({
-                        value: n.nodeId,
-                        label: short(n.nodeId) + ' · ' + n.host
-                      }))
-                    ]}
-                  />
-                  <span>{t('nodes.discoveryHint')}</span>
-                </div>
-              )}
-              <div className="hb-nodes-row">
-                <input
-                  aria-label={t('nodes.peerInvite')}
-                  placeholder={t('nodes.placeholder')}
-                  value={link}
-                  onChange={(e) => setLink(e.target.value)}
-                />
+              {device.syncClockDriftMs ? (
+                <Banner variant="warning">
+                  {t('nodes.syncTasksClockDrift', {
+                    minutes: Math.max(1, Math.round(device.syncClockDriftMs / 60000))
+                  })}
+                </Banner>
+              ) : null}
+              {device.syncTasks ? (
                 <Button
                   size="sm"
-                  disabled={busy || !link.trim()}
-                  onClick={() => manage('pair', { link: link.trim(), nearby: nearby || undefined })}
+                  disabled={busy}
+                  onClick={() => void manage('syncTasks', { nodeId: device.nodeId, enabled: false })}
                 >
-                  {t('nodes.connect')}
+                  {t('nodes.syncTasksDisable')}
                 </Button>
-              </div>
-            </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy || !connected(device)}
+                  onClick={() => {
+                    setConfirmSyncPeer({
+                      nodeId: device.nodeId,
+                      name: device.name || device.alias || short(device.nodeId),
+                      localTaskCount: status.localTaskCount ?? 0
+                    })
+                  }}
+                >
+                  {t('nodes.syncTasksEnable')}
+                </Button>
+              )}
+            </section>
           )}
+          {confirmSyncPeer && (
+            <ConfirmDialog
+              title={t('nodes.syncTasksConfirmTitle', { name: confirmSyncPeer.name })}
+              confirmLabel={t('nodes.syncTasksEnable')}
+              onClose={() => setConfirmSyncPeer(null)}
+              onConfirm={() => {
+                const target = confirmSyncPeer
+                setConfirmSyncPeer(null)
+                void manage('syncTasks', { nodeId: target.nodeId, enabled: true })
+              }}
+            >
+              <p className="hb-confirm-copy">
+                {t('nodes.syncTasksConfirmDesc', {
+                  name: confirmSyncPeer.name,
+                  count: confirmSyncPeer.localTaskCount
+                })}
+              </p>
+            </ConfirmDialog>
+          )}
+          <section className="hb-nodes-settings">
+            <strong>{t('nodes.management')}</strong>
+            <p>{t('nodes.disconnectHint')}</p>
+            <div className="hb-nodes-row">
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void manage('pause', { nodeId: device.nodeId, paused: !device.paused })}
+              >
+                {device.paused ? t('nodes.resume') : t('nodes.disconnect')}
+              </Button>
+              {confirmRemoval ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy}
+                    onClick={() => void manage('revoke', { nodeId: device.nodeId })}
+                  >
+                    {t('nodes.confirmRemove')}
+                  </Button>
+                  <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(false)}>
+                    {t('common.cancel')}
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" disabled={busy} onClick={() => setConfirmRemoval(true)}>
+                  {t('nodes.remove')}
+                </Button>
+              )}
+            </div>
+          </section>
+        </>
+      )}
+
+      {page === 'settings' && (
+        <>
+          <p>
+            {t('nodes.local')} · {short(nodeId)}
+            {status.port ? `　${t('nodes.port')} ${status.port}` : ''}
+          </p>
+          <div className="hb-nodes-row">
+            <Button
+              size="sm"
+              variant={discovery ? 'secondary' : 'primary'}
+              disabled={busy}
+              onClick={() => void manage('discover', { enabled: !discovery })}
+            >
+              {t('nodes.discover')} ({discovery ? t('hub.lanOn') : t('hub.lanOff')})
+            </Button>
+          </div>
+        </>
+      )}
+
+      {page === 'invite' && (
+        <>
+          <p>{t('nodes.inviteHint')}</p>
+          <div className="hb-nodes-row">
+            {hosts.length > 1 ? (
+              <Select
+                ariaLabel={t('nodes.localAddress')}
+                value={host ?? hosts[0] ?? ''}
+                onValueChange={setHost}
+                options={hosts.map((ip) => ({ value: ip, label: ip }))}
+                monospace
+              />
+            ) : (
+              <Input
+                aria-label={t('nodes.localAddress')}
+                placeholder={t('nodes.host')}
+                value={host ?? hosts[0] ?? ''}
+                onChange={(e) => setHost(e.target.value)}
+              />
+            )}
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={() => void manage('invite', { host: host || hosts[0] })}
+            >
+              {t('nodes.generate')}
+            </Button>
+          </div>
+          {invite && (
+            <div className="hb-adapter-card__cmd">
+              <code>{invite}</code>
+              <CopyButton key={invite} variant="secondary" text={invite} />
+            </div>
+          )}
+        </>
+      )}
+
+      {page === 'add' && (
+        <>
+          <p>{t('nodes.addHint')}</p>
+          <div className="hb-nodes-row">
+            <Input
+              aria-label={t('nodes.peerInvite')}
+              placeholder="http(s)://<hub>/#pair=<nodeId>.<inviteId>.<secret>"
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy || !link.trim()}
+              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined })}
+            >
+              {t('nodes.connect')}
+            </Button>
+          </div>
         </>
       )}
     </div>

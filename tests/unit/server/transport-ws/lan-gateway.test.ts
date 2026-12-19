@@ -1,14 +1,16 @@
-import { createSqliteStorage } from '@harbor/core'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { request } from 'node:https'
-import { tmpdir } from 'node:os'
-import { join, parse } from 'node:path'
-import { decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder, type RpcResponse } from '@harbor/contracts'
 import { expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
-import { createDeviceRegistry, prepareLanCertificate } from '../../../../server/auth/index.js'
-import { startLanGateway, startWsTransport, type LanGateway } from '../../../../server/transport-ws/index.js'
+import {
+  computeHubAuthHmac,
+  generateEd25519KeyPair,
+  MAX_HUB_FRAME_BYTES,
+  nodeIdFromPublicKey,
+  signHubChallenge,
+  type HubServerMessage
+} from '@harbor/contracts'
+import { createHubServer, runHubCli, type HubServerHandle } from '../../../../hub/index.js'
+import { startWsTransport } from '../../../../server/transport-ws/index.js'
 
 it('keeps the local listener usable after a port conflict and rejects foreign browser origins', async () => {
   const options = {
@@ -31,158 +33,290 @@ it('keeps the local listener usable after a port conflict and rejects foreign br
   }
 })
 
-it('serves a confined app over verified TLS and revokes every socket of just the selected device', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'hb-lan-'))
-  const host = '127.0.0.1'
-  let now = Date.now()
-  let server: LanGateway | undefined
-  const devices = createDeviceRegistry(':memory:', () => {}, id => server?.disconnect(id), () => now)
-  const db = createSqliteStorage(join(dir, 'state.db'))
-  for (const sessionId of ['one', 'two']) db.upsertSession({
-    sessionId, workspaceId: 'ws', title: 'test', cwd: dir, agentKind: 'claude', agentMode: 'structured',
-    status: 'idle', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1
-  })
-  const workspace = join(dir, 'work')
-  const distDir = join(dir, 'dist')
-  const assets = join(distDir, 'assets')
-  vi.stubEnv('HARBOR_LAN_CERT', undefined)
-  vi.stubEnv('HARBOR_LAN_KEY', undefined)
-  try {
-    await mkdir(assets, { recursive: true })
-    await mkdir(workspace)
-    await writeFile(join(distDir, 'index.html'), '<head><script src="/assets/main.js"></script></head>')
-    await writeFile(join(assets, 'main.js'), 'application')
-    await writeFile(join(workspace, 'view.png'), 'image')
-    await writeFile(join(dir, 'private.png'), 'not public')
-    await symlink(join(dir, 'private.png'), join(assets, 'extra.js'))
-    await symlink(join(dir, 'private.png'), join(workspace, 'leak.png'))
-    await symlink(dir, join(dir, 'alias'), 'dir')
-    const tls = await prepareLanCertificate(join(dir, 'cert'), host)
-    const ca = await readFile(tls.certificatePath!)
-    server = await startLanGateway({
-      attachments: db.attachments, ...tls, devices, distDir, host, port: 0, bootId: 'boot',
-      workspaceRoots: () => [workspace, join(dir, 'alias'), parse(dir).root],
-      handler: {
-        async onRpcRequest(conn, req) {
-          return { id: req.id, result: { deviceId: conn.deviceId, kind: conn.clientKind } }
-        }
+it('enforces hubSecret HMAC admission, paired_only stealth, 4 MiB frame cap, IP rate limiting, and harbor-hub CLI', async () => {
+  const out: string[] = []
+  expect(await runHubCli(['keygen'], { stdout: (l) => out.push(l) })).toBe(0)
+  const hubSecret = out[0]!.trim()
+  expect(hubSecret).toMatch(/^[a-f0-9]{64}$/)
+
+  let hub: HubServerHandle | undefined
+  const cliCode = await runHubCli(
+    ['start', '--host', '127.0.0.1', '--port', '0', '--secret', hubSecret, '--no-web'],
+    {
+      stdout: () => {},
+      onServerStarted: (s) => {
+        hub = s
       }
-    })
-    const origin = new URL(server.url).origin
-    function http(path: string, body?: string, headers: Record<string, string> = {}) {
-      return new Promise<{ code: number; text: string; cookies: string[] }>((resolve, reject) => {
-        const req = request(origin + path, {
-          ca, agent: false, method: body ? 'POST' : 'GET',
-          headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }
-        }, res => {
-          let text = ''
-          res.setEncoding('utf8')
-          res.on('error', reject)
-          res.on('data', chunk => { text += chunk })
-          res.on('end', () => resolve({ code: res.statusCode!, text, cookies: res.headers['set-cookie'] ?? [] }))
-        })
-        req.on('error', reject)
-        req.end(body)
+    }
+  )
+  expect(cliCode).toBe(0)
+  expect(hub).toBeDefined()
+
+  const rateLimitedHub = await createHubServer({
+    host: '127.0.0.1',
+    port: 0,
+    secret: hubSecret,
+    staticDir: null,
+    rateLimit: { windowMs: 60_000, maxConnectionsPerWindow: 4, maxAuthFailuresPerWindow: 2 }
+  })
+
+  try {
+    // 1. --no-web serves /healthz 200 and returns 404 on /
+    expect((await fetch(`${hub!.httpUrl}/healthz`)).status).toBe(200)
+    expect((await fetch(`${hub!.httpUrl}/`)).status).toBe(404)
+
+    // 2. Bad hubSecret is rejected with 4001
+    const badWs = new WebSocket(hub!.wsUrl)
+    const [rawChallenge] = await once(badWs, 'message')
+    const challenge = JSON.parse(String(rawChallenge)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const fakeNode = generateEd25519KeyPair()
+    const fakeNodeId = nodeIdFromPublicKey(fakeNode.publicKey)
+    badWs.send(
+      JSON.stringify({
+        type: 'hub.auth',
+        role: 'node',
+        nodeId: fakeNodeId,
+        publicKey: fakeNode.publicKey,
+        signature: signHubChallenge('node', challenge.nonce, fakeNodeId, fakeNodeId, fakeNode.secretKey),
+        secretHmac: computeHubAuthHmac('wrong-secret-1234', challenge.nonce, fakeNodeId),
+        visibility: 'paired_only'
       })
-    }
-    const access = (action: string, Cookie = '') => http('/api/access', JSON.stringify({ action }), { Cookie })
-    const image = (file: string, Cookie = '') =>
-      http('/api/local-image?path=' + encodeURIComponent(join(workspace, file)), undefined, { Cookie })
-    const socket = (Cookie: string, from = origin) =>
-      new WebSocket(origin.replace('https:', 'wss:') + '/ws', { headers: { Cookie }, ca, origin: from })
-    async function rpc(ws: WebSocket, method: string) {
-      const frame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
-        id: method, method,
-        params: { token: 'paired-browser', protocolVersion: 1, clientKind: 'cli', deviceId: 'untrusted' }
+    )
+    const [badCloseCode] = await once(badWs, 'close')
+    expect(badCloseCode).toBe(4001)
+
+    // 3. Valid node registers in paired_only stealth mode; unpaired scanner client is rejected stealthily (4001)
+    const stealthWs = new WebSocket(hub!.wsUrl)
+    const [ch2Raw] = await once(stealthWs, 'message')
+    const ch2 = JSON.parse(String(ch2Raw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    stealthWs.send(
+      JSON.stringify({
+        type: 'hub.auth',
+        role: 'node',
+        nodeId: fakeNodeId,
+        publicKey: fakeNode.publicKey,
+        signature: signHubChallenge('node', ch2.nonce, fakeNodeId, fakeNodeId, fakeNode.secretKey),
+        secretHmac: computeHubAuthHmac(hubSecret, ch2.nonce, fakeNodeId),
+        visibility: 'paired_only'
       })
-      if (!frame.ok) throw new Error(frame.error.message)
-      ws.send(frame.value)
-      const [message] = await once(ws, 'message')
-      const frames = new FrameDecoder().push(message)
-      if (!frames.ok) throw new Error(frames.error.message)
-      const decoded = decodeJsonPayload<RpcResponse>(frames.value[0]!.payload)
-      if (!decoded.ok) throw new Error(decoded.error.message)
-      return decoded.value.result
+    )
+    const [welcomeRaw] = await once(stealthWs, 'message')
+    expect(JSON.parse(String(welcomeRaw))).toMatchObject({ type: 'hub.welcome', role: 'node' })
+
+    const scannerKey = generateEd25519KeyPair()
+    const scannerId = nodeIdFromPublicKey(scannerKey.publicKey)
+    const scannerWs = new WebSocket(hub!.wsUrl)
+    const [chScanRaw] = await once(scannerWs, 'message')
+    const chScan = JSON.parse(String(chScanRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    scannerWs.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: scannerId,
+        publicKey: scannerKey.publicKey,
+        signature: signHubChallenge('client', chScan.nonce, scannerId, fakeNodeId, scannerKey.secretKey),
+        targetNodeId: fakeNodeId
+      })
+    )
+    const [scannerClose] = await once(scannerWs, 'close')
+    expect(scannerClose).toBe(4001)
+
+    // 4. Frame > 4 MiB is immediately disconnected with 1009
+    const oversizedClose = once(stealthWs, 'close')
+    stealthWs.send('x'.repeat(MAX_HUB_FRAME_BYTES + 1024))
+    expect((await oversizedClose)[0]).toBe(1009)
+
+    // 5. Rate limiter blocks IP after maxAuthFailuresPerWindow (2 failures -> 3rd gets HTTP 429)
+    for (let i = 0; i < 2; i += 1) {
+      const ws = new WebSocket(rateLimitedHub.wsUrl)
+      await once(ws, 'message')
+      ws.send('{"invalid":true}')
+      await once(ws, 'close')
     }
-
-    expect((await http('/')).text).toContain('name="harbor-access" content="lan"')
-    expect((await http('/assets/main.js')).text).toBe('application')
-    expect((await http('/assets/extra.js')).code).toBe(404)
-    expect((await http('/private.png')).code).toBe(404)
-    expect((await http('/', undefined, { Host: host + ':1' })).code).toBe(403)
-    expect((await http('/api/access', '{"action":"request"}', { Origin: 'https://other.invalid' })).code).toBe(403)
-    expect((await http('/api/access', 'x'.repeat(3000))).code).toBe(413)
-    expect((await image('view.png')).code).toBe(401)
-    expect(devices.pending()).toHaveLength(0)
-
-    const cookieValue = (value: string) => value.split(';')[0]!
-    const first = await access('request')
-    expect(first.cookies[0]).toContain('Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=120')
-    const pending = cookieValue(first.cookies[0]!)
-    expect(JSON.parse(first.text)).toMatchObject({ state: 'pending', code: devices.pending()[0]!.code })
-    await expect(once(socket(pending), 'open')).rejects.toThrow('401')
-    expect(devices.decide(devices.pending()[0]!.requestId, false)).toBe(true)
-    expect(JSON.parse((await access('status', pending)).text)).toEqual({ state: 'denied' })
-    const timeout = cookieValue((await access('request')).cookies[0]!)
-    now += 121_000
-    expect(JSON.parse((await access('status', timeout)).text)).toEqual({ state: 'expired' })
-
-    async function pair() {
-      const ticket = cookieValue((await access('request')).cookies[0]!)
-      const issued = devices.pending()[0]!
-      expect(devices.decide(issued.requestId, true)).toBe(true)
-      expect(JSON.parse((await access('status')).text)).toEqual({ state: 'unpaired' })
-      const response = await access('status', ticket)
-      expect(JSON.parse(response.text)).toEqual({ state: 'authorized' })
-      expect(JSON.parse((await access('status', ticket)).text)).toEqual({ state: 'expired' })
-      const cookie = response.cookies.find(c => c.startsWith('__Host-harbors-device='))!
-      expect(cookie).toContain('Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000')
-      return cookieValue(cookie)
-    }
-    const one = await pair()
-    const two = await pair()
-    const path = '/api/sessions/one/attachments'
-    const upload = { 'X-Attachment-Name': 'test.json', Cookie: one }
-    expect((await http(path, '{}')).code).toBe(401)
-    expect((await http(path, '{}', { ...upload, Origin: 'https://other.invalid' })).code).toBe(403)
-    const posted = await http(path, '{}', upload)
-    expect(posted.code).toBe(201)
-    const file = path + '/' + JSON.parse(posted.text).id
-    expect((await http(file)).code).toBe(401)
-    expect((await http(file, undefined, { Cookie: one })).text).toBe('{}')
-    expect((await http(file.replace('/one/', '/two/'), undefined, { Cookie: one })).code).toBe(404)
-    expect((await http(path + '/..%2Fprivate', undefined, upload)).code).toBe(404)
-    expect((await http(path, 'x'.repeat(10485761), upload)).code).toBe(413)
-    expect((await image('view.png', one)).text).toBe('image')
-    expect((await image('leak.png', one)).code).toBe(404)
-    expect((await image('../private.png', one)).code).toBe(404)
-    expect((await image('../alias/private.png', one)).code).toBe(404)
-    await expect(once(socket(one, 'https://other.invalid'), 'open')).rejects.toThrow()
-    const a = socket(one)
-    const b = socket(one)
-    const c = socket(two)
-    await Promise.all([a, b, c].map(ws => once(ws, 'open')))
-    const result = await rpc(a, 'hello') as { deviceId: string }
-    expect(result).toMatchObject({ authenticated: true, bootId: 'boot', clientKind: 'remote' })
-    expect(await rpc(a, 'inspect')).toEqual({ deviceId: result.deviceId, kind: 'remote' })
-    await rpc(c, 'hello')
-    const closed = Promise.all([once(a, 'close'), once(b, 'close')])
-    expect(devices.revoke(result.deviceId)).toBe(true)
-    expect((await closed).map(([code]) => code)).toEqual([4003, 4003])
-    await expect(once(socket(one), 'open')).rejects.toThrow('401')
-    expect((await image('view.png', one)).code).toBe(401)
-    expect(await rpc(c, 'inspect')).toMatchObject({ kind: 'remote' })
-    const expired = once(c, 'close')
-    now += 31 * 86_400_000
-    devices.sweep()
-    expect((await expired)[0]).toBe(4003)
-    await server.close()
-    await expect(http('/')).rejects.toThrow()
+    const blockedWs = new WebSocket(rateLimitedHub.wsUrl)
+    await expect(once(blockedWs, 'open')).rejects.toThrow('429')
   } finally {
-    await server?.close()
-    db.close()
-    devices.close()
-    vi.unstubAllEnvs()
-    await rm(dir, { recursive: true, force: true })
+    await hub?.close()
+    await rateLimitedHub.close()
   }
-}, 15_000)
+})
+
+it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces paired_only stealth, and enforces IP/channel/traffic quotas', async () => {
+  // 1. CLI must reject missing mode AND reject combining --public + --secret
+  const errs: string[] = []
+  expect(await runHubCli(['start', '--port', '0'], { stderr: (l) => errs.push(l), env: {} })).toBe(2)
+  expect(
+    await runHubCli(['start', '--public', '--secret', '1234567890', '--port', '0'], {
+      stderr: (l) => errs.push(l),
+      env: {}
+    })
+  ).toBe(2)
+  await expect(createHubServer({ host: '127.0.0.1', port: 0 })).rejects.toThrow()
+  await expect(
+    createHubServer({ host: '127.0.0.1', port: 0, publicMode: true, secret: '1234567890' })
+  ).rejects.toThrow()
+
+  // 2. Start a --public multi-tenant Hub with tight quotas for deterministic testing
+  let pubHub: HubServerHandle | undefined
+  const code = await runHubCli(
+    [
+      'start',
+      '--public',
+      '--no-web',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '0',
+      '--max-conns-per-ip',
+      '4',
+      '--max-channels-per-node',
+      '1',
+      '--max-bytes-per-sec',
+      '2048'
+    ],
+    {
+      stdout: () => {},
+      env: {},
+      onServerStarted: (s) => {
+        pubHub = s
+      }
+    }
+  )
+  expect(code).toBe(0)
+  expect(pubHub?.publicMode).toBe(true)
+
+  const openSockets: WebSocket[] = []
+  const track = (ws: WebSocket) => {
+    openSockets.push(ws)
+    return ws
+  }
+
+  try {
+    // 3. Attempting to spoof/squat someone else's nodeId in --public mode is rejected (4001)
+    const attacker = generateEd25519KeyPair()
+    const victim = generateEd25519KeyPair()
+    const victimNodeId = nodeIdFromPublicKey(victim.publicKey)
+    const spoofWs = track(new WebSocket(pubHub!.wsUrl))
+    const [spoofChRaw] = await once(spoofWs, 'message')
+    const spoofCh = JSON.parse(String(spoofChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    spoofWs.send(
+      JSON.stringify({
+        type: 'hub.auth',
+        role: 'node',
+        nodeId: victimNodeId,
+        publicKey: attacker.publicKey,
+        signature: signHubChallenge('node', spoofCh.nonce, victimNodeId, victimNodeId, attacker.secretKey)
+      })
+    )
+    expect((await once(spoofWs, 'close'))[0]).toBe(4001)
+
+    // 4. Two legitimate nodes connect in --public mode requesting `discoverable` -> forced to `paired_only` stealth!
+    const nodeA = generateEd25519KeyPair()
+    const nodeAId = nodeIdFromPublicKey(nodeA.publicKey)
+    const wsA = track(new WebSocket(pubHub!.wsUrl))
+    const [chARaw] = await once(wsA, 'message')
+    const chA = JSON.parse(String(chARaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const inboxA: HubServerMessage[] = []
+    wsA.on('message', (raw) => inboxA.push(JSON.parse(String(raw)) as HubServerMessage))
+    wsA.send(
+      JSON.stringify({
+        type: 'hub.auth',
+        role: 'node',
+        nodeId: nodeAId,
+        publicKey: nodeA.publicKey,
+        signature: signHubChallenge('node', chA.nonce, nodeAId, nodeAId, nodeA.secretKey),
+        visibility: 'discoverable',
+        activeInvites: ['inv_public_1111', 'inv_public_2222']
+      })
+    )
+    await vi.waitFor(() => expect(inboxA).toHaveLength(2))
+    expect(inboxA[0]).toMatchObject({ type: 'hub.welcome', role: 'node' })
+
+    const nodeB = generateEd25519KeyPair()
+    const nodeBId = nodeIdFromPublicKey(nodeB.publicKey)
+    const wsB = track(new WebSocket(pubHub!.wsUrl))
+    const [chBRaw] = await once(wsB, 'message')
+    const chB = JSON.parse(String(chBRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const inboxB: HubServerMessage[] = []
+    wsB.on('message', (raw) => inboxB.push(JSON.parse(String(raw)) as HubServerMessage))
+    wsB.send(
+      JSON.stringify({
+        type: 'hub.auth',
+        role: 'node',
+        nodeId: nodeBId,
+        publicKey: nodeB.publicKey,
+        signature: signHubChallenge('node', chB.nonce, nodeBId, nodeBId, nodeB.secretKey),
+        visibility: 'discoverable'
+      })
+    )
+    await vi.waitFor(() => expect(inboxB).toHaveLength(2))
+    // Forced paired_only stealth: stranger nodeB MUST NOT see nodeA in directory!
+    expect(inboxB[1]).toEqual({ type: 'hub.directory', nodes: [] })
+
+    // 5. Per-node channel quota (--max-channels-per-node 1): 1st invited client succeeds, 2nd gets 1008!
+    const client1 = generateEd25519KeyPair()
+    const client1Id = nodeIdFromPublicKey(client1.publicKey)
+    const wsC1 = track(new WebSocket(pubHub!.wsUrl))
+    const [chC1Raw] = await once(wsC1, 'message')
+    const chC1 = JSON.parse(String(chC1Raw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    wsC1.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: client1Id,
+        publicKey: client1.publicKey,
+        signature: signHubChallenge('client', chC1.nonce, client1Id, nodeAId, client1.secretKey),
+        targetNodeId: nodeAId,
+        inviteId: 'inv_public_1111'
+      })
+    )
+    const [welcomeC1Raw] = await once(wsC1, 'message')
+    expect(JSON.parse(String(welcomeC1Raw))).toMatchObject({ type: 'hub.welcome', role: 'client' })
+
+    const client2 = generateEd25519KeyPair()
+    const client2Id = nodeIdFromPublicKey(client2.publicKey)
+    const wsC2 = track(new WebSocket(pubHub!.wsUrl))
+    const [chC2Raw] = await once(wsC2, 'message')
+    const chC2 = JSON.parse(String(chC2Raw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const c2Closed = once(wsC2, 'close')
+    wsC2.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: client2Id,
+        publicKey: client2.publicKey,
+        signature: signHubChallenge('client', chC2.nonce, client2Id, nodeAId, client2.secretKey),
+        targetNodeId: nodeAId,
+        inviteId: 'inv_public_2222'
+      })
+    )
+    expect((await c2Closed)[0]).toBe(1008)
+
+    // 6. Concurrent IP connection limit (--max-conns-per-ip 4: wsA, wsB, wsC1 = 3 open; open 1 more = 4, 5th gets 429!)
+    const wsExtra = track(new WebSocket(pubHub!.wsUrl))
+    await once(wsExtra, 'open')
+    const wsOverIp = track(new WebSocket(pubHub!.wsUrl))
+    await expect(once(wsOverIp, 'open')).rejects.toThrow('429')
+    wsExtra.close()
+    await once(wsExtra, 'close')
+
+    // 7. Per-connection traffic byte rate quota (--max-bytes-per-sec 2048 -> >4096 bytes in 2s window closes with 1008!)
+    const rateClosed = once(wsC1, 'close')
+    const bigPayload = 'a'.repeat(5000)
+    wsC1.send(
+      JSON.stringify({
+        type: 'hub.relay',
+        toId: nodeAId,
+        channelId: 'ch_flood',
+        payload: { kind: 'e2ee.frame', seq: 1, data: bigPayload }
+      })
+    )
+    expect((await rateClosed)[0]).toBe(1008)
+  } finally {
+    for (const s of openSockets) {
+      try {
+        s.terminate()
+      } catch {
+        // Ignore
+      }
+    }
+    await pubHub?.close()
+  }
+})

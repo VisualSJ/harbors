@@ -220,9 +220,18 @@ export interface NodeAddress {
   host: string
   port: number
 }
+export interface NodeDiscoverableHost {
+  readonly nodeId: string
+  readonly publicKey?: string
+  readonly name?: string
+  readonly hubId: string
+  readonly hubName: string
+}
+
 export interface NodeStatus {
   defaultHost?: string
   name?: string
+  publicKey?: string
   pairingVersion: 2
   enabled: boolean
   discovery: boolean
@@ -231,8 +240,10 @@ export interface NodeStatus {
   localTaskCount?: number
   hosts: string[]
   nearby: NodeAddress[]
+  discoverable?: NodeDiscoverableHost[]
   peers: {
     nodeId: string
+    publicKey?: string
     online: boolean
     name?: string
     alias?: string
@@ -244,6 +255,10 @@ export interface NodeStatus {
     syncClockDriftMs?: number
     supportsControl: boolean
     address?: string
+    activeHubId?: string
+    activeHubName?: string
+    rttMs?: number
+    candidateHubCount?: number
   }[]
 }
 

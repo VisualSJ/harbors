@@ -32,19 +32,36 @@ module.exports = {
       severity: 'error',
       comment: 'contracts/ must not depend on any other top-level layer.',
       from: { path: '^contracts/' },
-      to: { path: '^(pty|agent-adapters|core|server|cli|frontend)/' }
+      to: { path: '^(pty|agent-adapters|hub|core|server|cli|frontend)/' }
     },
 
-    // 4. 顶层物理隔离：pty / agent-adapters / core / cli / frontend 互不引用且不引用 server
+    // 4. 顶层物理隔离：pty / agent-adapters / hub / core / cli / frontend 互不引用且不引用 server
     {
       name: 'isolated-layers-only-contracts',
       severity: 'error',
-      comment: 'pty, agent-adapters, core, cli, and frontend must never import each other or server.',
-      from: { path: '^(pty|agent-adapters|core|cli|frontend)/' },
+      comment: 'pty, agent-adapters, hub, core, cli, and frontend must never import each other or server.',
+      from: { path: '^(pty|agent-adapters|hub|core|cli|frontend)/' },
       to: {
-        path: '^(pty|agent-adapters|core|server|cli|frontend)/',
+        path: '^(pty|agent-adapters|hub|core|server|cli|frontend)/',
         pathNot: '^$1/'
       }
+    },
+
+    // 4.1 hub/ 内部单向 DAG：3 个 Level 0 模块互相隔离，server 与 index 不反向依赖 cli.ts
+    {
+      name: 'hub-level0-isolated',
+      severity: 'error',
+      from: { path: '^hub/(auth-gate|router|web-host)/' },
+      to: {
+        path: '^hub/(auth-gate|router|web-host|server)/|^hub/cli\\.ts$',
+        pathNot: '^hub/$1/'
+      }
+    },
+    {
+      name: 'hub-server-no-cli',
+      severity: 'error',
+      from: { path: '^hub/(server/|index\\.ts$)' },
+      to: { path: '^hub/cli\\.ts$' }
     },
 
     // 5. server 严禁引用客户端层 (cli / frontend)

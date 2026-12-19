@@ -4,7 +4,7 @@ import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRout
 import { NodePanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
-import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
+import { hostKey, randomUuid, resourceHost, resolveDefaults } from '@harbor/contracts'
 import type { AgentCatalogEntry, BotRecord, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import { PageShellSlotsContext, type PageShellSlots } from '../../plugin-api/index.js'
@@ -24,6 +24,7 @@ import {
   buildLocalImagePreviewUrl,
   clientDiagnostics,
   fetchLocalImageBlobUrl,
+  isHubClient,
   isLanClient,
   workbenchGrantKey,
   sharedProtocolClient,
@@ -294,7 +295,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
         reconcileAgentSessions()
         useAgentsStore.getState().setHistoryConnected(true)
-        setConnectionKey(crypto.randomUUID())
+        setConnectionKey(randomUuid())
       })
       void useAgentsStore.getState().loadCatalog()
       void useAgentsStore.getState().loadPlugins()
@@ -1350,21 +1351,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return () => clearTimeout(timer)
   }, [remote, conn.state, conn.needsLaunch])
 
+  const hubRemote = isHubClient()
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
-      if (!remote && !localWorkbench) return null
+      if (hubRemote || (!remote && !localWorkbench)) return null
       const cfg = sharedProtocolClient.getConfig()
       return buildLocalImagePreviewUrl(
         { wsUrl: conn.wsUrl || cfg.wsUrl, token: cfg.token },
         localPath
       )
     },
-    [remote, localWorkbench, conn.wsUrl, conn.state]
+    [hubRemote, remote, localWorkbench, conn.wsUrl, conn.state]
   )
 
   const loadLocalImageUrl = useCallback(
     (localPath: string, signal: AbortSignal): Promise<string | null> => {
-      if (conn.state !== 'connected') return Promise.resolve(null)
+      if (hubRemote || conn.state !== 'connected') return Promise.resolve(null)
       const cfg = sharedProtocolClient.getConfig()
       return fetchLocalImageBlobUrl(
         { wsUrl: conn.wsUrl || cfg.wsUrl, token: cfg.token },
@@ -1372,7 +1374,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         { signal }
       )
     },
-    [conn.wsUrl, conn.state]
+    [hubRemote, conn.wsUrl, conn.state]
   )
 
   const presentation = (sessionId: string): Partial<AgentChatPaneProps> => {
@@ -1449,8 +1451,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         modelOptions: snapshot ? snapshot.modelOptions : undefined,
         sessionTitle: session?.title,
         workspaceName: ws && ws.name + (host ? ' · ' + hostLabel(sessionId) : ''),
-        resolveLocalImageUrl: host ? undefined : resolveLocalImageUrl,
-        loadLocalImageUrl: host ? undefined : loadLocalImageUrl,
+        resolveLocalImageUrl: host || hubRemote ? undefined : resolveLocalImageUrl,
+        loadLocalImageUrl: host || hubRemote ? undefined : loadLocalImageUrl,
         onContinueInterrupted: session?.createdByBotId ? () => setDetailsId(sessionId) : undefined,
         onLaunchAgent: ws && !offline ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
         onImportExternal:
@@ -1504,8 +1506,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       onLaunchAgent: !offline ? () => { void handleNewBotChat(selectedBot.botId) } : undefined,
       emptyDescription: t('bot.emptyDesc'),
       starterPromptKeys: BOT_STARTER_KEYS,
-      resolveLocalImageUrl: host ? undefined : resolveLocalImageUrl,
-      loadLocalImageUrl: host ? undefined : loadLocalImageUrl
+      resolveLocalImageUrl: host || hubRemote ? undefined : resolveLocalImageUrl,
+      loadLocalImageUrl: host || hubRemote ? undefined : loadLocalImageUrl
     }
   }
 

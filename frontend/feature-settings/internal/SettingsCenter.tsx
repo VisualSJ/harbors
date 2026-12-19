@@ -8,8 +8,7 @@ import { settingsGroups, settingsLinks } from './navigation.js'
 import type { ConnectionSnapshot } from '../../state-settings/index.js'
 import type { SettingSection } from '../../plugin-api/index.js'
 import { AgentAdaptersPage } from './AgentAdaptersPage.js'
-import { LanManager } from './LanManager.js'
-import { ConnectionPage } from './ConnectionModal.js'
+import { AuthorizedBrowsersSection, HubGatewaySection, useHubStatusController } from './LanManager.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
 import './settings.css'
 
@@ -26,26 +25,22 @@ function DevicesAndConnectionsSettings() {
   const t = useT()
   const ctx = useContext(DevicesContext)!
   const localDesktop = !ctx.remote
+  const hubController = useHubStatusController(localDesktop && ctx.conn.state === 'connected')
+
   return (
     <div className="hb-pref-devices-stack">
-      <section className="hb-settings-group" aria-label={t('prefs.connSection')}>
-        <h3>1. {t('prefs.connSection')}</h3>
-        <ConnectionPage conn={ctx.conn} remote={ctx.remote} />
+      <section className="hb-settings-group" aria-label={t('prefs.hubSection')}>
+        <h3>1. {t('prefs.hubSection')}</h3>
+        <HubGatewaySection conn={ctx.conn} remote={ctx.remote} controller={hubController} />
       </section>
 
-      <section className="hb-settings-group" aria-label={t('prefs.meshSection')}>
-        <h3>2. {t('prefs.meshSection')}</h3>
-        {localDesktop && ctx.nodesPanel ? (
-          ctx.nodesPanel
-        ) : (
-          <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
-        )}
-      </section>
-
-      <section className="hb-settings-group" aria-label={t('prefs.phoneSection')}>
-        <h3>3. {t('prefs.phoneSection')}</h3>
-        {localDesktop && ctx.canManageLan ? (
-          <LanManager />
+      <section className="hb-settings-group" aria-label={t('prefs.trustSection')}>
+        <h3>2. {t('prefs.trustSection')}</h3>
+        {localDesktop ? (
+          <>
+            {ctx.nodesPanel}
+            <AuthorizedBrowsersSection controller={hubController} />
+          </>
         ) : (
           <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
         )}
@@ -78,7 +73,7 @@ export const settingsPlugin = {
       Page: AgentAdaptersPage },
     { id: 'connection', group: 'service', label: 'prefs.devices', offline: true,
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 40, icon: ServerIcon },
-      keywords: '设备 连接 主机 节点 手机 局域网 配对 connection device host node phone LAN',
+      keywords: '设备 连接 主机 节点 手机 局域网 配对 Hub E2EE SAS connection device host node phone LAN',
       Page: DevicesAndConnectionsSettings },
     { id: 'plugins', group: 'service', label: 'prefs.plugins', offline: true, Page: PluginSettings,
       navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 10 }, visible: ctx => ctx.hasPluginActions }

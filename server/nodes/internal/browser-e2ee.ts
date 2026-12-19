@@ -1,0 +1,708 @@
+import {
+  CLIENT_CAPABILITIES,
+  computeE2eeTranscriptHash,
+  createE2eeChannel,
+  createHarborError,
+  decodeJsonPayload,
+  decodePtyFencedWritePayload,
+  decodePtyFlowPayload,
+  decodePtyWritePayload,
+  deriveE2eeSessionKeys,
+  encodeFrame,
+  encodeJsonFrame,
+  encodePtyDataPayload,
+  FRAME_KIND,
+  FrameDecoder,
+  generateX25519KeyPair,
+  HelloParamsSchema,
+  nodeIdFromPublicKey,
+  PROTOCOL_VERSION,
+  randomHex,
+  RPC_METHOD,
+  RPC_POLICIES,
+  RpcRequestSchema,
+  signE2eeTranscript,
+  verifyE2eeTranscript,
+  verifyInviteProof,
+  type E2eeChannel,
+  type HubAuthorizedDevice,
+  type HubEnvelopePayload,
+  type IntegrityManifest,
+  type RpcMethod,
+  type RpcRequest,
+  type RpcResponse,
+  type ServerEvent
+} from '@harbor/contracts'
+import type { NodeIdentity } from './identity.js'
+
+export interface HubDeviceStorePort {
+  listHubDevices(): readonly HubAuthorizedDevice[]
+  allowedDeviceIds(): readonly string[]
+  approvePublicKey(input: {
+    readonly publicKey: string
+    readonly name: string
+    readonly hubId: string
+    readonly hubName: string
+    readonly multiHost?: boolean
+  }): HubAuthorizedDevice
+  authorizePublicKey(publicKey: string): {
+    readonly deviceId: string
+    readonly publicKey: string
+    readonly name: string
+    readonly hubId?: string
+    readonly hubName: string
+    readonly multiHost: boolean
+  } | undefined
+  multiHost(id: string): boolean
+  setMultiHost(id: string, enabled: boolean): boolean
+  decide?(id: string, allow: boolean, multiHost?: boolean): boolean
+  revoke(id: string): boolean
+  sweep(): void
+}
+
+export interface BrowserVirtualConnection {
+  readonly id: string
+  readonly transport: 'ws'
+  readonly clientKind: 'remote'
+  readonly deviceId: string
+  multiHost?: boolean
+  readonly capabilities: readonly string[]
+  sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
+  sendEvent(event: ServerEvent): boolean
+  sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
+  close(reason?: string): void
+}
+
+export interface RemoteBrowserDispatcherBridge {
+  readonly bootId: string
+  getFrontendIntegrity(): IntegrityManifest | null
+  onConnect(conn: BrowserVirtualConnection): void
+  onDisconnect(conn: BrowserVirtualConnection): void
+  onRpcRequest(conn: BrowserVirtualConnection, request: RpcRequest): Promise<RpcResponse>
+  onPtyWrite(conn: BrowserVirtualConnection, sessionId: string, data: Uint8Array): void
+  onPtyFencedWrite(conn: BrowserVirtualConnection, sessionId: string, expectedFgPgid: number, data: Uint8Array): void
+  onPtyFlow(conn: BrowserVirtualConnection, sessionId: string, action: 'pause' | 'resume'): void
+  transferAttachment?(
+    sessionTag: string,
+    method: 'attachment.upload' | 'attachment.read',
+    params: Record<string, unknown>
+  ): unknown
+}
+
+export interface PendingDeviceSasApproval {
+  readonly requestId: string
+  readonly kind: 'device'
+  readonly peerId: string
+  readonly publicKey: string
+  readonly name: string
+  readonly hubId: string
+  readonly hubName: string
+  readonly channelId: string
+  readonly code: string
+  readonly expiresAtMs: number
+  approve(multiHost: boolean): void
+  deny(): void
+}
+
+export interface BrowserE2eeManagerDeps {
+  readonly identity: NodeIdentity
+  readonly devices: HubDeviceStorePort
+  readonly bridge: RemoteBrowserDispatcherBridge
+  readonly getLocalName: () => string
+  readonly getHubName: (hubId: string) => string
+  readonly verifyAndBindInvite: (inviteId: string, deviceId: string) => string | undefined
+  readonly consumeInvite: (inviteId: string) => void
+  readonly sendRelay: (hubId: string, toId: string, channelId: string, payload: HubEnvelopePayload) => boolean
+  readonly onQueueSasApproval: (pending: PendingDeviceSasApproval) => void
+  readonly onAuthPolicyChanged: () => void
+}
+
+interface PendingBrowserHandshake {
+  readonly hubId: string
+  readonly channelId: string
+  readonly deviceId: string
+  readonly deviceName: string
+  readonly publicKey: string
+  readonly initiatorEphPublicKey: string
+  readonly initiatorNonce: string
+  readonly responderEphSecretKey: string
+  readonly transcriptHash: string
+  readonly inviteId?: string
+  readonly action: 'status' | 'request'
+}
+
+interface ActiveBrowserSession {
+  readonly hubId: string
+  readonly channelId: string
+  readonly deviceId: string
+  readonly publicKey: string
+  readonly e2ee: E2eeChannel
+  readonly decoder: FrameDecoder
+  readonly conn: BrowserVirtualConnection
+  helloCompleted: boolean
+  closed: boolean
+  destroy(notifyRemote: boolean, code?: number, reason?: string): void
+}
+
+export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
+  const handshakes = new Map<string, PendingBrowserHandshake>()
+  const awaitingApproval = new Map<
+    string,
+    {
+      readonly requestId: string
+      readonly hubId: string
+      readonly channelId: string
+      readonly deviceId: string
+      readonly publicKey: string
+      readonly name: string
+      readonly code: string
+      readonly expiresAtMs: number
+      readonly e2ee: E2eeChannel
+      decision?: 'allow' | 'deny'
+    }
+  >()
+  const recentDenied = new Map<string, number>()
+  const activeSessions = new Map<string, ActiveBrowserSession>()
+
+  const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
+
+  function openAuthorizedSession(
+    hubId: string,
+    channelId: string,
+    deviceId: string,
+    publicKey: string,
+    initialMultiHost: boolean,
+    e2ee: E2eeChannel
+  ): ActiveBrowserSession {
+    const mapKey = keyOf(hubId, deviceId, channelId)
+    const prev = activeSessions.get(mapKey)
+    if (prev) prev.destroy(false)
+
+    const connId = `e2ee-dev-${deviceId.slice(0, 12)}-${channelId}`
+
+    function sendWireBytes(rawFrame: Uint8Array): boolean {
+      if (session.closed) return false
+      const sealed = e2ee.seal(rawFrame)
+      return deps.sendRelay(hubId, deviceId, channelId, {
+        kind: 'e2ee.frame',
+        seq: sealed.seq,
+        data: sealed.data
+      })
+    }
+
+    const conn: BrowserVirtualConnection = {
+      id: connId,
+      transport: 'ws',
+      clientKind: 'remote',
+      deviceId,
+      ...(initialMultiHost ? { multiHost: true } : {}),
+      capabilities: CLIENT_CAPABILITIES,
+      sendFrame(kind, payload) {
+        const encoded = encodeFrame(kind as import('@harbor/contracts').FrameKind, payload)
+        if (!encoded.ok) return false
+        return sendWireBytes(encoded.value)
+      },
+      sendEvent(event) {
+        const encoded = encodeJsonFrame(FRAME_KIND.CTRL_EVENT, event)
+        if (!encoded.ok) return false
+        return sendWireBytes(encoded.value)
+      },
+      sendPtyData(sessionId, seq, fgPgid, data) {
+        const payload = encodePtyDataPayload(sessionId, seq, fgPgid, data)
+        const encoded = encodeFrame(FRAME_KIND.PTY_DATA, payload)
+        if (!encoded.ok) return false
+        return sendWireBytes(encoded.value)
+      },
+      close(reason = 'Closed') {
+        session.destroy(true, 1000, reason)
+      }
+    }
+
+    const session: ActiveBrowserSession = {
+      hubId,
+      channelId,
+      deviceId,
+      publicKey,
+      e2ee,
+      decoder: new FrameDecoder(),
+      conn,
+      helloCompleted: false,
+      closed: false,
+      destroy(notifyRemote: boolean, code = 1000, reason = 'Closed') {
+        if (session.closed) return
+        session.closed = true
+        activeSessions.delete(mapKey)
+        if (session.helloCompleted) {
+          deps.bridge.onDisconnect(conn)
+        }
+        if (notifyRemote) {
+          deps.sendRelay(hubId, deviceId, channelId, {
+            kind: 'e2ee.close',
+            code,
+            reason
+          })
+        }
+      }
+    }
+
+    activeSessions.set(mapKey, session)
+    return session
+  }
+
+  async function processDecryptedBrowserFrame(
+    session: ActiveBrowserSession,
+    decryptedBytes: Uint8Array
+  ): Promise<void> {
+    const frames = session.decoder.push(decryptedBytes)
+    if (!frames.ok) {
+      session.destroy(true, 4002, frames.error.message)
+      return
+    }
+
+    for (const frame of frames.value) {
+      if (session.closed) return
+
+      if (frame.kind === FRAME_KIND.CTRL_RPC_REQ) {
+        const json = decodeJsonPayload(frame.payload)
+        const parsedReq = RpcRequestSchema.safeParse(json.ok ? json.value : null)
+        if (!parsedReq.success) {
+          session.destroy(true, 4002, 'Invalid RPC request frame')
+          return
+        }
+        const req = parsedReq.data
+        const sendReply = (res: RpcResponse) => {
+          const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, res)
+          if (encoded.ok && !session.closed) {
+            const sealed = session.e2ee.seal(encoded.value)
+            deps.sendRelay(session.hubId, session.deviceId, session.channelId, {
+              kind: 'e2ee.frame',
+              seq: sealed.seq,
+              data: sealed.data
+            })
+          }
+        }
+
+        if (req.method === RPC_METHOD.HELLO) {
+          const hello = HelloParamsSchema.safeParse(req.params)
+          if (!hello.success || hello.data.protocolVersion !== PROTOCOL_VERSION) {
+            sendReply({
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', 'Incompatible protocol version')
+            })
+            session.destroy(true, 4002, 'Protocol mismatch')
+            return
+          }
+          const currentAuth = deps.devices.authorizePublicKey(session.publicKey)
+          if (!currentAuth) {
+            sendReply({
+              id: req.id,
+              error: createHarborError('UNAUTHORIZED', '浏览设备授权已失效或已被撤销')
+            })
+            session.destroy(true, 4003, 'Device revoked')
+            return
+          }
+          session.conn.multiHost = currentAuth.multiHost ? true : undefined
+          if (!session.helloCompleted) {
+            session.helloCompleted = true
+            deps.bridge.onConnect(session.conn)
+          }
+          const integrity = deps.bridge.getFrontendIntegrity()
+          sendReply({
+            id: req.id,
+            result: {
+              protocolVersion: PROTOCOL_VERSION,
+              authenticated: true,
+              clientKind: 'remote',
+              deviceId: session.deviceId,
+              ...(currentAuth.multiHost ? { multiHost: true } : {}),
+              bootId: deps.bridge.bootId,
+              chatAttachments: true,
+              serverTimeMs: Date.now(),
+              ...(integrity ? { frontendIntegrity: integrity } : {})
+            }
+          })
+          continue
+        }
+
+        if (!session.helloCompleted) {
+          sendReply({
+            id: req.id,
+            error: createHarborError('UNAUTHORIZED', 'Handshake hello required first')
+          })
+          continue
+        }
+
+        // Refresh live multiHost flag in case host toggled it
+        session.conn.multiHost = deps.devices.multiHost(session.deviceId) ? true : undefined
+
+        // Chunked chat attachment upload/read over E2EE channel (zero plaintext on Hub!)
+        if (
+          (req.method === 'attachment.upload' || req.method === 'attachment.read') &&
+          deps.bridge.transferAttachment
+        ) {
+          try {
+            const params =
+              req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+                ? (req.params as Record<string, unknown>)
+                : {}
+            const result = deps.bridge.transferAttachment(session.conn.id, req.method, params)
+            sendReply({ id: req.id, result })
+          } catch {
+            sendReply({
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', '附件分块传输失败')
+            })
+          }
+          continue
+        }
+
+        // Enforce local-only RPC policy for remote E2EE browsers!
+        const policy = Object.prototype.hasOwnProperty.call(RPC_POLICIES, req.method)
+          ? RPC_POLICIES[req.method as RpcMethod]
+          : undefined
+        const allowMultiHostNodeCall =
+          session.conn.multiHost === true &&
+          (req.method === RPC_METHOD.NODE_STATUS || req.method === RPC_METHOD.NODE_CALL)
+        if (policy?.permission === 'local' && !allowMultiHostNodeCall) {
+          sendReply({
+            id: req.id,
+            error: createHarborError('UNAUTHORIZED', '请在本机电脑执行该管理操作')
+          })
+          continue
+        }
+
+        const response = await deps.bridge.onRpcRequest(session.conn, req)
+        sendReply(response)
+        continue
+      }
+
+      if (!session.helloCompleted) continue
+
+      if (frame.kind === FRAME_KIND.PTY_WRITE) {
+        const decoded = decodePtyWritePayload(frame.payload)
+        if (decoded.ok) deps.bridge.onPtyWrite(session.conn, decoded.value.sessionId, decoded.value.data)
+      } else if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE) {
+        const decoded = decodePtyFencedWritePayload(frame.payload)
+        if (decoded.ok) {
+          deps.bridge.onPtyFencedWrite(
+            session.conn,
+            decoded.value.sessionId,
+            decoded.value.expectedFgPgid,
+            decoded.value.data
+          )
+        }
+      } else if (frame.kind === FRAME_KIND.PTY_FLOW) {
+        const decoded = decodePtyFlowPayload(frame.payload)
+        if (decoded.ok) deps.bridge.onPtyFlow(session.conn, decoded.value.sessionId, decoded.value.action)
+      }
+    }
+  }
+
+  return {
+    handleRelay(
+      hubId: string,
+      fromId: string,
+      channelId: string,
+      payload: HubEnvelopePayload
+    ): boolean {
+      const mapKey = keyOf(hubId, fromId, channelId)
+
+      if (payload.kind === 'e2ee.init' && payload.initiatorKind === 'device') {
+        let deviceId: string
+        try {
+          deviceId = nodeIdFromPublicKey(payload.initiatorPublicKey)
+        } catch {
+          return true
+        }
+        if (deviceId !== fromId) return true
+
+        const respEph = generateX25519KeyPair()
+        const respNonce = randomHex(32)
+        const transcriptHash = computeE2eeTranscriptHash({
+          initiatorId: deviceId,
+          initiatorPublicKey: payload.initiatorPublicKey,
+          initiatorEphPublicKey: payload.ephPublicKey,
+          initiatorNonce: payload.nonce,
+          responderNodeId: deps.identity.nodeId,
+          responderPublicKey: deps.identity.publicKey,
+          responderEphPublicKey: respEph.publicKey,
+          responderNonce: respNonce
+        })
+        const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
+
+        handshakes.set(mapKey, {
+          hubId,
+          channelId,
+          deviceId,
+          deviceName: (payload.initiatorName ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 60) || 'Browser',
+          publicKey: payload.initiatorPublicKey,
+          initiatorEphPublicKey: payload.ephPublicKey,
+          initiatorNonce: payload.nonce,
+          responderEphSecretKey: respEph.secretKey,
+          transcriptHash,
+          inviteId: payload.inviteId,
+          action: payload.action ?? 'request'
+        })
+
+        deps.sendRelay(hubId, deviceId, channelId, {
+          kind: 'e2ee.resp',
+          responderNodeId: deps.identity.nodeId,
+          responderName: deps.getLocalName(),
+          responderPublicKey: deps.identity.publicKey,
+          ephPublicKey: respEph.publicKey,
+          nonce: respNonce,
+          signature
+        })
+        return true
+      }
+
+      if (payload.kind === 'e2ee.auth' && handshakes.has(mapKey)) {
+        const hs = handshakes.get(mapKey)!
+        handshakes.delete(mapKey)
+
+        if (!verifyE2eeTranscript('initiator', hs.transcriptHash, payload.signature, hs.publicKey)) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4001,
+            reason: 'Invalid device transcript signature'
+          })
+          return true
+        }
+
+        const derived = deriveE2eeSessionKeys(
+          'responder',
+          hs.responderEphSecretKey,
+          hs.initiatorEphPublicKey,
+          hs.transcriptHash
+        )
+        if (!derived.ok) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4001,
+            reason: derived.error.message
+          })
+          return true
+        }
+
+        const e2ee = createE2eeChannel({
+          channelId,
+          role: 'responder',
+          sendKey: derived.value.sendKey,
+          recvKey: derived.value.recvKey
+        })
+
+        // 1. Returning paired browser -> zero-cookie Ed25519 signature auto-authorize!
+        const existingDevice = deps.devices.authorizePublicKey(hs.publicKey)
+        if (existingDevice) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.state',
+            state: 'authorized',
+            multiHost: existingDevice.multiHost
+          })
+          openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, existingDevice.multiHost, e2ee)
+          return true
+        }
+
+        // 2. Status check for unpaired/pending/denied browser
+        const nowMs = Date.now()
+        if (hs.action === 'status') {
+          const deniedAt = recentDenied.get(hs.deviceId)
+          if (deniedAt && nowMs - deniedAt < 60_000) {
+            recentDenied.delete(hs.deviceId)
+            deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'denied' })
+            return true
+          }
+          const waiting = [...awaitingApproval.values()].find(
+            (item) => item.deviceId === hs.deviceId && item.expiresAtMs > nowMs && !item.decision
+          )
+          if (waiting) {
+            deps.sendRelay(hubId, fromId, channelId, {
+              kind: 'e2ee.state',
+              state: 'pending',
+              code: waiting.code,
+              expiresAtMs: waiting.expiresAtMs
+            })
+            return true
+          }
+          deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'unpaired' })
+          return true
+        }
+
+        // 3. New #pair pairing request -> verify single-use inviteProof & queue 6-digit SAS!
+        if (!hs.inviteId || !payload.inviteProof) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.state',
+            state: 'unpaired',
+            reason: '请扫描最新配对二维码或打开完整 #pair 配对链接'
+          })
+          return true
+        }
+
+        const inviteSecret = deps.verifyAndBindInvite(hs.inviteId, hs.deviceId)
+        if (!inviteSecret || !verifyInviteProof(payload.inviteProof, inviteSecret, hs.transcriptHash)) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.state',
+            state: 'expired',
+            reason: '配对码已过期或已被使用，请重新生成'
+          })
+          return true
+        }
+
+        const hubName = deps.getHubName(hubId)
+        const expiresAtMs = nowMs + 120_000
+        const requestId = `req_dev_${randomHex(8)}`
+        const sasCode = derived.value.sasCode
+
+        const waitEntry = {
+          requestId,
+          hubId,
+          channelId,
+          deviceId: hs.deviceId,
+          publicKey: hs.publicKey,
+          name: hs.deviceName,
+          code: sasCode,
+          expiresAtMs,
+          e2ee
+        }
+        awaitingApproval.set(mapKey, waitEntry)
+
+        deps.sendRelay(hubId, fromId, channelId, {
+          kind: 'e2ee.state',
+          state: 'pending',
+          code: sasCode,
+          expiresAtMs
+        })
+
+        const boundInviteId = hs.inviteId
+        deps.onQueueSasApproval({
+          requestId,
+          kind: 'device',
+          peerId: hs.deviceId,
+          publicKey: hs.publicKey,
+          name: hs.deviceName,
+          hubId,
+          hubName,
+          channelId,
+          code: sasCode,
+          expiresAtMs,
+          approve(multiHost: boolean) {
+            awaitingApproval.delete(mapKey)
+            recentDenied.delete(hs.deviceId)
+            deps.consumeInvite(boundInviteId)
+            deps.devices.approvePublicKey({
+              publicKey: hs.publicKey,
+              name: hs.deviceName,
+              hubId,
+              hubName,
+              multiHost
+            })
+            deps.onAuthPolicyChanged()
+            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, multiHost, e2ee)
+            deps.sendRelay(hubId, fromId, channelId, {
+              kind: 'e2ee.state',
+              state: 'authorized',
+              multiHost
+            })
+          },
+          deny() {
+            awaitingApproval.delete(mapKey)
+            recentDenied.set(hs.deviceId, Date.now())
+            deps.consumeInvite(boundInviteId)
+            deps.sendRelay(hubId, fromId, channelId, {
+              kind: 'e2ee.state',
+              state: 'denied',
+              reason: '本机拒绝了该浏览设备的配对申请'
+            })
+          }
+        })
+        return true
+      }
+
+      if (payload.kind === 'e2ee.frame') {
+        if (awaitingApproval.has(mapKey)) {
+          // Unapproved pending channel sent an encrypted RPC frame before SAS approval -> block immediately!
+          awaitingApproval.delete(mapKey)
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4003,
+            reason: 'Pairing not yet approved'
+          })
+          return true
+        }
+        const session = activeSessions.get(mapKey)
+        if (!session) return false
+        const opened = session.e2ee.open(payload.seq, payload.data)
+        if (!opened.ok) {
+          session.destroy(true, 4002, opened.error.message)
+          return true
+        }
+        void processDecryptedBrowserFrame(session, opened.value)
+        return true
+      }
+
+      if (payload.kind === 'e2ee.close') {
+        handshakes.delete(mapKey)
+        awaitingApproval.delete(mapKey)
+        const session = activeSessions.get(mapKey)
+        if (session) {
+          session.destroy(false)
+          return true
+        }
+        return false
+      }
+
+      return false
+    },
+
+    handleClientOffline(hubId: string, clientId: string, channelId?: string): void {
+      for (const [k, s] of activeSessions) {
+        if (s.hubId === hubId && s.deviceId === clientId && (!channelId || s.channelId === channelId)) {
+          s.destroy(false)
+          activeSessions.delete(k)
+        }
+      }
+      for (const [k, w] of awaitingApproval) {
+        if (w.hubId === hubId && w.deviceId === clientId && (!channelId || w.channelId === channelId)) {
+          awaitingApproval.delete(k)
+        }
+      }
+    },
+
+    disconnectDevice(deviceId: string, closeCode = 4003): void {
+      for (const [, session] of [...activeSessions]) {
+        if (session.deviceId === deviceId) {
+          session.destroy(true, closeCode, 'Device authorization revoked')
+        }
+      }
+      for (const [k, w] of [...awaitingApproval]) {
+        if (w.deviceId === deviceId) {
+          awaitingApproval.delete(k)
+        }
+      }
+    },
+
+    disconnectHub(hubId: string, closeCode = 4004, notifyRemote = false): void {
+      for (const [k, h] of [...handshakes]) {
+        if (h.hubId === hubId) handshakes.delete(k)
+      }
+      for (const [k, w] of [...awaitingApproval]) {
+        if (w.hubId === hubId) awaitingApproval.delete(k)
+      }
+      for (const [, session] of [...activeSessions]) {
+        if (session.hubId === hubId) {
+          session.destroy(notifyRemote, closeCode, 'Hub disconnected')
+        }
+      }
+    },
+
+    closeAll(): void {
+      handshakes.clear()
+      awaitingApproval.clear()
+      recentDenied.clear()
+      for (const session of [...activeSessions.values()]) {
+        session.destroy(false)
+      }
+      activeSessions.clear()
+    }
+  }
+}

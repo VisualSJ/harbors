@@ -60,6 +60,10 @@ export interface RpcDispatcherDeps {
     input: Omit<Extract<import('@harbor/contracts').NodeOperation, { op: 'delegate' }>, 'op'>
   ) => Promise<{ readonly hostId: string; readonly hostName?: string } & import('@harbor/contracts').NodeDelegateResult>
   readonly reconcileRemote?: (dispatchId?: string) => Promise<void>
+  readonly onHubRequest?: (
+    method: string,
+    params: Record<string, unknown>
+  ) => Promise<Result<unknown>>
   readonly onLanRequest?: (
     method: string,
     params: Record<string, unknown>
