@@ -570,6 +570,7 @@ export async function startHarborDaemon(
             hasMore?: boolean
             clockDriftMs?: number
           }
+          if (!nodes.ledgerPeers().some((p) => p.nodeId === peer.nodeId)) break
           if (res.clockDriftMs) nodes.setClockDrift(peer.nodeId, res.clockDriftMs)
           for (const [k, v] of Object.entries(res.versionVector)) {
             remoteCursor[k] = Math.max(remoteCursor[k] ?? 0, v)

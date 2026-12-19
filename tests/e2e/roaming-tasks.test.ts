@@ -120,6 +120,9 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       { timeout: 8000 }
     )
 
+    // Disconnect B <-> C relay before testing local unmerge of A on B so C cannot echo A's task back mid-test
+    await b.manage('syncTasks', { nodeId: c.nodeId, enabled: false })
+
     // On B, create B's own task and rollback/purge A's imported tasks
     const taskB = await b.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
       action: 'create',
