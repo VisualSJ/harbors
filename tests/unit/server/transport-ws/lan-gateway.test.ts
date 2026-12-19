@@ -171,7 +171,8 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
       '--max-channels-per-node',
       '1',
       '--max-bytes-per-sec',
-      '2048'
+      '2048',
+      '--trust-proxy'
     ],
     {
       stdout: () => {},
@@ -294,6 +295,13 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
     await once(wsExtra, 'open')
     const wsOverIp = track(new WebSocket(pubHub!.wsUrl))
     await expect(once(wsOverIp, 'open')).rejects.toThrow('429')
+    // A distinct client IP forwarded by a reverse proxy (X-Forwarded-For / CF-Connecting-IP) has its own independent bucket
+    const wsOtherClientIp = track(
+      new WebSocket(pubHub!.wsUrl, { headers: { 'X-Forwarded-For': '203.0.113.88, 10.0.0.2' } })
+    )
+    await once(wsOtherClientIp, 'open')
+    wsOtherClientIp.close()
+    await once(wsOtherClientIp, 'close')
     wsExtra.close()
     await once(wsExtra, 'close')
 

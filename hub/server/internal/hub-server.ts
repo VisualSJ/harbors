@@ -25,6 +25,7 @@ export interface HubServerOptions {
   readonly port?: number
   readonly secret?: string
   readonly publicMode?: boolean
+  readonly trustProxy?: boolean
   readonly staticDir?: string | null
   readonly tls?: {
     readonly cert: string | Buffer
@@ -47,8 +48,24 @@ export interface HubServerHandle {
   close(closeCode?: number): Promise<void>
 }
 
-function remoteIp(req: IncomingMessage): string {
-  return req.socket.remoteAddress ?? 'unknown'
+function isLoopbackAddress(addr: string): boolean {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+}
+
+function remoteIp(req: IncomingMessage, trustProxy: boolean): string {
+  const socketIp = req.socket.remoteAddress ?? 'unknown'
+  if (trustProxy || isLoopbackAddress(socketIp)) {
+    const cf = req.headers['cf-connecting-ip']
+    if (typeof cf === 'string' && cf.trim().length > 0) return cf.trim()
+    const real = req.headers['x-real-ip']
+    if (typeof real === 'string' && real.trim().length > 0) return real.trim()
+    const xff = req.headers['x-forwarded-for']
+    if (typeof xff === 'string' && xff.trim().length > 0) {
+      const first = xff.split(',')[0]?.trim()
+      if (first) return first
+    }
+  }
+  return socketIp
 }
 
 export async function createHubServer(options: HubServerOptions): Promise<HubServerHandle> {
@@ -121,7 +138,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       socket.destroy()
       return
     }
-    const ip = remoteIp(req)
+    const ip = remoteIp(req, Boolean(options.trustProxy))
     if (!limiter.allowConnection(ip) || !limiter.acquireActive(ip)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
       socket.destroy()

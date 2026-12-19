@@ -27,6 +27,7 @@ const HUB_HELP = [
   '  --max-conns-per-ip <n>                   Max concurrent connections per IP (default: 32 public / 128 private)',
   '  --max-channels-per-node <n>              Max concurrent client channels per nodeId (default: 16 public)',
   '  --max-bytes-per-sec <bytes>              Max inbound bytes/sec per connection (default: 4MiB public)',
+  '  --trust-proxy                            Trust X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers',
   '  --static-dir <dir>                       Directory containing built frontend/dist assets',
   '  --no-web                                 Disable HTTP static frontend hosting (WebSocket /ws only)',
   '  --tls-cert <pem-path>                    TLS certificate path for HTTPS/WSS',
@@ -72,6 +73,7 @@ export async function runHubCli(
   let secret = env.HARBOR_HUB_SECRET?.trim() || ''
   let secretFile = ''
   let publicMode = env.HARBOR_HUB_PUBLIC?.trim() === '1'
+  let trustProxy = env.HARBOR_HUB_TRUST_PROXY?.trim() === '1'
   let maxConnsPerIp: number | undefined
   let maxChannelsPerNode: number | undefined
   let maxBytesPerSec: number | undefined
@@ -88,6 +90,10 @@ export async function runHubCli(
     }
     if (arg === '--public') {
       publicMode = true
+      continue
+    }
+    if (arg === '--trust-proxy') {
+      trustProxy = true
       continue
     }
     if (arg === '-h' || arg === '--help') {
@@ -193,6 +199,7 @@ export async function runHubCli(
       host,
       port,
       ...(publicMode ? { publicMode: true } : { secret }),
+      ...(trustProxy ? { trustProxy: true } : {}),
       ...(maxConnsPerIp ? { rateLimit: { maxConcurrentPerIp: maxConnsPerIp } } : {}),
       ...(maxChannelsPerNode ? { maxChannelsPerNode } : {}),
       ...(maxBytesPerSec ? { trafficQuota: { maxBytesPerSec } } : {}),
