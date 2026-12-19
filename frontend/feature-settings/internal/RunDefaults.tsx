@@ -13,7 +13,7 @@ import { SettingsResources, useDefaults, DefaultsContext, settings, modelOptions
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import type { SettingsPageProps } from '../../plugin-api/index.js'
-import { pickDefaultCatalogEntry } from '../../agent-ui/index.js'
+import { formatRejectedAdapterOptions, pickDefaultCatalogEntry } from '../../agent-ui/index.js'
 
 const label = {
   global: 'prefs.global', bot: 'bot.settings',
@@ -32,6 +32,12 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const localBots = useBotsStore(s => s.bots)
   const bots = resources?.bots ?? localBots
   const catalog = useAgentsStore(s => s.catalog)
+  const hostPlugins = useAgentsStore(s => s.pluginsByHost[host || ''])
+  const loadPlugins = useAgentsStore(s => s.loadPlugins)
+  useEffect(() => {
+    if (!hostPlugins) void loadPlugins(host)
+  }, [host, hostPlugins, loadPlugins])
+  const rejectedOptions = formatRejectedAdapterOptions(hostPlugins?.snapshot?.rejected, t)
   const agents = (host ? remote.catalog : catalog).filter(a => a.supportsStructured)
   const bot = bots.find(b => b.botId === target)
   const rowTarget = scope === 'global' ? '' : target
@@ -124,7 +130,8 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
       <Select value={values.agent ?? inherit} disabled={busy}
         onValueChange={v => update(v === inherit ? { safetyMode: values.safetyMode } : { agent: v, safetyMode: values.safetyMode })}
         options={[{ label: scope === 'bot' ? t('prefs.identity') : t('prefs.factory'), value: inherit },
-          ...agents.map(a => ({ label: a.displayName, value: a.kind, disabled: !a.installed }))]} />
+          ...agents.map(a => ({ label: a.displayName, value: a.kind, disabled: !a.installed })),
+          ...rejectedOptions]} />
     </Field>
     {agent && option &&
       <Field label={t('prefs.model')} hint={t('prefs.source') + ' · ' + source(effective.modelSource) + ' · ' + (effective.model ?? t('prefs.auto')) +

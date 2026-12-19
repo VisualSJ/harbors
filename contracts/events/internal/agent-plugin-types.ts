@@ -1,0 +1,58 @@
+import type { AgentKind } from '../../primitives/index.js'
+import type { AgentQuotaMode } from './quota.js'
+
+export type AgentPluginDriver = 'custom' | 'acp' | 'pty'
+export type AgentPluginSource = 'managed' | 'linked' | 'single-file'
+export type AgentPluginRejectReason =
+  | 'invalid_manifest'
+  | 'incompatible_plugin_too_old'
+  | 'incompatible_host_too_old'
+  | 'load_error'
+
+export interface AgentPluginDiagnostic {
+  readonly id?: string
+  readonly displayName?: string
+  readonly version?: string
+  readonly adapterApiVersion?: string
+  readonly minHarborVersion?: string
+  readonly pluginDir: string
+  readonly pluginSource: AgentPluginSource
+  readonly reason: AgentPluginRejectReason
+  readonly message: string
+  readonly detail?: string
+  readonly upgradeHint?: string
+}
+
+export interface AgentAdapterManifest {
+  readonly kind: AgentKind
+  readonly displayName: string
+  readonly version?: string
+  readonly adapterApiVersion?: string
+  readonly minHarborVersion?: string
+  readonly driver?: AgentPluginDriver
+  readonly descriptionZh?: string
+  readonly description: string
+  readonly defaultCommand: string
+  readonly defaultArgs?: readonly string[]
+  readonly supportsStructured: boolean
+  readonly supportsPty: boolean
+  readonly supportsResume?: boolean
+  readonly supportsInterrupt?: boolean
+  readonly modelInput?: 'text' | 'catalog'
+  readonly supportsConfig?: boolean
+  readonly supportsExternalDiscovery?: boolean
+  readonly supportsQuota?: boolean
+  readonly quotaMode?: AgentQuotaMode
+  readonly icon?: string
+  readonly installHint?: string
+  readonly upgradeHint?: string
+  readonly homepage?: string
+  readonly source: 'builtin' | 'plugin'
+  readonly pluginSource?: AgentPluginSource
+  readonly pluginDir?: string
+}
+
+export interface AgentCatalogEntry extends AgentAdapterManifest {
+  readonly installed: boolean
+  readonly resolvedBinaryPath: string | null
+}

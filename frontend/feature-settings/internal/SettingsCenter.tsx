@@ -1,12 +1,13 @@
 import { PluginBoundary } from '../../design-system/index.js'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import {
-  Banner, Button, CpuIcon, Field, Input, Modal, PaletteIcon,
+  Banner, BoxIcon, Button, CpuIcon, Field, Input, Modal, PaletteIcon,
   Select, ServerIcon, SettingsIcon, TerminalIcon, useOverlayHistory, useT, type I18nKey
 } from '../../design-system/index.js'
 import { settingsGroups, settingsLinks } from './navigation.js'
 import type { ConnectionSnapshot } from '../../state-settings/index.js'
 import type { SettingSection } from '../../plugin-api/index.js'
+import { AgentAdaptersPage } from './AgentAdaptersPage.js'
 import { LanManager } from './LanManager.js'
 import { ConnectionPage } from './ConnectionModal.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
@@ -71,6 +72,10 @@ export const settingsPlugin = {
     { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题',
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 10, icon: PaletteIcon },
       offline: true, Page: Appearance },
+    { id: 'adapters', group: 'runtime', label: 'prefs.adapters',
+      navigation: { group: { label: 'prefs.general', order: 10 }, order: 35, icon: BoxIcon },
+      keywords: 'adapter agent plugin custom cursor opencode aider 适配器 插件 自定义 版本 兼容',
+      Page: AgentAdaptersPage },
     { id: 'connection', group: 'service', label: 'prefs.devices', offline: true,
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 40, icon: ServerIcon },
       keywords: '设备 连接 主机 节点 手机 局域网 配对 connection device host node phone LAN',

@@ -37,7 +37,8 @@
 │
 ├── config/                            # [配置态] 用户可版本化/备份的配置
 │   ├── config.toml                    # 全局配置（默认 Shell、Agent 路径、端口、遥测开关）
-│   └── agents/                        # 自定义 Agent 探测规则与 Hook 模板
+│   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表
+│   └── agents/                        # 自定义 Agent Adapter 包目录 (<id>/adapter.json + index.mjs，兼容单文件 *.mjs)
 │
 └── worktrees/                         # [隔离工作树] 与控制数据物理分离，便于空间管理
     └── <repo-slug>/

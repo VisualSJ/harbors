@@ -156,6 +156,7 @@ export function CreateBotModal({
         <AgentPicker
           catalog={structuredCatalog}
           selected={selectedBotAgentEntry}
+          host={host}
           label={t('botModal.agentLabel')}
           onSelect={(entry) => {
             setPickedBotAgent(entry.kind)

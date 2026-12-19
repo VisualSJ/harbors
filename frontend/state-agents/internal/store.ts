@@ -8,12 +8,14 @@ import {
   type AgentComposerCommand,
   type AgentConfigOption,
   type AgentKind,
+  type AgentPluginsResult,
   type AgentQuotaEvent,
   type AgentQuotaSnapshot,
   type ExternalAgentSessionSummary,
   type HarborError,
   type PermissionTier,
   type RequestId,
+  type Result,
   type SessionId,
   type SessionRecord,
   type TraceContext,
@@ -70,6 +72,13 @@ export interface HostQuotaState {
   readonly fetchedAtMs?: number
 }
 
+export interface HostPluginsState {
+  readonly snapshot: AgentPluginsResult | null
+  readonly loading: boolean
+  readonly error: string | null
+  readonly fetchedAtMs?: number
+}
+
 let nextAttachmentKey = 0
 
 export interface AgentsState extends AgentHistoryActions {
@@ -87,6 +96,7 @@ export interface AgentsState extends AgentHistoryActions {
   readonly outcomeUnknownBySession: Readonly<Record<SessionId, boolean>>
   readonly catalog: readonly AgentCatalogEntry[]
   readonly loadingCatalog: boolean
+  readonly pluginsByHost: Readonly<Record<string, HostPluginsState>>
   readonly quotasByHost: Readonly<Record<string, HostQuotaState>>
   readonly externalWorkspaceId: WorkspaceId | null
   readonly externalSessions: readonly ExternalAgentSessionSummary[]
@@ -94,6 +104,12 @@ export interface AgentsState extends AgentHistoryActions {
   readonly error: string | null
 
   loadCatalog: () => Promise<void>
+  loadPlugins: (
+    host?: string,
+    options?: { readonly reload?: boolean }
+  ) => Promise<void>
+  installPluginLink: (targetPath: string) => Promise<Result<AgentPluginsResult>>
+  uninstallPlugin: (pluginId: string) => Promise<Result<AgentPluginsResult>>
   loadQuotas: (
     host?: string,
     options?: { readonly refresh?: boolean; readonly agentKind?: AgentKind }
@@ -169,6 +185,7 @@ let generation = 0
 let catalogRequest = 0
 let externalListRequest = 0
 const quotaRequestsByHost = new Map<string, number>()
+const pluginRequestsByHost = new Map<string, number>()
 const history = createAgentHistory({
   current: id => useAgentsStore.getState().bySession[id],
   removed: id => removed.has(id),
@@ -213,6 +230,7 @@ const initialState = {
   outcomeUnknownBySession: {} as Readonly<Record<SessionId, boolean>>,
   catalog: [] as readonly AgentCatalogEntry[],
   loadingCatalog: false,
+  pluginsByHost: {} as Readonly<Record<string, HostPluginsState>>,
   quotasByHost: {} as Readonly<Record<string, HostQuotaState>>,
   externalWorkspaceId: null as WorkspaceId | null,
   externalSessions: [] as readonly ExternalAgentSessionSummary[],
@@ -633,6 +651,120 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }
     }),
   clearError: () => set({ error: null }),
+  loadPlugins: async (host = '', options) => {
+    const key = host || ''
+    const request = (pluginRequestsByHost.get(key) ?? 0) + 1
+    pluginRequestsByHost.set(key, request)
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    const currentGen = generation
+
+    set((state) => {
+      const prev = state.pluginsByHost[key]
+      return {
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          [key]: {
+            snapshot: prev?.snapshot ?? null,
+            loading: true,
+            error: null,
+            ...(prev?.fetchedAtMs !== undefined ? { fetchedAtMs: prev.fetchedAtMs } : {})
+          }
+        }
+      }
+    })
+
+    const action = options?.reload ? 'reload' : 'list'
+    const res = key
+      ? await sharedProtocolClient.callHost<AgentPluginsResult>(
+          key,
+          RPC_METHOD.AGENT_PLUGINS,
+          { action }
+        )
+      : await sharedProtocolClient.request('agent.plugins', { action })
+
+    if (
+      currentGen !== generation ||
+      pluginRequestsByHost.get(key) !== request ||
+      connection !== sharedProtocolClient.getConnectionSnapshot()
+    ) {
+      return
+    }
+
+    if (!res.ok) {
+      set((state) => {
+        const prev = state.pluginsByHost[key]
+        return {
+          pluginsByHost: {
+            ...state.pluginsByHost,
+            [key]: {
+              snapshot: prev?.snapshot ?? null,
+              loading: false,
+              error: res.error.message,
+              ...(prev?.fetchedAtMs !== undefined ? { fetchedAtMs: prev.fetchedAtMs } : {})
+            }
+          }
+        }
+      })
+      return
+    }
+
+    set((state) => ({
+      ...(key === '' && Array.isArray(res.value.catalog)
+        ? { catalog: res.value.catalog }
+        : {}),
+      pluginsByHost: {
+        ...state.pluginsByHost,
+        [key]: {
+          snapshot: res.value,
+          loading: false,
+          error: null,
+          fetchedAtMs: Date.now()
+        }
+      }
+    }))
+  },
+  installPluginLink: async (targetPath) => {
+    const res = await sharedProtocolClient.request('agent.plugins', {
+      action: 'installLink',
+      targetPath
+    })
+    if (res.ok) {
+      set((state) => ({
+        catalog: res.value.catalog,
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          '': {
+            snapshot: res.value,
+            loading: false,
+            error: null,
+            fetchedAtMs: Date.now()
+          }
+        }
+      }))
+    }
+    return res
+  },
+  uninstallPlugin: async (pluginId) => {
+    const res = await sharedProtocolClient.request('agent.plugins', {
+      action: 'uninstall',
+      pluginId
+    })
+    if (res.ok) {
+      set((state) => ({
+        catalog: res.value.catalog,
+        pluginsByHost: {
+          ...state.pluginsByHost,
+          '': {
+            snapshot: res.value,
+            loading: false,
+            error: null,
+            fetchedAtMs: Date.now()
+          }
+        }
+      }))
+    }
+    return res
+  },
   loadQuotas: async (host = '', options) => {
     const key = host || ''
     const request = (quotaRequestsByHost.get(key) ?? 0) + 1
@@ -784,6 +916,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     catalogRequest++
     externalListRequest++
     quotaRequestsByHost.clear()
+    pluginRequestsByHost.clear()
     for (const items of Object.values(get().draftsBySession)) {
       for (const item of items) item.controller.abort()
     }

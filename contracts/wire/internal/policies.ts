@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { AgentQuotaSnapshot, DefaultsRow } from '../../events/index.js'
 import type { DiagnosticsSnapshot } from './diagnostics.js'
+import { AgentPluginsParamsSchema, type AgentPluginsResult } from './agent-plugins.js'
 import { DaemonAutostartParamsSchema, RPC_METHOD, type DaemonAutostartResult, type RpcMethod } from './rpc-schema.js'
 
 export interface AgentModelOptions {
@@ -41,6 +42,7 @@ const schemas = {
     offset: z.number().int().nonnegative().safe().optional()
   }).strict(),
   'agent.approve': approval,
+  'agent.plugins': AgentPluginsParamsSchema,
   'agent.quota': z.object({
     agentKind: token.optional(),
     refresh: z.boolean().optional()
@@ -85,6 +87,7 @@ export interface RequestResults {
     nextOffset: number | null
   }
   'agent.approve': Omit<z.infer<typeof approval>, 'reason'>
+  'agent.plugins': AgentPluginsResult
   'agent.quota': { readonly quotas: readonly AgentQuotaSnapshot[] }
   'daemon.autostart': DaemonAutostartResult
   'diagnostics.read': DiagnosticsSnapshot

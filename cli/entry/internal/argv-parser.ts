@@ -33,7 +33,9 @@ const BOOLEAN_FLAGS = new Set([
   'include-archived',
   'interrupt',
   'preserve',
-  'all'
+  'all',
+  'link',
+  'reload'
 ])
 
 const COMMAND_ALIASES: Readonly<Record<string, CommandGroup>> = {

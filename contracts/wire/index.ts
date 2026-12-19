@@ -1,4 +1,5 @@
 export * from './internal/nodes.js'
+export * from './internal/agent-plugins.js'
 export * from './internal/plugins.js'
 export { workbenchBuilds, workbenchAssetType } from './internal/workbench-assets.js'
 export * from './internal/tasks.js'

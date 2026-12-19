@@ -46,3 +46,11 @@ export type {
   AgentQuotaSnapshot,
   AgentQuotaEvent
 } from './internal/quota.js'
+export type {
+  AgentPluginDriver,
+  AgentPluginSource,
+  AgentPluginRejectReason,
+  AgentPluginDiagnostic,
+  AgentAdapterManifest,
+  AgentCatalogEntry
+} from './internal/agent-plugin-types.js'

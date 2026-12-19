@@ -1,0 +1,192 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentPluginsResult } from '@harbor/contracts'
+import { AgentPicker, formatRejectedAdapterOptions } from '../../../../frontend/agent-ui/index.js'
+import { t } from '../../../../frontend/design-system/index.js'
+import { AgentAdaptersPage } from '../../../../frontend/feature-settings/index.js'
+import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
+import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import { SettingsResources } from '../../../../frontend/state-settings/index.js'
+
+const SAMPLE_SNAPSHOT: AgentPluginsResult = {
+  hostApiVersion: '1.0',
+  harborVersion: '0.1.0',
+  agentsDir: '/Users/dev/.harbor/config/agents',
+  linkedDirs: ['/Users/dev/Projects/cursor-adapter'],
+  canManageLocal: true,
+  catalog: [
+    {
+      kind: 'codex',
+      displayName: 'Codex CLI',
+      description: 'OpenAI Codex coding agent',
+      defaultCommand: 'codex',
+      supportsStructured: true,
+      supportsPty: true,
+      source: 'builtin',
+      installed: true,
+      resolvedBinaryPath: '/usr/local/bin/codex'
+    },
+    {
+      kind: 'cursor-agent',
+      displayName: 'Cursor Agent',
+      version: '0.3.1',
+      adapterApiVersion: '1.0',
+      driver: 'custom',
+      description: 'Cursor custom adapter',
+      defaultCommand: 'cursor-agent',
+      supportsStructured: true,
+      supportsPty: true,
+      installHint: 'npm install -g @cursor/agent-cli',
+      source: 'plugin',
+      pluginSource: 'linked',
+      pluginDir: '/Users/dev/Projects/cursor-adapter',
+      installed: false,
+      resolvedBinaryPath: null
+    }
+  ],
+  rejected: [
+    {
+      id: 'legacy-aider',
+      displayName: 'Legacy Aider',
+      version: '0.0.4',
+      adapterApiVersion: '0.5',
+      pluginDir: '/Users/dev/.harbor/config/agents/legacy-aider',
+      pluginSource: 'managed',
+      reason: 'incompatible_plugin_too_old',
+      message: '未加载：插件版本过旧（插件 API v0.5，当前 Harbors 需要 API v1.0+），请升级该 Adapter 插件',
+      upgradeHint: 'git -C ~/.harbor/config/agents/legacy-aider pull'
+    },
+    {
+      id: 'nextgen-agent',
+      displayName: 'NextGen Agent',
+      version: '2.1.0',
+      adapterApiVersion: '2.0',
+      pluginDir: '/Users/dev/.harbor/config/agents/nextgen-agent',
+      pluginSource: 'managed',
+      reason: 'incompatible_host_too_old',
+      message: '未加载：当前 Harbors 版本过旧（插件需要 API v2.0，当前为 API v1.0），请升级 Harbors',
+      upgradeHint: 'brew upgrade harbors'
+    }
+  ]
+}
+
+afterEach(() => {
+  useAgentsStore.getState().reset()
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('P-013 Settings AgentAdaptersPage & rejected Select warnings', () => {
+  it('renders local desktop adapter management, bidirectional diagnostics, and CLI install hints', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const reqSpy = vi
+      .spyOn(sharedProtocolClient, 'request')
+      .mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(
+          <SettingsResources.Provider
+            value={{
+              bots: [],
+              projects: [],
+              hostLabel: () => 'Local',
+              hosts: [
+                { id: '', name: 'Mac Studio' },
+                { id: 'peer-1', name: 'Linux Box' }
+              ]
+            }}
+          >
+            <AgentAdaptersPage target="" close={() => {}} status={() => {}} />
+          </SettingsResources.Provider>
+        )
+      })
+
+      const text = document.body.textContent ?? ''
+      expect(reqSpy).toHaveBeenCalledWith('agent.plugins', { action: 'list' })
+      expect(text).toContain('/Users/dev/.harbor/config/agents')
+      expect(text).toContain('Legacy Aider')
+      expect(text).toContain('git -C ~/.harbor/config/agents/legacy-aider pull')
+      expect(text).toContain('NextGen Agent')
+      expect(text).toContain('brew upgrade harbors')
+      expect(text).toContain('Cursor Agent')
+      expect(text).toContain('npm install -g @cursor/agent-cli')
+      expect(text).toContain(t('prefs.adaptersAddFolder'))
+
+      // Open folder mount form and mount a folder
+      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersAddFolder'))
+      )!
+      act(() => addBtn.click())
+      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
+      expect(input).toBeTruthy()
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('hides local filesystem mount/remove buttons on mobile or cross-host read-only views while keeping diagnostics', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({
+      ok: true,
+      value: { ...SAMPLE_SNAPSHOT, canManageLocal: false }
+    })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+
+      const text = document.body.textContent ?? ''
+      expect(text).toContain(t('prefs.adaptersReadonlyHost'))
+      expect(text).toContain('Legacy Aider')
+      expect(text).toContain('NextGen Agent')
+      expect(text).not.toContain(t('prefs.adaptersAddFolder'))
+      expect(text).not.toContain(t('prefs.adaptersUnlink'))
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('formats disabled warning options for engine Select dropdowns and AgentPicker so rejected plugins never vanish silently', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const options = formatRejectedAdapterOptions(SAMPLE_SNAPSHOT.rejected, t)
+    expect(options).toHaveLength(2)
+    expect(options[0]).toMatchObject({
+      disabled: true,
+      label: `⚠ Legacy Aider（${t('prefs.adaptersSelectRejectedSuffix')}）`
+    })
+    expect(options[1]).toMatchObject({
+      disabled: true,
+      label: `⚠ NextGen Agent（${t('prefs.adaptersSelectRejectedSuffix')}）`
+    })
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      act(() => {
+        root.render(
+          <AgentPicker
+            catalog={SAMPLE_SNAPSHOT.catalog}
+            selected={SAMPLE_SNAPSHOT.catalog[0]!}
+            rejected={SAMPLE_SNAPSHOT.rejected}
+            label="Engine"
+            onSelect={() => {}}
+          />
+        )
+      })
+      const disabledBtns = document.querySelectorAll<HTMLButtonElement>(
+        '.hb-agent-option--rejected[disabled]'
+      )
+      expect(disabledBtns).toHaveLength(2)
+      expect(disabledBtns[0]?.textContent).toContain('⚠ Legacy Aider')
+      expect(disabledBtns[1]?.textContent).toContain('⚠ NextGen Agent')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+})

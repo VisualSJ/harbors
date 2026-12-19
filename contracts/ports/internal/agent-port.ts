@@ -1,7 +1,12 @@
 import type {
+  AgentAdapterManifest,
+  AgentCatalogEntry,
   AgentConfigOption,
   AgentEvent,
-  AgentQuotaMode,
+  AgentPluginDiagnostic,
+  AgentPluginDriver,
+  AgentPluginRejectReason,
+  AgentPluginSource,
   AgentQuotaSnapshot,
   ForegroundProcessSnapshot,
   PermissionTier
@@ -61,35 +66,34 @@ export interface IStructuredAgentSession {
   onEvent(listener: (event: AgentEvent) => void): () => void
 }
 
-export interface AgentAdapterManifest {
-  readonly kind: AgentKind
-  readonly displayName: string
-  readonly descriptionZh?: string
-  readonly description: string
-  readonly defaultCommand: string
-  readonly supportsStructured: boolean
-  readonly supportsPty: boolean
-  readonly supportsResume?: boolean
-  readonly supportsInterrupt?: boolean
-  readonly modelInput?: 'text' | 'catalog'
-  readonly supportsConfig?: boolean
-  readonly supportsExternalDiscovery?: boolean
-  readonly supportsQuota?: boolean
-  readonly quotaMode?: AgentQuotaMode
-  readonly installHint?: string
-  readonly homepage?: string
-  readonly source: 'builtin' | 'plugin'
+export type {
+  AgentPluginDriver,
+  AgentPluginSource,
+  AgentPluginRejectReason,
+  AgentPluginDiagnostic,
+  AgentAdapterManifest,
+  AgentCatalogEntry
 }
 
-export interface AgentCatalogEntry extends AgentAdapterManifest {
-  readonly installed: boolean
-  readonly resolvedBinaryPath: string | null
+export interface AdapterHostContext {
+  readonly apiVersion: string
+  readonly harborVersion: string
+  readonly pluginDir: string
+  createJsonlLineReader(
+    onLine: (parsed: unknown) => void,
+    onParseError?: (rawLine: string, err: unknown) => void
+  ): ((chunk: Buffer | string) => void) & { flush(): void }
+  readonly logger: {
+    info(msg: string): void
+    warn(msg: string): void
+    error(msg: string): void
+  }
 }
 
 export interface AgentAdapterPlugin {
-  readonly apiVersion: 1
+  readonly apiVersion: 1 | string
   readonly manifest: Omit<AgentAdapterManifest, 'source'>
-  createAdapter(): IAgentAdapter
+  createAdapter(ctx?: AdapterHostContext): IAgentAdapter
 }
 
 export interface AgentQuotaQueryOptions {

@@ -3,6 +3,7 @@ import type { ChatAttachmentStore } from '@harbor/core'
 import {
   CHAT_ATTACHMENT_LIMITS,
   CLIENT_CAPABILITIES,
+  createHarborError,
   type AgentModelOptions,
   type NodeOperation
 } from '@harbor/contracts'
@@ -83,6 +84,17 @@ export function openNodeWorkbench(
   return {
     close: conn.close,
     async call({ method, params = {} }: Extract<NodeOperation, { op: 'workbench' }>) {
+      if (
+        method === 'agent.plugins' &&
+        (params.action === 'installLink' || params.action === 'uninstall')
+      ) {
+        return {
+          error: createHarborError(
+            'UNAUTHORIZED',
+            '自定义 Agent 适配器本地目录挂载与卸载仅限目标主机本机执行'
+          )
+        }
+      }
       if (method === 'agent.models') return { result: await models() }
       if (method.startsWith('pty.')) {
         const { sessionId, data, action, expectedFgPgid } = params

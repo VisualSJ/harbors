@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { runAgentPluginSubcommand } from './plugin-cmd.js'
 import { replayHistory } from './replay.js'
 import {
   createHarborError,
@@ -211,6 +212,11 @@ export async function runAgentCommand(
       return result.ok?{exitCode:0,data:result.value,text:JSON.stringify(result.value,null,2)}:{exitCode:1,error:result.error}
     }finally{await client.value.close()}
   }
+  const pluginSubs = ['init', 'validate', 'install', 'uninstall', 'plugins']
+  if (!input.worker && sub && pluginSubs.includes(sub)) {
+    return runAgentPluginSubcommand(input, isManagedEnv)
+  }
+
   const validSubs = [
     'start',
     'send',
@@ -221,7 +227,8 @@ export async function runAgentCommand(
     'hibernate',
     ...SESSION_METHODS.keys(),
     'approve',
-    'events'
+    'events',
+    ...pluginSubs
   ]
   if (!sub || !validSubs.includes(sub)) {
     return {

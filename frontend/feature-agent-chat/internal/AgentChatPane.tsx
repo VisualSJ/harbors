@@ -27,6 +27,7 @@ import {
   useT,
   type I18nKey
 } from '../../design-system/index.js'
+import { formatRejectedAdapterOptions } from '../../agent-ui/index.js'
 import { useAgentsStore, useTextDraft, useSessionQueue, type ChatAttachmentRef } from '../../state-agents/index.js'
 import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
@@ -157,6 +158,10 @@ function SessionChat({
     sessionId ? Boolean(s.updatingConfigBySession[sessionId]) : false
   )
   const catalog = useAgentsStore((s) => s.catalog)
+  const sessionHost = resourceHost(sessionId)
+  const rejectedForHost = useAgentsStore(
+    (s) => s.pluginsByHost[sessionHost]?.snapshot?.rejected
+  )
   const unknown = useAgentsStore((s) => Boolean(sessionId && s.outcomeUnknownBySession[sessionId]))
   const sessionError = useAgentsStore((s) =>
     sessionId ? (s.errorBySession[sessionId] ?? null) : null
@@ -495,13 +500,22 @@ function SessionChat({
             { kind: currentKind, displayName: currentKind },
             ...structuredEntries
           ]
+      const rejectedItems = formatRejectedAdapterOptions(rejectedForHost, t)
       preLaunchOptions.push({
         id: 'agent',
         name: t('chat.configCategoryAgent'),
         category: 'other',
         type: 'select',
         currentValue: currentKind,
-        options: choices.map((e) => ({ value: e.kind, name: e.displayName }))
+        options: [
+          ...choices.map((e) => ({ value: e.kind, name: e.displayName })),
+          ...rejectedItems.map((item) => ({
+            value: item.value,
+            name: item.label,
+            description: item.description,
+            disabled: true
+          }))
+        ]
       })
     }
     const modelSpec = activeKind ? modelOptions?.find((m) => m.kind === activeKind) : undefined

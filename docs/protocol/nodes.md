@@ -29,7 +29,7 @@
 ## 2. 远端资源寻址与白名单边界
 
 - 本机前端使用 `@<64 位节点指纹>/<资源 ID>` 区分远端资源，发送前校验归属并还原原始 ID（含附属旁路会话引用 `sideOfSessionId`）；个人任务统一采用全局唯一紧凑 `TaskUid`（`<8位节点前缀>-<ULID>`，兼容解析本机旧数字别名），任务内的跨机多会话活书签数组 `sessionIds[]` 与跨机指派 `assigneeBotId` 直接持有规范化的 `@<64 位节点指纹>/<原始会话或Bot ID>` 全局引用（本机资源同步时自动补齐本机节点指纹前缀，接收端落本机视图时自动识别还原）。
-- 所有跨机请求都先校验控制权，工作台按明确列举的方法分发请求。控制方法白名单见 [contracts/wire/internal/nodes.ts](../../contracts/wire/internal/nodes.ts)，**不包含**设备管理、插件管理、凭据或递归多跳转发；可读写目标主机的运行默认值（`global` 与 `bot` 范围）、修改 Bot 基本资料/专属图标与默认权限档位（`bot.update`）、修改项目专属图标（`workspace.update`）、在任意远端会话底栏切换权限模式与模型（`agent.setConfig`）、发起与升格远端会话的附属侧边对话（`sideOfSessionId` 与 `session.promoteSideChat`）、查询远端主机的原厂命令/技能列表（`agent.commands`）与受控工作区 `@` 引用文件列表（`workspace.files`），以及编辑 Bot 记忆与专题笔记。
+- 所有跨机请求都先校验控制权，工作台按明确列举的方法分发请求。控制方法白名单见 [contracts/wire/internal/nodes.ts](../../contracts/wire/internal/nodes.ts)，**不包含**设备管理、业务插件安装卸载、本机自定义 Adapter 路径挂载/卸载（`agent.plugins` 的 `installLink` / `uninstall` 严格限本机）、凭据或递归多跳转发；可读写目标主机的运行默认值（`global` 与 `bot` 范围）、修改 Bot 基本资料/专属图标与默认权限档位（`bot.update`）、修改项目专属图标（`workspace.update`）、在任意远端会话底栏切换权限模式与模型（`agent.setConfig`）、发起与升格远端会话的附属侧边对话（`sideOfSessionId` 与 `session.promoteSideChat`）、查询远端主机的自定义 Agent 适配器加载与拒载升级诊断（`agent.plugins` 的只读 `list` / `reload`）、原厂命令/技能列表（`agent.commands`）与受控工作区 `@` 引用文件列表（`workspace.files`），以及编辑 Bot 记忆与专题笔记。
 - 聊天附件使用 `attachment.upload` 和 `attachment.read` 按偏移分块传输；上传缓存随浏览器通道释放，文件由所属主机按会话和附件 ID 校验，发送消息只引用已上传的附件 ID。
 - 设备授权变更记录节点指纹前缀和动作；工作台 RPC 的诊断连接 ID 带有 `peer-<指纹前缀>-`，便于按来源排查。
 

@@ -41,6 +41,10 @@ export interface RpcDispatcherDeps {
   ) => Promise<import('@harbor/contracts').DaemonAutostartResult>
   readonly defaults?: import('@harbor/contracts').DefaultsStore
   readonly modelOptions?: (kind?: string) => Promise<AgentModelOptions[]>
+  readonly manageAgentPlugins?: (
+    params: import('@harbor/contracts').AgentPluginsParams,
+    canManageLocal: boolean
+  ) => Promise<Result<import('@harbor/contracts').AgentPluginsResult>>
   readonly diagnostics?: Readonly<RuntimeDiagnostics>
   readonly onNodeDisconnect?: (id: string) => void
   readonly onNodeRequest?: (method: string, params: Record<string, unknown>, conn: TransportConnection) => Promise<unknown>

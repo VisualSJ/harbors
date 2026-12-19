@@ -223,6 +223,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const catalog = useAgentsStore((s) => s.catalog)
   const loadCatalog = useAgentsStore((s) => s.loadCatalog)
+  const loadPlugins = useAgentsStore((s) => s.loadPlugins)
 
   const localBots = useBotsStore((s) => s.bots)
   const bots = useMemo(()=>[...localBots,...network.bots],[localBots,network.bots])
@@ -296,6 +297,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setConnectionKey(crypto.randomUUID())
       })
       void useAgentsStore.getState().loadCatalog()
+      void useAgentsStore.getState().loadPlugins()
     })
 
     const unsubEvents = sharedProtocolClient.onServerEvent((event) => {
@@ -910,6 +912,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setCreationHost(defaultCreation)
     setShowBotModal(true)
     void loadCatalog()
+    void loadPlugins(defaultCreation)
   }
 
   const showPage = (plugin: PagePlugin, id?: string, host?: string, keepDrawer = false) => {
@@ -974,6 +977,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setAgentTargetId(target)
     setShowAgentModal(true)
     void loadCatalog()
+    void loadPlugins(defaultCreation)
   }
 
   const handleNewProjectChat = async (target = activeWorkspaceId) => {

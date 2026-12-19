@@ -2,7 +2,10 @@ import { workerDirectory } from '@harbor/core'
 import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
 import {
+  ADAPTER_API_VERSION,
+  AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
+  HARBOR_VERSION,
   isPermissionTier,
   normalizePermissionTier,
   resolveDefaults,
@@ -205,6 +208,56 @@ export function createAgentHandlers(ctx: DispatcherContext) {
 
   const methods: RpcMethodTable = {
     [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
+
+    [RPC_METHOD.AGENT_PLUGINS]: async ({ id, params, conn, remote }) => {
+      const parsed = AgentPluginsParamsSchema.safeParse(params)
+      if (!parsed.success) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            parsed.error.issues[0]?.message ?? 'Invalid agent.plugins parameters'
+          )
+        )
+      }
+      const action = parsed.data.action ?? 'list'
+      const isManaged = Boolean(
+        conn.managedAgent || conn.managedSessionId || asNonEmptyString(params.fromBotSession)
+      )
+      const canManageLocal =
+        !remote &&
+        conn.clientKind !== 'remote' &&
+        conn.clientKind !== 'hook' &&
+        !conn.id.startsWith('peer-') &&
+        !isManaged
+
+      if ((action === 'installLink' || action === 'uninstall') && !canManageLocal) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'UNAUTHORIZED',
+            '自定义 Agent 适配器本地目录挂载与卸载仅限目标主机本机执行'
+          )
+        )
+      }
+
+      if (!ctx.deps.manageAgentPlugins) {
+        if (action === 'installLink' || action === 'uninstall') {
+          return rpcErr(id, createHarborError('UNAVAILABLE', 'Agent plugin manager unavailable'))
+        }
+        return rpcOk(id, {
+          catalog: await agentSupervisor.catalog(),
+          rejected: [],
+          agentsDir: '',
+          linkedDirs: [],
+          hostApiVersion: ADAPTER_API_VERSION,
+          harborVersion: HARBOR_VERSION,
+          canManageLocal
+        })
+      }
+
+      return fromResult(id, await ctx.deps.manageAgentPlugins(parsed.data, canManageLocal))
+    },
 
     [RPC_METHOD.AGENT_QUOTA]: async ({ id, params }) => {
       const agentKind = asNonEmptyString(params.agentKind) as AgentKind | undefined
@@ -426,10 +479,16 @@ export function createAgentHandlers(ctx: DispatcherContext) {
 
       if (mode === 'pty') {
         let ptyCommand = commandOverride
-        if (!ptyCommand) {
+        let ptyArgs = argsOverride
+        if (!ptyCommand && typeof agentSupervisor.catalog === 'function') {
           const catalog = await agentSupervisor.catalog()
           const entry = catalog.find((item) => item.kind === resolvedKind)
           ptyCommand = entry?.resolvedBinaryPath ?? entry?.defaultCommand ?? resolvedKind
+          if (!ptyArgs && entry?.defaultArgs?.length) {
+            ptyArgs = entry.defaultArgs
+          }
+        } else if (!ptyCommand) {
+          ptyCommand = resolvedKind
         }
         const termRes = await sessionService.createTerminalSession({
           workspaceId,
@@ -439,7 +498,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           agentKind: resolvedKind,
           createdBySessionId,
           createdByBotId,
-          args: argsOverride,
+          args: ptyArgs,
           env: {
             ...env,
             HARBOR_MANAGED_AGENT: '1',

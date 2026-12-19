@@ -17,6 +17,7 @@ export {
 export {
   useAgentsStore,
   type AgentsState,
+  type HostPluginsState,
   type HostQuotaState,
   type DraftAttachment,
   type CreateAgentParams

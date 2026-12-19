@@ -72,6 +72,7 @@ function buildAcpSession(
   proc: ManagedPipeProcess,
   sessionId: SessionId,
   options?: {
+    readonly agentKind?: import('@harbor/contracts').AgentKind
     readonly reattachFrom?: HostedProcessInfo
     readonly skipStartupHandshake?: boolean
     readonly replyOnly?: boolean
@@ -80,6 +81,7 @@ function buildAcpSession(
   readonly session: IStructuredAgentSession
   readonly runStartupAndBind: (spawnOptions: StructuredAgentSpawnOptions) => Promise<Result<IStructuredAgentSession>>
 } {
+  const agentKind = options?.agentKind ?? 'acp'
   const reattach = options?.reattachFrom
   const replyOnly = options?.replyOnly === true
   const custom = asRecord(reattach?.meta.custom)
@@ -113,7 +115,7 @@ function buildAcpSession(
   const isBypassMode = (): boolean => {
     if (replyOnly) return false
     const modeVal = latestConfigOptions.find((o) => o.id === 'mode')?.currentValue
-    return normalizePermissionTier(modeVal, 'acp') === 'bypass'
+    return normalizePermissionTier(modeVal, agentKind) === 'bypass'
   }
 
   if (reattach?.meta.pendingApprovals) {
@@ -140,7 +142,7 @@ function buildAcpSession(
     proc.updateMeta(
       {
         kind: 'pipe',
-        agentKind: 'acp',
+        agentKind,
         turnId: state.turnId,
         rpcIdCounter,
         pendingApprovals: Object.fromEntries(state.pendingPermissions.entries()),
@@ -328,7 +330,7 @@ function buildAcpSession(
     }
     emitEvent({
       type: 'agent.exited',
-      agentKind: 'acp',
+      agentKind,
       exitCode: code,
       confirmed: true
     })
@@ -350,7 +352,7 @@ function buildAcpSession(
 
   const session: IStructuredAgentSession = {
     sessionId,
-    agentKind: 'acp',
+    agentKind,
 
     async sendTurn(content, turnOptions) {
       if (exited || proc.isExited()) {
@@ -447,11 +449,11 @@ function buildAcpSession(
       let wireValue = value
       if (configId === 'mode') {
         const modeOpt = latestConfigOptions.find((o) => o.id === 'mode')
-        const targetTier = normalizePermissionTier(value, 'acp')
+        const targetTier = normalizePermissionTier(value, agentKind)
         if (modeOpt && modeOpt.options.length > 0 && !modeOpt.options.some((c) => c.value === value)) {
           if (targetTier) {
             const matched = modeOpt.options.find(
-              (c) => normalizePermissionTier(c.value, 'acp') === targetTier
+              (c) => normalizePermissionTier(c.value, agentKind) === targetTier
             )
             if (matched) wireValue = matched.value
           }
@@ -505,7 +507,7 @@ function buildAcpSession(
         return err(createHarborError('INVALID_ARGUMENT', msg))
       }
 
-      if (configId === 'mode' && normalizePermissionTier(wireValue, 'acp') === 'bypass' && state.pendingPermissions.size > 0) {
+      if (configId === 'mode' && normalizePermissionTier(wireValue, agentKind) === 'bypass' && state.pendingPermissions.size > 0) {
         for (const [pendingReqId, pendingRpcId] of [...state.pendingPermissions.entries()]) {
           state.pendingPermissions.delete(pendingReqId)
           void proc.write(
@@ -666,7 +668,7 @@ function buildAcpSession(
     emitEvent({
       type: 'agent.detected',
       attachmentCapabilities: { images: promptCapabilities.image, files: true },
-      agentKind: 'acp',
+      agentKind,
       mode: 'structured',
       confidence: 1,
       detectedBy: 'adapter'
@@ -695,17 +697,19 @@ function buildAcpSession(
   return { session, runStartupAndBind }
 }
 
-export function createAcpAdapter(): IAgentAdapter {
+export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentAdapter {
+  const manifest = customManifest ?? ACP_MANIFEST
+  const kind = manifest.kind
   return {
-    kind: 'acp',
+    kind,
     supportsStructured: true,
-    manifest: ACP_MANIFEST,
+    manifest,
 
     async spawnStructured(
       options: StructuredAgentSpawnOptions
     ): Promise<Result<IStructuredAgentSession>> {
-      const command = options.commandOverride ?? 'acp'
-      const args = options.argsOverride ?? []
+      const command = options.commandOverride ?? manifest.defaultCommand
+      const args = options.argsOverride ?? [...(manifest.defaultArgs ?? [])]
       const env = options.env ? { ...process.env, ...options.env } : process.env
       const spawned = await spawnPipeProcess({
         sessionId: options.sessionId,
@@ -716,20 +720,23 @@ export function createAcpAdapter(): IAgentAdapter {
         processHost: options.processHost,
         meta: {
           kind: 'pipe',
-          agentKind: 'acp',
+          agentKind: kind,
           workspaceId: options.workspaceId,
           cwd: options.cwd,
           command,
           args
         },
-        missingCommandHint: `Executable "${command}" was not found on PATH. Install it or specify a command override.`,
-        launchErrorPrefix: 'Failed to launch ACP CLI: '
+        missingCommandHint: manifest.installHint
+          ? `Executable "${command}" was not found on PATH. ${manifest.installHint}`
+          : `Executable "${command}" was not found on PATH. Install it or specify a command override.`,
+        launchErrorPrefix: `Failed to launch ${manifest.displayName} CLI: `
       })
       if (!spawned.ok) {
         return spawned
       }
 
       const { runStartupAndBind } = buildAcpSession(spawned.value, options.sessionId, {
+        agentKind: kind,
         replyOnly: options.replyOnly
       })
       return runStartupAndBind(options)
@@ -747,6 +754,7 @@ export function createAcpAdapter(): IAgentAdapter {
       }
       const proc = wrapHostedPipeProcess(attached.value, options.processHost)
       const { session } = buildAcpSession(proc, options.hostedProcess.sessionId, {
+        agentKind: kind,
         reattachFrom: attached.value.info,
         skipStartupHandshake: true
       })

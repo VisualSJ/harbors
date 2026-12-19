@@ -9,17 +9,28 @@ import {
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
 
-export function createGenericPtyAdapter(kind: AgentKind = 'generic'): IAgentAdapter {
-  const manifest: AgentAdapterManifest = {
-    kind,
-    displayName: kind === 'generic' ? 'Generic Terminal CLI' : `${kind} (Terminal)`,
-    descriptionZh: '在交互式终端中运行命令行编程工具',
-    description: 'Run any command-line coding tool in an interactive terminal',
-    defaultCommand: kind === 'generic' ? 'sh' : kind,
-    supportsStructured: false,
-    supportsPty: true,
-    source: 'builtin'
-  }
+export function createGenericPtyAdapter(
+  kindOrManifest: AgentKind | AgentAdapterManifest = 'generic'
+): IAgentAdapter {
+  const manifest: AgentAdapterManifest =
+    typeof kindOrManifest === 'string'
+      ? {
+          kind: kindOrManifest,
+          displayName:
+            kindOrManifest === 'generic' ? 'Generic Terminal CLI' : `${kindOrManifest} (Terminal)`,
+          descriptionZh: '在交互式终端中运行命令行编程工具',
+          description: 'Run any command-line coding tool in an interactive terminal',
+          defaultCommand: kindOrManifest === 'generic' ? 'sh' : kindOrManifest,
+          supportsStructured: false,
+          supportsPty: true,
+          source: 'builtin'
+        }
+      : {
+          ...kindOrManifest,
+          supportsStructured: false,
+          supportsPty: true
+        }
+  const kind = manifest.kind
 
   return {
     kind,

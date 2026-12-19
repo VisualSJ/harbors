@@ -16,9 +16,9 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  createAgentPluginManager,
   readModelOptions,
-  createAgentRegistry,
-  loadAgentPluginsIntoRegistry
+  createAgentRegistry
 } from '@harbor/agent-adapters'
 import {
   onHostId,
@@ -275,10 +275,12 @@ export async function startHarborDaemon(
 
   const ptyRuntime = createPtyRuntime({ processHost })
   const agentRegistry = createAgentRegistry()
-  const pluginLoadResult = await loadAgentPluginsIntoRegistry(
-    agentRegistry,
-    paths.agentsConfigDir
-  )
+  const agentPluginManager = createAgentPluginManager({
+    registry: agentRegistry,
+    agentsDir: paths.agentsConfigDir,
+    linksFilePath: join(paths.configDir, 'agent-links.json')
+  })
+  const pluginLoadResult = await agentPluginManager.ensureFresh()
   for (const pluginErr of pluginLoadResult.errors) {
     process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
   }
@@ -914,6 +916,27 @@ export async function startHarborDaemon(
     },
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
+    manageAgentPlugins: async (params, canManageLocal) => {
+      const action = params.action ?? 'list'
+      if (action === 'list') {
+        return { ok: true, value: await agentPluginManager.snapshot(canManageLocal) }
+      }
+      if (action === 'reload') {
+        const snap = await agentPluginManager.reloadSnapshot(canManageLocal)
+        notifyNodes()
+        return { ok: true, value: snap }
+      }
+      if (action === 'installLink') {
+        const target = params.targetPath ?? params.dir ?? ''
+        const res = await agentPluginManager.installLink(target, canManageLocal)
+        if (res.ok) notifyNodes()
+        return res
+      }
+      const targetId = params.pluginId ?? params.id ?? params.targetPath ?? params.dir ?? ''
+      const res = await agentPluginManager.uninstall(targetId, canManageLocal)
+      if (res.ok) notifyNodes()
+      return res
+    },
     tasks,
     onTasksChanged: () => {
       tick()

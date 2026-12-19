@@ -81,6 +81,7 @@ export const RPC_METHOD = {
   TERMINAL_RESIZE: 'terminal.resize',
   TERMINAL_KILL: 'terminal.kill',
   AGENT_CATALOG: 'agent.catalog',
+  AGENT_PLUGINS: 'agent.plugins',
   AGENT_COMMANDS: 'agent.commands',
   AGENT_QUOTA: 'agent.quota',
   WORKER_SET_KEEP_ALIVE: 'worker.setKeepAlive',

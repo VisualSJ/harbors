@@ -23,6 +23,7 @@ export interface AgentConfigChoice {
   readonly value: string
   readonly name: string
   readonly description?: string
+  readonly disabled?: boolean
 }
 
 export interface AgentConfigOption {

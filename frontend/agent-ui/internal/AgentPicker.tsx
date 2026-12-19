@@ -1,21 +1,26 @@
 import './agent-picker.css'
-import type { AgentCatalogEntry } from '@harbor/contracts'
+import type { AgentCatalogEntry, AgentPluginDiagnostic } from '@harbor/contracts'
 import { Badge, Button, EmptyState, useI18n } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
+import { formatRejectedAdapterOptions } from './selection.js'
 
 interface Props {
   readonly catalog: readonly AgentCatalogEntry[]
   readonly selected: AgentCatalogEntry | null
   readonly label: string
+  readonly host?: string
+  readonly rejected?: readonly AgentPluginDiagnostic[]
   readonly onSelect: (entry: AgentCatalogEntry) => void
 }
 
 // The Bot form supplies only structured entries. Both forms use the same discovery and retry UI.
-export function AgentPicker({ catalog, selected, label, onSelect }: Props) {
+export function AgentPicker({ catalog, selected, label, host = '', rejected, onSelect }: Props) {
   const { locale, t } = useI18n()
   const loading = useAgentsStore(s => s.loadingCatalog)
   const loadCatalog = useAgentsStore(s => s.loadCatalog)
-  if (!catalog.length) {
+  const storeRejected = useAgentsStore(s => s.pluginsByHost[host || '']?.snapshot?.rejected)
+  const rejectedOptions = formatRejectedAdapterOptions(rejected ?? storeRejected, t)
+  if (!catalog.length && !rejectedOptions.length) {
     return (
       <EmptyState compact
         title={loading ? t('agentModal.discoveringTitle') : t('agentModal.noAgentsTitle')}
@@ -64,6 +69,20 @@ export function AgentPicker({ catalog, selected, label, onSelect }: Props) {
           </button>
         )
       })}
+      {rejectedOptions.map((item) => (
+        <button
+          key={item.value}
+          type="button"
+          disabled
+          aria-disabled="true"
+          className="hb-agent-option hb-agent-option--rejected"
+        >
+          <div className="hb-agent-option__top">
+            <span className="hb-agent-option__name">{item.label}</span>
+          </div>
+          <span className="hb-agent-option__desc">{item.description}</span>
+        </button>
+      ))}
     </div>
   )
 }

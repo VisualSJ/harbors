@@ -43,6 +43,14 @@
   opacity: 0.78;
 }
 
+.hb-agent-option--rejected,
+.hb-agent-option--rejected:hover {
+  opacity: 0.72;
+  cursor: not-allowed;
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+}
+
 .hb-agent-option__top {
   display: flex;
   align-items: center;

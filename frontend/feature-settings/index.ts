@@ -1,4 +1,5 @@
 export { settingsPlugin, terminalSection, type SettingsLocation } from './internal/SettingsCenter.js'
+export { AgentAdaptersPage } from './internal/AgentAdaptersPage.js'
 export { RunPage } from './internal/RunDefaults.js'
 export { LanManager } from './internal/LanManager.js'
 export { MemoryPage } from './internal/MemoryPage.js'

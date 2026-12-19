@@ -1,6 +1,9 @@
 export {
+  createAgentPluginManager,
   createAgentRegistry,
-  readModelOptions,
   loadAgentPluginsIntoRegistry,
-  type AgentRegistryOptions
+  readModelOptions,
+  type AgentPluginManagerOptions,
+  type AgentRegistryOptions,
+  type IAgentPluginManager
 } from './internal/registry.js'

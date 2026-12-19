@@ -503,6 +503,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return deny('受管 Agent 进程无权修改全局、Bot 或会话执行权限与安全配置')
         }
         if (
+          method === RPC_METHOD.AGENT_PLUGINS &&
+          (params.action === 'installLink' || params.action === 'uninstall')
+        ) {
+          return deny('受管 Agent 进程无权挂载或卸载自定义 Agent 适配器')
+        }
+        if (
           method.startsWith('daemon.') ||
           method.startsWith('lan.') ||
           method.startsWith('evolution.') ||

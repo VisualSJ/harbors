@@ -32,9 +32,9 @@ it('sorts contributions from different owners, searches tabs and keeps legacy en
 
 it('consolidates connection & device settings into one page available on both desktop and mobile while gating unavailable plugin actions', () => {
   const ids = (context: typeof local) => availableSettings(settingsPlugin.settings, context).map(s => s.id)
-  expect(ids(local)).toEqual(['appearance', 'connection', 'plugins'])
-  expect(ids({ ...local, canManageLan: false })).toEqual(['appearance', 'connection', 'plugins'])
-  expect(ids({ ...local, remote: true, hasPluginActions: false })).toEqual(['appearance', 'connection'])
+  expect(ids(local)).toEqual(['appearance', 'adapters', 'connection', 'plugins'])
+  expect(ids({ ...local, canManageLan: false })).toEqual(['appearance', 'adapters', 'connection', 'plugins'])
+  expect(ids({ ...local, remote: true, hasPluginActions: false })).toEqual(['appearance', 'adapters', 'connection'])
 })
 
 it('opens a contributed tab, drops disabled pages and restores a single entry on re-enable', () => {

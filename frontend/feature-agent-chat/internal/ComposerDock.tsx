@@ -168,7 +168,8 @@ function ComposerConfigBar({
         const items: readonly SelectOptionItem[] = option.options.map((choice) => ({
           value: choice.value,
           label: localizeConfigChoiceLabel(option, choice, t),
-          description: localizeConfigChoiceDesc(option, choice, t)
+          description: localizeConfigChoiceDesc(option, choice, t),
+          ...(choice.disabled ? { disabled: true } : {})
         }))
 
         const leadingIcon =

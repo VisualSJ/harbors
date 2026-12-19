@@ -44,8 +44,8 @@ it('consolidates Devices & Connections into one 3-section page and shows read-on
   const desktopCtx = { remote: false, multiHost: false, canManageLan: true, hasPluginActions: false }
   const mobileSections = availableSettings(settingsPlugin.settings, mobileCtx)
   const desktopSections = availableSettings(settingsPlugin.settings, desktopCtx)
-  expect(mobileSections.map(s => s.id)).toEqual(['appearance', 'connection'])
-  expect(desktopSections.map(s => s.id)).toEqual(['appearance', 'connection'])
+  expect(mobileSections.map(s => s.id)).toEqual(['appearance', 'adapters', 'connection'])
+  expect(desktopSections.map(s => s.id)).toEqual(['appearance', 'adapters', 'connection'])
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.body.appendChild(document.createElement('div')))

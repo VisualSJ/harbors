@@ -1,6 +1,35 @@
-import type { AgentCatalogEntry } from '@harbor/contracts'
+import type { AgentCatalogEntry, AgentPluginDiagnostic } from '@harbor/contracts'
+import type { TranslatorFn } from '../../design-system/index.js'
 
 const PREFERRED_AGENT_KINDS: readonly string[] = ['antigravity', 'codex']
+
+export interface RejectedAdapterOption {
+  readonly value: string
+  readonly label: string
+  readonly description: string
+  readonly disabled: true
+}
+
+export function formatRejectedAdapterOptions(
+  rejected: readonly AgentPluginDiagnostic[] | undefined,
+  t: TranslatorFn
+): readonly RejectedAdapterOption[] {
+  if (!rejected || rejected.length === 0) return []
+  return rejected.map((diag, index) => {
+    const tail = diag.pluginDir.split(/[\\/]+/).filter(Boolean).at(-1) ?? 'Adapter'
+    const name = diag.displayName ?? diag.id ?? tail
+    const suffixKey =
+      diag.reason === 'incompatible_plugin_too_old' || diag.reason === 'incompatible_host_too_old'
+        ? 'prefs.adaptersSelectRejectedSuffix'
+        : 'prefs.adaptersSelectInvalidSuffix'
+    return {
+      value: `__rejected_adapter_${diag.id ?? index}`,
+      label: `⚠ ${name}（${t(suffixKey)}）`,
+      description: diag.message,
+      disabled: true as const
+    }
+  })
+}
 
 export function pickDefaultCatalogEntry(
   catalog: readonly AgentCatalogEntry[],

@@ -57,6 +57,7 @@ const HELP_TEXT = [
   '  session  rename <id> --title <name> | archive <id> | restore <id>',
   '  session  delete <id> --confirm                              Permanently delete an archived session',
   '  agent    start | send | list | read | hibernate | approve | events',
+  '  agent    init <dir> [--driver custom|acp|pty] [--id <slug>] | validate <dir> | install <dir> [--link] | uninstall <id> | plugins [--reload]',
   '',
   'Global Options:',
   '  --json                                       Output machine-readable JSON',
