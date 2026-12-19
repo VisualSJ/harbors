@@ -46,6 +46,7 @@ describe('server/socket-publisher', () => {
 
     // 1. First daemon publishes
     const firstServer = createServer((sock) => {
+      sock.on('error', () => {})
       sock.end('first')
     })
     const firstPub = await publishUnixSocket(firstServer, canonicalPath)
@@ -66,6 +67,7 @@ describe('server/socket-publisher', () => {
 
     // 3. Second daemon detects dead incumbent (ECONNREFUSED) and atomically replaces it
     const secondServer = createServer((sock) => {
+      sock.on('error', () => {})
       sock.end('second')
     })
     const secondPub = await publishUnixSocket(secondServer, canonicalPath)
@@ -87,6 +89,7 @@ describe('server/socket-publisher', () => {
     const canonicalPath = join(dir, 'daemon.sock')
 
     const incumbentServer = createServer((sock) => {
+      sock.on('error', () => {})
       sock.end('incumbent')
     })
     const incumbentPub = await publishUnixSocket(incumbentServer, canonicalPath)
@@ -95,6 +98,7 @@ describe('server/socket-publisher', () => {
     handles.push(incumbentPub.value)
 
     const challengerServer = createServer((sock) => {
+      sock.on('error', () => {})
       sock.end('challenger')
     })
     rawServers.push(challengerServer)

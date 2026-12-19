@@ -21,11 +21,19 @@ export function probeUnixSocket(
 ): Promise<SocketProbeState> {
   return new Promise<SocketProbeState>((resolveProbe) => {
     let settled = false
-    const finish = (state: SocketProbeState): void => {
+    const finish = (state: SocketProbeState, graceful = false): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      socket.destroy()
+      socket.on('error', () => {})
+      if (graceful) {
+        socket.resume()
+        socket.end()
+        const cleanup = setTimeout(() => socket.destroy(), 50)
+        cleanup.unref?.()
+      } else {
+        socket.destroy()
+      }
       resolveProbe(state)
     }
 
@@ -33,7 +41,7 @@ export function probeUnixSocket(
     const timer = setTimeout(() => finish('indeterminate'), timeoutMs)
     timer.unref?.()
 
-    socket.once('connect', () => finish('alive'))
+    socket.once('connect', () => finish('alive', true))
     socket.once('error', (cause: NodeJS.ErrnoException) => {
       if (cause.code === 'ECONNREFUSED' || cause.code === 'ENOENT') {
         finish('dead')
