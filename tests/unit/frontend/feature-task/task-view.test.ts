@@ -1,10 +1,33 @@
 import { expect, it } from 'vitest'
+import type { TaskRecord } from '@harbor/contracts'
 import {
   checklistCounts,
   parseChecklist,
   serializeChecklist,
-  taskMarkdown
+  taskMarkdown,
+  taskView
 } from '../../../../frontend/feature-task/internal/task-view.js'
+
+const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
+  id,
+  version: 1,
+  status: 'todo',
+  title: `Task ${id}`,
+  description: '',
+  acceptance: '',
+  priority: 2,
+  tags: [],
+  parent: null,
+  depends: [],
+  planned: null,
+  due: null,
+  source: '',
+  archived: false,
+  created: 1700000000000,
+  author: 'user',
+  history: [],
+  ...overrides
+})
 
 it('previews layout and alt text without rewriting example markup inside a fence', () => {
   const example = '<img src="/image" alt="Logo" />'
@@ -33,4 +56,19 @@ it('parses and serializes Markdown checklists while upgrading legacy plain-text 
     '- [ ] All tests pass\n- [x] Zero hardcoded colors\n- [ ] Mobile parity'
   )
   expect(checklistCounts('')).toBeUndefined()
+})
+
+it('retains unscheduled todo tasks with preset dependencies or assignee bot in inbox until scheduled or linked', () => {
+  const rows = [
+    makeTask('1', { title: 'Plain todo' }),
+    makeTask('2', { title: 'With dependency', depends: ['1'] }),
+    makeTask('3', { title: 'With preselected bot', assigneeBotId: 'bot-a' }),
+    makeTask('4', { title: 'Planned task', planned: '2026-12-19' }),
+    makeTask('5', { title: 'Due task', due: Date.UTC(2026, 11, 20) }),
+    makeTask('6', { title: 'Subtask', parent: '1' }),
+    makeTask('7', { title: 'Linked session', sessionIds: ['sess-1'] }),
+    makeTask('8', { title: 'Started', status: 'in_progress' })
+  ]
+  const { views } = taskView(rows, '', 'inbox', '2026-12-19')
+  expect(views.inbox.map((t) => t.id)).toEqual(['1', '2', '3'])
 })

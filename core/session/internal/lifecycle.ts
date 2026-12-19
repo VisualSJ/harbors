@@ -120,6 +120,9 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       if (activity === 'idle' && (quiescent || capabilities.includes('hibernate'))) {
         capabilities.push('archive')
       }
+      if (s.sideOfSessionId && activity === 'idle') {
+        capabilities.push('delete')
+      }
     }
     const attachmentCapabilities = runtimeKind === 'pty' ? defaultAttachmentCapabilities()
       : s.attachmentCapabilities ?? defaultAttachmentCapabilities(s.agentKind)
@@ -242,7 +245,16 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       }
       const pending = archiveBlocker?.(id)
       if (pending) return conflict(pending)
-      return ok(save({ ...s, management: 'archived', updatedAtMs: Date.now() }, 'session.archived'))
+      const archived = save({ ...s, management: 'archived', updatedAtMs: Date.now() }, 'session.archived')
+      for (const child of storage.listSessions()) {
+        if (child.sideOfSessionId !== id || child.management === 'archived') continue
+        if (exclusive.has(child.sessionId) || users.has(child.sessionId)) continue
+        const projectedChild = project(child)
+        if (projectedChild.capabilities?.includes('hibernate')) {
+          await sleep(projectedChild).catch(() => {})
+        }
+      }
+      return ok(archived)
     })
   }
 
@@ -262,8 +274,31 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
 
   function deleteSession(id: SessionId, confirm: boolean) {
     return manage<void>(id, async s => {
-      if (confirm !== true || s.management !== 'archived' || !s.capabilities?.includes('delete')) {
+      if (confirm !== true) {
         return conflict('Archive the session and explicitly confirm deletion first')
+      }
+      if (s.sideOfSessionId) {
+        if (s.activity !== 'idle') {
+          return conflict('Wait for the side Q&A turn to finish or stop it before clearing')
+        }
+        const runtime = drivers.get(runtimeKindOf(s))
+        if (runtime?.isLive(id)) {
+          const stopped = await runtime.stop(id)
+          if (!stopped.ok) return stopped
+          if (runtime.isLive(id)) return conflict('Runtime is still active')
+        }
+        return erase(id)
+      }
+      if (s.management !== 'archived' || !s.capabilities?.includes('delete')) {
+        return conflict('Archive the session and explicitly confirm deletion first')
+      }
+      const sideChildren = storage.listSessions().filter(child => child.sideOfSessionId === id)
+      for (const child of sideChildren) {
+        const childRuntime = drivers.get(runtimeKindOf(child))
+        if (childRuntime?.isLive(child.sessionId)) {
+          await childRuntime.stop(child.sessionId).catch(() => {})
+        }
+        erase(child.sessionId)
       }
       return erase(id)
     })

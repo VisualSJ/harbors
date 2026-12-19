@@ -162,3 +162,84 @@ it.each(['failed', 'completed'] as const)('delivers remote %s after a waiting no
     workers.close()
   }
 })
+
+it('handles manual intervention three-state closure: follow-up continues, pure interrupt notifies parent, idle chat stays silent', () => {
+  const bus = createEventBus()
+  let queued = false
+  let queuedInterrupt = false
+  const workers = createWorkerService(
+    ':memory:',
+    bus,
+    false,
+    undefined,
+    (_sid, _seq, outcome) => (outcome === 'completed' ? queued : queuedInterrupt)
+  )
+  const emit = (seq: number, event: AgentEvent) =>
+    bus.publish({
+      kind: 'agent',
+      payload: { sessionId: 'w', workspaceId: 'repo', timestampMs: seq, seq, event }
+    })
+  try {
+    // 1a. Queued follow-up on completed keeps dispatch open until final turn completes
+    const d1 = workers.start({
+      workerSessionId: 'w',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'follow-up test',
+      requestId: 'r1',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    emit(1, { type: 'turn.started', turnId: 't1' })
+    queued = true
+    emit(2, { type: 'turn.finished', turnId: 't1', outcome: 'completed' })
+    expect(workers.open('w')?.dispatchId).toBe(d1.dispatchId)
+    expect(workers.outbox.due()).toHaveLength(0)
+
+    // 1b. Interrupt & Send keeps dispatch open for the replacement turn
+    queued = false
+    emit(3, { type: 'turn.started', turnId: 't2' })
+    const clearFlag = workers.expectInterruptFollowUp('w')
+    emit(4, { type: 'turn.finished', turnId: 't2', outcome: 'interrupted' })
+    clearFlag()
+    expect(workers.open('w')?.dispatchId).toBe(d1.dispatchId)
+    expect(workers.outbox.due()).toHaveLength(0)
+
+    // Final turn completes -> dispatch finishes and notifies parent once
+    emit(5, { type: 'turn.started', turnId: 't3' })
+    emit(6, { type: 'turn.finished', turnId: 't3', outcome: 'completed' })
+    expect(workers.get(d1.dispatchId)?.status).toBe('completed')
+    expect(workers.outbox.due()).toMatchObject([{ dispatchId: d1.dispatchId, seq: 6, outcome: 'completed' }])
+    workers.outbox.consume(d1.dispatchId, 6)
+
+    // 3. Post-completion manual chat does NOT wake parent Bot
+    emit(7, { type: 'turn.started', turnId: 'manual' })
+    emit(8, { type: 'turn.finished', turnId: 'manual', outcome: 'completed' })
+    expect(workers.outbox.due()).toHaveLength(0)
+
+    // 1c. Queue insert interrupt keeps dispatch open
+    const d2 = workers.start({
+      workerSessionId: 'w',
+      parentSessionId: 'p',
+      botId: 'b',
+      title: 'interrupt insert',
+      requestId: 'r2',
+      source: 'bot',
+      beforeSeq: 8
+    })
+    emit(9, { type: 'turn.started', turnId: 't4' })
+    queuedInterrupt = true
+    emit(10, { type: 'turn.finished', turnId: 't4', outcome: 'interrupted' })
+    expect(workers.open('w')?.dispatchId).toBe(d2.dispatchId)
+    expect(workers.outbox.due()).toHaveLength(0)
+
+    // 2. Pure manual interrupt closes dispatch as interrupted and notifies parent Bot
+    queuedInterrupt = false
+    emit(11, { type: 'turn.started', turnId: 't5' })
+    emit(12, { type: 'turn.finished', turnId: 't5', outcome: 'interrupted' })
+    expect(workers.get(d2.dispatchId)?.status).toBe('interrupted')
+    expect(workers.outbox.due()).toMatchObject([{ dispatchId: d2.dispatchId, seq: 12, outcome: 'interrupted' }])
+  } finally {
+    workers.close()
+  }
+})

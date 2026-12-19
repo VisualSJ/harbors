@@ -6,6 +6,7 @@ export interface Link {
   name?: string
   supportsControl: boolean
   workbench: boolean
+  syncTasks: boolean
   release(): void
   send(message: unknown): void
   call(input: Operation): Promise<unknown>
@@ -29,6 +30,7 @@ export function connection(
   const link: Link = {
     supportsControl: false,
     workbench: false,
+    syncTasks: false,
     release: () => handlers.release(),
     close: () => socket.destroy(),
     send(message) {
@@ -79,6 +81,7 @@ export function connection(
       )
         link.name = msg.name.trim()
       link.workbench = link.supportsControl && msg.workbench === true
+      link.syncTasks = link.workbench && msg.syncTasks === true
       handlers.hello(nodeId, msg, link)
       ready = true
       return
@@ -97,10 +100,17 @@ export function connection(
       )
         link.name = msg.name.trim()
       const previous = link.workbench
+      const previousSync = link.syncTasks
       link.workbench = link.supportsControl && msg.workbench === true
+      link.syncTasks = link.workbench && msg.syncTasks === true
       const topic = msg.topic
-      return handlers.changed(previous === link.workbench &&
-        (topic === 'tasks' || topic === 'settings' || topic === 'catalog') ? topic : undefined)
+      return handlers.changed(
+        previous === link.workbench &&
+          previousSync === link.syncTasks &&
+          (topic === 'tasks' || topic === 'settings' || topic === 'catalog')
+          ? topic
+          : undefined
+      )
     }
     if (typeof msg.channel === 'string') {
       if (msg.type === 'release') return handlers.release(msg.channel)

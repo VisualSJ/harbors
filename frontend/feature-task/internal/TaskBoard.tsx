@@ -81,7 +81,7 @@ export interface TaskBoardProps {
   relations?: ReturnType<typeof taskRelations>
   board: boolean
   filter: string
-  progress: Map<number, { done: number; total: number }>
+  progress: Map<string, { done: number; total: number }>
   progressByHost?: Map<string, TaskBoardProps['progress']>
   hostName?: (id: string) => string
   botName?: (botId: string) => string | undefined
@@ -91,7 +91,7 @@ export interface TaskBoardProps {
   onOpenSession?: (sessionId: string) => void
   onComplete?: (row: BoardTask) => void
   onReopen?: (row: BoardTask) => void
-  onSelect: (id: number, host: string) => void
+  onSelect: (id: string, host: string) => void
 }
 
 export function TaskBoard({

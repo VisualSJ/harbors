@@ -6,7 +6,7 @@ export interface WorkerNotice {
   readonly worker: SessionId
   readonly title: string
   readonly seq: number
-  readonly outcome: 'completed' | 'failed' | 'waiting_input'
+  readonly outcome: 'completed' | 'failed' | 'waiting_input' | 'interrupted'
 }
 
 export type AgentStatus =

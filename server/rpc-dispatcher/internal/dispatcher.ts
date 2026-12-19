@@ -2,7 +2,9 @@ import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
+  resourceHost,
   TaskCommandSchema,
+  TaskUnmergeRequestSchema,
   RPC_METHOD,
   type RpcRequest,
   type RpcResponse,
@@ -59,10 +61,47 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         ? agentSupervisor.pendingApprovalCount(session.sessionId)
         : 0
     const latest = session.createdByBotId ? deps.workers?.latest(session.sessionId) : undefined
-    const execution = session.botId && session.management !== 'archived'
+    let execution = session.botId && session.management !== 'archived'
       ? deps.workers?.execution(session, id => agentSupervisor.pendingApprovalCount(id))
       : undefined
-    const capabilities = count || execution?.pendingWork
+    if (!session.sideOfSessionId && session.management !== 'archived') {
+      const sideSessions = sessionService.listSideSessions(session.sessionId)
+      let sidePending = 0
+      let firstSideWaiting: SessionId | undefined
+      for (const side of sideSessions) {
+        const n = agentSupervisor.pendingApprovalCount(side.sessionId)
+        if (n > 0) {
+          sidePending += n
+          firstSideWaiting ??= side.sessionId
+        }
+      }
+      if (sidePending > 0 && firstSideWaiting) {
+        if (execution) {
+          const total = execution.pendingApprovalCount + sidePending
+          execution =
+            execution.status === 'waiting_approval' && execution.pendingApprovalCount > 0
+              ? { ...execution, pendingApprovalCount: total }
+              : {
+                  ...execution,
+                  status: 'waiting_approval',
+                  sessionId: firstSideWaiting,
+                  reason: 'side',
+                  pendingApprovalCount: total
+                }
+        } else {
+          execution = {
+            status: 'waiting_approval',
+            sessionId: count > 0 ? session.sessionId : firstSideWaiting,
+            pendingApprovalCount: count + sidePending,
+            pendingWork: false,
+            needsVerification: false,
+            failedWork: false,
+            ...(count > 0 ? {} : { reason: 'side' as const })
+          }
+        }
+      }
+    }
+    const capabilities = count || execution?.pendingWork || (execution?.pendingApprovalCount ?? 0) > 0
       ? session.capabilities?.filter(action => action !== 'archive')
       : session.capabilities
     return { ...session, capabilities, execution, pendingApprovalCount: count, ...(latest ? { dispatchStatus: latest.status } : {}) }
@@ -125,14 +164,34 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     const sessionIds = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
     const sessionMirrors: Record<string, import('@harbor/contracts').TaskSessionMirror> = {}
     for (const sid of sessionIds) {
+      if (resourceHost(sid)) {
+        const snap = t.sessionRefs?.[sid]
+        sessionMirrors[sid] = { state: snap?.lastState ?? 'idle' }
+        continue
+      }
       const m = mirrorTaskSession(sid)
       if (m) sessionMirrors[sid] = m
     }
     const primaryMirror = sessionIds[0] ? sessionMirrors[sessionIds[0]] : undefined
+    let waitingForHost: string | undefined
+    if (
+      t.assigneeBotId &&
+      sessionIds.length === 0 &&
+      !t.archived &&
+      t.status === 'todo' &&
+      !t.launchError
+    ) {
+      const botHost = resourceHost(t.assigneeBotId)
+      if (botHost) {
+        const peerInfo = deps.resolveTaskPeerName?.(botHost)
+        if (peerInfo && !peerInfo.online) waitingForHost = peerInfo.name
+      }
+    }
     const mirrored: import('@harbor/contracts').TaskRecord = {
       ...t,
       sessionIds,
       ...(sessionIds[0] ? { sessionId: sessionIds[0] } : {}),
+      ...(waitingForHost ? { waitingForHost } : {}),
       ...(primaryMirror ? { sessionMirror: primaryMirror } : {}),
       ...(Object.keys(sessionMirrors).length ? { sessionMirrors } : {})
     }
@@ -182,7 +241,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id, params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t =>
-      projectTask(t, params.compact === true && params.selected !== t.id)
+      projectTask(t, params.compact === true && String(params.selected ?? '') !== t.id &&
+        !(typeof params.selected === 'number' && params.selected === t.legacyLocalId))
     )),
     [RPC_METHOD.TASK_CHANGE]: async ({ id, params }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
@@ -194,6 +254,45 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcOk(id, projectTask(updated, false))
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
+      }
+    },
+    [RPC_METHOD.TASK_SYNC_LOG]: ({ id }) => {
+      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
+      const meta = ctx.deps.getTaskSyncMeta?.()
+      return rpcOk(id, {
+        nodeId: meta?.nodeId || ctx.deps.tasks.getNodeId(),
+        ...(meta?.localName ? { localName: meta.localName } : {}),
+        batches: ctx.deps.tasks.listMergeBatches(),
+        peers: ctx.deps.tasks.listSyncPeers(),
+        clockDrifts: meta?.clockDrifts ?? []
+      })
+    },
+    [RPC_METHOD.TASK_UNMERGE_PREVIEW]: ({ id, params }) => {
+      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
+      const parsed = TaskUnmergeRequestSchema.safeParse(params)
+      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
+      return rpcOk(id, ctx.deps.tasks.previewUnmerge(parsed.data))
+    },
+    [RPC_METHOD.TASK_UNMERGE]: async ({ id, params }) => {
+      if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
+      const parsed = TaskUnmergeRequestSchema.safeParse(params)
+      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
+      try {
+        const preview = ctx.deps.tasks.previewUnmerge(parsed.data)
+        // Step 1: disconnect syncTasks before purging locally so no tombstone or re-sync occurs.
+        for (const peerId of preview.peerNodeIds) {
+          await ctx.deps.disableTaskSyncPeer?.(peerId)
+        }
+        let stoppedSessions: string[] = []
+        if (parsed.data.stopSessions && preview.activeLocalSessions.length > 0 && ctx.deps.stopLocalTaskSessions) {
+          stoppedSessions = await ctx.deps.stopLocalTaskSessions(preview.activeLocalSessions)
+        }
+        // Step 2: strictly local Before-Image reverse replay & physical purge.
+        const outcome = ctx.deps.tasks.unmerge(parsed.data)
+        ctx.deps.onTasksChanged?.()
+        return rpcOk(id, { ...outcome, stoppedSessions })
+      } catch (error) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '回滚剥离失败'))
       }
     },
     ...createBotHandlers(ctx)
@@ -255,7 +354,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     }
 
     if (event.kind === 'agent') {
-      const { sessionId } = event.payload
+      const { sessionId, event: agentEvent } = event.payload
       let oversized: boolean | undefined
       for (const state of connections.values()) {
         if (!state.agentSubscriptions.includes(sessionId)) continue
@@ -267,6 +366,17 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           }
         }
         delivery.send(state.conn, event, oversized)
+      }
+      if (agentEvent.type === 'approval.requested' || agentEvent.type === 'approval.resolved') {
+        const side = sessionService.getSession(sessionId)
+        const parent = side?.sideOfSessionId ? sessionService.getSession(side.sideOfSessionId) : undefined
+        if (parent && parent.management !== 'archived') {
+          const update = {
+            kind: 'session' as const,
+            payload: { type: 'session.updated' as const, session: withApprovals(parent) }
+          }
+          for (const state of connections.values()) delivery.send(state.conn, update)
+        }
       }
     }
   })
@@ -338,6 +448,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
         if (
           method === RPC_METHOD.SETTINGS_SAVE ||
+          method === RPC_METHOD.WORKSPACE_UPDATE ||
           method === RPC_METHOD.BOT_UPDATE ||
           method === RPC_METHOD.BOT_CREATE ||
           method === RPC_METHOD.BOT_REMOVE ||
@@ -460,6 +571,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         phase: 'stream'
       })
       ptyRuntime.write(sessionId, data)
+      if (data.byteLength > 0) sessionService.touchSession(sessionId, 60_000)
     },
 
     onPtyFencedWrite(
@@ -478,6 +590,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         phase: 'stream'
       })
       ptyRuntime.fencedWrite(sessionId, expectedFgPgid, data)
+      if (data.byteLength > 0) sessionService.touchSession(sessionId, 60_000)
     },
 
     onPtyFlow(conn: DispatcherConnection, sessionId: SessionId, action: 'pause' | 'resume'): void {

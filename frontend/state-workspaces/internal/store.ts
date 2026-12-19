@@ -1,4 +1,5 @@
 import {
+  resourceHost,
   RPC_METHOD,
   type Result,
   type RequestResults,
@@ -13,6 +14,7 @@ export interface RegisterWorkspaceParams {
   readonly host?:string
   readonly repoPath: string
   readonly name?: string
+  readonly icon?: string | null
 }
 
 export interface CreateWorkspaceParams {
@@ -20,6 +22,7 @@ export interface CreateWorkspaceParams {
   readonly repoPath: string
   readonly name: string
   readonly baseRef?: string
+  readonly icon?: string | null
 }
 
 export interface WorkspacesState {
@@ -32,6 +35,7 @@ export interface WorkspacesState {
   loadWorkspaces: () => Promise<boolean>
   registerWorkspace: (input: RegisterWorkspaceParams) => Promise<WorkspaceInfo | null>
   createWorkspace: (input: CreateWorkspaceParams) => Promise<WorkspaceInfo | null>
+  updateWorkspace: (workspaceId: WorkspaceId, icon: string | null) => Promise<WorkspaceInfo | null>
   removeWorkspace: (
     workspaceId: WorkspaceId,
     options?: { readonly deleteBranch?: boolean; readonly force?: boolean }
@@ -88,6 +92,13 @@ const initialState = {
 // Latest list request owns its event overlay, including removals before the first list.
 let pendingList: Map<WorkspaceId, WorkspaceInfo | null> | null = null
 
+const remoteWorkspaceListeners = new Set<(workspace: WorkspaceInfo) => void>()
+
+export function subscribeRemoteWorkspaceUpdated(listener: (workspace: WorkspaceInfo) => void): () => void {
+  remoteWorkspaceListeners.add(listener)
+  return () => { remoteWorkspaceListeners.delete(listener) }
+}
+
 export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
   ...initialState,
 
@@ -133,7 +144,8 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
     set({ error: null })
     const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_REGISTER, {
       repoPath: input.repoPath,
-      name: input.name
+      name: input.name,
+      ...(input.icon !== undefined ? { icon: input.icon } : {})
     })
     if (connection !== sharedProtocolClient.getConnectionSnapshot()) return null
     if (!res.ok) {
@@ -155,7 +167,12 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
   createWorkspace: async (input) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ error: null })
-    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_CREATE, {repoPath:input.repoPath,name:input.name,baseRef:input.baseRef})
+    const res = await sharedProtocolClient.callHost<unknown>(input.host??"",RPC_METHOD.WORKSPACE_CREATE, {
+      repoPath: input.repoPath,
+      name: input.name,
+      baseRef: input.baseRef,
+      ...(input.icon !== undefined ? { icon: input.icon } : {})
+    })
     if (connection !== sharedProtocolClient.getConnectionSnapshot()) return null
     if (!res.ok) {
       set({ error: res.error.message })
@@ -171,6 +188,31 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
       }))
     }
     return created
+  },
+
+  updateWorkspace: async (workspaceId, icon) => {
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.WORKSPACE_UPDATE, {
+      workspaceId,
+      icon
+    })
+    if (connection !== sharedProtocolClient.getConnectionSnapshot()) return null
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return null
+    }
+    const updated = extractWorkspaceInfo(res.value)
+    if (!updated) {
+      set({ error: 'Invalid workspace.update response' })
+      return null
+    }
+    if (!resourceHost(workspaceId)) {
+      get().applyWorkspaceEvent({ type: 'workspace.updated', workspace: updated })
+    } else {
+      for (const listener of remoteWorkspaceListeners) listener(updated)
+    }
+    return updated
   },
 
   removeWorkspace: async (workspaceId, options) => {
@@ -194,7 +236,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
     sharedProtocolClient.request(RPC_METHOD.WORKSPACE_DIRECTORIES, { path, offset }, { signal }),
 
   applyWorkspaceEvent: (event) => {
-    if (event.type === 'workspace.created') {
+    if (event.type === 'workspace.created' || event.type === 'workspace.updated') {
       pendingList?.set(event.workspace.workspaceId, event.workspace)
       set((state) => ({
         workspaces: upsertWorkspace(state.workspaces, event.workspace),

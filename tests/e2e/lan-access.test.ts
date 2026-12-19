@@ -210,7 +210,7 @@ it('restricts LAN management and device events to the host while sharing workspa
         expect((await call('task.list')).result).toMatchObject({result:[]})
         expect((await call('device.rename', {name:'Denied'})).error).toBeDefined()
         expect((await call('task.change',{action:'create', fields:{title:'Phone task'}})).result)
-          .toMatchObject({result:{id:1}})
+          .toMatchObject({result:{id:expect.any(String), title:'Phone task'}})
         expect(unwrap(await pc.call('task.list'))).toMatchObject([{title:'Phone task'}])
         expect((await phone.call('task.list')).result).toEqual([])
       } finally {

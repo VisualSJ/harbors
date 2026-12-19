@@ -54,8 +54,9 @@
 - `daemon.shutdown`：触发优雅停机（落盘状态并按策略清理/保留会话）。
 
 ### 3.2 Workspace / Worktree 管理
-- `workspace.list`：列出已纳管仓库与所有 Worktree。
-- `workspace.create`：`{ repoPath, name, baseRef?, runSetupHook? }` → 创建隔离 Worktree 并返回元数据。
+- `workspace.list`：列出已纳管仓库与所有 Worktree（含可选 `icon?: string | null` 专属线框图标标识）。
+- `workspace.create`：`{ repoPath, name, baseRef?, icon?, runSetupHook? }` → 创建或注册项目/隔离 Worktree 并返回元数据。
+- `workspace.update`：`{ workspaceId, icon: string | null }` → 更新项目专属线框图标标识，返回更新后的 `WorkspaceInfo` 并广播 `workspace.updated`（本机桌面、已配对手机与已获控制权的跨机工作台均可调用）。
 - `workspace.remove`：`{ workspaceId, destroy?, deleteBranch?, force? }` → 默认关闭会话并取消注册，保留磁盘文件。仅 destroy=true 时销毁无活动会话的干净受管 Git 工作树。deleteBranch 仅可用于销毁，force 仅允许强制删除对应分支。
 
 ### 3.3 持久会话与终端
@@ -77,10 +78,10 @@
 | session.list | 可选 workspaceId、includeArchived，默认仅正常会话，返回记录数组 |
 | session.get / session.capabilities | 分别返回完整记录和操作数组 |
 | session.rename | title，返回更新后的记录 |
-| session.promoteSideChat | 清除附属侧边会话的 `sideOfSessionId`（置为 `null`），升格为正式独立会话并广播 `session.updated` |
+| session.promoteSideChat | 清除附属旁路会话的 `sideOfSessionId`（置为 `null`），升格为正式独立会话（解锁完整配置切换能力）并广播 `session.updated` |
 | session.stop | 显式结束进程，返回记录。中断当前轮仍用 agent.sendTurn 的 interrupt |
-| session.archive / session.restore | 返回记录。归档按需先安全休眠，恢复不启动进程 |
-| session.delete | 仅允许已归档记录且 confirm 必须为 true，返回 { sessionId } |
+| session.archive / session.restore | 返回记录。归档按需先安全休眠（主会话归档时其名下未升格的 `sideOfSessionId` 附属旁路会话同步静默休眠），恢复不启动进程 |
+| session.delete | 正式会话须先归档且 `confirm: true`（删除主会话时自动级联删除其名下全部未升格的 `sideOfSessionId` 附属旁路会话）；未升格的 `sideOfSessionId` 附属旁路会话支持在空闲/停止后凭 `confirm: true` 直接彻底销毁（不经隐藏 `archived` 中转），返回 `{ sessionId }` |
 
 session.archived 和 session.restored 广播携带 session，session.removed 携带 sessionId。请求响应只回原连接。重复归档或恢复当前状态不重复通知。本地历史由 agent.history 独立读取。详见 [ADR-0008](../adr/ADR-0008-session-lifecycle.md)。
 
@@ -95,10 +96,10 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.catalog`：列出已注册内置/插件 Agent 适配器及本机 CLI 安装探测结果。
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
-- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的附属侧边对话，校验父会话活跃且非嵌套侧边会话，强制以 `plan` 只读档位初始化；附属侧边会话不出现在左侧常规主列表）
-- `agent.sendTurn`：`{ sessionId, content, interrupt?, attachments?: readonly { id: string }[] }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送）。
+- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全局搜索列表中）
+- `agent.sendTurn`：`{ sessionId, content, interrupt?, attachments?: readonly { id: string }[] }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送；当目标会话存在在途 Worker 派发单时，带非空 `content` 的 `interrupt` 或待发队列消息延续同一在途派发单待最终轮次完成后回传父会话，纯停止 `interrupt: true, content: ""` 则将该在途派发单结单为 `interrupted` 并向父 Bot 会话投递人工中断通知）。
 - `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`（仅限真实人工工作台或人工终端调用；所有受管 Agent 子进程调用一律返回 `UNAUTHORIZED`）。
-- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及五档原厂执行权限模式（`plan | default | accept-edits | auto | bypass`；任何已授权设备在任何会话底栏均可自由切换；仅受管 Agent 子进程无权自调此接口）。
+- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及五档原厂执行权限模式（`plan | default | accept-edits | auto | bypass`；任何已授权设备在任何正式基础会话底栏均可自由切换；未调 `session.promoteSideChat` 升格的 `sideOfSessionId` 附属旁路会话锁定 `plan` 只读，拒绝切换至其他权限档位；受管 Agent 子进程无权自调此接口）。
 - `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
 - `agent.readSummary`：`{ sessionId }` → 读取会话最新一轮回复摘要、工具调用计数与状态（供 Bot 与 `harbor session read` 使用）。
 - `agent.waitTurn`：`{ sessionId, afterSeq?, timeoutMs? }` → 等待目标会话当前轮次收束（`turn.finished` / `waiting_approval` / `error`）并返回结构化摘要（供 `harbor session start|send --wait` 使用）。
@@ -110,9 +111,9 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - **HTTP 本地图片安全预览**：守护进程同端口提供 `GET /api/local-image?path=<absPath>`（支持 `Authorization: Bearer <token>` 鉴权，并向后兼容 `?token=<bearerToken>`；仅限图片白名单后缀、`<= 25 MiB`、`nosniff`）。同时处理 `OPTIONS` CORS 预检并为通过 `allowedOrigins` / 回环校验的 `Origin` 返回 `Access-Control-Allow-Origin`、`Access-Control-Allow-Headers: Authorization`、`Access-Control-Allow-Methods: GET, HEAD, OPTIONS` 与 `Vary: Origin`；独立前端跨域请求应使用 `Authorization: Bearer` 转换为 `Blob URL`，不在远程 URL 中拼接明文 token。
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
-- `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
-- `bot.create`：`{ name, purpose?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置，不创建会话或启动引擎。
-- `bot.update` 接受 `{ botId, name, purpose, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已获控制权的跨机工作台均可直接调用。
+- `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `icon?`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
+- `bot.create`：`{ name, purpose?, icon?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
+- `bot.update` 接受 `{ botId, name, purpose, icon?, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空，`icon` 为受控图标注册表键名（或 `null` 回退按名称确定性默认图标）。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已获控制权的跨机工作台均可直接调用。
 - 执行权限直接透传各引擎原厂多档模式：`plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`，对历史旧库遗留的 `compat` 记录自动平滑兼容映射（Antigravity → `auto`，其余引擎 → `default`），界面不再暴露 `compat`。`safetyMode` 支持设为 `inherit`（回退继承全局默认）或五档之一；`settings.save`（`scope: 'global' | 'bot'`）同样支持 `values.safetyMode` 并与 `BotRecord.safetyMode` 保持双向同步。
 - **启动配置三界隔离与全端底栏自由切换（无父子天花板封顶锁）**：
   - **设置基准与单会话底栏隔离**：所有新建项目对话初始四项配置（Agent 工具、模型、思考等级、权限模式）严格取主机「全局默认 Agent 配置」；所有新建或任务中心自动启动的 Bot 对话严格取「该 Bot 自身默认运行配置（未覆盖项继承全局）」。任何会话建立后，人在本机桌面、已配对手机或跨机工作台均可通过 `agent.setConfig` 在底栏随时自由切换配置，严格只保存并作用于当前这一条会话自身（含休眠唤醒回放），绝不回写全局默认或 Bot 默认。
@@ -120,7 +121,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
   - **跨 Bot 委派（含跨主机 `op: 'delegate'`）**：始终使用目标子 Bot 自身配置的默认四件套（含 `agentKind`、`model`、`effort`、`safetyMode`），拒绝在 `--bot` 委派时传入 `--agent / --model / --effort` 覆盖参数。
 - **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`session.promoteSideChat`、`daemon.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
 - `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
-- Bot 会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总审批，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
+- Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
 - `bot.remove` 要求先归档全部 Bot 对话，移除 Bot 并归档其主目录，项目 Worker 保留。
 - `bot.getMemory`：`{ botId }` → 读取磁盘最新 `SOUL.md`、`MEMORY.md`（附带 `soulHash`、`memoryHash`）、`memory/*.md` 列表与 `overriddenInstructionFiles`（被用户手改跳过覆写的规则文件名），并同步 CLI 指令文件（详见 [ADR-0013](../adr/ADR-0013-bot-instruction-assembly-and-memory-sync.md)）。

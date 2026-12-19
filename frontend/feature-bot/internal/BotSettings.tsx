@@ -6,7 +6,7 @@ import {
 } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
-  Badge, Banner, Button, Field, Input, Select, Textarea, useHarborLocale, useT
+  Badge, Banner, Button, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import {
@@ -37,6 +37,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const [original, setOriginal] = useState(bot)
   const [name, setName] = useState(bot.name)
   const [purpose, setPurpose] = useState(bot.purpose)
+  const [icon, setIcon] = useState<string | null>(bot.icon ?? null)
   const [safetyMode, setSafetyMode] = useState<BotSafetyChoice>(() => toUiBotSafety(bot))
   const [policyError, setPolicyError] = useState(false)
   const zh = locale === 'zh'
@@ -62,10 +63,11 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const saveMemory = useBotsStore(s => s.saveMemory)
   const clearMemoryConflict = useBotsStore(s => s.clearMemoryConflict)
   const baselineSafety = toUiBotSafety(original)
+  const baselineIcon = original.icon ?? null
   const profileChanged = name.trim() !== original.name || purpose.trim() !== original.purpose ||
-    safetyMode !== baselineSafety
+    icon !== baselineIcon || safetyMode !== baselineSafety
   const profileConflict = bot.name !== original.name || bot.purpose !== original.purpose ||
-    bot.safetyMode !== original.safetyMode
+    (bot.icon ?? null) !== baselineIcon || bot.safetyMode !== original.safetyMode
   const soulChanged = !!files && soul !== files.soulMarkdown
   const memoryChanged = !!files && memory !== files.memoryMarkdown
   const dirty = profileChanged || soulChanged || memoryChanged
@@ -90,6 +92,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
     setPolicyError(false)
     setName(bot.name)
     setPurpose(bot.purpose)
+    setIcon(bot.icon ?? null)
     setSafetyMode(toUiBotSafety(bot))
   }
 
@@ -126,6 +129,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
       if (profileChanged && !profileConflict) {
         const saved = await update({
           botId, name: name.trim(), purpose: purpose.trim(),
+          ...(icon !== baselineIcon ? { icon } : {}),
           ...(safetyMode !== baselineSafety && { safetyMode })
         })
         if (!saved) return
@@ -137,6 +141,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
         setOriginal(saved)
         setName(saved.name)
         setPurpose(saved.purpose)
+        setIcon(saved.icon ?? null)
         setSafetyMode(toUiBotSafety(saved))
       }
       if (files) {
@@ -176,8 +181,31 @@ export function BotSettings({ bot, initialTab, status }: Props) {
     <form className="hb-pref-form" onSubmit={event => { event.preventDefault(); void commitSave(false) }}>
       {tab === 'profile' ? <>
         <Field label={t('botModal.nameLabel')} htmlFor="bot-profile-name" required>
-          <Input id="bot-profile-name" value={name} required disabled={saving}
-            onChange={event => setName(event.target.value)} />
+          <div className="hb-scope-name-field">
+            <ScopeIconPicker
+              kind="bot"
+              value={icon}
+              seed={name || bot.botId}
+              disabled={saving}
+              onSelect={setIcon}
+              side="bottom"
+              align="start"
+              tooltip={t('scopeIcon.title')}
+              trigger={
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={saving}
+                  className="hb-scope-icon-field-btn"
+                  aria-label={t('scopeIcon.title')}
+                >
+                  <ScopeIcon kind="bot" icon={icon} seed={name || bot.botId} size={17} />
+                </Button>
+              }
+            />
+            <Input id="bot-profile-name" value={name} required disabled={saving}
+              onChange={event => setName(event.target.value)} />
+          </div>
         </Field>
         <Field label={t('bot.purpose')} htmlFor="bot-profile-purpose" hint={t('bot.profileHint')}>
           <Textarea id="bot-profile-purpose" rows={3} value={purpose} disabled={saving}

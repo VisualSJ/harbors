@@ -87,6 +87,8 @@ export interface ISessionService extends SessionLifecycle {
   resizeTerminal(sessionId: SessionId, cols: number, rows: number): Result<void>
   markStaleSessionsExited(replayGaps?: ReadonlySet<SessionId>): number
   listSessions(workspaceId?: WorkspaceId): readonly SessionRecord[]
+  listSideSessions(parentId: SessionId): readonly SessionRecord[]
+  touchSession(sessionId: SessionId, minIntervalMs?: number): void
   getSession(sessionId: SessionId): SessionRecord | undefined
   promoteSideChat(sessionId: SessionId): Result<SessionRecord>
   updateAgentState(sessionId: SessionId, patch: UpdateAgentStateInput): Result<SessionRecord>
@@ -375,6 +377,18 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         botIds: bots && new Set(bots.map(b => b.botId)),
       }
       return sessions.map(s => project(s, ownership))
+    },
+
+    listSideSessions(parentId: SessionId): readonly SessionRecord[] {
+      return storage.listSessions().filter(s => s.sideOfSessionId === parentId && s.management !== 'archived')
+    },
+
+    touchSession(sessionId: SessionId, minIntervalMs = 60_000): void {
+      const existing = storage.getSession(sessionId)
+      if (!existing || existing.management === 'archived') return
+      const now = Date.now()
+      if (now - existing.updatedAtMs < minIntervalMs) return
+      save({ ...existing, updatedAtMs: now }, 'session.updated')
     },
 
     getSession(sessionId: SessionId): SessionRecord | undefined {

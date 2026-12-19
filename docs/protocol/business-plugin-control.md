@@ -59,8 +59,8 @@
 ## 4. 内部能力隔离与独立作业边界
 
 - [业务插件组合器](../../server/bootstrap/internal/business-plugins.ts) 将 `task` 与 `bot` 作为两个完全无耦合的业务能力装配：
-  - `task` 提供 `task.manage` 能力并独占个人定时/循环待办 `scheduler` 作业；即使停用 `bot`，个人任务创建、流转、备注、归档及循环生成个人待办仍完整可用。
-  - `bot` 提供 `bot.execute` 能力并独占 Worker 结果通知 `reports` 作业；即使停用 `task`，Bot 对话、同机项目 Worker 派发、一跳 Bot 委派、结果回报、工具审批与 Bot 记忆仍完整可用。
+  - `task` 提供 `task.manage` 能力，维护本机个人漫游任务账本、HLC 增量合并及个人定时/循环待办 `scheduler` 作业；即使停用 `bot`，个人任务创建、流转、备注、归档、跨主力机账本同步与回滚以及循环生成个人待办仍完整可用。
+  - `bot` 提供 `bot.execute` 能力并独占 Worker 结果通知 `reports` 作业；即使远端纯计算服务器停用了 `task` 插件，其 Bot 对话、同机项目 Worker、一跳 Bot 委派与持久终端仍完整可用，且依然支持被主控台上的任务卡跨机绑定为活书签或通过确定性 `reservedSessionId` 跨机指派启动普通原生对话。
 - Worker 回报按父会话、`dispatchId` 和 `seq` 独立核对去重，与 `task` 插件状态无关。
 
 ---

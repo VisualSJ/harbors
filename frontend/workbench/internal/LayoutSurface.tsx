@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react'
 import {
-  Button, ChatIcon, CpuIcon, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusIcon, TerminalIcon, useT,
+  Badge, Button, DropdownMenu, MoreIcon, PanelHeaderSlotContext, StatusDot, useT,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import type { ResourceStatusDot } from './host.js'
@@ -44,26 +44,31 @@ export function LayoutSurface({
     const name = title(active)
     const meta = subtitle?.(active)
     const dot = statusDot?.(active)
-    const Icon = dot?.icon === 'terminal' ? TerminalIcon : dot ? ChatIcon : CpuIcon
+    const showStatusDot = Boolean(dot && dot.tone !== 'idle' && dot.tone !== 'muted')
+    const isEnded = dot?.tone === 'muted'
     const caption = dot ? name.trim().split(/[。！？\n]|[.!?](?=\s|$)/, 1)[0] || name : name
     const allMenuItems = menuItems?.(active) ?? []
 
     return (
       <div key={group.id} className="hb-dock-bar" data-focused="true">
-        {tabLeading && <div className="hb-dock-bar__leading">{tabLeading}</div>}
+        {tabLeading && (
+          <>
+            <div className="hb-dock-bar__leading">{tabLeading}</div>
+            <span className="hb-dock-bar__divider" aria-hidden="true" />
+          </>
+        )}
         <div
           id={prefix + '-header-' + active}
           className="hb-dock-header"
           title={fullTitle?.(active) ?? name}
         >
-          {dot ? (
-            <StatusIcon tone={dot.tone} pulse={dot.pulse} title={dot.label}>
-              <Icon size={15} aria-hidden />
-            </StatusIcon>
-          ) : (
-            <Icon size={15} aria-hidden className="hb-dock-header__icon" />
-          )}
+          {showStatusDot && dot ? (
+            <StatusDot tone={dot.tone} pulse={dot.pulse} />
+          ) : null}
           <span className="hb-dock-header__title">{caption}</span>
+          {isEnded && dot?.label ? (
+            <Badge variant="neutral">{dot.label}</Badge>
+          ) : null}
           {meta ? <span className="hb-dock-header__meta">{meta}</span> : null}
         </div>
         <div className="hb-dock-bar__right">

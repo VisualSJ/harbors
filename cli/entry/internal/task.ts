@@ -5,7 +5,11 @@ import {
   RPC_METHOD,
   TaskCommandSchema,
   TaskStatusSchema,
-  type TaskRecord
+  TaskUnmergeRequestSchema,
+  type TaskRecord,
+  type TaskSyncLogResponse,
+  type TaskUnmergePreview,
+  type TaskUnmergeResult
 } from '@harbor/contracts'
 import { connectRpcClient } from '../../rpc-client/index.js'
 import type { ParsedArgv } from './argv-parser.js'
@@ -32,6 +36,21 @@ export function formatTaskListLine(t: Pick<TaskRecord, 'id' | 'priority' | 'stat
   return '#' + t.id + '  P' + t.priority + '  ' + formatTaskStatus(t) + '  ' + t.title
 }
 
+function matchTaskRef(rows: readonly TaskRecord[], ref?: string): TaskRecord | undefined {
+  if (!ref) return undefined
+  const clean = ref.trim()
+  if (!clean) return undefined
+  const exact = rows.find((t) => String(t.id) === clean)
+  if (exact) return exact
+  if (/^\d+$/.test(clean)) {
+    const num = Number(clean)
+    const legacy = rows.find((t) => t.legacyLocalId === num)
+    if (legacy) return legacy
+  }
+  const matches = rows.filter((t) => String(t.id).startsWith(clean))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
 export async function runTask(
   input: Pick<ParsedArgv, 'subcommand' | 'flags' | 'positionals' | 'harborHome'>
 ) {
@@ -46,16 +65,81 @@ export async function runTask(
   if ('project' in input.flags) return invalid('Tasks do not take --project.')
   if (process.env.HARBOR_BOT_ID || process.env.HARBOR_WORKER_OWNER)
     return invalid('Bots and Workers do not manage personal tasks')
+
+  if (sub === 'sync-log') {
+    const client = await connectRpcClient({ harborHome: input.harborHome })
+    if (!client.ok) return { exitCode: 1, error: client.error }
+    try {
+      const res = await client.value.call<TaskSyncLogResponse>(RPC_METHOD.TASK_SYNC_LOG)
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      const lines = res.value.batches.map((b) => {
+        const ts = new Date(b.appliedAtMs).toISOString()
+        const state = b.rolledBackAtMs ? '  [rolled back]' : ''
+        const cycles = b.cycleFixes.length ? `  cycles=${b.cycleFixes.length}` : ''
+        return `${b.batchId}  ${ts}  ${b.peerNameSnapshot} (${b.peerNodeId.slice(0, 8)})  +${b.insertedCount} ~${b.updatedCount}${cycles}${state}`
+      })
+      return {
+        exitCode: 0,
+        data: res.value,
+        text: lines.length ? lines.join('\n') : 'No merge batches recorded.'
+      }
+    } finally {
+      await client.value.close()
+    }
+  }
+
+  if (sub === 'unmerge') {
+    const parsedReq = TaskUnmergeRequestSchema.safeParse({
+      ...(flag('batch') ? { batchId: flag('batch') } : {}),
+      ...(flag('from-node') ? { fromNodeId: flag('from-node') } : {}),
+      keepDirty: !input.flags['drop-dirty'],
+      stopSessions: Boolean(input.flags['stop-sessions'])
+    })
+    if (!parsedReq.success) {
+      return invalid('Use --batch <id> or --from-node <nodeId> to rollback/purge merged tasks')
+    }
+    const client = await connectRpcClient({ harborHome: input.harborHome })
+    if (!client.ok) return { exitCode: 1, error: client.error }
+    try {
+      if (input.flags['dry-run']) {
+        const preview = await client.value.call<TaskUnmergePreview>(
+          RPC_METHOD.TASK_UNMERGE_PREVIEW,
+          parsedReq.data
+        )
+        if (!preview.ok) return { exitCode: 1, error: preview.error }
+        const p = preview.value
+        return {
+          exitCode: 0,
+          data: p,
+          text: `Batches: ${p.batchIds.length}, Purely introduced: ${p.purelyIntroduced.length}, Edited locally: ${p.dirtyLocally.length}, Updated existing: ${p.updatedExisting.length}`
+        }
+      }
+      const res = await client.value.call<TaskUnmergeResult>(RPC_METHOD.TASK_UNMERGE, parsedReq.data)
+      if (!res.ok) return { exitCode: 1, error: res.error }
+      const r = res.value
+      return {
+        exitCode: 0,
+        data: r,
+        text: `Purged: ${r.purgedTasks}, Restored: ${r.restoredTasks}, Kept local edits: ${r.keptDirtyTasks}, Disabled peers: ${r.disabledPeers.length}`
+      }
+    } finally {
+      await client.value.close()
+    }
+  }
+
   if (sub === 'delete' && !input.flags.confirm)
     return invalid('Use --confirm to permanently delete an archived task')
   const fields: Record<string, unknown> = {}
   for (const key of ['title', 'description', 'acceptance', 'source'])
     if (flag(key) !== undefined) fields[key] = flag(key)
   if (flag('priority')) fields.priority = Number(flag('priority'))
-  if (flag('parent') !== undefined) fields.parent = flag('parent') ? Number(flag('parent')) : null
+  if (flag('parent') !== undefined) fields.parent = flag('parent') ? flag('parent')!.trim() : null
   if (flag('tags') !== undefined) fields.tags = flag('tags')!.split(',').filter(Boolean)
   if (flag('depends') !== undefined)
-    fields.depends = flag('depends')!.split(',').filter(Boolean).map(Number)
+    fields.depends = flag('depends')!
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
   if (flag('planned') !== undefined) fields.planned = flag('planned') || null
   if (flag('due') !== undefined) fields.due = flag('due') ? Date.parse(flag('due')!) : null
   if (flag('bot') !== undefined) fields.assigneeBotId = flag('bot') || null
@@ -93,7 +177,7 @@ export async function runTask(
   }
   const parsed = TaskCommandSchema.safeParse({
     action: sub === 'import' ? 'create' : sub,
-    id: arg && sub !== 'import' ? Number(arg) : undefined,
+    id: arg && sub !== 'import' ? arg.trim() : undefined,
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
     note: flag('note'),
@@ -110,7 +194,7 @@ export async function runTask(
       const result = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!result.ok) return { exitCode: 1, error: result.error }
       if (sub === 'get') {
-        const task = result.value.find((t) => t.id === Number(arg))
+        const task = matchTaskRef(result.value, arg)
         return task ? { exitCode: 0, data: task } : invalid('Task not found')
       }
       const data = filterTaskList(result.value, {

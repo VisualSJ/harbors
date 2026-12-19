@@ -88,7 +88,7 @@ const reads = new Set<RpcMethod>([
   'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'lan.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
-  'task.list', 'bot.list', 'bot.getMemory'
+  'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory'
 ])
 const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
 export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.freeze(

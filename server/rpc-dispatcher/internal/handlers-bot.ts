@@ -1,6 +1,7 @@
 import {
   createHarborError,
   isPermissionTier,
+  isScopeIconKey,
   RPC_METHOD,
   type AgentKind,
   type BotRecord
@@ -80,7 +81,17 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       const purpose = asOptionalString(params.purpose)
       const model = asNonEmptyString(params.model)
-      const res = await botService.create({ name, purpose, agentKind, model })
+      const iconRaw = params.icon
+      if (iconRaw !== undefined && iconRaw !== null && !isScopeIconKey(iconRaw)) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot icon'))
+      }
+      const res = await botService.create({
+        name,
+        purpose,
+        agentKind,
+        model,
+        ...(iconRaw !== undefined ? { icon: iconRaw } : {})
+      })
       return fromResult(id, res)
     },
 
@@ -97,7 +108,10 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           createHarborError('INVALID_ARGUMENT', 'botId, name and purpose are required')
         )
       }
-      const { safetyMode } = params
+      const { safetyMode, icon } = params
+      if (icon !== undefined && icon !== null && !isScopeIconKey(icon)) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot icon'))
+      }
       const validBotSafety =
         safetyMode === undefined ||
         safetyMode === 'inherit' ||
@@ -111,6 +125,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           botId,
           name,
           purpose,
+          ...(icon !== undefined ? { icon: icon as string | null } : {}),
           safetyMode: safetyMode as BotRecord['safetyMode'] | 'inherit' | undefined
         })
       )

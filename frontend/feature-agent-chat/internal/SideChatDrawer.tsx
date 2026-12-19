@@ -1,28 +1,19 @@
-import {
-  enginePermissionChoices,
-  normalizePermissionTier,
-  type AgentConfigOption,
-  type AgentModelOptions,
-  type AgentStatus,
-  type PermissionTier,
-  type SessionId,
-  type SessionRecord
+import type {
+  AgentModelOptions,
+  AgentStatus,
+  SessionId,
+  SessionRecord
 } from '@harbor/contracts'
 import { useEffect, useRef } from 'react'
 import {
   ArrowUpRightIcon,
-  Badge,
   Banner,
   Button,
   CloseIcon,
   EmptyState,
   HistoryPager,
   PastApprovals,
-  PlusIcon,
-  Select,
-  SideChatIcon,
-  StatusIcon,
-  TrashIcon,
+  StatusDot,
   useT
 } from '../../design-system/index.js'
 import {
@@ -41,8 +32,7 @@ export interface SideChatDrawerProps {
   readonly open: boolean
   readonly hostOffline?: boolean
   readonly parentRecord?: SessionRecord
-  readonly sideSessions: readonly SessionRecord[]
-  readonly activeSideId: SessionId | null
+  readonly sideSession: SessionRecord | null
   readonly draft: string
   readonly quotes: readonly ChatQuoteItem[]
   readonly focusSignal: number
@@ -50,7 +40,6 @@ export interface SideChatDrawerProps {
   readonly modelOptions?: readonly AgentModelOptions[]
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
-  readonly onSelectSide: (sessionId: SessionId | null) => void
   readonly onClose: () => void
   readonly onDraftChange: (value: string) => void
   readonly onAddQuote: (payload: MessageQuotePayload) => void
@@ -58,22 +47,20 @@ export interface SideChatDrawerProps {
   readonly onQuoteToMain: (payload: MessageQuotePayload) => void
   readonly onSubmit: (rawText: string, attachments?: readonly ChatAttachmentRef[], insert?: boolean) => Promise<void>
   readonly onPromote: (sideSessionId: SessionId) => Promise<void>
-  readonly onArchive?: (sideSessionId: SessionId) => Promise<void>
+  readonly onClear?: (sideSessionId: SessionId) => Promise<void>
 }
 
 export function SideChatDrawer({
   open,
   hostOffline = false,
   parentRecord,
-  sideSessions,
-  activeSideId,
+  sideSession,
   draft,
   quotes,
   focusSignal,
   creating,
   resolveLocalImageUrl,
   loadLocalImageUrl,
-  onSelectSide,
   onClose,
   onDraftChange,
   onAddQuote,
@@ -81,20 +68,16 @@ export function SideChatDrawer({
   onQuoteToMain,
   onSubmit,
   onPromote,
-  onArchive
+  onClear
 }: SideChatDrawerProps) {
   const t = useT()
-  const activeRecord = activeSideId
-    ? sideSessions.find((s) => s.sessionId === activeSideId)
-    : undefined
+  const activeSideId = sideSession?.sessionId ?? null
+  const activeRecord = sideSession ?? undefined
   const agentSession = useAgentsStore((s) =>
     activeSideId ? s.bySession[activeSideId] : undefined
   )
   const busy = useAgentsStore((s) =>
     activeSideId ? Boolean(s.busyBySession[activeSideId]) : false
-  )
-  const updatingConfig = useAgentsStore((s) =>
-    activeSideId ? Boolean(s.updatingConfigBySession[activeSideId]) : false
   )
   const unknown = useAgentsStore((s) =>
     Boolean(activeSideId && s.outcomeUnknownBySession[activeSideId])
@@ -107,7 +90,6 @@ export function SideChatDrawer({
   )
   const sendTurn = useAgentsStore((s) => s.sendTurn)
   const approve = useAgentsStore((s) => s.approve)
-  const setConfigOption = useAgentsStore((s) => s.setConfigOption)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
 
   const drawerRef = useRef<HTMLDivElement | null>(null)
@@ -140,8 +122,6 @@ export function SideChatDrawer({
     (isRunning ||
       (Boolean(queue.queue?.items.length) && !queue.queue?.paused && status !== 'waiting_input'))
 
-  if (!open) return null
-
   const capabilities = activeRecord?.capabilities
   const canSend =
     !hostOffline &&
@@ -149,42 +129,14 @@ export function SideChatDrawer({
     (!activeSideId || (capabilities?.includes('send') ?? (!isRunning && !isExited)))
   const canInterrupt =
     Boolean(activeSideId) && !hostOffline && (capabilities?.includes('interrupt') ?? isRunning)
-  const canConfigure =
-    Boolean(activeSideId) && !hostOffline && (capabilities?.includes('configure') ?? !isExited)
   const canApprove =
     Boolean(activeSideId) && !hostOffline && (capabilities?.includes('approve') ?? !isExited)
   const pendingApprovals = (agentSession?.approvals ?? []).filter((a) => a.status === 'pending')
   const turns = activeSideId ? (agentSession?.turns ?? []) : []
   const activeKind = activeRecord?.agentKind ?? parentRecord?.agentKind ?? null
   const statusMeta = mapStatus(status, t)
-
-  const fallbackSafetyTier: PermissionTier =
-    normalizePermissionTier(activeRecord?.launch?.safetyMode, activeKind) ?? 'plan'
-  const synthesizedModeOption: AgentConfigOption = {
-    id: 'mode',
-    name: t('chat.configCategoryMode'),
-    category: 'mode',
-    type: 'select',
-    currentValue: fallbackSafetyTier,
-    options: enginePermissionChoices(activeKind)
-  }
-  const liveOptions = (agentSession?.configOptions ?? []).map((opt) =>
-    opt.id === 'mode'
-      ? {
-          ...opt,
-          options:
-            activeKind === 'antigravity' || activeKind === 'claude' || activeKind === 'codex'
-              ? enginePermissionChoices(activeKind)
-              : opt.options
-        }
-      : opt
-  )
-  const configOptions =
-    liveOptions.length > 0
-      ? liveOptions.some((o) => o.id === 'mode')
-        ? liveOptions
-        : [...liveOptions, synthesizedModeOption]
-      : [synthesizedModeOption]
+  const showStatusDot = Boolean(activeSideId && statusMeta.tone !== 'idle' && statusMeta.tone !== 'muted')
+  const drawerState = open ? 'open' : 'closed'
 
   const handleSideSubmit = async (
     rawText: string,
@@ -201,22 +153,29 @@ export function SideChatDrawer({
   }
 
   return (
-    <>
+    <div
+      className="hb-side-drawer-slot"
+      data-state={drawerState}
+      aria-hidden={!open || undefined}
+      inert={!open}
+    >
       <div
         className="hb-side-drawer__backdrop"
+        data-state={drawerState}
         aria-hidden="true"
         onClick={onClose}
       />
       <aside
         ref={drawerRef}
         className="hb-side-drawer"
+        data-state={drawerState}
         aria-label={t('chat.sideChatTitle')}
+        aria-hidden={!open || undefined}
+        inert={!open}
       >
         <header className="hb-side-drawer__header">
           <div className="hb-side-drawer__title-group">
-            <StatusIcon tone={statusMeta.tone} pulse={statusMeta.pulse} title={statusMeta.label}>
-              <SideChatIcon size={15} aria-hidden />
-            </StatusIcon>
+            {showStatusDot ? <StatusDot tone={statusMeta.tone} pulse={statusMeta.pulse} /> : null}
             <div className="hb-side-drawer__title-meta">
               <span className="hb-side-drawer__title">{t('chat.sideChatTitle')}</span>
               <span className="hb-side-drawer__subtitle">{t('chat.sideChatReadonlyHint')}</span>
@@ -224,16 +183,18 @@ export function SideChatDrawer({
           </div>
 
           <div className="hb-side-drawer__actions">
-            <Button
-              size="sm"
-              variant="ghost"
-              title={t('chat.sideChatNew')}
-              aria-label={t('chat.sideChatNew')}
-              disabled={creating || hostOffline}
-              onClick={() => onSelectSide(null)}
-            >
-              <PlusIcon size={14} aria-hidden />
-            </Button>
+            {activeSideId && onClear && !isRunning ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                title={t('chat.sideChatArchive')}
+                aria-label={t('chat.sideChatClear')}
+                disabled={creating || hostOffline}
+                onClick={() => void onClear(activeSideId)}
+              >
+                <span>{t('chat.sideChatClear')}</span>
+              </Button>
+            ) : null}
             {activeSideId ? (
               <Button
                 size="sm"
@@ -244,18 +205,6 @@ export function SideChatDrawer({
               >
                 <ArrowUpRightIcon size={13} aria-hidden />
                 <span>{t('chat.sideChatPromote')}</span>
-              </Button>
-            ) : null}
-            {activeSideId && onArchive && !isRunning ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                title={t('chat.sideChatArchive')}
-                aria-label={t('chat.sideChatArchive')}
-                disabled={creating || hostOffline}
-                onClick={() => void onArchive(activeSideId)}
-              >
-                <TrashIcon size={13} aria-hidden />
               </Button>
             ) : null}
             <Button
@@ -269,24 +218,6 @@ export function SideChatDrawer({
             </Button>
           </div>
         </header>
-
-        {sideSessions.length > 0 ? (
-          <div className="hb-side-drawer__switcher">
-            <Select
-              ariaLabel={t('chat.sideChatSelectAria')}
-              value={activeSideId ?? '__new__'}
-              options={[
-                { value: '__new__', label: `+ ${t('chat.sideChatNew')}` },
-                ...sideSessions.map((s) => ({
-                  value: s.sessionId,
-                  label: s.title || s.sessionId
-                }))
-              ]}
-              onValueChange={(value) => onSelectSide(value === '__new__' ? null : value)}
-            />
-            <Badge variant="neutral">{sideSessions.length}</Badge>
-          </div>
-        ) : null}
 
         {hostOffline ? (
           <Banner layout="strip" variant="info">
@@ -314,7 +245,6 @@ export function SideChatDrawer({
               {turns.length === 0 ? (
                 <EmptyState
                   compact
-                  icon={<SideChatIcon size={20} />}
                   title={t('chat.sideChatEmptyTitle')}
                   description={t('chat.sideChatEmptyDesc')}
                 />
@@ -377,12 +307,12 @@ export function SideChatDrawer({
             busy={busy || creating}
             canSend={canSend}
             canInterrupt={canInterrupt}
-            canConfigure={canConfigure}
+            canConfigure={false}
             canApprove={canApprove}
             isExited={isExited}
-            updatingConfig={updatingConfig}
-            configOptions={configOptions}
-            agentModeLabel={activeKind ? `${activeKind} · Plan` : 'Plan'}
+            updatingConfig={false}
+            configOptions={[]}
+            agentModeLabel="Plan"
             pendingApprovals={pendingApprovals}
             sessionError={sessionError}
             outcomeUnknown={unknown}
@@ -393,17 +323,16 @@ export function SideChatDrawer({
             onApprove={(requestId, decision) => {
               if (activeSideId && open && canApprove) void approve(activeSideId, requestId, decision)
             }}
-            onConfigChange={(configId, value) => {
-              if (activeSideId && open && canConfigure) void setConfigOption(activeSideId, configId, value)
-            }}
+            onConfigChange={() => {}}
             onDismissError={() => {
               if (activeSideId) clearSessionError(activeSideId)
             }}
-            inlineConfig
+            inlineConfig={false}
+            minimalSideChat
             sideChatEnabled={false}
           />
         </div>
       </aside>
-    </>
+    </div>
   )
 }

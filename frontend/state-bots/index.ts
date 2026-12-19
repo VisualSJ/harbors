@@ -1,4 +1,5 @@
 export {
+  subscribeRemoteBotUpdated,
   useBotsStore,
   type BotMemoryConflictState,
   type BotsState,

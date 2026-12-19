@@ -1,0 +1,182 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { startHarborDaemon } from '../../server/index.js'
+import { connectRpcClient } from '../../cli/rpc-client/index.js'
+import {
+  RPC_METHOD,
+  taskReservedSessionId,
+  type BotRecord,
+  type NodeStatus,
+  type TaskRecord,
+  type TaskUnmergeResult
+} from '../../contracts/index.js'
+import { plugin } from './task-fixture.js'
+
+async function bootNode(harborHome: string, name: string) {
+  const dir = join(harborHome, 'config', 'agents')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  const daemon = await startHarborDaemon({
+    harborHome,
+    wsHost: '127.0.0.1',
+    wsPort: 0,
+    nodeLoopbackOnly: true
+  })
+  const client = await connectRpcClient({ harborHome, autoStart: false })
+  if (!client.ok) throw Error(client.error.message)
+  const rpc = client.value
+  async function call<T>(method: string, params?: unknown) {
+    const res = await rpc.call<T>(method, params)
+    if (!res.ok) throw Error(res.error.message)
+    return res.value
+  }
+  await call('node.manage', { action: 'rename', name })
+  const status = await call<NodeStatus>('node.manage', { action: 'enable' })
+  return {
+    nodeId: status.nodeId,
+    daemon,
+    call,
+    status: () => call<NodeStatus>('node.status'),
+    manage: (action: string, rest = {}) => call<NodeStatus>('node.manage', { action, ...rest }),
+    invite: () => call<string>('node.manage', { action: 'invite', host: '127.0.0.1' }),
+    async close() {
+      await rpc.close()
+      await daemon.shutdown()
+    }
+  }
+}
+
+async function pairAndAuthorize(
+  left: Awaited<ReturnType<typeof bootNode>>,
+  right: Awaited<ReturnType<typeof bootNode>>
+) {
+  const link = await left.invite()
+  await right.manage('pair', { link })
+  await left.manage('authorize', { nodeId: right.nodeId })
+  await right.manage('authorize', { nodeId: left.nodeId })
+  await vi.waitFor(
+    async () => {
+      const sl = (await left.status()).peers.find((p) => p.nodeId === right.nodeId)
+      const sr = (await right.status()).peers.find((p) => p.nodeId === left.nodeId)
+      expect(sl?.workbench && sr?.workbench).toBe(true)
+    },
+    { timeout: 8000 }
+  )
+}
+
+it('relays roaming task ledger across A <-> B <-> C, purges mixed data without tombstones, and deduplicates pure-compute Bot dispatch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-roam-'))
+  let a = await bootNode(join(root, 'a'), 'DesktopA')
+  const b = await bootNode(join(root, 'b'), 'LaptopB')
+  const c = await bootNode(join(root, 'c'), 'HomeC')
+  try {
+    await pairAndAuthorize(a, b)
+    await pairAndAuthorize(b, c)
+
+    // Default: syncTasks is OFF (pure compute nodes do NOT share task ledgers)
+    expect((await a.status()).peers[0]?.syncTasks).toBe(false)
+    expect((await b.status()).peers.find((p) => p.nodeId === c.nodeId)?.syncTasks).toBe(false)
+
+    // Create task on A before enabling syncTasks -> must NOT appear on B yet
+    const taskA = await a.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create',
+      fields: { title: 'From A Private' }
+    })
+    await expect(
+      b.call('node.call', {
+        nodeId: a.nodeId,
+        input: { op: 'taskSync', versionVector: {} }
+      })
+    ).rejects.toThrow()
+
+    // Enable bidirectional syncTasks between A <-> B
+    await a.manage('syncTasks', { nodeId: b.nodeId, enabled: true })
+    await b.manage('syncTasks', { nodeId: a.nodeId, enabled: true })
+    await vi.waitFor(
+      async () => {
+        const listB = await b.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+        expect(listB.some((t) => t.id === taskA.id)).toBe(true)
+      },
+      { timeout: 8000 }
+    )
+
+    // Disconnect A, then enable bidirectional syncTasks between B <-> C -> A's task relays through B to C!
+    await a.close()
+    await vi.waitFor(
+      async () => {
+        expect((await b.status()).peers.find((p) => p.nodeId === a.nodeId)?.online).toBe(false)
+      },
+      { timeout: 8000 }
+    )
+    await b.manage('syncTasks', { nodeId: c.nodeId, enabled: true })
+    await c.manage('syncTasks', { nodeId: b.nodeId, enabled: true })
+    await vi.waitFor(
+      async () => {
+        const listC = await c.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+        expect(listC.some((t) => t.id === taskA.id)).toBe(true)
+      },
+      { timeout: 8000 }
+    )
+
+    // On B, create B's own task and rollback/purge A's imported tasks
+    const taskB = await b.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create',
+      fields: { title: 'Only On B' }
+    })
+    const unmerged = await b.call<TaskUnmergeResult>(RPC_METHOD.TASK_UNMERGE, {
+      fromNodeId: a.nodeId,
+      keepDirty: true
+    })
+    expect(unmerged.purgedTasks).toBeGreaterThanOrEqual(1)
+    expect((await b.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)).some((t) => t.id === taskA.id)).toBe(false)
+    expect((await b.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)).some((t) => t.id === taskB.id)).toBe(true)
+    expect((await b.status()).peers.find((p) => p.nodeId === a.nodeId)?.syncTasks).toBe(false)
+
+    // Reconnect A (syncTasks remains OFF on B) -> A's original task is 100% preserved!
+    a = await bootNode(join(root, 'a'), 'DesktopA')
+    await vi.waitFor(
+      async () => {
+        expect((await b.status()).peers.find((p) => p.nodeId === a.nodeId)?.online).toBe(true)
+      },
+      { timeout: 8000 }
+    )
+    expect((await a.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)).some((t) => t.id === taskA.id)).toBe(true)
+
+    // Idempotent reservedSessionId on pure-compute-node Bot delegate start
+    const bot = await a.call<BotRecord>('bot.create', { name: 'Runner', agentKind: 'task-fixture' })
+    const reserved = taskReservedSessionId(taskA.id)
+    const firstStart = await b.call<{ sessionId: string }>('node.call', {
+      nodeId: a.nodeId,
+      input: {
+        op: 'delegate',
+        action: 'start',
+        reservedSessionId: reserved,
+        botId: bot.botId,
+        title: 'Task Run',
+        prompt: 'hello',
+        origin: { hostId: b.nodeId, botId: 'harbor-task', sessionId: taskA.id }
+      }
+    })
+    const secondStart = await b.call<{ sessionId: string }>('node.call', {
+      nodeId: a.nodeId,
+      input: {
+        op: 'delegate',
+        action: 'start',
+        reservedSessionId: reserved,
+        botId: bot.botId,
+        title: 'Task Run',
+        prompt: 'hello',
+        origin: { hostId: b.nodeId, botId: 'harbor-task', sessionId: taskA.id }
+      }
+    })
+    expect(firstStart.sessionId).toBe(reserved)
+    expect(secondStart.sessionId).toBe(reserved)
+  } finally {
+    await a.close().catch(() => {})
+    await b.close().catch(() => {})
+    await c.close().catch(() => {})
+    await rm(root, { recursive: true, force: true })
+  }
+}, 45_000)

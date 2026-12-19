@@ -130,12 +130,14 @@ function ComposerConfigBar({
   options,
   disabled,
   updating,
-  onChange
+  onChange,
+  onSelectOpenChange
 }: {
   readonly options: readonly AgentConfigOption[]
   readonly disabled: boolean
   readonly updating: boolean
   readonly onChange: (configId: string, value: string) => void
+  readonly onSelectOpenChange?: (configId: string, open: boolean) => void
 }) {
   const t = useT()
   if (options.length === 0) return null
@@ -199,6 +201,7 @@ function ComposerConfigBar({
               cat === 'model' ? 'hb-chat__config-select--model' : 'hb-chat__config-select--compact'
             }
             onValueChange={(nextValue) => onChange(option.id, nextValue)}
+            onOpenChange={(open) => onSelectOpenChange?.(option.id, open)}
           />
         )
       })}
@@ -268,6 +271,7 @@ export interface ComposerDockProps {
   readonly onRemoveQuote?: (quoteId: string) => void
   readonly focusSignal?: number
   readonly sideChatEnabled?: boolean
+  readonly minimalSideChat?: boolean
   readonly onSideChatCommand?: (command: 'btw' | 'side', question: string) => void
 }
 
@@ -320,11 +324,16 @@ export function ComposerDock({
   onRemoveQuote,
   focusSignal,
   sideChatEnabled = false,
+  minimalSideChat = false,
   onSideChatCommand
 }: ComposerDockProps) {
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
+  const [composerFocused, setComposerFocused] = useState(false)
+  const [openSelectIds, setOpenSelectIds] = useState<ReadonlySet<string>>(() => new Set())
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  const prevOverlayOpenRef = useRef(false)
   const [cursorIndex, setCursorIndex] = useState<number>(draft.length)
   const [composing, setComposing] = useState(false)
   const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null)
@@ -466,7 +475,9 @@ export function ComposerDock({
 
   const ghostSuggestion = useMemo(
     () =>
-      deriveGhostSuggestion(
+      minimalSideChat
+        ? null
+        : deriveGhostSuggestion(
         {
           canSend,
           running: Boolean(running),
@@ -486,6 +497,7 @@ export function ComposerDock({
         t
       ),
     [
+      minimalSideChat,
       canSend,
       running,
       isExited,
@@ -630,6 +642,53 @@ export function ComposerDock({
     return () => observer.disconnect()
   }, [draft, visible, modeKey])
 
+  const handleSelectOpenChange = (configId: string, open: boolean) => {
+    setOpenSelectIds((prev) => {
+      const has = prev.has(configId)
+      if (open && has) return prev
+      if (!open && !has) return prev
+      const next = new Set(prev)
+      if (open) next.add(configId)
+      else next.delete(configId)
+      return next
+    })
+  }
+
+  const anyOverlayOpen = openSelectIds.size > 0 || configOpen
+  useEffect(() => {
+    const wasOpen = prevOverlayOpenRef.current
+    prevOverlayOpenRef.current = anyOverlayOpen
+    if (!wasOpen || anyOverlayOpen) return
+    queueMicrotask(() => {
+      const active = document.activeElement
+      if (active && cardRef.current?.contains(active)) return
+      setComposerFocused(false)
+    })
+  }, [anyOverlayOpen])
+
+  const isComposerExpanded =
+    !minimalSideChat &&
+    (composerFocused ||
+      draft.length > 0 ||
+      quotes.length > 0 ||
+      drafts.length > 0 ||
+      composing ||
+      openSelectIds.size > 0 ||
+      configOpen ||
+      isMenuOpen)
+
+  const compactModeOption = configOptions.find((o) => resolveConfigCategory(o) === 'mode')
+  const compactModeLabel = compactModeOption
+    ? (() => {
+        const activeChoice = compactModeOption.options.find(
+          (c) => c.value === compactModeOption.currentValue
+        )
+        return activeChoice
+          ? localizeConfigChoiceLabel(compactModeOption, activeChoice, t)
+          : compactModeOption.currentValue
+      })()
+    : null
+
   const handleEscapeLayer = (): boolean => {
     if (isMenuOpen && triggerInstanceKey) {
       setDismissedTriggerKey(triggerInstanceKey)
@@ -641,6 +700,19 @@ export function ComposerDock({
     }
     if (running && canInterrupt && !busy && !queue?.busy) {
       onStop()
+      return true
+    }
+    if (
+      !minimalSideChat &&
+      composerFocused &&
+      draft.length === 0 &&
+      quotes.length === 0 &&
+      drafts.length === 0 &&
+      openSelectIds.size === 0 &&
+      !configOpen
+    ) {
+      setComposerFocused(false)
+      textareaRef.current?.blur()
       return true
     }
     return false
@@ -897,10 +969,32 @@ export function ComposerDock({
             </div>
           ) : null}
         <div
+          ref={cardRef}
           data-dragging={dragging || undefined}
+          data-expanded={isComposerExpanded || undefined}
           className={`hb-chat__composer-card${
+            isComposerExpanded ? ' hb-chat__composer-card--expanded' : ' hb-chat__composer-card--compact'
+          }${
+            minimalSideChat ? ' hb-chat__composer-card--minimal' : ''
+          }${
             isExited ? ' hb-chat__composer-card--disabled' : ''
           }`}
+          onFocusCapture={() => {
+            if (!minimalSideChat) setComposerFocused(true)
+          }}
+          onBlurCapture={(event) => {
+            const next = event.relatedTarget as Node | null
+            if (next && event.currentTarget.contains(next)) return
+            if (openSelectIds.size > 0 || configOpen) return
+            setComposerFocused(false)
+          }}
+          onClick={(event) => {
+            if (minimalSideChat || isComposerExpanded) return
+            const target = event.target as Element | null
+            if (target?.closest('button, input, [role="listbox"], [role="menu"]')) return
+            setComposerFocused(true)
+            textareaRef.current?.focus()
+          }}
         >
           {warning && (
             <div className="hb-chat__attachment-warning" role="alert">
@@ -949,7 +1043,7 @@ export function ComposerDock({
             </div>
           )}
           <div className="hb-chat__input-row">
-            {caps && (
+            {!minimalSideChat && !isComposerExpanded && caps && (
               <>
                 <input hidden multiple type="file" ref={picker} accept={attachmentAccept(caps)}
                   onChange={event => {
@@ -960,66 +1054,10 @@ export function ComposerDock({
                 <button type="button" className="hb-chat__config-btn hb-chat__attach"
                   disabled={!canAttach} aria-label={t('chat.attach')} title={t('chat.attachHint')}
                   onClick={() => picker.current?.click()}>
-                  <PaperclipIcon size={16} />
+                  <PaperclipIcon size={15} />
                 </button>
               </>
             )}
-            {!inlineConfig && hasConfigTrigger ? (
-              <div className="hb-chat__config-trigger-wrap">
-                <Popover
-                  open={configOpen}
-                  onOpenChange={setConfigOpen}
-                  side="top"
-                  align="start"
-                  className="hb-chat__config-popover"
-                  trigger={
-                    <button
-                      type="button"
-                      className="hb-chat__config-btn"
-                      aria-label={t('chat.configToolbarAria')}
-                      aria-expanded={configOpen}
-                      title={t('chat.configToolbarAria')}
-                      disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
-                    >
-                      <SlidersIcon size={14} aria-hidden />
-                    </button>
-                  }
-                >
-                  <div className="hb-chat__config-sheet">
-                    <div className="hb-chat__config-sheet-header">
-                      <span className="hb-chat__config-title">{t('chat.configToolbarAria')}</span>
-                      {trimmedWorkspaceName ? (
-                        <span className="hb-chat__workspace-label" title={trimmedWorkspaceName}>
-                          {trimmedWorkspaceName}
-                        </span>
-                      ) : null}
-                    </div>
-                    {configOptions.length > 0 ? (
-                      <ComposerConfigBar
-                        options={configOptions}
-                        disabled={!canConfigure}
-                        updating={updatingConfig}
-                        onChange={onConfigChange}
-                      />
-                    ) : trimmedModeLabel ? (
-                      <span className="hb-chat__mode-pill">{trimmedModeLabel}</span>
-                    ) : null}
-                    {onResetConfig ? (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        title={t('prefs.resetHint')}
-                        disabled={!canConfigure || updatingConfig}
-                        onClick={() => void onResetConfig()}
-                      >
-                        {t('prefs.restore')}
-                      </Button>
-                    ) : null}
-                  </div>
-                </Popover>
-              </div>
-            ) : null}
-
             <div className="hb-chat__textarea-wrap">
               <textarea
                 ref={textareaRef}
@@ -1070,36 +1108,150 @@ export function ComposerDock({
                 </div>
               ) : null}
             </div>
-
-            <div className="hb-chat__composer-actions">
-              {canInsert && (!!draft.trim() || drafts.length > 0) &&
-                <Button variant="ghost" size="sm" disabled={!canSubmit} title={t('chat.insertHint')}
-                  onClick={() => submit(true)}>{t('chat.insert')}</Button>}
-              {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0))) && (
-                <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                  aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
-                  className="hb-chat__primary-btn hb-chat__primary-btn--send"
-                  disabled={!canSubmit} onClick={() => submit()}>
-                  <ArrowUpIcon />
-                </button>
-              )}
-              {canInterrupt && !canSend && (
-                <button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
-                  className="hb-chat__primary-btn hb-chat__primary-btn--stop"
-                  disabled={busy || queue?.busy} onClick={onStop}>
-                  <StopSquareIcon />
-                </button>
-              )}
-            </div>
+            {minimalSideChat || !isComposerExpanded ? (
+              <div className="hb-chat__composer-compact-actions">
+                {!minimalSideChat && compactModeLabel ? (
+                  <button
+                    type="button"
+                    className="hb-chat__compact-mode"
+                    disabled={isExited}
+                    aria-label={t('chat.configCategoryMode')}
+                    onClick={() => {
+                      setComposerFocused(true)
+                      textareaRef.current?.focus()
+                    }}
+                  >
+                    {compactModeLabel}
+                  </button>
+                ) : null}
+                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0))) && (
+                  <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                    aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                    className="hb-chat__primary-btn hb-chat__primary-btn--send"
+                    disabled={!canSubmit} onClick={() => submit()}>
+                    <ArrowUpIcon />
+                  </button>
+                )}
+                {canInterrupt && !canSend && (
+                  <button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+                    className="hb-chat__primary-btn hb-chat__primary-btn--stop"
+                    disabled={busy || queue?.busy} onClick={onStop}>
+                    <StopSquareIcon />
+                  </button>
+                )}
+              </div>
+            ) : null}
           </div>
-          {inlineConfig && configOptions.length > 0 ? (
-            <ComposerConfigBar
-              options={configOptions}
-              disabled={!canConfigure}
-              updating={updatingConfig}
-              onChange={onConfigChange}
-            />
-          ) : null}
+          {!minimalSideChat && (
+          <div className="hb-chat__composer-footer-collapse" aria-hidden={!isComposerExpanded}>
+          <div className="hb-chat__composer-footer">
+            <div className="hb-chat__composer-footer-left">
+              {isComposerExpanded && caps && (
+                <>
+                  <input hidden multiple type="file" ref={picker} accept={attachmentAccept(caps)}
+                    onChange={event => {
+                      addFiles(Array.from(event.target.files ?? []))
+                      event.target.value = ''
+                    }}
+                  />
+                  <button type="button" className="hb-chat__config-btn hb-chat__attach"
+                    disabled={!canAttach} aria-label={t('chat.attach')} title={t('chat.attachHint')}
+                    onClick={() => picker.current?.click()}>
+                    <PaperclipIcon size={16} />
+                  </button>
+                </>
+              )}
+              {inlineConfig && configOptions.length > 0 ? (
+                <ComposerConfigBar
+                  options={configOptions}
+                  disabled={!canConfigure}
+                  updating={updatingConfig}
+                  onChange={onConfigChange}
+                  onSelectOpenChange={handleSelectOpenChange}
+                />
+              ) : !inlineConfig && hasConfigTrigger ? (
+                <div className="hb-chat__config-trigger-wrap">
+                  <Popover
+                    open={configOpen}
+                    onOpenChange={setConfigOpen}
+                    side="top"
+                    align="start"
+                    className="hb-chat__config-popover"
+                    trigger={
+                      <button
+                        type="button"
+                        className="hb-chat__config-btn"
+                        aria-label={t('chat.configToolbarAria')}
+                        aria-expanded={configOpen}
+                        title={t('chat.configToolbarAria')}
+                        disabled={hasInteractiveConfig ? !canConfigure || updatingConfig : false}
+                      >
+                        <SlidersIcon size={14} aria-hidden />
+                      </button>
+                    }
+                  >
+                    <div className="hb-chat__config-sheet">
+                      <div className="hb-chat__config-sheet-header">
+                        <span className="hb-chat__config-title">{t('chat.configToolbarAria')}</span>
+                        {trimmedWorkspaceName ? (
+                          <span className="hb-chat__workspace-label" title={trimmedWorkspaceName}>
+                            {trimmedWorkspaceName}
+                          </span>
+                        ) : null}
+                      </div>
+                      {configOptions.length > 0 ? (
+                        <ComposerConfigBar
+                          options={configOptions}
+                          disabled={!canConfigure}
+                          updating={updatingConfig}
+                          onChange={onConfigChange}
+                          onSelectOpenChange={handleSelectOpenChange}
+                        />
+                      ) : trimmedModeLabel ? (
+                        <span className="hb-chat__mode-pill">{trimmedModeLabel}</span>
+                      ) : null}
+                      {onResetConfig ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title={t('prefs.resetHint')}
+                          disabled={!canConfigure || updatingConfig}
+                          onClick={() => void onResetConfig()}
+                        >
+                          {t('prefs.restore')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </Popover>
+                </div>
+              ) : null}
+            </div>
+
+            {isComposerExpanded ? (
+              <div className="hb-chat__composer-actions">
+                {canInsert && (!!draft.trim() || drafts.length > 0) &&
+                  <Button variant="ghost" size="sm" disabled={!canSubmit} title={t('chat.insertHint')}
+                    onClick={() => submit(true)}>{t('chat.insert')}</Button>}
+                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0))) && (
+                  <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                    aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
+                    className="hb-chat__primary-btn hb-chat__primary-btn--send"
+                    disabled={!canSubmit} onClick={() => submit()}>
+                    <ArrowUpIcon />
+                  </button>
+                )}
+                {canInterrupt && !canSend && (
+                  <button type="button" title={t('chat.stop')} aria-label={t('chat.stop')}
+                    className="hb-chat__primary-btn hb-chat__primary-btn--stop"
+                    disabled={busy || queue?.busy} onClick={onStop}>
+                    <StopSquareIcon />
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
+          </div>
+          )}
         </div>
         </div>
       </div>

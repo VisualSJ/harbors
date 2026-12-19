@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
 import type { BotRecord, SessionRecord } from '@harbor/contracts'
 import {
   BotIcon,
@@ -7,10 +7,12 @@ import {
   ChatIcon,
   Button,
   EmptyState,
+  ScopeIcon,
   SettingsIcon,
   TrashIcon,
   useI18n,
-  type DropdownMenuItemSpec
+  type DropdownMenuItemSpec,
+  type ScopeIconKey
 } from '../../design-system/index.js'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
 import { botConversationStatus } from './status.js'
@@ -29,6 +31,7 @@ export interface BotSidebarSectionProps {
   readonly onAddBot: () => void
   readonly onSelectBot: (botId: string) => void
   readonly onOpenSettings: (bot: BotRecord) => void
+  readonly onChangeIcon?: (bot: BotRecord, icon: ScopeIconKey | null) => void
   readonly onNewChat: (id: string) => void
   readonly onRemoveBot: (bot: BotRecord) => void
 }
@@ -44,12 +47,14 @@ export function BotSidebarSection({
   onAddBot,
   onSelectBot,
   onOpenSettings,
+  onChangeIcon,
   onNewChat,
   sortRows,
   pinItem,
   onRemoveBot
 }: BotSidebarSectionProps) {
   const { t } = useI18n()
+  const [iconPickerBotId, setIconPickerBotId] = useState<string | null>(null)
 
   return (
     <div className="hb-sidebar__section">
@@ -96,30 +101,44 @@ export function BotSidebarSection({
                   icon: <ChatIcon size={14} aria-hidden />,
                   disabled: !supportsStructured,
                   onSelect: () => onNewChat(bot.botId)
-                },
+                }
+              ]
+              if (onChangeIcon) {
+                items.push({
+                  id: 'change-icon',
+                  label: t('scopeIcon.changeMenu'),
+                  icon: <ScopeIcon kind="bot" icon={bot.icon} seed={bot.name} size={14} />,
+                  onSelect: () => setIconPickerBotId(bot.botId)
+                })
+              }
+              items.push(
                 {
                   id: 'settings',
                   label: t('bot.settings'),
                   icon: <SettingsIcon size={14} aria-hidden />,
                   onSelect: () => onOpenSettings(bot)
                 },
-                pinItem(bot.botId)
-              ]
-              items.push({
-                id: 'remove',
-                label: t('common.remove'),
-                icon: <TrashIcon size={14} aria-hidden />,
-                danger: true,
-                onSelect: () => onRemoveBot(bot)
-              })
+                pinItem(bot.botId),
+                {
+                  id: 'remove',
+                  label: t('common.remove'),
+                  icon: <TrashIcon size={14} aria-hidden />,
+                  danger: true,
+                  onSelect: () => onRemoveBot(bot)
+                }
+              )
               return (
                 <BotRow
                   key={bot.botId}
                   name={bot.name}
+                  icon={bot.icon}
                   description={bot.purpose}
                   status={status}
                   active={selectedId === bot.botId}
                   disabled={!supportsStructured}
+                  iconPickerOpen={iconPickerBotId === bot.botId}
+                  onIconPickerOpenChange={(open) => setIconPickerBotId(open ? bot.botId : null)}
+                  onChangeIcon={onChangeIcon ? (nextIcon) => onChangeIcon(bot, nextIcon) : undefined}
                   onSelect={() => onSelectBot(bot.botId)}
                   host={hostLabel?.(bot.botId)}
                   hostTitle={hostLabel?.(bot.botId)}

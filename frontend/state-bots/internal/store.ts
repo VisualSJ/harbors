@@ -17,6 +17,7 @@ export interface CreateBotParams {
   host?:string
   readonly name: string
   readonly purpose?: string
+  readonly icon?: string | null
   readonly agentKind: AgentKind
   readonly model?: string
 }
@@ -25,6 +26,7 @@ export interface UpdateBotParams {
   readonly botId: BotId
   readonly name: string
   readonly purpose: string
+  readonly icon?: string | null
   readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
 }
 
@@ -203,6 +205,13 @@ const pendingDetails = {
   savingMemoryByBot: new Map<BotId, symbol>()
 }
 
+const remoteBotListeners = new Set<(bot: BotRecord) => void>()
+
+export function subscribeRemoteBotUpdated(listener: (bot: BotRecord) => void): () => void {
+  remoteBotListeners.add(listener)
+  return () => { remoteBotListeners.delete(listener) }
+}
+
 // Replies belong to a particular Bot, connection, and request. A removal or
 // reset invalidates all three operations before late replies can repopulate data.
 async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
@@ -244,6 +253,7 @@ async function requestDetail<T extends BotRecord | BotMemorySnapshot>(
   }
   if ('agentKind' in detail) {
     if (!resourceHost(botId)) useBotsStore.getState().applyBotEvent({ type: 'bot.updated', bot: detail })
+    else for (const listener of remoteBotListeners) listener(detail)
     set(s => ({ updatingByBot: { ...s.updatingByBot, [botId]: false } }))
   } else {
     set(s => ({
@@ -331,7 +341,8 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         name: input.name,
         purpose: input.purpose,
         agentKind: input.agentKind,
-        model: input.model
+        model: input.model,
+        ...(input.icon !== undefined ? { icon: input.icon } : {})
       },
       60_000
     )
@@ -358,9 +369,13 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     return created
   },
 
-  updateBot: ({ botId, name, purpose, safetyMode }) =>
+  updateBot: ({ botId, name, purpose, icon, safetyMode }) =>
     requestDetail('updatingByBot', RPC_METHOD.BOT_UPDATE, {
-      botId, name, purpose, ...(safetyMode && { safetyMode })
+      botId,
+      name,
+      purpose,
+      ...(icon !== undefined ? { icon } : {}),
+      ...(safetyMode && { safetyMode })
     }, extractBotRecord),
 
   removeBot: async (botId) => {

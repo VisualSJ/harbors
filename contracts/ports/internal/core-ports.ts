@@ -17,6 +17,12 @@ export interface WorktreeCreateInput {
   readonly repoPath: string
   readonly name: string
   readonly baseRef?: string
+  readonly icon?: string | null
+}
+
+export interface UpdateWorkspaceInput {
+  readonly workspaceId: WorkspaceId
+  readonly icon?: string | null
 }
 
 export interface WorktreeRemoveInput {
@@ -59,8 +65,9 @@ export interface ISessionStorage {
 export interface IWorkspaceService {
   list(): readonly WorkspaceInfo[]
   get(workspaceId: WorkspaceId): WorkspaceInfo | undefined
-  registerExisting(repoPath: string, name?: string): Promise<Result<WorkspaceInfo>>
+  registerExisting(repoPath: string, name?: string, icon?: string | null): Promise<Result<WorkspaceInfo>>
   create(input: WorktreeCreateInput): Promise<Result<WorkspaceInfo>>
+  update(input: UpdateWorkspaceInput): Promise<Result<WorkspaceInfo>>
   remove(input: WorktreeRemoveInput): Promise<Result<void>>
 }
 
@@ -72,6 +79,7 @@ export interface IEventBus {
 export interface CreateBotInput {
   readonly name: string
   readonly purpose?: string
+  readonly icon?: string | null
   readonly agentKind: AgentKind
   readonly model?: string
 }
@@ -80,6 +88,7 @@ export interface UpdateBotInput {
   readonly botId: BotId
   readonly name: string
   readonly purpose: string
+  readonly icon?: string | null
   readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
 }
 

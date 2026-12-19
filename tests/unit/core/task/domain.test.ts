@@ -6,30 +6,30 @@ import type { TaskRecord } from '@harbor/contracts'
 
 it('validates task lookup, DAG dependencies, hierarchy cycles and blockers', () => {
   const rows: TaskRecord[] = []
-  const first = add(rows, 1, { title: 'Design' }, 'user')
-  const second = add(rows, 2, { title: 'Build', depends: [1] }, 'user')
-  const parent = add(rows, 3, { title: 'Release', depends: [1, 2] }, 'user')
-  const childTodo = add(rows, 4, { title: 'Checklist', parent: 3 }, 'user')
-  const childCancelled = add(rows, 5, { title: 'Optional', parent: 3 }, 'user')
+  const first = add(rows, '1', { title: 'Design' }, 'user')
+  const second = add(rows, '2', { title: 'Build', depends: ['1'] }, 'user')
+  const parent = add(rows, '3', { title: 'Release', depends: ['1', '2'] }, 'user')
+  const childTodo = add(rows, '4', { title: 'Checklist', parent: '3' }, 'user')
+  const childCancelled = add(rows, '5', { title: 'Optional', parent: '3' }, 'user')
   childCancelled.status = 'cancelled'
   log(first, 'note')
 
-  expect(requireTask(rows, 1).id).toBe(1)
-  expect(() => requireTask(rows, 99)).toThrow('任务不存在')
+  expect(requireTask(rows, '1').id).toBe('1')
+  expect(() => requireTask(rows, '99')).toThrow('任务不存在')
   expect(() => validateGraph(rows)).not.toThrow()
-  expect(blockers(rows, parent).map((t) => t.id)).toEqual([1, 2, 4])
+  expect(blockers(rows, parent).map((t) => t.id)).toEqual(['1', '2', '4'])
 
   first.status = 'done'
   second.status = 'done'
   childTodo.status = 'done'
   expect(blockers(rows, parent)).toEqual([])
 
-  expect(() => validateGraph([{ ...first, parent: 99 }])).toThrow('父任务不存在')
-  expect(() => validateGraph([{ ...first, depends: [99] }])).toThrow('依赖任务不存在')
+  expect(() => validateGraph([{ ...first, parent: '99' }])).toThrow('父任务不存在')
+  expect(() => validateGraph([{ ...first, depends: ['99'] }])).toThrow('依赖任务不存在')
   expect(() =>
     validateGraph([
-      { ...first, depends: [2] },
-      { ...second, depends: [1] }
+      { ...first, depends: ['2'] },
+      { ...second, depends: ['1'] }
     ])
   ).toThrow('任务层级或依赖存在循环')
 })
@@ -71,7 +71,7 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
     ]
   } as unknown as TaskRecord)
   expect(sparse).toMatchObject({
-    id: 7,
+    id: '7',
     description: '',
     acceptance: '',
     priority: 2,
@@ -109,13 +109,13 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   try {
     const emptyRepo = createTaskRepository(db)
     expect(emptyRepo.sequence).toBe(0)
-    db.prepare('INSERT INTO tasks(data) VALUES(?)').run(JSON.stringify(base))
+    emptyRepo.save(base)
     const repo = createTaskRepository(db)
-    expect(repo.sequence).toBe(1)
-    repo.save({ ...base, id: 2, title: 'Saved' })
+    expect(repo.list().map((t) => t.title)).toEqual(['Review'])
+    repo.save({ ...base, id: '2', title: 'Saved' })
     expect(repo.list().map((t) => t.title)).toEqual(['Review', 'Saved'])
-    repo.remove(1)
-    expect(repo.list().map((t) => t.id)).toEqual([2])
+    repo.remove('1')
+    expect(repo.list().map((t) => t.id)).toEqual(['2'])
   } finally {
     db.close()
   }

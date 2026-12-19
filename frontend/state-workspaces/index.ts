@@ -1,4 +1,5 @@
 export {
+  subscribeRemoteWorkspaceUpdated,
   useWorkspacesStore,
   type CreateWorkspaceParams,
   type RegisterWorkspaceParams,

@@ -5,7 +5,7 @@
   min-height: 0;
   overflow: hidden;
   position: relative;
-  --bar-height: 38px;
+  --bar-height: 44px;
   overscroll-behavior: contain;
   background: var(--bg-app);
 }
@@ -82,6 +82,18 @@
   padding: 0 4px;
 }
 
+.hb-dock-bar__divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.hb-dock-bar__leading:empty,
+.hb-dock-bar__leading:empty + .hb-dock-bar__divider {
+  display: none;
+}
+
 .hb-dock-bar__right {
   display: inline-flex;
   align-items: center;
@@ -105,7 +117,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .hb-dock { --bar-height: 40px; }
+  .hb-dock { --bar-height: 44px; }
 }
 
 @container (max-width: 510px) {

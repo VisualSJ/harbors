@@ -7,7 +7,7 @@ import {
   runTask
 } from '../../../../cli/entry/internal/task.js'
 
-const makeTask = (id: number, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
+const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
   id,
   version: 1,
   status: 'todo',
@@ -37,25 +37,25 @@ describe('CLI personal task list filtering and status formatting', () => {
 
     expect(
       formatTaskListLine(
-        makeTask(12, { priority: 1, status: 'in_progress', title: 'Redesign board' })
+        makeTask('12', { priority: 1, status: 'in_progress', title: 'Redesign board' })
       )
     ).toBe('#12  P1  in_progress  Redesign board')
   })
 
   it('filters tasks by --status and --all', () => {
     const rows = [
-      makeTask(1, { status: 'todo' }),
-      makeTask(2, { status: 'in_progress' }),
-      makeTask(3, { status: 'done' }),
-      makeTask(4, { status: 'cancelled' }),
-      makeTask(5, { status: 'done', archived: true })
+      makeTask('1', { status: 'todo' }),
+      makeTask('2', { status: 'in_progress' }),
+      makeTask('3', { status: 'done' }),
+      makeTask('4', { status: 'cancelled' }),
+      makeTask('5', { status: 'done', archived: true })
     ]
 
-    expect(filterTaskList(rows, {}).map((t) => t.id)).toEqual([1, 2, 3, 4])
-    expect(filterTaskList(rows, { all: true }).map((t) => t.id)).toEqual([1, 2, 3, 4, 5])
-    expect(filterTaskList(rows, { status: 'in_progress' }).map((t) => t.id)).toEqual([2])
-    expect(filterTaskList(rows, { status: 'done', all: true }).map((t) => t.id)).toEqual([3, 5])
-    expect(filterTaskList(rows, { status: 'todo' }).map((t) => t.id)).toEqual([1])
+    expect(filterTaskList(rows, {}).map((t) => t.id)).toEqual(['1', '2', '3', '4'])
+    expect(filterTaskList(rows, { all: true }).map((t) => t.id)).toEqual(['1', '2', '3', '4', '5'])
+    expect(filterTaskList(rows, { status: 'in_progress' }).map((t) => t.id)).toEqual(['2'])
+    expect(filterTaskList(rows, { status: 'done', all: true }).map((t) => t.id)).toEqual(['3', '5'])
+    expect(filterTaskList(rows, { status: 'todo' }).map((t) => t.id)).toEqual(['1'])
   })
 
   it('rejects invalid --status, missing --confirm on delete, and Bot/Worker callers before opening RPC', async () => {

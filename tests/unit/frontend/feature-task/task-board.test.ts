@@ -12,8 +12,8 @@ import {
   type TaskLinkedSessionOption
 } from '../../../../frontend/feature-task/internal/task-view.js'
 
-const task = (id: number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
-  id,
+const task = (id: string | number, fields: Partial<TaskRecord> = {}): TaskRecord => ({
+  id: String(id),
   status: 'todo',
   title: 'Draft',
   description: '',
@@ -38,7 +38,7 @@ it('orders by creation time across hosts, including lower IDs and priorities', (
     task(8, { created: 100, priority: 0 }),
     { ...task(1, { created: 200, priority: 3 }), host: 'mini' }
   ]
-  expect(taskView(rows, '', '').visible.map((t) => t.id)).toEqual([1, 8])
+  expect(taskView(rows, '', '').visible.map((t) => t.id)).toEqual(['1', '8'])
 })
 
 it('allows editing unarchived personal tasks and blocks archived ones', () => {
@@ -56,13 +56,13 @@ it('filters personal kanban states, schedules and archives cleanly across 3 lane
     task(6, { title: 'Other' })
   ]
   const view = (filter: string) => taskView(rows, ' DRAFT ', filter)
-  expect(view('scheduled').visible.map((t) => t.id)).toEqual([2])
-  expect(view('in_progress').visible.map((t) => t.id)).toEqual([1])
-  expect(view('todo').visible.map((t) => t.id)).toEqual([2])
-  expect(view('closed').visible.map((t) => t.id)).toEqual([4, 3])
-  expect(view('completed').visible.map((t) => t.id)).toEqual([3])
-  expect(view('cancelled').visible.map((t) => t.id)).toEqual([4])
-  expect(view('archive').visible.map((t) => t.id)).toEqual([5])
+  expect(view('scheduled').visible.map((t) => t.id)).toEqual(['2'])
+  expect(view('in_progress').visible.map((t) => t.id)).toEqual(['1'])
+  expect(view('todo').visible.map((t) => t.id)).toEqual(['2'])
+  expect(view('closed').visible.map((t) => t.id)).toEqual(['4', '3'])
+  expect(view('completed').visible.map((t) => t.id)).toEqual(['3'])
+  expect(view('cancelled').visible.map((t) => t.id)).toEqual(['4'])
+  expect(view('archive').visible.map((t) => t.id)).toEqual(['5'])
   expect(view('').views.all).toHaveLength(4)
   expect(Object.values(lanes).flat().sort()).toEqual(['cancelled', 'done', 'in_progress', 'todo'])
 })
@@ -70,16 +70,16 @@ it('filters personal kanban states, schedules and archives cleanly across 3 lane
 it('excludes cancelled children from progress and counts archived completions', () => {
   const rows = [
     task(1),
-    task(2, { parent: 1, status: 'done', archived: true }),
-    task(3, { parent: 1, status: 'cancelled' }),
-    task(4, { parent: 1, status: 'in_progress' })
+    task(2, { parent: '1', status: 'done', archived: true }),
+    task(3, { parent: '1', status: 'cancelled' }),
+    task(4, { parent: '1', status: 'in_progress' })
   ]
-  expect(taskView(rows, '#1', '').progress.get(1)).toEqual({ done: 1, total: 2 })
+  expect(taskView(rows, '#1', '').progress.get('1')).toEqual({ done: 1, total: 2 })
 })
 
 it('separates recurring rules and historical runs while retaining one-off reminders', () => {
-  expect(recurringRuleId(task(1, { schedule: { at: 100, minutes: 20, paused: true } }))).toBe(1)
-  expect(recurringRuleId(task(2, { author: 'schedule #1' }))).toBe(1)
+  expect(recurringRuleId(task(1, { schedule: { at: 100, minutes: 20, paused: true } }))).toBe('1')
+  expect(recurringRuleId(task(2, { author: 'schedule #1' }))).toBe('1')
   expect(recurringRuleId(task(3, { schedule: { at: 100 } }))).toBeUndefined()
   expect(recurringRuleId(task(4, { title: 'schedule #1' }))).toBeUndefined()
 })
@@ -88,16 +88,16 @@ it('keeps equal task numbers visible and counts children only on their own host'
   const view = taskView(
     [
       task(1),
-      task(2, { parent: 1, status: 'done' }),
+      task(2, { parent: '1', status: 'done' }),
       { ...task(1), host: 'mini' },
-      { ...task(2, { parent: 1 }), host: 'mini' }
+      { ...task(2, { parent: '1' }), host: 'mini' }
     ],
     '#1',
     ''
   )
   expect(view.visible.map((t) => t.host)).toEqual([undefined, 'mini'])
-  expect(view.progress.get(1)).toEqual({ done: 1, total: 1 })
-  expect(view.progressByHost.get('mini')?.get(1)).toEqual({ done: 0, total: 1 })
+  expect(view.progress.get('1')).toEqual({ done: 1, total: 1 })
+  expect(view.progressByHost.get('mini')?.get('1')).toEqual({ done: 0, total: 1 })
 })
 
 it('uses 4 clean personal status labels in Chinese and English', () => {
@@ -129,63 +129,63 @@ it('keeps personal planning separate from deadlines, schedules and recurring rul
   const ids = (filter: string) => viewOf(filter).visible.map((t) => t.id)
   // Today folds past plans (`planned <= today`) and items due today/overdue (`due <= today`),
   // while `todayUrgent` counts only overdue plans + due-today/overdue items.
-  expect(ids('today')).toEqual([10, 7, 5, 3, 1])
-  expect(viewOf('today').views.todayUrgent.map((t) => t.id)).toEqual([3, 5])
-  expect(ids('upcoming')).toEqual([2])
-  expect(ids('anytime')).toEqual([10, 7, 5, 4, 3, 2, 1])
-  expect(ids('logbook')).toEqual([8])
-  expect(ids('overduePlan')).toEqual([3])
-  expect(ids('due')).toEqual([5])
-  expect(ids('inbox')).toEqual([4])
-  expect(ids('working')).toEqual([10])
-  expect(ids('ready').sort((a, b) => a - b)).toEqual([1, 3, 4, 5, 7])
-  expect(taskView(rows, '', 'today', '2026-12-18').visible.map((t) => t.id)).toEqual([10, 7, 5, 3, 2, 1])
+  expect(ids('today')).toEqual(['7', '5', '3', '10', '1'])
+  expect(viewOf('today').views.todayUrgent.map((t) => t.id)).toEqual(['3', '5'])
+  expect(ids('upcoming')).toEqual(['2'])
+  expect(ids('anytime')).toEqual(['7', '5', '4', '3', '2', '10', '1'])
+  expect(ids('logbook')).toEqual(['8'])
+  expect(ids('overduePlan')).toEqual(['3'])
+  expect(ids('due')).toEqual(['5'])
+  expect(ids('inbox')).toEqual(['4'])
+  expect(ids('working')).toEqual(['10'])
+  expect(ids('ready').sort()).toEqual(['1', '3', '4', '5', '7'])
+  expect(taskView(rows, '', 'today', '2026-12-18').visible.map((t) => t.id)).toEqual(['7', '5', '3', '2', '10', '1'])
 })
 
 it('resolves readiness across dependencies only on the same host and orders ready items by priority then due date', () => {
   const rows = [
-    task(1, { status: 'cancelled', parent: 2 }),
+    task(1, { status: 'cancelled', parent: '2' }),
     task(2, { priority: 2 }),
-    task(3, { depends: [1] }),
-    task(4, { parent: 3 }),
+    task(3, { depends: ['1'] }),
+    task(4, { parent: '3' }),
     { ...task(1, { status: 'done', archived: true }), host: 'mini' },
-    { ...task(3, { depends: [1], priority: 1 }), host: 'mini' },
-    task(5, { depends: [99] }),
+    { ...task(3, { depends: ['1'], priority: 1 }), host: 'mini' },
+    task(5, { depends: ['99'] }),
     task(6, { priority: 0 }),
     task(7, { priority: 2, due: 50 })
   ]
   const view = taskView(rows, '', 'ready')
   expect(view.visible.map((t) => [t.host, t.id])).toEqual([
-    [undefined, 6],
-    ['mini', 3],
-    [undefined, 7],
-    [undefined, 4],
-    [undefined, 2]
+    [undefined, '6'],
+    ['mini', '3'],
+    [undefined, '7'],
+    [undefined, '4'],
+    [undefined, '2']
   ])
-  expect([...view.relations.waiting.get(':3')!]).toEqual([1, 4])
-  expect(taskView(rows, '', 'waiting').visible.map((t) => t.id)).toEqual([5, 3])
+  expect([...view.relations.waiting.get(':3')!]).toEqual(['1', '4'])
+  expect(taskView(rows, '', 'waiting').visible.map((t) => t.id)).toEqual(['5', '3'])
 })
 
 it('preserves descendants when filtering out a parent and isolates expansion by host', () => {
-  const rows = [task(1), task(2, { parent: 1 }), task(3, { parent: 2 })]
+  const rows = [task(1), task(2, { parent: '1' }), task(3, { parent: '2' })]
   const both = [...rows, ...rows.map((row) => ({ ...row, host: 'mini' }))]
   expect(taskTree(both, new Set([':1'])).map((x) => [x.row.id, x.depth, x.expandable])).toEqual([
-    [1, 0, true],
-    [1, 0, true],
-    [2, 1, true],
-    [3, 2, false]
+    ['1', 0, true],
+    ['1', 0, true],
+    ['2', 1, true],
+    ['3', 2, false]
   ])
   expect(taskTree(rows.slice(1), new Set()).map((x) => x.depth)).toEqual([0, 1])
   expect(localDay(new Date(2026, 0, 2, 0, 1))).toBe('2026-01-02')
 })
 
-it('excludes tasks with linked sessions from inbox and summarizes 1..N sessions into a single hot/cold pill', () => {
+it('excludes tasks with linked sessions from inbox while retaining preselected bots, and summarizes 1..N sessions into a single hot/cold pill', () => {
   const rows = [
     task(1, { title: 'Pure inbox' }),
     task(2, { title: 'Linked todo', sessionIds: ['s-proj'] }),
     task(3, { title: 'Bot assigned', assigneeBotId: 'bot-1' })
   ]
-  expect(taskView(rows, '', 'inbox').visible.map((t) => t.id)).toEqual([1])
+  expect(taskView(rows, '', 'inbox').visible.map((t) => t.id)).toEqual(['3', '1'])
 
   const sessionsById = new Map<string, TaskLinkedSessionOption>([
     [

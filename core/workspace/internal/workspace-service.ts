@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { createHarborError, err, ok } from '@harbor/contracts'
+import { createHarborError, err, isScopeIconKey, ok } from '@harbor/contracts'
 import type {
   IEventBus,
   ISessionStorage,
   IWorkspaceService,
   Result,
+  UpdateWorkspaceInput,
   WorkspaceId,
   WorkspaceInfo,
   WorktreeCreateInput,
@@ -64,9 +65,12 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
       return removing.has(workspaceId) ? undefined : storage.getWorkspace(workspaceId)
     },
 
-    async registerExisting(repoPath: string, name?: string): Promise<Result<WorkspaceInfo>> {
+    async registerExisting(repoPath: string, name?: string, icon?: string | null): Promise<Result<WorkspaceInfo>> {
       if (!repoPath || repoPath.trim() === '') {
         return err(createHarborError('INVALID_ARGUMENT', 'repoPath must not be empty'))
+      }
+      if (icon !== undefined && icon !== null && !isScopeIconKey(icon)) {
+        return err(createHarborError('INVALID_ARGUMENT', `Invalid workspace icon: "${icon}"`))
       }
 
       const resolvedPath = path.resolve(repoPath)
@@ -106,6 +110,7 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         name: name?.trim() || path.basename(resolvedPath) || 'workspace',
         branch,
         isMainWorktree,
+        ...(icon ? { icon } : {}),
         createdAtMs: Date.now()
       }
 
@@ -121,6 +126,9 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
     async create(input: WorktreeCreateInput): Promise<Result<WorkspaceInfo>> {
       if (!input.repoPath || input.repoPath.trim() === '') {
         return err(createHarborError('INVALID_ARGUMENT', 'repoPath must not be empty'))
+      }
+      if (input.icon !== undefined && input.icon !== null && !isScopeIconKey(input.icon)) {
+        return err(createHarborError('INVALID_ARGUMENT', `Invalid workspace icon: "${input.icon}"`))
       }
 
       const safeName = sanitizeSegment(input.name)
@@ -182,6 +190,7 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
         name: safeName,
         branch: branchName,
         isMainWorktree: false,
+        ...(input.icon ? { icon: input.icon } : {}),
         createdAtMs: Date.now()
       }
 
@@ -192,6 +201,26 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
       })
 
       return ok(workspace)
+    },
+
+    async update(input: UpdateWorkspaceInput): Promise<Result<WorkspaceInfo>> {
+      const existing = storage.getWorkspace(input.workspaceId)
+      if (!existing || removing.has(input.workspaceId)) {
+        return err(createHarborError('NOT_FOUND', `Workspace not found: ${input.workspaceId}`))
+      }
+      if (input.icon !== undefined && input.icon !== null && !isScopeIconKey(input.icon)) {
+        return err(createHarborError('INVALID_ARGUMENT', `Invalid workspace icon: "${input.icon}"`))
+      }
+      const nextIcon = input.icon === undefined ? existing.icon : (input.icon ?? undefined)
+      if (existing.icon === nextIcon) return ok(existing)
+      const { icon: _prevIcon, ...rest } = existing
+      const updated: WorkspaceInfo = nextIcon ? { ...rest, icon: nextIcon } : rest
+      storage.upsertWorkspace(updated)
+      eventBus.publish({
+        kind: 'workspace',
+        payload: { type: 'workspace.updated', workspace: updated }
+      })
+      return ok(updated)
     },
 
     async remove(input: WorktreeRemoveInput): Promise<Result<void>> {

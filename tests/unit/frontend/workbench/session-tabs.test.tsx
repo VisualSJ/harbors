@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { LayoutSurface } from '../../../../frontend/workbench/internal/LayoutSurface.js'
 import { emptyLayout, panelIds, place } from '../../../../frontend/workbench/internal/layout.js'
 
-it('renders a single current-view header bar with status icon, primary title, and scope subtitle without a tablist', () => {
+it('renders a single current-view header bar without static wireframe icons or tablist, showing dots only for non-idle states', () => {
   const title = '检查 README.md。然后运行测试。'
   const html = renderToStaticMarkup(
     <LayoutSurface
@@ -19,13 +19,38 @@ it('renders a single current-view header bar with status icon, primary title, an
   expect(html).not.toContain('role="tablist"')
   expect(html).not.toContain('role="tab"')
   expect(html).toContain('class="hb-dock-header"')
+  expect(html).toContain('class="hb-dock-bar__divider"')
   expect(html).toContain('title="' + title + '"')
   expect(html).toContain('>检查 README.md</span>')
   expect(html).toContain('>Harbors · main</span>')
   expect(html).toContain('Show sidebar')
-  expect(html).toContain('lucide-message-square')
+  expect(html).not.toContain('lucide-message-square')
   expect(html).toContain('hb-status-dot--pulse')
   expect(html).not.toContain('>Home</span>')
+
+  const idleHtml = renderToStaticMarkup(
+    <LayoutSurface
+      layout={place(emptyLayout(), 'chat')}
+      onChange={() => {}}
+      title={() => 'Idle chat'}
+      statusDot={() => ({ tone: 'idle', pulse: false, icon: 'chat', label: 'Idle' })}
+      renderPanel={() => null}
+    />
+  )
+  expect(idleHtml).not.toContain('hb-status-dot')
+  expect(idleHtml).not.toContain('lucide-message-square')
+
+  const exitedHtml = renderToStaticMarkup(
+    <LayoutSurface
+      layout={place(emptyLayout(), 'term')}
+      onChange={() => {}}
+      title={() => 'Old shell'}
+      statusDot={() => ({ tone: 'muted', pulse: false, icon: 'terminal', label: 'Exited' })}
+      renderPanel={() => null}
+    />
+  )
+  expect(exitedHtml).not.toContain('lucide-terminal')
+  expect(exitedHtml).toContain('>Exited</span>')
 })
 
 it('keeps background instances mounted while rendering only the focused single-session view', () => {

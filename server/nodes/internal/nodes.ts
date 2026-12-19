@@ -11,6 +11,7 @@ import {
   NodeOperation,
   NodeProgress,
   NodeSnapshot,
+  TaskSyncDeltaSchema,
   type NodeAddress,
   type NodeStatus
 } from '@harbor/contracts'
@@ -25,6 +26,7 @@ interface Peer {
   alias?: string
   paused?: boolean
   allowWorkbench?: boolean
+  syncTasks?: boolean
   target?: NodeAddress
 }
 interface Browser {
@@ -55,7 +57,8 @@ export function createNodes(
   loopback: boolean,
   execute: (input: NodeOperation, caller?: { readonly nodeId: string; readonly name?: string }) => Promise<unknown>,
   changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void,
-  openWorkbench: (nodeId: string, send: (data: unknown) => void, viaPhone: boolean) => Channel
+  openWorkbench: (nodeId: string, send: (data: unknown) => void, viaPhone: boolean) => Channel,
+  getLocalTaskCount?: () => number
 ) {
   const dir = join(dataDir, 'nodes')
   const path = join(dir, 'state.json')
@@ -70,6 +73,7 @@ export function createNodes(
   const visiblePeers = new Map<string, Set<string>>()
   const browsers = new Map<string, Map<string, Browser>>()
   const links = new Map<string, Link>()
+  const clockDrifts = new Map<string, number>()
   const dialing = new Set<string>()
   const sockets = new Set<TLSSocket>()
   const peer = (id: unknown) => state.peers.find((p) => p.nodeId === id)
@@ -80,7 +84,14 @@ export function createNodes(
       .replace(/\.local$/, '')
       .slice(0, 48)
   function permissions(p?: Peer) {
-    return { name: deviceName(), pairingVersion: 2, grant: 'none', workbench: p?.allowWorkbench === true }
+    const allow = p?.allowWorkbench === true
+    return {
+      name: deviceName(),
+      pairingVersion: 2,
+      grant: 'none',
+      workbench: allow,
+      syncTasks: allow && p?.syncTasks === true
+    }
   }
   function save() {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -107,14 +118,18 @@ export function createNodes(
       nodeId: keys?.nodeId ?? '',
       discovery: !!dns,
       port: state.port,
+      ...(getLocalTaskCount ? { localTaskCount: getLocalTaskCount() } : {}),
       hosts: hosts(),
       nearby: dns?.list() ?? [],
-      peers: state.peers.map(({ nodeId, target, name, alias, paused, allowWorkbench }) => ({
+      peers: state.peers.map(({ nodeId, target, name, alias, paused, allowWorkbench, syncTasks }) => ({
         name,
         alias,
         paused: !!paused,
         allowWorkbench: allowWorkbench === true,
         workbench: links.get(nodeId)?.workbench === true,
+        syncTasks: allowWorkbench === true && syncTasks === true,
+        peerSyncTasks: links.get(nodeId)?.syncTasks === true,
+        ...(clockDrifts.get(nodeId) ? { syncClockDriftMs: clockDrifts.get(nodeId) } : {}),
         supportsControl: links.get(nodeId)?.supportsControl === true,
         nodeId,
         online: links.has(nodeId),
@@ -210,6 +225,8 @@ export function createNodes(
       async execute(input) {
         if (!owner || links.get(owner.nodeId) !== link || !link.supportsControl || !owner.allowWorkbench)
           throw Error('未授权工作台控制')
+        if (input.op === 'taskSync' && !(owner.syncTasks === true && link.syncTasks === true))
+          throw Error('未开启任务账本共享')
         if (input.op === 'workbench') {
           if (input.method === 'device.rename') {
             if (input.viaPhone) throw Error('仅限已授权的电脑')
@@ -435,16 +452,38 @@ export function createNodes(
         const previous = { ...record }
         record.grant = allow ? 'write' : 'none'
         record.allowWorkbench = allow
+        if (!allow) record.syncTasks = false
         try {
           save()
         } catch (error) {
           Object.assign(record, previous)
           throw error
         }
-        if (!allow) active?.release()
+        if (!allow) {
+          clockDrifts.delete(record.nodeId)
+          active?.release()
+        }
         active?.send({ type: 'changed', ...permissions(record) })
+      } else if (p.action === 'syncTasks' && typeof p.enabled === 'boolean') {
+        const enable = p.enabled
+        if (enable && (!record.allowWorkbench || !active?.supportsControl || record.paused)) {
+          throw Error('请先开启工作台互控并确保两台设备均在线')
+        }
+        const previous = { ...record }
+        record.syncTasks = enable
+        try {
+          save()
+        } catch (error) {
+          Object.assign(record, previous)
+          throw error
+        }
+        if (!enable) clockDrifts.delete(record.nodeId)
+        active?.send({ type: 'changed', topic: 'tasks', ...permissions(record) })
+        console.info('[nodes]', record.nodeId.slice(0, 12), 'syncTasks', enable)
+        return status()
       } else if (p.action === 'revoke') {
         browsers.delete(record.nodeId)
+        clockDrifts.delete(record.nodeId)
         if (state.defaultHost === record.nodeId) state.defaultHost = ''
         state.peers = state.peers.filter((item) => item !== record)
         links.delete(record.nodeId)
@@ -472,7 +511,7 @@ export function createNodes(
       )
         throw Error('节点配置损坏')
       // Legacy read/write and shared-project grants never imply command execution.
-      saved.peers = saved.peers.map(({ nodeId, name, alias, target, paused, grant, allowWorkbench }) => {
+      saved.peers = saved.peers.map(({ nodeId, name, alias, target, paused, grant, allowWorkbench, syncTasks }) => {
         const allowed = grant === 'write' && allowWorkbench === true
         return {
           nodeId,
@@ -481,7 +520,8 @@ export function createNodes(
           target,
           paused,
           grant: allowed ? 'write' : 'none',
-          allowWorkbench: allowed
+          allowWorkbench: allowed,
+          syncTasks: allowed && syncTasks === true
         }
       })
       state = saved
@@ -489,7 +529,34 @@ export function createNodes(
       if (state.enabled) await start()
     },
     close,
+    nodeId: () => keys?.nodeId ?? '',
     connected: () => links.size > 0,
+    isLedgerPeer: (nodeId: string) => {
+      const p = peer(nodeId)
+      const active = links.get(nodeId)
+      return Boolean(p && !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks)
+    },
+    ledgerPeers: () =>
+      state.peers
+        .filter((p) => {
+          const active = links.get(p.nodeId)
+          return !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
+        })
+        .map((p) => ({ nodeId: p.nodeId, name: p.alias || p.name || p.nodeId.slice(0, 8) })),
+    setClockDrift: (nodeId: string, driftMs?: number) => {
+      if (driftMs && driftMs > 0) clockDrifts.set(nodeId, driftMs)
+      else clockDrifts.delete(nodeId)
+    },
+    clockDrifts: () =>
+      [...clockDrifts.entries()].map(([peerNodeId, driftMs]) => ({ peerNodeId, driftMs })),
+    disableTaskSyncPeer(nodeId: string) {
+      const record = peer(nodeId)
+      if (!record || !record.syncTasks) return
+      record.syncTasks = false
+      clockDrifts.delete(nodeId)
+      save()
+      links.get(nodeId)?.send({ type: 'changed', topic: 'tasks', ...permissions(record) })
+    },
     nodeStatus: () => (unavailable ? undefined : status()),
     async callPeer(nodeId: string, rawInput: NodeOperation) {
       if (unavailable || !server) throw Error('节点不可用')
@@ -500,16 +567,22 @@ export function createNodes(
       const active = links.get(nodeId)
       if (!active) throw Error('节点离线')
       if (!active.workbench) throw Error('请在对方设备上确认连接')
+      if (input.op === 'taskSync' && !(peer(nodeId)?.syncTasks === true && active.syncTasks === true)) {
+        throw Error('未开启任务账本共享')
+      }
       const result = await active.call(input)
       if (links.get(nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)
       if (input.op === 'progress') return NodeProgress.parse(result)
       if (input.op === 'delegate') return NodeDelegateResult.parse(result)
+      if (input.op === 'taskSync') return TaskSyncDeltaSchema.parse(result)
       return result
     },
     publish(topic: 'tasks' | 'settings' | 'catalog') {
       for (const p of state.peers) {
-        if (p.allowWorkbench) links.get(p.nodeId)?.send({ type: 'changed', topic, ...permissions(p) })
+        if (!p.allowWorkbench) continue
+        if (topic === 'tasks' && !(p.syncTasks && links.get(p.nodeId)?.syncTasks)) continue
+        links.get(p.nodeId)?.send({ type: 'changed', topic, ...permissions(p) })
       }
     },
     disconnect(id: string) {

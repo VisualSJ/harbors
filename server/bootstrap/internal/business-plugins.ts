@@ -1,10 +1,22 @@
-import type { IEventBus, Result } from '@harbor/contracts'
+import {
+  hostKey,
+  onHostId,
+  resourceHost,
+  taskReservedSessionId,
+  type IEventBus,
+  type Result,
+  type TaskSessionSnapshot
+} from '@harbor/contracts'
 import { formatTaskPrompt, type createTaskService, type WorkerService } from '@harbor/core'
 import { createBusinessRuntime, type BusinessId } from './business-runtime.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 
 export interface TaskBotLauncher {
   readonly maxRunning?: number
+  localNodeId?(): string
+  isLedgerPeer?(hostId: string): boolean
+  isPeerOnline?(hostId: string): boolean
+  peerName?(hostId: string): string | undefined
   hasBot(botId: string): boolean
   isSessionRunning(sessionId: string): boolean
   startConversation(
@@ -12,6 +24,13 @@ export interface TaskBotLauncher {
     title: string,
     prompt: string
   ): Promise<{ readonly sessionId: string; kickoff(): Promise<Result<void>> } | null>
+  startRemoteConversation?(
+    hostId: string,
+    botId: string,
+    reservedSessionId: string,
+    title: string,
+    prompt: string
+  ): Promise<{ readonly sessionId: string; readonly hostName?: string } | null>
 }
 
 interface Services {
@@ -33,9 +52,9 @@ export function createBusinessPlugins(
 ) {
   let notifications: ReturnType<typeof createWorkerNotifications> | undefined
   let claimed = !recoverWorkers
-  const launchingTasks = new Set<number>()
+  const launchingTasks = new Set<string>()
 
-  async function sendInitialPrompt(id: number, sessionId: string, send: () => Promise<Result<void>>) {
+  async function sendInitialPrompt(id: string, sessionId: string, send: () => Promise<Result<void>>) {
     let sent: Result<void>
     try {
       sent = await send()
@@ -51,7 +70,7 @@ export function createBusinessPlugins(
   }
 
   function dispatchReadyBotTasks() {
-    if (!claimed || !tasks || !taskLauncher || !runtime.available('task') || !runtime.available('bot')) return
+    if (!claimed || !tasks || !taskLauncher || !runtime.available('task')) return
     const maxRunning = taskLauncher.maxRunning ?? 4
     let activeRunning =
       launchingTasks.size +
@@ -64,15 +83,60 @@ export function createBusinessPlugins(
         }).length
     if (activeRunning >= maxRunning) return
 
+    const localId = taskLauncher.localNodeId?.() ?? ''
     for (const ready of tasks.readyForBot()) {
       if (activeRunning >= maxRunning) break
-      if (launchingTasks.has(ready.id) || !ready.assigneeBotId || !taskLauncher.hasBot(ready.assigneeBotId)) {
+      if (launchingTasks.has(ready.id) || !ready.assigneeBotId) continue
+      const targetHost = resourceHost(ready.assigneeBotId)
+      const isRemote = Boolean(targetHost && targetHost !== localId)
+      if (isRemote) {
+        // Ledger peers strictly trigger their own Bots locally to avoid duplicate conversations.
+        if (taskLauncher.isLedgerPeer?.(targetHost)) continue
+        if (!taskLauncher.startRemoteConversation || !taskLauncher.isPeerOnline?.(targetHost)) continue
+        launchingTasks.add(ready.id)
+        activeRunning++
+        const prompt = formatTaskPrompt(ready)
+        const rawBotId = onHostId(targetHost, ready.assigneeBotId)
+        const title = ready.title.slice(0, 120)
+        const reserved = taskReservedSessionId(ready.id)
+        void (async () => {
+          let releaseTask: (() => void) | undefined
+          try {
+            if (!claimed || !runtime.available('task')) return
+            releaseTask = runtime.acquire('task.manage', 1)
+            const started = await taskLauncher.startRemoteConversation!(
+              targetHost,
+              rawBotId,
+              reserved,
+              title,
+              prompt
+            )
+            if (!started) return
+            const qualifiedSid = hostKey(targetHost, started.sessionId)
+            const snapshot: TaskSessionSnapshot = {
+              hostId: targetHost,
+              hostName: started.hostName ?? taskLauncher.peerName?.(targetHost),
+              title,
+              kind: 'bot',
+              lastState: 'running'
+            }
+            tasks.linkSession(ready.id, ready.version, qualifiedSid, snapshot)
+          } catch (error) {
+            console.error('Remote task Bot conversation launch failed', ready.id, error)
+          } finally {
+            releaseTask?.()
+            launchingTasks.delete(ready.id)
+          }
+        })()
         continue
       }
+
+      if (!runtime.available('bot')) continue
+      const rawBotId = targetHost ? onHostId(targetHost, ready.assigneeBotId) : ready.assigneeBotId
+      if (!taskLauncher.hasBot(rawBotId)) continue
       launchingTasks.add(ready.id)
       activeRunning++
       const prompt = formatTaskPrompt(ready)
-      const botId = ready.assigneeBotId
       const title = ready.title.slice(0, 120)
       void (async () => {
         let releaseTask: (() => void) | undefined
@@ -81,7 +145,7 @@ export function createBusinessPlugins(
           if (!claimed || !runtime.available('task') || !runtime.available('bot')) return
           releaseTask = runtime.acquire('task.manage', 1)
           releaseBot = runtime.acquire('bot.execute', 1)
-          const started = await taskLauncher.startConversation(botId, title, prompt)
+          const started = await taskLauncher.startConversation(rawBotId, title, prompt)
           if (!started) return
           const linked = tasks.linkSession(ready.id, ready.version, started.sessionId)
           if (!linked) return

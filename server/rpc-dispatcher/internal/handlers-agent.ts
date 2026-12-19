@@ -4,6 +4,7 @@ import type { WorkerDispatch } from '@harbor/contracts'
 import {
   CHAT_ATTACHMENT_LIMITS,
   isPermissionTier,
+  normalizePermissionTier,
   resolveDefaults,
   resourceHost,
   createHarborError,
@@ -169,6 +170,10 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         chat && !stopping
           ? workers?.context(sessionId)
           : undefined
+      const clearInterruptFollowUp =
+        interrupt && !stopping && workers
+          ? workers.expectInterruptFollowUp(sessionId)
+          : undefined
       res = await track(dispatch, () =>
         agentSupervisor.sendTurn(
           sessionId,
@@ -178,6 +183,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
             : undefined
         )
       )
+      if (!res.ok) clearInterruptFollowUp?.()
     } finally {
       batch?.finish(res?.ok === true)
     }
@@ -520,6 +526,19 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       }
       const rejected = denied(id, sessionId, 'configure')
       if (rejected) return rejected
+      const session = sessionService.getSession(sessionId)
+      if (session?.sideOfSessionId && configId === 'mode') {
+        const tier = normalizePermissionTier(value, session.agentKind)
+        if (tier !== 'plan') {
+          return rpcErr(
+            id,
+            createHarborError(
+              'CONFLICT',
+              'Side Q&A is locked to read-only Plan mode. Promote it to a standalone session to change permissions.'
+            )
+          )
+        }
+      }
       const res = await agentSupervisor.setConfigOption(sessionId, configId, value)
       return fromResult(id, res, (options) => ({ sessionId, options }))
     },

@@ -142,7 +142,7 @@ it('renders embedded quote cards and collapses side context inside TurnView', ()
   expect(codeCard?.textContent).toBe('function run() { return 1 }')
   expect(document.querySelector('.hb-chat__user-body')?.textContent).toBe('Can we simplify this?')
 
-  const sideBtn = document.querySelector<HTMLButtonElement>('.hb-chat__reply-meta button[aria-label*="Ask in side chat"], .hb-chat__reply-meta button[aria-label*="侧边问"]')!
+  const sideBtn = document.querySelector<HTMLButtonElement>('.hb-chat__reply-meta button[aria-label*="Side Q&A"], .hb-chat__reply-meta button[aria-label*="旁路问"]')!
   expect(sideBtn).not.toBeNull()
   act(() => sideBtn.click())
   expect(onAskInSide).toHaveBeenCalledWith(
@@ -340,7 +340,27 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
 
   const onCreateSideChat = vi.fn(async () => sideSession)
   const onPromoteSideChat = vi.fn(async () => {})
+  const onDeleteSideChat = vi.fn(async () => {})
 
+  // Main header has NO permanent side-chat icon button when there is no active side Q&A
+  act(() =>
+    root.render(
+      <TooltipProvider>
+        <AgentChatPane
+          sessionId="sess-main"
+          record={mainSession}
+          sessionTitle="Main Feature Work"
+          sideSessions={[]}
+          onCreateSideChat={onCreateSideChat}
+          onPromoteSideChat={onPromoteSideChat}
+          onDeleteSideChat={onDeleteSideChat}
+        />
+      </TooltipProvider>
+    )
+  )
+  expect(document.querySelector('.hb-chat__side-toggle')).toBeNull()
+
+  // Once an active side Q&A exists, the text capsule appears in the header
   act(() =>
     root.render(
       <TooltipProvider>
@@ -351,23 +371,28 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
           sideSessions={[sideSession]}
           onCreateSideChat={onCreateSideChat}
           onPromoteSideChat={onPromoteSideChat}
+          onDeleteSideChat={onDeleteSideChat}
         />
       </TooltipProvider>
     )
   )
 
-  // Open side drawer from header button (badge shows count 1)
   const toggleBtn = document.querySelector<HTMLButtonElement>('.hb-chat__side-toggle')!
-  expect(toggleBtn.textContent).toContain('1')
+  expect(toggleBtn).not.toBeNull()
+  expect(toggleBtn.textContent).toMatch(/Side Q&A|旁路问答/)
   act(() => toggleBtn.click())
 
   const drawer = document.querySelector('.hb-side-drawer')!
   expect(drawer).not.toBeNull()
   expect(drawer.textContent).toContain('WAL lets concurrent readers avoid writer locks.')
+  // Minimalist single-stream: no multi-session switcher dropdown, no config dropdown, no ghost suggestions
+  expect(drawer.querySelector('.hb-side-drawer__switcher')).toBeNull()
+  expect(drawer.querySelector('.hb-chat__config-bar')).toBeNull()
+  expect(drawer.querySelector('.hb-chat__ghost-layer')).toBeNull()
 
-  // Click "Quote to main chat" inside side drawer -> adds quote chip to main composer
+  // Click "Quote back to main chat" inside side drawer -> adds quote chip to main composer
   const quoteToMainBtn = drawer.querySelector<HTMLButtonElement>(
-    'button[aria-label*="Quote to main chat"], button[aria-label*="引用到主对话"]'
+    'button[aria-label*="Quote back to main chat"], button[aria-label*="引用回主对话"]'
   )!
   expect(quoteToMainBtn).not.toBeNull()
   act(() => quoteToMainBtn.click())
@@ -375,7 +400,17 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
   expect(mainChips.length).toBe(1)
   expect(mainChips[0]?.textContent).toContain('WAL lets concurrent readers')
 
-  // Click "Promote to session" -> invokes onPromoteSideChat and closes drawer
+  // Click "Clear" -> invokes onDeleteSideChat directly (zero orphan archive)
+  const clearBtn = drawer.querySelector<HTMLButtonElement>(
+    'button[aria-label="Clear"], button[aria-label="清空"]'
+  )!
+  expect(clearBtn).not.toBeNull()
+  await act(async () => {
+    clearBtn.click()
+  })
+  expect(onDeleteSideChat).toHaveBeenCalledWith('sess-side-1')
+
+  // Click "Promote to session" -> invokes onPromoteSideChat and closes drawer (remains mounted with data-state="closed" for smooth exit transition)
   const promoteBtn = drawer.querySelector<HTMLButtonElement>(
     'button[title*="Promote to session"], button[title*="转为独立会话"]'
   )!
@@ -384,5 +419,170 @@ it('runs full side chat flow while main chat is busy, supports quote-to-main and
     promoteBtn.click()
   })
   expect(onPromoteSideChat).toHaveBeenCalledWith('sess-side-1')
-  expect(document.querySelector('.hb-side-drawer')).toBeNull()
+  const closedDrawer = document.querySelector('.hb-side-drawer')
+  expect(closedDrawer?.getAttribute('data-state')).toBe('closed')
+  expect(closedDrawer?.getAttribute('aria-hidden')).toBe('true')
+})
+
+it('closes the side bottom sheet automatically when quoting back to main on narrow viewports (<= 960px)', () => {
+  const prevWidth = window.innerWidth
+  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 900 })
+  try {
+    const mainSession: SessionRecord = {
+      sessionId: 'sess-narrow-main',
+      workspaceId: 'ws-1',
+      title: 'Main',
+      agentMode: 'structured',
+      runtimeKind: 'structured',
+      agentKind: 'codex',
+      status: 'running',
+      cwd: '/repo',
+      cols: 80,
+      rows: 24,
+      createdAtMs: 1000,
+      updatedAtMs: 2000
+    }
+    const sideSession: SessionRecord = {
+      ...mainSession,
+      sessionId: 'sess-narrow-side',
+      sideOfSessionId: 'sess-narrow-main',
+      status: 'idle'
+    }
+    useAgentsStore.setState({
+      retainHistory: vi.fn(() => () => {}),
+      bySession: {
+        'sess-narrow-main': {
+          sessionId: 'sess-narrow-main',
+          workspaceId: 'ws-1',
+          mode: 'structured',
+          agentKind: 'codex',
+          externalSessionId: null,
+          resumable: true,
+          status: 'running',
+          lastSeq: 1,
+          configOptions: [],
+          availableCommands: [],
+          turns: [],
+          approvals: []
+        },
+        'sess-narrow-side': {
+          sessionId: 'sess-narrow-side',
+          workspaceId: 'ws-1',
+          mode: 'structured',
+          agentKind: 'codex',
+          externalSessionId: null,
+          resumable: true,
+          status: 'idle',
+          lastSeq: 1,
+          configOptions: [],
+          availableCommands: [],
+          turns: [
+            {
+              turnId: 's-t1',
+              userPrompt: 'Explain WAL',
+              status: 'completed',
+              startedAtMs: 1000,
+              messages: [{ messageId: 's-m1', role: 'assistant', text: 'WAL allows concurrent readers.', updatedAtMs: 1050 }],
+              tools: []
+            }
+          ],
+          approvals: []
+        }
+      }
+    })
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <AgentChatPane
+            sessionId="sess-narrow-main"
+            record={mainSession}
+            sessionTitle="Main"
+            sideSessions={[sideSession]}
+            onCreateSideChat={vi.fn(async () => sideSession)}
+          />
+        </TooltipProvider>
+      )
+    )
+    const toggleBtn = document.querySelector<HTMLButtonElement>('.hb-chat__side-toggle')!
+    act(() => toggleBtn.click())
+    const drawer = document.querySelector('.hb-side-drawer')!
+    expect(drawer.getAttribute('data-state')).toBe('open')
+    const quoteToMainBtn = drawer.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Quote back to main chat"], button[aria-label*="引用回主对话"]'
+    )!
+    act(() => quoteToMainBtn.click())
+    expect(drawer.getAttribute('data-state')).toBe('closed')
+    expect(document.querySelectorAll('.hb-chat > .hb-chat__dock .hb-chat__quote-chip').length).toBe(1)
+  } finally {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth })
+  }
+})
+
+it('locks SelectionQuoteToolbar snapshot across pointerdown/selectionchange and drops SideChatIcon', async () => {
+  const { SelectionQuoteToolbar } = await import(
+    '../../../../frontend/feature-agent-chat/internal/SelectionQuoteToolbar.js'
+  )
+  const container = document.createElement('div')
+  const prose = document.createElement('div')
+  prose.className = 'hb-chat__prose'
+  prose.setAttribute('data-message-id', 'msg-42')
+  prose.textContent = 'Critical invariant sentence.'
+  container.appendChild(prose)
+  document.body.appendChild(container)
+  const ref = { current: container }
+  const onQuote = vi.fn()
+  const onAskInSide = vi.fn()
+
+  act(() =>
+    root.render(
+      <SelectionQuoteToolbar containerRef={ref} enabled onQuote={onQuote} onAskInSide={onAskInSide} />
+    )
+  )
+
+  const range = document.createRange()
+  range.selectNodeContents(prose.firstChild!)
+  const origGetSelection = window.getSelection
+  const mockSelection = {
+    isCollapsed: false,
+    rangeCount: 1,
+    getRangeAt: () => range,
+    toString: () => 'Critical invariant sentence.',
+    removeAllRanges: vi.fn()
+  } as unknown as Selection
+  Object.defineProperty(window, 'getSelection', { configurable: true, value: () => mockSelection })
+  try {
+    act(() => {
+      prose.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, detail: 1 }))
+    })
+    const toolbar = document.querySelector('.hb-chat__selection-bar')!
+    expect(toolbar).not.toBeNull()
+    const askBtn = toolbar.querySelectorAll<HTMLButtonElement>('.hb-chat__selection-btn')[1]!
+    // P-009: no residual SideChatIcon svg inside [Ask in side]
+    expect(askBtn.querySelector('svg')).toBeNull()
+    const pd = new Event('pointerdown', { bubbles: true, cancelable: true })
+    act(() => {
+      askBtn.dispatchEvent(pd)
+    })
+    expect(pd.defaultPrevented).toBe(true)
+    // Simulate selection clearing right before click fires
+    Object.defineProperty(mockSelection, 'isCollapsed', { configurable: true, value: true })
+    Object.defineProperty(mockSelection, 'rangeCount', { configurable: true, value: 0 })
+    act(() => {
+      document.dispatchEvent(new Event('selectionchange'))
+    })
+    expect(document.querySelector('.hb-chat__selection-bar')).not.toBeNull()
+    act(() => {
+      askBtn.click()
+    })
+    expect(onAskInSide).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'Critical invariant sentence.',
+        messageId: 'msg-42',
+        source: 'assistant'
+      })
+    )
+  } finally {
+    Object.defineProperty(window, 'getSelection', { configurable: true, value: origGetSelection })
+    container.remove()
+  }
 })

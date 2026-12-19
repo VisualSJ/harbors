@@ -49,8 +49,10 @@ function migrateSessions(db: DatabaseSync): void {
   add('resumable', 'INTEGER NOT NULL DEFAULT 0')
   add('bot_id', 'TEXT')
   add('launch_json', 'TEXT')
+  const wsColumns = db.prepare('PRAGMA table_info(workspaces)').all()
+  if (!wsColumns.some(c => c.name === 'icon')) db.exec('ALTER TABLE workspaces ADD COLUMN icon TEXT')
   const botColumns = db.prepare('PRAGMA table_info(bots)').all()
-  for (const column of ['safety_mode', 'worker_safety_mode']) {
+  for (const column of ['safety_mode', 'worker_safety_mode', 'icon']) {
     if (!botColumns.some(c => c.name === column)) db.exec(`ALTER TABLE bots ADD COLUMN ${column} TEXT`)
   }
   if (db.prepare('PRAGMA table_info(bots)').all().some(col => col.name === 'main_session_id')) {
@@ -88,6 +90,7 @@ function toWorkspaceInfo(row: SqlRow): WorkspaceInfo {
     name: String(row.name),
     branch: String(row.branch),
     isMainWorktree: Number(row.is_main_worktree) !== 0,
+    ...(row.icon != null ? { icon: String(row.icon) } : {}),
     createdAtMs: Number(row.created_at_ms)
   }
 }
@@ -138,6 +141,7 @@ function toBotRecord(row: SqlRow): BotRecord {
     botId: String(row.bot_id),
     name: String(row.name),
     purpose: String(row.purpose),
+    ...(row.icon != null ? { icon: String(row.icon) } : {}),
     ...(row.safety_mode != null && { safetyMode: row.safety_mode as BotRecord['safetyMode'] }),
     agentKind: String(row.agent_kind) as AgentKind,
     homePath: String(row.home_path),
@@ -183,6 +187,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       name TEXT NOT NULL,
       branch TEXT NOT NULL,
       is_main_worktree INTEGER NOT NULL,
+      icon TEXT,
       created_at_ms INTEGER NOT NULL
     );
 
@@ -225,6 +230,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       bot_id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       purpose TEXT NOT NULL,
+      icon TEXT,
       agent_kind TEXT NOT NULL,
       home_path TEXT NOT NULL,
       created_at_ms INTEGER NOT NULL,
@@ -244,25 +250,26 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     queues.get(session).items.some(item => item.attachments.some(a => a.id === id)))
   const upsertWorkspaceStmt = db.prepare(`
     INSERT INTO workspaces (
-      workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      workspace_id, repo_path, path, name, branch, is_main_worktree, icon, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(workspace_id) DO UPDATE SET
       repo_path = excluded.repo_path,
       path = excluded.path,
       name = excluded.name,
       branch = excluded.branch,
       is_main_worktree = excluded.is_main_worktree,
+      icon = excluded.icon,
       created_at_ms = excluded.created_at_ms
   `)
 
   const getWorkspaceStmt = db.prepare(`
-    SELECT workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
+    SELECT workspace_id, repo_path, path, name, branch, is_main_worktree, icon, created_at_ms
     FROM workspaces
     WHERE workspace_id = ?
   `)
 
   const listWorkspacesStmt = db.prepare(`
-    SELECT workspace_id, repo_path, path, name, branch, is_main_worktree, created_at_ms
+    SELECT workspace_id, repo_path, path, name, branch, is_main_worktree, icon, created_at_ms
     FROM workspaces
     ORDER BY created_at_ms ASC, workspace_id ASC
   `)
@@ -320,11 +327,12 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
 
   const upsertBotStmt = db.prepare(`
     INSERT INTO bots (
-      bot_id, name, purpose, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      bot_id, name, purpose, icon, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(bot_id) DO UPDATE SET
       name = excluded.name,
       purpose = excluded.purpose,
+      icon = excluded.icon,
       safety_mode = excluded.safety_mode,
       worker_safety_mode = excluded.worker_safety_mode,
       agent_kind = excluded.agent_kind,
@@ -334,13 +342,13 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   `)
 
   const getBotStmt = db.prepare(`
-    SELECT bot_id, name, purpose, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
+    SELECT bot_id, name, purpose, icon, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
     FROM bots
     WHERE bot_id = ?
   `)
 
   const listBotsStmt = db.prepare(`
-    SELECT bot_id, name, purpose, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
+    SELECT bot_id, name, purpose, icon, safety_mode, worker_safety_mode, agent_kind, home_path, created_at_ms, updated_at_ms
     FROM bots
     ORDER BY created_at_ms ASC, bot_id ASC
   `)
@@ -432,6 +440,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         workspace.name,
         workspace.branch,
         workspace.isMainWorktree ? 1 : 0,
+        workspace.icon ?? null,
         workspace.createdAtMs
       )
     },
@@ -470,7 +479,9 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
 
         const row = getSessionStmt.get(sessionId)
         if (!row) return
-        if (row.management !== 'archived') throw new Error('Cannot delete an active session')
+        if (row.management !== 'archived' && !row.side_of_session_id) {
+          throw new Error('Cannot delete an active session')
+        }
         db.prepare('DELETE FROM session_queues WHERE session_id=?').run(sessionId)
         db.prepare('DELETE FROM chat_attachments WHERE session_id=?').run(sessionId)
         index.remove(sessionId)
@@ -503,6 +514,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         bot.botId,
         bot.name,
         bot.purpose,
+        bot.icon ?? null,
         bot.safetyMode ?? null,
         null,
         bot.agentKind,

@@ -6,10 +6,11 @@ import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
 import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
 import type { AgentCatalogEntry, BotRecord, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
-import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
+import { PageShellSlotsContext, type PageShellSlots } from '../../plugin-api/index.js'
 import {
-  Banner, Button, Panel, Select, SearchIcon, ColumnResize, DropdownMenu, MaximizeIcon, MinimizeIcon,
-  PlusIcon, SettingsIcon, BotIcon, FolderIcon, Popover, StatusDot,
+  Banner, Button, Panel, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
+  PlusIcon, SettingsIcon,
   TooltipProvider,
   claimOverlayFrameForNavigation,
   consumeOverlayPopstate,
@@ -57,6 +58,7 @@ import { SessionToggle, WorkspaceSidebar } from './WorkspaceSidebar.js'
 import { SessionPicker, sessionsForPicker, type PickerState } from './SessionPicker.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { ProjectTree, projectMenu, projectSessionsByWorkspace } from './ProjectTree.js'
+import { ScopeRail } from './ScopeRail.js'
 import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
@@ -91,13 +93,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [network.hosts])
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
-  const [hostFilter, setHostFilter] = useState<string>('all')
   const [syncFailed, setSyncFailed] = useState(false)
   const [pendingSession, setPendingSession] = useState<string | null>(null)
   const [desktop, setDesktop] = useState(() => window.innerWidth > 760)
   const [collapsed, setCollapsed] = useState(() => window.innerWidth <= 760 ||
     (localStorage.getItem('harbor.sidebar.left') ?? (window.innerWidth < 1200 ? 'closed' : 'open')) === 'closed')
-  const [openGroup, setOpenGroup] = useState<'bots' | 'projects' | null>(null)
+  const [narrowFullSidebar, setNarrowFullSidebar] = useState(false)
   const [searching, setSearching] = useState(false)
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
@@ -114,8 +115,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [overlaySessions, setOverlaySessions] = useState(() => window.innerWidth <= 960)
   const [sessionsOpen, setSessionsOpen] = useState(() =>
     window.innerWidth > 960 && localStorage.getItem('harbor.sidebar.sessions') !== 'closed')
+  const [pageSidebarHeader, setPageSidebarHeader] = useState<HTMLDivElement | null>(null)
+  const [pageSidebarBody, setPageSidebarBody] = useState<HTMLDivElement | null>(null)
+  const [pageTopbarTitle, setPageTopbarTitle] = useState<HTMLDivElement | null>(null)
+  const [pageTopbarActions, setPageTopbarActions] = useState<HTMLDivElement | null>(null)
   const pickerMemory = useMemo(() => new Map<string, PickerState>(), [connectionKey])
-  const compact = desktop && collapsed && Boolean(connectionKey)
+  const compact = desktop && collapsed && !overlaySessions && Boolean(connectionKey)
   useEffect(() => {
     const phone = window.matchMedia('(max-width: 760px)')
     const overlay = window.matchMedia('(max-width: 960px)')
@@ -123,10 +128,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const updateLeft = () => {
       setDesktop(!phone.matches)
       setCollapsed(phone.matches || (localStorage.getItem('harbor.sidebar.left') ?? (compactScreen.matches ? 'closed' : 'open')) === 'closed')
-      setOpenGroup(null)
     }
     const updateSessions = () => {
       setOverlaySessions(overlay.matches)
+      if (!overlay.matches) setNarrowFullSidebar(false)
       setSessionsOpen(!overlay.matches && localStorage.getItem('harbor.sidebar.sessions') !== 'closed')
       setFocusMode(false)
     }
@@ -143,6 +148,18 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (window.innerWidth > 960) localStorage.setItem('harbor.sidebar.sessions', sessionsOpen ? 'closed' : 'open')
     setSessionsOpen(!sessionsOpen)
   }
+  function toggleDesktopNav() {
+    if (focusMode) {
+      setFocusMode(false)
+      return
+    }
+    if (!sessionsOpen) {
+      localStorage.setItem('harbor.sidebar.sessions', 'open')
+      setSessionsOpen(true)
+      return
+    }
+    setFocusMode(true)
+  }
   const sidebarToggle = <SessionToggle open={sessionsOpen} toggle={toggleSessions} />
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -156,6 +173,10 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [])
   useOverlayHistory(!desktop && !collapsed, () => {
     setCollapsed(true)
+    return true
+  })
+  useOverlayHistory(overlaySessions && narrowFullSidebar, () => {
+    setNarrowFullSidebar(false)
     return true
   })
   useOverlayHistory(searching, () => {
@@ -174,12 +195,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [pagePending, switchPage] = useTransition()
   const [pageAttention, setPageAttention] = useState<number>()
   const [activePage, setActivePage] = useState<PagePlugin | null>(null)
-  useOverlayHistory(overlaySessions && sessionsOpen && !activePage, () => {
+  useOverlayHistory(overlaySessions && sessionsOpen, () => {
     setSessionsOpen(false)
     return true
   })
   useLayoutEffect(() => setPageAttention(undefined), [activePage, connectionKey])
-  const [pageRequest, requestPage] = useState<{ id: number; host?: string }>()
+  const [pageRequest, requestPage] = useState<{ id: string; host?: string }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
   const [archiving, setArchiving] = useState(false)
@@ -452,9 +473,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     } : plugin), [plugins])
   const pendingTotal = sessions.reduce((total, session) => total + sessionAttentionCount(session), 0)
   const leftToggle = (
-    <LeftSidebarToggle collapsed={collapsed} pendingTotal={pendingTotal}
+    <LeftSidebarToggle collapsed={overlaySessions ? !narrowFullSidebar : collapsed} pendingTotal={pendingTotal}
       onToggleSidebar={() => {
-        setOpenGroup(null)
+        if (overlaySessions) {
+          setNarrowFullSidebar(prev => !prev)
+          return
+        }
         if (desktop) localStorage.setItem('harbor.sidebar.left', collapsed ? 'open' : 'closed')
         setCollapsed(!collapsed)
       }} />
@@ -477,6 +501,39 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
       (network.hosts.some(h => h.id === host) && (!network.items[host] ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
+  const activeScopeLabel = activePage
+    ? t(activePage.label)
+    : activeBotId
+      ? botsById.get(activeBotId)?.name
+      : activeWorkspace?.name
+  const mobileNavTrigger = (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="hb-mobile-nav-trigger"
+      aria-expanded={sessionsOpen}
+      aria-controls="hb-workspace-sidebar"
+      aria-label={activeScopeLabel ? `${t('tools.name')} · ${activeScopeLabel}` : t('tools.name')}
+      title={activeScopeLabel ?? t('tools.name')}
+      onClick={() => setSessionsOpen(!sessionsOpen)}
+    >
+      <MenuIcon size={16} aria-hidden />
+      <span>{activeScopeLabel ?? t('nav.allScopes')}</span>
+    </Button>
+  )
+  const desktopNavLabel = t(focusMode || !sessionsOpen ? 'tools.restore' : 'tools.focus')
+  const desktopNavTrigger = (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-expanded={!focusMode && sessionsOpen}
+      aria-label={desktopNavLabel}
+      title={desktopNavLabel}
+      onClick={toggleDesktopNav}
+    >
+      <SidebarIcon size={16} aria-hidden />
+    </Button>
+  )
   const tools = useWorkbench(configuredPlugins, {
     hidden: !!activePage,
     onOpenView: () => setActivePage(null),
@@ -484,10 +541,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     diagnostics: clientDiagnostics,
     resources,
     tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
-    tabLeading: <>
-      {connectionKey && collapsed && !compact && leftToggle}
-      {!sessionsOpen && !focusMode && (activeBotId || activeWorkspace) && sidebarToggle}
-    </>,
+    tabLeading: overlaySessions
+      ? (connectionKey && (activeBotId || activeWorkspace) ? mobileNavTrigger : null)
+      : (connectionKey ? desktopNavTrigger : null),
     tabSubtitle: resource => {
       if (activeBotId) {
         const bot = botsById.get(activeBotId)
@@ -500,34 +556,30 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         .filter(Boolean)
         .join(' · ')
     },
-    tabActions: resource => {
-      const worker = resource.sessionId && sessionsById.get(resource.sessionId)
+    tabMenuItems: (resource) => {
+      if (!resource.sessionId) return []
+      const worker = sessionsById.get(resource.sessionId)
       const orig = worker ? delegationOrigin(worker, localNodeId) : undefined
       const parent = orig?.parentSessionId ? sessionsById.get(orig.parentSessionId) : undefined
-      const label = t(focusMode ? 'tools.restore' : 'tools.focus')
-      return <>
-        {parent && <Button size="sm" variant="ghost" title={t('tools.parent')} aria-label={t('tools.parent')}
-          onClick={() => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleSelectSession(parent.sessionId)}>
-          <BotIcon size={15} /></Button>}
-        {desktop && <Button size="sm" variant="ghost" title={label} aria-label={label}
-          onClick={() => setFocusMode(!focusMode)}>
-          {focusMode ? <MinimizeIcon size={15} /> : <MaximizeIcon size={15} />}</Button>}
-      </>
+      return [
+        ...(parent
+          ? [{
+              id: 'parent',
+              label: t('tools.parent'),
+              onSelect: () => parent.management === 'archived' ? setDetailsId(parent.sessionId) : handleSelectSession(parent.sessionId)
+            }]
+          : []),
+        {
+          id: 'details',
+          label: t('session.details'),
+          onSelect: () => setDetailsId(resource.sessionId!)
+        },
+        ...(resource.kind === 'pty' ? [{
+          id: 'preferences', label: t('settings.title')+' · '+t('nav.terminal'),
+          onSelect: () => { void tools.requestSettings('harbor.terminal', { section: 'terminal' }).catch(() => {}) }
+        }] : [])
+      ]
     },
-    tabMenuItems: (resource) =>
-      resource.sessionId
-        ? [
-            {
-              id: 'details',
-              label: t('session.details'),
-              onSelect: () => setDetailsId(resource.sessionId!)
-            },
-            ...(resource.kind === 'pty' ? [{
-              id: 'preferences', label: t('settings.title')+' · '+t('nav.terminal'),
-              onSelect: () => { void tools.requestSettings('harbor.terminal', { section: 'terminal' }).catch(() => {}) }
-            }] : [])
-          ]
-        : [],
     workspaceId: activeBotId ? BOT_INTERNAL_WORKSPACE_ID : activeWorkspace?.workspaceId ?? null,
     storageKey: waiting ? null : layoutKey,
     connectionKey
@@ -636,9 +688,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   useLayoutEffect(() => {
     if (!saved || !connectionKey || waiting || restored === connectionKey) return
-    const {page,scope,hostFilter: savedHostFilter,settings} = saved.navigation
+    const {page,scope,settings} = saved.navigation
     setRestored(connectionKey)
-    if (savedHostFilter) setHostFilter(savedHostFilter)
 
     const hashRoute = typeof window !== 'undefined' ? parseRouteHash(window.location.hash) : null
     let appliedHash = false
@@ -797,18 +848,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     })
   }, [pendingApprovalTotal, activeTitleLabel, locale])
 
-  useEffect(() => {
-    if (hostFilter !== 'all' && hostFilter !== 'local' && !network.peerHosts.some(h => h.id === hostFilter)) {
-      setHostFilter('all')
-    }
-  }, [hostFilter, network.peerHosts])
-
   const scope = activeBotId ? botScope(activeBotId) : activeWorkspaceId ? projectScope(activeWorkspaceId) : undefined
   useLayoutEffect(() => {
     if (layoutKey && restored === connectionKey) {
-      saveNavigation(layoutKey, {page:activePage?.id, scope, hostFilter, settings:settings ?? undefined})
+      saveNavigation(layoutKey, {page:activePage?.id, scope, settings:settings ?? undefined})
     }
-  }, [layoutKey, restored, connectionKey, activePage, scope, hostFilter, settings])
+  }, [layoutKey, restored, connectionKey, activePage, scope, settings])
 
   useLayoutEffect(() => {
     if (!tools.hasSelection || activePage || !desktop) setFocusMode(false)
@@ -864,19 +909,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     void loadCatalog()
   }
 
-  const showPage = (plugin: PagePlugin, id?: number, host?:string) => {
+  const showPage = (plugin: PagePlugin, id?: string, host?: string, keepDrawer = false) => {
     markPushNavigation()
+    setNarrowFullSidebar(false)
     setFocusMode(false)
     switchPage(() => {
       setActivePage(plugin)
       requestPage(id === undefined ? undefined : { id, host })
     })
     if (window.innerWidth <= 760) setCollapsed(true)
+    if (window.innerWidth <= 960 && !keepDrawer) setSessionsOpen(false)
   }
 
   const handleSelectBot = (botId: string) => {
     markPushNavigation()
-    setOpenGroup(null)
+    setNarrowFullSidebar(false)
     setActivePage(null)
     setActiveBot(botId)
     const chats = [...conversations(botId)].sort((a,b) => b.updatedAtMs - a.updatedAtMs)
@@ -884,7 +931,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       s.execution?.status === 'waiting_input' ||
       s.status === 'waiting_input' || s.status === 'waiting_approval')
     navigate({ scope: botScope(botId), preferred: pending?.sessionId ?? chats[0]?.sessionId })
-    if (window.innerWidth <= 960) setSessionsOpen(true)
+    if (window.innerWidth <= 960) {
+      setSessionsOpen(true)
+    }
     if (window.innerWidth <= 760) setCollapsed(true)
   }
 
@@ -903,7 +952,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const handleSelectWorkspace = (workspaceId: string) => {
     markPushNavigation()
-    setOpenGroup(null)
+    setNarrowFullSidebar(false)
     setActivePage(null)
     setActiveBot(null)
     setActiveWorkspace(workspaceId)
@@ -911,7 +960,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
     const preferred = recent.find(s => sessionAttentionCount(s)) ?? recent[0]
     navigate({ scope: projectScope(workspaceId), preferred: preferred?.sessionId })
-    if (window.innerWidth <= 960) setSessionsOpen(true)
+    if (window.innerWidth <= 960) {
+      setSessionsOpen(true)
+    }
   }
 
   const handleOpenImportExternal = (target = activeWorkspaceId) => {
@@ -1012,22 +1063,21 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const botOrder = useSidebarOrder('bot')
   const projectOrder = useSidebarOrder('project')
   const sessionOrder = useSidebarOrder('session')
-  const matchesHostFilter = useCallback(
-    (id: string) => {
-      if (!hasConfiguredPeers || hostFilter === 'all') return true
-      const h = resourceHost(id)
-      return hostFilter === 'local' ? h === '' : h === hostFilter
-    },
-    [hasConfiguredPeers, hostFilter]
-  )
-  const visibleBots = useMemo(() => bots.filter(b => matchesHostFilter(b.botId)), [bots, matchesHostFilter])
-  const visibleWorkspaces = useMemo(
-    () => workspaces.filter(w => matchesHostFilter(w.workspaceId)),
-    [workspaces, matchesHostFilter]
-  )
   const pickerRows = useMemo(
     () => selectedResource && sessionsForPicker(sessions, selectedResource, localNodeId),
     [sessions, selectedResource, localNodeId]
+  )
+  const pageShellSlots = useMemo<PageShellSlots>(
+    () => ({
+      active: Boolean(activePage),
+      overlay: overlaySessions,
+      sidebarHeader: pageSidebarHeader,
+      sidebarBody: pageSidebarBody,
+      topbarTitle: pageTopbarTitle,
+      topbarActions: pageTopbarActions,
+      onNavigate: overlaySessions ? () => setSessionsOpen(false) : undefined
+    }),
+    [activePage, overlaySessions, pageSidebarHeader, pageSidebarBody, pageTopbarTitle, pageTopbarActions]
   )
 
   const sections = availableSettings(tools.settings, {
@@ -1035,7 +1085,122 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     hasPluginActions: tools.pluginActions.length > 0
   })
 
+  const renderPluginEntries = (isCompact: boolean) => connectionKey ? pages.map(plugin => {
+    const Entry = plugin.page.Entry
+    return (
+      <Entry
+        key={connectionKey + plugin.id}
+        compact={isCompact}
+        attentionCount={activePage === plugin ? pageAttention : undefined}
+        hosts={network.peerHosts}
+        active={activePage === plugin}
+        onSelect={() => {
+          if (overlaySessions && isCompact && activePage === plugin) {
+            setSessionsOpen(false)
+            return
+          }
+          showPage(plugin, undefined, undefined, overlaySessions && isCompact)
+        }}
+      />
+    )
+  }) : null
+
+  const projectRailStats = useMemo(
+    () => projectSessionsByWorkspace(projectSessions),
+    [projectSessions]
+  )
+
+  const compactNodeStatus = !remote && nodes.status?.enabled && connectionKey ? (
+    <NodeStatusMenu status={nodes.status} items={network.items} compact onOpenConnection={() => {
+      if (overlaySessions) {
+        setNarrowFullSidebar(false)
+        setSessionsOpen(false)
+      }
+      openSettings({ section: 'connection' })
+    }} />
+  ) : undefined
+
+  const scopeRail = (
+    <ScopeRail
+      bots={bots}
+      showBots={tools.activePlugins.includes(botPlugin)}
+      workspaces={workspaces}
+      activePageActive={Boolean(activePage)}
+      activeBotId={activeBotId}
+      activeWorkspaceId={activeWorkspaceId}
+      hostLabel={hasConfiguredPeers ? hostLabel : undefined}
+      getBotStatus={(botId) => {
+        const chats = conversations(botId)
+        return {
+          pending: chats.some(s => sessionAttentionCount(s) > 0),
+          running: chats.some(s => s.status === 'running')
+        }
+      }}
+      getWorkspaceStatus={(wsId) => {
+        const stat = projectRailStats.get(wsId)
+        return {
+          pending: Boolean(stat && stat.pending > 0),
+          running: Boolean(stat?.running)
+        }
+      }}
+      pluginEntries={renderPluginEntries(true)}
+      statusAction={compactNodeStatus}
+      onExpandSidebar={() => {
+        if (overlaySessions) {
+          setNarrowFullSidebar(true)
+          return
+        }
+        localStorage.setItem('harbor.sidebar.left', 'open')
+        setCollapsed(false)
+      }}
+      onSearch={() => {
+        if (overlaySessions) {
+          setNarrowFullSidebar(false)
+          setSessionsOpen(false)
+        }
+        setSearching(true)
+      }}
+      onSelectBot={(botId, alreadySelected) => {
+        if (overlaySessions && alreadySelected) setSessionsOpen(false)
+        else handleSelectBot(botId)
+      }}
+      onSelectWorkspace={(wsId, alreadySelected) => {
+        if (overlaySessions && alreadySelected) setSessionsOpen(false)
+        else handleSelectWorkspace(wsId)
+      }}
+      onOpenSettings={() => {
+        if (overlaySessions) {
+          setNarrowFullSidebar(false)
+          setSessionsOpen(false)
+        }
+        openSettings({ section: 'appearance' })
+      }}
+    />
+  )
+
   function renderSessions() {
+    if (activePage) {
+      return (
+        <WorkspaceSidebar
+          key={overlaySessions ? 'dual-drawer' : 'page:' + activePage.id}
+          open={sessionsOpen && !focusMode}
+          toggle={() => {
+            if (overlaySessions) {
+              setNarrowFullSidebar(false)
+              setSessionsOpen(false)
+            } else {
+              toggleSessions()
+            }
+          }}
+          overlay={overlaySessions}
+          rail={overlaySessions ? scopeRail : undefined}
+          headerSlotRef={setPageSidebarHeader}
+          name={t(activePage.label)}
+        >
+          <div className="hb-workspace-sidebar__page-body" ref={setPageSidebarBody} />
+        </WorkspaceSidebar>
+      )
+    }
     if (!selectedResource || !pickerRows || !scope) return null
     const isBot = 'botId' in selectedResource
     const id = isBot ? selectedResource.botId : selectedResource.workspaceId
@@ -1089,9 +1254,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       onImportExternal: target => handleOpenImportExternal(target),
       onPtyAgent: (target, entry) => { void handleLaunchPtyPlugin(target, entry) }
     }, t)} />
-    return <WorkspaceSidebar key={scope} open={sessionsOpen && !focusMode} toggle={toggleSessions}
-      name={[selectedResource.name, resourceLabel?.(id)].filter(Boolean).join(' · ')} actions={actions}>
-      <SessionPicker {...pickerRows} bot={isBot} name={selectedResource.name} memory={pickerMemory.get(scope)}
+    return <WorkspaceSidebar
+      key={overlaySessions ? 'dual-drawer' : scope}
+      open={sessionsOpen && !focusMode}
+      toggle={() => {
+        if (overlaySessions) {
+          setNarrowFullSidebar(false)
+          setSessionsOpen(false)
+        } else {
+          toggleSessions()
+        }
+      }}
+      overlay={overlaySessions}
+      rail={overlaySessions ? scopeRail : undefined}
+      name={[selectedResource.name, resourceLabel?.(id)].filter(Boolean).join(' · ')}
+      actions={actions}>
+      <SessionPicker key={scope} {...pickerRows} bot={isBot} name={selectedResource.name} memory={pickerMemory.get(scope)}
         localNodeId={localNodeId} pinnedIds={sessionOrder.pins} activeId={parent} nowMs={nowMs} render={renderRow} />
       {exited && exited.length > 0 && <Button size="sm" variant="ghost" disabled={archiving}
         onClick={() => void handleArchiveExited(exited)}>{t('sidebar.archiveExited')} · {exited.length}</Button>}
@@ -1224,8 +1402,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 handleSelectSession(promoted.sessionId)
               }
             },
-            onArchiveSideChat: async (sideSessionId) => {
-              await manageSession(sideSessionId, { action: 'archive' })
+            onDeleteSideChat: async (sideSessionId) => {
+              await manageSession(sideSessionId, { action: 'delete', confirm: true })
             }
           }
         : {}
@@ -1243,11 +1421,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         resolveLocalImageUrl: host ? undefined : resolveLocalImageUrl,
         loadLocalImageUrl: host ? undefined : loadLocalImageUrl,
         onContinueInterrupted: session?.createdByBotId ? () => setDetailsId(sessionId) : undefined,
-        extraHeaderActions: session?.createdByBotId ? (
-          <Button size="sm" variant="ghost" onClick={() => setDetailsId(sessionId)}>
-            {t('session.details')}
-          </Button>
-        ) : undefined,
         onLaunchAgent: ws && !offline ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
         onImportExternal:
           ws && !offline && !session?.createdByBotId && !session?.delegatedFrom
@@ -1309,28 +1482,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
 
   // Keep connection controls outside the inert sidebar during sign-in.
-  const hasTabBar = !activePage && tools.hasSelection
+  const hasTabBar = Boolean(activePage) || tools.hasSelection
   const inlineNavigation = Boolean(connectionKey) && (!collapsed || compact || hasTabBar)
-  function sidebarGroup(group: 'bots' | 'projects', content: ReactNode) {
-    if (!compact) return content
-    const isBot = group === 'bots'
-    const label = t(isBot ? 'sidebar.bots' : 'sidebar.projects')
-    const Icon = isBot ? BotIcon : FolderIcon
-    const selected = !activePage && (isBot ? !!activeBotId : !activeBotId && !!activeWorkspaceId)
-    return (
-      <Popover side="right" className="hb-sidebar-popup" open={openGroup === group}
-        onOpenChange={open => setOpenGroup(open ? group : null)}
-        trigger={
-          <Button variant="ghost" size="sm" title={label} aria-label={label}
-            aria-current={selected ? 'true' : undefined}>
-            <Icon size={19} aria-hidden />
-          </Button>
-        }>
-        {content}
-      </Popover>
-    )
-  }
-  const brand = <SidebarBrand collapsed={collapsed}>{leftToggle}</SidebarBrand>
+  const brand = <SidebarBrand collapsed={overlaySessions ? !narrowFullSidebar : collapsed}>{leftToggle}</SidebarBrand>
   const openConnection = () => openSettings({ section: 'connection' })
   const connectionActions = (
     <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={conn} onOpenConnection={openConnection}
@@ -1339,6 +1493,80 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       )}
     />
   )
+  const botSectionContent = tools.activePlugins.includes(botPlugin) ? (
+    <botPlugin.Sidebar
+      bots={bots}
+      hostLabel={resourceLabel}
+      {...botOrder}
+      selectedId={activePage ? null : activeBotId}
+      managedCountByBot={managedCountByBot}
+      canCreateBot={Boolean(connectionKey)}
+      supportsStructured={tools.supports('structured')}
+      conversations={conversations}
+      onAddBot={handleOpenCreateBotModal}
+      onSelectBot={handleSelectBot}
+      onChangeIcon={(bot, nextIcon) => {
+        void useBotsStore.getState().updateBot({
+          botId: bot.botId,
+          name: bot.name,
+          purpose: bot.purpose,
+          icon: nextIcon
+        })
+      }}
+      onNewChat={id => { void handleNewBotChat(id) }}
+      onOpenSettings={bot => {
+        setNarrowFullSidebar(false)
+        if (overlaySessions) setSessionsOpen(false)
+        openSettings({section: 'bot', target: bot.botId, tab: 'profile'})
+      }}
+      onRemoveBot={handleRequestRemoveBot}
+    />
+  ) : null
+  const projectSectionContent = (
+    <ProjectTree
+      workspaces={workspaces}
+      hostLabel={resourceLabel}
+      sessions={projectSessions}
+      selectedId={!activePage && activeBotId === null ? activeWorkspaceId : null}
+      canCreateTerminal={Boolean(connectionKey) && tools.supports('pty')}
+      canCreateAgent={Boolean(connectionKey) && tools.supports('structured')}
+      ptyOnlyAgents={ptyOnlyAgents}
+      {...projectOrder}
+      onAdd={handleOpenProjectModal}
+      onSelect={id => {
+        handleSelectWorkspace(id)
+        if (window.innerWidth <= 760) setCollapsed(true)
+      }}
+      onChangeIcon={(ws, nextIcon) => {
+        void useWorkspacesStore.getState().updateWorkspace(ws.workspaceId, nextIcon)
+      }}
+      onRemove={handleRequestRemoveWorkspace}
+      onTerminal={id => { void handleNewTerminal(id) }}
+      onAgent={id => { void handleNewProjectChat(id) }}
+      onImportExternal={id => handleOpenImportExternal(id)}
+      onPtyAgent={(id, entry) => { void handleLaunchPtyPlugin(id, entry) }}
+    />
+  )
+  const searchHostStatuses = useMemo(() => {
+    if (!nodes.status?.enabled) return []
+    const statuses: { id: string; name: string; state: 'loading' | 'offline' }[] = []
+    for (const peer of nodes.status.peers) {
+      if (peer.paused) continue
+      const entry = network.items[peer.nodeId]
+      const name = peer.name || peer.alias || peer.nodeId
+      if (peer.online && peer.workbench === true && !entry?.catalog && !entry?.error) {
+        statuses.push({ id: peer.nodeId, name, state: 'loading' })
+      } else if (!peer.online && !entry?.catalog) {
+        statuses.push({ id: peer.nodeId, name, state: 'offline' })
+      }
+    }
+    return statuses
+  }, [nodes.status, network.items])
+  const searchOfflineSuffix = (id: string) => {
+    const h = resourceHost(id)
+    if (!h) return undefined
+    return isHostOffline(id) ? t('search.offlineReadonly') : undefined
+  }
 
   if (!remote && conn.needsLaunch && workbenchGrantKey()) return <LocalBrowser />
 
@@ -1360,130 +1588,90 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           onClearBulkFailure={() => setBulkFailure(0)}
         />
 
-        <div className="hb-workspace-body" data-focus={focusMode}>
-          {!collapsed && (
+        <div className="hb-workspace-body" data-focus={focusMode}
+          data-unified-drawer={overlaySessions && !narrowFullSidebar && (Boolean(activePage) || Boolean(selectedResource))}>
+          {((!desktop && !collapsed) || (overlaySessions && narrowFullSidebar)) && (
             <button
               type="button"
               className="hb-sidebar-scrim"
+              data-narrow-expanded={overlaySessions && narrowFullSidebar ? 'true' : undefined}
               aria-label={t('layout.collapse')}
-              onClick={() => setCollapsed(true)}
+              onClick={() => {
+                if (overlaySessions && narrowFullSidebar) setNarrowFullSidebar(false)
+                else setCollapsed(true)
+              }}
             />
           )}
-          <aside id="hb-sidebar" className="hb-sidebar" data-compact={compact} data-folded={collapsed && !compact}
-            aria-hidden={!connectionKey || (collapsed && !compact)} inert={!connectionKey || (collapsed && !compact)}>
-            {connectionKey && (compact ? leftToggle : brand)}
-            {connectionKey && <Button size="sm" variant="ghost" className="hb-quick-search"
-              title={t('tools.search')} aria-label={t('tools.search')} onClick={() => setSearching(true)}>
-              <SearchIcon size={16} />{!compact && <>{t('tools.search')}<kbd>⌘ K</kbd></>}
-            </Button>}
-            {connectionKey && hasConfiguredPeers && !compact && (
-              <div className="hb-host-filter" role="group" aria-label={t('sidebar.hostFilter')}>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-pressed={hostFilter === 'all'}
-                  onClick={() => setHostFilter('all')}
-                >
-                  {t('tools.all')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-pressed={hostFilter === 'local'}
-                  onClick={() => setHostFilter('local')}
-                >
-                  {localName}
-                </Button>
-                {network.peerHosts.map(host => (
-                  <Button
-                    key={host.id}
-                    size="sm"
-                    variant="ghost"
-                    aria-pressed={hostFilter === host.id}
-                    onClick={() => setHostFilter(host.id)}
-                  >
-                    {host.offline && <StatusDot tone="muted" />}
-                    {host.name}
+          <aside
+            id="hb-sidebar"
+            className="hb-sidebar"
+            data-compact={compact}
+            data-narrow-expanded={overlaySessions && narrowFullSidebar ? 'true' : undefined}
+            data-folded={!overlaySessions && collapsed && !compact}
+            aria-hidden={!connectionKey || (overlaySessions ? !narrowFullSidebar : (collapsed && !compact))}
+            inert={!connectionKey || (overlaySessions ? !narrowFullSidebar : (collapsed && !compact))}
+          >
+            {compact ? (
+              scopeRail
+            ) : (
+              <>
+                {connectionKey && brand}
+                {connectionKey && <Button size="sm" variant="ghost" className="hb-quick-search"
+                  title={t('tools.search')} aria-label={t('tools.search')} onClick={() => setSearching(true)}>
+                  <SearchIcon size={16} />{t('tools.search')}<kbd>⌘ K</kbd>
+                </Button>}
+                {renderPluginEntries(false)}
+                {botSectionContent}
+                <div className="hb-sidebar__divider" />
+                {projectSectionContent}
+                <div className="hb-sidebar__footer">
+                  <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
+                    onClick={() => {
+                      setNarrowFullSidebar(false)
+                      openSettings({ section: 'appearance' })
+                    }}>
+                    <SettingsIcon size={16} aria-hidden />
+                    <span className="hb-settings-label">{t('settings.title')}</span>
                   </Button>
-                ))}
-              </div>
+                  {tools.menu}
+                  {connectionKey && connectionActions}
+                </div>
+              </>
             )}
-            {connectionKey && pages.map(plugin => {
-              const Entry = plugin.page.Entry
-              return <Entry key={connectionKey + plugin.id} compact={compact}
-                attentionCount={activePage === plugin ? pageAttention : undefined} hosts={network.peerHosts} active={activePage === plugin} onSelect={() => showPage(plugin)} />
-            })}
-            {tools.activePlugins.includes(botPlugin) && sidebarGroup('bots', <botPlugin.Sidebar
-              bots={visibleBots}
-              hostLabel={resourceLabel}
-              {...botOrder}
-              selectedId={activePage ? null : activeBotId}
-              managedCountByBot={managedCountByBot}
-              canCreateBot={Boolean(connectionKey)}
-              supportsStructured={tools.supports('structured')}
-              conversations={conversations}
-              onAddBot={handleOpenCreateBotModal}
-              onSelectBot={handleSelectBot}
-              onNewChat={id => { void handleNewBotChat(id) }}
-              onOpenSettings={bot => {
-                setOpenGroup(null)
-                openSettings({section: 'bot', target: bot.botId, tab: 'profile'})
-              }}
-              onRemoveBot={handleRequestRemoveBot}
-            />)}
-
-            <div className="hb-sidebar__divider" />
-
-            {sidebarGroup('projects', <ProjectTree
-              workspaces={visibleWorkspaces}
-              hostLabel={resourceLabel}
-              sessions={projectSessions}
-              selectedId={!activePage && activeBotId === null ? activeWorkspaceId : null}
-              canCreateTerminal={Boolean(connectionKey) && tools.supports('pty')}
-              canCreateAgent={Boolean(connectionKey) && tools.supports('structured')}
-              ptyOnlyAgents={ptyOnlyAgents}
-              {...projectOrder}
-              onAdd={handleOpenProjectModal}
-              onSelect={id => {
-                handleSelectWorkspace(id)
-                if (window.innerWidth <= 760) setCollapsed(true)
-              }}
-              onRemove={handleRequestRemoveWorkspace}
-              onTerminal={id => { void handleNewTerminal(id) }}
-              onAgent={id => { void handleNewProjectChat(id) }}
-              onImportExternal={id => handleOpenImportExternal(id)}
-              onPtyAgent={(id, entry) => { void handleLaunchPtyPlugin(id, entry) }}
-            />)}
-
-            <div className="hb-sidebar__footer">
-              <Button variant="ghost" size="sm" title={t('settings.title')} aria-label={t('settings.title')}
-                onClick={() => openSettings({section: 'appearance'})}>
-                <SettingsIcon size={compact ? 19 : 16} aria-hidden />
-                {!compact && <span className="hb-settings-label">{t('settings.title')}</span>}
-              </Button>
-              {!compact && tools.menu}
-              {connectionKey && !compact && connectionActions}
-            </div>
           </aside>
 
           {desktop && !collapsed && !focusMode && <ColumnResize name="global" label={t('layout.collapse')} initial={220} min={196} max={310} />}
           <main className="hb-main" inert={!connectionKey || !!waiting} aria-busy={pagePending || !!waiting}>
-            {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
-              onAttentionChange={setPageAttention}
-              plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} hosts={network.peerHosts} defaultHost={nodes.preferred} active={activePage === plugin}
-              assignees={taskAssignees}
-              sessions={taskSessions}
-              onOpenSession={handleSelectSession}
-              resolveSessionMirror={resolveTaskSessionMirror}
-              request={activePage === plugin ? pageRequest : undefined} />)}
-            <SessionPresentation.Provider value={presentation}>
-              <div className="hb-session-area" hidden={!!activePage}>
-              {renderSessions()}
-              {tools.panel}
-              {!activePage && !tools.hasSelection && <>
+            <PageShellSlotsContext.Provider value={pageShellSlots}>
+              <SessionPresentation.Provider value={presentation}>
+                <div className="hb-session-area">
+                  {renderSessions()}
+                  <div className="hb-page-frame" hidden={!activePage}>
+                    <div className="hb-dock-bar hb-page-topbar" data-focused="true">
+                      <div className="hb-dock-bar__leading">
+                        {overlaySessions ? mobileNavTrigger : desktopNavTrigger}
+                      </div>
+                      <span className="hb-dock-bar__divider" aria-hidden="true" />
+                      <div className="hb-dock-header" ref={setPageTopbarTitle} />
+                      <div className="hb-dock-bar__right" ref={setPageTopbarActions} />
+                    </div>
+                    <div className="hb-page-frame__body">
+                      {connectionKey && pages.map(plugin => <PluginPage key={connectionKey + plugin.id}
+                        onAttentionChange={setPageAttention}
+                        plugin={plugin} storageKey={layoutKey ? layoutKey + "." + plugin.id : undefined} localName={localName} hosts={network.peerHosts} defaultHost={nodes.preferred} active={activePage === plugin}
+                        assignees={taskAssignees}
+                        sessions={taskSessions}
+                        onOpenSession={handleSelectSession}
+                        resolveSessionMirror={resolveTaskSessionMirror}
+                        request={activePage === plugin ? pageRequest : undefined} />)}
+                    </div>
+                  </div>
+                  <div className="hb-session-canvas" hidden={!!activePage}>
+                    {tools.panel}
+                    {!activePage && !tools.hasSelection && <>
                 <div className="hb-session-area__empty">
                 {activeBotId ?
-                <Panel title={activeBot?.name} actions={!sessionsOpen && sidebarToggle}>
+                <Panel title={activeBot?.name} actions={overlaySessions ? mobileNavTrigger : (!sessionsOpen && sidebarToggle)}>
                   {isHostOffline(activeBotId) && (
                     <Banner layout="strip" variant="info">
                       {t('nodes.hostOfflineReadonly')}
@@ -1494,7 +1682,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   </Button>
                 </Panel> :
                 <WorkspaceEmptyState
-                  sidebarToggle={selectedResource && !sessionsOpen && sidebarToggle}
+                  sidebarToggle={selectedResource && (overlaySessions ? mobileNavTrigger : (!sessionsOpen && sidebarToggle))}
                   hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
                   hasWorkspaces={workspaces.length > 0}
                   activeWorkspace={activeWorkspace}
@@ -1513,31 +1701,57 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                 </div>
 
               </>}
-              </div>
-            </SessionPresentation.Provider>
+                  </div>
+                </div>
+              </SessionPresentation.Provider>
+            </PageShellSlotsContext.Provider>
           </main>
         </div>
 
         {connectionKey && searching && <WorkspaceSearch pages={pages} hosts={network.peerHosts}
+          hostStatuses={searchHostStatuses}
+          prioritizePages={Boolean(activePage)}
           close={() => setSearching(false)} show={showPage} items={[
-            ...pages.map(page => ({label: t(page.label), context: 'Harbors', open: () => showPage(page)})),
+            ...pages.map(page => ({
+              label: t(page.label),
+              context: 'Harbors',
+              priority: activePage === page,
+              open: () => showPage(page)
+            })),
             ...bots.filter(() => tools.activePlugins.includes(botPlugin)).map(bot => ({
-              label: bot.name, context: 'Bot · ' + hostLabel(bot.botId), open: () => handleSelectBot(bot.botId)
+              label: bot.name,
+              context: ['Bot', hostLabel(bot.botId), searchOfflineSuffix(bot.botId)].filter(Boolean).join(' · '),
+              priority: !activePage && activeBotId === bot.botId,
+              open: () => handleSelectBot(bot.botId)
             })),
             ...workspaces.filter(ws => ws.workspaceId !== BOT_INTERNAL_WORKSPACE_ID).map(ws => ({
-              label: ws.name, context: t('sidebar.projects') + ' · ' + hostLabel(ws.workspaceId),
+              label: ws.name,
+              context: [t('sidebar.projects'), hostLabel(ws.workspaceId), searchOfflineSuffix(ws.workspaceId)].filter(Boolean).join(' · '),
+              priority: !activePage && !activeBotId && activeWorkspaceId === ws.workspaceId,
               open: () => { handleSelectWorkspace(ws.workspaceId); if (!desktop) setCollapsed(true) }
             })),
-            ...sessions.filter(session => !session.sideOfSessionId).map(session => ({
-              label: session.title || session.sessionId,
-              context: [session.createdByBotId || session.delegatedFrom ? 'Worker' : sessionPurpose(session) === 'terminal' ? t('nav.terminal') : t('tools.sessions'),
-                botsBySession.get(session.sessionId)?.name ?? workspacesById.get(session.workspaceId)?.name,
-                hostLabel(session.sessionId)].filter(Boolean).join(' · '),
-              open: () => {
-                if (window.innerWidth <= 960) setSessionsOpen(false)
-                handleSelectSession(session.sessionId)
+            ...sessions.filter(session => !session.sideOfSessionId).map(session => {
+              const ownerBot = botsBySession.get(session.sessionId)
+              const orig = delegationOrigin(session, localNodeId)
+              const inCurrentScope = !activePage && (
+                activeBotId
+                  ? ownerBot?.botId === activeBotId || orig?.parentBotId === activeBotId
+                  : activeWorkspaceId
+                    ? !ownerBot && session.workspaceId === activeWorkspaceId
+                    : false
+              )
+              return {
+                label: session.title || session.sessionId,
+                context: [session.createdByBotId || session.delegatedFrom ? 'Worker' : sessionPurpose(session) === 'terminal' ? t('nav.terminal') : t('tools.sessions'),
+                  ownerBot?.name ?? workspacesById.get(session.workspaceId)?.name,
+                  hostLabel(session.sessionId), searchOfflineSuffix(session.sessionId)].filter(Boolean).join(' · '),
+                priority: inCurrentScope,
+                open: () => {
+                  if (window.innerWidth <= 960) setSessionsOpen(false)
+                  handleSelectSession(session.sessionId)
+                }
               }
-            }))
+            })
           ]} />}
 
         {connectionKey && inspected && (() => {

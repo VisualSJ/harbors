@@ -89,7 +89,6 @@ function ReplyMetaBar({
             title={t('chat.askInSide')}
             onClick={() => onAskInSide({ ...excerpt, source: 'assistant' })}
           >
-            <SideChatIcon size={13} aria-hidden />
             <span>{t('chat.askInSide')}</span>
           </Button>
         ) : null}
@@ -166,7 +165,7 @@ export function TurnView({
   const userExcerpt = parsedPrompt?.body ? extractMessageExcerpt(parsedPrompt.body) : null
 
   return (
-    <article data-history-row className="hb-chat__turn">
+    <article data-history-row data-turn-id={turn.turnId} className="hb-chat__turn">
       {turn.workerNotice && (
         onOpenWorker ? (
           <button
@@ -296,7 +295,11 @@ export function TurnView({
       {assistantMessages.map((msg, idx) => {
         const isStreaming = isTurnRunning && idx === assistantMessages.length - 1
         return (
-          <div key={`${msg.role}:${msg.messageId}`} className="hb-chat__prose">
+          <div
+            key={`${msg.role}:${msg.messageId}`}
+            data-message-id={msg.messageId}
+            className="hb-chat__prose"
+          >
             {idx === 0 && <span className="hb-chat__author" aria-hidden="true"><BotIcon size={18} /></span>}
             <MarkdownContent
               content={msg.text}

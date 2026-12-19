@@ -54,7 +54,7 @@ it('keeps selections in place and remembers only explicit pins across renders an
   expect(document.body.textContent).toBe('localpeerthird')
 })
 
-it('search includes collapsed finished and archived rows and clearing restores the groups', () => {
+it('keeps collapsed finished and archived rows hidden without a local SessionPicker search box', () => {
   const finished = { sessionId: 'done', title: 'Match done', status: 'exited' }
   const archived = { sessionId: 'old', title: 'Match archived', status: 'exited' }
   act(() =>
@@ -67,49 +67,70 @@ it('search includes collapsed finished and archived rows and clearing restores t
       />
     )
   )
-  const input = document.querySelector('input')!
-  function search(text: string) {
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-  }
-  expect(document.body.textContent).not.toContain('Match')
-  search('match')
-  expect(document.body.textContent).toContain('Match done')
-  expect(document.body.textContent).toContain('Match archived')
-  search('')
+  expect(document.querySelector('input')).toBeNull()
   expect(document.body.textContent).not.toContain('Match')
 })
 
-it('keeps waiting workers visible, nests siblings once and restores each search independently', () => {
+it('keeps waiting workers visible and nests siblings once with no segmented host filter', () => {
   const chats = [{ sessionId: 'a', title: 'Parent' }]
   const workers = [
     { sessionId: 'b', title: 'Build', createdBySessionId: 'a', status: 'running' },
     { sessionId: 'c', title: 'Approve', createdBySessionId: 'a', status: 'waiting_approval' }
   ]
-  const memory = [{}, {}]
-  const render = (i: number) => act(() => root.render(
-    <SessionPicker key={i} bot chats={chats} workers={workers} memory={memory[i]}
-      render={row => <span key={row.sessionId}>{row.title}</span>} />
-  ))
-  render(0)
+  act(() =>
+    root.render(
+      <SessionPicker
+        bot
+        chats={chats}
+        workers={workers}
+        render={(row) => <span key={row.sessionId}>{row.title}</span>}
+      />
+    )
+  )
   expect(document.querySelector('.hb-worker-children')?.textContent).toContain('Build')
   expect(document.querySelector('.hb-worker-children')?.textContent).not.toContain('Approve')
   expect(document.body.textContent.match(/Build/g)).toHaveLength(1)
   expect(document.body.textContent.indexOf('Approve')).toBeLessThan(document.body.textContent.indexOf('Parent'))
-  const input = document.querySelector('input')!
+  expect(document.querySelector('input[type="search"]')).toBeNull()
+  expect(document.querySelector('.hb-segmented')).toBeNull()
+})
+
+it('prioritizes active-scope items and active page matches in global WorkspaceSearch', async () => {
+  const { WorkspaceSearch } = await import('../../../../frontend/app-shell/internal/WorkspaceSearch.js')
+  const items = [
+    { label: 'Alpha other scope', context: 'Other Project', open: vi.fn() },
+    { label: 'Alpha current scope', context: 'Active Project', priority: true, open: vi.fn() }
+  ]
+  const fakePage = {
+    id: 'task-page',
+    page: {
+      search: ({ query }: { query: string }) => (
+        <button type="button" data-page-hit="true">{`Task hit: ${query}`}</button>
+      )
+    }
+  } as any
+
+  act(() =>
+    root.render(
+      <WorkspaceSearch
+        items={items}
+        pages={[fakePage]}
+        hosts={[]}
+        prioritizePages
+        close={vi.fn()}
+        show={vi.fn()}
+      />
+    )
+  )
+  const input = document.querySelector<HTMLInputElement>('input[type="search"]')!
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'build')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'alpha')
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  render(1)
-  expect(document.querySelector('input')?.value).toBe('')
-  render(0)
-  expect(document.querySelector('input')?.value).toBe('build')
-  expect(document.body.textContent).not.toContain('Parent')
-  expect(document.body.textContent).toContain('Build')
-  expect(document.querySelector('.hb-segmented')).toBeNull()
+  const buttons = [...document.querySelectorAll('.hb-search-results button')].map((b) => b.textContent)
+  expect(buttons[0]).toContain('Task hit: alpha')
+  expect(buttons[1]).toContain('Alpha current scope')
+  expect(buttons[2]).toContain('Alpha other scope')
 })
 
 it('persists multi-host navigation filter in session storage without writing cross-session project launch overrides', () => {

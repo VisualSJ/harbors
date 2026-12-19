@@ -16,6 +16,7 @@ export interface SelectProps {
   readonly id?: string
   readonly value: string
   readonly onValueChange: (value: string) => void
+  readonly onOpenChange?: (open: boolean) => void
   readonly options: readonly SelectOptionItem[]
   readonly placeholder?: string
   readonly ariaLabel?: string
@@ -60,6 +61,7 @@ export function Select({
   id,
   value,
   onValueChange,
+  onOpenChange,
   options,
   placeholder,
   ariaLabel,
@@ -81,7 +83,7 @@ export function Select({
   })
 
   return (
-    <RadixSelect.Root value={value} onValueChange={onValueChange} disabled={disabled}>
+    <RadixSelect.Root value={value} onValueChange={onValueChange} onOpenChange={onOpenChange} disabled={disabled}>
       <RadixSelect.Trigger
         id={id}
         className={triggerClass}

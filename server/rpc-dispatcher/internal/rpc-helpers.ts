@@ -68,6 +68,14 @@ export interface RpcDispatcherDeps {
   }
   readonly tasks?: ReturnType<typeof import('@harbor/core').createTaskService>
   readonly onTasksChanged?: () => void
+  readonly getTaskSyncMeta?: () => {
+    readonly nodeId: string
+    readonly localName?: string
+    readonly clockDrifts: readonly { readonly peerNodeId: string; readonly driftMs: number }[]
+  }
+  readonly disableTaskSyncPeer?: (peerNodeId: string) => void | Promise<void>
+  readonly resolveTaskPeerName?: (hostId: string) => { readonly name: string; readonly online: boolean } | undefined
+  readonly stopLocalTaskSessions?: (sessionIds: readonly string[]) => Promise<string[]>
   readonly readSessionPreview?: (sessionId: SessionId) => string | undefined
   readonly botService?: IBotService
   readonly eventBus: IEventBus

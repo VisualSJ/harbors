@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createHarborError, err, normalizePermissionTier, ok, resolveDefaults } from '@harbor/contracts'
+import { createHarborError, err, isScopeIconKey, normalizePermissionTier, ok, resolveDefaults } from '@harbor/contracts'
 import type {
   BotId,
   BotRecord,
@@ -121,6 +121,9 @@ export function createBotService(options: BotServiceOptions): IBotService {
       if (!name) {
         return err(createHarborError('INVALID_ARGUMENT', 'Bot name must not be empty'))
       }
+      if (input.icon !== undefined && input.icon !== null && !isScopeIconKey(input.icon)) {
+        return err(createHarborError('INVALID_ARGUMENT', `Invalid Bot icon: "${input.icon}"`))
+      }
       const purpose =
         input.purpose?.trim() ||
         'Coordinate same-host project Workers and Bot delegations.'
@@ -145,6 +148,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
         botId,
         name,
         purpose,
+        ...(input.icon ? { icon: input.icon } : {}),
         agentKind: input.agentKind,
         homePath,
         createdAtMs: now,
@@ -169,19 +173,25 @@ export function createBotService(options: BotServiceOptions): IBotService {
       return withBot(input.botId, async (existing) => {
         const name = input.name.trim()
         if (!name) return err(createHarborError('INVALID_ARGUMENT', 'Bot name must not be empty'))
+        if (input.icon !== undefined && input.icon !== null && !isScopeIconKey(input.icon)) {
+          return err(createHarborError('INVALID_ARGUMENT', `Invalid Bot icon: "${input.icon}"`))
+        }
         const purpose = input.purpose.trim()
+        const nextIcon = input.icon === undefined ? existing.icon : (input.icon ?? undefined)
         const safetyMode =
           input.safetyMode === 'inherit'
             ? undefined
             : (input.safetyMode ?? existing.safetyMode)
         if (existing.name === name && existing.purpose === purpose &&
-            existing.safetyMode === safetyMode) return ok(existing)
+            existing.icon === nextIcon && existing.safetyMode === safetyMode) return ok(existing)
         // Profile metadata is independent of the live session and user-authored SOUL.md,
         // while managed instruction headers refresh to reflect the latest name/purpose.
+        const { icon: _prevIcon, ...rest } = existing
         const next: BotRecord = {
-          ...existing,
+          ...rest,
           name,
           purpose,
+          ...(nextIcon ? { icon: nextIcon } : {}),
           safetyMode
         }
         if (input.safetyMode !== undefined && storage.defaults) {
@@ -198,7 +208,9 @@ export function createBotService(options: BotServiceOptions): IBotService {
             eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
           }
         }
-        await memoryStore.syncInstructions(next).catch(() => {})
+        if (existing.name !== name || existing.purpose !== purpose) {
+          await memoryStore.syncInstructions(next).catch(() => {})
+        }
         return ok(publishUpdate(next))
       })
     },

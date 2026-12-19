@@ -6,8 +6,11 @@ import {
   Field,
   Input,
   Modal,
+  ScopeIcon,
+  ScopeIconPicker,
   SegmentedControl,
   useI18n,
+  type ScopeIconKey,
   type SegmentedOption
 } from '../../design-system/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
@@ -35,6 +38,7 @@ export function AddProjectModal({ host,hostField,
   const [repoPathInput, setRepoPathInput] = useState('')
   const [wsNameInput, setWsNameInput] = useState('')
   const [baseRefInput, setBaseRefInput] = useState('')
+  const [wsIcon, setWsIcon] = useState<ScopeIconKey | null>(null)
 
   const workspaceError = useWorkspacesStore((s) => s.error)
   const clearWorkspaceError = useWorkspacesStore((s) => s.clearError)
@@ -44,6 +48,7 @@ export function AddProjectModal({ host,hostField,
   useEffect(() => {
     if (open) {
       setAddProjectMode('register')
+      setWsIcon(null)
     }
   }, [open])
 
@@ -74,11 +79,13 @@ export function AddProjectModal({ host,hostField,
     if (addProjectMode === 'register') {
       const created = await registerWorkspace({host,
         repoPath: trimmedPath,
-        name: wsNameInput.trim() || undefined
+        name: wsNameInput.trim() || undefined,
+        icon: wsIcon
       })
       if (created) {
         setWsNameInput('')
         setBaseRefInput('')
+        setWsIcon(null)
         onCreated()
       }
       return
@@ -89,11 +96,13 @@ export function AddProjectModal({ host,hostField,
     const created = await createWorkspace({host,
       repoPath: trimmedPath,
       name: trimmedName,
-      baseRef: baseRefInput.trim() || undefined
+      baseRef: baseRefInput.trim() || undefined,
+      icon: wsIcon
     })
     if (created) {
       setWsNameInput('')
       setBaseRefInput('')
+      setWsIcon(null)
       onCreated()
     }
   }
@@ -151,12 +160,33 @@ export function AddProjectModal({ host,hostField,
             htmlFor="hb-ws-name"
             hint={t('projectModal.displayNameHint')}
           >
-            <Input
-              id="hb-ws-name"
-              value={wsNameInput}
-              onChange={(e) => setWsNameInput(e.target.value)}
-              placeholder={t('projectModal.displayNamePlaceholder')}
-            />
+            <div className="hb-scope-name-field">
+              <ScopeIconPicker
+                kind="project"
+                value={wsIcon}
+                seed={wsNameInput || repoPathInput || 'project'}
+                onSelect={setWsIcon}
+                side="bottom"
+                align="start"
+                tooltip={t('scopeIcon.title')}
+                trigger={
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    className="hb-scope-icon-field-btn"
+                    aria-label={t('scopeIcon.title')}
+                  >
+                    <ScopeIcon kind="project" icon={wsIcon} seed={wsNameInput || repoPathInput || 'project'} size={17} />
+                  </Button>
+                }
+              />
+              <Input
+                id="hb-ws-name"
+                value={wsNameInput}
+                onChange={(e) => setWsNameInput(e.target.value)}
+                placeholder={t('projectModal.displayNamePlaceholder')}
+              />
+            </div>
           </Field>
         </>
       ) : (
@@ -170,14 +200,35 @@ export function AddProjectModal({ host,hostField,
             />
           </Field>
           <Field label={t('projectModal.branchNameLabel')} htmlFor="hb-ws-name" required>
-            <Input
-              id="hb-ws-name"
-              monospace
-              value={wsNameInput}
-              onChange={(e) => setWsNameInput(e.target.value)}
-              placeholder={t('projectModal.branchNamePlaceholder')}
-              required
-            />
+            <div className="hb-scope-name-field">
+              <ScopeIconPicker
+                kind="project"
+                value={wsIcon}
+                seed={wsNameInput || repoPathInput || 'project'}
+                onSelect={setWsIcon}
+                side="bottom"
+                align="start"
+                tooltip={t('scopeIcon.title')}
+                trigger={
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    className="hb-scope-icon-field-btn"
+                    aria-label={t('scopeIcon.title')}
+                  >
+                    <ScopeIcon kind="project" icon={wsIcon} seed={wsNameInput || repoPathInput || 'project'} size={17} />
+                  </Button>
+                }
+              />
+              <Input
+                id="hb-ws-name"
+                monospace
+                value={wsNameInput}
+                onChange={(e) => setWsNameInput(e.target.value)}
+                placeholder={t('projectModal.branchNamePlaceholder')}
+                required
+              />
+            </div>
           </Field>
           <Field
             label={t('projectModal.baseBranchLabel')}

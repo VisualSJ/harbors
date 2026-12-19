@@ -10,23 +10,25 @@ export function localDay(date = new Date()) {
   ].join('-')
 }
 
-export function taskKey(row: Row, id = row.id) {
-  return (row.host ?? '') + ':' + id
+export function taskKey(row: Row, id: string | number = row.id) {
+  return (row.host ?? '') + ':' + String(id)
 }
 
 // Build this index before filtering. A hidden child or prerequisite still blocks its target.
 export function taskRelations(rows: Row[]) {
   const byKey = new Map(rows.map((row) => [taskKey(row), row]))
-  const waiting = new Map<string, Set<number>>()
-  function add(key: string, id: number) {
-    const ids = waiting.get(key) ?? new Set<number>()
+  const waiting = new Map<string, Set<string>>()
+  function add(key: string, id: string) {
+    const ids = waiting.get(key) ?? new Set<string>()
     ids.add(id)
     waiting.set(key, ids)
   }
   for (const row of rows) {
     if (row.parent && row.status !== 'cancelled' && row.status !== 'done')
-      add(taskKey(row, row.parent), row.id)
-    for (const id of row.depends) if (byKey.get(taskKey(row, id))?.status !== 'done') add(taskKey(row), id)
+      add(taskKey(row, row.parent), String(row.id))
+    for (const id of row.depends) {
+      if (byKey.get(taskKey(row, id))?.status !== 'done') add(taskKey(row), String(id))
+    }
   }
   return { byKey, waiting }
 }

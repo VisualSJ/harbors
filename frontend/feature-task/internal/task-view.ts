@@ -46,7 +46,7 @@ export function checklistCounts(acceptance: string): { done: number; total: numb
 }
 
 export function newestTaskFirst(a: TaskRecord, b: TaskRecord) {
-  return b.created - a.created || b.id - a.id
+  return b.created - a.created || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
 }
 
 export function dependenciesOf(rows: readonly TaskRecord[], task: TaskRecord) {
@@ -134,7 +134,7 @@ export function mirrorStateLabel(state: TaskSessionMirror['state'], locale: 'zh'
 }
 
 export function resolveLinkedSessions(
-  task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError'>,
+  task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError'>,
   options: {
     sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
     resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -147,52 +147,58 @@ export function resolveLinkedSessions(
   const fallbackBot = task.assigneeBotId ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : ''
   const resolved = ids.map((id, index): ResolvedLinkedSession => {
     const meta = sessionsById?.get(id)
+    const snap = task.sessionRefs?.[id]
     const serverMirror = task.sessionMirrors?.[id] ?? (index === 0 ? task.sessionMirror : undefined)
     const liveMirror = resolveMirror?.(id) ?? meta?.mirror
     const mirror: TaskSessionMirror = liveMirror
       ? { state: liveMirror.state, preview: liveMirror.preview ?? serverMirror?.preview }
-      : serverMirror ?? { state: 'idle' }
-    const kind = meta?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
+      : serverMirror ?? { state: snap?.lastState ?? 'idle' }
+    const isRemoteOffline = Boolean(!meta && snap?.hostId)
+    const kind = meta?.kind ?? snap?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
     const isLaunchFailed = Boolean(task.launchError && index === 0)
     const isLiveTerminal = kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
 
     let attentionRank = 4
     let heat: SessionPillHeat = 'cool'
-    let tone: ResolvedLinkedSession['tone'] = mirror.state === 'exited' || isLiveTerminal ? 'muted' : 'idle'
+    let tone: ResolvedLinkedSession['tone'] = mirror.state === 'exited' || isLiveTerminal || isRemoteOffline ? 'muted' : 'idle'
     let pulse = false
-    let stateText = isLiveTerminal
+    let stateText = isRemoteOffline
       ? locale === 'zh'
-        ? '终端'
-        : 'Terminal'
-      : mirrorStateLabel(mirror.state, locale)
+        ? `${snap?.hostName || '远程'}（离线）`
+        : `${snap?.hostName || 'Remote'} (offline)`
+      : isLiveTerminal
+        ? locale === 'zh'
+          ? '终端'
+          : 'Terminal'
+        : mirrorStateLabel(mirror.state, locale)
 
     if (isLaunchFailed) {
       attentionRank = 0
       heat = 'danger'
       tone = 'error'
       stateText = locale === 'zh' ? '派发异常' : 'Launch error'
-    } else if (mirror.state === 'waiting_approval') {
+    } else if (!isRemoteOffline && mirror.state === 'waiting_approval') {
       attentionRank = 1
       heat = 'warning'
       tone = 'warning'
       pulse = true
-    } else if (mirror.state === 'error') {
+    } else if (!isRemoteOffline && mirror.state === 'error') {
       attentionRank = 1
       heat = 'danger'
       tone = 'error'
-    } else if (mirror.state === 'waiting_input') {
+    } else if (!isRemoteOffline && mirror.state === 'waiting_input') {
       attentionRank = 2
       heat = 'warm'
       tone = 'waiting'
-    } else if (mirror.state === 'running' && !isLiveTerminal) {
+    } else if (!isRemoteOffline && mirror.state === 'running' && !isLiveTerminal) {
       attentionRank = 3
       heat = 'running'
       tone = 'running'
       pulse = true
     }
 
-    const scopeName = meta?.scopeName || (index === 0 ? fallbackBot : '')
-    const title = meta?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
+    const scopeName = meta?.scopeName || snap?.scopeName || (index === 0 ? fallbackBot : '')
+    const title = meta?.title || snap?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
     return {
       id,
       title,
@@ -215,7 +221,7 @@ export function resolveLinkedSessions(
 }
 
 export function summarizeTaskSessions(
-  task: Pick<TaskRecord, 'status' | 'sessionIds' | 'sessionId' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError'>,
+  task: Pick<TaskRecord, 'status' | 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError' | 'waitingForHost'>,
   options: {
     sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
     resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -227,6 +233,18 @@ export function summarizeTaskSessions(
   const linked = resolveLinkedSessions(task, options)
   if (linked.length === 0) {
     if (!task.assigneeBotId) return undefined
+    if (task.waitingForHost) {
+      return {
+        count: 0,
+        label:
+          locale === 'zh'
+            ? `等待 ${task.waitingForHost} 在线后启动`
+            : `Waiting for ${task.waitingForHost}`,
+        heat: 'cool',
+        tone: 'muted',
+        pulse: false
+      }
+    }
     const bName = botName?.(task.assigneeBotId) ?? task.assigneeBotId
     const label = [
       bName,
@@ -362,8 +380,10 @@ export function formatLocalDatetime(value?: number | null): string {
 }
 
 // Existing runs carry the scheduler's author, including runs whose rule was removed.
-export function recurringRuleId(t: Pick<TaskRecord, 'id' | 'author' | 'schedule'>) {
-  return t.schedule?.minutes ? t.id : Number(/^schedule #([1-9]\d*)$/.exec(t.author)?.[1]) || undefined
+export function recurringRuleId(t: Pick<TaskRecord, 'id' | 'author' | 'schedule'>): string | undefined {
+  if (t.schedule?.minutes) return String(t.id)
+  const match = /^schedule (?:#([1-9]\d*)|([A-Za-z0-9_-]+))$/.exec(t.author)
+  return match?.[1] ?? match?.[2] ?? undefined
 }
 
 export function upcomingDayOf(t: Pick<TaskRecord, 'planned' | 'due' | 'schedule'>, today: string): string | undefined {
@@ -389,20 +409,23 @@ export function taskView(
   today = localDay()
 ) {
   const relations = taskRelations(rows)
-  const progress = new Map<number, { done: number; total: number }>()
+  const progress = new Map<string, { done: number; total: number }>()
   const progressByHost = new Map<string, typeof progress>([['', progress]])
   const term = query.trim().toLowerCase()
   const matches = rows.filter((t) => {
     if (t.parent && t.status !== 'cancelled') {
       const host = t.host ?? ''
-      const counts = progressByHost.get(host) ?? new Map<number, { done: number; total: number }>()
+      const counts = progressByHost.get(host) ?? new Map<string, { done: number; total: number }>()
       progressByHost.set(host, counts)
       const count = counts.get(t.parent) ?? { done: 0, total: 0 }
       count.total++
       if (t.status === 'done') count.done++
       counts.set(t.parent, count)
     }
-    return ['#' + t.id, t.title, t.description, t.acceptance, ...t.tags].join(' ').toLowerCase().includes(term)
+    return ['#' + t.id, t.legacyLocalId ? '#' + t.legacyLocalId : '', t.title, t.description, t.acceptance, ...t.tags]
+      .join(' ')
+      .toLowerCase()
+      .includes(term)
   })
   const active = matches.filter((t) => !t.archived)
   const personalActive = active.filter((t) => !t.schedule?.minutes)
@@ -424,9 +447,7 @@ export function taskView(
         !t.schedule &&
         !t.parent &&
         t.due == null &&
-        !t.depends.length &&
-        taskSessionIds(t).length === 0 &&
-        !t.assigneeBotId
+        taskSessionIds(t).length === 0
     ),
     today: open.filter((t) => (!!t.planned && t.planned <= today) || isDueTodayOrOverdue(t)),
     todayUrgent: open.filter((t) => isOverduePlan(t) || isDueTodayOrOverdue(t)),

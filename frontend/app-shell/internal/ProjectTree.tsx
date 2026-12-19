@@ -1,6 +1,6 @@
 import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
-import { useMemo, type ReactElement } from 'react'
+import { useMemo, useState, type ReactElement } from 'react'
 import {
   HostLabel,
   PinIcon,
@@ -11,6 +11,8 @@ import {
   Tooltip,
   Button,
   MoreIcon,
+  ScopeIcon,
+  ScopeIconPicker,
   StatusIcon,
   DropdownMenu,
   EmptyState,
@@ -20,6 +22,7 @@ import {
   TerminalIcon,
   useT,
   type DropdownMenuItemSpec,
+  type ScopeIconKey,
   type TranslatorFn
 } from '../../design-system/index.js'
 
@@ -42,6 +45,7 @@ interface ProjectTreeProps extends ProjectActions {
   readonly selectedId: string | null
   readonly onAdd: () => void
   readonly onSelect: (workspaceId: string) => void
+  readonly onChangeIcon?: (workspace: WorkspaceInfo, icon: ScopeIconKey | null) => void
   readonly onRemove: (workspace: WorkspaceInfo) => void
 }
 
@@ -130,6 +134,7 @@ export function projectMenu(
 export function ProjectTree(props: ProjectTreeProps) {
   const t = useT()
   const byWorkspace = useMemo(() => projectSessionsByWorkspace(props.sessions), [props.sessions])
+  const [iconPickerWorkspaceId, setIconPickerWorkspaceId] = useState<string | null>(null)
   return (
     <section className="hb-sidebar__section hb-projects">
       <div className="hb-sidebar__header">
@@ -157,6 +162,14 @@ export function ProjectTree(props: ProjectTreeProps) {
             const { workspaceId: id, name } = workspace
             const rows = byWorkspace.get(id)
             const items = projectMenu(id, props, t, workspace.path)
+            if (props.onChangeIcon) {
+              items.push({
+                id: 'change-icon',
+                label: t('scopeIcon.changeMenu'),
+                icon: <ScopeIcon kind="project" icon={workspace.icon} seed={name} size={14} />,
+                onSelect: () => setIconPickerWorkspaceId(id)
+              })
+            }
             items.push(props.pinItem(id))
             items.push({
               id: 'remove',
@@ -169,6 +182,7 @@ export function ProjectTree(props: ProjectTreeProps) {
               <ProjectRow
                 key={id}
                 name={name}
+                icon={workspace.icon}
                 host={props.hostLabel?.(id)}
                 active={id === props.selectedId}
                 description={[
@@ -182,6 +196,9 @@ export function ProjectTree(props: ProjectTreeProps) {
                 running={rows?.running}
                 pending={rows?.pending}
                 items={items}
+                iconPickerOpen={iconPickerWorkspaceId === id}
+                onIconPickerOpenChange={(open) => setIconPickerWorkspaceId(open ? id : null)}
+                onChangeIcon={props.onChangeIcon ? (nextIcon) => props.onChangeIcon!(workspace, nextIcon) : undefined}
                 onSelect={() => props.onSelect(id)}
               />
             )
@@ -194,39 +211,78 @@ export function ProjectTree(props: ProjectTreeProps) {
 
 export function ProjectRow({
   name,
+  icon,
   host,
   description,
   active,
   running,
   pending,
   items,
+  iconPickerOpen,
+  onIconPickerOpenChange,
+  onChangeIcon,
   onSelect
 }: {
   name: string
+  icon?: string | null
   host?: string
   description?: string
   active?: boolean
   running?: boolean
   pending?: number
   items: DropdownMenuItemSpec[]
+  iconPickerOpen?: boolean
+  onIconPickerOpenChange?: (open: boolean) => void
+  onChangeIcon?: (icon: ScopeIconKey | null) => void
   onSelect?: () => void
 }) {
   const t = useT()
   const more = t('sidebar.more', { name })
+  const changeIconLabel = t('scopeIcon.changeAria', { name })
+  const glyph = <ScopeIcon kind="project" icon={icon} seed={name} size={15} />
+  const iconNode = (
+    <StatusIcon tone={running ? 'running' : undefined}>
+      {onChangeIcon ? (
+        <ScopeIconPicker
+          kind="project"
+          value={icon}
+          seed={name}
+          open={iconPickerOpen}
+          onOpenChange={onIconPickerOpenChange}
+          onSelect={onChangeIcon}
+          tooltip={changeIconLabel}
+          side="right"
+          align="start"
+          trigger={
+            <button
+              type="button"
+              className="hb-project-avatar hb-sidebar__icon-trigger"
+              aria-label={changeIconLabel}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {glyph}
+            </button>
+          }
+        />
+      ) : (
+        <span className="hb-project-avatar" aria-hidden="true">
+          {glyph}
+        </span>
+      )}
+    </StatusIcon>
+  )
   return (
     <div className="hb-project" role="group" aria-label={name}>
       <div className={'hb-sidebar__row' + (active ? ' hb-sidebar__row--active' : '')}>
+        <div className="hb-sidebar__avatar-slot">{iconNode}</div>
         <button
           type="button"
-          className="hb-sidebar__item"
+          className="hb-sidebar__item hb-sidebar__item--with-avatar"
           aria-current={active || undefined}
           title={description}
           disabled={!onSelect}
           onClick={onSelect}
         >
-          <StatusIcon tone={running ? 'running' : undefined}>
-            <FolderIcon size={16} aria-hidden />
-          </StatusIcon>
           <span className="hb-sidebar__item-title">
             {items.some((i) => i.id === 'unpin') && <PinIcon size={11} aria-hidden />} {name}
           </span>

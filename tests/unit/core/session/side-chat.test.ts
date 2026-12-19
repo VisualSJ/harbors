@@ -63,6 +63,13 @@ function createTestEnv() {
   } as unknown as IWorkspaceService
 
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+  sessionService.registerRuntime({
+    kind: 'structured',
+    isLive: () => false,
+    supportsResume: () => true,
+    supportsConfigure: () => true,
+    stop: async () => ok(undefined)
+  })
   const botService = createBotService({
     storage,
     eventBus,
@@ -71,12 +78,15 @@ function createTestEnv() {
   })
 
   const createStructuredCalls: Array<Record<string, unknown>> = []
+  const approvalCounts = new Map<string, number>()
+  const setConfigOption = vi.fn(async () => ok([]))
   const agentSupervisor = {
     catalog: async () => [],
     hasLiveSession: () => false,
     hasPendingCreations: () => false,
     supportsResume: () => true,
-    pendingApprovalCount: () => 0,
+    pendingApprovalCount: (sessionId: string) => approvalCounts.get(sessionId) ?? 0,
+    setConfigOption,
     createStructuredAgent: async (input: Record<string, unknown>) => {
       createStructuredCalls.push(input)
       const created = sessionService.createAgentSessionRecord({
@@ -125,6 +135,8 @@ function createTestEnv() {
     botService,
     dispatcher,
     createStructuredCalls,
+    approvalCounts,
+    setConfigOption,
     cleanup: () => {
       dispatcher.dispose()
       sessionService.dispose()
@@ -215,7 +227,16 @@ describe('side chat persistence, promotion, guardrails, and multi-host routing',
       })
       expect(selfPromoteRes.error?.code).toBe('UNAUTHORIZED')
 
-      // Promote side chat from frontend clears sideOfSessionId in SQLite
+      // Unpromoted side chat locks mode to plan (agent.setConfig rejects non-plan)
+      const lockRes = await env.dispatcher.handler.onRpcRequest(conn, {
+        id: 'req-lock-mode',
+        method: RPC_METHOD.AGENT_SET_CONFIG,
+        params: { sessionId: side.sessionId, configId: 'mode', value: 'bypass' }
+      })
+      expect(lockRes.error?.code).toBe('CONFLICT')
+      expect(env.setConfigOption).not.toHaveBeenCalled()
+
+      // Promote side chat from frontend clears sideOfSessionId in SQLite and unlocks mode switching
       const promoteRes = await env.dispatcher.handler.onRpcRequest(conn, {
         id: 'req-promote',
         method: RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT,
@@ -225,6 +246,88 @@ describe('side chat persistence, promotion, guardrails, and multi-host routing',
       const promoted = promoteRes.result as SessionRecord
       expect(promoted.sideOfSessionId).toBeUndefined()
       expect(env.storage.getSession(side.sessionId)?.sideOfSessionId).toBeUndefined()
+
+      const unlockRes = await env.dispatcher.handler.onRpcRequest(conn, {
+        id: 'req-unlock-mode',
+        method: RPC_METHOD.AGENT_SET_CONFIG,
+        params: { sessionId: side.sessionId, configId: 'mode', value: 'bypass' }
+      })
+      expect(unlockRes.error).toBeUndefined()
+      expect(env.setConfigOption).toHaveBeenCalledWith(side.sessionId, 'mode', 'bypass')
+    } finally {
+      env.cleanup()
+    }
+  })
+
+  it('bubbles side chat approvals to host execution, supports direct clear delete, and cascades delete on parent removal', async () => {
+    const env = createTestEnv()
+    try {
+      const parent = env.sessionService.createAgentSessionRecord({
+        workspaceId: 'ws-alpha',
+        cwd: env.dir,
+        title: 'Main Task',
+        agentMode: 'structured',
+        agentKind: 'codex',
+        status: 'dormant'
+      })
+      const conn = makeConn()
+      const side1 = (
+        await env.dispatcher.handler.onRpcRequest(conn, {
+          id: 'req-side-1',
+          method: RPC_METHOD.AGENT_CREATE,
+          params: { workspaceId: 'ws-alpha', agentKind: 'codex', sideOfSessionId: parent.sessionId, lazy: true }
+        })
+      ).result as SessionRecord
+      const side2 = (
+        await env.dispatcher.handler.onRpcRequest(conn, {
+          id: 'req-side-2',
+          method: RPC_METHOD.AGENT_CREATE,
+          params: { workspaceId: 'ws-alpha', agentKind: 'codex', sideOfSessionId: parent.sessionId, lazy: true }
+        })
+      ).result as SessionRecord
+
+      // Side approval bubbles into parent.execution without inflating local parent.pendingApprovalCount
+      env.approvalCounts.set(side1.sessionId, 2)
+      const parentGet = (
+        await env.dispatcher.handler.onRpcRequest(conn, {
+          id: 'req-parent-get',
+          method: RPC_METHOD.SESSION_GET,
+          params: { sessionId: parent.sessionId }
+        })
+      ).result as SessionRecord
+      expect(parentGet.pendingApprovalCount).toBe(0)
+      expect(parentGet.execution).toMatchObject({
+        status: 'waiting_approval',
+        sessionId: side1.sessionId,
+        pendingApprovalCount: 2,
+        reason: 'side'
+      })
+      env.approvalCounts.clear()
+
+      // Direct delete on unpromoted idle side chat succeeds without archiving
+      const directDelete = await env.dispatcher.handler.onRpcRequest(conn, {
+        id: 'req-direct-delete',
+        method: RPC_METHOD.SESSION_DELETE,
+        params: { sessionId: side1.sessionId, confirm: true }
+      })
+      expect(directDelete.error).toBeUndefined()
+      expect(env.storage.getSession(side1.sessionId)).toBeUndefined()
+
+      // Archiving and deleting parent cascades deletion of remaining unpromoted side chat
+      const archiveParent = await env.dispatcher.handler.onRpcRequest(conn, {
+        id: 'req-archive-parent',
+        method: RPC_METHOD.SESSION_ARCHIVE,
+        params: { sessionId: parent.sessionId }
+      })
+      expect(archiveParent.error).toBeUndefined()
+      const deleteParent = await env.dispatcher.handler.onRpcRequest(conn, {
+        id: 'req-delete-parent',
+        method: RPC_METHOD.SESSION_DELETE,
+        params: { sessionId: parent.sessionId, confirm: true }
+      })
+      expect(deleteParent.error).toBeUndefined()
+      expect(env.storage.getSession(parent.sessionId)).toBeUndefined()
+      expect(env.storage.getSession(side2.sessionId)).toBeUndefined()
     } finally {
       env.cleanup()
     }

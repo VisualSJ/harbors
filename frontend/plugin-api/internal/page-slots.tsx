@@ -1,0 +1,30 @@
+import { createContext, useContext, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+
+export interface PageShellSlots {
+  readonly active: boolean
+  readonly overlay: boolean
+  readonly sidebarHeader: HTMLElement | null
+  readonly sidebarBody: HTMLElement | null
+  readonly topbarTitle: HTMLElement | null
+  readonly topbarActions: HTMLElement | null
+  readonly onNavigate?: () => void
+}
+
+export const PageShellSlotsContext = createContext<PageShellSlots | null>(null)
+
+export function usePageShellSlots(): PageShellSlots | null {
+  return useContext(PageShellSlotsContext)
+}
+
+export function PageSlotPortal({
+  slot,
+  children
+}: {
+  readonly slot: HTMLElement | null | undefined
+  readonly children: ReactNode
+}) {
+  const ctx = useContext(PageShellSlotsContext)
+  if (!ctx?.active || !slot) return null
+  return createPortal(children, slot)
+}

@@ -24,4 +24,5 @@
 | [ADR-0014](./ADR-0014-settings-center.md) | 统一设置入口与新会话默认值 | Accepted | 2026-12-13 |
 | [ADR-0015](./ADR-0015-detached-process-host-handover.md) | 独立 process-host Sidecar、热交接与重启中断 UX | Accepted | 2026-12-14 |
 | [ADR-0016](./ADR-0016-worker-dispatch.md) | Worker 派发、结果回传与资源回收 | Accepted | 2026-12-15 |
-| [ADR-0017](./ADR-0017-business-plugin-boundaries.md) | 隔离任务管理与 Agent 编排 | Proposed | 2026-12-16 |
+| [ADR-0017](./ADR-0017-business-plugin-boundaries.md) | 隔离任务管理与 Agent 编排 | Accepted | 2026-12-16 |
+| [ADR-0018](./ADR-0018-roaming-task-ledger-and-local-merge-reflog.md) | 采用基于 SQLite HLC 的显式对等漫游任务账本与本机独立合并回滚日志 | Accepted | 2026-12-19 |

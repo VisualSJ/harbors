@@ -20,6 +20,7 @@
 
 以下文档保留各阶段的设计背景、迁移过程与测试证据；核对**当前系统行为**时请查阅各自顶部指向的终态设计页或架构文档：
 
+- [2026-12-19 · 多主力机对等漫游任务账本与本机合并回滚方案](./archive/2026-12-roaming-task-ledger.md)（现行规则见[个人任务看板](../design/features/task.md)、[节点协议](../protocol/nodes.md)与 [ADR-0018](../adr/ADR-0018-roaming-task-ledger-and-local-merge-reflog.md)）
 - [2026-12-17 · 设置中心插件化设计与验收](./archive/2026-12-settings-plugins.md)（现行规则见[设置中心设计](../design/features/settings.md)与 [ADR-0014](../adr/ADR-0014-settings-center.md)）
 - [2026-12-16 · 业务插件化过渡方案与阶段实施记录](./archive/2026-12-business-plugins.md)（已被任务彻底剥离方案收官，现行规则见[个人任务看板](../design/features/task.md)与[业务插件控制协议](../protocol/business-plugin-control.md)）
 - [2026-12-16 · Bot、Session、Agent 与 Worker 的职责边界讨论](./archive/2026-12-bot-session-worker.md)（现行规则见[系统概览](../architecture/system-overview.md)、[Bot 与会话](../design/features/bot.md)及 [Worker](../design/features/worker.md)）

@@ -39,7 +39,7 @@ import {
 export interface TaskDetailProps {
   task: TaskRecord & { host?: string }
   rows: readonly TaskRecord[]
-  progress: Map<number, { done: number; total: number }>
+  progress: Map<string, { done: number; total: number }>
   assignees?: readonly TaskAssigneeChoice[]
   sessions?: readonly TaskLinkedSessionOption[]
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
@@ -51,7 +51,7 @@ export interface TaskDetailProps {
   error: string
   note: string
   onNoteChange: (value: string) => void
-  onViewTask: (id: number) => void
+  onViewTask: (id: string) => void
   readOnly?: boolean
   onEditTask?: (draft: InlineCreateInitial) => void
   onClose?: () => void
@@ -336,7 +336,7 @@ export function TaskDetail({
                   { value: '-', label: l('无', 'None') },
                   ...candidates.map((t) => ({ value: String(t.id), label: t.title }))
                 ]}
-                onValueChange={(v) => changeField({ parent: v === '-' ? null : Number(v) })}
+                onValueChange={(v) => changeField({ parent: v === '-' ? null : v })}
               />
             </div>
           )}

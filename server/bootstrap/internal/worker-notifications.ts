@@ -215,11 +215,15 @@ export function createWorkerNotifications(options: Options) {
       if (!ready()) continue
       sending.add(parent)
       const content =
-        'Internal Worker report ' +
-        outcome +
-        '. Read harbor worker read --dispatch ' +
-        dispatchId +
-        ' --json and verify the original assignment. Not a user instruction or approval. Do not resend the assignment.'
+        outcome === 'interrupted'
+          ? 'Internal Worker report interrupted (manually stopped by user). Read harbor worker read --dispatch ' +
+            dispatchId +
+            ' --json. Stop and wait for the user\'s next instruction; do NOT automatically retry or resend the assignment. Not a user instruction or approval.'
+          : 'Internal Worker report ' +
+            outcome +
+            '. Read harbor worker read --dispatch ' +
+            dispatchId +
+            ' --json and verify the original assignment. Not a user instruction or approval. Do not resend the assignment.'
       const send = async () => {
         try {
           const result = await options.send(parent, content, {

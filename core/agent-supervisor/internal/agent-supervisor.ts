@@ -560,8 +560,20 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       value: string
     ): Promise<Result<readonly AgentConfigOption[]>> {
       return sessionService.withRuntimeUse(sessionId, async () => {
+        const initialRecord = sessionService.getSession(sessionId)
+        if (initialRecord?.sideOfSessionId && configId === 'mode') {
+          const requestedTier = normalizePermissionTier(value, initialRecord.agentKind)
+          if (requestedTier !== 'plan') {
+            return err(
+              createHarborError(
+                'CONFLICT',
+                'Side Q&A is locked to read-only Plan mode. Promote it to a standalone session to change permissions.'
+              )
+            )
+          }
+        }
         if (!registry.activeStructured.has(sessionId)) {
-          const current = sessionService.getSession(sessionId)
+          const current = initialRecord
           const isFreshBlank =
             current &&
             current.management === 'active' &&

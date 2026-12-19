@@ -29,6 +29,7 @@ export interface SideChatSlashMatch {
 export interface SelectionQuoteDraft {
   readonly text: string
   readonly lang?: string
+  readonly messageId?: string
   readonly source: 'assistant' | 'user' | 'side'
   readonly rect: {
     readonly top: number
@@ -316,10 +317,15 @@ export function extractSelectionQuote(
     : startEl.closest('.hb-chat__user-bubble')
       ? 'user'
       : 'assistant'
+  const messageId =
+    startEl.closest('[data-message-id]')?.getAttribute('data-message-id')?.trim() ||
+    startEl.closest('[data-turn-id]')?.getAttribute('data-turn-id')?.trim() ||
+    undefined
 
   return {
     text,
     ...(lang ? { lang } : {}),
+    ...(messageId ? { messageId } : {}),
     source,
     rect: {
       top: rect.top,

@@ -86,7 +86,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await a.status()).name).toBe('Mini')
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('Mini'))
     expect((await b.manage('defaultHost', { nodeId: A })).defaultHost).toBe(A)
-    expect((await b.list(A)).tasks).toMatchObject([{ id: 1, title: 'A' }])
+    expect((await b.list(A)).tasks).toMatchObject([{ id: expect.any(String), title: 'A' }])
     await b.send(A, create('from B'))
     await expect(a.send(B, create('denied'))).rejects.toThrow()
     await expect(a.list(B)).rejects.toThrow()
@@ -94,7 +94,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
     await b.manage('authorize', { nodeId: A })
     await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
-    expect((await a.list(B)).tasks).toMatchObject([{ id: 1, title: 'B' }])
+    expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
     await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
     for (const method of [
       'node.manage',
@@ -233,8 +233,8 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await remote('session.stop', { sessionId: terminalId })
     const firstTask = (await b.list(A)).tasks[0]!
     await expect(
-      remote('task.change', { action: 'comment', id: 1, version: firstTask.version, note: 'on A' })
-    ).resolves.toMatchObject({ result: { id: 1, title: 'A' } })
+      remote('task.change', { action: 'comment', id: firstTask.id, version: firstTask.version, note: 'on A' })
+    ).resolves.toMatchObject({ result: { id: firstTask.id, title: 'A' } })
     expect((await a.list(B)).tasks[0]?.title).toBe('B')
     const scoped = {
       op: 'task',
@@ -276,8 +276,8 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     })
     await expect(remote('resource.read',{...resource,path:'./unreferenced.txt'})).resolves.toHaveProperty('error')
     await expect(b.send(A, { op: 'send', sessionId: worker.sessionId, text: 'no' })).rejects.toThrow()
-    await b.send(A, { op: 'task', command: { id: 1, action: 'archive' } })
-    expect((await b.list(A)).tasks.find((t) => t.id === 1)?.archived).toBe(true)
+    await b.send(A, { op: 'task', command: { id: firstTask.id, action: 'archive' } })
+    expect((await b.list(A)).tasks.find((t) => t.id === firstTask.id)?.archived).toBe(true)
     const { result: blank } = (await remote('bot.create', { name: 'Blank', agentKind: 'task-fixture' })) as {
       result: BotRecord
     }

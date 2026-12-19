@@ -1,13 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { TaskCommand, TaskSessionMirror } from '@harbor/contracts'
-import { type PeerHost, useReleaseState } from '../../plugin-api/index.js'
+import { PageSlotPortal, type PeerHost, usePageShellSlots, useReleaseState } from '../../plugin-api/index.js'
 import {
   Banner,
   BoardIcon,
   Button,
   CalendarIcon,
   CloseIcon,
-  ColumnResize,
   ConfirmDialog,
   DropdownMenu,
   EmptyState,
@@ -15,7 +14,6 @@ import {
   MoreIcon,
   PlusIcon,
   SearchIcon,
-  Select,
   Tooltip,
   TooltipProvider,
   type DropdownMenuItemSpec,
@@ -27,6 +25,7 @@ import { localDay, taskKey } from './task-planning.js'
 import { TaskListTitle, TaskLists, useTaskLists } from './TaskLists.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskDetail } from './TaskDetail.js'
+import { TaskSyncLogDrawer } from './TaskSyncLogDrawer.js'
 import {
   TaskInlineCreateCard,
   TaskInlineEditCard,
@@ -51,9 +50,13 @@ function readSelection(key?: string) {
       typeof value === 'string' && value.length <= 256 ? value : fallback
     const rawFilter = id(saved.filter, 'today')
     return {
-      selected: Number.isSafeInteger(saved.selected) && saved.selected > 0 ? Number(saved.selected) : undefined,
+      selected:
+        typeof saved.selected === 'string' && saved.selected.trim()
+          ? saved.selected.trim()
+          : Number.isSafeInteger(saved.selected) && saved.selected > 0
+            ? String(saved.selected)
+            : undefined,
       host: id(saved.selectedHost),
-      hostFilter: id(saved.hostFilter, 'all'),
       filter: VALID_LISTS.has(rawFilter) ? rawFilter : 'today',
       layout: saved.layout === 'tree' || saved.layout === 'board' ? String(saved.layout) : 'list',
       recurring: saved.showRecurring === true || rawFilter === 'recurring'
@@ -67,7 +70,7 @@ export interface Props {
   onAttentionChange?: (count: number) => void
   storageKey?: string
   active: boolean
-  request?: { id: number; host?: string }
+  request?: { id: string; host?: string }
   hosts?: readonly PeerHost[]
   localName?: string
   defaultHost?: string
@@ -84,7 +87,7 @@ export function TaskCenter({
   request,
   hosts = [],
   localName,
-  defaultHost = '',
+  defaultHost: _defaultHost = '',
   assignees = [],
   sessions = [],
   onOpenSession,
@@ -92,6 +95,7 @@ export function TaskCenter({
 }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
+  const shellSlots = usePageShellSlots()
 
   const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
@@ -103,15 +107,19 @@ export function TaskCenter({
   const [ruleDraft, setRuleDraft] = useState<Partial<HostedTask>>()
 
   // Secondary activity drawer target (only opened on demand via "Activity & dependencies…")
-  const [drawerId, setDrawerId] = useReleaseState<number | undefined>('drawerId', saved?.selected ?? undefined)
+  const [drawerId, setDrawerId] = useReleaseState<string | undefined>('drawerId', saved?.selected ?? undefined)
   const [drawerHost, setDrawerHost] = useReleaseState('drawerHost', saved?.host ?? '')
+  const [syncLogOpen, setSyncLogOpen] = useState(false)
 
   // Inline expand card & inline 1-second create card
   const [expandedKey, setExpandedKey] = useReleaseState('expandedKey', '')
+  const [expandedAnchor, setExpandedAnchor] = useState<{
+    readonly key: string
+    readonly filter: string
+    readonly index: number
+  } | null>(null)
   const [creating, setCreating] = useState<InlineCreateInitial | null>(null)
-  const [createHost, setCreateHost] = useState('')
 
-  const [hostFilter, filterHost] = useReleaseState('hostFilter', saved?.hostFilter ?? 'all')
   const [query, search] = useReleaseState('query', '')
   const [searchOpen, setSearchOpen] = useState(false)
   const [subFilter, setSubFilter] = useReleaseState<'all' | 'important' | 'linked'>('subFilter', 'all')
@@ -140,7 +148,7 @@ export function TaskCenter({
     action: TaskCommand['action']
     extra: Partial<TaskCommand>
   }>()
-  const [undoToast, setUndoToast] = useState<{ host: string; id: number; title: string } | null>(null)
+  const [undoToast, setUndoToast] = useState<{ host: string; id: string; title: string } | null>(null)
   const undoTimerRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
@@ -161,22 +169,44 @@ export function TaskCenter({
 
   const hostName = (id: string) =>
     id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : (localName ?? l('本机', 'This computer'))
-  const botName = (botId: string) => assignees.find((a) => a.id === botId)?.name
+  const hasPeers = hosts.length > 0
+  const displayAssignees = useMemo(
+    () =>
+      assignees.map((a) => ({
+        ...a,
+        name: hasPeers && a.host ? `${a.name} · ${hostName(a.host)}` : a.name
+      })),
+    [assignees, hasPeers, hosts, localName]
+  )
+  const displaySessions = useMemo(
+    () =>
+      sessions.map((s) => ({
+        ...s,
+        scopeName: hasPeers && s.host ? [s.scopeName, hostName(s.host)].filter(Boolean).join(' · ') : s.scopeName
+      })),
+    [sessions, hasPeers, hosts, localName]
+  )
+  const botName = (botId: string) => displayAssignees.find((a) => a.id === botId)?.name
   const sessionsById = useMemo(
-    () => new Map(sessions.map((s) => [s.id, s])),
-    [sessions]
+    () => new Map(displaySessions.map((s) => [s.id, s])),
+    [displaySessions]
   )
 
-  const scopedHost = hostFilter !== 'all' && hostFilter !== 'local'
-  const scopedPeer = hosts.find((h) => h.id === hostFilter)
-  const unavailable = scopedHost && !scopedPeer
-  const hostOptions = [
-    { value: 'local', label: hostName('') },
-    ...hosts.map((h) => ({ value: h.id, label: h.name + (h.offline ? l(' · 离线', ' · offline') : '') })),
-    ...(unavailable ? [{ value: hostFilter, label: l('主机不可用', 'Host unavailable') }] : [])
-  ]
-  const writableHosts = hosts.filter((h) => !stale(h.id))
-  const creatorHostOptions = hostOptions.filter((o) => o.value === 'local' || writableHosts.some((h) => h.id === o.value))
+  const buildSessionSnapshot = (sid: string) => {
+    const meta = sessions.find((s) => s.id === sid)
+    if (!meta) return undefined
+    return {
+      hostId: meta.host || undefined,
+      hostName: meta.host ? hostName(meta.host) : (localName ?? undefined),
+      scopeName: meta.scopeName || undefined,
+      title: meta.title || undefined,
+      kind: meta.kind,
+      lastState: meta.mirror.state
+    }
+  }
+
+  const scopedHost = false
+  const unavailable = false
 
   useLayoutEffect(() => {
     if (!active || !storageKey) return
@@ -186,7 +216,6 @@ export function TaskCenter({
         JSON.stringify({
           selected: drawerId,
           selectedHost: drawerHost,
-          hostFilter,
           filter,
           layout,
           showRecurring
@@ -195,7 +224,7 @@ export function TaskCenter({
     } catch {
       /* Ignore restricted sessionStorage */
     }
-  }, [active, storageKey, drawerId, drawerHost, hostFilter, filter, layout, showRecurring])
+  }, [active, storageKey, drawerId, drawerHost, filter, layout, showRecurring])
 
   const workingCount = allRows.filter(
     (row) => !row.archived && !row.schedule?.minutes && row.status === 'in_progress'
@@ -204,12 +233,12 @@ export function TaskCenter({
     if (active && loaded) onAttentionChange?.(workingCount)
   }, [active, loaded, workingCount, onAttentionChange])
 
-  const filteredRows = allRows.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
-  const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
+  const filteredRows = allRows
+  const initialHost = ''
   const disabledText = l('任务管理已停用', 'Task management is disabled')
-  const creationHint = disabled(initialHost)
+  const creationHint = disabled('')
     ? disabledText
-    : unavailable || stale(initialHost)
+    : stale('')
       ? l('设备未连接', 'Device offline')
       : ''
 
@@ -217,7 +246,6 @@ export function TaskCenter({
     if (!request || request === lastRequest) return
     rememberRequest(request)
     setRecurring(false)
-    filterHost('all')
     const target = allRows.find((r) => (r.host ?? '') === (request.host ?? '') && r.id === request.id)
     if (target?.schedule?.minutes) {
       setRecurring(true)
@@ -240,7 +268,8 @@ export function TaskCenter({
   const current = lists.find((item) => item.value === activeListKey) ?? lists[1]!
 
   // Apply secondary quick pill filter (All / Important / Linked sessions)
-  const visible = baseVisible.filter((t) => {
+  // Keep an actively expanded inline edit card anchored until collapsed or list switched.
+  const rawVisible = baseVisible.filter((t) => {
     if (subFilter === 'important') {
       const dueUrgent = t.due != null && localDay(new Date(t.due)) <= today
       return t.priority <= 1 || dueUrgent
@@ -250,6 +279,23 @@ export function TaskCenter({
     }
     return true
   })
+  const visible = (() => {
+    if (
+      !expandedKey ||
+      !expandedAnchor ||
+      expandedAnchor.key !== expandedKey ||
+      expandedAnchor.filter !== filter ||
+      rawVisible.some((t) => taskKey(t) === expandedKey)
+    ) {
+      return rawVisible
+    }
+    const held = filteredRows.find((t) => taskKey(t) === expandedKey && !t.archived)
+    if (!held) return rawVisible
+    const next = [...rawVisible]
+    const insertAt = Math.min(Math.max(0, expandedAnchor.index), next.length)
+    next.splice(insertAt, 0, held)
+    return next
+  })()
 
   const knownTags = Array.from(new Set(allRows.flatMap((r) => r.tags))).slice(0, 24)
 
@@ -267,7 +313,6 @@ export function TaskCenter({
       setFilter('today')
     }
     setExpandedKey('')
-    setCreateHost(initialHost)
     const defaultPlanned =
       extra.planned !== undefined
         ? extra.planned
@@ -323,6 +368,7 @@ export function TaskCenter({
   function chooseList(value: string) {
     setError('')
     setExpandedKey('')
+    setExpandedAnchor(null)
     setCreating(null)
     setSubFilter('all')
     closeDrawer()
@@ -331,9 +377,10 @@ export function TaskCenter({
       setFilter(value)
     }
     if (body.current) body.current.scrollTop = 0
+    shellSlots?.onNavigate?.()
   }
 
-  function openDrawer(id: number, host: string) {
+  function openDrawer(id: string, host: string) {
     setDrawerHost(host)
     setDrawerId(id)
     setNote(notes.current.get(host + ':' + id) ?? '')
@@ -347,7 +394,7 @@ export function TaskCenter({
   }
 
   async function mutateTask(
-    host: string,
+    _host: string,
     command: TaskCommand,
     options?: { confirmed?: boolean; target?: HostedTask }
   ): Promise<boolean> {
@@ -360,28 +407,35 @@ export function TaskCenter({
       confirm({ task: target, message, action: command.action, extra: command })
       return false
     }
-    const peer = hosts.find((h) => h.id === host)
-    if (stale(host) || (host && !peer)) {
-      setError(disabled(host) ? disabledText : l('设备未连接', 'Device offline'))
+    const targetHost = ''
+    if (stale(targetHost)) {
+      setError(disabled(targetHost) ? disabledText : l('设备未连接', 'Device offline'))
       return false
     }
-    const lockKey = command.id !== undefined ? `${host}:${command.id}` : `${host}:create`
+    const enrichedCommand: TaskCommand =
+      command.action === 'link' && command.sessionId && !command.sessionSnapshot
+        ? (() => {
+            const snap = buildSessionSnapshot(command.sessionId)
+            return snap ? { ...command, sessionSnapshot: snap } : command
+          })()
+        : command
+    const lockKey = enrichedCommand.id !== undefined ? `${targetHost}:${enrichedCommand.id}` : `${targetHost}:create`
     if (pendingKeys.has(lockKey)) return false
     setPendingKeys((prev) => new Set(prev).add(lockKey))
     setError('')
     try {
-      const res = await taskApi.change(command, host)
+      const res = await taskApi.change(enrichedCommand, targetHost)
       if (!res.ok) {
         setError(res.error.message)
         return false
       }
-      if (command.action === 'delete' && command.id !== undefined) {
-        removeTask(host, command.id)
-        if (drawerId === command.id && drawerHost === host) closeDrawer()
+      if (enrichedCommand.action === 'delete' && enrichedCommand.id !== undefined) {
+        removeTask(targetHost, enrichedCommand.id)
+        if (drawerId === String(enrichedCommand.id)) closeDrawer()
       } else {
-        applyTask(host, res.value)
+        applyTask(targetHost, res.value)
       }
-      void refresh(host)
+      void refresh(targetHost)
       return true
     } finally {
       setPendingKeys((prev) => {
@@ -400,7 +454,10 @@ export function TaskCenter({
       version: row.version
     })
     if (!ok) return
-    if (expandedKey === taskKey(row)) setExpandedKey('')
+    if (expandedKey === taskKey(row)) {
+      setExpandedKey('')
+      setExpandedAnchor(null)
+    }
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
     setUndoToast({ host, id: row.id, title: row.title })
     undoTimerRef.current = window.setTimeout(() => {
@@ -431,8 +488,8 @@ export function TaskCenter({
     drawerRows.some((t) => t.id !== drawerRecord.id && (t.parent === drawerRecord.id || t.depends.includes(drawerRecord.id)))
 
   const hasCriteria = Boolean(query.trim() || subFilter !== 'all')
-  const offline = unavailable || (hostFilter !== 'all' && stale(initialHost))
-  const hostEmpty = hostFilter !== 'all' && !filteredRows.length
+  const offline = unavailable || Boolean(scopedHost && stale(initialHost))
+  const hostEmpty = false
   const emptyTitle = offline
     ? creationHint
     : hostEmpty
@@ -476,19 +533,121 @@ export function TaskCenter({
             label: layout === 'tree' ? '✓ ' + l('层级视图', 'Hierarchy view') : l('层级视图', 'Hierarchy view'),
             onSelect: () => setLayout('tree')
           }
-        ])
+        ]),
+    {
+      id: 'sync-log',
+      label: l('同步与合并记录…', 'Sync & merge log…'),
+      onSelect: () => setSyncLogOpen(true)
+    }
   ]
+
+  const filterPills = !showRecurring && filter !== 'logbook' && filter !== 'archive' ? (
+    <div className="task-subfilters" role="tablist" aria-label={l('快速筛选', 'Quick filters')}>
+      {(
+        [
+          ['all', l('全部', 'All')],
+          ['important', l('重要', 'Important')],
+          ['linked', l('关联会话', 'Linked sessions')]
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          type="button"
+          role="tab"
+          key={key}
+          className="task-subfilter-pill"
+          aria-selected={subFilter === key}
+          data-active={subFilter === key || undefined}
+          onClick={() => setSubFilter(key)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  ) : !showRecurring && (filter === 'logbook' || filter === 'archive') ? (
+    <div className="task-subfilters" role="tablist" aria-label={l('日志范围', 'Logbook scope')}>
+      <button
+        type="button"
+        role="tab"
+        className="task-subfilter-pill"
+        aria-selected={filter === 'logbook'}
+        data-active={filter === 'logbook' || undefined}
+        onClick={() => setFilter('logbook')}
+      >
+        {l('已结束', 'Completed')}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        className="task-subfilter-pill"
+        aria-selected={filter === 'archive'}
+        data-active={filter === 'archive' || undefined}
+        onClick={() => setFilter('archive')}
+      >
+        {l('已归档', 'Archived')}
+      </button>
+    </div>
+  ) : null
+
+  const newTaskHeaderBtn = (
+    <Button
+      size="sm"
+      variant="ghost"
+      disabled={!!creationHint || (showRecurring && !!ruleDraft)}
+      aria-label={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
+      title={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
+      onClick={() => {
+        openCreateCard()
+        shellSlots?.onNavigate?.()
+      }}
+    >
+      <PlusIcon size={16} aria-hidden />
+    </Button>
+  )
+
+  const headerOverflowMenu = (
+    <DropdownMenu
+      items={mobileOverflowItems}
+      tooltip={l('视图与搜索', 'View & search')}
+      trigger={
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={l('视图与搜索', 'View & search')}
+        >
+          <MoreIcon size={17} />
+        </Button>
+      }
+    />
+  )
 
   return (
     <TooltipProvider>
     <section
       data-plugin-busy={pendingKeys.size > 0 || undefined}
+      data-in-shell={shellSlots ? 'true' : undefined}
       hidden={!active}
       aria-label={showRecurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')}
       className="hb-tasks task-page"
     >
-      <TaskLists lists={lists} current={current} choose={chooseList} />
-      <ColumnResize name="lists" min={172} max={240} initial={184} label={l('任务清单', 'Task lists')} />
+      {shellSlots ? (
+        <>
+          <PageSlotPortal slot={shellSlots.sidebarHeader}>{newTaskHeaderBtn}</PageSlotPortal>
+          <PageSlotPortal slot={shellSlots.sidebarBody}>
+            <TaskLists lists={lists} current={current} choose={chooseList} />
+          </PageSlotPortal>
+          <PageSlotPortal slot={shellSlots.topbarTitle}>
+            <TaskListTitle lists={lists} current={current} choose={chooseList} compact />
+          </PageSlotPortal>
+          <PageSlotPortal slot={shellSlots.topbarActions}>
+            <div className="task-topbar-actions">
+              {filterPills}
+              {headerOverflowMenu}
+            </div>
+          </PageSlotPortal>
+        </>
+      ) : (
+        <TaskLists lists={lists} current={current} choose={chooseList} />
+      )}
 
       <div className="task-work">
         <div className="task-page-body" ref={body}>
@@ -496,94 +655,19 @@ export function TaskCenter({
             <Banner variant="danger">{loadError.replaceAll('Task management is disabled', disabledText)}</Banner>
           )}
 
-          <header className="task-canvas-header">
-            <div className="task-canvas-header__main">
-              <TaskListTitle lists={lists} current={current} choose={chooseList} />
-
-              {!showRecurring && filter !== 'logbook' && filter !== 'archive' && (
-                <div className="task-subfilters" role="tablist" aria-label={l('快速筛选', 'Quick filters')}>
-                  {(
-                    [
-                      ['all', l('全部', 'All')],
-                      ['important', l('重要', 'Important')],
-                      ['linked', l('关联会话', 'Linked sessions')]
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      type="button"
-                      role="tab"
-                      key={key}
-                      className="task-subfilter-pill"
-                      aria-selected={subFilter === key}
-                      data-active={subFilter === key || undefined}
-                      onClick={() => setSubFilter(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {!showRecurring && (filter === 'logbook' || filter === 'archive') && (
-                <div className="task-subfilters" role="tablist" aria-label={l('日志范围', 'Logbook scope')}>
-                  <button
-                    type="button"
-                    role="tab"
-                    className="task-subfilter-pill"
-                    aria-selected={filter === 'logbook'}
-                    data-active={filter === 'logbook' || undefined}
-                    onClick={() => setFilter('logbook')}
-                  >
-                    {l('已结束', 'Completed')}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    className="task-subfilter-pill"
-                    aria-selected={filter === 'archive'}
-                    data-active={filter === 'archive' || undefined}
-                    onClick={() => setFilter('archive')}
-                  >
-                    {l('已归档', 'Archived')}
-                  </button>
-                </div>
-              )}
-
-              <div className="task-canvas-header__actions">
-                {(hosts.length > 0 || hostFilter !== 'all') && (
-                  <div className="task-host-filter">
-                    <Select
-                      ariaLabel={l('筛选主机', 'Filter hosts')}
-                      value={hostFilter}
-                      options={[{ value: 'all', label: l('全部主机', 'All hosts') }, ...hostOptions]}
-                      onValueChange={(v) => {
-                        filterHost(v)
-                        setRunFilter('all')
-                        setLimit(30)
-                      }}
-                    />
+          {(!shellSlots || searchOpen || query.length > 0) && (
+            <header className="task-canvas-header">
+              {!shellSlots && (
+                <div className="task-canvas-header__main">
+                  <TaskListTitle lists={lists} current={current} choose={chooseList} />
+                  {filterPills}
+                  <div className="task-canvas-header__actions">
+                    <div className="task-mobile-menu">{headerOverflowMenu}</div>
                   </div>
-                )}
-
-                <div className="task-mobile-menu">
-                  <DropdownMenu
-                    items={mobileOverflowItems}
-                    tooltip={l('视图与搜索', 'View & search')}
-                    trigger={
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        aria-label={l('视图与搜索', 'View & search')}
-                      >
-                        <MoreIcon size={17} />
-                      </Button>
-                    }
-                  />
                 </div>
-              </div>
-            </div>
+              )}
 
-            {(searchOpen || query.length > 0) && (
+              {(searchOpen || query.length > 0) && (
               <div className="task-search">
                 <SearchIcon size={15} aria-hidden />
                 <input
@@ -618,8 +702,9 @@ export function TaskCenter({
                   </button>
                 </Tooltip>
               </div>
-            )}
-          </header>
+              )}
+            </header>
+          )}
 
           {error && !creating && drawerId === undefined && <Banner variant="danger">{error}</Banner>}
           {creationHint && !loadError && !hostEmpty && <Banner variant="warning">{creationHint}</Banner>}
@@ -628,22 +713,24 @@ export function TaskCenter({
             <TaskInlineCreateCard
               initial={creating}
               today={today}
-              assignees={assignees.filter((a) => a.host === createHost)}
-              sessions={sessions.filter((s) => s.host === createHost)}
+              assignees={displayAssignees}
+              sessions={displaySessions}
               knownTags={knownTags}
-              hostOptions={hosts.length > 0 ? creatorHostOptions : undefined}
-              selectedHost={createHost}
-              onHostChange={setCreateHost}
-              busy={pendingKeys.has(`${createHost}:create`)}
+              busy={pendingKeys.has(':create')}
               error={error}
               onCancel={() => {
                 setCreating(null)
                 setError('')
               }}
               onCreate={async (fields, keepOpen) => {
-                const ok = await mutateTask(createHost, {
+                const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
+                for (const sid of fields.sessionIds ?? []) {
+                  const snap = buildSessionSnapshot(sid)
+                  if (snap) sessionRefs[sid] = snap
+                }
+                const ok = await mutateTask('', {
                   action: 'create',
-                  fields
+                  fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields
                 })
                 if (ok && !keepOpen) {
                   setCreating(null)
@@ -668,7 +755,6 @@ export function TaskCenter({
               stale={stale}
               filtered={Boolean(query.trim())}
               reset={() => {
-                filterHost('all')
                 search('')
                 setSubFilter('all')
               }}
@@ -692,7 +778,6 @@ export function TaskCenter({
                 hasCriteria || hostEmpty || offline ? (
                   <Button
                     onClick={() => {
-                      filterHost('all')
                       search('')
                       setSearchOpen(false)
                       setSubFilter('all')
@@ -723,8 +808,8 @@ export function TaskCenter({
                     key={taskKey(row)}
                     task={row}
                     today={today}
-                    assignees={assignees.filter((a) => a.host === host)}
-                    sessions={sessions.filter((s) => s.host === host)}
+                    assignees={displayAssignees}
+                    sessions={displaySessions}
                     sessionsById={sessionsById}
                     knownTags={knownTags}
                     botName={botName}
@@ -749,7 +834,10 @@ export function TaskCenter({
                       })
                     }
                     onCommand={(action, extra) => {
-                      if (action === 'archive' || action === 'cancel') setExpandedKey('')
+                      if (action === 'archive' || action === 'cancel') {
+                        setExpandedKey('')
+                        setExpandedAnchor(null)
+                      }
                       void mutateTask(
                         host,
                         { action, id: row.id, version: row.version, ...extra },
@@ -763,12 +851,10 @@ export function TaskCenter({
                     }}
                     onAddSubtask={() => {
                       setExpandedKey('')
-                      setCreateHost(host)
                       setCreating({ parent: row.id, planned: row.planned ?? null })
                     }}
                     onDuplicate={() => {
                       setExpandedKey('')
-                      setCreateHost(host)
                       setCreating({
                         title: row.title,
                         description: row.description,
@@ -780,7 +866,10 @@ export function TaskCenter({
                         priority: row.priority
                       })
                     }}
-                    onCollapse={() => setExpandedKey('')}
+                    onCollapse={() => {
+                      setExpandedKey('')
+                      setExpandedAnchor(null)
+                    }}
                   />
                 )
               }}
@@ -812,7 +901,14 @@ export function TaskCenter({
                 const key = host + ':' + id
                 setCreating(null)
                 setError('')
-                setExpandedKey(expandedKey === key ? '' : key)
+                if (expandedKey === key) {
+                  setExpandedKey('')
+                  setExpandedAnchor(null)
+                } else {
+                  const idx = visible.findIndex((r) => taskKey(r) === key)
+                  setExpandedAnchor({ key, filter, index: idx >= 0 ? idx : 0 })
+                  setExpandedKey(key)
+                }
               }}
             />
           )}
@@ -922,8 +1018,8 @@ export function TaskCenter({
               task={drawerRecord}
               rows={drawerRows}
               progress={drawerProgress}
-              assignees={assignees.filter((a) => a.host === drawerHost)}
-              sessions={sessions.filter((s) => s.host === drawerHost)}
+              assignees={displayAssignees}
+              sessions={displaySessions}
               sessionsById={sessionsById}
               botName={botName}
               resolveSessionMirror={resolveSessionMirror}
@@ -939,7 +1035,6 @@ export function TaskCenter({
               onViewTask={(id) => openDrawer(id, drawerHost)}
               onEditTask={(subtaskInit) => {
                 closeDrawer()
-                setCreateHost(drawerHost)
                 setCreating(subtaskInit)
               }}
               onClose={closeDrawer}
@@ -1038,6 +1133,11 @@ export function TaskCenter({
           {confirmation.message}
         </ConfirmDialog>
       )}
+      <TaskSyncLogDrawer
+        open={syncLogOpen}
+        onClose={() => setSyncLogOpen(false)}
+        onRolledBack={() => void refresh('')}
+      />
     </section>
     </TooltipProvider>
   )

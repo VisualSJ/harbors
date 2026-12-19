@@ -79,6 +79,16 @@ export {
 } from './internal/overlay-history.js'
 export * from './internal/Icons.js'
 export {
+  SCOPE_ICONS,
+  SCOPE_ICON_KEYS,
+  ScopeIcon,
+  ScopeIconPicker,
+  resolveScopeIconKey,
+  type ScopeIconKey,
+  type ScopeIconPickerProps,
+  type ScopeIconProps
+} from './internal/ScopeIcon.js'
+export {
   Banner,
   getBannerRole,
   type BannerProps,
