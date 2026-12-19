@@ -22,6 +22,7 @@ export type {
   AgentAdapterManifest,
   AgentCatalogEntry,
   AgentAdapterPlugin,
+  AgentQuotaQueryOptions,
   IAgentAdapter,
   AgentDetectionResult,
   IAgentDetector,

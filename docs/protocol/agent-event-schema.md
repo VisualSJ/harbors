@@ -123,6 +123,11 @@ export type AgentEvent =
         cacheReadTokens?: number
       }
     }
+  | {
+      type: 'quota.updated'          // 瞬态主机级订阅余量快照：由 event-bridge 落库前拦截，不写入 agent_events
+      snapshot: AgentQuotaSnapshot
+      mergeWindows?: boolean         // true 时按 window.id 与同 agentKind 既有窗口增量合并
+    }
 ```
 
 ---

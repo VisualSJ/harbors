@@ -1,6 +1,8 @@
 import type {
   AgentConfigOption,
   AgentEvent,
+  AgentQuotaMode,
+  AgentQuotaSnapshot,
   ForegroundProcessSnapshot,
   PermissionTier
 } from '../../events/index.js'
@@ -72,6 +74,8 @@ export interface AgentAdapterManifest {
   readonly modelInput?: 'text' | 'catalog'
   readonly supportsConfig?: boolean
   readonly supportsExternalDiscovery?: boolean
+  readonly supportsQuota?: boolean
+  readonly quotaMode?: AgentQuotaMode
   readonly installHint?: string
   readonly homepage?: string
   readonly source: 'builtin' | 'plugin'
@@ -88,11 +92,19 @@ export interface AgentAdapterPlugin {
   createAdapter(): IAgentAdapter
 }
 
+export interface AgentQuotaQueryOptions {
+  readonly env?: Readonly<Record<string, string | undefined>>
+  readonly commandOverride?: string
+  readonly signal?: AbortSignal
+}
+
 export interface IAgentAdapter {
   readonly kind: AgentKind
   readonly supportsStructured: boolean
   readonly manifest: AgentAdapterManifest
   listModels?(): Promise<readonly { name: string; levels: readonly string[] }[]>
+  resolveBinary?(env?: Readonly<Record<string, string | undefined>>): Promise<string | null>
+  getQuota?(options?: AgentQuotaQueryOptions): Promise<Result<AgentQuotaSnapshot>>
   spawnStructured(options: StructuredAgentSpawnOptions): Promise<Result<IStructuredAgentSession>>
   attachStructured?(options: StructuredAgentAttachOptions): Promise<Result<IStructuredAgentSession>>
   listExternalSessions?(options: {

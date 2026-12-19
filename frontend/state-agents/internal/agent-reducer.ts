@@ -466,5 +466,8 @@ export function reduceAgentEvent(
         externalSessionId: ev.externalSessionId,
         resumable: ev.resumable
       }
+
+    case 'quota.updated':
+      return base
   }
 }

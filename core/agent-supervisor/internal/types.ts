@@ -11,6 +11,7 @@ import type {
   AgentHistoryQuery,
   AgentHookPayload,
   AgentKind,
+  AgentQuotaSnapshot,
   BotId,
   ExternalAgentSessionSummary,
   HostedProcessInfo,
@@ -97,6 +98,10 @@ export interface IAgentSupervisor {
   supportsInterrupt(kind: AgentKind): boolean
   supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
   catalog(): Promise<readonly AgentCatalogEntry[]>
+  queryQuotas?(input?: {
+    readonly agentKind?: AgentKind
+    readonly refresh?: boolean
+  }): Promise<readonly AgentQuotaSnapshot[]>
   discoverCommands?(input: {
     readonly sessionId?: SessionId
     readonly agentKind?: AgentKind
@@ -238,6 +243,7 @@ export function deriveSessionPatch(
     case 'tool.finished':
     case 'config.updated':
     case 'commands.updated':
+    case 'quota.updated':
       return null
   }
 }

@@ -206,6 +206,18 @@ export function createAgentHandlers(ctx: DispatcherContext) {
   const methods: RpcMethodTable = {
     [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
 
+    [RPC_METHOD.AGENT_QUOTA]: async ({ id, params }) => {
+      const agentKind = asNonEmptyString(params.agentKind) as AgentKind | undefined
+      const refresh = asOptionalBoolean(params.refresh)
+      const quotas = agentSupervisor.queryQuotas
+        ? await agentSupervisor.queryQuotas({
+            ...(agentKind ? { agentKind } : {}),
+            ...(refresh !== undefined ? { refresh } : {})
+          })
+        : []
+      return rpcOk(id, { quotas })
+    },
+
     [RPC_METHOD.AGENT_COMMANDS]: async ({ id, params }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const workspaceId = asNonEmptyString(params.workspaceId)

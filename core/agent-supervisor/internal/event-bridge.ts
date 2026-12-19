@@ -5,6 +5,8 @@ import {
   ok,
   type AgentEvent,
   type AgentEventEnvelope,
+  type AgentKind,
+  type AgentQuotaSnapshot,
   type IEventBus,
   type ISessionStorage,
   type IStructuredAgentSession,
@@ -26,6 +28,11 @@ export interface AgentEventBridgeDeps {
   readonly onCommandsUpdated?: (
     agentKind: string | null | undefined,
     commands: readonly import('@harbor/contracts').AgentComposerCommand[]
+  ) => void
+  readonly onQuotaUpdated?: (
+    agentKind: AgentKind,
+    snapshot: AgentQuotaSnapshot,
+    mergeWindows?: boolean
   ) => void
   readonly isDisposed: () => boolean
 }
@@ -67,6 +74,14 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
     if (isDisposed()) return ok(null)
     const currentSession = sessionService.getSession(sessionId)
     if (!currentSession || currentSession.management === 'archived') return ok(null)
+
+    if (rawEvent.type === 'quota.updated') {
+      const kind = currentSession.agentKind ?? rawEvent.snapshot.agentKind
+      if (kind) {
+        deps.onQuotaUpdated?.(kind, rawEvent.snapshot, rawEvent.mergeWindows)
+      }
+      return ok(null)
+    }
 
     let event: AgentEvent = rawEvent
     if (event.type === 'config.updated') {

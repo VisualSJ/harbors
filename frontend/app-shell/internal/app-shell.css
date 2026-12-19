@@ -315,25 +315,6 @@
   flex-shrink: 0;
 }
 
-.hb-workspace-tools {
-  display: grid;
-  gap: 2px;
-  min-width: 180px;
-  max-height: 70dvh;
-  overflow-y: auto;
-}
-.hb-workspace-tools .hb-btn {
-  justify-content: flex-start;
-  background: transparent;
-  box-shadow: none;
-  border: 0;
-  border-radius: 6px;
-  min-height: 34px;
-}
-.hb-workspace-tools .hb-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-
 .hb-sidebar__footer {
   display: flex;
   align-items: center;

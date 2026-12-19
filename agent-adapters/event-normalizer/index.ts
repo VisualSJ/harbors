@@ -19,3 +19,11 @@ export {
   type SpawnPipeProcessOptions
 } from './internal/pipe-process.js'
 export * from './internal/attachments.js'
+export {
+  clampPercent,
+  normalizeUnixTimestampMs,
+  deriveQuotaWindowState,
+  formatWindowDurationLabel,
+  isExecutableFile,
+  probeExecutablePath
+} from './internal/quota.js'

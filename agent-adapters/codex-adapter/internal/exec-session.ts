@@ -29,6 +29,7 @@ import {
   wrapHostedPipeProcess,
   type ManagedPipeProcess
 } from '../../event-normalizer/index.js'
+import { resolveCodexBinary } from './binary.js'
 import {
   codexConfig,
   codexModeOption,
@@ -424,8 +425,11 @@ function createCodexSessionHandle(init: CodexControllerInit) {
 export async function createExecSession(
   options: StructuredAgentSpawnOptions
 ): Promise<Result<IStructuredAgentSession>> {
-  const command = options.commandOverride ?? 'codex'
   const env = { ...process.env, ...options.env }
+  const resolvedDefault = options.commandOverride
+    ? null
+    : await resolveCodexBinary({ env })
+  const command = options.commandOverride ?? resolvedDefault ?? 'codex'
   const thread = options.resumeExternalSessionId?.trim()
   if (thread && !options.commandOverride && !options.argsOverride && !isCodexThreadId(thread)) {
     return err(createHarborError('INVALID_ARGUMENT', 'Expected a Codex thread UUID to resume'))

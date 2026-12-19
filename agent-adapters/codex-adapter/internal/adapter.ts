@@ -6,8 +6,10 @@ import {
   type IAgentAdapter,
   type Result
 } from '@harbor/contracts'
+import { resolveCodexBinary } from './binary.js'
 import { discoverCodexRolloutSessions, type CodexDiscoveryLimits } from './discovery.js'
 import { attachExecSession, createExecSession } from './exec-session.js'
+import { queryCodexQuota } from './quota.js'
 
 export type { CodexDiscoveryLimits } from './discovery.js'
 
@@ -28,6 +30,8 @@ const CODEX_MANIFEST: AgentAdapterManifest = {
   supportsConfig: true,
   supportsInterrupt: true,
   supportsExternalDiscovery: true,
+  supportsQuota: true,
+  quotaMode: 'active',
   installHint: 'npm install -g @openai/codex',
   source: 'builtin'
 }
@@ -38,6 +42,8 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): IAgentAda
     supportsStructured: true,
     manifest: CODEX_MANIFEST,
     listModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
+    resolveBinary: (env) => resolveCodexBinary({ env }),
+    getQuota: queryCodexQuota,
 
     spawnStructured: createExecSession,
     attachStructured: attachExecSession,

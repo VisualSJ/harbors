@@ -34,6 +34,8 @@ export interface AgentAdapterManifest {
   readonly supportsInterrupt?: boolean
   readonly supportsConfig?: boolean
   readonly supportsExternalDiscovery?: boolean
+  readonly supportsQuota?: boolean
+  readonly quotaMode?: 'active' | 'passive' | 'both'
   readonly installHint?: string
   readonly homepage?: string
   readonly source: 'builtin' | 'plugin'
@@ -137,3 +139,14 @@ export default {
 - `catalog` 模式需在适配器上实现 `listModels(): Promise<readonly { name: string; levels: readonly string[] }[]>`；
 - 不支持模型切换的适配器省略该字段即可；
 - 接口仅暴露模型名称与推理强度标识，严禁返回凭据或完整配置。完整约束见[插件与模块边界规范](../../architecture/plugin-boundaries.md)。
+
+---
+
+## 8. 订阅余量查询与自定义二进制探测 (`getQuota` / `resolveBinary`)
+
+适配器可通过统一契约接入工作台「订阅余量」弹层，无需修改 `core`、`server` 或前端代码：
+- **声明能力**：在 `manifest` 中设置 `supportsQuota: true` 与 `quotaMode: 'active' | 'passive' | 'both'`；
+- **主动查询**：实现可选方法 `getQuota(options?: AgentQuotaQueryOptions): Promise<Result<AgentQuotaSnapshot>>`（由 `AgentSupervisor` 统一提供 60s TTL 缓存、并发去重、8s 超时取消与旧快照降级回退）；
+- **被动采集**：在结构化会话事件流中发出瞬态事件 `{ type: 'quota.updated', snapshot, mergeWindows?: true }`，由 `event-bridge` 落库前拦截并更新主机级快照及推送 `ServerEvent`（`kind: 'quota'`）；
+- **自定义二进制探测**：若 CLI 默认安装路径不在常规 `PATH` 中，可实现可选方法 `resolveBinary(env)`，由 `agent.catalog` 与适配器运行期共用；
+- **安全边界**：`AgentQuotaSnapshot` 严禁携带 `accountId`、邮箱、OAuth Token 或本地凭证路径等敏感信息。

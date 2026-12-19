@@ -17,6 +17,7 @@ export {
 export {
   useAgentsStore,
   type AgentsState,
+  type HostQuotaState,
   type DraftAttachment,
   type CreateAgentParams
 } from './internal/store.js'

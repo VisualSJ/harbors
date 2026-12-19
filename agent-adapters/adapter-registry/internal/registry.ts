@@ -70,10 +70,9 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
       const currentAdapters = Array.from(adapters.values())
       return Promise.all(
         currentAdapters.map(async (adapter): Promise<AgentCatalogEntry> => {
-          const resolvedBinaryPath = await probeExecutableOnPath(
-            adapter.manifest.defaultCommand,
-            probeEnv
-          )
+          const resolvedBinaryPath = adapter.resolveBinary
+            ? await adapter.resolveBinary(probeEnv)
+            : await probeExecutableOnPath(adapter.manifest.defaultCommand, probeEnv)
           return {
             ...adapter.manifest,
             installed: resolvedBinaryPath !== null,

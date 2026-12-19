@@ -43,6 +43,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'bot.createSession',
         'agent.catalog',
         'agent.commands',
+        'agent.quota',
         'agent.models',
         'agent.create',
         'agent.listExternal',

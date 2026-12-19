@@ -67,7 +67,7 @@ export function openNodeWorkbench(
     capabilities: CLIENT_CAPABILITIES,
     sendFrame: () => false,
     sendEvent(event) {
-      if (['agent', 'agent.historyGap', 'terminal'].includes(event.kind)) send(event)
+      if (['agent', 'agent.historyGap', 'terminal', 'quota'].includes(event.kind)) send(event)
       return true
     },
     sendPtyData(sessionId, seq, fgPgid, data) {

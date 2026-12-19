@@ -30,6 +30,7 @@ import {
   type ConnectionSnapshot
 } from '../../protocol-client/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
+import { QuotaMenu, type QuotaHostOption } from '../../agent-ui/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { dispatchPtyData, useTerminalsStore } from '../../state-terminals/index.js'
 import { useWorkspacesStore } from '../../state-workspaces/index.js'
@@ -323,6 +324,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
       } else if (event.kind === 'agent.historyGap') {
         useAgentsStore.getState().notifyHistoryGap(event.payload.sessionId, event.payload.seq)
+      } else if (event.kind === 'quota') {
+        useAgentsStore.getState().applyQuotaEvent(event.payload)
       } else if (event.kind === 'agent') {
         useAgentsStore.getState().applyAgentEvent(event.payload, event.trace)
         useTerminalsStore.getState().applyAgentSessionHint(event.payload)
@@ -1110,6 +1113,29 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [projectSessions]
   )
 
+  const quotaHosts = useMemo<readonly QuotaHostOption[]>(
+    () => [
+      { id: '', name: localName },
+      ...network.peerHosts.map((peer) => ({
+        id: peer.id,
+        name: peer.name,
+        ...(peer.offline ? { offline: true } : {})
+      }))
+    ],
+    [localName, network.peerHosts]
+  )
+  const activeQuotaHost =
+    resourceHost(tools.focusedSessionId) ||
+    resourceHost(activeBotId) ||
+    resourceHost(activeWorkspaceId) ||
+    ''
+  const quotaMenu = connectionKey ? (
+    <QuotaMenu hosts={quotaHosts} defaultHost={activeQuotaHost} />
+  ) : undefined
+  const compactQuotaMenu = connectionKey ? (
+    <QuotaMenu hosts={quotaHosts} defaultHost={activeQuotaHost} compact />
+  ) : undefined
+
   const compactNodeStatus = !remote && nodes.status?.enabled && connectionKey ? (
     <NodeStatusMenu status={nodes.status} items={network.items} compact onOpenConnection={() => {
       if (overlaySessions) {
@@ -1144,6 +1170,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
       }}
       pluginEntries={renderPluginEntries(true)}
+      quotaAction={compactQuotaMenu}
       statusAction={compactNodeStatus}
       onExpandSidebar={() => {
         if (overlaySessions) {
@@ -1633,7 +1660,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     <SettingsIcon size={16} aria-hidden />
                     <span className="hb-settings-label">{t('settings.title')}</span>
                   </Button>
-                  {tools.menu}
+                  {quotaMenu}
                   {connectionKey && connectionActions}
                 </div>
               </>
