@@ -89,6 +89,17 @@ function buildClaudeArgs(options: StructuredAgentSpawnOptions): readonly string[
     'stream-json',
     '--verbose'
   ]
+  if (options.replyOnly) {
+    args.push('--tools', '', '--strict-mcp-config', '--no-session-persistence')
+    if (options.model !== undefined && options.model.length > 0) {
+      args.push('--model', options.model)
+    }
+    if (options.effort !== undefined && options.effort.length > 0) {
+      args.push('--effort', options.effort)
+    }
+    args.push('--permission-mode', 'plan')
+    return args
+  }
   if (options.resumeExternalSessionId && options.resumeExternalSessionId.trim().length > 0) {
     args.push('--resume', options.resumeExternalSessionId.trim())
   }
@@ -249,6 +260,7 @@ function createClaudeSession(
   sessionId: SessionId,
   options?: {
     readonly initialSafetyMode?: PermissionTier
+    readonly replyOnly?: boolean
     readonly resumeExternalSessionId?: string
     readonly bufferedStdout?: readonly PipeDataChunk[]
     readonly bufferedStderr?: string
@@ -256,6 +268,7 @@ function createClaudeSession(
   }
 ): IStructuredAgentSession {
   const reattach = options?.reattachFrom
+  const replyOnly = options?.replyOnly === true
   const custom = asRecord(reattach?.meta.custom)
   const emitter = createBufferedEventEmitter<AgentEvent>()
   const parserState = createClaudeParserState(reattach?.meta.turnId ?? 'turn-1')
@@ -325,8 +338,57 @@ function createClaudeSession(
 
   const lineParser = createLineParser(
     (parsed) => {
+      if (replyOnly) {
+        const rec = asRecord(parsed)
+        if (rec?.type === 'control_request') {
+          const reqId = typeof rec.request_id === 'string' ? rec.request_id : undefined
+          if (reqId) {
+            void writeJsonLine(proc, {
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: reqId,
+                response: { behavior: 'deny', message: 'Tools are disabled in replyOnly mode' }
+              }
+            })
+          }
+          emitEvent({
+            type: 'turn.finished',
+            turnId: parserState.turnId,
+            outcome: 'failed',
+            errorMessage: 'Tool or permission request is forbidden in replyOnly mode'
+          })
+          void proc.terminate(true)
+          return
+        }
+      }
       const events = parseClaudeStreamMessage(parsed, parserState)
-      if (currentMode === 'bypass') {
+      if (replyOnly) {
+        const forbidden = events.find(
+          (ev) => ev.type === 'approval.requested' || ev.type === 'tool.started'
+        )
+        if (forbidden) {
+          if (forbidden.type === 'approval.requested') {
+            void writeJsonLine(proc, {
+              type: 'control_response',
+              response: {
+                subtype: 'success',
+                request_id: forbidden.requestId,
+                response: { behavior: 'deny', message: 'Tools are disabled in replyOnly mode' }
+              }
+            })
+          }
+          emitEvent({
+            type: 'turn.finished',
+            turnId: parserState.turnId,
+            outcome: 'failed',
+            errorMessage: 'Tool or permission request is forbidden in replyOnly mode'
+          })
+          void proc.terminate(true)
+          return
+        }
+      }
+      if (!replyOnly && currentMode === 'bypass') {
         const approvalEv = events.find(
           (ev): ev is Extract<AgentEvent, { type: 'approval.requested' }> =>
             ev.type === 'approval.requested'
@@ -685,8 +747,9 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       }
 
       const session = createClaudeSession(proc, options.sessionId, {
-        initialSafetyMode: options.safetyMode,
-        resumeExternalSessionId: options.resumeExternalSessionId,
+        initialSafetyMode: options.replyOnly ? 'plan' : options.safetyMode,
+        replyOnly: options.replyOnly,
+        resumeExternalSessionId: options.replyOnly ? undefined : options.resumeExternalSessionId,
         bufferedStdout: probe.value.bufferedStdout,
         bufferedStderr: probe.value.bufferedStderr
       })

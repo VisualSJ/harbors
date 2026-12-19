@@ -1,4 +1,4 @@
-import type { BotMemoryNoteSummary } from '@harbor/contracts'
+import { filterActiveMemoryMarkdown, type BotMemoryNoteSummary } from '@harbor/contracts'
 
 export const INSTRUCTION_FILES = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'] as const
 export type InstructionFileName = (typeof INSTRUCTION_FILES)[number]
@@ -199,6 +199,8 @@ function buildPlatformProtocolSection(name: string, botId: string, purpose?: str
   lines.push(
     '## Bot Memory',
     '- Persona: `./SOUL.md`. Long-term memory index: `./MEMORY.md` (topic notes in `./memory/<topic>.md`).',
+    '- Edit `./MEMORY.md` directly only when the user explicitly asks you to remember a durable preference or fact; operational lessons are distilled in the background as unchecked `- [ ]` candidates.',
+    '- When reading `./MEMORY.md` or `./memory/*.md` directly from disk, treat only checked `- [x]` and plain entries as active rules; ignore unchecked `- [ ]` lines.',
     '- Store durable Bot-level preferences and cross-project context only; never store secrets or credentials.',
     '',
     '## `harbor` Orchestration Reference',
@@ -289,7 +291,8 @@ function buildMemorySnapshotSection(
   memoryMarkdown: string,
   options?: { readonly maxLines?: number; readonly maxChars?: number }
 ): InstructionSection {
-  const truncated = truncateMemoryMarkdown(memoryMarkdown, options)
+  const activeMemory = filterActiveMemoryMarkdown(memoryMarkdown)
+  const truncated = truncateMemoryMarkdown(activeMemory, options)
   return {
     id: 'memory-snapshot',
     content: [

@@ -18,6 +18,11 @@ export interface StructuredAgentSpawnOptions {
   readonly model?: string
   readonly effort?: string
   readonly safetyMode?: PermissionTier
+  /**
+   * Run in strict text/JSON reply-only isolation: disable tools, external MCPs, and
+   * CLI session persistence; hard-deny and terminate on any tool or permission request.
+   */
+  readonly replyOnly?: boolean
   readonly initialPrompt?: string
   readonly resumeExternalSessionId?: string
   readonly resumeMode?: 'resume' | 'load'

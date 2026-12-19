@@ -1798,7 +1798,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           )
         })()}
 
-        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, hosts: writableHosts.length > 0 ? [{ id: '', name: localName }, ...writableHosts] : undefined}}><DefaultsContext.Provider value={defaults}>
+        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, hosts: writableHosts.length > 0 ? [{ id: '', name: localName }, ...writableHosts] : undefined, openSession: (sessionId) => { clearBotError(); setSettingsDirty(false); openSettings(null); handleSelectSession(sessionId) }}}><DefaultsContext.Provider value={defaults}>
           <settingsPlugin.Center initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} canManageLan={conn.serverInfo?.canManageLan === true}

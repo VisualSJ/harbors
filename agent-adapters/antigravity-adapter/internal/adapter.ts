@@ -35,6 +35,9 @@ function buildAntigravityArgs(options: StructuredAgentSpawnOptions): readonly st
     return options.argsOverride
   }
   const args = ['acp']
+  if (options.replyOnly) {
+    return args
+  }
   if (options.safetyMode === 'bypass') {
     args.push('--dangerously-skip-permissions')
   }

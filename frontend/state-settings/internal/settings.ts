@@ -19,6 +19,7 @@ export const SettingsResources = createContext<{
   projects: readonly WorkspaceInfo[]
   hostLabel: (id: string) => string
   hosts?: readonly { readonly id: string; readonly name: string }[]
+  openSession?: (sessionId: string) => void
 } | null>(null)
 
 export function useDefaults(connection: string, host = '') {
@@ -78,6 +79,29 @@ export const settings = {
     const host = resourceHost(input.bot)
     if (!host) return client.request('memory.manage', input)
     return client.callHost<RequestResults['memory.manage']>(host, 'memory.manage', {
+      ...input,
+      bot: onHostId(host, input.bot)
+    })
+  },
+  evolutionStatus: (bot: string) => {
+    const host = resourceHost(bot)
+    if (!host) return client.request('evolution.status', { bot })
+    return client.callHost<RequestResults['evolution.status']>(host, 'evolution.status', {
+      bot: onHostId(host, bot)
+    })
+  },
+  evolutionDismiss: (input: import('@harbor/contracts').RequestParams<'evolution.dismiss'>) => {
+    const host = resourceHost(input.bot)
+    if (!host) return client.request('evolution.dismiss', input)
+    return client.callHost<RequestResults['evolution.dismiss']>(host, 'evolution.dismiss', {
+      ...input,
+      bot: onHostId(host, input.bot)
+    })
+  },
+  evolutionRun: (input: import('@harbor/contracts').RequestParams<'evolution.run'>) => {
+    const host = resourceHost(input.bot)
+    if (!host) return client.request('evolution.run', input)
+    return client.callHost<RequestResults['evolution.run']>(host, 'evolution.run', {
       ...input,
       bot: onHostId(host, input.bot)
     })
