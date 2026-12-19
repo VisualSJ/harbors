@@ -85,9 +85,9 @@ it('isolates failing listeners, including async ones, and preserves later frames
   ws.onmessage?.({ data: Buffer.concat([
     unwrap(encodeJsonFrame(FRAME_KIND.CTRL_EVENT, signal)), unwrap(encodeFrame(FRAME_KIND.PTY_DATA, pty))
   ]) })
-  const reply = client.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId: 'private-workspace' }, undefined, { parent: trace })
+  const reply = client.call(RPC_METHOD.WORKSPACE_LIST, {}, undefined, { parent: trace })
   expect(ws.requests[0]?.trace).toMatchObject({ traceId: trace.traceId, parentSpanId: trace.spanId })
-  ws.reply(ws.requests[0]!, [{ patch: 'private-patch' }])
+  ws.reply(ws.requests[0]!, [{ name: 'private-name' }])
   expect((await reply).ok).toBe(true)
   client.disconnect()
   expect(event).toHaveBeenCalledWith(signal)
@@ -95,7 +95,7 @@ it('isolates failing listeners, including async ones, and preserves later frames
   expect(connection).toHaveBeenCalledTimes(2)
   const records = clientDiagnostics.read().records
   expect(records.some(row => row.name === 'event.listener' && row.phase === 'failed')).toBe(true)
-  expect(records.filter(row => row.trace.traceId === trace.traceId && row.name === 'workspace.diff')
+  expect(records.filter(row => row.trace.traceId === trace.traceId && row.name === 'workspace.list')
     .map(row => row.phase)).toEqual(['request', 'sent', 'received', 'completed'])
   expect(JSON.stringify(records)).not.toContain('private-')
 })

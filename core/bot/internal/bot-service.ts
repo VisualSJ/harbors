@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createHarborError, err, ok, resolveDefaults } from '@harbor/contracts'
+import { createHarborError, err, normalizePermissionTier, ok, resolveDefaults } from '@harbor/contracts'
 import type {
   BotId,
   BotRecord,
@@ -123,7 +123,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
       }
       const purpose =
         input.purpose?.trim() ||
-        'Maintain long-term project memory and coordinate project sessions.'
+        'Coordinate same-host project Workers and Bot delegations.'
 
       const botId: BotId = `bot_${randomUUID().slice(0, 8)}`
       const homePath = path.join(botsRootDir, botId)
@@ -170,29 +170,74 @@ export function createBotService(options: BotServiceOptions): IBotService {
         const name = input.name.trim()
         if (!name) return err(createHarborError('INVALID_ARGUMENT', 'Bot name must not be empty'))
         const purpose = input.purpose.trim()
-        const safetyMode = input.safetyMode ?? existing.safetyMode
-        const workerSafetyMode = input.workerSafetyMode ?? existing.workerSafetyMode
+        const safetyMode =
+          input.safetyMode === 'inherit'
+            ? undefined
+            : (input.safetyMode ?? existing.safetyMode)
         if (existing.name === name && existing.purpose === purpose &&
-            existing.safetyMode === safetyMode && existing.workerSafetyMode === workerSafetyMode) return ok(existing)
+            existing.safetyMode === safetyMode) return ok(existing)
         // Profile metadata is independent of the live session and user-authored SOUL.md,
         // while managed instruction headers refresh to reflect the latest name/purpose.
-        const next = { ...existing, name, purpose, safetyMode, workerSafetyMode }
+        const next: BotRecord = {
+          ...existing,
+          name,
+          purpose,
+          safetyMode
+        }
+        if (input.safetyMode !== undefined && storage.defaults) {
+          const currentRow = storage.defaults.list().find((r) => r.scope === 'bot' && r.id === existing.botId)
+          const syncedTier =
+            safetyMode && safetyMode !== 'compat'
+              ? normalizePermissionTier(safetyMode, existing.agentKind)
+              : undefined
+          if (currentRow) {
+            const nextValues = { ...currentRow.values }
+            if (syncedTier) nextValues.safetyMode = syncedTier
+            else delete nextValues.safetyMode
+            storage.defaults.save({ ...currentRow, values: nextValues })
+            eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
+          }
+        }
         await memoryStore.syncInstructions(next).catch(() => {})
         return ok(publishUpdate(next))
       })
     },
 
-    createSession(botId, title) {
+    createSession(botId, title, options) {
       return withBot(botId, async (bot) => {
         await memoryStore.syncInstructions(bot).catch(() => {})
-        const defaults = resolveDefaults(storage.defaults?.list() ?? [], {botId, botAgent: bot.agentKind})
-        const count = sessionService.listSessions(BOT_WORKSPACE_ID).filter(s => s.botId === botId).length
-        return ok(sessionService.createAgentSessionRecord({
-          workspaceId: BOT_WORKSPACE_ID, cwd: bot.homePath, botId,
-          agentMode: 'structured', agentKind: defaults.agent ?? bot.agentKind,
-          title: title?.trim() || '#' + (count + 1), status: 'dormant',
-          launch: { model: defaults.model, effort: defaults.effort }
-        }))
+        const defaults = resolveDefaults(storage.defaults?.list() ?? [], {
+          botId,
+          botAgent: bot.agentKind,
+          botSafetyMode: bot.safetyMode
+        })
+        const isSide = Boolean(options?.sideOfSessionId)
+        const count = sessionService
+          .listSessions(BOT_WORKSPACE_ID)
+          .filter((s) => s.botId === botId && !s.sideOfSessionId).length
+        const effectiveKind = options?.agentKind ?? defaults.agent ?? bot.agentKind
+        const effectiveModel = options?.model ?? defaults.model
+        const effectiveEffort = options?.effort ?? defaults.effort
+        const effectiveSafety = isSide
+          ? (options?.safetyMode ?? 'plan')
+          : (options?.safetyMode ?? defaults.safetyMode)
+        return ok(
+          sessionService.createAgentSessionRecord({
+            workspaceId: BOT_WORKSPACE_ID,
+            cwd: bot.homePath,
+            botId,
+            sideOfSessionId: options?.sideOfSessionId ?? null,
+            agentMode: 'structured',
+            agentKind: effectiveKind,
+            title: title?.trim() || (isSide ? 'Side chat' : '#' + (count + 1)),
+            status: 'dormant',
+            launch: {
+              ...(effectiveModel ? { model: effectiveModel } : {}),
+              ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+              ...(effectiveSafety ? { safetyMode: effectiveSafety } : {})
+            }
+          })
+        )
       })
     },
 
@@ -204,6 +249,7 @@ export function createBotService(options: BotServiceOptions): IBotService {
             .some(
               (s) =>
                 s.botId === botId &&
+                !s.sideOfSessionId &&
                 s.management !== 'archived'
             )
         ) {

@@ -1,29 +1,43 @@
-import { type ComponentType, type ReactNode, Suspense, useEffect, useState } from 'react'
-import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
-import { EmptyState, useT } from '../../design-system/index.js'
+import { type ComponentType, Suspense, useEffect, useState } from 'react'
+import type { TaskSessionMirror } from '@harbor/contracts'
+import { EmptyState, PluginBoundary, useT } from '../../design-system/index.js'
+import type { PeerHost } from '../../plugin-api/index.js'
 import type { WorkbenchPlugin } from '../../workbench/index.js'
-import { PluginBoundary } from '../../design-system/index.js'
+
+export interface PageAssigneeOption {
+  readonly id: string
+  readonly name: string
+  readonly host: string
+}
+
+export interface PageSessionOption {
+  readonly id: string
+  readonly host: string
+  readonly title: string
+  readonly scopeName: string
+  readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
+  readonly updatedAtMs: number
+  readonly mirror: TaskSessionMirror
+}
 
 interface PageProps {
   storageKey?: string
   active: boolean
   onAttentionChange?: (count: number) => void
-  request?: { id: number; host?:string }
-  hosts?: readonly import('../../plugin-api/index.js').TaskHost[]
+  request?: { id: number; host?: string }
+  hosts?: readonly PeerHost[]
   localName?: string
   defaultHost?: string
-  sessions: readonly SessionRecord[]
-  bots: readonly BotRecord[]
-  projects: readonly WorkspaceInfo[]
-  openSession: (bot: string, id: string) => void
+  assignees?: readonly PageAssigneeOption[]
+  sessions?: readonly PageSessionOption[]
+  onOpenSession?: (sessionId: string) => void
+  resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
 
 export interface Page {
   Entry: ComponentType<{ attentionCount?: number; compact?: boolean; active: boolean; onSelect: () => void; hosts?: PageProps['hosts'] }>
   View: ComponentType<PageProps>
-  search?: ComponentType<{hosts: PageProps['hosts']; query: string; selected: number; open: (id: number, host?: string) => void}>
-  interruptedTask?: (session: string) => Promise<number | undefined>
-  Accessory?: ComponentType<{ guard?: import('../../plugin-api/index.js').ChatSendGuard; record?: SessionRecord; fallback?: ReactNode; disabled?: boolean; session: string; bot: string; machine: string; show: (id: number) => void }>
+  search?: ComponentType<{ hosts: PageProps['hosts']; query: string; selected: number; open: (id: number, host?: string) => void }>
 }
 
 export interface ShellPlugin extends WorkbenchPlugin {

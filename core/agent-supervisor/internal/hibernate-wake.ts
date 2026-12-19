@@ -1,6 +1,7 @@
 import {
   createHarborError,
   err,
+  normalizePermissionTier,
   ok,
   type AgentConfigOption,
   type IAgentRegistry,
@@ -26,7 +27,6 @@ export interface HibernateWakeDeps {
   readonly getSavedConfig: (sessionId: SessionId) => readonly AgentConfigOption[]
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
-  readonly protectedRoots?: (workspace?: string) => string[]
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
   readonly isDisposed: () => boolean
 }
@@ -134,10 +134,24 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       for (const opt of priorConfigOptions) {
         savedConfigSelections.set(opt.id, opt.currentValue)
       }
+      if (!fresh && session.launch?.model && !savedConfigSelections.has('model')) {
+        savedConfigSelections.set('model', session.launch.model)
+      }
+      if (!fresh && session.launch?.effort && !savedConfigSelections.has('thought_level')) {
+        savedConfigSelections.set('thought_level', session.launch.effort)
+      }
 
       if (beforeSessionSpawn) {
         await beforeSessionSpawn(session).catch(() => {})
       }
+
+      const mode = deps.managedMode(session)
+      const launchSafety =
+        mode ??
+        normalizePermissionTier(
+          savedConfigSelections.get('mode') ?? session.launch?.safetyMode,
+          session.agentKind
+        )
 
       const spawned = await adapter.spawnStructured({
         attachmentDir: deps.attachmentDir?.(sessionId),
@@ -145,10 +159,24 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         workspaceId: session.workspaceId,
         cwd: session.cwd,
         ...(externalId && {resumeExternalSessionId: externalId, resumeMode: 'resume' as const}),
-        ...(fresh && session.launch),
+        ...(fresh && session.launch
+          ? {
+              ...(session.launch.model ? { model: session.launch.model } : {}),
+              ...(session.launch.effort ? { effort: session.launch.effort } : {})
+            }
+          : {}),
+        ...(launchSafety ? { safetyMode: launchSafety } : {}),
         isBotHome: Boolean(session.botId),
         processHost,
-        env: buildSessionEnv(sessionId, undefined, session.botId, harborHome, harborBinDir, session.createdByBotId, deps.protectedRoots, session.workspaceId)
+        env: buildSessionEnv(
+          sessionId,
+          undefined,
+          session.botId,
+          harborHome,
+          harborBinDir,
+          session.createdByBotId,
+          session.delegatedFrom?.botId ?? null
+        )
       })
 
       if (!spawned.ok) {
@@ -174,7 +202,6 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       }
       const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
 
-      const mode = deps.managedMode(session)
       if (mode) savedConfigSelections.delete('mode')
 
       // Replay saved runtime config selections (model first so dependent options update cleanly)
@@ -194,7 +221,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         }
       }
 
-      const checked = await applySafety(handle, mode)
+      const checked = await applySafety(handle, mode, getSavedConfig(sessionId))
       if (!checked.ok) {
         const stopped = await registry.stopHandle(sessionId, handle)
         if (!stopped.ok) return stopped

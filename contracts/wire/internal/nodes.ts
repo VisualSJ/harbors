@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { TaskCommandSchema, TaskStatusSchema, TaskPhaseSchema, TaskAttentionSchema } from './tasks.js'
+import { TaskCommandSchema, TaskStatusSchema } from './tasks.js'
 
 export const NodeGrant = z.enum(['none', 'read', 'write'])
 export type NodeGrant = z.infer<typeof NodeGrant>
@@ -13,10 +13,10 @@ export const NodeOperation = z.discriminatedUnion('op', [
       method: z.enum([
         'device.rename',
         'workspace.directories',
+        'workspace.files',
         'workspace.list',
         'workspace.register',
         'workspace.create',
-        'workspace.diff',
         'workspace.remove',
         'bot.update',
         'bot.remove',
@@ -32,6 +32,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'bot.create',
         'bot.createSession',
         'agent.catalog',
+        'agent.commands',
         'agent.models',
         'agent.create',
         'agent.listExternal',
@@ -42,7 +43,6 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'agent.queue',
         'agent.sendTurn',
         'agent.approve',
-        'session.respond',
         'agent.setConfig',
         'agent.hibernate',
         'agent.readSummary',
@@ -52,6 +52,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'session.archive',
         'session.restore',
         'session.rename',
+        'session.promoteSideChat',
         'terminal.create',
         'terminal.attach',
         'terminal.detach',
@@ -62,10 +63,8 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'pty.fencedWrite',
         'task.list',
         'task.change',
-        'task.context',
-        'task.material',
         'resource.read',
-        'task.asset',
+        'worker.bots',
         'worker.dispatches',
         'worker.read',
         'worker.resolve',
@@ -79,19 +78,55 @@ export const NodeOperation = z.discriminatedUnion('op', [
   z.object({ op: z.literal('send'), sessionId: id, text: z.string().trim().min(1).max(16000) }).strict(),
   z
     .object({
+      op: z.literal('delegate'),
+      action: z.enum(['start', 'send', 'stop', 'status']),
+      reservedSessionId: z.string().regex(/^sess_[a-f0-9-]{36}$/).optional(),
+      botId: id.optional(),
+      sessionId: id.optional(),
+      afterSeq: z.number().int().nonnegative().safe().optional(),
+      title: z.string().max(160).optional(),
+      prompt: z.string().trim().min(1).max(16000).optional(),
+      origin: z
+        .object({
+          hostId: id.optional(),
+          hostName: z.string().max(160).optional(),
+          botId: id,
+          botName: z.string().max(160).optional(),
+          sessionId: id
+        })
+        .strict()
+        .optional()
+    })
+    .strict(),
+  z
+    .object({
       op: z.literal('task'),
       command: TaskCommandSchema.pick({
         id: true,
         version: true,
-        note: true
+        note: true,
+        sessionId: true
       })
         .extend({
-          action: z.enum(['create', 'edit', 'start', 'cancel', 'archive', 'restore', 'comment']),
+          action: z.enum([
+            'create',
+            'edit',
+            'start',
+            'take',
+            'backlog',
+            'reopen',
+            'complete',
+            'cancel',
+            'archive',
+            'restore',
+            'comment',
+            'link',
+            'unlink'
+          ]),
           fields: z
             .object({
               title: z.string().trim().min(1).max(160),
-              description: z.string().max(16000).optional(),
-              bot: z.string().max(256).optional(),
+              description: z.string().max(16000).optional()
             })
             .strict()
             .optional()
@@ -108,13 +143,9 @@ export const NodeSnapshot = z.object({
       id: z.number().int().positive(),
       title: z.string(),
       status: TaskStatusSchema,
-      phase: TaskPhaseSchema.optional(),
-      attention: TaskAttentionSchema.optional(),
       version: z.number(),
       archived: z.boolean(),
-      bot: z.string(),
-      description: z.string(),
-      stage: z.string().optional(),
+      description: z.string()
     })
   ),
   bots: z.array(z.object({ botId: id, name: id })),
@@ -138,6 +169,30 @@ export const NodeProgress = z.object({
   status: id
 })
 export type NodeProgress = z.infer<typeof NodeProgress>
+export const NodeDelegateResult = z.object({
+  sessionId: id,
+  botId: id,
+  title: z.string(),
+  beforeSeq: z.number().int().nonnegative(),
+  endSeq: z.number().int().nonnegative().optional(),
+  status: z.enum(['running', 'waiting_approval', 'waiting_input', 'completed', 'failed', 'interrupted']),
+  errorMessage: z.string().optional(),
+  summary: z
+    .object({
+      sessionId: id,
+      title: z.string(),
+      agentKind: z.string().nullable(),
+      status: z.string(),
+      turnId: z.string().nullable(),
+      lastSeq: z.number().int().nonnegative(),
+      userPrompt: z.string().optional(),
+      assistantReply: z.string(),
+      toolCount: z.number().int().nonnegative(),
+      errorMessage: z.string().optional()
+    })
+    .optional()
+})
+export type NodeDelegateResult = z.infer<typeof NodeDelegateResult>
 export interface NodeAddress {
   nodeId: string
   host: string

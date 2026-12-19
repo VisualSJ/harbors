@@ -1,6 +1,6 @@
 # Harbors Repository Agent Rules
 
-本文件定义面向本仓库所有 Coding Agent 与开发者的强制研发约束。完整知识库入口见 [`docs/README.md`](./docs/README.md)，标准开发流程细则见 [`docs/guides/development-workflow.md`](./docs/guides/development-workflow.md)。
+本文件定义面向本仓库所有 Coding Agent 与开发者的强制研发约束。完整知识库入口见 [`docs/README.md`](./docs/README.md)，标准开发流程细则见 [`docs/guides/contributing/development-workflow.md`](./docs/guides/contributing/development-workflow.md)。
 
 ## 1. 标准研发流程（强制）
 
@@ -15,4 +15,15 @@
 
 - **分层与依赖边界**：严守 7 层物理隔离与单向 DAG，详见 [`docs/architecture/module-boundaries.md`](./docs/architecture/module-boundaries.md)；提交前必须通过 `pnpm check:arch`。
 - **设计系统约束**：前端业务模块禁止硬编码颜色值，必须消费 [`frontend/design-system/`](./frontend/design-system/) 中的语义 Token，详见 [`docs/design/design-system.md`](./docs/design/design-system.md)。
-- **文档同步**：涉及跨层边界、协议字段或核心状态机变更时，同步更新 `docs/architecture/`、`docs/protocol/` 或补充 ADR，详见 [`docs/guides/documentation-rules.md`](./docs/guides/documentation-rules.md)。
+- **文档同步**：涉及跨层边界、协议字段或核心状态机变更时，同步更新 `docs/architecture/`、`docs/protocol/` 或补充 ADR；零散产品/技术需求与跨模块方案归档遵循 [`docs/guides/contributing/documentation-rules.md`](./docs/guides/contributing/documentation-rules.md)。
+
+## 3. 产品设计与前端交互
+
+涉及用户可见行为时，把以下工作并入第 1 节的方案、开发和验证步骤。
+
+1. **先看用户路径。** 从[设计入口](docs/design/README.md)找到对应模块，读[通用交互](docs/design/interaction.md)和相关实现。跨模块改动另查[对象关系](docs/design/information-architecture.md)与[工作台](docs/design/workbench.md)。沿着“从哪里进入、操作哪个对象、结果在哪里、如何返回”描述方案，指出与既有行为的差异。
+2. **保护工作现场。** 明确当前主机、Bot 或项目、会话或任务。查看对象、关闭视图、停止执行、归档与删除要分开处理。核对窄屏替代入口、草稿、键盘焦点和离线或权限不足的反馈。
+3. **查证再写。** 以用户已确认的方案判断目标，以当前源码和可复现结果判断现状。发现差异时分别记录。竞品、路线图、[需求收集池](docs/roadmap/backlog.md)、未批准方案稿、历史 ADR 和[待讨论问题](docs/design/open-questions.md)不能单独作为新增功能的授权。
+4. **同步并验证。** 行为变更同步对应设计页，通用规则只在归属文档维护。按[验收清单](docs/design/checklist.md)选取受影响路径，报告实际验证环境、结果及未覆盖项。明确区分模拟数据、真实服务、本地合入和上线状态。
+
+只读讨论不修改文件。纯文档整理按用户指定范围进行，检查相对链接、索引、截图和事实依据。发现产品缺陷时先记录，未经授权不顺带改实现。

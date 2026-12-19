@@ -21,7 +21,12 @@ export interface CreateBotParams {
   readonly model?: string
 }
 
-export type UpdateBotParams = Pick<BotRecord, 'botId' | 'name' | 'purpose' | 'safetyMode' | 'workerSafetyMode'>
+export interface UpdateBotParams {
+  readonly botId: BotId
+  readonly name: string
+  readonly purpose: string
+  readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
+}
 
 export interface UpdateBotMemoryParams {
   readonly botId: BotId
@@ -53,7 +58,16 @@ export interface BotsState {
 
   setActiveBot: (botId: BotId | null) => void
   loadBots: () => Promise<boolean>
-  createConversation: (botId: BotId, title: string) => Promise<SessionRecord | null>
+  createConversation: (
+    botId: BotId,
+    title: string,
+    options?: {
+      readonly sideOfSessionId?: string
+      readonly agentKind?: AgentKind
+      readonly model?: string
+      readonly effort?: string
+    }
+  ) => Promise<SessionRecord | null>
   createBot: (input: CreateBotParams) => Promise<BotRecord | null>
   updateBot: (input: UpdateBotParams) => Promise<BotRecord | null>
   removeBot: (botId: BotId) => Promise<boolean>
@@ -285,10 +299,21 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     return true
   },
 
-  createConversation: async (botId, title) => {
+  createConversation: async (botId, title, options) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     set({ error: null })
-    const result = await sharedProtocolClient.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, { botId, title }, 60000)
+    const result = await sharedProtocolClient.call<SessionRecord>(
+      RPC_METHOD.BOT_CREATE_SESSION,
+      {
+        botId,
+        title,
+        ...(options?.sideOfSessionId ? { sideOfSessionId: options.sideOfSessionId } : {}),
+        ...(options?.agentKind ? { agentKind: options.agentKind } : {}),
+        ...(options?.model ? { model: options.model } : {}),
+        ...(options?.effort ? { effort: options.effort } : {})
+      },
+      60000
+    )
     if (connection !== sharedProtocolClient.getConnectionSnapshot() || (!resourceHost(botId) && !get().bots.some(b => b.botId === botId))) return null
     if (!result.ok || result.value?.botId !== botId || !result.value.sessionId) {
       set({ error: result.ok ? 'Invalid Bot session' : result.error.message })
@@ -333,9 +358,9 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     return created
   },
 
-  updateBot: ({ botId, name, purpose, safetyMode, workerSafetyMode }) =>
+  updateBot: ({ botId, name, purpose, safetyMode }) =>
     requestDetail('updatingByBot', RPC_METHOD.BOT_UPDATE, {
-      botId, name, purpose, ...(safetyMode && { safetyMode }), ...(workerSafetyMode && { workerSafetyMode })
+      botId, name, purpose, ...(safetyMode && { safetyMode })
     }, extractBotRecord),
 
   removeBot: async (botId) => {

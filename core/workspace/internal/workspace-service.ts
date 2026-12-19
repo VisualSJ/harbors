@@ -8,7 +8,6 @@ import type {
   ISessionStorage,
   IWorkspaceService,
   Result,
-  WorkspaceDiffFile,
   WorkspaceId,
   WorkspaceInfo,
   WorktreeCreateInput,
@@ -16,7 +15,6 @@ import type {
 } from '@harbor/contracts'
 import {
   getCurrentBranch,
-  getGitDiff,
   isGitRepo,
   listGitWorktrees,
   runGit
@@ -25,7 +23,6 @@ import { destroyWorktree } from './destroy.js'
 import type { RuntimeDiagnostics } from '../../event-bus/index.js'
 
 export interface WorkspaceServiceOptions {
-  readonly readDiff?: typeof getGitDiff
   readonly diagnostics?: RuntimeDiagnostics
   readonly storage: ISessionStorage
   readonly eventBus: IEventBus
@@ -228,30 +225,6 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): IWorks
           eventBus.publish({ kind: 'workspace', payload: { type: 'workspace.removed', workspaceId: workspace.workspaceId } })
         }
       }
-    },
-
-    async diff(workspaceId: WorkspaceId): Promise<Result<readonly WorkspaceDiffFile[]>> {
-      const workspace = storage.getWorkspace(workspaceId)
-      if (!workspace) {
-        return err(
-          createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`)
-        )
-      }
-
-      if (!(await pathExists(workspace.path))) {
-        return err(
-          createHarborError('NOT_FOUND', `Workspace path does not exist: ${workspace.path}`)
-        )
-      }
-
-      const gitRepo = await isGitRepo(workspace.path)
-      if (!gitRepo.ok) return gitRepo
-      if (!gitRepo.value) {
-        return ok([])
-      }
-
-      const read = () => (options.readDiff ?? getGitDiff)(workspace.path)
-      return options.diagnostics?.atAdapter({ name: 'workspace.diff', workspaceId }, read) ?? read()
     }
   }
 }

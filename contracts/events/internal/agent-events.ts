@@ -34,6 +34,21 @@ export interface AgentConfigOption {
   readonly description?: string
 }
 
+export interface AgentComposerCommand {
+  readonly name: string
+  readonly trigger: '/' | '$'
+  readonly kind: 'command' | 'skill' | 'prompt'
+  readonly description?: string
+  readonly argumentHint?: string
+  readonly template?: string
+  readonly source?: 'protocol' | 'workspace' | 'user'
+}
+
+export interface WorkspaceMentionEntry {
+  readonly path: string
+  readonly kind: 'file' | 'directory'
+}
+
 export type AgentEvent =
   | {
       readonly type: 'agent.detected'
@@ -104,6 +119,7 @@ export type AgentEvent =
       readonly turnId: TurnId
       readonly outcome: 'completed' | 'interrupted' | 'failed'
       readonly errorMessage?: string
+      readonly suggestedPrompt?: string
       readonly usage?: {
         readonly inputTokens: number
         readonly outputTokens: number
@@ -113,6 +129,10 @@ export type AgentEvent =
   | {
       readonly type: 'config.updated'
       readonly options: readonly AgentConfigOption[]
+    }
+  | {
+      readonly type: 'commands.updated'
+      readonly commands: readonly AgentComposerCommand[]
     }
   | {
       readonly type: 'agent.session_bound'

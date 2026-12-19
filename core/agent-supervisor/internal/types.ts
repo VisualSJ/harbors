@@ -22,6 +22,7 @@ import type {
   IStructuredAgentSession,
   RequestId,
   Result,
+  SessionDelegationOrigin,
   SessionId,
   SessionRecord,
   TraceContext,
@@ -48,9 +49,6 @@ export interface AgentSupervisorOptions {
   readonly idleHibernateMs?: number
   readonly harborHome?: string
   readonly harborBinDir?: string
-  readonly protectedRoots?: (workspace?: string) => string[]
-  readonly prepareMemory?: (id: string, content: string, workspace?: string, userMessage?: boolean) =>
-    Promise<{ text: string; activate(): boolean } | undefined>
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
 }
@@ -62,11 +60,16 @@ export interface CreateStructuredAgentInput {
   readonly kind: AgentKind
   readonly title?: string
   readonly model?: string
+  readonly effort?: string
   readonly initialPrompt?: string
+  readonly lazy?: boolean
   readonly botId?: BotId | null
   readonly createdBySessionId?: SessionId | null
   readonly createdByBotId?: BotId | null
+  readonly sideOfSessionId?: SessionId | null
+  readonly delegatedFrom?: SessionDelegationOrigin
   readonly defaultSafetyMode?: string
+  readonly fallbackUnsupportedSafetyToDefault?: boolean
   readonly env?: Readonly<Record<string, string>>
   readonly commandOverride?: string
   readonly argsOverride?: readonly string[]
@@ -94,6 +97,12 @@ export interface IAgentSupervisor {
   supportsInterrupt(kind: AgentKind): boolean
   supportsConfigure(sessionId: SessionId, kind: AgentKind): boolean
   catalog(): Promise<readonly AgentCatalogEntry[]>
+  discoverCommands?(input: {
+    readonly sessionId?: SessionId
+    readonly agentKind?: AgentKind
+    readonly cwd?: string
+    readonly userHomeDir?: string
+  }): Promise<readonly import('@harbor/contracts').AgentComposerCommand[]>
   createStructuredAgent(input: CreateStructuredAgentInput): Promise<Result<SessionRecord>>
   listExternalSessions(
     input: ListExternalSessionsInput
@@ -110,7 +119,6 @@ export interface IAgentSupervisor {
       readonly workerContext?:string
       readonly workerNotice?: WorkerNotice
       readonly interrupt?: boolean
-      readonly decision?: { message: string; suffix: string; scope: string[] }
     }
   ): Promise<Result<void>>
   approve(
@@ -159,7 +167,6 @@ export interface ActiveStructuredHandle {
   readonly liveSession: IStructuredAgentSession
   readonly unsubscribe: () => void
   readonly approvals: Map<RequestId, PendingApprovalEntry>
-  decision?: { message: string; suffix: string; scope: string[] }
   workerContext?: string
   notification?: { content: string; notice: WorkerNotice }
   nextTurn?: TraceContext
@@ -175,7 +182,8 @@ export interface RecordEventOptions {
 
 export function isGenericDefaultTitle(title: string, agentKind: AgentKind | null): boolean {
   const normalized = title.trim().toLowerCase()
-  if (normalized === '' || normalized === 'agent') return true
+  if (normalized === '' || normalized === 'agent' || normalized === 'new chat' || normalized === '新对话') return true
+  if (/^#\d+$/.test(normalized)) return true
   if (agentKind && normalized === `${agentKind.toLowerCase()} agent`) return true
   return false
 }
@@ -229,6 +237,7 @@ export function deriveSessionPatch(
     case 'tool.started':
     case 'tool.finished':
     case 'config.updated':
+    case 'commands.updated':
       return null
   }
 }
@@ -240,15 +249,20 @@ export function buildSessionEnv(
   harborHome: string | undefined,
   harborBinDir: string | undefined,
   worker?: string | null,
-  protectedRoots?: (workspace?: string) => string[],
-  workspace?: string
+  delegatedBy?: string | null
 ): Readonly<Record<string, string>> | undefined {
-  const merged: Record<string, string> = { ...baseEnv, HARBOR_SESSION_ID: sessionId }
-  if ((botId || worker) && protectedRoots) merged.HARBOR_REVIEW_ROOTS = JSON.stringify(protectedRoots(worker && !botId ? workspace : undefined))
-  if (worker) merged.HARBOR_WORKER_OWNER = worker
+  const merged: Record<string, string> = {
+    ...baseEnv,
+    HARBOR_SESSION_ID: sessionId,
+    HARBOR_MANAGED_AGENT: '1'
+  }
+  if (!botId && worker) merged.HARBOR_WORKER_OWNER = worker
   if (botId) {
     merged.HARBOR_BOT_SESSION_ID = sessionId
     merged.HARBOR_BOT_ID = botId
+    if (delegatedBy || worker) {
+      merged.HARBOR_DELEGATED_BY = delegatedBy || worker || '1'
+    }
   }
   if (harborHome) {
     merged.HARBOR_HOME = harborHome
@@ -261,5 +275,3 @@ export function buildSessionEnv(
   }
   return merged
 }
-
-export const workerPolicy = 'Harbors: Follow the assignment, user authorization and project rules in your workspace. Never self-approve, accept tasks or bypass permissions. After testing, save reusable project experience with harbor memory save <topic> --text "lesson". Search first when needed (harbor memory search <query> --json). Never store credentials or permissions.\n'

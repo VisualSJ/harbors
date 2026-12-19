@@ -101,8 +101,11 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
             type: 'select',
             currentValue: currentMode,
             options: [
-              { value: 'default', name: 'Ask first' },
-              { value: 'auto', name: 'Auto (Safe)' }
+              { value: 'plan', name: 'Plan' },
+              { value: 'default', name: 'Request Review' },
+              { value: 'accept-edits', name: 'Accept Edits' },
+              { value: 'auto', name: 'Auto' },
+              { value: 'bypass', name: 'Turbo' }
             ]
           }
         ]
@@ -210,38 +213,42 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
     }
   }
 
-  it('enforces inheritance, user overrides and stricter Worker requests across wake and live turns', async () => {
+  it('uses Bot default as initial permission tier and allows unconstrained live & post-wake switching on Bot and Worker sessions', async () => {
     const { botService, storage, agentSupervisor, sessionService, modeConfigsBySession, tmpDir } = await setup()
     try {
       const created = await botService.create({ name: 'Policy', agentKind: 'antigravity' })
       if (!created.ok) throw Error(created.error.message)
       const bot = created.value
-      const start = async (defaultSafetyMode: string) => {
-        const worker = await agentSupervisor.createStructuredAgent({
-          workspaceId: 'ws', cwd: tmpDir, kind: 'antigravity', createdByBotId: bot.botId, defaultSafetyMode
-        })
-        if (!worker.ok) throw Error(worker.error.message)
-        return worker.value.sessionId
-      }
       await botService.update({ ...bot, safetyMode: 'default' })
-      const id = await start('auto')
-      expect(modeConfigsBySession.get(id)).toBe('default')
-      expect((await agentSupervisor.setConfigOption(id, 'mode', 'auto')).ok).toBe(false)
-      expect((await agentSupervisor.hibernate(id)).ok).toBe(true)
-      await botService.update({ ...bot, safetyMode: 'default', workerSafetyMode: 'auto' })
-      expect((await agentSupervisor.sendTurn(id, 'check')).ok).toBe(true)
-      expect(modeConfigsBySession.get(id)).toBe('auto')
-      await agentSupervisor.waitForIdle(id, { afterSeq: 0, timeoutMs: 5000 })
-      await botService.update({ ...bot, workerSafetyMode: 'inherit' })
-      expect((await agentSupervisor.sendTurn(id, 'check again')).ok).toBe(true)
-      expect(modeConfigsBySession.get(id)).toBe('default')
-      await botService.update({ ...bot, safetyMode: 'auto' })
-      const restricted = await start('default')
-      expect(modeConfigsBySession.get(restricted)).toBe('default')
-      expect((await agentSupervisor.hibernate(restricted)).ok).toBe(true)
-      modeConfigsBySession.delete(restricted)
-      expect((await agentSupervisor.sendTurn(restricted, 'review')).ok).toBe(true)
-      expect(modeConfigsBySession.get(restricted)).toBe('default')
+
+      const botChatRes = await botService.createSession(bot.botId, 'Main')
+      if (!botChatRes.ok) throw Error(botChatRes.error.message)
+      const botChatId = botChatRes.value.sessionId
+      expect((await agentSupervisor.sendTurn(botChatId, 'hello')).ok).toBe(true)
+      expect(modeConfigsBySession.get(botChatId)).toBe('default')
+      await agentSupervisor.waitForIdle(botChatId, { afterSeq: 0, timeoutMs: 5000 })
+
+      // Human can freely switch Bot conversation bottom bar directly to 'bypass' (Turbo)
+      expect((await agentSupervisor.setConfigOption(botChatId, 'mode', 'bypass')).ok).toBe(true)
+      expect(modeConfigsBySession.get(botChatId)).toBe('bypass')
+      expect((await agentSupervisor.hibernate(botChatId)).ok).toBe(true)
+      modeConfigsBySession.delete(botChatId)
+      expect((await agentSupervisor.sendTurn(botChatId, 'still turbo')).ok).toBe(true)
+      expect(modeConfigsBySession.get(botChatId)).toBe('bypass')
+
+      // Worker starts with Bot default ('default') and human can freely switch Worker to 'bypass' with zero ceiling lock
+      const worker = await agentSupervisor.createStructuredAgent({
+        workspaceId: 'ws', cwd: tmpDir, kind: 'antigravity', createdByBotId: bot.botId
+      })
+      if (!worker.ok) throw Error(worker.error.message)
+      const workerId = worker.value.sessionId
+      expect(modeConfigsBySession.get(workerId)).toBe('default')
+      expect((await agentSupervisor.setConfigOption(workerId, 'mode', 'bypass')).ok).toBe(true)
+      expect(modeConfigsBySession.get(workerId)).toBe('bypass')
+      expect((await agentSupervisor.hibernate(workerId)).ok).toBe(true)
+      modeConfigsBySession.delete(workerId)
+      expect((await agentSupervisor.sendTurn(workerId, 'worker turbo after wake')).ok).toBe(true)
+      expect(modeConfigsBySession.get(workerId)).toBe('bypass')
     } finally {
       await agentSupervisor.dispose()
       sessionService.dispose()
@@ -377,8 +384,8 @@ describe('multi-bot service, file-backed memory, and session orchestration', () 
       expect(modeConfigsBySession.get(first.value.sessionId)).toBe('auto')
 
       const agentsDoc = await fs.readFile(path.join(botA.homePath, 'AGENTS.md'), 'utf8')
-      expect(agentsDoc).toContain('harbor session start')
-      expect(agentsDoc).toContain('harbor session hibernate')
+      expect(agentsDoc).toContain('harbor worker start')
+      expect(agentsDoc).toContain('harbor worker bots')
       expect(agentsDoc).toContain('Guard layered module boundaries')
 
       // 2. Simulate Bot A editing MEMORY.md directly on disk & verify getMemory syncs instruction files

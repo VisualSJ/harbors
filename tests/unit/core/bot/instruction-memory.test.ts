@@ -21,6 +21,7 @@ import {
 } from '../../../../core/bot/internal/instruction-builder.js'
 import {
   isManagedGeneratedFile,
+  manageBotTopicNote,
   scanMemoryNotes,
   sha256,
   signGeneratedInstruction
@@ -57,6 +58,26 @@ describe('ADR-0013 layered bot instructions, memory index, and CAS locking', () 
   afterEach(async () => {
     for (const dir of tempDirs.splice(0)) {
       await fs.rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('searches existing Chinese topics and keeps invalid paths out of the index', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-notes-'))
+    tempDirs.push(home)
+    const name = '项目经验.md'
+    await fs.mkdir(path.join(home, 'memory'))
+    await fs.writeFile(path.join(home, 'memory', name), '交付流程')
+    await fs.writeFile(path.join(home, 'memory', 'bad..name.md'), '交付流程')
+    const found = await manageBotTopicNote(home, { action: 'search', text: '交付' })
+    expect(found.results).toMatchObject([{ name, text: '交付流程' }])
+    const saved = await manageBotTopicNote(home, {
+      action: 'save', name, text: '新内容', version: found.results![0]!.version
+    })
+    expect(saved.text).toBe('新内容')
+    await manageBotTopicNote(home, { action: 'delete', name, version: saved.version })
+    expect((await scanMemoryNotes(home)).noteFiles).toEqual([])
+    for (const pathName of ['../文件.md', '目录/文件.md', '目录\\文件.md', '.隐藏.md']) {
+      await expect(manageBotTopicNote(home, { action: 'read', name: pathName })).rejects.toThrow('Invalid')
     }
   })
 
@@ -189,7 +210,10 @@ describe('ADR-0013 layered bot instructions, memory index, and CAS locking', () 
       expect(agents).toContain(`# Harbors Bot Instructions — ${bot.name} (${bot.botId})`)
       expect(agents).toContain('## Current `SOUL.md`')
       expect(agents).toContain('## Current `MEMORY.md` (Snapshot at session start)')
-      expect(agents).toContain('harbor session start')
+      expect(agents).toContain('harbor worker start')
+      expect(agents).toContain('harbor worker bots')
+      expect(agents).toContain('Omit `--agent`, `--model`, and `--effort` by default')
+      expect(agents).toContain('never guess model names')
       expect(agents).not.toContain('BypassSandbox')
       expect(isManagedGeneratedFile(agents)).toBe(true)
 
@@ -199,7 +223,7 @@ describe('ADR-0013 layered bot instructions, memory index, and CAS locking', () 
       expect(gemini).toContain('./AGENTS.md')
       expect(gemini).not.toContain('## Current `SOUL.md`')
       expect(gemini).not.toContain('## Current `MEMORY.md`')
-      expect(gemini).not.toContain('harbor session start')
+      expect(gemini).not.toContain('harbor worker start')
       expect(isManagedGeneratedFile(gemini)).toBe(true)
 
       // CLAUDE.md: full common body + Claude adaptation

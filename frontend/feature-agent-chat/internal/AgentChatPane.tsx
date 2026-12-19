@@ -1,49 +1,86 @@
-import { resourceHost } from '@harbor/contracts'
-import type { AgentStatus, SessionId, SessionRecord } from '@harbor/contracts'
-import type { ChatSendGuard } from '../../plugin-api/index.js'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  enginePermissionChoices,
+  normalizePermissionTier,
+  resourceHost
+} from '@harbor/contracts'
+import type {
+  AgentCatalogEntry,
+  AgentConfigOption,
+  AgentKind,
+  AgentModelOptions,
+  AgentStatus,
+  PermissionTier,
+  SessionId,
+  SessionRecord
+} from '@harbor/contracts'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   Badge,
   Banner,
   Button,
-  DiffIcon,
   EmptyState,
   HistoryPager,
   Panel,
   PastApprovals,
+  SideChatIcon,
   StatusIcon,
   ChatIcon,
   TerminalIcon,
-  Tooltip,
+  useOverlayHistory,
   useT,
   type I18nKey
 } from '../../design-system/index.js'
 import { useAgentsStore, useTextDraft, useSessionQueue, type ChatAttachmentRef } from '../../state-agents/index.js'
 import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
-import { TurnView } from './TurnView.js'
+import { isImeComposing, type BotContextMentionTarget } from './composer-ux.js'
+import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
+import { SideChatDrawer } from './SideChatDrawer.js'
+import { TurnView, type MessageQuotePayload } from './TurnView.js'
+import {
+  buildSideContextSummary,
+  createQuoteItem,
+  formatPromptWithQuotes,
+  truncateExcerpt,
+  type ChatQuoteItem
+} from './quote-helpers.js'
 import { useChatScroll } from './use-chat-scroll.js'
 import './agent-chat.css'
 
+export interface CreateSideChatInput {
+  readonly parentSessionId: SessionId
+  readonly title?: string
+  readonly agentKind?: AgentKind
+  readonly model?: string
+  readonly effort?: string
+}
+
 export interface AgentChatPaneProps {
-  readonly runDefaults?: { model?: string; effort?: string }
+  readonly runDefaults?: { model?: string; effort?: string; safetyMode?: PermissionTier }
+  readonly remoteCatalog?: readonly AgentCatalogEntry[]
+  readonly modelOptions?: readonly AgentModelOptions[]
   readonly sessionId: SessionId | null
+  readonly hostOffline?: boolean
   readonly visible?: boolean
   readonly focused?: boolean
   readonly record?: SessionRecord
   readonly sessionTitle?: string
   readonly sessionSubtitle?: string
   readonly workspaceName?: string
-  readonly conversationGoal?: (fallback: ReactNode, disabled: boolean, guard: ChatSendGuard) => ReactNode
   readonly extraHeaderActions?: ReactNode
   readonly emptyDescription?: string
   readonly starterPromptKeys?: readonly I18nKey[]
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
   readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
-  readonly onOpenDiff?: () => Promise<unknown>
   readonly workerAction?: (worker: string) => (() => void) | undefined
   readonly onContinueInterrupted?: (resumeChat: () => void) => void
   readonly onLaunchAgent?: () => void
+  readonly onImportExternal?: () => void
+  readonly botMentionTargets?: readonly BotContextMentionTarget[]
+  readonly sideSessions?: readonly SessionRecord[]
+  readonly onCreateSideChat?: (input: CreateSideChatInput) => Promise<SessionRecord | null>
+  readonly onPromoteSideChat?: (sideSessionId: SessionId) => Promise<void>
+  readonly onArchiveSideChat?: (sideSessionId: SessionId) => Promise<void>
 }
 
 const STARTER_PROMPT_KEYS: readonly I18nKey[] = [
@@ -59,25 +96,49 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
 function SessionChat({
   runDefaults,
+  remoteCatalog,
+  modelOptions,
   sessionId,
+  hostOffline = false,
   visible = true,
   focused = true,
   record,
   sessionTitle,
   sessionSubtitle,
   workspaceName,
-  conversationGoal,
   extraHeaderActions,
-  onOpenDiff,
   emptyDescription,
   starterPromptKeys = STARTER_PROMPT_KEYS,
   resolveLocalImageUrl,
   loadLocalImageUrl,
-  workerAction, onLaunchAgent, onContinueInterrupted
+  botMentionTargets,
+  sideSessions = [],
+  onCreateSideChat,
+  onPromoteSideChat,
+  onArchiveSideChat,
+  workerAction, onLaunchAgent, onImportExternal, onContinueInterrupted
 }: AgentChatPaneProps) {
   const t = useT()
-  const [diffFailed, setDiffFailed] = useState(false)
   const { text: draft, change: setDraft, sent } = useTextDraft(sessionId, visible)
+  const [quotes, setQuotes] = useState<readonly ChatQuoteItem[]>([])
+  const [focusSignal, setFocusSignal] = useState(0)
+  const [sideOpen, setSideOpen] = useState(false)
+  const [activeSideId, setActiveSideId] = useState<SessionId | null>(null)
+  const [sideDraft, setSideDraft] = useState('')
+  const [sideQuotes, setSideQuotes] = useState<readonly ChatQuoteItem[]>([])
+  const [sideFocusSignal, setSideFocusSignal] = useState(0)
+  const [creatingSide, setCreatingSide] = useState(false)
+
+  useOverlayHistory(Boolean(visible && sideOpen), () => {
+    setSideOpen(false)
+    return true
+  })
+
+  useEffect(() => {
+    if (activeSideId && !sideSessions.some((s) => s.sessionId === activeSideId)) {
+      setActiveSideId(sideSessions[0]?.sessionId ?? null)
+    }
+  }, [activeSideId, sideSessions])
 
   const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const busy = useAgentsStore((s) => (sessionId ? Boolean(s.busyBySession[sessionId]) : false))
@@ -89,13 +150,12 @@ function SessionChat({
   const sessionError = useAgentsStore((s) =>
     sessionId ? (s.errorBySession[sessionId] ?? null) : null
   )
-  const sendGuard = useRef<ChatSendGuard>({})
   const sendTurn = useAgentsStore((s) => s.sendTurn)
   const approve = useAgentsStore((s) => s.approve)
   const setConfigOption = useAgentsStore((s) => s.setConfigOption)
-  const hibernateSession = useAgentsStore((s) => s.hibernateSession)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
   const history = useAgentsStore((s) => (sessionId ? s.historyBySession[sessionId] : undefined))
+  const effectiveCatalog = remoteCatalog ?? catalog
 
   const {
     feedRef,
@@ -139,19 +199,19 @@ function SessionChat({
   const isPlainTerminal = mode === 'none'
   const isStructured = mode === 'structured'
   const isRunning = status === 'running'
-  const queue = useSessionQueue(sessionId, visible && isStructured && record?.management !== 'archived', isRunning)
-  const enqueue = isRunning || (!!queue.queue?.items.length && !queue.queue.paused && status !== 'waiting_input' && !record?.interaction)
+  const queue = useSessionQueue(sessionId, !hostOffline && visible && isStructured && record?.management !== 'archived', isRunning)
+  const enqueue = !hostOffline && (isRunning || (!!queue.queue?.items.length && !queue.queue.paused && status !== 'waiting_input'))
   const isExited = status === 'exited'
-  const firstTurn = status === 'dormant' && !!record?.botId && !record.externalSessionId && !record.resumable
+  const firstTurn = status === 'dormant' && !record?.externalSessionId && !record?.resumable
   const unavailable =
     !firstTurn && status === 'dormant' &&
     !!record?.agentKind && !resourceHost(sessionId) &&
-    catalog.length > 0 &&
-    !catalog.some((entry) => entry.kind === record.agentKind && entry.installed)
-  const canSend = !unavailable && (capabilities?.includes('send') ?? (!isRunning && !isExited))
-  const canInterrupt = capabilities?.includes('interrupt') ?? isRunning
-  const canConfigure = !unavailable && (capabilities?.includes('configure') ?? !isExited)
-  const canApprove = capabilities?.includes('approve') ?? !isExited
+    effectiveCatalog.length > 0 &&
+    !effectiveCatalog.some((entry) => entry.kind === record.agentKind && entry.installed)
+  const canSend = !hostOffline && !unavailable && (capabilities?.includes('send') ?? (!isRunning && !isExited))
+  const canInterrupt = !hostOffline && (capabilities?.includes('interrupt') ?? isRunning)
+  const canConfigure = !hostOffline && !unavailable && (capabilities?.includes('configure') ?? !isExited)
+  const canApprove = !hostOffline && (capabilities?.includes('approve') ?? !isExited)
   const statusErrorReason = status === 'error' ? (agentSession?.statusReason ?? null) : null
   const turns = agentSession?.turns ?? []
 
@@ -193,7 +253,8 @@ function SessionChat({
   }
 
   const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = [], insert = false) => {
-    const text = rawText.trim()
+    const formatted = formatPromptWithQuotes(rawText, quotes)
+    const text = formatted.trim()
     if (!visible || (!text && !attachments.length) || busy || isExited || queue.busy) return
     const send = async () => {
       if (enqueue) {
@@ -201,15 +262,18 @@ function SessionChat({
           for (const item of useAgentsStore.getState().draftsBySession[sessionId] ?? []) {
             if (attachments.some(a => a.id === item.meta?.id)) useAgentsStore.getState().removeAttachment(sessionId, item.key)
           }
+          setQuotes([])
           sent(rawText)
         }
       } else if (canSend && !insert) {
         pinToBottom()
-        if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) sent(rawText)
+        if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) {
+          setQuotes([])
+          sent(rawText)
+        }
       }
     }
-    if (sendGuard.current.beforeSend) sendGuard.current.beforeSend(text, send)
-    else await send()
+    await send()
   }
 
   const handleStop = async () => {
@@ -217,22 +281,273 @@ function SessionChat({
     await sendTurn(sessionId, '', { interrupt: true })
   }
 
-  const friendlyMode = isStructured ? t('mode.chat') : t('mode.classicTerminal')
-  const agentModeLabel = `${agentSession?.agentKind ?? 'agent'} · ${friendlyMode}`
+  const sideChatSupported = Boolean(
+    isStructured && !record?.sideOfSessionId && onCreateSideChat && record?.management !== 'archived'
+  )
+
+  const addMainQuote = (payload: MessageQuotePayload) => {
+    setQuotes((prev) => [...prev, createQuoteItem(payload)])
+    setFocusSignal((n) => n + 1)
+  }
+
+  const removeMainQuote = (quoteId: string) => {
+    setQuotes((prev) => prev.filter((item) => item.id !== quoteId))
+  }
+
+  const addSideQuote = (payload: MessageQuotePayload) => {
+    setSideQuotes((prev) => [...prev, createQuoteItem(payload)])
+    setSideFocusSignal((n) => n + 1)
+  }
+
+  const removeSideQuote = (quoteId: string) => {
+    setSideQuotes((prev) => prev.filter((item) => item.id !== quoteId))
+  }
+
+  const resolveCurrentModelAndEffort = (): { readonly model?: string; readonly effort?: string } => {
+    const liveOpts = agentSession?.configOptions ?? []
+    const modelVal = liveOpts.find((o) => o.id === 'model')?.currentValue
+    const effortVal = liveOpts.find((o) => o.id === 'thought_level')?.currentValue
+    const model =
+      modelVal && modelVal !== 'cli-default'
+        ? modelVal
+        : (record?.launch?.model ?? runDefaults?.model)
+    const effort =
+      effortVal && effortVal !== 'cli-default'
+        ? effortVal
+        : (record?.launch?.effort ?? runDefaults?.effort)
+    return {
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {})
+    }
+  }
+
+  const openSideWithQuote = (payload: MessageQuotePayload) => {
+    if (!sideChatSupported) return
+    const currentTurns = activeSideId ? (useAgentsStore.getState().bySession[activeSideId]?.turns ?? []) : []
+    if (!activeSideId || currentTurns.length > 0) {
+      setActiveSideId(null)
+    }
+    setSideOpen(true)
+    addSideQuote(payload)
+  }
+
+  const handleQuoteFromSideToMain = (payload: MessageQuotePayload) => {
+    addMainQuote({ ...payload, source: 'side' })
+    if (typeof window !== 'undefined' && window.innerWidth <= 760) {
+      setSideOpen(false)
+    }
+  }
+
+  const createAndSendSideChat = async (
+    questionText: string,
+    carriedQuotes: readonly ChatQuoteItem[],
+    attachments: readonly ChatAttachmentRef[] = [],
+    forceNew = false
+  ) => {
+    if (!sideChatSupported || !onCreateSideChat || hostOffline) return
+    const existingTargetId = forceNew ? null : activeSideId
+    const targetSession = existingTargetId
+      ? useAgentsStore.getState().bySession[existingTargetId]
+      : undefined
+    const needsContext = !existingTargetId || (targetSession?.turns.length ?? 0) === 0
+    const contextSummary = needsContext ? buildSideContextSummary(turns) : undefined
+    const formatted = formatPromptWithQuotes(questionText, carriedQuotes, contextSummary)
+    if (!formatted.trim() && attachments.length === 0) return
+
+    if (!existingTargetId) {
+      setCreatingSide(true)
+      try {
+        const { model, effort } = resolveCurrentModelAndEffort()
+        const derivedTitle = truncateExcerpt(
+          questionText.trim() || carriedQuotes[0]?.text || t('chat.sideChatTitle'),
+          48
+        )
+        const created = await onCreateSideChat({
+          parentSessionId: sessionId,
+          title: derivedTitle,
+          ...(activeKind ? { agentKind: activeKind } : {}),
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {})
+        })
+        if (!created) return
+        setActiveSideId(created.sessionId)
+        setSideDraft('')
+        setSideQuotes([])
+        await sendTurn(
+          created.sessionId,
+          formatted,
+          attachments.length ? { attachments } : undefined
+        )
+      } finally {
+        setCreatingSide(false)
+      }
+      return
+    }
+
+    const ok = await sendTurn(
+      existingTargetId,
+      formatted,
+      attachments.length ? { attachments } : undefined
+    )
+    if (ok) {
+      setSideDraft('')
+      setSideQuotes([])
+    }
+  }
+
+  const handleSideChatCommand = (_command: 'btw' | 'side', question: string) => {
+    if (!sideChatSupported) return
+    setDraft('')
+    setSideOpen(true)
+    const carriedQuotes = quotes
+    if (carriedQuotes.length > 0) setQuotes([])
+    if (!question.trim() && carriedQuotes.length === 0) {
+      if (!activeSideId && sideSessions.length > 0) {
+        setActiveSideId(sideSessions[0]!.sessionId)
+      }
+      setSideFocusSignal((n) => n + 1)
+      return
+    }
+    setActiveSideId(null)
+    void createAndSendSideChat(question, carriedQuotes, [], true)
+  }
+
+  const handleToggleSideDrawer = () => {
+    if (!sideChatSupported) return
+    setSideOpen((prev) => {
+      const next = !prev
+      if (next) {
+        if (!activeSideId && sideSessions.length > 0) {
+          setActiveSideId(sideSessions[0]!.sessionId)
+        }
+        setSideFocusSignal((n) => n + 1)
+      }
+      return next
+    })
+  }
+
+  const handlePromoteActiveSide = async (sideId: SessionId) => {
+    if (!onPromoteSideChat) return
+    setSideOpen(false)
+    await onPromoteSideChat(sideId)
+  }
+
+  const handleArchiveActiveSide = async (sideId: SessionId) => {
+    if (!onArchiveSideChat) return
+    await onArchiveSideChat(sideId)
+    if (activeSideId === sideId) {
+      const remaining = sideSessions.filter((s) => s.sessionId !== sideId)
+      setActiveSideId(remaining[0]?.sessionId ?? null)
+    }
+  }
+
+  const activeKind = record?.agentKind ?? agentSession?.agentKind ?? null
+  const agentModeLabel = activeKind ? `${activeKind} · ${t('mode.chat')}` : t('mode.chat')
   const topBannerError = !isStructured ? sessionError : null
   const isDormant = status === 'dormant'
-  const canHibernateNow =
-    capabilities?.includes('hibernate') ??
-    (isStructured &&
-      status === 'idle' &&
-      Boolean(agentSession?.resumable && agentSession?.externalSessionId))
-  const composerPlaceholder = isExited
-    ? t('chat.placeholderExited')
-    : isRunning
-      ? t('chat.placeholderRunning')
-      : isDormant && !firstTurn
-        ? t('chat.placeholderDormant')
+  const composerPlaceholder = hostOffline
+    ? t('nodes.hostOfflineReadonly')
+    : isExited
+      ? t('chat.placeholderExited')
+      : isRunning
+        ? t('chat.placeholderRunning')
         : t('chat.placeholderReady')
+
+  const fallbackSafetyTier: PermissionTier =
+    normalizePermissionTier(record?.launch?.safetyMode, activeKind) ??
+    runDefaults?.safetyMode ??
+    (activeKind === 'antigravity' && (record?.botId || record?.createdByBotId)
+      ? 'auto'
+      : 'default')
+
+  const synthesizedModeOption: AgentConfigOption = {
+    id: 'mode',
+    name: t('chat.configCategoryMode'),
+    category: 'mode',
+    type: 'select',
+    currentValue: fallbackSafetyTier,
+    options: enginePermissionChoices(activeKind)
+  }
+
+  const rawLiveConfigOptions = (agentSession?.configOptions ?? []).map((opt) =>
+    opt.id === 'mode'
+      ? {
+          ...opt,
+          options:
+            activeKind === 'antigravity' || activeKind === 'claude' || activeKind === 'codex'
+              ? enginePermissionChoices(activeKind)
+              : opt.options
+        }
+      : opt
+  )
+  const liveConfigOptions =
+    rawLiveConfigOptions.length > 0 && !rawLiveConfigOptions.some((o) => o.id === 'mode')
+      ? [...rawLiveConfigOptions, synthesizedModeOption]
+      : rawLiveConfigOptions
+
+  const preLaunchOptions: AgentConfigOption[] = []
+  if (firstTurn && turns.length === 0 && liveConfigOptions.length === 0) {
+    const isProjectChat = !record?.botId && !record?.createdByBotId && !record?.delegatedFrom
+    const structuredEntries = effectiveCatalog.filter((entry) => entry.supportsStructured && entry.installed)
+    if (isProjectChat && structuredEntries.length > 0) {
+      const currentKind = activeKind ?? structuredEntries[0]!.kind
+      const choices = structuredEntries.some((e) => e.kind === currentKind)
+        ? structuredEntries
+        : [
+            { kind: currentKind, displayName: currentKind },
+            ...structuredEntries
+          ]
+      preLaunchOptions.push({
+        id: 'agent',
+        name: t('chat.configCategoryAgent'),
+        category: 'other',
+        type: 'select',
+        currentValue: currentKind,
+        options: choices.map((e) => ({ value: e.kind, name: e.displayName }))
+      })
+    }
+    const modelSpec = activeKind ? modelOptions?.find((m) => m.kind === activeKind) : undefined
+    if (modelSpec && modelSpec.input === 'catalog' && modelSpec.models.length > 0) {
+      const currentModel = record?.launch?.model || 'cli-default'
+      preLaunchOptions.push({
+        id: 'model',
+        name: t('chat.configCategoryModel'),
+        category: 'model',
+        type: 'select',
+        currentValue: currentModel,
+        options: [
+          { value: 'cli-default', name: 'cli-default' },
+          ...modelSpec.models.map((m) => ({ value: m.name, name: m.name }))
+        ]
+      })
+      const matchedModel =
+        modelSpec.models.find((m) => m.name === record?.launch?.model) ?? modelSpec.models[0]
+      if (matchedModel && matchedModel.levels.length > 0) {
+        preLaunchOptions.push({
+          id: 'thought_level',
+          name: t('chat.configCategoryThought'),
+          category: 'thought_level',
+          type: 'select',
+          currentValue: record?.launch?.effort || 'cli-default',
+          options: [
+            { value: 'cli-default', name: 'cli-default' },
+            ...matchedModel.levels.map((level) => ({ value: level, name: level }))
+          ]
+        })
+      }
+    }
+    if (isStructured) {
+      preLaunchOptions.push(synthesizedModeOption)
+    }
+  }
+  const effectiveConfigOptions =
+    liveConfigOptions.length > 0
+      ? liveConfigOptions
+      : preLaunchOptions.length > 0
+        ? preLaunchOptions
+        : isStructured
+          ? [synthesizedModeOption]
+          : []
 
   return (
     <Panel
@@ -253,49 +568,57 @@ function SessionChat({
               {t('chat.pendingApprovalsCount', { count: pendingApprovals.length })}
             </Badge>
           ) : null}
-          {onOpenDiff && (
-            <Tooltip content={t('chat.openDiff')}>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={t('chat.openDiff')}
-                onClick={() => {
-                  setDiffFailed(false)
-                  void onOpenDiff().catch(() => setDiffFailed(true))
-                }}
-              >
-                <DiffIcon size={16} aria-hidden />
-              </Button>
-            </Tooltip>
-          )}
-          {extraHeaderActions}
-          {canHibernateNow ? (
-            <Tooltip content={t('chat.hibernateTitle')}>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => void hibernateSession(sessionId)}
-              >
-                {t('chat.hibernate')}
-              </Button>
-            </Tooltip>
+          {sideChatSupported ? (
+            <Button
+              size="sm"
+              variant={sideOpen ? 'secondary' : 'ghost'}
+              className="hb-chat__side-toggle"
+              aria-pressed={sideOpen}
+              aria-label={t('chat.sideChatButton')}
+              title={t('chat.sideChatButton')}
+              onClick={handleToggleSideDrawer}
+            >
+              <SideChatIcon size={15} aria-hidden />
+              <span>{t('chat.sideChatButton')}</span>
+              {sideSessions.length > 0 ? (
+                <Badge variant="neutral">{sideSessions.length}</Badge>
+              ) : null}
+            </Button>
           ) : null}
+          {extraHeaderActions}
         </>
       }
     >
+      <div
+        className={`hb-chat-layout${sideOpen ? ' hb-chat-layout--side-open' : ''}`}
+        onKeyDown={(event) => {
+          if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
+          if (event.key === 'Escape') {
+            if (sideOpen) {
+              event.preventDefault()
+              setSideOpen(false)
+              return
+            }
+            if (isRunning && canInterrupt && !busy) {
+              event.preventDefault()
+              void handleStop()
+            }
+          }
+        }}
+      >
       <div className="hb-chat">
+        {hostOffline ? (
+          <Banner layout="strip" variant="info">
+            {t('nodes.hostOfflineReadonly')}
+          </Banner>
+        ) : null}
+
         {!isStructured && turns.length > 0 ? (
           <Banner layout="strip" variant="info">
             {t('chat.classicTerminalBanner')}
           </Banner>
         ) : null}
 
-        {diffFailed && (
-          <Banner layout="strip" variant="warning">
-            {t('chat.diffUnavailable')}
-          </Banner>
-        )}
         {agentSession?.statusReason === 'Daemon restarted; output buffer overflow' && (
           <Banner layout="strip" variant="warning">{t('history.replayGap')}</Banner>
         )}
@@ -381,6 +704,11 @@ function SessionChat({
                               </button>
                             )
                           })}
+                          {onImportExternal ? (
+                            <Button size="sm" variant="ghost" onClick={onImportExternal}>
+                              {t('sidebar.importExternal')}
+                            </Button>
+                          ) : null}
                         </div>
                       ) : undefined
                     }
@@ -408,11 +736,20 @@ function SessionChat({
                     }
                     resolveLocalImageUrl={resolveLocalImageUrl}
                     loadLocalImageUrl={loadLocalImageUrl}
+                    onQuote={isStructured && !hostOffline && !isExited ? addMainQuote : undefined}
+                    onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
                   />
                 ))
               )}
             </div>
           </div>
+
+          <SelectionQuoteToolbar
+            containerRef={feedRef}
+            enabled={Boolean(visible && isStructured && !hostOffline && !isExited)}
+            onQuote={addMainQuote}
+            onAskInSide={sideChatSupported && !hostOffline ? openSideWithQuote : undefined}
+          />
 
           <button
             type="button"
@@ -433,15 +770,22 @@ function SessionChat({
             queue={queue}
             enqueue={enqueue}
             running={isRunning}
-            conversationGoal={conversationGoal && ((child, disabled) => conversationGoal(child, disabled, sendGuard.current))}
-            interaction={record?.interaction}
             sessionId={sessionId}
+            workspaceId={record?.workspaceId ?? agentSession?.workspaceId}
+            agentKind={activeKind}
+            isPureBotChat={Boolean(record?.botId && record.workspaceId === '__harbor_bots__')}
+            hostOffline={hostOffline}
+            sessionStatus={status}
+            turns={turns}
+            availableCommands={agentSession?.availableCommands}
+            botMentionTargets={botMentionTargets}
+            nativeSuggestedPrompt={agentSession?.suggestedPrompt}
             attachmentCapabilities={record?.attachmentCapabilities ?? agentSession?.attachmentCapabilities}
             visible={visible}
             focused={focused}
             draft={draft}
             modeKey={agentSession?.mode}
-            placeholder={isExited || isRunning ? composerPlaceholder : t(isDormant && !firstTurn ? 'chat.resumePrompt' : 'chat.prompt')}
+            placeholder={isExited || isRunning ? composerPlaceholder : t('chat.prompt')}
             hint={composerPlaceholder}
             busy={busy}
             canSend={canSend}
@@ -450,8 +794,7 @@ function SessionChat({
             canApprove={canApprove}
             isExited={isExited}
             updatingConfig={updatingConfig}
-            configOptions={agentSession?.configOptions.filter(o =>
-              o.id !== 'mode' || !(record?.botId || record?.createdByBotId) || record.agentKind !== 'antigravity') ?? []}
+            configOptions={effectiveConfigOptions}
             agentModeLabel={agentModeLabel}
             workspaceName={workspaceName}
             pendingApprovals={pendingApprovals}
@@ -464,7 +807,7 @@ function SessionChat({
             onApprove={(requestId, decision) => {
               if (visible && canApprove) void approve(sessionId, requestId, decision)
             }}
-            onResetConfig={runDefaults && agentSession?.configOptions.some(o => o.id === 'model' &&
+            onResetConfig={runDefaults && liveConfigOptions.some(o => o.id === 'model' &&
               o.options.some(c => c.value === (runDefaults.model ?? 'cli-default'))) ? async () => {
                 if (!visible || !canConfigure || updatingConfig) return
                 if (!await setConfigOption(sessionId, 'model', runDefaults.model ?? 'cli-default')) return
@@ -473,13 +816,50 @@ function SessionChat({
                 if (level?.options.some(c => c.value === value)) await setConfigOption(sessionId, level.id, value)
               } : undefined}
             onConfigChange={(configId, value) => {
-              if (visible && canConfigure) void setConfigOption(sessionId, configId, value)
+              if (!visible || !canConfigure) return
+              void setConfigOption(sessionId, configId, value)
             }}
             onDismissError={() => clearSessionError(sessionId)}
             newBotChat={!!record?.botId}
+            autoFocus={firstTurn && turns.length === 0}
+            inlineConfig={isStructured}
             onLaunchAgent={onLaunchAgent}
+            quotes={quotes}
+            onRemoveQuote={removeMainQuote}
+            focusSignal={focusSignal}
+            sideChatEnabled={sideChatSupported}
+            onSideChatCommand={handleSideChatCommand}
           />
         ) : null}
+      </div>
+      {sideChatSupported ? (
+        <SideChatDrawer
+          open={sideOpen}
+          hostOffline={hostOffline}
+          parentRecord={record}
+          sideSessions={sideSessions}
+          activeSideId={activeSideId}
+          draft={sideDraft}
+          quotes={sideQuotes}
+          focusSignal={sideFocusSignal}
+          creating={creatingSide}
+          modelOptions={modelOptions}
+          resolveLocalImageUrl={resolveLocalImageUrl}
+          loadLocalImageUrl={loadLocalImageUrl}
+          onSelectSide={(nextId) => {
+            setActiveSideId(nextId)
+            setSideFocusSignal((n) => n + 1)
+          }}
+          onClose={() => setSideOpen(false)}
+          onDraftChange={setSideDraft}
+          onAddQuote={addSideQuote}
+          onRemoveQuote={removeSideQuote}
+          onQuoteToMain={handleQuoteFromSideToMain}
+          onSubmit={(text, attachments) => createAndSendSideChat(text, sideQuotes, attachments, false)}
+          onPromote={handlePromoteActiveSide}
+          onArchive={onArchiveSideChat ? handleArchiveActiveSide : undefined}
+        />
+      ) : null}
       </div>
     </Panel>
   )

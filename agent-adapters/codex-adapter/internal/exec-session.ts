@@ -1,4 +1,3 @@
-import { guardedCommand } from '../../review-guard/index.js'
 import { constants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -6,9 +5,11 @@ import {
   createHarborError,
   err,
   ok,
+  type AgentConfigOption,
   type AgentEvent,
   type IProcessHostClient,
   type IStructuredAgentSession,
+  type PermissionTier,
   type ResolvedChatAttachment,
   type Result,
   type SessionId,
@@ -28,7 +29,12 @@ import {
   wrapHostedPipeProcess,
   type ManagedPipeProcess
 } from '../../event-normalizer/index.js'
-import { codexConfig } from './config.js'
+import {
+  codexConfig,
+  codexModeOption,
+  codexPermissionArgs,
+  parseCodexPermissionChoice
+} from './config.js'
 import { createCodexParserState, parseCodexJsonLine } from './parser.js'
 
 type CodexConfigController = Awaited<ReturnType<typeof codexConfig>>
@@ -59,7 +65,8 @@ function execArgs(
   init: CodexControllerInit,
   images: readonly string[],
   thread?: string,
-  readOnly = false
+  readOnly = false,
+  safetyMode?: PermissionTier
 ) {
   const { argsOverride, isBotHome, model } = init
   if (argsOverride) return argsOverride
@@ -70,6 +77,7 @@ function execArgs(
   if (configArgs) args.push(...configArgs)
   else if (model) args.push('--model', model)
   if (readOnly) args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"')
+  else if (safetyMode) args.push(...codexPermissionArgs(safetyMode))
   for (const path of images) args.push('-i', path)
   if (thread) args.push('--', thread)
   args.push('-')
@@ -107,6 +115,7 @@ interface CodexControllerInit {
   readonly config?: CodexConfigController
   readonly isBotHome?: boolean
   readonly model?: string
+  readonly initialSafetyMode?: PermissionTier
   readonly argsOverride?: readonly string[]
   readonly initialThread?: string
   readonly initialCount?: number
@@ -120,6 +129,11 @@ function createCodexSessionHandle(init: CodexControllerInit) {
   let stopped = false
   let detached = false
   let count = init.initialCount ?? 0
+  let explicitSafetyMode: PermissionTier | undefined = init.initialSafetyMode
+  const buildOptions = (): readonly AgentConfigOption[] => [
+    ...(init.config?.options() ?? []),
+    codexModeOption(explicitSafetyMode)
+  ]
   const unavailable = (reason: string) => err(createHarborError('UNAVAILABLE', reason))
   const conflict = (reason: string) => err(createHarborError('CONFLICT', reason))
 
@@ -147,6 +161,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           command: init.command,
           externalSessionId: thread ?? null,
           turnId,
+          configOptions: buildOptions(),
           custom: { count, status: run.started ? 'running' : 'idle', pendingFinish: finish }
         },
         ackSeq
@@ -268,14 +283,13 @@ function createCodexSessionHandle(init: CodexControllerInit) {
           return await active.begin(prompt)
         }
       }
-      const args = execArgs(init, images, thread, readOnly)
-      const [guardedCmd, guardedArgs] = guardedCommand(init.command, args, init.rawEnv)
+      const args = execArgs(init, images, thread, readOnly, explicitSafetyMode)
       const turnId = 'codex-turn-' + ++count
 
       const spawned = await spawnPipeProcess({
         sessionId: init.sessionId,
-        command: guardedCmd,
-        args: guardedArgs,
+        command: init.command,
+        args,
         cwd: init.cwd,
         env: init.env,
         processHost: init.processHost,
@@ -325,13 +339,23 @@ function createCodexSessionHandle(init: CodexControllerInit) {
   const session: IStructuredAgentSession = {
     sessionId: init.sessionId,
     agentKind: 'codex',
-    setConfigOption: init.config
+    setConfigOption: !init.argsOverride
       ? async (id: string, value: string) => {
           if (stopped || active) return conflict('Codex must be idle to change settings')
-          if (!init.config!.update(id, value)) {
+          if (id === 'mode') {
+            const parsed = parseCodexPermissionChoice(value)
+            if (!parsed) {
+              return err(createHarborError('INVALID_ARGUMENT', `Unsupported Codex mode "${value}"`))
+            }
+            explicitSafetyMode = parsed
+            const updated = buildOptions()
+            events.emit({ type: 'config.updated', options: updated })
+            return ok(updated)
+          }
+          if (!init.config || !init.config.update(id, value)) {
             return err(createHarborError('INVALID_ARGUMENT', 'Unsupported Codex option'))
           }
-          const updated = init.config!.options()
+          const updated = buildOptions()
           events.emit({ type: 'config.updated', options: updated })
           return ok(updated)
         }
@@ -365,7 +389,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
     onEvent: events.subscribe
   }
 
-  return { session, events, launch, bindExecution }
+  return { session, events, launch, bindExecution, buildOptions }
 }
 
 // exec consumes one raw prompt through EOF. The logical session owns at most
@@ -394,6 +418,7 @@ export async function createExecSession(
     config,
     isBotHome: options.isBotHome,
     model: options.model,
+    initialSafetyMode: options.safetyMode,
     argsOverride: options.argsOverride,
     initialThread: thread
   })
@@ -406,7 +431,9 @@ export async function createExecSession(
     confidence: 1,
     detectedBy: 'adapter'
   })
-  if (config) controller.events.emit({ type: 'config.updated', options: config.options() })
+  if (!options.argsOverride) {
+    controller.events.emit({ type: 'config.updated', options: controller.buildOptions() })
+  }
   if (thread) {
     controller.events.emit({
       type: 'agent.session_bound',

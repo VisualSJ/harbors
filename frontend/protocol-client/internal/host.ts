@@ -4,9 +4,11 @@ const references = [
   'workspaceId',
   'sessionId',
   'botId',
+  'assigneeBotId',
   'mainSessionId',
   'createdBySessionId',
   'createdByBotId',
+  'sideOfSessionId',
   'workerSessionId',
   'parentSessionId'
 ]
@@ -26,6 +28,17 @@ export function hostParams(host: string, params: unknown) {
     const id = result[field]
     if (typeof id === 'string') result[field] = onHostId(host, id)
   }
+  if (result.fields && typeof result.fields === 'object') {
+    const fields = { ...(result.fields as Record<string, unknown>) }
+    for (const field of references) {
+      const id = fields[field]
+      if (typeof id === 'string') fields[field] = onHostId(host, id)
+    }
+    if (Array.isArray(fields.sessionIds)) {
+      fields.sessionIds = fields.sessionIds.map((id) => onHostId(host, String(id)))
+    }
+    result.fields = fields
+  }
   return result
 }
 
@@ -37,6 +50,14 @@ export function hostReply(host: string, value: unknown): unknown {
   for (const field of references) {
     const id = row[field]
     if (typeof id === 'string') row[field] = hostKey(host, id)
+  }
+  if (Array.isArray(row.sessionIds)) {
+    row.sessionIds = row.sessionIds.map((id) => hostKey(host, String(id)))
+  }
+  if (row.sessionMirrors && typeof row.sessionMirrors === 'object') {
+    row.sessionMirrors = Object.fromEntries(
+      Object.entries(row.sessionMirrors as Record<string, unknown>).map(([k, v]) => [hostKey(host, k), v])
+    )
   }
   for (const field of [
     'execution',

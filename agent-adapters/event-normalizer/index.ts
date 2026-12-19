@@ -7,6 +7,8 @@ export {
   asNumber,
   summarizeOutput,
   normalizeAcpConfigOptions,
+  normalizeAcpAvailableCommands,
+  extractSuggestedPrompt,
   type BufferedEventEmitter
 } from './internal/normalizer.js'
 export {

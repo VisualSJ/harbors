@@ -1,10 +1,11 @@
-import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import { sessionAttentionCount } from '../../agent-ui/index.js'
 import { useMemo, type ReactElement } from 'react'
 import {
   HostLabel,
   PinIcon,
-  SettingsIcon,
+  CopyIcon,
+  ChatIcon,
   Badge,
   BotIcon,
   Tooltip,
@@ -22,11 +23,14 @@ import {
   type TranslatorFn
 } from '../../design-system/index.js'
 
-interface ProjectActions {
+export interface ProjectActions {
   readonly canCreateTerminal: boolean
   readonly canCreateAgent: boolean
+  readonly ptyOnlyAgents?: readonly AgentCatalogEntry[]
   readonly onTerminal: (workspaceId: string) => void
   readonly onAgent: (workspaceId: string) => void
+  readonly onImportExternal?: (workspaceId: string) => void
+  readonly onPtyAgent?: (workspaceId: string, entry: AgentCatalogEntry) => void
 }
 
 interface ProjectTreeProps extends ProjectActions {
@@ -39,7 +43,6 @@ interface ProjectTreeProps extends ProjectActions {
   readonly onAdd: () => void
   readonly onSelect: (workspaceId: string) => void
   readonly onRemove: (workspace: WorkspaceInfo) => void
-  readonly onSettings: (id: string) => void
 }
 
 export function projectSessionsByWorkspace(sessions: readonly SessionRecord[]) {
@@ -71,8 +74,13 @@ export function projectSessionsByWorkspace(sessions: readonly SessionRecord[]) {
 
 // The menu can open for an unselected row. Bind commands to that row before
 // any navigation update so a previously selected workspace cannot receive them.
-export function projectMenu(id: string, actions: ProjectActions, t: TranslatorFn): DropdownMenuItemSpec[] {
-  return [
+export function projectMenu(
+  id: string,
+  actions: ProjectActions,
+  t: TranslatorFn,
+  workspacePath?: string
+): DropdownMenuItemSpec[] {
+  const items: DropdownMenuItemSpec[] = [
     {
       id: 'agent',
       label: t('sidebar.addAgent'),
@@ -88,6 +96,35 @@ export function projectMenu(id: string, actions: ProjectActions, t: TranslatorFn
       onSelect: () => actions.onTerminal(id)
     }
   ]
+  if (actions.onImportExternal) {
+    items.push({
+      id: 'import-external',
+      label: t('sidebar.importExternal'),
+      icon: <ChatIcon size={14} />,
+      disabled: !actions.canCreateAgent,
+      onSelect: () => actions.onImportExternal!(id)
+    })
+  }
+  if (actions.ptyOnlyAgents?.length && actions.onPtyAgent) {
+    for (const entry of actions.ptyOnlyAgents) {
+      items.push({
+        id: 'pty-' + entry.kind,
+        label: t('sidebar.openTuiTerminal', { name: entry.displayName }),
+        icon: <TerminalIcon size={14} />,
+        disabled: !actions.canCreateTerminal,
+        onSelect: () => actions.onPtyAgent!(id, entry)
+      })
+    }
+  }
+  if (workspacePath) {
+    items.push({
+      id: 'copy-path',
+      label: t('sidebar.copyPath') + ' · ' + workspacePath,
+      icon: <CopyIcon size={14} aria-hidden />,
+      onSelect: () => { void navigator.clipboard?.writeText(workspacePath).catch(() => {}) }
+    })
+  }
+  return items
 }
 
 export function ProjectTree(props: ProjectTreeProps) {
@@ -119,16 +156,8 @@ export function ProjectTree(props: ProjectTreeProps) {
           props.workspaces.map((workspace) => {
             const { workspaceId: id, name } = workspace
             const rows = byWorkspace.get(id)
-            const items = projectMenu(id, props, t)
-            items.push(
-              {
-                id: 'settings',
-                label: t('tools.project'),
-                icon: <SettingsIcon size={14} aria-hidden />,
-                onSelect: () => props.onSettings(id)
-              },
-              props.pinItem(id)
-            )
+            const items = projectMenu(id, props, t, workspace.path)
+            items.push(props.pinItem(id))
             items.push({
               id: 'remove',
               label: t('sidebar.removeProjectAria', { name }),

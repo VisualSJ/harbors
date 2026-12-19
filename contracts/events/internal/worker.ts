@@ -13,8 +13,6 @@ export interface WorkerDispatch {
   workerSessionId: string
   parentSessionId: string
   botId: string
-  taskId: number | null
-  taskBinding: string | null
   previousDispatchId: string | null
   requestId: string
   source: 'bot' | 'user'
@@ -25,6 +23,7 @@ export interface WorkerDispatch {
   startSeq: number | null
   endSeq: number | null
   errorMessage: string | null
+  resultSummary?: string | null
   createdAtMs: number
   startedAtMs: number | null
   finishedAtMs: number | null

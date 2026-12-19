@@ -66,7 +66,6 @@ describe('sqlite storage round-trip invariants', () => {
         name: 'Alpha Steward',
         purpose: 'Retain repo conventions and coordinate sessions',
         safetyMode: 'default',
-        workerSafetyMode: 'auto',
         agentKind: 'antigravity',
         homePath: path.join(tmpDir, 'bots/bot_alpha'),
         createdAtMs: 1050,
@@ -355,21 +354,33 @@ describe('sqlite storage round-trip invariants', () => {
   })
 })
 
-it('retains scoped defaults across restart and clears only the removed resource', async () => {
+it('retains two-tier defaults across restart, ignores legacy scopes, and clears removed Bots', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hb-defaults-'))
   const file = path.join(dir, 'settings.db')
   let storage = createSqliteStorage(file)
   try {
-    for (const scope of ['global', 'workspace', 'bot', 'worker'] as const) {
+    for (const scope of ['global', 'bot'] as const) {
       const row = { scope, id: scope === 'global' ? '' : 'shared', version: 0, values: { agent: 'codex' } }
       expect(storage.defaults.save(row)).toBe(true)
       expect(storage.defaults.save(row)).toBe(false)
     }
     storage.close()
+    // Simulate legacy workspace/worker rows existing in SQLite from an older schema.
+    const raw = new DatabaseSync(file)
+    try {
+      raw.prepare('INSERT INTO run_defaults(scope,id,version,data) VALUES (?,?,?,?)')
+        .run('workspace', 'shared', 1, '{"agent":"claude"}')
+      raw.prepare('INSERT INTO run_defaults(scope,id,version,data) VALUES (?,?,?,?)')
+        .run('worker', 'shared', 1, '{"agent":"claude"}')
+    } finally {
+      raw.close()
+    }
     storage = createSqliteStorage(file)
-    expect(storage.defaults.list()).toHaveLength(4)
-    storage.deleteWorkspace('shared')
-    expect(storage.defaults.list()).toHaveLength(3)
+    expect(storage.defaults.list()).toHaveLength(2)
+    expect(storage.defaults.list()).toEqual(expect.arrayContaining([
+      { scope: 'global', id: '', values: { agent: 'codex' }, version: 1 },
+      { scope: 'bot', id: 'shared', values: { agent: 'codex' }, version: 1 }
+    ]))
     storage.deleteBot!('shared')
     expect(storage.defaults.list()).toEqual([{ scope: 'global', id: '', values: { agent: 'codex' }, version: 1 }])
   } finally {

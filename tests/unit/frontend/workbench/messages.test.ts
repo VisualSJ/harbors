@@ -60,7 +60,7 @@ it('checks unique routes, known declarations, explicit callers and ownership bef
     { subscribes: ['*'] },
     { publishes: ['diff.opened'] },
     { subscribes: ['diff.opened', 'diff.opened'] },
-    { handlers: { 'workspace.diff': vi.fn() } },
+    { handlers: { 'workspace.list': vi.fn() } },
     { allowedCallers: { 'diff.open': ['chat'] } }
   ] as Partial<WorkbenchPlugin>[]
   for (const item of invalid) expect(host.start(plugin('invalid', { ...item, activate }))).toBeUndefined()

@@ -13,10 +13,16 @@ import {
 import type { ISessionService } from '../../session/index.js'
 import type { AgentEventBridge } from './event-bridge.js'
 import type { RuntimeRegistry } from './runtime-registry.js'
-import type { ImportExternalSessionInput, ListExternalSessionsInput } from './types.js'
+import {
+  buildSessionEnv,
+  type ImportExternalSessionInput,
+  type ListExternalSessionsInput
+} from './types.js'
 
 export interface ExternalSessionsDeps {
   readonly attachmentDir?: (sessionId: SessionId) => string
+  readonly harborHome?: string
+  readonly harborBinDir?: string
   readonly sessionService: ISessionService
   readonly agentRegistry: IAgentRegistry
   readonly processHost?: IProcessHostClient
@@ -116,6 +122,7 @@ export function createExternalSessionManager(deps: ExternalSessionsDeps) {
         cwd: input.cwd,
         resumeExternalSessionId: extId,
         resumeMode: 'load',
+        env: buildSessionEnv(sessionId, undefined, null, deps.harborHome, deps.harborBinDir),
         processHost
       })
 

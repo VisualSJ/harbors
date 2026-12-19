@@ -174,3 +174,56 @@ it('restricts decision turns on both exec and resume without carrying the policy
     ['exec', 'resume', '--json', '--', 'thread-42', '-']
   ])
 })
+
+it('maps all 5 permission tiers to native Codex CLI sandbox and approval flags via setConfigOption', async () => {
+  const { session, events, wait } = await fixture()
+  const cfg = events.find(
+    (e): e is Extract<AgentEvent, { type: 'config.updated' }> => e.type === 'config.updated'
+  )
+  const modeOpt = cfg?.options.find((o) => o.id === 'mode')
+  expect(modeOpt?.options.map((c) => c.value)).toEqual([
+    'plan',
+    'default',
+    'accept-edits',
+    'auto',
+    'bypass'
+  ])
+
+  const tiers = ['plan', 'default', 'accept-edits', 'auto', 'bypass'] as const
+  for (const [idx, tier] of tiers.entries()) {
+    expect((await session.setConfigOption!('mode', tier)).ok).toBe(true)
+    expect((await session.sendTurn(`turn-${tier}`)).ok).toBe(true)
+    await wait(idx + 1)
+  }
+
+  const commands = readFileSync(join(dir, 'started'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as string[])
+  expect(commands).toEqual([
+    ['exec', '--json', '--sandbox', 'read-only', '-'],
+    ['exec', 'resume', '--json', '-c', 'approval_policy="untrusted"', '--', 'thread-42', '-'],
+    [
+      'exec',
+      'resume',
+      '--json',
+      '--sandbox',
+      'workspace-write',
+      '-c',
+      'approval_policy="on-request"',
+      '--',
+      'thread-42',
+      '-'
+    ],
+    ['exec', 'resume', '--json', '--full-auto', '--', 'thread-42', '-'],
+    [
+      'exec',
+      'resume',
+      '--json',
+      '--dangerously-bypass-approvals-and-sandbox',
+      '--',
+      'thread-42',
+      '-'
+    ]
+  ])
+})

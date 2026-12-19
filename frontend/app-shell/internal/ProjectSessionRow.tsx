@@ -1,56 +1,61 @@
-import type { BotRecord, SessionRecord } from '@harbor/contracts'
+import { resourceHost, type BotRecord, type SessionRecord } from '@harbor/contracts'
 import {
   Badge,
   BotIcon,
   ChatIcon,
-  PinIcon,
-  PinOffIcon,
+  DropdownMenu,
   FileTextIcon,
+  MoreIcon,
+  PinIcon,
   StatusIcon,
   TerminalIcon,
-  useI18n
+  useI18n,
+  type DropdownMenuItemSpec
 } from '../../design-system/index.js'
-import { formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
+import { delegationOrigin, formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
 import { agentStatusIndicator, agentStatusLabel, sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 
 export interface ProjectSessionRowProps {
   readonly session: SessionRecord
   readonly workspaceName?: string
+  readonly localNodeId?: string
+  readonly hostLabel?: (id: string) => string
   readonly active: boolean
   readonly available: boolean
   readonly nowMs: number
   readonly sessionsById: ReadonlyMap<string, SessionRecord>
   readonly botsById: ReadonlyMap<string, BotRecord>
-  readonly onSelect: (sessionId: string, beside: boolean) => void
-  readonly hiddenFromTabs?: boolean
-  readonly onToggleTab?: (sessionId: string) => void
+  readonly onSelect: (sessionId: string) => void
+  readonly pinned?: boolean
+  readonly pinItem?: DropdownMenuItemSpec
   readonly onInspect: (sessionId: string) => void
 }
 
 export function ProjectSessionRow({
   session,
   workspaceName,
+  localNodeId,
+  hostLabel,
   active,
   available,
   nowMs,
   sessionsById,
   botsById,
   onSelect,
-  hiddenFromTabs,
-  onToggleTab,
+  pinned,
+  pinItem,
   onInspect
 }: ProjectSessionRowProps) {
   const { locale, t } = useI18n()
   const archived = session.management === 'archived'
-  const Pin = hiddenFromTabs ? PinIcon : PinOffIcon
-  const toggleLabel = t(hiddenFromTabs ? 'tabs.showSession' : 'tabs.hideSession')
   const status = session.execution?.status ?? session.status
   const isExited = status === 'exited'
-  const Icon = session.createdByBotId
-      ? BotIcon
-      : sessionPurpose(session) === 'terminal'
-        ? TerminalIcon
-        : ChatIcon
+  const delegator = delegationOrigin(session, localNodeId)
+  const Icon = delegator
+    ? BotIcon
+    : sessionPurpose(session) === 'terminal'
+      ? TerminalIcon
+      : ChatIcon
   const dot = agentStatusIndicator(status)
   const statusTitle = agentStatusLabel(status, t)
   const pendingCount = sessionAttentionCount(session)
@@ -58,19 +63,50 @@ export function ProjectSessionRow({
   const sessionTitle = title
   const subtitle = formatSessionSubtitle(session, status, locale)
   const relativeTime = formatRelativeTime(session.updatedAtMs || session.createdAtMs, nowMs, locale)
-  const origin = session.createdBySessionId && sessionsById.get(session.createdBySessionId)
-  const creatorBot = session.createdByBotId ? botsById.get(session.createdByBotId) : undefined
+  const origin = delegator?.parentSessionId ? sessionsById.get(delegator.parentSessionId) : undefined
+  const creatorBot = delegator ? botsById.get(delegator.parentBotId) : undefined
+  const targetBot = session.botId ? botsById.get(session.botId) : undefined
+  const targetHostName = resourceHost(session.sessionId) ? hostLabel?.(session.sessionId) : undefined
+  const targetLabel = session.botId
+    ? targetBot
+      ? targetHostName
+        ? `@${targetHostName} / ${targetBot.name}`
+        : targetBot.name
+      : undefined
+    : workspaceName
 
-  const context = session.createdByBotId
-    ? [session.agentKind, workspaceName, statusTitle].filter(Boolean).join(' · ')
+  const context = delegator
+    ? [session.agentKind, targetLabel, statusTitle].filter(Boolean).join(' · ')
+    : undefined
+  const terminalHint =
+    !delegator && !archived && !isExited && sessionPurpose(session) === 'terminal' && session.agentKind
+      ? t('session.detectedCli', { name: session.agentKind })
+      : undefined
+  const originHostName =
+    delegator?.hostName ||
+    (delegator && resourceHost(delegator.parentBotId) ? hostLabel?.(delegator.parentBotId) : undefined)
+  const parentBotLabel = delegator
+    ? originHostName && delegator.hostId
+      ? `@${originHostName} / ${creatorBot?.name ?? delegator.botName ?? delegator.parentBotId}`
+      : (creatorBot?.name ?? delegator.botName ?? delegator.parentBotId)
     : undefined
   const source =
-    session.createdByBotId &&
+    delegator &&
     t('sidebar.createdByBotTooltip', {
-      name: [creatorBot?.name ?? session.createdByBotId, origin ? origin.title : t('bot.unknownOrigin')].join(
-        ' · '
-      )
+      name: [parentBotLabel, origin ? origin.title : undefined].filter(Boolean).join(' · ')
     })
+
+  const menuItems: DropdownMenuItemSpec[] = []
+  if (!archived && pinItem) {
+    menuItems.push(pinItem)
+  }
+  menuItems.push({
+    id: 'details',
+    label: t('session.details'),
+    icon: <FileTextIcon size={14} aria-hidden />,
+    onSelect: () => onInspect(session.sessionId)
+  })
+  const moreLabel = t('sidebar.more', { name: sessionTitle })
 
   return (
     <div
@@ -84,7 +120,7 @@ export function ProjectSessionRow({
         aria-current={active || undefined}
         title={[sessionTitle, context ?? subtitle, source].filter(Boolean).join(' · ')}
         disabled={!archived && !available}
-        onClick={e => archived ? onInspect(session.sessionId) : onSelect(session.sessionId, e.shiftKey)}
+        onClick={() => archived ? onInspect(session.sessionId) : onSelect(session.sessionId)}
       >
         <div className="hb-sidebar__item-main">
           <StatusIcon {...dot} title={statusTitle}>
@@ -92,38 +128,46 @@ export function ProjectSessionRow({
           </StatusIcon>
           <div className="hb-sidebar__item-text">
             <div className="hb-sidebar__item-title-row">
-              <span className="hb-sidebar__item-title">{sessionTitle}</span>
+              <span className="hb-sidebar__item-title">
+                {pinned && <PinIcon size={11} aria-hidden />} {sessionTitle}
+              </span>
               {pendingCount > 0 && (
                 <Badge variant="warning" title={t('sidebar.attention', { count: pendingCount })}>{pendingCount}</Badge>
               )}
               <span className="hb-sidebar__item-time hb-tabular">{relativeTime}</span>
             </div>
             {context && <span className="hb-sidebar__item-sub">{context}</span>}
+            {terminalHint && <span className="hb-sidebar__item-sub">{terminalHint}</span>}
             {source && <span className="hb-sidebar__item-sub">{source}</span>}
           </div>
         </div>
       </button>
-      {!archived && onToggleTab && (
+      {menuItems.length > 1 ? (
+        <DropdownMenu
+          align="end"
+          items={menuItems}
+          trigger={
+            <button
+              type="button"
+              className="hb-sidebar__remove-btn hb-sidebar__details"
+              aria-label={moreLabel}
+              title={moreLabel}
+            >
+              <MoreIcon size={14} aria-hidden />
+            </button>
+          }
+        />
+      ) : (
         <button
           type="button"
           className="hb-sidebar__remove-btn hb-sidebar__details"
-          aria-pressed={!hiddenFromTabs}
-          aria-label={toggleLabel + ' · ' + sessionTitle}
-          title={toggleLabel}
-          onClick={() => onToggleTab(session.sessionId)}
+          aria-label={t('session.details') + ' · ' + sessionTitle}
+          title={t('session.details')}
+          onClick={() => onInspect(session.sessionId)}
         >
-          <Pin size={14} aria-hidden />
+          <FileTextIcon size={14} aria-hidden />
         </button>
       )}
-      <button
-        type="button"
-        className="hb-sidebar__remove-btn hb-sidebar__details"
-        aria-label={t('session.details') + ' · ' + sessionTitle}
-        title={t('session.details')}
-        onClick={() => onInspect(session.sessionId)}
-      >
-        <FileTextIcon size={14} aria-hidden />
-      </button>
     </div>
   )
 }

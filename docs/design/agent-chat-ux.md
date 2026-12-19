@@ -1,79 +1,31 @@
-# Agent Chat UI 与交互体验规范（对齐 Orca Native Chat）
+# 对话视觉与控件
 
-本文是 [design-system.md](./design-system.md) 在 `frontend/feature-agent-chat/` 场景下的专项交互与视觉细则，核心范式直接对标 `stablyai/orca` 的 Native Chat 设计语言，并完全适配 Harbors 的 **Harbor Dark（深港暗色）** 与 **Harbor Warm（暖纸浅色）** 双主题体系。
+本页定义消息区的层次、阅读和操作反馈。发送、排队、审批和异常流程见[对话与审批](features/agent-chat.md)，主题和状态色见[设计系统](design-system.md)。
 
----
+## 消息区
 
-## 1. 核心视觉哲学：去框化编辑流（Quiet Editorial Transcript）
+助手 Markdown 直接在正文画布上排版。用户消息、代码块、工具详情、审批与输入区使用有区分度的表面。消息与输入区共用阅读轴，限宽参考 `--chat-content-max-width`。字号、色彩的实际取值见 [Token](../../frontend/design-system/internal/tokens.css)，布局见[对话样式](../../frontend/feature-agent-chat/internal/agent-chat.css)。
 
-1. **助手正文无外框**：助手的 Markdown 回复直接铺在 `--chat-canvas` 主画布上，不套圆角卡片外框。把边框与抬升底色留给真正需要视觉隔离的元素：**用户消息气泡、代码块、展开的工具详情、权限审批安全卡、底部输入坞**。
-2. **与输入坞同宽的居中列**：消息流与底部输入坞共享同一最大宽度（`--chat-content-max-width: 760px`），视觉纵轴对齐，避免宽屏下行长失控。
-3. **静默克制的状态语言**：默认中性色承载界面骨架，色彩只留给真实状态（活跃脉动、待审批琥珀警告、错误红、Diff 增删）。UI 文案不夸大结果，进行中用过程词（`Running…` / `Thinking…`），仅在收到确认事件后用结果词（`Completed` / `Denied`）。
+| 内容 | 视觉角色 | 操作反馈 |
+| --- | --- | --- |
+| 正文、输入 | `--chat-text-sm`、`--chat-fg`，标题靠字重区分 | 长消息分段。用户向上阅读时不强制跳到底部 |
+| 用户消息 | `--chat-user-surface`、`--chat-user-border` | 长文本换行，附件独立展示 |
+| 代码和命令 | `--chat-text-code` 与等宽字体，区分行内和块级表面 | 代码可横向滚动，复制反馈预留宽度 |
+| 时间、计数与摘要 | `--chat-text-xs`、`--chat-text-2xs`、`--chat-text-3xs`、`--chat-fg-faint` | 次要信息不能盖过当前请求和错误 |
+| 审批 | `--chat-approval-surface`、`--chat-approval-border` | 展示工具、参数与作用范围，允许与拒绝均可辨认 |
+| 输入区与幽灵建议 | `--chat-composer-surface`、`--chat-fg-faint` | 输入框按内容增高；顶部可叠放紧凑的划词引用预览胶囊（可逐枚 `×` 移除）；空闲空输入时内联幽灵续写建议以 `--chat-fg-faint` 单行截断呈现（附 `Tab` 键帽提示或移动端可点按胶囊），采纳后转为正常 `--chat-fg` 草稿；发送、排队和中断按状态表达，避免按钮突然换位 |
+| 划词浮条与附属侧边抽屉 | 复用 `design-system` 浮层、抽屉表面与引用块语义 Token | 划词稳定后就近浮出紧凑 `[❝ 引用]` / `[💬 侧边问]` 胶囊；已发用户消息头部的引用段渲染为内嵌引用卡片（代码块保留语法高亮）；附属侧边对话在桌面以右侧轻量抽屉、在手机以底部抽屉呈现，不挤入左侧主会话列表 |
+| `/` · `$` · `@` 补全弹层 | 复用 `design-system` 浮层表面与高亮行语义 Token | 紧贴输入栏上沿向内展开并限高局部滚动；每行展示主标识（`/命令` 含 `/btw`、`$技能`、`@路径`）与单行简述/类型徽标，支持键盘高亮漫游与触控点选，绝不遮挡正在输入的当前光标行 |
 
----
+## 从摘要到证据
 
-## 2. Chat 专属字号与色彩阶梯
+1. [推理折叠行](../../frontend/feature-agent-chat/internal/ReasoningDisclosure.tsx)显示当前活动或用时摘要。展开展示可用内容，不用活动时长推断执行成功。
+2. [工具活动](../../frontend/feature-agent-chat/internal/ToolActivityRun.tsx)先给动词、简短目标、状态及可用耗时。多步操作提供汇总，展开后可辨认命令、输入和输出。长输出应在局部滚动。
+3. 阅读较早内容时保留滚动锚点，回到底部入口不得清空输入。加载历史失败或记录不完整时明确提示。历史审批与当前可操作请求分开。
+4. 结构化会话的空态建议与输入框内联幽灵建议（Ghost Text）分工明确：空态建议面向开场意图，内联幽灵建议面向当前上下文的下一步承接（按 `Tab / →` 或触控点按填入可编辑草稿，不直接抢发）。PTY 由[终端](features/terminal.md)承载，不能假定所有会话都能在两种模式间自由切换。
 
-所有聊天区域元素严格使用以下 5 档字号（禁止在组件内随意写散落像素值）：
+## 附件呈现
 
-| Token | 尺寸 | 用途 |
-| :--- | :--- | :--- |
-| `--chat-text-sm` | `13px` (行高 `1.6` 正文 / `20px` 单行) | 助手正文、用户气泡、工具/思考单行摘要、输入框正文 |
-| `--chat-text-xs` | `12px` | 标签、耗时、Token 计数、折叠次级信息 |
-| `--chat-text-2xs` | `11px` | 区块标题、代码语言标识、属性标签 |
-| `--chat-text-3xs` | `10px` | 微型状态徽章与角标 |
-| `--chat-text-code` | `12px` (等宽字体) | 行内代码、代码块、命令行输入、工具输出 |
+选择、粘贴和拖入共用同一组能力和大小限制，详见[附件契约](../../contracts/primitives/internal/chat-attachments.ts)。混合粘贴保留文字。上传项逐个显示准备、失败和重试，名称、移除与重试在窄屏仍应可达。需要文件读取权限时给出提示。
 
-色彩角色（均在 `frontend/design-system/internal/tokens.css` 的 `dark` 与 `warm` 中成对定义）：
-- `--chat-canvas`：主画布底色
-- `--chat-fg` / `--chat-fg-strong` / `--chat-fg-faint`：正文主字色 / 标题与强调字色 / 思考与工具摘要次级字色（Markdown 粗体与标题保持正文色系、靠字重区分）
-- `--chat-user-surface` / `--chat-user-border`：用户消息气泡（`max-width: 80%`、`rounded-xl`、`10px 14px`）
-- `--chat-inline-code-surface` / `--chat-code-surface` / `--chat-code-border`：行内代码胶囊与代码块表面
-- `--chat-row-hover`：单行可折叠活动行的轻悬停底色
-- `--chat-focus-ring`：滚动容器内整行控件采用 **inset 内嵌焦点环**，防裁剪
-
----
-
-## 3. 五大核心交互组件规范
-
-### 3.1 富 Markdown 与代码块渲染
-- 支持标题（`h1`–`h4`）、段落、有序/无序列表、粗体/斜体/删除线、行内代码胶囊、引用块、表格、分割线与围栏代码块。
-- 代码块顶部带语言标签与一键 `Copy` 按钮（复制后短暂反馈 `Copied` 并预留按钮宽度，避免抖动）。
-- 已完成的助手回复下方提供轻量操作条（`Copy response`、若有工作区变更提供 `Review Diff` 快捷入口），流式生成中隐藏。
-
-### 3.2 Reasoning / Thinking 极简折叠行
-- 单行紧凑呈现，左置折叠箭头（常态微弱/悬停或展开时显现，展开旋转 90°）：
-  - 进行中：`Thinking…`（带温和闪烁微动效，遵守 `prefers-reduced-motion`）；
-  - 完成后：自动折叠为 `Thought for X.Xs`（或字符数摘要）。
-- 点击展开后内容以 `--chat-fg-faint` 缩进显示，并限制最大高度（`max-height: 260px` 内部滚动），绝不把对话流无限拉长。
-
-### 3.3 工具执行行（Tool Line）与多步聚合（Tool Run）
-- **单行句子化描述**（`min-height: 26px`）：`[折叠箭头] [图标] [动词] [精简目标] [耗时/状态]`：
-  - `Bash` → `Ran` + 命令摘要
-  - `Read` / `ReadFile` → `Read` + 文件名
-  - `Edit` / `Write` → `Edited` / `Wrote` + 文件名
-  - `Grep` / `Search` → `Searched` + 关键词
-- **多步自动聚合**：同一回合出现 2 个及以上工具调用时，自动归入一个可折叠 **Activity Run**（展示汇总如 `3 tool calls · 1.4s`；运行中/待审批时展开可见当前步骤，回合结束后可一键折叠为单行）。
-- **按需展开详情**：点击任意单条工具行才挂载并展开缩进的 `Command / Input` 与有界滚动 `Output` 代码块（`max-height: 240px`）。
-
-### 3.4 底部联合停靠坞（Joined Bottom Dock）与悬浮“回到底部”圆钮
-- **悬浮毛玻璃 `Jump to latest` 圆钮**（`32×32px` 圆形，`backdrop-filter: blur`）：
-  - 仅在用户主动向上滚动离开底部时平滑淡入；
-  - 鼠标按下执行 `preventDefault()`，点击回到底部时**绝不抢走输入框焦点**。
-- **权限审批安全卡（Approval Dock）**：
-  - 紧贴输入框正上方停靠（Joined Card），使用独立安全边框与微抬升表面；
-  - 展示工具徽章、操作说明、等宽命令/参数预览；
-  - 视觉权重遵循 Orca UX 规则：**主确认动作 `Allow` 使用高辨识主按钮，回退动作 `Deny` 保持克制不抢视觉重心**。
-- **会话附件**
-  - hello.chatAttachments 与会话 attachmentCapabilities 共同决定入口。可选择、粘贴或拖入附件，混合粘贴保留文字。仅文件会话拒绝图片并提示原因。
-  - 每次最多 8 项、合计 20 MiB。PNG、JPEG、WebP 每张最多 4 MiB，支持的文本文件与 PDF 每份最多 10 MiB。支持列表以 contracts 为准。
-  - 加入即上传。上传中或失败时禁止发送，可移除或重试失败项。按响应状态提示格式、权限、会话或大小问题。PDF 和超过 256 KiB 的文本提示 Agent 需要文件读取权限。全部就绪后可仅发附件。草稿按会话保留在内存中，成功后只移除已发送项。
-  - 附件条支持横滑。历史图片接近可视区时才请求原图并缩小展示，点击放大，按 Esc 或关闭按钮返回。远离可视区时释放未打开的预览，浏览器不支持 IntersectionObserver 时直接加载。普通文件点击下载，内容不可用时保留名称并允许重试。
-- **悬浮圆角输入坞（Floating Composer）**：
-  - 居中限宽 `760px`，内部自动撑高多行输入区（`Enter` 发送、`Shift+Enter` 换行）；
-  - 底栏左侧放 Agent/模式状态胶囊（如 `claude · structured`）与工作区标识；
-  - 底栏右侧为**固定占位的单主动作按钮**：空闲态显示发送箭头（`Send`），Agent 运行中平滑切换为终止/打断按钮（`Stop`，调用 `sendTurn(..., { interrupt: true })` 或中断请求）。
-
-### 3.5 空态启动引导与双轨切换
-- 当结构化会话尚未开始首轮对话时，展示克制的居中空态与 3 个可点击的 **Starter Prompt** 快捷胶囊，点击直接填入或触发首轮对话。
-- 当会话处于 `pty` 或 `none` 模式时，明确说明当前运行轨道并提供单步切换至 `Terminal` / `Split` 的直达按钮。
+历史图片按需加载，放大后可用 Esc 或关闭按钮返回。文件内容不可用时保留名称，避免把失败附件静默隐去。验收参考[附件测试](../../tests/unit/frontend/feature-agent-chat/attachments.test.tsx)和[输入区测试](../../tests/unit/frontend/feature-agent-chat/composer-dock.test.tsx)。

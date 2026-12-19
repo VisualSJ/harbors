@@ -1,30 +1,105 @@
-import { matchesTurn } from './execution-port.js'
-import type { IEventBus } from '@harbor/contracts'
-import {
-  requiresExecution, needsExecutionOwner, needsTaskOwner, taskGuidance, taskSnapshot,
-  type createTaskService, type WorkerService
-} from '@harbor/core'
+import type { IEventBus, Result } from '@harbor/contracts'
+import { formatTaskPrompt, type createTaskService, type WorkerService } from '@harbor/core'
 import { createBusinessRuntime, type BusinessId } from './business-runtime.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 
+export interface TaskBotLauncher {
+  readonly maxRunning?: number
+  hasBot(botId: string): boolean
+  isSessionRunning(sessionId: string): boolean
+  startConversation(
+    botId: string,
+    title: string,
+    prompt: string
+  ): Promise<{ readonly sessionId: string; kickoff(): Promise<Result<void>> } | null>
+}
+
 interface Services {
-  interactions?: ReturnType<typeof import('@harbor/core').createInteractions>
   tasks?: ReturnType<typeof createTaskService>
+  taskLauncher?: TaskBotLauncher
   workers: WorkerService
   eventBus: IEventBus
   hasLiveExecution(): boolean
   recoverWorkers?(): void
-  queue: Omit<Parameters<typeof createWorkerNotifications>[0], 'workers' | 'eventBus' | 'task'>
+  queue: Omit<Parameters<typeof createWorkerNotifications>[0], 'workers' | 'eventBus' | 'paused'>
 }
 
-// Trusted composition only. A signed Bot service is still just a Bot service.
+// Trusted composition only. The optional task board never injects context into
+// conversations or locks sessions; when assigned to a Bot, it only starts a 100%
+// ordinary native Bot conversation with the task title/description as first prompt.
 export function createBusinessPlugins(
-  { interactions, tasks, workers, eventBus, hasLiveExecution, queue, recoverWorkers }: Services,
+  { tasks, taskLauncher, workers, eventBus, hasLiveExecution, queue, recoverWorkers }: Services,
   enabled: readonly BusinessId[] = ['task', 'bot']
 ) {
   let notifications: ReturnType<typeof createWorkerNotifications> | undefined
-  const linked = new Set<string>()
   let claimed = !recoverWorkers
+  const launchingTasks = new Set<number>()
+
+  async function sendInitialPrompt(id: number, sessionId: string, send: () => Promise<Result<void>>) {
+    let sent: Result<void>
+    try {
+      sent = await send()
+    } catch (error) {
+      tasks?.launchFailed(id, sessionId, '首条消息发送结果未知，请核对原对话。' + String(error))
+      return
+    }
+    if (!sent.ok) {
+      const unknown = ['TIMEOUT', 'OUTCOME_UNKNOWN'].includes(sent.error.code)
+      tasks?.launchFailed(id, sessionId,
+        (unknown ? '首条消息发送结果未知，请核对原对话。' : '首条消息发送失败。') + sent.error.message)
+    }
+  }
+
+  function dispatchReadyBotTasks() {
+    if (!claimed || !tasks || !taskLauncher || !runtime.available('task') || !runtime.available('bot')) return
+    const maxRunning = taskLauncher.maxRunning ?? 4
+    let activeRunning =
+      launchingTasks.size +
+      tasks
+        .list()
+        .filter((t) => {
+          if (t.archived || t.status !== 'in_progress' || !t.assigneeBotId) return false
+          const linked = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+          return linked.some((sid) => taskLauncher.isSessionRunning(sid))
+        }).length
+    if (activeRunning >= maxRunning) return
+
+    for (const ready of tasks.readyForBot()) {
+      if (activeRunning >= maxRunning) break
+      if (launchingTasks.has(ready.id) || !ready.assigneeBotId || !taskLauncher.hasBot(ready.assigneeBotId)) {
+        continue
+      }
+      launchingTasks.add(ready.id)
+      activeRunning++
+      const prompt = formatTaskPrompt(ready)
+      const botId = ready.assigneeBotId
+      const title = ready.title.slice(0, 120)
+      void (async () => {
+        let releaseTask: (() => void) | undefined
+        let releaseBot: (() => void) | undefined
+        try {
+          if (!claimed || !runtime.available('task') || !runtime.available('bot')) return
+          releaseTask = runtime.acquire('task.manage', 1)
+          releaseBot = runtime.acquire('bot.execute', 1)
+          const started = await taskLauncher.startConversation(botId, title, prompt)
+          if (!started) return
+          const linked = tasks.linkSession(ready.id, ready.version, started.sessionId)
+          if (!linked) return
+          // Some adapters resolve only after approval or turn completion.
+          void sendInitialPrompt(ready.id, started.sessionId, started.kickoff).catch(error => {
+            console.error('Task launch result could not be saved', ready.id, error)
+          })
+        } catch (error) {
+          console.error('Task Bot conversation launch failed', ready.id, error)
+        } finally {
+          releaseBot?.()
+          releaseTask?.()
+          launchingTasks.delete(ready.id)
+        }
+      })()
+    }
+  }
+
   const runtime = createBusinessRuntime([
     {
       id: 'task',
@@ -32,19 +107,12 @@ export function createBusinessPlugins(
         if (!tasks) throw Error('Task service unavailable')
         scope.provide('task.manage', 1)
         scope.guard(() => {
+          if (launchingTasks.size > 0) throw Error('Task Bot conversation launch in progress')
           tasks.handoff()
-          if (tasks.list().some(needsTaskOwner)) throw Error('Task execution or review still needs its owner')
-          workers.assertIdle(true)
-          notifications?.assertIdle(true)
         })
-        scope.context(id => {
-          const task = tasks.context({ session: id, action: 'read' }).task
-          const previous = linked.has(id)
-          if (task && !task.archived) linked.add(id)
-          else linked.delete(id)
-          const session = queue.session(id)
-          const guidance = session?.botId && !session.createdBySessionId ? taskGuidance(linked.has(id)) : ''
-          return guidance + taskSnapshot(task, previous)
+        scope.job('scheduler', () => {
+          tasks.tick()
+          dispatchReadyBotTasks()
         })
       }
     },
@@ -52,10 +120,9 @@ export function createBusinessPlugins(
       id: 'bot',
       activate(scope) {
         const owner = createWorkerNotifications({
-          ...queue, workers, eventBus, task: id => {
-            const state = runtime.available('task') ? tasks?.notificationReady(id) : undefined
-            return interactions?.pending(id) ? { binding: state?.binding ?? '', paused: true, retired: false } : state
-          }
+          ...queue,
+          workers,
+          eventBus
         })
         notifications = owner
         scope.cleanup(() => {
@@ -64,36 +131,9 @@ export function createBusinessPlugins(
         })
         scope.provide('bot.execute', 1)
         scope.guard(() => {
-          tasks?.handoff()
           if (hasLiveExecution()) throw Error('Bot session still active or waiting for input')
           owner.assertIdle()
           workers.assertIdle()
-          if (tasks?.list().some(needsExecutionOwner))
-            throw Error('Task execution still needs orchestration')
-        })
-        scope.cleanup(eventBus.subscribe(event => {
-          if (!claimed || !tasks || !runtime.available('task') || event.kind !== 'agent') return
-          const { sessionId, event: fact, seq } = event.payload
-          if (fact.type === 'turn.finished' && fact.outcome !== 'completed' &&
-              matchesTurn(queue.storage.latestAgentEvent(sessionId, 'turn.started'), event.payload))
-            tasks.stopContinuation(sessionId, fact.outcome)
-          if (fact.type === 'turn.started' && !fact.workerNotice && (fact.userPrompt || fact.attachments?.length))
-            tasks.workerTurn(sessionId, seq, true)
-          if (fact.type === 'turn.started' && fact.workerNotice) {
-            const notice = fact.workerNotice
-            if (notice.dispatchId) {
-              const dispatch = workers.get(notice.dispatchId)
-              if (!dispatch?.taskId || dispatch.parentSessionId !== sessionId ||
-                  dispatch.workerSessionId !== notice.worker ||
-                  dispatch.taskBinding !== tasks.notificationState(sessionId).binding ||
-                  workers.latest(notice.worker)?.dispatchId !== notice.dispatchId ||
-                  (notice.outcome !== 'waiting_input' && notice.seq !== dispatch.endSeq)) return
-            }
-            tasks.workerTurn(sessionId, seq)
-          }
-        }))
-        scope.job('scheduler', () => {
-          if (runtime.supports('task.manage', 1)) tasks?.tick()
         })
         scope.job('reports', owner.tick)
       }
@@ -120,48 +160,34 @@ export function createBusinessPlugins(
     const task = method.startsWith('task.')
     if (task && !runtime.supports('task.manage', 1)) throw Error('Task management is disabled')
     const approving = method === 'agent.approve' && params.decision === 'allow'
-    const interaction = method === 'session.request' || method === 'session.respond'
-    const session = (interaction || method === 'agent.sendTurn' || method === 'worker.send' || approving) &&
+    const session = (method === 'agent.sendTurn' || method === 'worker.send' || approving) &&
       typeof params.sessionId === 'string' ? queue.session(params.sessionId) : undefined
     const stop = params.interrupt === true && typeof params.content === 'string' && !params.content.trim()
     const execution = method.startsWith('bot.') || method.startsWith('worker.') ||
       (method === 'agent.create' && (params.createdBySessionId !== undefined || params.botId !== undefined)) ||
-      ((interaction || method === 'agent.sendTurn') && !stop && !!(session?.botId || session?.createdBySessionId || params.fromBotSession)) ||
+      (method === 'agent.sendTurn' && !stop && !!(session?.botId || session?.createdBySessionId || params.fromBotSession)) ||
       (approving && !!(session?.botId || session?.createdBySessionId)) ||
-      (method === 'memory.manage' && !!params.bot) ||
-      (method === 'task.change' && requiresExecution(params, () => tasks?.list() ?? []))
+      (method === 'memory.manage' && !!params.bot)
     if (execution) ensureReady()
     if (execution && !runtime.supports('bot.execute', 1)) throw Error('Orchestration unavailable. No work queued.')
     if (!task && !execution) return
-    // Retain the original task authority for a linked parent even when a
-    // caller explicitly omits the task ID. Independent chats remain available.
-    // worker.start and worker.send delegate directly to Agent handlers, without
-    // passing through RPC admission again. Resolve the same parent here.
-    const createdBy = method === 'worker.start'
-      ? (typeof params.fromBotSession === 'string' && params.fromBotSession.trim() ? params.fromBotSession : params.parentSessionId)
-      : method === 'agent.create' ? params.createdBySessionId : undefined
-    const parent = typeof createdBy === 'string' ? createdBy
-      : session?.createdBySessionId ?? (session?.botId ? session.sessionId : undefined)
-    const bound = !!parent && !!tasks?.notificationState(parent).binding
-    if (bound && !runtime.available('task')) throw Error('Task management is disabled')
-    const releaseTask = task || bound ? runtime.acquire('task.manage', 1) : undefined
+    const releaseTask = task ? runtime.acquire('task.manage', 1) : undefined
     const releaseBot = execution ? runtime.acquire('bot.execute', 1) : undefined
     return () => { releaseBot?.(); releaseTask?.() }
   }
   return {
     claim() { claimed = true; ensureReady() },
     acquireExecution() { ensureReady(); return runtime.acquire('bot.execute', 1) },
-    setEnabled: runtime.setEnabled, available: runtime.available,
+    setEnabled: runtime.setEnabled,
+    available: runtime.available,
     tick() {
       if (!claimed) return
       try { ensureReady() } catch (error) { console.error('Worker recovery failed', error); return }
       runtime.tick()
     },
-    close: runtime.close, admit,
-    context(id: string) {
-      if (!runtime.available('task') && linked.delete(id)) return taskSnapshot(undefined, true)
-      return runtime.context(id)
-    },
+    close: runtime.close,
+    admit,
+    context: runtime.context,
     notifications: {
       watch(worker: string, parent: string, after: number) { notifications?.watch(worker, parent, after) },
       acknowledge(worker: string, parent: string, seq: number) { notifications?.acknowledge(worker, parent, seq) }

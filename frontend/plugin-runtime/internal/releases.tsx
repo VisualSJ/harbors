@@ -4,7 +4,7 @@ import type { PluginId, PluginStatus } from '@harbor/contracts'
 import * as api from '../../plugin-api/index.js'
 import * as design from '../../design-system/index.js'
 const entries: Partial<Record<PluginId, string[]>> = {
-  diff: ['DiffViewerPane'], chat: ['AgentChatPane'], task: ['TaskCenter', 'TaskEntry', 'ConversationGoal'],
+  chat: ['AgentChatPane'], task: ['TaskCenter', 'TaskEntry'],
   bot: ['BotHeaderActions', 'CreateBotModal', 'NewBotConversationModal', 'RemoveBotModal', 'BotProfile', 'BotSidebarSection']
 }
 const host = globalThis as typeof globalThis & { __harborCandidate?: Record<string, unknown> }

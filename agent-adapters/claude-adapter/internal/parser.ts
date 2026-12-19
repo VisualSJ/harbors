@@ -1,5 +1,16 @@
-import type { AgentEvent, TurnId } from '@harbor/contracts'
-import { asNumber, asRecord, asString, summarizeOutput } from '../../event-normalizer/index.js'
+import {
+  sanitizeComposerCommands,
+  type AgentComposerCommand,
+  type AgentEvent,
+  type TurnId
+} from '@harbor/contracts'
+import {
+  asNumber,
+  asRecord,
+  asString,
+  extractSuggestedPrompt,
+  summarizeOutput
+} from '../../event-normalizer/index.js'
 
 export interface ClaudeParserState {
   turnId: TurnId
@@ -147,6 +158,37 @@ export function parseClaudeStreamMessage(
           resumable: true
         })
       }
+      if (Array.isArray(msg.slash_commands) || Array.isArray(msg.skills)) {
+        const discovered: AgentComposerCommand[] = []
+        const pushList = (list: unknown, kind: 'command' | 'skill') => {
+          if (!Array.isArray(list)) return
+          for (const rawItem of list) {
+            if (typeof rawItem === 'string') {
+              discovered.push({ name: rawItem, trigger: '/', kind, source: 'protocol' })
+              continue
+            }
+            const rec = asRecord(rawItem)
+            const name = asString(rec?.name) ?? asString(rec?.command)
+            if (!name) continue
+            const description = asString(rec?.description)
+            const argumentHint = asString(rec?.argumentHint) ?? asString(rec?.argument_hint)
+            discovered.push({
+              name,
+              trigger: '/',
+              kind,
+              ...(description ? { description } : {}),
+              ...(argumentHint ? { argumentHint } : {}),
+              source: 'protocol'
+            })
+          }
+        }
+        pushList(msg.slash_commands, 'command')
+        pushList(msg.skills, 'skill')
+        events.push({
+          type: 'commands.updated',
+          commands: sanitizeComposerCommands(discovered)
+        })
+      }
       if (subtype === 'init') {
         events.push({ type: 'session.status', status: 'idle', reason: 'Claude initialized' })
         return events
@@ -285,12 +327,15 @@ export function parseClaudeStreamMessage(
           (Array.isArray(msg.errors) ? summarizeOutput(msg.errors) : subtype)
         : undefined
 
+      const suggestedPrompt = extractSuggestedPrompt(msg)
+
       return [
         {
           type: 'turn.finished',
           turnId: state.turnId,
           outcome,
           ...(errorMessage !== undefined ? { errorMessage } : {}),
+          ...(suggestedPrompt !== undefined ? { suggestedPrompt } : {}),
           ...(usage !== undefined ? { usage } : {})
         },
         {

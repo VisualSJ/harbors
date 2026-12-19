@@ -6,9 +6,9 @@ import type {
   BotMemorySnapshot,
   BotRecord,
   DefaultsStore,
+  PermissionTier,
   ServerEvent,
   SessionRecord,
-  WorkspaceDiffFile,
   WorkspaceInfo
 } from '../../events/index.js'
 import type { AgentKind, BotId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
@@ -62,7 +62,6 @@ export interface IWorkspaceService {
   registerExisting(repoPath: string, name?: string): Promise<Result<WorkspaceInfo>>
   create(input: WorktreeCreateInput): Promise<Result<WorkspaceInfo>>
   remove(input: WorktreeRemoveInput): Promise<Result<void>>
-  diff(workspaceId: WorkspaceId): Promise<Result<readonly WorkspaceDiffFile[]>>
 }
 
 export interface IEventBus {
@@ -77,7 +76,12 @@ export interface CreateBotInput {
   readonly model?: string
 }
 
-export type UpdateBotInput = Pick<BotRecord, 'botId' | 'name' | 'purpose' | 'safetyMode' | 'workerSafetyMode'>
+export interface UpdateBotInput {
+  readonly botId: BotId
+  readonly name: string
+  readonly purpose: string
+  readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
+}
 
 export interface UpdateBotMemoryInput {
   readonly botId: BotId
@@ -91,11 +95,23 @@ export interface SyncBotInstructionsOptions {
   readonly onlyIfModified?: boolean
 }
 
+export interface CreateBotSessionOptions {
+  readonly sideOfSessionId?: SessionId | null
+  readonly agentKind?: AgentKind
+  readonly model?: string
+  readonly effort?: string
+  readonly safetyMode?: PermissionTier
+}
+
 export interface IBotService {
   list(): readonly BotRecord[]
   get(botId: BotId): BotRecord | undefined
   create(input: CreateBotInput): Promise<Result<BotRecord>>
-  createSession(botId: BotId, title?: string): Promise<Result<SessionRecord>>
+  createSession(
+    botId: BotId,
+    title?: string,
+    options?: CreateBotSessionOptions
+  ): Promise<Result<SessionRecord>>
   update(input: UpdateBotInput): Promise<Result<BotRecord>>
   remove(botId: BotId): Promise<Result<void>>
   getMemory(botId: BotId): Promise<Result<BotMemorySnapshot>>

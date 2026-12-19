@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
 
-it('compacts offline without losing comments, links, terminal states or session data', () => {
+it('compacts offline without losing comments, terminal states or session data', () => {
   const home = mkdtempSync(join(tmpdir(), 'compact-'))
   const data = join(home, 'data')
   const file = join(data, 'state.db')
@@ -47,7 +47,6 @@ it('compacts offline without losing comments, links, terminal states or session 
     expect(rows[2].archived).toBe(true)
     expect(rows[0].history).toEqual([
       {action:'create',time:0,author:'user',note:'create'},
-      {action:'link',time:1,author:'user',note:'',session:'s'},
       {action:'comment',time:3,author:'user',note:'comment'},
       {action:'complete',time:5,author:'user',note:''}
     ])

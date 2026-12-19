@@ -1,4 +1,9 @@
-import type { BotMemorySnapshot, BotRecord } from '@harbor/contracts'
+import {
+  normalizePermissionTier,
+  type BotMemorySnapshot,
+  type BotRecord,
+  type PermissionTier
+} from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
   Badge, Banner, Button, Field, Input, Select, Textarea, useHarborLocale, useT
@@ -18,6 +23,13 @@ interface Props {
   readonly status: (dirty: boolean, busy: boolean) => void
 }
 
+type BotSafetyChoice = 'inherit' | PermissionTier
+
+function toUiBotSafety(bot: Pick<BotRecord, 'safetyMode' | 'agentKind'>): BotSafetyChoice {
+  if (!bot.safetyMode) return 'inherit'
+  return normalizePermissionTier(bot.safetyMode, bot.agentKind) ?? 'inherit'
+}
+
 export function BotSettings({ bot, initialTab, status }: Props) {
   const t = useT()
   const { locale } = useHarborLocale()
@@ -25,13 +37,16 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const [original, setOriginal] = useState(bot)
   const [name, setName] = useState(bot.name)
   const [purpose, setPurpose] = useState(bot.purpose)
-  const [safetyMode, setSafetyMode] = useState(bot.safetyMode ?? 'compat')
-  const [workerSafetyMode, setWorkerSafetyMode] = useState(bot.workerSafetyMode ?? 'inherit')
+  const [safetyMode, setSafetyMode] = useState<BotSafetyChoice>(() => toUiBotSafety(bot))
   const [policyError, setPolicyError] = useState(false)
   const zh = locale === 'zh'
-  const modes = [
-    { value: 'default', label: zh ? '按 Agent 权限询问' : 'Ask per agent permissions' },
-    { value: 'auto', label: zh ? '自动执行安全操作' : 'Auto-approve safe actions' }
+  const modes: readonly { value: BotSafetyChoice; label: string; description?: string }[] = [
+    { value: 'inherit', label: t('prefs.inherit') },
+    { value: 'plan', label: t('bot.safetyTierPlan'), description: t('chat.configModePlanDesc') },
+    { value: 'default', label: t('bot.safetyTierDefault'), description: t('chat.configModeDefaultDesc') },
+    { value: 'accept-edits', label: t('bot.safetyTierAcceptEdits'), description: t('chat.configModeAcceptEditsDesc') },
+    { value: 'auto', label: t('bot.safetyTierAuto'), description: t('chat.configModeAutoDesc') },
+    { value: 'bypass', label: t('bot.safetyTierBypass'), description: t('chat.configModeBypassDesc') }
   ]
   const [files, setFiles] = useState<BotMemorySnapshot | null>(null)
   const [memory, setMemory] = useState('')
@@ -46,10 +61,11 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const update = useBotsStore(s => s.updateBot)
   const saveMemory = useBotsStore(s => s.saveMemory)
   const clearMemoryConflict = useBotsStore(s => s.clearMemoryConflict)
+  const baselineSafety = toUiBotSafety(original)
   const profileChanged = name.trim() !== original.name || purpose.trim() !== original.purpose ||
-    safetyMode !== (original.safetyMode ?? 'compat') || workerSafetyMode !== (original.workerSafetyMode ?? 'inherit')
+    safetyMode !== baselineSafety
   const profileConflict = bot.name !== original.name || bot.purpose !== original.purpose ||
-    bot.safetyMode !== original.safetyMode || bot.workerSafetyMode !== original.workerSafetyMode
+    bot.safetyMode !== original.safetyMode
   const soulChanged = !!files && soul !== files.soulMarkdown
   const memoryChanged = !!files && memory !== files.memoryMarkdown
   const dirty = profileChanged || soulChanged || memoryChanged
@@ -74,8 +90,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
     setPolicyError(false)
     setName(bot.name)
     setPurpose(bot.purpose)
-    setSafetyMode(bot.safetyMode ?? 'compat')
-    setWorkerSafetyMode(bot.workerSafetyMode ?? 'inherit')
+    setSafetyMode(toUiBotSafety(bot))
   }
 
   function refresh() {
@@ -111,11 +126,10 @@ export function BotSettings({ bot, initialTab, status }: Props) {
       if (profileChanged && !profileConflict) {
         const saved = await update({
           botId, name: name.trim(), purpose: purpose.trim(),
-          ...(safetyMode !== (original.safetyMode ?? 'compat') && { safetyMode }),
-          ...(workerSafetyMode !== (original.workerSafetyMode ?? 'inherit') && { workerSafetyMode })
+          ...(safetyMode !== baselineSafety && { safetyMode })
         })
         if (!saved) return
-        if ((saved.safetyMode ?? 'compat') !== safetyMode || (saved.workerSafetyMode ?? 'inherit') !== workerSafetyMode) {
+        if (toUiBotSafety(saved) !== safetyMode) {
           setPolicyError(true)
           return
         }
@@ -123,6 +137,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
         setOriginal(saved)
         setName(saved.name)
         setPurpose(saved.purpose)
+        setSafetyMode(toUiBotSafety(saved))
       }
       if (files) {
         const payload = buildDirtyMemorySaveParams({
@@ -168,16 +183,13 @@ export function BotSettings({ bot, initialTab, status }: Props) {
           <Textarea id="bot-profile-purpose" rows={3} value={purpose} disabled={saving}
             onChange={event => setPurpose(event.target.value)} />
         </Field>
-        <Field label={zh ? 'Bot 执行权限' : 'Bot permissions'}
-          hint={zh ? '兼容模式沿用原有行为。Antigravity 自动执行安全操作，其他 Agent 使用原生设置。Codex 请保留兼容模式。' : 'Compatibility uses Auto for Antigravity and native defaults elsewhere. Keep Compatibility for Codex.'}>
-          <Select disabled={saving} value={safetyMode} onValueChange={v => setSafetyMode(v as typeof safetyMode)}
-            options={[{ value: 'compat', label: zh ? '兼容模式' : 'Compatibility' }, ...modes]} />
+        <Field label={t('bot.safetyLabel')} hint={t('bot.safetyHint')}>
+          <Select disabled={saving} value={safetyMode} onValueChange={v => setSafetyMode(v as BotSafetyChoice)}
+            options={modes} />
         </Field>
-        <Field label={zh ? 'Worker 执行权限' : 'Worker permissions'}
-          hint={zh ? '下一轮生效。指定模式需要 Agent 支持，否则会暂停执行并提示。自动模式仍可能请求审批。' : 'Applies next turn. Unsupported explicit modes block execution. Auto may still ask.'}>
-          <Select disabled={saving} value={workerSafetyMode} onValueChange={v => setWorkerSafetyMode(v as typeof workerSafetyMode)}
-            options={[{ value: 'inherit', label: zh ? '跟随 Bot' : 'Follow Bot' }, ...modes]} />
-        </Field>
+        {safetyMode === 'bypass' && (
+          <Banner variant="warning" layout="strip">{t('prefs.safetyBypassWarning')}</Banner>
+        )}
         {policyError && <Banner variant="danger">{zh ? '主机未保存权限，请更新主机后重试。' : 'Permissions were not saved. Update the host and retry.'}</Banner>}
       </> : !files ? (
         !error && <p role="status">{t('botMemoryModal.loading')}</p>

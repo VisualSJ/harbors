@@ -12,7 +12,6 @@ const sources = [
   'agent-adapters/event-normalizer/internal/line-parser.ts',
   'frontend/protocol-client/internal/session-reply.ts',
   'frontend/app-shell/internal/session-sync.ts',
-  'core/session/internal/interactions.ts',
   'core/storage/internal/event-index.ts',
   'frontend/state-agents/internal/history-projection.ts',
   'server/bootstrap/internal/bot-sync.ts',
@@ -42,7 +41,7 @@ export default defineConfig({
       'tests/unit/server/{auth/*,bootstrap/bot-sync,rpc-dispatcher/terminal-control}.test.ts',
       'tests/unit/agent-adapters/event-normalizer/line-parser.test.ts',
       'tests/unit/frontend/{app-shell/lan-connection,app-shell/session-sync,protocol-client/host,state-agents/*}.test.ts',
-      'tests/unit/core/{workspace/directories,session/interactions,storage/*,worker/*,linked-work/service,task/*}.test.ts'
+      'tests/unit/core/{workspace/directories,storage/*,worker/*,task/*}.test.ts'
     ],
     coverage: {
       enabled: true,

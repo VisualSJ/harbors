@@ -4,7 +4,7 @@ import {
   Button, Popover, LayersIcon, DropdownMenu, EmptyState, SlidersIcon, useT, type DropdownMenuItemSpec
 } from '../../design-system/index.js'
 import { WorkbenchHost, workbenchResource, type Resource, type WorkbenchPlugin } from './host.js'
-import { LayoutSurface, type ExtraScopeTab } from './LayoutSurface.js'
+import { LayoutSurface } from './LayoutSurface.js'
 
 class PanelBoundary extends Component<{
   children: ReactNode
@@ -22,7 +22,7 @@ interface Context {
   readonly onOpenView?: () => void
   readonly tabActions?: (resource: Resource) => ReactNode
   readonly tabLeading?: ReactNode
-  readonly tabTrailing?: (resource: Resource) => ReactNode
+  readonly tabSubtitle?: (resource: Resource) => string | undefined
   readonly tabMenuItems?: (resource: Resource) => readonly DropdownMenuItemSpec[]
   readonly tabScope?: string
   readonly workspaceId: string | null
@@ -71,25 +71,6 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
     registrations.clear()
   }, [host, registrations])
 
-  const [beside, setBeside] = useState<string>()
-  const [pins, setPins] = useState<string[]>([])
-  useLayoutEffect(() => {
-    setBeside(undefined)
-    if (!storageKey) return
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(storageKey + '.pins') ?? '[]')
-      setPins(Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : [])
-    } catch { setPins([]) }
-  }, [storageKey])
-  useLayoutEffect(() => {
-    if (beside && !instances.some(item => item.id === beside)) setBeside(undefined)
-  }, [beside, instances])
-  function pin(session: string, value: boolean) {
-    const next = value ? [...pins, session] : pins.filter(id => id !== session)
-    setPins(next)
-    if (storageKey) sessionStorage.setItem(storageKey + '.pins', JSON.stringify(next))
-    if (value && host.isDismissed(session)) host.toggleSessionTab(session)
-  }
   const [viewsOpen, setViewsOpen] = useState(false)
   const pluginActions = plugins
     .filter(plugin => !plugin.required && (trustedLocal || !plugin.localOnly))
@@ -115,30 +96,17 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       </Button>
     }>
       <nav className="hb-workspace-tools" aria-label={t('nav.workspaceViews')}>
-        {owners.flatMap(owner => owner.plugin.localOnly && !trustedLocal ? [] : owner.plugin.panels.map(def => {
+        {owners.flatMap(owner => owner.plugin.localOnly && !trustedLocal ? [] : owner.plugin.panels.filter(def => def.kind === 'workbench').map(def => {
           const { menu } = def
-          const candidates = def.kind === 'workbench' ? [workbenchResource] :
-            resources.filter(r => r.workspaceId === workspaceId && r.kind === def.kind &&
-              (!context.tabScope || r.tabScope === context.tabScope))
           const label = t(menu.label)
-          const open = (resource: Resource) => {
-            setViewsOpen(false)
-            if (host.execute(owner, def.commandId, resource)) context.onOpenView?.()
-          }
-          const target = candidates[0]
-          return def.kind === 'workspace' || def.kind === 'workbench' ? (
-            <Button key={menu.id} size="sm" disabled={!target || !storageKey}
-              onClick={() => target && open(target)} aria-label={label} title={label}>
+          return (
+            <Button key={menu.id} size="sm" disabled={!storageKey}
+              onClick={() => {
+                setViewsOpen(false)
+                if (host.execute(owner, def.commandId, workbenchResource)) context.onOpenView?.()
+              }} aria-label={label} title={label}>
               {menu.icon}<span>{label}</span>
             </Button>
-          ) : (
-            <DropdownMenu key={menu.id} trigger={
-              <Button size="sm" disabled={!storageKey} aria-label={label} title={label}>
-                {menu.icon}<span>{label}</span>
-              </Button>
-            } items={candidates.length ? candidates.map(r => ({
-              id: r.sessionId!, label: r.title, onSelect: () => open(r)
-            })) : [{ id: 'empty', label: t('layout.noSessions'), disabled: true, onSelect: () => {} }]} />
           )
         }))}
         <DropdownMenu trigger={
@@ -158,58 +126,23 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       r.sessionId === item.sessionId && r.kind === item.definition.kind)
     return [item.id, { item, resource }] as const
   }))
+  const focusedView = layout.focused ? views.get(layout.focused) : undefined
+
   const panel = layout.root && (
     <LayoutSurface
       layout={context.hidden ? { ...layout, focused: null } : layout}
       onChange={host.change}
-      beside={beside}
-      onSplitChange={setBeside}
-      showTab={id => {
-        const session = views.get(id)?.resource?.sessionId
-        return !session || pins.includes(session)
-      }}
-      onClose={id => {
-        const session = views.get(id)?.resource?.sessionId
-        if (session && pins.includes(session)) pin(session, false)
-        if (id === beside) setBeside(undefined)
-        host.closeTab(id)
-      }}
+      onClose={id => host.closeTab(id)}
       tabLeading={context.tabLeading}
       scope={id => views.get(id)?.resource?.tabScope}
       statusDot={id => views.get(id)?.resource?.statusDot}
-      closable={id => views.get(id)?.resource?.closable !== false}
-      extraTabs={(activeId, openTabIds): readonly ExtraScopeTab[] => {
-        const activeResource = views.get(activeId)?.resource
-        const activeScope = activeResource?.tabScope
-        if (!activeScope) return []
-        const openSessionIds = new Set(
-          openTabIds.map((id) => views.get(id)?.resource?.sessionId).filter((s): s is string => Boolean(s))
-        )
-        return resources
-          .filter((r) => r.tabScope === activeScope && r.sessionId && pins.includes(r.sessionId) && !openSessionIds.has(r.sessionId) && !host.isDismissed(r.sessionId))
-          .map((r) => ({
-            id: r.sessionId!,
-            onClose: r.closable ? () => pin(r.sessionId!, false) : undefined,
-            title: r.title,
-            fullTitle: r.scopeLabel ? r.scopeLabel + ' · ' + r.title : r.title,
-            statusDot: r.statusDot,
-            onSelect: () => host.openSession(r.sessionId!)
-          }))
-      }}
-      tabTrailing={id => {
+      subtitle={id => {
         const resource = views.get(id)?.resource
-        return resource && context.tabTrailing?.(resource)
+        return resource && (context.tabSubtitle?.(resource) ?? resource.scopeLabel)
       }}
       menuItems={id => {
         const resource = views.get(id)?.resource
-        if (!resource) return []
-        const items = [...(context.tabMenuItems?.(resource) ?? [])]
-        const session = resource.sessionId
-        if (session) items.push({
-          id: 'pin', label: t(pins.includes(session) ? 'tabs.hideSession' : 'tabs.showSession'),
-          onSelect: () => pin(session, !pins.includes(session))
-        })
-        return items
+        return resource ? [...(context.tabMenuItems?.(resource) ?? [])] : []
       }}
       fullTitle={id => {
         const resource = views.get(id)?.resource
@@ -247,25 +180,17 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
       }}
     />
   )
+
   return {
     menu, panel, pluginActions, workbenchActions, hasSelection: Boolean(layout.focused),
     selectScope: host.selectScope,
-    focusedResource: views.get(layout.focused ?? '')?.resource,
+    focusedResource: focusedView?.resource,
     requestSettings: host.requestSettings,
     activePlugins: owners.map(owner => owner.plugin),
     settings: owners.flatMap(owner => owner.plugin.settings ?? []),
-    focusedSessionId: context.hidden ? undefined : views.get(layout.focused ?? '')?.resource?.sessionId,
+    focusedSessionId: context.hidden ? undefined : focusedView?.resource?.sessionId,
     openSession: host.openSession,
-    openWorkspaceView: (command: string, id: string) => {
-      const owner = owners.find(o => o.plugin.panels.some(p => p.kind === 'workspace' && p.commandId === command))
-      const resource = resources.find(r => r.workspaceId === id && r.kind === 'workspace')
-      if (owner && resource && storageKey) host.execute(owner, command, resource)
-    },
-    toggleSessionTab: (session: string) => pin(session, !pins.includes(session)),
-    pinned: (session: string) => pins.includes(session),
-    isBeside: (session: string) => !!beside && views.get(beside)?.resource?.sessionId === session,
-    endComparison: () => setBeside(undefined),
-    compareWorkspace: () => setBeside(layout.focused ?? undefined),
-    supports: (kind: Resource['kind']) => owners.some(o => o.plugin.panels.some(p => p.kind === kind))
+    supports: (kind: Resource['kind']) => owners.some(o => o.plugin.panels.some(p => p.kind === kind)),
+    workspaceId
   }
 }

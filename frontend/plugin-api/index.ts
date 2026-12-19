@@ -5,13 +5,8 @@ export {
 } from './internal/messages.js'
 export { liveView, replaceViews, useReleaseState } from './internal/live.js'
 
-export interface TaskHost {
+export interface PeerHost {
   offline?: boolean
   id: string
   name: string
-}
-
-// A conversation accessory may ask the user to choose a destination before sending.
-export interface ChatSendGuard {
-  beforeSend?: (text: string, send: () => Promise<void>) => void
 }

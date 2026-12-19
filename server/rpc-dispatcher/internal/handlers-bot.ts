@@ -1,4 +1,10 @@
-import { createHarborError, RPC_METHOD, type AgentKind } from '@harbor/contracts'
+import {
+  createHarborError,
+  isPermissionTier,
+  RPC_METHOD,
+  type AgentKind,
+  type BotRecord
+} from '@harbor/contracts'
 import {
   asNonEmptyString,
   asOptionalString,
@@ -33,7 +39,33 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           createHarborError('INVALID_ARGUMENT', 'Invalid Bot or conversation title')
         )
       }
-      return fromResult(id, await botService.createSession(botId, title), withApprovals)
+      const sideOfSessionId = asNonEmptyString(params.sideOfSessionId)
+      if (params.sideOfSessionId !== undefined) {
+        if (!sideOfSessionId) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid sideOfSessionId'))
+        }
+        const hostParent = ctx.deps.sessionService.getSession(sideOfSessionId)
+        if (!hostParent || hostParent.management === 'archived') {
+          return rpcErr(id, createHarborError('NOT_FOUND', 'Parent session not found for side chat'))
+        }
+        if (hostParent.sideOfSessionId) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Cannot create a nested side chat'))
+        }
+      }
+      const agentKind = (asNonEmptyString(params.agentKind) ??
+        asNonEmptyString(params.kind)) as AgentKind | undefined
+      const model = asNonEmptyString(params.model)
+      const effort = asNonEmptyString(params.effort)
+      const options = sideOfSessionId
+        ? {
+            sideOfSessionId,
+            ...(agentKind ? { agentKind } : {}),
+            ...(model ? { model } : {}),
+            ...(effort ? { effort } : {}),
+            safetyMode: 'plan' as const
+          }
+        : undefined
+      return fromResult(id, await botService.createSession(botId, title, options), withApprovals)
     },
 
     [RPC_METHOD.BOT_CREATE]: async ({ id, params }) => {
@@ -52,7 +84,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       return fromResult(id, res)
     },
 
-    [RPC_METHOD.BOT_UPDATE]: async ({ id, params, conn }) => {
+    [RPC_METHOD.BOT_UPDATE]: async ({ id, params }) => {
       if (!botService) {
         return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
       }
@@ -65,14 +97,23 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           createHarborError('INVALID_ARGUMENT', 'botId, name and purpose are required')
         )
       }
-      const { safetyMode, workerSafetyMode } = params
-      if ((safetyMode !== undefined || workerSafetyMode !== undefined) &&
-          (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost)))
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请在工作台修改执行权限'))
-      if ((safetyMode !== undefined && safetyMode !== 'compat' && safetyMode !== 'default' && safetyMode !== 'auto') ||
-          (workerSafetyMode !== undefined && workerSafetyMode !== 'inherit' && workerSafetyMode !== 'default' && workerSafetyMode !== 'auto'))
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot or Worker safety mode'))
-      return fromResult(id, await botService.update({ botId, name, purpose, safetyMode, workerSafetyMode }))
+      const { safetyMode } = params
+      const validBotSafety =
+        safetyMode === undefined ||
+        safetyMode === 'inherit' ||
+        safetyMode === 'compat' ||
+        isPermissionTier(safetyMode)
+      if (!validBotSafety)
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot safety mode'))
+      return fromResult(
+        id,
+        await botService.update({
+          botId,
+          name,
+          purpose,
+          safetyMode: safetyMode as BotRecord['safetyMode'] | 'inherit' | undefined
+        })
+      )
     },
 
     [RPC_METHOD.BOT_REMOVE]: async ({ id, params }) => {

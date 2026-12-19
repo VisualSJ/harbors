@@ -49,18 +49,7 @@ export const nodesPlugin = {
   label: 'nodes.title',
   required: true,
   localOnly: true,
-  panels: [],
-  settings: [
-    {
-      id: 'nodes',
-      group: 'service',
-      label: 'nodes.title',
-      navigation: { label: 'nodes.manage', group: { label: 'prefs.devices', order: 40 }, order: 10 },
-      keywords: '设备 主机 节点 配对 邀请 host remote',
-      localOnly: true,
-      Page: NodePanel
-    }
-  ]
+  panels: []
 } as const
 
 function defaultKey(id: string) {
@@ -131,7 +120,7 @@ export function useNodes(connection: string) {
 type Nodes = ReturnType<typeof useNodes>
 export const NodesContext = createContext<Nodes | null>(null)
 
-function NodePanel() {
+export function NodePanel() {
   const t = useT()
   const { status, changed, error: loadError, preferred: defaultHost } = useContext(NodesContext)!
   const [error, setError] = useState('')

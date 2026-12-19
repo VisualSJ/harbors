@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection, type Socket } from 'node:net'
+import { resolve } from 'node:path'
 import {
   CLIENT_CAPABILITIES,
   createHarborError,
@@ -45,6 +46,8 @@ export interface RpcClientOptions {
   readonly connectTimeoutMs?: number
   readonly requestTimeoutMs?: number
   readonly serverEntry?: string
+  readonly managedSessionId?: string
+  readonly managedAgent?: boolean
 }
 
 export interface RpcCallOptions {
@@ -368,13 +371,31 @@ export async function connectRpcClient(
 
   const client = new UnixRpcClient(socketRes.value, requestTimeoutMs)
 
+  const envHome = process.env.HARBOR_HOME?.trim()
+  const inheritEnvProvenance = !envHome || resolve(harborHome) === resolve(envHome)
+  const envSessionId = inheritEnvProvenance
+    ? (process.env.HARBOR_SESSION_ID?.trim() || process.env.HARBOR_BOT_SESSION_ID?.trim() || undefined)
+    : undefined
+  const managedSessionId = options.managedSessionId?.trim() || envSessionId
+  const managedAgent =
+    options.managedAgent ??
+    (Boolean(managedSessionId) ||
+      (inheritEnvProvenance &&
+        Boolean(
+          process.env.HARBOR_MANAGED_AGENT?.trim() ||
+            process.env.HARBOR_BOT_ID?.trim() ||
+            process.env.HARBOR_WORKER_OWNER?.trim()
+        )))
+
   const helloRes = await client.call(
     RPC_METHOD.HELLO,
     {
       protocolVersion: PROTOCOL_VERSION,
       token,
       clientKind: 'cli',
-      capabilities: [...CLIENT_CAPABILITIES]
+      capabilities: [...CLIENT_CAPABILITIES],
+      ...(managedSessionId ? { managedSessionId } : {}),
+      ...(managedAgent ? { managedAgent: true } : {})
     },
     connectTimeoutMs
   )

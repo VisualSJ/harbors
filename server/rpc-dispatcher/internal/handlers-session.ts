@@ -26,6 +26,8 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
           await sessionService.renameSession(sessionId, asOptionalString(params.title) ?? ''),
           withApprovals
         )
+      case RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT:
+        return fromResult(id, sessionService.promoteSideChat(sessionId), withApprovals)
       case RPC_METHOD.SESSION_STOP:
         return fromResult(id, await sessionService.stopSession(sessionId), withApprovals)
       case RPC_METHOD.SESSION_ARCHIVE:
@@ -61,6 +63,7 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
     [RPC_METHOD.SESSION_GET]: handleSessionMutationOrLookup,
     [RPC_METHOD.SESSION_CAPABILITIES]: handleSessionMutationOrLookup,
     [RPC_METHOD.SESSION_RENAME]: handleSessionMutationOrLookup,
+    [RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT]: handleSessionMutationOrLookup,
     [RPC_METHOD.SESSION_ARCHIVE]: handleSessionMutationOrLookup,
     [RPC_METHOD.SESSION_RESTORE]: handleSessionMutationOrLookup,
     [RPC_METHOD.SESSION_STOP]: handleSessionMutationOrLookup,

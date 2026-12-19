@@ -218,6 +218,7 @@ export interface WorkspaceEmptyStateProps {
   readonly hasSessions?: boolean
   readonly hasWorkspaces: boolean
   readonly activeWorkspace?: WorkspaceInfo
+  readonly hostOffline?: boolean
   readonly connected: boolean
   readonly hasConnectionKey: boolean
   readonly supportsStructured: boolean
@@ -226,6 +227,7 @@ export interface WorkspaceEmptyStateProps {
   readonly onCreateBot: () => void
   readonly onAddAgent: () => void
   readonly onAddTerminal: () => void
+  readonly onImportExternal?: () => void
 }
 
 export function WorkspaceEmptyState({
@@ -233,6 +235,7 @@ export function WorkspaceEmptyState({
   hasSessions,
   hasWorkspaces,
   activeWorkspace,
+  hostOffline = false,
   connected,
   hasConnectionKey,
   supportsStructured,
@@ -240,7 +243,8 @@ export function WorkspaceEmptyState({
   onOpenProject,
   onCreateBot,
   onAddAgent,
-  onAddTerminal
+  onAddTerminal,
+  onImportExternal
 }: WorkspaceEmptyStateProps) {
   const { t } = useI18n()
 
@@ -277,6 +281,11 @@ export function WorkspaceEmptyState({
       subtitle={activeWorkspace?.path}
       actions={sidebarToggle}
     >
+      {hostOffline ? (
+        <Banner layout="strip" variant="info">
+          {t('nodes.hostOfflineReadonly')}
+        </Banner>
+      ) : null}
       <div className="hb-welcome">
         <EmptyState
           icon={<HarborMark size={48} />}
@@ -289,7 +298,7 @@ export function WorkspaceEmptyState({
               <Button
                 size="sm"
                 variant="primary"
-                disabled={!activeWorkspace || !hasConnectionKey || !supportsStructured}
+                disabled={hostOffline || !activeWorkspace || !hasConnectionKey || !supportsStructured}
                 onClick={onAddAgent}
               >
                 <BotIcon size={18} aria-hidden /> {t('sidebar.addAgent')}
@@ -297,11 +306,21 @@ export function WorkspaceEmptyState({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={!activeWorkspace || !hasConnectionKey || !supportsPty}
+                disabled={hostOffline || !activeWorkspace || !hasConnectionKey || !supportsPty}
                 onClick={onAddTerminal}
               >
                 <TerminalIcon size={18} aria-hidden /> {t('sidebar.addTerm')}
               </Button>
+              {onImportExternal ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={hostOffline || !activeWorkspace || !hasConnectionKey || !supportsStructured}
+                  onClick={onImportExternal}
+                >
+                  {t('sidebar.importExternal')}
+                </Button>
+              ) : null}
             </div>
           }
         />

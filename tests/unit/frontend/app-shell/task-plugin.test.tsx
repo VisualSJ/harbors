@@ -6,14 +6,11 @@ import { PluginPage } from '../../../../frontend/app-shell/internal/PluginPage.j
 it('renders the sidebar entry but defers mounting the page until selected', () => {
   const { Entry } = taskPlugin.page
   expect(renderToStaticMarkup(<Entry active onSelect={() => {}} />)).toContain('aria-current="page"')
-  expect(renderToStaticMarkup(
-    <PluginPage plugin={taskPlugin} active={false} sessions={[]} projects={[]} bots={[]} openSession={() => {}} />
-  )).toBe('')
+  expect(renderToStaticMarkup(<PluginPage plugin={taskPlugin} active={false} />)).toBe('')
 })
 
-it('keeps a single sidebar entry and hides chat controls until a proposal arrives', () => {
-  const Proposal = taskPlugin.page.Accessory
-  expect(renderToStaticMarkup(<Proposal session="s" bot="Bot" machine="Mini" show={() => {}} />)).toBe('')
+it('exposes a standalone sidebar entry with no conversation chat accessory', () => {
+  expect('Accessory' in taskPlugin.page).toBe(false)
   const { Entry } = taskPlugin.page
   const html = renderToStaticMarkup(<Entry active={false} onSelect={() => {}} />)
   expect(html).toMatch(/任务中心|Tasks/)

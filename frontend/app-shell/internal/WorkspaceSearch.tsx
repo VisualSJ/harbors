@@ -11,7 +11,7 @@ export interface SearchItem {
 export function WorkspaceSearch({ items, pages, hosts, close, show }: {
   items: SearchItem[]
   pages: PagePlugin[]
-  hosts: readonly import('../../plugin-api/index.js').TaskHost[]
+  hosts: readonly import('../../plugin-api/index.js').PeerHost[]
   close: () => void
   show: (page: PagePlugin, id: number, host?: string) => void
 }) {

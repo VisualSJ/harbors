@@ -72,6 +72,21 @@ async function snapshot(distDir: string) {
     files.set('/assets/' + entry.name, { type, data })
     available -= data.length
   }
+  for (const [name, type] of [
+    ['favicon.svg', 'image/svg+xml'],
+    ['manifest.webmanifest', 'application/manifest+json; charset=utf-8']
+  ] as const) {
+    try {
+      const filePath = path.join(root, name)
+      if ((await lstat(filePath)).isFile()) {
+        const data = await readFileUnder(root, filePath, Math.min(available, 1024 * 1024))
+        files.set('/' + name, { type, data })
+        available -= data.length
+      }
+    } catch {
+      // Optional static metadata file may be absent in minimal test fixtures.
+    }
+  }
   const scripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)]
   if (
     !scripts.length ||
@@ -89,6 +104,7 @@ async function snapshot(distDir: string) {
       const nonce = randomBytes(16).toString('base64')
       const csp = [
         "default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'",
+        "manifest-src 'self'",
         "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "img-src 'self' data: blob:",
         "script-src 'self' 'nonce-" + nonce + "'", "connect-src 'self' " + origin.replace('https:', 'wss:')
       ]

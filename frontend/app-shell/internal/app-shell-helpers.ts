@@ -1,5 +1,5 @@
 import { sessionPurpose } from '../../agent-ui/index.js'
-import type { AgentCatalogEntry, AgentStatus, SessionRecord } from '@harbor/contracts'
+import { hostKey, resourceHost, type AgentCatalogEntry, type AgentStatus, type SessionRecord } from '@harbor/contracts'
 import { t, type HarborLocale } from '../../design-system/index.js'
 
 export { pickDefaultCatalogEntry } from '../../agent-ui/index.js'
@@ -39,24 +39,25 @@ export function formatRelativeTime(
 }
 
 export function formatSessionSubtitle(
-  session: Pick<SessionRecord, 'agentKind' | 'agentMode'>,
+  session: Pick<SessionRecord, 'agentKind' | 'agentMode' | 'sessionKind'>,
   status: AgentStatus,
   locale: HarborLocale = 'en'
 ): string {
+  const isTerminal = sessionPurpose(session) === 'terminal'
   if (status === 'exited') {
-    return session.agentKind
+    return !isTerminal && session.agentKind
       ? t('session.subtitleAgentExited', { agentKind: session.agentKind }, locale)
       : t('session.subtitleTerminalExited', undefined, locale)
   }
-  if (status === 'dormant' && session.agentKind) {
-    return t('session.subtitleAgentDormant', { agentKind: session.agentKind }, locale)
+  if (!isTerminal && session.agentKind) {
+    return t(
+      'session.subtitleAgentMode',
+      { agentKind: session.agentKind, mode: t('mode.chat', undefined, locale) },
+      locale
+    )
   }
-  if (session.agentKind) {
-    const modeLabel =
-      session.agentMode === 'structured'
-        ? t('mode.chat', undefined, locale)
-        : t('mode.terminal', undefined, locale)
-    return t('session.subtitleAgentMode', { agentKind: session.agentKind, mode: modeLabel }, locale)
+  if (isTerminal && session.agentKind) {
+    return t('session.detectedCli', { name: session.agentKind }, locale)
   }
   return t('session.subtitleTerminal', undefined, locale)
 }
@@ -71,4 +72,38 @@ export function groupSessions(sessions: readonly SessionRecord[]) {
     groups[session.management === 'archived' ? 'archived' : kind].push(session)
   }
   return groups
+}
+
+export function delegationOrigin(
+  session: Pick<SessionRecord, 'sessionId' | 'createdByBotId' | 'createdBySessionId' | 'delegatedFrom'>,
+  localNodeId?: string
+): {
+  readonly parentBotId: string
+  readonly parentSessionId?: string
+  readonly hostId?: string
+  readonly hostName?: string
+  readonly botName?: string
+} | undefined {
+  if (session.delegatedFrom) {
+    const rawHost = session.delegatedFrom.hostId
+    const originHost = !rawHost
+      ? resourceHost(session.sessionId)
+      : localNodeId && rawHost === localNodeId
+        ? ''
+        : rawHost
+    return {
+      parentBotId: hostKey(originHost, session.delegatedFrom.botId),
+      parentSessionId: hostKey(originHost, session.delegatedFrom.sessionId),
+      ...(rawHost ? { hostId: rawHost } : {}),
+      ...(session.delegatedFrom.hostName ? { hostName: session.delegatedFrom.hostName } : {}),
+      ...(session.delegatedFrom.botName ? { botName: session.delegatedFrom.botName } : {})
+    }
+  }
+  if (session.createdByBotId) {
+    return {
+      parentBotId: session.createdByBotId,
+      ...(session.createdBySessionId ? { parentSessionId: session.createdBySessionId } : {})
+    }
+  }
+  return undefined
 }

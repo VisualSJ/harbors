@@ -1,6 +1,6 @@
 # ADR-0004: 解耦持久对话会话与临时子进程，支持无感唤醒、闲置休眠与外部会话导入
 
-- **状态**: Accepted
+- **状态**: Accepted（2026-12 演进补充：界面层将闲置回收与唤醒彻底后台无感化，且项目新建对话默认采用免弹窗懒启动）
 - **日期**: 2026-12-12
 - **相关文档**: [system-overview.md](../architecture/system-overview.md), [agent-event-schema.md](../protocol/agent-event-schema.md), [wire-protocol.md](../protocol/wire-protocol.md)
 
@@ -43,7 +43,9 @@
    - **配置快照自动回放**：新进程唤醒后自动从该会话最近一次 `config.updated` 事件恢复用户选定的模型、思考强度与安全审核模式。
    - **外部会话失效优雅降级**：若 CLI 报错外部会话不存在或已过期，自动将该会话降级为 `exited`（`resumable: false`）并返回明确错误提示。
    - **纯 PTY 终端边界**：无 `externalSessionId` 的纯 Shell 终端（`agentMode: 'none'`）在守护进程重启后如实标记为 `exited`，绝不伪造 Shell 内核态。
-   - **闲置进程自动休眠（Idle Reaper）与语义标题同步**：空闲超时的长驻结构化进程可自动或手动（`agent.hibernate`）转入 `dormant` 释放内存；首轮提问或 `session_info_update` 自动生成/同步简洁会话标题。
+   - **闲置进程自动休眠（Idle Reaper）、免弹窗懒启动与界面彻底无感化**：
+     - 空闲超时的长驻结构化进程由后台自动转入 `dormant` 释放内存，下次发消息时按需无感唤醒；项目或 Bot 下点击「新建对话」均免弹窗直接创建空白 `dormant` 结构化会话（底栏可直接前置切换引擎与模型），在用户发送首条消息时才真正拉起子进程，首轮提问或 `session_info_update` 自动生成语义标题。
+     - **界面层隐藏内部进程驻留细节**：前端不暴露手动「休眠」或「保活」按钮，也不区分“进程驻留内存（`idle`）”与“进程已回收（`dormant`）”；用户界面统一呈现为直觉四态：**`待处理`**、**`运行中`**、**`空闲`**、**`已结束（只读）`**。外部会话扫描（`agent.listExternal`）仅在用户主动点开「接续本机 CLI 会话」时按需触发一次，平时切换项目或新建对话保持零后台扫盘。
 
 ## 4. 影响与代价 (Consequences)
 

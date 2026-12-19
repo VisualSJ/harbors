@@ -6,6 +6,7 @@ import { connect, createServer, type Server, type TLSSocket } from 'node:tls'
 import {
   hostKey,
   type ServerEvent,
+  NodeDelegateResult,
   NodeGrant,
   NodeOperation,
   NodeProgress,
@@ -52,7 +53,7 @@ const ttl = 300000
 export function createNodes(
   dataDir: string,
   loopback: boolean,
-  execute: (input: NodeOperation) => Promise<unknown>,
+  execute: (input: NodeOperation, caller?: { readonly nodeId: string; readonly name?: string }) => Promise<unknown>,
   changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void,
   openWorkbench: (nodeId: string, send: (data: unknown) => void, viaPhone: boolean) => Channel
 ) {
@@ -239,7 +240,7 @@ export function createNodes(
           if (channels.get(id) !== channel || links.get(owner.nodeId) !== link) throw Error('连接已断开')
           return result
         }
-        const result = await execute(input)
+        const result = await execute(input, { nodeId: owner.nodeId, name: owner.alias || owner.name })
         if (!owner.allowWorkbench || links.get(owner.nodeId) !== link) throw Error('连接已断开')
         return result
       },
@@ -489,6 +490,23 @@ export function createNodes(
     },
     close,
     connected: () => links.size > 0,
+    nodeStatus: () => (unavailable ? undefined : status()),
+    async callPeer(nodeId: string, rawInput: NodeOperation) {
+      if (unavailable || !server) throw Error('节点不可用')
+      const input = NodeOperation.parse(rawInput)
+      if (nodeId === keys?.nodeId) {
+        return execute(input, { nodeId, name: state.name })
+      }
+      const active = links.get(nodeId)
+      if (!active) throw Error('节点离线')
+      if (!active.workbench) throw Error('请在对方设备上确认连接')
+      const result = await active.call(input)
+      if (links.get(nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
+      if (input.op === 'list') return NodeSnapshot.parse(result)
+      if (input.op === 'progress') return NodeProgress.parse(result)
+      if (input.op === 'delegate') return NodeDelegateResult.parse(result)
+      return result
+    },
     publish(topic: 'tasks' | 'settings' | 'catalog') {
       for (const p of state.peers) {
         if (p.allowWorkbench) links.get(p.nodeId)?.send({ type: 'changed', topic, ...permissions(p) })
@@ -560,6 +578,7 @@ export function createNodes(
       if (links.get(p.nodeId) !== active || !active.workbench) throw Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)
       if (input.op === 'progress') return NodeProgress.parse(result)
+      if (input.op === 'delegate') return NodeDelegateResult.parse(result)
       return true
     }
   }

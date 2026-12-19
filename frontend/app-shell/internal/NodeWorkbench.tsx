@@ -12,7 +12,7 @@ import { useTerminalsStore } from '../../state-terminals/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { Button, StatusDot, StatusIcon, ServerIcon, Popover, useT } from '../../design-system/index.js'
 import { connected, connectionLabel, message } from './Nodes.js'
-import type { TaskHost } from '../../plugin-api/index.js'
+import type { PeerHost } from '../../plugin-api/index.js'
 
 type Peer = NodeStatus['peers'][number]
 interface Catalog {
@@ -26,6 +26,9 @@ type Entry = {
 }
 export function peerName(p: Peer) {
   return p.name || p.alias || '远程设备'
+}
+export function retainedOffline(p: Peer) {
+  return !p.online && !p.paused && p.workbench === true
 }
 async function readCatalog(peer: Peer): Promise<Catalog> {
   const id = peer.nodeId
@@ -67,10 +70,15 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
   useEffect(() => {
     const allowed =
       connection && status?.enabled && status.pairingVersion === 2 ? status.peers.filter(connected) : []
+    const retained = new Set(
+      (connection && status?.enabled && status.pairingVersion === 2 ? status.peers : [])
+        .filter((p) => connected(p) || retainedOffline(p))
+        .map((p) => p.nodeId)
+    )
     const current = requests.current
     const ids = new Set(allowed.map((p) => p.nodeId))
     for (const id of current.keys()) if (!ids.has(id)) current.delete(id)
-    setItems((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id))))
+    setItems((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => retained.has(id))))
     for (const p of allowed) {
       const id = p.nodeId
       const prev = current.get(id)
@@ -98,27 +106,27 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     }
   }, [status, connection])
   const catalog = useMemo(() => {
-    const hosts: TaskHost[] = []
+    const hosts: PeerHost[] = []
     const bots: BotRecord[] = [],
       workspaces: WorkspaceInfo[] = [],
       sessions: SessionRecord[] = []
     for (const p of status?.enabled && connection ? status.peers : []) {
-      if (!connected(p)) continue
+      if (!connected(p) && !retainedOffline(p)) continue
       const data = items[p.nodeId]?.catalog
-      hosts.push({ id: p.nodeId, name: peerName(p) })
+      if (connected(p)) hosts.push({ id: p.nodeId, name: peerName(p) })
       if (data) {
         bots.push(...data.bots)
         workspaces.push(...data.workspaces)
         sessions.push(...data.sessions)
       }
     }
-    const taskHosts = [...hosts]
+    const peerHosts = [...hosts]
     if (status?.enabled && connection) {
       for (const p of status.peers) {
-        if (!p.online && !p.paused) taskHosts.push({ id: p.nodeId, name: peerName(p), offline: true })
+        if (!p.online && !p.paused) peerHosts.push({ id: p.nodeId, name: peerName(p), offline: true })
       }
     }
-    return { hosts, taskHosts, bots, workspaces, sessions }
+    return { hosts, peerHosts, bots, workspaces, sessions }
   }, [items, status, connection])
   useEffect(() => {
     const incoming = catalog.sessions
@@ -158,12 +166,10 @@ function catalogSummary(entry: Entry | undefined, t: ReturnType<typeof useT>) {
 export function NodeStatusMenu({
   status,
   items,
-  onManageNodes,
   onOpenConnection
 }: {
   status: NodeStatus
   items: Record<string, Entry>
-  onManageNodes: () => void
   onOpenConnection: () => void
 }) {
   const t = useT()
@@ -212,19 +218,10 @@ export function NodeStatusMenu({
             size="sm"
             onClick={() => {
               setOpen(false)
-              onManageNodes()
-            }}
-          >
-            {t('nodes.manage')}
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => {
-              setOpen(false)
               onOpenConnection()
             }}
           >
-            {t('conn.settings')}
+            {t('prefs.devices')}
           </Button>
         </div>
       </div>

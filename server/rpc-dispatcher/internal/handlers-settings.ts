@@ -2,7 +2,7 @@ import { createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contrac
 import { rpcErr, rpcOk, type DispatcherContext, type RpcMethodTable } from './rpc-helpers.js'
 
 export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTable {
-  const { defaults, workspaceService, botService, agentSupervisor, eventBus } = deps
+  const { defaults, botService, agentSupervisor, eventBus } = deps
   const options = async (kind?: string) => await deps.modelOptions?.(kind) ?? []
   return {
     [RPC_METHOD.SETTINGS_READ]: async ({ id }) => {
@@ -24,10 +24,18 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
         const entry = option.models.find(m => m.name === model)
         if (!entry || (effort && !entry.levels.includes(effort))) return invalid()
       } else if (effort) return invalid()
-      const exists = row.scope === 'global' ? row.id === '' : row.scope === 'workspace'
-        ? workspaceService.get(row.id) && row.id !== '__harbor_bots__' : botService?.get(row.id)
+      const targetBot = row.scope === 'bot' ? botService?.get(row.id) : undefined
+      const exists = row.scope === 'global' ? row.id === '' : Boolean(targetBot)
       if (!exists) return rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
       if (!defaults.save(row)) return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
+      if (targetBot && targetBot.safetyMode !== row.values.safetyMode) {
+        await botService?.update({
+          botId: targetBot.botId,
+          name: targetBot.name,
+          purpose: targetBot.purpose,
+          safetyMode: row.values.safetyMode ?? 'inherit'
+        })
+      }
       eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
       return rpcOk(id, { ...row, version: row.version + 1 })
     }

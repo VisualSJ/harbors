@@ -16,40 +16,42 @@ const labels = {
 
 export function WorkerDetails({
   session,
+  parentSessionId,
   onOpen
 }: {
   session: SessionRecord
+  parentSessionId?: string
   onOpen?: (id: string) => void
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const { sessionId, createdBySessionId, keepAlive } = session
+  const { sessionId } = session
+  const resolvedParentId = parentSessionId ?? session.createdBySessionId
   const [rows, setRows] = useState<WorkerDispatch[]>([])
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
-  const [now, setNow] = useState(Date.now)
   const [confirmId, setConfirmId] = useState<string>()
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ id: string; text: string }>()
   useEffect(() => {
     let active = true
-    void client.call<WorkerDispatch[]>('worker.dispatches', { sessionId }).then((r) => {
+    const load = async () => {
+      let r = await client.call<WorkerDispatch[]>('worker.dispatches', { sessionId })
+      if ((!r.ok || !r.value.length) && session.delegatedFrom?.hostId) {
+        // Cross-host delegated Bot dispatches live on the originating parent host.
+        const localRows = await client.call<WorkerDispatch[]>('worker.dispatches', { remoteSessionId: sessionId })
+        if (localRows.ok && localRows.value.length) r = localRows
+      }
       if (active) {
         if (r.ok) setRows(r.value)
         else setError(r.error.message)
       }
-    })
+    }
+    void load()
     return () => {
       active = false
     }
-  }, [sessionId, session.status, session.dispatchStatus, revision])
-  const counting = !keepAlive && session.capabilities?.includes('hibernate')
-  useEffect(() => {
-    if (!counting) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [counting])
-  const seconds = Math.max(0, Math.ceil((session.updatedAtMs + 120000 - now) / 1000))
+  }, [sessionId, session.status, session.dispatchStatus, session.delegatedFrom?.hostId, revision])
   async function act(method: string, params: Record<string, unknown>) {
     setBusy(true)
     setError('')
@@ -71,22 +73,8 @@ export function WorkerDetails({
       <div className="hb-session-details__meta">
         <strong>{l('派发历史', 'Dispatch history')}</strong>
         <Badge>{rows.length}</Badge>
-        {counting && seconds > 0 && (
-          <span>
-            {l('预计休眠', 'Sleep in')} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-          </span>
-        )}
-        {session.management !== 'archived' && session.runtimeKind === 'structured' && (
-          <Button
-            size="sm"
-            disabled={busy}
-            onClick={() => void act('worker.setKeepAlive', { keepAlive: !keepAlive })}
-          >
-            {keepAlive ? l('恢复自动休眠', 'Allow sleep') : l('保持运行', 'Keep running')}
-          </Button>
-        )}
-        {createdBySessionId && onOpen && (
-          <Button size="sm" variant="ghost" onClick={() => onOpen(createdBySessionId)}>
+        {resolvedParentId && onOpen && (
+          <Button size="sm" variant="ghost" onClick={() => onOpen(resolvedParentId)}>
             {l('返回父会话', 'Parent chat')}
           </Button>
         )}
@@ -103,7 +91,6 @@ export function WorkerDetails({
             <Badge variant={d.status === 'failed' || d.status === 'uncertain' ? 'warning' : 'neutral'}>
               {l(labels[d.status], d.status.replaceAll('_', ' '))}
             </Badge>{' '}
-            {d.taskId ? '#' + d.taskId + ' · ' : ''}
             {d.title}
           </summary>
           <p>

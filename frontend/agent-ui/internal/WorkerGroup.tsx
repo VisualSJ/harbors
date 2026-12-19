@@ -6,7 +6,7 @@ export function groupWorkers(sessions: readonly SessionRecord[]) {
   const active: SessionRecord[] = []
   const finished: SessionRecord[] = []
   for (const s of sessions) {
-    if (!s.createdByBotId || s.management === 'archived') continue
+    if ((!s.createdByBotId && !s.delegatedFrom) || s.management === 'archived') continue
     const ended =
       s.dispatchStatus === 'completed' ||
       s.dispatchStatus === 'interrupted' ||

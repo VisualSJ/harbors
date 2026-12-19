@@ -2,6 +2,7 @@ import type { SessionAttachmentCapabilities } from '../../primitives/index.js'
 import type { TraceContext } from '../../primitives/index.js'
 import type { AgentKind, AgentMode, BotId, SessionId, WorkspaceId } from '../../primitives/index.js'
 import type { AgentEventEnvelope, AgentStatus } from './agent-events.js'
+import type { LegacySafetyMode, PermissionTier } from './defaults.js'
 
 export interface ForegroundProcessSnapshot {
   readonly pid: number
@@ -46,14 +47,6 @@ export interface WorkspaceInfo {
   readonly createdAtMs: number
 }
 
-export interface WorkspaceDiffFile {
-  readonly path: string
-  readonly status: 'added' | 'modified' | 'deleted' | 'renamed' | 'untracked'
-  readonly additions: number
-  readonly deletions: number
-  readonly patch?: string
-}
-
 export type SessionKind = 'terminal' | 'agent'
 export type RuntimeKind = 'pty' | 'structured'
 export type SessionManagement = 'active' | 'archived'
@@ -74,8 +67,15 @@ export interface SessionExecution {
   readonly reason?: 'worker' | 'report' | 'uncertain' | 'failure'
 }
 
+export interface SessionDelegationOrigin {
+  readonly hostId?: string
+  readonly hostName?: string
+  readonly botId: BotId
+  readonly botName?: string
+  readonly sessionId: SessionId
+}
+
 export interface SessionRecord {
-  readonly interaction?: import('./interaction.js').SessionInteraction
   /** Aggregate work for display and scheduling. status remains the local runtime state. */
   readonly execution?: SessionExecution
   readonly attachmentCapabilities?: SessionAttachmentCapabilities
@@ -95,13 +95,20 @@ export interface SessionRecord {
   readonly agentKind: AgentKind | null
   readonly status: AgentStatus
   readonly externalSessionId?: string | null
-  readonly launch?: { model?: string; effort?: string; restrictWorker?: boolean }
+  readonly launch?: {
+    model?: string
+    effort?: string
+    safetyMode?: PermissionTier
+    delegatedFrom?: SessionDelegationOrigin
+  }
+  readonly delegatedFrom?: SessionDelegationOrigin
   readonly dispatchStatus?: import('./worker.js').DispatchStatus
   readonly keepAlive?: boolean
   readonly resumable?: boolean
   readonly botId?: BotId | null
   readonly createdBySessionId?: SessionId | null
   readonly createdByBotId?: BotId | null
+  readonly sideOfSessionId?: SessionId | null
   readonly cols: number
   readonly rows: number
   readonly createdAtMs: number
@@ -109,8 +116,7 @@ export interface SessionRecord {
 }
 
 export interface BotRecord {
-  readonly safetyMode?: 'compat' | 'default' | 'auto'
-  readonly workerSafetyMode?: 'inherit' | 'default' | 'auto'
+  readonly safetyMode?: LegacySafetyMode
   readonly botId: BotId
   readonly name: string
   readonly purpose: string

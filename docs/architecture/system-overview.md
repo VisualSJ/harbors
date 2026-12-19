@@ -11,10 +11,10 @@
    - 可信组合入口注册 [Session 类型与 Runtime](../adr/ADR-0008-session-lifecycle.md)。会话服务在服务端协调生命周期并计算可执行操作。普通终端中切换 CLI 只改变探测结果。归档保留本地历史，恢复不启动进程，确认删除仅清除指定记录与事件。
 2. **协议驱动的多终端前端**
    - 前端界面与命令行客户端均不直接操作底层终端或本地数据库，统一通过本地 Unix Socket / WebSocket 与后台服务器通信，结合服务端无头终端快照实现秒级 `attach` 与断线无损恢复。
-   - 电脑显式启用[局域网访问](../adr/ADR-0009-lan-access.md)后，独立 HTTPS 入口只提供生产构建、同源配对和受控工作区图片。浏览器经本机批准，通过同源 WSS 进入同一个分发器。设备授权由服务端确定，管理通知保留在本机。每个浏览器独立维护工作台和草稿，终端控制权按连接分配。
-   - 工作台按[内置插件契约](./module-boundaries.md#内置工作台插件)装配工作区工具。Chat、Terminal 和 Diff 在同一布局中按实例绑定项目或会话。移动和关闭面板不改变后台会话生命周期。
+   - 电脑显式启用[局域网访问](../adr/ADR-0009-lan-access.md)后，独立 HTTPS 入口只提供生产构建、同源配对和受控工作区图片。已授权手机浏览器与桌面端拥有 **100% 对等的业务能力**（管理项目与 Worktree、创建与配置 Bot 记忆/专题笔记、免弹窗新建对话与底栏配置切换、配备 `Esc/Tab/Ctrl+C/方向键` 快捷辅助键条的终端接管，以及操作任务看板；仅底层宿主监听与配对开关限本机管理）。
+   - 工作台按[内置插件契约](./module-boundaries.md#内置工作台插件)装配纯粹单会话专注视图：主工作区永远全宽呈现当前选中的那 1 条 Agent 对话或持久终端（无内置 Diff 面板、无多会话标签栏、无左右分屏）；远端配对主机离线时不弹全局告警横幅，仅在侧栏筛选项以安静灰点标示并在点入离线会话时就近提示只读。
 3. **自动识别 Agent 并提供原生 Agent App 体验**
-   - 后台服务器采用双轨机制（结构化协议适配优先 + PTY 进程/Hook 探测兜底），将异构 CLI Agent（Claude Code、Codex、ACP 等）归一化为统一的 `AgentEvent` 流，驱动前端原生聊天、Tool Call 卡片、Diff 审阅与权限审批交互。
+   - 后台服务器采用双轨机制（结构化协议适配优先 + PTY 进程/Hook 被动探测），将异构 CLI Agent（Claude Code、Codex、Antigravity、ACP 等）归一化为统一的 `AgentEvent` 流，驱动前端原生聊天、Tool Call 卡片与权限审批交互。
 
 ---
 
@@ -24,7 +24,7 @@
 flowchart TD
     subgraph L3["L3 客户端与展现层 (CLI & Frontend)"]
         CLI["harbor CLI (命令行管理 / attach / --json)"]
-        WebUI["Frontend App (xterm.js 多终端 + Agent Native UI + Diff)"]
+        WebUI["Frontend App (纯粹单会话专注视图: Agent Native Chat + xterm.js 终端)"]
     end
 
     subgraph L2["L2 统一通信协议层 (Protocol & Transport)"]
@@ -96,9 +96,11 @@ sequenceDiagram
     participant Adapt as agent-adapters
     participant CLI as Agent CLI
 
-    alt Track A: 结构化原生会话 (Structured Mode)
-        User->>Srv: RPC agent.create(workspaceId, agent: "claude")
-        Srv->>Adapt: spawnStructured(cwd, env)
+    alt Track A: 结构化原生会话 (免弹窗懒启动 Structured Mode)
+        User->>Srv: RPC agent.create(workspaceId, agent: "claude", lazy: true)
+        Srv-->>User: 立即返回空白可输入会话 (底栏可前置改引擎/模型，零进程开销)
+        User->>Srv: RPC agent.sendTurn(sessionId, 首条提问)
+        Srv->>Adapt: spawnStructured(cwd, launch.model) 按需拉起子进程
         Adapt->>CLI: 启动结构化子进程 (stream-json / JSONL / ACP)
         CLI-->>Adapt: 输出工具调用与权限审批事件
         Adapt-->>Srv: 归一化为标准 AgentEvent(approval.requested)
@@ -107,11 +109,11 @@ sequenceDiagram
         User->>Srv: RPC agent.approve(requestId, "allow")
         Srv->>Adapt: resolveApproval(requestId, "allow")
         Adapt->>CLI: 回写审批决策
-    else Track B: 自由终端感知兜底 (Observed PTY Mode)
+    else Track B: 自由终端被动探测 (Passive Terminal Hint)
         User->>Srv: 在 PTY 终端中手动运行 CLI Agent
         Srv->>Adapt: 传入纯进程快照 (ForegroundProcessSnapshot) 与 Hook 信号
         Adapt-->>Srv: 发出 agent.detected 与 session.status 事件
-        Srv-->>User: 更新原生侧边栏状态灯、通知与快捷操作栏
+        Srv-->>User: 仅在第二栏终端行更新只读 CLI 提示（不切视图、不拦按键）
     end
 ```
 
@@ -121,18 +123,19 @@ sequenceDiagram
 
 工作台首连加载会话和待办摘要，按可见面板订阅正文。Bot 对话与普通 Chat 共用状态层。归档和会话详情可单独查询本地记录，无需挂接 PTY。切 Tab 或关闭最后一个使用者时释放实时订阅。重新可见时用连续游标补齐。详情见 [历史恢复协议](../protocol/wire-protocol.md#6-历史页与实时流)。
 
-### 3.4 任务与 Bot
+### 3.4 Bot、Worker 与个人任务看板
 
-Bot 独立于进程和会话，允许零到多个会话。新建对话时保存引擎和启动配置，首次发消息时加载角色指令并启动引擎。首条消息和后续消息共用发送逻辑。旧会话迁移、归档保护与恢复规则见 [ADR-0012](../adr/ADR-0012-bot-conversations.md)。
+Bot 与项目会话均独立于后台子进程生命周期：点击「新建对话」免弹窗立即创建空白结构化会话（记住上次选择的引擎与模型，支持在输入底栏前置切换），首次发消息时才懒启动引擎并自动生成标题；空闲超时的可续聊进程由后台自动回收内存并在下次发消息时无感唤醒（界面隐藏 `structured / pty` 协议模式开关及手动「休眠 / 保活」按钮，统一呈现为 `待处理 / 运行中 / 空闲 / 已结束（只读）` 极简四态）。需要接续本机终端聊过的历史对话时，仅在点击「接续本机 CLI 会话」弹窗时按需执行一次 `agent.listExternal` 扫描。首条消息和后续消息共用原生发送逻辑，平台不强插任务交付或验收仪式提示词。旧会话迁移、归档保护与恢复规则见 [ADR-0004](../adr/ADR-0004-session-process-decoupling.md) 与 [ADR-0012](../adr/ADR-0012-bot-conversations.md)。
 
-任务管理目标、依赖、会话关联和操作历史。纯手工任务无需 Bot。人工跟进可转交本机 Bot，任务服务在同一次版本校验和写入中更新执行人及排队状态。已取消的子任务不再隐式阻塞父任务，显式依赖仍需完成或解除。结构化会话独立支持待确认、待授权和待验收。关联后任务中心显示会话的待办和交付预览，通过原会话处理。手工交付仍在任务详情验收。留言只记入操作历史。
+结构化会话保持 100% 原厂优先体验：会话内唯一的特殊阻塞卡片是适配器原生工具权限审批（`agent.approve`），一切提问与方案确认均通过原生对话消息完成，不设立平台自造确认卡片。Bot 可在已登记项目或关联 Git Worktree 中按需派发结构化或 PTY Worker：
 
-任务详情与原会话通过任务插件复用同一个交付组件，按主机、任务编号和交付版本读取材料。只有原提交会话展示关联任务的验收操作。原生会话请求通过 `session.respond` 处理。旧节点缺少请求时，按关联会话和提交记录核对归属，从当前任务恢复卡片并通过带任务版本的 `task.change` 处理。两条提交路径互斥，出现失败不自动切换接口重试。
+- `SessionRecord.status` 表示本会话进程状态。Bot 会话的 `execution` 汇总所属 Worker 运行状态、待审批数、在途回报和待核实的未知派发。
+- Worker 结果通过持久化 `outbox` 回报给原发起 Bot 会话；父会话空闲或休眠时自动唤醒送达，忙碌或等待工具授权时暂缓，父会话显式中断后丢弃旧轮次迟到通知。
 
-- `SessionRecord.status` 表示运行时状态，`interaction` 表示当前确认或验收卡片。适配器的工具授权优先显示。会话整体执行状态 `execution` 同时考虑 Worker、未回报结果和待核实的异常。
-- 会话闲置不代表完成。跟踪中的普通任务没有待处理请求且执行已停止时显示待推进。仅查看、留言、关联或切换不会唤起 Bot。
-- `core/task` 保存四态任务文档，合并校验父子关系与前置依赖环路。`core/linked-work` 通过会话存储接口保存阶段、运行、决定和交付版本。同一会话只有一个当前目标，一个目标可由同一 Bot 的多个会话接续处理。
-- Bot 插件驱动调度器，只消费已入队的工作。打回或确认后的续跑由关联工作服务核对依赖和会话状态后发送。重启时核对未结束的工作，不自动重放结果不明的指令。详见[任务协议](../protocol/wire-protocol.md#任务管理)。
+任务看板（`core/task` + `frontend/feature-task`）是架在核心之上的可选扩展插件（核心层对它 100% 零感知）：
+
+- 管理四态事项（`todo | in_progress | done | cancelled`）、多维规划清单（全部任务、收件箱、今天、可开始、进行中、循环任务、已结束、归档）、父子拆解与前置依赖无环 DAG，以及按周期自动生成待办的循环规则。
+- 支持可选指派给同主机某个 Bot（`assigneeBotId`）：前置依赖就绪且未超主机活跃运行上限时，由服务端组合根注入给任务调度器的外部启动函数在该 Bot 下**新建一段 100% 纯净的普通原生对话**（仅将任务标题与描述作为首条普通用户消息发出，单 Bot 可多任务并行、不锁单个 Bot、零任务命令注入与零会话锁）；看板卡片只读镜像关联对话的原生状态（`运行中 / 待授权 / 空闲 + 最新回复摘要预览`）并提供一键跳转链接，由人在看板勾选完成以放行下游依赖任务。停用 `task` 或停用 `bot` 后，另一方均零报错独立运行。
 
 ## 4. 相关文档
 - 层级物理隔离与模块单向 DAG 规则：[module-boundaries.md](./module-boundaries.md)
@@ -142,26 +145,22 @@ Bot 独立于进程和会话，允许零到多个会话。新建对话时保存�
 
 ## 5. 请求、事实和观测
 
-工作台使用清单限定本地请求和事实订阅。守护进程保留 JSON-RPC、Core EventBus、按会话的 Agent 事件流与独立 PTY 数据通道。请求只回复调用者。领域提交后，分发器逐个连接检查授权和订阅，隔离监听器、编码和发送错误。可选的 trace 贯穿调用边界，诊断通过本机权限检查后独立增量读取。详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [开发者指南](../guides/messages-and-diagnostics.md)。
+工作台使用清单限定本地请求和事实订阅。守护进程保留 JSON-RPC、Core EventBus、按会话的 Agent 事件流与独立 PTY 数据通道。请求只回复调用者。领域提交后，分发器逐个连接检查授权和订阅，隔离监听器、编码和发送错误。可选的 trace 贯穿调用边界，诊断通过本机权限检查后独立增量读取。详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [开发者指南](../guides/contributing/messages-and-diagnostics.md)。
 
-### 交付与工作区边界
+### 原生权限边界与零注入项目会话
 
-关联工作服务校验交付说明和附件。只读查看材料不调度 Bot。待验收期间拒绝关联 Bot 会话创建或继续派发 Worker。macOS 上，内置结构化适配器和 Bot 创建的 PTY Worker 启动时通过 sandbox-exec 限制目录写入。Bot 对已登记项目只读，Worker 排除其所属工作区。项目和工作目录按任务授权及项目规则选择。目录范围在进程启动时确定。其他系统、自定义插件和进程外服务不在此文件保护范围内。
+项目会话与项目 Worker 除了将工作目录（`cwd`）指向目标项目或 Git Worktree 外，做到 **100% 零提示词/零记忆拼接与零后缀剥离**，也不包裹平台侧 `sandbox-exec` 只读命令沙箱；项目规范与本地记忆完全交由代码仓自身文件（`AGENTS.md` / `CLAUDE.md` 等）与底层原生 Agent 原厂机制管理，文件读写与命令执行安全统一回归各引擎原厂多档权限模式直通（`plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`）与原生工具授权卡。新建会话按极简直觉规则带出初始档位（同机同引擎项目 Worker 沿用父会话当前档位、跨引擎取主机全局默认，跨 Bot 委派直接采用目标 Bot 自身默认配置与权限档位，无跨引擎比大小或天花板封顶锁），人在桌面、已配对手机与跨机工作台均可随时在任意会话底栏或全局/Bot 设置中自由修改权限；服务端控制面仅拦截后台受管 Agent 子进程自身（禁止项目 Worker 套娃派发孙子 Worker，禁止任何受管 Agent 进程自批/代批 `agent.approve` 或调用配置/管理接口）。
 
-### 验收材料的存储
+### Bot 长期记忆与一跳协同边界
 
-新提交在 SQLite 的 task_deliveries 表中以任务编号和提交时版本号保存清单。任务行与清单在同一事务更新，任务行仅保存当前版本号，动态追加摘要。旧版内嵌报告仍可读。附件由 CLI 上传，按内容摘要放在 data/task-artifacts 下的任务专属目录，删除任务时清理。历史提交引用只以文本展示，查看和验收均不访问仓库。网页记录地址，待验收期间关联会话受休眠保护，服务自行退出或机器重启后无法保证地址可用。
+Harbors 仅维护 **Bot 记忆**：每个 Bot 在独立 `homePath` 下持有透明的 `SOUL.md`（角色人格）与 `MEMORY.md` / `memory/*.md`（长期记忆与专题笔记），由 `core/bot` 按变更频率拼装同步为该目录的 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`（仅含身份头、一页式 `harbor` 编排速查表、一句未预期目录改动冲突先提醒确认的自然提示，以及人格/记忆索引，绝不含任何任务系统指令）。
 
-## Project Memory
-
-`core/project-memory` 只依赖契约和 Node 标准库。项目记忆仅按项目会话自己的 workspace 解析，Bot 不继承任务的项目记忆。通过 AgentSupervisor 回调在新建和后续轮次注入相关 Markdown；事件桥剥离适配器专用后缀后才记录用户原文。切换任务不额外启动会话。项目经验只作参考，授权、实时核验和任务门禁保持不变。
-
-身份使用 Git 公共目录真实路径，非 Git 目录使用登记根目录。缓存只复用 Git 发现结果，检查工作树指针和仓库配置。目录名末尾为 SHA-256 前 12 位，同路径不同 origin 另加摘要。项目配置只保存规范化远端的摘要。主体是 MEMORY.md 和 memory/*.md，.memory.json 记录自动条目的指纹、来源和开关。守护进程在单次同步操作中核对版本和原子替换，手工编辑与删除优先。注销 workspace 不触及这些文件。
+- **同主机项目自治**：Bot 只能在**自己所在的主机**上发现并派发项目 Worker。
+- **一跳 Bot 指挥 Bot（同机与跨机）**：父 Bot 会话可通过 `worker.start`（或已配对在线主机的 `op: 'delegate'`）向同主机或远端主机上的目标 Bot 发起 **1 跳** 委派，创建或续派目标 Bot 下的子会话（携带 `delegatedFrom` 来源标识）。已被委派的子 Bot 会话可在其本机派发项目 Worker，**严禁二次向第三个 Bot 转包委派**；跨机断线期间远端子 Bot 继续自治运行，父侧标为“远端离线待核实”，重连后先核实状态再同步结果，绝不重复重发。
+- **人工直接介入边界**：子会话存在在途未结项派发（如 `waiting_approval` / `waiting_input` / `running`）时，人工代批权限或代发消息协助解卡，该轮结束后仍照常向父会话回传结果；子会话无在途派发（空闲）时，人工直接发消息属于 1v1 原生续聊，不新建派发记录，也不触发唤醒父 Bot 会话。
 
 ### 会话队列与草稿
 
-节点在 SQLite 的 `session_queues` 按会话保存待发送消息、版本和发送状态。发送前重新检查会话、轮次、任务关联、审批及交互，复用普通发送路径。重启时未获确认的发送标为未知，暂停等待用户核对。待发送附件保留至消息离开队列，删除会话同步删除队列。
-
-任务只在用户停止标记与被中断的轮次匹配时结束本次执行并回到跟踪状态。保留原会话与未决事项。异常退出、结果未知和重启恢复沿用各自的处理路径。
+节点在 SQLite 的 `session_queues` 按会话保存待发送消息、版本和发送状态。发送前重新检查会话状态、轮次及待决工具审批，复用普通发送路径。重启时未获确认的发送标为未知，暂停等待用户核对。待发送附件保留至消息离开队列，删除会话同步删除队列。
 
 浏览器按连接来源和会话 ID（含远端节点）将文字草稿保存在 localStorage。附件不写入草稿。发送或入队获确认后只清除对应的原文。

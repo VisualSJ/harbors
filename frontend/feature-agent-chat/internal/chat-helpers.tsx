@@ -43,12 +43,11 @@ export function mapStatus(
       return { tone: 'warning', badge: 'warning', pulse: true, label: t('status.waitingApproval') }
     case 'waiting_input':
       return { tone: 'waiting', badge: 'accent', pulse: false, label: t('status.waitingInput') }
-    case 'dormant':
-      return { tone: 'waiting', badge: 'neutral', pulse: false, label: t('status.dormant') }
     case 'error':
       return { tone: 'error', badge: 'danger', pulse: false, label: t('status.error') }
     case 'exited':
       return { tone: 'muted', badge: 'neutral', pulse: false, label: t('status.exited') }
+    case 'dormant':
     case 'idle':
     default:
       return { tone: 'idle', badge: 'success', pulse: false, label: t('status.idle') }

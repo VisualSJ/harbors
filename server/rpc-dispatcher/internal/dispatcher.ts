@@ -1,17 +1,15 @@
 import { createQueueHandler } from './message-queue.js'
-import { createInteractionHandlers, workCard } from './handlers-interaction.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
   TaskCommandSchema,
-  TaskContextSchema,
   RPC_METHOD,
   type RpcRequest,
   type RpcResponse,
   type SessionId,
   type SessionRecord
 } from '@harbor/contracts'
-import { executionEvidence, taskState, RuntimeDiagnostics } from '@harbor/core'
+import { RuntimeDiagnostics } from '@harbor/core'
 import type {
   RpcReceiver,
   TransportConnection,
@@ -29,6 +27,7 @@ import { createTerminalHandlers } from './handlers-terminal.js'
 import { createWorkspaceHandlers } from './handlers-workspace.js'
 import { endpoint, guardRequests } from './requests.js'
 import {
+  asNonEmptyString,
   asRecord,
   checkSessionAction,
   fromResult,
@@ -59,19 +58,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       session.agentMode === 'structured' && session.management !== 'archived'
         ? agentSupervisor.pendingApprovalCount(session.sessionId)
         : 0
-    const latest=session.createdByBotId?deps.workers?.latest(session.sessionId):undefined
-    const linked = session.botId && session.management !== 'archived'
-      ? deps.tasks?.list().find(t => t.linked?.includes(session.sessionId)) : undefined
+    const latest = session.createdByBotId ? deps.workers?.latest(session.sessionId) : undefined
     const execution = session.botId && session.management !== 'archived'
-      ? deps.workers?.execution(session, id => agentSupervisor.pendingApprovalCount(id),
-          linked && executionEvidence(linked))
+      ? deps.workers?.execution(session, id => agentSupervisor.pendingApprovalCount(id))
       : undefined
-    const interaction = session.management !== 'archived'
-      ? deps.interactions?.pending(session.sessionId) ?? workCard(linked, session.sessionId) : undefined
-    const capabilities = interaction || count || execution?.pendingWork
+    const capabilities = count || execution?.pendingWork
       ? session.capabilities?.filter(action => action !== 'archive')
       : session.capabilities
-    return { ...session, capabilities, interaction, execution, pendingApprovalCount: count, ...(latest?{dispatchStatus:latest.status}:{}) }
+    return { ...session, capabilities, execution, pendingApprovalCount: count, ...(latest ? { dispatchStatus: latest.status } : {}) }
   }
 
   const connections = new Map<string, ConnectionState>()
@@ -91,9 +85,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const paused = new Map<SessionId, DispatcherConnection>()
 
   function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
-    if (!control.canWrite(conn, sessionId) || !sessionService.acceptsRuntimeInput(sessionId)) return false
-    const parent = sessionService.getSession(sessionId)?.createdBySessionId
-    return !parent || (!deps.tasks?.readOnly(parent) && !deps.interactions?.pending(parent))
+    return control.canWrite(conn, sessionId) && sessionService.acceptsRuntimeInput(sessionId)
   }
 
   function releaseFlow(id: SessionId) {
@@ -104,6 +96,47 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     if (paused.get(id) === conn) releaseFlow(id)
     control.detach(conn, id)
     return sessionService.detachTerminal(id)
+  }
+
+  function mirrorTaskSession(sessionId?: string): import('@harbor/contracts').TaskSessionMirror | undefined {
+    if (!sessionId) return undefined
+    const raw = sessionService.getSession(sessionId)
+    if (!raw) return { state: 'exited' }
+    const session = withApprovals(raw)
+    const pendingApprovals = session.execution?.pendingApprovalCount ?? session.pendingApprovalCount ?? 0
+    const status = session.execution?.status ?? session.status
+    const state: import('@harbor/contracts').TaskSessionMirror['state'] =
+      pendingApprovals > 0 || status === 'waiting_approval'
+        ? 'waiting_approval'
+        : status === 'waiting_input'
+          ? 'waiting_input'
+          : status === 'running'
+            ? 'running'
+            : session.status === 'error'
+              ? 'error'
+              : session.status === 'exited' || session.management === 'archived'
+                ? 'exited'
+                : 'idle'
+    const preview = deps.readSessionPreview?.(sessionId)
+    return preview ? { state, preview } : { state }
+  }
+
+  function projectTask(t: import('@harbor/contracts').TaskRecord, compact: boolean): import('@harbor/contracts').TaskRecord {
+    const sessionIds = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+    const sessionMirrors: Record<string, import('@harbor/contracts').TaskSessionMirror> = {}
+    for (const sid of sessionIds) {
+      const m = mirrorTaskSession(sid)
+      if (m) sessionMirrors[sid] = m
+    }
+    const primaryMirror = sessionIds[0] ? sessionMirrors[sessionIds[0]] : undefined
+    const mirrored: import('@harbor/contracts').TaskRecord = {
+      ...t,
+      sessionIds,
+      ...(sessionIds[0] ? { sessionId: sessionIds[0] } : {}),
+      ...(primaryMirror ? { sessionMirror: primaryMirror } : {}),
+      ...(Object.keys(sessionMirrors).length ? { sessionMirrors } : {})
+    }
+    return compact ? { ...mirrored, history: [] } : mirrored
   }
 
   const ctx: DispatcherContext = {
@@ -126,32 +159,13 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createWorkspaceHandlers(ctx),
     ...createSessionHandlers(ctx),
     ...createTerminalHandlers(ctx),
-    ...agents, ...createWorkerHandlers(ctx,agents), ...createInteractionHandlers(ctx, agents),
+    ...agents, ...createWorkerHandlers(ctx,agents),
     [RPC_METHOD.MEMORY]: async ({id,params}) => {
       if (!deps.manageMemory) return rpcErr(id, createHarborError('UNAVAILABLE', 'Memory unavailable'))
       try {
         return rpcOk(id, await deps.manageMemory(params as import('@harbor/contracts').RequestParams<'memory.manage'>))
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Memory error'))
-      }
-    },
-    [RPC_METHOD.TASK_CONTEXT]: ({ id, params, conn }) => {
-      const parsed = TaskContextSchema.safeParse(params)
-      if (!deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
-      if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效会话参数'))
-      const input = parsed.data
-      const session = sessionService.getSession(input.session)
-      if (!session?.botId || session.management === 'archived' || (input.author && session.botId !== input.author))
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '需要有效的负责人会话'))
-      try {
-        if (input.action === 'confirm' && (conn.transport !== 'ws' ||
-            !['frontend', 'remote'].includes(conn.clientKind) || input.author || !input.proposalId))
-          throw Error('请由用户在原会话确认创建')
-        if (input.action === 'suggest' && (conn.transport !== 'unix' || conn.clientKind !== 'cli'))
-          throw Error('请由 Bot 在原会话提出建议')
-        return rpcOk(id, deps.tasks.context(input, session.botId))
-      } catch (error) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '操作失败'))
       }
     },
     [RPC_METHOD.RESOURCE_READ]: async ({id, params, conn}) => {
@@ -167,86 +181,17 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             ? error.message : '资源不可用或不在允许读取的范围内'))
       }
     },
-    [RPC_METHOD.TASK_ASSET]: ({ id, params }) => {
-      try {
-        if (typeof params.id !== 'number' || typeof params.ref !== 'string') throw Error()
-        const asset = deps.tasks?.asset(params.id, params.ref, typeof params.version === 'number' ? params.version : undefined)
-        if (!asset || params.offset === undefined) return rpcOk(id, asset)
-        const offset = params.offset
-        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= asset.data.length) throw Error()
-        return rpcOk(id, {mime: asset.mime, size: asset.data.length, data: asset.data.slice(offset, offset + 256 * 1024)})
-      } catch {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '附件不可用'))
-      }
-    },
-    [RPC_METHOD.TASK_MATERIAL]: ({ id, params }) => {
-      try {
-        if (typeof params.id !== 'number') throw Error()
-        return rpcOk(id, deps.tasks?.material(params.id, typeof params.version === 'number' ? params.version : undefined) ?? null)
-      } catch {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无法核实交付版本，请查看关联会话'))
-      }
-    },
-    [RPC_METHOD.TASK_LIST]: ({ id,params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t => {
-      const workerRuns = deps.workers?.taskRuns(executionEvidence(t))
-      t = { ...t, ...taskState(t, key => {
-        const session = sessionService.getSession(key)
-        return session && withApprovals(session)
-      }) }
-      const lastRun = t.runs.at(-1)
-      if (lastRun?.sending || lastRun?.uncertain)
-        t = { ...t, sending: lastRun.sending, uncertain: lastRun.uncertain }
-      if (workerRuns?.length) t = { ...t, workerProjects: [...new Set(workerRuns.flatMap(run => {
-        const workspace = sessionService.getSession(run.worker)?.workspaceId
-        return workspace && workspace !== '__harbor_bots__' ? [workspace] : []
-      }))] }
-      if (params.compact === true && params.selected !== t.id) {
-        const summary = t.attention === 'failed' ? t.runs.at(-1)?.error
-          : t.attention === 'review' ? t.delivery?.summary : undefined
-        return { ...t, description: '', acceptance: '', history: [], runs: [], delivery: undefined,
-          attentionSummary: summary?.slice(0, 320) }
-      }
-      if (t.phase === 'processing' && params.selected === t.id)
-        t = { ...t, processingReply: deps.tasks?.processingReply(t) }
-      if(workerRuns?.length)t={...t,workerRuns}
-      return t
-    })),
-    [RPC_METHOD.TASK_CHANGE]: async (call) => {
-      const { id, params, conn } = call
+    [RPC_METHOD.TASK_LIST]: ({ id, params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t =>
+      projectTask(t, params.compact === true && params.selected !== t.id)
+    )),
+    [RPC_METHOD.TASK_CHANGE]: async ({ id, params }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       try {
-        const input = parsed.data
-        if (input.action === 'delegate') {
-          if (!input.fields?.bot || !deps.botService?.get(input.fields.bot)) throw Error('请选择当前主机的 Bot')
-        }
-        if (input.action === 'archive') {
-          const task = deps.tasks?.list().find(t => t.id === input.id)
-          if (task?.linked?.some(s => deps.interactions?.pending(s) || agentSupervisor.pendingApprovalCount(s)))
-            throw Error('请先处理关联会话的待办')
-        }
-        if (['accept', 'reject'].includes(input.action) && input.version === undefined)
-          throw Error('请先查看 task get，再用 --task-version 指定核对过的任务版本')
-        if (input.action === 'update' && input.event === 'resolved' && !input.author &&
-          (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost)))
-          throw Error('请由用户在原会话确认')
-        if (['answer', 'ask', 'discuss'].includes(input.action) && (conn.transport !== 'ws' || (conn.clientKind !== 'frontend' && !conn.multiHost) || input.author !== undefined))
-          throw Error('请由用户在任务中心确认方案')
-        if (input.action === 'ask') {
-          const sessionId = ctx.deps.tasks.discussionSession(input)
-          const response = await agents[RPC_METHOD.AGENT_SEND_TURN]!({
-            ...call, params: { sessionId, content: input.note!.trim(), discussionOnly: true }
-          })
-          if (response.error) return response
-          return rpcOk(id, ctx.deps.tasks.list().find(t => t.id === input.id))
-        }
-        if (input.session && (['track','link','reopen','followup'].includes(input.action) ||
-            (input.action === 'update' && input.event === 'criteria')) &&
-            (deps.interactions?.pending(input.session) || agentSupervisor.pendingApprovalCount(input.session)))
-          throw Error('请先处理原会话中的请求')
-        ctx.deps.tasks.validateActor(input, id => sessionService.getSession(id))
-        return rpcOk(id, ctx.deps.tasks.command(input))
+        const updated = ctx.deps.tasks.command(parsed.data)
+        ctx.deps.onTasksChanged?.()
+        return rpcOk(id, projectTask(updated, false))
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
       }
@@ -282,7 +227,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         fact.type === 'session.exited' ||
         fact.type === 'session.archived'
       ) {
-        if (fact.type === 'session.removed') deps.interactions?.remove(fact.sessionId)
         const id = fact.type === 'session.archived' ? fact.session.sessionId : fact.sessionId
         control.clear(id)
         paused.delete(id)
@@ -374,9 +318,107 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
 
     async onRpcRequest(conn: DispatcherConnection, request: RpcRequest): Promise<RpcResponse> {
       const { id, method } = request
-      const params = asRecord(request.params)
+      let params = asRecord(request.params)
       const state = getOrCreateState(conn)
       const remote = conn.deviceId !== undefined || conn.clientKind === 'remote'
+
+      const callerSessionId = conn.managedSessionId ?? asNonEmptyString(params.fromBotSession)
+      const isManagedCaller = Boolean(conn.managedAgent || callerSessionId)
+      if (isManagedCaller) {
+        const callerSession = callerSessionId ? sessionService.getSession(callerSessionId) : undefined
+        const isGenuineBotCaller = Boolean(
+          callerSession?.botId &&
+            callerSession.management === 'active' &&
+            !callerSession.sideOfSessionId
+        )
+        const deny = (message: string) => rpcErr(id, createHarborError('UNAUTHORIZED', message))
+
+        if (method === RPC_METHOD.AGENT_APPROVE) {
+          return deny('受管 Agent 进程无权自行或代为批准工具权限（agent.approve），必须由人工审批')
+        }
+        if (
+          method === RPC_METHOD.SETTINGS_SAVE ||
+          method === RPC_METHOD.BOT_UPDATE ||
+          method === RPC_METHOD.BOT_CREATE ||
+          method === RPC_METHOD.BOT_REMOVE ||
+          method === RPC_METHOD.BOT_CREATE_SESSION ||
+          method === RPC_METHOD.AGENT_SET_CONFIG
+        ) {
+          return deny('受管 Agent 进程无权修改全局、Bot 或会话执行权限与安全配置')
+        }
+        if (
+          method.startsWith('daemon.') ||
+          method.startsWith('lan.') ||
+          method === RPC_METHOD.NODE_MANAGE ||
+          method === RPC_METHOD.NODE_CALL
+        ) {
+          return deny('受管 Agent 进程无权调用守护进程、局域网配对或节点管理接口')
+        }
+        if (method === RPC_METHOD.SESSION_DELETE || method === RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT) {
+          return deny('受管 Agent 进程无权删除或升格会话')
+        }
+        if (method === RPC_METHOD.WORKSPACE_REMOVE) {
+          if (!isGenuineBotCaller) {
+            return deny('叶子执行会话无权移除项目工作区')
+          }
+          const targetWsId = asNonEmptyString(params.workspaceId)
+          const targetWs = targetWsId ? deps.workspaceService.get(targetWsId) : undefined
+          if (targetWs?.isMainWorktree) {
+            return deny('受管 Agent 进程无权移除或销毁主项目工作区')
+          }
+        }
+        if (
+          method === RPC_METHOD.SESSION_STOP ||
+          method === RPC_METHOD.SESSION_ARCHIVE ||
+          method === RPC_METHOD.SESSION_RESTORE ||
+          method === RPC_METHOD.SESSION_RENAME ||
+          method === RPC_METHOD.AGENT_HIBERNATE ||
+          method === RPC_METHOD.TERMINAL_KILL
+        ) {
+          if (!isGenuineBotCaller) {
+            return deny('叶子执行会话无权操控或终止会话')
+          }
+          const targetId = asNonEmptyString(params.sessionId)
+          const targetSession = targetId ? sessionService.getSession(targetId) : undefined
+          if (!targetSession || targetSession.createdBySessionId !== callerSessionId) {
+            return deny('Bot 会话无权操控非本会话派发的无关会话')
+          }
+        }
+        if (!isGenuineBotCaller) {
+          if (
+            method === RPC_METHOD.WORKER_START ||
+            method === RPC_METHOD.WORKER_SEND ||
+            method === RPC_METHOD.WORKER_STOP ||
+            method === RPC_METHOD.AGENT_CREATE ||
+            method === RPC_METHOD.AGENT_IMPORT_EXTERNAL ||
+            method === RPC_METHOD.TERMINAL_CREATE
+          ) {
+            return deny('普通项目会话与项目 Worker 属于叶子执行节点，无权派发子会话或孙子 Worker')
+          }
+        } else if (conn.managedSessionId) {
+          if (method === RPC_METHOD.WORKER_START) {
+            const explicitParent = asNonEmptyString(params.parentSessionId)
+            if (explicitParent && explicitParent !== conn.managedSessionId) {
+              return deny('受管 Bot 会话不能冒用其他父会话身份发起委派')
+            }
+            params = {
+              ...params,
+              parentSessionId: conn.managedSessionId,
+              fromBotSession: conn.managedSessionId
+            }
+          } else if (method === RPC_METHOD.AGENT_CREATE) {
+            const explicitCreator = asNonEmptyString(params.createdBySessionId)
+            if (explicitCreator && explicitCreator !== conn.managedSessionId) {
+              return deny('受管 Bot 会话不能冒用其他父会话身份创建项目会话')
+            }
+            params = {
+              ...params,
+              createdBySessionId: conn.managedSessionId,
+              createdByBotId: callerSession!.botId!
+            }
+          }
+        }
+      }
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
         if ((remote && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))

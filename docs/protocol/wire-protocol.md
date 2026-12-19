@@ -13,7 +13,7 @@
 | **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:4310/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
 
 ### 1.1 能力协商 (`hello` 握手)
-客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级：
+客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级（本机受管 Agent 子进程经 Unix Socket 连接时同步携带 `managedSessionId` 与 `managedAgent: true` 身份溯源，供服务端执行三层控制面防越权护栏）：
 ```json
 {
   "op": "hello",
@@ -57,7 +57,6 @@
 - `workspace.list`：列出已纳管仓库与所有 Worktree。
 - `workspace.create`：`{ repoPath, name, baseRef?, runSetupHook? }` → 创建隔离 Worktree 并返回元数据。
 - `workspace.remove`：`{ workspaceId, destroy?, deleteBranch?, force? }` → 默认关闭会话并取消注册，保留磁盘文件。仅 destroy=true 时销毁无活动会话的干净受管 Git 工作树。deleteBranch 仅可用于销毁，force 仅允许强制删除对应分支。
-- `workspace.diff` 接受 `{ workspaceId }`，返回 `WorkspaceDiffFile[]`。服务端只查询已注册目录，按文件返回路径、状态、增删行数及可选的统一补丁 `patch`。默认对比 HEAD，尚无提交时分别读取暂存和工作区改动。未跟踪文件、二进制、符号链接或无法安全匹配时省略正文。单文件正文上限为 128 KiB 和 2500 行，总正文预算 1 MiB，按 JSON 编码计量。单次 Git 补丁输出超过 4 MiB 时仅保留该轮统计。文件列表序列化超过 4 MiB 返回 `BACKPRESSURE`。
 
 ### 3.3 持久会话与终端
 
@@ -78,6 +77,7 @@
 | session.list | 可选 workspaceId、includeArchived，默认仅正常会话，返回记录数组 |
 | session.get / session.capabilities | 分别返回完整记录和操作数组 |
 | session.rename | title，返回更新后的记录 |
+| session.promoteSideChat | 清除附属侧边会话的 `sideOfSessionId`（置为 `null`），升格为正式独立会话并广播 `session.updated` |
 | session.stop | 显式结束进程，返回记录。中断当前轮仍用 agent.sendTurn 的 interrupt |
 | session.archive / session.restore | 返回记录。归档按需先安全休眠，恢复不启动进程 |
 | session.delete | 仅允许已归档记录且 confirm 必须为 true，返回 { sessionId } |
@@ -93,10 +93,12 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ### 3.4 Agent 原生会话、配置与唤醒导入
 - `agent.catalog`：列出已注册内置/插件 Agent 适配器及本机 CLI 安装探测结果。
-- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, commandOverride?, argsOverride? }`
+- `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
+- `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
+- `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的附属侧边对话，校验父会话活跃且非嵌套侧边会话，强制以 `plan` 只读档位初始化；附属侧边会话不出现在左侧常规主列表）
 - `agent.sendTurn`：`{ sessionId, content, interrupt?, attachments?: readonly { id: string }[] }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送）。
-- `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`
-- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式、安全审核策略。
+- `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`（仅限真实人工工作台或人工终端调用；所有受管 Agent 子进程调用一律返回 `UNAUTHORIZED`）。
+- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及五档原厂执行权限模式（`plan | default | accept-edits | auto | bypass`；任何已授权设备在任何会话底栏均可自由切换；仅受管 Agent 子进程无权自调此接口）。
 - `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
 - `agent.readSummary`：`{ sessionId }` → 读取会话最新一轮回复摘要、工具调用计数与状态（供 Bot 与 `harbor session read` 使用）。
 - `agent.waitTurn`：`{ sessionId, afterSeq?, timeoutMs? }` → 等待目标会话当前轮次收束（`turn.finished` / `waiting_approval` / `error`）并返回结构化摘要（供 `harbor session start|send --wait` 使用）。
@@ -110,10 +112,15 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
 - `bot.create`：`{ name, purpose?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置，不创建会话或启动引擎。
-- `bot.update` 接受 `{ botId, name, purpose, safetyMode?, workerSafetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。通过 settings.save 修改新会话的默认引擎和模型，用户编写的角色和记忆文件保持原样。
-- 执行权限由工作台设置，省略字段保留原值。safetyMode 取 compat（默认，Antigravity 使用 auto，其余沿用引擎配置）、default（按引擎权限询问）、auto（自动执行安全操作）。workerSafetyMode 取 inherit（默认跟随）、default、auto。结构化 Worker 可通过 `harbor worker start --safety default` 收紧权限，launch.restrictWorker 保留该限制。旧调用传入 auto 不能覆盖用户策略。更改从下一轮生效，不追认待审批操作。指定模式无法确认时拒绝发送，Codex exec 应保留兼容模式。工具权限不等于业务决策或验收。
-- `bot.createSession`：`{ botId, title? }` → 新建独立结构化对话并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
-- Bot 会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总审批，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败。三者独立于展示优先级，任一为真时禁止交付。
+- `bot.update` 接受 `{ botId, name, purpose, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已获控制权的跨机工作台均可直接调用。
+- 执行权限直接透传各引擎原厂多档模式：`plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`，对历史旧库遗留的 `compat` 记录自动平滑兼容映射（Antigravity → `auto`，其余引擎 → `default`），界面不再暴露 `compat`。`safetyMode` 支持设为 `inherit`（回退继承全局默认）或五档之一；`settings.save`（`scope: 'global' | 'bot'`）同样支持 `values.safetyMode` 并与 `BotRecord.safetyMode` 保持双向同步。
+- **启动配置三界隔离与全端底栏自由切换（无父子天花板封顶锁）**：
+  - **设置基准与单会话底栏隔离**：所有新建项目对话初始四项配置（Agent 工具、模型、思考等级、权限模式）严格取主机「全局默认 Agent 配置」；所有新建或任务中心自动启动的 Bot 对话严格取「该 Bot 自身默认运行配置（未覆盖项继承全局）」。任何会话建立后，人在本机桌面、已配对手机或跨机工作台均可通过 `agent.setConfig` 在底栏随时自由切换配置，严格只保存并作用于当前这一条会话自身（含休眠唤醒回放），绝不回写全局默认或 Bot 默认。
+  - **同机项目 Worker 实时继承 + 按需覆盖**：`worker.start` / `harbor worker start` 不提供 `--safety` / `safetyMode` 参数；不传配置参数时，同机项目 Worker 100% 实时继承触发它的父 Bot 会话此刻生效的四件套（Agent 工具、模型、思考等级、权限档位）；同时支持可选 `--agent` / `--model` / `--effort`（仅在用户点名时单次覆盖；跨引擎启动时未指定模型/思考采用目标引擎默认项，五档原厂权限语义直接平移映射，仅目标适配器声明不支持该档时安全回退 `default`）。向已有 Worker 追加派发（`worker.send`）或唤醒时，完整保留该 Worker 会话自身配置不被父会话覆盖。
+  - **跨 Bot 委派（含跨主机 `op: 'delegate'`）**：始终使用目标子 Bot 自身配置的默认四件套（含 `agentKind`、`model`、`effort`、`safetyMode`），拒绝在 `--bot` 委派时传入 `--agent / --model / --effort` 覆盖参数。
+- **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`session.promoteSideChat`、`daemon.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
+- `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
+- Bot 会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总审批，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
 - `agent.create` 可带 createdBySessionId 创建项目 Worker。服务器核对活跃的 Bot 对话、所属 Bot 与项目目录，派生 createdByBotId。两者仅为历史来源标识。原有仅带 Bot ID 的调用不推测会话来源。
 - `bot.remove` 要求先归档全部 Bot 对话，移除 Bot 并归档其主目录，项目 Worker 保留。
 - `bot.getMemory`：`{ botId }` → 读取磁盘最新 `SOUL.md`、`MEMORY.md`（附带 `soulHash`、`memoryHash`）、`memory/*.md` 列表与 `overriddenInstructionFiles`（被用户手改跳过覆写的规则文件名），并同步 CLI 指令文件（详见 [ADR-0013](../adr/ADR-0013-bot-instruction-assembly-and-memory-sync.md)）。
@@ -164,12 +171,11 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ## 7. 消息语义和只读诊断（v1 增量）
 
-RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法表以 `contracts/wire/internal/policies.ts` 为准。workspace.directories、workspace.diff、agent.approve、diagnostics.read 共用请求类型和运行时参数校验，其余方法保留 v1 分发器校验。授权以连接实际来源为准，客户端传入的 trace、设备声明或插件 ID 均不能授予权限。
+RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法表以 `contracts/wire/internal/policies.ts` 为准。workspace.directories、agent.approve、diagnostics.read 共用请求类型和运行时参数校验，其余方法保留 v1 分发器校验。授权以连接实际来源为准，客户端传入的 trace、设备声明或插件 ID 均不能授予权限。
 
 | 请求 | 参数与结果 | 范围与限制 |
 | --- | --- | --- |
-| workspace.directories | { path?, offset? } → { path, parent, directories, nextOffset } | 仅可信本机。默认用户主目录，接受绝对路径或 ~/。每页最多 200 个直接子目录名，忽略隐藏项、符号链接与文件，不读取内容。 |
-| workspace.diff | workspaceId → WorkspaceDiffFile[] | 已认证，限定已登记工作区。只读 |
+| workspace.directories | { path?, offset? } → { path, parent, directories, nextOffset } | 可信本机或开启跨机工作台的已配对手机。默认用户主目录，接受绝对路径或 ~/。每页最多 200 个直接子目录名，忽略隐藏项、符号链接与文件，不读取内容。 |
 | agent.approve | sessionId、requestId、decision、可选 reason → sessionId、requestId、decision | 已认证，后台复核会话能力、有效待办和提交占用。写入 |
 | diagnostics.read | 可选 after、limit → records、cursor、hasMore、dropped、runtime | 本机 Web 或 Unix CLI，只读。拒绝手机和 hook，不转发、不追踪本方法 |
 
@@ -194,90 +200,51 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 每个浏览器与守护进程各保留最近 1,000 条内存记录，重启后清空。after 为已读游标，limit 默认 200，最多 500。只取大于 after 的条目，下一次沿用返回的 cursor。hasMore 表示仍有后页。dropped 是累计淘汰和采集失败计数。高频聚合更新沿用 bucket 和累计 count，游标推进，展示按来源及 bucket 替换，不能按游标缺口推断业务丢失。runtime 仅提供 connections、sessions 和 subscriptions 计数。订阅按连接和会话去重，另计 PTY 挂接，兼容 all 计一个订阅。各客户端保留自己的视图、过滤和清空位置。
 
-详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [接入指南](../guides/messages-and-diagnostics.md)。
+详见 [ADR-0011](../adr/ADR-0011-messages-and-diagnostics.md) 和 [接入指南](../guides/contributing/messages-and-diagnostics.md)。
 
-## 任务管理
+## 任务管理（可选个人任务看板）
 
-v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。旧客户端可忽略新方法。旧守护进程需要升级才能接受任务请求。
+v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 `task.manage` 业务插件开关控制（停用时返回 `UNAVAILABLE`）。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。
 
-- `task.context` 接收 session 和 action。read 读取当前 task 与 suggestion，suggest 接收 Bot 的 author、title 和可选 note、acceptance，proposal 只取该会话的待确认建议。用户在已认证的工作台以 confirm 和 proposalId 确认当前建议，返回 createdId，创建在会话所属机器，负责人固定为原 Bot。拒绝重复、过期、跨会话和 Bot 自行确认。dismiss 拒绝建议。建议和同名拒绝记录只在守护进程内存中保留，均不触发调度。
-- `task.change` 的 track 从用户确认的 fields 和 session 创建 `in_progress(tracking)` 目标，同一 Bot 下同名未结束目标拒绝重复创建。link 和 unlink 按 id 与 session 幂等关联或解除，切换保留来源历史。关联待开始或失败任务转为 `in_progress(tracking)`（若含未决问题则保持 `needs_me(decision)`），既有执行不会重启。update 按 event 追加 stage、progress、decision、execution、question、revised、resolved 或 deliverable，需 note，可带同一 Bot 的 worker 会话编号。Bot 通过环境提供 author 与 session，只能在当前关联下更新、评论或提交。linked、stage、pending 以及 history 的 session 和 worker 均可选；旧 SQLite 记录在启动加载时幂等迁移为 5 状态 + `phase`/`attention` 模型，写入时持久化新结构。pending 显示当前未解决问题的摘要，完整记录保留在 history。
-- `task.list` 返回包含归档任务在内的 TaskRecord 数组。任务中心打开时每四秒重新读取。当前为全量读取，受单帧大小限制。
-- `task.change` 的 `action=update, event=criteria` 供已关联的负责 Bot 在 running 或 tracking 时使用，沿用会话、待决、只读与可选 version 校验。note 为完整的 Bot 补充内容。仅替换同一 Bot 上次写入且仍精确匹配的尾段，用户修改 acceptance 后重置该归属。合并后的 acceptance 最多 16000 字，重复提交相同补充不增加版本。操作历史记录来源，提交时沿用 delivery.criteria 快照。此操作不改变阶段、审批或验收状态。
-- `task.change` 接收 action、任务编号 id、可选乐观锁 version、fields、note、at、minutes、author，返回操作后的任务（删除时返回被删记录）。时间戳为 Unix 毫秒。author 为客户端声明的来源，沿用原有可信客户端模型，不是独立身份凭证。写入结果未知时先查询，禁止自动重发。
-- 任务状态统一收敛为 5 个主状态（`todo | in_progress | needs_me | done | cancelled`）与显式子状态：`in_progress` 必带 `phase`（`queued | running | tracking | processing | discussing`）且无 `attention`；`needs_me` 必带 `attention`（`approval | decision | review | failed`）且无 `phase`；`todo / done / cancelled` 同时清空 `phase` 与 `attention`。
-- `fields.planned` 为可选的个人计划日期，格式为有效日历日期 `YYYY-MM-DD`，允许 null，创建时默认 null。编辑省略则保留，传 null 清除。按原样存入任务 JSON，完整与精简列表都返回，无时区换算。它不改变 `due`、`schedule`、任务生命周期、依赖或执行权限。个人规划与层级视图由客户端基于主机和任务编号计算，不写入任务或会话。
-- create 和 edit 管理内容。plan、start、workflow 进入 `in_progress(queued)`，前置条件满足后转 `in_progress(running)`。plan 成功后写入待开始子任务并回到 `todo`。workflow 一次提交父任务和未完成子任务的启动意图。等待工具审批或补充输入进入 `needs_me(approval)`（仍计入并发活跃运行）。执行异常进入 `needs_me(failed)`，普通工作轮次结束进入 `in_progress(tracking)`，不解析聊天正文。工作会话空闲且未交付时，面板优先显示「待推进」，Task 不再自动发送跟进消息。只有明确 submit 才进入 `needs_me(review)`，运行中仅允许当前工作会话的负责人提交，禁止计划会话和 Worker 代交。成果通过 accept 转 `done`，reject 记录反馈，有明确提交会话或唯一手动关联时进入 queued 并请求修改，已人工领取的任务返回 tracking，无法确定负责人时保留 tracking 或 todo。RPC 的 accept、reject 必填 version，CLI 使用 --task-version。
-- `task.material` 按 id 和可选交付 version 获取交付详情。task.list 按 Worker 归属返回只读 workerProjects。compact 为 true 时仅 selected 任务返回正文、执行与历史，其余待验收或失败任务按需返回 attentionSummary。
-- submit 的 note 接收 TaskPackageSchema JSON，必填 summary，可附 artifacts、reviewGuide 和 limitations。手动纯文本提交映射为 summary。旧报告中的说明、证据和提交引用以摘要文本显示，风险映射到 limitations。上传文件由 CLI 编为 uploads（SHA-256 到 Base64），清单使用 artifact:// 加摘要。task.asset 按 id、可选交付 version 和 ref 校验归属，返回 data 与 mime。
-- 无定时、无关联会话且前置条件满足的待处理任务可通过 take 清除预设 Bot 并进入人工跟进。个人任务可通过 complete 从待处理或跟进中直接完成。两项操作都不创建执行会话。
-- `task.change` 的 delegate 要求 id、当前 version 和 fields.bot，可附补充要求 note。只允许未关联会话、无定时且满足依赖的待处理或跟进中任务。服务端校验本机 Bot，一次写入执行人和排队状态。执行需要编排权限。reopen 可将已取消任务或已完成任务恢复为待处理，不启动执行。
-- 无当前任务时，`task.context` 的 read 可返回最近已完成任务的 `previous`（id、title、version、closedAt、firstReply）。仅从历史关联推导，不能据此派发 Worker。
-- 已完成任务的 `reopen` 需要当前 version。附原 session 时重新关联该会话并进入 tracking，不重放旧消息。已有下游依赖时保留已完成状态，可用 `followup` 携带原 id、version、session 和 fields.title 创建独立任务。新任务通过 followUpOf 指向原任务，不建立前置依赖。两种操作都拒绝占用其他任务的执行会话。
-- `backlog` 带 id、version，将无未决事项的空闲跟进任务退回待处理，解除执行关联。历史交付仍通过 task.material 的 version 读取。
-- 已取消子任务不参与父任务进度和隐式依赖。显式前置依赖仍须完成或手动解除。归档前须处理待决事项、验收、关联会话待办和未核对的执行结果。
-- update/stage 可附 steps，包含 1 至 20 个不同标题的阶段，各项含 title 和可选 review。note 指向当前标题。首次从第一项开始，此后只允许保持当前或前进一项。调整计划时保留已开始的前缀和所有必审项。服务端维护 approved。未提供计划的旧任务沿用自由文本 stage。
-- update/checkpoint 为当前必审阶段提交 Markdown 方案，复用待决事件和原会话续跑，任务标记 checkpoint。前端 answer 必须携带当前 version 和 verdict，approve 确认当前阶段，revise 必须附修改意见并留在本阶段。普通聊天决定、discuss 及 Bot 自身不能代替阶段审核。submit 要求到达末阶段且所有必审项已通过。其余决策协议见下文。
-- 创建循环规则时 create 同时提供 fields.bot、at、minutes，原子保存。编辑时 edit 附当前 version、fields.bot、at、minutes。pause 和 resume 携带 id 和 version，暂停时 schedule.paused 为 true，恢复时移除并跳过错过的周期。客户端按 schedule.minutes 与历史作者 `schedule #<规则编号>` 分离规则及运行记录，旧记录无需改写。
-- schedule 和 unschedule 管理一次或周期触发。comment 追加历史，cancel 撤销未运行任务，archive 和 restore 控制可见性，delete 仅允许无引用的归档记录。用法见[任务中心](../guides/tasks.md)。
-
-### 任务列表与交付核对
-
-- `task.list` 在完整和精简行中投影可选 `signal`。原会话或 Worker 的 `approval`、`input` 优先，`actionSession` 指向需要操作的会话。其次区分 `decision`、`working`、`worker`、`blocked` 和 `checkWorker`。这些展示字段不写入历史，也不触发重试。仅跟踪会话和正常结束的例行检查不因空闲被标为受阻。
-- 仅在普通讨论的原会话中，已授权的前端可逐项处理真实的工具请求。处理请求保留待决事项。Worker 的 `failureInfo` 标注派发编号、启动情况和失败原因。核实后用 `update/execution` 提交当前版本、关联会话、Worker、派发编号和结论。结果不明时另用 `worker.resolve` 确认闲置派发已中断。
-- 验收只更新任务状态。旧版合入动作与 Git 专属交付字段不再接受。
-- `answer` 可显式携带 `replaceChoices=true` 和非空 `note` 一次替换所有剩余选项，不能同时选择旧答案或替代阶段审核。仍须用户确认当前版本。
-
-### 任务决策续跑
-
-负责人通过 task.change 的 update/question 写入 note，可附 choices 数组（1–6 个问题，每项有 question、2–6 个互异的 options 和可选 reason，第一项推荐）。提问正文与选项保存在任务动态中。SQLite 新记录的 pendingEvent 指向追加式历史里的提问下标，读取时投影为 pending 摘要并兼容旧版纯文本 pending。等待决策时不另存本轮回复，完整讨论保留在会话中。
-
-前端通过 WebSocket 提交 action=answer、id、version、selections（按未决选择题顺序，每项为从零开始的下标，或“其他”的非空自定义答案，单题最多 4000 字，合计含题目与补充说明最多 8000 字）及可选 note。纯文本问题必须填写 note。只允许已关联的原提问会话和原负责人，拒绝指定其他目标、过期版本和重复请求。服务先保存决定并进入 `in_progress(queued)`，由调度器在会话和并发容量允许时发送。未收到新轮次时不能用上一轮结果结算。明确发送失败保留决定并进入 `needs_me(failed)`，可重试原会话；结果不明须先核对。仅确认方案，不授予权限，不验收或合入。
-
-旧客户端仍可用 `task.change` 的 `action=ask`、`id`、`version` 和 `note` 发起追问。仅限用户通过已获授权的前端发送，服务端定位原会话并检查当前版本和可用性。只发送追问文字，决策授权范围为空，即使引用确认语句也不能确认或跳过。成功发送后沿用 processing 流程。历史事件可选的 `replyMessage` 仅记录原消息引用，`task.list` 对选中任务按该引用匹配当前轮次，临时返回 `processingReply`。不持久化聊天副本，旧记录缺少引用时只显示状态和查看原对话入口。
-
-### 会话决策同步
-
-每批 question 分配任务内递增的 D 编号，任务进入 `needs_me(decision)`。openDecisions 仅保留编号、revision、历史下标和选项组下标。旧版无引用的 pending 从最后一次 question 投影。update/revised 按编号与版本替换单项引用，保留旧提案并切回 `needs_me(decision)`。update/resolved 只关闭指定版本的一项；全部解决后回到 `in_progress(tracking)`（若原会话仍在运行则保持 `in_progress(running)`）。answer 按剩余问题顺序提交，保留失败恢复语义。已关联的原会话前端也可以用当前任务 version 显式同步单项，均不新增运行。
-
-原提问会话通过前端 WebSocket 成功发送普通回复后，服务把 pending 转为 discussion 并进入 in_progress(processing)。轮次结束、停止或显式 discuss 进入 discussing。两个阶段都保留同一组 openDecisions，任务中心在讨论阶段可提交 answer。update/discussed 记录讨论，update/requested 再次征询，二者校验题号与版本且不关闭问题。只有 revised 会生成新版本。阶段审核不允许使用这些操作。
-
-turn.started 保留用户原文、decisionMessage 和 decisionScope。每项作用域包含任务编号、连续关联起点、问题事件、题号与版本。Bot 的 update/resolved 与 update/skipped 必须使用当前未结束轮次的消息编号、原会话、负责人和匹配的作用域。每行必须完整匹配「D1 确认 答案」或「D1 授权跳过 原因」，重复编号、截取原话、混入追问或过期消息都不能作为授权。引用及原因随历史记录持久化，sourceSeq 指向原消息。旧消息无作用域时需重新作答。最后一项关闭后记录 continuation，当前讨论轮仍只读。正常结束后向原会话发起一次工作轮，中断撤销自动继续。
-
-存在未决项时允许读取、聊天和记录 progress。服务拒绝任务启动、阶段推进、执行记录、提交交付、关联 Worker 创建与派发，以及相关会话的工具放行和配置变更，错误列出编号、版本和处理方式。已关联的 PTY Worker 在阻塞期间丢弃普通及带前台进程组校验的输入帧，这类帧没有 RPC 响应。拒绝工具仍可用。强制阶段审核只能由用户在卡片处理。
-
-标准 Codex exec 和 resume 在未决轮次使用 read-only 沙箱及 never 审批策略，自定义参数无法保证只读时拒绝发送。限制只作用于新发起的轮次。已经启动的进程、已有 Worker、常驻 Claude、ACP、Antigravity、自定义适配器及外部 MCP 或独立终端可能直接写文件或运行 shell。Harbors 不能撤销进程已有的权限，也不能拦截不经过其 RPC 的调用。macOS 既有主检出保护不覆盖所有 worktree。任务阻塞不构成操作系统级的全面写保护。
-
-### 任务发送与恢复
-
-任务的可选 continuation 保存原会话、原因和决策来源序号。waitReason 解释队列中的会话或 Worker 等待。任务认领发送前持久化 runs[].sending，匹配到新 turn.started 后保存 turnSeq。task.list 同时投影 sending 和 uncertain，方便紧凑列表展示。发送期间的 sendCursor 保存发送前序号和提示词 SHA-256 摘要，重启后必须匹配新轮次。优先接回进程，再核对 Worker 和已持久化的通知回执。与原任务、负责人和最新轮次匹配的休眠会话在确认由重启中断且无未决工具或审批时可排队 continuation.reason=recovery，fromSeq 在发送前再次校验。runs[].recovery 防止重复自动唤醒。无法核实的中断、发送超时或轮次不匹配进入 failed 并标记 uncertain。用户核对后使用当前 version 和 checked=true 调用 reconcile 结束等待，或使用 start 重试。fresh=true 明确要求新会话。任务中心、节点聊天和本地聊天均对讨论及待验收执行只读限制。跨节点发送成功后也记录 processing。
-
-`continuation.reason=answer` 表示卡片决定已保存，等待原会话继续。明确发送失败时 `runs[].answerEvent` 引用决定历史。调度前及实际发送前均核对会话是否还有工作或未知结果，已排队的请求允许关联会话先处理回报。仅当前端用户回复同一绑定下正在等待输入的派发时，可在排队期间补充输入。待决、验收和结果不明时的限制仍然生效。
-
+- `task.list` 返回包含归档项在内的 `TaskRecord[]`（`compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionMirrors`，仅裁剪非选中项的 `history: []`）。任务中心打开时按需轮询刷新，切离或隐藏时停止轮询。
+- `task.change` 接收 `action`、任务编号 `id`（`create` 除外）、可选乐观锁 `version`、`fields`、`sessionId`（`link` / `unlink`）、`note`、`at`、`minutes`，返回变更后的 `TaskRecord`（`delete` 返回被删记录）。时间戳为 Unix 毫秒。写入结果未知时先查询，禁止自动重发。
+- 任务状态统一收敛为四态：`todo | in_progress | done | cancelled`，无交付验收子状态与会话锁；单向活书签列表 `sessionIds: string[]`（向后兼容首项 `sessionId`）仅保存在任务插件侧，核心会话与 Bot 零感知。
+- `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选同主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；已取消子任务不阻塞父任务，未完成的子任务与前置依赖仍须完成后才能开始推进或标记完成。
+- 状态与备注动作：
+  - `create` / `edit`：新建或修改未归档任务内容。
+  - `link` / `unlink`：手动单向关联或解绑已有会话书签（`sessionId`，支持项目对话、Bot 对话、Worker 与持久终端）；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
+  - `start` / `take`：满足依赖的 `todo` 任务进入 `in_progress`。
+  - `backlog` / `reopen`：`backlog` 退回 `todo`；正常已完成任务的 `reopen`（含撤销勾选）完整保留全部 `sessionIds` 并在有关联会话且无阻塞时恢复为 `in_progress`；存在 `launchError` 时的 `reopen` 仅清除失败的首条自动派发会话并保留手动追加的其余书签。
+  - `complete` / `cancel`：将任务直接标记为 `done` 或 `cancelled` 并清除未触发的一次性定时。
+  - `comment`：追加个人备注到 `history`，不触发任何会话消息。
+  - `archive` / `restore` / `delete`：控制归档可见性；永久删除要求已归档且无其他子任务或前置依赖引用。
+- 定时与循环规则：
+  - `schedule` / `unschedule` / `pause` / `resume` 管理一次性提醒（到期在无依赖阻塞时自动转入 `in_progress`）或周期规则（带 `minutes` 间隔，到期自动生成一条 `planned` 为当天、`author` 为 `schedule #<规则编号>` 的独立个人待办，停机期间错过的多个周期只补生成一次）。循环规则不能包含父任务或前置依赖。
+- 服务端与 CLI 拒绝携带 Bot 或 Worker 身份环境变量的 `harbor task` 调用。用法见[个人任务看板使用指南](../guides/usage/tasks.md)。
 
 ### Worker 结果通知
 
-负责人中断时 worker_silenced 保存仍在执行的派发编号（dispatch_id 为非空文本主键，无默认值，随原派发级联删除），迟到的完成事件仍可读取，不能自动发送。按派发去重的通知启动负责人时，任务记录新的 work 轮次并跟踪审批、失败与结束。
+负责人中断时 `worker_silenced` 保存仍在执行的派发编号（`dispatch_id` 为非空文本主键，无默认值，随原派发级联删除），迟到的完成事件仍可读取，不能自动发送。
 
-结构化 agent.create 带 createdBySessionId 和初始指令，或 agent.sendTurn 带原会话 fromBotSession 时，后台登记本轮结果。agent.waitTurn 和 agent.readSummary 可带 fromBotSession，成功后按返回的 lastSeq 确认原会话已读到的位置。超时和其他会话读取不消费结果。
+结构化 `agent.create` 带 `createdBySessionId` 和初始指令，或 `agent.sendTurn` 带原会话 `fromBotSession` 时，后台登记本轮结果。`agent.waitTurn` 和 `agent.readSummary` 可带 `fromBotSession`，成功后按返回的 `lastSeq` 确认原会话已读到的位置。超时和其他会话读取不消费结果。
 
-通知触发的 turn.started 带可选 workerNotice，包含 worker、title、seq 和 outcome（completed、failed、waiting_input）。前端将其呈现为系统消息。内部提示不写入 userPrompt，不产生 decisionMessage，不具备用户决定、审批、验收或合入效力。
+通知触发的 `turn.started` 带可选 `workerNotice`，包含 `worker`、`title`、`seq` 和 `outcome`（`completed`、`failed`、`waiting_input`）。前端将其呈现为系统消息，内部提示不写入 `userPrompt`，也不具备用户决定或工具审批效力。
 
-worker_notifications 表按 Worker 保存当前派发的游标、来源、关联和重试状态。事件触发后由调度器核对历史与会话状态，重启时重新检查未发送项。用户待决、讨论中、忙碌或等待授权时暂缓。原任务进入验收或关闭、关联变化及显式中断时丢弃旧通知。发送前再次检查并先认领，明确被拒时退避重试。发送结果不明时不自动重放，以免重复执行。未登记的旧轮次不回放。
+`worker_dispatch_notifications`（以及兼容旧监视记录的 `worker_notifications`）保存待投递通知与重试状态。父会话忙碌或等待工具授权时暂缓；父会话显式中断时丢弃旧通知。发送前先认领，明确被拒时退避重试，发送结果不明时不自动重放。
 
 ### 运行默认值的兼容扩展
 
-`settings.read` 保留 `rows` 和 `codex`，增加可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save`、版本检查及存储格式不变。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见[插件与模块边界规范](../guides/plugin-boundaries.md)。
+`settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort` 与五档原厂权限模式 `safetyMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已获控制权的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
 
 ## daemon.plugins
 
 仅允许已认证的本机 Unix CLI。WebSocket 不开放此方法。本地工作台经 CLI 代理查询状态、读取当前资源和按 revision 重启或回滚。安装仅通过 CLI。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
 
-- `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。仅本机 CLI 可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-control-proposal.md)。
+- `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。仅本机 CLI 可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-plugin-control.md)。
 - `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。
-- `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 2，其他插件为 1） 及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
+- `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 3，其他插件为 1）及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
 - `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。
-- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`，签名包与当前、上一组版本指针位于 `config/plugins-v1/`。详见[插件发布指南](../guides/plugin-releases.md)。
+- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`，签名包与当前、上一组版本指针位于 `config/plugins-v1/`。详见[插件发布指南](../guides/usage/plugin-releases.md)。
 
 ## 聊天附件
 
@@ -308,61 +275,39 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 再次访问时，浏览器 GET 读取本次工作台进程的随机挑战，使用浏览器密钥计算 HMAC-SHA256。POST 的 `X-Harbor-Proof` 包含浏览器 ID 和签名，用点分隔。成功仅返回临时会话，校验失败返回 401，不自动弹窗。浏览器长期密钥不进入 WebSocket、图片链接或插件请求。
 
-### Worker 派发记录
+### Worker 与一跳 Bot 委派记录
 
-带明确来源的结构化 Worker 在 agent.create 有初始工作或 agent.sendTurn 追加工作时，服务端先持久化 Dispatch，再调用适配器。可传 requestId（同一个父会话内唯一，重试必须复用），响应附带 dispatchId。每个 Worker 最多一个未结束的派发，previousDispatchId 关联上一轮。仅原 Bot 会话可通过本地 CLI 指定 fromBotSession 续派。历史无父会话的记录不推测来源。
+带明确来源的结构化子会话（同主机项目 Worker 或 1 跳被委派子 Bot 会话）在 `worker.start` / `agent.create` 有初始工作或原父 Bot 会话通过本地 CLI 指定 `fromBotSession` 追加工作时，服务端先持久化 `WorkerDispatch`，再调用适配器或远端节点。可传 `requestId`（同一父会话内唯一，重试必须复用），响应附带 `dispatchId`。每个子会话最多一个未结束的派发，`previousDispatchId` 关联上一轮。
 
-pending → running → completed / failed / interrupted。执行中可 waiting_input 或 waiting_approval。启动时核对原会话已提交的 turnId 和事件序号，有已提交的结束记录时按原结果结算。确认因重启中断的任务 Worker 向负责人报告未完成，保留记录供核对。无法确认时保留 uncertain，禁止自动重派。旧 Turn 留在 Agent 历史中。
+- **同机项目自治与一跳 Bot 委派**：
+  - `worker.bots` 返回当前会话是否允许发起 Bot 委派（`canDelegate`）以及本机与在线已授权配对主机上的可用 Bot 列表。
+  - `worker.start` 指定 `workspaceId` 时仅限在当前主机启动项目 Worker（拒绝跨主机项目 ID），对项目 Worker 做到 100% 零提示词/零记忆注入；指定 `targetBotId`（及可选 `targetHost`）时向同机或在线配对主机上的目标 Bot 发起 1 跳委派，目标子 Bot 会话记录 `delegatedFrom` 来源（`hostId` / `hostName` / `botId` / `botName` / `sessionId`）。
+  - **一跳防环护栏**：已处于被委派状态的子 Bot 会话（携带 `delegatedFrom` / `createdByBotId`）只能在其本机启动项目 Worker，服务端与 CLI 均拒绝其再向第三个 Bot 二次转包委派。
+  - 跨主机 `worker.start` 先按父会话和 `requestId` 预留派发与会话编号，再发送 `delegate.start`。重复请求返回同一派发。等待输入与最终结果使用不同的通知序号。
+  - **跨机断线重连核实**：跨主机 Bot 委派经 TLS 节点 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。
+- **人工直接介入边界**：
+  - 当子会话仍有未结项的在途派发（如 `waiting_approval` / `waiting_input` / `running`）时，人工在工作台代批权限或发消息解卡，会继续绑定当前在途 `WorkerDispatch`，该轮结束后仍照常通过 outbox 向父 Bot 会话回报结果；
+  - 当子会话无在途派发（空闲态）时，人工在界面直接向子会话发消息作为 1v1 原生对话处理，**不创建新 `WorkerDispatch`，也不入队通知或唤醒父 Bot 会话**。
 
-worker.start 与 agent.create 接受可选的 cwd。workspaceId 始终指向已登记项目，cwd 默认使用该项目目录。服务端按真实路径校验子目录和 Git worktree 归属，拒绝无关仓库及越界符号链接。会话保存实际 cwd，休眠恢复沿用它，不对该目录执行 workspace.register。
+`pending → running → completed / failed / interrupted`，执行中可处于 `waiting_input` 或 `waiting_approval`（若被委派子 Bot 自身仍有未完结的本机项目 Worker，父派发保持 `running` 直至子 Bot 汇总完结）。CLI 支持 `harbor worker bots|start|send|list|get|stop|dispatches|read|wait`。未结束派发占用并发名额（每会话 3，每 Bot 5，全局 10）；父会话和子会话存在未结束派发或未消费通知时拒绝归档。
 
-worker.start / worker.send 复用 agent.create / agent.sendTurn 参数，start 要求 parentSessionId 和 initialPrompt。worker.stop 中断当前轮，worker.list 按 parentSessionId、workspaceId、botId、taskId 筛选，worker.get / worker.dispatches 按 sessionId 查询。worker.read / worker.wait 按 dispatchId 读取事件边界内的原始结果，原会话成功读取才消费，等待超时不取消。CLI 支持 harbor worker start、send、list、get、stop、dispatches、read、wait，派发重试指定相同 --request-id。
+`worker.setKeepAlive` 接收 `sessionId`、`keepAlive`；`worker.resolve` 允许授权工作台显式确认空闲会话的 `uncertain` 派发已终止。
 
-新派发按 (dispatch_id,event_seq) 在 worker_dispatch_notifications 保存结果通知。旧 worker_notifications 表继续处理升级前的监视记录。派发结果和通知同事务写入。发送前认领，结果未知保留 unknown，不自动重放。Bot 新消息附带本会话可用的 Worker 摘要，系统上下文不写入用户原始消息。
+### Bot 专题记忆管理（`memory.manage`）
 
-worker.setKeepAlive 接收 sessionId、keepAlive。仅可续聊的空闲结构化 Worker 默认 120 秒后休眠，保持运行只取消自动休眠，不改变历史和手动操作。worker.resolve 允许本机工作台、已授权的远程工作台及完整工作台手机显式确认空闲会话的 uncertain 派发已终止，参数 sessionId、dispatchId、confirm: true。未结束派发占用并发名额（每会话 3，每 Bot 5，全局 10）。父会话和 Worker 存在未结束派发或未处理的待发送通知时拒绝归档。
+平台仅受管 **Bot 记忆**（项目规范与本地记忆完全归代码仓文件与原生 Agent 原厂机制管理，不提供项目级 `memory.manage` 或 `harbor memory` CLI）。桌面端与所有已配对授权的手机浏览器均可在设置中心「Bot 专题笔记」通过 `memory.manage` 传入必填 `bot` 标识及 `action`（`read`、`save`、`delete`、`search`）：`name` 默认 `MEMORY.md`，专题笔记限定为 `memory/` 目录下的单层 `.md` 文件名；`save` 与 `delete` 校验当前正文的 SHA-256 `version`，`MEMORY.md` 不可删除，更新后自动触发该 Bot 规则文件索引同步。
 
-工作台按会话与项目分组展示 Worker。SessionRecord 可携带 keepAlive 和最近派发的 dispatchStatus，仅用于展示。worker.dispatches 返回按创建顺序倒序排列的记录；详情按需读取结果，不唤醒 Worker。
+### 任务管理（可选任务看板扩展 `task.list` / `task.change`）
 
-### 任务关联与交付
-
-默认派发关联父会话的当前 Task，taskId 为正整数时必须与当前任务一致，null 表示独立工作（CLI --no-task）。跨任务续派必须明确选择，旧派发保留原任务和链接版本。worker.list 可按任务过滤，task.list 的详情中 workerRuns 按会话统计次数、最新状态与阻塞标志。普通列表不加载完整派发历史。新会话重试后，原负责人可以为同一任务旧会话的失败派发补记 execution 处理结论。两条会话必须仍关联该任务，且派发编号、Worker 和 Bot 必须匹配。不会自动消除失败记录。
-
-提交和验收前检查未结束、待核实和未处理失败。失败核实后在原会话用 harbor task update <id> --event execution --worker <sessionId> --dispatch <dispatchId> --note "处理结论" 记录。只核销指定的失败。workerRuns.failures 返回未处理的派发编号。Task 结束不关闭父会话，不自动归档或删除工作区。
-
-本机前端查看具体结果时可在 worker.read 传 acknowledge: true，确认已读到返回的事件位置。普通浏览、其他 Bot 会话和远程客户端不能代为消费通知。新 Worker 的执行约束仅发送给适配器，不写进用户消息，不改写旧历史。
-
-### 每轮任务快照
-
-守护进程在实际发送前按会话绑定读取任务版本、验收摘要、待决策项和最近反馈，与 Worker 上下文一起发送。切换绑定不启动新一轮。摘要只作参考，省略的详情和可能过期的状态可用 `harbor task current --json` 核实。事件桥在保存用户原文及识别决策之前剥离系统后缀。写操作仍以服务端状态为准。
-
-### 本地记忆管理
-
-本机用户使用 `memory.manage` 时，workspace 或 bot 二选一，传已登记标识。支持 read、save、delete、enable、disable、associate。name 默认 MEMORY.md，主题限定为单层 Markdown 文件名。save 携带 text，save 和 delete 均要求最近读取的 version（正文 SHA-256），索引不能删除。associate 只允许选择同一远端摘要的候选目录。项目主题还支持 lock、unlock、restore，均需 version，restore 需指定 history 中的 revision。响应含 path、files、matches、name、text、version、enabled、status，项目主题另提供 locked、history、removed 和来源 source。状态包括 manual、agent、verified 和 stale。
-
-会话调用 `memory.manage` 传 sessionId，禁止同时指定 workspace 或 bot。服务端从 Worker 或项目会话的 workspaceId、Bot 当前绑定任务的项目确定存储范围。search 用 text 查询并返回 results，save 新建主题，update 写入新正文，feedback 接受 success 或 failure，forget 淘汰主题。后三项需要当前 version。修改不接受索引、已锁定主题和关闭学习的项目。
+- `task.list`：`{ compact?: boolean, selected?: number }` → 返回当前主机 `TaskRecord[]`（`compact: true` 时保留 `description`、`acceptance`、`sessionIds` 与 `sessionMirrors` 以支撑原地瞬开与多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。字段包含 `id`、`version`、`status`（`todo | in_progress | done | cancelled`）、`title`、`description`、`acceptance`、`priority`、`tags`、`parent`、`depends`、`planned`、`due`、`source`、可选同主机指派 `assigneeBotId`、单向关联会话列表 `sessionIds: string[]`（旧记录单值 `sessionId` 读取时自动升级并保持向后兼容同步首项）、可选首条消息失败或结果未知说明 `launchError`（保留原会话，暂停自动派发，核对后可用 `reopen` 仅清除失败的首条自动派发关联并保留手动追加的其余会话；正常已完成任务的 `reopen` 撤销默认保留全部 `sessionIds`）、可选定时/循环 `schedule` 以及运行时只读投影 `sessionMirrors: Record<string, TaskSessionMirror>` 与兼容首项 `sessionMirror`（`{ state: 'running' | 'waiting_approval' | 'waiting_input' | 'idle' | 'exited' | 'error', preview?: string }`）。
+- `task.change`：支持 `create | edit | link | unlink | start | take | backlog | reopen | complete | cancel | comment | schedule | unschedule | pause | resume | archive | restore | delete`。手动 `link` / `unlink` 传入 `sessionId` 仅增删任务侧活书签（不向会话发消息、不关闭/删除原会话，停用 `bot` 插件时仍可绑定项目对话与终端）。当 `task` 与 `bot` 插件同时启用时，就绪且指派了有效同主机 `assigneeBotId` 的任务**仅在 `sessionIds` 为空且无未核对 `launchError` 时**自动在该 Bot 下创建第 1 段纯净普通结构化对话（`bot.createSession` + 首轮普通消息）并写入 `sessionIds`，之后仍可继续手动追加关联其他已有会话，对话结束后保持 `in_progress` 直至人工执行 `complete` 勾选完成。
 
 ### 跨主机资源读取
 
-- 浏览器通过 `resource.read` 从原主机读取内容。远程请求沿已授权的工作台通道发送，手机跨主机仍需完整工作台授权。传入 `sessionId` 与 `turnId` 或 `taskId` 与可选交付 `version`，并指定 `path`、字节 `offset`。报告内的引用另传 `parent`。返回 `name`、`mime`、`size`、`revision` 和 Base64 `data`。文件按 192 KiB 分片，后续请求必须带首片版本。总大小上限为 128 MiB。旧版 `task.asset` 保留整包读取，跨节点新客户端按 Base64 字符偏移分片读取。
-- 服务端从存档的助手回复或对应任务材料核实引用，只读取已登记工作区和 Antigravity 会话输出目录内允许的格式。禁止目录越界、隐藏路径、敏感配置、软链接跳转和多重硬链接。相对路径以会话目录、项目目录或所属文档为基准。CLI 提交 Markdown 附件时记录可选的 `origin`，旧附件缺少位置时按项目目录解析。
-- 新回复结束时尝试在原主机保存最多 24 个图片和 Markdown 引用，每个副本上限 16 MiB。历史会话首次查看时按需保存。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码和下载文件按访问时的版本读取。正式交付附件继续使用按内容摘要保存的原副本。
+- 浏览器通过 `resource.read` 从原主机读取会话输出资源。远程请求沿已授权的工作台通道发送，手机跨主机仍需完整工作台授权。传入 `sessionId`、`turnId`、`path` 与字节 `offset`，报告内的引用另传 `parent`。返回 `name`、`mime`、`size`、`revision` 和 Base64 `data`。文件按 192 KiB 分片，后续请求必须带首片 `revision`。总大小上限为 128 MiB。
+- 服务端从存档的助手回复核实引用，只读取已登记工作区和 Antigravity 会话输出目录内允许的格式。禁止目录越界、隐藏路径、敏感配置、软链接跳转和多重硬链接。相对路径以会话目录、项目目录或所属文档为基准。
+- 新回复结束时尝试在原主机保存最多 24 个图片和 Markdown 引用，每个副本上限 16 MiB。历史会话首次查看时按需保存。副本按会话和轮次隔离，随会话删除而清除。没有副本的源码和下载文件按访问时的版本读取。
 - 用户点击本地 HTTP 预览链接后，原主机读取指定页面和有限数量的同源静态依赖。禁止自动重定向和转发凭据，不增开监听端口。客户端在隔离的 iframe 中展示，禁用表单提交、外部接口和实时连接。该预览不保证依赖后端或开发服务器热更新的页面完整运行。
-
-### 会话人工请求
-
-结构化会话从环境变量 `HARBOR_SESSION_ID` 获取身份。Agent 可用以下命令提交请求，提交后结束本轮，等待用户操作。
-
-```sh
-harbor session request --question '部署到哪里？' --choices '[{"question":"环境","options":["测试","预发"]}]'
-harbor session request --replace '<requestId>' --question '需要核对哪个环境？'
-harbor session request --review '已完成修改。请核对预览与测试结果。'
-```
-
-- `session.request` 仅接受本机 Unix CLI，参数为 `sessionId`、`kind`（`confirm` 或 `review`）、`text` 和可选的 `choices`、`replace`，返回 `requestId`。一次只显示一张待处理卡片。独立会话修订整张确认卡片。关联工作修订单题，多题逐项修订沿用 `task decision.revise`。
-- 会话列表、详情及更新事件中的 `interaction` 为当前卡片。原生工具授权优先，继续走 `agent.approve`。确认、讨论和验收都不能代替工具授权。
-- `session.respond` 仅接受已授权工作台的 WebSocket 请求，含 `sessionId`、`requestId`、`action`、可选 `note` 和 `selections`。选项按题目顺序提交零起始下标或自定义文本。`discuss` 只读追问并保留问题，`confirm` 确认后继续，`reject` 必须附修改意见，`accept` 通过验收，不执行 Git 操作。阶段检查点只接受确认或提出修改意见。旧版本及重复提交会被拒绝。
-- 独立会话请求保存在 `session_interactions`，重启可以恢复未处理请求。删除会话时清理记录。关联工作从同一份会话工作记录生成卡片，兼容旧的提问与交付命令。验收通过只在任务文档留下完成操作，不将卡片、答案或交付材料复制到任务。
 
 ### 会话消息队列
 
@@ -370,4 +315,4 @@ harbor session request --review '已完成修改。请核对预览与测试结�
 
 - `add` 追加正文和本会话附件引用。`edit`、`delete`、`move` 用消息 `id` 定位，移动目标 `to` 从零开始。
 - `insert` 携带 `turn`，将新消息或指定队列项移至队首并请求中断。确认当前轮次结束后再发送，入队成功只表示消息已保存。
-- `pause` 暂停后续发送，`resume` 在核对任务关联后继续。送达未知时先核对历史，避免重复操作。
+- `pause` 暂停后续发送，`resume` 恢复队列发送。送达未知时先核对历史，避免重复操作。

@@ -22,6 +22,5 @@ export {
 } from './internal/store.js'
 
 export type { AgentHistoryState } from './internal/history.js'
-export { respondToInteraction } from './internal/store.js'
 
 export { useTextDraft, useSessionQueue, removeTextDraft } from './internal/composer.js'

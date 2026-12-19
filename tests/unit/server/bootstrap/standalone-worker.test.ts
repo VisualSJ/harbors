@@ -7,7 +7,7 @@ import { ok, type SessionRecord } from '@harbor/contracts'
 import { createEventBus, createSqliteStorage, createWorkerService, type IAgentSupervisor } from '@harbor/core'
 import { createBusinessPlugins } from '../../../../server/bootstrap/internal/business-plugins.js'
 
-it('recovers an independent Worker once and holds bound reports without a task authority', async () => {
+it('recovers standalone Workers once without any task service installed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hb-standalone-'))
   const path = join(dir, 'state.db')
   const storage = createSqliteStorage(path)
@@ -18,13 +18,27 @@ it('recovers an independent Worker once and holds bound reports without a task a
     return ok(undefined)
   })
   function open() {
-    return createBusinessPlugins({
-      workers, eventBus, hasLiveExecution: () => false,
-      queue: { path, storage, send, session: sessionId => ({
-        sessionId, status: 'idle', management: 'active', agentMode: 'structured',
-        ...(sessionId === 'p' ? { botId: 'b' } : { createdBySessionId: 'p', createdByBotId: 'b' })
-      } as SessionRecord) }
-    }, ['bot'])
+    return createBusinessPlugins(
+      {
+        workers,
+        eventBus,
+        hasLiveExecution: () => false,
+        queue: {
+          path,
+          storage,
+          send,
+          session: (sessionId) =>
+            ({
+              sessionId,
+              status: 'idle',
+              management: 'active',
+              agentMode: 'structured',
+              ...(sessionId === 'p' ? { botId: 'b' } : { createdBySessionId: 'p', createdByBotId: 'b' })
+            }) as SessionRecord
+        }
+      },
+      ['bot']
+    )
   }
   let host = open()
   onTestFinished(() => {
@@ -34,17 +48,25 @@ it('recovers an independent Worker once and holds bound reports without a task a
     rmSync(dir, { recursive: true, force: true })
   })
   expect(() => host.setEnabled('task', true)).toThrow('unavailable')
-  for (const [id, binding] of [['free', ''], ['bound', '4/0']] as const) {
-    workers.start({ workerSessionId: id, parentSessionId: 'p', botId: 'b', requestId: id,
-      source: 'bot', title: id, beforeSeq: 0, binding })
-    const payload = { sessionId: id, workspaceId: 'w', timestampMs: 1,
-      seq: 1, event: { type: 'turn.started' as const, turnId: id } }
-    storage.appendAgentEvent(payload)
-    eventBus.publish({ kind: 'agent', payload })
+  workers.start({
+    workerSessionId: 'free',
+    parentSessionId: 'p',
+    botId: 'b',
+    requestId: 'free',
+    source: 'bot',
+    title: 'free',
+    beforeSeq: 0
+  })
+  const payload = {
+    sessionId: 'free',
+    workspaceId: 'w',
+    timestampMs: 1,
+    seq: 1,
+    event: { type: 'turn.started' as const, turnId: 'free' }
   }
+  storage.appendAgentEvent(payload)
+  eventBus.publish({ kind: 'agent', payload })
   const independent = workers.latest('free')!
-  const bound = workers.latest('bound')!
-  expect(independent.taskId).toBeNull()
   host.close()
   workers.close()
   workers = createWorkerService(path, eventBus, true)
@@ -56,10 +78,10 @@ it('recovers an independent Worker once and holds bound reports without a task a
   host.tick()
   expect(send).toHaveBeenCalledTimes(1)
   expect(send.mock.calls[0]?.[2]?.workerNotice).toMatchObject({
-    dispatchId: independent.dispatchId, outcome: 'failed'
+    dispatchId: independent.dispatchId,
+    outcome: 'failed'
   })
-  expect(workers.outbox.due()).toMatchObject([{ dispatchId: bound.dispatchId }])
-  expect(workers.byParent('p')).toHaveLength(2)
+  expect(workers.byParent('p')).toHaveLength(1)
 })
 
 it('claims the outbox only after publication and a committed enable, without resending across restarts', () => {
@@ -68,8 +90,15 @@ it('claims the outbox only after publication and a committed enable, without res
   const storage = createSqliteStorage(path)
   const eventBus = createEventBus()
   const active = createWorkerService(path, eventBus)
-  const dispatch = active.start({ workerSessionId: 'w', parentSessionId: 'p', botId: 'b', requestId: 'one',
-    source: 'bot', title: 'fixture', beforeSeq: 0, binding: '' })
+  const dispatch = active.start({
+    workerSessionId: 'w',
+    parentSessionId: 'p',
+    botId: 'b',
+    requestId: 'one',
+    source: 'bot',
+    title: 'fixture',
+    beforeSeq: 0
+  })
   active.fail(dispatch.dispatchId, 'fixture')
   active.outbox.notify(dispatch, 8, 'failed')
   expect(active.outbox.transition(dispatch.dispatchId, 8, 'pending', 'sending')).toBe(true)
@@ -78,10 +107,17 @@ it('claims the outbox only after publication and a committed enable, without res
   const workers = createWorkerService(path, eventBus, true)
   const send = vi.fn()
   const recoverWorkers = vi.fn(() => workers.recover())
-  const boot = (enabled: boolean) => createBusinessPlugins({
-    workers, eventBus, recoverWorkers, hasLiveExecution: () => false,
-    queue: { path, storage, send, session: () => undefined }
-  }, enabled ? ['bot'] : [])
+  const boot = (enabled: boolean) =>
+    createBusinessPlugins(
+      {
+        workers,
+        eventBus,
+        recoverWorkers,
+        hasLiveExecution: () => false,
+        queue: { path, storage, send, session: () => undefined }
+      },
+      enabled ? ['bot'] : []
+    )
   let host = boot(true)
   onTestFinished(() => {
     host.close()
@@ -98,7 +134,11 @@ it('claims the outbox only after publication and a committed enable, without res
   host = boot(false)
   host.claim()
   host.tick()
-  expect(() => host.setEnabled('bot', true, () => { throw Error('disk full') })).toThrow('disk full')
+  expect(() =>
+    host.setEnabled('bot', true, () => {
+      throw Error('disk full')
+    })
+  ).toThrow('disk full')
   host.tick()
   expect(status()).toBe('sending')
   expect(recoverWorkers).not.toHaveBeenCalled()

@@ -160,6 +160,19 @@
   padding-top: 10px;
   border-top: 1px solid var(--border-subtle);
 }
+.hb-pref-devices-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-bottom: 24px;
+}
+.hb-pref-devices-stack > .hb-settings-group {
+  flex: none;
+}
+.hb-pref-devices-stack > .hb-settings-group:first-child > h3 {
+  padding-top: 0;
+  border-top: 0;
+}
 .hb-pref-page .hb-theme-samples { width: min(100%, 460px); }
 @media(max-width: 720px) {
   .hb-modal-positioner:has(.hb-prefs) { width: 100vw; }

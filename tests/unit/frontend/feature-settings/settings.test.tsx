@@ -30,11 +30,11 @@ it('sorts contributions from different owners, searches tabs and keeps legacy en
   expect(settingsGroups([base], t, '').get('nav.tasks')).toHaveLength(1)
 })
 
-it('filters phone management, local services and unavailable plugin actions', () => {
+it('consolidates connection & device settings into one page available on both desktop and mobile while gating unavailable plugin actions', () => {
   const ids = (context: typeof local) => availableSettings(settingsPlugin.settings, context).map(s => s.id)
-  expect(ids(local)).toEqual(['appearance', 'phone', 'connection', 'plugins'])
-  expect(ids({ ...local, canManageLan: false })).not.toContain('phone')
-  expect(ids({ ...local, remote: true, hasPluginActions: false })).toEqual(['appearance'])
+  expect(ids(local)).toEqual(['appearance', 'connection', 'plugins'])
+  expect(ids({ ...local, canManageLan: false })).toEqual(['appearance', 'connection', 'plugins'])
+  expect(ids({ ...local, remote: true, hasPluginActions: false })).toEqual(['appearance', 'connection'])
 })
 
 it('opens a contributed tab, drops disabled pages and restores a single entry on re-enable', () => {

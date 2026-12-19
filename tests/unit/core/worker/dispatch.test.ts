@@ -13,8 +13,7 @@ it('reserves before synchronous events and chains only one active assignment per
     title: 'test',
     requestId: '1',
     source: 'bot' as const,
-    beforeSeq: 0,
-    binding: '42/1'
+    beforeSeq: 0
   }
   const emit = (seq: number, event: AgentEvent) =>
     bus.publish({
@@ -42,7 +41,6 @@ it('reserves before synchronous events and chains only one active assignment per
       expect(workers.get(d.dispatchId)?.status).toBe('completed')
       previous = d.dispatchId
     }
-    expect(workers.byTask(42)).toHaveLength(10)
     expect(workers.byParent('p')).toHaveLength(10)
   } finally {
     workers.close()
@@ -61,8 +59,7 @@ it('keeps unconsumed reports across follow-ups and claims each event once', () =
         title: 'test',
         requestId: String(i),
         source: 'bot',
-        beforeSeq: i * 2,
-        binding: ''
+        beforeSeq: i * 2
       })
       const base = { sessionId: 'w', workspaceId: 'repo', timestampMs: 10 }
       bus.publish({
@@ -104,8 +101,7 @@ it('counts active slots per conversation, Bot and daemon, including uncertain wo
       source: 'bot',
       requestId: String(n),
       title: 'work',
-      beforeSeq: 0,
-      binding: ''
+      beforeSeq: 0
     })
   try {
     const first = start('a', '1')
@@ -135,7 +131,7 @@ it('ignores late interruption and approval facts from E1 while E2 owns the conve
     emit('p', 1, { type: 'turn.started', turnId: 'E1' })
     emit('p', 2, { type: 'turn.started', turnId: 'E2' })
     const { dispatchId } = workers.start({ workerSessionId: 'w', parentSessionId: 'p', botId: 'b',
-      title: 'new', requestId: 'new', source: 'bot', beforeSeq: 3, binding: '' })
+      title: 'new', requestId: 'new', source: 'bot', beforeSeq: 3 })
     emit('w', 4, { type: 'turn.started', turnId: 'new' })
     emit('p', 3, { type: 'turn.finished', turnId: 'E1', outcome: 'interrupted' })
     emit('w', 5, { type: 'approval.requested', turnId: 'old', requestId: 'previous',
@@ -145,4 +141,24 @@ it('ignores late interruption and approval facts from E1 while E2 owns the conve
     emit('w', 6, { type: 'turn.finished', turnId: 'new', outcome: 'completed' })
     expect(workers.outbox.due()).toMatchObject([{ dispatchId, seq: 6 }])
   } finally { workers.close() }
+})
+
+it.each(['failed', 'completed'] as const)('delivers remote %s after a waiting notice without a new cursor', (status) => {
+  const workers = createWorkerService(':memory:', createEventBus())
+  try {
+    const d = workers.start({
+      workerSessionId: '@remote/w', parentSessionId: 'p', botId: 'b',
+      title: 'remote', requestId: '1', source: 'bot', beforeSeq: 12
+    })
+    workers.syncRemote(d.dispatchId, { status: 'waiting_input' })
+    const wait = workers.outbox.due()[0]!
+    expect(wait.outcome).toBe('waiting_input')
+    workers.outbox.consume(d.dispatchId, wait.seq)
+    workers.syncRemote(d.dispatchId, { status: 'uncertain' })
+    workers.syncRemote(d.dispatchId, { status })
+    workers.syncRemote(d.dispatchId, { status })
+    expect(workers.outbox.due()).toMatchObject([{ outcome: status, seq: wait.seq + 1 }])
+  } finally {
+    workers.close()
+  }
 })

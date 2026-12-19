@@ -19,6 +19,7 @@ export interface CreateTerminalParams {
   readonly workspaceId: WorkspaceId
   readonly cols?: number
   readonly rows?: number
+  readonly title?: string
   readonly command?: string
   readonly args?: readonly string[]
 }
@@ -212,6 +213,7 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
       workspaceId: input.workspaceId,
       cols: input.cols ?? 120,
       rows: input.rows ?? 34,
+      title: input.title,
       command: input.command,
       args: input.args
     })

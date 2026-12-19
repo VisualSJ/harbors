@@ -99,7 +99,6 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     for (const method of [
       'node.manage',
       'node.call',
-      'settings.save',
       'plugin.install',
       'lan.status',
       'daemon.token'
@@ -125,14 +124,25 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     await expect(
-      remote('settings.save', { scope: 'global', id: '', values: {}, version: 0 })
-    ).rejects.toThrow()
+      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0 })
+    ).resolves.toMatchObject({ result: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } } })
     await expect(
-      remote('settings.save', { scope: 'bot', id: bot.botId, values: {}, version: 1 })
-    ).resolves.toMatchObject({ result: { id: bot.botId, version: 2 } })
+      remote('settings.save', { scope: 'bot', id: bot.botId, values: { safetyMode: 'auto' }, version: 1 })
+    ).resolves.toMatchObject({ result: { id: bot.botId, version: 2, values: { safetyMode: 'auto' } } })
+    await expect(
+      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass' })
+    ).resolves.toMatchObject({ result: { botId: bot.botId, safetyMode: 'bypass' } })
     await expect(remote('settings.read')).resolves.toMatchObject({
-      result: { rows: expect.arrayContaining([expect.objectContaining({ scope: 'bot', id: bot.botId })]) }
+      result: {
+        rows: expect.arrayContaining([
+          expect.objectContaining({ scope: 'global', id: '', values: { safetyMode: 'bypass' } }),
+          expect.objectContaining({ scope: 'bot', id: bot.botId })
+        ])
+      }
     })
+    // Reset defaults to inherit/factory before exercising the non-configurable task-fixture session below
+    await remote('settings.save', { scope: 'global', id: '', values: {}, version: 1 })
+    await remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: '', safetyMode: 'inherit' })
     await expect(remote('bot.getMemory', { botId: bot.botId })).resolves.toMatchObject({
       result: { botId: bot.botId }
     })
@@ -183,6 +193,19 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(remote('workspace.list')).resolves.toMatchObject({
       result: expect.arrayContaining([expect.objectContaining({ workspaceId })])
     })
+    const { result: configSession } = (await remote('agent.create', {
+      workspaceId,
+      agentKind: 'codex',
+      lazy: true
+    })) as { result: { sessionId: string } }
+    await expect(
+      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass' })
+    ).resolves.toMatchObject({ result: { sessionId: configSession.sessionId } })
+    await expect(
+      remote('agent.commands', { sessionId: configSession.sessionId, workspaceId, agentKind: 'claude' })
+    ).resolves.toMatchObject({
+      result: { commands: expect.arrayContaining([expect.objectContaining({ name: 'compact', trigger: '/' })]) }
+    })
     const opened = (await remote('terminal.create', {
       workspaceId,
       cols: 80,
@@ -222,6 +245,11 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await b.list(A)).tasks.at(-1)).not.toHaveProperty('project')
     expect((await a.list(B)).workspaces).toEqual([])
     await writeFile(join(repoPath,'sample.png'), Buffer.from('89504e470d0a1a0a','hex'))
+    await expect(
+      remote('workspace.files', { workspaceId, query: 'sample' })
+    ).resolves.toMatchObject({
+      result: { entries: [{ path: 'sample.png', kind: 'file' }] }
+    })
     const { result: worker } = (await remote('agent.create', {
       workspaceId,
       agentKind: 'task-fixture',
@@ -253,32 +281,24 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     const { result: blank } = (await remote('bot.create', { name: 'Blank', agentKind: 'task-fixture' })) as {
       result: BotRecord
     }
-    const {result:{sessionId:blankId}} = await remote('bot.createSession',{botId:blank.botId}) as {result:{sessionId:string}}
+    const { result: { sessionId: blankId } } = (await remote('bot.createSession', {
+      botId: blank.botId
+    })) as { result: { sessionId: string } }
     const original = await a.call<TaskRecord>('task.change', {
-      action: 'track', session: blankId, fields: {title: 'Completed work', bot: blank.botId}
+      action: 'create',
+      fields: { title: 'Completed work', acceptance: 'Show evidence' }
     })
-    const submitted = await a.call<TaskRecord>('task.change', {
-      action:'submit', id:original.id, session:blankId, author:blank.botId, note:JSON.stringify({summary:'Delivered'})
+    const started = await a.call<TaskRecord>('task.change', {
+      action: 'start',
+      id: original.id,
+      version: original.version
     })
-    const completed = await a.call<TaskRecord>('task.change', {action:'accept',id:original.id,version:submitted.version})
-    const proposed = await a.call<{ suggestion: { id: string } }>('task.context', {
-      action: 'suggest', session: sessionId, author: bot.botId, title: 'Investigate', acceptance: 'Show evidence'
+    const completed = await a.call<TaskRecord>('task.change', {
+      action: 'complete',
+      id: original.id,
+      version: started.version
     })
-    const accept = { action: 'confirm', session: sessionId, proposalId: proposed.suggestion.id }
-    await expect(a.call('task.context', accept)).rejects.toThrow()
-    await expect(remote('task.context', { ...accept, session: blankId })).resolves.toHaveProperty('error')
-    await expect(remote('task.context', { ...accept, author: bot.botId })).resolves.toHaveProperty('error')
-    await expect(remote('task.context', { action: 'proposal', session: sessionId })).resolves.toMatchObject({
-      result: { suggestion: { title: 'Investigate' } }
-    })
-    const replies = await Promise.all([remote('task.context', accept), remote('task.context', accept)])
-    expect(replies).toEqual(expect.arrayContaining([
-      expect.objectContaining({ result: { createdId: expect.any(Number) } }),
-      expect.objectContaining({ error: expect.any(Object) })
-    ]))
-    const proposedTasks = (await a.call<TaskRecord[]>('task.list'))
-      .filter(t => t.title === 'Investigate')
-    expect(proposedTasks).toMatchObject([{ status: 'todo', bot: bot.botId, acceptance: 'Show evidence', runs: [] }])
+    expect(completed.status).toBe('done')
     const state = await readFile(join(a.daemon.paths.dataDir, 'nodes/state.json'), 'utf8')
     expect(state).not.toContain(link.split('/').at(-1))
     await a.close()
@@ -302,43 +322,33 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'progress', sessionId: blankId })).resolves.toMatchObject({
       prompt: 'first turn'
     })
-    await expect(remote('task.context',{action:'read',session:blankId})).resolves.toMatchObject({
-      result:{previous:{id:completed.id,firstReply:false}}
+    const reopen = { action: 'reopen', id: completed.id, version: completed.version }
+    await expect(remote('task.change', { ...reopen, version: 999 })).resolves.toHaveProperty('error')
+    await expect(remote('task.change', reopen)).resolves.toMatchObject({
+      result: { status: 'todo' }
     })
-    const reopen = { action:'reopen', id:completed.id, version:completed.version, session:blankId }
-    await expect(remote('task.change',{...reopen,session:sessionId})).resolves.toHaveProperty('error')
-    await expect(remote('task.change',reopen)).resolves.toMatchObject({
-      result:{phase:'tracking', linked:[blankId]}
+    const resumed = (await remote('agent.create', {
+      workspaceId,
+      agentKind: 'task-fixture',
+      createdBySessionId: blankId,
+      initialPrompt: 'worker job'
+    })) as { result: { sessionId: string } }
+    await expect(
+      remote('worker.dispatches', { sessionId: resumed.result.sessionId })
+    ).resolves.toMatchObject({
+      result: [{ parentSessionId: blankId }]
     })
-    const resumed = await remote('agent.create', {
-      workspaceId, agentKind:'task-fixture', createdBySessionId:blankId, initialPrompt:'worker job'
-    }) as {result:{sessionId:string}}
-    await expect(remote('worker.dispatches',{sessionId:resumed.result.sessionId})).resolves.toMatchObject({
-      result:[{taskId:completed.id, parentSessionId:blankId}]
+    const origin = (await a.call<{ sessionId: string }>('bot.createSession', { botId: blank.botId }))
+      .sessionId
+    await expect(
+      remote('agent.sendTurn', {
+        sessionId: origin,
+        content: 'Why left?'
+      })
+    ).resolves.toMatchObject({ result: { sent: true } })
+    await expect(b.send(A, { op: 'progress', sessionId: origin })).resolves.toMatchObject({
+      prompt: expect.stringContaining('Why left?')
     })
-    const origin = (await a.call<{sessionId:string}>('bot.createSession',{botId:blank.botId})).sessionId
-    const tracked = await a.call<TaskRecord>('task.change', {
-      action: 'track', session: origin, fields: { title: 'Decision test', bot: blank.botId }
-    })
-    const q = await a.call<TaskRecord>('task.change', {
-      id: tracked.id, action: 'update', event: 'question', session: origin, author: blank.botId,
-      note: 'Choose', choices: [{ question: 'Where?', options: ['Left', 'Right'] }]
-    })
-    const ask = { action: 'ask', id: q.id, version: q.version, note: 'Why left?' }
-    await expect(a.call('task.change', ask)).rejects.toThrow()
-    await expect(remote('task.change', ask)).resolves.toMatchObject({ result: { phase: 'processing' } })
-    await expect(remote('task.change', ask)).resolves.toHaveProperty('error')
-    await expect(b.send(A, { op: 'progress', sessionId: origin })).resolves.toMatchObject({ prompt: ask.note })
-    let version = q.version
-    await vi.waitFor(async () => {
-      const row = (await a.call<TaskRecord[]>('task.list')).find(t => t.id === q.id)!
-      expect(row.phase).toBe('discussing')
-      version = row.version
-    }, { timeout: 5000 })
-    await expect(remote('task.change', { action: 'answer', id: q.id, version, selections: ['Middle'] }))
-      .resolves.toMatchObject({ result: { history: expect.arrayContaining([
-        expect.objectContaining({ action: 'answer', note: 'Where? → Middle' })
-      ]) } })
     await a.manage('deauthorize', { nodeId: B })
     await expect(remote('workspace.list')).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()

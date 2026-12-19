@@ -1,111 +1,20 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { expect, it, vi } from 'vitest'
+import { runCli } from '../../cli/entry/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
+import { startHarborDaemon } from '../../server/index.js'
 import {
-  FRAME_KIND, FrameDecoder, PROTOCOL_VERSION, decodeJsonPayload, encodeJsonFrame, type RpcResponse,
   RPC_METHOD,
   type AgentEventEnvelope,
   type BotRecord,
-  type TaskRecord,
-  type TaskContext,
-  type SessionRecord
+  type SessionRecord,
+  type TaskRecord
 } from '../../contracts/index.js'
-import { vi } from 'vitest'
-
 import { plugin } from './task-fixture.js'
 
-it('executes through a Bot conversation and preserves evidence before approval', async () => {
-  const harborHome = await mkdtemp(join(tmpdir(), 'hb-bt-'))
-  const dir = join(harborHome, 'config', 'agents')
-  await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'fixture.mjs'), plugin)
-  const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0 })
-  try {
-    const client = await connectRpcClient({ harborHome, autoStart: false })
-    if (!client.ok) throw Error(client.error.message)
-    const rpc = client.value
-    try {
-      const bot = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
-        name: 'Owner',
-        agentKind: 'task-fixture'
-      })
-      if (!bot.ok) throw Error(bot.error.message)
-      const res = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
-        action: 'create',
-        fields: { title: 'fixture goal', planned: '2031-01-01', bot: bot.value.botId }
-      })
-      if (!res.ok) throw Error(res.error.message)
-      const compact = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
-      expect(compact).toMatchObject({ ok: true, value: [{ planned: '2031-01-01', status: 'todo', due: null }] })
-      expect(res.value.schedule).toBeUndefined()
-      expect(
-        (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: res.value.id })).ok
-      ).toBe(true)
-      await vi.waitFor(
-        async () => {
-          const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
-          if (!list.ok) throw Error(list.error.message)
-          expect(list.value[0]).toMatchObject({
-            status: 'in_progress',
-            phase: 'tracking',
-            runs: [{ bot: bot.value.botId }]
-          })
-        },
-        { timeout: 6500, interval: 200 }
-      )
-      const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
-      if (!list.ok) throw Error(list.error.message)
-      const criteria = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
-        action: 'update', event: 'criteria', id: res.value.id, author: bot.value.botId,
-        session: list.value[0]?.runs[0]?.session, note: 'Preview opens'
-      })
-      expect(criteria).toMatchObject({ ok: true, value: { acceptance: 'Preview opens' } })
-      const submitted = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
-        action: 'submit',
-        id: res.value.id,
-        author: bot.value.botId,
-        session: list.value[0]?.runs[0]?.session,
-        note: JSON.stringify({
-          summary: 'delivered',
-          reviewGuide: ['open preview'],
-          artifacts: [{ type: 'browser', title: 'UI', url: 'http://localhost:5174' }]
-        })
-      })
-      expect(submitted).toMatchObject({
-        ok: true,
-        value: { status: 'needs_me', attention: 'review', delivery: { summary: 'delivered', criteria: 'Preview opens' } }
-      })
-      if (!submitted.ok) throw Error(submitted.error.message)
-      const reject = {action:'reject', id:res.value.id, version:submitted.value.version, note:'file the bug ticket'}
-      expect(await rpc.call(RPC_METHOD.TASK_CHANGE, reject)).toMatchObject({ok:true,value:{phase:'queued'}})
-      expect(await rpc.call(RPC_METHOD.TASK_CHANGE, reject)).toMatchObject({ok:false})
-      const sessionId = list.value[0]!.runs[0]!.session!
-      await vi.waitFor(async () => {
-        const updated = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
-        if (!updated.ok) throw Error(updated.error.message)
-        expect(updated.value[0]).toMatchObject({phase:'tracking',runs:[{session:sessionId},{session:sessionId}]})
-      },{timeout:6500,interval:100})
-      const history = await rpc.call<{events:AgentEventEnvelope[]}>(RPC_METHOD.AGENT_HISTORY,{sessionId})
-      if (!history.ok) throw Error(history.error.message)
-      const prompts = history.value.events.flatMap(({event})=>event.type==='turn.started' ? [event.userPrompt] : [])
-      expect(prompts).toHaveLength(2)
-      expect(prompts[1]).toContain(reject.note)
-    } finally {
-      await rpc.close()
-    }
-  } finally {
-    await daemon.shutdown()
-    await rm(harborHome, { recursive: true, force: true })
-  }
-}, 16000)
-
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { expect, it } from 'vitest'
-import { runCli } from '../../cli/entry/index.js'
-import { startHarborDaemon } from '../../server/index.js'
-
-it('manages tasks through real CLI, daemon and persistent storage', async () => {
+it('manages the personal task kanban lifecycle through real CLI, daemon and persistent storage', async () => {
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-t-'))
   const start = () => startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
   let daemon = await start()
@@ -119,393 +28,609 @@ it('manages tasks through real CLI, daemon and persistent storage', async () => 
     return JSON.parse(line).data
   }
   try {
-    const created = await task('create', '--title', 'Audit', '--tags', 'a,b')
-    expect(created.tags).toEqual(['a', 'b'])
-    const submitted = await task('submit', String(created.id), '--note', 'test report')
+    const created = await task(
+      'create',
+      '--title',
+      'Audit personal checklist',
+      '--tags',
+      'a,b',
+      '--planned',
+      '2031-01-01'
+    )
+    expect(created).toMatchObject({
+      title: 'Audit personal checklist',
+      tags: ['a', 'b'],
+      planned: '2031-01-01',
+      status: 'todo'
+    })
+
+    const started = await task('start', String(created.id))
+    expect(started.status).toBe('in_progress')
+
+    const commented = await task('comment', String(created.id), '--note', 'halfway through')
+    expect(commented.history.at(-1)).toMatchObject({ action: 'comment', note: 'halfway through' })
+
     await daemon.shutdown()
     daemon = await start()
-    expect((await task('list', '--status', 'needs_me', '--attention', 'review'))[0].id).toBe(
-      created.id
+
+    expect((await task('list', '--status', 'in_progress'))[0].id).toBe(created.id)
+    const stale = await runCli(
+      ['task', 'complete', String(created.id), '--task-version', String(created.version), '--home', harborHome, '--json'],
+      { stdout: () => {}, stderr: () => {} }
     )
-    for (const flags of [[], ['--task-version',String(created.version)]]) {
-      const rc = await runCli(['task','accept',String(created.id),...flags,'--home',harborHome,'--json'],{
-        stdout:()=>{},stderr:()=>{}
-      })
-      expect(rc).not.toBe(0)
-    }
-    expect((await task('accept', String(created.id), '--task-version', String(submitted.version))).status).toBe('done')
+    expect(stale).not.toBe(0)
+
+    const completed = await task('complete', String(created.id), '--task-version', String(commented.version))
+    expect(completed.status).toBe('done')
+
+    const archived = await task('archive', String(created.id))
+    expect(archived.archived).toBe(true)
+    expect(await task('list')).toHaveLength(0)
+    expect(await task('list', '--all')).toHaveLength(1)
+
+    await task('delete', String(created.id), '--confirm')
+    expect(await task('list', '--all')).toHaveLength(0)
   } finally {
     await daemon.shutdown()
     await rm(harborHome, { recursive: true, force: true })
   }
 })
 
-it('persists selected research across real Bot conversations and ignores unrelated turns', async () => {
-  const harborHome = await mkdtemp(join(tmpdir(), 'hb-goal-'))
-  const dir = join(harborHome, 'config', 'agents')
-  await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'fixture.mjs'), plugin)
+it('spawns personal to-do items from recurring task rules via the daemon scheduler without Bot involvement', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-recur-'))
   const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
   try {
     const client = await connectRpcClient({ harborHome, autoStart: false })
     if (!client.ok) throw Error(client.error.message)
     const rpc = client.value
     try {
+      const rule = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'create',
+        fields: { title: 'Weekly inbox zero', tags: ['routine'], priority: 1 },
+        at: Date.now() - 1_000,
+        minutes: 60
+      })
+      if (!rule.ok) throw Error(rule.error.message)
+
+      await vi.waitFor(
+        async () => {
+          const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+          if (!list.ok) throw Error(list.error.message)
+          expect(list.value).toHaveLength(2)
+          const spawned = list.value.find((t) => t.id !== rule.value.id)
+          expect(spawned).toMatchObject({
+            title: 'Weekly inbox zero',
+            status: 'todo',
+            author: `schedule #${rule.value.id}`,
+            tags: ['routine']
+          })
+        },
+        { timeout: 6_500, interval: 200 }
+      )
+    } finally {
+      await rpc.close()
+    }
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+})
+
+it('delivers an asynchronous Worker result to the original Bot after --wait times out without task coupling', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-wn-'))
+  const dir = join(harborHome, 'config', 'agents')
+  const project = join(harborHome, 'work')
+  await mkdir(dir, { recursive: true })
+  await mkdir(project)
+  const delayed = plugin
+    .replace('supportsPty:false', 'supportsPty:false,supportsResume:true')
+    .replace(
+      'emit=listener;',
+      "emit=listener;emit({type:'agent.session_bound',externalSessionId:sessionId,resumable:true});"
+    )
+    .replace(
+      " emit({type:'message.delta'",
+      " if (userPrompt.includes('slow-fixture')) {setTimeout(()=>{emit({type:'turn.finished',turnId,outcome:'completed'});emit({type:'session.status',status:'idle'})},200);return {ok:true}}\n emit({type:'message.delta'"
+    )
+  await writeFile(join(dir, 'fixture.mjs'), delayed)
+  const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0 })
+  try {
+    const client = await connectRpcClient({ harborHome, autoStart: false })
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
       const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
-        name: 'RAG',
+        name: 'RD',
         agentKind: 'task-fixture'
       })
       if (!owner.ok) throw Error(owner.error.message)
       const { botId } = owner.value
-      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {botId})
-      if (!conversation.ok) throw Error(conversation.error.message)
-      const otherSessionId = conversation.value.sessionId
-      const chat = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
-        botId,
-        title: 'Research'
-      })
-      if (!chat.ok) throw Error(chat.error.message)
-      const session = chat.value.sessionId
-      const goal = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
-        action: 'track',
-        session,
-        fields: { title: 'Knowledge base', description: 'RAG findings', bot: botId }
-      })
-      if (!goal.ok) throw Error(goal.error.message)
-      const id = goal.value.id
-      const update = {
-        action: 'update',
-        id,
-        event: 'decision',
-        note: 'hybrid',
-        author: botId,
-        session
-      }
-      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, { ...update, worker: 'missing' })).ok).toBe(
-        false
-      )
-      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, update)).ok).toBe(true)
-      expect(
-        (await rpc.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: session, content: 'weather?' })).ok
-      ).toBe(true)
-      const idle = await rpc.call(RPC_METHOD.SESSION_STOP, { sessionId: session })
-      if (!idle.ok) throw Error(idle.error.message)
-      const archive = await rpc.call(RPC_METHOD.SESSION_ARCHIVE, { sessionId: session })
-      if (!archive.ok) throw Error(archive.error.message)
-      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, update)).ok).toBe(false)
-      expect(
-        (await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'link', session: otherSessionId, id })).ok
-      ).toBe(true)
-      const result = await rpc.call<TaskContext>(RPC_METHOD.TASK_CONTEXT, {
-        action: 'read',
-        session: otherSessionId
-      })
-      if (!result.ok) throw Error(result.error.message)
-      expect(result.value.task).toMatchObject({
-        id,
-        description: 'RAG findings',
-        runs: [],
-        status: 'in_progress',
-        phase: 'tracking'
-      })
-      expect(result.value.task?.history.map((h) => h.note)).toEqual(['', '', 'hybrid', ''])
-      const blocked = await rpc.call<TaskRecord>('task.change', {
-        action: 'create', fields: { bot: botId, title: 'fixture sandbox blocked' }
-      })
-      if (!blocked.ok) throw Error(blocked.error.message)
-      await rpc.call('task.change', { action: 'start', id: blocked.value.id })
-      await vi.waitFor(async () => {
-        const tasks = await rpc.call<TaskRecord[]>('task.list')
-        if (!tasks.ok) throw Error(tasks.error.message)
-        expect(tasks.value.find(t => t.id === blocked.value.id)).toMatchObject({
-          status: 'needs_me', attention: 'failed', runs: [{ error: expect.stringContaining('执行环境拒绝') }]
-        })
-      }, { timeout: 6500, interval: 200 })
-    } finally {
-      await rpc.close()
-    }
-  } finally {
-    await daemon.shutdown()
-    await rm(harborHome, { recursive: true, force: true })
-  }
-})
-
-it('keeps versioned attachments outside SQLite across restart and feedback', async () => {
-  const harborHome = await mkdtemp(join(tmpdir(), 'hb-asset-'))
-  const start = () => startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
-  let daemon = await start()
-  async function task(...args: string[]) {
-    let out = ''
-    const code = await runCli(['task', ...args, '--home', harborHome, '--json'], {
-      stdout: (s) => (out = s),
-      stderr: (s) => (out = s)
-    })
-    expect(code, out).toBe(0)
-    return JSON.parse(out).data
-  }
-  try {
-    const file = join(harborHome, 'report.md')
-    const content = '# Design\n' + 'large report'.repeat(270000)
-    await writeFile(file, content)
-    const id = String((await task('create', '--title', 'UI')).id)
-    const pack = {
-      summary: 'redesign',
-      reviewGuide: ['check navigation'],
-      limitations: ['desktop'],
-      artifacts: [
-        { type: 'markdown', title: 'Report', ref: file },
-        { type: 'browser', title: 'Preview', url: 'http://localhost:5174' }
-      ]
-    }
-    const first = await task('submit', id, '--delivery', JSON.stringify(pack))
-    const ref = first.delivery.artifacts[0].ref
-    expect(ref).toMatch(/^artifact:\/\//)
-    expect(JSON.stringify(first)).not.toContain('large report')
-    await task('reject', id, '--task-version', String(first.version), '--note', 'more detail')
-    await writeFile(file, 'updated')
-    const next = await task('submit', id, '--delivery', JSON.stringify(pack))
-    await daemon.shutdown()
-    daemon = await start()
-    const conn = await connectRpcClient({ harborHome, autoStart: false })
-    if (!conn.ok) throw Error(conn.error.message)
-    try {
-      const get = (version: number) =>
-        conn.value.call<{ data: string }>(RPC_METHOD.TASK_ASSET, { id: Number(id), version, ref })
-      const old = await get(first.deliveryVersion)
-      if (!old.ok) throw Error(old.error.message)
-      expect(Buffer.from(old.value.data, 'base64').toString()).toBe(content)
-      expect((await get(next.deliveryVersion)).ok).toBe(false)
-      let encoded = ''
-      while (encoded.length < old.value.data.length) {
-        const chunk = await conn.value.call<{data:string;size:number}>(RPC_METHOD.TASK_ASSET, {
-          id:Number(id),version:first.deliveryVersion,ref,offset:encoded.length
-        })
-        if (!chunk.ok) throw Error(chunk.error.message)
-        expect(chunk.value.size).toBe(old.value.data.length)
-        expect(chunk.value.data.length).toBeGreaterThan(0)
-        expect(chunk.value.data.length).toBeLessThanOrEqual(256*1024)
-        encoded += chunk.value.data
-      }
-      expect(encoded === old.value.data).toBe(true)
-      const compact = await conn.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
-      expect(compact.ok && compact.value[0]?.delivery).toBeUndefined()
-      expect(compact.ok && compact.value[0]).toMatchObject({
-        attentionSummary: 'redesign', history: [], runs: []
-      })
-    } finally {
-      await conn.value.close()
-    }
-  } finally {
-    await daemon.shutdown()
-    await rm(harborHome, { recursive: true, force: true })
-  }
-})
-
-it.each([false, true])('syncs a chat decision via Bot CLI without replay (interrupt: %s)', async (interrupt) => {
-  const harborHome = await mkdtemp(join(tmpdir(), 'hb-decision-'))
-  const dir = join(harborHome, 'config', 'agents')
-  await mkdir(dir, { recursive: true })
-  const capture = join(harborHome, 'turn')
-  await writeFile(join(dir, 'fixture.mjs'), plugin
-    .replace('supportsPty:false','supportsPty:false,supportsInterrupt:true')
-    .replace('async sendTurn(userPrompt){', [
-      'async sendTurn(userPrompt, options){',
-      'if (options?.interrupt && !userPrompt) {',
-      "emit({type:'turn.finished',turnId:'turn-1',outcome:'interrupted'})",
-      "emit({type:'session.status',status:'idle'})",
-      'return {ok:true} }',
-      "emit({type:'session.status',status:'running'})"
-    ].join('\n'))
-    .replace(" emit({type:'message.delta'",
-    " await (await import('node:fs/promises')).appendFile(" + JSON.stringify(capture) +
-    ",userPrompt); return {ok:true}; emit({type:'message.delta'"))
-  const daemon = await startHarborDaemon({ harborHome, wsHost:'127.0.0.1', wsPort:0 })
-  const ws = new WebSocket(daemon.metadata.wsUrl)
-  ws.binaryType = 'arraybuffer'
-  try {
-    const client = await connectRpcClient({harborHome,autoStart:false})
-    if (!client.ok) throw Error(client.error.message)
-    const rpc = client.value
-    try {
-      const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
-      if (!owner.ok) throw Error(owner.error.message)
-      const { botId } = owner.value
-      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {botId})
-      if (!conversation.ok) throw Error(conversation.error.message)
-      const session = conversation.value.sessionId
-      const task = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE,{
-        action:'track', session, fields:{bot:botId,title:'LAN'}
-      })
-      if (!task.ok) throw Error(task.error.message)
-      const id = String(task.value.id)
-      vi.stubEnv('HARBOR_BOT_ID',botId)
-      vi.stubEnv('HARBOR_BOT_SESSION_ID',session)
-      async function cli(sub:string,...args:string[]) {
-        let line = ''
-        const code = await runCli(['task','decision.'+sub,id,...args,'--home',harborHome,'--json'],{
-          stdout:s=>line=s,stderr:s=>line=s
-        })
-        expect(code,line).toBe(0)
-        return JSON.parse(line).data
-      }
-      await cli('create','--note','部署位置？')
-      expect(await cli('list')).toMatchObject([{id:'D1',revision:1}])
-      if (ws.readyState !== WebSocket.OPEN) await new Promise(resolve=>ws.addEventListener('open',resolve,{once:true}))
-      const decoder = new FrameDecoder()
-      function call(method:string, params:unknown) {
-        return new Promise<RpcResponse>(resolve=>{
-          ws.onmessage = event=>{
-            const frames = decoder.push(new Uint8Array(event.data))
-            if (!frames.ok) return
-            for (const frame of frames.value) if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
-              const response = decodeJsonPayload<RpcResponse>(frame.payload)
-              if (response.ok && response.value.id === method) resolve(response.value)
-            }
-          }
-          const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ,{id:method,method,params})
-          if (!encoded.ok) throw Error(encoded.error.message)
-          ws.send(encoded.value)
-        })
-      }
-      expect((await call(RPC_METHOD.HELLO,{protocolVersion:PROTOCOL_VERSION,token:daemon.token,
-        clientKind:'frontend',capabilities:['binary-frames','agent-events-v1']})).error).toBeUndefined()
-      expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session, content:'D1 确认 本地'})).error).toBeUndefined()
-      const status = await call(RPC_METHOD.TASK_CONTEXT,{session,action:'read'})
-      expect(status.result).toMatchObject({task:{phase:'processing',discussion:'部署位置？'}})
-      const denied = await call(RPC_METHOD.AGENT_APPROVE,{sessionId:session,requestId:'write',decision:'allow'})
-      expect(denied.error?.message).toMatch(/D1@1.*decision.list/)
-      const summary = await rpc.call(RPC_METHOD.AGENT_READ_SUMMARY,{sessionId:session})
-      expect(summary).toMatchObject({ok:true, value:{userPrompt:'D1 确认 本地'}})
-      let prompt = await readFile(capture,'utf8')
-      let message = prompt.match(/Harbors decision context ([a-f0-9-]+)/)![1]!
-      if (interrupt) {
-        const stop = await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'',interrupt:true})
-        expect(stop.error).toBeUndefined()
-        const context = await call(RPC_METHOD.TASK_CONTEXT,{session,action:'read'})
-        expect(context.result).toMatchObject({canDiscuss:true,task:{discussion:'部署位置？'}})
-        expect(await readFile(capture,'utf8')).toBe(prompt)
-        expect((await call(RPC_METHOD.AGENT_SEND_TURN,{sessionId:session,content:'D1 确认 本地'})).error).toBeUndefined()
-        const both = await readFile(capture,'utf8')
-        expect(both.slice(prompt.length)).not.toContain(message)
-        message = both.slice(prompt.length).match(/Harbors decision context ([a-f0-9-]+)/)![1]!
-        prompt = both
-      }
-      const result = await cli('resolve','--decision','D1','--revision','1','--message',message,
-        '--quote','D1 确认 本地','--note','本地')
-      expect(result.history.at(-1).sourceSeq).toBeGreaterThan(0)
-      expect(result.pending).toBeUndefined()
-      expect(result.discussion).toBeUndefined()
-      expect(result.history.filter((h:{action:string})=>h.action === 'processing')).toHaveLength(interrupt ? 2 : 1)
-      expect(await cli('list')).toEqual([])
-      expect(await readFile(capture,'utf8')).toBe(prompt)
-    } finally {
-      vi.unstubAllEnvs()
-      await rpc.close()
-    }
-  } finally {
-    ws.close()
-    await daemon.shutdown()
-    await rm(harborHome,{recursive:true,force:true})
-  }
-})
-
-it('delivers an asynchronous Worker result to the original Bot after --wait times out', async () => {
-  const harborHome = await mkdtemp(join(tmpdir(), 'hb-wn-'))
-  const dir = join(harborHome, 'config', 'agents')
-  const project = join(harborHome, 'work')
-  await mkdir(dir, {recursive:true})
-  await mkdir(project)
-  const delayed = plugin
-    .replace('supportsPty:false','supportsPty:false,supportsResume:true')
-    .replace('emit=listener;', "emit=listener;emit({type:'agent.session_bound',externalSessionId:sessionId,resumable:true});")
-    .replace(" emit({type:'message.delta'",
-    " if (userPrompt.includes('slow-fixture')) {setTimeout(()=>{emit({type:'turn.finished',turnId,outcome:'completed'});emit({type:'session.status',status:'idle'})},200);return {ok:true}}\n emit({type:'message.delta'")
-  await writeFile(join(dir,'fixture.mjs'), delayed)
-  const daemon = await startHarborDaemon({harborHome,wsHost:'127.0.0.1',wsPort:0})
-  try {
-    const client = await connectRpcClient({harborHome,autoStart:false})
-    if (!client.ok) throw Error(client.error.message)
-    const rpc = client.value
-    try {
-      const owner = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE,{name:'RD',agentKind:'task-fixture'})
-      if (!owner.ok) throw Error(owner.error.message)
-      const { botId } = owner.value
-      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {botId})
+      const conversation = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, { botId })
       if (!conversation.ok) throw Error(conversation.error.message)
       const parent = conversation.value.sessionId
-      const workspace = await rpc.call<{workspaceId:string}>(RPC_METHOD.WORKSPACE_REGISTER,
-        {repoPath:project,name:'notifications'})
+      const workspace = await rpc.call<{ workspaceId: string }>(RPC_METHOD.WORKSPACE_REGISTER, {
+        repoPath: project,
+        name: 'notifications'
+      })
       if (!workspace.ok) throw Error(workspace.error.message)
-      const start = async (initialPrompt:string) => {
-        const worker = await rpc.call<SessionRecord>(RPC_METHOD.AGENT_CREATE,{
-          workspaceId:workspace.value.workspaceId, agentKind:'task-fixture',
-          createdBySessionId:parent, requestId:initialPrompt, initialPrompt
+      const start = async (initialPrompt: string) => {
+        const worker = await rpc.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+          workspaceId: workspace.value.workspaceId,
+          agentKind: 'task-fixture',
+          createdBySessionId: parent,
+          requestId: initialPrompt,
+          initialPrompt
         })
         if (!worker.ok) throw Error(worker.error.message)
         return worker.value.sessionId
       }
       const fast = await start('fast')
       expect(await start('fast')).toBe(fast)
-      expect(await rpc.call(RPC_METHOD.WORKER_SET_KEEP_ALIVE,{sessionId:fast,keepAlive:true}))
-        .toMatchObject({ok:true,value:{keepAlive:true}})
-      expect(await rpc.call(RPC_METHOD.WORKER_GET,{sessionId:fast})).toMatchObject({ok:true,value:{session:{keepAlive:true}}})
-      const history=await rpc.call<{dispatchId:string}[]>(RPC_METHOD.WORKER_DISPATCHES,{sessionId:fast})
-      if(!history.ok)throw Error(history.error.message)
+      expect(
+        await rpc.call(RPC_METHOD.WORKER_SET_KEEP_ALIVE, { sessionId: fast, keepAlive: true })
+      ).toMatchObject({ ok: true, value: { keepAlive: true } })
+      expect(await rpc.call(RPC_METHOD.WORKER_GET, { sessionId: fast })).toMatchObject({
+        ok: true,
+        value: { session: { keepAlive: true } }
+      })
+      const history = await rpc.call<{ dispatchId: string }[]>(RPC_METHOD.WORKER_DISPATCHES, {
+        sessionId: fast
+      })
+      if (!history.ok) throw Error(history.error.message)
       expect(history.value).toHaveLength(1)
-      const first=history.value[0]!.dispatchId
-      expect(await rpc.call(RPC_METHOD.WORKER_SEND,{sessionId:fast,content:'again',fromBotSession:'wrong'}))
-        .toMatchObject({ok:false})
-      const follow={sessionId:fast,content:'again',fromBotSession:parent,requestId:'again'}
-      const sent=await rpc.call<{dispatchId:string}>(RPC_METHOD.WORKER_SEND,follow)
-      if(!sent.ok)throw Error(sent.error.message)
-      expect(await rpc.call(RPC_METHOD.WORKER_SEND,follow)).toMatchObject({ok:true,value:{dispatchId:sent.value.dispatchId}})
-      expect(await rpc.call(RPC_METHOD.WORKER_READ,{dispatchId:first,fromBotSession:parent}))
-        .toMatchObject({ok:true,value:{dispatch:{status:'completed'},summary:{userPrompt:'fast'}}})
-      const consumed = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
-        {sessionId:fast,fromBotSession:parent,afterSeq:0,timeoutMs:500})
+      const first = history.value[0]!.dispatchId
+      expect(
+        await rpc.call(RPC_METHOD.WORKER_SEND, {
+          sessionId: fast,
+          content: 'again',
+          fromBotSession: 'wrong'
+        })
+      ).toMatchObject({ ok: false })
+      const follow = { sessionId: fast, content: 'again', fromBotSession: parent, requestId: 'again' }
+      const sent = await rpc.call<{ dispatchId: string }>(RPC_METHOD.WORKER_SEND, follow)
+      if (!sent.ok) throw Error(sent.error.message)
+      expect(await rpc.call(RPC_METHOD.WORKER_SEND, follow)).toMatchObject({
+        ok: true,
+        value: { dispatchId: sent.value.dispatchId }
+      })
+      expect(
+        await rpc.call(RPC_METHOD.WORKER_READ, { dispatchId: first, fromBotSession: parent })
+      ).toMatchObject({
+        ok: true,
+        value: { dispatch: { status: 'completed' }, summary: { userPrompt: 'fast' } }
+      })
+      const consumed = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN, {
+        sessionId: fast,
+        fromBotSession: parent,
+        afterSeq: 0,
+        timeoutMs: 500
+      })
       expect(consumed.ok).toBe(true)
-      const asleep = await rpc.call(RPC_METHOD.AGENT_HIBERNATE,{sessionId:parent})
-      expect(asleep).toMatchObject({ok:true,value:{session:{status:'dormant'}}})
-      const task=await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE,{
-        action:'track',session:parent,fields:{bot:owner.value.botId,title:'Worker results'}})
-      if(!task.ok)throw Error(task.error.message)
-      const taskId=task.value.id
-      const wrong=await rpc.call(RPC_METHOD.WORKER_START,{parentSessionId:parent,taskId:taskId+1,
-        workspaceId:workspace.value.workspaceId,agentKind:'task-fixture',initialPrompt:'wrong'})
-      expect(wrong).toMatchObject({ok:false})
+      const asleep = await rpc.call(RPC_METHOD.AGENT_HIBERNATE, { sessionId: parent })
+      expect(asleep).toMatchObject({ ok: true, value: { session: { status: 'dormant' } } })
+
       const slow = await start('slow-fixture')
-      const current = await rpc.call<SessionRecord>(RPC_METHOD.SESSION_GET, {sessionId:parent})
-      expect(current).toMatchObject({ok:true,value:{status:'dormant',execution:{status:'running',sessionId:slow}}})
-      const submit={action:'submit',id:taskId,note:'verified'}
-      expect(await rpc.call(RPC_METHOD.TASK_CHANGE,submit)).toMatchObject({
-        ok:false,error:{message:expect.stringContaining('Worker')}})
-      const timeout = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN,
-        {sessionId:slow,fromBotSession:parent,afterSeq:0,timeoutMs:10})
-      expect(timeout).toMatchObject({ok:false,error:{code:'TIMEOUT'}})
-      await vi.waitFor(async () => {
-        const result = await rpc.call<{events:AgentEventEnvelope[]}>(RPC_METHOD.AGENT_HISTORY,{sessionId:parent})
-        if (!result.ok) throw Error(result.error.message)
-        const turns = result.value.events.flatMap(({event}) => event.type === 'turn.started' ? [event] : [])
-        expect(turns).toHaveLength(1)
-        expect(turns[0]?.workerNotice).toMatchObject({worker:slow,outcome:'completed'})
-        expect(turns[0]?.userPrompt).toBeUndefined()
-      },{timeout:4500,interval:100})
-      const tasks=await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST,{compact:true,selected:taskId})
-      if(!tasks.ok)throw Error(tasks.error.message)
-      expect(tasks.value.find(t=>t.id===taskId)?.workerRuns).toMatchObject([
-        {worker:slow,status:'completed',count:1,blocked:false}])
-      expect(tasks.value.find(t=>t.id===taskId)?.history.some(h=>h.action==='workerTurn')).toBe(true)
-      await vi.waitFor(async () => {
-        const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
-        if (!list.ok) throw Error(list.error.message)
-        expect(list.value.find(t=>t.id===taskId)?.phase).toBe('tracking')
-      }, {timeout:3500})
-      expect(await rpc.call(RPC_METHOD.TASK_CHANGE,submit)).toMatchObject({ok:true,value:{attention:'review'}})
-      expect(await rpc.call(RPC_METHOD.WORKER_SEND,{sessionId:slow,content:'again',fromBotSession:parent}))
-        .toMatchObject({ok:false,error:{code:'CONFLICT'}})
-    } finally { await rpc.close() }
+      const current = await rpc.call<SessionRecord>(RPC_METHOD.SESSION_GET, { sessionId: parent })
+      expect(current).toMatchObject({
+        ok: true,
+        value: { status: 'dormant', execution: { status: 'running', sessionId: slow } }
+      })
+      const timeout = await rpc.call(RPC_METHOD.AGENT_WAIT_TURN, {
+        sessionId: slow,
+        fromBotSession: parent,
+        afterSeq: 0,
+        timeoutMs: 10
+      })
+      expect(timeout).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } })
+      await vi.waitFor(
+        async () => {
+          const result = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {
+            sessionId: parent
+          })
+          if (!result.ok) throw Error(result.error.message)
+          const turns = result.value.events.flatMap(({ event }) =>
+            event.type === 'turn.started' ? [event] : []
+          )
+          expect(turns).toHaveLength(1)
+          expect(turns[0]?.workerNotice).toMatchObject({ worker: slow, outcome: 'completed' })
+          expect(turns[0]?.userPrompt).toBeUndefined()
+        },
+        { timeout: 4500, interval: 100 }
+      )
+    } finally {
+      await rpc.close()
+    }
   } finally {
     await daemon.shutdown()
-    await rm(harborHome,{recursive:true,force:true})
+    await rm(harborHome, { recursive: true, force: true })
   }
-},8000)
+}, 10000)
+
+it('launches parallel pure Bot conversations for ready assigned tasks, mirrors approval/idle previews, and unblocks downstream tasks only on human completion', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-p001-'))
+  const pluginsDir = join(harborHome, 'config', 'agents')
+  await mkdir(pluginsDir, { recursive: true })
+  await writeFile(
+    join(pluginsDir, 'p001-bot.mjs'),
+    `
+const manifest = { kind: 'p001-bot', displayName: 'P001 Bot', description: 'offline', defaultCommand: 'node', supportsStructured: true, supportsPty: false }
+export default {
+  apiVersion: 1,
+  manifest,
+  createAdapter() {
+    return {
+      kind: manifest.kind,
+      manifest,
+      supportsStructured: true,
+      async spawnStructured({ sessionId }) {
+        let emit
+        let pendingResolve
+        return {
+          ok: true,
+          value: {
+            sessionId,
+            agentKind: manifest.kind,
+            stop: async () => { pendingResolve?.(); return { ok: true } },
+            onEvent(listener) { emit = listener; return () => {} },
+            async resolveApproval() {
+              pendingResolve?.()
+              return { ok: true }
+            },
+            async sendTurn(userPrompt) {
+              const turnId = 't-1'
+              emit({ type: 'turn.started', turnId, userPrompt })
+              if (userPrompt.includes('NEEDS_APPROVAL')) {
+                emit({ type: 'approval.requested', requestId: 'req-1', turnId, action: 'bash', title: 'Run git status', detail: {} })
+                emit({ type: 'session.status', status: 'waiting_approval' })
+                await new Promise(r => { pendingResolve = r })
+                emit({ type: 'message.delta', turnId, messageId: 'm-1', role: 'assistant', delta: 'Approved and executed.' })
+                emit({ type: 'turn.finished', turnId, outcome: 'completed' })
+                emit({ type: 'session.status', status: 'idle' })
+                return { ok: true }
+              }
+              await new Promise(r => setTimeout(r, 40))
+              emit({ type: 'message.delta', turnId, messageId: 'm-1', role: 'assistant', delta: 'Summary for: ' + userPrompt.split('\\n')[0] })
+              emit({ type: 'turn.finished', turnId, outcome: 'completed' })
+              emit({ type: 'session.status', status: 'idle' })
+              return { ok: true }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`
+  )
+
+  const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  try {
+    const clientRes = await connectRpcClient({ harborHome, autoStart: false })
+    if (!clientRes.ok) throw Error(clientRes.error.message)
+    const rpc = clientRes.value
+    try {
+      const botRes = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+        name: 'Steward',
+        agentKind: 'p001-bot'
+      })
+      if (!botRes.ok) throw Error(botRes.error.message)
+      const botId = botRes.value.botId
+
+      // 1. Two independent tasks + one downstream dependent task assigned to the SAME Bot
+      const t1 = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'create',
+        fields: {
+          title: 'Audit auth flow',
+          description: 'Check token rotation',
+          assigneeBotId: botId
+        }
+      })
+      const t2 = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'create',
+        fields: {
+          title: 'Inspect deployment script',
+          description: 'NEEDS_APPROVAL before running shell',
+          assigneeBotId: botId
+        }
+      })
+      if (!t1.ok || !t2.ok) throw Error('Failed to create upstream tasks')
+      const t3 = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'create',
+        fields: {
+          title: 'Draft release changelog',
+          description: 'Summarize auth audit',
+          assigneeBotId: botId,
+          depends: [t1.value.id]
+        }
+      })
+      if (!t3.ok) throw Error(t3.error.message)
+
+      // 2. Both t1 & t2 auto-open distinct pure conversations on the same Bot in parallel!
+      //    t1 finishes its turn and stays `in_progress` (no fake auto-done!) with assistant reply preview;
+      //    t2 pauses in `waiting_approval`; t3 stays `todo` waiting on t1.
+      let s1 = ''
+      let s2 = ''
+      await vi.waitFor(
+        async () => {
+          const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
+          if (!list.ok) throw Error(list.error.message)
+          const row1 = list.value.find(r => r.id === t1.value.id)!
+          const row2 = list.value.find(r => r.id === t2.value.id)!
+          const row3 = list.value.find(r => r.id === t3.value.id)!
+          expect(row1.status).toBe('in_progress')
+          expect(row2.status).toBe('in_progress')
+          expect(row3.status).toBe('todo')
+          expect(row3.sessionId).toBeUndefined()
+          expect(row1.sessionId).toBeTruthy()
+          expect(row2.sessionId).toBeTruthy()
+          expect(row1.sessionId).not.toBe(row2.sessionId)
+          expect(row1.sessionMirror).toEqual({
+            state: 'idle',
+            preview: 'Summary for: Audit auth flow'
+          })
+          expect(row2.sessionMirror?.state).toBe('waiting_approval')
+          s1 = row1.sessionId!
+          s2 = row2.sessionId!
+        },
+        { timeout: 6_000, interval: 80 }
+      )
+
+      // Verify zero task protocol/command injection in the conversation history!
+      const hist1 = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, { sessionId: s1 })
+      if (!hist1.ok) throw Error(hist1.error.message)
+      const turnStart = hist1.value.events.find(e => e.event.type === 'turn.started')
+      expect(turnStart?.event).toMatchObject({
+        type: 'turn.started',
+        userPrompt: 'Audit auth flow\n\nCheck token rotation'
+      })
+
+      // 3. Human checks off t1 as `done` -> downstream t3 immediately auto-launches on the same Bot
+      //    EVEN WHILE t2's conversation is still paused in `waiting_approval`!
+      const completed1 = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'complete',
+        id: t1.value.id
+      })
+      expect(completed1).toMatchObject({ ok: true, value: { status: 'done' } })
+
+      await vi.waitFor(
+        async () => {
+          const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
+          if (!list.ok) throw Error(list.error.message)
+          const row3 = list.value.find(r => r.id === t3.value.id)!
+          expect(row3.status).toBe('in_progress')
+          expect(row3.sessionId).toBeTruthy()
+          expect(row3.sessionId).not.toBe(s1)
+          expect(row3.sessionId).not.toBe(s2)
+          expect(row3.sessionMirror).toEqual({
+            state: 'idle',
+            preview: 'Summary for: Draft release changelog'
+          })
+        },
+        { timeout: 6_000, interval: 80 }
+      )
+
+      // Resolve t2's approval so all Bot sessions become idle, then verify independent plugin disablement!
+      const sub2 = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {
+        sessionId: s2
+      })
+      if (!sub2.ok) throw Error(sub2.error.message)
+      const approvalEvent = sub2.value.events.find(e => e.event.type === 'approval.requested')?.event
+      const approvalId = approvalEvent?.type === 'approval.requested' ? approvalEvent.requestId : ''
+      const approved = await rpc.call(RPC_METHOD.AGENT_APPROVE, {
+        sessionId: s2,
+        requestId: approvalId,
+        decision: 'allow'
+      })
+      expect(approved, !approved.ok ? approved.error.message : '').toMatchObject({ ok: true })
+
+      await vi.waitFor(
+        async () => {
+          const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+          if (!list.ok) throw Error(list.error.message)
+          expect(list.value.find(r => r.id === t2.value.id)?.sessionMirror?.state).toBe('idle')
+        },
+        { timeout: 4_000, interval: 80 }
+      )
+
+      // 4. Disable `bot` plugin -> `task` board continues working cleanly with zero errors!
+      const readBusiness = async (id: 'bot' | 'task') => {
+        const res = await rpc.call<{ id: string; revision: string; business?: { generation: string } }[]>(
+          RPC_METHOD.DAEMON_PLUGINS,
+          { action: 'status', businessVersion: 1 }
+        )
+        if (!res.ok) throw Error(res.error.message)
+        return res.value.find(p => p.id === id)!
+      }
+      const botMeta = await readBusiness('bot')
+      const disableBot = await rpc.call(RPC_METHOD.DAEMON_PLUGINS, {
+        action: 'setEnabled',
+        id: 'bot',
+        businessVersion: 1,
+        revision: botMeta.revision,
+        generation: botMeta.business?.generation,
+        enabled: false
+      })
+      expect(disableBot.ok).toBe(true)
+
+      const personalWhileBotDisabled = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'create',
+        fields: { title: 'Personal errand while Bot off', assigneeBotId: botId }
+      })
+      expect(personalWhileBotDisabled).toMatchObject({
+        ok: true,
+        value: { status: 'todo' }
+      })
+      if (personalWhileBotDisabled.ok) {
+        expect(personalWhileBotDisabled.value.sessionId).toBeUndefined()
+      }
+
+      // 5. Re-enable `bot` and disable `task` -> `bot` continues working cleanly with zero errors!
+      const botDisabledMeta = await readBusiness('bot')
+      expect(
+        (
+          await rpc.call(RPC_METHOD.DAEMON_PLUGINS, {
+            action: 'setEnabled',
+            id: 'bot',
+            businessVersion: 1,
+            revision: botDisabledMeta.revision,
+            generation: botDisabledMeta.business?.generation,
+            enabled: true
+          })
+        ).ok
+      ).toBe(true)
+      const taskMeta = await readBusiness('task')
+      expect(
+        (
+          await rpc.call(RPC_METHOD.DAEMON_PLUGINS, {
+            action: 'setEnabled',
+            id: 'task',
+            businessVersion: 1,
+            revision: taskMeta.revision,
+            generation: taskMeta.business?.generation,
+            enabled: false
+          })
+        ).ok
+      ).toBe(true)
+      const standaloneBotChat = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+        botId,
+        title: 'Standalone chat while Task off'
+      })
+      expect(standaloneBotChat.ok).toBe(true)
+    } finally {
+      await rpc.close()
+    }
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+}, 15000)
+
+it('links and unlinks multiple existing project and Bot sessions as one-way bookmarks without sending messages or auto-launching duplicate chats', async () => {
+  const harborHome = await mkdtemp(join(tmpdir(), 'hb-task-links-'))
+  const dir = join(harborHome, 'config', 'agents')
+  const project = join(harborHome, 'work')
+  await mkdir(dir, { recursive: true })
+  await mkdir(project)
+  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
+  async function taskCli(...args: string[]) {
+    let line = ''
+    const code = await runCli(['task', ...args, '--home', harborHome, '--json'], {
+      stdout: (s) => (line = s),
+      stderr: (s) => (line = s)
+    })
+    expect(code, line).toBe(0)
+    return JSON.parse(line).data
+  }
+  try {
+    const client = await connectRpcClient({ harborHome, autoStart: false })
+    if (!client.ok) throw Error(client.error.message)
+    const rpc = client.value
+    try {
+      const ws = await rpc.call<{ workspaceId: string }>(RPC_METHOD.WORKSPACE_REGISTER, {
+        repoPath: project,
+        name: 'demo-repo'
+      })
+      if (!ws.ok) throw Error(ws.error.message)
+
+      const projChat = await rpc.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+        workspaceId: ws.value.workspaceId,
+        agentKind: 'task-fixture',
+        title: 'Existing project chat',
+        lazy: true
+      })
+      if (!projChat.ok) throw Error(projChat.error.message)
+
+      const bot = await rpc.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+        name: 'LinkBot',
+        agentKind: 'task-fixture'
+      })
+      if (!bot.ok) throw Error(bot.error.message)
+
+      const botChat = await rpc.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+        botId: bot.value.botId,
+        title: 'Existing bot chat'
+      })
+      if (!botChat.ok) throw Error(botChat.error.message)
+
+      // 1. Create a task assigned to LinkBot with an already-linked project session -> must NOT spawn a duplicate Bot conversation.
+      const prelinked: TaskRecord = await taskCli(
+        'create',
+        '--title',
+        'Follow existing work',
+        '--bot',
+        bot.value.botId,
+        '--session',
+        projChat.value.sessionId
+      )
+      expect(prelinked).toMatchObject({
+        status: 'in_progress',
+        sessionId: projChat.value.sessionId,
+        sessionIds: [projChat.value.sessionId]
+      })
+
+      // 2. Link a 2nd existing Bot chat via CLI `harbor task link`.
+      const linkedTwo: TaskRecord = await taskCli(
+        'link',
+        String(prelinked.id),
+        '--session',
+        botChat.value.sessionId
+      )
+      expect(linkedTwo.sessionIds).toEqual([projChat.value.sessionId, botChat.value.sessionId])
+
+      // Verify compact task.list preserves sessionIds & sessionMirrors, and neither session received any injected turn.
+      const listed = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
+      if (!listed.ok) throw Error(listed.error.message)
+      const row = listed.value.find((r) => r.id === prelinked.id)!
+      expect(row.sessionIds).toEqual([projChat.value.sessionId, botChat.value.sessionId])
+      expect(Object.keys(row.sessionMirrors ?? {}).sort()).toEqual(
+        [projChat.value.sessionId, botChat.value.sessionId].sort()
+      )
+
+      const histProj = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {
+        sessionId: projChat.value.sessionId
+      })
+      const histBot = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {
+        sessionId: botChat.value.sessionId
+      })
+      expect(histProj.ok ? histProj.value.events : []).toHaveLength(0)
+      expect(histBot.ok ? histBot.value.events : []).toHaveLength(0)
+
+      // Verify no extra Bot session was auto-spawned.
+      const allSessions = await rpc.call<SessionRecord[]>(RPC_METHOD.SESSION_LIST)
+      if (!allSessions.ok) throw Error(allSessions.error.message)
+      expect(allSessions.value.filter((s) => s.botId === bot.value.botId)).toHaveLength(1)
+
+      // 3. Complete + reopen (Undo) preserves ALL linked sessionIds and restores in_progress.
+      await taskCli('complete', String(prelinked.id))
+      const undone: TaskRecord = await taskCli('reopen', String(prelinked.id))
+      expect(undone).toMatchObject({
+        status: 'in_progress',
+        sessionIds: [projChat.value.sessionId, botChat.value.sessionId]
+      })
+
+      // 4. Unlink removes only the bookmark from the task and leaves the underlying session active.
+      const afterUnlink: TaskRecord = await taskCli(
+        'unlink',
+        String(prelinked.id),
+        '--session',
+        projChat.value.sessionId
+      )
+      expect(afterUnlink.sessionIds).toEqual([botChat.value.sessionId])
+      expect(afterUnlink.sessionId).toBe(botChat.value.sessionId)
+
+      const stillAlive = await rpc.call<SessionRecord>(RPC_METHOD.SESSION_GET, {
+        sessionId: projChat.value.sessionId
+      })
+      expect(stillAlive).toMatchObject({
+        ok: true,
+        value: { sessionId: projChat.value.sessionId, management: 'active' }
+      })
+    } finally {
+      await rpc.close()
+    }
+  } finally {
+    await daemon.shutdown()
+    await rm(harborHome, { recursive: true, force: true })
+  }
+}, 15000)

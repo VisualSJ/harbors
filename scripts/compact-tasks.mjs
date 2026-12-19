@@ -9,13 +9,7 @@ import { taskDocument } from '../core/dist/task/internal/record.js'
 
 export function compact(task) {
   const result = taskDocument(task)
-  const history = result.history
-  for (const run of task.runs ?? []) {
-    if (run.session && !history.some(e => e.session === run.session)) {
-      history.push({time:run.start, action:'link', author:run.bot, note:'', session:run.session})
-    }
-  }
-  result.history = history.sort((a,b) => a.time - b.time)
+  result.history = result.history.sort((a, b) => a.time - b.time)
   return JSON.parse(JSON.stringify(result))
 }
 
@@ -49,13 +43,9 @@ export function migrate(home, apply = false) {
       tasks:after.length, changed:after.filter((t,i) => !isDeepStrictEqual(t,before[i])).length,
       events:before.reduce((n,t)=>n+t.history.length,0), kept:after.reduce((n,t)=>n+t.history.length,0),
       comments:after.flatMap(t=>t.history).filter(e=>e.action==='comment').length,
-      links:after.flatMap(t=>t.history).filter(e=>e.session).length,
       deliveries:table ? db.prepare('SELECT count(*) n FROM task_deliveries').get().n : 0
     }
     if (!apply || (!report.changed && !table)) return report
-    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_deliveries'").get()
-        && db.prepare('SELECT 1 FROM session_deliveries LIMIT 1').get())
-      throw Error('New deliveries already exist. Do not mix generations.')
     if (before.some(t => t.runs?.some(r=>!r.end && (r.sending || r.uncertain || t.phase==='running'))))
       throw Error('Check unfinished dispatches before migration')
     backup = join(home,'backups','tasks-' + Date.now())
@@ -70,7 +60,7 @@ export function migrate(home, apply = false) {
     } finally { copy.close() }
     const update = db.prepare('UPDATE tasks SET data=? WHERE id=?')
     for (const t of after) update.run(JSON.stringify(t),t.id)
-    db.exec('DROP TABLE IF EXISTS task_deliveries')
+    db.exec('DROP TABLE IF EXISTS task_deliveries; DROP TABLE IF EXISTS session_deliveries; DROP TABLE IF EXISTS session_work')
     if (!isDeepStrictEqual(records(db),after)) throw Error('Readback mismatch')
     check(db)
     if (existsSync(artifacts)) {

@@ -18,6 +18,7 @@ export const SettingsResources = createContext<{
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
   hostLabel: (id: string) => string
+  hosts?: readonly { readonly id: string; readonly name: string }[]
 } | null>(null)
 
 export function useDefaults(connection: string, host = '') {
@@ -74,19 +75,17 @@ export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | nu
 
 export const settings = {
   memory: (input: import('@harbor/contracts').RequestParams<'memory.manage'>) => {
-    const host = resourceHost(input.bot ?? input.workspace)
+    const host = resourceHost(input.bot)
     if (!host) return client.request('memory.manage', input)
     return client.callHost<RequestResults['memory.manage']>(host, 'memory.manage', {
       ...input,
-      bot: input.bot && onHostId(host, input.bot),
-      workspace: input.workspace && onHostId(host, input.workspace),
-      associate: input.associate && onHostId(host, input.associate)
+      bot: onHostId(host, input.bot)
     })
   },
-  save: (row: DefaultsRow) => {
-    const host = resourceHost(row.id)
+  save: (row: DefaultsRow, explicitHost?: string) => {
+    const host = explicitHost || resourceHost(row.id)
     return host
-      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: onHostId(host, row.id) })
+      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: row.id ? onHostId(host, row.id) : '' })
       : client.request('settings.save', row)
   },
   connect: () => client.connect(),

@@ -1,58 +1,70 @@
 import { useState, type ReactNode } from 'react'
-import type { BotRecord, TaskRecord, TaskStatus, WorkspaceInfo } from '@harbor/contracts'
+import type { TaskRecord, TaskSessionMirror, TaskStatus } from '@harbor/contracts'
 import {
-  HostLabel, Button, ChevronDownIcon, CircleAlertIcon,
-  BotIcon,
+  Button,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
-  ClockIcon,
-  LayersIcon,
-  TaskListIcon,
+  FileTextIcon,
+  FlagIcon,
+  HostLabel,
+  StarIcon,
+  StatusDot,
+  TaskIcon,
+  Tooltip,
   useI18n
 } from '../../design-system/index.js'
-import { taskKey, taskTree, type taskRelations } from './task-planning.js'
-import { PlanDay } from './TaskPlanningControls.js'
-import { canEditTask, recurringRuleId, attentionFor, formatTaskDate, lanes, statusLabel } from './task-view.js'
+import { localDay, taskKey, taskTree, type taskRelations } from './task-planning.js'
+import {
+  canEditTask,
+  checklistCounts,
+  formatShortDay,
+  formatShortDue,
+  lanes,
+  recurringRuleId,
+  statusLabel,
+  summarizeTaskSessions,
+  upcomingDayOf,
+  type TaskLinkedSessionOption
+} from './task-view.js'
 
-export function TaskStatusBadge({
-  task
-}: {
-  task: Pick<
-    TaskRecord,
-    'status' | 'phase' | 'attention' | 'sending' | 'uncertain' | 'signal'
-  >
-}) {
+export function TaskStatusBadge({ task }: { task: Pick<TaskRecord, 'status'> }) {
   const { locale } = useI18n()
-  const label = statusLabel(task, locale)
-  const attention = attentionFor(task)
-  if (attention) {
-    return (
-      <span
-        className="task-status task-status--attention"
-        data-status="needs_me"
-        data-attention={attention}
-      >
-        {label}
-      </span>
-    )
-  }
-  if (task.status === 'in_progress') {
-    return (
-      <span
-        className="task-status task-status--phase"
-        data-status="in_progress"
-        data-signal={task.signal}
-        data-working={task.signal === 'working' || (!task.signal && task.phase === 'running' && !task.sending && !task.uncertain)}
-        data-phase={task.phase ?? 'tracking'}
-      >
-        {label}
-      </span>
-    )
-  }
   return (
     <span className="task-status" data-status={task.status}>
-      {label}
+      {statusLabel(task, locale)}
     </span>
+  )
+}
+
+function SubtaskPieRing({ done, total, label }: { done: number; total: number; label: string }) {
+  const r = 5.2
+  const c = 2 * Math.PI * r
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0
+  return (
+    <Tooltip content={label}>
+      <span className="task-pie" aria-label={label}>
+        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+          <circle cx="7" cy="7" r={r} fill="none" stroke="currentColor" strokeOpacity="0.26" strokeWidth="1.7" />
+          {ratio > 0 && (
+            <circle
+              cx="7"
+              cy="7"
+              r={r}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeDasharray={`${ratio * c} ${c}`}
+              transform="rotate(-90 7 7)"
+              strokeLinecap="round"
+            />
+          )}
+        </svg>
+        <span>
+          {done}/{total}
+        </span>
+      </span>
+    </Tooltip>
   )
 }
 
@@ -60,8 +72,10 @@ type BoardTask = import('../../state-tasks/index.js').HostedTask
 
 export interface TaskBoardProps {
   busy?: boolean
+  today?: string
+  expandedKey?: string
+  renderExpanded?: (row: BoardTask) => ReactNode
   canPlan?: (row: BoardTask) => boolean
-  onPlan?: (row: BoardTask, day: string | null) => Promise<boolean>
   visible: BoardTask[]
   tree?: boolean
   relations?: ReturnType<typeof taskRelations>
@@ -69,22 +83,38 @@ export interface TaskBoardProps {
   filter: string
   progress: Map<number, { done: number; total: number }>
   progressByHost?: Map<string, TaskBoardProps['progress']>
-  bots: readonly Pick<BotRecord, 'botId' | 'name'>[]
-  projects: readonly Pick<WorkspaceInfo, 'workspaceId' | 'name'>[]
   hostName?: (id: string) => string
+  botName?: (botId: string) => string | undefined
+  sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
+  resolveMirror?: (row: BoardTask) => TaskSessionMirror | undefined
+  resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
+  onOpenSession?: (sessionId: string) => void
+  onComplete?: (row: BoardTask) => void
+  onReopen?: (row: BoardTask) => void
   onSelect: (id: number, host: string) => void
 }
 
 export function TaskBoard({
-  visible, busy, canPlan, onPlan,
-  tree, relations,
+  visible,
+  busy,
+  today = localDay(),
+  expandedKey,
+  renderExpanded,
+  canPlan,
+  tree,
+  relations,
   board,
   filter,
   progress,
   progressByHost,
-  bots,
-  projects,
   hostName,
+  botName,
+  sessionsById,
+  resolveMirror,
+  resolveSessionMirror,
+  onOpenSession,
+  onComplete,
+  onReopen,
   onSelect
 }: TaskBoardProps) {
   const { locale } = useI18n()
@@ -96,145 +126,259 @@ export function TaskBoard({
     else next.add(key)
     setCollapsed(next)
   }
-  const person = (t: BoardTask) =>
-    bots.find((b) => b.botId === t.bot)?.name ||
-    t.bot ||
-    (t.status === 'todo' || t.status === 'cancelled' ? l('未分配', 'Unassigned') : l('我', 'Me'))
 
-  const lane = (states: TaskStatus[]) => visible.filter(t => states.includes(t.status))
-  type Group = [string, string, BoardTask[], typeof ClockIcon]
+  const lane = (states: TaskStatus[]) => visible.filter((t) => states.includes(t.status))
+  type Group = [string, string, BoardTask[]]
+
   function groups(): Group[] {
-    const closed: Group = ['closed', l('已结束', 'Closed'), lane(lanes.closed), CheckIcon]
-    if (board) return [
-      ['todo', l('待处理', 'To do'), lane(lanes.todo), ClockIcon],
-      ['in_progress', l('进行中', 'In progress'), lane(lanes.in_progress), LayersIcon],
-      closed
-    ]
-    if (tree || (filter && filter !== 'today'))
-      return [['list', l('任务列表', 'Task list'), [...visible], TaskListIcon]]
-    const attention: Group = ['attention', l('待我处理', 'Needs me'), visible.filter(t => attentionFor(t)), CircleAlertIcon]
-    const open = visible.filter(t => !attentionFor(t) && t.status !== 'done' && t.status !== 'cancelled')
-    if (filter === 'today') return [
-      attention,
-      ['mine', l('我来安排', 'My work'), open.filter(t => !t.bot), TaskListIcon],
-      ['bots', l('交给 Bot', 'With bots'), open.filter(t => t.bot), BotIcon]
-    ]
-    return [attention, ['open', l('未完成', 'Open'), open, TaskListIcon], closed]
+    if (board) {
+      return [
+        ['todo', l('待开始', 'To do'), lane(lanes.todo)],
+        ['in_progress', l('进行中', 'In progress'), lane(lanes.in_progress)],
+        ['closed', l('已结束', 'Closed'), lane(lanes.closed)]
+      ]
+    }
+    if (tree) {
+      return [['list', '', [...visible]]]
+    }
+    if (filter === 'today') {
+      const inProg = lane(lanes.in_progress)
+      const todos = lane(lanes.todo)
+      const out: Group[] = []
+      if (inProg.length) out.push(['in_progress', l('进行中', 'In progress'), inProg])
+      if (todos.length) out.push(['todo', l('今日待办', 'Today'), todos])
+      return out.length ? out : [['list', '', [...visible]]]
+    }
+    if (filter === 'upcoming') {
+      const byDay = new Map<string, BoardTask[]>()
+      for (const item of visible) {
+        const day = upcomingDayOf(item, today) ?? l('稍后', 'Later')
+        const bucket = byDay.get(day) ?? []
+        bucket.push(item)
+        byDay.set(day, bucket)
+      }
+      return Array.from(byDay.entries()).map(([day, items]) => [
+        `day-${day}`,
+        /^\d{4}-\d{2}-\d{2}$/.test(day) ? formatShortDay(day, today, locale) : day,
+        items
+      ])
+    }
+    if (!filter || filter === 'anytime') {
+      const inProg = lane(lanes.in_progress)
+      const todos = lane(lanes.todo)
+      const closed = lane(lanes.closed)
+      const out: Group[] = []
+      if (inProg.length) out.push(['in_progress', l('进行中', 'In progress'), inProg])
+      if (todos.length) out.push(['todo', l('待办', 'To do'), todos])
+      if (closed.length) out.push(['closed', l('已结束', 'Closed'), closed])
+      return out.length ? out : [['list', '', [...visible]]]
+    }
+    return [['list', '', [...visible]]]
   }
 
-  function cardHint(t: BoardTask): { text: string; tone?: 'attention' | 'error' } | undefined {
-    if (t.signal === 'approval') return { text: l('在原会话核对工具请求', 'Check the tool request in chat'), tone: 'attention' }
-    if (t.signal === 'input') return { text: l('原会话需要补充输入', 'Reply in the original chat'), tone: 'attention' }
-    if (t.checkpoint && attentionFor(t) === 'decision') return { text: l('审核阶段成果', 'Review stage') + ' · ' + (t.stage || t.pending || t.title), tone: 'attention' }
-    if (t.signal === 'checkWorker') return { text: l('核对派发结果后继续', 'Check dispatch results'), tone: 'attention' }
-    if (t.signal === 'blocked') return { text: l('本轮已结束，尚未交付', 'Turn ended without delivery'), tone: 'attention' }
-    if (t.status === 'needs_me' && t.attention === 'decision' && t.pending) {
-      return { text: t.pending, tone: 'attention' }
-    }
-    if (t.status === 'needs_me' && t.attention === 'failed') {
-      if (t.uncertain) return { text: l('请核对上次进度后继续', 'Check progress before continuing'), tone: 'attention' }
-      const err = t.attentionSummary ?? t.runs.at(-1)?.error
-      if (err) return { text: err, tone: 'error' }
-    }
-    if (t.status === 'needs_me' && t.attention === 'review') {
-      const summary = t.attentionSummary ?? t.delivery?.summary
-      if (summary) return { text: summary }
-    }
-    if (
-      t.status === 'in_progress' &&
-      (t.phase === 'discussing' || t.phase === 'processing') &&
-      t.discussion
-    ) {
-      return { text: t.discussion }
-    }
+  function cardHint(t: BoardTask): { text: string } | undefined {
     if (t.status === 'todo') {
       const waiting = relations?.waiting.get(taskKey(t))
-      if (waiting?.size) return { text: l('等待 ', 'Waiting for ') + [...waiting].map(id => '#' + id).join(', ') }
+      if (waiting?.size) {
+        return { text: l('等待 ', 'Waiting for ') + [...waiting].map((id) => '#' + id).join(', ') }
+      }
     }
-    if (t.phase === 'queued') return { text: l('排队等待执行', 'Queued') }
-    if (t.status === 'in_progress' && t.stage) return { text: t.stage }
-    if (t.signal === 'worker') return { text: l('Worker 正在执行', 'Worker in progress') }
-    if (t.phase === 'tracking') return { text: l('持续跟踪', 'Tracking') }
-    if (t.phase === 'running') return { text: l('正在执行', 'Running') }
     return undefined
   }
 
   return (
     <div className="task-board" data-list={!board}>
-      {groups().map(([laneKey, name, items, LaneIcon]) => {
-        if (laneKey === 'in_progress') {
-          items.sort((a, b) => Number(!!attentionFor(b)) - Number(!!attentionFor(a)))
-        } else if (!board) {
-          items.sort((a, b) => Number(attentionFor(b) === 'blocked') - Number(attentionFor(a) === 'blocked'))
-        }
-        const entries = tree ? taskTree(items, collapsed) : items.map(row => ({ row, depth: 0, expandable: false }))
-        if (!items.length && (!board || filter)) return null
+      {groups().map(([laneKey, name, items]) => {
+        const entries = tree ? taskTree(items, collapsed) : items.map((row) => ({ row, depth: 0, expandable: false }))
+        if (!items.length && !board) return null
         return (
-          <section key={laneKey} data-lane={laneKey} data-empty={!items.length}>
-            <h3>
-              <span>
-                <LaneIcon size={18} strokeWidth={2.4} aria-hidden />
-              </span>
-              {name} <b>{items.length}</b>
-            </h3>
+          <section key={laneKey} data-lane={laneKey} data-empty={!items.length || undefined}>
+            {name && (
+              <h3 className="task-section-heading">
+                <span>{name}</span>
+                {board && <b>{items.length}</b>}
+              </h3>
+            )}
             {!items.length && <div className="task-blank">{l('暂无任务', 'No tasks')}</div>}
             {entries.map(({ row: t, depth, expandable }) => {
               const key = taskKey(t)
-              const parent = t.parent && relations?.byKey.get(taskKey(t, t.parent))
+              if (!board && expandedKey === key && renderExpanded) {
+                const expandedNode = renderExpanded(t)
+                return tree ? (
+                  <div key={key} className="task-branch" style={{ paddingInlineStart: Math.min(depth, 5) * 16 }}>
+                    <span />
+                    {expandedNode}
+                  </div>
+                ) : (
+                  <div key={key}>{expandedNode}</div>
+                )
+              }
+
               const count = t.host ? progressByHost?.get(t.host)?.get(t.id) : progress.get(t.id)
+              const checklist = checklistCounts(t.acceptance)
               const hint = cardHint(t)
-              const editable = !board && onPlan && canPlan?.(t) && canEditTask(t) &&
-                !recurringRuleId(t) && t.status !== 'cancelled'
-              const row = (
-                <TaskRow key={key} task={t} onSelect={onSelect}
-                  owner={<>{t.bot && <BotIcon size={14} />}<span title={person(t)}>{person(t)}</span></>}>
-                  {hint && <small className="task-next" data-tone={hint.tone} title={hint.text}>{hint.text}</small>}
-                  <small className="task-meta">
-                    {hostName && <HostLabel name={hostName(t.host ?? '')} />}
-                    <span>
-                      {[
-                        parent && !depth && '#' + parent.id + ' ' + parent.title,
-                        filter !== 'today' && t.planned && l('计划 ', 'Planned ') + t.planned,
-                        (t.priority !== 2 || board) && 'P' + t.priority,
-                        t.workerProjects?.map(id => projects.find(p => p.workspaceId === id)?.name ?? id).join('、'),
-                        ...t.tags,
-                        t.schedule &&
-                          (t.schedule.minutes ? '↻' : l('定时', 'Scheduled')) +
-                            ' ' +
-                            formatTaskDate(t.schedule.at, locale),
-                        t.due && l('截止', 'Due') + ' ' + formatTaskDate(t.due, locale)
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
+              const summary = summarizeTaskSessions(t, {
+                sessionsById,
+                resolveMirror: resolveSessionMirror ?? (resolveMirror ? () => resolveMirror(t) : undefined),
+                botName,
+                locale
+              })
+              const isBlocked = Boolean(relations?.waiting.get(key)?.size)
+              const isClosed = t.status === 'done' || t.status === 'cancelled'
+              const writable = (canPlan?.(t) ?? true) && canEditTask(t) && !recurringRuleId(t)
+              const canToggleCheck = isClosed ? Boolean(onReopen && writable) : Boolean(onComplete && writable && !isBlocked)
+              const dueInfo = t.due != null ? formatShortDue(t.due, today, locale) : undefined
+              const showTodayStar = filter !== 'today' && t.planned === today && !isClosed
+
+              const rowNode = (
+                <div
+                  key={key}
+                  className="task-row"
+                  data-status={t.status}
+                  data-blocked={(!isClosed && isBlocked) || undefined}
+                >
+                  <Tooltip
+                    content={
+                      !isClosed && isBlocked
+                        ? hint?.text ?? l('等待前置任务完成', 'Waiting on prerequisites')
+                        : isClosed
+                          ? l('重新打开', 'Reopen')
+                          : l('标记完成', 'Mark done')
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="task-checkbox"
+                      data-checked={isClosed || undefined}
+                      data-blocked={(!isClosed && isBlocked) || undefined}
+                      disabled={!!busy || !canToggleCheck}
+                      aria-label={(isClosed ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + t.title}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        if (isClosed) onReopen?.(t)
+                        else onComplete?.(t)
+                      }}
+                    >
+                      {isClosed && <CheckIcon size={11} strokeWidth={3} />}
+                    </button>
+                  </Tooltip>
+
+                  <button
+                    type="button"
+                    className="task-card"
+                    data-task-id={key}
+                    onClick={() => onSelect(t.id, t.host ?? '')}
+                  >
+                    <span className="task-copy">
+                      <span className="task-row__headline">
+                        {showTodayStar && (
+                          <StarIcon size={12} fill="currentColor" className="task-icon--today" aria-hidden />
+                        )}
+                        <b className="task-row__title" title={t.title}>
+                          {t.title}
+                        </b>
+                        {t.tags.map((tag) => (
+                          <span key={tag} className="task-tag-pill">
+                            {tag}
+                          </span>
+                        ))}
+                        {t.description.trim().length > 0 && (
+                          <FileTextIcon size={12} className="task-micro-icon" aria-hidden />
+                        )}
+                        {checklist && (
+                          <span className="task-micro-checklist">
+                            <TaskIcon size={11} aria-hidden />
+                            {checklist.done}/{checklist.total}
+                          </span>
+                        )}
+                        {hostName && <HostLabel name={hostName(t.host ?? '')} />}
+                      </span>
+                      {(hint || (board && summary?.preview)) && (
+                        <small className="task-next" title={hint?.text ?? summary?.preview}>
+                          {hint ? hint.text : summary?.preview}
+                        </small>
+                      )}
                     </span>
-                    {board && count && <span className="task-count">{l('子任务', 'Subtasks')} {count.done}/{count.total}</span>}
-                  </small>
-                  {!board && count && (
-                    <span className="task-progress">
-                      {l('子任务', 'Subtasks')} {count.done}/{count.total}
-                      <progress
-                        aria-label={l('已完成子任务', 'Completed subtasks')}
-                        value={count.done}
-                        max={count.total}
-                      />
+                  </button>
+
+                  {(count || summary || dueInfo) && (
+                    <span className="task-row__trail">
+                      {count && (
+                        <SubtaskPieRing
+                          done={count.done}
+                          total={count.total}
+                          label={`${l('子任务', 'Subtasks')} ${count.done}/${count.total}`}
+                        />
+                      )}
+                      {summary &&
+                        (summary.directSessionId && onOpenSession ? (
+                          <Tooltip content={summary.preview ?? l('跳转到关联对话', 'Open conversation')}>
+                            <button
+                              type="button"
+                              className="task-bot-pill"
+                              data-heat={summary.heat}
+                              aria-label={l('跳转到关联对话', 'Open conversation') + ' · ' + summary.label}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onOpenSession(summary.directSessionId!)
+                              }}
+                            >
+                              <StatusDot tone={summary.tone} pulse={summary.pulse} />
+                              <span>{summary.label}</span>
+                            </button>
+                          </Tooltip>
+                        ) : summary.count >= 2 ? (
+                          <Tooltip content={summary.preview ?? l('展开查看全部关联会话', 'Expand to view linked sessions')}>
+                            <button
+                              type="button"
+                              className="task-bot-pill"
+                              data-heat={summary.heat}
+                              aria-label={l('展开查看全部关联会话', 'Expand to view linked sessions') + ' · ' + summary.label}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onSelect(t.id, t.host ?? '')
+                              }}
+                            >
+                              <StatusDot tone={summary.tone} pulse={summary.pulse} />
+                              <span>{summary.label}</span>
+                            </button>
+                          </Tooltip>
+                        ) : (
+                          <span className="task-bot-pill" data-heat={summary.heat}>
+                            <StatusDot tone={summary.tone} pulse={summary.pulse} />
+                            <span>{summary.label}</span>
+                          </span>
+                        ))}
+                      {dueInfo && !isClosed && (
+                        <span className="task-due-flag" data-urgent={dueInfo.urgent || undefined}>
+                          <FlagIcon size={12} fill={dueInfo.urgent ? 'currentColor' : 'none'} aria-hidden />
+                          <span>{dueInfo.label}</span>
+                        </span>
+                      )}
                     </span>
                   )}
-                </TaskRow>
+                </div>
               )
-              const card = editable ? <div className="task-plannable" key={key}>
-                {row}
-                <PlanDay key={t.version} title={t.title} planned={t.planned} busy={!!busy}
-                  save={day => onPlan(t, day)} />
-              </div> : row
-              if (!tree) return card
-              return <div key={key} className="task-branch" style={{ paddingInlineStart: Math.min(depth, 5) * 14 }}>
-                {expandable ? <Button size="sm" variant="ghost" aria-expanded={!collapsed.has(key)}
-                  aria-label={(collapsed.has(key) ? l('展开', 'Expand') : l('收起', 'Collapse')) + ' ' + t.title}
-                  onClick={() => toggle(key)}>
-                  {collapsed.has(key) ? <ChevronRightIcon size={14} /> : <ChevronDownIcon size={14} />}
-                </Button> : <span />}
-                {card}
-              </div>
+
+              if (!tree) return rowNode
+              return (
+                <div key={key} className="task-branch" style={{ paddingInlineStart: Math.min(depth, 5) * 16 }}>
+                  {expandable ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-expanded={!collapsed.has(key)}
+                      aria-label={(collapsed.has(key) ? l('展开', 'Expand') : l('收起', 'Collapse')) + ' ' + t.title}
+                      onClick={() => toggle(key)}
+                    >
+                      {collapsed.has(key) ? <ChevronRightIcon size={14} /> : <ChevronDownIcon size={14} />}
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
+                  {rowNode}
+                </div>
+              )
             })}
           </section>
         )
@@ -243,25 +387,36 @@ export function TaskBoard({
   )
 }
 
-export function TaskRow({ task, onSelect, children, owner }: {
+export function TaskRow({
+  task,
+  onSelect,
+  children,
+  owner
+}: {
   task: BoardTask
   onSelect: TaskBoardProps['onSelect']
-  children: ReactNode
+  children?: ReactNode
   owner?: ReactNode
 }) {
   return (
-    <button type="button" className="task-card"
-      data-task-id={(task.host ?? '') + ':' + task.id}
-      data-attention={attentionFor(task)}
-      onClick={() => onSelect(task.id, task.host ?? '')}>
-      <span className="task-number" data-priority={task.priority}>#{task.id}</span>
-      <span className="task-copy">
-        <b title={task.title}>{task.title}</b>
-        {children}
-      </span>
-      {owner && <span className="task-owner">{owner}</span>}
-      <TaskStatusBadge task={task} />
-      <ChevronRightIcon size={15} aria-hidden />
-    </button>
+    <div className="task-row" data-status={task.status}>
+      <button
+        type="button"
+        className="task-card"
+        data-task-id={(task.host ?? '') + ':' + task.id}
+        onClick={() => onSelect(task.id, task.host ?? '')}
+      >
+        <span className="task-copy">
+          <span className="task-row__headline">
+            <b className="task-row__title" title={task.title}>
+              {task.title}
+            </b>
+            {owner && <span className="task-tag-pill">{owner}</span>}
+          </span>
+          {children}
+        </span>
+        <TaskStatusBadge task={task} />
+      </button>
+    </div>
   )
 }

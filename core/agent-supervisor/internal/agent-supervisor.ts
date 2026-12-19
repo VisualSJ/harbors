@@ -1,4 +1,8 @@
-import { resolveDefaults } from '@harbor/contracts'
+import {
+  defaultAttachmentCapabilities,
+  normalizePermissionTier,
+  resolveDefaults
+} from '@harbor/contracts'
 import { randomUUID } from 'node:crypto'
 import {
   createHarborError,
@@ -8,6 +12,7 @@ import {
   type AgentConfigOption,
   type AgentEventEnvelope,
   type HostedProcessInfo,
+  type PermissionTier,
   type RequestId,
   type Result,
   type SessionId,
@@ -15,6 +20,7 @@ import {
   type TraceContext
 } from '@harbor/contracts'
 import { applySafety, safetyMode } from './safety.js'
+import { createComposerCommandCache } from './composer-discovery.js'
 import { createAgentEventBridge } from './event-bridge.js'
 import { createExternalSessionManager } from './external-sessions.js'
 import { createHibernateWakeController } from './hibernate-wake.js'
@@ -22,9 +28,9 @@ import { createTurnReader } from './history.js'
 import { createPtyObserver } from './pty-observer.js'
 import { createRuntimeRegistry } from './runtime-registry.js'
 import {
-  workerPolicy,
   buildSessionEnv,
   DEFAULT_IDLE_HIBERNATE_MS,
+  isGenericDefaultTitle,
   summarizePromptTitle,
   type AgentSupervisorOptions,
   type AgentTurnSummary,
@@ -63,6 +69,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   })
 
   const history = createTurnReader(storage, eventBus, registry.pendingApprovalCount)
+  const commandCache = createComposerCommandCache()
 
   const eventBridge = createAgentEventBridge({
     storage,
@@ -70,12 +77,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     sessionService,
     diagnostics,
     registry,
+    onCommandsUpdated: (kind, cmds) => commandCache.recordProtocolCommands(kind, cmds),
     isDisposed
   })
 
   function managedMode(session: SessionRecord) {
-    const owner = session.createdByBotId || session.botId
-    return owner ? safetyMode(storage.getBot?.(owner), session) : undefined
+    const owner = session.botId || session.createdByBotId
+    return safetyMode(owner ? storage.getBot?.(owner) : undefined, session, options.defaults?.list() ?? [])
   }
 
   const lifecycle = createHibernateWakeController({
@@ -89,13 +97,14 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     getSavedConfig: (sessionId) => history.config(sessionId),
     harborHome,
     harborBinDir,
-    protectedRoots: options.protectedRoots,
     beforeSessionSpawn: options.beforeSessionSpawn,
     isDisposed
   })
 
   const externalSessions = createExternalSessionManager({
     attachmentDir: options.attachmentDir,
+    harborHome,
+    harborBinDir,
     sessionService,
     agentRegistry,
     processHost,
@@ -135,8 +144,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
       const handle = await lifecycle.ensureLiveHandle(sessionId)
       if (!handle.ok) return handle
-      const memory = content.trim() && !handle.value.sending
-        ? await options.prepareMemory?.(sessionId, content, undefined, turnOptions?.userMessage) : undefined
       if (registry.activeStructured.get(sessionId) !== handle.value) {
         return err(createHarborError('CONFLICT', 'Agent exited before receiving the turn'))
       }
@@ -149,7 +156,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       if (mode && !turnOptions?.interrupt && handle.value.appliedMode !== mode) {
         handle.value.sending = true
         try {
-          const checked = await applySafety(handle.value, mode)
+          const checked = await applySafety(handle.value, mode, history.config(sessionId))
           if (!checked.ok) return checked
           const latest = sessionService.getSession(sessionId)
           if (registry.activeStructured.get(sessionId) !== handle.value || !latest || managedMode(latest) !== mode)
@@ -165,24 +172,20 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       registry.clearIdleTimer(sessionId)
       const send = async (trace?: TraceContext) => {
         if (trace) handle.value.nextTurn = trace
-        const restriction = turnOptions?.readOnly && !turnOptions.decision
-          ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate, submit or perform side effects.'
+        const restriction = turnOptions?.readOnly
+          ? '\n[Harbors] Read-only turn. Explain or inspect only. Do not edit, delegate or perform side effects.'
           : ''
         const context = restriction + (turnOptions?.workerContext ?? '') +
-          (stopping ? '' : options.turnContext?.(sessionId, content) ?? '') +
-          (memory?.activate() ? memory.text : '')
+          (stopping ? '' : options.turnContext?.(sessionId, content) ?? '')
         handle.value.workerContext = context || undefined
-        const prefix = !stopping && sessionService.getSession(sessionId)?.createdByBotId ? workerPolicy : ''
         const notice = turnOptions?.workerNotice
         if (notice) handle.value.notification = {content, notice}
-        const decision = turnOptions?.decision
-        if (decision) handle.value.decision = decision
         const attachments = turnOptions?.attachments
         if (!stopping) handle.value.sending = true
         let sent: Result<void> | undefined
         try {
           sent = await handle.value.liveSession.sendTurn(
-            prefix + content + (decision?.suffix ?? '') + context,
+            content + context,
             turnOptions && { interrupt: turnOptions.interrupt, attachments, readOnly: turnOptions.readOnly }
           )
           return sent
@@ -190,7 +193,6 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           if (!stopping) handle.value.sending = false
           if (!sent?.ok) {
             if (handle.value.notification?.notice === notice) handle.value.notification = undefined
-            if (handle.value.decision === decision) handle.value.decision = undefined
             if (handle.value.nextTurn === trace) handle.value.nextTurn = undefined
           }
         }
@@ -214,6 +216,21 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       return agentRegistry.catalog()
     },
 
+    async discoverCommands(input): Promise<readonly import('@harbor/contracts').AgentComposerCommand[]> {
+      const session = input.sessionId ? sessionService.getSession(input.sessionId) : undefined
+      const effectiveKind = input.agentKind ?? session?.agentKind ?? 'claude'
+      const effectiveCwd = input.cwd ?? session?.cwd
+      const sessionCommands = input.sessionId ? history.commands(input.sessionId) : undefined
+      if (sessionCommands && sessionCommands.length > 0) {
+        commandCache.recordProtocolCommands(effectiveKind, sessionCommands)
+      }
+      return commandCache.discover({
+        agentKind: effectiveKind,
+        cwd: effectiveCwd,
+        sessionCommands
+      })
+    },
+
     async createStructuredAgent(
       input: CreateStructuredAgentInput
     ): Promise<Result<SessionRecord>> {
@@ -224,8 +241,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         return err(createHarborError('INVALID_ARGUMENT', 'cwd must not be empty'))
       }
 
+      const ownerBotId = input.botId || input.createdByBotId
+      const ownerBot = ownerBotId ? storage.getBot?.(ownerBotId) : undefined
       const defaults = resolveDefaults(options.defaults?.list() ?? [], {
-        ...input, botAgent: input.botId ? input.kind : undefined, selected: input.botId ? undefined : input.kind
+        ...input,
+        botAgent: input.botId ? input.kind : ownerBot?.agentKind,
+        botSafetyMode: ownerBot?.safetyMode,
+        selected: input.botId ? undefined : input.kind
       })
       if (defaults.agent) input = { ...input, kind: defaults.agent }
       const adapter = agentRegistry.getAdapter(input.kind)
@@ -249,10 +271,70 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         input.title?.trim() ||
         (hasPrompt && input.initialPrompt ? summarizePromptTitle(input.initialPrompt) : null) ||
         undefined
-      const restrictWorker = input.createdByBotId && input.defaultSafetyMode === 'default'
+      const explicitSafety = normalizePermissionTier(input.defaultSafetyMode, input.kind)
+      const isManagedBotOrChild = Boolean(input.botId || input.createdByBotId || input.delegatedFrom)
+      const botPolicyTier = isManagedBotOrChild
+        ? safetyMode(
+            ownerBot,
+            {
+              agentKind: input.kind,
+              botId: input.botId ?? null,
+              createdByBotId: input.createdByBotId ?? null,
+              delegatedFrom: input.delegatedFrom,
+              launch: undefined
+            },
+            options.defaults?.list() ?? []
+          )
+        : undefined
+
+      const effectiveLaunchSafety: PermissionTier | undefined =
+        explicitSafety ?? botPolicyTier ?? defaults.safetyMode
+      const persistedSafetyMode: PermissionTier | undefined = !isManagedBotOrChild
+        ? effectiveLaunchSafety
+        : explicitSafety
+
+      const suppressDefaults = Boolean(input.commandOverride || input.argsOverride)
+      const effectiveModel = input.model ?? (suppressDefaults ? undefined : defaults.model)
+      const effectiveEffort = suppressDefaults
+        ? undefined
+        : input.effort !== undefined
+          ? input.effort
+          : !input.model || input.model === defaults.model
+            ? defaults.effort
+            : undefined
 
       if (disposed || !sessionService.canStartRuntime('agent', 'structured')) {
         return err(createHarborError('UNAVAILABLE', 'Structured runtime unavailable'))
+      }
+      if (
+        input.lazy === true &&
+        !hasPrompt &&
+        !input.createdBySessionId &&
+        !input.commandOverride &&
+        !input.argsOverride
+      ) {
+        return ok(
+          sessionService.createAgentSessionRecord({
+            sessionId,
+            workspaceId: input.workspaceId,
+            cwd: input.cwd,
+            title: derivedInitialTitle,
+            agentMode: 'structured',
+            agentKind: input.kind,
+            status: 'dormant',
+            botId: input.botId ?? null,
+            createdBySessionId: null,
+            createdByBotId: null,
+            sideOfSessionId: input.sideOfSessionId ?? null,
+            ...((effectiveModel || effectiveEffort || persistedSafetyMode) && {
+              launch: {
+                ...(effectiveModel ? { model: effectiveModel } : {}),
+                ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+                ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {})
+              }
+            })
+          })
+        )
       }
       pendingCreations.add(sessionId)
       try {
@@ -269,6 +351,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             botId: input.botId ?? null,
             createdBySessionId: input.createdBySessionId ?? null,
             createdByBotId: input.createdByBotId ?? null,
+            sideOfSessionId: input.sideOfSessionId ?? null,
+            ...(input.delegatedFrom && { delegatedFrom: input.delegatedFrom }),
             cols: 0,
             rows: 0,
             createdAtMs: now,
@@ -282,10 +366,21 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           sessionId,
           workspaceId: input.workspaceId,
           cwd: input.cwd,
-          model: input.model ?? (input.argsOverride || input.commandOverride ? undefined : defaults.model),
-          effort: !input.model && !input.commandOverride && !input.argsOverride ? defaults.effort : undefined,
+          model: effectiveModel,
+          effort: effectiveEffort,
+          ...(effectiveLaunchSafety && !input.commandOverride && !input.argsOverride
+            ? { safetyMode: effectiveLaunchSafety }
+            : {}),
           isBotHome: Boolean(input.botId),
-          env: buildSessionEnv(sessionId, input.env, input.botId, harborHome, harborBinDir, input.createdByBotId, options.protectedRoots, input.workspaceId),
+          env: buildSessionEnv(
+            sessionId,
+            input.env,
+            input.botId,
+            harborHome,
+            harborBinDir,
+            input.createdByBotId,
+            input.delegatedFrom?.botId ?? null
+          ),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride,
           processHost
@@ -310,8 +405,16 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
-          ...(restrictWorker && { launch: { restrictWorker: true } }),
-          createdByBotId: input.createdByBotId ?? null
+          ...((effectiveModel || effectiveEffort || persistedSafetyMode || input.delegatedFrom) && {
+            launch: {
+              ...(effectiveModel ? { model: effectiveModel } : {}),
+              ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+              ...(persistedSafetyMode && { safetyMode: persistedSafetyMode }),
+              ...(input.delegatedFrom && { delegatedFrom: input.delegatedFrom })
+            }
+          }),
+          createdByBotId: input.createdByBotId ?? null,
+          sideOfSessionId: input.sideOfSessionId ?? null
         })
 
         const handle = eventBridge.bindLiveSession(sessionId, liveSession, input.workspaceId)
@@ -326,10 +429,33 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           detectedBy: 'adapter'
         })
 
-        if (!input.botId && !input.createdByBotId && input.defaultSafetyMode) {
-          await liveSession.setConfigOption?.('mode', input.defaultSafetyMode).catch(() => {})
+        let effectiveSession = session
+        if (
+          input.fallbackUnsupportedSafetyToDefault &&
+          persistedSafetyMode &&
+          persistedSafetyMode !== 'default'
+        ) {
+          const modeOpt = history.config(sessionId).find((o) => o.id === 'mode')
+          if (
+            modeOpt &&
+            modeOpt.options.length > 0 &&
+            !modeOpt.options.some(
+              (c) =>
+                c.value === persistedSafetyMode ||
+                normalizePermissionTier(c.value, input.kind) === persistedSafetyMode
+            )
+          ) {
+            const fellBack = sessionService.updateAgentState(sessionId, {
+              launch: { ...session.launch, safetyMode: 'default' }
+            })
+            if (fellBack.ok) effectiveSession = fellBack.value
+          }
+        }
+
+        if (!input.botId && !input.createdByBotId && !input.delegatedFrom && effectiveLaunchSafety) {
+          await liveSession.setConfigOption?.('mode', effectiveLaunchSafety).catch(() => {})
         } else if (!hasPrompt) {
-          const checked = await applySafety(handle, managedMode(session))
+          const checked = await applySafety(handle, managedMode(effectiveSession), history.config(sessionId))
           if (!checked.ok) {
             await registry.stopHandle(sessionId, handle)
             return checked
@@ -434,6 +560,65 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       value: string
     ): Promise<Result<readonly AgentConfigOption[]>> {
       return sessionService.withRuntimeUse(sessionId, async () => {
+        if (!registry.activeStructured.has(sessionId)) {
+          const current = sessionService.getSession(sessionId)
+          const isFreshBlank =
+            current &&
+            current.management === 'active' &&
+            current.agentMode === 'structured' &&
+            !current.externalSessionId &&
+            !current.resumable &&
+            current.status === 'dormant'
+          if (
+            isFreshBlank &&
+            (configId === 'agent' ||
+              configId === 'model' ||
+              configId === 'thought_level' ||
+              configId === 'mode')
+          ) {
+            if (configId === 'agent') {
+              if (current.botId || current.createdByBotId || current.delegatedFrom) {
+                return err(createHarborError('CONFLICT', '请在 Bot 设置中修改默认引擎'))
+              }
+              const nextAdapter = agentRegistry.getAdapter(value)
+              if (!nextAdapter?.supportsStructured) {
+                return err(createHarborError('INVALID_ARGUMENT', `Agent "${value}" does not support structured chat`))
+              }
+              const nextTitle = isGenericDefaultTitle(current.title, current.agentKind)
+                ? `${value} agent`
+                : current.title
+              const updated = sessionService.updateAgentState(sessionId, {
+                agentKind: value,
+                title: nextTitle,
+                attachmentCapabilities: defaultAttachmentCapabilities(value),
+                launch: { ...current.launch, model: undefined, effort: undefined }
+              })
+              return updated.ok ? ok([]) : updated
+            }
+            if (configId === 'mode') {
+              const tier = normalizePermissionTier(value, current.agentKind)
+              if (!tier) {
+                return err(createHarborError('INVALID_ARGUMENT', `Unsupported permission mode "${value}"`))
+              }
+              const updated = sessionService.updateAgentState(sessionId, {
+                launch: { ...current.launch, safetyMode: tier }
+              })
+              return updated.ok ? ok([]) : updated
+            }
+            if (configId === 'model') {
+              const model = value === 'cli-default' || !value.trim() ? undefined : value.trim()
+              const updated = sessionService.updateAgentState(sessionId, {
+                launch: { ...current.launch, model, effort: undefined }
+              })
+              return updated.ok ? ok([]) : updated
+            }
+            const effort = value === 'cli-default' || !value.trim() ? undefined : value.trim()
+            const updated = sessionService.updateAgentState(sessionId, {
+              launch: { ...current.launch, effort }
+            })
+            return updated.ok ? ok([]) : updated
+          }
+        }
         const handle = await lifecycle.ensureLiveHandle(sessionId)
         if (!handle.ok) return handle
         const { liveSession } = handle.value
@@ -445,10 +630,38 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             )
           )
         }
-        const session = sessionService.getSession(sessionId)
-        if (configId === 'mode' && session && managedMode(session))
-          return err(createHarborError('CONFLICT', '请在 Bot 设置中更改执行权限'))
         const res = await liveSession.setConfigOption(configId, value)
+        if (res.ok) {
+          const latest = sessionService.getSession(sessionId)
+          if (latest && configId === 'mode') {
+            const appliedTier = normalizePermissionTier(value, latest.agentKind)
+            if (appliedTier) {
+              handle.value.appliedMode = appliedTier
+              sessionService.updateAgentState(sessionId, {
+                launch: { ...latest.launch, safetyMode: appliedTier }
+              })
+            }
+          } else if (latest && configId === 'model') {
+            const nextModel = value === 'cli-default' || !value.trim() ? undefined : value.trim()
+            const effortOpt = res.value.find((o) => o.id === 'thought_level')
+            const nextEffort =
+              effortOpt !== undefined
+                ? effortOpt.currentValue === 'cli-default' || !effortOpt.currentValue.trim()
+                  ? undefined
+                  : effortOpt.currentValue.trim()
+                : nextModel !== latest.launch?.model
+                  ? undefined
+                  : latest.launch?.effort
+            sessionService.updateAgentState(sessionId, {
+              launch: { ...latest.launch, model: nextModel, effort: nextEffort }
+            })
+          } else if (latest && (configId === 'thought_level' || configId === 'effort')) {
+            const nextEffort = value === 'cli-default' || !value.trim() ? undefined : value.trim()
+            sessionService.updateAgentState(sessionId, {
+              launch: { ...latest.launch, effort: nextEffort }
+            })
+          }
+        }
         registry.refreshIdleTimer(sessionId)
         return res
       })

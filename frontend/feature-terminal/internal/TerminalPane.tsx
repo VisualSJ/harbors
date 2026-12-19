@@ -2,9 +2,10 @@ import type { AgentStatus, SessionId } from '@harbor/contracts'
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Badge,
+  Banner,
   Button,
   EmptyState,
   Panel,
@@ -24,6 +25,7 @@ import './terminal.css'
 
 export interface TerminalPaneProps {
   readonly sessionId: SessionId | null
+  readonly hostOffline?: boolean
   readonly visible?: boolean
   readonly focused?: boolean
   readonly connectionKey?: string
@@ -56,8 +58,9 @@ function statusToTone(status: AgentStatus): { readonly tone: StatusDotTone; read
     case 'waiting_approval':
       return { tone: 'warning', pulse: true }
     case 'waiting_input':
-    case 'dormant':
       return { tone: 'waiting', pulse: false }
+    case 'dormant':
+      return { tone: 'idle', pulse: false }
     case 'error':
       return { tone: 'error', pulse: false }
     case 'exited':
@@ -91,10 +94,21 @@ function safeFitTerminal(
   }
 }
 
-const touchKeys = [
-  ['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl+C', '\x03'],
-  ['←', '\x1b[D'], ['↓', '\x1b[B'], ['↑', '\x1b[A'], ['→', '\x1b[C']
+export const TERMINAL_AUX_KEYS = [
+  ['Esc', '\x1b'],
+  ['Tab', '\t'],
+  ['Ctrl+C', '\x03'],
+  ['↑', '\x1b[A'],
+  ['↓', '\x1b[B'],
+  ['←', '\x1b[D'],
+  ['→', '\x1b[C']
 ] as const
+
+function isMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 760) return true
+  return Boolean(window.matchMedia?.('(max-width: 760px)').matches)
+}
 
 function setInputMode(term: Terminal, writable: boolean) {
   term.options.disableStdin = !writable
@@ -109,6 +123,7 @@ function setInputMode(term: Terminal, writable: boolean) {
 
 export function TerminalPane({
   sessionId,
+  hostOffline = false,
   visible = true,
   focused = true,
   connectionKey = 'default'
@@ -124,18 +139,42 @@ export function TerminalPane({
   const syncRef = useRef<(() => void) | null>(null)
   const ownerRef = useRef<symbol | null>(null)
   const [dims, setDims] = useState<{ readonly cols: number; readonly rows: number } | null>(null)
+  const [mobileViewport, setMobileViewport] = useState(isMobileViewport)
+  const [touchUnlocked, setTouchUnlocked] = useState(false)
+
+  useEffect(() => {
+    setTouchUnlocked(false)
+  }, [sessionId, connectionKey])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const query = window.matchMedia('(max-width: 760px)')
+    const sync = () => {
+      const matches = isMobileViewport()
+      setMobileViewport(matches)
+      if (!matches) setTouchUnlocked(false)
+    }
+    query.addEventListener?.('change', sync)
+    window.addEventListener('resize', sync)
+    return () => {
+      query.removeEventListener?.('change', sync)
+      window.removeEventListener('resize', sync)
+    }
+  }, [])
 
   const session = useTerminalsStore((s) =>
     sessionId ? s.sessions.find((item) => item.sessionId === sessionId) : undefined
   )
-  const canAttach = session?.capabilities?.includes('attach') ?? session?.status !== 'exited'
+  const canAttach = !hostOffline && (session?.capabilities?.includes('attach') ?? session?.status !== 'exited')
   const fgPgid = useTerminalsStore((s) =>
     sessionId ? s.fgPgidBySession[sessionId] : undefined
   )
   const control = useTerminalsStore(s => sessionId ? s.controlBySession[sessionId] : undefined)
   const remote = useTerminalsStore(s => s.isRemote())
-  const writable = control?.writable === true
-  const view = useRef({ visible, focused, control, cols: session?.cols, rows: session?.rows })
+  const touchMode = remote || mobileViewport
+  const serverWritable = control?.writable === true
+  const writable = serverWritable && (remote || !mobileViewport || touchUnlocked)
+  const view = useRef({ visible, focused, control, writable, cols: session?.cols, rows: session?.rows })
   const changeTerminalControl = useTerminalsStore(s => s.changeTerminalControl)
   const attachSession = useTerminalsStore((s) => s.attachSession)
   const detachSession = useTerminalsStore((s) => s.detachSession)
@@ -154,16 +193,16 @@ export function TerminalPane({
   // xterm instance, scrollback, event stream and input binding alive.
   useLayoutEffect(() => {
     const previous = view.current
-    view.current = { visible, focused, control, cols: session?.cols, rows: session?.rows }
+    view.current = { visible, focused, control, writable, cols: session?.cols, rows: session?.rows }
     if (visible) syncRef.current?.()
     const term = termRef.current
     if (!term) return
     setInputMode(term, writable)
     if (!visible || !focused || !writable) term.blur()
     // Returning control from another device must never move local focus.
-    else if (!remote && (!previous.control || !previous.focused || !previous.visible) &&
+    else if (!touchMode && (!previous.control || !previous.focused || !previous.visible) &&
         document.activeElement === document.body) term.focus()
-  }, [visible, focused, remote, writable, control, session?.cols, session?.rows])
+  }, [visible, focused, touchMode, writable, control, session?.cols, session?.rows])
 
   useLayoutEffect(() => {
     const container = containerRef.current
@@ -208,7 +247,7 @@ export function TerminalPane({
         else buffered.push(chunk)
       })
       dataDisposable = term.onData(data => {
-        if (!disposed && view.current.visible && view.current.focused && view.current.control?.writable) {
+        if (!disposed && view.current.visible && view.current.focused && view.current.writable) {
           sendInput(id, data, owner)
         }
       })
@@ -235,9 +274,9 @@ export function TerminalPane({
         mount(container, sessionId)
         return
       }
-      const { control, cols, rows } = view.current
+      const { control, writable: isWritable, cols, rows } = view.current
       if (!control) return
-      if (!control.writable) {
+      if (!isWritable) {
         // Read-only mirrors keep the PTY's actual grid. Overflow scrolls locally.
         if (cols && rows && (terminal.cols !== cols || terminal.rows !== rows)) {
           terminal.resize(cols, rows)
@@ -304,6 +343,17 @@ export function TerminalPane({
     )
   }
 
+  if (hostOffline) {
+    return (
+      <Panel title={session?.title || sessionId} subtitle={session?.cwd}>
+        <Banner layout="strip" variant="info">
+          {t('nodes.hostOfflineReadonly')}
+        </Banner>
+        <EmptyState icon=">_" title={t('session.terminalOffline')} description={t('nodes.hostOfflineReadonly')} />
+      </Panel>
+    )
+  }
+
   if (!canAttach) {
     return (
       <Panel title={session?.title || sessionId} subtitle={session?.cwd}>
@@ -323,9 +373,16 @@ export function TerminalPane({
   }
 
   const handleControl = () => {
+    if (!visible) return
+    if (!remote && mobileViewport && serverWritable && !control?.remoteControlled) {
+      const next = !touchUnlocked
+      setTouchUnlocked(next)
+      if (next && focused) termRef.current?.focus()
+      return
+    }
     const owner = ownerRef.current
-    if (!owner || !visible || !control) return
-    void changeTerminalControl(sessionId, writable ? 'release' : 'take', owner)
+    if (!owner || !control) return
+    void changeTerminalControl(sessionId, serverWritable ? 'release' : 'take', owner)
   }
 
   const modeBadgeLabel =
@@ -366,25 +423,28 @@ export function TerminalPane({
       }
     >
       <div className="hb-terminal" style={{ backgroundColor: appearance.theme.background }}>
-        {(remote || control?.remoteControlled) && (
+        {(touchMode || control?.remoteControlled) && (
           <div className="hb-terminal__control">
             <span role="status">
               {t(writable ? 'terminal.inputHint' : control?.remoteControlled ? 'terminal.controlledRemotely' : 'terminal.viewOnly')}
             </span>
-            <Button size="sm" variant="secondary" disabled={!control || (remote && !writable && control.remoteControlled)}
+            <Button size="sm" variant="secondary" disabled={!control || (remote && !serverWritable && control.remoteControlled)}
               onClick={handleControl}>
-              {t(!remote ? 'terminal.reclaimControl' : writable ? 'terminal.releaseControl' : 'terminal.takeControl')}
+              {t(!touchMode ? 'terminal.reclaimControl' : writable ? 'terminal.releaseControl' : 'terminal.takeControl')}
             </Button>
           </div>
         )}
         <div ref={containerRef} className="hb-terminal__canvas" data-readonly={!!control && !writable} />
-        {remote && writable && (
-          <div className="hb-terminal__keys">
-            {touchKeys.map(([key, data]) => (
+        {touchMode && writable && (
+          <div className="hb-terminal__keys" role="toolbar" aria-label={t('terminal.title')}>
+            {TERMINAL_AUX_KEYS.map(([key, data]) => (
               <Button key={key} size="sm" variant="ghost"
                 onPointerDown={e => e.preventDefault()}
                 onClick={() => {
-                  if (visible && ownerRef.current) sendInput(sessionId, data, ownerRef.current)
+                  const owner = ownerRef.current
+                  if (visible && (owner || !remote)) {
+                    if (owner) sendInput(sessionId, data, owner)
+                  }
                 }}>
                 {key}
               </Button>

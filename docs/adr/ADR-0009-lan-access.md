@@ -2,7 +2,7 @@
 
 - **状态** Accepted
 - **日期** 2026-12-13
-- **关联** [会话](./ADR-0008-session-lifecycle.md)、[通信协议](../protocol/wire-protocol.md)、[使用指南](../guides/lan-access.md)
+- **关联** [会话](./ADR-0008-session-lifecycle.md)、[通信协议](../protocol/wire-protocol.md)、[使用指南](../guides/usage/lan-access.md)
 
 ## 约束和选择
 

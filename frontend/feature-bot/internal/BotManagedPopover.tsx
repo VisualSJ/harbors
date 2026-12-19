@@ -1,7 +1,6 @@
 import type { BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
 import {
   Badge,
-  Select,
   BotIcon,
   Button,
   LayersIcon,
@@ -18,8 +17,7 @@ export interface BotHeaderActionsProps {
   readonly workspacesById: ReadonlyMap<string, WorkspaceInfo>
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
-  readonly onHibernateSession: (sessionId: string) => void
-  readonly onStart?: (workspace: string) => void
+  readonly onHibernateSession?: (sessionId: string) => void
   readonly onInspect?: (id: string) => void
   readonly onOpenSession: (sessionId: string) => void
 }
@@ -29,13 +27,11 @@ export function BotHeaderActions({
   workspacesById,
   open,
   onOpenChange,
-  onHibernateSession,
-  onStart,
   onInspect,
   onOpenSession
 }: BotHeaderActionsProps) {
   const { t } = useI18n()
-  if (!onStart && managedSessions.length === 0) return null
+  if (managedSessions.length === 0) return null
 
   return (
     <>
@@ -63,19 +59,6 @@ export function BotHeaderActions({
             <span>{t('bot.managedTitle')}</span>
             <Badge variant="neutral">{managedSessions.length}</Badge>
           </div>
-          {onStart && (
-            <Select
-              ariaLabel={t('bot.startWorker')}
-              value=""
-              placeholder={'＋ ' + t('bot.startWorker')}
-              disabled={!workspacesById.size}
-              onValueChange={(id) => {
-                onOpenChange(false)
-                onStart(id)
-              }}
-              options={Array.from(workspacesById.values(), (w) => ({ value: w.workspaceId, label: w.name }))}
-            />
-          )}
           {managedSessions.length === 0 ? (
             <p className="hb-bot-managed__empty">{t('bot.managedEmpty')}</p>
           ) : (
@@ -87,7 +70,6 @@ export function BotHeaderActions({
                   const dot = agentStatusIndicator(ms.execution?.status ?? ms.status)
                   const statusText = agentStatusLabel(ms.execution?.status ?? ms.status, t)
                   const project = workspacesById.get(ms.workspaceId)
-                  const canHibernateChild = ms.capabilities?.includes('hibernate')
 
                   return (
                     <div key={ms.sessionId} className="hb-bot-managed__row">
@@ -117,11 +99,6 @@ export function BotHeaderActions({
                             {t('session.details')}
                           </Button>
                         )}
-                        {canHibernateChild ? (
-                          <Button size="sm" variant="ghost" onClick={() => onHibernateSession(ms.sessionId)}>
-                            {t('chat.hibernate')}
-                          </Button>
-                        ) : null}
                         <Button
                           size="sm"
                           variant="secondary"

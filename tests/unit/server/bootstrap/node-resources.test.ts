@@ -2,25 +2,63 @@ import { it, expect, vi, onTestFinished } from 'vitest'
 import { createTaskService } from '@harbor/core'
 import { nodeResources } from '../../../../server/bootstrap/internal/node-resources.js'
 
-it('uses the same read-only decision turn and processing state on a remote node', async () => {
-  const tasks = createTaskService(':memory:', {
-    start:vi.fn(),send:vi.fn(),release:vi.fn(),inspect:vi.fn()
+it('forwards native turns with workerContext and mutates remote personal tasks', async () => {
+  const tasks = createTaskService(':memory:')
+  onTestFinished(() => {
+    tasks.close()
   })
-  onTestFinished(()=>tasks.close())
   const session = 's'
-  const {id} = tasks.command({action:'track',session,fields:{bot:'b',title:'node'}})
-  tasks.command({action:'update',id,session,event:'question',note:'A or B?'})
-  const sendTurn = vi.fn().mockResolvedValueOnce({ok:false,error:{message:'busy'}}).mockResolvedValue({ok:true})
+  const sendTurn = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, error: { message: 'busy' } })
+    .mockResolvedValue({ ok: true })
   const run = nodeResources({
-    tasks, agentSupervisor:{sendTurn}, workers:{context:()=> 'worker history'},
-    sessionService:{getSession:()=>({sessionId:session,botId:'b',agentMode:'structured',capabilities:['send']})}
+    tasks,
+    agentSupervisor: { sendTurn },
+    workers: { context: () => 'worker history' },
+    workspaceService: { list: () => [] },
+    botService: { list: () => [] },
+    sessionService: {
+      listSessions: () => [],
+      getSession: () => ({
+        sessionId: session,
+        botId: 'b',
+        agentMode: 'structured',
+        capabilities: ['send']
+      })
+    }
   } as unknown as Parameters<typeof nodeResources>[0])
-  const message = {op:'send',sessionId:session,text:'why?'} as const
+
+  const message = { op: 'send', sessionId: session, text: 'why?' } as const
   await expect(run(message)).rejects.toThrow('busy')
-  expect(tasks.list()[0]?.attention).toBe('decision')
   await run(message)
-  expect(sendTurn).toHaveBeenCalledWith(session,'why?',expect.objectContaining({
-    readOnly:true,workerContext:'worker history',decision:expect.anything()
-  }))
-  expect(tasks.list()[0]).toMatchObject({phase:'processing',discussion:'A or B?'})
+  expect(sendTurn).toHaveBeenCalledWith(
+    session,
+    'why?',
+    expect.objectContaining({
+      workerContext: 'worker history'
+    })
+  )
+
+  await run({ op: 'task', command: { action: 'create', fields: { title: 'Remote item' } } })
+  expect(tasks.list()).toMatchObject([{ title: 'Remote item', status: 'todo' }])
+})
+
+it('never starts the same reserved remote session twice and rejects another origin', async () => {
+  const reservedSessionId = 'sess_12345678-1234-4123-8123-123456789abc'
+  const origin = { sessionId: 'parent', botId: 'A' }
+  const input = { op: 'delegate', action: 'start', reservedSessionId, origin, botId: 'B', prompt: 'test' } as const
+  const caller = { nodeId: 'host' }
+  const session = { sessionId: reservedSessionId, botId: 'B', title: 'test', delegatedFrom: { ...origin, hostId: 'host' } }
+  const createStructuredAgent = vi.fn().mockResolvedValue({ ok: true, value: session })
+  const run = nodeResources({
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex' }) },
+    sessionService: { getSession: vi.fn().mockReturnValueOnce(undefined).mockReturnValue(session) },
+    agentSupervisor: { createStructuredAgent }
+  } as unknown as Parameters<typeof nodeResources>[0])
+  const first = run(input, caller)
+  await expect(run(input, caller)).rejects.toThrow('正在启动')
+  expect(await run(input, caller)).toEqual(await first)
+  await expect(run(input, { nodeId: 'other' })).rejects.toThrow('已占用')
+  expect(createStructuredAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservedSessionId }))
 })

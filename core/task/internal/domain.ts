@@ -1,4 +1,5 @@
 import { TaskFieldsSchema, type TaskRecord, type TaskFields } from '@harbor/contracts'
+import { normalizeSessionIds } from './record.js'
 
 export function requireTask(rows: TaskRecord[], id?: number) {
   const task = rows.find((t) => t.id === id)
@@ -44,7 +45,6 @@ export function add(rows: TaskRecord[], id: number, fields: Partial<TaskFields>,
   const data = TaskFieldsSchema.parse({
     description: '',
     acceptance: '',
-    bot: '',
     tags: [],
     priority: 2,
     parent: null,
@@ -52,20 +52,30 @@ export function add(rows: TaskRecord[], id: number, fields: Partial<TaskFields>,
     planned: null,
     due: null,
     source: '',
+    assigneeBotId: null,
     ...fields
   })
+  const linked = normalizeSessionIds(data.sessionIds)
   const task: TaskRecord = {
     ...data,
+    sessionIds: linked,
+    ...(linked[0] ? { sessionId: linked[0] } : {}),
     id,
     created: Date.now(),
     author,
     archived: false,
     status: 'todo',
     version: 0,
-    runs: [],
     history: []
   }
   log(task, 'create', '', author)
   rows.push(task)
   return task
+}
+
+export function formatTaskPrompt(task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'>): string {
+  const parts = [task.title.trim()]
+  if (task.description.trim()) parts.push(task.description.trim())
+  if (task.acceptance.trim()) parts.push(task.acceptance.trim())
+  return parts.join('\n\n')
 }

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
   ComposerDock,
+  localizeConfigChoiceLabel,
   shouldSubmitComposerKey,
   type ComposerDockProps
 } from '../../../../frontend/feature-agent-chat/internal/ComposerDock.js'
@@ -124,5 +125,75 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(
       shouldSubmitComposerKey({ key: 'a', shiftKey: false, nativeEvent: { isComposing: false } })
     ).toBe(false)
+  })
+
+  it('renders inline 5-tier permission pill with engine-native labels and amber warning tone only on bypass (Turbo)', () => {
+    const modeChoices = [
+      { value: 'plan', name: 'Plan' },
+      { value: 'default', name: 'Request Review' },
+      { value: 'accept-edits', name: 'Accept Edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'bypass', name: 'Turbo' }
+    ]
+    const turboHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          configOptions: [
+            ...SAMPLE_CONFIG_OPTIONS,
+            {
+              id: 'mode',
+              type: 'select',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'bypass',
+              options: modeChoices
+            }
+          ]
+        })}
+      />
+    )
+    expect(turboHtml).toContain('hb-radix-select__trigger--warning')
+    expect(turboHtml).toContain('Full-speed execution without pausing for tool or sandbox approvals')
+
+    const autoHtml = renderToStaticMarkup(
+      <ComposerDock
+        {...makeProps({
+          inlineConfig: true,
+          configOptions: [
+            {
+              id: 'mode',
+              type: 'select',
+              name: 'Mode',
+              category: 'mode',
+              currentValue: 'auto',
+              options: modeChoices
+            }
+          ]
+        })}
+      />
+    )
+    expect(autoHtml).not.toContain('hb-radix-select__trigger--warning')
+
+    const t: Parameters<typeof localizeConfigChoiceLabel>[2] = (key) => key
+    const modeOpt = {
+      id: 'mode',
+      type: 'select' as const,
+      name: 'Mode',
+      category: 'mode' as const,
+      currentValue: 'bypass',
+      options: modeChoices
+    }
+    expect(localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'Turbo' }, t)).toBe('Turbo')
+    expect(
+      localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'Bypass Permissions' }, t)
+    ).toBe('Bypass Permissions')
+    expect(
+      localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'Full Access (Turbo)' }, t)
+    ).toBe('Full Access (Turbo)')
+    expect(
+      localizeConfigChoiceLabel(modeOpt, { value: 'default', name: 'Request Review' }, t)
+    ).toBe('Request Review')
+    expect(localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'bypass' }, t)).toBe('Turbo')
   })
 })

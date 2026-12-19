@@ -2,7 +2,7 @@
 
 - **状态**: Proposed
 - **日期**: 2026-12-16
-- **相关文档**: [模块边界](../architecture/module-boundaries.md)、[工作台插件](./ADR-0006-workbench-plugins.md)、[Worker 派发](./ADR-0016-worker-dispatch.md)、[分阶段验收](../roadmap/business-plugins-implementation.md)
+- **相关文档**: [模块边界](../architecture/module-boundaries.md)、[工作台插件](./ADR-0006-workbench-plugins.md)、[Worker 派发](./ADR-0016-worker-dispatch.md)、[阶段记录归档](../roadmap/archive/2026-12-business-plugins.md)
 
 ## 1. 背景与问题 (Context)
 

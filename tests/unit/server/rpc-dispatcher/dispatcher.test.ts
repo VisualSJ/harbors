@@ -114,11 +114,11 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
       expect((await update(params)).error?.code).toBe('INVALID_ARGUMENT')
     }
     expect((await update({ ...edit, botId: 'missing' })).error?.code).toBe('NOT_FOUND')
-    expect((await update({ ...edit, workerSafetyMode: 'always' })).error?.code).toBe('INVALID_ARGUMENT')
-    const reply = await update({ ...edit, safetyMode: 'default', workerSafetyMode: 'auto', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
+    expect((await update({ ...edit, safetyMode: 'always' })).error?.code).toBe('INVALID_ARGUMENT')
+    const reply = await update({ ...edit, safetyMode: 'bypass', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
-    expect(stored).toMatchObject({ ...edit, safetyMode: 'default', workerSafetyMode: 'auto', homePath: '/unused', agentKind: 'generic' })
+    expect(stored).toMatchObject({ ...edit, safetyMode: 'bypass', homePath: '/unused', agentKind: 'generic' })
     for (const client of [local, remote]) {
       expect(client.sendEvent).toHaveBeenCalledExactlyOnceWith({
         kind: 'bot', payload: { type: 'bot.updated', bot: stored }
@@ -503,9 +503,7 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     sessionId: 'chat', workspaceId: '__harbor_bots__', botId: 'bot', agentKind: 'codex',
     agentMode: 'structured', cwd: '/unused', status: 'exited'
   })
-  const tasks = createTaskService(':memory:', {
-    start: vi.fn(), send: vi.fn(), release: vi.fn(), inspect: vi.fn()
-  })
+  const tasks = createTaskService(':memory:')
   onTestFinished(() => tasks.close())
   const dispatcher = createRpcDispatcher({
     tasks, ptyRuntime, sessionService, agentSupervisor, botService, eventBus,
@@ -538,37 +536,10 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
     input()
     expect(write).toHaveBeenCalledTimes(1)
     expect(fenced).toHaveBeenCalledTimes(1)
-    const task = tasks.command({action:'track', session:chat.sessionId, fields:{title:'README',bot:'bot'}})
-    const waiting = tasks.command({action:'update',event:'question',session:chat.sessionId,
-      id:task.id,author:'bot',note:'Deploy?'})
-    expect((await create()).error?.code).toBe('CONFLICT')
-    const discussion = tasks.command({action:'discuss',session:chat.sessionId,
-      id:task.id,version:waiting.version})
-    expect((await create()).error?.code).toBe('CONFLICT')
-    const blocked = await dispatcher.handler.onRpcRequest(client, {
-      id:'blocked', method:RPC_METHOD.AGENT_SEND_TURN, params:{
-        sessionId:sessionService.listSessions('project')[0]!.sessionId,
-        content:'start'
-      }
-    })
-    expect(blocked.error?.code).toBe('CONFLICT')
-    expect(blocked.error?.message).toMatch(/D1@1.*decision.list/)
-    input()
-    expect(write).toHaveBeenCalledTimes(1)
-    expect(fenced).toHaveBeenCalledTimes(1)
-    tasks.command({action:'update',event:'resolved',session:chat.sessionId,id:task.id,
-      version:discussion.version,decision:'D1',revision:1,note:'local'})
-    tasks.command({action:'submit',id:task.id,note:'README report'})
-    tasks.command({action:'comment',id:task.id,note:'现在情况如何？'})
-    expect((await create()).error?.code).toBe('CONFLICT')
-    const send = await dispatcher.handler.onRpcRequest(client, {
-      id:'send', method: RPC_METHOD.AGENT_SEND_TURN, params:{
-        sessionId:sessionService.listSessions('project')[0]!.sessionId,
-        fromBotSession:chat.sessionId, content:'已验收，请合入'
-      }
-    })
-    expect(send.error?.code).toBe('CONFLICT')
-    expect(tasks.list()[0]).toMatchObject({ status: 'needs_me', attention: 'review' })
+    const task = tasks.command({ action: 'create', fields: { title: 'README' } })
+    tasks.command({ action: 'start', id: task.id })
+    tasks.command({ action: 'comment', id: task.id, note: '现在情况如何？' })
+    expect(tasks.list()[0]).toMatchObject({ status: 'in_progress' })
     expect((await sessionService.archiveSession(chat.sessionId)).ok).toBe(true)
     expect((await create()).error?.code).toBe('INVALID_ARGUMENT')
     expect(sessionService.listSessions('project')).toHaveLength(1)
@@ -578,7 +549,7 @@ it('binds a project Worker to its conversation and rejects mismatched, missing o
   }
 })
 
-it('resolves session-owned attachments, preserves decision requirements and references only successful turns', async () => {
+it('resolves session-owned attachments and references only successful turns', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hb-rpc-'))
   const storage = createSqliteStorage(join(dir, 'state.db'))
   const attachments = storage.attachments
@@ -595,9 +566,7 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   const sendTurn = vi.fn<IAgentSupervisor['sendTurn']>().mockResolvedValue(ok(undefined))
   const approve = vi.fn().mockResolvedValue(ok(undefined))
   const agentSupervisor = { sendTurn, approve, pendingApprovalCount: () => 1, lastAgentSeq: () => 0 } as unknown as IAgentSupervisor
-  const tasks = createTaskService(':memory:', {
-    start: vi.fn(), send: vi.fn(), release: vi.fn(), inspect: vi.fn()
-  })
+  const tasks = createTaskService(':memory:')
   const dispatcher = createRpcDispatcher({
     attachments, tasks, eventBus, ptyRuntime, sessionService, agentSupervisor,
     workspaceService: {} as IWorkspaceService, getMetadata: () => { throw new Error() }, onShutdown: () => {}
@@ -631,30 +600,15 @@ it('resolves session-owned attachments, preserves decision requirements and refe
   expect(sendTurn).toHaveBeenCalledWith('codex', '', expect.objectContaining({
     attachments: [{ ...file, path: join(dir, 'chat-inputs', 'codex', file.id) }]
   }))
-  const task = tasks.command({ action: 'track', session: 'codex', fields: { title: 'test', bot: 'bot' } })
-  tasks.command({ action: 'update', event: 'question', session: 'codex', id: task.id, author: 'bot', note: 'Go?' })
-  expect((await send({ attachments: refs, content: ' ' })).error?.message).toContain('decision')
   expect((await send({ attachments: refs, content: 'reply' })).error).toBeUndefined()
-  expect(sendTurn).toHaveBeenLastCalledWith('codex', 'reply', expect.objectContaining({ decision: expect.anything(), readOnly: true }))
   attachments.cleanup(Date.now() + 86400001)
   expect(attachments.read('acp', image.id)).toBeUndefined()
   expect(attachments.read('codex', file.id)).toBeDefined()
   sessionService.updateAgentState('codex', { status: 'running' })
   expect((await send({ interrupt: true })).error).toBeUndefined()
   expect(sendTurn).toHaveBeenLastCalledWith('codex', '', { interrupt: true })
-  const tracked = tasks.command({ action: 'track', session: 'acp', fields: { title: 'question', bot: 'bot' } })
-  const waiting = tasks.command({ action: 'update', event: 'question', session: 'acp', id: tracked.id, author: 'bot', note: 'A?' })
-  const ask = () => dispatcher.handler.onRpcRequest(client, {
-    id: 'ask', method: RPC_METHOD.TASK_CHANGE,
-    params: { action: 'ask', id: tracked.id, version: waiting.version, note: 'Why?' }
-  })
-  expect((await ask()).error).toBeUndefined()
-  expect(sendTurn).toHaveBeenLastCalledWith('acp', 'Why?', expect.objectContaining({
-    readOnly: true, decision: expect.objectContaining({ scope: [] })
-  }))
-  expect(tasks.list().find(t => t.id === tracked.id)?.phase).toBe('processing')
-  expect((await ask()).error).toBeDefined()
-  sessionService.updateAgentState('acp', {status:'waiting_approval'})
+
+  sessionService.updateAgentState('acp', { status: 'waiting_approval' })
   sessionService.createAgentSessionRecord({
     sessionId: 'child', agentMode: 'structured', workspaceId: 'ws', agentKind: 'acp', cwd: dir,
     status: 'waiting_approval', createdBySessionId: 'acp', createdByBotId: 'bot'
@@ -663,16 +617,8 @@ it('resolves session-owned attachments, preserves decision requirements and refe
     dispatcher.handler.onRpcRequest(client, {
       id: requestId, method: RPC_METHOD.AGENT_APPROVE, params: { sessionId, requestId, decision }
     })
-
-  // Only the live request on the asking conversation has an approval exception.
-  expect((await decide('child', 'allow', 'nested')).error?.code).toBe('CONFLICT')
-  sendTurn.mockClear()
-  expect((await send({ sessionId: 'child', content: 'more work' })).error?.code).toBe('CONFLICT')
-  expect(sendTurn).not.toHaveBeenCalled()
-  expect(approve).not.toHaveBeenCalled()
   expect((await decide('child', 'deny', 'nested')).error).toBeUndefined()
   expect(approve).toHaveBeenCalledWith('child', 'nested', 'deny', undefined)
   expect((await decide('acp', 'allow', 'one')).error).toBeUndefined()
   expect(approve).toHaveBeenCalledWith('acp', 'one', 'allow', undefined)
-  expect(tasks.list().find(t => t.id === tracked.id)?.discussion).toBe('A?')
 })

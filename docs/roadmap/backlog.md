@@ -1,0 +1,51 @@
+# 产品与技术需求收集池 (Backlog)
+
+本文件是日常收集**零散产品需求、体验优化想法与技术债/架构演进诉求**的唯一轻量入口，用于避免需求散落在聊天记录或混入现行权威文档。完整流转与归档规则见[知识库与需求维护规范](../guides/contributing/documentation-rules.md#3-产品需求与技术需求的收集立项与归档)。
+
+---
+
+## 录入与维护约定
+
+1. **三类信息先分流**：
+   - **未决产品新能力 / 体验改进 / 技术重构与基建需求** → 记入本表（`P-xxx` 或 `T-xxx`，编号递增且不复用）。
+   - **存量 UI 行为歧义 / 疑似交互缺陷（需先按条件复现）** → 先记入[待讨论交互问题](../design/open-questions.md)；确认要做功能改动后再转入本表。
+   - **已确认要做且边界清晰的即时执行项 / Bug 修复** → 直接创建 `harbor task` 执行，无需在此重复登记。
+2. **四态流转**：
+   - `Inbox`（待评估）：刚收集的原始诉求，**不构成改代码授权**；
+   - `Planned`（已立项）：已对齐方向；跨模块需求须在 `specs/` 建立方案稿并关联链接；
+   - `Done`（已落地）：功能已合入且终态文档已更新，在“去向 / 结论”列填权威文档或 Commit 链接；
+   - `Rejected`（暂不做）：评估后放弃或延后，**保留记录并写明原因**，避免后续重复讨论同一问题。
+
+---
+
+## 1. 产品与交互需求池 (`P-xxx`)
+
+| 编号 | 场景与痛点描述 | 关联范围 | 状态 | 去向 / 结论 |
+| :--- | :--- | :--- | :---: | :--- |
+| `P-001` | 任务看板扩展在核心外部无侵入联动 Bot：支持可选指派同主机 Bot，前置依赖就绪后由任务插件在目标 Bot 下自动新建 100% 纯净原生对话发首条消息（单 Bot 可多任务并行、不锁单个 Bot、不强制切 Worktree、零任务命令注入），看板卡片只读镜像对话状态（运行中/待授权/最新回复摘要）并提供跳转链接，由人在看板打勾完成以解锁下游任务；Bot 简短说明补一句未预期改动冲突提醒 | `task` 扩展、[任务看板](../design/features/task.md) | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[任务看板设计](../design/features/task.md)、[任务看板使用指南](../guides/usage/tasks.md)与[Bot 与会话](../design/features/bot.md) |
+| `P-004` | 任务中心单向多会话活书签 & 移除顶部 Bot 动态摘要条：① 彻底移除「今天」「进行中」等列表顶部的 Bot 动态摘要条横幅（消除同屏重复与通知墙干扰，顶部筛选胶囊统一为 `全部 / 重要 / 关联会话`）；② 任务关联模型从单值 `sessionId` 升级为任务插件单向持有的 `sessionIds[]`（向后兼容旧字段），在任务原地展开卡支持通过 Popover 搜索并手动绑定/解绑 `1..N` 条已有会话（覆盖项目对话、Bot 对话、Worker 与持久终端，绑定不向原会话乱发消息，解绑不关闭/删除原会话，停用 `bot` 插件仍可绑定项目会话；CLI 同步支持 `harbor task link / unlink`）；③ 折叠行尾至多渲染单枚冷热聚合胶囊（`待授权/异常` 琥珀警示点亮、`空闲` 低调灰阶，不平铺一排胶囊），展开卡内按优先级列出多条关联会话及最新摘要并支持逐条直达与解绑，与“未绑会话时指派 Bot 自动开首条新对话”及完成撤销无损兼容 | `task` 扩展、`contracts`、`core`、`server`、`cli`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[任务中心](../design/features/task.md)、[任务看板使用指南](../guides/usage/tasks.md)、[信息架构](../design/information-architecture.md)与[验收清单](../design/checklist.md) |
+| `P-005` | 网页原生导航、防误退、多标签页 URL、动态标签标题与移动端 PWA 体验：① 接入轻量 URL Hash 路由与浏览器 `History` 栈（切换项目/Bot/扩展页与会话时压栈去重，支持 `← 后退 / → 前进` 在任务中心与会话、父子会话间原路往返，支持多浏览器标签页独立定位不同会话且刷新互不覆盖，URL 零敏感凭据）；② 覆盖层优先退一层（打开设置中心/窄屏设置子页、图片大图预览、`Cmd+K` 全局搜索或移动端侧栏抽屉时，触发回退优先逐层收起弹层，设置未保存时正常确认，主动关闭弹层同步对齐历史栈不留空退帧）；③ 防横滑误退与离开保护（根节点 `overscroll-behavior-x: none` 防止宽代码块/终端触控板横滑误触整页后退；存在未保存设置或上传中附件时启用 `beforeunload` 离开提醒）；④ 浏览器标签页 `document.title` 实时展示当前会话名并在有未决工具授权时冠以 `(N 待处理)` 醒目前缀；⑤ 补齐 `manifest.webmanifest`、图标、随 Graphite/Pearl 主题动态同步的 `<meta name="theme-color">` 与安全区 `viewport-fit=cover` 适配，支持手机“添加到主屏幕”全屏沉浸运行 | `frontend`、`server`（静态资源白名单如有） | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[工作台导航](../design/workbench.md)、[通用交互](../design/interaction.md)、[响应式适配](../design/responsive.md)与[验收清单](../design/checklist.md) |
+| `P-006` | 会话与 Worker 列表零负担自动收拢、移除人工启动 Worker 按钮及 4 条历史 Worker 回查路径：① 彻底移除前端所有人工手动「＋ 启动 Worker」按钮、下拉框与弹窗（Worker 100% 由 Bot 在对话执行中自动创建与调度，人只新建对话或终端），并清理空态/设置文案中残留的“休眠”进程术语；② 活跃露出与完结 Worker 自动折叠收拢：Bot 第二栏父会话下默认仅直接展开活跃委派（运行中/待处理/未结清失败），已交差完结的 Worker 收拢为 `↳ 已完成 N 个委派` 折叠行（点开默认展示最近 5 条，超出支持 `显示更多` 分步展开），项目第二栏仅活跃 Worker 留在 `会话` 区、已完结 Worker 自动收拢至底部 `已完成委派 (N)` 折叠组不刷屏；③ 保证回查历史已完结 Worker 的 4 条路径完整畅通（父会话下原地展开、父对话正文中的 Worker 汇报系统通知行点击直达、目标项目 `已完成委派 (N)` 展开、以及第二栏搜索框与 `Cmd+K` 全局搜索直接穿透折叠平铺命中）；④ 未置顶、无活跃运行/待授权/活跃子委派且非当前正打开的空闲对话，静置满 24 小时自动沉入 `更早 (N)` 折叠组（发消息或被唤醒自动浮回近期列表） | `frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[产品原则](../design/product.md)、[工作台导航](../design/workbench.md)、[Bot 与会话](../design/features/bot.md)、[Worker 与会话委派](../design/features/worker.md)、[项目工作台](../design/features/project.md)与[验收清单](../design/checklist.md) |
+| `P-007` | 会话内多段代码保真划词引用与附属只读侧边对话抽屉（Selection Quote & Side Chat `/btw`）：① **划词精准引用**：在消息区划选文字稳定后（双击含 `~350ms` 防误触延迟，移动端辅以消息操作条快捷入口）浮出 `[❝ 引用]` / `[💬 侧边问]` 胶囊；点击引用在输入栏顶沿叠放可逐枚移除的引用预览胶囊（支持连续划选多段，代码块内划选自动保留 ```` ```lang ```` 语言围栏），发送时拼装标准 Markdown 引用块并在用户消息气泡中渲染为紧凑内嵌引用卡；② **附属只读侧边对话抽屉**：支持划词 `[💬 侧边问]`、输入栏 `/btw [问题]` / `/side [问题]`（内置于 `/` 补全菜单前排）及对话顶栏「侧边对话」图标触发；主对话**运行中也能秒开**（不依赖阻塞式底层 Fork，继承主对话目录/工具/模型/思考等级并默认以 `Plan` 只读档位启动，首轮自动附带主对话最近已完成问答摘要与划选片段，支持多轮追问与只读查代码零写冲突）；③ **关抽屉不丢记录且左侧主会话列表零污染**：侧边会话携带 `sideOfSessionId` 附属关联（从第二栏常规列表中隐藏），桌面右侧轻量抽屉 / 手机底部抽屉（接入 `overlay-history` 支持 `Esc` 与侧滑后退优先收起），顶栏角标可随时重开查看历史或新建下一段侧边问答；④ **回流与升格闭环**：侧边回复支持一键 `[❝ 引用到主对话]`（主对话运行中也可直接编辑入队），抽屉顶栏支持 `[↗ 转为独立会话]` 解除附属隐藏正式升格进左侧第二栏列表 | `contracts`、`core`、`server`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[产品原则](../design/product.md)、[Agent 对话与原生交互](../design/features/agent-chat.md)、[对话视觉与控件](../design/agent-chat-ux.md)、[线协议](../protocol/wire-protocol.md)与[验收清单](../design/checklist.md) |
+| `P-002` | 多节点工作台在发起跨机委托前，希望预先发现远端主机的业务插件（`task` / `bot`）启停状态，避免请求发出后才获知能力不可用 | `nodes`、[多主机](../design/features/multi-host.md) | `Inbox` | 候选投影方案见[业务插件控制协议](../protocol/business-plugin-control.md#2-daemonplugins-本机契约) |
+| `P-003` | 将独立构建的 `frontend/` 封装为原生桌面壳（Electron / Tauri），复用已预留的 `HarborHostBridge` 自动注入本机连接配置 | `frontend`、[里程碑 Phase 3](./milestones.md) | `Inbox` | 归属 [Phase 3](./milestones.md) |
+
+---
+
+## 2. 技术与架构需求池 (`T-xxx`)
+
+| 编号 | 技术痛点与目标 | 关联层级 / 模块 | 状态 | 去向 / 结论 |
+| :--- | :--- | :--- | :---: | :--- |
+| `T-001` | 将任务系统从核心（多机底座 + 项目 + Bot + 原生会话）彻底剥离为独立隔离的个人任务看板扩展：移出会话内交付/验收卡片与任务锁、移除 Bot 任务指令注入与后台自动委托耦合 | `core`、`server`、`frontend`、`cli` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[个人任务看板](../design/features/task.md) |
+| `T-005` | 核心 Agent 编排与记忆减法：物理移除平台自管的 `project-memory` 与只读沙箱 `review-guard`、瘦身 Bot 指令注入、收敛为“同机项目 Worker + 跨机一跳 Bot 指挥 Bot”、按是否在途派发区分人插手子会话的回传边界 | `agent-adapters`、`core`、`server`、`cli`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[产品原则](../design/product.md)、[Bot 与会话](../design/features/bot.md)及 [Worker 与会话委派](../design/features/worker.md) |
+| `T-006` | 工作台导航与默认配置减法（`P0`）：移除工作区顶部多会话标签栏与图钉机制、项目顶栏右侧提供 `[文件变更]` / `[伴随终端]` 一键伴随面板、第一栏单机隐藏主机徽标且多机支持按主机筛选、第二栏去四段筛选条回归自然分组树、将四层运行默认值收敛为「全局默认 + Bot 自身配置」两级并移除设置中心项目分区 | `contracts`、`core`、`server`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[工作台导航](../design/workbench.md)、[项目工作台](../design/features/project.md)与[设置中心](../design/features/settings.md) |
+| `T-007` | Agent 双轨接入与会话生命周期简化（`P1`）：项目「新建对话」免弹窗即开聊并隐藏界面 `structured/pty` 协议模式选择（仅 TUI 工具直接作为终端打开，终端进程探测仅作列表只读提示）、将空闲休眠与唤醒彻底后台无感化（界面移除手动休眠/保活开关与 `dormant` 状态区分）、理顺按需触发的「接续本机 CLI 会话」轻量入口 | `frontend`、`core`、`server`、`cli` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[项目工作台](../design/features/project.md)、[Agent 对话](../design/features/agent-chat.md)与[通用交互](../design/interaction.md) |
+| `T-008` | 纯粹单会话视图与跨设备全功能对等（`P2`）：彻底移除内置文件变更（Diff）视图与主工作区左右分屏系统（只保留 Agent 对话与持久终端两类基础会话的单视图专注工作区）、确保已授权手机端与桌面端业务能力 100% 对等（含软键盘底栏配置适配与移动端终端快捷辅助按键条 `Esc/Tab/Ctrl+C/方向键`）、远端节点离线安静降噪（不弹全局告警横幅）、设置中心「设备与连接」单页三段式收口 | `frontend`、`contracts`、`core`、`server`、`cli` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[工作台导航](../design/workbench.md)、[多主机与跨设备](../design/features/multi-host.md)、[设置中心](../design/features/settings.md)与[响应式与跨端输入](../design/responsive.md) |
+| `T-009` | 移除平台自造的会话确认卡片机制（`harbor session request` / `session.request` / `session.respond` / `confirm \| discuss` 按钮卡）：会话内的阻塞交互仅保留底层 Agent 原生触发的工具权限审批（`agent.approve`），提问与方案确认一律通过原生对话文本完成，彻底消除非原厂提问命令注入 | `contracts`、`core`、`server`、`cli`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[Agent 对话与原生交互](../design/features/agent-chat.md)与[通用交互](../design/interaction.md) |
+| `T-010` | 五级原厂权限阶梯与编排防越权护栏：废弃模糊的 `compat` 选项（旧记录平滑兼容映射），在对话底栏、全局默认与 Bot 默认运行配置中完整透出五级有序权限阶梯 `plan (L1) < default (L2) < accept-edits (L3) < auto (L4) < bypass / Turbo (L5)` 并对齐 Antigravity / Claude Code / Codex / ACP 原厂参数（`Turbo / Bypass` 呈现琥珀警示色）；实现父→子委派“默认继承当前等级、只许降权、严禁突破父会话上限提权”；服务端强化受管 Agent 进程防越权护栏（禁止项目 Worker 套娃派孙子 Worker、禁止任何受管 Agent 进程自批/代批 `agent.approve` 或自改安全配置） | `contracts`、`agent-adapters`、`core`、`server`、`cli`、`frontend` | `Done` | 已被 `T-011` 进一步简化收口 |
+| `T-011` | 原厂权限直通与全端自由切换减法：保留各引擎原厂权限模式直通（`Plan / Request Review / Accept Edits / Auto / Turbo(Bypass)`），彻底移除父子等级比大小、`maxSafetyMode` 天花板封顶锁、`min()` 压制计算与 CLI `--safety` 参数；移除一切“会话内禁改权限提示去 Bot 设置改”、“手机端不能改权限”、“跨机端/Bot 设置必须回主机本机端才能改权限”的套娃限制，确保桌面、已配对手机与跨机已授权工作台在任何会话底栏、Bot 设置和全局默认配置上 100% 自由可改（仅保留对后台受管 Agent 子进程自身调用管理/自批接口的硬拦截） | `contracts`、`core`、`server`、`cli`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[Agent 对话](../design/features/agent-chat.md)、[Bot 与会话](../design/features/bot.md)、[Worker 与会话委派](../design/features/worker.md)、[设置中心](../design/features/settings.md)与[多主机与跨设备](../design/features/multi-host.md) |
+| `T-012` | 原厂输入栏手感四件套（Native Composer UX）：① `/` 斜杠命令与 `$` 技能自动补全菜单（消费 ACP/Antigravity `available_commands_update`、Claude `init.slash_commands` 与 `.claude/commands`、Codex 原厂 Skills `$skill-name` 与自定义 Prompts，剔除 `/exit` 等纯 TUI 废命令，支持空白懒会话启动前即时检索与跨机主机路由）；② `@` 上下文引用补全（项目/Worker 会话受控检索所属主机工作区文件与目录，纯 Bot 会话补全同机项目与可见 Bot）；③ 零额外 Token 消耗的输入框内联幽灵续写建议（Ghost Text，`Tab / →` 或移动端轻触填入可编辑草稿不抢发）；④ 原厂 CLI 肌肉记忆快捷键（`Shift + Tab` 循环切换当前引擎原厂权限档位、`↑ / ↓` 回溯本会话已发提问历史并保护草稿、`Esc` 按弹层→建议→中断运行分层响应，严格保护中文输入法 `isComposing`） | `contracts`、`agent-adapters`、`core`、`server`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[Agent 对话与原生交互](../design/features/agent-chat.md)、[对话视觉与控件](../design/agent-chat-ux.md)、[通用交互](../design/interaction.md)与[验收清单](../design/checklist.md) |
+| `T-013` | 会话与项目 Worker 启动配置三界隔离（Agent 工具 · 模型 · 思考等级 · 权限模式）：① **设置管新建与自动启动基准**：所有新建项目对话严格取「全局默认 Agent 配置」，所有新建或任务自动启动的 Bot 对话严格取「该 Bot 默认运行配置（未覆盖项继承全局）」，彻底移除单会话底栏切换偷偷回写/记住跨会话默认的行为，确保单会话临时调档绝不污染后续新开与自动启动会话；② **Worker 实时继承当前父会话 + 按需点名覆盖**：`harbor worker start` / `worker.start` 默认 100% 继承触发它的父 Bot 会话此刻实时生效的四件套（工具、模型、思考等级、权限档位），同时开放可选 `--agent`、`--model`、`--effort`（Bot 编排提示词明确约束“默认不传，仅当用户明确点名工具、模型或思考等级时传入”，命令侧继续零权限参数防自提权；跨工具开 Worker 时五档通用权限语义直接平移映射至目标工具而非退回全局默认）；③ **续派保护人工手改**：向已有 Worker 追加派发消息时，完整保留该 Worker 会话自身当前的模型、思考等级与权限档位不被父会话冲掉 | `contracts`、`core`、`server`、`cli`、`frontend` | `Done` | 已在 `main` 工作区落地并通过全量门禁，见[设置中心](../design/features/settings.md)、[项目工作台](../design/features/project.md)、[Bot 与会话](../design/features/bot.md)、[Worker 与会话委派](../design/features/worker.md)与[验收清单](../design/checklist.md) |
+| `T-002` | 将 `pty/process-spawn/` 的 Python PTY 桥接替换为独立原生 Rust `pty-host` 二进制，补齐无 Python 环境与 Windows ConPTY 原生强化 | `pty`、`server/process-host` | `Inbox` | 归属 [Phase 3](./milestones.md) |
+| `T-003` | Claude 结构化启动当前依赖 60 ms 早退观察窗口，后续需评估由适配器提供显式协议就绪信号以消除时间窗口假设 | `agent-adapters/claude-adapter` | `Inbox` | 来源：[2026-12 迭代复查遗留风险](./archive/2026-12-iteration-review.md#兼容性和剩余风险) |
+| `T-004` | 探索基于端到端加密中继（E2EE v2）的跨公网远程/移动端安全接入（当前仅支持可信局域网 HTTPS/WSS 与直连 TLS 节点） | `server`、`protocol` | `Inbox` | 归属 [Phase 3](./milestones.md) |

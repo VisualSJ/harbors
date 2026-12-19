@@ -11,7 +11,7 @@ function setup() {
   const session = { status: 'running', agentMode: 'structured', pending: false }
   const turn = { seq: 1, outcome: '' }
   const ctx = { deps: { queues, queueTurn: () => ({ ...turn }), sessionService: { getSession: () => session },
-    agentSupervisor: { pendingApprovalCount: () => 0 }, interactions: { pending: () => session.pending } },
+    agentSupervisor: { pendingApprovalCount: () => (session.pending ? 1 : 0) } },
     denied: () => undefined } as unknown as DispatcherContext
   const sent: unknown[] = []
   const handler = createQueueHandler(ctx, async (id, params, before) => {
@@ -32,7 +32,7 @@ function setup() {
   return { call, session, turn, sent, queues, read, db }
 }
 
-it('waits for interruption and pending interactions before delivering the priority item and FIFO', async () => {
+it('waits for interruption and pending approvals before delivering the priority item and FIFO', async () => {
   const { call, session, turn, sent, read } = setup()
   await call('add', { content: 'a' })
   await call('add', { content: 'b' })

@@ -175,6 +175,10 @@ export async function startUnixTransport(
           transport: 'unix',
           clientKind: parsedHello.data.clientKind,
           capabilities: parsedHello.data.capabilities,
+          ...(parsedHello.data.managedSessionId
+            ? { managedSessionId: parsedHello.data.managedSessionId }
+            : {}),
+          ...(parsedHello.data.managedAgent ? { managedAgent: true } : {}),
           ...frameSender(() => canWrite(socket), bytes => socket.write(bytes)),
           close(): void {
             if (!socket.destroyed) {

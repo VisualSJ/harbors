@@ -8,7 +8,7 @@ it('merges independent cursors, replaces stream samples and exposes related fail
   const trace = createTrace()
   const sample: DiagnosticInput = { trace, name: 'pty.data', phase: 'stream', source: 'server', target: 'client' }
   client.record(sample)
-  server.record({ ...sample, name: 'workspace.diff', durationMs: 15, phase: 'completed' })
+  server.record({ ...sample, name: 'workspace.list', durationMs: 15, phase: 'completed' })
   const before = mergeRows([], client.read(), server.read())
   expect(before).toHaveLength(2)
   client.record(sample)

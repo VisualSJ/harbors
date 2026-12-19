@@ -6,19 +6,14 @@ import { rpcErr, rpcOk, type DispatcherContext, type RpcCallContext } from './rp
 type Send = (id: string, params: Record<string, unknown>, beforeSend?: () => boolean) => Promise<RpcResponse>
 
 export function createQueueHandler(ctx: DispatcherContext, send: Send) {
-  const { queues, queueTurn, sessionService, tasks, interactions, attachments, admitBusiness } = ctx.deps
+  const { queues, queueTurn, sessionService, attachments, admitBusiness } = ctx.deps
   let closed = false
   const active = new Set<string>()
   function target(id: string) {
     const session = sessionService.getSession(id)
     const parent = session?.createdBySessionId || id
-    const binding = tasks?.notificationState(parent).binding ?? ''
-    const waiting = [id, parent].some(key => interactions?.pending(key) || tasks?.readOnly(key) ||
-      ctx.deps.agentSupervisor.pendingApprovalCount(key))
-    const blocked = waiting ||
-      tasks?.list().some(t => t.linked?.includes(parent) &&
-        (t.phase === 'queued' || (parent === id && t.phase === 'running') || t.attention === 'approval'))
-    return { session, binding, blocked, waiting }
+    const waiting = [id, parent].some(key => Boolean(ctx.deps.agentSupervisor.pendingApprovalCount(key)))
+    return { session, blocked: waiting, waiting }
   }
 
   async function drain(id: string) {
@@ -26,13 +21,13 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     const q = queues.get(id)
     const item = q.items[0]
     if (!item || q.paused || q.sending) return
-    const { session, binding, blocked } = target(id)
+    const { session, blocked } = target(id)
     const turn = queueTurn(id)
     function pause(reason: StoredQueue['paused']) {
       q.paused = reason
       queues!.put(id, q)
     }
-    if (!session || session.management === 'archived' || binding !== q.binding) return pause('changed')
+    if (!session || session.management === 'archived') return pause('changed')
     if (session.status === 'error' || session.status === 'exited') return pause('failed')
     if (blocked || !['idle', 'dormant'].includes(session.status)) return
     if (q.afterSeq !== undefined && turn.seq <= q.afterSeq) return pause('unknown')
@@ -40,7 +35,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     if (turn.outcome && turn.outcome !== 'completed' && q.acceptedSeq !== turn.seq &&
         !(q.insertSeq === turn.seq && turn.outcome === 'interrupted')) return pause('failed')
     const params = { sessionId: id, content: item.content, requestId: item.id,
-      attachments: item.attachments.map(({id}) => ({id})) }
+      attachments: item.attachments.map(({ id }) => ({ id })) }
     active.add(id)
     q.sending = item.id
     queues.put(id, q)
@@ -51,7 +46,7 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
       response = await send(item.id, params, () => {
         if (closed) return false
         const now = target(id)
-        return !now.blocked && now.binding === binding && now.session?.management !== 'archived' &&
+        return !now.blocked && now.session?.management !== 'archived' &&
           !!now.session && ['idle', 'dormant'].includes(now.session.status) && queueTurn(id).seq === turn.seq
       })
     } finally {
@@ -113,7 +108,6 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
       q.items.splice(index, 1)
       q.items.splice(p.to, 0, item)
     } else if (p.action === 'resume' && q.paused && q.items.length) {
-      if (q.binding !== target(sid).binding) return error('任务关联已改变，请核对后重新发送')
       const turn = queueTurn(sid)
       if (turn.outcome) q.acceptedSeq = turn.seq
       delete q.afterSeq
@@ -121,14 +115,12 @@ export function createQueueHandler(ctx: DispatcherContext, send: Send) {
     } else if (p.action === 'pause') {
       q.paused = 'stopped'
     } else if (p.action === 'add' || insert) {
-      const { binding, waiting } = target(sid)
+      const { waiting } = target(sid)
       const turn = queueTurn(sid)
-      if (q.items.length && binding !== q.binding) return error('任务关联已改变')
       if (insert && (q.paused || waiting || p.turn !== turn.seq ||
           !turn.seq || turn.outcome || session.status !== 'running' || ctx.denied(id, sid, 'interrupt')))
         return error('当前轮次已改变或正在等待处理')
       if (!q.items.length) {
-        q.binding = binding
         delete q.afterSeq
         delete q.acceptedSeq
       }

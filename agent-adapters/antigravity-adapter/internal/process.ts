@@ -10,7 +10,6 @@ import {
   wrapHostedPipeProcess,
   type ManagedPipeProcess
 } from '../../event-normalizer/index.js'
-import { guardedCommand } from '../../review-guard/index.js'
 import { homedir } from 'node:os'
 import path from 'node:path'
 
@@ -64,11 +63,10 @@ export async function spawnAntigravityProcess(options: {
   readonly missingCommandHint: string
   readonly launchErrorPrefix: string
 }): Promise<Result<ManagedAntigravityProcess>> {
-  const [guardedCmd, guardedArgs] = guardedCommand(options.command, options.args, options.env)
   return spawnPipeProcess({
     sessionId: options.sessionId,
-    command: guardedCmd,
-    args: guardedArgs,
+    command: options.command,
+    args: options.args,
     cwd: options.cwd,
     env: buildEnhancedEnv(options.env),
     processHost: options.processHost,

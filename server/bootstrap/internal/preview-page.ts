@@ -115,7 +115,7 @@ async function build(url: URL) {
 }
 
 export async function previewPage(q: Query): Promise<RequestResults['resource.read']> {
-  const key = JSON.stringify([q.sessionId, q.turnId, q.taskId, q.version, q.path, q.parent])
+  const key = JSON.stringify([q.sessionId, q.turnId, q.path, q.parent])
   const now = Date.now()
   for (const [id, page] of pages) if (page.until < now) pages.delete(id)
   let rev = q.revision

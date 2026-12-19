@@ -3,6 +3,8 @@ import {
   asNumber,
   asRecord,
   asString,
+  extractSuggestedPrompt,
+  normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   summarizeOutput
 } from '../../event-normalizer/index.js'
@@ -194,6 +196,23 @@ function pickAllowOptionId(options: unknown): string {
     if (id) return id
   }
   return ''
+}
+
+export function pickTurboAllowOptionId(options: unknown): string {
+  const single = pickAllowOptionId(options)
+  if (single) return single
+  if (Array.isArray(options)) {
+    for (const raw of options) {
+      const opt = asRecord(raw)
+      if (!opt) continue
+      const kind = asString(opt.kind) ?? ''
+      const id = asString(opt.optionId) ?? asString(opt.option_id) ?? asString(opt.id) ?? ''
+      if ((kind.startsWith('allow') || id.toLowerCase().includes('allow')) && id) {
+        return id
+      }
+    }
+  }
+  return 'allow_once'
 }
 
 function extractUsage(
@@ -413,6 +432,11 @@ function handleSessionUpdate(
       return [{ type: 'config.updated', options }]
     }
 
+    case 'available_commands_update': {
+      const commands = normalizeAcpAvailableCommands(update)
+      return [{ type: 'commands.updated', commands }]
+    }
+
     default:
       return []
   }
@@ -507,6 +531,7 @@ export function parseAntigravityAcpMessage(
           ? 'failed'
           : 'completed'
     const usage = extractUsage(resultRec)
+    const suggestedPrompt = extractSuggestedPrompt(resultRec)
     const errorMessage =
       outcome === 'failed'
         ? asString(resultRec?.errorMessage) ?? asString(resultRec?.error) ?? stopReason
@@ -518,6 +543,7 @@ export function parseAntigravityAcpMessage(
         turnId,
         outcome,
         ...(errorMessage !== undefined ? { errorMessage } : {}),
+        ...(suggestedPrompt !== undefined ? { suggestedPrompt } : {}),
         ...(usage !== undefined ? { usage } : {})
       },
       {

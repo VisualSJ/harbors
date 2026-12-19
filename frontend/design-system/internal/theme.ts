@@ -35,11 +35,30 @@ function writeStoredTheme(theme: HarborTheme): void {
   }
 }
 
+export function syncThemeColorMeta(): string {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return ''
+  const color = window.getComputedStyle(document.documentElement).getPropertyValue('--bg-app').trim()
+  if (!color) return ''
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  if (!meta) {
+    meta = document.createElement('meta')
+    meta.name = 'theme-color'
+    document.head?.appendChild(meta)
+  }
+  meta.content = color
+  return color
+}
+
 function applyThemeToDocument(theme: HarborTheme): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.dataset.theme = theme
   root.style.colorScheme = theme === 'warm' ? 'light' : 'dark'
+  if (!syncThemeColorMeta() && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => {
+      syncThemeColorMeta()
+    })
+  }
 }
 
 function notifyListeners(theme: HarborTheme): void {

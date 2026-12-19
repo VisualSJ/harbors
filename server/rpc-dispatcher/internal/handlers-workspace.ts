@@ -1,8 +1,9 @@
 import { createHarborError, RPC_METHOD } from '@harbor/contracts'
-import { listDirectories } from '@harbor/core'
+import { listDirectories, searchWorkspaceFiles, workerDirectory } from '@harbor/core'
 import {
   asNonEmptyString,
   asOptionalBoolean,
+  asOptionalInt,
   asOptionalString,
   fromResult,
   rpcErr,
@@ -12,11 +13,56 @@ import {
 } from './rpc-helpers.js'
 
 export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable {
-  const { workspaceService } = ctx.deps
+  const { workspaceService, sessionService } = ctx.deps
 
   return {
     [RPC_METHOD.WORKSPACE_DIRECTORIES]: async ({ id, params }) =>
       fromResult(id, await listDirectories(params)),
+
+    [RPC_METHOD.WORKSPACE_FILES]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      const query = asOptionalString(params.query) ?? ''
+      const limit = asOptionalInt(params.limit)
+
+      const session = sessionId ? sessionService.getSession(sessionId) : undefined
+      const resolvedWsId =
+        workspaceId && workspaceId !== '__harbor_bots__'
+          ? workspaceId
+          : session && session.workspaceId !== '__harbor_bots__'
+            ? session.workspaceId
+            : undefined
+      if (!resolvedWsId) {
+        return rpcErr(
+          id,
+          createHarborError('INVALID_ARGUMENT', 'A registered project workspaceId or project sessionId is required')
+        )
+      }
+      const ws = workspaceService.get(resolvedWsId)
+      if (!ws) {
+        return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${resolvedWsId}`))
+      }
+      let targetDir = ws.path
+      if (session && session.workspaceId === resolvedWsId && session.cwd) {
+        try {
+          targetDir = await workerDirectory(ws.path, session.cwd)
+        } catch {
+          targetDir = ws.path
+        }
+      }
+      try {
+        const entries = await searchWorkspaceFiles(targetDir, {
+          query,
+          ...(limit !== undefined ? { limit } : {})
+        })
+        return rpcOk(id, { entries })
+      } catch (error) {
+        return rpcErr(
+          id,
+          createHarborError('UNAVAILABLE', error instanceof Error ? error.message : 'Workspace file search failed')
+        )
+      }
+    },
 
     [RPC_METHOD.WORKSPACE_LIST]: ({ id }) => rpcOk(id, workspaceService.list()),
 
@@ -55,15 +101,6 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
         force
       })
       return fromResult(id, res, () => ({ workspaceId, removed: true }))
-    },
-
-    [RPC_METHOD.WORKSPACE_DIFF]: async ({ id, params }) => {
-      const workspaceId = asNonEmptyString(params.workspaceId)
-      if (!workspaceId) {
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'workspaceId is required'))
-      }
-      const res = await workspaceService.diff(workspaceId)
-      return fromResult(id, res)
     }
   }
 }

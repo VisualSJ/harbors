@@ -1,16 +1,20 @@
 import { Tooltip as RadixTooltip } from 'radix-ui'
-import type { ReactNode } from 'react'
+import { createContext, useContext, useState, type ReactNode } from 'react'
+
+const TooltipProviderPresentContext = createContext(false)
 
 export interface TooltipProviderProps {
   readonly delayDuration?: number
   readonly children: ReactNode
 }
 
-export function TooltipProvider({ delayDuration = 280, children }: TooltipProviderProps) {
+export function TooltipProvider({ delayDuration = 220, children }: TooltipProviderProps) {
   return (
-    <RadixTooltip.Provider delayDuration={delayDuration} skipDelayDuration={120}>
-      {children}
-    </RadixTooltip.Provider>
+    <TooltipProviderPresentContext.Provider value={true}>
+      <RadixTooltip.Provider delayDuration={delayDuration} skipDelayDuration={140}>
+        {children}
+      </RadixTooltip.Provider>
+    </TooltipProviderPresentContext.Provider>
   )
 }
 
@@ -29,12 +33,14 @@ export function Tooltip({
   disabled = false,
   children
 }: TooltipProps) {
-  if (disabled || content === undefined || content === null || content === '') {
+  const hasProvider = useContext(TooltipProviderPresentContext)
+  const [open, setOpen] = useState(false)
+  if (content === undefined || content === null || content === '') {
     return <>{children}</>
   }
 
-  return (
-    <RadixTooltip.Root>
+  const root = (
+    <RadixTooltip.Root open={!disabled && open} onOpenChange={setOpen}>
       <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
       <RadixTooltip.Portal>
         <RadixTooltip.Content
@@ -50,4 +56,6 @@ export function Tooltip({
       </RadixTooltip.Portal>
     </RadixTooltip.Root>
   )
+
+  return hasProvider ? root : <TooltipProvider>{root}</TooltipProvider>
 }

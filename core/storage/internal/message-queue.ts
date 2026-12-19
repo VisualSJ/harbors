@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { SessionQueue } from '@harbor/contracts'
 
 export interface StoredQueue extends SessionQueue {
-  binding?: string
   stopSeq?: number
   insertSeq?: number
   afterSeq?: number

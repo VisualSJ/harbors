@@ -140,6 +140,44 @@ describe('claude-adapter stream-json parser', () => {
       }
     ])
   })
+
+  it('extracts slash_commands and skills from system/init while filtering TUI commands, and forwards suggested_prompt on result', () => {
+    const state = createClaudeParserState('turn-init')
+    const initEvents = parseClaudeStreamMessage(
+      {
+        type: 'system',
+        subtype: 'init',
+        session_id: 'claude-sess-99',
+        slash_commands: ['compact', '/review', 'exit', '/quit', 'logout', 'vim', 'terminal-setup', 'config', 'resume'],
+        skills: [{ name: 'frontend-audit', description: 'Audit UI tokens' }, 'keybindings']
+      },
+      state
+    )
+    const cmdEv = initEvents.find((e) => e.type === 'commands.updated')
+    expect(cmdEv).toEqual({
+      type: 'commands.updated',
+      commands: [
+        { name: 'compact', trigger: '/', kind: 'command', source: 'protocol' },
+        { name: 'review', trigger: '/', kind: 'command', source: 'protocol' },
+        { name: 'frontend-audit', trigger: '/', kind: 'skill', description: 'Audit UI tokens', source: 'protocol' }
+      ]
+    })
+
+    const resEvents = parseClaudeStreamMessage(
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        suggested_prompt: 'Commit and open PR'
+      },
+      state
+    )
+    expect(resEvents[0]).toMatchObject({
+      type: 'turn.finished',
+      outcome: 'completed',
+      suggestedPrompt: 'Commit and open PR'
+    })
+  })
 })
 
 describe('claude-adapter structured session lifecycle', () => {
@@ -440,6 +478,92 @@ describe('claude-adapter structured session lifecycle', () => {
     } finally {
       unsub()
       await session.stop()
+    }
+  })
+
+  it('maps all 5 permission tiers to Claude CLI flags and live set_permission_mode control frames', async () => {
+    const fs = await import('node:fs')
+    const os = await import('node:os')
+    const path = await import('node:path')
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-claude-modes-'))
+    const mockBin = path.join(tmpDir, 'mock-claude')
+    fs.writeFileSync(
+      mockBin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const readline = require('node:readline');
+fs.appendFileSync(${JSON.stringify(path.join(tmpDir, 'argv.jsonl'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'claude-mode-sess' }));
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  fs.appendFileSync(${JSON.stringify(path.join(tmpDir, 'stdin.jsonl'))}, line + '\\n');
+});
+`,
+      { mode: 0o755 }
+    )
+
+    try {
+      const adapter = createClaudeAdapter({ startupFallbackTimeoutMs: 5000 })
+      for (const tier of ['plan', 'default', 'accept-edits', 'auto', 'bypass'] as const) {
+        const res = await adapter.spawnStructured({
+          sessionId: `sess-claude-${tier}`,
+          workspaceId: 'ws-1',
+          cwd: tmpDir,
+          commandOverride: mockBin,
+          safetyMode: tier
+        })
+        expect(res.ok).toBe(true)
+        if (!res.ok) continue
+        if (tier === 'default') {
+          const events: AgentEvent[] = []
+          res.value.onEvent((e) => events.push(e))
+          const cfg = events.find(
+            (e): e is Extract<AgentEvent, { type: 'config.updated' }> => e.type === 'config.updated'
+          )
+          expect(cfg?.options[0]?.options.map((c) => c.value)).toEqual([
+            'plan',
+            'default',
+            'accept-edits',
+            'auto',
+            'bypass'
+          ])
+          const sw = await res.value.setConfigOption!('mode', 'bypass')
+          expect(sw.ok).toBe(true)
+          await vi.waitFor(() => {
+            expect(fs.existsSync(path.join(tmpDir, 'stdin.jsonl'))).toBe(true)
+          })
+        }
+        await res.value.stop()
+      }
+
+      const argvRows = fs
+        .readFileSync(path.join(tmpDir, 'argv.jsonl'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as string[])
+      expect(argvRows[0]).toContain('--permission-mode')
+      expect(argvRows[0]).toContain('plan')
+      expect(argvRows[1]).not.toContain('--permission-mode')
+      expect(argvRows[2]).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits']))
+      expect(argvRows[3]).toEqual(expect.arrayContaining(['--permission-mode', 'auto']))
+      expect(argvRows[4]).toEqual(
+        expect.arrayContaining([
+          '--permission-mode',
+          'bypassPermissions',
+          '--dangerously-skip-permissions'
+        ])
+      )
+
+      const stdinFrames = fs
+        .readFileSync(path.join(tmpDir, 'stdin.jsonl'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+      expect(stdinFrames).toContainEqual({
+        type: 'control_request',
+        request: { subtype: 'set_permission_mode', mode: 'bypassPermissions' }
+      })
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
     }
   })
 })

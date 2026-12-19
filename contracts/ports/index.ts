@@ -36,6 +36,7 @@ export type {
   IWorkspaceService,
   IEventBus,
   CreateBotInput,
+  CreateBotSessionOptions,
   UpdateBotInput,
   UpdateBotMemoryInput,
   SyncBotInstructionsOptions,

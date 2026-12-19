@@ -27,4 +27,4 @@
 ## 4. 影响与代价 (Consequences)
 - **正向收益**：彻底摆脱脆弱的 TUI 文本正则解析，兼顾主力 Agent 的原生体验与任意 CLI 的 100% 通用性。
 - **已知代价**：每新增一款深度支持的主力 Agent，需要编写一个独立的 `*-adapter/` 模块。
-- **缓解措施**：借助严格模块隔离与 [adding-a-module.md](../guides/adding-a-module.md) 标准模板，新增适配器的改动范围被严格收敛在单个文件夹与注册表一行配置内。
+- **缓解措施**：借助严格模块隔离与 [adding-a-module.md](../guides/contributing/adding-a-module.md) 标准模板，新增适配器的改动范围被严格收敛在单个文件夹与注册表一行配置内。

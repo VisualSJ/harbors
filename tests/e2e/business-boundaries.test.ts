@@ -20,9 +20,7 @@ it('rejects cross-owner imports in the source graph, including type-only and bar
   fixture('core/bot/index.ts')
   fixture('core/task/index.ts')
   fixture('core/session/index.ts')
-  fixture('core/linked-work/index.ts')
   fixture('core/task/internal/runtime.ts', "import '../../session/index.js'")
-  fixture('core/task/internal/work.ts', "import '../../linked-work/index.js'")
   fixture('core/session/internal/task.ts', "import '../../task/index.js'")
   fixture('core/worker/internal/private.ts')
   fixture('frontend/state-tasks/index.ts')
@@ -46,7 +44,6 @@ it('rejects cross-owner imports in the source graph, including type-only and bar
   const errors = violations.map(v => [v.from, v.rule.name])
   expect(errors).toEqual(expect.arrayContaining([
     ['core/task/internal/runtime.ts', 'task-no-orchestration-implementation'],
-    ['core/task/internal/work.ts', 'linked-work-only-at-composition'],
     ['core/session/internal/task.ts', 'core-task-isolated'],
     ['core/task/internal/cross.ts', 'task-no-orchestration-implementation'],
     ['core/task/internal/deep.ts', 'no-deep-internal-import'],

@@ -54,17 +54,3 @@ export function taskTree(rows: Row[], collapsed: ReadonlySet<string>) {
   }
   return result
 }
-
-// A completed or cancelled branch is not queued by a workflow start.
-export function workflowChildren(rows: Row[], root: Row) {
-  const children = new Map<number, Row[]>()
-  for (const row of rows) {
-    if ((row.host ?? '') !== (root.host ?? '') || !row.parent || row.status === 'done' || row.status === 'cancelled') continue
-    const group = children.get(row.parent) ?? []
-    group.push(row)
-    children.set(row.parent, group)
-  }
-  const pending = [...(children.get(root.id) ?? [])]
-  for (const row of pending) pending.push(...(children.get(row.id) ?? []))
-  return pending
-}

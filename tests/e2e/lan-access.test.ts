@@ -161,6 +161,10 @@ it('restricts LAN management and device events to the host while sharing workspa
     expect(changes).toContainEqual(expect.objectContaining(fact))
     expect(remote.events).toEqual([expect.objectContaining(fact)])
     expect((await remote.call(RPC_METHOD.DIAGNOSTICS_READ, {})).error?.code).toBe('UNAUTHORIZED')
+    const botReply = await remote.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    expect(botReply.error).toBeUndefined()
+    const phoneBotId = (botReply.result as { botId: string }).botId
+    expect((await remote.call(RPC_METHOD.MEMORY, { bot: phoneBotId, action: 'read' })).error).toBeUndefined()
 
     const disconnected = once(remote.socket, 'close')
     unwrap(await cli.call(RPC_METHOD.LAN_DISABLE))

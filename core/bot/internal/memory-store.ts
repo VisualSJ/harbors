@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createHarborError, err, ok } from '@harbor/contracts'
 import type {
@@ -153,7 +153,7 @@ export async function scanMemoryNotes(
 
   const candidates: Array<{ readonly fileName: string; readonly filePath: string; readonly mtimeMs: number }> = []
   for (const entry of entries) {
-    if (entry.name.startsWith('.') || !entry.name.endsWith('.md') || !entry.isFile()) {
+    if (!isTopicNote(entry.name) || !entry.isFile()) {
       continue
     }
     const filePath = path.join(memoryDir, entry.name)
@@ -434,5 +434,99 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
     forget(botId: BotId): void {
       lastSyncByBot.delete(botId)
     }
+  }
+}
+
+function isTopicNote(name: string) {
+  return name !== 'MEMORY.md' && name.length <= 100 && !name.startsWith('.') &&
+    !name.includes('..') && !/[/\\\x00]/.test(name) && name.endsWith('.md')
+}
+
+function resolveBotNotePath(homePath: string, name: string): string {
+  if (name === 'MEMORY.md') return path.join(homePath, 'MEMORY.md')
+  if (!isTopicNote(name)) {
+    throw new Error('Invalid Bot topic note file name')
+  }
+  return path.join(homePath, 'memory', name)
+}
+
+export async function manageBotTopicNote(
+  homePath: string,
+  input: {
+    readonly name?: string
+    readonly action: 'read' | 'save' | 'delete' | 'search'
+    readonly text?: string
+    readonly version?: string
+  }
+): Promise<{
+  path: string
+  files: string[]
+  name: string
+  text: string
+  version: string
+  status: string
+  results?: { name: string; text: string; version: string; status: string }[]
+}> {
+  const requestedName = input.name ?? 'MEMORY.md'
+  const requestedPath = resolveBotNotePath(homePath, requestedName)
+
+  if (input.action === 'save') {
+    const existing = await readOptionalUtf8(requestedPath)
+    const currentText = existing ?? ''
+    const currentVersion = sha256(currentText)
+    if (existing !== undefined && input.version !== currentVersion) {
+      throw new Error('Bot topic note changed on disk; reload before saving')
+    }
+    if (requestedName !== 'MEMORY.md') {
+      await mkdir(path.join(homePath, 'memory'), { recursive: true })
+    }
+    await writeFileAtomic(requestedPath, input.text ?? '')
+  } else if (input.action === 'delete') {
+    if (requestedName === 'MEMORY.md') {
+      throw new Error('MEMORY.md cannot be deleted')
+    }
+    const existing = await readOptionalUtf8(requestedPath)
+    if (existing !== undefined) {
+      if (input.version !== sha256(existing)) {
+        throw new Error('Bot topic note changed on disk; reload before deleting')
+      }
+      await rm(requestedPath, { force: true })
+    }
+  }
+
+  const scanned = await scanMemoryNotes(homePath, 200)
+  const files = ['MEMORY.md', ...scanned.noteFiles]
+  const activeName = input.action === 'delete' ? 'MEMORY.md' : requestedName
+  const activePath = resolveBotNotePath(homePath, activeName)
+  const activeText = (await readOptionalUtf8(activePath)) ?? ''
+
+  let results: { name: string; text: string; version: string; status: string }[] | undefined
+  if (input.action === 'search') {
+    const needle = (input.text ?? '').trim().toLowerCase()
+    results = []
+    if (needle) {
+      for (const fileName of files) {
+        const filePath = resolveBotNotePath(homePath, fileName)
+        const content = (await readOptionalUtf8(filePath)) ?? ''
+        if (fileName.toLowerCase().includes(needle) || content.toLowerCase().includes(needle)) {
+          results.push({
+            name: fileName,
+            text: content,
+            version: sha256(content),
+            status: 'manual'
+          })
+        }
+      }
+    }
+  }
+
+  return {
+    path: activePath,
+    files,
+    name: activeName,
+    text: activeText,
+    version: sha256(activeText),
+    status: 'manual',
+    ...(results !== undefined ? { results } : {})
   }
 }

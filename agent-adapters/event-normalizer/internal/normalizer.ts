@@ -1,4 +1,11 @@
-import type { AgentConfigChoice, AgentConfigOption, AgentEvent, AgentStatus } from '@harbor/contracts'
+import {
+  sanitizeComposerCommands,
+  type AgentComposerCommand,
+  type AgentConfigChoice,
+  type AgentConfigOption,
+  type AgentEvent,
+  type AgentStatus
+} from '@harbor/contracts'
 
 export function normalizeStatusTransition(
   current: AgentStatus,
@@ -240,4 +247,57 @@ export function normalizeAcpConfigOptions(source: unknown): readonly AgentConfig
   }
 
   return normalized
+}
+
+export function extractSuggestedPrompt(source: unknown): string | undefined {
+  const rec = asRecord(source)
+  if (!rec) return undefined
+  const raw =
+    asString(rec.suggestedPrompt) ??
+    asString(rec.suggested_prompt) ??
+    asString(rec.nextPromptSuggestion) ??
+    asString(rec.next_prompt_suggestion)
+  const trimmed = raw?.trim()
+  return trimmed && trimmed.length > 0 ? trimmed : undefined
+}
+
+export function normalizeAcpAvailableCommands(source: unknown): readonly AgentComposerCommand[] {
+  const container = asRecord(source)
+  const rawList = Array.isArray(source)
+    ? source
+    : Array.isArray(container?.availableCommands)
+      ? container.availableCommands
+      : Array.isArray(container?.available_commands)
+        ? container.available_commands
+        : Array.isArray(container?.commands)
+          ? container.commands
+          : null
+  if (!rawList) return []
+  const items: AgentComposerCommand[] = []
+  for (const entry of rawList) {
+    if (typeof entry === 'string') {
+      items.push({ name: entry, trigger: '/', kind: 'command', source: 'protocol' })
+      continue
+    }
+    const rec = asRecord(entry)
+    if (!rec) continue
+    const name = asString(rec.name) ?? asString(rec.command) ?? asString(rec.id)
+    if (!name) continue
+    const description = asString(rec.description) ?? asString(rec.summary)
+    const inputRec = asRecord(rec.input)
+    const argumentHint =
+      asString(inputRec?.hint) ??
+      asString(rec.input) ??
+      asString(rec.argumentHint) ??
+      asString(rec.argument_hint)
+    items.push({
+      name,
+      trigger: '/',
+      kind: asString(rec.kind) === 'skill' ? 'skill' : 'command',
+      ...(description ? { description } : {}),
+      ...(argumentHint ? { argumentHint } : {}),
+      source: 'protocol'
+    })
+  }
+  return sanitizeComposerCommands(items)
 }

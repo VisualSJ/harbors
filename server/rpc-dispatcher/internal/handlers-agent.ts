@@ -3,10 +3,13 @@ import { randomUUID } from 'node:crypto'
 import type { WorkerDispatch } from '@harbor/contracts'
 import {
   CHAT_ATTACHMENT_LIMITS,
+  isPermissionTier,
   resolveDefaults,
+  resourceHost,
   createHarborError,
   RPC_METHOD,
-  type AgentKind
+  type AgentKind,
+  type PermissionTier
 } from '@harbor/contracts'
 import {
   asNonEmptyString,
@@ -16,6 +19,7 @@ import {
   asOptionalStringArray,
   asOptionalStringRecord,
   fromResult,
+  resolveEffectiveSessionConfig,
   rpcErr,
   rpcOk,
   type DispatcherContext,
@@ -27,24 +31,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
   const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
   const { withApprovals, denied } = ctx
 
-  const decisionLocked = (id: string, session: string) =>
-    rpcErr(
-      id,
-      createHarborError(
-        'CONFLICT',
-        ctx.deps.tasks?.decisionBlock(session) ?? '当前只读，请先完成讨论或打回交付。等待审批时可拒绝该请求。'
-      )
-    )
-  const reviewLocked = (id: string) =>
-    rpcErr(
-      id,
-      createHarborError(
-        'CONFLICT',
-        '等待用户验收，不能派发新的 Worker 指令。请只读查询进度，修改前请用户打回。'
-      )
-    )
-
-  const { workers, tasks } = ctx.deps
+  const { workers } = ctx.deps
   function reserve(
     id: string,
     params: Record<string, unknown>,
@@ -52,33 +39,17 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     worker: string,
     title: string,
     beforeSeq: number,
-    bot: boolean,
-    replying = false
+    bot: boolean
   ) {
     const owner = sessionService.getSession(parent)
     if (
       !workers ||
       !sessionService.acceptsRuntimeInput(parent) ||
       !owner?.botId ||
-      owner.management !== 'active' ||
-      owner.createdByBotId
+      owner.management !== 'active'
     )
       return rpcErr(id, createHarborError('CONFLICT', 'Worker requires an active Bot conversation'))
     try {
-      const state = tasks?.notificationState(parent)
-      const binding = state?.binding ?? ''
-      const current = binding ? Number(binding.split('/')[0]) : null
-      const previous = workers.latest(worker)
-      if ((state?.paused && !replying) || state?.retired) throw Error('The current task is not accepting work')
-      if (params.taskId !== undefined && params.taskId !== null && params.taskId !== current)
-        throw Error('Selected task must match the current conversation')
-      if (
-        previous &&
-        previous.taskId !== current &&
-        previous.taskBinding !== (binding || null) &&
-        params.taskId === undefined
-      )
-        throw Error('Task changed. Select the current task explicitly or start a new Worker.')
       return workers.start({
         workerSessionId: worker,
         parentSessionId: parent,
@@ -86,8 +57,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         requestId: asNonEmptyString(params.requestId) ?? id,
         title,
         beforeSeq,
-        binding,
-        unlinked: params.taskId === null || (params.taskId === undefined && previous?.taskId === null),
         source: bot ? 'bot' : 'user'
       })
     } catch (e) {
@@ -116,7 +85,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     state.agentSubscriptions.handle(id, method, params, remote)
 
   async function send(id: string, params: Record<string, unknown>,
-    conn: RpcCallContext['conn'] | undefined, interactionReply?: boolean, beforeSend?: () => boolean) {
+    conn: RpcCallContext['conn'] | undefined, beforeSend?: () => boolean) {
     const frontend = !conn || (conn.transport === 'ws' && (conn.clientKind === 'frontend' || conn.multiHost === true))
     const sessionId = asNonEmptyString(params.sessionId)
     const content = asOptionalString(params.content)
@@ -133,7 +102,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         )
       const owner = sessionService.getSession(source)?.botId
       if (!owner || worker?.createdByBotId !== owner)
-        return reviewLocked(id)
+        return rpcErr(id, createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch'))
     }
     const interrupt = asOptionalBoolean(params.interrupt)
     const refs = params.attachments === undefined ? [] : params.attachments
@@ -146,24 +115,9 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       return invalid('Expected at most eight attachment IDs')
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
-    if (!stopping && worker?.createdBySessionId && tasks?.reviewing(worker.createdBySessionId)) return reviewLocked(id)
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
-    if (worker?.botId && !content.trim() && refs.length && ctx.deps.tasks?.readOnly(sessionId))
-      return invalid('A decision reply requires text')
-    if (!stopping && source && ctx.deps.tasks?.readOnly(source)) return decisionLocked(id, source)
     const parent = worker?.createdBySessionId
-    const pending = ctx.deps.interactions?.pending(sessionId)
-    if (!stopping && ((parent && ctx.deps.interactions?.pending(parent)) ||
-        (pending && !interactionReply && (source || pending.busy)))) return decisionLocked(id, parent || sessionId)
-    // A queued continuation waits for this dispatch. Only an explicit user reply
-    // to the same live input request can pass the queue lock.
-    const inputDispatch = parent && !source && !stopping && worker?.status === 'waiting_input'
-      ? workers?.open(sessionId) : undefined
-    const replying = !!(parent && inputDispatch?.status === 'waiting_input' &&
-      inputDispatch.parentSessionId === parent && inputDispatch.taskBinding && params.taskId !== null &&
-      frontend && tasks?.canReplyWhileQueued(parent, inputDispatch.taskBinding))
-    if (!stopping && parent && tasks?.readOnly(parent) && !replying) return decisionLocked(id, parent)
-    if (!stopping && parent && workers) {
+    if (!stopping && source && parent && workers) {
       const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
       if (prior)
         return prior.workerSessionId === sessionId
@@ -190,13 +144,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     const chat =
       worker?.botId &&
       !source &&
-      !worker.createdByBotId && frontend
-    const waiting = chat && stopping ? ctx.deps.tasks?.waitingForReply(sessionId) : undefined
-    const decision =
-      chat && content.trim() && worker.botId
-        ? ctx.deps.tasks?.prepareTurn(sessionId, worker.botId, content, params.discussionOnly === true)
-        : undefined
-    if (params.discussionOnly === true && !decision && !(interactionReply && pending)) return invalid('提问会话已变更，请刷新后重试')
+      frontend
     const batch = refs.length
       ? ctx.deps.attachments?.acquire(
           sessionId,
@@ -212,24 +160,21 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         if (!worker?.attachmentCapabilities?.[capability])
           return invalid('Session does not support ' + capability)
       }
-      if (!stopping && parent && workers) {
-        const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, !!source, replying)
+      if (!stopping && source && parent && workers) {
+        const entry = reserve(id, params, parent, sessionId, content || 'Attachments', beforeSeq, true)
         if (!('dispatchId' in entry)) return entry
         dispatch = entry
       }
       const workerContext =
         chat && !stopping
-          ? workers?.context(sessionId, tasks?.notificationState(sessionId).binding ?? '')
+          ? workers?.context(sessionId)
           : undefined
-      const userMessage = !stopping && !source && !parent && frontend && !!content.trim() || undefined
-      const readOnly = stopping ? undefined : (pending && (!interactionReply || params.discussionOnly === true))
-        || tasks?.readOnly(sessionId)
       res = await track(dispatch, () =>
         agentSupervisor.sendTurn(
           sessionId,
           content,
-          beforeSend || userMessage || batch || decision || workerContext || interrupt !== undefined || readOnly
-            ? { beforeSend, userMessage, interrupt, decision, workerContext, attachments: batch?.attachments, readOnly }
+          beforeSend || batch || workerContext || interrupt !== undefined
+            ? { beforeSend, interrupt, workerContext, attachments: batch?.attachments }
             : undefined
         )
       )
@@ -238,19 +183,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     }
     if (!dispatch && res.ok && source && !stopping)
       ctx.deps.notifications?.watch(sessionId, source, beforeSeq)
-    if (res.ok && decision) tasks?.replySent(sessionId, decision.version, decision.taskId, decision.message)
-    if (res.ok && waiting) {
-      try {
-        ctx.deps.tasks?.command({
-          action: 'discuss',
-          id: waiting.id,
-          version: waiting.version,
-          session: sessionId
-        })
-      } catch {
-        return rpcErr(id, createHarborError('CONFLICT', '已停止会话，任务状态有变化，请核对待决事项'))
-      }
-    }
     return fromResult(id, res, () => ({
       sessionId,
       sent: true,
@@ -268,13 +200,49 @@ export function createAgentHandlers(ctx: DispatcherContext) {
   const methods: RpcMethodTable = {
     [RPC_METHOD.AGENT_CATALOG]: async ({ id }) => rpcOk(id, await agentSupervisor.catalog()),
 
+    [RPC_METHOD.AGENT_COMMANDS]: async ({ id, params }) => {
+      const sessionId = asNonEmptyString(params.sessionId)
+      const workspaceId = asNonEmptyString(params.workspaceId)
+      const requestedKind = asNonEmptyString(params.agentKind) as AgentKind | undefined
+      const session = sessionId ? sessionService.getSession(sessionId) : undefined
+      const ws =
+        workspaceId && workspaceId !== '__harbor_bots__'
+          ? workspaceService.get(workspaceId)
+          : session && session.workspaceId !== '__harbor_bots__'
+            ? workspaceService.get(session.workspaceId)
+            : undefined
+      const cwd =
+        session && session.workspaceId !== '__harbor_bots__'
+          ? session.cwd
+          : ws?.path ?? session?.cwd
+      const agentKind = requestedKind ?? session?.agentKind ?? undefined
+      const commands = agentSupervisor.discoverCommands
+        ? await agentSupervisor.discoverCommands({
+            ...(sessionId ? { sessionId } : {}),
+            ...(agentKind ? { agentKind } : {}),
+            ...(cwd ? { cwd } : {})
+          })
+        : []
+      return rpcOk(id, { commands })
+    },
+
     [RPC_METHOD.AGENT_CREATE]: async ({ id, params, conn }) => {
       const workspaceId = asNonEmptyString(params.workspaceId)
-      const kind = (asNonEmptyString(params.agentKind) ?? asNonEmptyString(params.kind)) as
-        | AgentKind
-        | undefined
-      if (!workspaceId || !kind) {
+      const explicitKind = (asNonEmptyString(params.agentKind) ??
+        asNonEmptyString(params.agent) ??
+        asNonEmptyString(params.kind)) as AgentKind | undefined
+      const useDefaultAgent = params.useDefaultAgent === true || !explicitKind
+      if (!workspaceId || (!explicitKind && !params.createdBySessionId && params.useDefaultAgent !== true)) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'workspaceId and agentKind are required'))
+      }
+      if (resourceHost(workspaceId)) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            '项目 Worker 仅限在当前主机启动；跨主机协作请委派给目标主机上的 Bot'
+          )
+        )
       }
 
       const mode =
@@ -299,8 +267,31 @@ export function createAgentHandlers(ctx: DispatcherContext) {
 
       const title = asOptionalString(params.title)
       const model = asNonEmptyString(params.model)
+      const effort = asNonEmptyString(params.effort)
       const initialPrompt = asOptionalString(params.initialPrompt)
       const createdBySessionId = asNonEmptyString(params.createdBySessionId)
+      const sideOfSessionId = asNonEmptyString(params.sideOfSessionId)
+      if (params.sideOfSessionId !== undefined) {
+        if (!sideOfSessionId || createdBySessionId) {
+          return rpcErr(
+            id,
+            createHarborError('INVALID_ARGUMENT', 'Invalid sideOfSessionId for side chat')
+          )
+        }
+        const hostParent = sessionService.getSession(sideOfSessionId)
+        if (!hostParent || hostParent.management === 'archived') {
+          return rpcErr(
+            id,
+            createHarborError('NOT_FOUND', 'Parent session not found for side chat')
+          )
+        }
+        if (hostParent.sideOfSessionId) {
+          return rpcErr(
+            id,
+            createHarborError('INVALID_ARGUMENT', 'Cannot create a nested side chat')
+          )
+        }
+      }
       const parent = createdBySessionId ? sessionService.getSession(createdBySessionId) : undefined
       const createdByBotId = asNonEmptyString(params.createdByBotId) ?? parent?.botId ?? undefined
       if (params.createdBySessionId !== undefined) {
@@ -313,42 +304,129 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Worker origin or project'))
         }
       }
-      if (createdBySessionId && (ctx.deps.tasks?.readOnly(createdBySessionId) || ctx.deps.interactions?.pending(createdBySessionId))) return decisionLocked(id, createdBySessionId)
-      if (createdBySessionId && ctx.deps.tasks?.reviewing(createdBySessionId)) return reviewLocked(id)
+      if (createdByBotId && (params.defaultSafetyMode !== undefined || params.safetyMode !== undefined)) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            'Worker creation does not accept safetyMode parameters; permissions inherit automatically and can be switched in the workbench'
+          )
+        )
+      }
       const defaultSafetyMode = asNonEmptyString(params.defaultSafetyMode)
-      if (createdByBotId && defaultSafetyMode && !['auto', 'default'].includes(defaultSafetyMode))
-        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Worker safety mode'))
+      if (defaultSafetyMode !== undefined && !isPermissionTier(defaultSafetyMode)) {
+        return rpcErr(
+          id,
+          createHarborError(
+            'INVALID_ARGUMENT',
+            'Invalid safety mode; expected plan, default, accept-edits, auto, or bypass'
+          )
+        )
+      }
       const env = asOptionalStringRecord(params.env)
       const commandOverride = asNonEmptyString(params.commandOverride)
       const argsOverride = asOptionalStringArray(params.argsOverride)
 
+      let resolvedKind: AgentKind
+      let effectiveModel: string | undefined = model
+      let effectiveEffort: string | undefined = effort
+      let effectiveWorkerSafety: PermissionTier | undefined = sideOfSessionId
+        ? 'plan'
+        : (defaultSafetyMode as PermissionTier | undefined)
+      let fallbackUnsupportedSafetyToDefault = false
+
       if (createdByBotId) {
-        const owner = botService?.get(createdByBotId)
-        const policy = owner?.workerSafetyMode && owner.workerSafetyMode !== 'inherit'
-          ? owner.workerSafetyMode : owner?.safetyMode
-        if ((defaultSafetyMode === 'default' || (policy && policy !== 'compat')) &&
-            (mode === 'pty' || commandOverride || argsOverride))
+        const parentConfig = resolveEffectiveSessionConfig(parent, ctx.deps, createdByBotId)
+        resolvedKind = ((!useDefaultAgent ? explicitKind : undefined) ??
+          parentConfig.agentKind ??
+          explicitKind ??
+          'codex') as AgentKind
+        const sameEngine = !parentConfig.agentKind || parentConfig.agentKind === resolvedKind
+
+        if (sameEngine) {
+          effectiveModel = model ?? parentConfig.model
+          effectiveEffort =
+            effort !== undefined
+              ? effort
+              : !model || model === parentConfig.model
+                ? parentConfig.effort
+                : undefined
+        } else {
+          const targetDefaults = resolveDefaults(ctx.deps.defaults?.list() ?? [], {
+            selected: resolvedKind
+          })
+          effectiveModel = model ?? targetDefaults.model
+          effectiveEffort =
+            effort !== undefined
+              ? effort
+              : !model || model === targetDefaults.model
+                ? targetDefaults.effort
+                : undefined
+        }
+
+        if ((model !== undefined || effort !== undefined) && ctx.deps.modelOptions) {
+          const spec = (await ctx.deps.modelOptions(resolvedKind)).find((item) => item.kind === resolvedKind)
+          if (spec?.input === 'catalog' && spec.models.length > 0) {
+            if (model !== undefined && !spec.models.some((m) => m.name === model)) {
+              return rpcErr(
+                id,
+                createHarborError('INVALID_ARGUMENT', `Unsupported model "${model}" for ${resolvedKind}`)
+              )
+            }
+            if (effort !== undefined) {
+              const targetModel = effectiveModel ?? spec.models[0]?.name
+              const entry = spec.models.find((m) => m.name === targetModel)
+              if (entry && (entry.levels.length === 0 || !entry.levels.includes(effort))) {
+                return rpcErr(
+                  id,
+                  createHarborError(
+                    'INVALID_ARGUMENT',
+                    `Unsupported effort "${effort}" for ${resolvedKind}${entry ? '/' + entry.name : ''}`
+                  )
+                )
+              }
+            }
+          }
+        }
+
+        // Translate the parent session's live permission tier directly across engines.
+        effectiveWorkerSafety =
+          parentConfig.hasExplicitSafety || parentConfig.safetyMode !== 'default'
+            ? parentConfig.safetyMode
+            : undefined
+        fallbackUnsupportedSafetyToDefault = !sameEngine
+
+        if (effectiveWorkerSafety !== undefined && (mode === 'pty' || commandOverride || argsOverride)) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', '指定 Worker 权限需要标准结构化 Agent'))
+        }
+      } else {
+        const globalPref = resolveDefaults(ctx.deps.defaults?.list() ?? [], {})
+        resolvedKind = (useDefaultAgent
+          ? ((globalPref.agent as AgentKind | undefined) ?? explicitKind ?? 'codex')
+          : explicitKind!) as AgentKind
       }
 
       if (mode === 'pty') {
         let ptyCommand = commandOverride
         if (!ptyCommand) {
           const catalog = await agentSupervisor.catalog()
-          const entry = catalog.find((item) => item.kind === kind)
-          ptyCommand = entry?.resolvedBinaryPath ?? entry?.defaultCommand ?? kind
+          const entry = catalog.find((item) => item.kind === resolvedKind)
+          ptyCommand = entry?.resolvedBinaryPath ?? entry?.defaultCommand ?? resolvedKind
         }
-        const guarded = createdByBotId && ctx.deps.guardWorker?.(ptyCommand, argsOverride ?? [], workspaceId)
         const termRes = await sessionService.createTerminalSession({
           workspaceId,
           cwd,
-          title: title ?? `${kind} (pty)`,
-          command: guarded ? guarded[0] : ptyCommand,
-          agentKind: kind,
+          title: title ?? `${resolvedKind} (pty)`,
+          command: ptyCommand,
+          agentKind: resolvedKind,
           createdBySessionId,
           createdByBotId,
-          args: guarded ? [...guarded[1]] : argsOverride,
-          env: createdByBotId ? { ...env, HARBOR_WORKER_OWNER: createdByBotId } : env
+          args: argsOverride,
+          env: {
+            ...env,
+            HARBOR_MANAGED_AGENT: '1',
+            ...(createdByBotId ? { HARBOR_WORKER_OWNER: createdByBotId } : {})
+          }
         })
         if (!termRes.ok) {
           return rpcErr(id, termRes.error)
@@ -384,17 +462,17 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           reservedSessionId: dispatch?.workerSessionId,
           workspaceId,
           cwd,
-          kind:
-            params.useDefaultAgent === true
-              ? (resolveDefaults(ctx.deps.defaults?.list() ?? [], { workspaceId, createdByBotId }).agent ??
-                kind)
-              : kind,
+          kind: resolvedKind,
           title,
-          model,
+          model: effectiveModel,
+          effort: effectiveEffort,
           initialPrompt,
+          lazy: asOptionalBoolean(params.lazy),
           createdBySessionId,
           createdByBotId,
-          defaultSafetyMode,
+          sideOfSessionId: sideOfSessionId ?? null,
+          defaultSafetyMode: effectiveWorkerSafety,
+          fallbackUnsupportedSafetyToDefault,
           env,
           commandOverride,
           argsOverride
@@ -408,9 +486,9 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       }))
     },
 
-    [RPC_METHOD.AGENT_SEND_TURN]: ({ id, params, conn, interactionReply }) =>
-      send(id, params, conn, interactionReply),
-    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params, conn }) => {
+    [RPC_METHOD.AGENT_SEND_TURN]: ({ id, params, conn }) =>
+      send(id, params, conn),
+    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const requestId = asNonEmptyString(params.requestId)
       const decision = params.decision
@@ -424,16 +502,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         )
       }
       const reason = asOptionalString(params.reason)
-      const owner = sessionService.getSession(sessionId)?.createdBySessionId ?? sessionId
-      if (decision === 'allow' && sessionId !== owner && ctx.deps.interactions?.pending(owner))
-        return decisionLocked(id, owner)
-      if (decision === 'allow' && tasks?.readOnly(owner, true)) {
-        // Only the user's approval of a live request on the decision's own conversation.
-        if (owner !== sessionId || conn.transport !== 'ws' ||
-            (conn.clientKind !== 'frontend' && !conn.multiHost) ||
-            !tasks.canApproveDiscussion(owner) || !agentSupervisor.pendingApprovalCount(sessionId))
-          return decisionLocked(id, owner)
-      }
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
       const res = await agentSupervisor.approve(sessionId, requestId, decision, reason)
@@ -450,8 +518,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           createHarborError('INVALID_ARGUMENT', 'sessionId, configId, and value are required')
         )
       }
-      const owner = sessionService.getSession(sessionId)?.createdBySessionId ?? sessionId
-      if (ctx.deps.tasks?.readOnly(owner)) return decisionLocked(id, owner)
       const rejected = denied(id, sessionId, 'configure')
       if (rejected) return rejected
       const res = await agentSupervisor.setConfigOption(sessionId, configId, value)
@@ -566,5 +632,5 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     }
   }
   return { methods, queued: (id: string, params: Record<string, unknown>, beforeSend?: () => boolean) =>
-    send(id, params, undefined, false, beforeSend) }
+    send(id, params, undefined, beforeSend) }
 }

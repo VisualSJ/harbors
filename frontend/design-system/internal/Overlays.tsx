@@ -1,5 +1,6 @@
 import { DropdownMenu as RadixDropdownMenu, Popover as RadixPopover } from 'radix-ui'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { Tooltip } from './Tooltip.js'
 
 export interface DropdownMenuItemSpec {
   readonly id: string
@@ -16,18 +17,30 @@ export interface DropdownMenuProps {
   readonly items: readonly DropdownMenuItemSpec[]
   readonly align?: 'start' | 'center' | 'end'
   readonly side?: 'top' | 'bottom'
+  readonly tooltip?: ReactNode
+  readonly tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
 }
 
 export function DropdownMenu({
   trigger,
   items,
   align = 'end',
-  side = 'bottom'
+  side = 'bottom',
+  tooltip,
+  tooltipSide = 'top'
 }: DropdownMenuProps) {
-  const hasIcons = items.some(item => item.icon)
+  const [open, setOpen] = useState(false)
+  const hasIcons = items.some((item) => item.icon)
+  const triggerNode = <RadixDropdownMenu.Trigger asChild>{trigger}</RadixDropdownMenu.Trigger>
   return (
-    <RadixDropdownMenu.Root>
-      <RadixDropdownMenu.Trigger asChild>{trigger}</RadixDropdownMenu.Trigger>
+    <RadixDropdownMenu.Root open={open} onOpenChange={setOpen}>
+      {tooltip ? (
+        <Tooltip content={tooltip} side={tooltipSide} disabled={open}>
+          {triggerNode}
+        </Tooltip>
+      ) : (
+        triggerNode
+      )}
       <RadixDropdownMenu.Portal>
         <RadixDropdownMenu.Content
           className="hb-menu__content"
@@ -65,6 +78,8 @@ export interface PopoverProps {
   readonly align?: 'start' | 'center' | 'end'
   readonly side?: 'top' | 'right' | 'bottom' | 'left'
   readonly className?: string
+  readonly tooltip?: ReactNode
+  readonly tooltipSide?: 'top' | 'right' | 'bottom' | 'left'
   readonly children: ReactNode
 }
 
@@ -75,11 +90,27 @@ export function Popover({
   align = 'start',
   side = 'bottom',
   className = '',
+  tooltip,
+  tooltipSide = 'top',
   children
 }: PopoverProps) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const isControlled = open !== undefined
+  const actualOpen = isControlled ? open : uncontrolledOpen
+  const handleOpenChange = (next: boolean) => {
+    if (!isControlled) setUncontrolledOpen(next)
+    onOpenChange?.(next)
+  }
+  const triggerNode = <RadixPopover.Trigger asChild>{trigger}</RadixPopover.Trigger>
   return (
-    <RadixPopover.Root open={open} onOpenChange={onOpenChange}>
-      <RadixPopover.Trigger asChild>{trigger}</RadixPopover.Trigger>
+    <RadixPopover.Root open={actualOpen} onOpenChange={handleOpenChange}>
+      {tooltip ? (
+        <Tooltip content={tooltip} side={tooltipSide} disabled={actualOpen}>
+          {triggerNode}
+        </Tooltip>
+      ) : (
+        triggerNode
+      )}
       <RadixPopover.Portal>
         <RadixPopover.Content
           className={`hb-popover__content${className ? ` ${className}` : ''}`}

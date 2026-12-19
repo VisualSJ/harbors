@@ -1,28 +1,86 @@
-import { createHarborError, err, ok, type BotRecord, type Result, type SessionRecord } from '@harbor/contracts'
+import {
+  createHarborError,
+  err,
+  normalizePermissionTier,
+  ok,
+  resolveDefaults,
+  type AgentConfigOption,
+  type BotRecord,
+  type DefaultsRow,
+  type PermissionTier,
+  type Result,
+  type SessionRecord
+} from '@harbor/contracts'
 import type { ActiveStructuredHandle } from './types.js'
 
-export function safetyMode(bot: BotRecord | undefined, session: Pick<SessionRecord, 'agentKind' | 'createdByBotId' | 'botId' | 'launch'>) {
-  if (!session.createdByBotId && !session.botId) return
-  if (session.createdByBotId && session.launch?.restrictWorker) return 'default'
+export function safetyMode(
+  bot: BotRecord | undefined,
+  session: Pick<SessionRecord, 'agentKind' | 'createdByBotId' | 'botId' | 'delegatedFrom' | 'launch'>,
+  defaultsRows: readonly DefaultsRow[] = []
+): PermissionTier | undefined {
+  if (!session.createdByBotId && !session.botId && !session.delegatedFrom) {
+    return undefined
+  }
+  const explicitSessionTier = normalizePermissionTier(session.launch?.safetyMode, session.agentKind)
+  if (explicitSessionTier) return explicitSessionTier
+
+  const resolved = resolveDefaults(defaultsRows, {
+    botId: session.botId,
+    createdByBotId: session.createdByBotId,
+    botAgent: bot?.agentKind,
+    botSafetyMode: bot?.safetyMode,
+    selected: session.agentKind ?? undefined
+  })
+  if (resolved.safetyMode) return resolved.safetyMode
+
   if (!bot) return session.agentKind === 'antigravity' ? 'default' : undefined
-  const worker = session.createdByBotId && bot.workerSafetyMode
-  const mode = worker && worker !== 'inherit' ? worker : bot.safetyMode
-  if (mode === 'default' || mode === 'auto') return mode
-  // Legacy Bot sessions used Antigravity Auto. Other adapters keep native permissions.
+  if (bot.safetyMode && bot.safetyMode !== 'compat') {
+    return normalizePermissionTier(bot.safetyMode, session.agentKind)
+  }
+  // Legacy Bot sessions without explicit tier used Antigravity Auto; other adapters keep native defaults.
   return session.agentKind === 'antigravity' ? 'auto' : undefined
 }
 
-export async function applySafety(handle: ActiveStructuredHandle, mode: ReturnType<typeof safetyMode>): Promise<Result<void>> {
+export async function applySafety(
+  handle: ActiveStructuredHandle,
+  mode: PermissionTier | undefined,
+  currentOptions?: readonly AgentConfigOption[]
+): Promise<Result<void>> {
   if (!mode || handle.appliedMode === mode) return ok(undefined)
   const live = handle.liveSession
-  const failure = (detail: string) => err(createHarborError('CONFLICT',
-    `${live.agentKind} 无法应用执行权限 ${mode}，请检查 Bot 设置。 ${detail}`))
+  const failure = (detail: string) =>
+    err(
+      createHarborError(
+        'CONFLICT',
+        `${live.agentKind} 无法应用执行权限 ${mode}，请检查权限设置。 ${detail}`
+      )
+    )
   if (!live.setConfigOption) return failure('Agent 不支持切换模式')
+
+  let targetValue: string = mode
+  const modeOpt = currentOptions?.find((o) => o.id === 'mode')
+  if (modeOpt && modeOpt.options.length > 0 && !modeOpt.options.some((c) => c.value === mode)) {
+    const matched = modeOpt.options.find(
+      (c) => normalizePermissionTier(c.value, live.agentKind) === mode
+    )
+    if (!matched) {
+      return failure('底层引擎不支持该权限档位')
+    }
+    targetValue = matched.value
+  }
+
   try {
-    const result = await live.setConfigOption('mode', mode)
+    const result = await live.setConfigOption('mode', targetValue)
     if (!result.ok) return failure(result.error.message)
-    if (!result.value.some(o => o.id === 'mode' && o.currentValue === mode))
-      return failure('Agent 未确认该模式')
+    const expectedTier = normalizePermissionTier(targetValue, live.agentKind)
+    const confirmed = result.value.some(
+      (o) =>
+        o.id === 'mode' &&
+        (o.currentValue === targetValue ||
+          (expectedTier !== undefined &&
+            normalizePermissionTier(o.currentValue, live.agentKind) === expectedTier))
+    )
+    if (!confirmed) return failure('Agent 未确认该模式')
     handle.appliedMode = mode
     return ok(undefined)
   } catch (error) {

@@ -70,6 +70,13 @@ export {
   type DropdownMenuItemSpec,
   type PopoverProps
 } from './internal/Overlays.js'
+export {
+  claimOverlayFrameForNavigation,
+  consumeOverlayPopstate,
+  hasActiveOverlays,
+  resetOverlayHistoryForTest,
+  useOverlayHistory
+} from './internal/overlay-history.js'
 export * from './internal/Icons.js'
 export {
   Banner,
@@ -102,6 +109,7 @@ export {
   initTheme,
   setTheme,
   subscribeTheme,
+  syncThemeColorMeta,
   toggleTheme,
   useHarborTheme,
   type HarborTheme

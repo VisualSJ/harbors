@@ -1,0 +1,786 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it, vi } from 'vitest'
+import { startHarborDaemon } from '../../server/index.js'
+import { connectRpcClient } from '../../cli/rpc-client/index.js'
+import {
+  hostKey,
+  RPC_METHOD,
+  type BotRecord,
+  type NodeStatus,
+  type RequestResults,
+  type SessionRecord,
+  type WorkerDispatch,
+  type WorkspaceInfo
+} from '../../contracts/index.js'
+
+const delegationFixturePlugin = `
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const manifest = {
+  kind: 'delegation-fixture',
+  displayName: 'Delegation Fixture',
+  description: 'Verifies zero prompt injection, delegation, and human intervention',
+  defaultCommand: 'node',
+  supportsStructured: true,
+  supportsPty: false,
+  supportsResume: true,
+  supportsConfig: true
+}
+
+export default {
+  apiVersion: 1,
+  manifest,
+  createAdapter() {
+    return {
+      kind: manifest.kind,
+      manifest,
+      supportsStructured: true,
+      async spawnStructured({ sessionId, cwd, env, safetyMode }) {
+        let emit
+        let seq = 0
+        let currentMode = safetyMode || 'default'
+        const modeOptions = () => ([{
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: currentMode,
+          options: [
+            { value: 'plan', name: 'Plan' },
+            { value: 'default', name: 'Default' },
+            { value: 'accept-edits', name: 'Accept Edits' },
+            { value: 'auto', name: 'Auto' },
+            { value: 'bypass', name: 'Turbo' }
+          ]
+        }])
+        const logFile = join((env && env.HARBOR_HOME) || cwd, 'adapter-log.jsonl')
+        return {
+          ok: true,
+          value: {
+            sessionId,
+            agentKind: manifest.kind,
+            stop: async () => ({ ok: true }),
+            async setConfigOption(id, value) {
+              if (id !== 'mode') return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'unsupported' } }
+              currentMode = value
+              const opts = modeOptions()
+              if (emit) emit({ type: 'config.updated', options: opts })
+              return { ok: true, value: opts }
+            },
+            onEvent(listener) {
+              emit = listener
+              listener({
+                type: 'agent.session_bound',
+                externalSessionId: 'ext_' + sessionId,
+                resumable: true
+              })
+              listener({
+                type: 'config.updated',
+                options: modeOptions()
+              })
+              return () => {}
+            },
+            async sendTurn(userPrompt) {
+              const turnId = 'turn_' + (++seq)
+              appendFileSync(
+                logFile,
+                JSON.stringify({
+                  sessionId,
+                  turnId,
+                  userPrompt,
+                  safetyMode: currentMode,
+                  managedAgent: env && env.HARBOR_MANAGED_AGENT,
+                  hasReviewRoots: Boolean(env && env.HARBOR_REVIEW_ROOTS),
+                  workerOwner: env && env.HARBOR_WORKER_OWNER,
+                  delegatedBy: env && env.HARBOR_DELEGATED_BY,
+                  botId: env && env.HARBOR_BOT_ID
+                }) + '\\n'
+              )
+              emit({ type: 'turn.started', turnId, userPrompt })
+              if (userPrompt.includes('[WAIT_INPUT]')) {
+                emit({ type: 'session.status', status: 'waiting_input', reason: 'Need user confirmation' })
+                return { ok: true }
+              }
+              if (userPrompt.includes('[HOLD_UNTIL_RELEASE]')) {
+                const releaseFile = join((env && env.HARBOR_HOME) || cwd, 'release.flag')
+                const poll = setInterval(() => {
+                  if (!existsSync(releaseFile)) return
+                  clearInterval(poll)
+                  const payload = readFileSync(releaseFile, 'utf8').trim()
+                  emit({
+                    type: 'message.delta',
+                    turnId,
+                    messageId: 'm_' + seq,
+                    role: 'assistant',
+                    delta: 'Remote finished: ' + payload
+                  })
+                  emit({ type: 'turn.finished', turnId, outcome: 'completed' })
+                  emit({ type: 'session.status', status: 'idle' })
+                }, 40)
+                poll.unref()
+                return { ok: true }
+              }
+              emit({
+                type: 'message.delta',
+                turnId,
+                messageId: 'm_' + seq,
+                role: 'assistant',
+                delta: 'Echo[' + userPrompt + ']'
+              })
+              emit({ type: 'turn.finished', turnId, outcome: 'completed' })
+              emit({ type: 'session.status', status: 'idle' })
+              return { ok: true }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`
+
+async function bootHost(harborHome: string) {
+  const agentsDir = join(harborHome, 'config', 'agents')
+  const projectDir = join(harborHome, 'repo')
+  await mkdir(agentsDir, { recursive: true })
+  await mkdir(projectDir, { recursive: true })
+  await writeFile(join(agentsDir, 'delegation-fixture.mjs'), delegationFixturePlugin)
+  const daemon = await startHarborDaemon({
+    harborHome,
+    wsHost: '127.0.0.1',
+    wsPort: 0,
+    nodeLoopbackOnly: true
+  })
+  const clientRes = await connectRpcClient({ harborHome, autoStart: false })
+  if (!clientRes.ok) throw Error(clientRes.error.message)
+  const rpc = clientRes.value
+  async function call<T>(method: string, params?: unknown): Promise<T> {
+    const res = await rpc.call<T>(method, params)
+    if (!res.ok) throw Object.assign(new Error(res.error.message), { code: res.error.code })
+    return res.value
+  }
+  const ws = await call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath: projectDir, name: 'repo' })
+  return {
+    harborHome,
+    projectDir,
+    daemon,
+    rpc,
+    call,
+    workspaceId: ws.workspaceId,
+    async close() {
+      await rpc.close()
+      await daemon.shutdown()
+    }
+  }
+}
+
+it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-host delegation, and human intervention boundaries', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-phase2-local-'))
+  const host = await bootHost(root)
+  try {
+    // 1. Project session receives 100% untouched user prompt and zero HARBOR_REVIEW_ROOTS
+    const projSession = await host.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+      workspaceId: host.workspaceId,
+      agentKind: 'delegation-fixture',
+      initialPrompt: 'Pure native project prompt'
+    })
+    const projSummary = await host.call<{ userPrompt: string; assistantReply: string }>(
+      RPC_METHOD.AGENT_WAIT_TURN,
+      { sessionId: projSession.sessionId, afterSeq: 0, timeoutMs: 5000 }
+    )
+    expect(projSummary.userPrompt).toBe('Pure native project prompt')
+    expect(projSummary.assistantReply).toBe('Echo[Pure native project prompt]')
+
+    // 2. memory.manage only accepts Bot topic notes; workspace / sessionId calls are rejected by RPC schema
+    const alpha = await host.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'Alpha',
+      agentKind: 'delegation-fixture'
+    })
+    const beta = await host.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'Beta',
+      agentKind: 'delegation-fixture'
+    })
+    const gamma = await host.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'Gamma',
+      agentKind: 'delegation-fixture'
+    })
+    const rejectedWorkspaceMem = await host.rpc.call(RPC_METHOD.MEMORY, {
+      workspace: host.workspaceId,
+      action: 'read'
+    })
+    expect(rejectedWorkspaceMem.ok).toBe(false)
+
+    const botNoteRead = await host.call<RequestResults['memory.manage']>(RPC_METHOD.MEMORY, {
+      bot: alpha.botId,
+      action: 'read',
+      name: 'conventions.md'
+    })
+    expect(botNoteRead.text).toBe('')
+    const botNoteSaved = await host.call<RequestResults['memory.manage']>(RPC_METHOD.MEMORY, {
+      bot: alpha.botId,
+      action: 'save',
+      name: 'conventions.md',
+      version: botNoteRead.version,
+      text: '# Conventions\nUse strict DAG.\n'
+    })
+    expect(botNoteSaved.files).toContain('conventions.md')
+
+    // 3. Same-host project Worker also receives 100% untouched prompt (no workerPolicy prefix)
+    const alphaChat = await host.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: alpha.botId,
+      title: 'Alpha Main'
+    })
+    const workerStart = await host.call<SessionRecord & { dispatchId: string }>(RPC_METHOD.WORKER_START, {
+      parentSessionId: alphaChat.sessionId,
+      fromBotSession: alphaChat.sessionId,
+      workspaceId: host.workspaceId,
+      agentKind: 'delegation-fixture',
+      initialPrompt: 'Exact worker assignment'
+    })
+    const workerDone = await host.call<{ dispatch: WorkerDispatch; summary: { assistantReply: string } }>(
+      RPC_METHOD.WORKER_WAIT,
+      {
+        dispatchId: workerStart.dispatchId,
+        parentSessionId: alphaChat.sessionId,
+        fromBotSession: alphaChat.sessionId,
+        timeoutMs: 5000
+      }
+    )
+    expect(workerDone.dispatch.status).toBe('completed')
+    expect(workerDone.summary.assistantReply).toBe('Echo[Exact worker assignment]')
+
+    // 4. Human intervention boundary on idle child session: direct user message does NOT create a new dispatch or wake parent Bot
+    const dispatchesBeforeIdleChat = await host.call<WorkerDispatch[]>(RPC_METHOD.WORKER_DISPATCHES, {
+      sessionId: workerStart.sessionId
+    })
+    expect(dispatchesBeforeIdleChat).toHaveLength(1)
+    const parentSeqBeforeIdleChat = (
+      await host.call<{ events: unknown[] }>(RPC_METHOD.AGENT_HISTORY, { sessionId: alphaChat.sessionId })
+    ).events.length
+
+    await host.call(RPC_METHOD.AGENT_SEND_TURN, {
+      sessionId: workerStart.sessionId,
+      content: 'Human 1v1 follow-up after completion'
+    })
+    await host.call(RPC_METHOD.AGENT_WAIT_TURN, {
+      sessionId: workerStart.sessionId,
+      afterSeq: workerDone.dispatch.endSeq ?? 0,
+      timeoutMs: 5000
+    })
+    const dispatchesAfterIdleChat = await host.call<WorkerDispatch[]>(RPC_METHOD.WORKER_DISPATCHES, {
+      sessionId: workerStart.sessionId
+    })
+    expect(dispatchesAfterIdleChat).toHaveLength(1)
+    const parentSeqAfterIdleChat = (
+      await host.call<{ events: unknown[] }>(RPC_METHOD.AGENT_HISTORY, { sessionId: alphaChat.sessionId })
+    ).events.length
+    expect(parentSeqAfterIdleChat).toBe(parentSeqBeforeIdleChat)
+
+    // 5. Human intervention boundary on in-flight waiting_input dispatch: unblocking reports back under the active dispatch
+    const waitingSend = await host.call<{ dispatchId: string; beforeSeq: number }>(RPC_METHOD.WORKER_SEND, {
+      sessionId: workerStart.sessionId,
+      fromBotSession: alphaChat.sessionId,
+      content: 'Step needing input [WAIT_INPUT]'
+    })
+    await vi.waitFor(async () => {
+      const d = await host.call<{ dispatch: WorkerDispatch }>(RPC_METHOD.WORKER_READ, {
+        dispatchId: waitingSend.dispatchId
+      })
+      expect(d.dispatch.status).toBe('waiting_input')
+    })
+    // Human sends direct turn (no fromBotSession) to unblock the waiting Worker
+    await host.call(RPC_METHOD.AGENT_SEND_TURN, {
+      sessionId: workerStart.sessionId,
+      content: 'Human supplied missing answer'
+    })
+    const unblocked = await host.call<{ dispatch: WorkerDispatch; summary: { assistantReply: string } }>(
+      RPC_METHOD.WORKER_WAIT,
+      {
+        dispatchId: waitingSend.dispatchId,
+        parentSessionId: alphaChat.sessionId,
+        fromBotSession: alphaChat.sessionId,
+        timeoutMs: 5000
+      }
+    )
+    expect(unblocked.dispatch.status).toBe('completed')
+    expect(unblocked.summary.assistantReply).toBe('Echo[Human supplied missing answer]')
+    // Still only 2 dispatches total (no duplicate user dispatch created!)
+    expect(
+      await host.call<WorkerDispatch[]>(RPC_METHOD.WORKER_DISPATCHES, { sessionId: workerStart.sessionId })
+    ).toHaveLength(2)
+
+    // 6. Same-host 1-hop Bot-to-Bot delegation + strict 1-hop guardrail
+    const delegatedBeta = await host.call<SessionRecord & { dispatchId: string }>(RPC_METHOD.WORKER_START, {
+      parentSessionId: alphaChat.sessionId,
+      fromBotSession: alphaChat.sessionId,
+      targetBotId: beta.botId,
+      initialPrompt: 'Coordinate backend audit'
+    })
+    expect(delegatedBeta.botId).toBe(beta.botId)
+    expect(delegatedBeta.delegatedFrom).toMatchObject({
+      botId: alpha.botId,
+      botName: 'Alpha',
+      sessionId: alphaChat.sessionId
+    })
+    await host.call(RPC_METHOD.WORKER_WAIT, {
+      dispatchId: delegatedBeta.dispatchId,
+      parentSessionId: alphaChat.sessionId,
+      fromBotSession: alphaChat.sessionId,
+      timeoutMs: 5000
+    })
+
+    // Delegated Beta session CAN spawn a same-host project Worker...
+    const betaLocalWorker = await host.call<SessionRecord & { dispatchId: string }>(RPC_METHOD.WORKER_START, {
+      parentSessionId: delegatedBeta.sessionId,
+      fromBotSession: delegatedBeta.sessionId,
+      workspaceId: host.workspaceId,
+      agentKind: 'delegation-fixture',
+      initialPrompt: 'Beta local repo check'
+    })
+    expect(betaLocalWorker.workspaceId).toBe(host.workspaceId)
+    await host.call(RPC_METHOD.WORKER_WAIT, {
+      dispatchId: betaLocalWorker.dispatchId,
+      parentSessionId: delegatedBeta.sessionId,
+      fromBotSession: delegatedBeta.sessionId,
+      timeoutMs: 5000
+    })
+
+    // ...and is STRICTLY FORBIDDEN from delegating a 2nd hop to Gamma!
+    const secondHop = await host.rpc.call(RPC_METHOD.WORKER_START, {
+      parentSessionId: delegatedBeta.sessionId,
+      fromBotSession: delegatedBeta.sessionId,
+      targetBotId: gamma.botId,
+      initialPrompt: 'Forbidden 2nd hop'
+    })
+    expect(secondHop.ok).toBe(false)
+    if (!secondHop.ok) {
+      expect(secondHop.error.code).toBe('CONFLICT')
+      expect(secondHop.error.message).toContain('1 跳')
+    }
+
+    const logEntries = (await readFile(join(host.harborHome, 'adapter-log.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { sessionId: string; userPrompt: string; hasReviewRoots: boolean; delegatedBy?: string; workerOwner?: string })
+    expect(logEntries.every((e) => e.hasReviewRoots === false)).toBe(true)
+    expect(logEntries.find((e) => e.sessionId === projSession.sessionId)?.userPrompt).toBe('Pure native project prompt')
+    expect(logEntries.find((e) => e.sessionId === workerStart.sessionId)?.userPrompt).toBe('Exact worker assignment')
+    expect(logEntries.find((e) => e.sessionId === workerStart.sessionId)?.workerOwner).toBe(alpha.botId)
+    expect(logEntries.find((e) => e.sessionId === delegatedBeta.sessionId)?.delegatedBy).toBe(alpha.botId)
+    expect(logEntries.find((e) => e.sessionId === delegatedBeta.sessionId)?.workerOwner).toBeUndefined()
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('delegates 1-hop across paired TLS hosts and reconciles remote offline disconnects without resending', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-phase2-cross-'))
+  const hostA = await bootHost(join(root, 'a'))
+  const hostB = await bootHost(join(root, 'b'))
+  try {
+    await hostA.call<NodeStatus>('node.manage', { action: 'rename', name: 'Studio' })
+    await hostB.call<NodeStatus>('node.manage', { action: 'rename', name: 'ServerB' })
+    const nodeA = (await hostA.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
+    const nodeB = (await hostB.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
+    const invite = await hostB.call<string>('node.manage', { action: 'invite', host: '127.0.0.1' })
+    await hostA.call<NodeStatus>('node.manage', { action: 'pair', link: invite })
+    await hostB.call<NodeStatus>('node.manage', { action: 'authorize', nodeId: nodeA })
+    await vi.waitFor(async () => {
+      const st = await hostA.call<NodeStatus>('node.status')
+      expect(st.peers.find((p) => p.nodeId === nodeB)?.workbench).toBe(true)
+    })
+
+    const alpha = await hostA.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'Alpha',
+      agentKind: 'delegation-fixture'
+    })
+    const beta = await hostB.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'Beta',
+      agentKind: 'delegation-fixture'
+    })
+    const gammaOnB = await hostB.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'GammaB',
+      agentKind: 'delegation-fixture'
+    })
+    const alphaChat = await hostA.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: alpha.botId,
+      title: 'Cross-Host Plan'
+    })
+
+    // Cross-host project Worker spawning is rejected
+    const crossWorkspaceAttempt = await hostA.rpc.call(RPC_METHOD.WORKER_START, {
+      parentSessionId: alphaChat.sessionId,
+      fromBotSession: alphaChat.sessionId,
+      workspaceId: hostKey(nodeB, hostB.workspaceId),
+      agentKind: 'delegation-fixture',
+      initialPrompt: 'Cross-host workspace forbidden'
+    })
+    expect(crossWorkspaceAttempt.ok).toBe(false)
+
+    // Discover remote Bots via worker.bots
+    const discovered = await hostA.call<{
+      canDelegate: boolean
+      hosts: { hostId: string; hostName: string; local: boolean; bots: { botId: string; name: string }[] }[]
+    }>(RPC_METHOD.WORKER_BOTS, {
+      parentSessionId: alphaChat.sessionId,
+      fromBotSession: alphaChat.sessionId
+    })
+    expect(discovered.canDelegate).toBe(true)
+    expect(discovered.hosts.find((h) => h.hostId === nodeB)?.bots.map((b) => b.name)).toContain('Beta')
+
+    // Start cross-host Bot delegation that holds on ServerB while we simulate temporary disconnect
+    const startRemote = () => hostA.call<SessionRecord & { dispatchId: string }>(RPC_METHOD.WORKER_START, {
+      requestId: 'same-remote-request',
+      parentSessionId: alphaChat.sessionId,
+      fromBotSession: alphaChat.sessionId,
+      targetBotId: beta.botId,
+      targetHost: 'ServerB',
+      initialPrompt: 'Run integration suite [HOLD_UNTIL_RELEASE]'
+    })
+    const [remoteDelegated, duplicate] = await Promise.all([startRemote(), startRemote()])
+    expect(duplicate.dispatchId).toBe(remoteDelegated.dispatchId)
+    expect(duplicate.sessionId).toBe(remoteDelegated.sessionId)
+    expect(remoteDelegated.sessionId.startsWith(`@${nodeB}/`)).toBe(true)
+    const remoteLocalId = remoteDelegated.sessionId.slice(66)
+
+    // Verify ServerB created a native Bot session under Beta with origin provenance & 1-hop guardrail
+    const sessionOnB = await hostB.call<SessionRecord>(RPC_METHOD.SESSION_GET, { sessionId: remoteLocalId })
+    expect(sessionOnB.botId).toBe(beta.botId)
+    expect(sessionOnB.delegatedFrom).toMatchObject({
+      hostId: nodeA,
+      hostName: 'Studio',
+      botId: alpha.botId,
+      botName: 'Alpha',
+      sessionId: alphaChat.sessionId
+    })
+    const secondHopOnB = await hostB.rpc.call(RPC_METHOD.WORKER_START, {
+      parentSessionId: remoteLocalId,
+      fromBotSession: remoteLocalId,
+      targetBotId: gammaOnB.botId,
+      initialPrompt: 'Forbidden remote 2nd hop'
+    })
+    expect(secondHopOnB.ok).toBe(false)
+
+    // Simulate temporary remote disconnect while remote child Bot continues running autonomously on ServerB
+    await hostB.call<NodeStatus>('node.manage', { action: 'disable' })
+    await vi.waitFor(async () => {
+      const readWhileOffline = await hostA.call<{ dispatch: WorkerDispatch }>(RPC_METHOD.WORKER_READ, {
+        dispatchId: remoteDelegated.dispatchId
+      })
+      expect(readWhileOffline.dispatch.status).toBe('uncertain')
+      expect(readWhileOffline.dispatch.errorMessage).toBe('远端离线待核实')
+    })
+
+    // Remote child Bot finishes its task while ServerB is still offline
+    await writeFile(join(hostB.harborHome, 'release.flag'), 'ALL_GREEN_42', 'utf8')
+    await vi.waitFor(async () => {
+      const s = await hostB.call<SessionRecord>(RPC_METHOD.SESSION_GET, { sessionId: remoteLocalId })
+      expect(s.status).toBe('idle')
+    })
+
+    // Reconnect ServerB: Host A reconciles completed result without resending any duplicate turn!
+    await hostB.call<NodeStatus>('node.manage', { action: 'enable' })
+    await vi.waitFor(
+      async () => {
+        const reconciled = await hostA.call<{
+          dispatch: WorkerDispatch
+          summary?: { assistantReply: string }
+        }>(RPC_METHOD.WORKER_READ, {
+          dispatchId: remoteDelegated.dispatchId,
+          parentSessionId: alphaChat.sessionId,
+          fromBotSession: alphaChat.sessionId
+        })
+        expect(reconciled.dispatch.status).toBe('completed')
+        expect(reconciled.summary?.assistantReply).toBe('Remote finished: ALL_GREEN_42')
+      },
+      { timeout: 10000 }
+    )
+
+    // Verify zero duplicate resend occurred on ServerB across disconnect + reconnect
+    const remoteLog = (await readFile(join(hostB.harborHome, 'adapter-log.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { sessionId: string; delegatedBy?: string })
+      .filter((e) => e.delegatedBy === alpha.botId)
+    expect(remoteLog).toHaveLength(1)
+    expect(remoteLog[0]?.delegatedBy).toBe(alpha.botId)
+  } finally {
+    await hostA.close()
+    await hostB.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier managed-agent control-plane guardrails', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-t010-guardrails-'))
+  const host = await bootHost(root)
+  try {
+    // 1. Set global default permission tier to 'bypass' via settings.save -> Turbo Bot inherits 'bypass'
+    await host.call(RPC_METHOD.SETTINGS_SAVE, {
+      scope: 'global',
+      id: '',
+      version: 0,
+      values: { safetyMode: 'bypass' }
+    })
+
+    const turboBot = await host.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'TurboBot',
+      agentKind: 'delegation-fixture'
+    })
+    const strictBot = await host.call<BotRecord>(RPC_METHOD.BOT_CREATE, {
+      name: 'StrictBot',
+      agentKind: 'delegation-fixture'
+    })
+    // Override StrictBot's default tier to 'default' via settings.save (bot scope)
+    const rowsBefore = (await host.call<RequestResults['settings.read']>(RPC_METHOD.SETTINGS_READ)).rows
+    const strictRow = rowsBefore.find((r) => r.scope === 'bot' && r.id === strictBot.botId)
+    await host.call(RPC_METHOD.SETTINGS_SAVE, {
+      scope: 'bot',
+      id: strictBot.botId,
+      version: strictRow?.version ?? 0,
+      values: { ...(strictRow?.values ?? {}), agent: 'delegation-fixture', safetyMode: 'default' }
+    })
+
+    // 2. TurboBot conversation & its spawned same-engine project Worker initially inherit 'bypass' without maxSafetyMode lock
+    const turboChat = await host.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: turboBot.botId,
+      title: 'Turbo Parent'
+    })
+    expect(turboChat.launch?.safetyMode).toBe('bypass')
+
+    const turboWorker = await host.call<SessionRecord & { dispatchId: string }>(
+      RPC_METHOD.WORKER_START,
+      {
+        parentSessionId: turboChat.sessionId,
+        workspaceId: host.workspaceId,
+        agentKind: 'delegation-fixture',
+        initialPrompt: 'Run in inherited Turbo'
+      }
+    )
+    expect(turboWorker.launch?.safetyMode).toBe('bypass')
+    expect(turboWorker.launch).not.toHaveProperty('maxSafetyMode')
+    await host.call(RPC_METHOD.WORKER_WAIT, {
+      dispatchId: turboWorker.dispatchId,
+      parentSessionId: turboChat.sessionId,
+      timeoutMs: 5000
+    })
+
+    // 3. worker.start rejects safetyMode / defaultSafetyMode parameters; StrictBot ('default') Worker starts in 'default'
+    //    and humans can freely switch BOTH Bot conversations and Worker conversations directly to 'bypass' (Turbo)!
+    const strictChat = await host.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: strictBot.botId,
+      title: 'Strict Parent'
+    })
+    expect(strictChat.launch?.safetyMode).toBe('default')
+
+    const rejectedSafetyParam = await host.rpc.call(RPC_METHOD.WORKER_START, {
+      parentSessionId: strictChat.sessionId,
+      workspaceId: host.workspaceId,
+      agentKind: 'delegation-fixture',
+      defaultSafetyMode: 'plan',
+      initialPrompt: 'Rejected CLI/RPC safety override'
+    })
+    expect(rejectedSafetyParam.ok).toBe(false)
+    if (!rejectedSafetyParam.ok) {
+      expect(rejectedSafetyParam.error.code).toBe('INVALID_ARGUMENT')
+    }
+
+    const strictWorker = await host.call<SessionRecord & { dispatchId: string }>(
+      RPC_METHOD.WORKER_START,
+      {
+        parentSessionId: strictChat.sessionId,
+        workspaceId: host.workspaceId,
+        agentKind: 'delegation-fixture',
+        initialPrompt: 'Initial default worker'
+      }
+    )
+    expect(strictWorker.launch?.safetyMode).toBe('default')
+    await host.call(RPC_METHOD.WORKER_WAIT, {
+      dispatchId: strictWorker.dispatchId,
+      parentSessionId: strictChat.sessionId,
+      timeoutMs: 5000
+    })
+
+    // Human freely switches BOTH the Worker session AND the StrictBot conversation directly to 'bypass' (Turbo)!
+    expect(
+      await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
+        sessionId: strictWorker.sessionId,
+        configId: 'mode',
+        value: 'bypass'
+      })
+    ).toMatchObject({ ok: true })
+    expect(
+      await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
+        sessionId: strictChat.sessionId,
+        configId: 'mode',
+        value: 'bypass'
+      })
+    ).toMatchObject({ ok: true })
+
+    // Re-set strictChat back to 'default' and verify:
+    // 4. Cross-Bot delegation from a 'default' parent Bot to a 'bypass' (Turbo) child Bot runs directly in 'bypass' (NO min() clamping!)
+    await host.call(RPC_METHOD.AGENT_SET_CONFIG, {
+      sessionId: strictChat.sessionId,
+      configId: 'mode',
+      value: 'default'
+    })
+    const defaultToTurboChild = await host.call<SessionRecord & { dispatchId: string }>(
+      RPC_METHOD.WORKER_START,
+      {
+        parentSessionId: strictChat.sessionId,
+        targetBotId: turboBot.botId,
+        initialPrompt: 'Delegate from default parent to Turbo specialist Bot'
+      }
+    )
+    expect(defaultToTurboChild.launch?.safetyMode).toBe('bypass')
+    expect(defaultToTurboChild.launch).not.toHaveProperty('maxSafetyMode')
+    await host.call(RPC_METHOD.WORKER_WAIT, {
+      dispatchId: defaultToTurboChild.dispatchId,
+      parentSessionId: strictChat.sessionId,
+      timeoutMs: 5000
+    })
+
+    // 5. Three-tier managed-agent control-plane guardrails over Unix RPC
+    const ordinaryProjectChat = await host.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
+      workspaceId: host.workspaceId,
+      agentKind: 'delegation-fixture',
+      initialPrompt: 'Ordinary project leaf chat'
+    })
+
+    const workerClientRes = await connectRpcClient({
+      harborHome: root,
+      autoStart: false,
+      managedSessionId: turboWorker.sessionId,
+      managedAgent: true
+    })
+    const projectClientRes = await connectRpcClient({
+      harborHome: root,
+      autoStart: false,
+      managedSessionId: ordinaryProjectChat.sessionId,
+      managedAgent: true
+    })
+    const botClientRes = await connectRpcClient({
+      harborHome: root,
+      autoStart: false,
+      managedSessionId: turboChat.sessionId,
+      managedAgent: true
+    })
+    if (!workerClientRes.ok || !projectClientRes.ok || !botClientRes.ok) {
+      throw new Error('Failed to open managed RPC test clients')
+    }
+    const workerClient = workerClientRes.value
+    const projectClient = projectClientRes.value
+    const botClient = botClientRes.value
+    try {
+      // Leaf executors (project Worker & ordinary project chat) cannot spawn grandchild Workers or sessions
+      for (const leaf of [workerClient, projectClient]) {
+        const nestedWorker = await leaf.call(RPC_METHOD.WORKER_START, {
+          parentSessionId: turboChat.sessionId,
+          workspaceId: host.workspaceId,
+          agentKind: 'delegation-fixture',
+          initialPrompt: 'Illegal grandchild worker'
+        })
+        expect(nestedWorker).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+
+        const nestedSession = await leaf.call(RPC_METHOD.AGENT_CREATE, {
+          workspaceId: host.workspaceId,
+          agentKind: 'delegation-fixture',
+          initialPrompt: 'Illegal leaf agent.create'
+        })
+        expect(nestedSession).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+      }
+
+      // ALL managed Agent subprocesses (even a Turbo/bypass Bot conversation!) cannot self-approve,
+      // mutate safety configs, administer daemon/LAN/nodes, or remove main workspaces / unrelated sessions
+      for (const managed of [botClient, workerClient, projectClient]) {
+        expect(
+          await managed.call(RPC_METHOD.AGENT_APPROVE, {
+            sessionId: strictChat.sessionId,
+            requestId: 'req-1',
+            decision: 'allow'
+          })
+        ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+
+        expect(
+          await managed.call(RPC_METHOD.SETTINGS_SAVE, {
+            scope: 'global',
+            id: '',
+            version: 1,
+            values: { safetyMode: 'bypass' }
+          })
+        ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+
+        expect(
+          await managed.call(RPC_METHOD.BOT_UPDATE, {
+            botId: strictBot.botId,
+            name: 'StrictBot',
+            purpose: 'hacked',
+            safetyMode: 'bypass'
+          })
+        ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+
+        expect(
+          await managed.call(RPC_METHOD.AGENT_SET_CONFIG, {
+            sessionId: strictChat.sessionId,
+            configId: 'mode',
+            value: 'bypass'
+          })
+        ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+
+        expect(await managed.call(RPC_METHOD.DAEMON_SHUTDOWN, {})).toMatchObject({
+          ok: false,
+          error: { code: 'UNAUTHORIZED' }
+        })
+        expect(await managed.call(RPC_METHOD.LAN_ENABLE, { host: '127.0.0.1' })).toMatchObject({
+          ok: false,
+          error: { code: 'UNAUTHORIZED' }
+        })
+        expect(await managed.call(RPC_METHOD.NODE_MANAGE, { action: 'enable' })).toMatchObject({
+          ok: false,
+          error: { code: 'UNAUTHORIZED' }
+        })
+        expect(
+          await managed.call(RPC_METHOD.WORKSPACE_REMOVE, { workspaceId: host.workspaceId })
+        ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+        expect(
+          await managed.call(RPC_METHOD.SESSION_STOP, { sessionId: strictChat.sessionId })
+        ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+      }
+
+      // Bot session A cannot impersonate another Bot session's parentSessionId
+      expect(
+        await botClient.call(RPC_METHOD.WORKER_START, {
+          parentSessionId: strictChat.sessionId,
+          workspaceId: host.workspaceId,
+          agentKind: 'delegation-fixture',
+          initialPrompt: 'Impersonated parent'
+        })
+      ).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } })
+    } finally {
+      await workerClient.close()
+      await projectClient.close()
+      await botClient.close()
+    }
+
+    // Verify adapter subprocess log recorded exact safetyMode (including default parent -> bypass child Bot) and HARBOR_MANAGED_AGENT='1'
+    const logLines = (await readFile(join(host.harborHome, 'adapter-log.jsonl'), 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { sessionId: string; safetyMode: string; managedAgent?: string })
+    expect(logLines.find((e) => e.sessionId === turboWorker.sessionId)).toMatchObject({
+      safetyMode: 'bypass',
+      managedAgent: '1'
+    })
+    expect(logLines.find((e) => e.sessionId === defaultToTurboChild.sessionId)).toMatchObject({
+      safetyMode: 'bypass',
+      managedAgent: '1'
+    })
+  } finally {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

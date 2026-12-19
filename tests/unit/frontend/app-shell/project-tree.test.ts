@@ -1,10 +1,11 @@
-import type { SessionRecord, WorkspaceInfo } from '@harbor/contracts'
-import { groupWorkers } from '../../../../frontend/agent-ui/index.js'
+import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import { agentStatusIndicator, agentStatusLabel, groupWorkers } from '../../../../frontend/agent-ui/index.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { pickerGroups, sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
+import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
 import { ProjectTree, projectMenu, projectSessionsByWorkspace } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 
 const alpha: WorkspaceInfo = {
@@ -19,16 +20,37 @@ const shell: SessionRecord = {
 }
 
 describe('project session tree', () => {
-  it('prioritizes attention before activity and history without duplicating workers', () => {
-    const row = (sessionId:string,status:string,updatedAtMs=1) => ({sessionId,status,title:sessionId,updatedAtMs})
-    const archived = row('archive','waiting_input')
-    const worker = row('worker','dormant')
+  it('orders non-empty natural groups as Waiting -> Sessions -> Terminal -> Older -> Completed delegations -> Archived and respects pins', () => {
+    const nowMs = 100_000_000
+    const row = (sessionId: string, status: string, updatedAtMs = nowMs - 10_000, sessionKind: 'agent' | 'terminal' = 'agent') =>
+      ({ sessionId, status, title: sessionId, updatedAtMs, sessionKind })
+    const archived = row('archive', 'waiting_input')
+    const worker = row('worker', 'dormant')
+    const term = row('shell', 'running', nowMs - 5_000, 'terminal')
+    const stale = row('stale', 'dormant', nowMs - 25 * 60 * 60 * 1000)
     const groups = pickerGroups(
-      [row('old','dormant'),row('main','running'),row('active','running'),row('input','waiting_input'),
-       row('new','dormant',2), archived],
-      [worker, {...row('failure','exited'),dispatchStatus:'failed'}, {...row('pending','dormant'),dispatchStatus:'pending'}], [archived])
-    expect(groups.map(group=>group.rows.map(s=>s.sessionId))).toEqual([
-      ['input','failure','pending'],['main','active'],['new','old'],['worker'],['archive']
+      [
+        row('old', 'dormant', nowMs - 25 * 60 * 60 * 1000),
+        row('main', 'running'),
+        row('active', 'running'),
+        row('input', 'waiting_input'),
+        row('new', 'dormant', nowMs - 2_000),
+        stale,
+        term,
+        archived
+      ],
+      [worker, { ...row('failure', 'exited'), dispatchStatus: 'failed' }, { ...row('pending', 'dormant'), dispatchStatus: 'pending' }],
+      [archived],
+      ['old'],
+      { nowMs }
+    )
+    expect(groups.map(group => ({ key: group.key, ids: group.rows.map(s => s.sessionId) }))).toEqual([
+      { key: 'tools.waiting', ids: ['input', 'failure', 'pending'] },
+      { key: 'tools.sessions', ids: ['old', 'new', 'main', 'active'] },
+      { key: 'nav.terminal', ids: ['shell'] },
+      { key: 'tools.older', ids: ['stale'] },
+      { key: 'tools.completedDelegations', ids: ['worker'] },
+      { key: 'session.archived', ids: ['archive'] }
     ])
   })
 
@@ -58,14 +80,16 @@ describe('project session tree', () => {
       .toEqual({active:[failed,waiting],finished:[ended]})
   })
 
-  it('routes each menu action to its own project, regardless of navigation', () => {
+  it('routes each menu action to its own project, includes copy-path, and omits removed project settings', () => {
     const actions = { onTerminal: vi.fn(), onAgent: vi.fn(), canCreateAgent: true, canCreateTerminal: true }
-    const menuA = projectMenu('a', actions, t)
-    const menuB = projectMenu('b', actions, t)
+    const menuA = projectMenu('a', actions, t, '/Users/dev/alpha')
+    const menuB = projectMenu('b', actions, t, '/Users/dev/beta')
     menuB.find(item => item.id === 'terminal')!.onSelect()
     menuA.find(item => item.id === 'agent')!.onSelect()
     expect(actions.onTerminal.mock.calls).toEqual([['b']])
     expect(actions.onAgent.mock.calls).toEqual([['a']])
+    expect(menuA.find(item => item.id === 'copy-path')?.label).toContain('/Users/dev/alpha')
+    expect(menuA.some(item => item.id === 'settings')).toBe(false)
     const disabled = projectMenu('b', { ...actions, canCreateAgent: false }, t)
     expect(disabled.find(item => item.id === 'agent')?.disabled).toBe(true)
     expect(disabled.find(item => item.id === 'terminal')?.disabled).toBe(false)
@@ -75,8 +99,7 @@ describe('project session tree', () => {
     const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
       workspaces: [alpha], sessions: [], selectedId: 'a', sortRows: rows => rows, pinItem: () => ({ id: 'pin', label: 'Pin', onSelect: vi.fn() }),
       canCreateAgent: true, canCreateTerminal: true,
-      onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn(),
-      onSettings: vi.fn()
+      onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn()
     }) }))
     expect(html).toContain('title="Alpha · main · ')
     expect(html).toContain('aria-label="Add project"')
@@ -89,8 +112,7 @@ describe('project session tree', () => {
     const html = renderToStaticMarkup(createElement(TooltipProvider, { children: createElement(ProjectTree, {
       workspaces: [alpha, beta], sessions: [shell, { ...shell, sessionId: 'shell-b', workspaceId: 'b' }],
       selectedId: 'a', sortRows: rows => rows, pinItem: () => ({ id: 'pin', label: 'Pin', onSelect: vi.fn() }), canCreateAgent: true, canCreateTerminal: true,
-      onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn(),
-      onSettings: vi.fn()
+      onTerminal: vi.fn(), onAgent: vi.fn(), onAdd: vi.fn(), onSelect: vi.fn(), onRemove: vi.fn()
     }) }))
     expect(html).toContain('aria-current="true"')
     expect(html).toContain('More actions for Alpha')
@@ -116,5 +138,62 @@ describe('project session tree', () => {
     expect(sessionsForPicker(rows, alpha)).toEqual({
       chats: [shell], workers: [worker], archived: [archived]
     })
+  })
+
+  it('includes on-demand CLI import and routes PTY-only plugins as terminal entries without mode jargon', () => {
+    const tuiPlugin: AgentCatalogEntry = {
+      kind: 'aider-tui',
+      displayName: 'Aider TUI',
+      description: 'Terminal pair programmer',
+      defaultCommand: 'aider',
+      resolvedBinaryPath: '/usr/local/bin/aider',
+      installed: true,
+      supportsStructured: false,
+      supportsPty: true,
+      source: 'plugin'
+    }
+    const onImportExternal = vi.fn()
+    const onPtyAgent = vi.fn()
+    const items = projectMenu('a', {
+      canCreateAgent: true,
+      canCreateTerminal: true,
+      ptyOnlyAgents: [tuiPlugin],
+      onAgent: vi.fn(),
+      onTerminal: vi.fn(),
+      onImportExternal,
+      onPtyAgent
+    }, t)
+    expect(items.map(i => i.id)).toEqual(['agent', 'terminal', 'import-external', 'pty-aider-tui'])
+    items.find(i => i.id === 'import-external')!.onSelect()
+    items.find(i => i.id === 'pty-aider-tui')!.onSelect()
+    expect(onImportExternal).toHaveBeenCalledWith('a')
+    expect(onPtyAgent).toHaveBeenCalledWith('a', tuiPlugin)
+  })
+
+  it('renders dormant conversations identically to idle and shows passive detected CLI hints on terminal rows', () => {
+    expect(agentStatusIndicator('dormant')).toEqual(agentStatusIndicator('idle'))
+    expect(agentStatusLabel('dormant', t)).toBe('Idle')
+    expect(agentStatusLabel('exited', t)).toBe('Ended (read-only)')
+
+    const detectedTerminal: SessionRecord = {
+      ...shell,
+      status: 'running',
+      agentMode: 'pty',
+      agentKind: 'claude'
+    }
+    const html = renderToStaticMarkup(createElement(TooltipProvider, {
+      children: createElement(ProjectSessionRow, {
+        session: detectedTerminal,
+        active: false,
+        available: true,
+        nowMs: 1000,
+        sessionsById: new Map([[detectedTerminal.sessionId, detectedTerminal]]),
+        botsById: new Map(),
+        onSelect: vi.fn(),
+        onInspect: vi.fn()
+      })
+    }))
+    expect(html).toContain('Detected CLI · claude')
+    expect(html).not.toContain('Hibernated')
   })
 })

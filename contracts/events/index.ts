@@ -3,16 +3,18 @@ export type {
   AgentStatus,
   AgentConfigChoice,
   AgentConfigOption,
+  AgentComposerCommand,
+  WorkspaceMentionEntry,
   AgentEvent,
   AgentEventEnvelope
 } from './internal/agent-events.js'
+export * from './internal/composer-commands.js'
 export type {
   ForegroundProcessSnapshot,
   TerminalSnapshot,
   TerminalControlState,
   TerminalExitEvent,
   WorkspaceInfo,
-  WorkspaceDiffFile,
   SessionKind,
   RuntimeKind,
   SessionManagement,
@@ -20,6 +22,7 @@ export type {
   SessionActivity,
   SessionExecution,
   SessionAction,
+  SessionDelegationOrigin,
   SessionRecord,
   BotRecord,
   BotMemoryNoteSummary,
@@ -33,4 +36,3 @@ export type { LanAccess, LanRequest, LanDevice, LanStatus } from './internal/lan
 export type { AgentHistoryQuery, AgentHistoryGap, AgentHistoryPage } from './internal/history.js'
 export * from './internal/defaults.js'
 export * from './internal/worker.js'
-export type { SessionInteraction } from './internal/interaction.js'

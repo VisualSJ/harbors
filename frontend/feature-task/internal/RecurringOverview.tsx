@@ -1,17 +1,16 @@
-import { resourceHost } from '@harbor/contracts'
-import type { TaskHost } from '../../plugin-api/index.js'
+import type { PeerHost } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import { useState } from 'react'
-import type { BotRecord, TaskCommand } from '@harbor/contracts'
+import type { TaskCommand } from '@harbor/contracts'
 import { Banner, Button, ClockIcon, EmptyState, HostLabel, Modal, Select, TaskListIcon, useI18n } from '../../design-system/index.js'
 import { tasks } from '../../state-tasks/index.js'
 import { TaskRow } from './TaskBoard.js'
-import { attentionFor, formatLocalDatetime, formatTaskDate, newestTaskFirst, recurringRuleId } from './task-view.js'
+import { formatLocalDatetime, formatTaskDate, newestTaskFirst, recurringRuleId } from './task-view.js'
 
 interface Props {
   rows: HostedTask[]
   rules: HostedTask[]
-  hosts: readonly TaskHost[]
+  hosts: readonly PeerHost[]
   localName?: string
   filter: string
   setFilter: (value: string) => void
@@ -22,7 +21,6 @@ interface Props {
   stale: (host: string) => boolean
   filtered: boolean
   reset: () => void
-  bots: readonly BotRecord[]
   active: boolean
   loaded: boolean
   refresh: (host?: string) => Promise<void>
@@ -34,8 +32,15 @@ export function RecurringOverview({
   rules,
   hosts,
   localName = '本机',
-  filter, setFilter, limit, setLimit, draft, setDraft, stale, filtered, reset,
-  bots,
+  filter,
+  setFilter,
+  limit,
+  setLimit,
+  draft,
+  setDraft,
+  stale,
+  filtered,
+  reset,
   active,
   loaded,
   refresh,
@@ -43,16 +48,16 @@ export function RecurringOverview({
 }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const choices = hosts.filter(h => !stale(h.id))
-  const unavailable = (id = '') => stale(id) || (!!id && !choices.some(h => h.id === id))
-  const name = (id?: string) => id ? hosts.find(h => h.id === id)?.name ?? l('离线', 'Offline') : localName
+  const choices = hosts.filter((h) => !stale(h.id))
+  const unavailable = (id = '') => stale(id) || (!!id && !choices.some((h) => h.id === id))
+  const name = (id?: string) => (id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : localName)
   const key = (t: HostedTask) => (t.host ?? '') + ':' + recurringRuleId(t)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const runs = rows.filter((t) => !t.schedule?.minutes).sort(newestTaskFirst)
-  const attention = runs.filter((t) => !t.archived && attentionFor(t))
+  const openRuns = runs.filter((t) => !t.archived && t.status !== 'done' && t.status !== 'cancelled')
   const visible =
-    filter === 'all' ? runs : filter === 'attention' ? attention : runs.filter((t) => key(t) === filter)
+    filter === 'all' ? runs : filter === 'open' ? openRuns : runs.filter((t) => key(t) === filter)
 
   async function save(command: TaskCommand, host = draft?.host ?? '') {
     if (busy) return
@@ -71,12 +76,17 @@ export function RecurringOverview({
 
   return (
     <div className="recurring-overview" data-plugin-busy={busy || undefined}>
-      <h3><ClockIcon size={18} aria-hidden />{l('循环规则', 'Schedules')} <b>{rules.length}</b></h3>
+      <h3>
+        <ClockIcon size={18} aria-hidden />
+        {l('循环规则', 'Schedules')} <b>{rules.length}</b>
+      </h3>
       {!draft && error && <Banner variant="danger">{error}</Banner>}
       {loaded && !rules.length && (
-        <EmptyState compact icon={<ClockIcon size={22} />}
+        <EmptyState
+          compact
+          icon={<ClockIcon size={22} />}
           title={filtered ? l('没有符合条件的循环规则', 'No matching schedules') : l('暂无循环规则', 'No schedules yet')}
-          description={!filtered ? l('点击「＋」选择 Bot 和执行间隔。', 'Use + to choose a Bot and interval.') : undefined}
+          description={!filtered ? l('点击「＋」设置周期生成个人待办的间隔。', 'Use + to set a recurring personal to-do interval.') : undefined}
           actions={filtered ? <Button onClick={reset}>{l('清除筛选', 'Clear filters')}</Button> : undefined}
         />
       )}
@@ -85,14 +95,11 @@ export function RecurringOverview({
         const offline = unavailable(rule.host)
         return (
           <div className="task-bar recurring-rule" key={key(rule)}>
-            <span className="task-number">#{rule.id}</span>
             <div>
-              <strong>
-                {rule.title}
-              </strong>
+              <strong>{rule.title}</strong>
               <small>
                 {hosts.length > 0 && <HostLabel name={name(rule.host)} />}
-                {bots.find((b) => b.botId === rule.bot)?.name ?? rule.bot} · {l('每 ', 'Every ')}
+                {l('每 ', 'Every ')}
                 {schedule.minutes}
                 {l(' 分钟', ' min')} ·{' '}
                 {offline && <strong>{l('设备未连接', 'Device offline')} · </strong>}
@@ -129,44 +136,52 @@ export function RecurringOverview({
         )
       })}
       <div className="task-bar recurring-history">
-        <h3><TaskListIcon size={18} aria-hidden />{l('执行记录', 'Run history')} <b>{visible.length}</b></h3>
+        <h3>
+          <TaskListIcon size={18} aria-hidden />
+          {l('生成记录', 'Generated items')} <b>{visible.length}</b>
+        </h3>
         <div className="recurring-filter">
           <Select
-            ariaLabel={l('筛选执行记录', 'Filter runs')}
+            ariaLabel={l('筛选生成记录', 'Filter generated items')}
             value={filter}
             onValueChange={(value) => {
               setFilter(value)
               setLimit(30)
             }}
             options={[
-              { value: 'all', label: l('全部记录', 'All runs') },
-              { value: 'attention', label: l('待我关注', 'Needs me') + ' · ' + attention.length },
+              { value: 'all', label: l('全部记录', 'All items') },
+              { value: 'open', label: l('未完成', 'Open') + ' · ' + openRuns.length },
               ...rules.map((t) => ({ value: key(t), label: name(t.host) + ' #' + t.id + ' ' + t.title }))
             ]}
           />
         </div>
       </div>
-      {loaded && !visible.length && <EmptyState compact
-        title={filter === 'attention' ? l('暂无需要关注的记录', 'No runs need attention') : l('暂无执行记录', 'No runs yet')}
-        actions={filter !== 'all' ? <Button onClick={() => setFilter('all')}>{l('全部记录', 'All runs')}</Button> : undefined}
-      />}
+      {loaded && !visible.length && (
+        <EmptyState
+          compact
+          title={filter === 'open' ? l('暂无未完成的生成事项', 'No open generated items') : l('暂无生成记录', 'No generated items yet')}
+          actions={filter !== 'all' ? <Button onClick={() => setFilter('all')}>{l('全部记录', 'All items')}</Button> : undefined}
+        />
+      )}
       {visible.slice(0, limit).map((run) => (
-        <TaskRow task={run} key={(run.host ?? '') + ':' + run.id} onSelect={view}
-          owner={run.archived ? l('已归档', 'Archived') : undefined}>
+        <TaskRow
+          task={run}
+          key={(run.host ?? '') + ':' + run.id}
+          onSelect={view}
+          owner={run.archived ? l('已归档', 'Archived') : undefined}
+        >
           <small className="task-meta">
             {hosts.length > 0 && <HostLabel name={name(run.host)} />}
             {formatTaskDate(run.created, locale)}
           </small>
         </TaskRow>
       ))}
-      {visible.length > limit && (
-        <Button onClick={() => setLimit(limit + 30)}>{l('加载更多', 'Load more')}</Button>
-      )}
+      {visible.length > limit && <Button onClick={() => setLimit(limit + 30)}>{l('加载更多', 'Load more')}</Button>}
       <Modal
         open={active && !!draft}
         size="sm"
         className="hb-tasks task-schedule"
-        title={draft?.id ? l('编辑循环任务', 'Edit recurring task') : l('新建循环任务', 'New recurring task')}
+        title={draft?.id ? l('编辑循环规则', 'Edit recurring rule') : l('新建循环规则', 'New recurring rule')}
         onClose={() => {
           if (!busy) {
             setDraft(undefined)
@@ -176,14 +191,12 @@ export function RecurringOverview({
         onSubmit={(e) => {
           e.preventDefault()
           if (!draft) return
-          if (!draft.bot) return setError(l('请选择 Bot', 'Select a Bot'))
           const data = new FormData(e.currentTarget)
           void save({
             action: draft.id ? 'edit' : 'create',
             id: draft.id,
             version: draft.version,
             fields: {
-              bot: draft.bot,
               title: String(data.get('title')),
               description: String(data.get('description'))
             },
@@ -199,31 +212,30 @@ export function RecurringOverview({
       >
         {draft && (
           <>
-            <label>
-              {l("执行主机", "Run on")}
-              <Select
-                value={draft.host || 'local'}
-                disabled={!!draft.id || busy}
-                options={[
-                  { value: 'local', label: localName },
-                  ...(draft.host && !choices.some((h) => h.id === draft.host)
-                    ? [{ value: draft.host, label: l('远程 · 离线，请选择主机', 'Remote offline · select a host'), disabled: true }]
-                    : []),
-                  ...choices.map((h) => ({ value: h.id, label: h.name }))
-                ]}
-                onValueChange={(v) =>
-                  setDraft({ ...draft, host: v === 'local' ? '' : v, bot: '' })
-                }
-              />
-            </label>
+            {hosts.length > 0 && (
+              <label>
+                {l('所属主机', 'Host')}
+                <Select
+                  value={draft.host || 'local'}
+                  disabled={!!draft.id || busy}
+                  options={[
+                    { value: 'local', label: localName },
+                    ...(draft.host && !choices.some((h) => h.id === draft.host)
+                      ? [{ value: draft.host, label: l('远程 · 离线，请选择主机', 'Remote offline · select a host'), disabled: true }]
+                      : []),
+                    ...choices.map((h) => ({ value: h.id, label: h.name }))
+                  ]}
+                  onValueChange={(v) => setDraft({ ...draft, host: v === 'local' ? '' : v })}
+                />
+              </label>
+            )}
             <label>
               {l('名称', 'Name')}
               <input required name="title" maxLength={160} defaultValue={draft.title} />
             </label>
             <label>
-              {l('执行指令', 'Instructions')}
+              {l('事项说明', 'Description')}
               <textarea
-                required
                 name="description"
                 rows={4}
                 maxLength={16000}
@@ -231,20 +243,7 @@ export function RecurringOverview({
               />
             </label>
             <label>
-              Bot
-              <Select
-                value={draft.bot || '-'}
-                onValueChange={(bot) => setDraft({ ...draft, bot: bot === '-' ? '' : bot })}
-                options={[
-                  { value: '-', label: l('请选择 Bot', 'Select a Bot') },
-                  ...bots
-                    .filter((b) => resourceHost(b.botId) === (draft.host ?? ''))
-                    .map((b) => ({ value: b.botId, label: b.name }))
-                ]}
-              />
-            </label>
-            <label>
-              {l('下次执行', 'Next run')}
+              {l('下次生成时间', 'Next occurrence')}
               <input
                 type="datetime-local"
                 required
@@ -253,7 +252,7 @@ export function RecurringOverview({
               />
             </label>
             <label>
-              {l('间隔分钟', 'Minutes between runs')}
+              {l('间隔分钟', 'Minutes between occurrences')}
               <input
                 type="number"
                 min="1"

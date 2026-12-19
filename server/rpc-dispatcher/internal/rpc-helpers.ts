@@ -1,5 +1,7 @@
 import {
   createHarborError,
+  normalizePermissionTier,
+  resolveDefaults,
   type AgentModelOptions,
   type DaemonPidMetadata,
   type HarborError,
@@ -7,6 +9,7 @@ import {
   type IPtyRuntime,
   type IWorkspaceService,
   type LanStatus,
+  type PermissionTier,
   type Result,
   type RpcResponse,
   type SessionAction,
@@ -24,7 +27,6 @@ import type { createAgentSubscriptions } from './agent-history.js'
 import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
-  readonly interactions?: ReturnType<typeof import('@harbor/core').createInteractions>
   readonly readResource?: (params: import('@harbor/contracts').RequestParams<'resource.read'>) =>
     Promise<import('@harbor/contracts').RequestResults['resource.read']>
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
@@ -39,6 +41,18 @@ export interface RpcDispatcherDeps {
   readonly diagnostics?: Readonly<RuntimeDiagnostics>
   readonly onNodeDisconnect?: (id: string) => void
   readonly onNodeRequest?: (method: string, params: Record<string, unknown>, conn: TransportConnection) => Promise<unknown>
+  readonly listPeerBots?: () => Promise<readonly {
+    readonly hostId: string
+    readonly hostName: string
+    readonly online: boolean
+    readonly bots: readonly { readonly botId: string; readonly name: string }[]
+  }[]>
+  readonly resolvePeerHost?: (host: string) => string
+  readonly delegatePeer?: (
+    targetHost: string,
+    input: Omit<Extract<import('@harbor/contracts').NodeOperation, { op: 'delegate' }>, 'op'>
+  ) => Promise<{ readonly hostId: string; readonly hostName?: string } & import('@harbor/contracts').NodeDelegateResult>
+  readonly reconcileRemote?: (dispatchId?: string) => Promise<void>
   readonly onLanRequest?: (
     method: string,
     params: Record<string, unknown>
@@ -52,8 +66,9 @@ export interface RpcDispatcherDeps {
     watch(worker: string, parent: string, after: number): void
     acknowledge(worker: string, parent: string, seq: number): void
   }
-  readonly guardWorker?: (command: string, args: readonly string[], workspace: string) => [string, readonly string[]]
   readonly tasks?: ReturnType<typeof import('@harbor/core').createTaskService>
+  readonly onTasksChanged?: () => void
+  readonly readSessionPreview?: (sessionId: SessionId) => string | undefined
   readonly botService?: IBotService
   readonly eventBus: IEventBus
   readonly getMetadata: () => DaemonPidMetadata
@@ -68,7 +83,6 @@ export interface ConnectionState {
 }
 
 export interface RpcCallContext {
-  readonly interactionReply?: boolean
   readonly id: string
   readonly method: string
   readonly params: Record<string, unknown>
@@ -160,4 +174,117 @@ export function checkSessionAction(
     return rpcErr(id, createHarborError('CONFLICT', 'Session action unavailable: ' + action))
   }
   return undefined
+}
+
+export function resolveEffectiveSessionTier(
+  session: SessionRecord | undefined,
+  deps: Pick<RpcDispatcherDeps, 'agentSupervisor' | 'botService' | 'defaults'>,
+  fallbackBotId?: string
+): { readonly tier: PermissionTier; readonly hasExplicitPolicy: boolean } {
+  const ownerBotId = session?.botId ?? session?.createdByBotId ?? fallbackBotId
+  const ownerBot = ownerBotId ? deps.botService?.get(ownerBotId) : undefined
+  const agentKind = session?.agentKind ?? ownerBot?.agentKind ?? undefined
+
+  const launchTier = normalizePermissionTier(session?.launch?.safetyMode, agentKind)
+  if (launchTier) {
+    return { tier: launchTier, hasExplicitPolicy: true }
+  }
+
+  const liveModeVal = session
+    ? deps.agentSupervisor
+        .readAgentHistory?.(session.sessionId, { limit: 1 }, true)
+        ?.configOptions?.find((o) => o.id === 'mode')?.currentValue
+    : undefined
+  const liveTier = normalizePermissionTier(liveModeVal, agentKind)
+  if (liveTier && liveModeVal && liveModeVal !== 'default') {
+    return { tier: liveTier, hasExplicitPolicy: true }
+  }
+
+  const resolved = resolveDefaults(deps.defaults?.list() ?? [], {
+    botId: session?.botId ?? fallbackBotId,
+    createdByBotId: session?.createdByBotId,
+    botAgent: ownerBot?.agentKind,
+    botSafetyMode: ownerBot?.safetyMode,
+    selected: agentKind
+  })
+  if (resolved.safetyMode) {
+    return { tier: resolved.safetyMode, hasExplicitPolicy: true }
+  }
+
+  if (ownerBot?.safetyMode) {
+    const botTier = normalizePermissionTier(ownerBot.safetyMode, agentKind)
+    if (botTier) {
+      return {
+        tier: botTier,
+        hasExplicitPolicy: ownerBot.safetyMode !== 'compat' || agentKind === 'antigravity'
+      }
+    }
+  }
+
+  const fallback: PermissionTier =
+    agentKind === 'antigravity' && Boolean(ownerBotId) ? 'auto' : (liveTier ?? 'default')
+  return {
+    tier: fallback,
+    hasExplicitPolicy: agentKind === 'antigravity' && Boolean(ownerBotId)
+  }
+}
+
+export interface EffectiveSessionConfig {
+  readonly agentKind?: import('@harbor/contracts').AgentKind
+  readonly model?: string
+  readonly effort?: string
+  readonly safetyMode: PermissionTier
+  readonly hasExplicitSafety: boolean
+}
+
+export function resolveEffectiveSessionConfig(
+  session: SessionRecord | undefined,
+  deps: Pick<RpcDispatcherDeps, 'agentSupervisor' | 'botService' | 'defaults'>,
+  fallbackBotId?: string
+): EffectiveSessionConfig {
+  const ownerBotId = session?.botId ?? session?.createdByBotId ?? fallbackBotId
+  const ownerBot = ownerBotId ? deps.botService?.get(ownerBotId) : undefined
+  const resolved = resolveDefaults(deps.defaults?.list() ?? [], {
+    botId: session?.botId ?? fallbackBotId,
+    createdByBotId: session?.createdByBotId,
+    botAgent: ownerBot?.agentKind,
+    botSafetyMode: ownerBot?.safetyMode,
+    selected: session?.agentKind ?? undefined
+  })
+  const agentKind = (session?.agentKind ?? ownerBot?.agentKind ?? resolved.agent) as
+    | import('@harbor/contracts').AgentKind
+    | undefined
+
+  const liveOptions = session
+    ? deps.agentSupervisor.readAgentHistory?.(session.sessionId, { limit: 1 }, true)?.configOptions
+    : undefined
+  const liveModelOpt = liveOptions?.find((o) => o.id === 'model')?.currentValue
+  const liveEffortOpt = liveOptions?.find((o) => o.id === 'thought_level')?.currentValue
+
+  const model = session?.launch?.model
+    ? session.launch.model
+    : liveModelOpt !== undefined
+      ? liveModelOpt === 'cli-default' || !liveModelOpt.trim()
+        ? undefined
+        : liveModelOpt.trim()
+      : resolved.model
+
+  const effort = session?.launch?.effort
+    ? session.launch.effort
+    : liveEffortOpt !== undefined
+      ? liveEffortOpt === 'cli-default' || !liveEffortOpt.trim()
+        ? undefined
+        : liveEffortOpt.trim()
+      : !model || model === resolved.model
+        ? resolved.effort
+        : undefined
+
+  const safety = resolveEffectiveSessionTier(session, deps, fallbackBotId)
+  return {
+    ...(agentKind ? { agentKind } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    safetyMode: safety.tier,
+    hasExplicitSafety: safety.hasExplicitPolicy
+  }
 }

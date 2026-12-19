@@ -1,8 +1,8 @@
 import { PluginBoundary } from '../../design-system/index.js'
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import {
   Banner, Button, CpuIcon, Field, Input, Modal, PaletteIcon,
-  Select, ServerIcon, SettingsIcon, TerminalIcon, useT, type I18nKey
+  Select, ServerIcon, SettingsIcon, TerminalIcon, useOverlayHistory, useT, type I18nKey
 } from '../../design-system/index.js'
 import { settingsGroups, settingsLinks } from './navigation.js'
 import type { ConnectionSnapshot } from '../../state-settings/index.js'
@@ -12,10 +12,52 @@ import { ConnectionPage } from './ConnectionModal.js'
 import { Appearance, TerminalPreview, useTerminalFields } from './SettingsPanel.js'
 import './settings.css'
 
-const Connection = createContext<ConnectionSnapshot | null>(null)
-function ConnectionSettings() {
-  const conn = useContext(Connection)!
-  return <ConnectionPage conn={conn} />
+interface DevicesContextValue {
+  readonly conn: ConnectionSnapshot
+  readonly remote: boolean
+  readonly canManageLan: boolean
+  readonly nodesPanel?: ReactNode
+}
+
+const DevicesContext = createContext<DevicesContextValue | null>(null)
+
+function DevicesAndConnectionsSettings() {
+  const t = useT()
+  const ctx = useContext(DevicesContext)!
+  const localDesktop = !ctx.remote
+  return (
+    <div className="hb-pref-devices-stack">
+      <section className="hb-settings-group" aria-label={t('prefs.connSection')}>
+        <h3>1. {t('prefs.connSection')}</h3>
+        <ConnectionPage conn={ctx.conn} />
+      </section>
+
+      <section className="hb-settings-group" aria-label={t('prefs.meshSection')}>
+        <h3>2. {t('prefs.meshSection')}</h3>
+        {localDesktop && ctx.nodesPanel ? (
+          ctx.nodesPanel
+        ) : (
+          <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
+        )}
+      </section>
+
+      <section className="hb-settings-group" aria-label={t('prefs.phoneSection')}>
+        <h3>3. {t('prefs.phoneSection')}</h3>
+        {localDesktop && ctx.canManageLan ? (
+          <LanManager />
+        ) : (
+          <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function normalizeLocation(location: Location): Location {
+  if (location.section === 'nodes' || location.section === 'phone') {
+    return { ...location, section: 'connection' }
+  }
+  return location
 }
 
 export const terminalSection: SettingSection = {
@@ -29,11 +71,10 @@ export const settingsPlugin = {
     { id: 'appearance', group: 'device', label: 'settings.appearance', keywords: 'theme language 语言 主题',
       navigation: { group: { label: 'prefs.general', order: 10 }, order: 10, icon: PaletteIcon },
       offline: true, Page: Appearance },
-    { id: 'phone', group: 'service', label: 'prefs.phone', localOnly: true,
-      navigation: { group: { label: 'prefs.devices', order: 40 }, order: 20 },
-      visible: ctx => ctx.canManageLan, keywords: '手机 局域网 授权 phone LAN', Page: () => <LanManager /> },
-    { id: 'connection', group: 'service', label: 'conn.local', offline: true, localOnly: true,
-      navigation: { group: { label: 'prefs.devices', order: 40 }, order: 30, icon: ServerIcon }, Page: ConnectionSettings },
+    { id: 'connection', group: 'service', label: 'prefs.devices', offline: true,
+      navigation: { group: { label: 'prefs.general', order: 10 }, order: 40, icon: ServerIcon },
+      keywords: '设备 连接 主机 节点 手机 局域网 配对 connection device host node phone LAN',
+      Page: DevicesAndConnectionsSettings },
     { id: 'plugins', group: 'service', label: 'prefs.plugins', offline: true, Page: PluginSettings,
       navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 10 }, visible: ctx => ctx.hasPluginActions }
   ] satisfies SettingSection[],
@@ -63,8 +104,12 @@ interface Props {
   onLocation?: (location: Location) => void
   initial: Location
   onClose: () => void
+  onDirtyChange?: (dirty: boolean) => void
   conn: ConnectionSnapshot
   sources: Record<string, TargetSource>
+  remote?: boolean
+  canManageLan?: boolean
+  nodesPanel?: ReactNode
 }
 function Fields({ useFields }: { useFields: NonNullable<SettingSection['useFields']> }) {
   const t = useT()
@@ -98,13 +143,40 @@ function Section({ definition, location, close, report, active }: {
   </div>
 }
 
-function SettingsCenter({ initial, onLocation, sections, conn, sources, onClose, pluginActions = [], workbenchActions = [] }: Props) {
+function SettingsCenter({
+  initial: rawInitial,
+  onLocation,
+  sections,
+  conn,
+  sources,
+  onClose,
+  onDirtyChange,
+  pluginActions = [],
+  workbenchActions = [],
+  remote = false,
+  canManageLan = false,
+  nodesPanel
+}: Props) {
   const t = useT()
+  const initial = normalizeLocation(rawInitial)
   const initialTarget = sections.find(s => s.id === initial.section)?.target
   const [current, navigate] = useState(initial)
   const [chosen, choose] = useState<Record<string, string>>({})
   const [query, search] = useState('')
   const [list, showList] = useState(false)
+  const [narrowSettings, setNarrowSettings] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 720px)').matches
+      : false
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(max-width: 720px)')
+    const sync = () => setNarrowSettings(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
   useEffect(() => {
     navigate(initial)
     if (initial.target && initialTarget) {
@@ -112,7 +184,7 @@ function SettingsCenter({ initial, onLocation, sections, conn, sources, onClose,
       choose(old => old[initialTarget] === id ? old : { ...old, [initialTarget]: id })
     }
     showList(false)
-  }, [initial, initialTarget])
+  }, [initial.section, initial.target, initial.tab, initialTarget])
   const [confirm, setConfirm] = useState(false)
   const [flags, setFlags] = useState<Record<string, Flag>>({})
   const [reports] = useState(() => new Map<string, (flag?: Flag) => void>())
@@ -150,12 +222,29 @@ function SettingsCenter({ initial, onLocation, sections, conn, sources, onClose,
     if (!definition) return
     if (current.section !== definition.id) navigate({ section: definition.id })
     if (offline || empty) return
-    if (initial.section !== definition.id || initial.target !== target || initial.tab !== tab)
+    if (rawInitial.section !== definition.id || rawInitial.target !== target || rawInitial.tab !== tab)
       onLocation?.({section:definition.id, target, tab})
     visit(old => old[key] && old[key].tab === tab ? old : { ...old, [key]: { section: definition.id, target, tab } })
   }, [key, definition, current.section, target, tab, offline, empty])
   const dirty = Object.values(flags).some(f => f.dirty)
   const busy = Object.values(flags).some(f => f.busy)
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+    return () => onDirtyChange?.(false)
+  }, [dirty, onDirtyChange])
+  useOverlayHistory(true, () => {
+    if (busy) return false
+    if (dirty) {
+      setConfirm(true)
+      return false
+    }
+    onClose()
+    return true
+  })
+  useOverlayHistory(narrowSettings && !list, () => {
+    showList(true)
+    return true
+  })
   function close() {
     if (busy) return
     if (dirty) setConfirm(true)
@@ -207,7 +296,7 @@ function SettingsCenter({ initial, onLocation, sections, conn, sources, onClose,
             }} />}
         </header>
         {offline ? <p>{t('prefs.offline')}</p> : empty ? <p>{t(selected ? 'prefs.missing' : 'prefs.noTarget')}</p> : null}
-        <Connection.Provider value={conn}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
+        <DevicesContext.Provider value={{ conn, remote, canManageLan, nodesPanel }}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
           {Object.entries(visited).map(([id, location]) => {
             const s = availablePage(location)
             if (!s) return null
@@ -220,7 +309,7 @@ function SettingsCenter({ initial, onLocation, sections, conn, sources, onClose,
             return <Section key={id} definition={s} location={location} close={close}
               report={reports.get(id)!} active={key === id && !offline} />
           })}
-        </PluginActions.Provider></Connection.Provider>
+        </PluginActions.Provider></DevicesContext.Provider>
       </section>
     </div>
   </Modal>

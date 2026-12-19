@@ -213,15 +213,13 @@ it('switches signed Diff and adapter releases without replacing the PTY or live 
         RPC_METHOD.AGENT_CREATE, { workspaceId, agentKind: 'codex' })).sessionId
       await install('codex', adapter('A'))
       const old = await start()
-      await install('diff', 'export function getGitDiff(){ return {ok:true,value:[{path:"signed"}]} }')
-      expect(unwrap(await reader.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId }))).toEqual([{ path: 'signed' }])
-      unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'rollback', id: 'diff' }))
-      expect(unwrap(await reader.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId }))).toEqual([])
       await install('codex', adapter('B'))
-      for (const id of [old, await start()]) {
+      const mid = await start()
+      unwrap(await writer.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'rollback', id: 'codex' }))
+      for (const id of [old, mid, await start()]) {
         unwrap(await writer.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: id, content: 'offline' }))
       }
-      expect(await readFile(log, 'utf8')).toBe('AB')
+      expect(await readFile(log, 'utf8')).toBe('ABA')
       unwrap(reader.sendPtyWrite(sessionId, "printf '%s_after\\n' \"$marker\"\n"))
       await expect.poll(() => output, { timeout: 3000 }).toContain('before_after')
     })

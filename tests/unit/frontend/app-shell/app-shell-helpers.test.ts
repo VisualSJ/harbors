@@ -102,27 +102,33 @@ describe('app-shell beginner UX helpers', () => {
     expect(formatRelativeTime(now - 3 * 86_400_000, now, 'zh')).toBe('3天前')
   })
 
-  it('differentiates active and exited session subtitles in en and zh', () => {
+  it('differentiates active and read-only ended session subtitles in en and zh without dormant jargon', () => {
     expect(
       formatSessionSubtitle({ agentKind: 'antigravity', agentMode: 'structured' }, 'idle')
     ).toBe('antigravity · Chat')
     expect(
+      formatSessionSubtitle({ agentKind: 'antigravity', agentMode: 'structured' }, 'dormant')
+    ).toBe('antigravity · Chat')
+    expect(
       formatSessionSubtitle({ agentKind: 'antigravity', agentMode: 'structured' }, 'exited')
-    ).toBe('antigravity · Exited')
+    ).toBe('antigravity · Ended (read-only)')
     expect(formatSessionSubtitle({ agentKind: 'codex', agentMode: 'pty' }, 'running')).toBe(
-      'codex · Terminal'
+      'Detected CLI · codex'
     )
     expect(formatSessionSubtitle({ agentKind: null, agentMode: 'none' }, 'idle')).toBe('Terminal')
     expect(formatSessionSubtitle({ agentKind: null, agentMode: 'none' }, 'exited')).toBe(
-      'Terminal · Exited'
+      'Terminal · Ended (read-only)'
     )
 
     expect(
       formatSessionSubtitle({ agentKind: 'antigravity', agentMode: 'structured' }, 'idle', 'zh')
     ).toBe('antigravity · 对话')
     expect(
+      formatSessionSubtitle({ agentKind: 'antigravity', agentMode: 'structured' }, 'dormant', 'zh')
+    ).toBe('antigravity · 对话')
+    expect(
       formatSessionSubtitle({ agentKind: 'antigravity', agentMode: 'structured' }, 'exited', 'zh')
-    ).toBe('antigravity · 已结束')
+    ).toBe('antigravity · 已结束（只读）')
     expect(formatSessionSubtitle({ agentKind: null, agentMode: 'none' }, 'idle', 'zh')).toBe('终端')
   })
 })

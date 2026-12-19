@@ -1,12 +1,23 @@
 import { QueueStrip, type QueueControl } from './QueueStrip.js'
-import type { AgentConfigChoice, AgentConfigOption } from '@harbor/contracts'
-import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react'
 import {
+  normalizePermissionTier,
+  sanitizeComposerCommands,
+  type AgentComposerCommand,
+  type AgentConfigChoice,
+  type AgentConfigOption,
+  type WorkspaceMentionEntry
+} from '@harbor/contracts'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  Badge,
   Banner,
+  BotIcon,
   Button,
+  CloseIcon,
   CpuIcon,
   PaperclipIcon,
   Popover,
+  QuoteIcon,
   Select,
   ShieldIcon as LucideShieldIcon,
   SlidersIcon,
@@ -18,15 +29,42 @@ import {
 } from '../../design-system/index.js'
 import { DraftChip } from './AttachmentView.js'
 import { attachmentAccept, clipboardFiles, validateAttachment } from './attachments.js'
-import { useAgentsStore, type AgentApprovalModel, type ChatAttachmentRef, type SessionAttachmentCapabilities } from '../../state-agents/index.js'
-import { InteractionCard } from './InteractionCard.js'
+import {
+  useAgentsStore,
+  type AgentApprovalModel,
+  type AgentTurnModel,
+  type ChatAttachmentRef,
+  type SessionAttachmentCapabilities
+} from '../../state-agents/index.js'
 import { ApprovalDock } from './ApprovalDock.js'
+import {
+  buildBuiltinSideChatCommands,
+  formatQuoteChipPreview,
+  parseSideChatCommand,
+  type ChatQuoteItem
+} from './quote-helpers.js'
 import { ArrowUpIcon, StopSquareIcon } from './chat-helpers.js'
+import {
+  applyAutocompleteSelection,
+  cycleNextPermissionMode,
+  deriveGhostSuggestion,
+  detectComposerTrigger,
+  extractSentPromptHistory,
+  filterBotContextMentions,
+  filterComposerCommands,
+  isImeComposing,
+  stepPromptHistory,
+  toFileMentionItems,
+  type BotContextMentionTarget,
+  type ComposerAutocompleteItem,
+  type PromptHistoryNavState
+} from './composer-ux.js'
 
 function resolveConfigCategory(
   option: AgentConfigOption
-): 'model' | 'thought_level' | 'mode' | 'other' {
+): 'agent' | 'model' | 'thought_level' | 'mode' | 'other' {
   const key = (option.category ?? option.id).toLowerCase()
+  if (key === 'agent' || option.id === 'agent') return 'agent'
   if (key === 'model') return 'model'
   if (key === 'thought_level' || key === 'thinking' || key === 'reasoning_effort') {
     return 'thought_level'
@@ -37,13 +75,14 @@ function resolveConfigCategory(
 
 function localizeConfigCategoryLabel(option: AgentConfigOption, t: TranslatorFn): string {
   const cat = resolveConfigCategory(option)
+  if (cat === 'agent') return t('chat.configCategoryAgent')
   if (cat === 'model') return t('chat.configCategoryModel')
   if (cat === 'thought_level') return t('chat.configCategoryThought')
   if (cat === 'mode') return t('chat.configCategoryMode')
   return option.name
 }
 
-function localizeConfigChoiceLabel(
+export function localizeConfigChoiceLabel(
   option: AgentConfigOption,
   choice: AgentConfigChoice,
   t: TranslatorFn
@@ -58,10 +97,13 @@ function localizeConfigChoiceLabel(
     if (val === 'xhigh' || val === 'extra') return t('chat.configThoughtXhigh')
   }
   if (cat === 'mode') {
-    if (val === 'default') return t('chat.configModeDefault')
-    if (val === 'accept-edits' || val === 'accept_edits') return t('chat.configModeAcceptEdits')
-    if (val === 'auto') return t('chat.configModeAuto')
-    if (val === 'plan') return t('chat.configModePlan')
+    if (choice.name && choice.name !== choice.value) return choice.name
+    const tier = normalizePermissionTier(choice.value)
+    if (tier === 'plan') return 'Plan'
+    if (tier === 'default') return 'Default'
+    if (tier === 'accept-edits') return 'Accept Edits'
+    if (tier === 'auto') return 'Auto'
+    if (tier === 'bypass') return 'Turbo'
   }
   return choice.name
 }
@@ -73,14 +115,13 @@ function localizeConfigChoiceDesc(
 ): string | undefined {
   if (!choice) return option.description
   const cat = resolveConfigCategory(option)
-  const val = choice.value.toLowerCase()
   if (cat === 'mode') {
-    if (val === 'default') return t('chat.configModeDefaultDesc')
-    if (val === 'accept-edits' || val === 'accept_edits') {
-      return t('chat.configModeAcceptEditsDesc')
-    }
-    if (val === 'auto') return t('chat.configModeAutoDesc')
-    if (val === 'plan') return t('chat.configModePlanDesc')
+    const tier = normalizePermissionTier(choice.value)
+    if (tier === 'plan') return t('chat.configModePlanDesc')
+    if (tier === 'default') return t('chat.configModeDefaultDesc')
+    if (tier === 'accept-edits') return t('chat.configModeAcceptEditsDesc')
+    if (tier === 'auto') return t('chat.configModeAutoDesc')
+    if (tier === 'bypass') return t('chat.configModeBypassDesc')
   }
   return choice.description ?? option.description
 }
@@ -112,12 +153,11 @@ function ComposerConfigBar({
         const activeDesc = localizeConfigChoiceDesc(option, activeChoice, t)
         const tooltip = activeDesc ? `${categoryLabel}: ${activeDesc}` : categoryLabel
 
-        const isAutoSafety =
-          cat === 'mode' &&
-          (option.currentValue === 'auto' || option.currentValue === 'accept-edits')
+        const isBypassSafety =
+          cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
         const isFastThought = cat === 'thought_level' && option.currentValue === 'low'
 
-        const tone: SelectTone = isAutoSafety
+        const tone: SelectTone = isBypassSafety
           ? 'warning'
           : isFastThought
             ? 'accent'
@@ -130,7 +170,9 @@ function ComposerConfigBar({
         }))
 
         const leadingIcon =
-          cat === 'model' ? (
+          cat === 'agent' ? (
+            <BotIcon size={12} strokeWidth={1.75} />
+          ) : cat === 'model' ? (
             <CpuIcon size={12} strokeWidth={1.75} />
           ) : cat === 'thought_level' ? (
             <ZapIcon size={12} strokeWidth={1.75} />
@@ -167,9 +209,11 @@ function ComposerConfigBar({
 export function shouldSubmitComposerKey(event: {
   readonly key: string
   readonly shiftKey: boolean
-  readonly nativeEvent?: { readonly isComposing?: boolean }
+  readonly keyCode?: number
+  readonly isComposing?: boolean
+  readonly nativeEvent?: { readonly isComposing?: boolean; readonly keyCode?: number }
 }): boolean {
-  return event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing
+  return event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)
 }
 
 export interface ComposerDockProps {
@@ -177,8 +221,17 @@ export interface ComposerDockProps {
   readonly running?: boolean
   readonly enqueue?: boolean
   readonly sessionId?: string
-  readonly conversationGoal?: (fallback: ReactNode, disabled: boolean) => ReactNode
-  readonly interaction?: import('@harbor/contracts').SessionInteraction
+  readonly workspaceId?: string
+  readonly agentKind?: string | null
+  readonly isPureBotChat?: boolean
+  readonly hostOffline?: boolean
+  readonly sessionStatus?: string
+  readonly turns?: readonly AgentTurnModel[]
+  readonly availableCommands?: readonly AgentComposerCommand[]
+  readonly fileMentions?: readonly WorkspaceMentionEntry[]
+  readonly botMentionTargets?: readonly BotContextMentionTarget[]
+  readonly nativeSuggestedPrompt?: string
+  readonly onSearchWorkspaceMentions?: (query: string) => Promise<readonly WorkspaceMentionEntry[]>
   readonly attachmentCapabilities?: SessionAttachmentCapabilities
   readonly visible: boolean
   readonly focused: boolean
@@ -208,13 +261,29 @@ export interface ComposerDockProps {
   readonly onConfigChange: (configId: string, value: string) => void
   readonly onDismissError: () => void
   readonly newBotChat?: boolean
+  readonly autoFocus?: boolean
+  readonly inlineConfig?: boolean
   readonly onLaunchAgent?: () => void
+  readonly quotes?: readonly ChatQuoteItem[]
+  readonly onRemoveQuote?: (quoteId: string) => void
+  readonly focusSignal?: number
+  readonly sideChatEnabled?: boolean
+  readonly onSideChatCommand?: (command: 'btw' | 'side', question: string) => void
 }
 
 export function ComposerDock({
-  interaction,
-  conversationGoal,
   sessionId,
+  workspaceId,
+  agentKind,
+  isPureBotChat = false,
+  hostOffline = false,
+  sessionStatus,
+  turns = [],
+  availableCommands,
+  fileMentions,
+  botMentionTargets = [],
+  nativeSuggestedPrompt,
+  onSearchWorkspaceMentions,
   attachmentCapabilities,
   visible,
   focused,
@@ -243,11 +312,235 @@ export function ComposerDock({
   onApprove,
   onResetConfig, onConfigChange,
   onDismissError,
-  newBotChat, onLaunchAgent
+  newBotChat,
+  autoFocus,
+  inlineConfig,
+  onLaunchAgent,
+  quotes = [],
+  onRemoveQuote,
+  focusSignal,
+  sideChatEnabled = false,
+  onSideChatCommand
 }: ComposerDockProps) {
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
+  const [cursorIndex, setCursorIndex] = useState<number>(draft.length)
+  const [composing, setComposing] = useState(false)
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null)
+  const [dismissedGhostKey, setDismissedGhostKey] = useState<string | null>(null)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [historyNav, setHistoryNav] = useState<PromptHistoryNavState>({
+    index: null,
+    stashedDraft: ''
+  })
+  const [discoveredCommands, setDiscoveredCommands] = useState<readonly AgentComposerCommand[]>([])
+  const [remoteMentions, setRemoteMentions] = useState<readonly WorkspaceMentionEntry[]>([])
+
+  useEffect(() => {
+    setCursorIndex(draft.length)
+  }, [draft.length])
+
+  useEffect(() => {
+    if (!focusSignal || !visible) return
+    queueMicrotask(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      const end = el.value.length
+      try {
+        el.setSelectionRange(end, end)
+      } catch {
+        // Ignore in stub environments
+      }
+    })
+  }, [focusSignal, visible])
+
+  // Discover host/workspace slash commands & skills immediately (including blank lazy sessions)
+  useEffect(() => {
+    if (!visible || hostOffline || isExited) return
+    const fetchCmds = useAgentsStore.getState().fetchComposerCommands
+    if (!sessionId && !workspaceId && !agentKind) return
+    let active = true
+    void fetchCmds({
+      ...(sessionId ? { sessionId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(agentKind ? { agentKind } : {})
+    }).then((cmds) => {
+      if (active) setDiscoveredCommands(cmds)
+    })
+    return () => {
+      active = false
+    }
+  }, [visible, hostOffline, isExited, sessionId, workspaceId, agentKind])
+
+  const builtinSideCommands = useMemo(
+    () => (sideChatEnabled ? buildBuiltinSideChatCommands(t) : []),
+    [sideChatEnabled, t]
+  )
+
+  const mergedCommands = useMemo(
+    () => sanitizeComposerCommands([...builtinSideCommands, ...(availableCommands ?? []), ...discoveredCommands]),
+    [builtinSideCommands, availableCommands, discoveredCommands]
+  )
+
+  const detectedTrigger = useMemo(() => {
+    if (!visible || isExited || hostOffline || composing) return null
+    return detectComposerTrigger(draft, cursorIndex, { allowDollar: agentKind === 'codex' })
+  }, [visible, isExited, hostOffline, composing, draft, cursorIndex, agentKind])
+
+  const triggerInstanceKey = detectedTrigger
+    ? `${detectedTrigger.mode}:${detectedTrigger.trigger}:${detectedTrigger.replaceStart}:${detectedTrigger.query}`
+    : null
+
+  // Fetch workspace @ file/folder mentions when typing @ in a project or Worker session
+  useEffect(() => {
+    if (
+      !detectedTrigger ||
+      detectedTrigger.mode !== 'mention' ||
+      isPureBotChat ||
+      fileMentions !== undefined ||
+      hostOffline
+    ) {
+      return
+    }
+    const searchFn =
+      onSearchWorkspaceMentions ??
+      ((q: string) =>
+        useAgentsStore.getState().searchWorkspaceMentions({
+          ...(sessionId ? { sessionId } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          query: q,
+          limit: 35
+        }))
+    let active = true
+    void searchFn(detectedTrigger.query).then((entries) => {
+      if (active) setRemoteMentions(entries)
+    })
+    return () => {
+      active = false
+    }
+  }, [
+    detectedTrigger,
+    isPureBotChat,
+    fileMentions,
+    hostOffline,
+    onSearchWorkspaceMentions,
+    sessionId,
+    workspaceId
+  ])
+
+  const autocompleteItems = useMemo<readonly ComposerAutocompleteItem[]>(() => {
+    if (!detectedTrigger) return []
+    if (detectedTrigger.mode === 'command') {
+      return filterComposerCommands(mergedCommands, detectedTrigger.query, agentKind)
+    }
+    if (isPureBotChat) {
+      return filterBotContextMentions(botMentionTargets, detectedTrigger.query)
+    }
+    const entries = fileMentions ?? remoteMentions
+    return toFileMentionItems(entries)
+  }, [
+    detectedTrigger,
+    mergedCommands,
+    agentKind,
+    isPureBotChat,
+    botMentionTargets,
+    fileMentions,
+    remoteMentions
+  ])
+
+  const isMenuOpen =
+    Boolean(detectedTrigger) &&
+    triggerInstanceKey !== dismissedTriggerKey &&
+    autocompleteItems.length > 0
+
+  useEffect(() => {
+    setActiveIndex(0)
+  }, [triggerInstanceKey])
+
+  const safeActiveIndex =
+    autocompleteItems.length > 0
+      ? Math.max(0, Math.min(activeIndex, autocompleteItems.length - 1))
+      : 0
+
+  const ghostSuggestion = useMemo(
+    () =>
+      deriveGhostSuggestion(
+        {
+          canSend,
+          running: Boolean(running),
+          isExited,
+          hostOffline,
+          draft,
+          autocompleteOpen: isMenuOpen,
+          isComposing: composing,
+          isPureBotChat,
+          agentKind,
+          configOptions,
+          turns,
+          sessionStatus,
+          nativeSuggestedPrompt,
+          dismissedStateKey: dismissedGhostKey
+        },
+        t
+      ),
+    [
+      canSend,
+      running,
+      isExited,
+      hostOffline,
+      draft,
+      isMenuOpen,
+      composing,
+      isPureBotChat,
+      agentKind,
+      configOptions,
+      turns,
+      sessionStatus,
+      nativeSuggestedPrompt,
+      dismissedGhostKey,
+      t
+    ]
+  )
+
+  const promptHistory = useMemo(() => extractSentPromptHistory(turns), [turns])
+
+  const focusAndPlaceCaret = (pos: number) => {
+    queueMicrotask(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      try {
+        el.setSelectionRange(pos, pos)
+      } catch {
+        // Ignore non-DOM SSR/stub test environments
+      }
+      setCursorIndex(pos)
+    })
+  }
+
+  const applySelection = (item: ComposerAutocompleteItem) => {
+    if (!detectedTrigger) return
+    const { nextDraft, nextCursor } = applyAutocompleteSelection(
+      draft,
+      detectedTrigger,
+      item,
+      agentKind
+    )
+    setDismissedTriggerKey(null)
+    setHistoryNav({ index: null, stashedDraft: '' })
+    onDraftChange(nextDraft)
+    focusAndPlaceCaret(nextCursor)
+  }
+
+  const acceptGhostText = () => {
+    if (!ghostSuggestion) return
+    const text = ghostSuggestion.text
+    setHistoryNav({ index: null, stashedDraft: '' })
+    onDraftChange(text)
+    focusAndPlaceCaret(text.length)
+  }
 
   const picker = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
@@ -257,14 +550,35 @@ export function ComposerDock({
   const caps = supported && sessionId && (attachmentCapabilities?.images || attachmentCapabilities?.files)
     ? attachmentCapabilities : undefined
   const canQueue = !!enqueue && !!queue?.queue
-  const canInsert = canQueue && !!running && canInterrupt && !queue?.queue?.paused && !interaction && !pendingApprovals.length
+  const canInsert = canQueue && !!running && canInterrupt && !queue?.queue?.paused && !pendingApprovals.length
   const canAttach = !!caps && visible && !isExited && (canSend || canInterrupt || canQueue)
   const incompatible = drafts.find(d => !(d.image ? caps?.images : caps?.files))
   const warning = incompatible ? t(incompatible.image ? 'chat.noImages' : 'chat.noFiles') : rejection
-  const canSubmit = visible && (enqueue ? canQueue : canSend) && !busy && !queue?.busy && !isExited && !warning &&
-    (!!draft.trim() || drafts.length > 0) && drafts.every(d => d.status === 'ready')
+  const sideCommandMatch = useMemo(
+    () => (sideChatEnabled && onSideChatCommand ? parseSideChatCommand(draft) : null),
+    [sideChatEnabled, onSideChatCommand, draft]
+  )
+  const canSubmitSideCommand = Boolean(sideCommandMatch && visible && !hostOffline && !isExited)
+  const canSubmit =
+    canSubmitSideCommand ||
+    (visible &&
+      (enqueue ? canQueue : canSend) &&
+      !busy &&
+      !queue?.busy &&
+      !isExited &&
+      !warning &&
+      (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
+      drafts.every((d) => d.status === 'ready'))
   const submit = (insert = false) => {
+    if (canSubmitSideCommand && sideCommandMatch && onSideChatCommand) {
+      setHistoryNav({ index: null, stashedDraft: '' })
+      setDismissedTriggerKey(null)
+      onSideChatCommand(sideCommandMatch.command, sideCommandMatch.question)
+      return
+    }
     if (!canSubmit || (insert && !canInsert)) return
+    setHistoryNav({ index: null, stashedDraft: '' })
+    setDismissedTriggerKey(null)
     onSubmit(draft, drafts.map(d => ({ id: d.meta!.id })), insert)
   }
 
@@ -316,8 +630,127 @@ export function ComposerDock({
     return () => observer.disconnect()
   }, [draft, visible, modeKey])
 
+  const handleEscapeLayer = (): boolean => {
+    if (isMenuOpen && triggerInstanceKey) {
+      setDismissedTriggerKey(triggerInstanceKey)
+      return true
+    }
+    if (ghostSuggestion) {
+      setDismissedGhostKey(ghostSuggestion.stateKey)
+      return true
+    }
+    if (running && canInterrupt && !busy && !queue?.busy) {
+      onStop()
+      return true
+    }
+    return false
+  }
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (!visible || !focused) return
+    if (isImeComposing(event)) return
+
+    if (event.key === 'Escape') {
+      if (handleEscapeLayer()) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+
+    if (
+      event.key === 'Tab' &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      if (canConfigure && !updatingConfig) {
+        const cycled = cycleNextPermissionMode(configOptions)
+        if (cycled) {
+          event.preventDefault()
+          onConfigChange(cycled.configId, cycled.nextValue)
+        }
+      }
+      return
+    }
+
+    if (isMenuOpen && autocompleteItems.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setActiveIndex((idx) => (idx + 1) % autocompleteItems.length)
+        return
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setActiveIndex((idx) => (idx - 1 + autocompleteItems.length) % autocompleteItems.length)
+        return
+      }
+      if (
+        (event.key === 'Tab' && !event.shiftKey) ||
+        (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey)
+      ) {
+        const chosen = autocompleteItems[safeActiveIndex]
+        if (
+          event.key === 'Enter' &&
+          canSubmitSideCommand &&
+          sideCommandMatch &&
+          chosen?.itemKind === 'command' &&
+          chosen.command.name === sideCommandMatch.command
+        ) {
+          event.preventDefault()
+          submit()
+          return
+        }
+        if (chosen) {
+          event.preventDefault()
+          applySelection(chosen)
+          return
+        }
+      }
+    }
+
+    if (
+      ghostSuggestion &&
+      draft.length === 0 &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      (event.key === 'Tab' || event.key === 'ArrowRight')
+    ) {
+      event.preventDefault()
+      acceptGhostText()
+      return
+    }
+
+    if (
+      !isMenuOpen &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      const selStart = event.currentTarget.selectionStart ?? draft.length
+      const selEnd = event.currentTarget.selectionEnd ?? draft.length
+      const stepped = stepPromptHistory({
+        direction: event.key === 'ArrowUp' ? 'up' : 'down',
+        history: promptHistory,
+        state: historyNav,
+        draft,
+        selectionStart: selStart,
+        selectionEnd: selEnd
+      })
+      if (stepped.handled) {
+        event.preventDefault()
+        setHistoryNav(stepped.nextState)
+        onDraftChange(stepped.nextDraft)
+        focusAndPlaceCaret(stepped.nextDraft.length)
+        return
+      }
+    }
+
     if (shouldSubmitComposerKey(event)) {
       event.preventDefault()
       submit(!!running && (event.metaKey || event.ctrlKey))
@@ -325,11 +758,40 @@ export function ComposerDock({
   }
 
   const disabled = busy || !canSend || isExited
-  const request = interaction && sessionId
-    ? <InteractionCard key={interaction.id} sessionId={sessionId} card={interaction} disabled={disabled} />
-    : null
+  useEffect(() => {
+    if (!autoFocus || !visible || !focused || disabled) return
+    textareaRef.current?.focus()
+  }, [autoFocus, visible, focused, disabled, sessionId])
+  const badgeLabel = (kind: ComposerAutocompleteItem['badgeKind']): string => {
+    switch (kind) {
+      case 'command':
+        return t('chat.autocompleteKindCommand')
+      case 'skill':
+        return t('chat.autocompleteKindSkill')
+      case 'prompt':
+        return t('chat.autocompleteKindPrompt')
+      case 'file':
+        return t('chat.autocompleteKindFile')
+      case 'directory':
+        return t('chat.autocompleteKindDir')
+      case 'project':
+        return t('chat.autocompleteKindProject')
+      case 'bot':
+        return t('chat.autocompleteKindBot')
+    }
+  }
+
   return (
-    <div className="hb-chat__dock">
+    <div
+      className="hb-chat__dock"
+      onKeyDown={(event) => {
+        if (!visible || !focused || event.defaultPrevented || isImeComposing(event)) return
+        if (event.key === 'Escape' && handleEscapeLayer()) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
+    >
       <div className="hb-chat__dock-inner"
         onPaste={canAttach ? event => {
           const files = clipboardFiles(event.clipboardData)
@@ -361,8 +823,6 @@ export function ComposerDock({
           busy={busy || !canApprove}
           onDecision={onApprove}
         />
-
-        {!pendingApprovals.length && (visible && conversationGoal ? conversationGoal(request, disabled) : request)}
 
         {sessionError ? (
           <Banner
@@ -397,6 +857,45 @@ export function ComposerDock({
         ) : null}
 
         {queue && <QueueStrip control={queue} insert={canInsert} />}
+        <div className="hb-chat__composer-wrap">
+          {isMenuOpen ? (
+            <div
+              className="hb-chat__autocomplete"
+              role="listbox"
+              aria-label={t('chat.autocompleteAria')}
+            >
+              {autocompleteItems.map((item, idx) => {
+                const active = idx === safeActiveIndex
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={`hb-chat__autocomplete-item${
+                      active ? ' hb-chat__autocomplete-item--active' : ''
+                    }`}
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      applySelection(item)
+                    }}
+                  >
+                    <span className="hb-chat__autocomplete-main">
+                      <span className="hb-chat__autocomplete-label">{item.primaryLabel}</span>
+                      {'argumentHint' in item && item.argumentHint ? (
+                        <span className="hb-chat__autocomplete-arg">{item.argumentHint}</span>
+                      ) : null}
+                      {item.description ? (
+                        <span className="hb-chat__autocomplete-desc">{item.description}</span>
+                      ) : null}
+                    </span>
+                    <Badge variant="neutral">{badgeLabel(item.badgeKind)}</Badge>
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
         <div
           data-dragging={dragging || undefined}
           className={`hb-chat__composer-card${
@@ -411,6 +910,29 @@ export function ComposerDock({
               </Button>}
             </div>
           )}
+          {quotes.length > 0 ? (
+            <div className="hb-chat__quote-chips" role="list" aria-label={t('chat.quoteChipsAria')}>
+              {quotes.map((quote) => (
+                <div key={quote.id} className="hb-chat__quote-chip" role="listitem">
+                  <QuoteIcon size={12} className="hb-chat__quote-chip-icon" aria-hidden />
+                  {quote.lang ? <Badge variant="neutral">{quote.lang}</Badge> : null}
+                  <span className="hb-chat__quote-chip-text" title={quote.text}>
+                    {formatQuoteChipPreview(quote)}
+                  </span>
+                  {onRemoveQuote ? (
+                    <button
+                      type="button"
+                      className="hb-chat__quote-chip-remove"
+                      aria-label={t('chat.removeQuoteAria')}
+                      onClick={() => onRemoveQuote(quote.id)}
+                    >
+                      <CloseIcon size={12} aria-hidden />
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
           {sessionId && drafts.length > 0 && (
             <div className="hb-chat__attachments" aria-live="polite">
               {drafts.map(item => (
@@ -442,7 +964,7 @@ export function ComposerDock({
                 </button>
               </>
             )}
-            {hasConfigTrigger ? (
+            {!inlineConfig && hasConfigTrigger ? (
               <div className="hb-chat__config-trigger-wrap">
                 <Popover
                   open={configOpen}
@@ -498,19 +1020,56 @@ export function ComposerDock({
               </div>
             ) : null}
 
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              enterKeyHint="send"
-              className="hb-chat__textarea"
-              placeholder={placeholder}
-              aria-label={hint ?? placeholder}
-              title={hint}
-              value={draft}
-              onChange={(e) => onDraftChange(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={isExited || (!canSend && !running && !canInterrupt)}
-            />
+            <div className="hb-chat__textarea-wrap">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                enterKeyHint="send"
+                className="hb-chat__textarea"
+                placeholder={ghostSuggestion ? '' : placeholder}
+                aria-label={hint ?? placeholder}
+                title={hint}
+                value={draft}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={(e) => {
+                  setComposing(false)
+                  setCursorIndex(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+                }}
+                onSelect={(e) => {
+                  setCursorIndex(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+                }}
+                onChange={(e) => {
+                  setDismissedTriggerKey(null)
+                  setHistoryNav({ index: null, stashedDraft: '' })
+                  setCursorIndex(e.target.selectionStart ?? e.target.value.length)
+                  onDraftChange(e.target.value)
+                }}
+                onKeyDown={handleKeyDown}
+                disabled={isExited || (!canSend && !running && !canInterrupt)}
+              />
+              {ghostSuggestion ? (
+                <div className="hb-chat__ghost-layer">
+                  <span className="hb-chat__ghost-text" aria-hidden="true">
+                    {ghostSuggestion.text}
+                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className="hb-chat__ghost-accept"
+                    aria-label={t('chat.ghostAcceptAria')}
+                    title={t('chat.ghostAcceptAria')}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      acceptGhostText()
+                    }}
+                    onClick={() => acceptGhostText()}
+                  >
+                    <kbd className="hb-chat__ghost-kbd">Tab</kbd>
+                    <span className="hb-chat__ghost-tap">{t('chat.ghostTapAccept')}</span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
 
             <div className="hb-chat__composer-actions">
               {canInsert && (!!draft.trim() || drafts.length > 0) &&
@@ -533,6 +1092,15 @@ export function ComposerDock({
               )}
             </div>
           </div>
+          {inlineConfig && configOptions.length > 0 ? (
+            <ComposerConfigBar
+              options={configOptions}
+              disabled={!canConfigure}
+              updating={updatingConfig}
+              onChange={onConfigChange}
+            />
+          ) : null}
+        </div>
         </div>
       </div>
     </div>

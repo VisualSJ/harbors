@@ -2,11 +2,13 @@ import { WorkerDetails } from './WorkerDetails.js'
 import type { SessionAction, SessionRecord } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Badge, Banner, Button, Field, HistoryPager, Input, Modal, PastApprovals, useI18n } from '../../design-system/index.js'
+import { agentStatusLabel } from '../../agent-ui/index.js'
 import { useAgentsStore, removeTextDraft } from '../../state-agents/index.js'
 import { useTerminalsStore, type SessionCommand } from '../../state-terminals/index.js'
 
 interface Props {
   readonly onOpen?:(id:string)=>void
+  readonly parentSessionId?: string
   readonly origin?: string
   readonly session: SessionRecord
   readonly workspace: string
@@ -55,7 +57,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
   )
 }
 
-export function SessionDetails({ session, workspace, onClose, origin, onOpen }: Props) {
+export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen }: Props) {
   const { t, locale } = useI18n()
   const [draft, setDraft] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<'stop' | 'delete' | null>(null)
@@ -67,7 +69,7 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
     return () => { mounted.current = false }
   }, [])
   const manage = useTerminalsStore(s => s.manageSession)
-  const { sessionId, title, runtimeState, activity } = session
+  const { sessionId, title, activity } = session
   const archived = session.management === 'archived'
   const name = draft ?? title
   const can = (action: SessionAction) => Boolean(session.capabilities?.includes(action))
@@ -88,14 +90,11 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
     }
   }
 
-  async function operate(action: 'interrupt' | 'hibernate') {
-    if (busy || !can(action)) return
+  async function interruptTurn() {
+    if (busy || !can('interrupt')) return
     setError(null)
     setBusy(true)
-    const agents = useAgentsStore.getState()
-    const success = action === 'hibernate'
-      ? await agents.hibernateSession(sessionId)
-      : await agents.sendTurn(sessionId, '', { interrupt: true })
+    const success = await useAgentsStore.getState().sendTurn(sessionId, '', { interrupt: true })
     if (!mounted.current) return
     setBusy(false)
     if (!success) setError(useAgentsStore.getState().errorBySession[sessionId] ?? t('session.conflict'))
@@ -104,7 +103,7 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
   const hint = archived
     ? session.botId && !can('restore') ? 'session.botHistory' : 'session.restoreHint'
     : !session.capabilities ? 'session.legacy'
-    : can('archive') ? can('hibernate') ? 'session.hibernateHint' : 'session.archiveHint'
+    : can('archive') ? 'session.archiveHint'
     : activity && activity !== 'idle' ? 'session.busy'
     : can('stop') ? 'session.stopFirst' : 'session.unavailable'
 
@@ -136,10 +135,7 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
       ) : (
         <>
           {can('interrupt') && (
-            <Button disabled={busy} onClick={() => void operate('interrupt')}>{t('chat.stop')}</Button>
-          )}
-          {can('hibernate') && (
-            <Button disabled={busy} onClick={() => void operate('hibernate')}>{t('chat.hibernate')}</Button>
+            <Button disabled={busy} onClick={() => void interruptTurn()}>{t('chat.stop')}</Button>
           )}
           {can('stop') && (
             <Button disabled={busy} onClick={() => setConfirmation('stop')}>{t('session.stop')}</Button>
@@ -159,10 +155,11 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
         <>
           <div className="hb-session-details__meta">
             {session.sessionKind && <Badge>{t(`session.${session.sessionKind}`)}</Badge>}
-            {session.runtimeKind && <Badge>{session.runtimeKind === 'pty' ? 'PTY' : t('mode.chat')}</Badge>}
-            {archived && <Badge>{t('session.archived')}</Badge>}
-            {runtimeState && <Badge>{t(`session.runtime.${runtimeState}`)}</Badge>}
-            {activity && !archived && <Badge>{t(`session.activity.${activity}`)}</Badge>}
+            {archived ? (
+              <Badge>{t('session.archived')}</Badge>
+            ) : (
+              <Badge>{agentStatusLabel(session.execution?.status ?? session.status, t)}</Badge>
+            )}
             <span>{new Date(session.updatedAtMs).toLocaleString(locale)}</span>
           </div>
           <div className="hb-session-details__path">
@@ -175,7 +172,9 @@ export function SessionDetails({ session, workspace, onClose, origin, onOpen }: 
             )}
             {session.externalSessionId && <div>{t('session.externalId', { id: session.externalSessionId })}</div>}
           </div>
-          {session.createdByBotId && <WorkerDetails session={session} onOpen={onOpen}/>}
+          {(session.createdByBotId || session.delegatedFrom) && (
+            <WorkerDetails session={session} parentSessionId={parentSessionId} onOpen={onOpen} />
+          )}
           {can('rename') && (
             <form onSubmit={event => {
               event.preventDefault()

@@ -5,15 +5,18 @@ import {
   type ChatAttachmentMeta,
   type ChatAttachmentRef,
   type AgentCatalogEntry,
+  type AgentComposerCommand,
   type AgentConfigOption,
   type AgentKind,
   type ExternalAgentSessionSummary,
   type HarborError,
+  type PermissionTier,
   type RequestId,
   type SessionId,
   type SessionRecord,
   type TraceContext,
-  type WorkspaceId
+  type WorkspaceId,
+  type WorkspaceMentionEntry
 } from '@harbor/contracts'
 import { create } from 'zustand'
 import { clientTrace, recordClientDiagnostic, sessionFromReply, sharedProtocolClient } from '../../protocol-client/index.js'
@@ -25,12 +28,17 @@ import { createAgentHistory, type AgentHistoryActions, type AgentHistoryState } 
 
 export interface CreateAgentParams {
   readonly createdBySessionId?: string
+  readonly sideOfSessionId?: SessionId
   readonly workspaceId: WorkspaceId
   readonly agentKind: AgentKind
   readonly mode?: 'structured' | 'pty'
-  readonly taskId?:number|null
   readonly initialPrompt?: string
   readonly model?: string
+  readonly effort?: string
+  readonly useDefaultAgent?: boolean
+  readonly defaultSafetyMode?: PermissionTier
+  readonly lazy?: boolean
+  readonly title?: string
   readonly commandOverride?: string
   readonly argsOverride?: readonly string[]
 }
@@ -75,12 +83,24 @@ export interface AgentsState extends AgentHistoryActions {
   readonly error: string | null
 
   loadCatalog: () => Promise<void>
+  fetchComposerCommands: (input: {
+    readonly sessionId?: SessionId
+    readonly workspaceId?: WorkspaceId
+    readonly agentKind?: string | null
+  }) => Promise<readonly AgentComposerCommand[]>
+  searchWorkspaceMentions: (input: {
+    readonly sessionId?: SessionId
+    readonly workspaceId?: WorkspaceId
+    readonly query?: string
+    readonly limit?: number
+  }) => Promise<readonly WorkspaceMentionEntry[]>
   loadExternalSessions: (workspaceId: WorkspaceId, agentKind?: AgentKind) => Promise<void>
   importExternalSession: (input: ImportExternalParams) => Promise<SessionRecord | null>
   seedFromSession: (session: SessionRecord) => void
   seedFromSessions: (sessions: readonly SessionRecord[]) => void
   removeAgentSession: (sessionId: SessionId) => void
   createAgent: (input: CreateAgentParams) => Promise<SessionRecord | null>
+  promoteSideChat: (sessionId: SessionId) => Promise<SessionRecord | null>
   sendTurn: (
     sessionId: SessionId,
     content: string,
@@ -384,11 +404,16 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.AGENT_CREATE, {
       workspaceId: input.workspaceId,
       createdBySessionId: input.createdBySessionId,
+      ...(input.sideOfSessionId ? { sideOfSessionId: input.sideOfSessionId } : {}),
       agentKind: input.agentKind,
+      ...(input.useDefaultAgent ? { useDefaultAgent: true } : {}),
       mode: input.mode ?? 'structured',
-      ...(input.taskId!==undefined?{taskId:input.taskId}:{}),
       initialPrompt: input.initialPrompt,
       model: input.model,
+      ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.defaultSafetyMode ? { defaultSafetyMode: input.defaultSafetyMode } : {}),
+      lazy: input.lazy,
+      title: input.title,
       commandOverride: input.commandOverride,
       argsOverride: input.argsOverride
     })
@@ -566,6 +591,21 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     return true
   },
 
+  promoteSideChat: async (sessionId) => {
+    const current = generation
+    const connection = sharedProtocolClient.getConnectionSnapshot()
+    set({ error: null })
+    const res = await sharedProtocolClient.call<unknown>(RPC_METHOD.SESSION_PROMOTE_SIDE_CHAT, {
+      sessionId
+    })
+    if (current !== generation || connection !== sharedProtocolClient.getConnectionSnapshot()) return null
+    if (!res.ok) {
+      set({ error: res.error.message })
+      return null
+    }
+    return sessionFromReply(res.value)
+  },
+
   clearSessionError: (sessionId) =>
     set((state) => {
       const current = state.errorBySession[sessionId] ?? null
@@ -575,6 +615,27 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }
     }),
   clearError: () => set({ error: null }),
+  fetchComposerCommands: async ({ sessionId, workspaceId, agentKind }) => {
+    const res = await sharedProtocolClient.call<{
+      readonly commands?: readonly AgentComposerCommand[]
+    }>(RPC_METHOD.AGENT_COMMANDS, {
+      ...(sessionId ? { sessionId } : {}),
+      ...(workspaceId && workspaceId !== '__harbor_bots__' ? { workspaceId } : {}),
+      ...(agentKind ? { agentKind } : {})
+    })
+    return res.ok && Array.isArray(res.value?.commands) ? res.value.commands : []
+  },
+  searchWorkspaceMentions: async ({ sessionId, workspaceId, query, limit }) => {
+    const res = await sharedProtocolClient.call<{
+      readonly entries?: readonly WorkspaceMentionEntry[]
+    }>(RPC_METHOD.WORKSPACE_FILES, {
+      ...(sessionId ? { sessionId } : {}),
+      ...(workspaceId && workspaceId !== '__harbor_bots__' ? { workspaceId } : {}),
+      ...(query !== undefined ? { query } : {}),
+      ...(limit !== undefined ? { limit } : {})
+    })
+    return res.ok && Array.isArray(res.value?.entries) ? res.value.entries : []
+  },
   reset: () => {
     generation++
     catalogRequest++
@@ -594,7 +655,3 @@ sharedProtocolClient.onConnectionState(() => {
     useAgentsStore.setState({ chatAttachmentsSupported })
   }
 })
-
-export function respondToInteraction(reply: import('@harbor/contracts').RequestParams<'session.respond'>) {
-  return sharedProtocolClient.request(RPC_METHOD.SESSION_RESPOND, reply)
-}

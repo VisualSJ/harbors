@@ -222,7 +222,7 @@ export function readInitialConnectionConfig(): ProtocolClientConfig {
   if (local) {
     const key = workbenchGrantKey()
     if (local.content) {
-      window.history.replaceState(null, '', '/')
+      window.history.replaceState(null, '', '/' + (window.location.hash || ''))
       if (key) {
         if (local.dataset.browser) {
           localStorage.setItem(key + '.browser', local.dataset.browser)

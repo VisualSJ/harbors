@@ -8,9 +8,9 @@ import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
 import { liveView } from './plugin-api/index.js'
 import { StrictMode, useContext } from 'react'
 import { createRoot } from 'react-dom/client'
-import { settingsPlugin, terminalSection, RunPage, MemoryPage } from './feature-settings/index.js'
+import { settingsPlugin, terminalSection, RunPage } from './feature-settings/index.js'
 import { botPlugin, nodesPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
-import { FolderIcon, CpuIcon, DiffIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
+import { CpuIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
@@ -32,18 +32,7 @@ const plugins: readonly ShellPlugin[] = [
       Page: props => <RunPage {...props} scope="global" /> }]
   },
   {
-    id: 'harbor.projects', label: 'sidebar.projects', required: true, panels: [],
-    settings: [
-      { id: 'project', group: 'runtime', label: 'prefs.project', target: 'workspace', primary: true,
-        navigation: { label: 'prefs.projectLabel', group: { label: 'sidebar.projects', order: 30 }, order: 10, icon: FolderIcon },
-        Page: props => <RunPage {...props} scope="workspace" /> },
-      { id: 'project-memory', group: 'runtime', label: 'memory.project', target: 'workspace',
-        navigation: { group: { label: 'sidebar.projects', order: 30 }, order: 20, icon: FolderIcon },
-        visible: ctx => !ctx.remote || ctx.multiHost, Page: MemoryPage }
-    ]
-  },
-  {
-    id: 'harbor.chat', label: 'nav.agentChat', requests: ['diff.open'],
+    id: 'harbor.chat', label: 'nav.agentChat',
     panels: [{
       id: 'chat.viewer', kind: 'structured', commandId: 'chat.open',
       menu: { id: 'chat.sessions', label: 'nav.agentChat', icon: <BotIcon size={15} aria-hidden /> },
@@ -65,27 +54,19 @@ const plugins: readonly ShellPlugin[] = [
       menu: { id: 'terminal.sessions', label: 'nav.terminal', icon: <TerminalIcon size={15} aria-hidden /> },
       load: async () => {
         const { TerminalPane } = await import('./feature-terminal/index.js')
-        return ({ resource, visible, focused, connectionKey }) =>
-          <TerminalPane sessionId={resource.sessionId!} visible={visible} focused={focused} connectionKey={connectionKey} />
-      }
-    }]
-  },
-  {
-    id: 'harbor.diff', label: 'diff.title',
-    publishes: ['diff.opened'], allowedCallers: { 'diff.open': ['harbor.chat'] },
-    handlers: {
-      'diff.open': async ({ workspaceId }, { open, publish }) => {
-        const instanceId = await open('diff.open', { workspaceId })
-        publish('diff.opened', { workspaceId, instanceId })
-        return { instanceId }
-      }
-    },
-    panels: [{
-      id: 'diff.viewer', kind: 'workspace', commandId: 'diff.open',
-      menu: { id: 'diff.workspace', label: 'diff.title', icon: <DiffIcon size={15} aria-hidden /> },
-      load: async () => {
-        const DiffViewerPane = liveView('diff', 'DiffViewerPane', (await import('./feature-diff/index.js')).DiffViewerPane)
-        return ({ resource, trace }) => <DiffViewerPane workspaceId={resource.workspaceId} trace={trace} />
+        return function Terminal({ resource, visible, focused, connectionKey }) {
+          const presentation = useContext(SessionPresentation)
+          const session = presentation(resource.sessionId!)
+          return (
+            <TerminalPane
+              sessionId={resource.sessionId!}
+              hostOffline={session.hostOffline}
+              visible={visible}
+              focused={focused}
+              connectionKey={connectionKey}
+            />
+          )
+        }
       }
     }]
   },

@@ -103,14 +103,14 @@ export function createLifecycle(storage: ISessionStorage, eventBus: IEventBus, t
       if (runtimeKind === 'pty' && live) capabilities.push('attach')
       if (runtimeKind === 'structured') {
         const resume = canResume(s)
-        const fresh = !!s.botId && !s.externalSessionId && !s.resumable && s.status === 'dormant'
+        const fresh = !s.externalSessionId && !s.resumable && s.status === 'dormant'
         if (live || (runtime && (resume || fresh) && runtimeState === 'dormant')) {
           if (activity === 'idle' || activity === 'waiting_input') capabilities.push('send')
           if (activity === 'waiting_approval' && live) capabilities.push('approve')
           if (activity !== 'idle' && live && s.agentKind && runtime?.supportsInterrupt?.(s.agentKind)) {
             capabilities.push('interrupt')
           }
-          if (activity === 'idle' && s.agentKind && runtime?.supportsConfigure?.(s.sessionId, s.agentKind)) {
+          if ((activity === 'idle' || activity === 'waiting_approval' || activity === 'waiting_input') && s.agentKind && (fresh || runtime?.supportsConfigure?.(s.sessionId, s.agentKind))) {
             capabilities.push('configure')
           }
           if (live && s.status === 'idle' && resume && runtime?.hibernate) capabilities.push('hibernate')

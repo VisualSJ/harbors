@@ -1,10 +1,10 @@
+import { resolve } from 'node:path'
 import { replayHistory } from './replay.js'
 import {
   createHarborError,
   decodeJsonPayload,
   FRAME_KIND,
   RPC_METHOD,
-  SessionRequestSchema,
   type AgentEventEnvelope,
   type HarborError,
   type ServerEvent,
@@ -162,35 +162,38 @@ export async function runAgentCommand(
   input: AgentCommandInput
 ): Promise<AgentCommandResult> {
   const sub = input.subcommand
-  if (!input.worker && sub === 'request') {
-    const sessionId = process.env.HARBOR_SESSION_ID || process.env.HARBOR_BOT_SESSION_ID
-    const question = stringFlag(input.flags, 'question')
-    const review = stringFlag(input.flags, 'review')
-    const raw = stringFlag(input.flags, 'choices')
-    let choices: unknown
-    try { choices = raw && JSON.parse(raw) } catch { choices = null }
-    const request = SessionRequestSchema.safeParse({
-      sessionId, kind: review ? 'review' : 'confirm', text: review ?? question, choices,
-      replace: stringFlag(input.flags, 'replace')
-    })
-    if (!request.success || (review && question) || input.flags.id)
-      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT',
-        'Run in the current session with --question TEXT [--choices JSON] or --review TEXT') }
-    const client = await connectRpcClient({ harborHome: input.harborHome })
-    if (!client.ok) return { exitCode: 1, error: client.error }
-    try {
-      const result = await client.value.call<{ requestId: string }>(RPC_METHOD.SESSION_REQUEST, request.data)
-      return result.ok ? { exitCode: 0, data: result.value, text: 'Pending ' + result.value.requestId }
-        : { exitCode: 1, error: result.error }
-    } finally { await client.value.close() }
+  const envHome = process.env.HARBOR_HOME?.trim()
+  const sameHome = !input.harborHome || !envHome || resolve(input.harborHome) === resolve(envHome)
+  const isManagedEnv =
+    sameHome &&
+    Boolean(
+      process.env.HARBOR_MANAGED_AGENT?.trim() ||
+        process.env.HARBOR_SESSION_ID?.trim() ||
+        process.env.HARBOR_BOT_SESSION_ID?.trim() ||
+        process.env.HARBOR_WORKER_OWNER?.trim()
+    )
+  const isLeafManagedEnv =
+    sameHome &&
+    (Boolean(process.env.HARBOR_WORKER_OWNER?.trim()) ||
+      (isManagedEnv && !process.env.HARBOR_BOT_ID?.trim()))
+  if (isManagedEnv && sub === 'approve') {
+    return {
+      exitCode: 1,
+      error: createHarborError(
+        'UNAUTHORIZED',
+        '受管 Agent 进程无权自行或代为批准工具权限（agent.approve）'
+      )
+    }
   }
-  if(process.env.HARBOR_WORKER_OWNER && (input.worker||sub==='start'||sub==='send'))
-    return {exitCode:1,error:createHarborError('CONFLICT','Nested worker control is not allowed')}
-  if((input.flags.task!==undefined&&(input.flags['no-task']||!Number.isSafeInteger(Number(stringFlag(input.flags,'task')))||Number(input.flags.task)<1)))
-    return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Specify a positive --task ID or --no-task')}
-  const parent=process.env.HARBOR_BOT_SESSION_ID || (input.worker?stringFlag(input.flags,'parent'):undefined)
+  if (isLeafManagedEnv && (input.worker || sub === 'start' || sub === 'send')) {
+    return {
+      exitCode: 1,
+      error: createHarborError('CONFLICT', 'Nested worker control is not allowed')
+    }
+  }
+  const parent= (sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined) || (input.worker?stringFlag(input.flags,'parent'):undefined)
   if(input.worker && sub!=='start' && sub!=='send'){
-    const methods:Record<string,string>={list:'worker.list',get:'worker.get',stop:'worker.stop',
+    const methods:Record<string,string>={bots:'worker.bots',list:'worker.list',get:'worker.get',stop:'worker.stop',
       dispatches:'worker.dispatches',read:'worker.read',wait:'worker.wait'}
     if(!sub||!Object.hasOwn(methods,sub))return {exitCode:2,error:createHarborError('INVALID_ARGUMENT','Unknown Worker command')}
     const client=await connectRpcClient({harborHome:input.harborHome})
@@ -203,7 +206,7 @@ export async function runAgentCommand(
         dispatchId:stringFlag(input.flags,'dispatch')??input.positionals[0],
         parentSessionId:parent,fromBotSession:process.env.HARBOR_BOT_SESSION_ID,
         workspaceId:workspace?await resolveWorkspaceTarget(client.value,workspace):undefined,
-        taskId:parsePositiveIntFlag(input.flags,'task'),timeoutMs
+        timeoutMs
       },timeoutMs+10000)
       return result.ok?{exitCode:0,data:result.value,text:JSON.stringify(result.value,null,2)}:{exitCode:1,error:result.error}
     }finally{await client.value.close()}
@@ -232,7 +235,121 @@ export async function runAgentCommand(
 
   if (sub === 'start') {
     const rawWorkspace = stringFlag(input.flags, 'project', 'ws', 'workspace')
+    const delegateTargetBot = input.worker ? stringFlag(input.flags, 'bot', 'target-bot') : undefined
+    const delegateTargetHost = input.worker ? stringFlag(input.flags, 'host', 'target-host') : undefined
+
+    if (input.worker && delegateTargetBot) {
+      if (rawWorkspace) {
+        return {
+          exitCode: 2,
+          error: createHarborError(
+            'INVALID_ARGUMENT',
+            'Specify either --workspace (same-host project Worker) or --bot (Bot delegation), not both.'
+          )
+        }
+      }
+      if (process.env.HARBOR_DELEGATED_BY?.trim()) {
+        return {
+          exitCode: 1,
+          error: createHarborError('CONFLICT', '受委派的子 Bot 会话不能再次向其他 Bot 转包委派（限 1 跳）')
+        }
+      }
+      const initialPrompt = stringFlag(input.flags, 'prompt')
+      if (!initialPrompt) {
+        return {
+          exitCode: 2,
+          error: createHarborError(
+            'INVALID_ARGUMENT',
+            'Missing --prompt <text>. Usage: harbor worker start --bot <botIdOrName> [--host <hostIdOrName>] --prompt <text>'
+          )
+        }
+      }
+      const title = stringFlag(input.flags, 'title')
+      if (input.flags.safety !== undefined) {
+        return {
+          exitCode: 2,
+          error: createHarborError(
+            'INVALID_ARGUMENT',
+            'harbor worker start does not accept --safety; permissions use the target default and can be changed in the workbench'
+          )
+        }
+      }
+      if (
+        input.flags.agent !== undefined ||
+        input.flags.kind !== undefined ||
+        input.flags.model !== undefined ||
+        input.flags.effort !== undefined
+      ) {
+        return {
+          exitCode: 2,
+          error: createHarborError(
+            'INVALID_ARGUMENT',
+            'Delegating to another Bot uses that Bot\'s own configuration; do not pass --agent, --model, or --effort'
+          )
+        }
+      }
+      const shouldWait = Boolean(input.flags.wait)
+      const waitTimeoutMs =
+        parsePositiveIntFlag(input.flags, 'timeout-ms') ?? DEFAULT_WAIT_TIMEOUT_MS
+      const clientRes = await connectRpcClient({ harborHome: input.harborHome })
+      if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
+      try {
+        const res = await clientRes.value.call<SessionRecord & { readonly dispatchId?: string }>(
+          RPC_METHOD.WORKER_START,
+          {
+            parentSessionId: parent,
+            fromBotSession: sameHome ? process.env.HARBOR_BOT_SESSION_ID : undefined,
+            targetBotId: delegateTargetBot,
+            ...(delegateTargetHost ? { targetHost: delegateTargetHost } : {}),
+            requestId: stringFlag(input.flags, 'request-id'),
+            ...(title ? { title } : {}),
+            initialPrompt
+          },
+          60_000
+        )
+        if (!res.ok) return { exitCode: 1, error: res.error }
+        const session = res.value
+        if (shouldWait && session.dispatchId) {
+          const waitRes = await clientRes.value.call<{
+            readonly dispatch: unknown
+            readonly summary?: CliTurnSummary
+          }>(
+            RPC_METHOD.WORKER_WAIT,
+            {
+              dispatchId: session.dispatchId,
+              parentSessionId: parent,
+              fromBotSession: process.env.HARBOR_BOT_SESSION_ID,
+              timeoutMs: waitTimeoutMs
+            },
+            waitTimeoutMs + 10_000
+          )
+          if (!waitRes.ok) return { exitCode: 1, error: waitRes.error }
+          return {
+            exitCode: 0,
+            data: { sessionId: session.sessionId, dispatchId: session.dispatchId, ...waitRes.value },
+            text: waitRes.value.summary ? formatTurnSummary(waitRes.value.summary) : JSON.stringify(waitRes.value, null, 2)
+          }
+        }
+        return {
+          exitCode: 0,
+          data: session,
+          text: `Delegated task to Bot session ${session.sessionId}${session.dispatchId ? ` (${session.dispatchId})` : ''}`
+        }
+      } finally {
+        await clientRes.value.close()
+      }
+    }
+
     if (!rawWorkspace) {
+      if (input.worker && delegateTargetHost) {
+        return {
+          exitCode: 2,
+          error: createHarborError(
+            'INVALID_ARGUMENT',
+            'Cross-host delegation requires --bot <botIdOrName> along with --host <hostIdOrName>; project Workers only run on the current host.'
+          )
+        }
+      }
       return {
         exitCode: 2,
         error: createHarborError(
@@ -241,16 +358,32 @@ export async function runAgentCommand(
         )
       }
     }
+    if (input.worker && delegateTargetHost) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          '项目 Worker 仅限在当前 Bot 所在主机启动；跨主机协作请使用 --bot <botIdOrName> --host <hostIdOrName>'
+        )
+      }
+    }
 
-    const envBotId = process.env.HARBOR_BOT_ID?.trim()
+    const envBotId = sameHome ? process.env.HARBOR_BOT_ID?.trim() : undefined
     const createdByBotId = envBotId || stringFlag(input.flags, 'bot')
     const createdBySessionId = envBotId && envBotId === createdByBotId
       ? process.env.HARBOR_BOT_SESSION_ID?.trim() : undefined
-    const safety = stringFlag(input.flags, 'safety')
-    if (safety !== undefined && (!input.worker || safety !== 'default'))
-      return { exitCode: 2, error: createHarborError('INVALID_ARGUMENT', 'Worker only supports --safety default') }
+    if (input.flags.safety !== undefined) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'harbor worker start does not accept --safety; permissions inherit automatically and can be changed in the workbench'
+        )
+      }
+    }
+    const explicitAgent = stringFlag(input.flags, 'agent') ?? stringFlag(input.flags, 'kind') ?? input.positionals[0]
     const defaultKind = createdByBotId ? 'antigravity' : 'claude'
-    const agentKind = stringFlag(input.flags, 'kind') ?? input.positionals[0] ?? defaultKind
+    const agentKind = explicitAgent ?? defaultKind
     const modeFlag = stringFlag(input.flags, 'mode') ?? 'structured'
     if (modeFlag !== 'structured' && modeFlag !== 'pty') {
       return {
@@ -265,6 +398,7 @@ export async function runAgentCommand(
     const title = stringFlag(input.flags, 'title')
     const initialPrompt = stringFlag(input.flags, 'prompt')
     const model = stringFlag(input.flags, 'model')
+    const effort = stringFlag(input.flags, 'effort')
     const shouldWait = Boolean(input.flags.wait)
     const waitTimeoutMs =
       parsePositiveIntFlag(input.flags, 'timeout-ms') ?? DEFAULT_WAIT_TIMEOUT_MS
@@ -280,17 +414,16 @@ export async function runAgentCommand(
           workspaceId,
           cwd: stringFlag(input.flags, 'cwd'),
           ...(input.worker?{parentSessionId:parent}:{}),
-          requestId:stringFlag(input.flags,'request-id'),taskId:input.flags['no-task']?null:
-            input.flags.task===undefined?undefined:Number(stringFlag(input.flags,'task')),
-          agentKind,
-          ...(!stringFlag(input.flags, 'kind') && !input.positionals[0] ? { useDefaultAgent: true } : {}),
+          requestId:stringFlag(input.flags,'request-id'),
+          ...(explicitAgent || !input.worker ? { agentKind } : {}),
+          ...(!explicitAgent ? { useDefaultAgent: true } : {}),
           mode: modeFlag,
           ...(title ? { title } : {}),
           ...(initialPrompt ? { initialPrompt } : {}),
           ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
           ...(createdBySessionId ? { createdBySessionId } : {}),
-          ...(createdByBotId ? { createdByBotId } : {}),
-          ...(safety && { defaultSafetyMode: safety })
+          ...(createdByBotId ? { createdByBotId } : {})
         },
         60_000
       )
@@ -362,12 +495,12 @@ export async function runAgentCommand(
         readonly sessionId: string
         readonly sent: boolean
         readonly beforeSeq?: number
+        readonly dispatchId?: string
       }>(
         input.worker?RPC_METHOD.WORKER_SEND:RPC_METHOD.AGENT_SEND_TURN,
         {
           sessionId,
-          requestId:stringFlag(input.flags,'request-id'),taskId:input.flags['no-task']?null:
-            input.flags.task===undefined?undefined:Number(stringFlag(input.flags,'task')),
+          requestId:stringFlag(input.flags,'request-id'),
           content,
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),
           ...(interrupt ? { interrupt: true } : {})
@@ -377,6 +510,28 @@ export async function runAgentCommand(
       if (!sendRes.ok) return { exitCode: 1, error: sendRes.error }
 
       if (shouldWait) {
+        if (input.worker && sendRes.value.dispatchId) {
+          const dispatchId = sendRes.value.dispatchId
+          const waitRes = await clientRes.value.call<{
+            readonly dispatch: unknown
+            readonly summary?: CliTurnSummary
+          }>(
+            RPC_METHOD.WORKER_WAIT,
+            {
+              dispatchId,
+              parentSessionId: parent,
+              fromBotSession: process.env.HARBOR_BOT_SESSION_ID,
+              timeoutMs: waitTimeoutMs
+            },
+            waitTimeoutMs + 10_000
+          )
+          if (!waitRes.ok) return { exitCode: 1, error: waitRes.error }
+          return {
+            exitCode: 0,
+            data: waitRes.value.summary ?? waitRes.value,
+            text: waitRes.value.summary ? formatTurnSummary(waitRes.value.summary) : JSON.stringify(waitRes.value, null, 2)
+          }
+        }
         const waitRes = await clientRes.value.call<CliTurnSummary>(
           RPC_METHOD.AGENT_WAIT_TURN,
           {

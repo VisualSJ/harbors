@@ -1,6 +1,6 @@
 import './markdown.css'
 import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Button, CopyButton, Modal, useI18n, useT } from '../../design-system/index.js'
+import { Button, CopyButton, Modal, useI18n, useOverlayHistory, useT } from '../../design-system/index.js'
 import {
   collectPreviewableImages,
   extractLocalFilePath,
@@ -142,7 +142,7 @@ function resolveImageUrl(
 function CodeBlock({ language, content }: { readonly language: string; readonly content: string }) {
   const t = useT()
   return (
-    <div className="hb-md__codeblock">
+    <div className="hb-md__codeblock" data-code-lang={language || ''}>
       <div className="hb-md__codeblock-header">
         <span className="hb-md__codeblock-lang">{language || 'text'}</span>
         <CopyButton
@@ -545,6 +545,10 @@ function ImageLightboxModal({
   readonly onClose: () => void
 }) {
   const t = useT()
+  useOverlayHistory(lightboxImage !== null, () => {
+    onClose()
+    return true
+  })
   const rawSrc = lightboxImage?.localPath ?? lightboxImage?.url ?? ''
   const { url, loading, failed, reason } = useResolvedImageSource(rawSrc, resolveLocalImageUrl)
   const resolvedUrl = lightboxImage ? (lightboxImage.url ?? url) : null

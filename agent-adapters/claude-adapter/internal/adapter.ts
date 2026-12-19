@@ -1,14 +1,17 @@
-import { guardedCommand } from '../../review-guard/index.js'
 import {
   createHarborError,
+  enginePermissionChoices,
   err,
+  normalizePermissionTier,
   ok,
   type AgentAdapterManifest,
+  type AgentConfigOption,
   type AgentEvent,
   type AgentStatus,
   type HostedProcessInfo,
   type IAgentAdapter,
   type IStructuredAgentSession,
+  type PermissionTier,
   type RequestId,
   type Result,
   type SessionId,
@@ -44,6 +47,36 @@ const DEFAULT_STARTUP_FALLBACK_TIMEOUT_MS = 60
 const EXIT_STDIO_DRAIN_MS = 250
 const MAX_STARTUP_STDERR_BYTES = 4096
 
+const CLAUDE_MODE_CHOICES = enginePermissionChoices('claude')
+
+function toClaudeNativeMode(tier: PermissionTier): string {
+  switch (tier) {
+    case 'plan':
+      return 'plan'
+    case 'default':
+      return 'default'
+    case 'accept-edits':
+      return 'acceptEdits'
+    case 'auto':
+      return 'auto'
+    case 'bypass':
+      return 'bypassPermissions'
+  }
+}
+
+function buildClaudeConfigOptions(mode: PermissionTier): readonly AgentConfigOption[] {
+  return [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: mode,
+      options: CLAUDE_MODE_CHOICES
+    }
+  ]
+}
+
 function buildClaudeArgs(options: StructuredAgentSpawnOptions): readonly string[] {
   if (options.argsOverride !== undefined) {
     return options.argsOverride
@@ -61,6 +94,26 @@ function buildClaudeArgs(options: StructuredAgentSpawnOptions): readonly string[
   }
   if (options.model !== undefined && options.model.length > 0) {
     args.push('--model', options.model)
+  }
+  if (options.effort !== undefined && options.effort.length > 0) {
+    args.push('--effort', options.effort)
+  }
+  switch (options.safetyMode) {
+    case 'plan':
+      args.push('--permission-mode', 'plan')
+      break
+    case 'accept-edits':
+      args.push('--permission-mode', 'acceptEdits')
+      break
+    case 'auto':
+      args.push('--permission-mode', 'auto')
+      break
+    case 'bypass':
+      args.push('--permission-mode', 'bypassPermissions', '--dangerously-skip-permissions')
+      break
+    case 'default':
+    case undefined:
+      break
   }
   if (options.attachmentDir) args.push('--add-dir', options.attachmentDir)
   return args
@@ -195,6 +248,7 @@ function createClaudeSession(
   proc: ManagedPipeProcess,
   sessionId: SessionId,
   options?: {
+    readonly initialSafetyMode?: PermissionTier
     readonly resumeExternalSessionId?: string
     readonly bufferedStdout?: readonly PipeDataChunk[]
     readonly bufferedStderr?: string
@@ -210,6 +264,17 @@ function createClaudeSession(
     reattach?.meta.externalSessionId ?? options?.resumeExternalSessionId?.trim() ?? null
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
+  let currentMode: PermissionTier =
+    options?.initialSafetyMode ??
+    (Array.isArray(reattach?.meta.configOptions)
+      ? (normalizePermissionTier(
+          (reattach!.meta.configOptions as readonly AgentConfigOption[]).find(
+            (o) => o.id === 'mode'
+          )?.currentValue,
+          'claude'
+        ) ?? 'default')
+      : 'default')
+  const pendingApprovalIds = new Set<RequestId>()
   let exited = false
 
   const syncMeta = (ackSeq?: number): void => {
@@ -219,6 +284,7 @@ function createClaudeSession(
         agentKind: 'claude',
         externalSessionId,
         turnId: parserState.turnId,
+        configOptions: buildClaudeConfigOptions(currentMode),
         custom: {
           turnCounter,
           status: currentStatus
@@ -233,7 +299,15 @@ function createClaudeSession(
       externalSessionId = event.externalSessionId
       syncMeta()
     }
-    if (event.type === 'turn.finished' || event.type === 'approval.requested') {
+    if (event.type === 'approval.requested') {
+      pendingApprovalIds.add(event.requestId)
+      syncMeta()
+    }
+    if (event.type === 'approval.resolved') {
+      pendingApprovalIds.delete(event.requestId)
+    }
+    if (event.type === 'turn.finished') {
+      pendingApprovalIds.clear()
       syncMeta()
     }
     if (event.type === 'session.status') {
@@ -252,6 +326,23 @@ function createClaudeSession(
   const lineParser = createLineParser(
     (parsed) => {
       const events = parseClaudeStreamMessage(parsed, parserState)
+      if (currentMode === 'bypass') {
+        const approvalEv = events.find(
+          (ev): ev is Extract<AgentEvent, { type: 'approval.requested' }> =>
+            ev.type === 'approval.requested'
+        )
+        if (approvalEv) {
+          void writeJsonLine(proc, {
+            type: 'control_response',
+            response: {
+              subtype: 'success',
+              request_id: approvalEv.requestId,
+              response: { behavior: 'allow' }
+            }
+          })
+          return
+        }
+      }
       for (const ev of events) {
         emitEvent(ev)
       }
@@ -284,6 +375,11 @@ function createClaudeSession(
         resumable: true
       })
     }
+
+    emitEvent({
+      type: 'config.updated',
+      options: buildClaudeConfigOptions(currentMode)
+    })
 
     if (options?.bufferedStderr && options.bufferedStderr.length > 0) {
       emitEvent({
@@ -445,6 +541,60 @@ function createClaudeSession(
       return ok(undefined)
     },
 
+    async setConfigOption(
+      configId: string,
+      value: string
+    ): Promise<Result<readonly AgentConfigOption[]>> {
+      if (exited || proc.isExited()) {
+        return err(createHarborError('CONFLICT', 'Claude session has already exited'))
+      }
+      if (configId !== 'mode') {
+        return err(createHarborError('INVALID_ARGUMENT', `Unsupported Claude config option "${configId}"`))
+      }
+      const targetTier = normalizePermissionTier(value, 'claude')
+      if (!targetTier) {
+        return err(createHarborError('INVALID_ARGUMENT', `Unsupported Claude permission mode "${value}"`))
+      }
+      const changed = targetTier !== currentMode
+      currentMode = targetTier
+      if (changed) {
+        const writeRes = await writeJsonLine(proc, {
+          type: 'control_request',
+          request: {
+            subtype: 'set_permission_mode',
+            mode: toClaudeNativeMode(targetTier)
+          }
+        })
+        if (!writeRes.ok) {
+          return writeRes
+        }
+      }
+      if (targetTier === 'bypass' && pendingApprovalIds.size > 0) {
+        for (const reqId of [...pendingApprovalIds]) {
+          pendingApprovalIds.delete(reqId)
+          void writeJsonLine(proc, {
+            type: 'control_response',
+            response: {
+              subtype: 'success',
+              request_id: reqId,
+              response: { behavior: 'allow' }
+            }
+          })
+          emitEvent({
+            type: 'approval.resolved',
+            requestId: reqId,
+            decision: 'allow',
+            resolvedBy: 'user'
+          })
+        }
+        emitEvent({ type: 'session.status', status: 'running' })
+      }
+      const updated = buildClaudeConfigOptions(currentMode)
+      emitEvent({ type: 'config.updated', options: updated })
+      syncMeta()
+      return ok(updated)
+    },
+
     async stop(): Promise<Result<void>> {
       await proc.terminate()
       return ok(undefined)
@@ -472,6 +622,7 @@ const CLAUDE_MANIFEST: AgentAdapterManifest = {
   modelInput: 'text',
   supportsStructured: true,
   supportsPty: true,
+  supportsConfig: true,
   supportsInterrupt: true,
   supportsResume: true,
   installHint: 'npm install -g @anthropic-ai/claude-code',
@@ -495,12 +646,10 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       const command = options.commandOverride ?? 'claude'
       const args = buildClaudeArgs(options)
       const env = options.env ? { ...process.env, ...options.env } : process.env
-      const [guardedCmd, guardedArgs] = guardedCommand(command, args, options.env)
-
       const spawned = await spawnPipeProcess({
         sessionId: options.sessionId,
-        command: guardedCmd,
-        args: guardedArgs,
+        command,
+        args,
         cwd: options.cwd,
         env,
         processHost: options.processHost,
@@ -536,6 +685,7 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
       }
 
       const session = createClaudeSession(proc, options.sessionId, {
+        initialSafetyMode: options.safetyMode,
         resumeExternalSessionId: options.resumeExternalSessionId,
         bufferedStdout: probe.value.bufferedStdout,
         bufferedStderr: probe.value.bufferedStderr

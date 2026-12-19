@@ -833,7 +833,7 @@ describe('committed history and runtime authority', () => {
   })
 })
 
-it('updates negotiated capabilities and records decision turns with public metadata only', async () => {
+it('updates negotiated capabilities and records attachment turns with public metadata only', async () => {
   const { start, callbacks, supervisor, sessionService, storage } = createRuntimeFixture()
   try {
     const id = await start()
@@ -844,11 +844,57 @@ it('updates negotiated capabilities and records decision turns with public metad
     expect(sessionService.getSession(id)?.attachmentCapabilities).toEqual(attachmentCapabilities)
     const meta = { id: 'a', kind: 'image', mimeType: 'image/png', size: 80, name: 'a.png' } as const
     const attachments = [{ ...meta, path: '/private/path' }]
-    const decision = { message: 'msg', scope: ['d'], suffix: ' hidden' }
-    expect((await supervisor.sendTurn(id, 'reply', { attachments, decision })).ok).toBe(true)
-    emit({ type: 'turn.started', turnId: 't', userPrompt: 'reply hidden', attachments })
+    expect((await supervisor.sendTurn(id, 'reply', { attachments })).ok).toBe(true)
+    emit({ type: 'turn.started', turnId: 't', userPrompt: 'reply', attachments })
     const saved = storage.listAgentEvents(id).at(-1)!.event
-    expect(saved).toMatchObject({ attachments: [meta], userPrompt: 'reply', decisionMessage: 'msg' })
+    expect(saved).toMatchObject({ attachments: [meta], userPrompt: 'reply' })
     expect(JSON.stringify(saved)).not.toContain('/private')
   } finally { await supervisor.dispose(); sessionService.dispose() }
+})
+
+it('creates lazy blank project conversations without upfront spawning, configures pre-launch model, and survives restart', async () => {
+  const { supervisor, sessionService, calls, callbacks, params } = createRuntimeFixture()
+  try {
+    const created = await supervisor.createStructuredAgent({
+      ...params,
+      title: '#1',
+      lazy: true
+    })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const id = created.value.sessionId
+    expect(calls).toEqual([])
+    expect(supervisor.hasLiveSession(id)).toBe(false)
+    expect(created.value).toMatchObject({
+      status: 'dormant',
+      runtimeState: 'dormant',
+      agentMode: 'structured'
+    })
+    expect(created.value.capabilities).toEqual(expect.arrayContaining(['send', 'configure', 'archive']))
+
+    expect((await supervisor.setConfigOption(id, 'model', 'gpt-5-codex')).ok).toBe(true)
+    expect((await supervisor.setConfigOption(id, 'thought_level', 'high')).ok).toBe(true)
+    expect(calls).toEqual([])
+    expect(sessionService.getSession(id)?.launch).toMatchObject({
+      model: 'gpt-5-codex',
+      effort: 'high'
+    })
+
+    sessionService.markStaleSessionsExited()
+    expect(sessionService.getSession(id)?.status).toBe('dormant')
+    expect(sessionService.getSession(id)?.capabilities).toContain('send')
+
+    expect((await supervisor.sendTurn(id, 'Refactor workspace sidebar')).ok).toBe(true)
+    expect(calls).toContain('spawn')
+    expect(calls).toContain('send')
+    callbacks[0]!({
+      type: 'turn.started',
+      turnId: 't1',
+      userPrompt: 'Refactor workspace sidebar'
+    })
+    expect(sessionService.getSession(id)?.title).toBe('Refactor workspace sidebar')
+  } finally {
+    await supervisor.dispose()
+    sessionService.dispose()
+  }
 })

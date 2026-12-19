@@ -15,7 +15,7 @@ const names = new Set<string>([
   'session.created', 'session.updated', 'session.archived', 'session.restored', 'session.removed',
   'session.exited', 'workspace.created', 'workspace.removed', 'bot.created', 'bot.updated', 'bot.removed',
   'approval.requested', 'approval.resolved', 'turn.started', 'turn.finished', 'tool.started',
-  'tool.finished', 'config.updated', 'opened', 'activated', 'visibilityChanged', 'closed', 'layout.changed',
+  'tool.finished', 'config.updated', 'commands.updated', 'opened', 'activated', 'visibilityChanged', 'closed', 'layout.changed',
   'plugin.activate', 'plugin.deactivate', 'panel.load', 'panel.dispose', 'panel.render', 'connection'
 ])
 export interface DiagnosticInput {

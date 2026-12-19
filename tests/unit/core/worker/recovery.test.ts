@@ -14,8 +14,7 @@ const args = {
   source: 'bot' as const,
   requestId: 'one',
   title: 'Review',
-  beforeSeq: 0,
-  binding: '9/0'
+  beforeSeq: 0
 }
 
 it('reconciles a committed result once, retains uncertain sends and never invents another prompt', () => {
@@ -43,7 +42,7 @@ it('reconciles a committed result once, retains uncertain sends and never invent
   expect(workers.get(first.dispatchId)).toMatchObject({ status: 'completed', endSeq: 2 })
   expect(workers.get(second.dispatchId)?.status).toBe('uncertain')
   expect(workers.outbox.due()).toHaveLength(1)
-  expect(workers.context('p', '9/0')).toContain(first.dispatchId)
+  expect(workers.context('p')).toContain(first.dispatchId)
   workers.outbox.transition(first.dispatchId, 2, 'pending', 'sending')
   workers.close()
   workers = createWorkerService(path, bus)

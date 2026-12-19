@@ -115,7 +115,7 @@ it('keeps the local cursor stable, enforces identity before validation, and trac
     }
     expect((await cli.call(RPC_METHOD.DIAGNOSTICS_READ, { limit: 501 })).error?.code).toBe('INVALID_ARGUMENT')
     expect((await cli.read()).cursor).toBe(empty.cursor)
-    expect((await phone.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId: 1 })).error?.code).toBe('INVALID_ARGUMENT')
+    expect((await phone.call(RPC_METHOD.AGENT_APPROVE, { sessionId: 1 })).error?.code).toBe('INVALID_ARGUMENT')
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
     await writeFile(join(dir, secret), secret)
     f.storage.upsertWorkspace({
@@ -123,7 +123,7 @@ it('keeps the local cursor stable, enforces identity before validation, and trac
     })
     const traces = [createTrace(), createTrace()]
     const replies = await Promise.all([desktop, phone].map((p, i) =>
-      p.call(RPC_METHOD.WORKSPACE_DIFF, { workspaceId }, traces[i])))
+      p.call(RPC_METHOD.WORKSPACE_LIST, {}, traces[i])))
     const head = await desktop.read({ limit: 1 })
     const rest = await cli.read({ after: head.cursor })
     expect(head.hasMore).toBe(true)
@@ -131,10 +131,9 @@ it('keeps the local cursor stable, enforces identity before validation, and trac
     for (const [index, reply] of replies.entries()) {
       const trace = traces[index]!
       expect(reply.trace).toMatchObject({ traceId: trace.traceId, parentSpanId: trace.spanId, spanId: expect.any(String) })
-      expect(reply.result).toMatchObject([{ path: secret }])
+      expect(reply.result).toMatchObject([{ workspaceId, name: secret }])
       const chain = rest.records.filter(r => r.trace.traceId === trace.traceId)
-      expect(chain.map(entry => entry.phase)).toEqual(['received', 'dispatched', 'request', 'completed', 'completed'])
-      expect(chain[2]?.trace.parentSpanId).toBe(reply.trace?.spanId)
+      expect(chain.map(entry => entry.phase)).toEqual(['received', 'dispatched', 'completed'])
     }
     expect(JSON.stringify(rest)).not.toContain(secret)
     expect(await desktop.read({ after: rest.cursor })).toMatchObject({ records: [], cursor: rest.cursor, hasMore: false })
@@ -249,7 +248,9 @@ it('validates scoped settings, publishes after commit and rejects stale device c
     expect(phone.events.filter(e => e.kind === 'settings')).toEqual([
       expect.objectContaining({ payload: { type: 'settings.changed' } })
     ])
-    expect((await phone.call('settings.save', { ...row, version: 1, values: {} })).result).toMatchObject({ version: 2 })
+    expect(
+      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).result
+    ).toMatchObject({ version: 2, values: { safetyMode: 'bypass' } })
     expect(observed).toEqual([1, 2])
   } finally { await f.close() }
 })

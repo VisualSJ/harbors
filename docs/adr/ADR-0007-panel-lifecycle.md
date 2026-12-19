@@ -2,7 +2,7 @@
 
 - **状态** Accepted
 - **日期** 2026-12-12
-- **相关文档** [工作台插件](./ADR-0006-workbench-plugins.md)、[模块边界](../architecture/module-boundaries.md)、[接入指南](../guides/adding-a-module.md)
+- **相关文档** [工作台插件](./ADR-0006-workbench-plugins.md)、[模块边界](../architecture/module-boundaries.md)、[接入指南](../guides/contributing/adding-a-module.md)
 
 ## 1. 背景与问题
 

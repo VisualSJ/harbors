@@ -1,7 +1,10 @@
 import {
   createHarborError,
+  enginePermissionChoices,
   err,
+  normalizePermissionTier,
   ok,
+  type AgentConfigChoice,
   type AgentConfigOption,
   type AgentEvent,
   type AgentStatus,
@@ -20,6 +23,7 @@ import {
   asRecord,
   asString,
   createBufferedEventEmitter,
+  normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   normalizeStatusTransition
 } from '../../event-normalizer/index.js'
@@ -31,11 +35,44 @@ import {
   encodeAntigravityJsonRpcResponse,
   finalizeLoadedTurns,
   parseAntigravityAcpMessage,
+  pickTurboAllowOptionId,
   resetActiveMessageStreams,
   type JsonRpcId,
   type PendingPermissionRequest
 } from './parser.js'
 import type { ManagedAntigravityProcess } from './process.js'
+
+const ANTIGRAVITY_MODE_CHOICES = enginePermissionChoices('antigravity')
+
+function buildAntigravityModeOption(
+  currentMode: string,
+  remoteChoices: readonly AgentConfigChoice[]
+): AgentConfigOption {
+  const extraChoices = remoteChoices.filter(
+    (c) => normalizePermissionTier(c.value, 'antigravity') === undefined
+  )
+  const normalizedCurrent = normalizePermissionTier(currentMode, 'antigravity') ?? currentMode
+  return {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    currentValue: normalizedCurrent,
+    options: [...ANTIGRAVITY_MODE_CHOICES, ...extraChoices]
+  }
+}
+
+function augmentAntigravityConfigOptions(
+  raw: readonly AgentConfigOption[],
+  currentMode: string,
+  remoteChoices: readonly AgentConfigChoice[]
+): readonly AgentConfigOption[] {
+  const modeOption = buildAntigravityModeOption(currentMode, remoteChoices)
+  if (raw.some((opt) => opt.id === 'mode')) {
+    return raw.map((opt) => (opt.id === 'mode' ? modeOption : opt))
+  }
+  return [...raw, modeOption]
+}
 
 function serializePendingTurns(
   pendingPromptTurns: Map<JsonRpcId, string>
@@ -88,10 +125,32 @@ export async function createAntigravitySession(
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exitEmitted = false
-  const initialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
+  const rawInitialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
+  const remoteModeOpt = rawInitialConfigOptions.find((o) => o.id === 'mode')
+  const remoteModeChoices: readonly AgentConfigChoice[] = remoteModeOpt?.options ?? []
+  const remoteAdvertisedMode = remoteModeChoices.length > 0
+  const requestedInitialMode =
+    'safetyMode' in options && options.safetyMode ? options.safetyMode : undefined
+  let currentMode: string =
+    requestedInitialMode ??
+    (Array.isArray(reattach?.meta.configOptions)
+      ? ((reattach!.meta.configOptions as readonly AgentConfigOption[]).find((o) => o.id === 'mode')
+          ?.currentValue ?? 'default')
+      : (normalizePermissionTier(remoteModeOpt?.currentValue, 'antigravity') ??
+        remoteModeOpt?.currentValue ??
+        'default'))
+  const initialConfigOptions = augmentAntigravityConfigOptions(
+    rawInitialConfigOptions,
+    currentMode,
+    remoteModeChoices
+  )
   let latestConfigOptions: readonly AgentConfigOption[] =
     Array.isArray(reattach?.meta.configOptions)
-      ? (reattach!.meta.configOptions as readonly AgentConfigOption[])
+      ? augmentAntigravityConfigOptions(
+          reattach!.meta.configOptions as readonly AgentConfigOption[],
+          currentMode,
+          remoteModeChoices
+        )
       : initialConfigOptions
 
   if (reattach) {
@@ -134,7 +193,16 @@ export async function createAntigravitySession(
 
   const emitEvent = (event: AgentEvent): void => {
     if (event.type === 'config.updated') {
-      latestConfigOptions = event.options
+      const modeVal = event.options.find((o) => o.id === 'mode')?.currentValue
+      if (modeVal && normalizePermissionTier(currentMode, 'antigravity') !== 'bypass') {
+        currentMode = normalizePermissionTier(modeVal, 'antigravity') ?? modeVal
+      }
+      latestConfigOptions = augmentAntigravityConfigOptions(
+        event.options,
+        currentMode,
+        remoteModeChoices
+      )
+      event = { type: 'config.updated', options: latestConfigOptions }
       syncMeta()
     }
     if (event.type === 'approval.requested' || event.type === 'turn.finished') {
@@ -201,11 +269,35 @@ export async function createAntigravitySession(
         options: initialConfigOptions
       })
     }
+    const initialCommands = normalizeAcpAvailableCommands(sessionNewResult)
+    if (initialCommands.length > 0) {
+      emitEvent({
+        type: 'commands.updated',
+        commands: initialCommands
+      })
+    }
     syncMeta()
   }
 
+  const isTurboBypass = (): boolean => normalizePermissionTier(currentMode, 'antigravity') === 'bypass'
+
   transport.activateRuntime({
     onMessage: (parsed) => {
+      if (isTurboBypass()) {
+        const rec = asRecord(parsed)
+        const rpcId =
+          rec && (typeof rec.id === 'string' || typeof rec.id === 'number') ? rec.id : undefined
+        if (rec && asString(rec.method) === 'session/request_permission' && rpcId !== undefined) {
+          const params = asRecord(rec.params)
+          const optionId = pickTurboAllowOptionId(params?.options)
+          void proc.write(
+            encodeAntigravityJsonRpcResponse(rpcId, {
+              outcome: { outcome: 'selected', optionId }
+            })
+          )
+          return
+        }
+      }
       const events = parseAntigravityAcpMessage(parsed, state)
       for (const ev of events) {
         emitEvent(ev)
@@ -355,6 +447,84 @@ export async function createAntigravitySession(
       if (proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Antigravity session has already exited'))
       }
+
+      if (configId === 'mode') {
+        const targetTier = normalizePermissionTier(value, 'antigravity')
+        const allowedCustom = remoteModeChoices.some((c) => c.value === value)
+        if (!targetTier && !allowedCustom) {
+          return err(createHarborError('INVALID_ARGUMENT', `Unsupported Antigravity mode "${value}"`))
+        }
+        const canonicalValue = targetTier ?? value
+
+        if (targetTier === 'bypass' && state.pendingPermissions.size > 0) {
+          for (const [reqId, pending] of [...state.pendingPermissions.entries()]) {
+            state.pendingPermissions.delete(reqId)
+            void proc.write(
+              encodeAntigravityJsonRpcResponse(pending.rpcId, {
+                outcome: { outcome: 'selected', optionId: pending.allowOptionId || 'allow_once' }
+              })
+            )
+            emitEvent({
+              type: 'approval.resolved',
+              requestId: reqId,
+              decision: 'allow',
+              resolvedBy: 'user'
+            })
+          }
+          emitEvent({ type: 'session.status', status: 'running' })
+        }
+
+        if (remoteAdvertisedMode) {
+          const exactRemote = remoteModeChoices.find((c) => c.value === value)
+          const mappedRemote =
+            exactRemote ??
+            (targetTier
+              ? remoteModeChoices.find(
+                  (c) => normalizePermissionTier(c.value, 'antigravity') === targetTier
+                )
+              : undefined) ??
+            (targetTier === 'bypass'
+              ? remoteModeChoices.find(
+                  (c) => normalizePermissionTier(c.value, 'antigravity') === 'auto'
+                )
+              : undefined)
+          const wireValue = mappedRemote?.value ?? canonicalValue
+          rpcIdCounter += 1
+          const reqId = rpcIdCounter
+          syncMeta()
+          const rpcRes = await transport.sendRuntimeRpc(
+            reqId,
+            'session/set_config_option',
+            { sessionId: acpSessionId, configId: 'mode', value: wireValue },
+            8000,
+            'Timed out updating Antigravity config option "mode"'
+          )
+          if (!rpcRes.ok) {
+            return rpcRes
+          }
+          const rpcErr = asRecord(rpcRes.value.error)
+          if (rpcErr !== null && mappedRemote !== undefined) {
+            const msg = asString(rpcErr.message) ?? 'Failed to update "mode"'
+            return err(createHarborError('INVALID_ARGUMENT', msg))
+          }
+          currentMode = canonicalValue
+          const rawUpdated = normalizeAcpConfigOptions(rpcRes.value.result)
+          const base = rawUpdated.length > 0 ? rawUpdated : latestConfigOptions
+          const augmented = augmentAntigravityConfigOptions(base, currentMode, remoteModeChoices)
+          emitEvent({ type: 'config.updated', options: augmented })
+          return ok(augmented)
+        }
+
+        currentMode = canonicalValue
+        const augmented = augmentAntigravityConfigOptions(
+          latestConfigOptions,
+          currentMode,
+          remoteModeChoices
+        )
+        emitEvent({ type: 'config.updated', options: augmented })
+        return ok(augmented)
+      }
+
       rpcIdCounter += 1
       const reqId = rpcIdCounter
       syncMeta()
@@ -378,8 +548,9 @@ export async function createAntigravitySession(
 
       const updated = normalizeAcpConfigOptions(rpcRes.value.result)
       if (updated.length > 0) {
-        emitEvent({ type: 'config.updated', options: updated })
-        return ok(updated)
+        const augmented = augmentAntigravityConfigOptions(updated, currentMode, remoteModeChoices)
+        emitEvent({ type: 'config.updated', options: augmented })
+        return ok(augmented)
       }
 
       const patched = latestConfigOptions.map((opt) =>
@@ -405,6 +576,16 @@ export async function createAntigravitySession(
     onEvent(listener: (event: AgentEvent) => void): () => void {
       return emitter.subscribe(listener)
     }
+  }
+
+  if (
+    !reattach &&
+    requestedInitialMode !== undefined &&
+    remoteAdvertisedMode &&
+    session.setConfigOption !== undefined &&
+    normalizePermissionTier(remoteModeOpt?.currentValue, 'antigravity') !== requestedInitialMode
+  ) {
+    await session.setConfigOption('mode', requestedInitialMode).catch(() => {})
   }
 
   if (

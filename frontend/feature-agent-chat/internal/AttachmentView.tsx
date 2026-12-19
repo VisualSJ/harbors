@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  CloseIcon, DownloadIcon, FileTextIcon, Modal, RotateCcwIcon, useT
+  CloseIcon, DownloadIcon, FileTextIcon, Modal, RotateCcwIcon, useOverlayHistory, useT
 } from '../../design-system/index.js'
 import { CHAT_ATTACHMENT_LIMITS, useAgentsStore, type ChatAttachmentMeta, type DraftAttachment } from '../../state-agents/index.js'
 import { sizeLabel } from './attachments.js'
@@ -66,6 +66,10 @@ export function TurnAttachment({ sessionId, item }: { sessionId: string; item: C
   const [blob, setBlob] = useState<Blob>()
   const [failed, setFailed] = useState(false)
   const [open, setOpen] = useState(false)
+  useOverlayHistory(open, () => {
+    setOpen(false)
+    return true
+  })
   const [downloading, setDownloading] = useState(false)
   const downloadRequest = useRef<AbortController | null>(null)
   const url = useBlobUrl(blob)

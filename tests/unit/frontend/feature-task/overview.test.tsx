@@ -6,27 +6,42 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 
-it('keeps counts, expanded page and focus when returning from a recurring run', async () => {
+it('hides zero counts in the 7 lists, shows Today urgent red badge, and opens secondary drawer for recurring runs', async () => {
   const now = Date.now()
+  const today = localDay()
   const task = (id: number) => ({
-    id, title: 'Task ' + id, priority: 2, description: '', status: 'done', author: 'user',
+    id,
+    title: 'Task ' + id,
+    priority: 2,
+    description: '',
+    status: 'done' as const,
+    author: 'user',
     history: [{ time: now, author: 'user', action: 'create', note: '' }],
-    stage: '', archived: false, acceptance: '',  created: now - id * 60000,
-    depends: [], parent: null, tags: [], runs: [], version: 1, bot: ''
+    archived: false,
+    acceptance: '',
+    created: now - id * 60000,
+    depends: [],
+    parent: null,
+    planned: null,
+    due: null,
+    source: '',
+    tags: [],
+    version: 1
   })
   const rows = [
-    { ...task(1), status: 'todo', schedule: { minutes: 20, at: now + 60000 } },
-    { ...task(2), status: 'needs_me', attention: 'decision' },
+    { ...task(1), status: 'todo' as const, schedule: { minutes: 20, at: now + 60000 } },
+    { ...task(2), status: 'in_progress' as const, planned: today, due: now - 1000 },
     ...Array.from({ length: 45 }, (_, i) => ({
-      ...task(i + 3), author: 'schedule #1',
-      ...(i === 0 && { status: 'in_progress', phase: 'tracking', signal: 'checkWorker' }),
+      ...task(i + 3),
+      author: 'schedule #1',
+      ...(i === 0 && { status: 'in_progress' as const }),
       ...(i === 42 && {
-        runs: [
-          { kind: 'work', start: 1, end: 2, bot: 'bot', result: 'Old run' },
-          { kind: 'work', start: 3, end: 4, bot: 'bot', result: 'Latest run' }
-        ],
-        workerRuns: [{ worker: 'w', title: 'Worker', latest: 'dispatch_a', status: 'failed',
-          blocked: true, count: 1, failures: ['dispatch_a'] }]
+        history: Array.from({ length: 7 }, (__, h) => ({
+          time: now + h,
+          author: 'user',
+          action: h === 0 ? 'create' : 'comment',
+          note: h === 1 ? 'Old note' : `Note ${h}`
+        }))
       })
     }))
   ]
@@ -40,40 +55,36 @@ it('keeps counts, expanded page and focus when returning from a recurring run', 
     vi.unstubAllGlobals()
   })
   vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => ({
-    ok: true, value: method === 'task.list' ? structuredClone(rows) : []
+    ok: true,
+    value: method === 'task.list' ? structuredClone(rows) : []
   }))
-  await act(async () => root.render(<TaskCenter active projects={[]} sessions={[]} bots={[]} openSession={vi.fn()} />))
-  const click = async (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
-  const badges = () => ['needs_me', 'all', 'recurring'].map(key =>
-    el.querySelector('.task-lists [data-list-key=' + key + '] small')?.textContent)
-  expect(badges()).toEqual(['2', '47', '1'])
+  await act(async () => root.render(<TaskCenter active />))
+  const click = async (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
+
+  // `inbox` and `upcoming` have 0 items so their `<small>` counts are completely hidden;
+  // `today` has 1 item which is overdue, so both urgent badge `1` and total `1` render.
+  expect(el.querySelector('.task-lists [data-list-key=inbox] small')).toBeNull()
+  expect(el.querySelector('.task-lists [data-list-key=upcoming] small')).toBeNull()
+  expect(el.querySelector('.task-lists [data-list-key=today] .task-lists__urgent')?.textContent).toBe('1')
+  expect(el.querySelector('.task-lists [data-list-key=today] small')?.textContent).toBe('1')
+  expect(el.querySelector('.task-lists [data-list-key=in_progress] small')?.textContent).toBe('2')
+  expect(el.querySelector('.task-lists [data-list-key=recurring] small')?.textContent).toBe('1')
+
   await click('.task-lists [data-list-key=recurring]')
-  expect(badges()).toEqual(['2', '47', '1'])
   expect(el.querySelectorAll('[data-task-id]')).toHaveLength(30)
-  const more = [...el.querySelectorAll('button')].find(b => /Load more|加载更多/.test(b.textContent))
+  const more = [...el.querySelectorAll('button')].find((b) => /Load more|加载更多/.test(b.textContent || ''))
   await act(async () => more!.click())
   await click('[data-task-id=":45"]')
-  const nav = el.querySelector('.task-lists')!
-  expect(nav.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('recurring')
-  await click('.task-runs .hb-disclosure__trigger')
-  expect(el.querySelector('.task-runs')?.textContent).toContain('Old run')
-  await click('.task-worker .hb-disclosure__trigger')
-  expect(el.querySelector('.task-worker code')?.textContent).toBe('dispatch_a')
-  await click('.task-title button')
+  expect(el.querySelector('.task-drawer')).not.toBeNull()
+  await click('.task-history .hb-disclosure__trigger')
+  expect(el.querySelector('.task-history')?.textContent).toContain('Old note')
+  await click('.task-detail__header button[aria-label]')
+  expect(el.querySelector('.task-drawer')).toBeNull()
   expect(el.querySelectorAll('[data-task-id]')).toHaveLength(45)
-  expect(document.activeElement?.getAttribute('data-task-id')).toBe(':45')
-  expect(el.querySelector('.task-lists')).toBe(nav)
-  await click('[data-task-id=":45"]')
-  await click('.task-lists [data-list-key=recurring]')
-  expect(document.activeElement?.getAttribute('data-task-id')).toBe(':45')
-  await click('[data-task-id=":45"]')
-  await click('.task-lists [data-list-key=needs_me]')
-  expect(el.querySelector('.task-inspector')).toBeNull()
-  expect(nav.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('needs_me')
-  expect(badges()).toEqual(['2', '47', '1'])
 })
 
-it('keeps quick capture in the current list and changes only the selected host and task version', async () => {
+it('expands multi-host tasks inline and keeps inline creation in the current list', async () => {
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -84,51 +95,83 @@ it('keeps quick capture in the current list and changes only the selected host a
     vi.unstubAllGlobals()
   })
   const task = {
-    id: 8, version: 4, status: 'todo', title: 'Same ID', created: Date.now(), author: 'user',
-    history: [{ action: 'create', time: 1, author: 'user', note: '' }], bot: '', runs: [], tags: [],
-    description: '', acceptance: '', depends: [], priority: 2, parent: null
+    id: 8,
+    version: 4,
+    status: 'todo',
+    title: 'Same ID',
+    created: Date.now(),
+    author: 'user',
+    history: [{ action: 'create', time: 1, author: 'user', note: '' }],
+    tags: [],
+    description: '',
+    acceptance: '',
+    depends: [],
+    priority: 2,
+    parent: null,
+    planned: null,
+    due: null,
+    source: '',
+    archived: false
   }
   const changes: unknown[] = []
-  let fail = true
-  vi.spyOn(client, 'callHost').mockImplementation(async (host, method, args) => {
+  let fail = false
+  vi.spyOn(client, 'callHost').mockImplementation(async (host, method, args: any) => {
     if (method === 'task.list') return { ok: true, value: [structuredClone(task)] }
     expect(method).toBe('task.change')
     changes.push([host, args])
     if (fail) return { ok: false, error: { code: 'UNAVAILABLE', message: 'Try later' } }
-    return { ok: true, value: { id: 8 } }
+    return { ok: true, value: { ...task, ...(args.fields ?? {}), version: task.version + 1 } }
   })
-  await act(async () => root.render(<TaskCenter active projects={[]} sessions={[]} bots={[]} openSession={vi.fn()}
-    hosts={[{id:'mini',name:'Mini'}]} />))
-  const click = async (selector: string) => act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
-  await click('[data-task-id="mini:8"] + .task-plan-trigger')
-  const first = el.querySelector<HTMLButtonElement>('.task-plan-editor button')!
-  expect(document.activeElement).toBe(first)
-  await act(async () => { first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
-  expect(el.querySelector('.task-plan-editor')).toBeNull()
-  expect(changes).toHaveLength(0)
-  fail = false
-  await click('[data-task-id="mini:8"] + .task-plan-trigger')
-  await click('.task-plan-editor button')
-  expect(changes[0]).toEqual(['mini', expect.objectContaining({
-    action: 'edit', id: 8, version: 4, fields: expect.objectContaining({ planned: localDay() })
-  })])
-  await click('.task-lists [data-list-key=today]')
-  const input = el.querySelector<HTMLInputElement>('.task-capture input')!
+  await act(async () => root.render(<TaskCenter active hosts={[{ id: 'mini', name: 'Mini' }]} />))
+  const click = async (selector: string) =>
+    act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
+
+  // Switch to Anytime to see unplanned tasks across hosts, expand `mini:8` inline, and edit its title
+  await click('.task-lists [data-list-key=anytime]')
+  await click('[data-task-id="mini:8"]')
+  const expandedTitle = el.querySelector<HTMLInputElement>('[data-task-expanded="mini:8"] .task-inline-card__title')!
+  expect(expandedTitle.value).toBe('Same ID')
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '  New idea  ')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(expandedTitle, 'Updated on Mini')
+    expandedTitle.dispatchEvent(new Event('input', { bubbles: true }))
+    expandedTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(changes[0]).toEqual([
+    'mini',
+    expect.objectContaining({
+      action: 'edit',
+      id: 8,
+      version: 4,
+      fields: expect.objectContaining({ title: 'Updated on Mini' })
+    })
+  ])
+
+  // Switch to Today and test inline create error preservation + successful submission staying in Today
+  await click('.task-lists [data-list-key=today]')
+  await click('.task-bottom-bar__btn--primary')
+  const createInput = el.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(createInput, '  New idea  ')
+    createInput.dispatchEvent(new Event('input', { bubbles: true }))
   })
   fail = true
-  await click('.task-capture button')
+  await act(async () => {
+    createInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
   expect(el.textContent).toContain('Try later')
-  expect(input.value.trim()).toBe('New idea')
+  expect(createInput.value.trim()).toBe('New idea')
+
   fail = false
-  await click('.task-capture button')
-  expect(changes).toHaveLength(3)
-  expect(changes[2]).toEqual(['', expect.objectContaining({
-    action: 'create', fields: expect.objectContaining({title: 'New idea', planned: localDay()})
-  })])
-  expect(input.value).toBe('')
-  expect(document.activeElement).toBe(input)
+  await act(async () => {
+    createInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(changes[2]).toEqual([
+    '',
+    expect.objectContaining({
+      action: 'create',
+      fields: expect.objectContaining({ title: 'New idea', planned: localDay() })
+    })
+  ])
+  expect(el.querySelector('.task-inline-card--create')).toBeNull()
   expect(el.querySelector('.task-lists [aria-current=page]')?.getAttribute('data-list-key')).toBe('today')
 })

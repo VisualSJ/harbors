@@ -1,18 +1,13 @@
 import {
   RPC_METHOD,
-  createHarborError,
-  err,
-  ok,
   type Result,
   type RequestResults,
-  type TraceContext,
-  type WorkspaceDiffFile,
   type WorkspaceEvent,
   type WorkspaceId,
   type WorkspaceInfo
 } from '@harbor/contracts'
 import { create } from 'zustand'
-import { clientTrace, recordClientDiagnostic, sharedProtocolClient } from '../../protocol-client/index.js'
+import { sharedProtocolClient } from '../../protocol-client/index.js'
 
 export interface RegisterWorkspaceParams {
   readonly host?:string
@@ -43,8 +38,6 @@ export interface WorkspacesState {
   ) => Promise<boolean>
   listDirectories: (path?: string, offset?: number, signal?: AbortSignal,host?:string) =>
     Promise<Result<RequestResults['workspace.directories']>>
-  loadDiff: (workspaceId: WorkspaceId, parent?: TraceContext, signal?: AbortSignal) =>
-    Promise<Result<readonly WorkspaceDiffFile[]>>
   applyWorkspaceEvent: (event: WorkspaceEvent) => void
   clearError: () => void
   reset: () => void
@@ -72,16 +65,6 @@ function extractWorkspaceInfo(raw: unknown): WorkspaceInfo | null {
     return (raw as { workspace: WorkspaceInfo }).workspace
   }
   return null
-}
-
-function extractDiffFiles(raw: unknown): readonly WorkspaceDiffFile[] | null {
-  const files = raw && typeof raw === 'object' && 'files' in raw ? raw.files
-    : raw && typeof raw === 'object' && 'diffs' in raw ? raw.diffs : raw
-  if (!Array.isArray(files) || files.some(file => !file || typeof file.path !== 'string' ||
-      !['added', 'modified', 'deleted', 'renamed', 'untracked'].includes(file.status) ||
-      !Number.isFinite(file.additions) || !Number.isFinite(file.deletions) ||
-      (file.patch !== undefined && typeof file.patch !== 'string'))) return null
-  return files
 }
 
 function upsertWorkspace(
@@ -209,27 +192,6 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
   listDirectories: (path, offset, signal,host) => host?
     sharedProtocolClient.callHost<RequestResults['workspace.directories']>(host,RPC_METHOD.WORKSPACE_DIRECTORIES,{path,offset},undefined,{signal}):
     sharedProtocolClient.request(RPC_METHOD.WORKSPACE_DIRECTORIES, { path, offset }, { signal }),
-
-  loadDiff: async (workspaceId, parent, signal) => {
-    const trace = clientTrace(parent)
-    const name = RPC_METHOD.WORKSPACE_DIFF
-    const connection = sharedProtocolClient.getConnectionSnapshot()
-    recordClientDiagnostic({ trace, name, workspaceId, source: 'state', target: 'client', phase: 'request' })
-    const res = await sharedProtocolClient.request(name, { workspaceId }, {
-      parent: trace, signal, retry: true
-    })
-    // Queries belong to their caller. Only workspace facts update shared state.
-    const stale = signal?.aborted || connection !== sharedProtocolClient.getConnectionSnapshot()
-    const files = !stale && res.ok ? extractDiffFiles(res.value) : null
-    const result = stale ? err(createHarborError('CANCELLED', 'Diff read cancelled'))
-      : !res.ok ? res : files ? ok(files) : err(createHarborError('INTERNAL', 'Invalid workspace.diff response'))
-    recordClientDiagnostic({
-      trace, name, workspaceId, source: 'state', target: 'panel',
-      phase: result.ok ? 'completed' : stale ? 'dropped' : 'failed',
-      outcome: result.ok ? 'ok' : stale ? 'cancelled' : 'error', code: result.ok ? undefined : result.error.code
-    })
-    return result
-  },
 
   applyWorkspaceEvent: (event) => {
     if (event.type === 'workspace.created') {

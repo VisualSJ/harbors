@@ -1,10 +1,48 @@
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentConfigOption } from '@harbor/contracts'
+import {
+  enginePermissionChoices,
+  normalizePermissionTier,
+  type AgentConfigOption,
+  type PermissionTier
+} from '@harbor/contracts'
 import { asRecord } from '../../event-normalizer/index.js'
 
 const fallback = 'cli-default'
+const CODEX_MODE_CHOICES = enginePermissionChoices('codex')
+
+export function codexPermissionArgs(mode?: PermissionTier): readonly string[] {
+  switch (mode) {
+    case 'plan':
+      return ['--sandbox', 'read-only']
+    case 'default':
+      return ['-c', 'approval_policy="untrusted"']
+    case 'accept-edits':
+      return ['--sandbox', 'workspace-write', '-c', 'approval_policy="on-request"']
+    case 'auto':
+      return ['--full-auto']
+    case 'bypass':
+      return ['--dangerously-bypass-approvals-and-sandbox']
+    case undefined:
+      return []
+  }
+}
+
+export function codexModeOption(currentMode?: PermissionTier): AgentConfigOption {
+  return {
+    id: 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    currentValue: currentMode ?? 'default',
+    options: CODEX_MODE_CHOICES
+  }
+}
+
+export function parseCodexPermissionChoice(value: string): PermissionTier | undefined {
+  return normalizePermissionTier(value, 'codex')
+}
 
 // Use only names and effort identifiers from the CLI's own catalog. Never send
 // model instructions, account data or arbitrary config keys to clients.

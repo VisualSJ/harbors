@@ -2,21 +2,20 @@ import { useMemo } from 'react'
 import { RPC_METHOD, resourceHost, type RequestResults } from '@harbor/contracts'
 import { isLanClient, sharedProtocolClient as client } from '../protocol-client/index.js'
 
-type Scope = { sessionId?: string; turnId?: string; host?: string; taskId?: number; version?: number }
+type Scope = { sessionId?: string; turnId?: string; host?: string }
 type Part = RequestResults['resource.read']
 
 // Keep the source host bound to the resource, even when the active panel changes.
 export function useResources({
   sessionId,
   turnId,
-  host = resourceHost(sessionId ?? ''),
-  taskId,
-  version
+  host = resourceHost(sessionId ?? '')
 }: Scope) {
   return useMemo(
     () => ({
       forward: !!host || isLanClient(),
       async load(path: string, signal: AbortSignal, parent?: string) {
+        if (!sessionId || !turnId) throw Error('Not an available resource')
         const chunks: BlobPart[] = []
         let offset = 0
         let revision: string | undefined
@@ -28,8 +27,6 @@ export function useResources({
             {
               sessionId,
               turnId,
-              taskId,
-              version,
               path,
               parent,
               offset,
@@ -52,6 +49,6 @@ export function useResources({
         }
       }
     }),
-    [sessionId, turnId, host, taskId, version]
+    [sessionId, turnId, host]
   )
 }

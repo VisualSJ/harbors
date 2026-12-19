@@ -268,7 +268,7 @@ export async function runWorkbench(
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         const nonce = secret()
         res.setHeader('Content-Security-Policy', [
-          "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "style-src 'self' 'unsafe-inline'",
+          "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "manifest-src 'self'", "style-src 'self' 'unsafe-inline'",
           "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' ws://" + host,
           "script-src 'self' 'nonce-" + nonce + "'"
         ].join('; '))
@@ -277,6 +277,7 @@ export async function runWorkbench(
           .replaceAll('src="./assets/', 'src="/assets/')
           .replaceAll('href="./assets/', 'href="/assets/')
           .replaceAll('href="./favicon.svg"', 'href="/favicon.svg"')
+          .replaceAll('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"')
           .replaceAll('<script>', '<script nonce="' + nonce + '">'))
       }
       if (path.startsWith('/api/local-image?')) {
@@ -292,6 +293,7 @@ export async function runWorkbench(
         return
       }
       const type = path === '/favicon.svg' ? 'image/svg+xml'
+        : path === '/manifest.webmanifest' ? 'application/manifest+json; charset=utf-8'
         : path.startsWith('/assets/') ? workbenchAssetType(path.slice('/assets/'.length)) : undefined
       if (!type) return void res.writeHead(404).end()
       res.setHeader('Content-Type', type)

@@ -1,6 +1,7 @@
 import type {
   ChatAttachmentMeta,
   SessionAttachmentCapabilities,
+  AgentComposerCommand,
   AgentConfigOption,
   AgentEventEnvelope,
   WorkerNotice,
@@ -81,6 +82,8 @@ export interface AgentSessionModel {
   readonly turns: readonly AgentTurnModel[]
   readonly approvals: readonly AgentApprovalModel[]
   readonly configOptions: readonly AgentConfigOption[]
+  readonly availableCommands?: readonly AgentComposerCommand[]
+  readonly suggestedPrompt?: string
 }
 
 export function createEmptyAgentSession(
@@ -222,6 +225,7 @@ export function reduceAgentEvent(
         ...base,
         lastSeq: envelope.seq,
         status: 'running',
+        ...(base.suggestedPrompt !== undefined ? { suggestedPrompt: undefined } : {}),
         turns: updateTurn(base.turns, ev.turnId, envelope.timestampMs, (turn) => ({
           ...turn,
           attachments: ev.attachments ?? turn.attachments,
@@ -432,7 +436,12 @@ export function reduceAgentEvent(
         ...base,
         lastSeq: envelope.seq,
         status: nextStatus,
-        turns: nextTurns
+        turns: nextTurns,
+        ...(ev.suggestedPrompt !== undefined
+          ? { suggestedPrompt: ev.suggestedPrompt }
+          : base.suggestedPrompt !== undefined
+            ? { suggestedPrompt: undefined }
+            : {})
       }
     }
 
@@ -441,6 +450,13 @@ export function reduceAgentEvent(
         ...base,
         lastSeq: envelope.seq,
         configOptions: ev.options
+      }
+
+    case 'commands.updated':
+      return {
+        ...base,
+        lastSeq: envelope.seq,
+        availableCommands: ev.commands
       }
 
     case 'agent.session_bound':

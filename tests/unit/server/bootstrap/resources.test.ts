@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
-import type { AgentEventEnvelope, SessionRecord, TaskRecord } from '@harbor/contracts'
+import type { AgentEventEnvelope, SessionRecord } from '@harbor/contracts'
 import { createResources } from '../../../../server/bootstrap/internal/resources.js'
 
 function fixture() {
@@ -28,13 +28,7 @@ function fixture() {
     brain,
     roots: () => [cwd],
     session: (id) => (id === 's' ? ({ cwd } as SessionRecord) : undefined),
-    history: events,
-    task: () => ({ runs: [], history: [] }) as unknown as TaskRecord,
-    delivery: () => ({
-      summary: '',
-      artifacts: [{ type: 'markdown', ref: 'artifact://x', title: 'Report' }]
-    }),
-    document: () => '![pic](' + cwd + '/test.png)'
+    history: events
   })
   return {
     root,
@@ -103,9 +97,6 @@ it('binds task images to an actual attachment and transfers binary files without
   expect((await reader.load(next)).data).toBe(first.data)
   writeFileSync(path, 'changed')
   await expect(reader.load(next)).rejects.toThrow()
-  const task = { taskId: 1, version: 3, offset: 0, parent: 'artifact://x', path: join(cwd, 'test.png') }
-  expect((await reader.load(task)).mime).toBe('image/png')
-  await expect(reader.load({ ...task, parent: 'artifact://other' })).rejects.toThrow()
 })
 
 it('previews only a referenced loopback page with same-origin assets and no redirects', async () => {

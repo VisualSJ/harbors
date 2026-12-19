@@ -4,6 +4,13 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SessionPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { useSidebarOrder } from '../../../../frontend/app-shell/internal/sidebar-order.js'
+import {
+  AgentLauncher,
+  resolveInstantProjectLaunch
+} from '../../../../frontend/app-shell/internal/AgentLauncher.js'
+import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import { TooltipProvider } from '../../../../frontend/design-system/index.js'
+import { readNavigation, saveNavigation } from '../../../../frontend/app-shell/internal/navigation.js'
 
 const mount = () => createRoot(document.body.appendChild(document.createElement('div')))
 let root: ReturnType<typeof mount>
@@ -102,4 +109,159 @@ it('keeps waiting workers visible, nests siblings once and restores each search 
   expect(document.querySelector('input')?.value).toBe('build')
   expect(document.body.textContent).not.toContain('Parent')
   expect(document.body.textContent).toContain('Build')
+  expect(document.querySelector('.hb-segmented')).toBeNull()
+})
+
+it('persists multi-host navigation filter in session storage without writing cross-session project launch overrides', () => {
+  saveNavigation('harbor.test', { page: 'workbench', scope: 'project:a', hostFilter: 'mini' })
+  expect(readNavigation('harbor.test')).toMatchObject({ page: 'workbench', scope: 'project:a', hostFilter: 'mini' })
+  saveNavigation('harbor.test', { page: 'workbench', scope: 'project:a', hostFilter: 'all' })
+  expect(readNavigation('harbor.test').hostFilter).toBeUndefined()
+  sessionStorage.clear()
+})
+
+it('resolves instant structured project launch strictly from global defaults and falls back when global kind is PTY-only', () => {
+  const catalog = [
+    {
+      kind: 'tui-only',
+      displayName: 'TUI Only',
+      description: '',
+      defaultCommand: 'tui',
+      resolvedBinaryPath: '/usr/local/bin/tui',
+      installed: true,
+      supportsStructured: false,
+      supportsPty: true,
+      source: 'plugin' as const
+    },
+    {
+      kind: 'claude',
+      displayName: 'Claude Code',
+      description: '',
+      defaultCommand: 'claude',
+      resolvedBinaryPath: '/usr/local/bin/claude',
+      installed: true,
+      supportsStructured: true,
+      supportsPty: true,
+      supportsExternalDiscovery: true,
+      source: 'builtin' as const
+    },
+    {
+      kind: 'codex',
+      displayName: 'Codex',
+      description: '',
+      defaultCommand: 'codex',
+      resolvedBinaryPath: '/usr/local/bin/codex',
+      installed: true,
+      supportsStructured: true,
+      supportsPty: true,
+      supportsExternalDiscovery: true,
+      source: 'builtin' as const
+    }
+  ]
+  expect(
+    resolveInstantProjectLaunch(catalog, {
+      agent: 'claude',
+      model: 'opus',
+      effort: 'high',
+      safetyMode: 'accept-edits'
+    })
+  ).toEqual({
+    agentKind: 'claude',
+    model: 'opus',
+    effort: 'high',
+    safetyMode: 'accept-edits'
+  })
+  expect(resolveInstantProjectLaunch(catalog, { agent: 'tui-only', safetyMode: 'auto' })).toEqual({
+    agentKind: 'codex',
+    safetyMode: 'auto'
+  })
+})
+
+it('scans external CLI sessions only on explicit modal open and hides technical mode selectors', () => {
+  const loadSpy = vi.fn(async () => {})
+  const prevLoad = useAgentsStore.getState().loadExternalSessions
+  useAgentsStore.setState({
+    loadExternalSessions: loadSpy,
+    externalWorkspaceId: 'ws-a',
+    externalSessions: [
+      { agentKind: 'claude', externalSessionId: 'ext-1', title: 'Fix auth token', cwd: '/repo/ws-a', updatedAtMs: 1000 }
+    ]
+  })
+  const ws = {
+    workspaceId: 'ws-a',
+    path: '/repo/ws-a',
+    repoPath: '/repo/ws-a',
+    name: 'Alpha',
+    branch: 'main',
+    isMainWorktree: true,
+    createdAtMs: 1
+  }
+  const catalog = [
+    {
+      kind: 'claude',
+      displayName: 'Claude Code',
+      description: '',
+      defaultCommand: 'claude',
+      resolvedBinaryPath: '/usr/local/bin/claude',
+      installed: true,
+      supportsStructured: true,
+      supportsPty: true,
+      supportsExternalDiscovery: true,
+      source: 'builtin' as const
+    },
+    {
+      kind: 'codex',
+      displayName: 'Codex',
+      description: '',
+      defaultCommand: 'codex',
+      resolvedBinaryPath: '/usr/local/bin/codex',
+      installed: true,
+      supportsStructured: true,
+      supportsPty: true,
+      supportsExternalDiscovery: true,
+      source: 'builtin' as const
+    }
+  ]
+  try {
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <AgentLauncher
+            remoteCatalog={catalog}
+            workspace={ws}
+            open={false}
+            connected
+            nowMs={2000}
+            supports={() => true}
+            onClose={() => {}}
+            onCreated={() => {}}
+          />
+        </TooltipProvider>
+      )
+    )
+    expect(loadSpy).not.toHaveBeenCalled()
+
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <AgentLauncher
+            remoteCatalog={catalog}
+            workspace={ws}
+            open
+            connected
+            nowMs={2000}
+            supports={() => true}
+            onClose={() => {}}
+            onCreated={() => {}}
+          />
+        </TooltipProvider>
+      )
+    )
+    expect(loadSpy).toHaveBeenCalledTimes(1)
+    expect(loadSpy).toHaveBeenCalledWith('ws-a', undefined)
+    expect(document.body.textContent).toContain('Fix auth token')
+    expect(document.body.textContent).not.toContain('Classic terminal')
+  } finally {
+    useAgentsStore.setState({ loadExternalSessions: prevLoad, externalWorkspaceId: null, externalSessions: [] })
+  }
 })

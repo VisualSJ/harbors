@@ -30,7 +30,7 @@ it('propagates tracing over Unix RPC, isolates listeners and never replays a los
           socket.end()
           continue
         }
-        const firstRead = req.method === RPC_METHOD.WORKSPACE_DIFF &&
+        const firstRead = req.method === RPC_METHOD.WORKSPACE_LIST &&
           requests.filter(r => r.method === req.method).length === 1
         const response = firstRead ? { error: { code: 'UNAVAILABLE', message: 'temporary' } } : { result: [] }
         socket.write(unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, { id: req.id, ...response })))
@@ -56,7 +56,7 @@ it('propagates tracing over Unix RPC, isolates listeners and never replays a los
     client.onClose(fail)
     client.onClose(onClose)
     const parent = createTrace()
-    const read = await client.call(RPC_METHOD.WORKSPACE_DIFF, {}, undefined, { parent, retry: true })
+    const read = await client.call(RPC_METHOD.WORKSPACE_LIST, {}, undefined, { parent, retry: true })
     expect(unwrap(read)).toEqual([])
     // The observer installed during the first reply starts on the next one.
     expect(onFrame).toHaveBeenCalledOnce()

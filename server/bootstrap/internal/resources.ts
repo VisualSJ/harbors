@@ -6,8 +6,6 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import type {
   AgentEventEnvelope,
   SessionRecord,
-  TaskRecord,
-  TaskDelivery,
   RequestParams,
   RequestResults
 } from '@harbor/contracts'
@@ -21,9 +19,6 @@ type Sources = {
   roots: () => string[]
   session: (id: string) => SessionRecord | undefined | null
   history: (id: string) => readonly AgentEventEnvelope[]
-  task: (id: number) => TaskRecord | undefined
-  delivery: (id: number, version: number) => TaskDelivery | undefined
-  document: (id: number, ref: string, version?: number) => string
 }
 const images: Record<string, string> = {
   '.png': 'image/png',
@@ -148,34 +143,6 @@ export function createResources(src: Sources) {
     return scope
   }
 
-  function taskScope(id: number, version?: number, parent?: string) {
-    const t = src.task(id)
-    if (!t) return denied()
-    const d = version ? src.delivery(id, version) : t.delivery
-    const cwd = t.runs.at(-1)?.session
-    const base = (cwd ? src.session(cwd)?.cwd : undefined) ?? ''
-    const refs = new Set<string>()
-    if (parent?.startsWith('artifact://')) {
-      const doc = d?.artifacts?.find((a) => a.type === 'markdown' && a.ref === parent)
-      if (doc?.type !== 'markdown') return denied()
-      return {
-        refs: resourceLinks(src.document(id, parent, version)),
-        cwd: doc.origin ? dirname(doc.origin) : base
-      }
-    }
-    const notes = [d?.summary, ...(d?.reviewGuide ?? []), ...(d?.limitations ?? [])]
-    if (!version)
-      notes.push(
-        t.pending,
-        t.discussion,
-        ...t.runs.map((r) => r.result),
-        ...t.history.filter((h) => h.author === t.bot).map((h) => h.note)
-      )
-    for (const note of notes) if (note) for (const ref of resourceLinks(note)) refs.add(ref)
-    for (const item of d?.artifacts ?? []) if ('url' in item) refs.add(item.url)
-    return { refs, cwd: base }
-  }
-
   // Publish complete snapshots atomically. A later turn may reuse the same pathname.
   function snapshot(q: Query, cwd: string) {
     const key = JSON.stringify([q.sessionId, q.turnId, q.parent, q.path])
@@ -186,7 +153,7 @@ export function createResources(src: Sources) {
     return job
   }
   async function saveSnapshot(q: Query, cwd: string) {
-    const dir = folder(q.sessionId!)
+    const dir = folder(q.sessionId)
     const saved = join(dir, digest(JSON.stringify([q.turnId, q.parent, q.path])))
     try {
       await lstat(saved)
@@ -210,17 +177,14 @@ export function createResources(src: Sources) {
   }
 
   async function load(q: Query): Promise<Chunk> {
-    const scope = q.sessionId
-      ? conversation(q.sessionId, q.turnId!)
-      : taskScope(q.taskId!, q.version, q.parent)
+    if (!q.sessionId || !q.turnId) return denied()
+    const scope = conversation(q.sessionId, q.turnId)
     const parent = q.parent?.startsWith('artifact://') ? undefined : q.parent
     if (!scope.refs.has(parent ?? q.path)) return denied()
     let cwd = scope.cwd
     if (parent) {
       if (!/\.(md|markdown)$/i.test(parent)) return denied()
-      const doc = q.sessionId
-        ? await snapshot({ ...q, path: parent, parent: undefined }, cwd)
-        : locate(parent, cwd)
+      const doc = await snapshot({ ...q, path: parent, parent: undefined }, cwd)
       const raw = await read(doc.file, doc.root, 0, undefined, 2 * 1024 * 1024)
       if (!resourceLinks(raw.buf.toString()).has(q.path)) return denied()
       cwd = dirname(resolve(cwd, parent))
@@ -228,7 +192,7 @@ export function createResources(src: Sources) {
     if (/^https?:\/\//i.test(q.path)) return previewPage(q)
     const ext = extname(q.path).toLowerCase()
     let source
-    if (q.sessionId && (images[ext] || /^\.(md|markdown)$/.test(ext))) {
+    if (images[ext] || /^\.(md|markdown)$/.test(ext)) {
       try {
         source = await snapshot(q, cwd)
       } catch (error) {

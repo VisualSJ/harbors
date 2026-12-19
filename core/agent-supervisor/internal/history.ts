@@ -31,6 +31,11 @@ export function createTurnReader(
     return event?.type === 'config.updated' ? event.options : []
   }
 
+  function commands(id: SessionId, throughSeq?: number) {
+    const event = storage.latestAgentEvent(id, 'commands.updated', throughSeq)?.event
+    return event?.type === 'commands.updated' ? event.commands : []
+  }
+
   function summary(session: SessionRecord, throughSeq=storage.lastAgentSeq(session.sessionId)): Result<AgentTurnSummary> {
     const { sessionId } = session
 
@@ -141,5 +146,5 @@ export function createTurnReader(
     for (const cancel of waits) cancel()
   }
 
-  return { config, readLatestSummary, waitForIdle, dispose }
+  return { config, commands, readLatestSummary, waitForIdle, dispose }
 }

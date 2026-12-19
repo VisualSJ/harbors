@@ -9,11 +9,11 @@ const { positionals: [action, target, version, side = 'both'], values } = parseA
   allowPositionals: true, options: { business: { type: 'boolean' }, key: { type: 'string' }, home: { type: 'string' }, out: { type: 'string' } }
 })
 const front = {
-  diff: 'frontend/feature-diff/index.ts', task: 'frontend/feature-task/release.ts',
+  task: 'frontend/feature-task/release.ts',
   chat: 'frontend/feature-agent-chat/index.ts', bot: 'frontend/feature-bot/release.ts'
 }
 const back = {
-  diff: 'core/workspace/release.ts', task: 'core/task/index.ts',
+  task: 'core/task/index.ts',
   bot: 'core/bot/index.ts', ...Object.fromEntries(['codex', 'claude', 'antigravity', 'acp']
     .map(id => [id, 'agent-adapters/' + id + '-adapter/index.ts']))
 }

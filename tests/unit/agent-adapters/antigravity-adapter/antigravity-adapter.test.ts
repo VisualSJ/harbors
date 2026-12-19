@@ -612,3 +612,152 @@ it('does not turn a single approval into a permanent grant', () => {
   },state)
   expect(state.pendingPermissions.get('only')?.allowOptionId).toBe('')
 })
+
+it('exposes the 5-tier Antigravity permission ladder and auto-approves permissions without stalling in Turbo (bypass) mode', async () => {
+  const adapter = createAntigravityAdapter()
+  const script = [
+    'const readline = require("node:readline");',
+    'const rl = readline.createInterface({ input: process.stdin });',
+    'let activePromptId = null;',
+    'const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");',
+    'rl.on("line", (line) => {',
+    '  const msg = JSON.parse(line);',
+    '  if (msg.method === "initialize") {',
+    '    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });',
+    '  } else if (msg.method === "session/new") {',
+    '    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-turbo-1", configOptions: [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "plan", name: "Plan" }, { value: "default", name: "Request Review" }, { value: "accept-edits", name: "Accept Edits" }, { value: "auto", name: "Auto" }] }] } });',
+    '  } else if (msg.method === "session/set_config_option") {',
+    '    send({ jsonrpc: "2.0", id: msg.id, result: {} });',
+    '  } else if (msg.method === "session/prompt") {',
+    '    activePromptId = msg.id;',
+    '    send({ jsonrpc: "2.0", id: 77, method: "session/request_permission", params: { sessionId: "acp-turbo-1", toolCall: { toolCallId: "tc-turbo", title: "Run build", kind: "execute" }, options: [{ optionId: "opt_allow_once", name: "Allow once", kind: "allow_once" }] } });',
+    '  } else if (msg.id === 77 && msg.result) {',
+    '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-turbo-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "AutoApproved:" + msg.result.outcome.optionId } } } });',
+    '    send({ jsonrpc: "2.0", id: activePromptId, result: { stopReason: "end_turn" } });',
+    '  }',
+    '});'
+  ].join('\n')
+
+  const spawnRes = await adapter.spawnStructured({
+    sessionId: 'sess-agy-turbo',
+    workspaceId: 'ws-1',
+    cwd: process.cwd(),
+    commandOverride: process.execPath,
+    argsOverride: ['-e', script]
+  })
+  expect(spawnRes.ok).toBe(true)
+  if (!spawnRes.ok) return
+
+  const session = spawnRes.value
+  const events: AgentEvent[] = []
+  let turnDone!: () => void
+  const finished = new Promise<void>((r) => {
+    turnDone = r
+  })
+  session.onEvent((ev) => {
+    events.push(ev)
+    if (ev.type === 'turn.finished') turnDone()
+  })
+
+  const cfg = events.find(
+    (e): e is Extract<AgentEvent, { type: 'config.updated' }> => e.type === 'config.updated'
+  )
+  const modeOpt = cfg?.options.find((o) => o.id === 'mode')
+  expect(modeOpt?.options.map((c) => c.value)).toEqual([
+    'plan',
+    'default',
+    'accept-edits',
+    'auto',
+    'bypass'
+  ])
+  expect(modeOpt?.options.find((c) => c.value === 'bypass')?.name).toBe('Turbo')
+
+  const setRes = await session.setConfigOption!('mode', 'bypass')
+  expect(setRes.ok).toBe(true)
+  if (setRes.ok) {
+    expect(setRes.value.find((o) => o.id === 'mode')?.currentValue).toBe('bypass')
+  }
+
+  expect((await session.sendTurn('Run build in Turbo')).ok).toBe(true)
+  await finished
+  await session.stop()
+
+  expect(events.some((e) => e.type === 'approval.requested')).toBe(false)
+  const text = events
+    .filter(
+      (e): e is Extract<AgentEvent, { type: 'message.delta' }> =>
+        e.type === 'message.delta' && e.role === 'assistant'
+    )
+    .map((e) => e.delta)
+    .join('')
+  expect(text).toBe('AutoApproved:opt_allow_once')
+})
+
+it('parses ACP available_commands_update while stripping pure TUI commands and forwards suggestedPrompt on turn.finished', () => {
+  const state = createAntigravityAcpState('turn-1', 'acp-1')
+  const cmdEvents = parseAntigravityAcpMessage(
+    {
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: 'acp-1',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [
+            { name: 'plan', description: 'Draft implementation plan', input: { hint: '<task>' } },
+            { name: '/compact', description: 'Compact context' },
+            { name: 'exit', description: 'Quit TUI' },
+            { name: '/logout', description: 'Sign out' },
+            { name: 'keybindings', description: 'Edit terminal bindings' },
+            { name: 'statusline', description: 'Configure status line' },
+            { name: 'resume', description: 'Resume picker' },
+            { name: 'config', description: 'TUI settings' },
+            { name: 'vim', description: 'Toggle vim mode' }
+          ]
+        }
+      }
+    },
+    state
+  )
+  expect(cmdEvents).toEqual([
+    {
+      type: 'commands.updated',
+      commands: [
+        {
+          name: 'plan',
+          trigger: '/',
+          kind: 'command',
+          description: 'Draft implementation plan',
+          argumentHint: '<task>',
+          source: 'protocol'
+        },
+        {
+          name: 'compact',
+          trigger: '/',
+          kind: 'command',
+          description: 'Compact context',
+          source: 'protocol'
+        }
+      ]
+    }
+  ])
+
+  state.pendingPromptTurns.set(77, 'turn-77')
+  const doneEvents = parseAntigravityAcpMessage(
+    {
+      jsonrpc: '2.0',
+      id: 77,
+      result: {
+        stopReason: 'end_turn',
+        suggestedPrompt: 'Run the test suite to verify'
+      }
+    },
+    state
+  )
+  expect(doneEvents[0]).toMatchObject({
+    type: 'turn.finished',
+    turnId: 'turn-77',
+    outcome: 'completed',
+    suggestedPrompt: 'Run the test suite to verify'
+  })
+})

@@ -3,6 +3,7 @@ import type { SettingsLocation } from '../../feature-settings/index.js'
 export interface Navigation {
   page?: string
   scope?: string
+  hostFilter?: string
   settings?: SettingsLocation
 }
 
@@ -15,14 +16,19 @@ export function readNavigation(key: string): Navigation {
     return {
       page: id(value.page),
       scope: id(value.scope),
+      hostFilter: id(value.hostFilter),
       settings: section ? {section, target:id(value.settings.target), tab:id(value.settings.tab)} : undefined
     }
   } catch { return {} }
 }
 
-export function saveNavigation(key: string, {page, scope, settings}: Navigation) {
+export function saveNavigation(key: string, {page, scope, hostFilter, settings}: Navigation) {
   try {
-    sessionStorage.setItem(key + '.navigation', JSON.stringify({page, scope,
-      settings: settings && {section:settings.section, target:settings.target, tab:settings.tab}}))
+    sessionStorage.setItem(key + '.navigation', JSON.stringify({
+      page,
+      scope,
+      ...(hostFilter && hostFilter !== 'all' ? { hostFilter } : {}),
+      settings: settings && {section:settings.section, target:settings.target, tab:settings.tab}
+    }))
   } catch { /* Storage is optional. */ }
 }

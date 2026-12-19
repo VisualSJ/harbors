@@ -1,81 +1,321 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
-import type { TaskRecord, TaskStatus } from '@harbor/contracts'
+import type { TaskRecord, TaskSessionMirror, TaskStatus } from '@harbor/contracts'
 
 export const lanes = {
   todo: ['todo'],
-  in_progress: ['in_progress', 'needs_me'],
+  in_progress: ['in_progress'],
   closed: ['done', 'cancelled']
 } satisfies Record<string, TaskStatus[]>
 
-export function hasOpenRun(t: Pick<TaskRecord, 'runs'>): boolean {
-  const last = t.runs.at(-1)
-  return !!last && last.end === undefined
+export interface ChecklistItem {
+  readonly checked: boolean
+  readonly text: string
 }
 
-export function isActiveRun(t: Pick<TaskRecord, 'status' | 'phase' | 'attention'>): boolean {
-  return (
-    (t.status === 'in_progress' && t.phase === 'running') ||
-    (t.status === 'needs_me' && t.attention === 'approval')
-  )
+export function parseChecklist(acceptance: string): ChecklistItem[] {
+  if (!acceptance || !acceptance.trim()) return []
+  return acceptance
+    .split(/\r?\n/)
+    .map((raw) => raw.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const box = /^(?:[-*•]\s*)?\[([ xX])\]\s*(.*)$/.exec(line)
+      if (box) {
+        return { checked: box[1]!.toLowerCase() === 'x', text: box[2]!.trim() }
+      }
+      return { checked: false, text: line.replace(/^(?:[-*•]\s+)/, '').trim() }
+    })
+    .filter((item) => item.text.length > 0)
+}
+
+export function serializeChecklist(items: readonly ChecklistItem[]): string {
+  return items
+    .map((item) => ({ checked: item.checked, text: item.text.trim() }))
+    .filter((item) => item.text.length > 0)
+    .map((item) => `- [${item.checked ? 'x' : ' '}] ${item.text}`)
+    .join('\n')
+}
+
+export function checklistCounts(acceptance: string): { done: number; total: number } | undefined {
+  const items = parseChecklist(acceptance)
+  if (!items.length) return undefined
+  return {
+    done: items.filter((i) => i.checked).length,
+    total: items.length
+  }
 }
 
 export function newestTaskFirst(a: TaskRecord, b: TaskRecord) {
   return b.created - a.created || b.id - a.id
 }
 
-export function canAssignTask(t: TaskRecord) {
-  return canEditTask(t) && !t.linked?.length && !hasOpenRun(t) && !recurringRuleId(t) &&
-    !t.runs.at(-1)?.uncertain && (t.status === 'todo' || t.phase === 'tracking')
-}
-
 export function dependenciesOf(rows: readonly TaskRecord[], task: TaskRecord) {
-  return rows.filter(r => r.status !== 'done' &&
-    (task.depends.includes(r.id) || (r.parent === task.id && r.status !== 'cancelled')))
-}
-
-export function canEditTask(t: TaskRecord): boolean {
-  return (
-    !t.archived &&
-    !t.schedule &&
-    !t.pending &&
-    !t.discussion &&
-    (t.status === 'todo' ||
-      t.status === 'cancelled' ||
-      (t.status === 'in_progress' && t.phase === 'tracking') ||
-      (t.status === 'needs_me' && t.attention === 'failed'))
+  return rows.filter(
+    (r) =>
+      r.status !== 'done' &&
+      (task.depends.includes(r.id) || (r.parent === task.id && r.status !== 'cancelled'))
   )
 }
 
-type TaskDisplay = Pick<TaskRecord, 'status' | 'attention' | 'signal' | 'uncertain'>
-
-export function attentionFor(t: TaskDisplay) {
-  if (t.status !== 'in_progress' && t.status !== 'needs_me') return
-  if (t.signal === 'approval') return 'approval'
-  if (t.signal === 'decision' || t.signal === 'input') return 'decision'
-  if (t.signal === 'blocked' || t.signal === 'checkWorker' || t.uncertain) return 'blocked'
-  if (t.status === 'needs_me') {
-    if (t.attention === 'failed' || !t.attention) return 'blocked'
-    return t.attention
-  }
+export function canEditTask(t: Pick<TaskRecord, 'archived'>): boolean {
+  return !t.archived
 }
 
-export function attentionLabel(attention: NonNullable<ReturnType<typeof attentionFor>>, locale: 'zh' | 'en') {
-  switch (attention) {
-    case 'decision': return locale === 'zh' ? '待确认' : 'Needs confirmation'
-    case 'approval': return locale === 'zh' ? '待授权' : 'Needs authorization'
-    case 'review': return locale === 'zh' ? '待验收' : 'Needs review'
-    case 'blocked': return locale === 'zh' ? '待推进' : 'Needs progress'
-  }
-}
-
-export function statusLabel(t: TaskDisplay, locale: 'zh' | 'en') {
-  const attention = attentionFor(t)
-  if (attention) return attentionLabel(attention, locale)
+export function statusLabel(t: Pick<TaskRecord, 'status'>, locale: 'zh' | 'en') {
   switch (t.status) {
-    case 'todo': return locale === 'zh' ? '待处理' : 'To do'
-    case 'done': return locale === 'zh' ? '已完成' : 'Completed'
-    case 'cancelled': return locale === 'zh' ? '已取消' : 'Cancelled'
-    default: return locale === 'zh' ? '进行中' : 'In progress'
+    case 'todo':
+      return locale === 'zh' ? '待开始' : 'To do'
+    case 'done':
+      return locale === 'zh' ? '已完成' : 'Completed'
+    case 'cancelled':
+      return locale === 'zh' ? '已取消' : 'Cancelled'
+    default:
+      return locale === 'zh' ? '进行中' : 'In progress'
+  }
+}
+
+export interface TaskLinkedSessionOption {
+  readonly id: string
+  readonly host: string
+  readonly title: string
+  readonly scopeName: string
+  readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
+  readonly updatedAtMs: number
+  readonly mirror: TaskSessionMirror
+}
+
+export type SessionPillHeat = 'danger' | 'warning' | 'warm' | 'running' | 'cool'
+
+export interface ResolvedLinkedSession {
+  readonly id: string
+  readonly title: string
+  readonly scopeName: string
+  readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
+  readonly mirror: TaskSessionMirror
+  readonly isLaunchFailed: boolean
+  readonly attentionRank: number
+  readonly heat: SessionPillHeat
+  readonly tone: 'running' | 'warning' | 'waiting' | 'error' | 'muted' | 'idle'
+  readonly pulse: boolean
+  readonly stateText: string
+}
+
+export interface TaskSessionSummary {
+  readonly count: number
+  readonly label: string
+  readonly heat: SessionPillHeat
+  readonly tone: 'running' | 'warning' | 'waiting' | 'error' | 'muted' | 'idle'
+  readonly pulse: boolean
+  readonly directSessionId?: string
+  readonly preview?: string
+}
+
+export function taskSessionIds(task: Pick<TaskRecord, 'sessionIds' | 'sessionId'>): string[] {
+  if (task.sessionIds && task.sessionIds.length > 0) return [...task.sessionIds]
+  return task.sessionId ? [task.sessionId] : []
+}
+
+export function mirrorStateLabel(state: TaskSessionMirror['state'], locale: 'zh' | 'en'): string {
+  switch (state) {
+    case 'running':
+      return locale === 'zh' ? '运行中' : 'Running'
+    case 'waiting_approval':
+      return locale === 'zh' ? '待授权' : 'Needs approval'
+    case 'waiting_input':
+      return locale === 'zh' ? '待回复' : 'Waiting input'
+    case 'error':
+      return locale === 'zh' ? '对话异常' : 'Chat error'
+    case 'exited':
+      return locale === 'zh' ? '对话已结束' : 'Chat ended'
+    case 'idle':
+    default:
+      return locale === 'zh' ? '空闲' : 'Idle'
+  }
+}
+
+export function resolveLinkedSessions(
+  task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError'>,
+  options: {
+    sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
+    resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
+    botName?: (botId: string) => string | undefined
+    locale: 'zh' | 'en'
+  }
+): ResolvedLinkedSession[] {
+  const { sessionsById, resolveMirror, botName, locale } = options
+  const ids = taskSessionIds(task)
+  const fallbackBot = task.assigneeBotId ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : ''
+  const resolved = ids.map((id, index): ResolvedLinkedSession => {
+    const meta = sessionsById?.get(id)
+    const serverMirror = task.sessionMirrors?.[id] ?? (index === 0 ? task.sessionMirror : undefined)
+    const liveMirror = resolveMirror?.(id) ?? meta?.mirror
+    const mirror: TaskSessionMirror = liveMirror
+      ? { state: liveMirror.state, preview: liveMirror.preview ?? serverMirror?.preview }
+      : serverMirror ?? { state: 'idle' }
+    const kind = meta?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
+    const isLaunchFailed = Boolean(task.launchError && index === 0)
+    const isLiveTerminal = kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
+
+    let attentionRank = 4
+    let heat: SessionPillHeat = 'cool'
+    let tone: ResolvedLinkedSession['tone'] = mirror.state === 'exited' || isLiveTerminal ? 'muted' : 'idle'
+    let pulse = false
+    let stateText = isLiveTerminal
+      ? locale === 'zh'
+        ? '终端'
+        : 'Terminal'
+      : mirrorStateLabel(mirror.state, locale)
+
+    if (isLaunchFailed) {
+      attentionRank = 0
+      heat = 'danger'
+      tone = 'error'
+      stateText = locale === 'zh' ? '派发异常' : 'Launch error'
+    } else if (mirror.state === 'waiting_approval') {
+      attentionRank = 1
+      heat = 'warning'
+      tone = 'warning'
+      pulse = true
+    } else if (mirror.state === 'error') {
+      attentionRank = 1
+      heat = 'danger'
+      tone = 'error'
+    } else if (mirror.state === 'waiting_input') {
+      attentionRank = 2
+      heat = 'warm'
+      tone = 'waiting'
+    } else if (mirror.state === 'running' && !isLiveTerminal) {
+      attentionRank = 3
+      heat = 'running'
+      tone = 'running'
+      pulse = true
+    }
+
+    const scopeName = meta?.scopeName || (index === 0 ? fallbackBot : '')
+    const title = meta?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
+    return {
+      id,
+      title,
+      scopeName,
+      kind,
+      mirror,
+      isLaunchFailed,
+      attentionRank,
+      heat,
+      tone,
+      pulse,
+      stateText
+    }
+  })
+
+  return resolved
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => a.item.attentionRank - b.item.attentionRank || a.idx - b.idx)
+    .map((entry) => entry.item)
+}
+
+export function summarizeTaskSessions(
+  task: Pick<TaskRecord, 'status' | 'sessionIds' | 'sessionId' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError'>,
+  options: {
+    sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
+    resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
+    botName?: (botId: string) => string | undefined
+    locale: 'zh' | 'en'
+  }
+): TaskSessionSummary | undefined {
+  const { botName, locale } = options
+  const linked = resolveLinkedSessions(task, options)
+  if (linked.length === 0) {
+    if (!task.assigneeBotId) return undefined
+    const bName = botName?.(task.assigneeBotId) ?? task.assigneeBotId
+    const label = [
+      bName,
+      task.status === 'in_progress' ? (locale === 'zh' ? '进行中' : 'Active') : undefined
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return {
+      count: 0,
+      label,
+      heat: 'cool',
+      tone: 'muted',
+      pulse: false
+    }
+  }
+  if (linked.length === 1) {
+    const only = linked[0]!
+    const head = only.scopeName || only.title
+    return {
+      count: 1,
+      label: [head, only.stateText].filter(Boolean).join(' · '),
+      heat: only.heat,
+      tone: only.tone,
+      pulse: only.pulse,
+      directSessionId: only.id,
+      preview: only.mirror.preview
+    }
+  }
+  const n = linked.length
+  const sessionsWord = locale === 'zh' ? `${n} 个会话` : `${n} sessions`
+  const top = linked[0]!
+  if (top.isLaunchFailed) {
+    return {
+      count: n,
+      label: `${locale === 'zh' ? '派发异常' : 'Launch error'} · ${sessionsWord}`,
+      heat: 'danger',
+      tone: 'error',
+      pulse: false,
+      preview: top.mirror.preview
+    }
+  }
+  if (top.mirror.state === 'waiting_approval') {
+    return {
+      count: n,
+      label: `${locale === 'zh' ? '待授权' : 'Needs approval'} · ${sessionsWord}`,
+      heat: 'warning',
+      tone: 'warning',
+      pulse: true,
+      preview: top.mirror.preview
+    }
+  }
+  if (top.mirror.state === 'error') {
+    return {
+      count: n,
+      label: `${locale === 'zh' ? '对话异常' : 'Chat error'} · ${sessionsWord}`,
+      heat: 'danger',
+      tone: 'error',
+      pulse: false,
+      preview: top.mirror.preview
+    }
+  }
+  if (top.mirror.state === 'waiting_input') {
+    return {
+      count: n,
+      label: `${locale === 'zh' ? '待回复' : 'Waiting input'} · ${sessionsWord}`,
+      heat: 'warm',
+      tone: 'waiting',
+      pulse: false,
+      preview: top.mirror.preview
+    }
+  }
+  const runningCount = linked.filter((item) => item.heat === 'running').length
+  if (runningCount > 0) {
+    return {
+      count: n,
+      label: `${locale === 'zh' ? '运行中' : 'Running'} (${runningCount}/${n})`,
+      heat: 'running',
+      tone: 'running',
+      pulse: true,
+      preview: top.mirror.preview
+    }
+  }
+  return {
+    count: n,
+    label: sessionsWord,
+    heat: 'cool',
+    tone: 'muted',
+    pulse: false,
+    preview: linked.find((item) => item.mirror.preview)?.mirror.preview
   }
 }
 
@@ -91,84 +331,151 @@ export function formatTaskDate(value: number, locale: 'zh' | 'en'): string {
   })
 }
 
+export function formatShortDay(dayStr: string, today: string, locale: 'zh' | 'en'): string {
+  if (dayStr === today) return locale === 'zh' ? '今天' : 'Today'
+  const [y, m, d] = dayStr.split('-').map(Number)
+  if (!y || !m || !d) return dayStr
+  const target = new Date(y, m - 1, d)
+  const [ty, tm, td] = today.split('-').map(Number)
+  const base = new Date(ty!, tm! - 1, td!)
+  const diffDays = Math.round((target.getTime() - base.getTime()) / 86400000)
+  if (diffDays === 1) return locale === 'zh' ? '明天' : 'Tomorrow'
+  if (diffDays === -1) return locale === 'zh' ? '昨天' : 'Yesterday'
+  return target.toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US', {
+    month: 'short',
+    day: 'numeric'
+  })
+}
+
+export function formatShortDue(dueMs: number, today: string, locale: 'zh' | 'en'): { label: string; urgent: boolean } {
+  const dueDay = localDay(new Date(dueMs))
+  const urgent = dueDay <= today
+  return {
+    label: formatShortDay(dueDay, today, locale),
+    urgent
+  }
+}
+
 export function formatLocalDatetime(value?: number | null): string {
   if (!value) return ''
   return new Date(value - new Date(value).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
 // Existing runs carry the scheduler's author, including runs whose rule was removed.
-export function recurringRuleId(t: TaskRecord) {
+export function recurringRuleId(t: Pick<TaskRecord, 'id' | 'author' | 'schedule'>) {
   return t.schedule?.minutes ? t.id : Number(/^schedule #([1-9]\d*)$/.exec(t.author)?.[1]) || undefined
 }
 
+export function upcomingDayOf(t: Pick<TaskRecord, 'planned' | 'due' | 'schedule'>, today: string): string | undefined {
+  const candidates: string[] = []
+  if (t.planned && t.planned > today) candidates.push(t.planned)
+  if (t.due != null) {
+    const dueDay = localDay(new Date(t.due))
+    if (dueDay > today) candidates.push(dueDay)
+  }
+  if (t.schedule && !t.schedule.minutes) {
+    const schedDay = localDay(new Date(t.schedule.at))
+    if (schedDay > today) candidates.push(schedDay)
+  }
+  if (!candidates.length) return undefined
+  candidates.sort()
+  return candidates[0]
+}
+
 export function taskView(
-  rows: (TaskRecord & {host?:string})[],
+  rows: (TaskRecord & { host?: string })[],
   query: string,
-  project: string,
-  bot: string,
   filter: string,
-  manualOnly = false,
   today = localDay()
 ) {
   const relations = taskRelations(rows)
   const progress = new Map<number, { done: number; total: number }>()
-  const progressByHost = new Map<string, typeof progress>([['',progress]])
+  const progressByHost = new Map<string, typeof progress>([['', progress]])
   const term = query.trim().toLowerCase()
   const matches = rows.filter((t) => {
-    // Dependencies include all direct children, even outside the selected owner or project.
     if (t.parent && t.status !== 'cancelled') {
-      const host=t.host??''
-      const counts=progressByHost.get(host)??new Map<number,{done:number;total:number}>()
-      progressByHost.set(host,counts)
+      const host = t.host ?? ''
+      const counts = progressByHost.get(host) ?? new Map<number, { done: number; total: number }>()
+      progressByHost.set(host, counts)
       const count = counts.get(t.parent) ?? { done: 0, total: 0 }
       count.total++
       if (t.status === 'done') count.done++
       counts.set(t.parent, count)
     }
-    return (
-      (!project || t.workerProjects?.includes(project)) &&
-      (manualOnly ? !t.bot : !bot || bot === t.bot) &&
-      ['#' + t.id, t.title, t.description, ...t.tags].join(' ').toLowerCase().includes(term)
-    )
+    return ['#' + t.id, t.title, t.description, t.acceptance, ...t.tags].join(' ').toLowerCase().includes(term)
   })
   const active = matches.filter((t) => !t.archived)
-  const needsMe = active.filter((t) => !!attentionFor(t))
-  const inProgress = active.filter((t) => t.status === 'in_progress' && !attentionFor(t))
-  const todo = active.filter((t) => t.status === 'todo')
-  const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
+  const personalActive = active.filter((t) => !t.schedule?.minutes)
+  const inProgress = personalActive.filter((t) => t.status === 'in_progress')
+  const todo = personalActive.filter((t) => t.status === 'todo')
+  const closed = personalActive.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
   const archive = matches.filter((t) => t.archived)
-  const open = active.filter(t => !recurringRuleId(t) && t.status !== 'done' && t.status !== 'cancelled')
+  const open = personalActive.filter((t) => t.status !== 'done' && t.status !== 'cancelled')
+
+  const isDueTodayOrOverdue = (t: TaskRecord) => t.due != null && localDay(new Date(t.due)) <= today
+  const isOverduePlan = (t: TaskRecord) => Boolean(t.planned && t.planned < today)
+
   const planning = {
-    inbox: open.filter(t => t.status === 'todo' && !t.planned && !t.schedule && !t.parent && !t.bot && t.due == null && !t.depends.length),
-    today: open.filter(t => t.planned === today),
-    ready: open.filter(t => t.status === 'todo' && canAssignTask(t) && !t.uncertain && (!t.planned || t.planned <= today) && !relations.waiting.has(taskKey(t))),
-    waiting: open.filter(t => relations.waiting.has(taskKey(t))),
-    delegated: open.filter(t => t.bot && t.status !== 'todo'),
-    due: open.filter(t => t.due != null && localDay(new Date(t.due)) <= today),
-    overduePlan: open.filter(t => t.planned && t.planned < today),
-    working: open.filter(t => t.status === 'in_progress' || t.status === 'needs_me')
+    inbox: open.filter(
+      (t) =>
+        t.status === 'todo' &&
+        !t.planned &&
+        !t.schedule &&
+        !t.parent &&
+        t.due == null &&
+        !t.depends.length &&
+        taskSessionIds(t).length === 0 &&
+        !t.assigneeBotId
+    ),
+    today: open.filter((t) => (!!t.planned && t.planned <= today) || isDueTodayOrOverdue(t)),
+    todayUrgent: open.filter((t) => isOverduePlan(t) || isDueTodayOrOverdue(t)),
+    upcoming: open.filter((t) => upcomingDayOf(t, today) !== undefined),
+    anytime: open,
+    ready: open.filter(
+      (t) => t.status === 'todo' && (!t.planned || t.planned <= today) && !relations.waiting.has(taskKey(t))
+    ),
+    waiting: open.filter((t) => relations.waiting.has(taskKey(t))),
+    due: open.filter(isDueTodayOrOverdue),
+    overduePlan: open.filter(isOverduePlan),
+    working: inProgress
   }
   const views = {
     ...planning,
-    needsMe,
-    all: active,
+    all: personalActive,
     inProgress,
     todo,
     closed,
+    logbook: closed,
     scheduled,
     archive
   }
   const filters: Record<string, typeof active> = {
-    ...planning, archive, needs_me: needsMe, in_progress: inProgress, todo, closed, scheduled
+    ...planning,
+    anytime: open,
+    logbook: closed,
+    archive,
+    in_progress: inProgress,
+    todo,
+    closed,
+    scheduled
   }
-  const visible = Object.hasOwn(filters, filter) ? filters[filter]!
-    : filter.startsWith('attention:') ? needsMe.filter(t => attentionFor(t) === filter.slice(10))
-    : filter ? active.filter(t => t.status === (filter === 'completed' ? 'done' : filter))
-    : active
+  const visible = Object.hasOwn(filters, filter)
+    ? [...filters[filter]!]
+    : filter
+      ? personalActive.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
+      : [...personalActive]
   if (filter === 'ready') {
     visible.sort((a, b) => a.priority - b.priority || (a.due ?? Infinity) - (b.due ?? Infinity) || newestTaskFirst(a, b))
-  } else visible.sort(newestTaskFirst)
+  } else if (filter === 'upcoming') {
+    visible.sort((a, b) => {
+      const da = upcomingDayOf(a, today) ?? '9999-99-99'
+      const db = upcomingDayOf(b, today) ?? '9999-99-99'
+      return da.localeCompare(db) || newestTaskFirst(a, b)
+    })
+  } else {
+    visible.sort(newestTaskFirst)
+  }
   return { views, visible, progress, progressByHost, matches, relations }
 }
 
@@ -192,16 +499,15 @@ export function taskMarkdown(source: string) {
       if (image) {
         const alt = image[1]?.match(/\balt=["']([^"']*)["']/i)?.[1] ?? ''
         const src = image[1]?.match(/\bsrc=["']([^"']+)["']/i)?.[1]
-        if (src && /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(src) && /^(?:file:\/\/\/|\/(?!\/)|\.{1,2}\/)/.test(src)) return '!['+alt+']('+src+')'
+        if (
+          src &&
+          /\.(png|jpe?g|webp|gif|svg|avif)$/i.test(src) &&
+          /^(?:file:\/\/\/|\/(?!\/)|\.{1,2}\/)/.test(src)
+        )
+          return '![' + alt + '](' + src + ')'
         return alt
       }
       return line.replace(/^<summary>(?:<strong>)?([^<]+)(?:<\/strong>)?<\/summary>$/i, '**$1**')
     })
     .join('\n')
-}
-
-// Match the submitting conversation, even if another conversation ran a later step.
-export function reviewOwner(task: TaskRecord) {
-  return task.history.findLast(h => h.action === 'submit')?.session ??
-    (task.linked?.length === 1 ? task.linked[0] : task.actionSession)
 }

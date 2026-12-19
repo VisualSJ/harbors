@@ -10,7 +10,7 @@ function readList(key: string): string[] {
   }
 }
 
-export function useSidebarOrder(kind: 'bot' | 'project') {
+export function useSidebarOrder(kind: 'bot' | 'project' | 'session') {
   const t = useT()
   const key = 'harbor.sidebar.' + kind
   const [pins, setPins] = useState(() => readList(key + '.pins'))
@@ -35,5 +35,5 @@ export function useSidebarOrder(kind: 'bot' | 'project') {
       onSelect: () => setPins(pinned ? pins.filter((item) => item !== id) : [id, ...pins])
     }
   }
-  return { sortRows, pinItem }
+  return { pins, isPinned: (id: string) => pins.includes(id), sortRows, pinItem }
 }

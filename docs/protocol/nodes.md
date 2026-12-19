@@ -1,57 +1,51 @@
-# 节点互联与统一工作台
+# 节点互联传输与 RPC 协议规范
 
-## 日常使用
+本文定义多台 Harbors 主机之间的 TLS 节点配对传输、远端资源寻址与本机节点管理 RPC 契约（对应源码 [contracts/wire/internal/nodes.ts](../../contracts/wire/internal/nodes.ts) 与 `server/nodes/`）。日常使用与配对操作步骤见[多机节点互联使用指南](../guides/usage/multi-host-nodes.md)。
 
-- 本机和已授权设备的 Bot、项目显示在同一个侧栏，名称旁标明所属主机。左下角显示本机及已获得控制权的在线设备数量。点击后可查看连接状态并进入设备管理。
-- 任务中心和循环任务默认显示全部主机，按创建时间从新到旧排列，只有时间相同时才按编号降序。主机筛选只影响所在页面。相同编号的任务按所属主机分别打开，子任务、循环记录、交付物和审核沿用该主机。
-- 新建时选择运行主机，项目和 Bot 必须属于同一台主机。浏览目录、创建项目、启动终端和 Worker 都在选定资源所在的机器上执行。默认主机只影响新建时的预选，由控制台所属的后台保存，电脑和获准多机操作的手机共享。原选择离线时需改选在线主机。
-- 断开、离线或撤销授权后，控制台移除该设备的资源，恢复连接后再重新读取。已发出的操作不会自动撤销，远端请求失败也不会在本机重试。
-- 旧版、待确认的设备只在设备管理和连接状态中出现，不显示项目、Bot、会话或任务摘要。跨机聊天支持会话附件上传和下载。远端消息中的任意本地文件路径不会直接在本机打开。
+---
 
-## 名称、通知和 Bot 会话
+## 1. 传输通道、配对握手与生命周期
 
-- 在「设置 → 设备与连接 → 管理设备」修改本机名称，关闭互联时也可设置。默认使用系统主机名。hello 和 changed 携带 name，已配对设备记住最后收到的名称。已获控制权的电脑还可进入对方设备详情，通过受限的 `device.rename` 修改其 Harbors 名称。旧别名仅在没有名称时用于展示。名称只用于展示，鉴权和路由仍使用设备指纹。
-- 任务和循环任务在表单顶部显示执行主机。选中 Bot 或项目不会改变侧栏顺序，手动置顶保存在当前浏览器。
-- Worker 回报与任务调度由资源所在的后台处理一次。会话状态、审批、配置和任务版本变化经 changed 提醒已授权的工作台刷新。活跃订阅通过 stream 收到增量，重连时重读列表和待审批记录。任务跳转保留主机和编号，避免打开另一台设备的同号任务。
-- 聊天附件使用 attachment.upload 和 attachment.read 按偏移分块传输。上传缓存随浏览器通道释放，文件由所属主机按会话和附件 ID 校验。发送消息只引用已上传的附件 ID。
-- 后台重启时，未产生对话且尚无外部线程的 Bot 会话可在首次发送时启动。已有对话按原恢复规则处理，无法恢复时可在该 Bot 下新建会话。已停止或归档的会话不自动启动。
+- **网关与调用权限边界**：
+  - 前端只向已登录的本机 daemon 发送请求。仅获单机授权的手机无权调用节点 RPC；电脑可按设备授予多机操作权限，开放精简版 `node.status` 及受限的 `node.call`。网关根据认证连接强制标记 `viaPhone`，对端按手机规则处理终端接管。手机不能管理设备、改名或转发给下一层节点。
+  - 临时断线时只为同一手机连接保留先前可见的离线主机标识，暂停或撤销权限后移除。任务列表可在内存展示最后一次同步的数据，离线时禁止写入。
+  - 授权工作台可调用 `worker.dispatches`、`worker.read` 及显式确认的 `worker.resolve`。`hook` 无权调用节点 RPC。
+- **独立 TLS 监听与本地存储**：
+  - 独立的 IPv4 TLS 1.3 监听器绑定所有接口，首次由系统分配端口，重启沿用；与手机局域网入口、`daemon.token` 及原数据库无关。
+  - 私有目录 `data/nodes` 下的 `identity.pem` 保存自签名证书和私钥，`state.json` 保存开关、端口、对端证书指纹、本机授权及添加方的重连地址，文件权限 `0600`。禁止复制节点目录到另一台机器。节点 ID 是证书 DER 的 SHA-256 十六进制摘要。
+- **邀请链接与双向证书绑定**：
+  - 邀请格式为 `harbors://pair/<nodeId>/<host>/<port>/<oneTimeToken>`。添加方在握手时比对证书指纹后才发送邀请凭据；分享方要求客户端证书，首次核验凭据后记住该证书指纹。后续双方均按已保存的指纹识别对端。
+  - 按节点 ID 保留一条连接，由添加方每 3 秒尝试重连；5 秒心跳，下一周期仍未回复则断开。不会重放请求，超时或中断后须先核实任务状态再决定是否重试。
+- **局域网 mDNS 发现**：
+  - 可选 DNS-SD 服务 `_harbors._tcp.local` 使用 IPv4 mDNS，广播节点指纹和端口。候选地址取响应来源，45 秒无更新即过期。原地址失败后仅尝试同一节点的候选，完成证书比对和握手后才更新地址。发现本身不建立授权；无组播且地址失效时可重新分享邀请。
+- **帧编码与协议版本协商**：
+  - TLS 内为 UTF-8 JSON，每行一帧，发送缓冲上限 4 MiB。
+  - `hello` 交换各自授予对方的权限（首次带 `token`）及展示名称 `name`；`request` 和 `response` 按 UUID 对应；`ping` 和 `pong` 保活；`changed` 仅通知失效、名称与权限变化，客户端重新读取数据，不转发其他节点的资源和事件。
+  - `hello` 中的 `pairingVersion` 为 `2` 时支持新版工作台控制连接；旧版设备仅保留身份链路，兼容字段 `grant` 固定为 `none`。`hello` 和 `changed` 中的 `workbench` 表示发送方是否已允许接收方控制本机。
+  - 每个浏览器连接在对端按 `channel` 持有独立的订阅与终端连接，`stream` 帧只返回该连接的 Agent、历史缺口和终端事件或 PTY 数据。浏览器断开时发送 `release`，链路关闭或撤销工作台控制时释放相关连接。
 
-## 两台机器如何互联
+---
 
-以 Macbook 控制 Mini 为例。两台机器都需要更新 Harbors 前端和后台，使用各自本机工作台的「设置 → 设备与连接 → 管理设备」开启互联。首次开启需要可执行的 OpenSSL。只在可信网络使用。
+## 2. 远端资源寻址与白名单边界
 
-1. 在 Mini 选择「邀请其他设备」，选取 Macbook 能访问的本机地址，生成一次性邀请。通过可信渠道传给 Macbook。邀请五分钟内有效，重新生成会使上一份失效。
-2. 在 Macbook 选择「添加设备」，粘贴邀请并申请连接。此时只交换设备身份，尚不能读取或操作任何资源。
-3. 在 Mini 核对申请的设备 ID 与 Macbook 显示的本机 ID，点击「确认允许对方控制本机」。Macbook 自动加载 Mini 的完整工作台，无需再设置读写或工作区共享。反向控制需由 Macbook 单独确认。
-4. 已配对的设备升级后保留身份、备注和重连地址。原本已经明确授予工作台控制的方向继续有效。旧版只读、读写及工作区共享都不会升级为控制权。由资源所属设备选择已配对的电脑，核对身份后确认一次即可，无需重新配对。
+- 本机前端使用 `@<64 位节点指纹>/<资源 ID>` 区分远端资源，发送前校验归属并还原原始 ID（含附属侧边会话引用 `sideOfSessionId`、任务单向多会话活书签数组 `sessionIds`、状态投影键 `sessionMirrors` 以及 `link` / `unlink` 动作的 `sessionId`）；任务使用主机和数字编号组合定位，原数据库中的 ID 不变。
+- 所有跨机请求都先校验控制权，工作台按明确列举的方法分发请求。控制方法白名单见 [contracts/wire/internal/nodes.ts](../../contracts/wire/internal/nodes.ts)，**不包含**设备管理、插件管理、凭据或递归多跳转发；可读写目标主机的运行默认值（`global` 与 `bot` 范围）、修改 Bot 基本资料与默认权限档位（`bot.update`）、在任意远端会话底栏切换权限模式与模型（`agent.setConfig`）、发起与升格远端会话的附属侧边对话（`sideOfSessionId` 与 `session.promoteSideChat`）、查询远端主机的原厂命令/技能列表（`agent.commands`）与受控工作区 `@` 引用文件列表（`workspace.files`），以及编辑 Bot 记忆与专题笔记。
+- 聊天附件使用 `attachment.upload` 和 `attachment.read` 按偏移分块传输；上传缓存随浏览器通道释放，文件由所属主机按会话和附件 ID 校验，发送消息只引用已上传的附件 ID。
+- 设备授权变更记录节点指纹前缀和动作；工作台 RPC 的诊断连接 ID 带有 `peer-<指纹前缀>-`，便于按来源排查。
 
-**只向可信设备授权。** 控制权覆盖整台设备的项目、完整会话和任务，允许管理 Bot、Agent、Worker、终端及审核合入，并可在设备上执行命令。节点 RPC 不开放设备管理、凭据、插件管理、全局设置或多跳转发。终端命令仍具有后台运行账户的系统权限。
+---
 
-| 操作 | 效果 |
-| --- | --- |
-| 断开连接 | 双向断开并暂停重连，保留配对和授权，点击恢复连接后继续使用 |
-| 撤销对方控制权 | 立即拒绝对方的新请求，释放其所有工作台通道。反向授权不变，重新开放须再次确认 |
-| 移除设备 | 断开连接并在本机删除配对和授权。对方可能保留离线条目，重新配对需新邀请 |
-| 关闭互联 | 关闭监听和所有连接，保留配对信息，已启动的任务继续运行 |
-
-## 通信与生命周期
-
-- 前端只向已登录的本机 daemon 发送请求。仅获单机授权的手机无权调用节点 RPC。电脑可按设备授予多机操作权限，开放精简版 `node.status` 及受限的 `node.call`。网关根据认证连接强制标记 `viaPhone`，对端按手机规则处理终端接管。手机不能管理设备、改名或转发给下一层节点。临时断线时只为同一手机连接保留先前可见的离线主机标识，暂停或撤销权限后移除。任务列表可在内存展示最后一次同步的数据，离线时禁止写入。授权工作台可调用 worker.dispatches、worker.read 及显式确认的 worker.resolve。hook 无权调用节点 RPC。独立的 IPv4 TLS 1.3 监听器绑定所有接口，首次由系统分配端口，重启沿用。与手机入口、daemon.token 及原数据库无关。
-- 私有目录 data/nodes 下的 identity.pem 保存自签名证书和私钥，state.json 保存开关、端口、对端证书指纹、本机授权及添加方的重连地址。文件权限 0600。不要复制节点目录到另一台机器。节点 ID 是证书 DER 的 SHA-256 十六进制摘要。
-- 邀请使用 harbors://pair/ 加节点 ID、地址、端口、一次性随机凭据，以斜线分隔。添加方在握手时比对证书指纹后才发送邀请凭据。分享方要求客户端证书，首次核验凭据后记住该证书指纹。后续双方均按已保存的指纹识别对端。按节点 ID 保留一条连接，由添加方每 3 秒尝试重连。5 秒心跳，下一周期仍未回复则断开。不会重放请求。超时或中断后先核实任务状态再决定是否重试。
-- 可选 DNS-SD 服务 _harbors._tcp.local 使用 IPv4 mDNS，广播节点指纹和端口。候选地址取响应来源，45 秒无更新即过期。原地址失败后仅尝试同一节点的候选，完成证书比对和握手后才更新地址。发现本身不建立授权。无组播且地址失效时可重新分享邀请。
-- TLS 内为 UTF-8 JSON，每行一帧，发送缓冲上限 4 MiB。hello 交换各自授予对方的权限，首次带 token。request 和 response 按 UUID 对应，ping 和 pong 保活。changed 仅通知失效与权限变化，客户端重新读取数据。不会转发其他节点的资源和事件。所有跨机请求都先校验控制权，工作台按明确列举的方法分发请求。
-- hello 中的 pairingVersion 为 2 时支持新版连接。旧版设备仅保留身份链路，兼容字段 grant 固定为 none。hello 和 changed 中的 workbench 表示发送方是否已允许接收方控制本机。每个浏览器连接在对端按 channel 持有独立的订阅与终端连接，stream 帧只返回该连接的 Agent、历史缺口和终端事件或 PTY 数据。浏览器断开时发送 release，链路关闭或撤销工作台控制时释放相关连接。
-- 本机前端使用 `@<64 位节点指纹>/<资源 ID>` 区分远端资源。发送前校验归属并还原原始 ID。任务使用主机和数字编号组合定位。原数据库中的 ID 不变。工作台控制方法白名单见 `contracts/wire/internal/nodes.ts`，不包含设备管理、插件管理、凭据、全局设置写入或递归转发。可读取运行默认值，并按资源 ID 修改项目、Bot 和 Worker 的运行配置及项目和 Bot 的记忆。
-- 设备授权变更记录节点指纹前缀和动作。工作台 RPC 的诊断连接 ID 带有 `peer-<指纹前缀>-`，方便按来源排查。
-
-## 本机 RPC
+## 3. 本机节点 RPC 契约
 
 | 方法 | 输入与结果 |
 | --- | --- |
-| node.status | 返回 NodeStatus，含 pairingVersion、设备身份、地址和附近候选。online 表示传输在线，supportsControl 表示对端支持新版协议，workbench 表示对方授权本机，allowWorkbench 表示本机授权对方。仅汇总在线、支持新版协议且已授权本机的资源 |
-| node.manage | action 为 enable、disable、discover（enabled）、invite（host）、pair（link，可带 nearby 节点 ID）、authorize 或 deauthorize（nodeId）、rename（本机 name）、defaultHost（nodeId，空串表示当前电脑）、pause（nodeId 和 paused）、revoke（nodeId）。invite 返回链接，其他操作返回状态。旧 grant、shareWorkspaces、workbench 管理动作不再接受 |
-| node.call | nodeId 指定唯一归属节点，input 仅允许 list、progress、send、task、workbench。资源 ID 在该节点内解释。禁止嵌套路由。详见 contracts/wire/internal/nodes.ts |
-| node.changed | 本机和获准多机操作的手机接收变更通知。host 指明来源，topic 为 tasks、settings 或 catalog。无 topic 时重读连接状态和资源。事件不含原始内容或凭据 |
+| `node.status` | 返回 `NodeStatus`，含 `pairingVersion`、设备身份、地址和附近候选。`online` 表示传输在线，`supportsControl` 表示对端支持新版协议，`workbench` 表示对方授权本机，`allowWorkbench` 表示本机授权对方。仅汇总在线、支持新版协议且已授权本机的资源 |
+| `node.manage` | `action` 为 `enable`、`disable`、`discover`（`enabled`）、`invite`（`host`）、`pair`（`link`，可带 `nearby` 节点 ID）、`authorize` 或 `deauthorize`（`nodeId`）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`）。`invite` 返回链接，其他操作返回状态。旧 `grant`、`shareWorkspaces`、`workbench` 管理动作不再接受 |
+| `node.call` | `nodeId` 指定唯一归属节点，`input` 仅允许 `list`、`progress`、`send`、`delegate`（跨机 1 跳 Bot 委派 `start`/`send`/`stop`/`status`，绑定 TLS 调用方节点指纹并拒绝二次转包）、`task`、`workbench`。资源 ID 在该节点内解释，禁止嵌套路由。详见 [contracts/wire/internal/nodes.ts](../../contracts/wire/internal/nodes.ts) |
+| `node.changed` | 本机和获准多机操作的手机接收变更通知。`host` 指明来源，`topic` 为 `tasks`、`settings` 或 `catalog`。无 `topic` 时重读连接状态和资源。事件不含原始内容或凭据 |
 
-隔离验收见 tests/e2e/nodes.test.ts 和 tests/e2e/lan-access.test.ts。组播测试使用回环接口及独立组地址。真实跨机网络需另行确认路由、防火墙和组播策略。
+隔离验收见 [tests/e2e/nodes.test.ts](../../tests/e2e/nodes.test.ts) 和 [tests/e2e/lan-access.test.ts](../../tests/e2e/lan-access.test.ts)。组播测试使用回环接口及独立组地址；真实跨机网络需另行确认路由、防火墙和组播策略。
+
+### 跨主机委派启动
+
+`delegate` 的 `start` 操作支持 `reservedSessionId`（由发起方预留，不携带权限覆盖参数）。接收方校验来源主机、父会话和目标 Bot，直接使用目标 Bot 自身配置的默认运行配置与权限档位（未配置时回退接收端全局默认），重复收到相同预留编号时不会再次发送首条消息。启动结果未知时由发起方查询该编号的状态。

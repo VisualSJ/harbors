@@ -10,6 +10,9 @@ export interface TransportConnection {
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
   readonly multiHost?: boolean
+  /** Provenance reported by managed Agent subprocesses over local Unix RPC. */
+  readonly managedSessionId?: string
+  readonly managedAgent?: boolean
   readonly id: string
   readonly transport: 'unix' | 'ws'
   readonly clientKind: HelloParams['clientKind']

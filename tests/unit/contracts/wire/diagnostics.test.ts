@@ -9,7 +9,7 @@ const sample: DiagnosticInput = {
 }
 
 it('preserves v1 requests and validates the trace and migrated parameters', () => {
-  const legacy = { id: '1', method: 'workspace.diff', params: { workspaceId: 'test' } }
+  const legacy = { id: '1', method: 'workspace.list', params: {} }
   expect(RpcRequestSchema.parse(legacy)).toEqual(legacy)
   expect(RpcRequestSchema.safeParse({ ...legacy, trace: { traceId: 'secret' } }).success).toBe(false)
   const child = createTrace(sample.trace)
@@ -17,7 +17,7 @@ it('preserves v1 requests and validates the trace and migrated parameters', () =
   expect(child.parentSpanId).toBe(sample.trace.spanId)
   expect(child.spanId).not.toBe(child.parentSpanId)
   expect(validateRpcParams('agent.approve', { sessionId: 'x', requestId: 'r', decision: 'maybe' })).toBe(false)
-  expect(validateRpcParams('workspace.diff', { workspaceId: ' ' })).toBe(false)
+  expect(validateRpcParams('workspace.directories', { path: '', offset: -1 })).toBe(false)
   expect(validateRpcParams('diagnostics.read', { after: -1 })).toBe(false)
   expect(validateRpcParams('diagnostics.read', { limit: 501 })).toBe(false)
   expect(validateRpcParams('diagnostics.read', { token: 'text' })).toBe(false)

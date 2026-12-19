@@ -1,50 +1,66 @@
-import { useLayoutEffect, useEffect, useRef, useState } from 'react'
-import type { BotRecord, SessionRecord, TaskCommand, WorkspaceInfo } from '@harbor/contracts'
-import { resourceHost } from '@harbor/contracts'
-import { type TaskHost, useReleaseState } from '../../plugin-api/index.js'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { TaskCommand, TaskSessionMirror } from '@harbor/contracts'
+import { type PeerHost, useReleaseState } from '../../plugin-api/index.js'
 import {
-  Badge, Banner, Button, ColumnResize, SidebarIcon, RightSidebarIcon, ConfirmDialog, EmptyState,
-  ChevronRightIcon,
+  Banner,
+  BoardIcon,
+  Button,
+  CalendarIcon,
+  CloseIcon,
+  ColumnResize,
+  ConfirmDialog,
   DropdownMenu,
+  EmptyState,
   LayersIcon,
   MoreIcon,
   PlusIcon,
   SearchIcon,
   Select,
-  SlidersIcon,
+  Tooltip,
+  TooltipProvider,
   type DropdownMenuItemSpec,
   useI18n
 } from '../../design-system/index.js'
 import { type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
 import { RecurringOverview } from './RecurringOverview.js'
-import { localDay, workflowChildren, taskKey } from './task-planning.js'
+import { localDay, taskKey } from './task-planning.js'
 import { TaskListTitle, TaskLists, useTaskLists } from './TaskLists.js'
-import { QuickCapture } from './TaskPlanningControls.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskDetail } from './TaskDetail.js'
-import { TaskActionModal, TaskFormModal, TaskScheduleModal, type TaskDraft } from './TaskFormModal.js'
 import {
-  attentionFor, attentionLabel,
-  canEditTask, dependenciesOf,
-  hasOpenRun,
-  isActiveRun,
-  newestTaskFirst, recurringRuleId,
-  taskView
+  TaskInlineCreateCard,
+  TaskInlineEditCard,
+  type InlineCreateInitial
+} from './TaskInlineCard.js'
+import {
+  dependenciesOf,
+  newestTaskFirst,
+  recurringRuleId,
+  taskSessionIds,
+  taskView,
+  type TaskLinkedSessionOption
 } from './task-view.js'
+
+const VALID_LISTS = new Set(['inbox', 'today', 'upcoming', 'anytime', 'in_progress', 'logbook', 'recurring', 'archive'])
 
 function readSelection(key?: string) {
   if (!key) return
   try {
     const saved = JSON.parse(sessionStorage.getItem(key) ?? '{}')
-    const id = (value: unknown, fallback = '') => typeof value === 'string' && value.length <= 256 ? value : fallback
+    const id = (value: unknown, fallback = '') =>
+      typeof value === 'string' && value.length <= 256 ? value : fallback
+    const rawFilter = id(saved.filter, 'today')
     return {
       selected: Number.isSafeInteger(saved.selected) && saved.selected > 0 ? Number(saved.selected) : undefined,
-      host: id(saved.selectedHost), hostFilter: id(saved.hostFilter, 'all'),
-      filter: id(saved.filter), bot: id(saved.bot), project: id(saved.project),
+      host: id(saved.selectedHost),
+      hostFilter: id(saved.hostFilter, 'all'),
+      filter: VALID_LISTS.has(rawFilter) ? rawFilter : 'today',
       layout: saved.layout === 'tree' || saved.layout === 'board' ? String(saved.layout) : 'list',
-      manual: saved.manual === true, recurring: saved.showRecurring === true
+      recurring: saved.showRecurring === true || rawFilter === 'recurring'
     }
-  } catch { return }
+  } catch {
+    return
+  }
 }
 
 export interface Props {
@@ -52,67 +68,59 @@ export interface Props {
   storageKey?: string
   active: boolean
   request?: { id: number; host?: string }
-  hosts?: readonly TaskHost[]
+  hosts?: readonly PeerHost[]
   localName?: string
   defaultHost?: string
-  sessions: readonly SessionRecord[]
-  bots: readonly BotRecord[]
-  projects: readonly WorkspaceInfo[]
-  openSession: (bot: string, id: string) => void
+  assignees?: readonly { readonly id: string; readonly name: string; readonly host: string }[]
+  sessions?: readonly TaskLinkedSessionOption[]
+  onOpenSession?: (sessionId: string) => void
+  resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
 
 export function TaskCenter({
   storageKey,
   onAttentionChange,
   active,
-  bots,
-  projects,
-  openSession,
   request,
-  sessions,
   hosts = [],
   localName,
-  defaultHost = ''
+  defaultHost = '',
+  assignees = [],
+  sessions = [],
+  onOpenSession,
+  resolveSessionMirror
 }: Props) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
   const [saved] = useState(() => readSelection(storageKey))
   const body = useRef<HTMLDivElement>(null)
-  const backBar = useRef<HTMLSpanElement>(null)
-  const [folded, fold] = useState(() => localStorage.getItem('harbor.task.fold') === '1')
-  const [compare, setCompare] = useState(() => localStorage.getItem('harbor.task.compare') === '1')
-  const trail = useRef<number[]>([])
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const notes = useRef(new Map<string, string>())
-  const origin = useRef<{ key: string; scroll: number } | null>(null)
+
   const [runFilter, setRunFilter] = useReleaseState('runFilter', 'all')
   const [limit, setLimit] = useReleaseState('runLimit', 30)
   const [ruleDraft, setRuleDraft] = useState<Partial<HostedTask>>()
-  const [selectedHost, selectHost] = useReleaseState('taskHost', saved?.host ?? '')
+
+  // Secondary activity drawer target (only opened on demand via "Activity & dependencies…")
+  const [drawerId, setDrawerId] = useReleaseState<number | undefined>('drawerId', saved?.selected ?? undefined)
+  const [drawerHost, setDrawerHost] = useReleaseState('drawerHost', saved?.host ?? '')
+
+  // Inline expand card & inline 1-second create card
+  const [expandedKey, setExpandedKey] = useReleaseState('expandedKey', '')
+  const [creating, setCreating] = useState<InlineCreateInitial | null>(null)
+  const [createHost, setCreateHost] = useState('')
+
   const [hostFilter, filterHost] = useReleaseState('hostFilter', saved?.hostFilter ?? 'all')
-  const [draftHost, setDraftHost] = useReleaseState('draftHost', '')
-  const hostName = (id: string) =>
-    id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : (localName ?? l('本机', 'This computer'))
-  const scopedHost = hostFilter !== 'all' && hostFilter !== 'local'
-  const scopedPeer = hosts.find((h) => h.id === hostFilter)
-  const unavailable = scopedHost && !scopedPeer
-  const hostOptions = [
-    { value: 'local', label: hostName('') },
-    ...hosts.map((h) => ({ value: h.id, label: h.name + (h.offline ? l(' · 离线', ' · offline') : '') })),
-    ...(unavailable ? [{ value: hostFilter, label: l('主机不可用', 'Host unavailable') }] : [])
-  ]
-  const [selected, select] = useReleaseState<number | undefined>('selected', saved?.selected ?? undefined)
-  const [draft, edit] = useReleaseState<TaskDraft | undefined>('draft', undefined)
-  const [capture, setCapture] = useReleaseState('capture', '')
   const [query, search] = useReleaseState('query', '')
-  const [storedFilter, setFilter] = useReleaseState('filter', saved?.filter ?? '')
-  const filter = storedFilter.startsWith('phase:') ? 'in_progress'
-    : storedFilter === 'attention:failed' ? 'attention:blocked' : storedFilter
-  const [bot, setBot] = useReleaseState('bot', saved?.bot ?? '')
-  const [manual, setManual] = useReleaseState('manual-only', saved?.manual ?? false)
-  const [project, setProject] = useReleaseState('project', saved?.project ?? '')
-  const [filtersOpen, setFiltersOpen] = useReleaseState('filtersOpen', false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [subFilter, setSubFilter] = useReleaseState<'all' | 'important' | 'linked'>('subFilter', 'all')
+  const [filter, setFilter] = useReleaseState('filter', saved?.filter ?? 'today')
   const [layout, setLayout] = useReleaseState('layout', saved?.layout ?? 'list')
+  const [showRecurring, setRecurring] = useReleaseState('recurring', saved?.recurring ?? false)
+  const [note, setNote] = useReleaseState('note', '')
+  const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
+
   const [today, setToday] = useState(localDay)
   useEffect(() => {
     if (!active) return
@@ -125,710 +133,912 @@ export function TaskCenter({
       window.removeEventListener('focus', refreshDay)
     }
   }, [active])
-  const [scheduling, setScheduling] = useReleaseState('scheduling', false)
-  const [note, setNote] = useReleaseState('note', '')
-  const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
+
   const [confirmation, confirm] = useState<{
+    task: HostedTask
     message: string
     action: TaskCommand['action']
     extra: Partial<TaskCommand>
-    version: number
   }>()
-  const [dialog, setDialog] = useState<'delegate'|'submit'>()
-  const [busy, setBusy] = useState(false)
+  const [undoToast, setUndoToast] = useState<{ host: string; id: number; title: string } | null>(null)
+  const undoTimerRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
+    }
+  }, [])
+
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState('')
 
-  const { rows: allRows, loaded, loadError, refresh, stale, disabled, orchestrationPaused } = useTaskList(active, selected, selectedHost, hosts)
-  const writable = hosts.filter(h => !stale(h.id))
-  const creatorOptions = hostOptions.filter(o => o.value === 'local' || writable.some(h => h.id === o.value))
-  const readOnly = stale(selectedHost)
-  const [showRecurring, setRecurring] = useReleaseState('recurring', saved?.recurring ?? false)
+  const { rows: allRows, loaded, loadError, refresh, stale, disabled, applyTask, removeTask } = useTaskList(
+    active,
+    drawerId,
+    drawerHost,
+    hosts
+  )
+
+  const hostName = (id: string) =>
+    id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : (localName ?? l('本机', 'This computer'))
+  const botName = (botId: string) => assignees.find((a) => a.id === botId)?.name
+  const sessionsById = useMemo(
+    () => new Map(sessions.map((s) => [s.id, s])),
+    [sessions]
+  )
+
+  const scopedHost = hostFilter !== 'all' && hostFilter !== 'local'
+  const scopedPeer = hosts.find((h) => h.id === hostFilter)
+  const unavailable = scopedHost && !scopedPeer
+  const hostOptions = [
+    { value: 'local', label: hostName('') },
+    ...hosts.map((h) => ({ value: h.id, label: h.name + (h.offline ? l(' · 离线', ' · offline') : '') })),
+    ...(unavailable ? [{ value: hostFilter, label: l('主机不可用', 'Host unavailable') }] : [])
+  ]
+  const writableHosts = hosts.filter((h) => !stale(h.id))
+  const creatorHostOptions = hostOptions.filter((o) => o.value === 'local' || writableHosts.some((h) => h.id === o.value))
+
   useLayoutEffect(() => {
     if (!active || !storageKey) return
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify({
-        selected, selectedHost, hostFilter, filter, bot, project, manual, layout, showRecurring
-      }))
-    } catch { /* Keep in-memory selection if storage is blocked. */ }
-  }, [active, storageKey, selected, selectedHost, hostFilter, filter, bot, project, manual, layout, showRecurring])
-  const selectedTask = allRows.find((t) => (t.host ?? '') === selectedHost && t.id === selected)
-  const recurring = selectedTask ? !!recurringRuleId(selectedTask) : showRecurring
-  const attentionCount = allRows.filter(row => !row.archived && attentionFor(row)).length
-  useEffect(() => {
-    if (active && loaded) onAttentionChange?.(attentionCount)
-  }, [active, loaded, attentionCount, onAttentionChange])
+      sessionStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          selected: drawerId,
+          selectedHost: drawerHost,
+          hostFilter,
+          filter,
+          layout,
+          showRecurring
+        })
+      )
+    } catch {
+      /* Ignore restricted sessionStorage */
+    }
+  }, [active, storageKey, drawerId, drawerHost, hostFilter, filter, layout, showRecurring])
 
-  const rows = allRows.filter((t) => (t.host ?? '') === selectedHost)
+  const workingCount = allRows.filter(
+    (row) => !row.archived && !row.schedule?.minutes && row.status === 'in_progress'
+  ).length
+  useEffect(() => {
+    if (active && loaded) onAttentionChange?.(workingCount)
+  }, [active, loaded, workingCount, onAttentionChange])
+
   const filteredRows = allRows.filter((t) => hostFilter === 'all' || (t.host || 'local') === hostFilter)
   const initialHost = hostFilter === 'local' ? '' : hostFilter === 'all' ? defaultHost : hostFilter
-  const owner = initialHost
   const disabledText = l('任务管理已停用', 'Task management is disabled')
-  const creationHint = disabled(owner) ? disabledText
-    : unavailable || stale(owner) ? l('设备未连接', 'Device offline') : ''
+  const creationHint = disabled(initialHost)
+    ? disabledText
+    : unavailable || stale(initialHost)
+      ? l('设备未连接', 'Device offline')
+      : ''
 
   useEffect(() => {
     if (!request || request === lastRequest) return
-    trail.current = []
     rememberRequest(request)
     setRecurring(false)
     filterHost('all')
-    view(request.id, request.host ?? '')
-  }, [request])
-
-  const task = selectedTask?.history.length ? selectedTask : undefined
-  const inspecting = !!selectedTask
-  const lastDetail = useRef('')
-
-  useLayoutEffect(() => {
-    if (!active) return
-    const key = selected === undefined ? '' : selectedHost + ':' + selected
-    if (selected !== undefined) {
-      if (lastDetail.current !== key) body.current?.scrollTo(0, 0)
-      backBar.current?.querySelector('button')?.focus({ preventScroll: true })
-    } else if (origin.current !== null) {
-      const { key, scroll } = origin.current
-      if (body.current) {
-        body.current.scrollTop = scroll
-        const row = Array.from(body.current.querySelectorAll<HTMLButtonElement>('[data-task-id]'))
-          .find(item => item.dataset.taskId === key)
-        row?.focus({ preventScroll: true })
-      }
-      origin.current = null
+    const target = allRows.find((r) => (r.host ?? '') === (request.host ?? '') && r.id === request.id)
+    if (target?.schedule?.minutes) {
+      setRecurring(true)
+    } else {
+      setFilter('anytime')
+      setExpandedKey((request.host ?? '') + ':' + request.id)
     }
-    lastDetail.current = key
-  }, [active, selectedHost, selected, task?.id])
+  }, [request, allRows])
 
-  function openRow(id: number, host: string) {
-    trail.current = []
-    origin.current = { key: host + ':' + id, scroll: body.current?.scrollTop ?? 0 }
-    view(id, host)
+  const { views, visible: baseVisible, matches, progress, progressByHost, relations } = taskView(
+    filteredRows,
+    query,
+    filter,
+    today
+  )
+  const recurringRows = matches.filter((t) => recurringRuleId(t))
+  const rules = recurringRows.filter((t) => t.schedule?.minutes && !t.archived).sort(newestTaskFirst)
+  const lists = useTaskLists(views, rules.length)
+  const activeListKey = showRecurring ? 'recurring' : filter === 'archive' ? 'logbook' : filter
+  const current = lists.find((item) => item.value === activeListKey) ?? lists[1]!
+
+  // Apply secondary quick pill filter (All / Important / Linked sessions)
+  const visible = baseVisible.filter((t) => {
+    if (subFilter === 'important') {
+      const dueUrgent = t.due != null && localDay(new Date(t.due)) <= today
+      return t.priority <= 1 || dueUrgent
+    }
+    if (subFilter === 'linked') {
+      return taskSessionIds(t).length > 0 || Boolean(t.assigneeBotId)
+    }
+    return true
+  })
+
+  const knownTags = Array.from(new Set(allRows.flatMap((r) => r.tags))).slice(0, 24)
+
+  function openCreateCard(extra: InlineCreateInitial = {}) {
+    if (creationHint) {
+      setError(creationHint)
+      return
+    }
+    setError('')
+    if (showRecurring) {
+      setRuleDraft({ host: initialHost, schedule: { at: Date.now() + 60000, minutes: 20 } })
+      return
+    }
+    if (filter === 'logbook' || filter === 'archive') {
+      setFilter('today')
+    }
+    setExpandedKey('')
+    setCreateHost(initialHost)
+    const defaultPlanned =
+      extra.planned !== undefined
+        ? extra.planned
+        : filter === 'today'
+          ? today
+          : filter === 'upcoming'
+            ? (() => {
+                const d = new Date()
+                d.setDate(d.getDate() + 1)
+                return localDay(d)
+              })()
+            : null
+    setCreating({
+      planned: defaultPlanned,
+      priority: subFilter === 'important' ? 1 : 2,
+      ...extra
+    })
+    body.current?.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  function view(id?: number, host = selectedHost) {
-    confirm(undefined)
-    setDialog(undefined)
-    selectHost(id === undefined ? '' : host)
-    setDraftHost(id === undefined ? '' : host)
-    setScheduling(false)
-    select(id)
-    edit(undefined)
+  // Keyboard shortcuts (`N` to quick-add inline, `/` to search, `Escape` to dismiss)
+  useEffect(() => {
+    if (!active) return
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented || e.isComposing) return
+      const target = e.target as HTMLElement | null
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable ||
+            target.closest('.hb-modal, .hb-popover__content, .hb-menu__content'))
+      )
+      if (!inEditable && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if ((e.key === 'n' || e.key === 'N') && !creating && drawerId === undefined) {
+          e.preventDefault()
+          openCreateCard()
+        } else if (e.key === '/' && drawerId === undefined) {
+          e.preventDefault()
+          setSearchOpen(true)
+          queueMicrotask(() => searchInputRef.current?.focus())
+        }
+      }
+      if (e.key === 'Escape' && drawerId !== undefined && !confirmation) {
+        closeDrawer()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  })
+
+  function chooseList(value: string) {
+    setError('')
+    setExpandedKey('')
+    setCreating(null)
+    setSubFilter('all')
+    closeDrawer()
+    setRecurring(value === 'recurring')
+    if (value !== 'recurring') {
+      setFilter(value)
+    }
+    if (body.current) body.current.scrollTop = 0
+  }
+
+  function openDrawer(id: number, host: string) {
+    setDrawerHost(host)
+    setDrawerId(id)
     setNote(notes.current.get(host + ':' + id) ?? '')
-    if (id === undefined) trail.current = []
     setError('')
   }
 
-  async function send(action: TaskCommand['action'], extra: Partial<TaskCommand> = {}, again = false) {
-    if (busy) return
-    if (!extra.checked && task && action === 'workflow') {
-      const pending = workflowChildren(rows, task)
-      const ready = pending.filter(t => t.status === 'todo' && t.bot && !t.archived && !t.schedule &&
-        !t.uncertain && !relations.waiting.has(taskKey(t)))
-      const message = l('按依赖顺序排队，每个 Bot 同时处理一项。未结束的子任务',
-        'Queue in dependency order, one task per bot. Open subtasks') + ' · ' + pending.length +
-        l('。无前置阻塞的待办', '. Unblocked to-dos') + ' · ' +
-        (ready.map(t => '#' + t.id + ' ' + t.title).join(', ') || l('暂无', 'None'))
-      confirm({ message, action, extra, version: task.version })
-      return
+  function closeDrawer() {
+    confirm(undefined)
+    setDrawerId(undefined)
+    setDrawerHost('')
+  }
+
+  async function mutateTask(
+    host: string,
+    command: TaskCommand,
+    options?: { confirmed?: boolean; target?: HostedTask }
+  ): Promise<boolean> {
+    const target = options?.target
+    if (!options?.confirmed && target && (command.action === 'cancel' || command.action === 'delete')) {
+      const message =
+        command.action === 'delete'
+          ? l('永久删除后不可恢复，确认删除这条已归档任务？', 'Permanently delete this archived task? This cannot be undone.')
+          : l('确定取消这项任务？', 'Cancel this task?')
+      confirm({ task: target, message, action: command.action, extra: command })
+      return false
     }
-    if (!extra.checked && task && (action === 'backlog' || action === 'cancel')) {
-      const message = action === 'backlog'
-        ? l('退回待处理将解除执行关联，保留会话和历史记录。', 'Return to to-do and detach the conversation? History will be kept.')
-        : l('确定取消这项任务？', 'Cancel this task?')
-      confirm({message, action, extra, version:task.version})
-      return
-    }
-    if (action === 'complete' && !extra.checked && task) {
-      confirm({message:l('直接完成将跳过验收，确认完成这项任务？','Mark done without review?'),action,extra,version:task.version})
-      return
-    }
-    if (!extra.checked && task?.runs.at(-1)?.uncertain && ['start', 'plan', 'reconcile'].includes(action)) {
-      const message = action === 'reconcile'
-        ? l('已核对结果，结束等待？这不会重新执行或标记完成。', 'Stop waiting without restarting or completing the task?')
-        : l('已核对上次进度，确认可以继续执行？未核对的操作可能重复。', 'Have you checked the last run? Continuing may repeat unfinished actions.')
-      confirm({ message, action, extra, version: task.version })
-      return
-    }
-    const host = draft ? draftHost : selectedHost
     const peer = hosts.find((h) => h.id === host)
     if (stale(host) || (host && !peer)) {
       setError(disabled(host) ? disabledText : l('设备未连接', 'Device offline'))
-      return
-    }
-    setBusy(true)
-    setError('')
-    const res = await taskApi.change(
-      {
-        action,
-        ...(action === 'create' ? {} : { id: task?.id, version: task?.version }),
-        ...extra
-      },
-      host
-    )
-    if (res.ok) {
-      await refresh(host)
-      if (action === 'create' && again) {
-        edit({ planned: draft?.planned })
-        setBusy(false)
-        return
-      }
-      if (action === 'create' && (filter !== 'today' || draft?.planned !== today)) {
-        resetFilters()
-        setRecurring(false)
-      }
-      if (action === 'edit' && !draft) return setBusy(false)
-      if (task) notes.current.delete(selectedHost + ':' + task.id)
-      view(action === 'delete' ? undefined : res.value?.id, host)
-    } else {
-      setError(res.error.message === 'Orchestration unavailable. No work queued.'
-        ? l('编排不可用，未加入执行队列。', res.error.message) : res.error.message)
-    }
-    setBusy(false)
-  }
-
-  function resetRuns() {
-    setRunFilter('all')
-    setLimit(30)
-  }
-
-  const hostSelector = (hosts.length > 0 || hostFilter !== 'all') && (
-    <div className="task-host-filter">
-      <Select
-        ariaLabel={l('筛选主机', 'Filter hosts')}
-        value={hostFilter}
-        options={[{ value: 'all', label: l('全部主机', 'All hosts') }, ...hostOptions]}
-        onValueChange={(v) => {
-          filterHost(v)
-          resetRuns()
-          setBot('')
-          setProject('')
-        }}
-      />
-    </div>
-  )
-  const { views, visible, matches, progress, progressByHost, relations } = taskView(filteredRows, query, project, bot, filter, manual, today)
-  const detailProgress = progressByHost.get(selectedHost) ?? new Map()
-  const recurringRows = matches.filter(t => recurringRuleId(t))
-  const needsAttention = filter === 'needs_me' || filter.startsWith('attention:')
-  const rules = recurringRows.filter(t => t.schedule?.minutes && !t.archived).sort(newestTaskFirst)
-  const newLabel = recurring ? l('新建循环任务', 'New recurring task') : l('新建任务', 'New task')
-  const lists = useTaskLists(views, rules.length)
-  const current = lists.find(item => item.value === (recurring ? 'recurring' : needsAttention ? 'needs_me' : filter)) ?? lists[0]!
-  function choose(value: string) {
-    if (busy) return
-    if (selected !== undefined) {
-      view(undefined)
-      if (value === current.value) return
-      origin.current = null
-    }
-    setError('')
-    setRecurring(value === 'recurring')
-    setFilter(value === 'all' || value === 'recurring' ? '' : value)
-    if (body.current) body.current.scrollTop = 0
-  }
-  async function inlineChange(host: string, command: TaskCommand) {
-    if (busy) return false
-    if (stale(host)) {
-      setError(disabled(host) ? disabledText : l('设备未连接', 'Device offline'))
       return false
     }
+    const lockKey = command.id !== undefined ? `${host}:${command.id}` : `${host}:create`
+    if (pendingKeys.has(lockKey)) return false
+    setPendingKeys((prev) => new Set(prev).add(lockKey))
     setError('')
-    setBusy(true)
     try {
       const res = await taskApi.change(command, host)
-      if (!res.ok) setError(res.error.message)
-      await refresh(host)
-      return res.ok
+      if (!res.ok) {
+        setError(res.error.message)
+        return false
+      }
+      if (command.action === 'delete' && command.id !== undefined) {
+        removeTask(host, command.id)
+        if (drawerId === command.id && drawerHost === host) closeDrawer()
+      } else {
+        applyTask(host, res.value)
+      }
+      void refresh(host)
+      return true
     } finally {
-      setBusy(false)
+      setPendingKeys((prev) => {
+        const next = new Set(prev)
+        next.delete(lockKey)
+        return next
+      })
     }
   }
-  function resetFilters() {
-    filterHost('all')
-    resetRuns()
-    search('')
-    setBot('')
-    setManual(false)
-    setProject('')
-    setFilter('')
+
+  async function handleCompleteWithUndo(row: HostedTask) {
+    const host = row.host ?? ''
+    const ok = await mutateTask(host, {
+      action: 'complete',
+      id: row.id,
+      version: row.version
+    })
+    if (!ok) return
+    if (expandedKey === taskKey(row)) setExpandedKey('')
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
+    setUndoToast({ host, id: row.id, title: row.title })
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast(null)
+    }, 5500)
   }
 
-  const matchesHost = (id: string) => hostFilter === 'all' || (resourceHost(id) || 'local') === hostFilter
-  const botOptions = bots.filter(b=>matchesHost(b.botId)).map((b) => ({
-    value: 'bot:' + b.botId,
-    label: b.name + (hosts.length ? ' · ' + hostName(resourceHost(b.botId)) : '')
-  }))
-  const projectOptions = projects.filter(w=>matchesHost(w.workspaceId)).map((w) => ({
-    value: w.workspaceId,
-    label: w.name + (hosts.length ? ' · ' + hostName(resourceHost(w.workspaceId)) : '')
-  }))
-  const scopes = lists.filter(item => !['all', 'needs_me', 'recurring'].includes(item.value))
-  const statuses = [
-    { value: '-', label: l('全部状态', 'All statuses') },
-    { value: 'needs_me', label: l('待我关注', 'Needs me') },
-    ...(['decision', 'approval', 'review', 'blocked'] as const).map(kind => ({
-      value: 'attention:' + kind, label: '· ' + attentionLabel(kind, locale)
-    })),
-    { value: 'in_progress', label: l('进行中', 'In progress') },
-    { value: 'todo', label: l('待处理', 'To do') },
-    ...scopes,
-    { value: 'waiting', label: l('等待依赖', 'Waiting on tasks') },
-    { value: 'due', label: l('今天到期或逾期', 'Due today or overdue') },
-    { value: 'overduePlan', label: l('计划已过期', 'Past plans') },
-    { value: 'completed', label: l('已完成', 'Completed') },
-    { value: 'cancelled', label: l('已取消', 'Cancelled') },
-    { value: 'scheduled', label: l('定时', 'Scheduled') }
-  ]
-  const scope = scopes.find(item => item.value === filter)
-  const advanced = filter && !scope && !needsAttention
-  const filtered = Boolean(project || bot || manual || (!recurring && advanced))
-  const hasCriteria = !!(query.trim() || filtered)
+  async function handleUndoComplete() {
+    if (!undoToast) return
+    const { host, id } = undoToast
+    setUndoToast(null)
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
+    const latest = allRows.find((r) => (r.host ?? '') === host && r.id === id)
+    await mutateTask(host, {
+      action: 'reopen',
+      id,
+      ...(latest ? { version: latest.version } : {})
+    })
+  }
+
+  const drawerRecord =
+    drawerId !== undefined ? allRows.find((t) => (t.host ?? '') === drawerHost && t.id === drawerId) : undefined
+  const drawerRows = allRows.filter((t) => (t.host ?? '') === drawerHost)
+  const drawerProgress = progressByHost.get(drawerHost) ?? new Map()
+  const drawerReadOnly = stale(drawerHost)
+  const drawerReferenced =
+    !!drawerRecord &&
+    drawerRows.some((t) => t.id !== drawerRecord.id && (t.parent === drawerRecord.id || t.depends.includes(drawerRecord.id)))
+
+  const hasCriteria = Boolean(query.trim() || subFilter !== 'all')
   const offline = unavailable || (hostFilter !== 'all' && stale(initialHost))
   const hostEmpty = hostFilter !== 'all' && !filteredRows.length
-  const emptyTitle = offline ? creationHint :
-    hostEmpty ? l('该主机暂无任务', 'No tasks on this host') :
-    !recurring && scope && !hasCriteria ? (filter === 'today' ? l('今天还没有计划，创建任务或设置计划日期', 'Plan a task for today to see it here') :
-      l('暂无任务 · ', 'No tasks · ') + scope.label) :
-    hasCriteria ? l('没有符合条件的任务', 'No matching tasks') :
-    !filteredRows.length ? l('还没有任务', 'No tasks yet') :
-    needsAttention ? l('暂无需要关注的任务', 'Nothing needs attention') :
-    l('暂无未归档任务', 'No unarchived tasks')
-  const title = recurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')
+  const emptyTitle = offline
+    ? creationHint
+    : hostEmpty
+      ? l('该主机暂无任务', 'No tasks on this host')
+      : hasCriteria
+        ? l('没有符合筛选条件的任务', 'No matching tasks')
+        : filter === 'today'
+          ? l('今天还没有安排事项', 'Nothing scheduled for Today')
+          : filter === 'inbox'
+            ? l('收件箱已清空', 'Inbox is clear')
+            : filter === 'upcoming'
+              ? l('暂无即将到来的计划', 'No upcoming plans')
+              : l('暂无任务', 'No tasks')
 
-  const children = task ? rows.filter((t) => t.parent === task.id) : []
-  const canEdit = task ? canEditTask(task) : false
-  const canSchedule =
-    !recurring &&
-    !!task &&
-    canEdit &&
-    !(task.status === 'in_progress' && task.phase === 'tracking') &&
-    !!task.bot &&
-    !task.parent &&
-    !children.length
+  const mobileOverflowItems: DropdownMenuItemSpec[] = [
+    {
+      id: 'search',
+      label: searchOpen ? l('收起搜索', 'Hide search') : l('搜索任务', 'Search tasks'),
+      onSelect: () => {
+        const next = !searchOpen
+        setSearchOpen(next)
+        if (next) queueMicrotask(() => searchInputRef.current?.focus())
+        else search('')
+      }
+    },
+    ...(showRecurring
+      ? []
+      : [
+          {
+            id: 'layout-list',
+            label: layout === 'list' ? '✓ ' + l('列表视图', 'List view') : l('列表视图', 'List view'),
+            onSelect: () => setLayout('list')
+          },
+          {
+            id: 'layout-board',
+            label: layout === 'board' ? '✓ ' + l('看板视图', 'Board view') : l('看板视图', 'Board view'),
+            onSelect: () => setLayout('board')
+          },
+          {
+            id: 'layout-tree',
+            label: layout === 'tree' ? '✓ ' + l('层级视图', 'Hierarchy view') : l('层级视图', 'Hierarchy view'),
+            onSelect: () => setLayout('tree')
+          }
+        ])
+  ]
 
-  const menu: DropdownMenuItemSpec[] = []
-  if (task) {
-    if (task.attention === 'failed' && task.runs.at(-1)?.uncertain && !task.archived) {
-      menu.push({ id: 'reconcile', label: l('已核对，结束等待', 'Verified, stop waiting'),
-        onSelect: () => void send('reconcile') })
-    }
-    if (canEdit && !recurring) {
-      menu.push({ id: 'edit', label: l('编辑任务', 'Edit task'), onSelect: () => edit(task) })
-      if (!task.bot && (task.status === 'todo' || task.phase === 'tracking') && !dependenciesOf(rows,task).length)
-        menu.push({id:'complete',label:l('直接完成','Mark done'),onSelect:()=>void send('complete')})
-      const last = task.runs.at(-1)
-      if (!orchestrationPaused && !last?.uncertain && !task.linked?.length && task.bot && !(task.status === 'in_progress' && task.phase === 'tracking')) {
-        menu.push(
-          children.length
-            ? {
-                id: 'start',
-                label: l('仅启动父任务', 'Start parent only'),
-                onSelect: () => void send('start')
-              }
-            : { id: 'plan', label: l('仅拆分', 'Plan only'), onSelect: () => void send('plan') }
-        )
-      }
-    }
-    if (!recurring)
-      menu.push({
-        id: 'copy',
-        label: l('复制为新任务', 'Duplicate'),
-        onSelect: () => edit({ ...task, id: undefined, version: undefined, parent: null })
-      })
-    if (task.schedule) {
-      menu.push({
-        id: 'unschedule',
-        label: l('取消定时', 'Remove schedule'),
-        onSelect: () => void send('unschedule')
-      })
-    }
-    if (task.archived) {
-      menu.push({
-        id: 'restore',
-        label: l('恢复', 'Restore'),
-        onSelect: () => void send('restore')
-      })
-    } else {
-      if (
-        !task.schedule && !task.pending && !task.discussion && !task.checkpoint &&
-        task.attention !== 'review' && task.signal !== 'approval' && task.signal !== 'input' &&
-        !task.runs.at(-1)?.uncertain &&
-        !isActiveRun(task) &&
-        !hasOpenRun(task) &&
-        !(task.status === 'in_progress' && task.phase === 'queued')
-      ) {
-        menu.push({
-          id: 'archive',
-          label: l('归档', 'Archive'),
-          onSelect: () => void send('archive')
-        })
-      }
-      if (!isActiveRun(task) && !hasOpenRun(task) && !['done', 'cancelled'].includes(task.status)) {
-        menu.push({
-          id: 'cancel',
-          danger: true,
-          label: l('取消任务', 'Cancel task'),
-          onSelect: () => void send('cancel')
-        })
-      }
-    }
-  }
-
-  const toggleLabel = folded ? l('展开任务清单', 'Show task lists') : l('收起任务清单', 'Hide task lists')
-  const toggleLists = <Button className="task-toggle" size="sm" variant="ghost" title={toggleLabel}
-    aria-label={toggleLabel} aria-expanded={!folded} onClick={() => {
-      localStorage.setItem('harbor.task.fold', folded ? '0' : '1')
-      fold(!folded)
-    }}><SidebarIcon size={16} /></Button>
-  const compareLabel = l('并排查看任务', 'Show tasks side by side')
   return (
+    <TooltipProvider>
     <section
-      data-folded={folded}
-      data-plugin-busy={busy || undefined}
+      data-plugin-busy={pendingKeys.size > 0 || undefined}
       hidden={!active}
-      aria-label={title}
-      className={inspecting ? 'hb-tasks task-page task-inspector' : 'hb-tasks task-page task-overview'}
+      aria-label={showRecurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')}
+      className="hb-tasks task-page"
     >
-      {!folded && <>
-        <TaskLists lists={lists} current={current} choose={choose} />
-        <ColumnResize name="lists" min={170} max={280} initial={204} label={l('任务清单','Task lists')} />
-      </>}
-      {selectedTask && compare && !recurring && visible.length > 0 && <nav className="task-neighbors" aria-label={current.label}>
-        {visible.map(row => <button key={taskKey(row)} disabled={busy}
-          aria-current={row.id === selectedTask.id && (row.host ?? '') === selectedHost || undefined}
-          onClick={() => { trail.current = []; view(row.id, row.host ?? '') }}>
-          <small>{hosts.length > 0 && hostName(row.host ?? '')} #{row.id}</small>{row.title}
-        </button>)}
-      </nav>}
-      <div className="task-work">
-      {selectedTask && <header className="task-page-header">
-          <span className="task-title" ref={backBar}>
-            <Button
-              variant="ghost"
-              size="sm"
-              title={l('返回', 'Back')}
-              aria-label={l('返回', 'Back')}
-              disabled={busy}
-              onClick={() => view(trail.current.pop())}
-            >
-              <ChevronRightIcon size={16} style={{ transform: 'rotate(180deg)' }} />
-            </Button>
-            {toggleLists}
-            <span className="task-path">{current.label} /</span>
-            <TaskListTitle lists={lists} current={current} choose={choose} />#{selectedTask.id}{' '}
-            {hosts.length > 0 && (
-              <span className="task-host" title={hostName(selectedHost)}>· {hostName(selectedHost)}</span>
-            )}
-            {!recurring && visible.length > 0 && <Button className="task-compare" size="sm" variant="ghost"
-              title={compareLabel} aria-label={compareLabel} aria-pressed={compare} onClick={() => {
-                localStorage.setItem('harbor.task.compare', compare ? '0' : '1')
-                setCompare(!compare)
-              }}><RightSidebarIcon size={16} /></Button>}
-            <DropdownMenu
-              items={menu}
-              trigger={
-                <Button
-                  variant="ghost"
-                  disabled={busy || readOnly || !task}
-                  aria-label={l('更多操作', 'More actions')}
-                  title={l('更多操作', 'More actions')}
-                >
-                  <MoreIcon size={18} />
-                </Button>
-              }
-            />
-          </span>
-      </header>}
+      <TaskLists lists={lists} current={current} choose={chooseList} />
+      <ColumnResize name="lists" min={172} max={240} initial={184} label={l('任务清单', 'Task lists')} />
 
-      <div className="task-page-body" ref={body}>
-        {loadError && <Banner variant="danger">{loadError.replaceAll('Task management is disabled', disabledText)}</Banner>}
-        {inspecting && !task ? (
-          !loadError && <p role="status">{l('正在加载任务…', 'Loading task…')}</p>
-        ) : task ? (
-          <TaskDetail
-            key={selectedHost + ':' + task.id}
-            task={task}
-            rows={rows}
-            progress={detailProgress}
-            bots={bots.filter(b=>resourceHost(b.botId) === selectedHost)}
-            projects={projects.filter(p=>resourceHost(p.workspaceId) === selectedHost)}
-            sessions={sessions}
-            onAction={action=>{setError('');setDialog(action)}}
-            orchestrationPaused={orchestrationPaused}
-            readOnly={readOnly}
-            active={active && !readOnly}
-            busy={busy || readOnly}
-            error={!scheduling && !draft && !dialog ? error : ''}
-            note={note}
-            onNoteChange={value => { notes.current.set(selectedHost + ':' + task.id, value); setNote(value) }}
-            onViewTask={id => { trail.current.push(task.id); view(id) }}
-            onEditTask={(nextDraft) => {
-              setError('')
-              edit(nextDraft)
-            }}
-            onOpenSchedule={() => {
-              setError('')
-              setScheduling(true)
-            }}
-            onOpenSession={openSession}
-            onCommand={(action, extra) => void send(action, extra)}
-          />
-        ) : (
-          <>
-            <div className="task-tools">
-              {toggleLists}
-              <TaskListTitle lists={lists} current={current} choose={choose} />
-              <div className="task-search">
-                <SearchIcon size={17} aria-hidden />{' '}
-                <input
-                  type="search"
-                  aria-label={l('搜索', 'Search')}
-                  placeholder={l('搜索编号、标题、标签', 'Search tasks')}
-                  value={query}
-                  onChange={(e) => { search(e.target.value); resetRuns() }}
-                />
-              </div>
-              {hostSelector}
-              <div className="task-actions">
-                {!recurring && <Select
-                  ariaLabel={l('展示方式', 'Layout')}
-                  value={layout}
-                  options={[
-                    { value: 'list', label: l('列表', 'List') },
-                    { value: 'board', label: l('看板', 'Board') },
-                    { value: 'tree', label: l('层级', 'Tree') }
-                  ]}
-                  onValueChange={setLayout}
-                />}
-                <Button
-                  variant="ghost"
-                  aria-expanded={filtersOpen}
-                  aria-label={l('筛选', 'Filters')}
-                  title={l('筛选', 'Filters')}
-                  onClick={() => setFiltersOpen(!filtersOpen)}
-                  data-active={filtered || filtersOpen}
-                >
-                  <SlidersIcon size={17} aria-hidden />
-                  {filtered && <span className="task-filter-dot" />}
-                </Button>
-                <Button
-                  variant="primary"
-                  disabled={!!creationHint || !!ruleDraft}
-                  aria-label={newLabel}
-                  title={creationHint || newLabel}
-                  onClick={() => {
-                    setError('')
-                    if (recurring) {
-                      setRuleDraft({ host: owner, bot:'', schedule: { at: Date.now() + 60000, minutes: 20 } })
-                      return
+      <div className="task-work">
+        <div className="task-page-body" ref={body}>
+          {loadError && (
+            <Banner variant="danger">{loadError.replaceAll('Task management is disabled', disabledText)}</Banner>
+          )}
+
+          <header className="task-canvas-header">
+            <div className="task-canvas-header__main">
+              <TaskListTitle lists={lists} current={current} choose={chooseList} />
+
+              {!showRecurring && filter !== 'logbook' && filter !== 'archive' && (
+                <div className="task-subfilters" role="tablist" aria-label={l('快速筛选', 'Quick filters')}>
+                  {(
+                    [
+                      ['all', l('全部', 'All')],
+                      ['important', l('重要', 'Important')],
+                      ['linked', l('关联会话', 'Linked sessions')]
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      type="button"
+                      role="tab"
+                      key={key}
+                      className="task-subfilter-pill"
+                      aria-selected={subFilter === key}
+                      data-active={subFilter === key || undefined}
+                      onClick={() => setSubFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {!showRecurring && (filter === 'logbook' || filter === 'archive') && (
+                <div className="task-subfilters" role="tablist" aria-label={l('日志范围', 'Logbook scope')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="task-subfilter-pill"
+                    aria-selected={filter === 'logbook'}
+                    data-active={filter === 'logbook' || undefined}
+                    onClick={() => setFilter('logbook')}
+                  >
+                    {l('已结束', 'Completed')}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    className="task-subfilter-pill"
+                    aria-selected={filter === 'archive'}
+                    data-active={filter === 'archive' || undefined}
+                    onClick={() => setFilter('archive')}
+                  >
+                    {l('已归档', 'Archived')}
+                  </button>
+                </div>
+              )}
+
+              <div className="task-canvas-header__actions">
+                {(hosts.length > 0 || hostFilter !== 'all') && (
+                  <div className="task-host-filter">
+                    <Select
+                      ariaLabel={l('筛选主机', 'Filter hosts')}
+                      value={hostFilter}
+                      options={[{ value: 'all', label: l('全部主机', 'All hosts') }, ...hostOptions]}
+                      onValueChange={(v) => {
+                        filterHost(v)
+                        setRunFilter('all')
+                        setLimit(30)
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div className="task-mobile-menu">
+                  <DropdownMenu
+                    items={mobileOverflowItems}
+                    tooltip={l('视图与搜索', 'View & search')}
+                    trigger={
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={l('视图与搜索', 'View & search')}
+                      >
+                        <MoreIcon size={17} />
+                      </Button>
                     }
-                    setDraftHost(owner)
-                    edit(filter === 'today' ? { planned: today } : {})
-                  }}
-                >
-                  <PlusIcon size={17} aria-hidden />
-                </Button>
+                  />
+                </div>
               </div>
             </div>
 
-            {error && !draft && <Banner variant="danger">{error}</Banner>}
-            {needsAttention && !recurring && <div className="task-scopes" role="group" aria-label={l('关注类型', 'Attention type')}>
-              {(['decision', 'approval', 'review', 'blocked'] as const).map(kind => {
-                const key = 'attention:' + kind
-                return <Button key={key} size="sm" variant={filter === key ? 'secondary' : 'ghost'}
-                  aria-pressed={filter === key} onClick={() => choose(filter === key ? 'needs_me' : key)}>
-                  {attentionLabel(kind, locale)} <small>{views.needsMe.filter(t => attentionFor(t) === kind).length}</small>
-                </Button>
-              })}
-            </div>}
-            {!recurring && loaded && !creationHint && !hasCriteria && ['', 'inbox', 'today', 'ready'].includes(filter) &&
-              <QuickCapture title={capture} setTitle={setCapture} busy={busy} host={hosts.length ? hostName(owner) : undefined}
-                create={title => inlineChange(owner, { action: 'create', fields: { title, planned: filter === 'today' ? today : null } })} />}
-            {filter === 'ready' && !recurring && <small className="task-planning-note">
-              {l('按优先级和截止时间推荐，选择任务后可自己处理或交给 Bot。', 'Ordered by priority and deadline. Take a task or assign it to a bot.')}
-            </small>}
-            {filter === 'today' && !recurring && views.overduePlan.length > 0 &&
-              <Button variant="ghost" size="sm" onClick={() => setFilter('overduePlan')}>
-                {l('回顾之前未完成的计划', 'Review past plans')} · {views.overduePlan.length}
-              </Button>}
-            {filtersOpen && (
-              <div className="task-filters">
-                <Select
-                  ariaLabel={l('项目', 'Project')}
-                  value={project || '-'}
-                  options={[{ value: '-', label: l('所有项目', 'All projects') }, ...projectOptions]}
-                  onValueChange={(v) => {
-                    resetRuns()
-                    setProject(v === '-' ? '' : v)
-                    if (v !== '-' && resourceHost(v) !== resourceHost(bot)) setBot('')
+            {(searchOpen || query.length > 0) && (
+              <div className="task-search">
+                <SearchIcon size={15} aria-hidden />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  aria-label={l('搜索', 'Search')}
+                  placeholder={l('搜索标题、备注、检查项、标签…', 'Search title, notes, checklist, tags…')}
+                  value={query}
+                  onChange={(e) => {
+                    search(e.target.value)
+                    setRunFilter('all')
+                    setLimit(30)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      search('')
+                      setSearchOpen(false)
+                    }
                   }}
                 />
-                <Select
-                  ariaLabel={l('执行方式', 'Execution mode')}
-                  value={manual ? 'manual' : bot ? 'bot:' + bot : '-'}
-                  options={[
-                    { value: '-', label: l('全部执行方式', 'All execution modes') },
-                    { value: 'manual', label: l('人工处理', 'Manual') },
-                    ...botOptions
-                  ]}
-                  onValueChange={(v) => {
-                    resetRuns()
-                    const id = v.startsWith('bot:') ? v.slice(4) : ''
-                    setManual(v === 'manual')
-                    setBot(id)
-                    if (id && resourceHost(id) !== resourceHost(project)) setProject('')
-                  }}
-                />
-                {!recurring && <Select
-                  ariaLabel={l('按状态查看', 'View by status')}
-                  value={filter || '-'}
-                  options={statuses}
-                  onValueChange={v => setFilter(v === '-' ? '' : v)}
-                />}
-                <Button variant="ghost" onClick={resetFilters}>
-                  {l('清除筛选', 'Clear filters')}
-                </Button>
+                <Tooltip content={l('关闭搜索', 'Close search')}>
+                  <button
+                    type="button"
+                    className="task-search__close"
+                    aria-label={l('关闭搜索', 'Close search')}
+                    onClick={() => {
+                      search('')
+                      setSearchOpen(false)
+                    }}
+                  >
+                    <CloseIcon size={13} />
+                  </button>
+                </Tooltip>
               </div>
             )}
+          </header>
 
-            {creationHint && !loadError && !hostEmpty && <Banner variant="warning">{creationHint}</Banner>}
-            {filtered && !filtersOpen && (
-              <div className="task-active-filters">
-                {project && <Badge>{projectOptions.find(o => o.value === project)?.label ?? project}</Badge>}
-                {bot && <Badge>{botOptions.find(o => o.value === 'bot:' + bot)?.label ?? bot}</Badge>}
-                {manual && <Badge>{l('人工处理', 'Manual')}</Badge>}
-                {!recurring && advanced && <Badge>{statuses.find(o => o.value === filter)?.label.replace(/^· /, '')}</Badge>}
-                <Button size="sm" variant="ghost" onClick={resetFilters}>{l('清除筛选', 'Clear filters')}</Button>
-              </div>
-            )}
-            {!loaded ? (
-              !loadError && <p role="status">{l('正在加载任务…', 'Loading tasks…')}</p>
-            ) : recurring && (ruleDraft || !(hostEmpty && offline)) ? (
-              <RecurringOverview
-                rows={recurringRows}
-                rules={rules}
-                filter={runFilter}
-                setFilter={setRunFilter}
-                limit={limit}
-                setLimit={setLimit}
-                draft={ruleDraft}
-                setDraft={setRuleDraft}
-                stale={stale}
-                filtered={hasCriteria}
-                reset={resetFilters}
-                hosts={hosts}
-                localName={hostName('')}
-                bots={bots}
-                loaded={loaded}
-                active={active}
-                refresh={refresh}
-                view={openRow}
-              />
-            ) : !visible.length ? (
-              <EmptyState
-                icon={<LayersIcon size={30} />}
-                title={emptyTitle}
-                actions={hasCriteria || hostEmpty || offline || (filteredRows.length && needsAttention) ?
-                  <Button onClick={() => {
-                    resetFilters()
-                    if (!hasCriteria) setRecurring(false)
-                  }}>{hasCriteria ? l('清除筛选', 'Clear filters') : l('查看全部任务', 'View all tasks')}</Button>
-                  : undefined}
-                description={!recurring && !filteredRows.length && !hostEmpty && !offline && !hasCriteria
-                  ? l('点击「＋」创建任务，可自己处理或交给 Bot。', 'Use + to create a manual task or choose a bot.') : undefined}
-              />
-            ) : (
-              <TaskBoard
-                key={filter + '/' + layout}
-                visible={visible}
-                busy={busy}
-                canPlan={row => !stale(row.host ?? '')}
-                onPlan={(row, planned) => inlineChange(row.host ?? '', {
-                  action: 'edit', id: row.id, version: row.version, fields: { planned }
-                })}
-                tree={layout === 'tree'}
-                relations={relations}
-                board={layout === 'board'}
-                filter={filter}
-                progress={progress}
-                progressByHost={progressByHost}
-                bots={bots}
-                projects={projects}
-                hostName={hosts.length ? hostName : undefined}
-                onSelect={openRow}
-              />
-            )}
-          </>
+          {error && !creating && drawerId === undefined && <Banner variant="danger">{error}</Banner>}
+          {creationHint && !loadError && !hostEmpty && <Banner variant="warning">{creationHint}</Banner>}
+
+          {creating && !showRecurring && (
+            <TaskInlineCreateCard
+              initial={creating}
+              today={today}
+              assignees={assignees.filter((a) => a.host === createHost)}
+              sessions={sessions.filter((s) => s.host === createHost)}
+              knownTags={knownTags}
+              hostOptions={hosts.length > 0 ? creatorHostOptions : undefined}
+              selectedHost={createHost}
+              onHostChange={setCreateHost}
+              busy={pendingKeys.has(`${createHost}:create`)}
+              error={error}
+              onCancel={() => {
+                setCreating(null)
+                setError('')
+              }}
+              onCreate={async (fields, keepOpen) => {
+                const ok = await mutateTask(createHost, {
+                  action: 'create',
+                  fields
+                })
+                if (ok && !keepOpen) {
+                  setCreating(null)
+                }
+                return ok
+              }}
+            />
+          )}
+
+          {!loaded ? (
+            !loadError && <p role="status">{l('正在加载任务…', 'Loading tasks…')}</p>
+          ) : showRecurring && (ruleDraft || !(hostEmpty && offline)) ? (
+            <RecurringOverview
+              rows={recurringRows}
+              rules={rules}
+              filter={runFilter}
+              setFilter={setRunFilter}
+              limit={limit}
+              setLimit={setLimit}
+              draft={ruleDraft}
+              setDraft={setRuleDraft}
+              stale={stale}
+              filtered={Boolean(query.trim())}
+              reset={() => {
+                filterHost('all')
+                search('')
+                setSubFilter('all')
+              }}
+              hosts={hosts}
+              localName={hostName('')}
+              loaded={loaded}
+              active={active}
+              refresh={refresh}
+              view={openDrawer}
+            />
+          ) : !visible.length && !creating ? (
+            <EmptyState
+              icon={<LayersIcon size={28} />}
+              title={emptyTitle}
+              description={
+                !showRecurring && !hostEmpty && !offline && !hasCriteria && filter !== 'logbook' && filter !== 'archive'
+                  ? l('按 N 或点击下方「+ 新建任务」原地快速记录，回车即创建。', 'Press N or click "+ New task" below to capture in 1 second.')
+                  : undefined
+              }
+              actions={
+                hasCriteria || hostEmpty || offline ? (
+                  <Button
+                    onClick={() => {
+                      filterHost('all')
+                      search('')
+                      setSearchOpen(false)
+                      setSubFilter('all')
+                    }}
+                  >
+                    {l('清除筛选', 'Clear filters')}
+                  </Button>
+                ) : filter !== 'logbook' && filter !== 'archive' ? (
+                  <Button variant="secondary" size="sm" onClick={() => openCreateCard()}>
+                    <PlusIcon size={14} />
+                    {l('新建任务', 'New task')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <TaskBoard
+              key={filter + '/' + layout}
+              visible={visible}
+              today={today}
+              expandedKey={expandedKey}
+              renderExpanded={(row) => {
+                const host = row.host ?? ''
+                const rowRows = allRows.filter((r) => (r.host ?? '') === host)
+                const isBlocked = dependenciesOf(rowRows, row).length > 0
+                return (
+                  <TaskInlineEditCard
+                    key={taskKey(row)}
+                    task={row}
+                    today={today}
+                    assignees={assignees.filter((a) => a.host === host)}
+                    sessions={sessions.filter((s) => s.host === host)}
+                    sessionsById={sessionsById}
+                    knownTags={knownTags}
+                    botName={botName}
+                    resolveSessionMirror={resolveSessionMirror}
+                    blocked={isBlocked}
+                    readOnly={stale(host)}
+                    busy={pendingKeys.has(taskKey(row))}
+                    error={error}
+                    onToggleComplete={() => {
+                      if (row.status === 'done' || row.status === 'cancelled') {
+                        void mutateTask(host, { action: 'reopen', id: row.id, version: row.version })
+                      } else {
+                        void handleCompleteWithUndo(row)
+                      }
+                    }}
+                    onSaveFields={(fields) =>
+                      mutateTask(host, {
+                        action: 'edit',
+                        id: row.id,
+                        version: row.version,
+                        fields
+                      })
+                    }
+                    onCommand={(action, extra) => {
+                      if (action === 'archive' || action === 'cancel') setExpandedKey('')
+                      void mutateTask(
+                        host,
+                        { action, id: row.id, version: row.version, ...extra },
+                        { target: row }
+                      )
+                    }}
+                    onOpenSession={onOpenSession}
+                    onOpenActivity={() => {
+                      setExpandedKey('')
+                      openDrawer(row.id, host)
+                    }}
+                    onAddSubtask={() => {
+                      setExpandedKey('')
+                      setCreateHost(host)
+                      setCreating({ parent: row.id, planned: row.planned ?? null })
+                    }}
+                    onDuplicate={() => {
+                      setExpandedKey('')
+                      setCreateHost(host)
+                      setCreating({
+                        title: row.title,
+                        description: row.description,
+                        acceptance: row.acceptance,
+                        planned: row.planned,
+                        due: row.due,
+                        tags: row.tags,
+                        assigneeBotId: row.assigneeBotId,
+                        priority: row.priority
+                      })
+                    }}
+                    onCollapse={() => setExpandedKey('')}
+                  />
+                )
+              }}
+              canPlan={(row) => !stale(row.host ?? '')}
+              onComplete={(row) => void handleCompleteWithUndo(row)}
+              onReopen={(row) => {
+                void mutateTask(row.host ?? '', {
+                  action: 'reopen',
+                  id: row.id,
+                  version: row.version
+                })
+              }}
+              botName={botName}
+              sessionsById={sessionsById}
+              resolveSessionMirror={resolveSessionMirror}
+              onOpenSession={onOpenSession}
+              tree={layout === 'tree'}
+              relations={relations}
+              board={layout === 'board'}
+              filter={filter}
+              progress={progress}
+              progressByHost={progressByHost}
+              hostName={hosts.length ? hostName : undefined}
+              onSelect={(id, host) => {
+                if (layout === 'board') {
+                  openDrawer(id, host)
+                  return
+                }
+                const key = host + ':' + id
+                setCreating(null)
+                setError('')
+                setExpandedKey(expandedKey === key ? '' : key)
+              }}
+            />
+          )}
+        </div>
+
+        {undoToast && (
+          <div className="task-undo-toast" role="status" aria-live="polite">
+            <span>
+              {l('已完成', 'Completed')} · <strong>{undoToast.title}</strong>
+            </span>
+            <button type="button" onClick={() => void handleUndoComplete()}>
+              {l('撤销', 'Undo')}
+            </button>
+          </div>
         )}
+
+        <footer className="task-bottom-bar" aria-label={l('任务快捷栏', 'Task toolbar')}>
+          <button
+            type="button"
+            className="task-bottom-bar__btn task-bottom-bar__btn--primary"
+            disabled={!!creationHint || (showRecurring && !!ruleDraft)}
+            aria-label={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
+            onClick={() => openCreateCard()}
+          >
+            <PlusIcon size={15} aria-hidden />
+            <span>{showRecurring ? l('新建循环规则', 'New rule') : l('新建任务', 'New task')}</span>
+          </button>
+
+          {!showRecurring && (
+            <>
+              <span className="task-bottom-bar__dot" aria-hidden>·</span>
+              <button
+                type="button"
+                className="task-bottom-bar__btn"
+                data-active={filter === 'upcoming' || undefined}
+                onClick={() => chooseList(filter === 'upcoming' ? 'today' : 'upcoming')}
+              >
+                <CalendarIcon size={14} aria-hidden />
+                <span>{l('排期', 'Schedule')}</span>
+              </button>
+
+              <span className="task-bottom-bar__dot" aria-hidden>·</span>
+              <button
+                type="button"
+                className="task-bottom-bar__btn"
+                data-active={layout === 'board' || undefined}
+                onClick={() => setLayout(layout === 'board' ? 'list' : 'board')}
+              >
+                <BoardIcon size={14} aria-hidden />
+                <span>{l('看板', 'Board')}</span>
+              </button>
+
+              <Tooltip content={l('层级视图', 'Tree view')}>
+                <button
+                  type="button"
+                  className="task-bottom-bar__btn task-bottom-bar__btn--subtle"
+                  data-active={layout === 'tree' || undefined}
+                  aria-label={l('层级视图', 'Tree view')}
+                  onClick={() => setLayout(layout === 'tree' ? 'list' : 'tree')}
+                >
+                  <LayersIcon size={14} aria-hidden />
+                </button>
+              </Tooltip>
+            </>
+          )}
+
+          <span className="task-bottom-bar__dot" aria-hidden>·</span>
+          <button
+            type="button"
+            className="task-bottom-bar__btn"
+            data-active={searchOpen || query.length > 0 || undefined}
+            onClick={() => {
+              const next = !(searchOpen || query.length > 0)
+              setSearchOpen(next)
+              if (next) queueMicrotask(() => searchInputRef.current?.focus())
+              else search('')
+            }}
+          >
+            <SearchIcon size={14} aria-hidden />
+            <span>{l('搜索', 'Search')}</span>
+          </button>
+        </footer>
+
+        <Tooltip content={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')} side="left">
+          <button
+            type="button"
+            className="task-fab"
+            disabled={!!creationHint || (showRecurring && !!ruleDraft)}
+            aria-label={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
+            onClick={() => openCreateCard()}
+          >
+            <PlusIcon size={22} strokeWidth={2.4} aria-hidden />
+          </button>
+        </Tooltip>
       </div>
 
-      </div>
-      {active && confirmation && task && !busy && !readOnly && confirmation.version === task.version && (
-        <ConfirmDialog title={confirmation.action === 'workflow' ? l('启动任务组', 'Start workflow') : ['backlog','cancel'].includes(confirmation.action) ? l('更改任务状态','Change task status') : confirmation.action === 'complete' ? l('直接完成','Mark done') : l('核对执行进度', 'Check progress')}
-          confirmLabel={confirmation.action === 'workflow' ? l('确认启动', 'Start') : ['backlog','cancel'].includes(confirmation.action) ? l('确认','Confirm') : confirmation.action === 'complete' ? l('确认完成','Mark done') : confirmation.action === 'reconcile' ? l('结束等待', 'Stop waiting') : l('继续执行', 'Continue')}
+      {drawerRecord && (
+        <div
+          className="task-drawer-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeDrawer()
+          }}
+        >
+          <aside className="task-drawer" aria-label={l('任务详情与动态', 'Task activity and details')}>
+            <TaskDetail
+              key={drawerHost + ':' + drawerRecord.id}
+              task={drawerRecord}
+              rows={drawerRows}
+              progress={drawerProgress}
+              assignees={assignees.filter((a) => a.host === drawerHost)}
+              sessions={sessions.filter((s) => s.host === drawerHost)}
+              sessionsById={sessionsById}
+              botName={botName}
+              resolveSessionMirror={resolveSessionMirror}
+              onOpenSession={onOpenSession}
+              readOnly={drawerReadOnly}
+              busy={pendingKeys.has(taskKey(drawerRecord)) || drawerReadOnly}
+              error={error}
+              note={note}
+              onNoteChange={(value) => {
+                notes.current.set(drawerHost + ':' + drawerRecord.id, value)
+                setNote(value)
+              }}
+              onViewTask={(id) => openDrawer(id, drawerHost)}
+              onEditTask={(subtaskInit) => {
+                closeDrawer()
+                setCreateHost(drawerHost)
+                setCreating(subtaskInit)
+              }}
+              onClose={closeDrawer}
+              onCommand={(action, extra) => {
+                void mutateTask(
+                  drawerHost,
+                  {
+                    action,
+                    id: drawerRecord.id,
+                    version: drawerRecord.version,
+                    ...extra
+                  },
+                  { target: drawerRecord }
+                ).then((ok) => {
+                  if (ok && action === 'comment') {
+                    notes.current.delete(drawerHost + ':' + drawerRecord.id)
+                    setNote('')
+                  }
+                })
+              }}
+            />
+            {!drawerReadOnly && (
+              <footer className="task-drawer__footer">
+                {drawerRecord.archived ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        void mutateTask(drawerHost, {
+                          action: 'restore',
+                          id: drawerRecord.id,
+                          version: drawerRecord.version
+                        })
+                      }
+                    >
+                      {l('恢复任务', 'Restore')}
+                    </Button>
+                    {!drawerReferenced && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          void mutateTask(
+                            drawerHost,
+                            { action: 'delete', id: drawerRecord.id, version: drawerRecord.version },
+                            { target: drawerRecord }
+                          )
+                        }
+                      >
+                        {l('永久删除', 'Delete permanently')}
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      void mutateTask(drawerHost, {
+                        action: 'archive',
+                        id: drawerRecord.id,
+                        version: drawerRecord.version
+                      })
+                    }
+                  >
+                    {l('归档任务', 'Archive')}
+                  </Button>
+                )}
+              </footer>
+            )}
+          </aside>
+        </div>
+      )}
+
+      {active && confirmation && (
+        <ConfirmDialog
+          title={confirmation.action === 'delete' ? l('永久删除任务', 'Delete task permanently') : l('取消任务', 'Cancel task')}
+          confirmLabel={confirmation.action === 'delete' ? l('永久删除', 'Delete') : l('确认取消', 'Cancel task')}
           onClose={() => confirm(undefined)}
-          onConfirm={() => void send(confirmation.action, { ...confirmation.extra, checked: true })}>
+          onConfirm={() => {
+            const pending = confirmation
+            confirm(undefined)
+            void mutateTask(
+              pending.task.host ?? '',
+              {
+                ...pending.extra,
+                action: pending.action,
+                id: pending.task.id,
+                version: pending.task.version
+              },
+              { confirmed: true, target: pending.task }
+            )
+          }}
+        >
           {confirmation.message}
         </ConfirmDialog>
       )}
-
-      {active && dialog && task && <TaskActionModal action={dialog} task={task}
-        bots={bots.filter(b=>resourceHost(b.botId) === selectedHost)}
-        busy={busy || readOnly} error={error}
-        onClose={()=>{setDialog(undefined);setError('')}}
-        onSubmit={extra=>void send(dialog,extra)} />}
-
-      <TaskFormModal
-        open={active && !!draft}
-        draft={draft}
-        rows={allRows.filter((t) => (t.host ?? '') === draftHost)}
-        bots={bots.filter((b) => resourceHost(b.botId) === draftHost)}
-        hostField={hosts.length > 0 && !draft?.id && !draft?.parent &&
-          <label>
-            {l('任务主机', 'Host')}
-            <Select
-              ariaLabel={l("执行主机", "Run on")}
-              value={draftHost || 'local'}
-              disabled={!!draft?.id || !!draft?.parent || busy}
-              options={
-                draftHost && !writable.some((h) => h.id === draftHost)
-                  ? [
-                      ...creatorOptions,
-                      { value: draftHost, label: l('远程 · 离线，请选择主机', 'Remote offline · select a host'), disabled: true }
-                    ]
-                  : creatorOptions
-              }
-              onValueChange={(v) => {
-                if ((draft?.bot || draft?.depends?.length) &&
-                    !window.confirm(l('切换主机会清空执行人和前置任务，继续吗？','Changing host clears assignee and dependencies. Continue?'))) return
-                setDraftHost(v === 'local' ? '' : v)
-                edit({ ...draft, bot: '', parent: null, depends: [] })
-                setError('')
-              }}
-            />
-          </label>
-        }
-        busy={busy || stale(draftHost)}
-        error={error}
-        onChange={edit}
-        onClose={() => {
-          edit(undefined)
-          setError('')
-        }}
-        onSubmit={(action, command, again) => void send(action, command, again)}
-      />
-
-      {canSchedule && (
-        <TaskScheduleModal
-          open={active && scheduling}
-          busy={busy}
-          error={error}
-          onClose={() => {
-            setScheduling(false)
-            setError('')
-          }}
-          onSubmit={(at) => void send('schedule', { at })}
-        />
-      )}
     </section>
+    </TooltipProvider>
   )
 }

@@ -62,6 +62,7 @@ function migrateSessions(db: DatabaseSync): void {
   }
   add('created_by_bot_id', 'TEXT')
   add('created_by_session_id', 'TEXT')
+  add('side_of_session_id', 'TEXT')
   // Historical PTY detection cannot tell an intended agent from a shell running a CLI.
   add('session_kind', "TEXT NOT NULL DEFAULT 'terminal'",
     "CASE WHEN agent_mode = 'structured' THEN 'agent' ELSE 'terminal' END")
@@ -92,12 +93,16 @@ function toWorkspaceInfo(row: SqlRow): WorkspaceInfo {
 }
 
 function toSessionRecord(row: SqlRow): SessionRecord {
+  const launch = typeof row.launch_json === 'string'
+    ? (JSON.parse(row.launch_json) as SessionRecord['launch'])
+    : undefined
   return {
     sessionId: String(row.session_id),
     workspaceId: String(row.workspace_id),
     cwd: String(row.cwd),
     title: String(row.title),
-    ...(typeof row.launch_json === 'string' && { launch: JSON.parse(row.launch_json) }),
+    ...(launch && { launch }),
+    ...(launch?.delegatedFrom && { delegatedFrom: launch.delegatedFrom }),
     sessionKind: row.session_kind as SessionRecord['sessionKind'],
     runtimeKind: row.runtime_kind as SessionRecord['runtimeKind'],
     management: row.management as SessionRecord['management'],
@@ -120,6 +125,7 @@ function toSessionRecord(row: SqlRow): SessionRecord {
       row.created_by_bot_id === null || row.created_by_bot_id === undefined
         ? null
         : String(row.created_by_bot_id),
+    ...(row.side_of_session_id ? { sideOfSessionId: String(row.side_of_session_id) } : {}),
     cols: Number(row.cols),
     rows: Number(row.rows),
     createdAtMs: Number(row.created_at_ms),
@@ -133,7 +139,6 @@ function toBotRecord(row: SqlRow): BotRecord {
     name: String(row.name),
     purpose: String(row.purpose),
     ...(row.safety_mode != null && { safetyMode: row.safety_mode as BotRecord['safetyMode'] }),
-    ...(row.worker_safety_mode != null && { workerSafetyMode: row.worker_safety_mode as BotRecord['workerSafetyMode'] }),
     agentKind: String(row.agent_kind) as AgentKind,
     homePath: String(row.home_path),
     createdAtMs: Number(row.created_at_ms),
@@ -154,7 +159,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     PRIMARY KEY(scope, id)
   )`)
   const defaults: DefaultsStore = {
-    list: () => db.prepare('SELECT * FROM run_defaults').all().map(row => ({
+    list: () => db.prepare("SELECT * FROM run_defaults WHERE scope IN ('global', 'bot')").all().map(row => ({
       scope: row.scope as DefaultScope, id: String(row.id),
       version: Number(row.version), values: JSON.parse(String(row.data))
     })),
@@ -198,6 +203,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       bot_id TEXT,
       created_by_bot_id TEXT,
       created_by_session_id TEXT,
+      side_of_session_id TEXT,
       cols INTEGER NOT NULL,
       rows INTEGER NOT NULL,
       created_at_ms INTEGER NOT NULL,
@@ -271,8 +277,8 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     INSERT INTO sessions (
       session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
       session_kind, runtime_kind, management, runtime_state,
-      external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, side_of_session_id, cols, rows, created_at_ms, updated_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'active'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(session_id) DO UPDATE SET
       workspace_id = excluded.workspace_id,
       cwd = excluded.cwd,
@@ -286,8 +292,10 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       external_session_id = excluded.external_session_id,
       keep_alive = excluded.keep_alive,
       resumable = excluded.resumable,
+      launch_json = excluded.launch_json,
       bot_id = excluded.bot_id,
       created_by_bot_id = excluded.created_by_bot_id,
+      side_of_session_id = excluded.side_of_session_id,
       cols = excluded.cols,
       rows = excluded.rows,
       created_at_ms = excluded.created_at_ms,
@@ -297,7 +305,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   const getSessionStmt = db.prepare(`
     SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
-           external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+           external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, side_of_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
     WHERE session_id = ?
   `)
@@ -305,7 +313,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
   const listSessionsStmt = db.prepare(`
     SELECT session_id, workspace_id, cwd, title, agent_mode, agent_kind, attachment_flags, status,
            session_kind, runtime_kind, management, runtime_state,
-           external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, cols, rows, created_at_ms, updated_at_ms
+           external_session_id, keep_alive, resumable, launch_json, bot_id, created_by_bot_id, created_by_session_id, side_of_session_id, cols, rows, created_at_ms, updated_at_ms
     FROM sessions
     ORDER BY created_at_ms ASC, session_id ASC
   `)
@@ -383,6 +391,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
       session.botId ?? null,
       session.createdByBotId ?? null,
       session.createdBySessionId ?? null,
+      session.sideOfSessionId ?? null,
       session.cols,
       session.rows,
       session.createdAtMs,
@@ -495,7 +504,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
         bot.name,
         bot.purpose,
         bot.safetyMode ?? null,
-        bot.workerSafetyMode ?? null,
+        null,
         bot.agentKind,
         bot.homePath,
         bot.createdAtMs,

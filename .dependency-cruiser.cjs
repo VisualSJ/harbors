@@ -152,22 +152,14 @@ module.exports = {
     {
       name: 'core-task-isolated',
       severity: 'error',
-      from: { path: '^core/', pathNot: '^core/(task/|linked-work/|index\\.ts$)' },
+      from: { path: '^core/', pathNot: '^core/(task/|index\\.ts$)' },
       to: { path: '^core/task/' }
-    },
-    // Business owners must also stay independent through public barrels.
-    // core-task-isolated and frontend-task-composition-only guard the reverse edges.
-    {
-      name: 'linked-work-only-at-composition',
-      severity: 'error',
-      from: { path: '^core/', pathNot: '^core/(linked-work/|index\\.ts$)' },
-      to: { path: '^core/linked-work/' }
     },
     {
       name: 'task-no-orchestration-implementation',
       severity: 'error',
       from: { path: '^core/task/' },
-      to: { path: '^core/(session/|agent-supervisor/|bot/|worker/|index\\.ts$)' }
+      to: { path: '^core/(event-bus/|storage/|workspace/|session/|agent-supervisor/|bot/|worker/|index\\.ts$)' }
     },
     {
       name: 'orchestration-no-core-barrel',

@@ -34,7 +34,14 @@ function buildAntigravityArgs(options: StructuredAgentSpawnOptions): readonly st
   if (options.argsOverride !== undefined) {
     return options.argsOverride
   }
-  return options.attachmentDir ? ['acp', '--add-dir', options.attachmentDir] : ['acp']
+  const args = ['acp']
+  if (options.safetyMode === 'bypass') {
+    args.push('--dangerously-skip-permissions')
+  }
+  if (options.attachmentDir) {
+    args.push('--add-dir', options.attachmentDir)
+  }
+  return args
 }
 
 export function createAntigravityAdapter(): IAgentAdapter {

@@ -55,12 +55,14 @@ export interface CreateSessionRecordInput {
   readonly botId?: BotId | null
   readonly createdBySessionId?: SessionId | null
   readonly createdByBotId?: BotId | null
+  readonly sideOfSessionId?: SessionId | null
   readonly cols?: number
   readonly rows?: number
 }
 
 export interface UpdateAgentStateInput {
   readonly attachmentCapabilities?: SessionRecord['attachmentCapabilities']
+  readonly launch?: SessionRecord['launch']
   readonly agentMode?: AgentMode
   readonly agentKind?: AgentKind | null
   readonly status?: AgentStatus
@@ -69,6 +71,7 @@ export interface UpdateAgentStateInput {
   readonly resumable?: boolean
   readonly botId?: BotId | null
   readonly createdByBotId?: BotId | null
+  readonly sideOfSessionId?: SessionId | null
 }
 
 export interface TerminalSessionCreated {
@@ -85,6 +88,7 @@ export interface ISessionService extends SessionLifecycle {
   markStaleSessionsExited(replayGaps?: ReadonlySet<SessionId>): number
   listSessions(workspaceId?: WorkspaceId): readonly SessionRecord[]
   getSession(sessionId: SessionId): SessionRecord | undefined
+  promoteSideChat(sessionId: SessionId): Result<SessionRecord>
   updateAgentState(sessionId: SessionId, patch: UpdateAgentStateInput): Result<SessionRecord>
   /** Commits without publishing. The supervisor owns post-commit notifications. */
   commitAgentEvent(envelope: AgentEventEnvelope, patch: UpdateAgentStateInput | null): Result<SessionRecord>
@@ -140,6 +144,7 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
       runtimeState: stateFor(patch.status ?? existing.status),
       agentMode: patch.agentMode !== undefined ? patch.agentMode : existing.agentMode,
       attachmentCapabilities: patch.attachmentCapabilities ?? existing.attachmentCapabilities,
+      launch: patch.launch !== undefined ? patch.launch : existing.launch,
       agentKind: patch.agentKind !== undefined ? patch.agentKind : existing.agentKind,
       status: patch.status !== undefined ? patch.status : existing.status,
       title: patch.title !== undefined ? patch.title : existing.title,
@@ -151,6 +156,13 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
       botId: patch.botId !== undefined ? patch.botId : existing.botId,
       createdByBotId:
         patch.createdByBotId !== undefined ? patch.createdByBotId : existing.createdByBotId,
+      ...(patch.sideOfSessionId !== undefined
+        ? patch.sideOfSessionId
+          ? { sideOfSessionId: patch.sideOfSessionId }
+          : { sideOfSessionId: undefined }
+        : existing.sideOfSessionId
+          ? { sideOfSessionId: existing.sideOfSessionId }
+          : {}),
       updatedAtMs: Date.now()
     }
     return ok(updated)
@@ -228,12 +240,14 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         agentMode: input.agentMode,
         agentKind: input.agentKind,
         launch: input.launch,
+        ...(input.launch?.delegatedFrom && { delegatedFrom: input.launch.delegatedFrom }),
         status: input.status ?? 'running',
         externalSessionId: input.externalSessionId ?? null,
         resumable: input.resumable ?? false,
         botId: input.botId ?? null,
         createdBySessionId: input.createdBySessionId ?? null,
         createdByBotId: input.createdByBotId ?? null,
+        ...(input.sideOfSessionId ? { sideOfSessionId: input.sideOfSessionId } : {}),
         cols: input.cols ?? DEFAULT_COLS,
         rows: input.rows ?? DEFAULT_ROWS,
         createdAtMs: now,
@@ -315,12 +329,12 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         // An exhausted history remains readable, but cannot record a resume or another event.
         const exhausted = seq === Number.MAX_SAFE_INTEGER
         // Some adapters allocate their thread only on the first turn. Older daemons
-        // marked unused Bot conversations exited. Never start a fresh thread over history.
-        const blankBotChat = session.agentMode === 'structured' && !session.externalSessionId &&
+        // marked unused conversations exited. Never start a fresh thread over history.
+        const blankChat = session.agentMode === 'structured' && !session.externalSessionId &&
           !session.resumable && !replayGaps?.has(sessionId) && seq < 256 &&
-          ['idle', 'dormant', 'exited'].includes(session.status) && !!session.botId &&
-          hasNoConversation(sessionId, seq)
-        const canHibernate = blankBotChat || (!exhausted && session.status !== 'exited' && canResume(session))
+          ['idle', 'dormant', 'exited'].includes(session.status) &&
+          (seq === 0 ? session.status === 'dormant' : !!session.botId && hasNoConversation(sessionId, seq))
+        const canHibernate = blankChat || (!exhausted && session.status !== 'exited' && canResume(session))
         const targetStatus: AgentStatus = canHibernate ? 'dormant' : 'exited'
         const wasActive = !['idle', 'dormant', 'exited', 'error'].includes(session.status)
 
@@ -366,6 +380,29 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
     getSession(sessionId: SessionId): SessionRecord | undefined {
       const s = storage.getSession(sessionId)
       return s && project(s)
+    },
+
+    promoteSideChat(sessionId: SessionId): Result<SessionRecord> {
+      const existing = storage.getSession(sessionId)
+      if (!existing) {
+        return err(createHarborError('NOT_FOUND', `Session not found: ${sessionId}`))
+      }
+      if (existing.management === 'archived') {
+        return err(createHarborError('CONFLICT', 'Cannot promote an archived side chat'))
+      }
+      if (!existing.sideOfSessionId) {
+        return ok(project(existing))
+      }
+      const { sideOfSessionId: _removed, ...rest } = existing
+      return ok(
+        save(
+          {
+            ...rest,
+            updatedAtMs: Date.now()
+          },
+          'session.updated'
+        )
+      )
     },
 
     updateAgentState(sessionId, patch) {

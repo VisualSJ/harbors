@@ -1,4 +1,3 @@
-import { createExecutionPort } from './execution-port.js'
 import { createResources } from './resources.js'
 import { openNodeWorkbench } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
@@ -8,7 +7,6 @@ import { createBotInstructionSyncController } from './bot-sync.js'
 import { createBusinessControl, validateBusinessSelection } from './business-control.js'
 import { createBusinessPlugins } from './business-plugins.js'
 import { createLanService } from './lan.js'
-import { createProjectMemory } from './project-memory.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -16,20 +14,23 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  guardedCommand,
   readModelOptions,
   createAgentRegistry,
   loadAgentPluginsIntoRegistry
 } from '@harbor/agent-adapters'
-import { createHarborError, err, PROTOCOL_VERSION, type DaemonPidMetadata } from '@harbor/contracts'
 import {
-  projectMemory as notes,
-  createInteractions,
+  onHostId,
+  PROTOCOL_VERSION,
+  resourceHost,
+  type DaemonPidMetadata,
+  type NodeDelegateResult,
+  type NodeSnapshot
+} from '@harbor/contracts'
+import {
+  manageBotTopicNote,
   createWorkerService,
-  executionEvidence,
   builtInSessionTypes,
   createAgentSupervisor,
-  type TaskExecutor,
   createEventBus,
   createSessionService,
   createSqliteStorage,
@@ -283,9 +284,8 @@ export async function startHarborDaemon(
   })
   const sessionService = createSessionService({
     archiveBlocker(id) {
-      if (agentSupervisor.pendingApprovalCount(id) || interactions.pending(id) ||
-          (business?.available('task') && (tasks.readOnly(id) || tasks.reviewing(id)))) {
-        return '请先处理会话中的待确认、待授权或待验收事项'
+      if (agentSupervisor.pendingApprovalCount(id)) {
+        return '请先处理会话中的待授权事项'
       }
       return workers.archiveBlocker(id)
     },
@@ -294,32 +294,11 @@ export async function startHarborDaemon(
     eventBus,
     ptyRuntime
   })
-  const interactions = createInteractions(paths.dbPath)
   const botSync = createBotInstructionSyncController({
     eventBus,
     sessionService
   })
-  function memoryScope(id: string, initialWorkspace?: string) {
-    const session = sessionService.getSession(id)
-    const task = business?.available('task') ? tasks.context({ session: id, action: 'read' }).task : undefined
-    const workspace = initialWorkspace ?? session?.workspaceId
-    const path = workspace && workspace !== '__harbor_bots__' ? workspaceService.get(workspace)?.path : undefined
-    return { path, task }
-  }
-  const memory = createProjectMemory(paths.harborHome, memoryScope)
-  let business: ReturnType<typeof createBusinessPlugins> | undefined
   const agentSupervisor = createAgentSupervisor({
-    prepareMemory: memory.prepare,
-    turnContext: id => {
-      const pending = interactions.pending(id)
-      const guidance = pending && !pending.busy
-        ? 'Pending request ' + pending.id + '. Discussion only. To revise a question use harbor session request --replace ' + pending.id + ' --question "...".'
-        : 'When human input is necessary, use harbor session request --question "..." [--choices JSON] (array of {question,options,reason?}) then stop. For unlinked final review use harbor session request --review "summary and verification" then stop. Never self-approve. For linked tasks follow the task delivery instructions.'
-      const experience = memoryScope(id).path
-        ? '\n[Harbors] Use relevant project experience without redundant queries. After verified work, maintain reusable project facts, never credentials, permissions or transcripts. Use harbor memory search "keywords" --json when needed. Use harbor memory save <topic> --text "lesson" for new facts. For existing topics use update --text "corrected lesson", feedback --text success|failure or forget, each with <topic> --revision <version from search>. Respect locked notes. Do not change memory during read-only work.'
-        : ''
-      return (business?.context(id) ?? '') + '\n[Harbors] ' + guidance + experience
-    },
     attachmentDir: storage.attachments.inputDirectory,
     defaults: storage.defaults,
     diagnostics,
@@ -331,13 +310,8 @@ export async function startHarborDaemon(
     processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
-    protectedRoots,
     beforeSessionSpawn: botSync.beforeSessionSpawn
   })
-  function protectedRoots(workspace?: string): string[] {
-    return workspaceService.list().filter(w => w.workspaceId !== workspace).map(w => w.path)
-  }
-  let previewActive = (_id:string) => false
   sessionService.registerRuntime({
     kind: 'structured',
     hasPending: agentSupervisor.hasPendingCreations,
@@ -346,9 +320,7 @@ export async function startHarborDaemon(
     supportsResume: agentSupervisor.supportsResume,
     supportsInterrupt: agentSupervisor.supportsInterrupt,
     supportsConfigure: agentSupervisor.supportsConfigure,
-    hibernate: async id => previewActive(id)
-      ? err(createHarborError('CONFLICT', '待验收的预览仍在使用此会话'))
-      : agentSupervisor.hibernate(id),
+    hibernate: id => agentSupervisor.hibernate(id),
     stop: id => agentSupervisor.stop(id)
   })
   const replayGaps = new Set<string>()
@@ -428,7 +400,6 @@ export async function startHarborDaemon(
     if (interruptedByRestart(id, start.seq)) return 'stopped'
   })
   const workspaceService = createWorkspaceService({
-    readDiff: path => slots.readDiff(path),
     diagnostics,
     storage,
     eventBus,
@@ -457,60 +428,7 @@ export async function startHarborDaemon(
   let stopHostOnShutdown = false
 
   let lan: ReturnType<typeof createLanService>
-  function projectRoot(id: string) {
-    const workspace = workspaceService.get(id)
-    if (!workspace) throw Error('项目已移除')
-    return workspace.path
-  }
-  const executor: TaskExecutor = {
-    interactionChanged(id) {
-      const session = sessionService.getSession(id)
-      if (session) eventBus.publish({kind:'session', payload:{type:'session.updated',session}})
-    },
-    ...createExecutionPort({
-      stoppedByUser: (id, seq) => storage.queues.get(id).stopSeq === seq,
-      storage, supervisor: agentSupervisor, session: id => sessionService.getSession(id),
-      acquire() {
-        if (!business) throw Error('Orchestration unavailable')
-        return business.acquireExecution()
-      },
-      async start(bot, title) {
-        const result = await botService.createSession(bot, title)
-        if (!result.ok) throw Error(result.error.message)
-        return result.value.sessionId
-      },
-      async send(session, message, beforeSend) {
-        const workerContext = workers.context(session, tasks.notificationState(session).binding)
-        const result = await agentSupervisor.sendTurn(session, message, { workerContext, beforeSend })
-        if (!result.ok) throw Object.assign(Error(result.error.message), {
-          uncertain: ['TIMEOUT', 'OUTCOME_UNKNOWN'].includes(result.error.code)
-        })
-      }
-    }),
-    canRecover(id, seq, bot) {
-      return sessionService.getSession(id)?.botId === bot && interruptedByRestart(id, seq)
-    },
-    execution: task => workers.executionForTask(executionEvidence(task), id => sessionService.getSession(id),
-      id => agentSupervisor.pendingApprovalCount(id)),
-    failedLaunch(task,parent,worker){
-      const d=workers.latest(worker)
-      return d?.taskId===task && d.parentSessionId===parent && d.status==='failed' && !d.startSeq
-    },
-    validFailure(task, session, worker, dispatch) {
-      const d = workers.get(dispatch)
-      return d?.taskId === task.id && d.botId === task.bot && d.workerSessionId === worker &&
-        d.status === 'failed' && !!task.linked?.includes(session) && task.linked.includes(d.parentSessionId)
-    },
-    sessionBusy(id) {
-      const s = sessionService.getSession(id)
-      return !!s && (['running', 'waiting_input', 'waiting_approval', 'starting'].includes(s.status) || !!s.pendingApprovalCount)
-    },
-    interrupted(id, after) {
-      const end = storage.latestAgentEvent(id, 'turn.finished')
-      return !!end && end.seq > after && end.event.type === 'turn.finished' && end.event.outcome === 'interrupted'
-    }
-  }
-  const slots = createPluginSlots(paths.configDir, paths.dbPath, executor, {
+  const slots = createPluginSlots(paths.configDir, paths.dbPath, {
     storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
   }, agentRegistry)
   const { tasks, bots: botService, releases } = slots
@@ -521,12 +439,27 @@ export async function startHarborDaemon(
   await releases.restore()
   botSync.attachBotService(botService)
   await botSync.syncAllExistingBots()
-  previewActive = id => {
-    const parent = sessionService.getSession(id)?.createdBySessionId
-    return tasks.hasReviewPreview(id, parent)
-  }
   const control = createBusinessControl(paths.configDir, releases.request, enabled => createBusinessPlugins({
-    interactions, tasks, workers, eventBus, recoverWorkers,
+    tasks, workers, eventBus, recoverWorkers,
+    taskLauncher: {
+      maxRunning: 4,
+      hasBot: botId => Boolean(botService.get(botId)),
+      isSessionRunning: sessionId => {
+        const s = sessionService.getSession(sessionId)
+        if (!s || s.management === 'archived') return false
+        if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
+        return s.status === 'running'
+      },
+      async startConversation(botId, title, prompt) {
+        const created = await botService.createSession(botId, title)
+        if (!created.ok) return null
+        const { sessionId } = created.value
+        return {
+          sessionId,
+          kickoff: () => agentSupervisor.sendTurn(sessionId, prompt)
+        }
+      }
+    },
     hasLiveExecution: () => sessionService.listSessions().some(s =>
       (s.botId || s.createdByBotId) && s.management !== 'archived' &&
       (s.status === 'running' || s.status === 'waiting_input' || s.status === 'waiting_approval' ||
@@ -537,12 +470,146 @@ export async function startHarborDaemon(
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }
   }, enabled), notifyNodes)
-  business = control.runtime
+  const business = control.runtime
   const { notifications, tick, available, admit } = business
   const nodes = createNodes(paths.dataDir, !!options.nodeLoopbackOnly,
-    nodeResources({admit, available, interactions, tasks, workspaceService, botService, sessionService, agentSupervisor, workers}),
-    (host, topic) => eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } }),
+    nodeResources({
+      admit,
+      available,
+      defaults: storage.defaults,
+      tasks,
+      workspaceService,
+      botService,
+      sessionService,
+      agentSupervisor,
+      workers
+    }),
+    (host, topic) => {
+      eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } })
+      void reconcileRemoteDispatches()
+    },
     (nodeId,send,viaPhone) => openNodeWorkbench(dispatcher.handler,nodeId,send,()=>readModelOptions(agentRegistry),storage.attachments,viaPhone))
+  let reconcilingRemote = false
+  async function reconcileRemoteDispatches(targetDispatchId?: string) {
+    if (!available('bot')) return
+    if (reconcilingRemote && !targetDispatchId) return
+    const openDispatches = targetDispatchId
+      ? [workers.get(targetDispatchId)].filter((d): d is NonNullable<typeof d> => Boolean(d && !d.finishedAtMs && resourceHost(d.workerSessionId)))
+      : workers.openRemote()
+    if (!openDispatches.length) return
+    if (!targetDispatchId) reconcilingRemote = true
+    try {
+      const currentNodes = nodes.nodeStatus()
+      for (const d of openDispatches) {
+        // A pending start is still creating the reserved session. Recovery marks interrupted starts uncertain.
+        if (d.status === 'pending') continue
+        const hostId = resourceHost(d.workerSessionId)
+        if (!hostId) continue
+        const peer = currentNodes?.peers.find((p) => p.nodeId === hostId)
+        if (!currentNodes?.enabled || !peer || !peer.online || peer.paused || !peer.workbench) {
+          if (d.status !== 'uncertain' || d.errorMessage !== '远端离线待核实') {
+            workers.syncRemote(d.dispatchId, {
+              status: 'uncertain',
+              errorMessage: '远端离线待核实'
+            })
+          }
+          continue
+        }
+        try {
+          const remoteSessionId = onHostId(hostId, d.workerSessionId)
+          const res = (await nodes.callPeer(hostId, {
+            op: 'delegate',
+            action: 'status',
+            sessionId: remoteSessionId,
+            afterSeq: d.beforeSeq
+          })) as NodeDelegateResult
+          const resultSummary = res.summary
+            ? JSON.stringify({ ...res.summary, sessionId: d.workerSessionId })
+            : undefined
+          workers.syncRemote(d.dispatchId, {
+            status: res.status,
+            endSeq: res.endSeq,
+            errorMessage: res.errorMessage ?? null,
+            resultSummary: resultSummary ?? null
+          })
+        } catch {
+          if (d.status !== 'uncertain') {
+            workers.syncRemote(d.dispatchId, {
+              status: 'uncertain',
+              errorMessage: '远端离线待核实'
+            })
+          }
+        }
+      }
+      tick()
+    } finally {
+      if (!targetDispatchId) reconcilingRemote = false
+    }
+  }
+  async function listPeerBots() {
+    const currentNodes = nodes.nodeStatus()
+    if (!currentNodes?.enabled) return []
+    const peers = currentNodes.peers.filter((p) => !p.paused && p.online && p.workbench)
+    const out: {
+      hostId: string
+      hostName: string
+      online: boolean
+      bots: readonly { botId: string; name: string }[]
+    }[] = []
+    for (const peer of peers) {
+      try {
+        const snap = (await nodes.callPeer(peer.nodeId, { op: 'list' })) as NodeSnapshot
+        out.push({
+          hostId: peer.nodeId,
+          hostName: peer.alias || peer.name || peer.nodeId.slice(0, 12),
+          online: true,
+          bots: snap.bots
+        })
+      } catch {
+        // Ignore transient peer disconnects during discovery.
+      }
+    }
+    return out
+  }
+  function resolvePeer(targetHost: string) {
+    const currentNodes = nodes.nodeStatus()
+    if (!currentNodes?.enabled) throw Error('多端连接未启用，无法发起跨主机 Bot 委派')
+    const peer = currentNodes.peers.find(
+      (p) =>
+        !p.paused &&
+        (p.nodeId === targetHost ||
+          p.alias === targetHost ||
+          p.name === targetHost ||
+          p.nodeId.startsWith(targetHost))
+    )
+    if (!peer) throw Error('未找到目标配对主机: ' + targetHost)
+    if (!peer.online) throw Error('目标主机离线: ' + (peer.alias || peer.name || peer.nodeId.slice(0, 12)))
+    if (!peer.workbench) throw Error('目标主机未授权工作台协同控制')
+    return { currentNodes, peer }
+  }
+  async function delegatePeer(
+    targetHost: string,
+    input: Omit<Extract<import('@harbor/contracts').NodeOperation, { op: 'delegate' }>, 'op'>
+  ) {
+    const { currentNodes, peer } = resolvePeer(targetHost)
+    const origin = input.origin
+      ? {
+          ...input.origin,
+          hostId: currentNodes.nodeId,
+          ...(currentNodes.name ? { hostName: currentNodes.name } : {})
+        }
+      : undefined
+    const res = (await nodes.callPeer(peer.nodeId, {
+      op: 'delegate',
+      ...input,
+      ...(origin ? { origin } : {})
+    })) as NodeDelegateResult
+    return {
+      hostId: peer.nodeId,
+      hostName: peer.alias || peer.name,
+      ...res
+    }
+  }
   let update: ReturnType<typeof setTimeout> | undefined
   function notifyNodes() {
     if (update) return
@@ -555,15 +622,11 @@ export async function startHarborDaemon(
     dir: join(paths.dataDir, 'conversation-assets'),
     roots: () => workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
     session: id => sessionService.getSession(id),
-    history: id => storage.listAgentEvents(id),
-    task: id => available('task') ? tasks.list().find(t=>t.id === id) : undefined,
-    delivery: tasks.saved,
-    document: (id,ref,version) => Buffer.from(tasks.asset(id,ref,version).data,'base64').toString('utf8')
+    history: id => storage.listAgentEvents(id)
   })
   const unsubscribeEvents = eventBus.subscribe(event => {
     if (event.kind === 'agent') resources.observe(event.payload)
     if (event.kind === 'session' && event.payload.type === 'session.removed') resources.remove(event.payload.sessionId)
-    if (event.kind === 'agent') memory.observe(event.payload)
     if (!nodes.connected()) return
     if (event.kind === 'settings') nodes.publish('settings')
     if (event.kind === 'bot' || event.kind === 'workspace' || event.kind === 'session' || (event.kind === 'agent' &&
@@ -581,48 +644,36 @@ export async function startHarborDaemon(
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
       if (versions !== taskVersions) { taskVersions = versions; nodes.publish('tasks') }
     }
+    void reconcileRemoteDispatches()
     tick()
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
-    interactions,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
-      if (input.sessionId) {
-        const id = input.sessionId
-        const session = sessionService.getSession(id)
-        const { path, task } = memoryScope(id)
-        if (!session || session.management !== 'active' || !path || task?.archived)
-          throw Error('A current project session is required')
-        const identity = await notes.identify(path)
-        if (memoryScope(id).path !== path) throw Error('Project changed')
-        if (action !== 'search' && (interactions.pending(id) || tasks.readOnly(id) || tasks.reviewing(id)))
-          throw Error('Memory changes are unavailable during discussion or review')
-        const source = [session.botId ?? session.createdByBotId, id, task && 'Task ' + task.id].filter(Boolean).join(' / ')
-        return notes.agentTopic(notes.locate(paths.harborHome, identity), source, input)
+      const record = botService.get(bot)
+      if (!record) throw Error('Bot unavailable')
+      if (action === 'save' && name === 'MEMORY.md') {
+        if (!input.version) throw Error('Invalid Bot memory update')
+        const result = await botService.setMemory({
+          botId: bot,
+          memoryMarkdown: input.text,
+          expectedMemoryHash: input.version
+        })
+        if (!result.ok) throw Error(result.error.message)
+        return manageBotTopicNote(record.homePath, { action: 'read', name: 'MEMORY.md' })
       }
-      const record = bot && botService.get(bot)
-      if (bot && !record) throw Error('Bot unavailable')
-      if (input.workspace === '__harbor_bots__') throw Error('Select a project')
-      const lib = record ? {dir: record.homePath, root: record.homePath}
-        : notes.locate(paths.harborHome, await notes.identify(projectRoot(input.workspace!)),
-            action === 'associate' ? input.associate : undefined)
-      if (action === 'search') return {...notes.inspect(lib), results: notes.search(lib, input.text ?? '')}
-      if (action === 'lock' || action === 'unlock' || action === 'restore')
-        notes.manageTopic(lib, name, input.version ?? '', action, input.revision)
-      if (action === 'enable' || action === 'disable') notes.enable(lib, action === 'enable')
+      const outcome = await manageBotTopicNote(record.homePath, {
+        name,
+        action,
+        text: input.text,
+        version: input.version
+      })
       if (action === 'save' || action === 'delete') {
-        if (bot && name === 'MEMORY.md') {
-          if (action === 'delete' || !input.version) throw Error('Invalid Bot memory update')
-          const result = await botService.setMemory({botId:bot, memoryMarkdown:input.text, expectedMemoryHash:input.version})
-          if (!result.ok) throw Error(result.error.message)
-        } else {
-          notes.edit(lib, name, input.version ?? '', action === 'delete' ? null : input.text!)
-          if (bot) await botService.getMemory(bot)
-        }
+        await botService.getMemory(bot)
       }
-      return notes.inspect(lib, action === 'delete' ? 'MEMORY.md' : name)
+      return outcome
     },
     attachments: storage.attachments,
     plugins: control.request,
@@ -640,13 +691,43 @@ export async function startHarborDaemon(
     defaults: storage.defaults,
     modelOptions: kind => readModelOptions(agentRegistry, kind),
     tasks,
+    onTasksChanged: () => tick(),
+    readSessionPreview: sessionId => {
+      const page = storage.readAgentHistory(sessionId, { limit: 64, maxBytes: 32 * 1024 })
+      if (!page.events.length) return undefined
+      const turnTexts = new Map<string, string[]>()
+      const turnOrder: string[] = []
+      let latestError: string | undefined
+      for (const env of page.events) {
+        const ev = env.event
+        if (ev.type === 'message.delta' && ev.role === 'assistant' && ev.delta) {
+          if (!turnTexts.has(ev.turnId)) {
+            turnTexts.set(ev.turnId, [])
+            turnOrder.push(ev.turnId)
+          }
+          turnTexts.get(ev.turnId)!.push(ev.delta)
+        } else if (ev.type === 'turn.finished' && ev.errorMessage) {
+          latestError = ev.errorMessage
+        }
+      }
+      for (let i = turnOrder.length - 1; i >= 0; i--) {
+        const joined = (turnTexts.get(turnOrder[i]!) ?? []).join('').replace(/\s+/g, ' ').trim()
+        if (joined) return joined.length > 140 ? joined.slice(0, 139) + '…' : joined
+      }
+      if (latestError) {
+        const clean = latestError.replace(/\s+/g, ' ').trim()
+        return clean.length > 140 ? clean.slice(0, 139) + '…' : clean
+      }
+      return undefined
+    },
     workers, notifications,
-    guardWorker: (command, args, workspace) => guardedCommand(command, args, {
-      HARBOR_REVIEW_ROOTS: JSON.stringify(protectedRoots(workspace))
-    }),
     diagnostics,
     onNodeRequest: nodes.request,
     onNodeDisconnect: nodes.disconnect,
+    listPeerBots,
+    resolvePeerHost: host => resolvePeer(host).peer.nodeId,
+    delegatePeer,
+    reconcileRemote: reconcileRemoteDispatches,
     onLanRequest: (method, params) => lan.request(method, params),
     ptyRuntime,
     workspaceService,
@@ -711,7 +792,6 @@ export async function startHarborDaemon(
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
       tasks.close()
-      interactions.close()
       dispatcher.dispose()
       workers.close()
       botSync.dispose()

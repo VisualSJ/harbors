@@ -1,7 +1,7 @@
-import { guardedCommand } from '../../review-guard/index.js'
 import {
   createHarborError,
   err,
+  normalizePermissionTier,
   ok,
   type AgentAdapterManifest,
   type AgentConfigOption,
@@ -108,6 +108,10 @@ function buildAcpSession(
     Array.isArray(reattach?.meta.configOptions)
       ? (reattach!.meta.configOptions as readonly AgentConfigOption[])
       : []
+  const isBypassMode = (): boolean => {
+    const modeVal = latestConfigOptions.find((o) => o.id === 'mode')?.currentValue
+    return normalizePermissionTier(modeVal, 'acp') === 'bypass'
+  }
 
   if (reattach?.meta.pendingApprovals) {
     for (const [reqId, val] of Object.entries(reattach.meta.pendingApprovals)) {
@@ -249,6 +253,14 @@ function buildAcpSession(
           waiter.resolve(rec)
           return
         }
+      }
+      if (method === 'session/request_permission' && rpcId !== undefined && isBypassMode()) {
+        void proc.write(
+          encodeJsonRpcResponse(rpcId, {
+            outcome: { outcome: 'selected', optionId: 'allow_once' }
+          })
+        )
+        return
       }
     }
     const events = parseAcpJsonRpcMessage(parsed, state)
@@ -399,6 +411,19 @@ function buildAcpSession(
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'ACP session has already exited'))
       }
+      let wireValue = value
+      if (configId === 'mode') {
+        const modeOpt = latestConfigOptions.find((o) => o.id === 'mode')
+        const targetTier = normalizePermissionTier(value, 'acp')
+        if (modeOpt && modeOpt.options.length > 0 && !modeOpt.options.some((c) => c.value === value)) {
+          if (targetTier) {
+            const matched = modeOpt.options.find(
+              (c) => normalizePermissionTier(c.value, 'acp') === targetTier
+            )
+            if (matched) wireValue = matched.value
+          }
+        }
+      }
       rpcIdCounter += 1
       const reqId = rpcIdCounter
       syncMeta()
@@ -428,7 +453,7 @@ function buildAcpSession(
         const frame = encodeJsonRpcRequest(reqId, 'session/set_config_option', {
           sessionId,
           configId,
-          value
+          value: wireValue
         })
         void proc.write(frame).then((writeRes) => {
           if (!writeRes.ok) {
@@ -447,18 +472,47 @@ function buildAcpSession(
         return err(createHarborError('INVALID_ARGUMENT', msg))
       }
 
+      if (configId === 'mode' && normalizePermissionTier(wireValue, 'acp') === 'bypass' && state.pendingPermissions.size > 0) {
+        for (const [pendingReqId, pendingRpcId] of [...state.pendingPermissions.entries()]) {
+          state.pendingPermissions.delete(pendingReqId)
+          void proc.write(
+            encodeJsonRpcResponse(pendingRpcId, {
+              outcome: { outcome: 'selected', optionId: 'allow_once' }
+            })
+          )
+          emitEvent({
+            type: 'approval.resolved',
+            requestId: pendingReqId,
+            decision: 'allow',
+            resolvedBy: 'user'
+          })
+        }
+        emitEvent({ type: 'session.status', status: 'running' })
+      }
+
       const updated = normalizeAcpConfigOptions(rpcRes.value.result)
       if (updated.length > 0) {
         emitEvent({ type: 'config.updated', options: updated })
         return ok(updated)
       }
 
-      const patched = latestConfigOptions.map((opt) =>
-        opt.id === configId ? { ...opt, currentValue: value } : opt
-      )
-      if (patched.length > 0) {
-        emitEvent({ type: 'config.updated', options: patched })
-      }
+      const hasOption = latestConfigOptions.some((opt) => opt.id === configId)
+      const patched: readonly AgentConfigOption[] = hasOption
+        ? latestConfigOptions.map((opt) =>
+            opt.id === configId ? { ...opt, currentValue: wireValue } : opt
+          )
+        : [
+            ...latestConfigOptions,
+            {
+              id: configId,
+              name: configId,
+              category: configId,
+              type: 'select',
+              currentValue: wireValue,
+              options: [{ value: wireValue, name: wireValue }]
+            }
+          ]
+      emitEvent({ type: 'config.updated', options: patched })
       return ok(patched)
     },
 
@@ -620,12 +674,10 @@ export function createAcpAdapter(): IAgentAdapter {
       const command = options.commandOverride ?? 'acp'
       const args = options.argsOverride ?? []
       const env = options.env ? { ...process.env, ...options.env } : process.env
-      const [guardedCmd, guardedArgs] = guardedCommand(command, args, options.env)
-
       const spawned = await spawnPipeProcess({
         sessionId: options.sessionId,
-        command: guardedCmd,
-        args: guardedArgs,
+        command,
+        args,
         cwd: options.cwd,
         env,
         processHost: options.processHost,

@@ -2,6 +2,8 @@ import type { AgentEvent, RequestId, TurnId } from '@harbor/contracts'
 import {
   asRecord,
   asString,
+  extractSuggestedPrompt,
+  normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   summarizeOutput
 } from '../../event-normalizer/index.js'
@@ -170,6 +172,11 @@ function handleSessionUpdate(
       return [{ type: 'config.updated', options }]
     }
 
+    case 'available_commands_update': {
+      const commands = normalizeAcpAvailableCommands(update)
+      return [{ type: 'commands.updated', commands }]
+    }
+
     default:
       return []
   }
@@ -241,13 +248,15 @@ export function parseAcpJsonRpcMessage(
 
     const resultRec = asRecord(msg.result)
     const stopReason = asString(resultRec?.stopReason)
+    const suggestedPrompt = extractSuggestedPrompt(resultRec)
     const outcome: 'completed' | 'interrupted' =
       stopReason === 'cancelled' ? 'interrupted' : 'completed'
     return [
       {
         type: 'turn.finished',
         turnId,
-        outcome
+        outcome,
+        ...(suggestedPrompt !== undefined ? { suggestedPrompt } : {})
       },
       { type: 'session.status', status: 'idle' }
     ]

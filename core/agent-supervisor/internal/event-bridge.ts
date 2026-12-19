@@ -1,4 +1,3 @@
-import { workerPolicy } from './types.js'
 import { randomUUID } from 'node:crypto'
 import {
   defaultAttachmentCapabilities,
@@ -24,6 +23,10 @@ export interface AgentEventBridgeDeps {
   readonly sessionService: ISessionService
   readonly diagnostics?: RuntimeDiagnostics
   readonly registry: RuntimeRegistry
+  readonly onCommandsUpdated?: (
+    agentKind: string | null | undefined,
+    commands: readonly import('@harbor/contracts').AgentComposerCommand[]
+  ) => void
   readonly isDisposed: () => boolean
 }
 
@@ -71,8 +74,8 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       const mode = event.options.find(o => o.id === 'mode')
       if (handle && mode && mode.currentValue !== handle.appliedMode) delete handle.appliedMode
     }
-    if (currentSession.createdByBotId && event.type === 'turn.started' && event.userPrompt?.startsWith(workerPolicy)) {
-      event = { ...event, userPrompt: event.userPrompt.slice(workerPolicy.length) }
+    if (event.type === 'commands.updated') {
+      deps.onCommandsUpdated?.(currentSession.agentKind, event.commands)
     }
     if (event.type === 'agent.detected') {
       const attachmentCapabilities = event.mode === 'pty' ? defaultAttachmentCapabilities()
@@ -241,13 +244,6 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       if (notification && event.type === 'turn.started' && event.userPrompt === notification.content) {
         event = { ...event, userPrompt: undefined, workerNotice: notification.notice }
         handle.notification = undefined
-      }
-      // The injected decision instructions belong to the adapter only.
-      const decision = handle.decision
-      if (decision && event.type === 'turn.started' && event.userPrompt?.endsWith(decision.suffix)) {
-        event = { ...event, userPrompt: event.userPrompt.slice(0, -decision.suffix.length),
-          decisionMessage: decision.message, decisionScope: decision.scope }
-        handle.decision = undefined
       }
       if (prefix && 'turnId' in event && event.turnId) {
         event = { ...event, turnId: prefix + event.turnId }

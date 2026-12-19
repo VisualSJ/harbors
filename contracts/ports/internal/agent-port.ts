@@ -1,7 +1,8 @@
 import type {
   AgentConfigOption,
   AgentEvent,
-  ForegroundProcessSnapshot
+  ForegroundProcessSnapshot,
+  PermissionTier
 } from '../../events/index.js'
 import type { ResolvedChatAttachment, AgentKind, RequestId, Result, SessionId, WorkspaceId } from '../../primitives/index.js'
 import type { HostedProcessInfo, IProcessHostClient } from './process-host-port.js'
@@ -16,6 +17,7 @@ export interface StructuredAgentSpawnOptions {
   readonly cwd: string
   readonly model?: string
   readonly effort?: string
+  readonly safetyMode?: PermissionTier
   readonly initialPrompt?: string
   readonly resumeExternalSessionId?: string
   readonly resumeMode?: 'resume' | 'load'
