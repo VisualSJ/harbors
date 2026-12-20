@@ -8,6 +8,7 @@ import {
   FileTextIcon,
   FlagIcon,
   HostLabel,
+  PlayIcon,
   StarIcon,
   StatusDot,
   TaskIcon,
@@ -24,6 +25,7 @@ import {
   lanes,
   statusLabel,
   summarizeTaskSessions,
+  taskSessionIds,
   upcomingDayOf,
   type TaskLinkedSessionOption
 } from './task-view.js'
@@ -89,6 +91,7 @@ export interface TaskBoardProps {
   resolveMirror?: (row: BoardTask) => TaskSessionMirror | undefined
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
   onOpenSession?: (sessionId: string) => void
+  onStart?: (row: BoardTask) => void
   onComplete?: (row: BoardTask) => void
   onReopen?: (row: BoardTask) => void
   onConfirmMissedRun?: (row: BoardTask) => void
@@ -114,6 +117,7 @@ export function TaskBoard({
   resolveMirror,
   resolveSessionMirror,
   onOpenSession,
+  onStart,
   onComplete,
   onReopen,
   onConfirmMissedRun,
@@ -229,6 +233,15 @@ export function TaskBoard({
               const isClosed = t.status === 'done' || t.status === 'cancelled'
               const writable = (canPlan?.(t) ?? true) && canEditTask(t) && !isRecurringSchedule(t.schedule)
               const canToggleCheck = isClosed ? Boolean(onReopen && writable) : Boolean(onComplete && writable && !isBlocked)
+              const canQuickStart = Boolean(
+                onStart &&
+                  writable &&
+                  t.status === 'todo' &&
+                  !isBlocked &&
+                  !t.launchError &&
+                  t.missedScheduleAtMs === undefined
+              )
+              const willLaunchBot = Boolean(t.assigneeBotId && taskSessionIds(t).length === 0)
               const dueInfo = t.due != null ? formatShortDue(t.due, today, locale) : undefined
               const showTodayStar = filter !== 'today' && t.planned === today && !isClosed
 
@@ -307,8 +320,33 @@ export function TaskBoard({
                     </span>
                   </button>
 
-                  {(count || summary || dueInfo || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
+                  {(count || summary || dueInfo || canQuickStart || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
                     <span className="task-row__trail">
+                      {canQuickStart && onStart && (
+                        <Tooltip
+                          content={
+                            willLaunchBot
+                              ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
+                              : l('开始推进', 'Start working')
+                          }
+                        >
+                          <button
+                            type="button"
+                            className={willLaunchBot ? 'task-row__start task-row__start--bot' : 'task-row__start'}
+                            disabled={busy}
+                            aria-label={
+                              (willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start')) + ' ' + t.title
+                            }
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onStart(t)
+                            }}
+                          >
+                            <PlayIcon size={11} aria-hidden />
+                            {willLaunchBot && <span>{l('启动', 'Start')}</span>}
+                          </button>
+                        </Tooltip>
+                      )}
                       {t.missedScheduleAtMs !== undefined && !isClosed && writable && onConfirmMissedRun && (
                         <Button
                           size="sm"

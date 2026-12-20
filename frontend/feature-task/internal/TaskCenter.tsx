@@ -1,5 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { isRecurringSchedule, type TaskCommand, type TaskSessionMirror } from '@harbor/contracts'
+import {
+  buildTaskPromptContext,
+  formatTaskPrompt,
+  isRecurringSchedule,
+  type TaskCommand,
+  type TaskRecord,
+  type TaskSessionMirror
+} from '@harbor/contracts'
 import { PageSlotPortal, type PeerHost, usePageShellSlots, useReleaseState } from '../../plugin-api/index.js'
 import {
   Banner,
@@ -151,11 +158,14 @@ export function TaskCenter({
     extra: Partial<TaskCommand>
   }>()
   const [undoToast, setUndoToast] = useState<{ host: string; id: string; title: string } | null>(null)
+  const [sendToast, setSendToast] = useState<string | null>(null)
   const undoTimerRef = useRef<number | undefined>(undefined)
+  const sendTimerRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
     return () => {
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
+      if (sendTimerRef.current) window.clearTimeout(sendTimerRef.current)
     }
   }, [])
 
@@ -168,6 +178,8 @@ export function TaskCenter({
     drawerHost,
     hosts
   )
+  const allRowsRef = useRef(allRows)
+  allRowsRef.current = allRows
 
   const hostName = (id: string) =>
     id ? (hosts.find((h) => h.id === id)?.name ?? l('离线', 'Offline')) : (localName ?? l('本机', 'This computer'))
@@ -406,11 +418,11 @@ export function TaskCenter({
     setDrawerHost('')
   }
 
-  async function mutateTask(
+  async function mutateTaskRecord(
     _host: string,
     command: TaskCommand,
     options?: { confirmed?: boolean; target?: HostedTask }
-  ): Promise<boolean> {
+  ): Promise<TaskRecord | null> {
     const target = options?.target
     if (!options?.confirmed && target && (command.action === 'cancel' || command.action === 'delete')) {
       const message =
@@ -418,38 +430,55 @@ export function TaskCenter({
           ? l('永久删除后不可恢复，确认删除这条已归档任务？', 'Permanently delete this archived task? This cannot be undone.')
           : l('确定取消这项任务？', 'Cancel this task?')
       confirm({ task: target, message, action: command.action, extra: command })
-      return false
+      return null
     }
     const targetHost = ''
     if (stale(targetHost)) {
       setError(disabled(targetHost) ? disabledText : l('设备未连接', 'Device offline'))
-      return false
+      return null
     }
+    const latestForId =
+      command.id !== undefined
+        ? allRowsRef.current.find((r) => String(r.id) === String(command.id))
+        : undefined
+    const resolvedVersion =
+      command.version !== undefined && latestForId && latestForId.version > command.version
+        ? latestForId.version
+        : command.version
+    const withVersion: TaskCommand =
+      resolvedVersion !== undefined ? { ...command, version: resolvedVersion } : command
     const enrichedCommand: TaskCommand =
-      command.action === 'link' && command.sessionId && !command.sessionSnapshot
+      withVersion.action === 'link' && withVersion.sessionId && !withVersion.sessionSnapshot
         ? (() => {
-            const snap = buildSessionSnapshot(command.sessionId)
-            return snap ? { ...command, sessionSnapshot: snap } : command
+            const snap = buildSessionSnapshot(withVersion.sessionId)
+            return snap ? { ...withVersion, sessionSnapshot: snap } : withVersion
           })()
-        : command
+        : withVersion
     const lockKey = enrichedCommand.id !== undefined ? `${targetHost}:${enrichedCommand.id}` : `${targetHost}:create`
-    if (pendingKeys.has(lockKey)) return false
+    if (pendingKeys.has(lockKey)) return null
     setPendingKeys((prev) => new Set(prev).add(lockKey))
     setError('')
     try {
       const res = await taskApi.change(enrichedCommand, targetHost)
       if (!res.ok) {
         setError(res.error.message)
-        return false
+        return null
       }
       if (enrichedCommand.action === 'delete' && enrichedCommand.id !== undefined) {
+        allRowsRef.current = allRowsRef.current.filter((r) => String(r.id) !== String(enrichedCommand.id))
         removeTask(targetHost, enrichedCommand.id)
         if (drawerId === String(enrichedCommand.id)) closeDrawer()
       } else {
+        const updated = { ...res.value, id: String(res.value.id) }
+        const idx = allRowsRef.current.findIndex((r) => String(r.id) === updated.id)
+        allRowsRef.current =
+          idx >= 0
+            ? allRowsRef.current.map((r, i) => (i === idx ? updated : r))
+            : [updated, ...allRowsRef.current]
         applyTask(targetHost, res.value)
       }
       void refresh(targetHost)
-      return true
+      return res.value
     } finally {
       setPendingKeys((prev) => {
         const next = new Set(prev)
@@ -457,6 +486,34 @@ export function TaskCenter({
         return next
       })
     }
+  }
+
+  async function mutateTask(
+    host: string,
+    command: TaskCommand,
+    options?: { confirmed?: boolean; target?: HostedTask }
+  ): Promise<boolean> {
+    return (await mutateTaskRecord(host, command, options)) !== null
+  }
+
+  async function handleSendTaskToSession(taskId: string, sessionId: string) {
+    const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
+    if (!latest) return
+    const ctx = buildTaskPromptContext(allRowsRef.current, latest, (sid) => {
+      const live = resolveSessionMirror?.(sid)?.preview
+      if (live) return live
+      return sessionsById.get(sid)?.mirror.preview
+    })
+    const prompt = formatTaskPrompt(latest, ctx)
+    setError('')
+    const res = await taskApi.sendToSession(sessionId, prompt)
+    if (!res.ok) {
+      setError(res.error.message)
+      return
+    }
+    if (sendTimerRef.current) window.clearTimeout(sendTimerRef.current)
+    setSendToast(l('已将任务内容发送到会话', 'Sent task details to session'))
+    sendTimerRef.current = window.setTimeout(() => setSendToast(null), 3500)
   }
 
   async function handleCompleteWithUndo(row: HostedTask) {
@@ -751,6 +808,22 @@ export function TaskCenter({
                 }
                 return ok
               }}
+              onCreateAndStart={async (fields, recurrence) => {
+                const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
+                for (const sid of fields.sessionIds ?? []) {
+                  const snap = buildSessionSnapshot(sid)
+                  if (snap) sessionRefs[sid] = snap
+                }
+                const created = await mutateTaskRecord('', {
+                  action: 'create',
+                  fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields,
+                  ...(recurrence ? { recurrence, keepCurrentInstance: true } : {})
+                })
+                if (!created) return false
+                setCreating(null)
+                await mutateTask('', { action: 'start', id: created.id, version: created.version })
+                return true
+              }}
             />
           )}
 
@@ -868,6 +941,7 @@ export function TaskCenter({
                       )
                     }}
                     onOpenSession={onOpenSession}
+                    onSendToSession={(sessionId) => handleSendTaskToSession(row.id, sessionId)}
                     onOpenActivity={() => {
                       setExpandedKey('')
                       openDrawer(row.id, host)
@@ -886,6 +960,7 @@ export function TaskCenter({
                         due: row.due,
                         tags: row.tags,
                         assigneeBotId: row.assigneeBotId,
+                        launchSafetyMode: row.launchSafetyMode,
                         priority: row.priority
                       })
                     }}
@@ -897,6 +972,13 @@ export function TaskCenter({
                 )
               }}
               canPlan={(row) => !stale(row.host ?? '')}
+              onStart={(row) => {
+                void mutateTask(row.host ?? '', {
+                  action: 'start',
+                  id: row.id,
+                  version: row.version
+                })
+              }}
               onComplete={(row) => void handleCompleteWithUndo(row)}
               onReopen={(row) => {
                 void mutateTask(row.host ?? '', {
@@ -952,6 +1034,11 @@ export function TaskCenter({
             <button type="button" onClick={() => void handleUndoComplete()}>
               {l('撤销', 'Undo')}
             </button>
+          </div>
+        )}
+        {!undoToast && sendToast && (
+          <div className="task-undo-toast" role="status" aria-live="polite">
+            <span>{sendToast}</span>
           </div>
         )}
 
@@ -1054,6 +1141,7 @@ export function TaskCenter({
               botName={botName}
               resolveSessionMirror={resolveSessionMirror}
               onOpenSession={onOpenSession}
+              onSendToSession={(sessionId) => void handleSendTaskToSession(drawerRecord.id, sessionId)}
               readOnly={drawerReadOnly}
               busy={pendingKeys.has(taskKey(drawerRecord)) || drawerReadOnly}
               error={error}

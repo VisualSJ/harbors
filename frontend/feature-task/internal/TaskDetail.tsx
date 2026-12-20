@@ -1,4 +1,11 @@
-import { isRecurringSchedule, taskOperation, type TaskCommand, type TaskRecord, type TaskSessionMirror } from '@harbor/contracts'
+import {
+  isRecurringSchedule,
+  taskOperation,
+  type PermissionTier,
+  type TaskCommand,
+  type TaskRecord,
+  type TaskSessionMirror
+} from '@harbor/contracts'
 import {
   ArrowUpIcon,
   Banner,
@@ -9,6 +16,7 @@ import {
   Disclosure,
   FlagIcon,
   LinkIcon,
+  PlayIcon,
   PlusIcon,
   Select,
   StarIcon,
@@ -30,8 +38,10 @@ import {
   formatTaskDate,
   parseChecklist,
   resolveLinkedSessions,
+  safetyModeShortLabel,
   serializeChecklist,
   statusLabel,
+  TASK_LAUNCH_SAFETY_OPTIONS,
   taskMarkdown,
   taskSessionIds,
   type TaskLinkedSessionOption
@@ -48,6 +58,7 @@ export interface TaskDetailProps {
   mirror?: TaskSessionMirror
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
   onOpenSession?: (sessionId: string) => void
+  onSendToSession?: (sessionId: string) => void
   busy: boolean
   error: string
   note: string
@@ -70,6 +81,7 @@ export function TaskDetail({
   mirror,
   resolveSessionMirror,
   onOpenSession,
+  onSendToSession,
   busy,
   error,
   note,
@@ -175,15 +187,26 @@ export function TaskDetail({
               {l('重新打开', 'Reopen')}
             </Button>
           )}
-          {canEdit && !isRule && task.status === 'todo' && (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy || blockedByTasks}
-              onClick={() => onCommand('start')}
+          {canEdit && !isRule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
+            <Tooltip
+              content={
+                task.assigneeBotId && linkedIds.length === 0
+                  ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
+                  : l('开始推进任务', 'Start working on this task')
+              }
             >
-              {l('开始推进', 'Start')}
-            </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || blockedByTasks}
+                onClick={() => onCommand('start')}
+              >
+                <PlayIcon size={12} aria-hidden />
+                {task.assigneeBotId && linkedIds.length === 0
+                  ? l('启动 Bot', 'Launch Bot')
+                  : l('开始推进', 'Start')}
+              </Button>
+            </Tooltip>
           )}
           {canEdit && !isRule && (task.status === 'todo' || task.status === 'in_progress') && (
             <Button
@@ -251,6 +274,7 @@ export function TaskDetail({
           editable={canEdit && !isRule}
           busy={busy}
           onOpenSession={onOpenSession}
+          onSendToSession={onSendToSession}
           onLink={(sessionId) => onCommand('link', { sessionId })}
           onUnlink={(sessionId) => onCommand('unlink', { sessionId })}
         />
@@ -341,6 +365,28 @@ export function TaskDetail({
                 <strong>
                   {task.assigneeBotId ? 'Bot · ' + (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : l('我自己', 'Myself')}
                 </strong>
+              )}
+            </div>
+          )}
+
+          {!isRule && !!task.assigneeBotId && (
+            <div className="task-detail__prop-row">
+              <span>{l('启动权限', 'Launch permission')}</span>
+              {canEdit && linkedIds.length === 0 ? (
+                <Select
+                  ariaLabel={l('启动权限', 'Launch permission')}
+                  value={task.launchSafetyMode ?? 'inherit'}
+                  disabled={busy}
+                  options={TASK_LAUNCH_SAFETY_OPTIONS.map((opt) => ({
+                    value: opt.value,
+                    label: l(opt.zh, opt.en)
+                  }))}
+                  onValueChange={(v) =>
+                    changeField({ launchSafetyMode: v === 'inherit' ? null : (v as PermissionTier) })
+                  }
+                />
+              ) : (
+                <strong>{safetyModeShortLabel(task.launchSafetyMode, locale)}</strong>
               )}
             </div>
           )}

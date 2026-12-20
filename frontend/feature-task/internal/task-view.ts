@@ -1,12 +1,34 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
   isRecurringSchedule,
+  type PermissionTier,
   type TaskRecurrence,
   type TaskRecord,
   type TaskSchedule,
   type TaskSessionMirror,
   type TaskStatus
 } from '@harbor/contracts'
+
+export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
+  readonly value: PermissionTier | 'inherit'
+  readonly zh: string
+  readonly en: string
+  readonly shortZh: string
+  readonly shortEn: string
+}[] = [
+  { value: 'inherit', zh: '默认（继承 Bot）', en: 'Inherit Bot default', shortZh: '继承权限', shortEn: 'Inherit' },
+  { value: 'plan', zh: 'Plan（只读）', en: 'Plan (read-only)', shortZh: 'Plan', shortEn: 'Plan' },
+  { value: 'default', zh: 'Default（需审批）', en: 'Default (ask before edits)', shortZh: 'Default', shortEn: 'Default' },
+  { value: 'accept-edits', zh: 'Accept Edits', en: 'Accept Edits', shortZh: 'Accept Edits', shortEn: 'Accept Edits' },
+  { value: 'auto', zh: 'Auto', en: 'Auto', shortZh: 'Auto', shortEn: 'Auto' },
+  { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass', shortZh: 'Bypass', shortEn: 'Bypass' }
+]
+
+export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' | 'en' = 'zh'): string {
+  const found = TASK_LAUNCH_SAFETY_OPTIONS.find((opt) => opt.value === (mode ?? 'inherit'))
+  if (!found) return mode ?? (locale === 'zh' ? '继承权限' : 'Inherit')
+  return locale === 'zh' ? found.shortZh : found.shortEn
+}
 
 export const lanes = {
   todo: ['todo'],
@@ -100,6 +122,7 @@ export interface ResolvedLinkedSession {
   readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
   readonly mirror: TaskSessionMirror
   readonly isLaunchFailed: boolean
+  readonly isRemoteOffline: boolean
   readonly attentionRank: number
   readonly heat: SessionPillHeat
   readonly tone: 'running' | 'warning' | 'waiting' | 'error' | 'muted' | 'idle'
@@ -141,7 +164,7 @@ export function mirrorStateLabel(state: TaskSessionMirror['state'], locale: 'zh'
 }
 
 export function resolveLinkedSessions(
-  task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError'>,
+  task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError' | 'launchSessionId'>,
   options: {
     sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
     resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -162,7 +185,9 @@ export function resolveLinkedSessions(
       : serverMirror ?? { state: snap?.lastState ?? 'idle' }
     const isRemoteOffline = Boolean(!meta && snap?.hostId)
     const kind = meta?.kind ?? snap?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
-    const isLaunchFailed = Boolean(task.launchError && index === 0)
+    const isLaunchFailed = Boolean(
+      task.launchError && (task.launchSessionId ? task.launchSessionId === id : index === 0)
+    )
     const isLiveTerminal = kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
 
     let attentionRank = 4
@@ -213,6 +238,7 @@ export function resolveLinkedSessions(
       kind,
       mirror,
       isLaunchFailed,
+      isRemoteOffline,
       attentionRank,
       heat,
       tone,
@@ -228,7 +254,7 @@ export function resolveLinkedSessions(
 }
 
 export function summarizeTaskSessions(
-  task: Pick<TaskRecord, 'status' | 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError' | 'waitingForHost'>,
+  task: Pick<TaskRecord, 'status' | 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError' | 'launchSessionId' | 'waitingForHost'>,
   options: {
     sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
     resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -253,18 +279,19 @@ export function summarizeTaskSessions(
       }
     }
     const bName = botName?.(task.assigneeBotId) ?? task.assigneeBotId
+    const launching = task.status === 'in_progress'
     const label = [
       bName,
-      task.status === 'in_progress' ? (locale === 'zh' ? '进行中' : 'Active') : undefined
+      launching ? (locale === 'zh' ? '启动中' : 'Launching') : undefined
     ]
       .filter(Boolean)
       .join(' · ')
     return {
       count: 0,
       label,
-      heat: 'cool',
-      tone: 'muted',
-      pulse: false
+      heat: launching ? 'running' : 'cool',
+      tone: launching ? 'running' : 'muted',
+      pulse: launching
     }
   }
   if (linked.length === 1) {

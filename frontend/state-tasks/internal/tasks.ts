@@ -31,7 +31,9 @@ export const tasks = {
   unmerge: (req: TaskUnmergeRequest): Promise<Result<TaskUnmergeResult>> =>
     client.call<TaskUnmergeResult>(RPC_METHOD.TASK_UNMERGE, req),
   autostartStatus: (): Promise<Result<DaemonAutostartResult>> =>
-    client.call<DaemonAutostartResult>(RPC_METHOD.DAEMON_AUTOSTART, { action: 'status' })
+    client.call<DaemonAutostartResult>(RPC_METHOD.DAEMON_AUTOSTART, { action: 'status' }),
+  sendToSession: (sessionId: string, content: string): Promise<Result<unknown>> =>
+    client.sendAgentTurn(sessionId, content)
 }
 
 /**
