@@ -149,3 +149,47 @@ export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.f
     timeoutMs: method === 'agent.waitTurn' || method === 'worker.wait' || method === 'evolution.run' ? 185000 : longer.has(method) ? 60000 : 15000
   })])) as Record<RpcMethod, RequestPolicy>
 )
+
+export interface RpcPolicyCompletenessResult {
+  readonly ok: boolean
+  readonly missing: readonly string[]
+  readonly extra: readonly string[]
+  readonly invalid: readonly string[]
+}
+
+export function validateRpcPolicyCompleteness(
+  methods: readonly string[],
+  policies: Readonly<Record<string, RequestPolicy | undefined>>
+): RpcPolicyCompletenessResult {
+  const methodSet = new Set(methods)
+  const missing: string[] = []
+  const invalid: string[] = []
+
+  for (const method of methodSet) {
+    if (!Object.hasOwn(policies, method)) {
+      missing.push(method)
+      continue
+    }
+    const policy = policies[method]
+    if (
+      !policy ||
+      typeof policy.readonly !== 'boolean' ||
+      typeof policy.timeoutMs !== 'number' ||
+      !Number.isFinite(policy.timeoutMs) ||
+      policy.timeoutMs <= 0 ||
+      (policy.permission !== 'local' && policy.permission !== 'authenticated') ||
+      policy.route !== 'daemon'
+    ) {
+      invalid.push(method)
+    }
+  }
+
+  const extra = Object.keys(policies).filter(key => !methodSet.has(key))
+
+  return {
+    ok: missing.length === 0 && extra.length === 0 && invalid.length === 0,
+    missing,
+    extra,
+    invalid
+  }
+}

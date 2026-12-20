@@ -53,5 +53,8 @@ jobs:
       - name: Run Vitest suite
         run: pnpm test
 
+      - name: Run security test gate (SEC-12)
+        run: pnpm test:security
+
       - name: Check main flow coverage and runtime
         run: pnpm test:main

@@ -46,6 +46,18 @@ export {
   DiagnosticBuffer, type DiagnosticInput, type DiagnosticRecord, type DiagnosticPage, type DiagnosticsSnapshot
 } from './internal/diagnostics.js'
 export {
-  RPC_POLICIES, validateRpcParams, type AgentModelOptions, type RequestParams, type RequestResults, type RequestPolicy
+  WS_CLOSE_CODES,
+  type WsCloseCode,
+  type WsCloseCodeName
+} from './internal/ws-close-codes.js'
+export {
+  RPC_POLICIES,
+  validateRpcParams,
+  validateRpcPolicyCompleteness,
+  type AgentModelOptions,
+  type RequestParams,
+  type RequestResults,
+  type RequestPolicy,
+  type RpcPolicyCompletenessResult
 } from './internal/policies.js'
 export { normalizeAllowedOrigin, parseAllowedOrigins } from './internal/origins.js'

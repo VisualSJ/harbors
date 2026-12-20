@@ -38,10 +38,12 @@
     "check:tests": "tsc -p tests/tsconfig.json && tsc -p tests/tsconfig.frontend.json",
     "check:arch": "depcruise --config .dependency-cruiser.cjs contracts pty agent-adapters hub core server cli frontend",
     "test": "vitest run",
+    "test:security": "node scripts/run-security-tests.mjs",
+    "test:zero-egress": "node scripts/run-security-tests.mjs --mode=zero-egress",
     "test:real-cli": "vitest run --config tests/real-cli/vitest.config.ts",
     "test:main": "node tests/run-main.mjs",
     "test:watch": "vitest",
-    "check": "pnpm build && pnpm check:tests && pnpm check:arch && pnpm test"
+    "check": "pnpm build && pnpm check:tests && pnpm check:arch && pnpm test && pnpm test:security"
   },
   "devDependencies": {
     "@harbor/contracts": "workspace:*",
