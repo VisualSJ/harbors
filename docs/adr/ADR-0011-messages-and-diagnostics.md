@@ -1,6 +1,6 @@
 # ADR-0011 定向调用、事实通知和可观测性
 
-- **状态** Accepted
+- **状态** Accepted（部分条款由 [ADR-0021](ADR-0021-personal-workbench.md) 取代）
 - **日期** 2026-12-13
 - **关联** [工作台插件](./ADR-0006-workbench-plugins.md)、[面板生命周期](./ADR-0007-panel-lifecycle.md)、[历史恢复](./ADR-0010-agent-history.md)
 

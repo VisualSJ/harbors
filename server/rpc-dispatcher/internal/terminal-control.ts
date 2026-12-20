@@ -2,6 +2,7 @@ import { createHarborError, err, ok, type DeviceCapability, type Result, type Se
 
 interface Peer {
   readonly deviceId?: string
+  readonly fullTrust?: boolean
   readonly clientKind?: string
   readonly managedAgent?: boolean
   readonly managedSessionId?: string
@@ -85,6 +86,8 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
         transfer(id, control)
       } else if (local(conn)) {
         transfer(id, control)
+      } else if (conn.fullTrust === true) {
+        transfer(id, control, conn)
       } else {
         if (control.owner && control.owner !== conn) {
           return err(createHarborError('CONFLICT', 'Another remote view controls this terminal'))

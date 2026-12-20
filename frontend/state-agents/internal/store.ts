@@ -108,8 +108,8 @@ export interface AgentsState extends AgentHistoryActions {
     host?: string,
     options?: { readonly reload?: boolean }
   ) => Promise<void>
-  installPluginLink: (targetPath: string) => Promise<Result<AgentPluginsResult>>
-  uninstallPlugin: (pluginId: string) => Promise<Result<AgentPluginsResult>>
+  installPluginLink: (targetPath: string, host?: string) => Promise<Result<AgentPluginsResult>>
+  uninstallPlugin: (pluginId: string, host?: string) => Promise<Result<AgentPluginsResult>>
   loadQuotas: (
     host?: string,
     options?: { readonly refresh?: boolean; readonly agentKind?: AgentKind }
@@ -729,46 +729,22 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }
     }))
   },
-  installPluginLink: async (targetPath) => {
-    const res = await sharedProtocolClient.request('agent.plugins', {
-      action: 'installLink',
-      targetPath
-    })
-    if (res.ok) {
-      set((state) => ({
-        catalog: res.value.catalog,
-        pluginsByHost: {
-          ...state.pluginsByHost,
-          '': {
-            snapshot: res.value,
-            loading: false,
-            error: null,
-            fetchedAtMs: Date.now()
-          }
-        }
-      }))
-    }
+  installPluginLink: async (targetPath, host = '') => {
+    const input = { action: 'installLink' as const, targetPath }
+    const res = host ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input) : await sharedProtocolClient.request('agent.plugins', input)
+    if (res.ok) set((state) => ({
+      ...(!host ? { catalog: res.value.catalog } : {}),
+      pluginsByHost: { ...state.pluginsByHost, [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() } }
+    }))
     return res
   },
-  uninstallPlugin: async (pluginId) => {
-    const res = await sharedProtocolClient.request('agent.plugins', {
-      action: 'uninstall',
-      pluginId
-    })
-    if (res.ok) {
-      set((state) => ({
-        catalog: res.value.catalog,
-        pluginsByHost: {
-          ...state.pluginsByHost,
-          '': {
-            snapshot: res.value,
-            loading: false,
-            error: null,
-            fetchedAtMs: Date.now()
-          }
-        }
-      }))
-    }
+  uninstallPlugin: async (pluginId, host = '') => {
+    const input = { action: 'uninstall' as const, pluginId }
+    const res = host ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input) : await sharedProtocolClient.request('agent.plugins', input)
+    if (res.ok) set((state) => ({
+      ...(!host ? { catalog: res.value.catalog } : {}),
+      pluginsByHost: { ...state.pluginsByHost, [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() } }
+    }))
     return res
   },
   loadQuotas: async (host = '', options) => {

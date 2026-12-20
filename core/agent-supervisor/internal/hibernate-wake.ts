@@ -153,9 +153,14 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         await beforeSessionSpawn(session).catch(() => {})
       }
 
-      const mode = deps.managedMode(session)
+      const nativeLaunchMode = session.launch?.nativeLaunchMode
+      const runtimeNativeMode = session.launch?.runtimeNativeMode
+      if (nativeLaunchMode && !adapter.nativeLaunchModes?.some(choice => choice.value === nativeLaunchMode && !choice.disabled)) {
+        return err(createHarborError('CONFLICT', `${session.agentKind} 未声明支持启动模式 ${nativeLaunchMode}，请重新选择`))
+      }
+      const mode = nativeLaunchMode || runtimeNativeMode ? undefined : deps.managedMode(session)
       const launchSafety =
-        mode ??
+        nativeLaunchMode || runtimeNativeMode ? undefined : mode ??
         normalizePermissionTier(
           savedConfigSelections.get('mode') ?? session.launch?.safetyMode,
           session.agentKind
@@ -182,6 +187,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
             }
           : {}),
         ...(launchSafety ? { safetyMode: launchSafety } : {}),
+        ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
         isBotHome: Boolean(session.botId),
         processHost,
         env: buildSessionEnv(
@@ -221,7 +227,27 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       }
       const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
 
-      if (mode) savedConfigSelections.delete('mode')
+      if (mode || nativeLaunchMode) savedConfigSelections.delete('mode')
+      if (nativeLaunchMode && !getSavedConfig(sessionId).some(option =>
+        option.id === 'mode' && option.currentValue === nativeLaunchMode)) {
+        await registry.stopHandle(sessionId, handle)
+        return err(createHarborError('CONFLICT', `${session.agentKind} 未确认启动模式 ${nativeLaunchMode}`))
+      }
+      if (runtimeNativeMode) {
+        savedConfigSelections.delete('mode')
+        const option = getSavedConfig(sessionId).find(item => item.id === 'mode')
+        if (!option?.options.some(choice => choice.value === runtimeNativeMode && !choice.disabled) || !liveSession.setConfigOption) {
+          await registry.stopHandle(sessionId, handle)
+          return err(createHarborError('CONFLICT', `引擎未提供运行时模式 ${runtimeNativeMode}，请重新选择`))
+        }
+        if (option.currentValue !== runtimeNativeMode) {
+          const updated = await liveSession.setConfigOption('mode', runtimeNativeMode)
+          if (!updated.ok || !updated.value.some(item => item.id === 'mode' && item.currentValue === runtimeNativeMode)) {
+            await registry.stopHandle(sessionId, handle)
+            return err(createHarborError('CONFLICT', `引擎未确认运行时模式 ${runtimeNativeMode}`))
+          }
+        }
+      }
 
       // Replay saved runtime config selections (model first so dependent options update cleanly)
       if (savedConfigSelections.size > 0 && liveSession.setConfigOption) {

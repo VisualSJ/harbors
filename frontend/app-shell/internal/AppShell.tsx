@@ -1,7 +1,7 @@
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
-import { NodePanel, NodesContext, useNodes } from './Nodes.js'
+import { NodePanel, TargetNodesPanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
 import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
@@ -283,6 +283,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const manageSession = useTerminalsStore((s) => s.manageSession)
 
   const catalog = useAgentsStore((s) => s.catalog)
+  const pluginsByHost = useAgentsStore((s) => s.pluginsByHost)
   const loadCatalog = useAgentsStore((s) => s.loadCatalog)
   const loadPlugins = useAgentsStore((s) => s.loadPlugins)
 
@@ -675,9 +676,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const taskAssignees = useMemo(
     () =>
       tools.activePlugins.includes(botPlugin)
-        ? bots.map((b) => ({ id: b.botId, name: b.name, host: resourceHost(b.botId) }))
+        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
         : [],
-    [bots, tools.activePlugins]
+    [bots, tools.activePlugins, catalog, pluginsByHost]
   )
   const resolveTaskSessionMirror = useCallback(
     (sessionId: string): TaskSessionMirror | undefined => {
@@ -1976,6 +1977,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} canManageLan={canManageLan}
             nodesPanel={<NodePanel />}
+            renderTargetNodesPanel={(host) => <TargetNodesPanel key={host} host={host} connected={conn.state === 'connected'} />}
             remoteHostsPanel={hubRemote ? (
               <BrowserSavedHostsSection
                 targets={savedHubTargets}

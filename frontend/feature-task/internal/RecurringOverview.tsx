@@ -46,12 +46,16 @@ import {
   serializeChecklist,
   taskNeedsReauthorization,
   taskReauthMessage,
+  taskLaunchSafetyOptions,
   type ChecklistItem
 } from './task-view.js'
 
 interface AssigneeOption {
   readonly id: string
   readonly name: string
+  readonly agentKind?: string | null
+  readonly supportedSafetyModes?: readonly PermissionTier[]
+  readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]
 }
 
 interface Props {
@@ -96,7 +100,6 @@ function initialRecurrence(rule?: Partial<HostedTask>): TaskRecurrence {
       minutes: rule.schedule.minutes,
       timeZone: defaultTimeZone(),
       missedPolicy: rule.assigneeBotId ? 'remind_only' : 'catch_up_once',
-      ...(rule.assigneeBotId ? { launchSafetyMode: 'plan' } : {})
     }
   }
   return {
@@ -105,7 +108,6 @@ function initialRecurrence(rule?: Partial<HostedTask>): TaskRecurrence {
     timeOfDay: '09:00',
     timeZone: defaultTimeZone(),
     missedPolicy: rule?.assigneeBotId ? 'remind_only' : 'catch_up_once',
-    ...(rule?.assigneeBotId ? { launchSafetyMode: 'plan' } : {})
   }
 }
 
@@ -117,14 +119,6 @@ const WEEKDAYS: readonly { readonly value: number; readonly zh: string; readonly
   { value: 5, zh: '五', en: 'Fr' },
   { value: 6, zh: '六', en: 'Sa' },
   { value: 7, zh: '日', en: 'Su' }
-]
-
-const SAFETY_OPTIONS: readonly { readonly value: PermissionTier; readonly zh: string; readonly en: string }[] = [
-  { value: 'plan', zh: 'Plan（只读·推荐）', en: 'Plan (read-only · recommended)' },
-  { value: 'default', zh: 'Default（需审批）', en: 'Default (ask before edits)' },
-  { value: 'accept-edits', zh: 'Accept Edits', en: 'Accept Edits' },
-  { value: 'auto', zh: 'Auto', en: 'Auto' },
-  { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass' }
 ]
 
 function RuleInlineEditor({
@@ -146,7 +140,7 @@ function RuleInlineEditor({
   error: string
   onSave: (command: TaskCommand) => Promise<void>
   onCancel: () => void
-  onRunNow?: () => Promise<void>
+  onRunNow?: (mode?: string | null, agent?: string | null) => Promise<void>
   onTogglePause?: () => Promise<void>
   onArchive?: () => Promise<void>
 }) {
@@ -176,8 +170,8 @@ function RuleInlineEditor({
   const [missedPolicy, setMissedPolicy] = useState<TaskRecurrenceMissedPolicy>(
     initial.missedPolicy ?? (rule.assigneeBotId ? 'remind_only' : 'catch_up_once')
   )
-  const [launchSafetyMode, setLaunchSafetyMode] = useState<PermissionTier>(
-    initial.launchSafetyMode ?? 'plan'
+  const [launchSafetyMode, setLaunchSafetyMode] = useState<string>(
+    initial.nativeLaunchMode ? `@native:${initial.nativeLaunchMode.value}` : initial.launchSafetyMode ?? 'inherit'
   )
 
   useEffect(() => {
@@ -198,7 +192,9 @@ function RuleInlineEditor({
       mode,
       timeZone: initial.timeZone || defaultTimeZone(),
       missedPolicy,
-      ...(assigneeBotId ? { launchSafetyMode } : {})
+      ...(assigneeBotId && launchSafetyMode.startsWith('@native:')
+        ? { nativeLaunchMode: { agent: assignees.find(a => a.id === assigneeBotId)?.agentKind ?? '', value: launchSafetyMode.slice(8) } }
+        : assigneeBotId && launchSafetyMode !== 'inherit' ? { launchSafetyMode: launchSafetyMode as PermissionTier } : {})
     }
     if (mode === 'after_completion') {
       return { ...base, afterDays: Math.max(1, Math.min(365, Number(afterDays) || 1)), timeOfDay }
@@ -488,7 +484,7 @@ function RuleInlineEditor({
                   setAssigneeBotId(nextBot)
                   if (nextBot && !assigneeBotId) {
                     setMissedPolicy('remind_only')
-                    setLaunchSafetyMode('plan')
+                    setLaunchSafetyMode('inherit')
                   } else if (!nextBot && assigneeBotId) {
                     setMissedPolicy('catch_up_once')
                   }
@@ -503,12 +499,15 @@ function RuleInlineEditor({
               <Select
                 ariaLabel={l('启动权限档位', 'Launch permission')}
                 value={launchSafetyMode}
-                options={SAFETY_OPTIONS.map((opt) => ({
+                options={taskLaunchSafetyOptions(assignees.find(a => a.id === assigneeBotId)).map((opt) => ({
                   value: opt.value,
                   label: l(opt.zh, opt.en)
                 }))}
-                onValueChange={(v) => setLaunchSafetyMode(v as PermissionTier)}
+                onValueChange={setLaunchSafetyMode}
               />
+              {taskLaunchSafetyOptions(assignees.find(a => a.id === assigneeBotId)).length === 1 && (
+                <small>{l('目标引擎未声明启动模式；运行时选项只能在会话启动后选择。', 'The target engine has not declared startup modes; runtime options can be selected after the session starts.')}</small>
+              )}
             </div>
           )}
         </div>
@@ -605,7 +604,7 @@ function RuleInlineEditor({
             </div>
           </Popover>
           {rule.id && onRunNow && (
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow()}>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow(assigneeBotId ? launchSafetyMode === 'inherit' ? null : launchSafetyMode : undefined, assignees.find(a => a.id === assigneeBotId)?.agentKind)}>
               <PlayIcon size={12} aria-hidden />
               {l('立即运行一次', 'Run now')}
             </Button>
@@ -815,7 +814,10 @@ export function RecurringOverview({
         const isEditing = draft?.id === rule.id
         const waitingActive = hasActiveRuleInstance(runs, rule.id)
         const needsReauth = taskNeedsReauthorization(rule)
-        const safetyLabel = rule.assigneeBotId ? (schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
+        const native = schedule.recurrence?.nativeLaunchMode
+        const nativeLabel = native ? taskLaunchSafetyOptions(assignees.find(a => a.id === rule.assigneeBotId))
+          .find(option => option.value === `@native:${native.value}`)?.en ?? native.value : undefined
+        const safetyLabel = rule.assigneeBotId ? (nativeLabel ?? schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
         const assignedLabel = rule.assigneeBotId ? (botName?.(rule.assigneeBotId) ?? rule.assigneeBotId) : undefined
 
         if (isEditing) {
@@ -832,7 +834,11 @@ export function RecurringOverview({
                 setDraft(undefined)
                 setError('')
               }}
-              onRunNow={() => save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host ?? '')}
+              onRunNow={(mode, agent) => {
+                return save({ action: 'runNow', id: rule.id, version: rule.version,
+                  ...(mode?.startsWith('@native:') && agent ? { runNowNativeLaunchMode: { agent, value: mode.slice(8) } }
+                    : mode !== undefined ? { runNowSafetyMode: mode as PermissionTier | null } : {}) }, rule.host ?? '')
+              }}
               onTogglePause={() =>
                 save(
                   { action: schedule.paused ? 'resume' : 'pause', id: rule.id, version: rule.version },

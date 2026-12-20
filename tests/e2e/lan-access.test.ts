@@ -368,32 +368,20 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         action: 'decidePairing',
         requestId: pendingReq.requestId,
         allow: true,
+        fullTrust: true,
         multiHost: false
       })
     )
-    expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: false })
+    expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: true })
     const helloInfo = await phone.sendHello()
     expect(helloInfo).not.toHaveProperty('frontendIntegrity')
     const deviceId = phone.clientId
 
-    // 3. Single-host E2EE phone is strictly blocked from all local/hub/node management RPCs
-    for (const method of [
-      RPC_METHOD.HUB_STATUS,
-      RPC_METHOD.HUB_MANAGE,
-      RPC_METHOD.NODE_STATUS,
-      RPC_METHOD.NODE_MANAGE,
-      RPC_METHOD.NODE_CALL,
-      RPC_METHOD.LAN_STATUS,
-      RPC_METHOD.LAN_ENABLE,
-      RPC_METHOD.LAN_DISABLE,
-      RPC_METHOD.DIAGNOSTICS_READ,
-      RPC_METHOD.DAEMON_STATUS,
-      RPC_METHOD.DAEMON_SHUTDOWN,
-      RPC_METHOD.AGENT_HOOK
-    ]) {
-      const reply = await phone.call(method, {})
-      expect(reply.error?.code, method).toBe('UNAUTHORIZED')
-    }
+    // The confirmed browser can manage the host; hook injection remains local-only.
+    expect((await phone.call(RPC_METHOD.HUB_STATUS, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.NODE_STATUS, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.DIAGNOSTICS_READ, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.AGENT_HOOK, {})).error?.code).toBe('UNAUTHORIZED')
 
     // 4. Pair a multiHost=true tablet, verify node.status works, then revoke and confirm 4003 disconnect!
     const inviteRes3 = unwrap(
@@ -419,6 +407,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         action: 'decidePairing',
         requestId: tabletReq.requestId,
         allow: true,
+        fullTrust: true,
         multiHost: true
       })
     )
@@ -467,13 +456,9 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         trace: expect.objectContaining({ traceId: parent.traceId })
       })
     )
-    // Default-capability phone lacks adminSettings (bot.create denied); create MobileBot via local CLI.
-    const deniedBotReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
-    expect(deniedBotReply.error?.code).toBe('UNAUTHORIZED')
-    const createdBot = unwrap(
-      await cli.call<{ botId: string }>(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
-    )
-    const phoneBotId = createdBot.botId
+    const createdBotReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    expect(createdBotReply.error).toBeUndefined()
+    const phoneBotId = (createdBotReply.result as { botId: string }).botId
     const sessReply = await phone.call(RPC_METHOD.BOT_CREATE_SESSION, { botId: phoneBotId })
     const sessId = (sessReply.result as { sessionId: string }).sessionId
 

@@ -127,7 +127,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     ).toBe(false)
   })
 
-  it('renders inline 5-tier permission pill with engine-native labels and amber warning tone only on bypass (Turbo)', () => {
+  it('renders engine-native mode labels and a visual hint for bypass', () => {
     const modeChoices = [
       { value: 'plan', name: 'Plan' },
       { value: 'default', name: 'Request Review' },
@@ -154,7 +154,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
       />
     )
     expect(turboHtml).toContain('hb-radix-select__trigger--warning')
-    expect(turboHtml).toContain('Full-speed execution without pausing for tool or sandbox approvals')
+    expect(turboHtml).toContain('Turbo')
 
     const autoHtml = renderToStaticMarkup(
       <ComposerDock
@@ -194,7 +194,7 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(
       localizeConfigChoiceLabel(modeOpt, { value: 'default', name: 'Request Review' }, t)
     ).toBe('Request Review')
-    expect(localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'bypass' }, t)).toBe('Turbo')
+    expect(localizeConfigChoiceLabel(modeOpt, { value: 'bypass', name: 'bypass' }, t)).toBe('bypass')
   })
 
   it('places config controls and send/stop button in the bottom footer row below the textarea row when expanded', () => {

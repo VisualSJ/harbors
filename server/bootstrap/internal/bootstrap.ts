@@ -574,9 +574,10 @@ export async function startHarborDaemon(
         const created = await botService.createSession(
           botId,
           title,
-          options?.safetyMode ? { safetyMode: options.safetyMode } : undefined
+          options ? { ...(options.safetyMode ? { safetyMode: options.safetyMode } : {}),
+            ...(options.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {}) } : undefined
         )
-        if (!created.ok) return null
+        if (!created.ok) throw Error(created.error.message)
         const { sessionId } = created.value
         return {
           sessionId,
@@ -595,6 +596,7 @@ export async function startHarborDaemon(
           title,
           prompt,
           ...(options?.safetyMode ? { safetyMode: options.safetyMode } : {}),
+          ...(options?.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {}),
           origin: {
             hostId: current.nodeId,
             ...(current.name ? { hostName: current.name } : {}),
@@ -602,6 +604,11 @@ export async function startHarborDaemon(
             botName: 'Tasks',
             sessionId: reservedSessionId
           }
+        }, { personalTask: options?.personalOwner === true }).catch(error => {
+          if (options?.nativeLaunchMode) {
+            throw Error(`目标主机未能使用原厂启动模式；旧版本可能不支持，请更新目标主机或重新选择。${error instanceof Error ? error.message : String(error)}`)
+          }
+          throw error
         })) as NodeDelegateResult
         return { sessionId: res.sessionId, hostName: peer.alias || peer.name || hostId.slice(0, 8) }
       }
@@ -770,6 +777,7 @@ export async function startHarborDaemon(
         {
           authz,
           peerGrant: initialAuthz?.peerGrant,
+          fullTrust: initialAuthz?.fullTrust,
           pairingVersion: initialAuthz?.pairingVersion
         }
       ),
@@ -1153,16 +1161,16 @@ export async function startHarborDaemon(
     resolvePeerHost: host => resolvePeer(host).peer.nodeId,
     delegatePeer,
     reconcileRemote: reconcileRemoteDispatches,
-    onHubRequest: async (method, params) => {
+    onHubRequest: async (method, params, stillAuthorized) => {
       if (method === 'hub.status') {
         return { ok: true, value: nodes.hubStatus() }
       }
       if (method === 'hub.manage') {
-        return nodes.manageHub(params)
+        return nodes.manageHub(params, stillAuthorized)
       }
       return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown hub method: ${method}` } }
     },
-    onLanRequest: (method, params) => nodes.lanRequest(method, params),
+    onLanRequest: (method, params, stillAuthorized) => nodes.lanRequest(method, params, stillAuthorized),
     ptyRuntime,
     workspaceService,
     sessionService,

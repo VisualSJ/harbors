@@ -27,6 +27,7 @@ export interface IssueTaskGrantOptions {
   readonly nowMs: number
   readonly overrideMaxSafetyMode?: PermissionTier
   readonly overrideGrantedBy?: TaskExecutionGrantGranter
+  readonly overridePersonalOwner?: boolean
 }
 
 export type TaskGrantVerificationFailureCode =
@@ -64,7 +65,7 @@ export interface VerifyTaskGrantOptions {
 
 export function computeTaskContentHash(
   task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
-    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'schedule'>> & {
+    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'nativeLaunchMode' | 'schedule'>> & {
       readonly targetHost?: string | null
     }
 ): string {
@@ -92,7 +93,7 @@ export function requestedTaskSafetyMode(
 
 export function issueTaskExecutionGrant(
   task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
-    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'schedule'>>,
+    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'nativeLaunchMode' | 'schedule'>>,
   options: IssueTaskGrantOptions
 ): TaskExecutionGrant {
   const grantedBy: TaskExecutionGrantGranter =
@@ -106,6 +107,9 @@ export function issueTaskExecutionGrant(
       : { kind: 'local_admin' })
 
   const requestedMode = requestedTaskSafetyMode(task)
+  if (grantedBy.kind !== 'local_admin' && (task.nativeLaunchMode || task.schedule?.recurrence?.nativeLaunchMode)) {
+    throw Error('历史受限身份不能授权原厂自定义模式，请本人重新授权')
+  }
   if (grantedBy.kind === 'remote_device' && requestedMode === 'bypass') {
     throw Error('远程设备严禁批准 bypass 执行权限档位')
   }
@@ -123,6 +127,7 @@ export function issueTaskExecutionGrant(
   const targetHost = extractTargetHostFromRef(assigneeBotId)
   return {
     grantId: `grant_${randomUUID()}`,
+    ...((options.overridePersonalOwner ?? (options.overrideGrantedBy === undefined && options.actor.kind === 'local_admin')) ? { personalOwner: true as const } : {}),
     grantedBy,
     grantScope: options.scope,
     taskContentHash: computeTaskContentHash(task),
@@ -138,7 +143,7 @@ export function issueTaskExecutionGrant(
 
 export function verifyTaskExecutionGrant(
   task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
-    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'schedule' | 'executionGrant'>>,
+    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'nativeLaunchMode' | 'schedule' | 'executionGrant'>>,
   options: VerifyTaskGrantOptions = {}
 ): TaskGrantVerificationResult {
   const grant = task.executionGrant
@@ -222,6 +227,16 @@ export function verifyTaskExecutionGrant(
         reason: '原签发设备已被撤销或失去 taskExecute 权限，授权不再有效'
       }
     }
+  }
+
+  // Personal authorization records a user decision, not a mode ceiling. Legacy
+  // grants retain their original limits until explicitly re-authorized.
+  if (grant.personalOwner === true && grant.grantedBy.kind === 'local_admin') {
+    return { ok: true, grant, ...(requestedMode ? { effectiveSafetyMode: requestedMode } : {}) }
+  }
+
+  if (task.nativeLaunchMode || task.schedule?.recurrence?.nativeLaunchMode) {
+    return { ok: false, code: 'SAFETY_MODE_EXCEEDS_CEILING', reason: '历史受限授权不支持原厂自定义模式，请本人重新授权' }
   }
 
   if (options.targetCeilingMode) {

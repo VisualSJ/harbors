@@ -62,6 +62,7 @@ interface SpawnCall {
   readonly model?: string
   readonly effort?: string
   readonly safetyMode?: string
+  readonly nativeLaunchMode?: string
   readonly resumeExternalSessionId?: string
 }
 
@@ -74,6 +75,7 @@ function makeAdapter(
   const adapter: IAgentAdapter = {
     kind,
     supportsStructured: true,
+    nativeLaunchModes: kind === 'claude' ? [{ value: 'native-special', name: 'Special' }] : [],
     manifest: {
       kind,
       displayName: kind,
@@ -91,6 +93,7 @@ function makeAdapter(
         model: opts.model,
         effort: opts.effort,
         safetyMode: opts.safetyMode,
+        nativeLaunchMode: opts.nativeLaunchMode,
         resumeExternalSessionId: opts.resumeExternalSessionId
       })
       const listeners = new Set<(event: AgentEvent) => void>()
@@ -100,7 +103,7 @@ function makeAdapter(
       const state: Record<string, string> = {
         model: opts.model ?? 'cli-default',
         thought_level: opts.effort ?? 'cli-default',
-        mode: opts.safetyMode ?? 'default'
+        mode: opts.nativeLaunchMode ?? opts.safetyMode ?? 'default'
       }
       const currentOptions = (): AgentConfigOption[] => [
         {
@@ -134,7 +137,7 @@ function makeAdapter(
           name: 'Mode',
           type: 'select',
           currentValue: state.mode!,
-          options: supportedModes.map((m) => ({ value: m, name: m }))
+          options: [...supportedModes, ...(kind === 'claude' ? ['native-special', 'runtime-only'] : [])].map((m) => ({ value: m, name: m }))
         }
       ]
       const live: IStructuredAgentSession = {
@@ -203,7 +206,8 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
       [...adapters.values()].map((a) => ({
         ...a.manifest,
         resolvedBinaryPath: `/bin/${a.kind}`,
-        installed: true
+        installed: true,
+        ...(a.nativeLaunchModes?.length ? { nativeLaunchModes: a.nativeLaunchModes } : {})
       })),
     detector: {} as IAgentRegistry['detector'],
     hookBridge: {} as IAgentRegistry['hookBridge']
@@ -450,15 +454,16 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     safetyMode: 'bypass'
   })
 
-  // 3d. Cross-engine Worker on an adapter that does NOT support 'bypass' safely falls back to 'default'.
+  // 3d. An unsupported cross-engine mode uses the observed target default and reports the change.
   const wLimitedRes = await dispatcher.handler.onRpcRequest(cli, {
     id: 'w-lim',
     method: RPC_METHOD.WORKER_START,
     params: { fromBotSession: parentId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'limited mode' }
   })
   expect(wLimitedRes.error).toBeUndefined()
-  const wLimited = wLimitedRes.result as { sessionId: string }
-  expect(sessionService.getSession(wLimited.sessionId)?.launch?.safetyMode).toBe('default')
+  expect(wLimitedRes.result).toMatchObject({ launch: { safetyMode: 'default' } })
+  expect((wLimitedRes.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
+  expect(spawns.at(-1)).toMatchObject({ kind: 'limited', safetyMode: undefined })
 
   // 4. Bot delegation (--bot BotB) rejects --agent/--model/--effort and uses Bot B's own 4-tuple.
   const badDelegation = await dispatcher.handler.onRpcRequest(cli, {
@@ -523,4 +528,68 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     effort: 'low',
     safetyMode: 'plan'
   })
+
+  const oldGlobal = storage.defaults.list().find(row => row.scope === 'global')!
+  const saveNative = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'native-default', method: RPC_METHOD.SETTINGS_SAVE,
+    params: { ...oldGlobal, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
+  })
+  expect(saveNative.error).toBeUndefined()
+  const botRow = storage.defaults.list().find(row => row.scope === 'bot' && row.id === botA.botId)!
+  const saveBotNative = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'bot-native-default', method: RPC_METHOD.SETTINGS_SAVE,
+    params: { ...botRow, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
+  })
+  expect(saveBotNative.error).toBeUndefined()
+  const botNative = await botService.createSession(botA.botId, 'Native Bot')
+  expect(botNative.ok).toBe(true)
+  if (!botNative.ok) return
+  expect(botNative.value.launch?.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.sendTurn(botNative.value.sessionId, 'test bot')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  const nativeWorker = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'native-worker', method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'claude', initialPrompt: 'same engine' }
+  })
+  expect(nativeWorker.error).toBeUndefined()
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  const crossNativeWorker = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'native-cross-worker', method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'other engine' }
+  })
+  expect(crossNativeWorker.error).toBeUndefined()
+  expect((crossNativeWorker.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
+  const native = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'native-create', method: RPC_METHOD.AGENT_CREATE,
+    params: { workspaceId: 'ws-1', agentKind: 'claude', useDefaultAgent: true, lazy: true }
+  })
+  expect(native.error).toBeUndefined()
+  const nativeSession = native.result as { sessionId: string; launch: { nativeLaunchMode?: string } }
+  expect(nativeSession.launch.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'test')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'resume')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
+  adapters.set('claude', { ...claude.adapter, nativeLaunchModes: [] })
+  const unavailable = await supervisor.sendTurn(nativeSession.sessionId, 'resume again')
+  expect(unavailable.ok).toBe(false)
+  if (!unavailable.ok) expect(unavailable.error.message).toContain('未声明支持')
+  adapters.set('claude', claude.adapter)
+
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'restore')).ok).toBe(true)
+  expect((await supervisor.setConfigOption(nativeSession.sessionId, 'mode', 'runtime-only')).ok).toBe(true)
+  expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
+  const callsBeforeRuntimeRestore = claude.configCalls.length
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'restore runtime mode')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBeUndefined()
+  expect(claude.configCalls.slice(callsBeforeRuntimeRestore)).toContainEqual({ sessionId: nativeSession.sessionId, id: 'mode', value: 'runtime-only' })
+
+  const badNative = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'native-unsupported', method: RPC_METHOD.SETTINGS_SAVE,
+    params: { scope: 'global', id: '', version: oldGlobal.version + 1,
+      values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'runtime-only' } } }
+  })
+  expect(badNative.error?.code).toBe('INVALID_ARGUMENT')
 })

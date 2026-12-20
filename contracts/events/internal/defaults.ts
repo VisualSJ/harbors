@@ -99,6 +99,7 @@ export interface RunDefaults {
   model?: string
   effort?: string
   safetyMode?: PermissionTier
+  nativeLaunchMode?: { agent: string; value: string }
 }
 export type DefaultScope = 'global' | 'bot'
 export interface DefaultsTarget { scope: DefaultScope; id: string }
@@ -143,11 +144,19 @@ export function resolveDefaults(rows: readonly { scope: string; id: string; valu
   const profile = [...stack].reverse().find(row => agent && row?.values.modelAgent === agent && row.values.model)
 
   let safetyMode: PermissionTier | undefined
+  let nativeLaunchMode: string | undefined
   let safetySource: DefaultScope | 'identity' | undefined
   for (const layer of stack) {
     const normalized = normalizePermissionTier(layer?.values.safetyMode, agent)
     if (normalized) {
       safetyMode = normalized
+      nativeLaunchMode = undefined
+      safetySource = layer!.scope as DefaultScope
+    }
+    const native = layer?.values.nativeLaunchMode
+    if (native && native.agent === agent) {
+      nativeLaunchMode = native.value
+      safetyMode = undefined
       safetySource = layer!.scope as DefaultScope
     }
   }
@@ -155,6 +164,7 @@ export function resolveDefaults(rows: readonly { scope: string; id: string; valu
     const normalized = normalizePermissionTier(context.botSafetyMode, agent)
     if (normalized) {
       safetyMode = normalized
+      nativeLaunchMode = undefined
       safetySource = 'bot'
     }
   }
@@ -166,6 +176,7 @@ export function resolveDefaults(rows: readonly { scope: string; id: string; valu
     effort: profile?.values.effort,
     modelSource: profile?.scope as DefaultScope | undefined,
     safetyMode,
+    nativeLaunchMode,
     safetySource
   }
 }

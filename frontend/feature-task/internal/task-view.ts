@@ -1,5 +1,6 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
+  enginePermissionChoices,
   isRecurringSchedule,
   type PermissionTier,
   type TaskRecurrence,
@@ -23,6 +24,18 @@ export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
   { value: 'auto', zh: 'Auto', en: 'Auto', shortZh: 'Auto', shortEn: 'Auto' },
   { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass', shortZh: 'Bypass', shortEn: 'Bypass' }
 ]
+
+export function taskLaunchSafetyOptions(assignee?: { readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly PermissionTier[]; readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[] }) {
+  const inherit = TASK_LAUNCH_SAFETY_OPTIONS[0]!
+  if (!assignee?.agentKind) return [inherit]
+  const supported = assignee.supportedSafetyModes
+  const known = ['codex', 'claude'].includes(assignee.agentKind)
+  const standard = supported || known ? enginePermissionChoices(assignee.agentKind)
+    .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
+    .map(choice => ({ value: choice.value, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name })) : []
+  return [inherit, ...standard, ...(assignee.nativeLaunchModes ?? []).filter(choice => !choice.disabled)
+    .map(choice => ({ value: `@native:${choice.value}`, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name }))]
+}
 
 export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' | 'en' = 'zh'): string {
   const found = TASK_LAUNCH_SAFETY_OPTIONS.find((opt) => opt.value === (mode ?? 'inherit'))

@@ -9,6 +9,7 @@ import { authorizeAction } from '../../auth/index.js'
 export interface Peer {
   readonly id?: string
   readonly deviceId?: string
+  readonly fullTrust?: boolean
   readonly multiHost?: boolean
   readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   readonly clientKind?: string
@@ -44,6 +45,7 @@ export function recheckAuthorization(
     const subject: AuthzContext['subject'] = {
       kind: 'remote_device',
       deviceId,
+      fullTrust: conn.fullTrust === true,
       capabilities: caps
     }
     const authorize = options?.authz ? (ctx: AuthzContext) => options.authz!.authorize(ctx) : authorizeAction
@@ -111,6 +113,7 @@ export function guardRequests<C extends Peer>(
         ? {
             kind: 'remote_device',
             deviceId: conn.deviceId ?? conn.id ?? 'remote',
+            fullTrust: conn.fullTrust === true,
             capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
           }
         : {

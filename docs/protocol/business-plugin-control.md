@@ -1,4 +1,4 @@
-# 本机业务插件控制协议规范 (v1)
+# 业务插件控制协议规范 (v1)
 
 本文定义本机 `daemon.plugins` 对业务插件（`task`、`bot`）的启停控制契约、本地配置持久化格式与内部执行适配边界（基线实现见 [business-control.ts](../../server/bootstrap/internal/business-control.ts)，架构背景见 [ADR-0017](../adr/ADR-0017-business-plugin-boundaries.md) 与[业务插件阶段实施归档](../roadmap/archive/2026-12-business-plugins.md)）。
 
@@ -6,16 +6,16 @@
 
 ## 1. 适用范围与入口约束
 
-在原有本机管理入口上协商 `businessVersion: 1`，持久化 `task`、`bot` 的启停选择。仅扩展已授权调用方的参数和返回值，不新增 RPC 路由、WebSocket 管理权、签名包权限或数据库自动迁移。首次安装和无选择文件的旧安装默认双开；远端控制、人员身份目录和命名负责人持久化不在 v1 范围内。
+目标主机在已认证的管理入口协商 `businessVersion: 1`，持久化 `task`、`bot` 的启停选择。首次安装和无选择文件的旧安装默认双开。手机、电脑与人工 CLI 使用相同的版本及冲突校验。受管进程不能自行启停插件。
 
-- [daemon.plugins](../../server/rpc-dispatcher/internal/handlers-system.ts) 只接受已认证的本机 Unix CLI。现有 `status` 查询发行版本；`restart`、`rollback`、`uninstall` 均可能切换代码，不能表示停用。
-- [本地工作台代理](../../cli/cmd-daemon/internal/plugin-assets.ts) 已有 Bearer 校验的 `GET /api/plugins`，可在既有查询中协商 v1；浏览器现有 `POST` 只保留重启和回滚，不转发 `setEnabled`。脚本 URL 仅用于静态资产，不暴露运行状态。
+- `daemon.plugins` 的 `status` 查询发行版本。`restart`、`rollback`、`uninstall` 均可能切换代码，不能表示停用。
+- 本地代理的静态资源入口与管理操作分离。脚本 URL 不暴露运行状态。各端通过已认证的目标主机管理入口提交 `setEnabled`。
 - [本地插件脚本](../../scripts/plugins.mjs) 维护严格动作白名单，支持 `enable` 和 `disable`：先读取目标主机状态，再携带 `revision` 与 `generation` 两个版本标识写入，保留既有错误码和权限检查。
-- [节点操作](../../contracts/wire/internal/nodes.ts) 和 `agent.catalog` 均无业务插件管理能力；客户端仅隐藏页面不改变主机运行状态。
+- 跨机管理由目标主机核验本人身份并执行。隐藏本地页面不改变目标主机运行状态。
 
 ---
 
-## 2. `daemon.plugins` 本机契约
+## 2. `daemon.plugins` 目标主机契约
 
 | 方法与操作 | 输入 | 返回与冲突 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@
 | `daemon.plugins` / `status` | `businessVersion: 1` | 仅 `task`、`bot` 项增加 `business`：`{ version: 1, generation: string, enabled: boolean, execution: 1 \| null }`。只有启用的 `bot` 提供执行能力 |
 | `daemon.plugins` / `setEnabled` | `action`、`businessVersion: 1`、`id`（`task` \| `bot`）、`enabled`、`revision`、`generation` 共六项 | 返回协商后的状态列表。`revision` 比对所选包，`generation` 比对本机业务选择。重复设置相同值不重启、不换代；过期写先刷新，不自动重试 |
 
-请求示例（仅本机 Unix CLI 管理通道可用）：
+请求示例（由本人从可信工作台或目标主机 CLI 发起）：
 
 ```json
 {
@@ -38,9 +38,9 @@
 
 ### 兼容性与错误语义
 
-- 不合法字段、未知版本、过期世代或在途变更返回 `INVALID_ARGUMENT`；非本机管理请求由现有白名单或处理器拒绝；业务执行能力缺席返回 `UNAVAILABLE`，新委托不入队；发生超时须先复查状态。
+- 不合法字段、未知版本、过期世代或在途变更返回 `INVALID_ARGUMENT`；未经认证或来自受管进程的管理请求由现有白名单或处理器拒绝；业务执行能力缺席返回 `UNAVAILABLE`，新委托不入队；发生超时须先复查状态。
 - 新客户端访问旧宿主拿到无 `business` 字段的成功响应时，展示“旧版宿主，状态未知”且不展示切换按钮；仅已认证且明确返回 `enabled: false` 才展示“已停用”；连接失败展示“离线”，过期快照只读。版本无法解析时不接受新的自动委托。
-- 远端能力只依据目标主机事实，不借本机能力推断。v1 不向远程节点新增管理动作。
+- 远端插件能力只依据目标主机事实，不借当前主机推断。
 - SDK 1、`bot` protocol 1、`task` protocol 3 及原签名原文保持不变，拒绝不兼容的旧 `task` protocol 1/2。已安装的 `bot` 包仍只替换原 Bot 服务；后台作业、启动入口和能力租约由可信宿主管理。
 
 ---
@@ -67,5 +67,5 @@
 
 ## 5. 验证基线
 
-- **存储与进程切换**：[business-selection.test.ts](../../tests/e2e/business-selection.test.ts) 覆盖原子改名前后中断与目录同步失败；[business-plugins.test.ts](../../tests/unit/server/bootstrap/business-plugins.test.ts) 覆盖旧查询兼容、错误版本、过期写、额外字段、WebSocket 拒绝、四种启停组合独立作业热切换与重建运行时、损坏文件及 SDK 1 包切换。
+- **存储与进程切换**：[business-selection.test.ts](../../tests/e2e/business-selection.test.ts) 覆盖原子改名前后中断与目录同步失败；[business-plugins.test.ts](../../tests/unit/server/bootstrap/business-plugins.test.ts) 的验收范围应包括旧查询兼容、错误版本、过期写、额外字段、未经认证的管理请求拒绝、四种启停组合独立作业热切换与重建运行时、损坏文件及 SDK 1 包切换。
 - **独立编排与迟到去重**：[standalone-worker.test.ts](../../tests/unit/server/bootstrap/standalone-worker.test.ts) 验证无任务服务安装时 Worker 恢复与回报仍只投递一次且重启不重发。

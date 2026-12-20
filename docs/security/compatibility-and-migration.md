@@ -1,51 +1,20 @@
 # Harbors 安全兼容与平滑迁移策略（Compatibility & Migration）
 
-> 状态：M2.3 已落地存量设备 11 项能力持久化迁移、`devices.db` `0o600` 权限收敛、90 天绝对上限及仅限存量有效设备的一次性 7 天宽限期（宽限期内自动收紧 6 项扩展权限）；M4 已落地 `canonicalHubKey` 跨主机统一标识、`secrets.json` 独立原子拆分与崩溃恢复，以及浏览器同源 WebCrypto 不可导出私钥与 PKCS#8 平滑迁移。
+> 目标是保留有效身份、用户数据与已设置的信任边界。升级不能默默扩大旧设备的访问范围。
 
 ---
 
-## 1. 存量设备收敛、90 天绝对上限与一次性 7 天宽限期
+## 1. 设备信任迁移
 
-### 1.1 当前基线与安全问题
+- 保留主机和设备身份、配对来源、最后活跃时间和撤销记录。设备库仅当前系统用户可读写。已过期或已撤销的身份不得恢复。
+- 旧设备若原本只获得部分功能，升级时暂停其访问并由本人明确确认是否信任完整工作台。拒绝或未确认均不放行。确认后只保留配对关系，不再维护业务权限清单。
+- 设备有效期由本人选择。已有到期日继续有效，升级和重启不得静默延长。到期后重新配对。
 
-- 当前 `server/auth/internal/devices.ts` 采用滑动续期（`lifetimeMs = 30d`，活跃设备每 24h 刷新 `expiresAtMs = now + 30d`），缺少绝对生命周期上限（`maxExpiresAtMs`），且老记录仅含 `multiHost` 布尔位、未包含细粒度 11 项能力矩阵。
+## 2. 主机与自动化
 
-### 1.2 90 天绝对上限（Absolute Lifetime Cap）
+保留主机身份和暂停状态。旧的单向或受限关系经本人重新确认后再建立完整配对。保留双方已明确选择的账本同步设置，不因配对自动开启。保留任务、循环计划和会话关联，避免迁移触发重复派发。旧目标无法表达用户明确选择的启动模式时提示处理。
 
-- 所有新配对设备在批准时刻 `approvedAtMs` 即冻结绝对上限：
-  - 滑动空闲有效期：仍为 30 天（活跃续期不可突破绝对上限）；
-  - **绝对最大有效期**：`absoluteExpiresAtMs = approvedAtMs + 90 天`；
-  - 实际生效过期时间：`effectiveExpiresAtMs = min(slidingExpiresAtMs, absoluteExpiresAtMs)`。
-- 到达 90 天绝对上限后，设备不得再静默滑动续期，必须重新通过本机确认（SAS / 新邀请）完成重新配对，从而周期性轮换长期信任边界。
-
-### 1.3 仅限存量有效设备的一次性 7 天宽限期
-
-升级至强制 90 天绝对上限的版本时，可能存在大量 `approvedAtMs` 已超过 90 天但当前仍未过期的存量活跃设备（`expiresAtMs > now`）。为避免升级瞬间造成大规模“一夜断连”，同时防止无限延期，采用以下严格规则：
-
-1. **适用对象**：**仅限**升级迁移时刻在 `devices.db` 中**仍处于有效状态**（`expiresAtMs > migrationNow` 且未被撤销）的存量设备。已过期或已撤销设备不享有宽限期。
-2. **宽限计算**：
-   - 若存量设备的 `approvedAtMs + 90d > migrationNow`：直接设置 `absoluteExpiresAtMs = approvedAtMs + 90d`（无需宽限）。
-   - 若存量设备的 `approvedAtMs + 90d <= migrationNow`：赋予**一次性 7 天宽限期**，设置 `absoluteExpiresAtMs = migrationNow + 7 天`，并记录持久化标记（如 `graceGrantedAtMs`）。
-3. **一次性与不可重置不变量**：宽限期在全生命周期内至多授予一次，重启 Daemon 或后续迁移绝不可重复延长；工作台 UI 在宽限期内展示清晰倒计时与重新配对引导，7 天到期后强制断开（`4001 UNAUTHORIZED`）并要求重新配对。
-4. **存量能力收敛**：存量有效设备在迁移时默认按既有行为做最小必要映射（保留 `multiHost` 既有位，关闭新增高危默认关闭项如 `adminSettings`、`bypass`），并在设备管理页提示用户审阅与收紧权限。
-
----
-
-## 2. Peer v2 / v3 兼容策略（严禁版本差异扩权）
-
-> 状态：**M2.5 已落地**。节点互联协议已升级为 `pairingVersion: 3`，交换 `{ name, pairingVersion: 3, grant: 'none' | 'read' | 'write', workbench, taskRead, taskWrite, taskExecute, syncTasks, delegatedCapCeiling }`，同时向后兼容接收 `pairingVersion: 2`。
-
-混合集群严格遵循以下兼容铁律：
-
-1. **版本降级兼容（双向互通）**：
-   - v3 节点与 v2 节点仍共用既有 E2EE 握手（X25519 + Ed25519 抄本签名），在加密通道内的 `hello` / `changed` 帧中通过 `pairingVersion` 与可选扩展能力字段协商。
-   - v3 节点向 v2 节点发送的 `hello` / `changed` 保留 `workbench` 与 `syncTasks` 兼容字段，确保未升级节点可正常解析。
-2. **严禁利用版本差异扩权（No Version-Downgrade Privilege Escalation）**：
-   - **目标主机为 v3、对端声称为 v2 时**：v3 目标主机绝不可因为对端不携带细粒度能力声明或未携带 `viaPhone` 细分上下文，就将其当作高权限可信通道放行。相反，对 v2 对端进入的所有请求必须严格钳制在**v2 最小安全子集**内（禁止 `adminSettings`、禁止 `bypass`、禁止未经本地显式策略放行的 `approvalHighRisk` 与 `terminalControl`）。
-   - **能力交集单调性**：对于任意操作 $op$，v2 兼容路径允许的权限集合必须始终是 v3 显式最小授权集合的子集：$P_{\text{v2-compat}} \subseteq P_{\text{v3-explicit}}$，任何客户端或中间节点不得通过伪造 `pairingVersion: 2` 绕过 v3 权限策略或四层交集裁决。
-3. **废弃路径**：v2 兼容窗口期内记录对端版本诊断信息，提醒用户升级旧节点；待全网完成升级后再通过独立变更窗口关闭 v2 兼容。
-
----
+回滚前核对备份和撤销记录，不让已撤销的身份重新获得访问。协议代际与转换策略仍由 [ADR-0020](../adr/ADR-0020-two-package-protocol-compatibility.md) 定义。
 
 ## 3. `canonicalHubKey` 跨主机统一标识
 
@@ -105,7 +74,7 @@
   1. 从局域网内嵌 LAN Hub Origin（如 `https://192.168.1.10:4310`）切换到公网独立前端 Origin（如 `https://app.itharbors.com`）；
   2. 本机工作台端口/主机变更导致 Origin 改变；
   3. 独立前端更换托管域名或用户主动清除站点数据。
-- **原则**：每个 Origin 对应一个独立的浏览器设备身份（独立 `deviceId` / 公钥指纹），可独立授予权限、独立撤销，互不连带泄露。
+- **原则**：每个 Origin 对应一个独立的浏览器设备身份（独立 `deviceId` / 公钥指纹），须分别配对，分别撤销。保持同一网页来源、仅切换中继路径时，继续使用原设备身份。
 
 ---
 

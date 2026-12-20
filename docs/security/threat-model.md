@@ -1,6 +1,6 @@
 # Harbors 威胁模型与安全边界（Threat Model）
 
-> 状态：M0 安全基线冻结。本文定义 Harbors 的核心安全原则、三种部署模式的信任边界、受管 Agent OS 级隔离边界、默认零外连与主动联网边界，以及安全审计失败分流规则。与现状实现存在阶段差异的条目均标注当前状态与目标里程碑。
+> 本文描述个人工作台的目标边界。历史里程碑仅供追溯，当前设计的验收以[验证矩阵](verification-matrix.md)为准。
 
 ---
 
@@ -13,10 +13,10 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
 | **D1** | **默认零外连与最小暴露面** | 后台守护进程默认仅监听回环地址与私有 Unix Socket（`0o700`/`0o600`），默认不建立任何外部网络出站连接；远程与多 Hub 入口均为显式 Opt-in。 |
 | **D2** | **强身份与端到端加密（E2EE）** | 每台主机与客户端均持有持久 Ed25519 身份密钥；所有跨设备与跨节点会话均通过 X25519 + HKDF-SHA256 + AES-256-GCM 端到端加密并绑定握手抄本（transcript）签名，中继节点不可解密业务明文。 |
 | **D3** | **显式声明式授权（Default-Deny）** | 所有 RPC、复合入口与非 RPC 通道均遵循默认拒绝原则；每个方法必须在统一策略表中显式声明权限与边界，禁止隐式放行或凭版本差异扩权。 |
-| **D4** | **最小权限与多维交集裁决** | 远程设备能力细分为 11 项原子能力 + `syncTasks` + `bypass` 显式策略；跨主机代理请求必须受来源主机、目标主机与设备策略的四层交集约束，且受限于绝对生命周期上限。 |
+| **D4** | **个人设备信任** | 验证配对、有效期和撤销状态。可信设备操作对等，跨机核对来源及目标，终端接管仅协调输入。 |
 | **D5** | **工作现场与进程隔离边界** | 明确区分代码工作树隔离（Git Worktree）与操作系统权限隔离；受管 Agent 仅继承当前 OS UID，不伪称容器沙箱；进程控制面与凭据存储严格避免暴露到不受信任环境。 |
 | **D6** | **凭据最小留存与分层存储** | `daemon.token` 绝不进入浏览器、启动链接或日志；敏感密钥（节点身份私钥、Hub 准入密钥）与普通运行状态解耦存储并强制 `0o600` 权限；浏览器侧优先使用不可导出 WebCrypto 密钥材料。 |
-| **D7** | **可审计、防篡改与失败安全分流** | 所有关键授权变更、配对决策、撤销、高危审批与策略拒绝均产生结构化安全审计记录；审计写入失败时按「增权拒绝、撤销降权立即内存生效」严格分流。 |
+| **D7** | **安全事件与恢复** | 记录配对、撤销和连接变化，日志脱敏。日志故障不阻塞原厂审批和撤销。 |
 | **D8** | **防漏跑自动化验证门禁** | 安全承诺与自动化测试及 CI 门禁建立 1:1 可追溯映射；门禁强制校验必跑套件完整性、非零执行用例数及零跳过（`skipped = 0`、`todo = 0`），防止静默漏跑。 |
 
 ---
@@ -39,7 +39,7 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
   - 默认关闭（`allowLan = false`）；开启后由 Daemon 在指定私网接口显式传入 `staticDir` 提供静态前端与 Hub 盲交换服务（零回归）。
   - **可选本地 TLS（M5）**：支持 `lanTlsCertPath` / `lanTlsKeyPath`（或 `HARBOR_LAN_TLS_CERT` / `HARBOR_LAN_TLS_KEY`）。加载前强制校验属主 UID、拒绝软链（`lstat` + `O_NOFOLLOW`）、私钥权限严格 `0o600` 与 `createSecureContext` PEM 校验；显式配置 TLS 但文件缺失、无效或权限不安全时严格 **fail-closed 启动失败**，严禁静默降级回明文 HTTP。自连通道通过 pinned `tlsCa` 验证证书，绝不禁用 TLS 校验。
   - 配对必须经由短期邀请（`INVITE_TTL_MS = 120_000`）与 6 位 SAS 校验码确认，授权绑定设备 Ed25519 公钥（零明文密码/Cookie 凭据）。
-  - 传输层与 E2EE 层解耦：即使局域网存在中间人嗅探或伪造证书，未通过 SAS 公钥指纹绑定的通道无法完成会话密钥派生。
+  - 端到端加密保护通道内容。浏览器还依赖前端分发源可信，明文 HTTP 页面存在被替换风险，需明确提示。
   - 关闭 LAN 入口时以 `WS_CLOSE_CODES.LAN_STOPPED`（`4004`）立即断开已连接远程会话，撤销设备时以 `WS_CLOSE_CODES.REVOKED`（`4003`）立即断开。
 
 ### 模式 C：公网单服务托管 Hub（默认）与可选 `--no-web` 纯转发拆分演进（Standalone Web + Blind Relay）
@@ -54,7 +54,7 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
     - **动态 CSP 托管（`scripts/serve-standalone-frontend.mjs`）**：按已确认 Relay 列表下发精确 `connect-src 'self' wss://<relay>`（禁通配 `*`、禁裸 `wss:`/`ws:`）；遵守 MDN CSP 不可追加放宽规则，新增/移除 Relay 后经受控重载接口（需 Bearer `adminToken`）原子切换并提示页面重载。
     - **纯静态托管（`scripts/standalone-static-headers.template`）**：无法按用户动态改写响应头，仅下发 `connect-src 'self' wss:;`（禁通配 `*` 与明文 `ws:`），并依赖前端 Relay 白名单拦截器强制人工确认后方可建连。
   - **独立前端视为独立 Origin 域**：每个前端 Origin 持有独立的本地 WebCrypto 密钥对与设备身份，跨域切换时明确引导「重新配对授权」，不迁移旧身份，详见 [兼容与迁移策略](./compatibility-and-migration.md)。
-  - **主机侧自主裁决**：设备身份验证、11 项原子能力授权、跨主机 `multiHost` 转发与高危审批均由目标主机 Daemon 本地最终裁决。
+  - **主机核实身份**。目标主机检查配对、撤销、对象归属与操作来源，Hub 不参与业务授权。
 
 ---
 
@@ -68,7 +68,7 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
    - Daemon 与 CLI 在向子进程派生环境时不主动注入 `daemon.token` 或节点私钥；但处于同一 OS UID 下的恶意进程理论上仍受宿主 OS 权限模型支配，因此高敏/不可信代码库执行必须由用户结合容器、VM、低权账号或独立远程主机隔离。
    - **协议层身份绑定（M2.6）**：全部 4 条受管会话创建/恢复路径（结构化 Agent、休眠唤醒重签、外部会话导入、PTY Agent）由纯内存 `ManagedTokenRegistry` 签发高熵会话级令牌 `HARBOR_MANAGED_TOKEN`（`hmt_<base64url>`，≥32B 熵，仅存 SHA-256 哈希，Daemon 重启即全量失效），服务端权威绑定 `managedAgent` / `managedSessionId` / `botId` / `workerOwner` / `delegatedBy` 并忽略客户端伪造 HELLO 字段；受管 CLI 环境严禁回退读取 `daemon.token`。该令牌承担**协议层身份绑定**职责，**不构成**同 OS UID 进程间文件系统隔离（后者仍需后续 OS 沙箱 / 容器 / VM 配合）。
    - `resource.read` 等读取接口对凭证文件名模式（如 `credentials`/`secrets`/`private-key`/`auth.json`/`id_rsa`）执行默认拦截，防止通过工作台只读预览意外外泄敏感文件。
-4. **审批与安全档位**：结构化 Agent 的工具调用受 `safetyMode`（`plan` / `default` / `accept-edits` / `auto` / `bypass`）及显式人工审批（`agent.approve`）约束；`bypass` 属于显式高危授权，详见 [权限矩阵](./permission-matrix.md)。
+4. **原厂审批**。工具审批由引擎发起，用户在任一可信设备作答。受管进程不能调用平台接口代替本人审批或修改配置。详见[操作边界](permission-matrix.md)。
 
 ---
 
@@ -83,21 +83,11 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
 
 ---
 
-## 5. 审计写入失败分流规则（Fail-Closed vs Fail-Safe Revocation）
+## 5. 设备与连接事件
 
-安全审计日志（M2.2 已落地基础设施、统一脱敏与失败分流契约；见 [`tests/security/audit-logging.test.ts`](../../tests/security/audit-logging.test.ts)，M2.2 计划 `SEC-01` / 验证矩阵 `SEC-10`）写入 `$HARBOR_HOME/data/logs/security-audit.jsonl`（父目录 `0o700`、文件 `0o600`、拒软链 + `O_NOFOLLOW`、10MB×5 备份及 90 天清理、串行锁写入），并在写入前执行统一深度脱敏与控制字符/ANSI 转义。当底层持久化存储（如磁盘满 `ENOSPC`、无权限 `EACCES`、只读文件系统）导致审计写入失败时，禁止采用「一刀切忽略」或「一刀切阻断」，必须严格按操作语义分流：
+记录配对、撤销、暂停、恢复和异常连接的时间、目标、身份指纹前缀与结果。日志按用户隔离，限制访问、轮转和留存，不记录原始密钥、邀请链接、任务正文或终端内容。
 
-1. **增权 / 放行类操作 → Fail-Closed（必须拒绝）**：
-   - 适用范围：批准新设备/新节点配对、授予或扩大设备能力（含 `multiHost`、`approvalHighRisk`、`terminalControl`、`adminSettings`、`bypass`）、开启 LAN/官方中继/新增或扩权 Hub、创建 `TaskExecutionGrant`、批准高危工具执行（`agent.approve` allow）及切换 `bypass`。
-   - 规则：**审计记录持久化成功前不得生效**；若审计写入失败，直接返回错误且不产生任何业务副作用，绝不允许产生「无审计记录的权限扩张」。
-2. **撤销 / 降权 / 止损类操作 → 立即内存生效（Fail-Safe Revocation）**：
-   - 适用范围：撤销设备（`revokeDevice` / `lan.revoke`）、暂停或移除协作主机、收紧设备能力、关闭 LAN/官方/Hub 入口、拒绝配对或拒绝高危审批、强制终止会话/终端。
-   - 规则：**内存态权限撤销与活动连接断开（`4003 REVOKED` / `4004 LAN_STOPPED`）必须立即执行，并写入内存 revocation guard（阻断旧授权重新接入），绝不因审计磁盘写入失败而被阻塞或回滚**；同时标记 `securityPersistenceDegraded = true`，返回 `{ ok: true, auditDegraded: true, warning }` 并输出脱敏后的本地 stderr 告警。
-3. **信息性事件 → 告警不崩溃**：
-   - 适用范围：普通认证成败（Unix/WS hello）、`/api/local-image` 拒绝、普通设置变更与只读事件。
-   - 规则：写入失败时标记 `securityPersistenceDegraded = true` 与 `auditDegraded = true` 并输出脱敏告警，不阻塞或崩溃守护进程。
-
----
+区分日志失败与身份状态写入失败。日志不可用时提示诊断，不阻止原厂模式切换、审批或撤销。新增信任无法可靠保存时不宣告配对成功。撤销应立即拒绝旧连接，持久化失败时明确告警并重试，恢复前不得从旧记录自动恢复已撤销的访问。
 
 ## 6. 冻结的 WebSocket 应用关闭码契约（`WS_CLOSE_CODES`）
 
@@ -120,7 +110,7 @@ M0 在 `contracts/wire/` 冻结以下关闭码常量并 100% 兼容既有语义�
 - 后端与前端统一导出 `HubLinkState`、`PeerLinkState`、`ClientConnectionState` 与 `AutostartState` 判别枚举（保留旧 boolean 字段向后兼容）。
 - 未知陌生探测仍统一返回 `4001 Unauthorized`（防止在线探测预言机）；已授权/配对通道因目标节点离线中断返回 `4005 HOST_OFFLINE`；仅当收到目标主机明确下发的 `4003 REVOKED` 吊销帧或 `e2ee.state: 'revoked'` 时前端才清空配对状态。
 - `hub/router` 的 `syncNodePolicy` 更新白名单后立即以 `4003` 踢除已被移除的存量客户端连接。
-- 异步受限请求（如 `agent.approve` 与 `node-workbench`）在提交副作用前二次复核调用方实时有效权限（`SEC-02`）；撤销单设备 A 仅移除 A 的审批资格，原会话 pending approval 队列保持完好供其他已授权设备与本机管理员审批（`SEC-11`）。
+- 对审批和跨机请求，在提交前复核配对是否有效。撤销设备 A 时停止 A 的请求，保留原会话的待审批项，用户可在另一台可信设备继续处理。
 - 前端移除断连 1500ms 假绿逻辑，统一以 `canMutateHost = conn.state === 'connected' && (!isRemote || peer.linkState === 'connected')` 执行 fail-closed 写控门禁并即时清空终端 `writable`，同时保留输入草稿、选中会话、滚动位置与本机可编辑性。
 
 ---

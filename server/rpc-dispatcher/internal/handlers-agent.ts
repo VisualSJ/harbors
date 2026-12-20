@@ -127,7 +127,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
-    if (conn && endpoint(conn) === 'device' && !stopping && worker) {
+    if (conn && endpoint(conn) === 'device' && !conn.fullTrust && !stopping && worker) {
       const effectiveTier = resolveEffectiveSessionTier(worker, ctx.deps).tier
       if (effectiveTier === 'bypass') {
         return rpcErr(
@@ -241,10 +241,10 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         conn.managedAgent || conn.managedSessionId || asNonEmptyString(params.fromBotSession)
       )
       const canManageLocal =
-        !remote &&
-        conn.clientKind !== 'remote' &&
+        (!remote || conn.fullTrust === true) &&
+        (conn.clientKind !== 'remote' || conn.fullTrust === true) &&
         conn.clientKind !== 'hook' &&
-        !conn.id.startsWith('peer-') &&
+        (!conn.id.startsWith('peer-') || conn.fullTrust === true) &&
         !isManaged
 
       if ((action === 'installLink' || action === 'uninstall') && !canManageLocal) {
@@ -433,24 +433,13 @@ export function createAgentHandlers(ctx: DispatcherContext) {
             createHarborError('UNAUTHORIZED', 'Remote devices cannot override sensitive environment variables')
           )
         }
-        if (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass') {
+        if (!conn.fullTrust && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
           return rpcErr(
             id,
             createHarborError('UNAUTHORIZED', 'Remote devices cannot create bypass sessions')
           )
         }
-      } else if (!sideOfSessionId && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
-        if (params.confirmDangerousBypass !== true) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'INVALID_ARGUMENT',
-              'Creating a bypass session requires explicit confirmDangerousBypass: true'
-            )
-          )
-        }
       }
-
       if (defaultSafetyMode === 'bypass' && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
@@ -479,6 +468,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         ? 'plan'
         : (defaultSafetyMode as PermissionTier | undefined)
       let fallbackUnsupportedSafetyToDefault = false
+      let effectiveNativeMode: { agent: string; value: string } | undefined
+      let effectiveRuntimeMode: { agent: string; value: string } | undefined
 
       if (createdByBotId) {
         const parentConfig = resolveEffectiveSessionConfig(parent, ctx.deps, createdByBotId)
@@ -534,12 +525,25 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           }
         }
 
-        // Translate the parent session's live permission tier directly across engines.
         effectiveWorkerSafety =
           parentConfig.hasExplicitSafety || parentConfig.safetyMode !== 'default'
             ? parentConfig.safetyMode
             : undefined
-        fallbackUnsupportedSafetyToDefault = !sameEngine
+        const target = parentConfig.nativeMode || (!sameEngine && effectiveWorkerSafety)
+          ? (await agentSupervisor.catalog()).find(item => item.kind === resolvedKind) : undefined
+        if (parentConfig.nativeMode && sameEngine) {
+          const native = { agent: resolvedKind, value: parentConfig.nativeMode }
+          if (target?.nativeLaunchModes?.some(choice => choice.value === native.value && !choice.disabled)) effectiveNativeMode = native
+          else effectiveRuntimeMode = native
+          effectiveWorkerSafety = undefined
+        } else if (!sameEngine && (effectiveWorkerSafety || parentConfig.nativeMode)) {
+          const targetModes = target?.supportedSafetyModes ??
+            (resolvedKind === 'codex' || resolvedKind === 'claude' ? ['plan', 'default', 'accept-edits', 'auto', 'bypass'] : [])
+          if (parentConfig.nativeMode || !targetModes.includes(effectiveWorkerSafety!)) {
+            effectiveWorkerSafety = undefined
+            fallbackUnsupportedSafetyToDefault = true
+          }
+        }
 
         if (effectiveWorkerSafety !== undefined && (mode === 'pty' || commandOverride || argsOverride)) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', '指定 Worker 权限需要标准结构化 Agent'))
@@ -634,6 +638,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           createdByBotId,
           sideOfSessionId: sideOfSessionId ?? null,
           defaultSafetyMode: effectiveWorkerSafety,
+          ...(effectiveNativeMode ? { nativeLaunchMode: effectiveNativeMode } : {}),
+          ...(effectiveRuntimeMode ? { runtimeNativeMode: effectiveRuntimeMode } : {}),
           fallbackUnsupportedSafetyToDefault,
           env,
           commandOverride,
@@ -644,6 +650,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         ctx.deps.notifications?.watch(res.value.sessionId, createdBySessionId, 0)
       return fromResult(id, res, (s) => ({
         ...withApprovals(s),
+        ...(fallbackUnsupportedSafetyToDefault ? { safetyModeNotice: `目标引擎没有等价模式，已使用其默认模式 ${s.launch?.safetyMode ?? s.launch?.runtimeNativeMode ?? ''}` } : {}),
         ...(dispatch ? { workerId: s.sessionId, dispatchId: dispatch.dispatchId } : {})
       }))
     },
@@ -771,19 +778,10 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const targetTier = isModeConfig ? normalizePermissionTier(value, session?.agentKind) : undefined
       const isEnablingBypass = isModeConfig && (value === 'bypass' || targetTier === 'bypass')
       if (isEnablingBypass) {
-        if (endpoint(conn) === 'device') {
+        if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(
             id,
             createHarborError('UNAUTHORIZED', 'Remote devices cannot switch sessions to bypass mode')
-          )
-        }
-        if (params.confirmDangerousBypass !== true) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'INVALID_ARGUMENT',
-              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
-            )
           )
         }
       }

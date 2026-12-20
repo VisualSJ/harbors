@@ -184,6 +184,9 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
       }
     })
 
+    await alpha.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: betaId })
+    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: alphaId })
+
     // Wait for both Hub A and Hub B E2EE candidate routes to establish and deduplicate into ONE peer!
     await vi.waitFor(
       async () => {
@@ -256,6 +259,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     expect(failoverElapsedMs).toBeLessThan(250) // Typically < 25ms after hubA.close() completes!
 
     // 1. Live attached cross-host PTY terminal continues streaming seamlessly over Hub B!
+    await remoteCall('terminal.control', { sessionId: termId, action: 'take' })
     await remoteCall('pty.write', {
       sessionId: termId,
       data: Buffer.from("printf '%s_%s\\n' FAILOVER_OK 7788\n").toString('base64')

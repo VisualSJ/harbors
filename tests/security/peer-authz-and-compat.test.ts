@@ -247,6 +247,25 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
     })
   })
 
+  it('requires both target confirmation and trusted source delegation for peer management', async () => {
+    const grant: PeerEffectiveGrant = { grant: 'write', workbench: true, taskRead: true, taskWrite: true,
+      taskExecute: true, syncTasks: false, delegatedCapCeiling: FULL_DEVICE_CAPABILITIES }
+    const handler: DispatcherTransportHandler = {
+      onConnect: vi.fn(), onDisconnect: vi.fn(),
+      onRpcRequest: vi.fn(async (_conn, req) => ({ id: req.id, result: true })),
+      onPtyWrite: vi.fn(), onPtyFencedWrite: vi.fn(), onPtyFlow: vi.fn()
+    }
+    const wb = openNodeWorkbench(handler, 'peer', () => {}, async () => [],
+      { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
+      true, { authz: createDefaultAuthzPort(), peerGrant: grant, fullTrust: true, pairingVersion: 3 })
+    const request = { op: 'workbench' as const, method: 'hub.status' as const, params: {} }
+    expect(await wb.call({ ...request, delegatedCapabilities: { ...FULL_DEVICE_CAPABILITIES, multiHost: false } })).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(await wb.call({ ...request, delegatedCapabilities: FULL_DEVICE_CAPABILITIES })).toMatchObject({ result: true })
+    wb.updateAuthz({ peerGrant: grant, fullTrust: false })
+    expect(await wb.call({ ...request, delegatedCapabilities: FULL_DEVICE_CAPABILITIES })).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    wb.close()
+  })
+
   it('denies v2 requests lacking delegatedCapabilities in both node-workbench and node-resources', async () => {
     const writePeerGrant: PeerEffectiveGrant = {
       grant: 'write',
@@ -731,12 +750,12 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
 
       const readPeer = status?.peers.find((p) => p.nodeId === peerReadId)
       expect(readPeer?.grant).toBe('read')
-      expect(readPeer?.allowWorkbench).toBe(true)
-      expect(readPeer?.taskRead).toBe(true)
+      expect(readPeer?.allowWorkbench).toBe(false)
+      expect(readPeer?.taskRead).toBe(false)
       expect(readPeer?.taskWrite).toBe(false)
       expect(readPeer?.taskExecute).toBe(false)
       expect(readPeer?.syncTasks).toBe(false)
-      expect(readPeer?.delegatedCapCeiling?.workspaceRead).toBe(true)
+      expect(readPeer?.delegatedCapCeiling?.workspaceRead).toBe(false)
       expect(readPeer?.delegatedCapCeiling?.agentChat).toBe(false)
       expect(readPeer?.delegatedCapCeiling?.terminalControl).toBe(false)
       expect(readPeer?.delegatedCapCeiling?.adminSettings).toBe(false)
@@ -760,16 +779,16 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
           { action: 'authorize', nodeId: peerReadId, grant: 'write', taskExecute: true },
           { id: 'local', sendEvent: () => true, sendPtyData: () => true }
         )
-      ).rejects.toThrow(/安全审计写入失败/)
+      ).rejects.toThrow(/请确认两台设备均已更新并在线/)
       expect(nodes.nodeStatus()?.peers.find((p) => p.nodeId === peerReadId)?.grant).toBe('read')
 
       // Audit failure on privilege_reduction -> STILL TAKES EFFECT IMMEDIATELY IN MEMORY!
       const downgraded = (await nodes.request(
         'node.manage',
-        { action: 'authorize', nodeId: peerLegacyWriteId, grant: 'read', taskRead: false },
+        { action: 'deauthorize', nodeId: peerLegacyWriteId },
         { id: 'local', sendEvent: () => true, sendPtyData: () => true }
       )) as ReturnType<typeof nodes.nodeStatus>
-      expect(downgraded?.peers.find((p) => p.nodeId === peerLegacyWriteId)?.grant).toBe('read')
+      expect(downgraded?.peers.find((p) => p.nodeId === peerLegacyWriteId)?.grant).toBe('none')
       expect(auditEvents.some((e) => e.actionClass === 'privilege_reduction')).toBe(true)
     } finally {
       await nodes.close()

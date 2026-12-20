@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
-import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload } from '../../contracts/index.js'
+import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload, hostKey, onHostId } from '../../contracts/index.js'
 import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord, TaskRecord } from '../../contracts/index.js'
 import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
@@ -113,6 +113,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
         multiHost: false
       }
     })
+    await a.manage('confirmFullTrust', { nodeId: B })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
     await remote('device.rename', { name: 'Mini' })
     expect((await a.status()).name).toBe('Mini')
@@ -144,17 +145,18 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
         multiHost: false
       }
     })
+    await b.manage('confirmFullTrust', { nodeId: A })
     await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
     expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
     await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
     for (const method of [
-      'node.manage',
       'node.call',
       'plugin.install',
       'lan.status',
       'daemon.token'
     ])
       await expect(remote(method)).rejects.toThrow()
+    await expect(remote('node.manage')).resolves.toHaveProperty('error')
     await expect(remote('daemon.shutdown')).rejects.toThrow()
     await expect(remote('task.list')).resolves.toMatchObject({
       result: [{ title: 'A' }, { title: 'from B' }]
@@ -274,6 +276,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(
       remote('terminal.attach', { sessionId: terminalId, cols: 80, rows: 24 })
     ).resolves.toHaveProperty('result')
+    await expect(remote('terminal.control', { sessionId: terminalId, action: 'take' })).resolves.toHaveProperty('result')
     await remote('pty.write', {
       sessionId: terminalId,
       data: Buffer.from("printf '%s_%s\\n' NODES OK_9472\n").toString('base64')
@@ -407,7 +410,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'progress', sessionId: origin })).resolves.toMatchObject({
       prompt: expect.stringContaining('Why left?')
     })
+    expect((await a.status()).peers[0]?.fullTrust).toBe(true)
+    await expect(remote('hub.status')).resolves.toMatchObject({ result: { nodeId: A } })
+    await expect(remote('node.status')).resolves.toMatchObject({ result: { nodeId: A } })
+    await expect(remote('node.manage', { action: 'rename', name: 'Trusted Remote' })).resolves.toMatchObject({ result: { name: 'Trusted Remote' } })
+    await expect(remote('node.call')).rejects.toThrow()
     await a.manage('deauthorize', { nodeId: B })
+    expect((await a.status()).peers[0]?.fullTrust).toBe(false)
     await expect(remote('workspace.list')).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(false))
@@ -515,6 +524,7 @@ it('keeps paired_only stealth by default on shared Hubs and pairs discoverable h
         multiHost: false
       }
     })
+    await a.manage('confirmFullTrust', { nodeId: B })
     await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
   } finally {
     await Promise.all([a.close(), b.close(), sharedHub.close()])
@@ -580,6 +590,7 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
         multiHost: false
       }
     })
+    await a.manage('confirmFullTrust', { nodeId: B })
     await vi.waitFor(async () => expect((await b.list(A)).bots).toEqual([]))
     await b.manage('pause', { nodeId: A, paused: true })
     await expect(b.list(A)).rejects.toThrow()
@@ -596,3 +607,50 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
     await rm(root, { recursive: true, force: true })
   }
 }, 20000)
+
+it('confirms full trust during new pairing and preserves it across restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-personal-pair-'))
+  let a = await boot(join(root, 'a'))
+  const b = await boot(join(root, 'b'))
+  try {
+    const A = (await a.manage('enable')).nodeId
+    const B = (await b.manage('enable')).nodeId
+    const link = await a.invite()
+    const pairing = b.manage('pair', { link, confirmNewHub: true, fullTrust: true })
+    await vi.waitFor(async () => {
+      const status = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status')
+      const request = status.pending.find((p) => p.kind === 'node')
+      expect(request).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: request!.requestId, allow: true, fullTrust: true })
+    })
+    await pairing
+    expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
+    expect((await b.status()).peers.find((p) => p.nodeId === A)?.fullTrust).toBe(true)
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
+    await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} })).resolves.toMatchObject({ result: { nodeId: A } })
+    await expect(b.send(A, { op: 'workbench', method: 'agent.plugins', params: { action: 'list' } })).resolves.toMatchObject({ result: { canManageLocal: true } })
+    await expect(b.send(A, { op: 'workbench', method: 'daemon.autostart', params: { action: 'status' } })).resolves.toMatchObject({ result: { supported: expect.any(Boolean) } })
+    await expect(b.send(A, { op: 'workbench', method: 'diagnostics.read', params: {} })).resolves.toMatchObject({ result: { runtime: expect.any(Object) } })
+    const targetBot = await a.call<BotRecord>('bot.create', { name: 'Personal task target', agentKind: 'task-fixture', safetyMode: 'plan' })
+    const task = await b.call<TaskRecord>('task.change', { action: 'create', fields: {
+      title: 'Personal cross-host task', assigneeBotId: hostKey(A, targetBot.botId), launchSafetyMode: 'bypass'
+    } })
+    await b.call('task.change', { action: 'start', id: task.id, version: task.version })
+    await vi.waitFor(async () => {
+      const current = (await b.call<TaskRecord[]>('task.list')).find((entry) => entry.id === task.id)
+      expect(current?.launchError).toBeUndefined()
+      expect(current?.sessionIds?.length).toBeGreaterThan(0)
+      const session = await a.call<{ launch?: { safetyMode?: string } }>('session.get', { sessionId: onHostId(A, current!.sessionIds![0]!) })
+      expect(session.launch?.safetyMode).toBe('bypass')
+    }, { timeout: 8000 })
+    await a.close()
+    a = await boot(join(root, 'a'))
+    expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
+    await vi.waitFor(async () => expect((await b.status()).peers.find((p) => p.nodeId === A)?.workbench).toBe(true))
+    await a.manage('revoke', { nodeId: B })
+    await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} })).rejects.toThrow()
+  } finally {
+    await Promise.all([a.close(), b.close()])
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30000)

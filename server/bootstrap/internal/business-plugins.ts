@@ -33,7 +33,7 @@ export interface TaskBotLauncher {
     botId: string,
     title: string,
     prompt: string,
-    options?: { readonly safetyMode?: PermissionTier }
+    options?: { readonly safetyMode?: PermissionTier; readonly nativeLaunchMode?: { readonly agent: string; readonly value: string } }
   ): Promise<{ readonly sessionId: string; kickoff(): Promise<Result<void>> } | null>
   startRemoteConversation?(
     hostId: string,
@@ -41,7 +41,7 @@ export interface TaskBotLauncher {
     reservedSessionId: string,
     title: string,
     prompt: string,
-    options?: { readonly safetyMode?: PermissionTier }
+    options?: { readonly safetyMode?: PermissionTier; readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }; readonly personalOwner?: boolean }
   ): Promise<{ readonly sessionId: string; readonly hostName?: string } | null>
 }
 
@@ -129,7 +129,11 @@ export function createBusinessPlugins(
         const title = ready.title.slice(0, 120)
         const effectiveSafety =
           remoteGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
-        const launchOptions = effectiveSafety ? { safetyMode: effectiveSafety } : undefined
+        const launchOptions = {
+          ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),
+          ...(ready.nativeLaunchMode ? { nativeLaunchMode: ready.nativeLaunchMode } : {}),
+          personalOwner: remoteGrantCheck.grant.personalOwner === true && remoteGrantCheck.grant.grantedBy.kind === 'local_admin'
+        }
         void (async () => {
           let releaseTask: (() => void) | undefined
           try {
@@ -188,7 +192,10 @@ export function createBusinessPlugins(
       const title = ready.title.slice(0, 120)
       const effectiveLocalSafety =
         localGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
-      const launchOptions = effectiveLocalSafety ? { safetyMode: effectiveLocalSafety } : undefined
+      const launchOptions = effectiveLocalSafety || ready.nativeLaunchMode ? {
+        ...(effectiveLocalSafety ? { safetyMode: effectiveLocalSafety } : {}),
+        ...(ready.nativeLaunchMode ? { nativeLaunchMode: ready.nativeLaunchMode } : {})
+      } : undefined
       void (async () => {
         let releaseTask: (() => void) | undefined
         let releaseBot: (() => void) | undefined

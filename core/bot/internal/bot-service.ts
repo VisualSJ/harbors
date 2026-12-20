@@ -202,7 +202,10 @@ export function createBotService(options: BotServiceOptions): IBotService {
               : undefined
           if (currentRow) {
             const nextValues = { ...currentRow.values }
-            if (syncedTier) nextValues.safetyMode = syncedTier
+            if (syncedTier) {
+              nextValues.safetyMode = syncedTier
+              delete nextValues.nativeLaunchMode
+            }
             else delete nextValues.safetyMode
             storage.defaults.save({ ...currentRow, values: nextValues })
             eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })
@@ -232,7 +235,13 @@ export function createBotService(options: BotServiceOptions): IBotService {
         const effectiveEffort = options?.effort ?? defaults.effort
         const effectiveSafety = isSide
           ? (options?.safetyMode ?? 'plan')
-          : (options?.safetyMode ?? defaults.safetyMode)
+          : options?.nativeLaunchMode ? undefined : (options?.safetyMode ?? defaults.safetyMode)
+        const nativeLaunchMode = !isSide && !options?.safetyMode
+          ? (options?.nativeLaunchMode?.agent === effectiveKind ? options.nativeLaunchMode.value : defaults.nativeLaunchMode)
+          : undefined
+        if (options?.nativeLaunchMode && options.nativeLaunchMode.agent !== effectiveKind) {
+          return err(createHarborError('CONFLICT', '任务指定的原厂模式不属于目标引擎，请重新选择'))
+        }
         return ok(
           sessionService.createAgentSessionRecord({
             workspaceId: BOT_WORKSPACE_ID,
@@ -246,7 +255,8 @@ export function createBotService(options: BotServiceOptions): IBotService {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-              ...(effectiveSafety ? { safetyMode: effectiveSafety } : {})
+              ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),
+              ...(nativeLaunchMode ? { nativeLaunchMode } : {})
             }
           })
         )

@@ -103,6 +103,8 @@ export interface SessionRecord {
     model?: string
     effort?: string
     safetyMode?: PermissionTier
+    nativeLaunchMode?: string
+    runtimeNativeMode?: string
     delegatedFrom?: SessionDelegationOrigin
   }
   readonly delegatedFrom?: SessionDelegationOrigin

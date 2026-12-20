@@ -32,7 +32,8 @@ import {
   createSessionService,
   createSqliteStorage,
   createTaskService,
-  createWorkerService
+  createWorkerService,
+  verifyTaskExecutionGrant
 } from '@harbor/core'
 import { safetyMode } from '../../core/agent-supervisor/internal/safety.js'
 import { createBusinessPlugins } from '../../server/bootstrap/internal/business-plugins.js'
@@ -76,6 +77,7 @@ function makeFakeConn(
     deviceId?: string
     multiHost?: boolean
     deviceCapabilities?: DeviceCapabilities
+    fullTrust?: boolean
   }
 ): { conn: DispatcherConnection; sentEvents: ServerEvent[] } {
   const sentEvents: ServerEvent[] = []
@@ -86,6 +88,7 @@ function makeFakeConn(
     deviceId: opts.deviceId,
     multiHost: opts.multiHost,
     deviceCapabilities: opts.deviceCapabilities,
+    fullTrust: opts.fullTrust,
     capabilities: [],
     sendFrame: () => true,
     sendEvent: (ev) => {
@@ -236,6 +239,27 @@ describe('M2.4 SEC-03: TaskExecutionGrant invalidation on content/config/schedul
     expect(reloaded?.executionGrant?.authorizationStatus).toBe('active')
     expect(reloaded?.executionGrant?.taskContentHash).toBe(computeTaskContentHash(reloaded!))
   })
+})
+
+it('persists native recurring modes and protects them with the existing grant hash', () => {
+  const dir = makeTempDir('hb-native-task-')
+  const db = join(dir, 'tasks.db')
+  const native = { agent: 'custom', value: 'native-special' }
+  const first = createTaskService(db, { nodeId: HOST_A })
+  const rule = first.command({ action: 'create', fields: { title: 'Native schedule', assigneeBotId: 'bot-1' },
+    recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'UTC', nativeLaunchMode: native } })
+  expect(rule.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
+  expect(rule.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
+  first.close()
+  const reopened = createTaskService(db, { nodeId: HOST_A })
+  onTestFinished(() => reopened.close())
+  const stored = reopened.list().find(task => task.id === rule.id)!
+  expect(stored.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
+  expect(reopened.verifyExecutionGrant(stored.id).ok).toBe(true)
+  const run = reopened.command({ action: 'runNow', id: stored.id, version: stored.version })
+  expect(run.nativeLaunchMode).toEqual(native)
+  expect(reopened.verifyExecutionGrant(run.id).ok).toBe(true)
+  expect(verifyTaskExecutionGrant({ ...run, nativeLaunchMode: { ...native, value: 'modified' } }).ok).toBe(false)
 })
 
 describe('M2.4 SEC-04: Remote device revocation & persistent automation containment', () => {
@@ -565,6 +589,25 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
     expect(noTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'catalog')).toBe(true)
     expect(withTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'tasks')).toBe(true)
 
+    // A confirmed device issues personal automation independent of device lifetime.
+    const { conn: trusted } = makeFakeConn('trusted', {
+      clientKind: 'remote', deviceId: DEVICE_1, fullTrust: true,
+      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: true }
+    })
+    const created = await dispatcher.handler.onRpcRequest(trusted, {
+      id: 'personal', method: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { title: 'Personal automation', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' }, at: Date.now() + 3_600_000, minutes: 60 }
+    })
+    expect(created.error).toBeUndefined()
+    const personal = tasks.list().find((t) => t.title === 'Personal automation')!
+    expect(personal.executionGrant).toMatchObject({ grantedBy: { kind: 'local_admin' }, personalOwner: true })
+    tasks.revokeTaskGrantsForDevice(DEVICE_1)
+    expect(tasks.list().find((t) => t.id === personal.id)?.executionGrant?.authorizationStatus).toBe('active')
+    expect(tasks.verifyExecutionGrant(personal.id, { targetCeilingMode: 'plan', isCrossHost: true })).toMatchObject({ ok: true, effectiveSafetyMode: 'bypass' })
+    const { personalOwner: _marker, ...legacyGrant } = personal.executionGrant!
+    expect(verifyTaskExecutionGrant({ ...personal, executionGrant: legacyGrant }, { targetCeilingMode: 'plan', isCrossHost: true }).ok).toBe(false)
+    expect(verifyTaskExecutionGrant({ ...personal, title: 'Changed without approval' }).ok).toBe(false)
+
     // syncTasks=false independently blocks op: 'taskSync'
     await expect(
       nodes.callPeer(HOST_B, { op: 'taskSync', versionVector: {} })
@@ -810,6 +853,16 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
       { nodeId: HOST_A }
     )
     expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'plan' }))
+    const nativeRequest = {
+      op: 'delegate' as const, action: 'start' as const,
+      reservedSessionId: 'sess_task_cross_native',
+      origin: { sessionId: 'sess_task_cross_native', botId: 'harbor-task' },
+      botId: 'B', title: 'Native', prompt: 'Inspect',
+      nativeLaunchMode: { agent: 'claude', value: 'native-special' }
+    }
+    await expect(run(nativeRequest, { nodeId: HOST_A })).rejects.toThrow(/完整信任/)
+    await run(nativeRequest, { nodeId: HOST_A, fullTrust: true })
+    expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ nativeLaunchMode: nativeRequest.nativeLaunchMode }))
 
     await expect(
       run(
@@ -862,9 +915,26 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
         launchSafetyMode: 'plan'
       }
     })
-    const manualRun = tasks.command({ action: 'runNow', id: recRule.id, version: recRule.version })
+    const manualRun = tasks.command({ action: 'runNow', id: recRule.id, version: recRule.version, runNowSafetyMode: 'bypass' })
     expect(manualRun.executionGrant?.grantScope).toBe('single_run')
-    expect(manualRun.launchSafetyMode).toBe('plan')
+    expect(manualRun.launchSafetyMode).toBe('bypass')
+    expect(tasks.list().find((t) => t.id === recRule.id)?.schedule?.recurrence?.launchSafetyMode).toBe('plan')
+    expect(tasks.verifyExecutionGrant(manualRun.id, { targetCeilingMode: 'plan' })).toMatchObject({ ok: true, effectiveSafetyMode: 'bypass' })
+    const currentRule = tasks.list().find((t) => t.id === recRule.id)!
+    const inheritedRun = tasks.command({ action: 'runNow', id: currentRule.id, version: currentRule.version, runNowSafetyMode: null })
+    expect(inheritedRun.launchSafetyMode).toBeUndefined()
+    expect(tasks.verifyExecutionGrant(inheritedRun.id, { targetCeilingMode: 'auto' })).toMatchObject({ ok: true })
+    const nativeRule = tasks.list().find((t) => t.id === recRule.id)!
+    const nativeRun = tasks.command({ action: 'runNow', id: nativeRule.id, version: nativeRule.version,
+      runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' } })
+    expect(nativeRun.nativeLaunchMode).toEqual({ agent: 'custom', value: 'native-special' })
+    expect(nativeRun.launchSafetyMode).toBeUndefined()
+    expect(tasks.verifyExecutionGrant(nativeRun.id)).toMatchObject({ ok: true })
+    expect(verifyTaskExecutionGrant({ ...nativeRun, nativeLaunchMode: { agent: 'custom', value: 'other' } }).ok).toBe(false)
+    const { personalOwner: _nativeMarker, ...restrictedGrant } = nativeRun.executionGrant!
+    expect(verifyTaskExecutionGrant({ ...nativeRun, executionGrant: restrictedGrant }).ok).toBe(false)
+    tasks.command({ action: 'complete', id: nativeRun.id, version: nativeRun.version })
+    tasks.command({ action: 'complete', id: inheritedRun.id, version: inheritedRun.version })
     tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
 
     // Advance 3 hours past next 09:00 -> BOT_CATCH_UP_MAX_LAG_MS (2h) turns into remind_only
@@ -890,7 +960,7 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     expect(syncedOnA.executionGrant).toBeUndefined()
     expect(tasks.readyForBot().some((t) => t.id === pt.id)).toBe(false)
 
-    // 5. business-plugins records launchError when target ceiling rejects safety mode
+    // 5. A personal task uses its explicitly selected mode for this launch.
     const tLoose = tasks.command({
       action: 'create',
       fields: { title: 'Too loose task', assigneeBotId: 'bot-strict', launchSafetyMode: 'auto' }
@@ -918,8 +988,8 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     })
     onTestFinished(() => business.close())
     business.tick()
-    expect(startConversation).not.toHaveBeenCalled()
-    expect(tasks.list().find((t) => t.id === tLoose.id)?.launchError).toContain('超出目标主机允许上限')
+    expect(startConversation).toHaveBeenCalledWith('bot-strict', 'Too loose task', expect.any(String), { safetyMode: 'auto' })
+    expect(tasks.list().find((t) => t.id === tLoose.id)?.launchError).toBeUndefined()
   })
 
   it('converges unconfigured Antigravity Bot safetyMode to default while respecting explicit persisted auto', () => {

@@ -5,6 +5,7 @@ import {
   TaskCommandSchema,
   TaskMutationSchema,
   TaskRecurrenceSafetySchema,
+  NativeLaunchModeSchema,
   TaskRefSchema,
   TaskStatusSchema,
   VersionVectorSchema
@@ -22,6 +23,13 @@ export const NodeOperation = z.discriminatedUnion('op', [
       delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional(),
       method: z.enum([
         'device.rename',
+        'hub.status',
+        'hub.manage',
+        'node.status',
+        'node.manage',
+        'daemon.status',
+        'daemon.autostart',
+        'diagnostics.read',
         'workspace.directories',
         'workspace.files',
         'workspace.list',
@@ -129,6 +137,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
       title: z.string().max(160).optional(),
       prompt: z.string().trim().min(1).max(16000).optional(),
       safetyMode: TaskRecurrenceSafetySchema.optional(),
+      nativeLaunchMode: NativeLaunchModeSchema.optional(),
       origin: z
         .object({
           hostId: id.optional(),
@@ -299,6 +308,7 @@ export interface NodeStatus {
   peers: {
     nodeId: string
     publicKey?: string
+    fullTrust?: boolean
     online: boolean
     linkState?: PeerLinkState
     lastError?: string

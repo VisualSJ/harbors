@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { INVITE_TTL_MS, parsePairUrl, type NodeGrant, type NodeInviteResult, type NodeStatus } from '@harbor/contracts'
+import { INVITE_TTL_MS, parsePairUrl, type NodeInviteResult, type NodeStatus } from '@harbor/contracts'
 import {
   Badge,
   Banner,
@@ -59,8 +59,8 @@ function connectionHint(p: Peer, t: TranslatorFn) {
 export const short = (id: string) => id.slice(0, 12)
 export const message = (e: unknown) => (e instanceof Error ? e.message : translate('nodes.failure'))
 
-async function rpc<T>(method: string, params?: unknown) {
-  const result = await client.call<T>(method, params)
+async function rpc<T>(method: string, params?: unknown, host = '') {
+  const result = host ? await client.callHost<T>(host, method, params) : await client.call<T>(method, params)
   if (!result.ok) throw Error(result.error.message)
   return result.value
 }
@@ -77,7 +77,7 @@ function defaultKey(id: string) {
   return 'harbor.defaultHost.' + id
 }
 
-export function useNodes(connection: string, reconnectEpoch = 0) {
+export function useNodes(connection: string, reconnectEpoch = 0, targetHost = '') {
   const [status, setStatus] = useState<NodeStatus>()
   const [error, setError] = useState('')
   const [refresh, reload] = useState(0)
@@ -95,7 +95,7 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
       running = true
       dirty = false
       try {
-        const next = await rpc<NodeStatus>('node.status')
+        const next = await rpc<NodeStatus>('node.status', undefined, targetHost)
         if (!disposed) {
           setStatus(next)
           setError('')
@@ -127,8 +127,9 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
       off()
       clearInterval(timer)
     }
-  }, [connection, refresh, reconnectEpoch])
+  }, [connection, refresh, reconnectEpoch, targetHost])
   return {
+    targetHost,
     status: connection && !error ? status : undefined,
     error,
     linkState: !connection ? ('disabled' as const) : error || status?.linkState === 'unknown' ? ('unknown' as const) : (status?.linkState ?? 'unknown'),
@@ -173,7 +174,7 @@ function isNodeInviteResult(value: unknown): value is NodeInviteResult {
 
 export function NodePanel() {
   const t = useT()
-  const { status, changed, error: loadError, preferred: defaultHost } = useContext(NodesContext)!
+  const { status, changed, error: loadError, preferred: defaultHost, targetHost } = useContext(NodesContext)!
   const [error, setError] = useState('')
   const [peerName, setPeerName] = useState('')
   const [name, setName] = useState<string>()
@@ -183,20 +184,8 @@ export function NodePanel() {
     name: string
     localTaskCount: number
   } | null>(null)
-  const [confirmAuthorizePeer, setConfirmAuthorizePeer] = useState<{
-    nodeId: string
-    name: string
-    grant: NodeGrant
-    taskRead: boolean
-    taskWrite: boolean
-    taskExecute: boolean
-    syncTasks: boolean
-  } | null>(null)
-  const [draftGrant, setDraftGrant] = useState<NodeGrant>('read')
-  const [draftTaskRead, setDraftTaskRead] = useState(false)
-  const [draftTaskWrite, setDraftTaskWrite] = useState(false)
-  const [draftTaskExecute, setDraftTaskExecute] = useState(false)
-  const [draftSyncTasks, setDraftSyncTasks] = useState(false)
+  const [confirmTrustPeer, setConfirmTrustPeer] = useState(false)
+  const [confirmDiscovery, setConfirmDiscovery] = useState<{ nodeId: string; hubId: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
@@ -239,11 +228,6 @@ export function NodePanel() {
     setInvite(null)
     select(peer.nodeId)
     setPeerName(peer.name ?? peer.alias ?? '')
-    setDraftGrant(peer.grant ?? (peer.allowWorkbench ? 'write' : 'none'))
-    setDraftTaskRead(peer.taskRead === true)
-    setDraftTaskWrite(peer.taskWrite === true)
-    setDraftTaskExecute(peer.taskExecute === true)
-    setDraftSyncTasks(peer.syncTasks === true)
     setConfirmRemoval(false)
   }
   function home() {
@@ -259,12 +243,13 @@ export function NodePanel() {
   }, [status, page, invite, invitedFrom])
 
   async function renamePeer(device: Peer) {
+    if (targetHost) return
     setBusy(true)
     setError('')
     try {
       const result = await client.callHost(device.nodeId, 'device.rename', { name: peerName.trim() })
       if (!result.ok) throw Error(result.error.message)
-      changed(await rpc<NodeStatus>('node.status'))
+      changed(await rpc<NodeStatus>('node.status', undefined, targetHost))
     } catch (e) {
       setError(message(e))
     } finally {
@@ -276,7 +261,7 @@ export function NodePanel() {
     setBusy(true)
     setError('')
     try {
-      const value = await rpc<NodeStatus | NodeInviteResult | string>('node.manage', { action, ...fields })
+      const value = await rpc<NodeStatus | NodeInviteResult | string>('node.manage', { action, ...fields }, targetHost)
       if (typeof value === 'string') {
         const now = Date.now()
         const nextInvite: NodeInviteState = {
@@ -480,7 +465,7 @@ export function NodePanel() {
                     variant="secondary"
                     disabled={busy}
                     onClick={() =>
-                      void manage('requestPeer', { nodeId: cand.nodeId, hubId: cand.hubId })
+                      setConfirmDiscovery({ nodeId: cand.nodeId, hubId: cand.hubId })
                     }
                   >
                     {t('hub.requestPeer')}
@@ -489,6 +474,12 @@ export function NodePanel() {
               ))}
             </section>
           )}
+
+          {confirmDiscovery && <ConfirmDialog title={t('nodes.confirmTrust')} confirmLabel={t('hub.requestPeer')} onClose={() => setConfirmDiscovery(null)} onConfirm={() => {
+            const target = confirmDiscovery
+            setConfirmDiscovery(null)
+            void manage('requestPeer', { ...target, fullTrust: true })
+          }}><p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p></ConfirmDialog>}
 
           {peers.length > 0 && (
             <div className="hb-nodes-row">
@@ -538,7 +529,7 @@ export function NodePanel() {
               <Button
                 size="sm"
                 onClick={() => void renamePeer(device)}
-                disabled={busy || isPeerReadOnly(device) || !peerName.trim() || peerName.trim() === device.name}
+                disabled={busy || Boolean(targetHost) || isPeerReadOnly(device) || !peerName.trim() || peerName.trim() === device.name}
               >
                 {t('nodes.saveName')}
               </Button>
@@ -593,118 +584,10 @@ export function NodePanel() {
               <p>
                 {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
               </p>
+              {!device.fullTrust && <p>{t('nodes.legacyTrustHint')}</p>}
               <div className="hb-nodes-row">
-                <span>{t('nodes.grantLabel')}</span>
-                <Select
-                  ariaLabel={t('nodes.grantLabel')}
-                  value={draftGrant}
-                  disabled={busy}
-                  options={[
-                    { value: 'none', label: t('nodes.grantNone') },
-                    { value: 'read', label: t('nodes.grantRead') },
-                    { value: 'write', label: t('nodes.grantWrite') }
-                  ]}
-                  onValueChange={(next) => {
-                    const g = next as NodeGrant
-                    setDraftGrant(g)
-                    if (g !== 'write') {
-                      setDraftTaskWrite(false)
-                      setDraftTaskExecute(false)
-                      setDraftSyncTasks(false)
-                    }
-                    if (g === 'none') {
-                      setDraftTaskRead(false)
-                    }
-                  }}
-                />
-              </div>
-              {draftGrant !== 'none' && (
-                <div className="hb-nodes-row" role="group" aria-label={t('nodes.taskPermissions')}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draftTaskRead}
-                      disabled={busy}
-                      onChange={(e) => setDraftTaskRead(e.target.checked)}
-                    />{' '}
-                    {t('nodes.taskRead')}
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draftGrant === 'write' && draftTaskWrite}
-                      disabled={busy || draftGrant !== 'write'}
-                      onChange={(e) => setDraftTaskWrite(e.target.checked)}
-                    />{' '}
-                    {t('nodes.taskWrite')}
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draftGrant === 'write' && draftTaskExecute}
-                      disabled={busy || draftGrant !== 'write'}
-                      onChange={(e) => setDraftTaskExecute(e.target.checked)}
-                    />{' '}
-                    {t('nodes.taskExecute')}
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={draftGrant === 'write' && draftSyncTasks}
-                      disabled={busy || draftGrant !== 'write'}
-                      onChange={(e) => setDraftSyncTasks(e.target.checked)}
-                    />{' '}
-                    {t('nodes.taskSyncToggle')}
-                  </label>
-                </div>
-              )}
-              <div className="hb-nodes-row">
-                <Button
-                  variant={draftGrant === 'none' ? 'secondary' : 'primary'}
-                  size="sm"
-                  disabled={busy}
-                  data-testid="peer-apply-grant-btn"
-                  onClick={() => {
-                    const next = {
-                      nodeId: device.nodeId,
-                      name: device.name || device.alias || short(device.nodeId),
-                      grant: draftGrant,
-                      taskRead: draftGrant !== 'none' && draftTaskRead,
-                      taskWrite: draftGrant === 'write' && draftTaskWrite,
-                      taskExecute: draftGrant === 'write' && draftTaskExecute,
-                      syncTasks: draftGrant === 'write' && draftSyncTasks
-                    }
-                    const needsConfirm =
-                      (next.grant === 'write' && device.grant !== 'write') ||
-                      (next.taskExecute && !device.taskExecute) ||
-                      (next.syncTasks && !device.syncTasks)
-                    if (needsConfirm) {
-                      setConfirmAuthorizePeer(next)
-                    } else if (next.grant === 'none') {
-                      void manage('deauthorize', { nodeId: next.nodeId })
-                    } else {
-                      void manage('authorize', {
-                        nodeId: next.nodeId,
-                        grant: next.grant,
-                        taskRead: next.taskRead,
-                        taskWrite: next.taskWrite,
-                        taskExecute: next.taskExecute,
-                        syncTasks: next.syncTasks
-                      })
-                    }
-                  }}
-                >
-                  {t('nodes.applyGrant')}
-                </Button>
-                {device.allowWorkbench && (
-                  <Button
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}
-                  >
-                    {t('nodes.revoke')}
-                  </Button>
-                )}
+                {!device.fullTrust && <Button variant="primary" size="sm" disabled={busy || !device.online} onClick={() => setConfirmTrustPeer(true)}>{t('nodes.confirmTrust')}</Button>}
+                {device.allowWorkbench && <Button size="sm" disabled={busy} onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}>{t('nodes.revoke')}</Button>}
               </div>
             </section>
           )}
@@ -754,38 +637,11 @@ export function NodePanel() {
               )}
             </section>
           )}
-          {confirmAuthorizePeer && (
-            <ConfirmDialog
-              title={t('nodes.highRiskGrantConfirmTitle', { name: confirmAuthorizePeer.name })}
-              confirmLabel={t('hub.peerAuthorizeConfirm')}
-              onClose={() => setConfirmAuthorizePeer(null)}
-              onConfirm={() => {
-                const target = confirmAuthorizePeer
-                setConfirmAuthorizePeer(null)
-                void manage('authorize', {
-                  nodeId: target.nodeId,
-                  grant: target.grant,
-                  taskRead: target.taskRead,
-                  taskWrite: target.taskWrite,
-                  taskExecute: target.taskExecute,
-                  syncTasks: target.syncTasks
-                })
-              }}
-            >
-              <p className="hb-confirm-copy">
-                {t('nodes.highRiskGrantConfirmDesc', {
-                  name: confirmAuthorizePeer.name,
-                  id: short(confirmAuthorizePeer.nodeId),
-                  details: [
-                    confirmAuthorizePeer.grant === 'write' ? 'write' : '',
-                    confirmAuthorizePeer.taskExecute ? 'taskExecute' : '',
-                    confirmAuthorizePeer.syncTasks ? 'syncTasks' : ''
-                  ]
-                    .filter(Boolean)
-                    .join(', ')
-                })}
-              </p>
-            </ConfirmDialog>
+          {confirmTrustPeer && (
+            <ConfirmDialog title={t('nodes.confirmTrust')} confirmLabel={t('nodes.confirmTrust')} onClose={() => setConfirmTrustPeer(false)} onConfirm={() => {
+              setConfirmTrustPeer(false)
+              void manage('confirmFullTrust', { nodeId: device.nodeId })
+            }}><p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p></ConfirmDialog>
           )}
           {confirmSyncPeer && (
             <ConfirmDialog
@@ -981,6 +837,7 @@ export function NodePanel() {
       {page === 'add' && (
         <>
           <p>{t('nodes.addHint')}</p>
+          <p>{t('nodes.fullTrustHint')}</p>
           <div className="hb-nodes-row">
             <Input
               aria-label={t('nodes.peerInvite')}
@@ -992,7 +849,7 @@ export function NodePanel() {
               size="sm"
               variant="primary"
               disabled={busy || !link.trim()}
-              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined })}
+              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined, fullTrust: true })}
             >
               {t('nodes.connect')}
             </Button>
@@ -1001,4 +858,9 @@ export function NodePanel() {
       )}
     </div>
   )
+}
+
+export function TargetNodesPanel({ host, connected }: { readonly host: string; readonly connected: boolean }) {
+  const nodes = useNodes(connected ? host : '', 0, host)
+  return <NodesContext.Provider value={nodes}><NodePanel /></NodesContext.Provider>
 }

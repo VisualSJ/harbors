@@ -422,6 +422,7 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
         multiHost: false
       }
     })
+    await hostB.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: nodeA })
     await vi.waitFor(async () => {
       const st = await hostA.call<NodeStatus>('node.status')
       expect(st.peers.find((p) => p.nodeId === nodeB)?.workbench).toBe(true)

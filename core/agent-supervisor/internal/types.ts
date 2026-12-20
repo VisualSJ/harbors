@@ -77,6 +77,8 @@ export interface CreateStructuredAgentInput {
   readonly sideOfSessionId?: SessionId | null
   readonly delegatedFrom?: SessionDelegationOrigin
   readonly defaultSafetyMode?: string
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
+  readonly runtimeNativeMode?: { readonly agent: string; readonly value: string }
   readonly fallbackUnsupportedSafetyToDefault?: boolean
   readonly env?: Readonly<Record<string, string>>
   readonly commandOverride?: string

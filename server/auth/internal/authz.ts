@@ -108,7 +108,7 @@ function isBypassRequestedByParams(action: string, params?: Readonly<Record<stri
   if (action === RPC_METHOD.TASK_CHANGE) {
     const fields = params.fields as Record<string, unknown> | undefined
     const recurrence = params.recurrence as Record<string, unknown> | undefined
-    return fields?.launchSafetyMode === 'bypass' || recurrence?.launchSafetyMode === 'bypass'
+    return params.runNowSafetyMode === 'bypass' || fields?.launchSafetyMode === 'bypass' || recurrence?.launchSafetyMode === 'bypass'
   }
   if (action === RPC_METHOD.NODE_CALL) {
     const input = params.input as Record<string, unknown> | undefined
@@ -141,7 +141,10 @@ export function checkDangerousBypassSwitch(input: {
         'bypass'
       )
     case 'remote_device':
-      return deny('BYPASS_DENIED', 'Remote devices cannot enable or switch to bypass mode', 'bypass')
+      if (input.subject.fullTrust === true && input.confirmDangerousBypass === true) {
+        return allow('Trusted device explicitly confirmed dangerous bypass mode')
+      }
+      return deny('BYPASS_DENIED', 'Remote devices cannot enable or switch to bypass mode without confirmation', 'bypass')
     case 'managed_agent':
       return deny('BYPASS_DENIED', 'Managed agent processes cannot enable or switch to bypass mode', 'bypass')
     case 'peer_node':
@@ -283,11 +286,13 @@ function authorizeRemoteDevice(ctx: AuthzContext, effectiveRule: AuthzActionRule
   const { subject, action, params, resource } = ctx
   if (subject.kind !== 'remote_device') return deny('CAPABILITY_DENIED', 'Invalid remote device subject')
 
-  if (effectiveRule.access === 'local_only') {
-    return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')
-  }
   if (effectiveRule.access === 'sync_tasks') {
     return deny('PEER_DENIED', `Action ${action} is restricted to peer-to-peer sync`, 'syncTasks')
+  }
+  if (action === RPC_METHOD.AGENT_HOOK) return deny('LOCAL_ONLY', 'Agent hooks require a local hook connection', 'local_only')
+  if (subject.fullTrust === true) return allow('Confirmed personal device')
+  if (effectiveRule.access === 'local_only') {
+    return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')
   }
 
   // Bypass safety mode boundary for remote devices (always fail-closed).
@@ -319,6 +324,9 @@ function authorizePeerNode(ctx: AuthzContext, effectiveRule: AuthzActionRule): A
   if (subject.kind !== 'peer_node') return deny('PEER_DENIED', 'Invalid peer node subject')
 
   const viaPhone = ctx.viaPhone === true || subject.viaPhone === true
+
+  if (action === RPC_METHOD.AGENT_HOOK) return deny('LOCAL_ONLY', 'Agent hooks require a local hook connection', 'local_only')
+  if (subject.fullTrust === true && effectiveRule.access !== 'sync_tasks') return allow('Confirmed personal peer')
 
   if (effectiveRule.access === 'local_only') {
     return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')

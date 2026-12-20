@@ -684,7 +684,7 @@ it('forwards launchSafetyMode on remote Bot launch and records launchFailed to s
     expect.stringMatching(/^sess_task_/),
     'Remote audit',
     'Remote audit',
-    { safetyMode: 'plan' }
+    { safetyMode: 'plan', personalOwner: true }
   )
 
   // Subsequent ticks must NOT keep hammering the remote host while launchError is set

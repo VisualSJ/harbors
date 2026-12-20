@@ -459,11 +459,23 @@ export function wrapCustomPluginAdapter(
     supportsStructured,
     source: 'plugin'
   }
+  const nativeLaunchModes = supportsStructured && Array.isArray(rawAdapter.nativeLaunchModes)
+    ? rawAdapter.nativeLaunchModes.slice(0, 64).flatMap((item: unknown) => {
+        if (!isRecord(item) || typeof item.value !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(item.value) ||
+          typeof item.name !== 'string' || !item.name.trim() || item.name.length > 256 ||
+          item.disabled === true) return []
+        return [{ value: item.value, name: item.name,
+          ...(typeof item.description === 'string' && item.description.length <= 1024
+            ? { description: item.description } : {}) }]
+      })
+    : []
 
   return {
     kind: finalManifest.kind,
     supportsStructured,
     manifest: finalManifest,
+    ...(nativeLaunchModes.length ? { nativeLaunchModes } : {}),
     listModels:
       typeof rawAdapter.listModels === 'function'
         ? () => (rawAdapter.listModels as NonNullable<IAgentAdapter['listModels']>)()

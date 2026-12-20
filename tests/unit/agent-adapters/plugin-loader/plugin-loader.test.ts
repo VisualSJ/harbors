@@ -134,6 +134,11 @@ it('loads model capabilities from external adapters and isolates broken catalogs
       },
       createAdapter() {
         return {
+          nativeLaunchModes: [
+            { value: 'native-special', name: 'Special', description: 'Native mode' },
+            { value: 'bad mode', name: 'Bad' },
+            { value: 'disabled', name: 'Disabled', disabled: true }
+          ],
           async listModels() {
             return [{ name: 'model.v2', levels: ['low', 'bad value'], other: 'ignored' },
               { name: '-invalid', levels: [] }]
@@ -158,6 +163,8 @@ it('loads model capabilities from external adapters and isolates broken catalogs
   expect(options.find(o => o.kind === 'codex')?.models).toEqual([])
   expect(options.find(o => o.kind === 'claude')?.input).toBe('text')
   expect(options.some(o => o.kind === 'generic')).toBe(false)
+  expect((await registry.catalog()).find(entry => entry.kind === 'example')?.nativeLaunchModes)
+    .toEqual([{ value: 'native-special', name: 'Special', description: 'Native mode' }])
 })
 
 it('bounds slow model catalogs and skips unrelated adapters on save', async () => {
