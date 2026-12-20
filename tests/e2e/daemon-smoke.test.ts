@@ -167,6 +167,7 @@ describe('harbor end-to-end smoke test (daemon + Unix Socket CLI + WebSocket Fro
         })
 
       const helloRes = await wsRpc('ws-hello', RPC_METHOD.HELLO, {
+        compatTag: 'harbor.compat.v1',
         protocolVersion: PROTOCOL_VERSION,
         token: daemon.token,
         clientKind: 'frontend',
@@ -243,6 +244,7 @@ describe('harbor end-to-end smoke test (daemon + Unix Socket CLI + WebSocket Fro
         id: 'bad-1',
         method: RPC_METHOD.HELLO,
         params: {
+          compatTag: 'harbor.compat.v1',
           protocolVersion: PROTOCOL_VERSION,
           token: 'wrong-token-value',
           clientKind: 'frontend',

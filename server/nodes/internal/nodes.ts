@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   buildPairUrl,
+  COMPAT_STEPS,
   createHarborError,
   err,
   hostKey,
@@ -427,9 +428,11 @@ export function createNodes(options: CreateNodesOptions) {
     get identity() {
       return ensureIdentity()
     },
+    compatSteps: COMPAT_STEPS,
     sendRelay(hubId, toId, channelId, payload) {
       return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
     },
+    getRelayNegotiation: (hubId) => connectors.get(hubId)?.getNegotiation(),
     getKnownPeer: (nodeId) => findPeer(nodeId),
     getLocalPermissions: (peerNodeId) => localPermissions(peerNodeId),
     consumeInviteSecret(inviteId) {
@@ -654,6 +657,8 @@ export function createNodes(options: CreateNodesOptions) {
       bridge,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
+      compatSteps: COMPAT_STEPS,
+      getRelayNegotiation: (hubId) => connectors.get(hubId)?.getNegotiation(),
       verifyAndBindInvite(inviteId, deviceId) {
         sweepExpiredTickets()
         const inv = invites.get(inviteId)

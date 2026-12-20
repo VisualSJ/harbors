@@ -290,7 +290,32 @@ export function ShellBanners({
 
   return (
     <>
-      {!hasSession && remote && conn.state !== 'connected' ? (
+      {conn.buildMismatch && (
+        <Banner
+          layout="strip"
+          variant="warning"
+          action={
+            <Button size="sm" variant="primary" onClick={() => window.location.reload()}>
+              {t('conn.refresh')}
+            </Button>
+          }
+        >
+          {t('conn.buildMismatch')}
+        </Banner>
+      )}
+      {!hasSession && conn.compatError ? (
+        <Banner
+          layout="strip"
+          variant="danger"
+          action={
+            <Button size="sm" variant="secondary" onClick={onOpenConnection}>
+              {t('conn.settings')}
+            </Button>
+          }
+        >
+          {`${t('conn.compatError')} (${conn.compatError.code}/${conn.compatError.layer}/${conn.compatError.upgradeTarget}): ${conn.compatError.message}`}
+        </Banner>
+      ) : !hasSession && remote && conn.state !== 'connected' ? (
         <Banner layout="strip" variant="warning">
           {t('lan.reconnecting')}
         </Banner>

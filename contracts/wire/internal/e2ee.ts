@@ -30,6 +30,14 @@ export interface E2eeTranscriptInput {
   readonly responderPublicKey: string
   readonly responderEphPublicKey: string
   readonly responderNonce: string
+  /**
+   * When any negotiation field is present, the transcript upgrades to
+   * `harbor-e2ee-v2` and binds compatTag, wireVersion, and canonical sorted
+   * effectiveCapabilities under the Ed25519 signature (anti-downgrade).
+   */
+  readonly compatTag?: string
+  readonly wireVersion?: number
+  readonly effectiveCapabilities?: readonly string[]
 }
 
 export interface DerivedE2eeKeys {
@@ -165,7 +173,36 @@ export function generateX25519KeyPair(): X25519KeyPair {
   }
 }
 
+export function canonicalizeE2eeCapabilities(
+  capabilities: readonly string[] | undefined
+): string[] {
+  if (!capabilities || capabilities.length === 0) return []
+  return [...new Set(capabilities)].sort((a, b) => a.localeCompare(b))
+}
+
 export function computeE2eeTranscriptHash(input: E2eeTranscriptInput): string {
+  const bindCompat =
+    input.compatTag !== undefined ||
+    input.wireVersion !== undefined ||
+    input.effectiveCapabilities !== undefined
+  if (bindCompat) {
+    const canonicalCaps = canonicalizeE2eeCapabilities(input.effectiveCapabilities).join(',')
+    const canonical = [
+      'harbor-e2ee-v2',
+      input.initiatorId,
+      input.initiatorPublicKey,
+      input.initiatorEphPublicKey,
+      input.initiatorNonce,
+      input.responderNodeId,
+      input.responderPublicKey,
+      input.responderEphPublicKey,
+      input.responderNonce,
+      input.compatTag ?? '',
+      input.wireVersion !== undefined ? String(input.wireVersion) : '',
+      canonicalCaps
+    ].join('|')
+    return sha256Hex(canonical)
+  }
   const canonical = [
     'harbor-e2ee-v1',
     input.initiatorId,

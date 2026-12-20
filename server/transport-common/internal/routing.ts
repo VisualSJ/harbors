@@ -1,8 +1,10 @@
 import {
-  CLIENT_CAPABILITIES, FRAME_KIND, PROTOCOL_VERSION, RPC_METHOD, RpcRequestSchema,
+  CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, COMPAT_STEPS, FRAME_KIND,
+  MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema,
   createHarborError, decodeJsonPayload, decodePtyFencedWritePayload, decodePtyFlowPayload,
   decodePtyWritePayload, encodeFrame, encodeJsonFrame, encodePtyDataPayload,
-  type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
+  runCompatDown, runCompatUp,
+  type CompatStep, type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
 } from '@harbor/contracts'
 import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from './response.js'
 
@@ -51,9 +53,28 @@ export function frameSender(
 
 // Only authenticated connections reach this router. The transport retains
 // ownership of credentials, revocation, backpressure and the socket itself.
+export interface TransportHelloMetadata {
+  readonly compatTag?: string
+  readonly protocolVersion?: number
+  readonly wireVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly maxFrameBytes?: number
+  readonly buildId?: string
+  readonly buildIdMismatch?: boolean
+  readonly compatSteps?: readonly CompatStep<any, any>[]
+}
+
 export function createTransportRouter(
   conn: TransportConnection,
-  { handler, getServerInfo }: { handler: TransportHandler; getServerInfo?: () => Readonly<Record<string, unknown>> },
+  {
+    handler,
+    getServerInfo,
+    getHelloMetadata
+  }: {
+    handler: TransportHandler
+    getServerInfo?: () => Readonly<Record<string, unknown>>
+    getHelloMetadata?: () => TransportHelloMetadata | undefined
+  },
   send: (response: RpcResponse, observer?: RpcDeliveryObserver) => void
 ) {
   let state: 'open' | 'closing' | 'closed' = 'open'
@@ -74,12 +95,18 @@ export function createTransportRouter(
   }
 
   function hello(id: string) {
+    const meta = getHelloMetadata?.()
     send({
       id,
       result: {
         ...getServerInfo?.(),
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: [...CLIENT_CAPABILITIES],
+        compatTag: meta?.compatTag ?? COMPAT_PROTOCOL_TAG,
+        protocolVersion: meta?.protocolVersion ?? COMPAT_PROTOCOL_VERSION,
+        ...(meta?.wireVersion !== undefined ? { wireVersion: meta.wireVersion } : {}),
+        capabilities: [...(meta?.capabilities ?? CLIENT_CAPABILITIES)],
+        maxFrameBytes: meta?.maxFrameBytes ?? MAX_FRAME_PAYLOAD_BYTES,
+        ...(meta?.buildId ? { buildId: meta.buildId } : {}),
+        ...(meta?.buildIdMismatch !== undefined ? { buildIdMismatch: meta.buildIdMismatch } : {}),
         authenticated: true,
         clientKind: conn.clientKind
       }
@@ -87,19 +114,33 @@ export function createTransportRouter(
   }
 
   function dispatch(frame: WireFrame) {
+    const meta = getHelloMetadata?.()
+    const localVersion = meta?.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+    const wireVersion = meta?.wireVersion ?? localVersion
+    const compatSteps = meta?.compatSteps ?? COMPAT_STEPS
     switch (frame.kind) {
       case FRAME_KIND.CTRL_RPC_REQ: {
         const json = decodeJsonPayload<unknown>(frame.payload)
         if (!json.ok) return
-        const parsed = RpcRequestSchema.safeParse(json.value)
+        const upgraded =
+          localVersion > wireVersion
+            ? runCompatUp<unknown>(json.value, wireVersion, localVersion, compatSteps)
+            : json.value
+        const parsed = RpcRequestSchema.safeParse(upgraded)
         if (!parsed.success) {
-          const id = (json.value as { id?: unknown } | null)?.id
+          const id = (upgraded as { id?: unknown } | null)?.id
           if (typeof id === 'string') send({ id, error: createHarborError('INVALID_ARGUMENT', 'Invalid RPC request') })
           return
         }
         const req = parsed.data
         if (req.method === RPC_METHOD.HELLO) return hello(req.id)
-        void dispatchRpcRequest(handler, conn, req, send)
+        void dispatchRpcRequest(handler, conn, req, (response, observer) => {
+          const outgoing =
+            localVersion > wireVersion
+              ? runCompatDown<RpcResponse>(response, localVersion, wireVersion, compatSteps)
+              : response
+          send(outgoing, observer)
+        })
         return
       }
       case FRAME_KIND.PTY_WRITE: {

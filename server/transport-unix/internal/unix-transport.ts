@@ -2,16 +2,21 @@ import { randomUUID } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   createHarborError,
+  createProtocolCompatError,
   decodeJsonPayload,
   FRAME_KIND,
   FrameDecoder,
   HelloParamsSchema,
   MAX_FRAME_PAYLOAD_BYTES,
+  normalizeBuildId,
   ok,
   PROTOCOL_VERSION,
   RPC_METHOD,
   RpcRequestSchema,
+  SERVER_CAPABILITIES,
   type Result,
   type RpcResponse,
   type WireFrame
@@ -34,6 +39,7 @@ export interface UnixTransportOptions {
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
   readonly authTimeoutMs?: number
   readonly probeTimeoutMs?: number
+  readonly buildId?: string
 }
 
 export interface UnixTransportServer {
@@ -142,13 +148,42 @@ export async function startUnixTransport(
         }
 
         if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+          const compatError = createProtocolCompatError({
+            code: 'INVALID_NEGOTIATION',
+            layer: 'rpc',
+            localVersion: COMPAT_PROTOCOL_VERSION,
+            remoteVersion: parsedHello.data.protocolVersion,
+            upgradeTarget: parsedHello.data.protocolVersion < PROTOCOL_VERSION ? 'local' : 'remote',
+            message: `Unsupported protocolVersion ${parsedHello.data.protocolVersion}; expected ${PROTOCOL_VERSION}`
+          })
+          sendRpcResponse(
+            socket,
+            {
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
+            },
+            true
+          )
+          return
+        }
+
+        const localBuildId = normalizeBuildId(options.buildId)
+        const remoteBuildId = normalizeBuildId(parsedHello.data.buildId)
+        if (localBuildId && remoteBuildId && localBuildId !== remoteBuildId) {
           sendRpcResponse(
             socket,
             {
               id: req.id,
               error: createHarborError(
-                'INVALID_ARGUMENT',
-                `Unsupported protocolVersion ${parsedHello.data.protocolVersion}; expected ${PROTOCOL_VERSION}`
+                'CONFLICT',
+                '本机 CLI 与 Daemon 构建不一致，请完成更新或重启',
+                {
+                  buildMismatch: true,
+                  layer: 'rpc',
+                  localBuildId,
+                  remoteBuildId,
+                  upgradeTarget: 'local'
+                }
               )
             },
             true
@@ -187,8 +222,21 @@ export async function startUnixTransport(
           }
         }
 
-        router = createTransportRouter(conn, options, (response, observer) =>
-          sendRpcResponse(socket, response, false, observer))
+        router = createTransportRouter(
+          conn,
+          {
+            ...options,
+            getHelloMetadata: () => ({
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              wireVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: SERVER_CAPABILITIES,
+              maxFrameBytes: MAX_FRAME_PAYLOAD_BYTES,
+              ...(localBuildId ? { buildId: localBuildId } : {})
+            })
+          },
+          (response, observer) => sendRpcResponse(socket, response, false, observer)
+        )
         router.onConnect(req.id)
         return
       }

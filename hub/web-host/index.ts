@@ -1,1 +1,1 @@
-export { createHubWebHost, type HubWebHost } from './internal/web-host.js'
+export { createHubWebHost, type HubWebHost, type HubWebHostOptions } from './internal/web-host.js'

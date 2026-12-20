@@ -2,14 +2,19 @@ import { createServer as createHttpServer, type IncomingMessage, type Server as 
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  HUB_CAPABILITIES,
   MAX_HUB_FRAME_BYTES,
   randomHex,
+  type CompatSecurityFloor,
   type HubServerMessage
 } from '@harbor/contracts'
 import {
   createConnectionTrafficMeter,
   createIpRateLimiter,
   issueHubChallenge,
+  negotiateHubAdmission,
   parseAndCheckFrameSize,
   verifyHubAdmission,
   type HubAdmissionPolicy,
@@ -26,6 +31,11 @@ export interface HubServerOptions {
   readonly publicMode?: boolean
   readonly trustProxy?: boolean
   readonly staticDir?: string | null
+  readonly buildId?: string
+  readonly protocolVersion?: number
+  readonly maxFrameBytes?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
   readonly tls?: {
     readonly cert: string | Buffer
     readonly key: string | Buffer
@@ -100,7 +110,15 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     publicMode: isPublic,
     maxChannelsPerNode: options.maxChannelsPerNode ?? (isPublic ? 16 : 256)
   })
-  const webHost = createHubWebHost(options.staticDir)
+  const hubProtocolVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const hubMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
+  const hubCapabilities = options.capabilities ?? HUB_CAPABILITIES
+  const webHost = createHubWebHost(options.staticDir, {
+    ...(options.buildId ? { buildId: options.buildId } : {}),
+    protocolVersion: hubProtocolVersion,
+    maxFrameBytes: hubMaxFrameBytes,
+    capabilities: hubCapabilities
+  })
 
   const server: HttpServer | HttpsServer = options.tls
     ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) =>
@@ -149,7 +167,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       const connectionId = `hc_${randomHex(12)}`
-      const challenge = issueHubChallenge()
+      const challenge = issueHubChallenge(Date.now(), {
+        protocolVersion: hubProtocolVersion,
+        maxFrameBytes: hubMaxFrameBytes,
+        capabilities: hubCapabilities
+      })
       const trafficMeter = createConnectionTrafficMeter({
         maxBytesPerSec: isPublic ? 4 * 1024 * 1024 : 32 * 1024 * 1024,
         maxFramesPerSec: isPublic ? 200 : 2000,
@@ -263,6 +285,28 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
         if (!authenticated) {
           clearTimeout(authDeadline)
+          const negotiated = negotiateHubAdmission(msg, {
+            protocolVersion: hubProtocolVersion,
+            maxFrameBytes: hubMaxFrameBytes,
+            capabilities: hubCapabilities,
+            securityFloor: options.securityFloor
+          })
+          if (!negotiated.ok) {
+            limiter.recordAuthFailure(ip)
+            peer.send({
+              type: 'hub.error',
+              code: negotiated.error.code,
+              message: negotiated.error.message,
+              compatError: negotiated.error
+            })
+            const shortReason =
+              negotiated.error.code === 'LEGACY_PRE_BASELINE'
+                ? 'legacy pre-baseline'
+                : 'protocol incompatible'
+            peer.close(4002, shortReason)
+            return
+          }
+
           const admission = verifyHubAdmission(admissionPolicy, challenge.nonce, msg)
           if (!admission.ok) {
             limiter.recordAuthFailure(ip)
@@ -277,7 +321,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
               connectionId,
               actorId: admission.value.nodeId,
               role: 'node',
-              serverTimeMs: Date.now()
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: hubProtocolVersion,
+              wireVersion: negotiated.value.wireVersion,
+              maxFrameBytes: negotiated.value.maxFrameBytes,
+              ...(options.buildId ? { buildId: options.buildId } : {}),
+              capabilities: [...hubCapabilities],
+              effectiveCapabilities: [...negotiated.value.effectiveCapabilities]
             })
             router.registerNode({
               peer,
@@ -286,7 +337,8 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
               name: admission.value.name,
               visibility: admission.value.visibility,
               allowedClients: admission.value.allowedClients,
-              activeInvites: admission.value.activeInvites
+              activeInvites: admission.value.activeInvites,
+              negotiation: negotiated.value
             })
             startHeartbeat()
             return
@@ -298,7 +350,8 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             publicKey: admission.value.publicKey,
             targetNodeId: admission.value.targetNodeId,
             inviteId: admission.value.inviteId,
-            hasValidHubSecret: admission.value.hasValidHubSecret
+            hasValidHubSecret: admission.value.hasValidHubSecret,
+            negotiation: negotiated.value
           })
           if (outcome === 'quota_exceeded') {
             peer.close(1008, 'Target node concurrent channel quota exceeded')
@@ -315,7 +368,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             connectionId,
             actorId: admission.value.clientId,
             role: 'client',
-            serverTimeMs: Date.now()
+            serverTimeMs: Date.now(),
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: hubProtocolVersion,
+            wireVersion: negotiated.value.wireVersion,
+            maxFrameBytes: negotiated.value.maxFrameBytes,
+            ...(options.buildId ? { buildId: options.buildId } : {}),
+            capabilities: [...hubCapabilities],
+            effectiveCapabilities: [...negotiated.value.effectiveCapabilities]
           })
           startHeartbeat()
           return
@@ -339,7 +399,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             })
             return
           case 'hub.relay':
-            router.relay(connectionId, msg.toId, msg.channelId, msg.payload)
+            router.relay(connectionId, msg.toId, msg.channelId, msg.payload, buffer.byteLength)
             return
           case 'hub.auth':
           case 'hub.auth_client':
@@ -351,7 +411,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       peer.send({
         type: 'hub.challenge',
         nonce: challenge.nonce,
-        serverTimeMs: challenge.serverTimeMs
+        serverTimeMs: challenge.serverTimeMs,
+        compatTag: challenge.compatTag,
+        protocolVersion: challenge.protocolVersion,
+        maxFrameBytes: challenge.maxFrameBytes,
+        capabilities: [...challenge.capabilities]
       })
     })
   })

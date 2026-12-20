@@ -469,5 +469,9 @@ export function reduceAgentEvent(
 
     case 'quota.updated':
       return base
+
+    default:
+      // Defense in depth: never return undefined for unknown future event types.
+      return current ?? base
   }
 }

@@ -4,8 +4,8 @@ import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder, MAX_FRAME_PAYLOAD_BYTES,
-  PROTOCOL_VERSION, RPC_METHOD, type RpcRequest, type RpcResponse
+  COMPAT_PROTOCOL_TAG, decodeJsonPayload, encodeJsonFrame, FRAME_KIND, FrameDecoder,
+  MAX_FRAME_PAYLOAD_BYTES, PROTOCOL_VERSION, RPC_METHOD, type RpcRequest, type RpcResponse
 } from '@harbor/contracts'
 import { expect, it } from 'vitest'
 import { WebSocket } from 'ws'
@@ -37,7 +37,9 @@ async function checkResponses(exchange: (request: Uint8Array) => Promise<Uint8Ar
     if (!reply.ok) throw new Error(reply.error.message)
     return reply.value
   }
-  const hello = await rpc(RPC_METHOD.HELLO, { protocolVersion: PROTOCOL_VERSION, token, clientKind: 'cli' })
+  const hello = await rpc(RPC_METHOD.HELLO, {
+    compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: PROTOCOL_VERSION, token, clientKind: 'cli'
+  })
   expect(hello.result).toMatchObject({ clientKind: 'cli', authenticated: true })
   expect(await rpc(RPC_METHOD.HELLO, { clientKind: 'frontend' })).toEqual(hello)
   expect(await rpc('large')).toMatchObject({ id: 'large', error: { code: 'BACKPRESSURE' } })

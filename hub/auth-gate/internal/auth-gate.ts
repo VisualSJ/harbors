@@ -1,15 +1,23 @@
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
   constantTimeEqualHex,
   createHarborError,
+  createProtocolCompatError,
   err,
+  HUB_CAPABILITIES,
   HubClientMessageSchema,
   MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
   ok,
+  parseCompatHello,
   randomHex,
   verifyHubChallengeSignature,
+  type CompatSecurityFloor,
   type HubClientMessage,
   type HubVisibility,
+  type ProtocolCompatError,
   type Result
 } from '@harbor/contracts'
 
@@ -126,13 +134,124 @@ export function createConnectionTrafficMeter(options: TrafficQuotaOptions = {}):
   }
 }
 
-export function issueHubChallenge(nowMs = Date.now()): {
+export interface HubChallengePayload {
   readonly nonce: string
   readonly serverTimeMs: number
-} {
+  readonly compatTag: string
+  readonly protocolVersion: number
+  readonly maxFrameBytes: number
+  readonly capabilities: readonly string[]
+}
+
+export function issueHubChallenge(
+  nowMs = Date.now(),
+  options?: {
+    readonly protocolVersion?: number
+    readonly maxFrameBytes?: number
+    readonly capabilities?: readonly string[]
+  }
+): HubChallengePayload {
   return {
     nonce: randomHex(32),
-    serverTimeMs: nowMs
+    serverTimeMs: nowMs,
+    compatTag: COMPAT_PROTOCOL_TAG,
+    protocolVersion: options?.protocolVersion ?? COMPAT_PROTOCOL_VERSION,
+    maxFrameBytes: options?.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
+    capabilities: options?.capabilities ?? [...HUB_CAPABILITIES]
+  }
+}
+
+export interface HubNegotiatedConnection {
+  readonly wireVersion: number
+  readonly effectiveCapabilities: readonly string[]
+  readonly maxFrameBytes: number
+}
+
+export interface HubNegotiationOptions {
+  readonly protocolVersion?: number
+  readonly maxFrameBytes?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
+}
+
+export function negotiateHubAdmission(
+  message: HubClientMessage,
+  options: HubNegotiationOptions = {}
+): { readonly ok: true; readonly value: HubNegotiatedConnection } | { readonly ok: false; readonly error: ProtocolCompatError } {
+  const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const localMaxFrameBytes = options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES
+  const localCapabilities = options.capabilities ?? HUB_CAPABILITIES
+
+  if (message.type !== 'hub.auth' && message.type !== 'hub.auth_client') {
+    return {
+      ok: false,
+      error: createProtocolCompatError({
+        code: 'INVALID_NEGOTIATION',
+        layer: 'hub',
+        localVersion,
+        upgradeTarget: 'unknown',
+        message: 'Expected hub.auth or hub.auth_client first'
+      })
+    }
+  }
+
+  const parsed = parseCompatHello(
+    {
+      compatTag: message.compatTag,
+      protocolVersion: message.protocolVersion,
+      capabilities: message.capabilities ?? [],
+      ...(message.maxFrameBytes !== undefined ? { maxFrameBytes: message.maxFrameBytes } : {})
+    },
+    { layer: 'hub', localVersion }
+  )
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error: {
+        ...parsed.error,
+        upgradeTarget:
+          parsed.error.code === 'LEGACY_PRE_BASELINE'
+            ? message.type === 'hub.auth'
+              ? 'node'
+              : 'frontend'
+            : parsed.error.upgradeTarget
+      }
+    }
+  }
+
+  const negotiated = negotiateProtocol({
+    layer: 'hub',
+    localVersion,
+    remoteVersion: parsed.value.protocolVersion,
+    localCapabilities,
+    remoteCapabilities: parsed.value.capabilities,
+    securityFloor: options.securityFloor
+  })
+  if (!negotiated.ok) {
+    return {
+      ok: false,
+      error: {
+        ...negotiated.error,
+        upgradeTarget:
+          negotiated.error.upgradeTarget === 'remote'
+            ? message.type === 'hub.auth'
+              ? 'node'
+              : 'frontend'
+            : negotiated.error.upgradeTarget === 'local'
+              ? 'hub'
+              : negotiated.error.upgradeTarget
+      }
+    }
+  }
+
+  const remoteMax = parsed.value.maxFrameBytes ?? localMaxFrameBytes
+  return {
+    ok: true,
+    value: {
+      wireVersion: negotiated.value.wireVersion,
+      effectiveCapabilities: negotiated.value.effectiveCapabilities,
+      maxFrameBytes: Math.min(localMaxFrameBytes, remoteMax)
+    }
   }
 }
 

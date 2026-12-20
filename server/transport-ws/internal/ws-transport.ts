@@ -7,18 +7,29 @@ import { isIP, isIPv4, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  checkCompatChainRange,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
   createHarborError,
+  createProtocolCompatError,
   decodeJsonPayload,
   err,
   FRAME_KIND,
   FrameDecoder,
   HelloParamsSchema,
   MAX_FRAME_PAYLOAD_BYTES,
+  negotiateProtocol,
+  normalizeBuildId,
   ok,
   parseAllowedOrigins,
-  PROTOCOL_VERSION,
+  parseCompatHello,
   RPC_METHOD,
   RpcRequestSchema,
+  runCompatDown,
+  SERVER_CAPABILITIES,
+  type CompatSecurityFloor,
+  type CompatStep,
   type Result,
   type RpcResponse,
   type WireFrame
@@ -45,6 +56,12 @@ export interface WsTransportOptions {
   readonly authTimeoutMs?: number
   readonly heartbeatIntervalMs?: number
   readonly maxMissedPongs?: number
+  readonly buildId?: string
+  readonly protocolVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
+  readonly sameOriginDeployment?: boolean
+  readonly compatSteps?: readonly CompatStep<any, any>[]
 }
 
 export interface WsTransportServer {
@@ -537,20 +554,85 @@ export function bindWsConnection(
         return
       }
 
-      if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+      const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+      const localCapabilities = options.capabilities ?? SERVER_CAPABILITIES
+      const compatHello = parseCompatHello(
+        {
+          compatTag: parsedHello.data.compatTag,
+          protocolVersion: parsedHello.data.protocolVersion,
+          capabilities: parsedHello.data.capabilities,
+          ...(parsedHello.data.buildId ? { buildId: parsedHello.data.buildId } : {})
+        },
+        { layer: 'rpc', localVersion }
+      )
+      if (!compatHello.ok) {
+        const compatError = {
+          ...compatHello.error,
+          upgradeTarget: compatHello.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' as const : compatHello.error.upgradeTarget
+        }
         sendWsRpcResponse(
           ws,
           {
             id: req.id,
-            error: createHarborError(
-              'INVALID_ARGUMENT',
-              `Unsupported protocolVersion ${parsedHello.data.protocolVersion}; expected ${PROTOCOL_VERSION}`
-            )
+            error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
           },
           4002,
-          'unsupported protocol'
+          compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible'
         )
         return
+      }
+
+      const localBuildId = normalizeBuildId(options.buildId)
+      const negotiated = negotiateProtocol({
+        layer: 'rpc',
+        localVersion,
+        remoteVersion: compatHello.value.protocolVersion,
+        localCapabilities,
+        remoteCapabilities: compatHello.value.capabilities,
+        localBuildId,
+        remoteBuildId: compatHello.value.buildId,
+        sameOriginDeployment: options.sameOriginDeployment,
+        securityFloor: options.securityFloor
+      })
+      if (!negotiated.ok) {
+        sendWsRpcResponse(
+          ws,
+          {
+            id: req.id,
+            error: createHarborError('INVALID_ARGUMENT', negotiated.error.message, {
+              compatError: negotiated.error
+            })
+          },
+          4002,
+          'protocol incompatible'
+        )
+        return
+      }
+
+      const compatSteps = options.compatSteps ?? COMPAT_STEPS
+      if (localVersion > negotiated.value.wireVersion) {
+        const chainCheck = checkCompatChainRange(negotiated.value.wireVersion, localVersion, compatSteps)
+        if (!chainCheck.ok) {
+          const compatError = createProtocolCompatError({
+            code: 'COMPAT_STEP_MISSING',
+            layer: 'rpc',
+            localVersion,
+            remoteVersion: compatHello.value.protocolVersion,
+            upgradeTarget: 'local',
+            message: chainCheck.message,
+            reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+          })
+          sendWsRpcResponse(
+            ws,
+            {
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
+            },
+            4002,
+            'compat step missing'
+          )
+          return
+        }
       }
 
       if (!verifyBearerToken(token, parsedHello.data.token)) {
@@ -568,14 +650,22 @@ export function bindWsConnection(
 
       clearTimeout(authTimer)
 
+      const baseSender = frameSender(active, bytes => ws.send(bytes))
       const conn: WsTransportConnection = {
         id: `ws_${randomUUID()}`,
         transport: 'ws',
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
         multiHost: device?.multiHost,
-        capabilities: parsedHello.data.capabilities,
-        ...frameSender(active, bytes => ws.send(bytes)),
+        capabilities: negotiated.value.effectiveCapabilities,
+        ...baseSender,
+        sendEvent(event) {
+          const outgoing =
+            localVersion > negotiated.value.wireVersion
+              ? runCompatDown<typeof event>(event, localVersion, negotiated.value.wireVersion, compatSteps)
+              : event
+          return baseSender.sendEvent(outgoing)
+        },
         close(reason?: string): void {
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             ws.close(1000, reason ?? 'closing')
@@ -583,8 +673,24 @@ export function bindWsConnection(
         }
       }
 
-      router = createTransportRouter(conn, options, (response, observer) =>
-        sendWsRpcResponse(ws, response, undefined, undefined, observer, active))
+      router = createTransportRouter(
+        conn,
+        {
+          ...options,
+          getHelloMetadata: () => ({
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: localVersion,
+            wireVersion: negotiated.value.wireVersion,
+            capabilities: negotiated.value.effectiveCapabilities,
+            maxFrameBytes: MAX_FRAME_PAYLOAD_BYTES,
+            ...(localBuildId ? { buildId: localBuildId } : {}),
+            ...(negotiated.value.buildIdMismatch ? { buildIdMismatch: true } : {}),
+            compatSteps
+          })
+        },
+        (response, observer) =>
+          sendWsRpcResponse(ws, response, undefined, undefined, observer, active)
+      )
       router.onConnect(req.id)
       startHeartbeat()
       return

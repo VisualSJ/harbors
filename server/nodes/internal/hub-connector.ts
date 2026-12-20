@@ -1,14 +1,21 @@
 import { performance } from 'node:perf_hooks'
 import { WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
+  HUB_CAPABILITIES,
   MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
+  parseCompatHello,
   signHubChallenge,
+  type CompatSecurityFloor,
   type HubClientMessage,
   type HubDirectoryEntry,
   type HubEnvelopePayload,
   type HubServerMessage,
-  type HubVisibility
+  type HubVisibility,
+  type ProtocolCompatError
 } from '@harbor/contracts'
 import type { NodeIdentity } from './identity.js'
 
@@ -31,6 +38,12 @@ export interface HubConnectorCallbacks {
   onPeerOffline(hubId: string, targetId: string, channelId?: string): void
 }
 
+export interface HubConnectorNegotiation {
+  readonly wireVersion: number
+  readonly effectiveCapabilities: readonly string[]
+  readonly maxFrameBytes: number
+}
+
 export interface HubConnectorOptions {
   readonly hubId: string
   readonly name: string
@@ -42,6 +55,10 @@ export interface HubConnectorOptions {
   readonly callbacks: HubConnectorCallbacks
   readonly pingIntervalMs?: number
   readonly maxMissedPongs?: number
+  readonly protocolVersion?: number
+  readonly maxFrameBytes?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
 }
 
 export interface HubConnectorHandle {
@@ -52,6 +69,8 @@ export interface HubConnectorHandle {
   isOnline(): boolean
   getRttMs(): number | undefined
   getLastError(): string | undefined
+  getLastCompatError(): ProtocolCompatError | undefined
+  getNegotiation(): HubConnectorNegotiation | undefined
   waitUntilConnected(timeoutMs?: number): Promise<boolean>
   syncPolicy(): void
   queryDirectory(targetNodeIds?: readonly string[]): void
@@ -63,11 +82,16 @@ export interface HubConnectorHandle {
 export function createHubConnector(options: HubConnectorOptions): HubConnectorHandle {
   const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS
   const maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS
+  const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const localMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
+  const localCapabilities = options.capabilities ?? HUB_CAPABILITIES
   let ws: WebSocket | null = null
   let closed = false
   let authenticated = false
   let rttMs: number | undefined
   let lastError: string | undefined
+  let lastCompatError: ProtocolCompatError | undefined
+  let negotiation: HubConnectorNegotiation | undefined
   let attempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let pingTimer: ReturnType<typeof setInterval> | undefined
@@ -190,6 +214,42 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
 
       switch (msg.type) {
         case 'hub.challenge': {
+          const parsedChallenge = parseCompatHello(
+            {
+              compatTag: msg.compatTag,
+              protocolVersion: msg.protocolVersion,
+              capabilities: msg.capabilities ?? [],
+              ...(msg.maxFrameBytes !== undefined ? { maxFrameBytes: msg.maxFrameBytes } : {})
+            },
+            { layer: 'hub', localVersion }
+          )
+          if (!parsedChallenge.ok) {
+            lastCompatError = { ...parsedChallenge.error, upgradeTarget: parsedChallenge.error.code === 'LEGACY_PRE_BASELINE' ? 'hub' : parsedChallenge.error.upgradeTarget }
+            lastError = lastCompatError.message
+            try { socket.close(4002, 'protocol incompatible') } catch { socket.terminate() }
+            return
+          }
+          const neg = negotiateProtocol({
+            layer: 'hub',
+            localVersion,
+            remoteVersion: parsedChallenge.value.protocolVersion,
+            localCapabilities,
+            remoteCapabilities: parsedChallenge.value.capabilities,
+            securityFloor: options.securityFloor
+          })
+          if (!neg.ok) {
+            lastCompatError = neg.error
+            lastError = neg.error.message
+            try { socket.close(4002, 'protocol incompatible') } catch { socket.terminate() }
+            return
+          }
+          const hubLimit = parsedChallenge.value.maxFrameBytes ?? localMaxFrameBytes
+          negotiation = {
+            wireVersion: neg.value.wireVersion,
+            effectiveCapabilities: neg.value.effectiveCapabilities,
+            maxFrameBytes: Math.min(localMaxFrameBytes, hubLimit)
+          }
+
           const policy = options.getPolicy()
           const secretHmac =
             options.secret && options.secret.length > 0
@@ -212,7 +272,11 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
             ...(policy.name ? { name: policy.name } : {}),
             visibility: policy.visibility,
             allowedClients: [...policy.allowedClients],
-            activeInvites: [...policy.activeInvites]
+            activeInvites: [...policy.activeInvites],
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: localVersion,
+            capabilities: [...localCapabilities],
+            maxFrameBytes: localMaxFrameBytes
           })
           return
         }
@@ -220,6 +284,14 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
           authenticated = true
           attempt = 0
           lastError = undefined
+          lastCompatError = undefined
+          if (msg.wireVersion !== undefined || msg.effectiveCapabilities !== undefined || msg.maxFrameBytes !== undefined) {
+            negotiation = {
+              wireVersion: msg.wireVersion ?? negotiation?.wireVersion ?? localVersion,
+              effectiveCapabilities: msg.effectiveCapabilities ?? negotiation?.effectiveCapabilities ?? [],
+              maxFrameBytes: Math.min(localMaxFrameBytes, msg.maxFrameBytes ?? negotiation?.maxFrameBytes ?? localMaxFrameBytes)
+            }
+          }
           awaitingPong = false
           missedPongs = 0
           options.callbacks.onStatusChange(options.hubId, true)
@@ -252,6 +324,9 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
           return
         case 'hub.error':
           lastError = msg.message
+          if (msg.compatError) {
+            lastCompatError = msg.compatError
+          }
           return
       }
     })
@@ -267,6 +342,8 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     isOnline: () => authenticated && ws !== null && ws.readyState === WebSocket.OPEN,
     getRttMs: () => rttMs,
     getLastError: () => lastError,
+    getLastCompatError: () => lastCompatError,
+    getNegotiation: () => negotiation,
     waitUntilConnected(timeoutMs = 5000): Promise<boolean> {
       if (authenticated && ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(true)
       if (closed) return Promise.resolve(false)

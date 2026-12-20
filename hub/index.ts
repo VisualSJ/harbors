@@ -3,10 +3,14 @@ export {
   createConnectionTrafficMeter,
   createIpRateLimiter,
   issueHubChallenge,
+  negotiateHubAdmission,
   parseAndCheckFrameSize,
   verifyHubAdmission,
   type ConnectionTrafficMeter,
   type HubAdmissionPolicy,
+  type HubChallengePayload,
+  type HubNegotiatedConnection,
+  type HubNegotiationOptions,
   type IpRateLimitOptions,
   type IpRateLimiter,
   type TrafficQuotaOptions,
@@ -15,11 +19,12 @@ export {
 export {
   createHubRouter,
   type ClientRegisterOutcome,
+  type HubRouteNegotiation,
   type HubRouter,
   type HubRouterOptions,
   type HubSocketPeer
 } from './router/index.js'
-export { createHubWebHost, type HubWebHost } from './web-host/index.js'
+export { createHubWebHost, type HubWebHost, type HubWebHostOptions } from './web-host/index.js'
 export {
   createHubServer,
   runHubCli,

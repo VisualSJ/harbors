@@ -1,9 +1,18 @@
-import type {
-  HubDirectoryEntry,
-  HubEnvelopePayload,
-  HubServerMessage,
-  HubVisibility
+import {
+  COMPAT_PROTOCOL_VERSION,
+  createProtocolCompatError,
+  MAX_HUB_FRAME_BYTES,
+  type HubDirectoryEntry,
+  type HubEnvelopePayload,
+  type HubServerMessage,
+  type HubVisibility
 } from '@harbor/contracts'
+
+export interface HubRouteNegotiation {
+  readonly wireVersion: number
+  readonly effectiveCapabilities: readonly string[]
+  readonly maxFrameBytes: number
+}
 
 export interface HubSocketPeer {
   readonly connectionId: string
@@ -19,6 +28,7 @@ interface RegisteredNode {
   visibility: HubVisibility
   allowedClients: Set<string>
   activeInvites: Set<string>
+  readonly negotiation: HubRouteNegotiation
   readonly peer: HubSocketPeer
 }
 
@@ -29,6 +39,7 @@ interface RegisteredClient {
   readonly targetNodeId: string
   readonly inviteId?: string
   readonly hasValidHubSecret: boolean
+  readonly negotiation: HubRouteNegotiation
   readonly peer: HubSocketPeer
 }
 
@@ -48,6 +59,7 @@ export interface HubRouter {
     readonly visibility: HubVisibility
     readonly allowedClients: readonly string[]
     readonly activeInvites: readonly string[]
+    readonly negotiation?: HubRouteNegotiation
   }): void
   registerClient(input: {
     readonly peer: HubSocketPeer
@@ -56,7 +68,9 @@ export interface HubRouter {
     readonly targetNodeId: string
     readonly inviteId?: string
     readonly hasValidHubSecret: boolean
+    readonly negotiation?: HubRouteNegotiation
   }): ClientRegisterOutcome
+  getConnectionNegotiation(connectionId: string): HubRouteNegotiation | undefined
   syncNodePolicy(
     connectionId: string,
     policy: {
@@ -71,7 +85,8 @@ export interface HubRouter {
     fromConnectionId: string,
     toId: string,
     channelId: string,
-    payload: HubEnvelopePayload
+    payload: HubEnvelopePayload,
+    rawByteLength?: number
   ): void
   unregister(connectionId: string): void
   closeAll(code?: number, reason?: string): void
@@ -136,6 +151,39 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     return false
   }
 
+  const defaultNegotiation: HubRouteNegotiation = {
+    wireVersion: COMPAT_PROTOCOL_VERSION,
+    effectiveCapabilities: [],
+    maxFrameBytes: MAX_HUB_FRAME_BYTES
+  }
+
+  function checkRelayFrameLimit(
+    senderPeer: HubSocketPeer,
+    senderNeg: HubRouteNegotiation,
+    targetNeg: HubRouteNegotiation,
+    channelId: string,
+    rawByteLength: number | undefined
+  ): boolean {
+    if (rawByteLength === undefined) return true
+    const pathLimit = Math.min(senderNeg.maxFrameBytes, targetNeg.maxFrameBytes, MAX_HUB_FRAME_BYTES)
+    if (rawByteLength <= pathLimit) return true
+    senderPeer.send({
+      type: 'hub.error',
+      code: 'FRAME_LIMIT_EXCEEDED',
+      message: `Relay frame (${rawByteLength} bytes) exceeds path maxFrameBytes (${pathLimit})`,
+      compatError: createProtocolCompatError({
+        code: 'FRAME_LIMIT_EXCEEDED',
+        layer: 'hub',
+        localVersion: senderNeg.wireVersion,
+        remoteVersion: targetNeg.wireVersion,
+        upgradeTarget: targetNeg.maxFrameBytes <= senderNeg.maxFrameBytes ? 'remote' : 'local',
+        message: `Relay frame (${rawByteLength} bytes) exceeds path maxFrameBytes (${pathLimit})`,
+        reason: `channel=${channelId};limit=${pathLimit}`
+      })
+    })
+    return false
+  }
+
   return {
     registerNode(input): void {
       const existing = nodesById.get(input.nodeId)
@@ -151,6 +199,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         visibility: effectiveVisibility(input.visibility),
         allowedClients: new Set(input.allowedClients),
         activeInvites: new Set(input.activeInvites),
+        negotiation: input.negotiation ?? defaultNegotiation,
         peer: input.peer
       }
       nodesById.set(input.nodeId, record)
@@ -176,6 +225,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         targetNodeId: input.targetNodeId,
         inviteId: input.inviteId,
         hasValidHubSecret: input.hasValidHubSecret,
+        negotiation: input.negotiation ?? defaultNegotiation,
         peer: input.peer
       }
       clientsByConn.set(input.peer.connectionId, record)
@@ -186,6 +236,10 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
       }
       set.add(record)
       return 'admitted'
+    },
+
+    getConnectionNegotiation(connectionId): HubRouteNegotiation | undefined {
+      return nodesByConn.get(connectionId)?.negotiation ?? clientsByConn.get(connectionId)?.negotiation
     },
 
     syncNodePolicy(connectionId, policy): void {
@@ -204,13 +258,16 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
       return buildDirectoryForNode(node.nodeId, targetNodeIds)
     },
 
-    relay(fromConnectionId, toId, channelId, payload): void {
+    relay(fromConnectionId, toId, channelId, payload, rawByteLength): void {
       const senderNode = nodesByConn.get(fromConnectionId)
       if (senderNode) {
         const targetClientConnId = channelToClientConn.get(`${senderNode.nodeId}:${channelId}`)
         if (targetClientConnId) {
           const targetClient = clientsByConn.get(targetClientConnId)
           if (targetClient && targetClient.clientId === toId) {
+            if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, targetClient.negotiation, channelId, rawByteLength)) {
+              return
+            }
             targetClient.peer.send({
               type: 'hub.relay',
               fromId: senderNode.nodeId,
@@ -233,6 +290,10 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           let delivered = false
           for (const client of clientGroup) {
             if (client.targetNodeId !== senderNode.nodeId) continue
+            if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, client.negotiation, channelId, rawByteLength)) {
+              delivered = true
+              continue
+            }
             client.peer.send({
               type: 'hub.relay',
               fromId: senderNode.nodeId,
@@ -263,6 +324,9 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
             targetId: toId,
             channelId
           })
+          return
+        }
+        if (!checkRelayFrameLimit(senderNode.peer, senderNode.negotiation, targetNode.negotiation, channelId, rawByteLength)) {
           return
         }
         if (payload.kind === 'e2ee.init') {
@@ -297,6 +361,9 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
             targetId: toId,
             channelId
           })
+          return
+        }
+        if (!checkRelayFrameLimit(senderClient.peer, senderClient.negotiation, targetNode.negotiation, channelId, rawByteLength)) {
           return
         }
         channelToClientConn.set(`${targetNode.nodeId}:${channelId}`, senderClient.connectionId)
