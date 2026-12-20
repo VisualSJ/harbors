@@ -254,6 +254,8 @@ it('launches parallel pure Bot conversations for ready assigned tasks, mirrors a
     join(pluginsDir, 'p001-bot.mjs'),
     `
 const manifest = { kind: 'p001-bot', displayName: 'P001 Bot', description: 'offline', defaultCommand: 'node', supportsStructured: true, supportsPty: false }
+const modes = ['plan', 'default', 'accept-edits', 'auto', 'bypass']
+const safetyCapabilities = { supportedModes: modes, enforce: true }
 export default {
   apiVersion: 1,
   manifest,
@@ -262,16 +264,27 @@ export default {
       kind: manifest.kind,
       manifest,
       supportsStructured: true,
+      safetyCapabilities,
       async spawnStructured({ sessionId }) {
         let emit
         let pendingResolve
+        let currentMode = 'default'
+        const configOptions = () => [{ id: 'mode', name: 'Mode', type: 'select', currentValue: currentMode, options: modes.map(v => ({ value: v, name: v })) }]
         return {
           ok: true,
           value: {
             sessionId,
             agentKind: manifest.kind,
+            safetyCapabilities,
             stop: async () => { pendingResolve?.(); return { ok: true } },
             onEvent(listener) { emit = listener; return () => {} },
+            async setConfigOption(id, value) {
+              if (id !== 'mode' || !modes.includes(value)) return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'unsupported mode' } }
+              currentMode = value
+              const opts = configOptions()
+              emit?.({ type: 'config.updated', options: opts })
+              return { ok: true, value: opts }
+            },
             async resolveApproval() {
               pendingResolve?.()
               return { ok: true }

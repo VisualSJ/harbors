@@ -1,4 +1,5 @@
 import {
+  comparePermissionTiers,
   defaultAttachmentCapabilities,
   normalizePermissionTier,
   resolveDefaults
@@ -19,7 +20,7 @@ import {
   type SessionRecord,
   type TraceContext
 } from '@harbor/contracts'
-import { applySafety, safetyMode } from './safety.js'
+import { applySafety, checkAdapterSafetyCapabilities, safetyMode } from './safety.js'
 import { createComposerCommandCache } from './composer-discovery.js'
 import { createAgentEventBridge } from './event-bridge.js'
 import { createExternalSessionManager } from './external-sessions.js'
@@ -309,6 +310,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         ? effectiveLaunchSafety
         : explicitSafety
 
+      const preSpawnCapCheck = checkAdapterSafetyCapabilities(
+        adapter.safetyCapabilities,
+        effectiveLaunchSafety,
+        input.kind
+      )
+      if (!preSpawnCapCheck.ok) {
+        return preSpawnCapCheck
+      }
+
       const suppressDefaults = Boolean(input.commandOverride || input.argsOverride)
       const effectiveModel = input.model ?? (suppressDefaults ? undefined : defaults.model)
       const effectiveEffort = suppressDefaults
@@ -447,7 +457,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         if (
           input.fallbackUnsupportedSafetyToDefault &&
           persistedSafetyMode &&
-          persistedSafetyMode !== 'default'
+          comparePermissionTiers(persistedSafetyMode, 'default') > 0
         ) {
           const modeOpt = history.config(sessionId).find((o) => o.id === 'mode')
           if (
@@ -466,12 +476,19 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           }
         }
 
-        if (!input.botId && !input.createdByBotId && !input.delegatedFrom && effectiveLaunchSafety) {
-          await liveSession.setConfigOption?.('mode', effectiveLaunchSafety).catch(() => {})
-        } else if (!hasPrompt) {
-          const checked = await applySafety(handle, managedMode(effectiveSession), history.config(sessionId))
+        const requiredMode: PermissionTier | undefined =
+          !input.botId && !input.createdByBotId && !input.delegatedFrom
+            ? effectiveLaunchSafety
+            : (managedMode(effectiveSession) ?? effectiveLaunchSafety)
+        if (requiredMode) {
+          const checked = await applySafety(handle, requiredMode, history.config(sessionId))
           if (!checked.ok) {
             await registry.stopHandle(sessionId, handle)
+            eventBridge.recordAndPublishEvent(sessionId, input.workspaceId, {
+              type: 'session.status',
+              status: 'error',
+              reason: checked.error.message
+            })
             return checked
           }
         }

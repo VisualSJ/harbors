@@ -216,6 +216,23 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
             currentOpt === undefined ||
             currentOpt.options.some((choice) => choice.value === desiredVal)
           if (valueStillSupported && currentOpt?.currentValue !== desiredVal) {
+            if (cfgId === 'mode') {
+              const targetMode = normalizePermissionTier(desiredVal, session.agentKind)
+              if (targetMode) {
+                const modeCheck = await applySafety(handle, targetMode, currentOpts)
+                if (!modeCheck.ok) {
+                  const stopped = await registry.stopHandle(sessionId, handle)
+                  if (!stopped.ok) return stopped
+                  eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+                    type: 'session.status',
+                    status: 'dormant',
+                    reason: modeCheck.error.message
+                  })
+                  return modeCheck
+                }
+                continue
+              }
+            }
             await liveSession.setConfigOption(cfgId, desiredVal).catch(() => {})
           }
         }

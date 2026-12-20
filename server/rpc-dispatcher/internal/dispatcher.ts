@@ -295,12 +295,20 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       projectTask(t, params.compact === true && String(params.selected ?? '') !== t.id &&
         !(typeof params.selected === 'number' && params.selected === t.legacyLocalId))
     )),
-    [RPC_METHOD.TASK_CHANGE]: async ({ id, params }) => {
+    [RPC_METHOD.TASK_CHANGE]: async ({ id, params, conn }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
+      const actor =
+        endpoint(conn) === 'device'
+          ? {
+              kind: 'remote_device' as const,
+              deviceId: conn.deviceId ?? conn.id,
+              canExecute: conn.deviceCapabilities?.taskExecute === true
+            }
+          : { kind: 'local_admin' as const }
       try {
-        const updated = ctx.deps.tasks.command(parsed.data)
+        const updated = ctx.deps.tasks.command(parsed.data, actor)
         ctx.deps.onTasksChanged?.()
         return rpcOk(id, projectTask(updated, false))
       } catch (error) {
@@ -398,10 +406,22 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
    */
   function canReceiveEvent(conn: DispatcherConnection, event: ServerEvent): boolean {
     if (conn.clientKind === 'hook') return false
+    const eventKind = (event as { readonly kind: string }).kind
+    if (eventKind === 'task' || eventKind === 'task.changed') {
+      if (endpoint(conn) === 'device') {
+        return conn.deviceCapabilities?.taskRead === true
+      }
+      return true
+    }
     if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
       if (endpoint(conn) === 'device') {
         if (!(event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote')) {
           return false
+        }
+        if (event.kind === 'node' && event.payload.topic === 'tasks') {
+          if (conn.deviceCapabilities?.taskRead !== true) {
+            return false
+          }
         }
       }
     }

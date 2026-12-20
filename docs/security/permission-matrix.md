@@ -1,6 +1,6 @@
 # Harbors 权限矩阵与访问控制规范（Permission Matrix）
 
-> 状态：M2.1 统一授权契约与鉴权切口、M2.2 审计日志与失败分流、M2.3 设备 11 项能力持久化（`devices.db` 0o600、90 天绝对上限、一次性 7 天宽限期）、移除设备 `legacyCompatibilityBridge`、`approval.requested` 服务端可信风险分级、`bypass` 双确认及终端/Agent 覆写封堵已落地。仅 `peer_node` (`node-workbench.ts` / `authorizePeerNode`) 保留 M2.1 `legacyCompatibilityBridge` 留待 M2.5 处理。
+> 状态：M2.1 统一授权契约与鉴权切口、M2.2 审计日志与失败分流、M2.3 设备 11 项能力持久化（`devices.db` 0o600、90 天绝对上限、一次性 7 天宽限期）、移除设备 `legacyCompatibilityBridge`、`approval.requested` 服务端可信风险分级、`bypass` 双确认及终端/Agent 覆写封堵、M2.4 `TaskExecutionGrant` 异步执行授权与内容哈希失效/设备撤销暂停隔离、「只紧不松 + 目标主机最终裁决」安全档位裁决与适配器能力验证、4 维任务权限隔离及跨机 Prompt 脱敏边界已落地。仅 `peer_node` (`node-workbench.ts` / `authorizePeerNode`) 保留 M2.1 `legacyCompatibilityBridge` 留待 M2.5 处理。
 
 ---
 
@@ -86,12 +86,15 @@ $$
 
 | 字段 | 约束规范 |
 | :--- | :--- |
-| `grantId` | 唯一不可预测 ID，落盘关联至审计日志。 |
-| `issuer` | 明确记录签发主体（本机用户 / 指定 `deviceId` / 来源 `peerNodeId`），且签发时主体必须具备 `taskExecute` 能力。 |
-| `scope` | 严格限定目标 `workspaceId` / `botId` / `taskId`（不可泛化为全局通配符）。 |
+| `grantId` | 唯一不可预测 ID（`grant_<uuid>`），落盘于任务 SQLite `data` 中。 |
+| `grantedBy` | 明确记录签发主体（`{ kind: 'local_admin' }` 或 `{ kind: 'remote_device', hostId?, deviceId }`）；远程签发须具备 `taskExecute` 且严禁 `bypass`。 |
+| `grantScope` | `'single_run'`（单次执行）或 `'persistent_automation'`（定时/循环自动化）。 |
+| `taskContentHash` | 对 `title + description + acceptance + targetHost + assigneeBotId + launchSafetyMode + recurrence` 规范化串计算的 SHA-256 哈希；任一字段变更立即标记 `invalidated`。 |
+| `targetHost` / `assigneeBotId` | 严格绑定目标主机与目标 Bot，禁止跨目标复用。 |
 | `maxSafetyMode` | 允许执行的最高安全档位上限（枚举：`plan` < `default` < `accept-edits` < `auto` < `bypass`）。 |
-| `expiresAtMs` / `maxRuns` | 强制绑定有效期或最大执行次数；超期、撤销或任务取消后立即失效。 |
-| `revokedAtMs` | 支持随时撤销；撤销立即内存生效并阻断后续新轮次触发。 |
+| `allowSchedule` / `allowMissedCatchUp` | 显式声明是否允许定时触发与离线错过补跑（`catch_up_once`）。 |
+| `grantedAtMs` / `revokedAtMs?` | 授权签发与失效/撤销时间戳。 |
+| `authorizationStatus` | `'active' | 'invalidated' | 'authorization_revoked'`。原 `remote_device` 被撤销或失去 `taskExecute` 时，待执行 `single_run` 标记 `invalidated`，`persistent_automation` 自动暂停并标记 `authorization_revoked`（绝不继承 `local_admin`，需本机管理员显式接管重签）。 |
 
 ### 4.2 安全档位裁决规范（Minimum-Privilege Floor）
 

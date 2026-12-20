@@ -1,4 +1,5 @@
 import {
+  arbitrateTaskSafetyMode,
   NodeDelegateResult,
   NodeSnapshot,
   normalizePermissionTier,
@@ -32,15 +33,16 @@ export function nodeResources({
   const starting = new Set<string>()
   return async (
     input: NodeOperation,
-    caller?: { readonly nodeId: string; readonly name?: string }
+    caller?: { readonly nodeId: string; readonly name?: string; readonly taskRead?: boolean }
   ) => {
     if (input.op === 'workbench') throw Error('需要独立授权')
     if (input.op === 'list') {
       const workspaces = workspaceService.list().filter(w => w.workspaceId !== '__harbor_bots__')
       const shared = new Set(workspaces.map(w => w.workspaceId))
+      const canReadTasks = available('task') && caller?.taskRead !== false
       return NodeSnapshot.parse({
         workspaces,
-        tasks: available('task') ? (tasks?.list() ?? []) : [],
+        tasks: canReadTasks ? (tasks?.list() ?? []) : [],
         bots: available('bot') ? botService.list() : [],
         sessions: (available('bot') ? sessionService.listSessions() : []).flatMap((s) => {
           const botId = s.botId || s.createdByBotId
@@ -118,15 +120,19 @@ export function nodeResources({
           botSafetyMode: targetBot.safetyMode
         })
         const effectiveKind = resolved.agent ?? targetBot.agentKind
-        const hasTargetExplicit = Boolean(
-          resolved.safetyMode ||
-            (targetBot.safetyMode && targetBot.safetyMode !== 'compat') ||
-            effectiveKind === 'antigravity'
-        )
         const targetOwnTier: PermissionTier =
           resolved.safetyMode ??
           normalizePermissionTier(targetBot.safetyMode, effectiveKind) ??
-          (effectiveKind === 'antigravity' ? 'auto' : 'default')
+          'default'
+        const arbitration = arbitrateTaskSafetyMode({
+          requestedMode: input.safetyMode,
+          targetCeilingMode: targetOwnTier,
+          isRemoteOrCrossHost: true
+        })
+        if (!arbitration.ok) {
+          throw Error(arbitration.reason)
+        }
+        const effectiveSafetyMode = arbitration.effectiveMode
         const reserved = input.reservedSessionId
         if (reserved) {
           if (starting.has(reserved)) throw Error('委派正在启动')
@@ -154,9 +160,7 @@ export function nodeResources({
             botId: targetBot.botId,
             createdByBotId: null,
             createdBySessionId: null,
-            defaultSafetyMode:
-              input.safetyMode ??
-              (hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined),
+            defaultSafetyMode: effectiveSafetyMode,
             delegatedFrom
           })
           if (!created.ok) throw Error(created.error.message)

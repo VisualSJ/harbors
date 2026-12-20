@@ -247,16 +247,15 @@ export function resolveEffectiveSessionTier(
     if (botTier) {
       return {
         tier: botTier,
-        hasExplicitPolicy: ownerBot.safetyMode !== 'compat' || agentKind === 'antigravity'
+        hasExplicitPolicy: ownerBot.safetyMode !== 'compat'
       }
     }
   }
 
-  const fallback: PermissionTier =
-    agentKind === 'antigravity' && Boolean(ownerBotId) ? 'auto' : (liveTier ?? 'default')
+  const fallback: PermissionTier = liveTier ?? 'default'
   return {
     tier: fallback,
-    hasExplicitPolicy: agentKind === 'antigravity' && Boolean(ownerBotId)
+    hasExplicitPolicy: false
   }
 }
 

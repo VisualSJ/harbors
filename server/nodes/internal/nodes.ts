@@ -95,6 +95,7 @@ interface StoredNodesState {
 interface BrowserSubscriber {
   readonly deviceId?: string
   readonly multiHost?: boolean
+  readonly deviceCapabilities?: Readonly<Record<string, boolean>>
   readonly id: string
   sendEvent(event: ServerEvent): boolean
   sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
@@ -125,9 +126,11 @@ export interface CreateNodesOptions {
   readonly securityAudit?: SecurityAuditPort
   readonly getBrowserBridge?: () => RemoteBrowserDispatcherBridge | undefined
   readonly onHubChanged?: () => void
+  readonly onDeviceRevoked?: (deviceId: string) => void
+  readonly onDeviceTaskExecuteRevoked?: (deviceId: string) => void
   readonly execute: (
     input: NodeOperation,
-    caller?: { readonly nodeId: string; readonly name?: string }
+    caller?: { readonly nodeId: string; readonly name?: string; readonly taskRead?: boolean }
   ) => Promise<unknown>
   readonly changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void
   readonly openWorkbench: (
@@ -1762,6 +1765,9 @@ export function createNodes(options: CreateNodesOptions) {
             if (!okUpdate) {
               return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
             }
+            if (prevCaps.taskExecute && !nextCaps.taskExecute) {
+              options.onDeviceTaskExecuteRevoked?.(input.deviceId)
+            }
             emitHubChanged()
             return ok(buildHubStatus())
           }
@@ -1776,6 +1782,9 @@ export function createNodes(options: CreateNodesOptions) {
           }
           if (!updated && !dbError) {
             return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          if (prevCaps.taskExecute && !nextCaps.taskExecute) {
+            options.onDeviceTaskExecuteRevoked?.(input.deviceId)
           }
           emitHubChanged()
           const auditRes = await recordAudit({
@@ -1852,6 +1861,7 @@ export function createNodes(options: CreateNodesOptions) {
         }
         case 'revokeDevice': {
           options.securityAudit?.markDeviceRevoked(input.deviceId)
+          options.onDeviceRevoked?.(input.deviceId)
           getBrowserE2ee()?.disconnectDevice(input.deviceId, 4003)
           let dbError: string | undefined
           let revoked = false
@@ -2508,6 +2518,7 @@ export function createNodes(options: CreateNodesOptions) {
 
     disconnectDevice(deviceId: string): void {
       options.securityAudit?.markDeviceRevoked(deviceId)
+      options.onDeviceRevoked?.(deviceId)
       getBrowserE2ee()?.disconnectDevice(deviceId, 4003)
       syncAllHubPolicies()
       void recordAudit({
@@ -2573,13 +2584,19 @@ export function createNodes(options: CreateNodesOptions) {
       if (method === 'node.status') {
         const current = buildNodeStatus()
         if (!conn.deviceId) return current
+        const canReadTasks =
+          conn.deviceCapabilities?.taskRead !== undefined
+            ? conn.deviceCapabilities.taskRead === true
+            : options.devices?.capabilities?.(conn.deviceId)?.taskRead === true
         const seen = visiblePeers.get(conn.id)
         const peers = current.peers.filter(
           (item) => !item.paused && (item.workbench || (!item.online && seen?.has(item.nodeId)))
         )
         visiblePeers.set(conn.id, new Set(peers.map((item) => item.nodeId)))
+        const { localTaskCount: _hiddenTaskCount, ...restCurrent } = current
         return {
-          ...current,
+          ...restCurrent,
+          ...(canReadTasks && _hiddenTaskCount !== undefined ? { localTaskCount: _hiddenTaskCount } : {}),
           hosts: [],
           nearby: [],
           discoverable: [],

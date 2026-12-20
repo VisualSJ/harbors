@@ -20,6 +20,7 @@ import {
   createAgentRegistry
 } from '@harbor/agent-adapters'
 import {
+  normalizePermissionTier,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
@@ -518,6 +519,19 @@ export async function startHarborDaemon(
         return peer?.alias || peer?.name || hostId.slice(0, 8)
       },
       hasBot: botId => Boolean(botService.get(botId)),
+      resolveBotSafetyCeiling: (botId) => {
+        const bot = botService.get(botId)
+        const resolved = resolveDefaults(storage.defaults.list(), {
+          botId,
+          botAgent: bot?.agentKind,
+          botSafetyMode: bot?.safetyMode
+        })
+        return (
+          resolved.safetyMode ??
+          normalizePermissionTier(bot?.safetyMode, resolved.agent ?? bot?.agentKind) ??
+          'default'
+        )
+      },
       isSessionRunning: sessionId => {
         if (resourceHost(sessionId)) return false
         const s = sessionService.getSession(sessionId)
@@ -664,7 +678,15 @@ export async function startHarborDaemon(
   const deviceRegistry = createDeviceRegistry(
     join(paths.dataDir, 'devices.db'),
     publishHubChanged,
-    (deviceId) => nodes.disconnectDevice(deviceId)
+    (deviceId) => {
+      tasks.revokeTaskGrantsForDevice(deviceId)
+      nodes.disconnectDevice(deviceId)
+    }
+  )
+  tasks.setDevicePermissionChecker(
+    (deviceId) =>
+      !securityAudit.isDeviceRevoked(deviceId) &&
+      deviceRegistry.capabilities(deviceId).taskExecute === true
   )
 
   const nodes = createNodes({
@@ -677,6 +699,12 @@ export async function startHarborDaemon(
     securityAudit,
     getBrowserBridge: () => browserBridge,
     onHubChanged: publishHubChanged,
+    onDeviceRevoked: (deviceId) => {
+      tasks.revokeTaskGrantsForDevice(deviceId)
+    },
+    onDeviceTaskExecuteRevoked: (deviceId) => {
+      tasks.revokeTaskGrantsForDevice(deviceId)
+    },
     execute: nodeResources({
       admit,
       available,

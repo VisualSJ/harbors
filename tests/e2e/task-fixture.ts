@@ -1,9 +1,20 @@
 export const plugin = `
 const manifest={kind:'task-fixture',displayName:'Fixture',description:'offline',defaultCommand:'node',supportsStructured:true,supportsPty:false}
+const modes=['plan','default','accept-edits','auto','bypass']
+const safetyCapabilities={supportedModes:modes,enforce:true}
 export default {apiVersion:1,manifest,createAdapter(){
- return {kind:manifest.kind,manifest,supportsStructured:true,async spawnStructured({sessionId}){
+ return {kind:manifest.kind,manifest,supportsStructured:true,safetyCapabilities,async spawnStructured({sessionId}){
  let emit
- return {ok:true,value:{sessionId,agentKind:manifest.kind,stop:async()=>({ok:true}),onEvent(listener){emit=listener;return ()=>{}},
+ let currentMode='default'
+ const configOptions=()=>[{id:'mode',name:'Mode',type:'select',currentValue:currentMode,options:modes.map(v=>({value:v,name:v}))}]
+ return {ok:true,value:{sessionId,agentKind:manifest.kind,safetyCapabilities,stop:async()=>({ok:true}),onEvent(listener){emit=listener;return ()=>{}},
+ async setConfigOption(id,value){
+ if(id!=='mode'||!modes.includes(value)) return {ok:false,error:{code:'INVALID_ARGUMENT',message:'unsupported mode'}}
+ currentMode=value
+ const opts=configOptions()
+ emit?.({type:'config.updated',options:opts})
+ return {ok:true,value:opts}
+ },
  async sendTurn(userPrompt){
  const turnId='turn-1'
  emit({type:'turn.started',turnId,userPrompt})
