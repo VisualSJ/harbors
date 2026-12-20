@@ -82,11 +82,13 @@ describe('server/auth', () => {
       expect((await verifyPrivateDirTrust(privDir)).ok).toBe(false)
       await chmod(privDir, 0o700)
 
-      const uidSpy = vi.spyOn(process, 'getuid').mockReturnValue((process.getuid?.() ?? 0) + 1)
+      const foreignUid = (process.getuid?.() ?? 0) + 1
+      const savedGetuid = process.getuid
+      Object.defineProperty(process, 'getuid', { value: () => foreignUid, configurable: true })
       try {
         expect((await verifyPrivateDirTrust(privDir)).ok).toBe(false)
       } finally {
-        uidSpy.mockRestore()
+        Object.defineProperty(process, 'getuid', { value: savedGetuid, configurable: true })
       }
     }
 
