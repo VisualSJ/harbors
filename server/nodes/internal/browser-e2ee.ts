@@ -68,6 +68,7 @@ export interface HubDeviceStorePort {
     readonly canonicalHubKey?: string
     readonly hubName: string
     readonly fullTrust?: boolean
+    readonly expiresInDays?: number
     readonly multiHost?: boolean
     readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
   }): HubAuthorizedDevice
@@ -86,6 +87,7 @@ export interface HubDeviceStorePort {
   touchActiveDevice?(deviceId: string, throttleMs?: number): boolean
   capabilities?(id: string): DeviceCapabilities
   setDeviceCapabilities?(id: string, caps: Partial<Record<DeviceCapability, boolean>>): boolean
+  setDeviceExpiry?(id: string, expiresInDays?: number): boolean
   multiHost(id: string): boolean
   setMultiHost(id: string, enabled: boolean): boolean
   decide?(
@@ -141,7 +143,7 @@ export interface PendingDeviceSasApproval {
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean): boolean
+  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean, expiresInDays?: number): boolean
   deny(): void
 }
 
@@ -288,6 +290,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     if (!effectiveRule) {
       return { allowed: false, code: 'POLICY_MISSING', reason: `Unknown sub-action for ${action}` }
     }
+    if (action === RPC_METHOD.AGENT_HOOK) return { allowed: false, code: 'LOCAL_ONLY', reason: 'Agent hooks require a local hook connection' }
     if (subject.kind === 'remote_device' && subject.fullTrust === true && effectiveRule.access !== 'sync_tasks') {
       return { allowed: true, code: 'ALLOWED', reason: 'Confirmed personal device' }
     }
@@ -391,6 +394,13 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
     function sendWireBytes(rawFrame: Uint8Array): boolean {
       if (session.closed) return false
+      const live = deps.devices.authorizePublicKey(publicKey)
+      if (!live || live.fullTrust !== true) {
+        session.conn.fullTrust = false
+        session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+        session.destroy(true, 4003, 'Device trust expired or revoked')
+        return false
+      }
       const sealed = e2ee.seal(rawFrame)
       return deps.sendRelay(hubId, deviceId, channelId, {
         kind: 'e2ee.frame',
@@ -583,7 +593,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             return
           }
           const currentAuth = deps.devices.authorizePublicKey(session.publicKey)
-          if (!currentAuth) {
+          if (!currentAuth || currentAuth.fullTrust !== true) {
             sendReply({
               id: req.id,
               error: createHarborError('UNAUTHORIZED', '浏览设备授权已失效或已被撤销')
@@ -630,7 +640,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
 
         const liveAuth = deps.devices.authorizePublicKey(session.publicKey)
-        if (!liveAuth) {
+        if (!liveAuth || liveAuth.fullTrust !== true) {
           session.conn.fullTrust = false
           session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
           session.destroy(true, 4003, 'Device revoked')
@@ -706,6 +716,13 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
       if (!session.helloCompleted) continue
 
+      const liveFrameAuth = deps.devices.authorizePublicKey(session.publicKey)
+      if (!liveFrameAuth || liveFrameAuth.fullTrust !== true) {
+        session.conn.fullTrust = false
+        session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+        session.destroy(true, 4003, 'Device trust expired or revoked')
+        continue
+      }
       deps.devices.touchActiveDevice?.(session.deviceId)
 
       const frameCaps = deps.devices.capabilities
@@ -1000,7 +1017,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         })
 
         // 1. Returning paired browser -> zero-cookie Ed25519 signature auto-authorize!
-        if (deps.securityAudit?.isDeviceRevoked(hs.deviceId)) {
+        if (deps.securityAudit?.isDeviceRevoked(hs.deviceId) && !hs.inviteId) {
           deps.sendRelay(hubId, fromId, channelId, {
             kind: 'e2ee.state',
             state: 'revoked',
@@ -1014,7 +1031,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
         const existingDevice = deps.devices.authorizePublicKey(hs.publicKey)
-        if (existingDevice) {
+        if (existingDevice?.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(hs.deviceId)) {
           const existingCaps = existingDevice.capabilities
             ? normalizeDeviceCapabilities(existingDevice.capabilities)
             : resolveLiveDeviceCapabilities(hs.deviceId, existingDevice.multiHost)
@@ -1126,7 +1143,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           channelId,
           code: sasCode,
           expiresAtMs,
-          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean): boolean {
+          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean, expiresInDays?: number): boolean {
             const pendingEntry = awaitingApproval.get(mapKey)
             awaitingApproval.delete(mapKey)
             if (!pendingEntry || pendingEntry.requestId !== requestId || now() > expiresAtMs) {
@@ -1154,6 +1171,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               canonicalHubKey: hs.canonicalHubKey,
               hubName,
               fullTrust: fullTrust === true,
+              ...(expiresInDays !== undefined ? { expiresInDays } : {}),
               multiHost: approvedCaps.multiHost,
               capabilities: approvedCaps
             })
@@ -1256,14 +1274,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
     },
 
-    syncDeviceCapabilities(deviceId: string, nextCaps: DeviceCapabilities): void {
-      const normalized = normalizeDeviceCapabilities(nextCaps)
+    syncDeviceCapabilities(deviceId: string, _nextCaps: DeviceCapabilities): void {
       for (const session of [...activeSessions.values()]) {
         if (session.deviceId !== deviceId || session.closed) continue
         session.conn.fullTrust = false
-        session.conn.deviceCapabilities = normalized
-        session.conn.multiHost = normalized.multiHost ? true : undefined
+        session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+        session.conn.multiHost = undefined
         deps.bridge.onPermissionsChanged?.(session.conn)
+        session.destroy(true, 4003, 'Device trust requires reconfirmation')
       }
     },
 

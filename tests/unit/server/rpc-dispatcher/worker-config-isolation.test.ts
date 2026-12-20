@@ -450,15 +450,14 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     safetyMode: 'bypass'
   })
 
-  // 3d. Cross-engine Worker on an adapter that does NOT support 'bypass' safely falls back to 'default'.
+  // 3d. An unsupported cross-engine mode returns an error rather than silently changing it.
   const wLimitedRes = await dispatcher.handler.onRpcRequest(cli, {
     id: 'w-lim',
     method: RPC_METHOD.WORKER_START,
     params: { fromBotSession: parentId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'limited mode' }
   })
-  expect(wLimitedRes.error).toBeUndefined()
-  const wLimited = wLimitedRes.result as { sessionId: string }
-  expect(sessionService.getSession(wLimited.sessionId)?.launch?.safetyMode).toBe('default')
+  expect(wLimitedRes.error?.code).toBe('CONFLICT')
+  expect(wLimitedRes.error?.message).toContain('不支持')
 
   // 4. Bot delegation (--bot BotB) rejects --agent/--model/--effort and uses Bot B's own 4-tuple.
   const badDelegation = await dispatcher.handler.onRpcRequest(cli, {

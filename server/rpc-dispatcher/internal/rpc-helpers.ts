@@ -78,7 +78,8 @@ export interface RpcDispatcherDeps {
   ) => Promise<Result<unknown>>
   readonly onLanRequest?: (
     method: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    stillAuthorized?: () => boolean
   ) => Promise<Result<LanStatus>>
   readonly ptyRuntime: IPtyRuntime
   readonly workspaceService: IWorkspaceService

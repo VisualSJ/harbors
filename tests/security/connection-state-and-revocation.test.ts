@@ -700,6 +700,7 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
         peers: [
           {
             nodeId: peerId,
+            fullTrust: true,
             grant: 'write',
             allowWorkbench: true,
             taskRead: true,

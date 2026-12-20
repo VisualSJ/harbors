@@ -289,6 +289,7 @@ function authorizeRemoteDevice(ctx: AuthzContext, effectiveRule: AuthzActionRule
   if (effectiveRule.access === 'sync_tasks') {
     return deny('PEER_DENIED', `Action ${action} is restricted to peer-to-peer sync`, 'syncTasks')
   }
+  if (action === RPC_METHOD.AGENT_HOOK) return deny('LOCAL_ONLY', 'Agent hooks require a local hook connection', 'local_only')
   if (subject.fullTrust === true) return allow('Confirmed personal device')
   if (effectiveRule.access === 'local_only') {
     return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')
@@ -324,6 +325,7 @@ function authorizePeerNode(ctx: AuthzContext, effectiveRule: AuthzActionRule): A
 
   const viaPhone = ctx.viaPhone === true || subject.viaPhone === true
 
+  if (action === RPC_METHOD.AGENT_HOOK) return deny('LOCAL_ONLY', 'Agent hooks require a local hook connection', 'local_only')
   if (subject.fullTrust === true && effectiveRule.access !== 'sync_tasks') return allow('Confirmed personal peer')
 
   if (effectiveRule.access === 'local_only') {

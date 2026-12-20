@@ -55,4 +55,5 @@ export interface AgentAdapterManifest {
 export interface AgentCatalogEntry extends AgentAdapterManifest {
   readonly installed: boolean
   readonly resolvedBinaryPath: string | null
+  readonly supportedSafetyModes?: readonly import('./defaults.js').PermissionTier[]
 }

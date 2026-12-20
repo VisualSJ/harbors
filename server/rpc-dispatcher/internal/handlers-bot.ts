@@ -126,15 +126,6 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
         }
-        if (params.confirmDangerousBypass !== true) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'INVALID_ARGUMENT',
-              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
-            )
-          )
-        }
       }
       if (safetyMode === 'bypass' && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({

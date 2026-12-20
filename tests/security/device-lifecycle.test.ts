@@ -29,7 +29,6 @@ import {
 } from '@harbor/contracts'
 import {
   createDeviceRegistry,
-  DEVICE_GRACE_PERIOD_MS,
   DEVICE_MAX_LIFETIME_MS,
   DEVICE_SLIDING_LIFETIME_MS
 } from '../../server/auth/index.js'
@@ -172,6 +171,35 @@ describe('SEC-08: devices.db persistence, 0o600 permissions, 90d absolute cap, a
     })
   })
 
+  it('uses no expiry by default for confirmed browsers and preserves an explicit deadline', () => {
+    withTempDir((dir) => {
+      const file = join(dir, 'devices.db')
+      let time = 1_800_000_000_000
+      const noExpiry = generateEd25519KeyPair()
+      const limited = generateEd25519KeyPair()
+      let devices = createDeviceRegistry(file, () => {}, () => {}, () => time)
+      devices.approvePublicKey({ publicKey: noExpiry.publicKey, name: 'No expiry', hubId: 'lan', hubName: 'LAN', fullTrust: true })
+      const dated = devices.approvePublicKey({ publicKey: limited.publicKey, name: 'Limited', hubId: 'lan', hubName: 'LAN', fullTrust: true, expiresInDays: 1 })
+      expect(dated.expiresAtMs).toBe(time + DAY_MS)
+      devices.close()
+      time += DAY_MS - 1
+      devices = createDeviceRegistry(file, () => {}, () => {}, () => time)
+      try {
+        expect(devices.authorizePublicKey(limited.publicKey)?.expiresAtMs).toBe(dated.expiresAtMs)
+        time += 1
+        expect(devices.authorizePublicKey(limited.publicKey)).toBeUndefined()
+        time += 365 * DAY_MS
+        const active = devices.authorizePublicKey(noExpiry.publicKey)!
+        expect(active.fullTrust).toBe(true)
+        expect(devices.setDeviceExpiry(active.deviceId, 2)).toBe(true)
+        expect(devices.authorizePublicKey(noExpiry.publicKey)?.expiresAtMs).toBe(time + 2 * DAY_MS)
+        time += 2 * DAY_MS
+        expect(devices.authorizePublicKey(noExpiry.publicKey)).toBeUndefined()
+        expect(devices.setDeviceExpiry(active.deviceId)).toBe(false)
+      } finally { devices.close() }
+    })
+  })
+
   it('caps continuous online sliding renewals at day 90 (day 30 renews, day 89 warns, day 90 expires)', () => {
     withTempDir((dir) => {
       const file = join(dir, 'devices.db')
@@ -225,7 +253,7 @@ describe('SEC-08: devices.db persistence, 0o600 permissions, 90d absolute cap, a
     })
   })
 
-  it('migrates legacy valid rows >90d with one-time 7d grace (tightened caps), never resets grace on restart, and never resurrects expired/revoked rows', () => {
+  it('preserves legacy deadlines across migration and never resurrects expired or revoked rows', () => {
     withTempDir((dir) => {
       const file = join(dir, 'devices.db')
       const migrationNow = 1_800_000_000_000
@@ -272,39 +300,24 @@ describe('SEC-08: devices.db persistence, 0o600 permissions, 90d absolute cap, a
       // Recent legacy valid row keeps multiHost=1 and gets DEFAULT_DEVICE_CAPABILITIES + 90d cap, no grace.
       const recent = list.find((d) => d.deviceId === oldKeyRecentId)!
       expect(recent.graceExpiresAtMs).toBeUndefined()
-      expect(recent.maxExpiresAtMs).toBe(migrationNow + 80 * DAY_MS)
+      expect(recent.maxExpiresAtMs).toBe(migrationNow + 20 * DAY_MS)
       expect(recent.capabilities).toEqual({ ...DEFAULT_DEVICE_CAPABILITIES, multiHost: true })
 
-      // >90d legacy valid row gets one-time 7-day grace and tightened capabilities (all 6 extended false!).
-      const graceExpiry = migrationNow + DEVICE_GRACE_PERIOD_MS
+      // The old deadline remains unchanged even when the device is older than 90 days.
       const oldValid = list.find((d) => d.deviceId === oldKeyValidId)!
-      expect(oldValid.graceExpiresAtMs).toBe(graceExpiry)
-      expect(oldValid.expiresAtMs).toBe(graceExpiry)
-      expect(oldValid.capabilities).toEqual(DEFAULT_DEVICE_CAPABILITIES)
-      expect(oldValid.capabilities?.terminalRead).toBe(false)
-      expect(oldValid.capabilities?.terminalControl).toBe(false)
-      expect(oldValid.capabilities?.adminSettings).toBe(false)
-      expect(oldValid.capabilities?.taskExecute).toBe(false)
-      expect(oldValid.capabilities?.approvalHighRisk).toBe(false)
-      expect(oldValid.capabilities?.multiHost).toBe(false)
-      expect(oldValid.multiHost).toBe(false)
-
-      // Restart / re-migrate 3 days later: graceExpiresAtMs MUST NOT reset!
+      expect(oldValid.graceExpiresAtMs).toBeUndefined()
+      expect(oldValid.expiresAtMs).toBe(migrationNow + 20 * DAY_MS)
       devices.close()
       time = migrationNow + 3 * DAY_MS
       devices = createDeviceRegistry(file, () => {}, (id) => disconnected.push(id), () => time)
-      const afterRestart = devices.listHubDevices().find((d) => d.deviceId === oldKeyValidId)!
-      expect(afterRestart.graceExpiresAtMs).toBe(graceExpiry)
-      expect(devices.touchActiveDevice(oldKeyValidId)).toBe(false)
-
-      // At day 7, grace expires and device is disconnected.
-      time = graceExpiry
+      expect(devices.authorizePublicKey(oldKeyValid.publicKey)?.expiresAtMs).toBe(migrationNow + 20 * DAY_MS)
+      time = migrationNow + 20 * DAY_MS
       expect(devices.authorizePublicKey(oldKeyValid.publicKey)).toBeUndefined()
       devices.sweep()
       expect(disconnected).toContain(oldKeyValidId)
 
-      // Revoked device never resurrects.
-      expect(devices.revoke(oldKeyRecentId)).toBe(true)
+      // Expired devices stay unavailable after sweep.
+      expect(devices.revoke(oldKeyRecentId)).toBe(false)
       time += DAY_MS
       expect(devices.authorizePublicKey(oldKeyRecent.publicKey)).toBeUndefined()
       expect(devices.touchActiveDevice(oldKeyRecentId)).toBe(false)
@@ -557,7 +570,7 @@ describe('approval.requested server-side risk classification & agent.approve gat
 })
 
 describe('bypass dual confirmation, Shift+Tab exclusion, terminal cwd escape, and agent overrides', () => {
-  it('excludes bypass from Shift+Tab permission cycling', () => {
+  it('cycles all native modes including bypass', () => {
     const options = [{
       id: 'mode',
       name: 'Mode',
@@ -571,10 +584,10 @@ describe('bypass dual confirmation, Shift+Tab exclusion, terminal cwd escape, an
         { value: 'bypass', name: 'Turbo' }
       ]
     }]
-    expect(cycleNextPermissionMode(options)).toEqual({ configId: 'mode', nextValue: 'plan' })
+    expect(cycleNextPermissionMode(options)).toEqual({ configId: 'mode', nextValue: 'bypass' })
   })
 
-  it('requires confirmDangerousBypass: true locally and always blocks remote bypass switches', async () => {
+  it('allows user-selected modes and keeps legacy remote restrictions', async () => {
     const saveMock = vi.fn(() => true)
     const setConfigMock = vi.fn(async () => ({ ok: true as const, value: [] }))
     const updateBotMock = vi.fn(async () => ({ ok: true as const, value: { botId: 'b1' } }))
@@ -604,49 +617,49 @@ describe('bypass dual confirmation, Shift+Tab exclusion, terminal cwd escape, an
     expect((await settingsH[RPC_METHOD.SETTINGS_SAVE]!({
       id: '1', method: RPC_METHOD.SETTINGS_SAVE, params: { scope: 'global', id: '', version: 0, values: { safetyMode: 'bypass' } },
       conn: localConn, state: {} as never, remote: false
-    })).error?.code).toBe('INVALID_ARGUMENT')
+    })).error).toBeUndefined()
     expect((await settingsH[RPC_METHOD.SETTINGS_SAVE]!({
       id: '2', method: RPC_METHOD.SETTINGS_SAVE, params: { scope: 'global', id: '', version: 0, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } },
       conn: remoteConn, state: {} as never, remote: true
     })).error?.code).toBe('UNAUTHORIZED')
-    expect(saveMock).not.toHaveBeenCalled()
+    expect(saveMock).toHaveBeenCalledTimes(1)
     expect((await settingsH[RPC_METHOD.SETTINGS_SAVE]!({
       id: '3', method: RPC_METHOD.SETTINGS_SAVE, params: { scope: 'global', id: '', version: 0, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } },
       conn: localConn, state: {} as never, remote: false
     })).error).toBeUndefined()
-    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(saveMock).toHaveBeenCalledTimes(2)
 
     // bot.update
     expect((await botH[RPC_METHOD.BOT_UPDATE]!({
       id: '4', method: RPC_METHOD.BOT_UPDATE, params: { botId: 'b1', name: 'B', purpose: 'P', safetyMode: 'bypass' },
       conn: localConn, state: {} as never, remote: false
-    })).error?.code).toBe('INVALID_ARGUMENT')
+    })).error).toBeUndefined()
     expect((await botH[RPC_METHOD.BOT_UPDATE]!({
       id: '5', method: RPC_METHOD.BOT_UPDATE, params: { botId: 'b1', name: 'B', purpose: 'P', safetyMode: 'bypass', confirmDangerousBypass: true },
       conn: remoteConn, state: {} as never, remote: true
     })).error?.code).toBe('UNAUTHORIZED')
-    expect(updateBotMock).not.toHaveBeenCalled()
+    expect(updateBotMock).toHaveBeenCalledTimes(1)
     expect((await botH[RPC_METHOD.BOT_UPDATE]!({
       id: '6', method: RPC_METHOD.BOT_UPDATE, params: { botId: 'b1', name: 'B', purpose: 'P', safetyMode: 'bypass', confirmDangerousBypass: true },
       conn: localConn, state: {} as never, remote: false
     })).error).toBeUndefined()
-    expect(updateBotMock).toHaveBeenCalledTimes(1)
+    expect(updateBotMock).toHaveBeenCalledTimes(2)
 
     // agent.setConfig
     expect((await agentH[RPC_METHOD.AGENT_SET_CONFIG]!({
       id: '7', method: RPC_METHOD.AGENT_SET_CONFIG, params: { sessionId: 's1', configId: 'mode', value: 'bypass' },
       conn: localConn, state: {} as never, remote: false
-    })).error?.code).toBe('INVALID_ARGUMENT')
+    })).error).toBeUndefined()
     expect((await agentH[RPC_METHOD.AGENT_SET_CONFIG]!({
       id: '8', method: RPC_METHOD.AGENT_SET_CONFIG, params: { sessionId: 's1', configId: 'mode', value: 'bypass', confirmDangerousBypass: true },
       conn: remoteConn, state: {} as never, remote: true
     })).error?.code).toBe('UNAUTHORIZED')
-    expect(setConfigMock).not.toHaveBeenCalled()
+    expect(setConfigMock).toHaveBeenCalledTimes(1)
     expect((await agentH[RPC_METHOD.AGENT_SET_CONFIG]!({
       id: '9', method: RPC_METHOD.AGENT_SET_CONFIG, params: { sessionId: 's1', configId: 'mode', value: 'bypass', confirmDangerousBypass: true },
       conn: localConn, state: {} as never, remote: false
     })).error).toBeUndefined()
-    expect(setConfigMock).toHaveBeenCalledTimes(1)
+    expect(setConfigMock).toHaveBeenCalledTimes(2)
   })
 
   it('blocks remote terminal.create cwd escape (including symlinks) and remote agent.create overrides', async () => {

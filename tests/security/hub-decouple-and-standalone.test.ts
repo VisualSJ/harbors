@@ -167,6 +167,7 @@ function createInMemoryDeviceStore(): HubDeviceStorePort {
         hubName: input.hubName,
         approvedAtMs: now,
         expiresAtMs: now + 30 * 86_400_000,
+        fullTrust: input.fullTrust === true,
         multiHost: Boolean(caps.multiHost),
         capabilities: caps,
         caps
@@ -185,6 +186,7 @@ function createInMemoryDeviceStore(): HubDeviceStorePort {
         name: cur.name,
         ...(cur.hubId ? { hubId: cur.hubId } : {}),
         hubName: cur.hubName,
+        fullTrust: cur.fullTrust,
         multiHost: Boolean(cur.caps.multiHost),
         capabilities: cur.caps
       }
@@ -696,14 +698,10 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
     const approveRes = await nodes.manageHub({
       action: 'decidePairing',
       requestId: pendingList[0]!.requestId,
-      allow: true
+      allow: true,
+      fullTrust: true
     })
     expect(approveRes.ok).toBe(true)
-    devices.setDeviceCapabilities?.(mobileId, {
-      agentChat: true,
-      approvalStandard: true,
-      approvalHighRisk: true
-    })
     pairSession.ws.close()
 
     // 7. Reconnect cleanly over a brand-new WebSocket without re-pairing

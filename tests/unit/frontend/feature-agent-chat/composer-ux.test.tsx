@@ -365,7 +365,8 @@ describe('T-012 Native Composer UX four-piece suite', () => {
       onConfigChange('mode', 'accept-edits')
     })
     keyDown(textarea, { key: 'Tab', shiftKey: true }) // auto
-    keyDown(textarea, { key: 'Tab', shiftKey: true }) // plan (skips bypass!)
+    keyDown(textarea, { key: 'Tab', shiftKey: true }) // bypass
+    keyDown(textarea, { key: 'Tab', shiftKey: true }) // plan
 
     setInputValue(textarea, '/rev')
     expect(hostEl.querySelector('.hb-chat__autocomplete')).toBeTruthy()

@@ -306,6 +306,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
             name: 'Browser',
             hubId: 'hub',
             hubName: 'Hub',
+            fullTrust: true,
             multiHost: false
           }),
           multiHost: () => false,

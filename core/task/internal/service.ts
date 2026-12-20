@@ -436,7 +436,7 @@ export function createTaskService(
     today: string,
     missedScheduleAtMs?: number,
     instanceActor?: TaskCommandActor,
-    runNowSafetyMode?: PermissionTier
+    runNowSafetyMode?: PermissionTier | null
   ): TaskRecord {
     const spawned = add(
       candidate,
@@ -458,7 +458,8 @@ export function createTaskService(
     if (rule.assigneeBotId && rule.schedule?.recurrence?.launchSafetyMode) {
       spawned.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
     }
-    if (runNowSafetyMode !== undefined) spawned.launchSafetyMode = runNowSafetyMode
+    if (runNowSafetyMode === null) delete spawned.launchSafetyMode
+    else if (runNowSafetyMode !== undefined) spawned.launchSafetyMode = runNowSafetyMode
     if (missedScheduleAtMs !== undefined) {
       spawned.missedScheduleAtMs = missedScheduleAtMs
     } else if (rule.assigneeBotId) {

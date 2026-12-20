@@ -288,9 +288,7 @@ export function cycleNextPermissionMode(
     (opt) => opt.id === 'mode' || opt.category?.trim().toLowerCase() === 'mode'
   )
   if (!modeOpt || modeOpt.options.length < 2) return null
-  const safeOptions = modeOpt.options.filter(
-    (c) => normalizePermissionTier(c.value) !== 'bypass'
-  )
+  const safeOptions = modeOpt.options
   if (safeOptions.length === 0) return null
   if (safeOptions.length === 1) {
     const only = safeOptions[0]!

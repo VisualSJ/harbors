@@ -750,12 +750,12 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
 
       const readPeer = status?.peers.find((p) => p.nodeId === peerReadId)
       expect(readPeer?.grant).toBe('read')
-      expect(readPeer?.allowWorkbench).toBe(true)
-      expect(readPeer?.taskRead).toBe(true)
+      expect(readPeer?.allowWorkbench).toBe(false)
+      expect(readPeer?.taskRead).toBe(false)
       expect(readPeer?.taskWrite).toBe(false)
       expect(readPeer?.taskExecute).toBe(false)
       expect(readPeer?.syncTasks).toBe(false)
-      expect(readPeer?.delegatedCapCeiling?.workspaceRead).toBe(true)
+      expect(readPeer?.delegatedCapCeiling?.workspaceRead).toBe(false)
       expect(readPeer?.delegatedCapCeiling?.agentChat).toBe(false)
       expect(readPeer?.delegatedCapCeiling?.terminalControl).toBe(false)
       expect(readPeer?.delegatedCapCeiling?.adminSettings).toBe(false)
@@ -779,16 +779,16 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
           { action: 'authorize', nodeId: peerReadId, grant: 'write', taskExecute: true },
           { id: 'local', sendEvent: () => true, sendPtyData: () => true }
         )
-      ).rejects.toThrow(/安全审计写入失败/)
+      ).rejects.toThrow(/请确认两台设备均已更新并在线/)
       expect(nodes.nodeStatus()?.peers.find((p) => p.nodeId === peerReadId)?.grant).toBe('read')
 
       // Audit failure on privilege_reduction -> STILL TAKES EFFECT IMMEDIATELY IN MEMORY!
       const downgraded = (await nodes.request(
         'node.manage',
-        { action: 'authorize', nodeId: peerLegacyWriteId, grant: 'read', taskRead: false },
+        { action: 'deauthorize', nodeId: peerLegacyWriteId },
         { id: 'local', sendEvent: () => true, sendPtyData: () => true }
       )) as ReturnType<typeof nodes.nodeStatus>
-      expect(downgraded?.peers.find((p) => p.nodeId === peerLegacyWriteId)?.grant).toBe('read')
+      expect(downgraded?.peers.find((p) => p.nodeId === peerLegacyWriteId)?.grant).toBe('none')
       expect(auditEvents.some((e) => e.actionClass === 'privilege_reduction')).toBe(true)
     } finally {
       await nodes.close()

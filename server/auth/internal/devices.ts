@@ -14,13 +14,13 @@ import {
   type LanRequest
 } from '@harbor/contracts'
 
+const NO_DEVICE_EXPIRY_MS = 8_640_000_000_000_000
 const pairingMs = 120_000
 export const DEVICE_SLIDING_LIFETIME_MS = 30 * 86_400_000
 export const DEVICE_MAX_LIFETIME_MS = 90 * 86_400_000
 export const DEVICE_GRACE_PERIOD_MS = 7 * 86_400_000
 const lifetimeMs = DEVICE_SLIDING_LIFETIME_MS
 const maxLifetimeMs = DEVICE_MAX_LIFETIME_MS
-const gracePeriodMs = DEVICE_GRACE_PERIOD_MS
 const activeRenewThrottleMs = 24 * 60 * 60 * 1000
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
@@ -169,12 +169,8 @@ export function createDeviceRegistry(
     db.exec('ALTER TABLE devices ADD COLUMN graceExpiresAtMs INTEGER')
   }
 
-  // Idempotent legacy migration (SEC-08):
-  // - Legacy valid rows (capabilities IS NULL && expiresAtMs > now): migrate to DEFAULT_DEVICE_CAPABILITIES keeping multiHost.
-  // - Legacy expired rows (expiresAtMs <= now): stay expired, NEVER grant graceExpiresAtMs, NEVER resurrect.
-  // - Valid rows already past approvedAtMs + 90d (and graceExpiresAtMs IS NULL): grant one-time 7-day grace period
-  //   and tighten extended permissions to DEFAULT_DEVICE_CAPABILITIES (关闭 terminalRead/terminalControl/adminSettings/taskExecute/approvalHighRisk/multiHost).
-  // - Never reset graceExpiresAtMs on subsequent restarts or migrations.
+  // Preserve existing deadlines and migrate legacy capability records without
+  // extending expired identities or granting new grace periods.
   const migrationNow = now()
   const allRows = db.prepare(
     'SELECT deviceId, approvedAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices'
@@ -184,7 +180,6 @@ export function createDeviceRegistry(
   )
   for (const row of allRows) {
     const deviceId = String(row.deviceId)
-    const approvedAtMs = Number(row.approvedAtMs)
     const oldExpiresAtMs = Number(row.expiresAtMs)
     const oldMultiHost = row.multiHost === 1
     const existingCaps = parseStoredCapabilities(row.capabilities)
@@ -197,7 +192,7 @@ export function createDeviceRegistry(
         ? row.graceExpiresAtMs
         : null
 
-    const computedMax = existingMax ?? approvedAtMs + maxLifetimeMs
+    const computedMax = existingMax ?? oldExpiresAtMs
 
     if (oldExpiresAtMs <= migrationNow) {
       // Expired row: never grant grace, never resurrect expiresAtMs.
@@ -226,10 +221,8 @@ export function createDeviceRegistry(
 
     if (computedMax <= migrationNow) {
       if (nextGrace === null) {
-        // First time upgrading a valid legacy device that is already past 90 days.
-        nextGrace = migrationNow + gracePeriodMs
-        nextCaps = tightenedGraceCapabilities()
-        nextExpires = Math.min(oldExpiresAtMs, nextGrace)
+        // A previously expired deadline must never gain a new grace period.
+        nextExpires = Math.min(oldExpiresAtMs, computedMax)
         needsUpdate = true
       } else {
         // Already granted one-time grace: NEVER reset nextGrace; keep tightened & capped.
@@ -271,7 +264,7 @@ export function createDeviceRegistry(
     'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, fullTrust, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND publicKey = ? AND expiresAtMs > ?'
   )
   const lookupActiveDevice = db.prepare(
-    'SELECT lastSeenAtMs, approvedAtMs, expiresAtMs, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND expiresAtMs > ?'
+    'SELECT lastSeenAtMs, approvedAtMs, expiresAtMs, fullTrust, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND expiresAtMs > ?'
   )
   const touchPubKey = db.prepare(
     'UPDATE devices SET lastSeenAtMs = ?, expiresAtMs = ? WHERE deviceId = ?'
@@ -305,6 +298,7 @@ export function createDeviceRegistry(
       graceExpiresAtMs = excluded.graceExpiresAtMs,
       fullTrust = excluded.fullTrust
   `)
+  const setExpiry = db.prepare('UPDATE devices SET expiresAtMs = ?, maxExpiresAtMs = ?, graceExpiresAtMs = NULL WHERE deviceId = ? AND expiresAtMs > ? AND COALESCE(graceExpiresAtMs, maxExpiresAtMs) > ?')
   const remove = db.prepare('DELETE FROM devices WHERE deviceId = ?')
   const expire = db.prepare(
     'DELETE FROM devices WHERE expiresAtMs <= ? OR COALESCE(graceExpiresAtMs, maxExpiresAtMs, approvedAtMs + ?) <= ? RETURNING deviceId'
@@ -413,13 +407,16 @@ export function createDeviceRegistry(
       readonly canonicalHubKey?: string
       readonly hubName: string
       readonly fullTrust?: boolean
+      readonly expiresInDays?: number
       readonly multiHost?: boolean
       readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
     }): HubAuthorizedDevice {
       const deviceId = nodeIdFromPublicKey(input.publicKey)
       const time = now()
-      const maxExpiresAtMs = time + maxLifetimeMs
-      const expiresAtMs = Math.min(time + lifetimeMs, maxExpiresAtMs)
+      const maxExpiresAtMs = input.fullTrust === true
+        ? input.expiresInDays === undefined ? NO_DEVICE_EXPIRY_MS : time + input.expiresInDays * 86_400_000
+        : time + maxLifetimeMs
+      const expiresAtMs = input.fullTrust === true ? maxExpiresAtMs : Math.min(time + lifetimeMs, maxExpiresAtMs)
       const caps = resolveCapabilitiesInput(input)
       const cleanName = label(input.name, 60) || 'Browser'
       const cleanHubName = label(input.hubName, 80) || 'Hub'
@@ -469,7 +466,7 @@ export function createDeviceRegistry(
       const row = lookupPubKey.get(deviceId, publicKey, time) as Record<string, unknown> | undefined
       if (!row || !isRowActive(row, time)) return undefined
       const effectiveMax = effectiveMaxExpiry(row)
-      const nextExpires = Math.min(time + lifetimeMs, effectiveMax)
+      const nextExpires = row.fullTrust === 1 ? Number(row.expiresAtMs) : Math.min(time + lifetimeMs, effectiveMax)
       if (nextExpires <= time) return undefined
       const caps = readCapabilitiesFromRow(row)
       touchPubKey.run(time, nextExpires, deviceId)
@@ -505,7 +502,7 @@ export function createDeviceRegistry(
       }
       const effectiveMax = effectiveMaxExpiry(row)
       const currentExpires = Number(row.expiresAtMs)
-      const nextExpires = Math.min(time + lifetimeMs, effectiveMax)
+      const nextExpires = row.fullTrust === 1 ? currentExpires : Math.min(time + lifetimeMs, effectiveMax)
       if (nextExpires <= currentExpires) {
         return false
       }
@@ -523,6 +520,14 @@ export function createDeviceRegistry(
       const normalized = normalizeDeviceCapabilities(caps)
       const res = setCapsStmt.run(JSON.stringify(normalized), normalized.multiHost ? 1 : 0, id, time, time)
       if (!res.changes) return false
+      changed()
+      return true
+    },
+    setDeviceExpiry(id: string, expiresInDays?: number): boolean {
+      const time = now()
+      const expires = expiresInDays === undefined ? NO_DEVICE_EXPIRY_MS : time + expiresInDays * 86_400_000
+      const result = setExpiry.run(expires, expires, id, time, time)
+      if (!result.changes) return false
       changed()
       return true
     },

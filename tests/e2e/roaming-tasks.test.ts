@@ -104,6 +104,8 @@ async function pairAndAuthorize(
       multiHost: false
     }
   })
+  await left.manage('confirmFullTrust', { nodeId: right.nodeId })
+  await right.manage('confirmFullTrust', { nodeId: left.nodeId })
   await vi.waitFor(
     async () => {
       const sl = (await left.status()).peers.find((p) => p.nodeId === right.nodeId)

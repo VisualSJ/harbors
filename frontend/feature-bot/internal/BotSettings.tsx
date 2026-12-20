@@ -1,13 +1,16 @@
 import {
+  enginePermissionChoices,
   normalizePermissionTier,
+  resourceHost,
   type BotMemorySnapshot,
   type BotRecord,
   type PermissionTier
 } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
-  Badge, Banner, Button, ConfirmDialog, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
+  Badge, Banner, Button, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
+import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import {
   buildDirtyMemorySaveParams,
@@ -39,17 +42,19 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const [purpose, setPurpose] = useState(bot.purpose)
   const [icon, setIcon] = useState<string | null>(bot.icon ?? null)
   const [safetyMode, setSafetyMode] = useState<BotSafetyChoice>(() => toUiBotSafety(bot))
-  const [confirmBypass, setConfirmBypass] = useState(false)
-  const [bypassConfirmed, setBypassConfirmed] = useState(false)
   const [policyError, setPolicyError] = useState(false)
   const zh = locale === 'zh'
-  const modes: readonly { value: BotSafetyChoice; label: string; description?: string }[] = [
+  const catalog = useAgentsStore(s => s.catalog)
+  const pluginsByHost = useAgentsStore(s => s.pluginsByHost)
+  const host = resourceHost(bot.botId)
+  const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog
+  const supported = adapters.find(item => item.kind === bot.agentKind)?.supportedSafetyModes
+  const knownEngine = bot.agentKind === 'codex' || bot.agentKind === 'claude'
+  const modes = [
     { value: 'inherit', label: t('prefs.inherit') },
-    { value: 'plan', label: t('bot.safetyTierPlan'), description: t('chat.configModePlanDesc') },
-    { value: 'default', label: t('bot.safetyTierDefault'), description: t('chat.configModeDefaultDesc') },
-    { value: 'accept-edits', label: t('bot.safetyTierAcceptEdits'), description: t('chat.configModeAcceptEditsDesc') },
-    { value: 'auto', label: t('bot.safetyTierAuto'), description: t('chat.configModeAutoDesc') },
-    { value: 'bypass', label: t('bot.safetyTierBypass'), description: t('chat.configModeBypassDesc') }
+    ...(supported || knownEngine ? enginePermissionChoices(bot.agentKind) : [])
+      .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
+      .map(choice => ({ value: choice.value, label: choice.name }))
   ]
   const [files, setFiles] = useState<BotMemorySnapshot | null>(null)
   const [memory, setMemory] = useState('')
@@ -133,8 +138,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
           botId, name: name.trim(), purpose: purpose.trim(),
           ...(icon !== baselineIcon ? { icon } : {}),
           ...(safetyMode !== baselineSafety && {
-            safetyMode,
-            ...(safetyMode === 'bypass' && bypassConfirmed ? { confirmDangerousBypass: true } : {})
+            safetyMode
           })
         })
         if (!saved) return
@@ -142,7 +146,6 @@ export function BotSettings({ bot, initialTab, status }: Props) {
           setPolicyError(true)
           return
         }
-        setBypassConfirmed(false)
         setPolicyError(false)
         setOriginal(saved)
         setName(saved.name)
@@ -223,11 +226,6 @@ export function BotSettings({ bot, initialTab, status }: Props) {
             value={safetyMode}
             onValueChange={v => {
               const next = v as BotSafetyChoice
-              if (next === 'bypass' && safetyMode !== 'bypass') {
-                setConfirmBypass(true)
-                return
-              }
-              setBypassConfirmed(false)
               setSafetyMode(next)
             }}
             options={modes}
@@ -282,20 +280,6 @@ export function BotSettings({ bot, initialTab, status }: Props) {
         </Button>
         <Button type="submit" variant="primary" disabled={!valid}>{t(saving ? 'common.saving' : 'common.save')}</Button>
       </div>
-      {confirmBypass && (
-        <ConfirmDialog
-          title={t('safety.bypassConfirmTitle')}
-          confirmLabel={t('safety.bypassConfirmAction')}
-          onClose={() => setConfirmBypass(false)}
-          onConfirm={() => {
-            setConfirmBypass(false)
-            setBypassConfirmed(true)
-            setSafetyMode('bypass')
-          }}
-        >
-          <p className="hb-confirm-copy">{t('safety.bypassConfirmDesc')}</p>
-        </ConfirmDialog>
-      )}
     </form>
   )
 }

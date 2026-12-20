@@ -1163,7 +1163,7 @@ export async function startHarborDaemon(
       }
       return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown hub method: ${method}` } }
     },
-    onLanRequest: (method, params) => nodes.lanRequest(method, params),
+    onLanRequest: (method, params, stillAuthorized) => nodes.lanRequest(method, params, stillAuthorized),
     ptyRuntime,
     workspaceService,
     sessionService,

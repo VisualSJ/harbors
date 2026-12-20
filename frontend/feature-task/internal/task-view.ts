@@ -1,5 +1,6 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
+  enginePermissionChoices,
   isRecurringSchedule,
   type PermissionTier,
   type TaskRecurrence,
@@ -23,6 +24,17 @@ export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
   { value: 'auto', zh: 'Auto', en: 'Auto', shortZh: 'Auto', shortEn: 'Auto' },
   { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass', shortZh: 'Bypass', shortEn: 'Bypass' }
 ]
+
+export function taskLaunchSafetyOptions(assignee?: { readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly PermissionTier[] }) {
+  const inherit = TASK_LAUNCH_SAFETY_OPTIONS[0]!
+  if (!assignee?.agentKind) return [inherit]
+  const supported = assignee.supportedSafetyModes
+  const known = ['codex', 'claude'].includes(assignee.agentKind)
+  if (!supported && !known) return [inherit]
+  return [inherit, ...enginePermissionChoices(assignee.agentKind)
+    .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
+    .map(choice => ({ value: choice.value as PermissionTier, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name }))]
+}
 
 export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' | 'en' = 'zh'): string {
   const found = TASK_LAUNCH_SAFETY_OPTIONS.find((opt) => opt.value === (mode ?? 'inherit'))

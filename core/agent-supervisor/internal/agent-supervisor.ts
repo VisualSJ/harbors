@@ -1,5 +1,4 @@
 import {
-  comparePermissionTiers,
   defaultAttachmentCapabilities,
   normalizePermissionTier,
   resolveDefaults
@@ -468,28 +467,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           detectedBy: 'adapter'
         })
 
-        let effectiveSession = session
-        if (
-          input.fallbackUnsupportedSafetyToDefault &&
-          persistedSafetyMode &&
-          comparePermissionTiers(persistedSafetyMode, 'default') > 0
-        ) {
-          const modeOpt = history.config(sessionId).find((o) => o.id === 'mode')
-          if (
-            modeOpt &&
-            modeOpt.options.length > 0 &&
-            !modeOpt.options.some(
-              (c) =>
-                c.value === persistedSafetyMode ||
-                normalizePermissionTier(c.value, input.kind) === persistedSafetyMode
-            )
-          ) {
-            const fellBack = sessionService.updateAgentState(sessionId, {
-              launch: { ...session.launch, safetyMode: 'default' }
-            })
-            if (fellBack.ok) effectiveSession = fellBack.value
-          }
-        }
+        const effectiveSession = session
 
         const requiredMode: PermissionTier | undefined =
           !input.botId && !input.createdByBotId && !input.delegatedFrom

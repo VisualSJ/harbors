@@ -120,6 +120,7 @@ export function createAgentRegistry(options?: AgentRegistryOptions): IAgentRegis
             : await probeExecutableOnPath(adapter.manifest.defaultCommand, probeEnv)
           return {
             ...adapter.manifest,
+            ...(adapter.safetyCapabilities?.enforce ? { supportedSafetyModes: adapter.safetyCapabilities.supportedModes } : {}),
             installed: resolvedBinaryPath !== null,
             resolvedBinaryPath
           }

@@ -440,18 +440,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           )
         }
       }
-      if (!sideOfSessionId && (endpoint(conn) !== 'device' || conn.fullTrust) && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
-        if (params.confirmDangerousBypass !== true) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'INVALID_ARGUMENT',
-              'Creating a bypass session requires explicit confirmDangerousBypass: true'
-            )
-          )
-        }
-      }
-
       if (defaultSafetyMode === 'bypass' && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
@@ -540,7 +528,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           parentConfig.hasExplicitSafety || parentConfig.safetyMode !== 'default'
             ? parentConfig.safetyMode
             : undefined
-        fallbackUnsupportedSafetyToDefault = !sameEngine
+        fallbackUnsupportedSafetyToDefault = false
 
         if (effectiveWorkerSafety !== undefined && (mode === 'pty' || commandOverride || argsOverride)) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', '指定 Worker 权限需要标准结构化 Agent'))
@@ -776,15 +764,6 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           return rpcErr(
             id,
             createHarborError('UNAUTHORIZED', 'Remote devices cannot switch sessions to bypass mode')
-          )
-        }
-        if (params.confirmDangerousBypass !== true) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'INVALID_ARGUMENT',
-              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
-            )
           )
         }
       }

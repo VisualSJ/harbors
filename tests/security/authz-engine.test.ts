@@ -447,7 +447,7 @@ describe('M2.1 peer_node trusted proxy mode and legacy no-escalation', () => {
 })
 
 describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', () => {
-  it('browser-e2ee fails closed with UNAUTHORIZED on unknown RPC methods, local-only RPCs, and denied PTY writes', async () => {
+  it.each([false, true])('browser-e2ee enforces confirmed trust (confirmed=%s)', async (confirmed) => {
     const hostKey = generateEd25519KeyPair()
     const deviceKey = generateEd25519KeyPair()
     const hostId = nodeIdFromPublicKey(hostKey.publicKey)
@@ -458,7 +458,8 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       name: 'Test Phone',
       hubId: 'lan',
       hubName: 'LAN',
-      multiHost: false
+      multiHost: false,
+      ...(confirmed ? { fullTrust: true, capabilities: FULL_DEVICE_CAPABILITIES } : {})
     })
 
     const onRpcRequest = vi.fn(async (_conn, req) => ({ id: req.id, result: { ok: true } }))
@@ -539,6 +540,13 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       signature: signE2eeTranscript('initiator', transcriptHash, deviceKey.secretKey)
     })
 
+    if (!confirmed) {
+      expect(relays.some(({ payload }) => payload.kind === 'e2ee.state' && payload.state === 'unpaired')).toBe(true)
+      expect(bridge.onConnect).not.toHaveBeenCalled()
+      devices.close()
+      return
+    }
+
     const sendRpc = (id: string, method: string, params: Record<string, unknown> = {}) => {
       const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params })
       if (!encoded.ok) throw new Error('encode failed')
@@ -583,8 +591,8 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       expect(relays.filter((r) => r.payload.kind === 'e2ee.frame').length).toBeGreaterThanOrEqual(6)
     })
 
-    expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toEqual(['m1', 'w1'])
-    expect(onPtyWrite).not.toHaveBeenCalled()
+    expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toEqual(['m1', 'm2', 'w1', 'b1'])
+    expect(onPtyWrite).toHaveBeenCalledOnce()
 
     // A new explicit confirmation is persisted and picked up by an already connected channel.
     devices.approvePublicKey({

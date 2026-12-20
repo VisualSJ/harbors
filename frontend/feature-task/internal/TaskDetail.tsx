@@ -41,7 +41,7 @@ import {
   safetyModeShortLabel,
   serializeChecklist,
   statusLabel,
-  TASK_LAUNCH_SAFETY_OPTIONS,
+  taskLaunchSafetyOptions,
   taskMarkdown,
   taskNeedsReauthorization,
   taskReauthMessage,
@@ -396,7 +396,7 @@ export function TaskDetail({
                   ariaLabel={l('启动权限', 'Launch permission')}
                   value={task.launchSafetyMode ?? 'inherit'}
                   disabled={busy}
-                  options={TASK_LAUNCH_SAFETY_OPTIONS.map((opt) => ({
+                  options={taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).map((opt) => ({
                     value: opt.value,
                     label: l(opt.zh, opt.en)
                   }))}

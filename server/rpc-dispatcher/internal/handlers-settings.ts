@@ -41,15 +41,6 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
         if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
         }
-        if ((params as { confirmDangerousBypass?: unknown }).confirmDangerousBypass !== true) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'INVALID_ARGUMENT',
-              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
-            )
-          )
-        }
       }
       if (isEnablingBypass && securityAudit) {
         const auditRes = await securityAudit.record({

@@ -620,7 +620,7 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function peerToEffectiveGrant(p?: StoredPeer): PeerEffectiveGrant {
-    if (!p || p.paused || (p.grant !== 'read' && p.grant !== 'write')) {
+    if (!p || p.paused || p.fullTrust !== true || (p.grant !== 'read' && p.grant !== 'write')) {
       return DENY_PEER_EFFECTIVE_GRANT
     }
     const workbench = p.allowWorkbench === true
@@ -2529,14 +2529,28 @@ export function createNodes(options: CreateNodesOptions) {
               return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
             }
             let approvedOk = false
-            if (item.kind === 'device') {
-              options.securityAudit?.clearDeviceRevoked(item.peerId)
-              approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps, input.fullTrust === true)
-            } else {
-              options.securityAudit?.clearPeerRevoked(item.peerId)
-              approvedOk = item.approve(input.fullTrust === true)
+            const wasRevoked = item.kind === 'device'
+              ? options.securityAudit?.isDeviceRevoked(item.peerId) === true
+              : options.securityAudit?.isPeerRevoked(item.peerId) === true
+            const restoreRevocation = () => {
+              if (!wasRevoked) return
+              if (item.kind === 'device') options.securityAudit?.markDeviceRevoked(item.peerId)
+              else options.securityAudit?.markPeerRevoked(item.peerId)
+            }
+            try {
+              if (item.kind === 'device') {
+                options.securityAudit?.clearDeviceRevoked(item.peerId)
+                approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps, input.fullTrust === true, input.expiresInDays)
+              } else {
+                options.securityAudit?.clearPeerRevoked(item.peerId)
+                approvedOk = item.approve(input.fullTrust === true)
+              }
+            } catch (error) {
+              restoreRevocation()
+              throw error
             }
             if (!approvedOk) {
+              restoreRevocation()
               return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
             }
             options.changed()
@@ -2692,6 +2706,26 @@ export function createNodes(options: CreateNodesOptions) {
               dbError ? `device persistence failed: ${dbError}` : undefined
             )
           )
+        }
+        case 'setDeviceExpiry': {
+          const existing = options.devices?.listHubDevices().find(d => d.deviceId === input.deviceId)
+          if (!existing) return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          if (!options.devices?.setDeviceExpiry) return err(createHarborError('UNAVAILABLE', '设备期限设置不可用'))
+          const nextExpiry = input.expiresInDays === undefined ? 8_640_000_000_000_000 : now() + input.expiresInDays * 86_400_000
+          const increase = nextExpiry > existing.expiresAtMs
+          const audit = async () => recordManagedAudit({
+            actionClass: increase ? 'privilege_increase' : 'privilege_reduction', category: 'device',
+            action: 'device.setExpiry', outcome: 'allowed', subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId), meta: { expiresAtMs: nextExpiry }
+          })
+          if (increase) {
+            const result = await audit()
+            if (result && !result.ok) return err(createHarborError('UNAVAILABLE', '安全审计写入失败，已拒绝延长设备期限'))
+          }
+          if (!options.devices.setDeviceExpiry(input.deviceId, input.expiresInDays)) return err(createHarborError('CONFLICT', '设备已过期或撤销'))
+          emitHubChanged()
+          if (!increase) await audit()
+          return ok(buildHubStatus())
         }
         case 'revokeDevice': {
           options.securityAudit?.markDeviceRevoked(input.deviceId)
@@ -3631,7 +3665,8 @@ export function createNodes(options: CreateNodesOptions) {
     hubStatus: () => buildHubStatus(),
     manageHub,
 
-    async lanRequest(method: string, params: Record<string, unknown>): Promise<Result<LanStatus>> {
+    async lanRequest(method: string, params: Record<string, unknown>, stillAuthorized: () => boolean = () => true): Promise<Result<LanStatus>> {
+      if (!stillAuthorized()) return err(createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
       if (method === RPC_METHOD.LAN_STATUS) {
         return ok(toCompatLanStatus())
       }
@@ -3643,11 +3678,11 @@ export function createNodes(options: CreateNodesOptions) {
         if (embeddedLanHub) {
           return err(createHarborError('CONFLICT', 'LAN Hub is already enabled'))
         }
-        const res = await manageHub({ action: 'setLan', enabled: true, ...(host ? { host } : {}) })
+        const res = await manageHub({ action: 'setLan', enabled: true, ...(host ? { host } : {}) }, stillAuthorized)
         return res.ok ? ok(toCompatLanStatus()) : res
       }
       if (method === RPC_METHOD.LAN_DISABLE) {
-        const res = await manageHub({ action: 'setLan', enabled: false })
+        const res = await manageHub({ action: 'setLan', enabled: false }, stillAuthorized)
         return res.ok ? ok(toCompatLanStatus()) : res
       }
       if (method === RPC_METHOD.LAN_DECIDE) {
@@ -3659,7 +3694,7 @@ export function createNodes(options: CreateNodesOptions) {
           requestId: params.requestId,
           allow: params.allow,
           ...(typeof params.multiHost === 'boolean' ? { multiHost: params.multiHost } : {})
-        })
+        }, stillAuthorized)
         return res.ok ? ok(toCompatLanStatus()) : res
       }
       if (method === RPC_METHOD.LAN_MULTI_HOST) {
@@ -3670,14 +3705,14 @@ export function createNodes(options: CreateNodesOptions) {
           action: 'setDeviceMultiHost',
           deviceId: params.deviceId,
           enabled: params.enabled
-        })
+        }, stillAuthorized)
         return res.ok ? ok(toCompatLanStatus()) : res
       }
       if (method === RPC_METHOD.LAN_REVOKE) {
         if (typeof params.deviceId !== 'string') {
           return err(createHarborError('INVALID_ARGUMENT', 'Expected deviceId'))
         }
-        const res = await manageHub({ action: 'revokeDevice', deviceId: params.deviceId })
+        const res = await manageHub({ action: 'revokeDevice', deviceId: params.deviceId }, stillAuthorized)
         return res.ok ? ok(toCompatLanStatus()) : res
       }
       return err(createHarborError('NOT_FOUND', `Unknown LAN method: ${method}`))

@@ -81,7 +81,7 @@ export interface Props {
   hosts?: readonly PeerHost[]
   localName?: string
   defaultHost?: string
-  assignees?: readonly { readonly id: string; readonly name: string; readonly host: string }[]
+  assignees?: readonly { readonly id: string; readonly name: string; readonly host: string; readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly import('@harbor/contracts').PermissionTier[] }[]
   sessions?: readonly TaskLinkedSessionOption[]
   onOpenSession?: (sessionId: string) => void
   onOpenSettings?: (section: string) => void

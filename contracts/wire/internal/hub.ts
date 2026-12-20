@@ -398,6 +398,7 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       requestId: z.string().trim().min(1).max(128),
       allow: z.boolean(),
       fullTrust: z.boolean().optional(),
+      expiresInDays: z.number().int().min(1).max(3650).optional(),
       multiHost: z.boolean().optional(),
       capabilities: DeviceCapabilitiesSchema.optional()
     })
@@ -414,6 +415,13 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('setDeviceCapabilities'),
       deviceId: z.string().trim().min(1).max(128),
       capabilities: DeviceCapabilitiesSchema
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setDeviceExpiry'),
+      deviceId: z.string().trim().min(1).max(128),
+      expiresInDays: z.number().int().min(1).max(3650).optional()
     })
     .strict(),
   z

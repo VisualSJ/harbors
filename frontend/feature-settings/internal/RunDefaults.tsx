@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from 'react'
 import {
+  enginePermissionChoices,
   isPermissionTier,
   resourceHost,
   resolveDefaults,
@@ -8,7 +9,7 @@ import {
   type PermissionTier,
   type RunDefaults
 } from '@harbor/contracts'
-import { Banner, Button, ConfirmDialog, Field, Input, Select, useT } from '../../design-system/index.js'
+import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
 import { SettingsResources, useDefaults, DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
@@ -43,8 +44,6 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const rowTarget = scope === 'global' ? '' : target
   const key = scope + ':' + (host ? '@' + host + '/' + rowTarget : rowTarget)
   const [draft, setDraft] = useState(() => drafts?.get(key))
-  const [confirmBypass, setConfirmBypass] = useState(false)
-  const [bypassConfirmed, setBypassConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState(false)
@@ -69,13 +68,12 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const option = modelOptions(data, agent)
   const levels = option?.models.find(m => m.name === model)?.levels ?? []
   const source = (name?: keyof typeof label) => name ? t(label[name]) : t('prefs.factory')
-  const safetyChoices: readonly { value: PermissionTier; label: string; description: string }[] = [
-    { value: 'plan', label: t('bot.safetyTierPlan'), description: t('chat.configModePlanDesc') },
-    { value: 'default', label: t('bot.safetyTierDefault'), description: t('chat.configModeDefaultDesc') },
-    { value: 'accept-edits', label: t('bot.safetyTierAcceptEdits'), description: t('chat.configModeAcceptEditsDesc') },
-    { value: 'auto', label: t('bot.safetyTierAuto'), description: t('chat.configModeAutoDesc') },
-    { value: 'bypass', label: t('bot.safetyTierBypass'), description: t('chat.configModeBypassDesc') }
-  ]
+  const selectedAdapter = agents.find(item => item.kind === agent)
+  const supported = selectedAdapter?.supportedSafetyModes
+  const knownEngine = agent === 'codex' || agent === 'claude'
+  const safetyChoices = (supported || knownEngine ? enginePermissionChoices(agent) : [])
+    .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
+    .map(choice => ({ value: choice.value, label: choice.name }))
   const effectiveSafety = effective.safetyMode ?? 'default'
   function update(nextValues: RunDefaults) {
     setFailure('')
@@ -101,20 +99,13 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   async function save() {
     if (!draft || busy || conflict) return
     setBusy(true)
-    const result = await settings.save(
-      draft,
-      host,
-      draft.values.safetyMode === 'bypass' && (bypassConfirmed || stored?.values.safetyMode === 'bypass')
-        ? { confirmDangerousBypass: true }
-        : undefined
-    )
+    const result = await settings.save(draft, host)
     setBusy(false)
     if (!result.ok) {
       setFailure(result.error.code === 'CONFLICT' ? t('prefs.conflict') : result.error.message)
       reload()
       return
     }
-    setBypassConfirmed(false)
     cancel()
     setSaved(true)
     reload()
@@ -174,11 +165,6 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
         ]}
         onValueChange={v => {
           const next = isPermissionTier(v) ? v : undefined
-          if (next === 'bypass' && values.safetyMode !== 'bypass') {
-            setConfirmBypass(true)
-            return
-          }
-          setBypassConfirmed(false)
           update({ ...values, safetyMode: next })
         }}
       />
@@ -195,19 +181,5 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
       {draft && <Button disabled={busy} onClick={() => { cancel(); reload() }}>{t(conflict ? 'prefs.retry' : 'common.cancel')}</Button>}
       <Button disabled={!draft || busy || !!conflict} variant="primary" onClick={() => void save()}>{t('common.save')}</Button>
     </div>
-    {confirmBypass && (
-      <ConfirmDialog
-        title={t('safety.bypassConfirmTitle')}
-        confirmLabel={t('safety.bypassConfirmAction')}
-        onClose={() => setConfirmBypass(false)}
-        onConfirm={() => {
-          setConfirmBypass(false)
-          setBypassConfirmed(true)
-          update({ ...values, safetyMode: 'bypass' })
-        }}
-      >
-        <p className="hb-confirm-copy">{t('safety.bypassConfirmDesc')}</p>
-      </ConfirmDialog>
-    )}
   </div>
 }

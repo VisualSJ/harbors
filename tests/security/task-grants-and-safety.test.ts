@@ -889,6 +889,11 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     expect(manualRun.launchSafetyMode).toBe('bypass')
     expect(tasks.list().find((t) => t.id === recRule.id)?.schedule?.recurrence?.launchSafetyMode).toBe('plan')
     expect(tasks.verifyExecutionGrant(manualRun.id, { targetCeilingMode: 'plan' })).toMatchObject({ ok: true, effectiveSafetyMode: 'bypass' })
+    const currentRule = tasks.list().find((t) => t.id === recRule.id)!
+    const inheritedRun = tasks.command({ action: 'runNow', id: currentRule.id, version: currentRule.version, runNowSafetyMode: null })
+    expect(inheritedRun.launchSafetyMode).toBeUndefined()
+    expect(tasks.verifyExecutionGrant(inheritedRun.id, { targetCeilingMode: 'auto' })).toMatchObject({ ok: true })
+    tasks.command({ action: 'complete', id: inheritedRun.id, version: inheritedRun.version })
     tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
 
     // Advance 3 hours past next 09:00 -> BOT_CATCH_UP_MAX_LAG_MS (2h) turns into remind_only

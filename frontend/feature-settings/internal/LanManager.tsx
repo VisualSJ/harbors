@@ -467,6 +467,7 @@ export function HubGatewaySection({
   const [hubSecret, setHubSecret] = useState('')
   const [hubVis, setHubVis] = useState<HubVisibility>('paired_only')
   const [pairWebDraft, setPairWebDraft] = useState('')
+  const [expiryDays, setExpiryDays] = useState<Record<string, string>>({})
 
   useEffect(() => {
     setPairWebDraft(status?.pairWebBaseUrl ?? '')
@@ -516,6 +517,7 @@ export function HubGatewaySection({
                     {t('lan.expires', { time: new Date(req.expiresAtMs).toLocaleTimeString() })}
                   </small>
                 </div>
+                {req.kind === 'device' && <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryDays[req.requestId] ?? ''} onChange={event => setExpiryDays(old => ({ ...old, [req.requestId]: event.target.value }))} /></label>}
                 <div className="hb-lan-row">
                   <strong className="hb-lan-code" data-testid="sas-code">{req.code}</strong>
                   <div className="hb-adapters-toolbar__actions">
@@ -523,13 +525,14 @@ export function HubGatewaySection({
                       <Button
                         size="sm"
                         variant="primary"
-                        disabled={busy}
+                        disabled={busy || Boolean(expiryDays[req.requestId]) && (!Number.isInteger(Number(expiryDays[req.requestId])) || Number(expiryDays[req.requestId]) < 1 || Number(expiryDays[req.requestId]) > 3650)}
                         data-testid="sas-approve-standard"
                         onClick={() => void runManage({
                           action: 'decidePairing',
                           requestId: req.requestId,
                           allow: true,
-                          fullTrust: true
+                          fullTrust: true,
+                          ...(expiryDays[req.requestId] ? { expiresInDays: Number(expiryDays[req.requestId]) } : {})
                         })}
                       >
                         {t('hub.allowStandard')}
@@ -954,6 +957,7 @@ export function AuthorizedBrowsersSection({
   const t = useT()
   const { status, busy, runManage } = controller
   const devices = status?.devices ?? []
+  const [expiryEdits, setExpiryEdits] = useState<Record<string, string>>({})
   const nowMs = status?.serverTimeMs ?? Date.now()
 
   return (
@@ -1008,9 +1012,13 @@ export function AuthorizedBrowsersSection({
                   </div>
                 </div>
                 {!device.fullTrust && <p>{t('hub.legacyTrustHint')}</p>}
+                <div className="hb-lan-row">
+                  <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryEdits[device.deviceId] ?? ''} onChange={event => setExpiryEdits(old => ({ ...old, [device.deviceId]: event.target.value }))} /></label>
+                  <Button size="sm" disabled={busy || Boolean(expiryEdits[device.deviceId]) && (!Number.isInteger(Number(expiryEdits[device.deviceId])) || Number(expiryEdits[device.deviceId]) < 1 || Number(expiryEdits[device.deviceId]) > 3650)} onClick={() => void runManage({ action: 'setDeviceExpiry', deviceId: device.deviceId, ...(expiryEdits[device.deviceId] ? { expiresInDays: Number(expiryEdits[device.deviceId]) } : {}) })}>{t('hub.applyExpiry')}</Button>
+                </div>
                 <small className="hb-adapter-card__path">
                   ID: {device.deviceId.slice(0, 16)} ·{' '}
-                  {t('lan.approved', {
+                  {device.expiresAtMs >= 8_640_000_000_000_000 ? t('hub.noExpiry') : t('lan.approved', {
                     approved: new Date(device.approvedAtMs).toLocaleDateString(),
                     expires: new Date(device.expiresAtMs).toLocaleDateString()
                   })}

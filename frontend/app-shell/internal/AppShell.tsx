@@ -283,6 +283,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const manageSession = useTerminalsStore((s) => s.manageSession)
 
   const catalog = useAgentsStore((s) => s.catalog)
+  const pluginsByHost = useAgentsStore((s) => s.pluginsByHost)
   const loadCatalog = useAgentsStore((s) => s.loadCatalog)
   const loadPlugins = useAgentsStore((s) => s.loadPlugins)
 
@@ -675,9 +676,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const taskAssignees = useMemo(
     () =>
       tools.activePlugins.includes(botPlugin)
-        ? bots.map((b) => ({ id: b.botId, name: b.name, host: resourceHost(b.botId) }))
+        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapters.find(a => a.kind === b.agentKind)?.supportedSafetyModes } })
         : [],
-    [bots, tools.activePlugins]
+    [bots, tools.activePlugins, catalog, pluginsByHost]
   )
   const resolveTaskSessionMirror = useCallback(
     (sessionId: string): TaskSessionMirror | undefined => {

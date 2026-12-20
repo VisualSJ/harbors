@@ -925,7 +925,7 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
             action: 'decidePairing',
             requestId: pending!.requestId,
             allow: true,
-            multiHost: false
+            fullTrust: true
           })
         )
         expect((await waitAuth).state, entryName).toBe('authorized')

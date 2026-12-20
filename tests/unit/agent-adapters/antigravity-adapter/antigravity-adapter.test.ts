@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AgentEvent, ForegroundProcessSnapshot } from '@harbor/contracts'
 import { createProcessDetector } from '../../../../agent-adapters/process-detector/index.js'
 import {
@@ -613,7 +613,35 @@ it('does not turn a single approval into a permanent grant', () => {
   expect(state.pendingPermissions.get('only')?.allowOptionId).toBe('')
 })
 
-it('exposes the 5-tier Antigravity permission ladder and auto-approves permissions without stalling in Turbo (bypass) mode', async () => {
+it('does not offer or simulate modes when the engine advertises none', async () => {
+  const script = [
+    'const readline = require("node:readline");',
+    'const rl = readline.createInterface({ input: process.stdin });',
+    'rl.on("line", line => {',
+    '  const msg = JSON.parse(line);',
+    '  if (msg.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");',
+    '  if (msg.method === "session/new") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "no-modes" } }) + "\\n");',
+    '});'
+  ].join('\n')
+  const spawned = await createAntigravityAdapter().spawnStructured({
+    sessionId: 'sess-no-modes', workspaceId: 'ws-1', cwd: process.cwd(),
+    commandOverride: process.execPath, argsOverride: ['-e', script]
+  })
+  expect(spawned.ok).toBe(true)
+  if (!spawned.ok) return
+  const events: AgentEvent[] = []
+  spawned.value.onEvent((event) => events.push(event))
+  expect(events.some((event) => event.type === 'config.updated' && event.options.some((option) => option.id === 'mode'))).toBe(false)
+  expect((await spawned.value.setConfigOption!('mode', 'auto')).ok).toBe(false)
+  await spawned.value.stop()
+  const unsupported = await createAntigravityAdapter().spawnStructured({
+    sessionId: 'sess-no-modes-requested', workspaceId: 'ws-1', cwd: process.cwd(),
+    commandOverride: process.execPath, argsOverride: ['-e', script], safetyMode: 'auto'
+  })
+  expect(unsupported.ok).toBe(false)
+})
+
+it.each([false, true])('uses advertised modes and requires user approval (bypass supported=%s)', async (supportsBypass) => {
   const adapter = createAntigravityAdapter()
   const script = [
     'const readline = require("node:readline");',
@@ -625,7 +653,7 @@ it('exposes the 5-tier Antigravity permission ladder and auto-approves permissio
     '  if (msg.method === "initialize") {',
     '    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });',
     '  } else if (msg.method === "session/new") {',
-    '    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-turbo-1", configOptions: [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "plan", name: "Plan" }, { value: "default", name: "Request Review" }, { value: "accept-edits", name: "Accept Edits" }, { value: "auto", name: "Auto" }] }] } });',
+    `    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-turbo-1", configOptions: [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: "default", options: [{ value: "plan", name: "Plan" }, { value: "default", name: "Request Review" }, { value: "accept-edits", name: "Accept Edits" }, { value: "auto", name: "Auto" }${supportsBypass ? ', { value: "bypass", name: "Turbo" }' : ''}] }] } });`,
     '  } else if (msg.method === "session/set_config_option") {',
     '    send({ jsonrpc: "2.0", id: msg.id, result: {} });',
     '  } else if (msg.method === "session/prompt") {',
@@ -668,21 +696,20 @@ it('exposes the 5-tier Antigravity permission ladder and auto-approves permissio
     'default',
     'accept-edits',
     'auto',
-    'bypass'
+    ...(supportsBypass ? ['bypass'] : [])
   ])
-  expect(modeOpt?.options.find((c) => c.value === 'bypass')?.name).toBe('Turbo')
+  expect(Boolean(modeOpt?.options.find((c) => c.value === 'bypass'))).toBe(supportsBypass)
 
   const setRes = await session.setConfigOption!('mode', 'bypass')
-  expect(setRes.ok).toBe(true)
-  if (setRes.ok) {
-    expect(setRes.value.find((o) => o.id === 'mode')?.currentValue).toBe('bypass')
-  }
+  expect(setRes.ok).toBe(supportsBypass)
 
   expect((await session.sendTurn('Run build in Turbo')).ok).toBe(true)
+  await vi.waitFor(() => expect(events.some((e) => e.type === 'approval.requested')).toBe(true))
+  expect((await session.resolveApproval('tc-turbo', 'allow')).ok).toBe(true)
   await finished
   await session.stop()
 
-  expect(events.some((e) => e.type === 'approval.requested')).toBe(false)
+  expect(events.some((e) => e.type === 'approval.requested')).toBe(true)
   const text = events
     .filter(
       (e): e is Extract<AgentEvent, { type: 'message.delta' }> =>

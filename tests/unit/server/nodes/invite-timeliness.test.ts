@@ -658,7 +658,8 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         name: 'Long-Lived Phone',
         hubId: 'lan',
         hubName: 'LAN',
-        multiHost: false
+        multiHost: false,
+        fullTrust: true
       })
 
       // Complete handshake & HELLO to open an active session

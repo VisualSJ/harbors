@@ -42,7 +42,7 @@ import {
   resolveLinkedSessions,
   safetyModeShortLabel,
   serializeChecklist,
-  TASK_LAUNCH_SAFETY_OPTIONS,
+  taskLaunchSafetyOptions,
   taskSessionIds,
   type ChecklistItem,
   type TaskLinkedSessionOption
@@ -51,6 +51,8 @@ import {
 export interface TaskAssigneeChoice {
   readonly id: string
   readonly name: string
+  readonly agentKind?: string | null
+  readonly supportedSafetyModes?: readonly PermissionTier[]
 }
 
 export interface InlineCreateInitial {
@@ -419,7 +421,7 @@ export function TaskInlineCreateCard({
               }
             >
               <div className="task-popover-presets">
-                {TASK_LAUNCH_SAFETY_OPTIONS.map((opt) => {
+                {taskLaunchSafetyOptions(assignees.find(a => a.id === assigneeBotId)).map((opt) => {
                   const val = opt.value === 'inherit' ? null : opt.value
                   return (
                     <button
@@ -1054,7 +1056,7 @@ export function TaskInlineEditCard({
                 }
               >
                 <div className="task-popover-presets">
-                  {TASK_LAUNCH_SAFETY_OPTIONS.map((opt) => {
+                  {taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).map((opt) => {
                     const val = opt.value === 'inherit' ? null : opt.value
                     const activeOpt = (task.launchSafetyMode ?? null) === val
                     return (
