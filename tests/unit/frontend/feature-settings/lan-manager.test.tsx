@@ -394,3 +394,41 @@ describe('LanManager and NodePanel invite countdown, expiration, and activeInvit
     }
   })
 })
+
+it.each(['lan', 'official'] as const)('keeps the explicit %s invite until another device rotates it', async (hubId) => {
+  const now = Date.now()
+  let status = makeHubStatus(now, { lanInviteUrl: undefined, officialInviteUrl: undefined })
+  let notify: (() => void) | undefined
+  vi.spyOn(settings, 'onHubChanged').mockImplementation((cb) => {
+    notify = cb
+    return () => { notify = undefined }
+  })
+  vi.spyOn(settings, 'hubStatus').mockImplementation(async () => ({ ok: true, value: status }))
+  const invite = {
+    inviteId: 'first', hubId, hubName: hubId, url: 'https://example.com/#pair=first',
+    expiresAtMs: now + INVITE_TTL_MS, ttlMs: INVITE_TTL_MS, serverTimeMs: now
+  }
+  vi.spyOn(settings, 'hubManage').mockImplementation(async () => {
+    // The daemon emits hub.changed before returning the only copy of the URL.
+    notify?.()
+    return { ok: true, value: { ...status, invite } }
+  })
+  let controller!: ReturnType<typeof useHubStatusController>
+  function Harness() {
+    controller = useHubStatusController(true)
+    return null
+  }
+  const { root } = mountContainer()
+  try {
+    await act(async () => { root.render(<Harness />) })
+    await act(async () => { await controller.runManage({ action: 'createInvite', hubId, kind: 'device' }) })
+    expect(controller.activeInvite?.url).toBe(invite.url)
+    await act(async () => { notify?.() })
+    expect(controller.activeInvite?.url).toBe(invite.url)
+    status = { ...status, [hubId + 'InviteExpiresAtMs']: invite.expiresAtMs + 1000 }
+    await act(async () => { notify?.() })
+    expect(controller.activeInvite).toBeUndefined()
+  } finally {
+    act(() => root.unmount())
+  }
+})

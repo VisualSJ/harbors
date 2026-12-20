@@ -220,17 +220,20 @@ export function useHubStatusController(enabled: boolean, host = ''): HubStatusCo
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const revision = useRef(0)
+  const pending = useRef<{ refresh: boolean } | undefined>(undefined)
 
   const syncActiveInviteWithStatus = useCallback((next: HubStatus) => {
     setActiveInvite((prev) => {
       if (!prev) return prev
       if (prev.hubId === 'lan') {
         if (!next.allowLan) return undefined
-        return next.lanInviteUrl ? undefined : prev
+        const expiry = next.lanInviteExpiresAtMs
+        return next.lanInviteUrl || (expiry !== undefined && expiry !== prev.expiresAtMs) ? undefined : prev
       }
       if (prev.hubId === 'official') {
         if (!next.allowOfficial || !next.officialOnline) return undefined
-        return next.officialInviteUrl ? undefined : prev
+        const expiry = next.officialInviteExpiresAtMs
+        return next.officialInviteUrl || (expiry !== undefined && expiry !== prev.expiresAtMs) ? undefined : prev
       }
       const upstream = next.upstreams.find((u) => u.hubId === prev.hubId)
       if (!upstream || !upstream.enabled || !upstream.online) return undefined
@@ -265,62 +268,58 @@ export function useHubStatusController(enabled: boolean, host = ''): HubStatusCo
       setError('')
       return
     }
-    const unsubscribe = settings.onHubChanged(() => void refresh(), host)
+    setBusy(false)
+    const unsubscribe = settings.onHubChanged(() => {
+      // hub.changed can precede the manage response, which alone contains the pairing URL.
+      if (pending.current) pending.current.refresh = true
+      else void refresh()
+    }, host)
     void refresh()
     return () => {
       revision.current++
+      pending.current = undefined
       unsubscribe()
     }
   }, [enabled, refresh])
 
-  const runManage = useCallback(
-    async (params: HubManageParams): Promise<boolean> => {
+  const manage = useCallback(
+    async (params: HubManageParams) => {
       const ver = ++revision.current
+      const request = { refresh: false }
+      pending.current = request
       setBusy(true)
       setError('')
-      const res = await settings.hubManage(params, host)
-      setBusy(false)
-      if (!res.ok) {
-        setError(res.error.message)
-        return false
-      }
-      if (ver === revision.current) {
+      try {
+        const res = await settings.hubManage(params, host)
+        if (ver !== revision.current) return
+        if (!res.ok) {
+          setError(res.error.message)
+          return
+        }
         setStatusHost(host)
         setStatus(res.value)
-        if (res.value.invite) {
-          setActiveInvite(res.value.invite)
-        } else {
-          syncActiveInviteWithStatus(res.value)
+        if (res.value.invite) setActiveInvite(res.value.invite)
+        else syncActiveInviteWithStatus(res.value)
+        return res.value
+      } finally {
+        if (pending.current === request) {
+          pending.current = undefined
+          setBusy(false)
+          if (request.refresh) void refresh()
         }
       }
-      return true
     },
-    [host, syncActiveInviteWithStatus]
+    [host, refresh, syncActiveInviteWithStatus]
+  )
+
+  const runManage = useCallback(
+    async (params: HubManageParams) => Boolean(await manage(params)),
+    [manage]
   )
 
   const refreshInvite = useCallback(
-    async (hubId: string): Promise<string | undefined> => {
-      const ver = ++revision.current
-      setBusy(true)
-      setError('')
-      const res = await settings.hubManage({ action: 'createInvite', hubId }, host)
-      setBusy(false)
-      if (!res.ok) {
-        setError(res.error.message)
-        return undefined
-      }
-      if (ver === revision.current) {
-        setStatusHost(host)
-        setStatus(res.value)
-        if (res.value.invite) {
-          setActiveInvite(res.value.invite)
-        } else {
-          syncActiveInviteWithStatus(res.value)
-        }
-      }
-      return res.value.invite?.url
-    },
-    [host, syncActiveInviteWithStatus]
+    async (hubId: string) => (await manage({ action: 'createInvite', hubId, kind: 'device' }))?.invite?.url,
+    [manage]
   )
 
   return {
