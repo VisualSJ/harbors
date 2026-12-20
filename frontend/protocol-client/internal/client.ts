@@ -196,9 +196,22 @@ export function isAllowedEndpoint(url: string): boolean {
   return validateEndpoint(url).ok
 }
 
-function isLoopbackEndpoint(url: string): boolean {
+function isAllowedQueryWsEndpoint(url: string): boolean {
   const res = validateEndpoint(url)
-  return res.ok && res.loopback
+  if (!res.ok) return false
+  if (res.loopback) return true
+  if (typeof window === 'undefined' || !window.location?.host) return false
+  try {
+    const parsed = new URL(url.trim())
+    const sameHost = parsed.host.toLowerCase() === window.location.host.toLowerCase()
+    if (!sameHost) return false
+    if (window.location.protocol === 'https:') {
+      return parsed.protocol === 'wss:'
+    }
+    return parsed.protocol === 'ws:' || parsed.protocol === 'wss:'
+  } catch {
+    return false
+  }
 }
 
 export async function lanAccess(action: 'status' | 'request', name?: string): Promise<LanAccess> {
@@ -271,13 +284,15 @@ export function readInitialConnectionConfig(): ProtocolClientConfig {
     const params = new URLSearchParams(window.location.search)
     const queryWs = params.get('ws')
     const queryToken = params.get('token')
-    // Never forward saved administrator credentials to a target supplied by a link.
-    if (queryWs && queryWs !== wsUrl && isAllowedEndpoint(queryWs)) {
+    const queryWsAllowed = Boolean(queryWs && isAllowedQueryWsEndpoint(queryWs))
+    // Never forward saved administrator credentials to a target supplied by a link,
+    // and never allow URL ?ws= to redirect to non-same-origin / non-loopback hosts.
+    if (queryWs && queryWs !== wsUrl && queryWsAllowed) {
       wsUrl = queryWs
       token = ''
       queryChangedWs = true
     }
-    if (queryToken && (!queryWs || isAllowedEndpoint(queryWs))) {
+    if (queryToken && (!queryWs || queryWsAllowed)) {
       token = queryToken
       saveConnectionConfig({ wsUrl, token })
       params.delete('token')
@@ -922,14 +937,14 @@ export function buildLocalImagePreviewUrl(
   const token = config.token.trim()
   const trimmedPath = localPath.trim()
   if (!wsUrl || !token || !trimmedPath) return null
-  if (!isLanClient() && !isLoopbackEndpoint(wsUrl)) return null
+  // Query ?token= auth is deprecated; non-LAN clients must use fetchLocalImageBlobUrl with Authorization: Bearer.
+  if (!isLanClient()) return null
   try {
     const parsed = new URL(wsUrl)
     const protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:'
     const httpUrl = new URL('/api/local-image', `${protocol}//${parsed.host}`)
     httpUrl.searchParams.set('path', trimmedPath)
-    if (!isLanClient()) httpUrl.searchParams.set('token', token)
-    else if (httpUrl.origin !== location.origin) return null
+    if (httpUrl.origin !== location.origin) return null
     return httpUrl.toString()
   } catch {
     return null

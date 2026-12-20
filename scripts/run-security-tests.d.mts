@@ -1,4 +1,5 @@
 export declare const REQUIRED_SECURITY_TEST_FILES: readonly string[]
+export declare const REQUIRED_ZERO_EGRESS_TEST_FILES: readonly string[]
 
 export interface VitestAssertionResult {
   readonly fullName?: string

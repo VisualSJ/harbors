@@ -1,7 +1,7 @@
 import { serveChatAttachment } from './chat-attachments.js'
 import { randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isIP, isIPv4, type AddressInfo } from 'node:net'
 import path from 'node:path'
@@ -36,6 +36,7 @@ export type WsTransportHandler = TransportHandler
 
 export interface WsTransportOptions {
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
+  readonly getLocalImageRoots?: () => readonly string[]
   readonly host?: string
   readonly port?: number
   readonly allowedOrigins?: readonly string[]
@@ -100,7 +101,7 @@ export const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
 
 function normalizeLocalImagePath(rawPath: string): string | null {
   const trimmed = rawPath.trim()
-  if (trimmed.length === 0) return null
+  if (trimmed.length === 0 || trimmed.includes('\0')) return null
   let resolved = trimmed
   if (/^file:\/\//i.test(trimmed)) {
     try {
@@ -113,6 +114,32 @@ function normalizeLocalImagePath(rawPath: string): string | null {
     return null
   }
   return path.normalize(resolved)
+}
+
+function isPathInsideRoot(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(rootDir, targetPath)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+async function resolveAllowedRoots(getRoots?: () => readonly string[]): Promise<string[]> {
+  if (!getRoots) return []
+  const rawRoots = getRoots()
+  const resolved: string[] = []
+  const seen = new Set<string>()
+  for (const root of rawRoots) {
+    if (!root || !path.isAbsolute(root)) continue
+    let canonical: string
+    try {
+      canonical = await realpath(root)
+    } catch {
+      canonical = path.resolve(root)
+    }
+    if (!seen.has(canonical)) {
+      seen.add(canonical)
+      resolved.push(canonical)
+    }
+  }
+  return resolved
 }
 
 function buildCorsHeaders(req: IncomingMessage, attachments = false): Record<string, string> {
@@ -129,7 +156,8 @@ function buildCorsHeaders(req: IncomingMessage, attachments = false): Record<str
 async function handleLocalMediaHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  expectedToken: string
+  expectedToken: string,
+  getLocalImageRoots?: () => readonly string[]
 ): Promise<void> {
   const corsHeaders = buildCorsHeaders(req)
 
@@ -163,14 +191,18 @@ async function handleLocalMediaHttpRequest(
     return
   }
 
+  if (parsedUrl.searchParams.has('token')) {
+    res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Query token authentication is not allowed')
+    return
+  }
+
   const authHeader = req.headers.authorization
   const headerToken =
     typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
       ? authHeader.slice('Bearer '.length).trim()
       : ''
-  const queryToken = parsedUrl.searchParams.get('token') ?? ''
-  const providedToken = headerToken || queryToken
-  if (!verifyBearerToken(providedToken, expectedToken)) {
+  if (!verifyBearerToken(headerToken, expectedToken)) {
     res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Unauthorized')
     return
@@ -192,50 +224,119 @@ async function handleLocalMediaHttpRequest(
     return
   }
 
-  let fileStat: Awaited<ReturnType<typeof stat>>
+  const allowedRoots = await resolveAllowedRoots(getLocalImageRoots)
+  if (allowedRoots.length === 0) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image path is outside allowed directories')
+    return
+  }
+
+  let canonicalFilePath: string
   try {
-    fileStat = await stat(filePath)
+    canonicalFilePath = await realpath(filePath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') {
+      let parentCanonical: string | null = null
+      try {
+        parentCanonical = await realpath(path.dirname(filePath))
+      } catch {
+        parentCanonical = null
+      }
+      const lexicalCandidate = parentCanonical
+        ? path.join(parentCanonical, path.basename(filePath))
+        : path.resolve(filePath)
+      const inside = allowedRoots.some((rootDir) => isPathInsideRoot(rootDir, lexicalCandidate))
+      if (!inside) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+        res.end('Image path is outside allowed directories')
+        return
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+      res.end('Image not found')
+      return
+    }
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image path is outside allowed directories')
+    return
+  }
+
+  if (!allowedRoots.some((rootDir) => isPathInsideRoot(rootDir, canonicalFilePath))) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image path is outside allowed directories')
+    return
+  }
+
+  const canonicalExt = path.extname(canonicalFilePath).toLowerCase()
+  const canonicalMime = IMAGE_MIME_BY_EXT[canonicalExt]
+  if (!canonicalMime) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Only image files may be previewed')
+    return
+  }
+
+  let fileHandle: Awaited<ReturnType<typeof open>>
+  try {
+    fileHandle = await open(canonicalFilePath, constants.O_RDONLY | constants.O_NOFOLLOW)
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image not found')
     return
   }
 
+  let fileStat: Awaited<ReturnType<typeof fileHandle.stat>>
+  try {
+    fileStat = await fileHandle.stat()
+  } catch {
+    await fileHandle.close().catch(() => {})
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image not found')
+    return
+  }
+
   if (!fileStat.isFile()) {
+    await fileHandle.close().catch(() => {})
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Not a regular file')
     return
   }
 
   if (fileStat.size > MAX_LOCAL_IMAGE_BYTES) {
+    await fileHandle.close().catch(() => {})
     res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image exceeds 25 MiB preview limit')
     return
   }
 
   const headers: Record<string, string | number> = {
-    'Content-Type': mime,
+    'Content-Type': canonicalMime,
     'Content-Length': fileStat.size,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, max-age=30',
     ...corsHeaders
   }
-  if (ext === '.svg') {
+  if (canonicalExt === '.svg') {
     headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    headers['Content-Disposition'] = 'attachment'
   }
 
   res.writeHead(200, headers)
   if (req.method === 'HEAD') {
+    await fileHandle.close().catch(() => {})
     res.end()
     return
   }
 
-  const stream = createReadStream(filePath)
+  const stream = fileHandle.createReadStream({ autoClose: true })
   stream.on('error', () => {
+    void fileHandle.close().catch(() => {})
     if (!res.headersSent) {
       res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     }
     res.end()
+  })
+  res.on('close', () => {
+    stream.destroy()
   })
   stream.pipe(res)
 }
@@ -358,7 +459,7 @@ export async function startWsTransport(
         .catch(() => res.headersSent ? res.destroy() : res.writeHead(500).end())
       return
     }
-    void handleLocalMediaHttpRequest(req, res, options.token)
+    void handleLocalMediaHttpRequest(req, res, options.token, options.getLocalImageRoots)
   })
   const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {
     const onError = (cause: Error): void => {

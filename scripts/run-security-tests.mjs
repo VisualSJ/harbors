@@ -3,10 +3,17 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runZeroEgressStaticCheck } from './check-zero-egress.mjs'
 
 export const REQUIRED_SECURITY_TEST_FILES = Object.freeze([
+  'tests/security/local-surface-hardening.test.ts',
   'tests/security/policy-completeness.test.ts',
-  'tests/security/security-gate.test.ts'
+  'tests/security/security-gate.test.ts',
+  'tests/security/zero-egress.test.ts'
+])
+
+export const REQUIRED_ZERO_EGRESS_TEST_FILES = Object.freeze([
+  'tests/security/zero-egress.test.ts'
 ])
 
 const SECURITY_TEST_FILE_RE = /\.test\.tsx?$/
@@ -200,11 +207,11 @@ export function evaluateSecurityTestReport(report, options = {}) {
 
 export function formatSecurityGateSummary(evaluation, mode = 'security') {
   const lines = []
-  const label = mode === 'zero-egress' ? 'Zero-Egress Security Gate (M0 Baseline)' : 'Security Test Gate (SEC-12)'
+  const label =
+    mode === 'zero-egress'
+      ? 'Zero-Egress Security Gate (SEC-01 / 3-Layer + Static Scan)'
+      : 'Security Test Gate (SEC-12)'
   lines.push(`\n=== ${label} ===`)
-  if (mode === 'zero-egress') {
-    lines.push('Mode: M0 baseline gate active (M1 will attach 3-layer zero-egress verification suites here).')
-  }
   lines.push(`Executed suites (${evaluation.executedFiles.length}/${evaluation.expectedFiles.length}):`)
   for (const file of evaluation.executedFiles) {
     lines.push(`  - ${file}`)
@@ -232,30 +239,53 @@ function parseMode(argv) {
 
 export function runSecurityTests(argv = process.argv.slice(2), rootDir = process.cwd()) {
   const mode = parseMode(argv)
-  const expectedFiles = resolveExpectedSecurityTestFiles(rootDir)
+  if (mode === 'zero-egress') {
+    const distDir = join(rootDir, 'frontend', 'dist')
+    const staticCheck = runZeroEgressStaticCheck(distDir)
+    console.log('\n=== Zero-Egress Static Bundle Scanner ===')
+    console.log(
+      `Negative self-tests: ${staticCheck.selfTest.testedCases} cases (${staticCheck.selfTest.ok ? 'PASSED' : 'FAILED'})`
+    )
+    console.log(
+      `Scanned dist (${staticCheck.scan.distDir}): ${staticCheck.scan.scannedFiles.length} files, violations=${staticCheck.scan.violations.length}`
+    )
+    if (!staticCheck.ok) {
+      for (const failure of staticCheck.selfTest.failures) {
+        console.error(`  [SELF-TEST ERROR] ${failure}`)
+      }
+      for (const violation of staticCheck.scan.violations) {
+        console.error(`  [VIOLATION] ${violation.file} (${violation.rule}): ${violation.detail}`)
+      }
+      console.error('Status: FAILED')
+      return 1
+    }
+  }
+
+  const expectedFiles =
+    mode === 'zero-egress'
+      ? [...REQUIRED_ZERO_EGRESS_TEST_FILES]
+      : resolveExpectedSecurityTestFiles(rootDir)
   const tempDir = mkdtempSync(join(tmpdir(), 'hb-sec-gate-'))
   const reportFile = join(tempDir, 'vitest-security-report.json')
 
   try {
     const vitestEntry = join(rootDir, 'node_modules', 'vitest', 'vitest.mjs')
-    const result = spawnSync(
-      process.execPath,
-      [
-        vitestEntry,
-        'run',
-        '--project',
-        'security',
-        '--reporter=default',
-        '--reporter=json',
-        '--outputFile',
-        reportFile
-      ],
-      {
-        cwd: rootDir,
-        stdio: 'inherit',
-        env: { ...process.env }
-      }
-    )
+    const vitestArgs = [
+      vitestEntry,
+      'run',
+      '--project',
+      'security',
+      ...(mode === 'zero-egress' ? expectedFiles : []),
+      '--reporter=default',
+      '--reporter=json',
+      '--outputFile',
+      reportFile
+    ]
+    const result = spawnSync(process.execPath, vitestArgs, {
+      cwd: rootDir,
+      stdio: 'inherit',
+      env: { ...process.env }
+    })
 
     if (result.error) {
       console.error(`[security-gate] Failed to spawn Vitest: ${result.error.message}`)

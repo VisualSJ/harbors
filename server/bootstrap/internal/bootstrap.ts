@@ -832,6 +832,13 @@ export async function startHarborDaemon(
   const resources = createResources({
     dir: join(paths.dataDir, 'conversation-assets'),
     roots: () => workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
+    blockedPorts: () => {
+      const ports: Array<number | string> = [4310, 4311, ...nodes.listeningPorts()]
+      if (wsServer?.port) ports.push(wsServer.port)
+      if (process.env.HARBOR_WEB_PORT) ports.push(process.env.HARBOR_WEB_PORT)
+      if (process.env.HARBOR_WS_PORT) ports.push(process.env.HARBOR_WS_PORT)
+      return ports
+    },
     session: id => sessionService.getSession(id),
     history: id => storage.listAgentEvents(id)
   })
@@ -1171,6 +1178,14 @@ export async function startHarborDaemon(
 
     const wsRes = await startWsTransport({
       attachments: storage.attachments,
+      getLocalImageRoots: () => [
+        ...workspaceService
+          .list()
+          .filter((w) => w.workspaceId !== '__harbor_bots__')
+          .map((w) => w.path),
+        join(paths.dataDir, 'chat-attachments'),
+        join(paths.dataDir, 'conversation-assets')
+      ],
       host: wsHost,
       port: wsPort,
       allowedOrigins,

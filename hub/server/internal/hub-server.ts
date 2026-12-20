@@ -101,7 +101,10 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     publicMode: isPublic,
     maxChannelsPerNode: options.maxChannelsPerNode ?? (isPublic ? 16 : 256)
   })
-  const webHost = createHubWebHost(options.staticDir)
+  const webHost = createHubWebHost(options.staticDir, {
+    tls: Boolean(options.tls),
+    trustProxy: Boolean(options.trustProxy)
+  })
 
   const server: HttpServer | HttpsServer = options.tls
     ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) =>

@@ -223,7 +223,9 @@ export async function runWorkbench(
       res.setHeader('Cache-Control', 'no-store')
       res.setHeader('Referrer-Policy', 'no-referrer')
       res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('X-Frame-Options', 'DENY')
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+      res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
       if (req.headers.host !== host ||
           (req.headers.origin && req.headers.origin !== origin)) return void res.writeHead(403).end()
       const path = req.url ?? '/'
@@ -266,34 +268,43 @@ export async function runWorkbench(
         if (grant) tickets.delete(path)
         const browser = grant ? browsers.issue() : ''
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
-        const nonce = secret()
         res.setHeader('Content-Security-Policy', [
-          "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "manifest-src 'self'", "style-src 'self' 'unsafe-inline'",
-          "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' ws://" + host,
-          "script-src 'self' 'nonce-" + nonce + "'"
+          "default-src 'self'",
+          "frame-ancestors 'none'",
+          "base-uri 'none'",
+          "object-src 'none'",
+          "form-action 'none'",
+          "manifest-src 'self'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob:",
+          "font-src 'self' data:",
+          "connect-src 'self' ws://" + host,
+          "script-src 'self'"
         ].join('; '))
         return void res.end(html
           .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '" data-scope="' + scope + '" data-browser="' + browser + '">')
           .replaceAll('src="./assets/', 'src="/assets/')
           .replaceAll('href="./assets/', 'href="/assets/')
+          .replaceAll('src="./theme-init.js"', 'src="/theme-init.js"')
           .replaceAll('href="./favicon.svg"', 'href="/favicon.svg"')
-          .replaceAll('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"')
-          .replaceAll('<script>', '<script nonce="' + nonce + '">'))
+          .replaceAll('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"'))
       }
       if (path.startsWith('/api/local-image?')) {
         const params = new URL(path, origin).searchParams
+        if (params.has('token')) return void res.writeHead(401).end()
         const authHeader = req.headers.authorization
         const headerToken =
           typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
             ? authHeader.slice('Bearer '.length).trim()
             : ''
-        if ((headerToken || params.get('token')) !== session) return void res.writeHead(401).end()
+        if (headerToken !== session) return void res.writeHead(401).end()
         void preview(res, backend.target, params.get('path') ?? '', backend.token)
           .catch(() => res.writeHead(502).end())
         return
       }
       const type = path === '/favicon.svg' ? 'image/svg+xml'
         : path === '/manifest.webmanifest' ? 'application/manifest+json; charset=utf-8'
+        : path === '/theme-init.js' ? 'text/javascript; charset=utf-8'
         : path.startsWith('/assets/') ? workbenchAssetType(path.slice('/assets/'.length)) : undefined
       if (!type) return void res.writeHead(404).end()
       res.setHeader('Content-Type', type)

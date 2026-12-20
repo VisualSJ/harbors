@@ -998,6 +998,8 @@ export const EN_MESSAGES = {
   'chat.imageZoomAria': 'Preview {name} full size',
   'chat.imageOpenOriginal': 'Open',
   'chat.imageLightboxTitle': 'Image Preview',
+  'chat.externalImageBlocked': 'External image not auto-loaded ({host})',
+  'chat.externalImageOpen': 'Open external image',
 
   // Reasoning Disclosure
   'reasoning.thought': 'Thought',
@@ -2051,6 +2053,8 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'chat.imageZoomAria': '点击查看大图：{name}',
   'chat.imageOpenOriginal': '新标签打开',
   'chat.imageLightboxTitle': '图片预览',
+  'chat.externalImageBlocked': '已阻止自动加载外链图片（{host}）',
+  'chat.externalImageOpen': '点击打开原图链接',
 
   // Reasoning Disclosure
   'reasoning.thought': '已思考',

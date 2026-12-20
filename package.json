@@ -43,7 +43,7 @@
     "test:real-cli": "vitest run --config tests/real-cli/vitest.config.ts",
     "test:main": "node tests/run-main.mjs",
     "test:watch": "vitest",
-    "check": "pnpm build && pnpm check:tests && pnpm check:arch && pnpm test && pnpm test:security"
+    "check": "pnpm build && pnpm check:tests && pnpm check:arch && pnpm test && pnpm test:zero-egress && pnpm test:security"
   },
   "devDependencies": {
     "@harbor/contracts": "workspace:*",

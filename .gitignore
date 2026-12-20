@@ -5,3 +5,5 @@ dist-types/
 .DS_Store
 coverage/
 .harbor/
+__pycache__/
+*.pyc

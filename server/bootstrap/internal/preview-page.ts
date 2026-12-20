@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto'
 import type { RequestParams, RequestResults } from '@harbor/contracts'
 
 type Query = RequestParams<'resource.read'>
+export interface PreviewPageOptions {
+  readonly getBlockedPorts?: () => Iterable<number | string>
+}
+
 const allowed = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]'])
 const chunk = 192 * 1024
 const pages = new Map<string, { key: string; bytes: Buffer; mime: string; until: number }>()
@@ -9,25 +13,61 @@ function fail(message: string): never {
   throw Object.assign(Error(message), { name: 'ResourceError' })
 }
 
+function collectBlockedPorts(options?: PreviewPageOptions): Set<number> {
+  const blocked = new Set<number>([4310, 4311])
+  const addPort = (raw: number | string | undefined): void => {
+    if (raw === undefined || raw === null) return
+    const str = String(raw).trim()
+    if (!/^\d+$/.test(str)) return
+    const num = Number.parseInt(str, 10)
+    if (Number.isInteger(num) && num > 0 && num <= 65535) {
+      blocked.add(num)
+    }
+  }
+  addPort(process.env.HARBOR_WEB_PORT)
+  addPort(process.env.HARBOR_WS_PORT)
+  if (options?.getBlockedPorts) {
+    for (const port of options.getBlockedPorts()) {
+      addPort(port)
+    }
+  }
+  return blocked
+}
+
 // Only fetch the referenced development page and its same-origin static dependencies.
 // No listener, forwarded credentials, redirects, arbitrary subrequests or proxy API.
-async function build(url: URL) {
+async function build(url: URL, options?: PreviewPageOptions) {
+  const blockedPorts = collectBlockedPorts(options)
+  const portNum = Number(url.port)
   if (
     url.protocol !== 'http:' ||
     !allowed.has(url.hostname) ||
     url.username ||
     url.password ||
-    Number(url.port) < 1024 ||
-    ['4310', '4311'].includes(url.port)
+    !Number.isInteger(portNum) ||
+    portNum < 1024 ||
+    portNum > 65535 ||
+    blockedPorts.has(portNum)
   )
     fail('仅支持本机 HTTP 开发预览地址')
   const signal = AbortSignal.timeout(11000)
   let budget = 10 * 1024 * 1024
   async function get(target: URL) {
-    if (url.origin !== target.origin || target.username || target.password) throw Error()
+    const targetPort = Number(target.port)
+    if (
+      url.origin !== target.origin ||
+      target.username ||
+      target.password ||
+      !Number.isInteger(targetPort) ||
+      blockedPorts.has(targetPort)
+    )
+      throw Error()
     const fixed = new URL(target)
     if (fixed.hostname !== '[::1]') fixed.hostname = '127.0.0.1'
-    const res = await fetch(fixed, { signal, redirect: 'error', credentials: 'omit' })
+    const res = await fetch(fixed, { signal, redirect: 'manual', credentials: 'omit' })
+    if (res.status >= 300 && res.status < 400) {
+      fail('预览地址禁止重定向')
+    }
     if (!res.ok || !res.body) throw Error()
     const bytes: Buffer[] = []
     for await (const piece of res.body) {
@@ -114,7 +154,10 @@ async function build(url: URL) {
   return { bytes: Buffer.from(html), mime: entry.mime }
 }
 
-export async function previewPage(q: Query): Promise<RequestResults['resource.read']> {
+export async function previewPage(
+  q: Query,
+  options?: PreviewPageOptions
+): Promise<RequestResults['resource.read']> {
   const key = JSON.stringify([q.sessionId, q.turnId, q.path, q.parent])
   const now = Date.now()
   for (const [id, page] of pages) if (page.until < now) pages.delete(id)
@@ -122,7 +165,7 @@ export async function previewPage(q: Query): Promise<RequestResults['resource.re
   if (!q.offset) {
     let page
     try {
-      page = await build(new URL(q.path))
+      page = await build(new URL(q.path), options)
     } catch (e) {
       if ((e as Error).name === 'ResourceError') throw e
       fail('预览服务不可用，请确认原设备上的服务仍在运行')

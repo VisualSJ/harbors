@@ -1774,6 +1774,9 @@ export function createNodes(options: CreateNodesOptions) {
   let managing = false
 
   return {
+    listeningPorts(): readonly number[] {
+      return embeddedLanHub ? [embeddedLanHub.port] : []
+    },
     async restore(): Promise<void> {
       ensureIdentity()
       if (!existsSync(statePath)) return

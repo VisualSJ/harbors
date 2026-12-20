@@ -53,6 +53,9 @@ jobs:
       - name: Run Vitest suite
         run: pnpm test
 
+      - name: Run zero-egress verification gate (SEC-01)
+        run: pnpm test:zero-egress
+
       - name: Run security test gate (SEC-12)
         run: pnpm test:security
 
