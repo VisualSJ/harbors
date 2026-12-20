@@ -101,3 +101,14 @@ export {
   type ResolvedCompositeSubAction
 } from './internal/authz.js'
 export { normalizeAllowedOrigin, parseAllowedOrigins } from './internal/origins.js'
+export {
+  SECURITY_AUDIT_ACTION_CLASSES,
+  SECURITY_AUDIT_OUTCOMES,
+  type SecurityAuditActionClass,
+  type SecurityAuditEvent,
+  type SecurityAuditEventInput,
+  type SecurityAuditOutcome,
+  type SecurityAuditPort,
+  type SecurityAuditRecordResult,
+  type SecurityAuditStatus
+} from './internal/security-audit.js'

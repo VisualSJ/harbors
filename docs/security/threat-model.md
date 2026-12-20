@@ -77,14 +77,17 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
 
 ## 5. 审计写入失败分流规则（Fail-Closed vs Fail-Safe Revocation）
 
-安全审计日志（M1/M4 完整落地，M0 冻结语义契约）用于记录授权授予、能力变更、高危审批、设备/节点撤销与关键拒绝事件。当底层持久化存储（如磁盘满、I/O 异常、只读文件系统）导致审计写入失败时，禁止采用「一刀切忽略」或「一刀切阻断」，必须严格按操作语义分流：
+安全审计日志（M2.2 已落地基础设施、统一脱敏与失败分流契约；见 [`tests/security/audit-logging.test.ts`](../../tests/security/audit-logging.test.ts)，M2.2 计划 `SEC-01` / 验证矩阵 `SEC-10`）写入 `$HARBOR_HOME/data/logs/security-audit.jsonl`（父目录 `0o700`、文件 `0o600`、拒软链 + `O_NOFOLLOW`、10MB×5 备份及 90 天清理、串行锁写入），并在写入前执行统一深度脱敏与控制字符/ANSI 转义。当底层持久化存储（如磁盘满 `ENOSPC`、无权限 `EACCES`、只读文件系统）导致审计写入失败时，禁止采用「一刀切忽略」或「一刀切阻断」，必须严格按操作语义分流：
 
 1. **增权 / 放行类操作 → Fail-Closed（必须拒绝）**：
-   - 适用范围：批准新设备/新节点配对、授予或扩大设备能力（含 `multiHost`、`approvalHighRisk`、`terminalControl`、`adminSettings`、`bypass`）、创建 `TaskExecutionGrant`、批准高危工具执行（`agent.approve` allow）。
-   - 规则：**审计记录持久化成功前不得生效**；若审计写入失败，直接返回错误并回滚内存状态，绝不允许产生「无审计记录的权限扩张」。
+   - 适用范围：批准新设备/新节点配对、授予或扩大设备能力（含 `multiHost`、`approvalHighRisk`、`terminalControl`、`adminSettings`、`bypass`）、开启 LAN/官方中继/新增或扩权 Hub、创建 `TaskExecutionGrant`、批准高危工具执行（`agent.approve` allow）及切换 `bypass`。
+   - 规则：**审计记录持久化成功前不得生效**；若审计写入失败，直接返回错误且不产生任何业务副作用，绝不允许产生「无审计记录的权限扩张」。
 2. **撤销 / 降权 / 止损类操作 → 立即内存生效（Fail-Safe Revocation）**：
-   - 适用范围：撤销设备（`revokeDevice` / `lan.revoke`）、暂停或移除协作主机、收紧设备能力、关闭 LAN/Hub 入口、拒绝配对或拒绝高危审批、强制终止会话/终端。
-   - 规则：**内存态权限撤销与活动连接断开（`4003 REVOKED` / `4004 LAN_STOPPED`）必须立即执行，绝不因审计磁盘写入失败而被阻塞或回滚**；同时记录最高级别本地诊断告警（`diagnostics` ring buffer + stderr），并在存储恢复后补写补偿事件。
+   - 适用范围：撤销设备（`revokeDevice` / `lan.revoke`）、暂停或移除协作主机、收紧设备能力、关闭 LAN/官方/Hub 入口、拒绝配对或拒绝高危审批、强制终止会话/终端。
+   - 规则：**内存态权限撤销与活动连接断开（`4003 REVOKED` / `4004 LAN_STOPPED`）必须立即执行，并写入内存 revocation guard（阻断旧授权重新接入），绝不因审计磁盘写入失败而被阻塞或回滚**；同时标记 `securityPersistenceDegraded = true`，返回 `{ ok: true, auditDegraded: true, warning }` 并输出脱敏后的本地 stderr 告警。
+3. **信息性事件 → 告警不崩溃**：
+   - 适用范围：普通认证成败（Unix/WS hello）、`/api/local-image` 拒绝、普通设置变更与只读事件。
+   - 规则：写入失败时标记 `securityPersistenceDegraded = true` 与 `auditDegraded = true` 并输出脱敏告警，不阻塞或崩溃守护进程。
 
 ---
 

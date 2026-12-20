@@ -2,6 +2,7 @@ import {
   hostKey,
   onHostId,
   resourceHost,
+  sanitizeLogArg,
   taskReservedSessionId,
   type IEventBus,
   type PermissionTier,
@@ -137,7 +138,11 @@ export function createBusinessPlugins(
             }
             tasks.linkSession(ready.id, ready.version, qualifiedSid, snapshot, ready.assigneeBotId ?? undefined)
           } catch (error) {
-            console.error('Remote task Bot conversation launch failed', ready.id, error)
+            console.error(
+              'Remote task Bot conversation launch failed',
+              sanitizeLogArg(ready.id),
+              sanitizeLogArg(error)
+            )
             const msg = error instanceof Error ? error.message : String(error)
             tasks.launchFailed(ready.id, qualifiedReserved, '跨机任务启动失败：' + msg)
           } finally {
@@ -183,10 +188,18 @@ export function createBusinessPlugins(
           }
           // Some adapters resolve only after approval or turn completion.
           void sendInitialPrompt(ready.id, started.sessionId, started.kickoff).catch(error => {
-            console.error('Task launch result could not be saved', ready.id, error)
+            console.error(
+              'Task launch result could not be saved',
+              sanitizeLogArg(ready.id),
+              sanitizeLogArg(error)
+            )
           })
         } catch (error) {
-          console.error('Task Bot conversation launch failed', ready.id, error)
+          console.error(
+            'Task Bot conversation launch failed',
+            sanitizeLogArg(ready.id),
+            sanitizeLogArg(error)
+          )
         } finally {
           releaseBot?.()
           releaseTask?.()
@@ -278,7 +291,7 @@ export function createBusinessPlugins(
     available: runtime.available,
     tick() {
       if (!claimed) return
-      try { ensureReady() } catch (error) { console.error('Worker recovery failed', error); return }
+      try { ensureReady() } catch (error) { console.error('Worker recovery failed', sanitizeLogArg(error)); return }
       runtime.tick()
     },
     close: runtime.close,

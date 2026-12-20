@@ -14,6 +14,7 @@ import {
   RpcRequestSchema,
   type Result,
   type RpcResponse,
+  type SecurityAuditPort,
   type WireFrame
 } from '@harbor/contracts'
 import { ensurePrivateDir, verifyBearerToken } from '../../auth/index.js'
@@ -32,6 +33,7 @@ export interface UnixTransportOptions {
   readonly token: string
   readonly handler: UnixTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
+  readonly securityAudit?: SecurityAuditPort
   readonly authTimeoutMs?: number
   readonly probeTimeoutMs?: number
 }
@@ -117,6 +119,16 @@ export async function startUnixTransport(
 
         const req = parsedReq.data
         if (req.method !== RPC_METHOD.HELLO) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: 'unix:unauthenticated',
+            target: 'daemon.sock',
+            denialReason: 'Must authenticate with hello first',
+            meta: { method: req.method }
+          })
           sendRpcResponse(
             socket,
             {
@@ -130,6 +142,15 @@ export async function startUnixTransport(
 
         const parsedHello = HelloParamsSchema.safeParse(req.params)
         if (!parsedHello.success) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: 'unix:unauthenticated',
+            target: 'daemon.sock',
+            denialReason: 'Invalid hello parameters'
+          })
           sendRpcResponse(
             socket,
             {
@@ -142,6 +163,15 @@ export async function startUnixTransport(
         }
 
         if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: `unix:${parsedHello.data.clientKind}`,
+            target: 'daemon.sock',
+            denialReason: `Unsupported protocolVersion ${parsedHello.data.protocolVersion}`
+          })
           sendRpcResponse(
             socket,
             {
@@ -157,6 +187,15 @@ export async function startUnixTransport(
         }
 
         if (!verifyBearerToken(token, parsedHello.data.token)) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: `unix:${parsedHello.data.clientKind}`,
+            target: 'daemon.sock',
+            denialReason: 'Invalid bearer token'
+          })
           sendRpcResponse(
             socket,
             {
@@ -186,6 +225,19 @@ export async function startUnixTransport(
             }
           }
         }
+
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'unix.hello',
+          outcome: 'allowed',
+          subject: `unix:${parsedHello.data.clientKind}`,
+          target: 'daemon.sock',
+          meta: {
+            connectionId: conn.id,
+            managedAgent: Boolean(parsedHello.data.managedAgent)
+          }
+        })
 
         router = createTransportRouter(conn, options, (response, observer) =>
           sendRpcResponse(socket, response, false, observer))

@@ -258,6 +258,8 @@ export interface HubStatus {
   readonly officialInviteUrl?: string
   readonly officialInviteExpiresAtMs?: number
   readonly restoreError?: string
+  readonly auditDegraded?: boolean
+  readonly warning?: string
   readonly upstreams: readonly HubUpstreamStatus[]
   readonly pending: readonly HubPendingPairing[]
   readonly devices: readonly HubAuthorizedDevice[]

@@ -35,6 +35,7 @@ import {
   type RpcMethod,
   type RpcRequest,
   type RpcResponse,
+  type SecurityAuditPort,
   type ServerEvent
 } from '@harbor/contracts'
 import type { NodeIdentity } from './identity.js'
@@ -114,6 +115,7 @@ export interface BrowserE2eeManagerDeps {
   readonly devices: HubDeviceStorePort
   readonly bridge: RemoteBrowserDispatcherBridge
   readonly authz?: AuthzPort
+  readonly securityAudit?: SecurityAuditPort
   readonly getLocalName: () => string
   readonly getHubName: (hubId: string) => string
   readonly now?: () => number
@@ -374,6 +376,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             session.destroy(true, 4002, 'Protocol mismatch')
             return
           }
+          if (deps.securityAudit?.isDeviceRevoked(session.deviceId)) {
+            sendReply({
+              id: req.id,
+              error: createHarborError('UNAUTHORIZED', '浏览设备授权已失效或已被撤销')
+            })
+            session.destroy(true, 4003, 'Device revoked')
+            return
+          }
           const currentAuth = deps.devices.authorizePublicKey(session.publicKey)
           if (!currentAuth) {
             sendReply({
@@ -593,6 +603,19 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         })
 
         // 1. Returning paired browser -> zero-cookie Ed25519 signature auto-authorize!
+        if (deps.securityAudit?.isDeviceRevoked(hs.deviceId)) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.state',
+            state: 'revoked',
+            reason: '浏览设备授权已被撤销'
+          })
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4003,
+            reason: 'Device revoked'
+          })
+          return true
+        }
         const existingDevice = deps.devices.authorizePublicKey(hs.publicKey)
         if (existingDevice) {
           deps.sendRelay(hubId, fromId, channelId, {
@@ -738,6 +761,10 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
         const session = activeSessions.get(mapKey)
         if (!session) return false
+        if (deps.securityAudit?.isDeviceRevoked(session.deviceId)) {
+          session.destroy(true, 4003, 'Device authorization revoked')
+          return true
+        }
         const opened = session.e2ee.open(payload.seq, payload.data)
         if (!opened.ok) {
           session.destroy(true, 4002, opened.error.message)

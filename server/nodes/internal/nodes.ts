@@ -38,6 +38,9 @@ import {
   type NodeInviteResult,
   type NodeStatus,
   type Result,
+  type SecurityAuditEventInput,
+  type SecurityAuditPort,
+  type SecurityAuditRecordResult,
   type ServerEvent
 } from '@harbor/contracts'
 import {
@@ -116,6 +119,7 @@ export interface CreateNodesOptions {
   readonly frontendDistDir?: string
   readonly devices?: HubDeviceStorePort
   readonly authz?: AuthzPort
+  readonly securityAudit?: SecurityAuditPort
   readonly getBrowserBridge?: () => RemoteBrowserDispatcherBridge | undefined
   readonly onHubChanged?: () => void
   readonly execute: (
@@ -227,7 +231,43 @@ export function createNodes(options: CreateNodesOptions) {
     return identity
   }
 
+  function formatAuditTarget(kind: string, id: string): string {
+    return `${kind}:${/^[a-f0-9]{32,}$/i.test(id) ? id.slice(0, 12) : id}`
+  }
+
+  async function recordAudit(
+    event: SecurityAuditEventInput
+  ): Promise<SecurityAuditRecordResult | undefined> {
+    if (!options.securityAudit) return undefined
+    return options.securityAudit.record(event)
+  }
+
+  function trySaveState(notifyNode = true): { readonly ok: boolean; readonly error?: string } {
+    try {
+      saveState(notifyNode)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  function withAuditDegraded(
+    status: HubStatus,
+    auditRes?: SecurityAuditRecordResult,
+    extraWarning?: string
+  ): HubStatus {
+    const degraded = Boolean(auditRes?.auditDegraded || extraWarning)
+    const warning = [auditRes?.warning, extraWarning].filter(Boolean).join('; ') || undefined
+    return {
+      ...status,
+      ...(degraded ? { auditDegraded: true } : {}),
+      ...(warning ? { warning } : {})
+    }
+  }
+
   function findPeer(id: unknown): StoredPeer | undefined {
+    if (typeof id !== 'string') return undefined
+    if (options.securityAudit?.isPeerRevoked(id)) return undefined
     return state.peers.find((p) => p.nodeId === id)
   }
 
@@ -333,8 +373,12 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function buildAllowedClients(): string[] {
-    const peerIds = state.peers.filter((p) => !p.paused).map((p) => p.nodeId)
-    const deviceIds = options.devices?.allowedDeviceIds() ?? []
+    const peerIds = state.peers
+      .filter((p) => !p.paused && !options.securityAudit?.isPeerRevoked(p.nodeId))
+      .map((p) => p.nodeId)
+    const deviceIds = (options.devices?.allowedDeviceIds() ?? []).filter(
+      (id) => !options.securityAudit?.isDeviceRevoked(id)
+    )
     return [...new Set([...peerIds, ...deviceIds])]
   }
 
@@ -683,6 +727,7 @@ export function createNodes(options: CreateNodesOptions) {
       devices: options.devices,
       bridge,
       authz: options.authz,
+      securityAudit: options.securityAudit,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
       now,
@@ -724,7 +769,7 @@ export function createNodes(options: CreateNodesOptions) {
     const visibleOnHub = new Set((directoriesByHub.get(hubId) ?? []).map((e) => e.nodeId))
 
     for (const p of state.peers) {
-      if (p.paused || p.nodeId === myId) continue
+      if (p.paused || p.nodeId === myId || options.securityAudit?.isPeerRevoked(p.nodeId)) continue
       const existing = routesByPeer.get(p.nodeId)?.get(hubId)
       if (existing?.isReady()) continue
       const dialKey = `${hubId}:${p.nodeId}`
@@ -1034,7 +1079,8 @@ export function createNodes(options: CreateNodesOptions) {
     saveState()
   }
 
-  async function stopEmbeddedLanHub(): Promise<void> {
+  async function stopEmbeddedLanHub(): Promise<{ readonly saveError?: string }> {
+    options.securityAudit?.markSwitchDisabled('allowLan')
     const oldHub = embeddedLanHub
     embeddedLanHub = null
     autoLanInvite = undefined
@@ -1057,7 +1103,13 @@ export function createNodes(options: CreateNodesOptions) {
     }
     state.allowLan = false
     state.enabled = Boolean(state.allowOfficial) || (state.upstreams ?? []).some((u) => u.enabled)
-    saveState()
+    const saved = trySaveState()
+    if (!saved.ok) {
+      options.changed()
+      emitHubChanged()
+      return { saveError: saved.error }
+    }
+    return {}
   }
 
   function startEnabledUpstreams(): void {
@@ -1296,31 +1348,104 @@ export function createNodes(options: CreateNodesOptions) {
             if (input.host && !listLanHosts().includes(input.host)) {
               return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
             }
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'hub',
+              action: 'hub.setLan.enable',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: 'switch:allowLan',
+              meta: { host: input.host ?? 'auto' }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝开启局域网访问：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            options.securityAudit?.clearSwitchDisabled('allowLan')
             if (!embeddedLanHub) {
               await startEmbeddedLanHub(input.host)
             }
+            return ok(buildHubStatus())
           } else {
-            await stopEmbeddedLanHub()
+            const stopped = await stopEmbeddedLanHub()
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_reduction',
+              category: 'hub',
+              action: 'hub.setLan.disable',
+              outcome: stopped.saveError ? 'degraded' : 'allowed',
+              subject: 'local:admin',
+              target: 'switch:allowLan',
+              ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
+            })
+            return ok(
+              withAuditDegraded(
+                buildHubStatus(),
+                auditRes,
+                stopped.saveError ? `state persistence failed: ${stopped.saveError}` : undefined
+              )
+            )
           }
-          return ok(buildHubStatus())
         }
         case 'setOfficial': {
-          state.allowOfficial = input.enabled
-          if (!input.enabled) {
-            autoOfficialInvite = undefined
-            for (const [invId, inv] of [...invites]) {
-              if (inv.hubId === OFFICIAL_HUB_ID) invites.delete(invId)
+          if (input.enabled) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'hub',
+              action: 'hub.setOfficial.enable',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: 'switch:allowOfficial'
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝开启官方云端中继：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
             }
-            for (const [reqId, req] of [...pendingSas]) {
-              if (req.hubId === OFFICIAL_HUB_ID) pendingSas.delete(reqId)
-            }
+            options.securityAudit?.clearSwitchDisabled('allowOfficial')
+            state.allowOfficial = true
+            startEnabledUpstreams()
+            saveState()
+            await connectors.get(OFFICIAL_HUB_ID)?.waitUntilConnected(1500)
+            return ok(buildHubStatus())
+          }
+          options.securityAudit?.markSwitchDisabled('allowOfficial')
+          state.allowOfficial = false
+          autoOfficialInvite = undefined
+          for (const [invId, inv] of [...invites]) {
+            if (inv.hubId === OFFICIAL_HUB_ID) invites.delete(invId)
+          }
+          for (const [reqId, req] of [...pendingSas]) {
+            if (req.hubId === OFFICIAL_HUB_ID) pendingSas.delete(reqId)
           }
           startEnabledUpstreams()
-          saveState()
-          if (input.enabled) {
-            await connectors.get(OFFICIAL_HUB_ID)?.waitUntilConnected(1500)
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
           }
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'hub',
+            action: 'hub.setOfficial.disable',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: 'switch:allowOfficial',
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
         }
         case 'addUpstream': {
           const norm = normalizeWsUrl(input.url)
@@ -1333,13 +1458,31 @@ export function createNodes(options: CreateNodesOptions) {
             return err(createHarborError('CONFLICT', '该 Hub 地址已存在'))
           }
           const cleanSecret = input.secret?.trim() || undefined
+          const visibility = cleanSecret ? (input.visibility ?? 'paired_only') : 'paired_only'
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_increase',
+            category: 'hub',
+            action: 'hub.upstream.add',
+            outcome: 'allowed',
+            subject: 'local:admin',
+            target: norm.value.wsUrl,
+            meta: { name: input.name.trim(), visibility, hasSecret: Boolean(cleanSecret) }
+          })
+          if (auditRes && !auditRes.ok) {
+            return err(
+              createHarborError(
+                'UNAVAILABLE',
+                `安全审计写入失败，已拒绝添加 Hub：${auditRes.error ?? 'audit write failed'}`
+              )
+            )
+          }
           const created: HubUpstreamConfig = {
             hubId: `hub_${randomHex(6)}`,
             name: input.name.trim(),
             url: norm.value.wsUrl,
             ...(cleanSecret ? { secret: cleanSecret } : {}),
             enabled: true,
-            visibility: cleanSecret ? (input.visibility ?? 'paired_only') : 'paired_only'
+            visibility
           }
           state.upstreams = [...list, created]
           startEnabledUpstreams()
@@ -1373,6 +1516,34 @@ export function createNodes(options: CreateNodesOptions) {
               : 'paired_only'
           }
           const urlOrSecretChanged = updated.url !== current.url || updated.secret !== current.secret
+          const isPrivilegeIncrease =
+            (!current.enabled && updated.enabled) ||
+            urlOrSecretChanged ||
+            (current.visibility !== 'discoverable' && updated.visibility === 'discoverable')
+          if (isPrivilegeIncrease) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'hub',
+              action: 'hub.upstream.update',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget('hub', current.hubId),
+              meta: {
+                url: updated.url,
+                enabled: updated.enabled,
+                visibility: updated.visibility,
+                secretChanged: updated.secret !== current.secret
+              }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝修改 Hub 配置：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+          }
           if (urlOrSecretChanged) {
             const oldConn = connectors.get(updated.hubId)
             if (oldConn) {
@@ -1383,8 +1554,32 @@ export function createNodes(options: CreateNodesOptions) {
           state.upstreams = list.map((item, i) => (i === idx ? updated : item))
           startEnabledUpstreams()
           syncAllHubPolicies()
-          saveState()
-          return ok(buildHubStatus())
+          if (isPrivilegeIncrease) {
+            saveState()
+            return ok(buildHubStatus())
+          }
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
+          }
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'hub',
+            action: 'hub.upstream.update',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: formatAuditTarget('hub', current.hubId),
+            meta: { enabled: updated.enabled, visibility: updated.visibility },
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
         }
         case 'removeUpstream': {
           const list = state.upstreams ?? []
@@ -1399,8 +1594,27 @@ export function createNodes(options: CreateNodesOptions) {
             if (req.hubId === input.hubId) pendingSas.delete(reqId)
           }
           startEnabledUpstreams()
-          saveState()
-          return ok(buildHubStatus())
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
+          }
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'hub',
+            action: 'hub.upstream.remove',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: formatAuditTarget('hub', input.hubId),
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
         }
         case 'createInvite': {
           const invited = issueInviteInternal(input.hubId, input.host)
@@ -1412,41 +1626,178 @@ export function createNodes(options: CreateNodesOptions) {
           sweepExpiredTickets()
           const item = pendingSas.get(input.requestId)
           if (!item) {
+            if (input.allow) {
+              const auditRes = await recordAudit({
+                actionClass: 'privilege_increase',
+                category: 'pairing',
+                action: 'pairing.approve',
+                outcome: 'allowed',
+                subject: 'local:admin',
+                target: formatAuditTarget('request', input.requestId),
+                meta: { multiHost: input.multiHost === true }
+              })
+              if (auditRes && !auditRes.ok) {
+                return err(
+                  createHarborError(
+                    'UNAVAILABLE',
+                    `安全审计写入失败，已拒绝批准配对：${auditRes.error ?? 'audit write failed'}`
+                  )
+                )
+              }
+            }
             if (options.devices?.decide?.(input.requestId, input.allow, input.multiHost === true)) {
               emitHubChanged()
+              if (!input.allow) {
+                const auditRes = await recordAudit({
+                  actionClass: 'privilege_reduction',
+                  category: 'pairing',
+                  action: 'pairing.deny',
+                  outcome: 'allowed',
+                  subject: 'local:admin',
+                  target: formatAuditTarget('request', input.requestId)
+                })
+                return ok(withAuditDegraded(buildHubStatus(), auditRes))
+              }
               return ok(buildHubStatus())
             }
             return err(createHarborError('NOT_FOUND', '配对请求不存在或已过期'))
           }
-          pendingSas.delete(input.requestId)
           if (input.allow) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'pairing',
+              action: item.kind === 'device' ? 'device.approve' : 'peer.approve',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget(item.kind, item.peerId),
+              meta: {
+                requestId: item.requestId,
+                hubId: item.hubId,
+                publicKey: item.publicKey,
+                multiHost: input.multiHost === true
+              }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝批准配对：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            pendingSas.delete(input.requestId)
             if (item.kind === 'device') {
+              options.securityAudit?.clearDeviceRevoked(item.peerId)
               item.approve(input.multiHost === true)
             } else {
+              options.securityAudit?.clearPeerRevoked(item.peerId)
               item.approve()
             }
-          } else {
-            item.deny()
+            options.changed()
+            emitHubChanged()
+            return ok(buildHubStatus())
           }
+          pendingSas.delete(input.requestId)
+          item.deny()
           options.changed()
           emitHubChanged()
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'pairing',
+            action: item.kind === 'device' ? 'device.deny' : 'peer.deny',
+            outcome: 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget(item.kind, item.peerId),
+            meta: { requestId: item.requestId, hubId: item.hubId }
+          })
+          return ok(withAuditDegraded(buildHubStatus(), auditRes))
         }
         case 'setDeviceMultiHost': {
-          if (!options.devices?.setMultiHost(input.deviceId, input.enabled)) {
+          if (input.enabled) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'device',
+              action: 'device.setMultiHost.enable',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget('device', input.deviceId),
+              meta: { enabled: true }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝扩大设备权限：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            if (!options.devices?.setMultiHost(input.deviceId, true)) {
+              return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+            }
+            emitHubChanged()
+            return ok(buildHubStatus())
+          }
+          let dbError: string | undefined
+          let updated = false
+          try {
+            updated = options.devices?.setMultiHost(input.deviceId, false) ?? false
+          } catch (cause) {
+            dbError = cause instanceof Error ? cause.message : String(cause)
+          }
+          if (!updated && !dbError) {
             return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
           }
           emitHubChanged()
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'device',
+            action: 'device.setMultiHost.disable',
+            outcome: dbError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId),
+            meta: { enabled: false },
+            ...(dbError ? { reason: `device db write failed: ${dbError}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              dbError ? `device persistence failed: ${dbError}` : undefined
+            )
+          )
         }
         case 'revokeDevice': {
+          options.securityAudit?.markDeviceRevoked(input.deviceId)
           getBrowserE2ee()?.disconnectDevice(input.deviceId, 4003)
-          if (!options.devices?.revoke(input.deviceId)) {
-            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          let dbError: string | undefined
+          let revoked = false
+          try {
+            revoked = options.devices?.revoke(input.deviceId) ?? false
+          } catch (cause) {
+            dbError = cause instanceof Error ? cause.message : String(cause)
           }
           syncAllHubPolicies()
           emitHubChanged()
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'device',
+            action: 'device.revoke',
+            outcome: dbError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId),
+            meta: { revokedInStore: revoked },
+            ...(dbError ? { reason: `device db write failed: ${dbError}` } : {})
+          })
+          if (!revoked && !dbError && !auditRes?.auditDegraded) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              dbError ? `device persistence failed: ${dbError}` : undefined
+            )
+          )
         }
       }
     } catch (error) {
@@ -1573,13 +1924,34 @@ export function createNodes(options: CreateNodesOptions) {
     }
 
     if (p.action === 'enable') {
+      const auditRes = await recordAudit({
+        actionClass: 'privilege_increase',
+        category: 'node',
+        action: 'node.enable',
+        outcome: 'allowed',
+        subject: 'local:admin',
+        target: 'switch:allowLan'
+      })
+      if (auditRes && !auditRes.ok) {
+        throw new Error(`安全审计写入失败，已拒绝开启远程接入：${auditRes.error ?? 'audit write failed'}`)
+      }
+      options.securityAudit?.clearSwitchDisabled('allowLan')
       await startEmbeddedLanHub()
       startEnabledUpstreams()
       return buildNodeStatus()
     }
 
     if (p.action === 'disable') {
-      await stopEmbeddedLanHub()
+      const stopped = await stopEmbeddedLanHub()
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'node',
+        action: 'node.disable',
+        outcome: stopped.saveError ? 'degraded' : 'allowed',
+        subject: 'local:admin',
+        target: 'switch:allowLan',
+        ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
+      })
       return buildNodeStatus()
     }
 
@@ -1662,19 +2034,45 @@ export function createNodes(options: CreateNodesOptions) {
     const active = selectOptimalRoute(record.nodeId)
 
     if (p.action === 'pause' && typeof p.paused === 'boolean') {
-      record.paused = p.paused
-      if (record.paused) {
-        routesByPeer.delete(record.nodeId)
-        selectedHubByPeer.delete(record.nodeId)
-        browserSubscribers.delete(record.nodeId)
-        closeInboundWorkbenchChannels(record.nodeId)
-        peerHandshakes.closePeer(record.nodeId)
-      }
-      saveState()
-      syncAllHubPolicies()
-      if (!record.paused) {
+      if (!p.paused) {
+        const auditRes = await recordAudit({
+          actionClass: 'privilege_increase',
+          category: 'peer',
+          action: 'peer.resume',
+          outcome: 'allowed',
+          subject: 'local:admin',
+          target: formatAuditTarget('peer', record.nodeId)
+        })
+        if (auditRes && !auditRes.ok) {
+          throw new Error(`安全审计写入失败，已拒绝恢复节点连接：${auditRes.error ?? 'audit write failed'}`)
+        }
+        record.paused = false
+        saveState()
+        syncAllHubPolicies()
         for (const hubId of connectors.keys()) tryDialPairedPeersOnHub(hubId)
+        return buildNodeStatus()
       }
+      record.paused = true
+      routesByPeer.delete(record.nodeId)
+      selectedHubByPeer.delete(record.nodeId)
+      browserSubscribers.delete(record.nodeId)
+      closeInboundWorkbenchChannels(record.nodeId)
+      peerHandshakes.closePeer(record.nodeId)
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
+      syncAllHubPolicies()
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.pause',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
@@ -1683,27 +2081,59 @@ export function createNodes(options: CreateNodesOptions) {
       if (allow && (!active?.supportsControl || record.paused)) {
         throw new Error('请确认两台设备均已更新并在线')
       }
-      const previous = { ...record }
-      record.grant = allow ? 'write' : 'none'
-      record.allowWorkbench = allow
-      if (!allow) record.syncTasks = false
-      try {
-        saveState()
-      } catch (error) {
-        Object.assign(record, previous)
-        throw error
-      }
-      if (!allow) {
-        clockDrifts.delete(record.nodeId)
-        closeInboundWorkbenchChannels(record.nodeId)
-        for (const route of onlineCandidateRoutes(record.nodeId)) {
-          route.sendRelease()
+      if (allow) {
+        const auditRes = await recordAudit({
+          actionClass: 'privilege_increase',
+          category: 'peer',
+          action: 'peer.authorize',
+          outcome: 'allowed',
+          subject: 'local:admin',
+          target: formatAuditTarget('peer', record.nodeId)
+        })
+        if (auditRes && !auditRes.ok) {
+          throw new Error(`安全审计写入失败，已拒绝授予节点权限：${auditRes.error ?? 'audit write failed'}`)
         }
+        const previous = { ...record }
+        record.grant = 'write'
+        record.allowWorkbench = true
+        try {
+          saveState()
+        } catch (error) {
+          Object.assign(record, previous)
+          throw error
+        }
+        const perms = localPermissions(record.nodeId)
+        for (const route of onlineCandidateRoutes(record.nodeId)) {
+          route.sendPermissions('changed', perms)
+        }
+        return buildNodeStatus()
+      }
+      record.grant = 'none'
+      record.allowWorkbench = false
+      record.syncTasks = false
+      clockDrifts.delete(record.nodeId)
+      closeInboundWorkbenchChannels(record.nodeId)
+      for (const route of onlineCandidateRoutes(record.nodeId)) {
+        route.sendRelease()
       }
       const perms = localPermissions(record.nodeId)
       for (const route of onlineCandidateRoutes(record.nodeId)) {
         route.sendPermissions('changed', perms)
       }
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.deauthorize',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
@@ -1712,23 +2142,57 @@ export function createNodes(options: CreateNodesOptions) {
       if (enable && (!record.allowWorkbench || !active?.supportsControl || record.paused)) {
         throw new Error('请先开启工作台互控并确保两台设备均在线')
       }
-      const previous = { ...record }
-      record.syncTasks = enable
-      try {
-        saveState()
-      } catch (error) {
-        Object.assign(record, previous)
-        throw error
+      if (enable) {
+        const auditRes = await recordAudit({
+          actionClass: 'privilege_increase',
+          category: 'peer',
+          action: 'peer.syncTasks.enable',
+          outcome: 'allowed',
+          subject: 'local:admin',
+          target: formatAuditTarget('peer', record.nodeId)
+        })
+        if (auditRes && !auditRes.ok) {
+          throw new Error(`安全审计写入失败，已拒绝开启任务账本共享：${auditRes.error ?? 'audit write failed'}`)
+        }
+        const previous = { ...record }
+        record.syncTasks = true
+        try {
+          saveState()
+        } catch (error) {
+          Object.assign(record, previous)
+          throw error
+        }
+        const perms = localPermissions(record.nodeId)
+        for (const route of onlineCandidateRoutes(record.nodeId)) {
+          route.sendPermissions('changed', perms, 'tasks')
+        }
+        return buildNodeStatus()
       }
-      if (!enable) clockDrifts.delete(record.nodeId)
+      record.syncTasks = false
+      clockDrifts.delete(record.nodeId)
       const perms = localPermissions(record.nodeId)
       for (const route of onlineCandidateRoutes(record.nodeId)) {
         route.sendPermissions('changed', perms, 'tasks')
       }
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.syncTasks.disable',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
     if (p.action === 'revoke') {
+      options.securityAudit?.markPeerRevoked(record.nodeId)
       browserSubscribers.delete(record.nodeId)
       clockDrifts.delete(record.nodeId)
       closeInboundWorkbenchChannels(record.nodeId)
@@ -1737,8 +2201,21 @@ export function createNodes(options: CreateNodesOptions) {
       routesByPeer.delete(record.nodeId)
       selectedHubByPeer.delete(record.nodeId)
       peerHandshakes.closePeer(record.nodeId)
-      saveState()
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
       syncAllHubPolicies()
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.revoke',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
@@ -1943,8 +2420,17 @@ export function createNodes(options: CreateNodesOptions) {
     },
 
     disconnectDevice(deviceId: string): void {
+      options.securityAudit?.markDeviceRevoked(deviceId)
       getBrowserE2ee()?.disconnectDevice(deviceId, 4003)
       syncAllHubPolicies()
+      void recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'device',
+        action: 'device.disconnect',
+        outcome: 'allowed',
+        subject: 'system:nodes',
+        target: formatAuditTarget('device', deviceId)
+      })
     },
 
     async callPeer(nodeId: string, rawInput: NodeOperation) {

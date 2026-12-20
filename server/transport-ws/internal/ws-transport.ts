@@ -21,6 +21,7 @@ import {
   RpcRequestSchema,
   type Result,
   type RpcResponse,
+  type SecurityAuditPort,
   type WireFrame
 } from '@harbor/contracts'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
@@ -43,6 +44,7 @@ export interface WsTransportOptions {
   readonly token: string
   readonly handler: WsTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
+  readonly securityAudit?: SecurityAuditPort
   readonly authTimeoutMs?: number
   readonly heartbeatIntervalMs?: number
   readonly maxMissedPongs?: number
@@ -157,9 +159,27 @@ async function handleLocalMediaHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
   expectedToken: string,
-  getLocalImageRoots?: () => readonly string[]
+  getLocalImageRoots?: () => readonly string[],
+  securityAudit?: SecurityAuditPort
 ): Promise<void> {
   const corsHeaders = buildCorsHeaders(req)
+  const auditDeny = (denialReason: string, status: number, requestedPath?: string): void => {
+    void securityAudit?.record({
+      actionClass: 'informational',
+      category: 'http',
+      action: 'local-image.denied',
+      outcome: 'denied',
+      subject: `http:${req.socket.remoteAddress ?? 'unknown'}`,
+      target: '/api/local-image',
+      denialReason,
+      meta: {
+        status,
+        method: req.method,
+        ...(req.headers.origin ? { origin: req.headers.origin } : {}),
+        ...(requestedPath ? { path: requestedPath } : {})
+      }
+    })
+  }
 
   let parsedUrl: URL
   try {
@@ -192,6 +212,7 @@ async function handleLocalMediaHttpRequest(
   }
 
   if (parsedUrl.searchParams.has('token')) {
+    auditDeny('Query token authentication is not allowed', 401)
     res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Query token authentication is not allowed')
     return
@@ -203,6 +224,7 @@ async function handleLocalMediaHttpRequest(
       ? authHeader.slice('Bearer '.length).trim()
       : ''
   if (!verifyBearerToken(headerToken, expectedToken)) {
+    auditDeny('Invalid or missing bearer token', 401)
     res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Unauthorized')
     return
@@ -211,6 +233,7 @@ async function handleLocalMediaHttpRequest(
   const rawPath = parsedUrl.searchParams.get('path') ?? ''
   const filePath = normalizeLocalImagePath(rawPath)
   if (!filePath) {
+    auditDeny('Absolute image path is required', 400, rawPath)
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Absolute image path is required')
     return
@@ -219,6 +242,7 @@ async function handleLocalMediaHttpRequest(
   const ext = path.extname(filePath).toLowerCase()
   const mime = IMAGE_MIME_BY_EXT[ext]
   if (!mime) {
+    auditDeny('Only image files may be previewed', 403, filePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Only image files may be previewed')
     return
@@ -226,6 +250,7 @@ async function handleLocalMediaHttpRequest(
 
   const allowedRoots = await resolveAllowedRoots(getLocalImageRoots)
   if (allowedRoots.length === 0) {
+    auditDeny('Image path is outside allowed directories', 403, filePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image path is outside allowed directories')
     return
@@ -248,6 +273,7 @@ async function handleLocalMediaHttpRequest(
         : path.resolve(filePath)
       const inside = allowedRoots.some((rootDir) => isPathInsideRoot(rootDir, lexicalCandidate))
       if (!inside) {
+        auditDeny('Image path is outside allowed directories', 403, filePath)
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
         res.end('Image path is outside allowed directories')
         return
@@ -256,12 +282,14 @@ async function handleLocalMediaHttpRequest(
       res.end('Image not found')
       return
     }
+    auditDeny('Image path resolution failed or outside allowed directories', 403, filePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image path is outside allowed directories')
     return
   }
 
   if (!allowedRoots.some((rootDir) => isPathInsideRoot(rootDir, canonicalFilePath))) {
+    auditDeny('Canonical image path is outside allowed directories', 403, canonicalFilePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image path is outside allowed directories')
     return
@@ -270,6 +298,7 @@ async function handleLocalMediaHttpRequest(
   const canonicalExt = path.extname(canonicalFilePath).toLowerCase()
   const canonicalMime = IMAGE_MIME_BY_EXT[canonicalExt]
   if (!canonicalMime) {
+    auditDeny('Canonical target is not an allowed image extension', 403, canonicalFilePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Only image files may be previewed')
     return
@@ -296,6 +325,7 @@ async function handleLocalMediaHttpRequest(
 
   if (!fileStat.isFile()) {
     await fileHandle.close().catch(() => {})
+    auditDeny('Not a regular file', 403, canonicalFilePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Not a regular file')
     return
@@ -303,6 +333,7 @@ async function handleLocalMediaHttpRequest(
 
   if (fileStat.size > MAX_LOCAL_IMAGE_BYTES) {
     await fileHandle.close().catch(() => {})
+    auditDeny('Image exceeds 25 MiB preview limit', 413, canonicalFilePath)
     res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image exceeds 25 MiB preview limit')
     return
@@ -459,7 +490,13 @@ export async function startWsTransport(
         .catch(() => res.headersSent ? res.destroy() : res.writeHead(500).end())
       return
     }
-    void handleLocalMediaHttpRequest(req, res, options.token, options.getLocalImageRoots)
+    void handleLocalMediaHttpRequest(
+      req,
+      res,
+      options.token,
+      options.getLocalImageRoots,
+      options.securityAudit
+    )
   })
   const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {
     const onError = (cause: Error): void => {
@@ -612,6 +649,16 @@ export function bindWsConnection(
 
       const req = parsedReq.data
       if (req.method !== RPC_METHOD.HELLO) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : 'ws:unauthenticated',
+          target: 'ws',
+          denialReason: 'Must authenticate with hello first',
+          meta: { method: req.method }
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -626,6 +673,15 @@ export function bindWsConnection(
 
       const parsedHello = HelloParamsSchema.safeParse(req.params)
       if (!parsedHello.success) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : 'ws:unauthenticated',
+          target: 'ws',
+          denialReason: 'Invalid hello parameters'
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -639,6 +695,15 @@ export function bindWsConnection(
       }
 
       if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : `ws:${parsedHello.data.clientKind}`,
+          target: 'ws',
+          denialReason: `Unsupported protocolVersion ${parsedHello.data.protocolVersion}`
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -655,6 +720,15 @@ export function bindWsConnection(
       }
 
       if (!verifyBearerToken(token, parsedHello.data.token)) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : `ws:${parsedHello.data.clientKind}`,
+          target: 'ws',
+          denialReason: 'Invalid bearer token'
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -683,6 +757,19 @@ export function bindWsConnection(
           }
         }
       }
+
+      void options.securityAudit?.record({
+        actionClass: 'informational',
+        category: 'auth',
+        action: 'ws.hello',
+        outcome: 'allowed',
+        subject: device ? `device:${device.id.slice(0, 12)}` : `ws:${parsedHello.data.clientKind}`,
+        target: 'ws',
+        meta: {
+          connectionId: conn.id,
+          clientKind: conn.clientKind
+        }
+      })
 
       router = createTransportRouter(conn, options, (response, observer) =>
         sendWsRpcResponse(ws, response, undefined, undefined, observer, active))

@@ -5,6 +5,7 @@ import {
   asOptionalBoolean,
   asOptionalInt,
   asOptionalString,
+  auditSubjectForConn,
   fromResult,
   rpcErr,
   rpcOk,
@@ -107,18 +108,29 @@ export function createWorkspaceHandlers(ctx: DispatcherContext): RpcMethodTable 
       return fromResult(id, res)
     },
 
-    [RPC_METHOD.WORKSPACE_REMOVE]: async ({ id, params }) => {
+    [RPC_METHOD.WORKSPACE_REMOVE]: async ({ id, params, conn }) => {
       const workspaceId = asNonEmptyString(params.workspaceId)
       if (!workspaceId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'workspaceId is required'))
       }
       const deleteBranch = asOptionalBoolean(params.deleteBranch)
       const force = asOptionalBoolean(params.force)
+      const destroy = params.destroy === true
       const res = await workspaceService.remove({
         workspaceId,
-        destroy: params.destroy === true,
+        destroy,
         deleteBranch,
         force
+      })
+      void ctx.deps.securityAudit?.record({
+        actionClass: 'informational',
+        category: 'workspace',
+        action: 'workspace.remove',
+        outcome: res.ok ? 'allowed' : 'failed',
+        subject: auditSubjectForConn(conn),
+        target: `workspace:${workspaceId}`,
+        ...(res.ok ? {} : { denialReason: res.error.message }),
+        meta: { destroy, deleteBranch: Boolean(deleteBranch), force: Boolean(force) }
       })
       return fromResult(id, res, () => ({ workspaceId, removed: true }))
     }

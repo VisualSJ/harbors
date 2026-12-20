@@ -9,6 +9,7 @@ import {
 import {
   asNonEmptyString,
   asOptionalString,
+  auditSubjectForConn,
   fromResult,
   rpcErr,
   rpcOk,
@@ -95,7 +96,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       return fromResult(id, res)
     },
 
-    [RPC_METHOD.BOT_UPDATE]: async ({ id, params }) => {
+    [RPC_METHOD.BOT_UPDATE]: async ({ id, params, conn }) => {
       if (!botService) {
         return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service is not configured'))
       }
@@ -119,16 +120,46 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         isPermissionTier(safetyMode)
       if (!validBotSafety)
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot safety mode'))
-      return fromResult(
-        id,
-        await botService.update({
-          botId,
-          name,
-          purpose,
-          ...(icon !== undefined ? { icon: icon as string | null } : {}),
-          safetyMode: safetyMode as BotRecord['safetyMode'] | 'inherit' | undefined
+      const existing = botService.get(botId)
+      if (safetyMode === 'bypass' && ctx.deps.securityAudit) {
+        const auditRes = await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_increase',
+          category: 'bot',
+          action: 'bot.update.bypass',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: `bot:${botId}`,
+          meta: { safetyMode }
         })
-      )
+        if (!auditRes.ok) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'UNAVAILABLE',
+              `Security audit write failed; refusing to switch Bot to bypass mode: ${auditRes.error ?? 'audit write failed'}`
+            )
+          )
+        }
+      }
+      const res = await botService.update({
+        botId,
+        name,
+        purpose,
+        ...(icon !== undefined ? { icon: icon as string | null } : {}),
+        safetyMode: safetyMode as BotRecord['safetyMode'] | 'inherit' | undefined
+      })
+      if (existing?.safetyMode === 'bypass' && safetyMode !== 'bypass' && ctx.deps.securityAudit) {
+        await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_reduction',
+          category: 'bot',
+          action: 'bot.update.mode',
+          outcome: res.ok ? 'allowed' : 'failed',
+          subject: auditSubjectForConn(conn),
+          target: `bot:${botId}`,
+          meta: { safetyMode: safetyMode ?? null }
+        })
+      }
+      return fromResult(id, res)
     },
 
     [RPC_METHOD.BOT_REMOVE]: async ({ id, params }) => {

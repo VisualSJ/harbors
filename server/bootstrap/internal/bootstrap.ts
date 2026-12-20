@@ -24,6 +24,8 @@ import {
   PROTOCOL_VERSION,
   resolveDefaults,
   resourceHost,
+  sanitizeLogArg,
+  sanitizeLogLine,
   type DaemonPidMetadata,
   type NodeDelegateResult,
   type NodeSnapshot
@@ -45,6 +47,7 @@ import { createPtyRuntime } from '@harbor/pty'
 import {
   createDefaultAuthzPort,
   createDeviceRegistry,
+  createSecurityAuditLogger,
   ensurePrivateDir,
   loadOrCreateToken
 } from '../../auth/index.js'
@@ -286,7 +289,9 @@ export async function startHarborDaemon(
   })
   const pluginLoadResult = await agentPluginManager.ensureFresh()
   for (const pluginErr of pluginLoadResult.errors) {
-    process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
+    process.stderr.write(
+      `Harbor agent plugin warning (${sanitizeLogLine(pluginErr.file)}): ${sanitizeLogLine(pluginErr.message)}\n`
+    )
   }
   const workers = createWorkerService(
     paths.dbPath,
@@ -655,6 +660,7 @@ export async function startHarborDaemon(
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
   const authz = createDefaultAuthzPort()
+  const securityAudit = createSecurityAuditLogger({ logsDir: paths.logsDir })
   const deviceRegistry = createDeviceRegistry(
     join(paths.dataDir, 'devices.db'),
     publishHubChanged,
@@ -668,6 +674,7 @@ export async function startHarborDaemon(
     frontendDistDir: options.frontendDistDir,
     devices: deviceRegistry,
     authz,
+    securityAudit,
     getBrowserBridge: () => browserBridge,
     onHubChanged: publishHubChanged,
     execute: nodeResources({
@@ -929,7 +936,11 @@ export async function startHarborDaemon(
   })
   let taskVersions = ''
   function cleanupAttachments() {
-    try { storage.attachments.cleanup() } catch (error) { console.error('Chat attachment cleanup failed', error) }
+    try {
+      storage.attachments.cleanup()
+    } catch (error) {
+      console.error('Chat attachment cleanup failed:', sanitizeLogArg(error))
+    }
   }
   cleanupAttachments()
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
@@ -949,6 +960,7 @@ export async function startHarborDaemon(
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
     authz,
+    securityAudit,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
@@ -1200,7 +1212,8 @@ export async function startHarborDaemon(
       allowedOrigins,
       token,
       handler: dispatcher.handler,
-      getServerInfo
+      getServerInfo,
+      securityAudit
     })
     if (!wsRes.ok) {
       throw new Error(`Failed to start WebSocket transport: ${wsRes.error.message}`)
@@ -1220,7 +1233,8 @@ export async function startHarborDaemon(
       socketPath: paths.socketPath,
       token,
       handler: dispatcher.handler,
-      getServerInfo
+      getServerInfo,
+      securityAudit
     })
     if (!unixRes.ok) {
       throw new Error(`Failed to start Unix transport: ${unixRes.error.message}`)
@@ -1235,7 +1249,9 @@ export async function startHarborDaemon(
       socketPath: unixServer.socketPath
     }
 
-    await nodes.restore().catch(() => console.error('Node listener unavailable'))
+    await nodes.restore().catch((error) =>
+      console.error('Node listener unavailable:', sanitizeLogArg(error))
+    )
     if (nodes.nodeId()) tasks.setNodeId(nodes.nodeId())
     scheduleTaskSync()
     await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)

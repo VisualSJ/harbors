@@ -1,6 +1,6 @@
 # Harbors 安全验证与可追溯矩阵（Verification Matrix）
 
-> 状态：M0 已建立防漏跑测试基础设施与基线门禁（SEC-12）；M1 已落地三层零外连自动化验收（SEC-01）、Markdown 自动外链图片阻断、全端 CSP 收紧、禁用非同源/非回环 `?ws=` 及基础 HTTP 安全加固（SEC-11）；M2.1 已落地统一授权契约、11 项原子设备能力模型、复合 RPC 与非 RPC 策略完整性校验及全入口 `authorizeAction` 鉴权切口（`SEC-02`/`SEC-03`/`SEC-04`/`SEC-07` 核心引擎与契约层）。后续里程碑（M2.3+）每落地一项持久化/UI/实时降权能力，必须同步补齐对应的 `tests/security/` 自动化验证与本表映射。
+> 状态：M0 已建立防漏跑测试基础设施与基线门禁（SEC-12）；M1 已落地三层零外连自动化验收（SEC-01）、Markdown 自动外链图片阻断、全端 CSP 收紧、禁用非同源/非回环 `?ws=` 及基础 HTTP 安全加固（SEC-11）；M2.1 已落地统一授权契约、11 项原子设备能力模型、复合 RPC 与非 RPC 策略完整性校验及全入口 `authorizeAction` 鉴权切口（`SEC-02`/`SEC-03`/`SEC-04`/`SEC-07` 核心引擎与契约层）；M2.2 已落地共享脱敏器与防日志注入转义、结构化 JSONL 安全审计日志（`0o700`/`0o600`、拒软链、串行锁、10MB×5/90 天轮转）、内存撤销止损保护、失败分流策略（对应 M2.2 计划 `SEC-01` / 本矩阵 `SEC-10`）、`daemon.log` 轮转及 `evidence.ts`/引导层日志卫生加固。后续里程碑（M2.3+）每落地一项持久化/UI/实时降权能力，必须同步补齐对应的 `tests/security/` 自动化验证与本表映射。
 
 ---
 
@@ -28,7 +28,7 @@
 | **SEC-07** | Peer v2/v3 混合兼容且严禁版本差异扩权（缺失 `delegatedCapabilities` / 旧版 v2 缺字段保守拒绝） | **M2.1**（M2.3/M2.4 v3 协议交换） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 引擎收敛已落地并通过** |
 | **SEC-08** | `canonicalHubKey` 归一化一致性与 `secrets.json` 原子拆分/崩溃恢复（禁止损坏降级为公开模式） | M2 / 后续 | `tests/security/secrets-and-hub-key.test.ts`（计划） | `pnpm test:security` | M0 已冻结规范；待后续里程碑落地 |
 | **SEC-09** | 浏览器同源 WebCrypto 不可导出密钥无感迁移与跨域重授权隔离边界 | M3 | `tests/security/browser-webcrypto-origin.test.ts`（计划） | `pnpm test:security` | M0 已冻结迁移边界；M3 实现与验证 |
-| **SEC-10** | 审计日志防篡改与写入失败分流（增权 Fail-Closed 拒绝；撤销/降权立即内存生效并断连 `4003`/`4004`） | M4 | `tests/security/audit-fail-mode.test.ts`（计划） | `pnpm test:security` | M0 已冻结分流规则；M4 实现与验证 |
+| **SEC-10** | 审计日志防篡改、统一脱敏与写入失败分流（M2.2 `SEC-01`：结构化 JSONL `0o700`/`0o600`、拒软链、10MB×5/90 天轮转、防日志注入、增权 Fail-Closed 拒绝；撤销/降权/停 LAN/断连接立即内存生效并阻断重连 `4003`/`4004`；`daemon.log` 轮转与 `evidence.ts`/stderr 脱敏） | **M2.2** | [`tests/security/audit-logging.test.ts`](../../tests/security/audit-logging.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.2 已落地并通过** |
 | **SEC-11** | 本机运行面隔离与基础 HTTP/路径/Origin/SSRF 防护（`/api/local-image` `realpath` 根目录限制、Bearer 独占鉴权与 SVG `sandbox`；`previewPage` 动态监听端口屏蔽与 `redirect: manual`；`web-host` 畸形百分号 400 DoS 防护与精确 Host CSP/HSTS；禁止非同源/非回环 `?ws=`） | **M1** | [`tests/security/local-surface-hardening.test.ts`](../../tests/security/local-surface-hardening.test.ts) + `tests/unit/server/transport-ws/*` + `tests/unit/server/bootstrap/resources.test.ts` + `tests/unit/frontend/protocol-client/endpoint-and-host.test.ts` | `pnpm test:security`、`pnpm check`、CI | **M1 已落地并通过** |
 | **SEC-12** | 安全测试收集无盲区与防漏跑门禁（`vitest.config.ts` & `tests/tsconfig.json` 纳入 `tests/security/`；校验器强制断言必跑文件全执行、用例数 `> 0`、`skipped/todo === 0`） | **M0** | [`tests/security/security-gate.test.ts`](../../tests/security/security-gate.test.ts) + [`scripts/run-security-tests.mjs`](../../scripts/run-security-tests.mjs) | `pnpm test:security`、`pnpm test:zero-egress`、`pnpm check`、CI | **M0/M1 已落地并通过** |
 

@@ -35,6 +35,7 @@ import { endpoint, guardRequests } from './requests.js'
 import {
   asNonEmptyString,
   asRecord,
+  auditSubjectForConn,
   checkSessionAction,
   fromResult,
   rpcOk,
@@ -322,7 +323,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
       return rpcOk(id, ctx.deps.tasks.previewUnmerge(parsed.data))
     },
-    [RPC_METHOD.TASK_UNMERGE]: async ({ id, params }) => {
+    [RPC_METHOD.TASK_UNMERGE]: async ({ id, params, conn }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskUnmergeRequestSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
@@ -339,6 +340,23 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         // Step 2: strictly local Before-Image reverse replay & physical purge.
         const outcome = ctx.deps.tasks.unmerge(parsed.data)
         ctx.deps.onTasksChanged?.()
+        await ctx.deps.securityAudit?.record({
+          actionClass: 'privilege_reduction',
+          category: 'task',
+          action: 'task.unmerge',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: parsed.data.batchId
+            ? `batch:${parsed.data.batchId}`
+            : parsed.data.fromNodeId
+              ? `peer:${parsed.data.fromNodeId.slice(0, 12)}`
+              : 'task:unmerge',
+          meta: {
+            peerCount: preview.peerNodeIds.length,
+            stoppedSessions: stoppedSessions.length,
+            stopSessions: Boolean(parsed.data.stopSessions)
+          }
+        })
         return rpcOk(id, { ...outcome, stoppedSessions })
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '回滚剥离失败'))

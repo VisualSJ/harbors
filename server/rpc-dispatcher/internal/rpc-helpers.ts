@@ -13,6 +13,7 @@ import {
   type PermissionTier,
   type Result,
   type RpcResponse,
+  type SecurityAuditPort,
   type SessionAction,
   type SessionId,
   type SessionRecord
@@ -29,6 +30,7 @@ import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
   readonly authz?: AuthzPort
+  readonly securityAudit?: SecurityAuditPort
   readonly readResource?: (params: import('@harbor/contracts').RequestParams<'resource.read'>) =>
     Promise<import('@harbor/contracts').RequestResults['resource.read']>
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>
@@ -124,6 +126,13 @@ export interface DispatcherContext {
   denied(id: string, sessionId: SessionId, action: SessionAction): RpcResponse | undefined
   releaseFlow(id: SessionId): void
   detach(conn: TransportConnection, id: SessionId): Result<void>
+}
+
+export function auditSubjectForConn(conn?: TransportConnection): string {
+  if (!conn) return 'system:internal'
+  if (conn.deviceId) return `device:${conn.deviceId.slice(0, 12)}`
+  if (conn.managedSessionId) return `agent:${conn.managedSessionId.slice(0, 24)}`
+  return `${conn.transport}:${conn.clientKind}`
 }
 
 export function asRecord(value: unknown): Record<string, unknown> {

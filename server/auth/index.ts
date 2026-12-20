@@ -13,3 +13,15 @@ export {
   type AuthorizedPublicKeyDevice,
   type DeviceRegistry
 } from './internal/devices.js'
+export {
+  createNoopSecurityAuditPort,
+  createSecurityAuditLogger,
+  DEFAULT_AUDIT_MAX_AGE_MS,
+  DEFAULT_AUDIT_MAX_BACKUPS,
+  DEFAULT_AUDIT_MAX_BYTES,
+  sanitizeAuditEvent,
+  SECURITY_AUDIT_FILENAME,
+  type SecurityAuditFileHandle,
+  type SecurityAuditFs,
+  type SecurityAuditLoggerOptions
+} from './internal/security-audit.js'
