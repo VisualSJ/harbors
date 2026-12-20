@@ -3,7 +3,7 @@ import type { DaemonAutostartResult } from '@harbor/contracts'
 import { Badge, Banner, Button, useT } from '../../design-system/index.js'
 import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
 
-export function ConnectionPage({ conn }: { conn: ConnectionSnapshot; remote?: boolean }) {
+export function ConnectionPage({ conn, host = '' }: { conn: ConnectionSnapshot; remote?: boolean; host?: string }) {
   const t = useT()
   const connected = conn.state === 'connected'
   const busy =
@@ -58,7 +58,7 @@ export function ConnectionPage({ conn }: { conn: ConnectionSnapshot; remote?: bo
       return
     }
     let cancelled = false
-    void settings.autostart('status').then((res) => {
+    void settings.autostart('status', host).then((res) => {
       if (cancelled) return
       if (res.ok) {
         setAutostart(res.value)
@@ -70,13 +70,13 @@ export function ConnectionPage({ conn }: { conn: ConnectionSnapshot; remote?: bo
     return () => {
       cancelled = true
     }
-  }, [connected])
+  }, [connected, host])
 
   async function toggleAutostart() {
     if (!autostart?.supported || autostartBusy) return
     setAutostartBusy(true)
     setAutostartError('')
-    const res = await settings.autostart(autostart.enabled ? 'disable' : 'enable')
+    const res = await settings.autostart(autostart.enabled ? 'disable' : 'enable', host)
     if (res.ok) setAutostart(res.value)
     else setAutostartError(res.error.message)
     setAutostartBusy(false)

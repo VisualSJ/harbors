@@ -101,7 +101,7 @@ export interface PendingSasApproval {
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(): boolean
+  approve(fullTrust?: boolean): boolean
   deny(): void
 }
 
@@ -136,7 +136,7 @@ export interface PeerHandshakeManagerDeps {
     readonly transcriptHash: string
     readonly inviteProof: string
   }) => boolean
-  readonly onAutoPairWithInvite: (peerNodeId: string, peerPublicKey: string, peerName?: string) => void
+  readonly onAutoPairWithInvite: (peerNodeId: string, peerPublicKey: string, peerName?: string, fullTrust?: boolean) => void
   readonly onQueueSasApproval: (pending: PendingSasApproval) => void
   readonly onOutgoingPairingChanged?: () => void
   readonly onRouteEstablished: (route: PeerRouteLink) => void
@@ -171,6 +171,7 @@ interface OutboundDial {
   readonly nonce: string
   readonly inviteId?: string
   readonly oneTimeSecret?: string
+  readonly confirmFullTrust?: () => boolean
   sasCode?: string
   negotiation?: PeerRouteNegotiation
   state: 'handshaking' | 'pending'
@@ -514,6 +515,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       readonly localName: string
       readonly inviteId?: string
       readonly oneTimeSecret?: string
+      readonly confirmFullTrust?: () => boolean
       readonly timeoutMs?: number
     }): Promise<PeerRouteLink> {
       const channelId = `np_${randomHex(12)}`
@@ -540,6 +542,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           nonce,
           inviteId: input.inviteId,
           oneTimeSecret: input.oneTimeSecret,
+          confirmFullTrust: input.confirmFullTrust,
           state: 'handshaking',
           timer,
           resolve,
@@ -1065,7 +1068,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           channelId,
           code: derived.value.sasCode,
           expiresAtMs,
-          approve(): boolean {
+          approve(fullTrust?: boolean): boolean {
             const pendingEntry = awaitingNodeApproval.get(mapKey)
             awaitingNodeApproval.delete(mapKey)
             if (!pendingEntry || pendingEntry.requestId !== requestId || now() > expiresAtMs) {
@@ -1076,7 +1079,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
               })
               return false
             }
-            deps.onAutoPairWithInvite(fromId, hs.initiatorPublicKey, hs.initiatorName)
+            deps.onAutoPairWithInvite(fromId, hs.initiatorPublicKey, hs.initiatorName, fullTrust === true)
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
             activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee, hs.negotiation)
             return true
@@ -1117,7 +1120,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           dial.reject(new Error(payload.reason || `配对请求被拒绝 (${payload.state})`))
           return
         }
-        deps.onAutoPairWithInvite(dial.targetNodeId, dial.responderPublicKey, dial.responderName)
+        deps.onAutoPairWithInvite(dial.targetNodeId, dial.responderPublicKey, dial.responderName, dial.state === 'pending' && dial.confirmFullTrust?.() === true)
         activateRoute(
           hubId,
           channelId,

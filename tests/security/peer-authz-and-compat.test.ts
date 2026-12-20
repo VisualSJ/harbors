@@ -247,6 +247,25 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
     })
   })
 
+  it('requires both target confirmation and trusted source delegation for peer management', async () => {
+    const grant: PeerEffectiveGrant = { grant: 'write', workbench: true, taskRead: true, taskWrite: true,
+      taskExecute: true, syncTasks: false, delegatedCapCeiling: FULL_DEVICE_CAPABILITIES }
+    const handler: DispatcherTransportHandler = {
+      onConnect: vi.fn(), onDisconnect: vi.fn(),
+      onRpcRequest: vi.fn(async (_conn, req) => ({ id: req.id, result: true })),
+      onPtyWrite: vi.fn(), onPtyFencedWrite: vi.fn(), onPtyFlow: vi.fn()
+    }
+    const wb = openNodeWorkbench(handler, 'peer', () => {}, async () => [],
+      { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
+      true, { authz: createDefaultAuthzPort(), peerGrant: grant, fullTrust: true, pairingVersion: 3 })
+    const request = { op: 'workbench' as const, method: 'hub.status' as const, params: {} }
+    expect(await wb.call({ ...request, delegatedCapabilities: { ...FULL_DEVICE_CAPABILITIES, multiHost: false } })).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(await wb.call({ ...request, delegatedCapabilities: FULL_DEVICE_CAPABILITIES })).toMatchObject({ result: true })
+    wb.updateAuthz({ peerGrant: grant, fullTrust: false })
+    expect(await wb.call({ ...request, delegatedCapabilities: FULL_DEVICE_CAPABILITIES })).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    wb.close()
+  })
+
   it('denies v2 requests lacking delegatedCapabilities in both node-workbench and node-resources', async () => {
     const writePeerGrant: PeerEffectiveGrant = {
       grant: 'write',

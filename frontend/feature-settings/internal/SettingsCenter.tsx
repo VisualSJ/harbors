@@ -5,7 +5,7 @@ import {
   Select, ServerIcon, SettingsIcon, TerminalIcon, useOverlayHistory, useT, type I18nKey
 } from '../../design-system/index.js'
 import { settingsGroups, settingsLinks } from './navigation.js'
-import type { ConnectionSnapshot } from '../../state-settings/index.js'
+import { SettingsResources, type ConnectionSnapshot } from '../../state-settings/index.js'
 import type { SettingSection } from '../../plugin-api/index.js'
 import { AgentAdaptersPage } from './AgentAdaptersPage.js'
 import { AuthorizedBrowsersSection, HubGatewaySection, useHubStatusController } from './LanManager.js'
@@ -17,6 +17,7 @@ interface DevicesContextValue {
   readonly remote: boolean
   readonly canManageLan: boolean
   readonly nodesPanel?: ReactNode
+  readonly renderTargetNodesPanel?: (host: string) => ReactNode
   readonly remoteHostsPanel?: ReactNode
 }
 
@@ -25,18 +26,22 @@ const DevicesContext = createContext<DevicesContextValue | null>(null)
 function DevicesAndConnectionsSettings() {
   const t = useT()
   const ctx = useContext(DevicesContext)!
-  const hubController = useHubStatusController(ctx.conn.state === 'connected')
+  const resources = useContext(SettingsResources)
+  const [host, setHost] = useState('')
+  const hubController = useHubStatusController(ctx.conn.state === 'connected', host)
 
   return (
     <div className="hb-pref-devices-stack">
+      {resources?.hosts && <Select ariaLabel={t('prefs.targetHost')} options={resources.hosts.map(item => ({ value: item.id || 'local', label: item.name }))} value={host || 'local'} onValueChange={value => setHost(value === 'local' ? '' : value)} />}
       <section className="hb-settings-group" aria-label={t('prefs.hubSection')}>
         <h3>1. {t('prefs.hubSection')}</h3>
-        <HubGatewaySection conn={ctx.conn} remote={ctx.remote} controller={hubController} />
+        <HubGatewaySection conn={ctx.conn} remote={ctx.remote} controller={hubController} host={host} />
       </section>
 
       <section className="hb-settings-group" aria-label={t('prefs.trustSection')}>
         <h3>2. {t('prefs.trustSection')}</h3>
-        {ctx.remote ? ctx.remoteHostsPanel : ctx.nodesPanel}
+        {host ? ctx.renderTargetNodesPanel?.(host) : ctx.nodesPanel}
+        {ctx.remote && ctx.remoteHostsPanel}
         <AuthorizedBrowsersSection controller={hubController} />
       </section>
     </div>
@@ -104,6 +109,7 @@ interface Props {
   remote?: boolean
   canManageLan?: boolean
   nodesPanel?: ReactNode
+  renderTargetNodesPanel?: (host: string) => ReactNode
   remoteHostsPanel?: ReactNode
 }
 function Fields({ useFields }: { useFields: NonNullable<SettingSection['useFields']> }) {
@@ -151,6 +157,7 @@ function SettingsCenter({
   remote = false,
   canManageLan = false,
   nodesPanel,
+  renderTargetNodesPanel,
   remoteHostsPanel
 }: Props) {
   const t = useT()
@@ -292,7 +299,7 @@ function SettingsCenter({
             }} />}
         </header>
         {offline ? <p>{t('prefs.offline')}</p> : empty ? <p>{t(selected ? 'prefs.missing' : 'prefs.noTarget')}</p> : null}
-        <DevicesContext.Provider value={{ conn, remote, canManageLan, nodesPanel, remoteHostsPanel }}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
+        <DevicesContext.Provider value={{ conn, remote, canManageLan, nodesPanel, renderTargetNodesPanel, remoteHostsPanel }}><PluginActions.Provider value={{actions:pluginActions,disabled:dirty || busy}}>
           {Object.entries(visited).map(([id, location]) => {
             const s = availablePage(location)
             if (!s) return null

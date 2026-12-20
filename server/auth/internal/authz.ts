@@ -324,6 +324,8 @@ function authorizePeerNode(ctx: AuthzContext, effectiveRule: AuthzActionRule): A
 
   const viaPhone = ctx.viaPhone === true || subject.viaPhone === true
 
+  if (subject.fullTrust === true && effectiveRule.access !== 'sync_tasks') return allow('Confirmed personal peer')
+
   if (effectiveRule.access === 'local_only') {
     return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')
   }

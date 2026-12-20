@@ -73,7 +73,8 @@ export interface RpcDispatcherDeps {
   readonly reconcileRemote?: (dispatchId?: string) => Promise<void>
   readonly onHubRequest?: (
     method: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    stillAuthorized?: () => boolean
   ) => Promise<Result<unknown>>
   readonly onLanRequest?: (
     method: string,

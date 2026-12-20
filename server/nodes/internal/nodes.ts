@@ -100,6 +100,7 @@ const hostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/
 interface StoredPeer {
   nodeId: string
   publicKey?: string
+  fullTrust?: boolean
   grant: NodeGrant
   name?: string
   alias?: string
@@ -141,6 +142,7 @@ export interface WorkbenchChannelHandle {
   call(input: Extract<NodeOperation, { op: 'workbench' }>): Promise<unknown>
   updateAuthz?(authz: {
     readonly peerGrant?: PeerEffectiveGrant
+    readonly fullTrust?: boolean
     readonly delegatedCapabilities?: Partial<DeviceCapabilities>
     readonly sourceForwardPolicy?: Partial<DeviceCapabilities>
     readonly targetResourcePolicy?: Partial<DeviceCapabilities>
@@ -199,6 +201,7 @@ export interface CreateNodesOptions {
     viaPhone: boolean,
     initialAuthz?: {
       readonly peerGrant: PeerEffectiveGrant
+      readonly fullTrust?: boolean
       readonly pairingVersion?: 2 | 3
     }
   ) => WorkbenchChannelHandle
@@ -620,6 +623,10 @@ export function createNodes(options: CreateNodesOptions) {
       return DENY_PEER_EFFECTIVE_GRANT
     }
     const workbench = p.allowWorkbench === true
+    if (p.fullTrust === true && p.grant === 'write' && workbench) {
+      return { grant: 'write', workbench: true, taskRead: true, taskWrite: true, taskExecute: true,
+        syncTasks: p.syncTasks === true, delegatedCapCeiling: FULL_DEVICE_CAPABILITIES }
+    }
     if (p.grant === 'read') {
       const rawCeiling = p.delegatedCapCeiling
         ? normalizeDeviceCapabilities(p.delegatedCapCeiling)
@@ -664,6 +671,7 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function computeOutboundDelegatedCaps(conn?: BrowserSubscriber): DeviceCapabilities {
+    if (!conn?.deviceId || conn.fullTrust === true) return FULL_DEVICE_CAPABILITIES
     if (conn?.deviceId) {
       const deviceCaps =
         conn.deviceCapabilities !== undefined
@@ -688,7 +696,7 @@ export function createNodes(options: CreateNodesOptions) {
     const map = inboundWorkbenchChannels.get(peerNodeId)
     if (!map) return
     for (const ch of map.values()) {
-      ch.updateAuthz?.({ peerGrant: eg })
+      ch.updateAuthz?.({ peerGrant: eg, fullTrust: findPeer(peerNodeId)?.fullTrust === true })
     }
   }
 
@@ -955,8 +963,9 @@ export function createNodes(options: CreateNodesOptions) {
       options.changed()
       emitHubChanged()
     },
-    onAutoPairWithInvite(peerNodeId, peerPublicKey, peerName) {
+    onAutoPairWithInvite(peerNodeId, peerPublicKey, peerName, fullTrust) {
       let existing = findPeer(peerNodeId)
+      const previous = existing ? { ...existing } : undefined
       if (!existing) {
         existing = {
           nodeId: peerNodeId,
@@ -969,7 +978,19 @@ export function createNodes(options: CreateNodesOptions) {
         existing.publicKey = existing.publicKey ?? peerPublicKey
         if (peerName && !existing.name) existing.name = peerName
       }
-      saveState(false)
+      if (fullTrust === true) {
+        Object.assign(existing, { fullTrust: true, grant: 'write', allowWorkbench: true,
+          taskRead: true, taskWrite: true, taskExecute: true, delegatedCapCeiling: FULL_DEVICE_CAPABILITIES })
+      }
+      try {
+        saveState(false)
+      } catch (error) {
+        state.peers = previous
+          ? state.peers.map((peer) => peer === existing ? previous : peer)
+          : state.peers.filter((peer) => peer !== existing)
+        throw error
+      }
+      if (fullTrust === true) options.securityAudit?.clearPeerRevoked(peerNodeId)
       syncAllHubPolicies()
     },
     onQueueSasApproval(pending) {
@@ -1054,7 +1075,7 @@ export function createNodes(options: CreateNodesOptions) {
           throw new Error('未授权工作台控制')
         }
         if (input.method === 'device.rename') {
-          if (input.viaPhone || peerGrant.grant !== 'write' || !input.delegatedCapabilities) {
+          if ((input.viaPhone && !(peerRecord.fullTrust && input.delegatedCapabilities?.multiHost)) || peerGrant.grant !== 'write' || !input.delegatedCapabilities) {
             throw new Error('仅限已授权的电脑')
           }
           await manageNodes({ action: 'rename', name: input.params?.name })
@@ -1086,7 +1107,7 @@ export function createNodes(options: CreateNodesOptions) {
               }
             },
             input.viaPhone === true,
-            { peerGrant, pairingVersion }
+            { peerGrant, pairingVersion, fullTrust: peerRecord.fullTrust === true }
           )
           peerChannels.set(channelId, wbChannel)
         }
@@ -1147,6 +1168,10 @@ export function createNodes(options: CreateNodesOptions) {
         return
       }
       const event = data as ServerEvent
+      if (['hub', 'lan', 'node', 'settings'].includes(event.kind)) {
+        browser.sendEvent({ kind: 'node', payload: { type: 'node.changed', host: peerNodeId, topic: 'settings' } })
+        return
+      }
       if (event.kind === 'quota') {
         if (!event.payload || event.payload.type !== 'quota.updated' || !event.payload.snapshot) return
         browser.sendEvent({
@@ -1866,6 +1891,7 @@ export function createNodes(options: CreateNodesOptions) {
           alias,
           paused: Boolean(paused),
           grant: peerRec.grant,
+          fullTrust: peerRec.fullTrust === true,
           allowWorkbench: eg.workbench,
           // Keep workbench authorization config separate from online linkState so
           // frontend retainedOffline() preserves offline peer context cleanly.
@@ -2506,7 +2532,7 @@ export function createNodes(options: CreateNodesOptions) {
               approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps, input.fullTrust === true)
             } else {
               options.securityAudit?.clearPeerRevoked(item.peerId)
-              approvedOk = item.approve()
+              approvedOk = item.approve(input.fullTrust === true)
             }
             if (!approvedOk) {
               return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
@@ -2710,7 +2736,7 @@ export function createNodes(options: CreateNodesOptions) {
   async function pairNodeWithLink(
     rawLink: string,
     expectedNearby?: unknown,
-    pairOptions?: { readonly confirmNewHub?: boolean }
+    pairOptions?: { readonly confirmNewHub?: boolean; readonly confirmFullTrust?: () => boolean }
   ): Promise<NodeStatus> {
     const parsed = parsePairUrl(rawLink)
     if (!parsed.ok) {
@@ -2809,6 +2835,7 @@ export function createNodes(options: CreateNodesOptions) {
         localName: publicSafeDisplayName(targetHubId),
         inviteId,
         oneTimeSecret,
+        confirmFullTrust: pairOptions?.confirmFullTrust,
         timeoutMs: 125_000
       })
     } finally {
@@ -2818,8 +2845,14 @@ export function createNodes(options: CreateNodesOptions) {
     return buildNodeStatus()
   }
 
-  async function manageNodes(p: Record<string, unknown>): Promise<NodeStatus | NodeInviteResult | string> {
+  async function manageNodes(p: Record<string, unknown>, stillAuthorized: () => boolean = () => true): Promise<NodeStatus | NodeInviteResult | string> {
     ensureIdentity()
+    if (!stillAuthorized()) throw new Error('Device authorization revoked')
+    const recordManagedAudit: typeof recordAudit = async (entry) => {
+      const result = await recordAudit(entry)
+      if (entry.actionClass === 'privilege_increase' && !stillAuthorized()) throw new Error('Device authorization revoked')
+      return result
+    }
 
     if (p.action === 'defaultHost') {
       if (
@@ -2855,7 +2888,7 @@ export function createNodes(options: CreateNodesOptions) {
     }
 
     if (p.action === 'enable') {
-      const auditRes = await recordAudit({
+      const auditRes = await recordManagedAudit({
         actionClass: 'privilege_increase',
         category: 'node',
         action: 'node.enable',
@@ -2874,7 +2907,7 @@ export function createNodes(options: CreateNodesOptions) {
 
     if (p.action === 'disable') {
       const stopped = await stopEmbeddedLanHub()
-      await recordAudit({
+      await recordManagedAudit({
         actionClass: 'privilege_reduction',
         category: 'node',
         action: 'node.disable',
@@ -2926,7 +2959,11 @@ export function createNodes(options: CreateNodesOptions) {
       if (typeof p.link !== 'string' || !p.link.trim()) {
         throw new Error('邀请无效')
       }
-      return pairNodeWithLink(p.link, p.nearby, { confirmNewHub: p.confirmNewHub === true })
+      if (p.fullTrust === true) {
+        const auditRes = await recordManagedAudit({ actionClass: 'privilege_increase', category: 'peer', action: 'peer.pairFullTrust', outcome: 'allowed', subject: 'local:admin', target: 'peer:invitation' })
+        if (auditRes && !auditRes.ok) throw new Error('安全审计写入失败，已拒绝授予完整信任')
+      }
+      return pairNodeWithLink(p.link, p.nearby, { confirmNewHub: p.confirmNewHub === true, confirmFullTrust: p.fullTrust === true ? stillAuthorized : undefined })
     }
 
     if (p.action === 'requestPeer') {
@@ -2945,6 +2982,10 @@ export function createNodes(options: CreateNodesOptions) {
       if (!hubId || !connectors.get(hubId)?.isOnline()) {
         throw new Error('未找到与目标主机共同在线的 Hub')
       }
+      if (p.fullTrust === true) {
+        const auditRes = await recordManagedAudit({ actionClass: 'privilege_increase', category: 'peer', action: 'peer.pairFullTrust', outcome: 'allowed', subject: 'local:admin', target: formatAuditTarget('peer', targetNodeId) })
+        if (auditRes && !auditRes.ok) throw new Error('安全审计写入失败，已拒绝授予完整信任')
+      }
       const dialKey = `${hubId}:${targetNodeId}`
       dialingPeerHub.add(dialKey)
       try {
@@ -2952,6 +2993,7 @@ export function createNodes(options: CreateNodesOptions) {
           hubId,
           targetNodeId,
           localName: deviceName(),
+          confirmFullTrust: p.fullTrust === true ? stillAuthorized : undefined,
           timeoutMs: 125_000
         })
       } finally {
@@ -2966,7 +3008,7 @@ export function createNodes(options: CreateNodesOptions) {
 
     if (p.action === 'pause' && typeof p.paused === 'boolean') {
       if (!p.paused) {
-        const auditRes = await recordAudit({
+        const auditRes = await recordManagedAudit({
           actionClass: 'privilege_increase',
           category: 'peer',
           action: 'peer.resume',
@@ -2995,7 +3037,7 @@ export function createNodes(options: CreateNodesOptions) {
         emitHubChanged()
       }
       syncAllHubPolicies()
-      await recordAudit({
+      await recordManagedAudit({
         actionClass: 'privilege_reduction',
         category: 'peer',
         action: 'peer.pause',
@@ -3004,6 +3046,24 @@ export function createNodes(options: CreateNodesOptions) {
         target: formatAuditTarget('peer', record.nodeId),
         ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
       })
+      return buildNodeStatus()
+    }
+
+    if (p.action === 'confirmFullTrust') {
+      if (!active?.supportsControl || record.paused || !record.publicKey) throw new Error('请确认两台设备已配对并在线')
+      const auditRes = await recordManagedAudit({
+        actionClass: 'privilege_increase', category: 'peer', action: 'peer.confirmFullTrust',
+        outcome: 'allowed', subject: 'local:admin', target: formatAuditTarget('peer', record.nodeId)
+      })
+      if (auditRes && !auditRes.ok) throw new Error('安全审计写入失败，已拒绝授予完整信任')
+      if (findPeer(record.nodeId) !== record || record.paused || !selectOptimalRoute(record.nodeId)) throw new Error('节点授权已变化')
+      const previous = { ...record }
+      Object.assign(record, { fullTrust: true, grant: 'write', allowWorkbench: true,
+        taskRead: true, taskWrite: true, taskExecute: true, delegatedCapCeiling: FULL_DEVICE_CAPABILITIES })
+      try { saveState() } catch (error) { Object.assign(record, previous); throw error }
+      syncLiveWorkbenchChannels(record.nodeId)
+      const perms = localPermissions(record.nodeId)
+      for (const route of onlineCandidateRoutes(record.nodeId)) route.sendPermissions('changed', perms)
       return buildNodeStatus()
     }
 
@@ -3079,8 +3139,9 @@ export function createNodes(options: CreateNodesOptions) {
 
       const nextRecordFields: Pick<
         StoredPeer,
-        'grant' | 'allowWorkbench' | 'taskRead' | 'taskWrite' | 'taskExecute' | 'syncTasks' | 'delegatedCapCeiling'
+        'fullTrust' | 'grant' | 'allowWorkbench' | 'taskRead' | 'taskWrite' | 'taskExecute' | 'syncTasks' | 'delegatedCapCeiling'
       > = {
+        fullTrust: false,
         grant: nextGrantLevel,
         allowWorkbench: nextAllowWorkbench,
         taskRead: nextTaskRead,
@@ -3091,7 +3152,7 @@ export function createNodes(options: CreateNodesOptions) {
       }
 
       if (isPrivilegeIncrease) {
-        const auditRes = await recordAudit({
+        const auditRes = await recordManagedAudit({
           actionClass: 'privilege_increase',
           category: 'peer',
           action: 'peer.authorize',
@@ -3146,7 +3207,7 @@ export function createNodes(options: CreateNodesOptions) {
         options.changed()
         emitHubChanged()
       }
-      await recordAudit({
+      await recordManagedAudit({
         actionClass: 'privilege_reduction',
         category: 'peer',
         action: p.action === 'deauthorize' ? 'peer.deauthorize' : 'peer.downgrade',
@@ -3172,7 +3233,7 @@ export function createNodes(options: CreateNodesOptions) {
         throw new Error('请先开启读写工作台互控并确保两台设备均在线')
       }
       if (enable) {
-        const auditRes = await recordAudit({
+        const auditRes = await recordManagedAudit({
           actionClass: 'privilege_increase',
           category: 'peer',
           action: 'peer.syncTasks.enable',
@@ -3210,7 +3271,7 @@ export function createNodes(options: CreateNodesOptions) {
         options.changed()
         emitHubChanged()
       }
-      await recordAudit({
+      await recordManagedAudit({
         actionClass: 'privilege_reduction',
         category: 'peer',
         action: 'peer.syncTasks.disable',
@@ -3238,7 +3299,7 @@ export function createNodes(options: CreateNodesOptions) {
         emitHubChanged()
       }
       syncAllHubPolicies()
-      await recordAudit({
+      await recordManagedAudit({
         actionClass: 'privilege_reduction',
         category: 'peer',
         action: 'peer.revoke',
@@ -3392,6 +3453,7 @@ export function createNodes(options: CreateNodesOptions) {
         const {
           nodeId,
           publicKey,
+          fullTrust,
           name,
           alias,
           paused,
@@ -3414,6 +3476,7 @@ export function createNodes(options: CreateNodesOptions) {
           return {
             nodeId,
             ...(publicKey ? { publicKey } : {}),
+            fullTrust: fullTrust === true,
             name,
             alias,
             paused,
@@ -3434,6 +3497,7 @@ export function createNodes(options: CreateNodesOptions) {
           return {
             nodeId,
             ...(publicKey ? { publicKey } : {}),
+            fullTrust: fullTrust === true,
             name,
             alias,
             paused,
@@ -3736,7 +3800,7 @@ export function createNodes(options: CreateNodesOptions) {
         if (managing) throw new Error('正在管理节点')
         managing = true
         try {
-          return await manageNodes(p)
+          return await manageNodes(p, () => !conn.deviceId || conn.fullTrust === true)
         } finally {
           managing = false
         }

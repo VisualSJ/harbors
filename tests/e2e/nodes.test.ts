@@ -148,13 +148,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
     await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
     for (const method of [
-      'node.manage',
       'node.call',
       'plugin.install',
       'lan.status',
       'daemon.token'
     ])
       await expect(remote(method)).rejects.toThrow()
+    await expect(remote('node.manage')).resolves.toMatchObject({ error: { code: 'UNAUTHORIZED' } })
     await expect(remote('daemon.shutdown')).rejects.toThrow()
     await expect(remote('task.list')).resolves.toMatchObject({
       result: [{ title: 'A' }, { title: 'from B' }]
@@ -407,7 +407,15 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(b.send(A, { op: 'progress', sessionId: origin })).resolves.toMatchObject({
       prompt: expect.stringContaining('Why left?')
     })
+    expect((await a.status()).peers[0]?.fullTrust).toBe(false)
+    await a.manage('confirmFullTrust', { nodeId: B })
+    expect((await a.status()).peers[0]?.fullTrust).toBe(true)
+    await expect(remote('hub.status')).resolves.toMatchObject({ result: { nodeId: A } })
+    await expect(remote('node.status')).resolves.toMatchObject({ result: { nodeId: A } })
+    await expect(remote('node.manage', { action: 'rename', name: 'Trusted Remote' })).resolves.toMatchObject({ result: { name: 'Trusted Remote' } })
+    await expect(remote('node.call')).rejects.toThrow()
     await a.manage('deauthorize', { nodeId: B })
+    expect((await a.status()).peers[0]?.fullTrust).toBe(false)
     await expect(remote('workspace.list')).rejects.toThrow()
     await expect(b.send(A, create('denied'))).rejects.toThrow()
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(false))
@@ -596,3 +604,38 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
     await rm(root, { recursive: true, force: true })
   }
 }, 20000)
+
+it('confirms full trust during new pairing and preserves it across restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hb-personal-pair-'))
+  let a = await boot(join(root, 'a'))
+  const b = await boot(join(root, 'b'))
+  try {
+    const A = (await a.manage('enable')).nodeId
+    const B = (await b.manage('enable')).nodeId
+    const link = await a.invite()
+    const pairing = b.manage('pair', { link, confirmNewHub: true, fullTrust: true })
+    await vi.waitFor(async () => {
+      const status = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status')
+      const request = status.pending.find((p) => p.kind === 'node')
+      expect(request).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: request!.requestId, allow: true, fullTrust: true })
+    })
+    await pairing
+    expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
+    expect((await b.status()).peers.find((p) => p.nodeId === A)?.fullTrust).toBe(true)
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
+    await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} })).resolves.toMatchObject({ result: { nodeId: A } })
+    await expect(b.send(A, { op: 'workbench', method: 'agent.plugins', params: { action: 'list' } })).resolves.toMatchObject({ result: { canManageLocal: true } })
+    await expect(b.send(A, { op: 'workbench', method: 'daemon.autostart', params: { action: 'status' } })).resolves.toMatchObject({ result: { supported: expect.any(Boolean) } })
+    await expect(b.send(A, { op: 'workbench', method: 'diagnostics.read', params: {} })).resolves.toMatchObject({ result: { runtime: expect.any(Object) } })
+    await a.close()
+    a = await boot(join(root, 'a'))
+    expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
+    await vi.waitFor(async () => expect((await b.status()).peers.find((p) => p.nodeId === A)?.workbench).toBe(true))
+    await a.manage('revoke', { nodeId: B })
+    await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} })).rejects.toThrow()
+  } finally {
+    await Promise.all([a.close(), b.close()])
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30000)

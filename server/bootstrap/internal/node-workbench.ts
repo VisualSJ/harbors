@@ -6,6 +6,7 @@ import {
   computeEffectiveCapabilities,
   createHarborError,
   DENY_ALL_DEVICE_CAPABILITIES,
+  FULL_DEVICE_CAPABILITIES,
   intersectDeviceCapabilities,
   PEER_SOURCE_FORWARD_POLICY,
   PEER_TARGET_RESOURCE_POLICY_DIRECT,
@@ -75,6 +76,7 @@ export function transferAttachmentChunk(
 
 export interface NodeWorkbenchAuthzOptions {
   readonly authz?: AuthzPort
+  readonly fullTrust?: boolean
   readonly peerGrant?: Partial<PeerEffectiveGrant> | null
   readonly delegatedCapabilities?: Partial<Record<DeviceCapability, boolean>> | null
   readonly sourceForwardPolicy?: Partial<Record<DeviceCapability, boolean>> | null
@@ -116,6 +118,7 @@ export function openNodeWorkbench(
 ) {
   let liveAuthz: NodeWorkbenchAuthzOptions = { ...authzOptions }
   let lastRequestDelegatedCaps = authzOptions?.delegatedCapabilities
+  let peerIdentifiedAsDevice = viaPhone || liveAuthz.fullTrust === true
   const connCapsRef: { current: DeviceCapabilities } = {
     current: computeWorkbenchEffectiveCaps(liveAuthz, viaPhone)
   }
@@ -133,14 +136,18 @@ export function openNodeWorkbench(
     id: 'peer-' + nodeId.slice(0, 12) + '-' + randomUUID(),
     transport: 'ws',
     clientKind: 'frontend',
-    ...(viaPhone && { deviceId: 'phone-' + nodeId, multiHost: true }),
+    get deviceId() { return peerIdentifiedAsDevice ? 'peer-' + nodeId : undefined },
+    multiHost: true,
+    get fullTrust() {
+      return liveAuthz.fullTrust === true && lastRequestDelegatedCaps?.multiHost === true && liveAuthz.peerGrant?.workbench === true
+    },
     get deviceCapabilities() {
       return connCapsRef.current
     },
     capabilities: CLIENT_CAPABILITIES,
     sendFrame: () => false,
     sendEvent(event) {
-      if (['agent', 'agent.historyGap', 'terminal', 'quota'].includes(event.kind)) send(event)
+      if (['agent', 'agent.historyGap', 'terminal', 'quota'].includes(event.kind) || (conn.fullTrust && ['hub', 'lan', 'node', 'settings'].includes(event.kind))) send(event)
       return true
     },
     sendPtyData(sessionId, seq, fgPgid, data) {
@@ -148,6 +155,8 @@ export function openNodeWorkbench(
       return true
     },
     close: () => {
+      liveAuthz = { ...liveAuthz, fullTrust: false, peerGrant: null }
+      connCapsRef.current = DENY_ALL_DEVICE_CAPABILITIES
       uploads.clear()
       handler.onDisconnect(conn)
     }
@@ -157,6 +166,7 @@ export function openNodeWorkbench(
     close: conn.close,
     updateAuthz(nextAuthz: Partial<NodeWorkbenchAuthzOptions>) {
       liveAuthz = { ...liveAuthz, ...nextAuthz }
+      if (liveAuthz.fullTrust === true) peerIdentifiedAsDevice = true
       const effectiveDelegated = liveAuthz.delegatedCapabilities ?? lastRequestDelegatedCaps
       const targetPeerCaps = liveAuthz.peerGrant
         ? peerGrantToCapabilities(liveAuthz.peerGrant)
@@ -206,11 +216,13 @@ export function openNodeWorkbench(
       } else {
         connCapsRef.current = DENY_ALL_DEVICE_CAPABILITIES
       }
+      if (conn.fullTrust) connCapsRef.current = FULL_DEVICE_CAPABILITIES
       const authzAction = method === 'agent.models' ? RPC_METHOD.AGENT_CATALOG : method
       const confirmDangerousBypass = !effectiveViaPhone && params.confirmDangerousBypass === true
       const decision = getAuthorize()({
         subject: {
           kind: 'peer_node',
+          fullTrust: conn.fullTrust === true,
           nodeId,
           viaPhone: effectiveViaPhone,
           pairingVersion: liveAuthz.pairingVersion,
@@ -243,6 +255,7 @@ export function openNodeWorkbench(
         const liveCheck = getAuthorize()({
           subject: {
             kind: 'peer_node',
+            fullTrust: conn.fullTrust === true,
             nodeId,
             viaPhone: effectiveViaPhone,
             pairingVersion: liveAuthz.pairingVersion,
@@ -280,6 +293,7 @@ export function openNodeWorkbench(
       const postCheck = getAuthorize()({
         subject: {
           kind: 'peer_node',
+          fullTrust: conn.fullTrust === true,
           nodeId,
           viaPhone: effectiveViaPhone,
           pairingVersion: liveAuthz.pairingVersion,

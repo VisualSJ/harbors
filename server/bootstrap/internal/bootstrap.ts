@@ -770,6 +770,7 @@ export async function startHarborDaemon(
         {
           authz,
           peerGrant: initialAuthz?.peerGrant,
+          fullTrust: initialAuthz?.fullTrust,
           pairingVersion: initialAuthz?.pairingVersion
         }
       ),

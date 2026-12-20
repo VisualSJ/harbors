@@ -85,7 +85,7 @@ it('consolidates Devices & Connections into the 2-section Hub & Trust page and o
     )
     const page = document.querySelector('.hb-pref-page:not([hidden])')
     expect(page?.querySelectorAll('.hb-pref-devices-stack > section')).toHaveLength(2)
-    expect(page?.querySelector('[data-testid="nodes-panel"]')).toBeNull()
+    expect(page?.querySelector('[data-testid="nodes-panel"]')).not.toBeNull()
     expect(page?.querySelector('[data-testid="hub-authorized-browsers"]')).not.toBeNull()
     expect(page?.querySelector('[data-testid="hub-lan-card"]')).not.toBeNull()
 

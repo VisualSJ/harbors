@@ -213,8 +213,9 @@ export interface HubStatusController {
   clearActiveInvite(): void
 }
 
-export function useHubStatusController(enabled: boolean): HubStatusController {
+export function useHubStatusController(enabled: boolean, host = ''): HubStatusController {
   const [status, setStatus] = useState<HubStatus>()
+  const [statusHost, setStatusHost] = useState(host)
   const [activeInvite, setActiveInvite] = useState<HubInviteResult>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -240,16 +241,22 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
   const refresh = useCallback(async () => {
     if (!enabled) return
     const ver = ++revision.current
-    const res = await settings.hubStatus()
+    const res = await settings.hubStatus(host)
     if (ver !== revision.current) return
     if (res.ok) {
+      setStatusHost(host)
       setStatus(res.value)
       syncActiveInviteWithStatus(res.value)
       setError('')
     } else {
       setError(res.error.message)
     }
-  }, [enabled, syncActiveInviteWithStatus])
+  }, [enabled, host, syncActiveInviteWithStatus])
+
+  useEffect(() => {
+    setActiveInvite(undefined)
+    setError('')
+  }, [host])
 
   useEffect(() => {
     if (!enabled) {
@@ -258,7 +265,7 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       setError('')
       return
     }
-    const unsubscribe = settings.onHubChanged(() => void refresh())
+    const unsubscribe = settings.onHubChanged(() => void refresh(), host)
     void refresh()
     return () => {
       revision.current++
@@ -271,13 +278,14 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       const ver = ++revision.current
       setBusy(true)
       setError('')
-      const res = await settings.hubManage(params)
+      const res = await settings.hubManage(params, host)
       setBusy(false)
       if (!res.ok) {
         setError(res.error.message)
         return false
       }
       if (ver === revision.current) {
+        setStatusHost(host)
         setStatus(res.value)
         if (res.value.invite) {
           setActiveInvite(res.value.invite)
@@ -287,7 +295,7 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       }
       return true
     },
-    [syncActiveInviteWithStatus]
+    [host, syncActiveInviteWithStatus]
   )
 
   const refreshInvite = useCallback(
@@ -295,13 +303,14 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       const ver = ++revision.current
       setBusy(true)
       setError('')
-      const res = await settings.hubManage({ action: 'createInvite', hubId })
+      const res = await settings.hubManage({ action: 'createInvite', hubId }, host)
       setBusy(false)
       if (!res.ok) {
         setError(res.error.message)
         return undefined
       }
       if (ver === revision.current) {
+        setStatusHost(host)
         setStatus(res.value)
         if (res.value.invite) {
           setActiveInvite(res.value.invite)
@@ -311,12 +320,12 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       }
       return res.value.invite?.url
     },
-    [syncActiveInviteWithStatus]
+    [host, syncActiveInviteWithStatus]
   )
 
   return {
-    status,
-    activeInvite,
+    status: statusHost === host ? status : undefined,
+    activeInvite: statusHost === host ? activeInvite : undefined,
     error,
     busy,
     runManage,
@@ -442,11 +451,13 @@ export function LanManager({ onOpen, conn }: { onOpen?: () => void; conn?: Conne
 export function HubGatewaySection({
   conn,
   remote,
-  controller
+  controller,
+  host = ''
 }: {
   readonly conn: ConnectionSnapshot
   readonly remote: boolean
   readonly controller: HubStatusController
+  readonly host?: string
 }) {
   const t = useT()
   const { status, activeInvite, error, busy, runManage, refreshInvite } = controller
@@ -532,7 +543,8 @@ export function HubGatewaySection({
                           void runManage({
                             action: 'decidePairing',
                             requestId: req.requestId,
-                            allow: true
+                            allow: true,
+                            fullTrust: true
                           })
                         }
                       >
@@ -554,14 +566,14 @@ export function HubGatewaySection({
                     </Button>
                   </div>
                 </div>
-                {req.kind === 'device' && <p>{t('hub.fullTrustHint')}</p>}
+                <p>{t('hub.fullTrustHint')}</p>
               </article>
             ))}
           </div>
         </section>
       )}
 
-      <ConnectionPage conn={conn} remote={remote} />
+      <ConnectionPage key={host} conn={conn} remote={remote} host={host} />
 
       <>
           {error && <Banner variant="danger">{error}</Banner>}

@@ -1,7 +1,7 @@
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
-import { NodePanel, NodesContext, useNodes } from './Nodes.js'
+import { NodePanel, TargetNodesPanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
 import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
@@ -1976,6 +1976,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} canManageLan={canManageLan}
             nodesPanel={<NodePanel />}
+            renderTargetNodesPanel={(host) => <TargetNodesPanel key={host} host={host} connected={conn.state === 'connected'} />}
             remoteHostsPanel={hubRemote ? (
               <BrowserSavedHostsSection
                 targets={savedHubTargets}

@@ -387,6 +387,7 @@ export type AuthzSubject =
     }
   | {
       readonly kind: 'peer_node'
+      readonly fullTrust?: boolean
       readonly nodeId: string
       readonly peerGrant?: Partial<PeerEffectiveGrant> | null
       readonly delegatedCapabilities?: Partial<Record<DeviceCapability, boolean>> | null

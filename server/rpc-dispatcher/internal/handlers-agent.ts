@@ -244,7 +244,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         (!remote || conn.fullTrust === true) &&
         (conn.clientKind !== 'remote' || conn.fullTrust === true) &&
         conn.clientKind !== 'hook' &&
-        !conn.id.startsWith('peer-') &&
+        (!conn.id.startsWith('peer-') || conn.fullTrust === true) &&
         !isManaged
 
       if ((action === 'installLink' || action === 'uninstall') && !canManageLocal) {

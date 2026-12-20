@@ -22,6 +22,13 @@ export const NodeOperation = z.discriminatedUnion('op', [
       delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional(),
       method: z.enum([
         'device.rename',
+        'hub.status',
+        'hub.manage',
+        'node.status',
+        'node.manage',
+        'daemon.status',
+        'daemon.autostart',
+        'diagnostics.read',
         'workspace.directories',
         'workspace.files',
         'workspace.list',
@@ -299,6 +306,7 @@ export interface NodeStatus {
   peers: {
     nodeId: string
     publicKey?: string
+    fullTrust?: boolean
     online: boolean
     linkState?: PeerLinkState
     lastError?: string

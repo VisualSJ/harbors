@@ -339,7 +339,7 @@ describe('LanManager and NodePanel invite countdown, expiration, and activeInvit
     try {
       act(() => {
         nodeMount.root.render(
-          <NodesContext.Provider value={{ status: nodeStatus, error: '', linkState: 'connected', preferred: '', changed: () => {} }}>
+          <NodesContext.Provider value={{ targetHost: '', status: nodeStatus, error: '', linkState: 'connected', preferred: '', changed: () => {} }}>
             <NodePanel />
           </NodesContext.Provider>
         )
