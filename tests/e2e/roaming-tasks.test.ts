@@ -40,7 +40,10 @@ async function bootNode(harborHome: string, name: string) {
     call,
     status: () => call<NodeStatus>('node.status'),
     manage: (action: string, rest = {}) => call<NodeStatus>('node.manage', { action, ...rest }),
-    invite: () => call<string>('node.manage', { action: 'invite', host: '127.0.0.1' }),
+    invite: async () => {
+      const res = await call<string | { readonly url: string }>('node.manage', { action: 'invite', host: '127.0.0.1' })
+      return typeof res === 'string' ? res : res.url
+    },
     async close() {
       await rpc.close()
       await daemon.shutdown()

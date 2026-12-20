@@ -8,6 +8,7 @@ import {
   err,
   hostKey,
   HubManageParamsSchema,
+  INVITE_TTL_MS,
   NodeDelegateResult,
   NodeGrant,
   NodeOperation,
@@ -22,6 +23,7 @@ import {
   randomHex,
   RPC_METHOD,
   TaskSyncDeltaSchema,
+  verifyInviteProof,
   workbenchBuilds,
   type HubInviteResult,
   type HubManageParams,
@@ -32,6 +34,7 @@ import {
   type HubVisibility,
   type LanStatus,
   type NodeDiscoverableHost,
+  type NodeInviteResult,
   type NodeStatus,
   type Result,
   type ServerEvent
@@ -55,7 +58,7 @@ import {
   type PendingSasApproval
 } from './peer-e2ee.js'
 
-const INVITE_TTL_MS = 120_000
+const MAX_ACTIVE_INVITES = 64
 const hostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/
 
 interface StoredPeer {
@@ -124,6 +127,7 @@ export interface CreateNodesOptions {
     viaPhone: boolean
   ) => WorkbenchChannelHandle
   readonly getLocalTaskCount?: () => number
+  readonly now?: () => number
 }
 
 function resolveProductionFrontendDist(configured?: string): string | null {
@@ -164,6 +168,7 @@ function normalizeWsUrl(rawUrl: string): Result<{ readonly wsUrl: string; readon
 }
 
 export function createNodes(options: CreateNodesOptions) {
+  const now = () => (options.now ? options.now() : Date.now())
   const dir = join(options.dataDir, 'nodes')
   const statePath = join(dir, 'state.json')
   const isLanLoopback = Boolean(options.lanLoopbackOnly || options.loopbackOnly)
@@ -277,11 +282,30 @@ export function createNodes(options: CreateNodesOptions) {
     return (state.upstreams ?? []).find((u) => u.hubId === hubId)?.name ?? hubId
   }
 
+  function inviteMatchesHub(inv: InviteTicket, hubId: string): boolean {
+    return inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local')
+  }
+
+  function evictOldestInvitesIfNeeded(): void {
+    while (invites.size >= MAX_ACTIVE_INVITES) {
+      const oldestId = invites.keys().next().value
+      if (oldestId === undefined) break
+      invites.delete(oldestId)
+      if (autoLanInvite?.inviteId === oldestId) autoLanInvite = undefined
+      if (autoOfficialInvite?.inviteId === oldestId) autoOfficialInvite = undefined
+    }
+  }
+
+  function registerInviteTicket(ticket: InviteTicket): void {
+    evictOldestInvitesIfNeeded()
+    invites.set(ticket.inviteId, ticket)
+  }
+
   function sweepExpiredTickets(): void {
-    const now = Date.now()
+    const time = now()
     let dirty = false
     for (const [id, inv] of invites) {
-      if (inv.expiresAtMs <= now) {
+      if (inv.expiresAtMs <= time) {
         invites.delete(id)
         if (autoLanInvite?.inviteId === id) autoLanInvite = undefined
         if (autoOfficialInvite?.inviteId === id) autoOfficialInvite = undefined
@@ -289,12 +313,13 @@ export function createNodes(options: CreateNodesOptions) {
       }
     }
     for (const [id, req] of pendingSas) {
-      if (req.expiresAtMs <= now) {
+      if (req.expiresAtMs <= time) {
         pendingSas.delete(id)
         dirty = true
       }
     }
     try {
+      browserE2ee?.renewActiveDevices()
       options.devices?.sweep()
     } catch {
       // Never crash daemon on device sweep
@@ -312,14 +337,14 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function buildActiveInvitesForHub(hubId: string): string[] {
-    const now = Date.now()
+    const time = now()
     const out: string[] = []
     for (const inv of invites.values()) {
-      if (inv.expiresAtMs > now && (inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local'))) {
+      if (inv.expiresAtMs > time && inviteMatchesHub(inv, hubId)) {
         out.push(inv.inviteId)
       }
     }
-    return out
+    return out.length > MAX_ACTIVE_INVITES ? out.slice(-MAX_ACTIVE_INVITES) : out
   }
 
   function syncAllHubPolicies(): void {
@@ -432,15 +457,18 @@ export function createNodes(options: CreateNodesOptions) {
     },
     getKnownPeer: (nodeId) => findPeer(nodeId),
     getLocalPermissions: (peerNodeId) => localPermissions(peerNodeId),
-    consumeInviteSecret(inviteId) {
+    verifyAndConsumeInvite({ inviteId, hubId, transcriptHash, inviteProof }) {
       sweepExpiredTickets()
       const inv = invites.get(inviteId)
-      if (!inv) return undefined
+      if (!inv || inv.expiresAtMs <= now()) return false
+      if (!inviteMatchesHub(inv, hubId)) return false
+      if (inv.boundPeerId) return false
+      if (!verifyInviteProof(inviteProof, inv.oneTimeSecret, transcriptHash)) return false
       invites.delete(inviteId)
       if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
       if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
       syncAllHubPolicies()
-      return inv.oneTimeSecret
+      return true
     },
     onAutoPairWithInvite(peerNodeId, peerPublicKey, peerName) {
       let existing = findPeer(peerNodeId)
@@ -654,13 +682,16 @@ export function createNodes(options: CreateNodesOptions) {
       bridge,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
-      verifyAndBindInvite(inviteId, deviceId) {
+      now,
+      verifyAndBindInvite({ inviteId, hubId, deviceId, transcriptHash, inviteProof }) {
         sweepExpiredTickets()
         const inv = invites.get(inviteId)
-        if (!inv) return undefined
-        if (inv.boundPeerId && inv.boundPeerId !== deviceId) return undefined
+        if (!inv || inv.expiresAtMs <= now()) return false
+        if (!inviteMatchesHub(inv, hubId)) return false
+        if (inv.boundPeerId && inv.boundPeerId !== deviceId) return false
+        if (!verifyInviteProof(inviteProof, inv.oneTimeSecret, transcriptHash)) return false
         inv.boundPeerId = deviceId
-        return inv.oneTimeSecret
+        return true
       },
       consumeInvite(inviteId) {
         invites.delete(inviteId)
@@ -805,6 +836,7 @@ export function createNodes(options: CreateNodesOptions) {
     sweepExpiredTickets()
     const id = ensureIdentity()
     const targetHubId = !hubId || hubId === 'local' ? 'lan' : hubId
+    const time = now()
 
     if (targetHubId === 'lan') {
       if (!embeddedLanHub) {
@@ -817,9 +849,13 @@ export function createNodes(options: CreateNodesOptions) {
           : embeddedLanBindHost !== '0.0.0.0'
             ? embeddedLanBindHost
             : lanHosts[0] ?? '127.0.0.1'
+      if (autoLanInvite) {
+        invites.delete(autoLanInvite.inviteId)
+        autoLanInvite = undefined
+      }
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
-      const expiresAtMs = Date.now() + INVITE_TTL_MS
+      const expiresAtMs = time + INVITE_TTL_MS
       const baseUrl = `http://${chosenHost}:${embeddedLanHub.port}`
       const wsUrl = `ws://${chosenHost}:${embeddedLanHub.port}/ws`
       const url = buildPairUrl({
@@ -838,7 +874,7 @@ export function createNodes(options: CreateNodesOptions) {
         url,
         expiresAtMs
       }
-      invites.set(inviteId, ticket)
+      registerInviteTicket(ticket)
       autoLanInvite = ticket
       syncAllHubPolicies()
       return ok({
@@ -846,7 +882,9 @@ export function createNodes(options: CreateNodesOptions) {
         hubId: 'lan',
         hubName: '本机局域网',
         url,
-        expiresAtMs
+        expiresAtMs,
+        ttlMs: INVITE_TTL_MS,
+        serverTimeMs: time
       })
     }
 
@@ -855,10 +893,14 @@ export function createNodes(options: CreateNodesOptions) {
       if (!state.allowOfficial || !conn || !conn.isOnline()) {
         return err(createHarborError('UNAVAILABLE', '请先开启并连接官方云端中继 (relay.itharbors.com)'))
       }
+      if (autoOfficialInvite) {
+        invites.delete(autoOfficialInvite.inviteId)
+        autoOfficialInvite = undefined
+      }
       const officialEndpoints = resolveOfficialEndpoints()
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
-      const expiresAtMs = Date.now() + INVITE_TTL_MS
+      const expiresAtMs = time + INVITE_TTL_MS
       const url = buildPairUrl({
         baseUrl: officialEndpoints.webUrl,
         nodeId: id.nodeId,
@@ -874,7 +916,7 @@ export function createNodes(options: CreateNodesOptions) {
         url,
         expiresAtMs
       }
-      invites.set(inviteId, ticket)
+      registerInviteTicket(ticket)
       autoOfficialInvite = ticket
       syncAllHubPolicies()
       return ok({
@@ -882,7 +924,9 @@ export function createNodes(options: CreateNodesOptions) {
         hubId: OFFICIAL_HUB_ID,
         hubName: OFFICIAL_HUB_NAME,
         url,
-        expiresAtMs
+        expiresAtMs,
+        ttlMs: INVITE_TTL_MS,
+        serverTimeMs: time
       })
     }
 
@@ -899,7 +943,7 @@ export function createNodes(options: CreateNodesOptions) {
 
     const inviteId = `inv_${randomHex(12)}`
     const oneTimeSecret = randomHex(32)
-    const expiresAtMs = Date.now() + INVITE_TTL_MS
+    const expiresAtMs = time + INVITE_TTL_MS
     const url = buildPairUrl({
       baseUrl: norm.value.httpOrigin,
       nodeId: id.nodeId,
@@ -915,14 +959,16 @@ export function createNodes(options: CreateNodesOptions) {
       url,
       expiresAtMs
     }
-    invites.set(inviteId, ticket)
+    registerInviteTicket(ticket)
     syncAllHubPolicies()
     return ok({
       inviteId,
       hubId: upstream.hubId,
       hubName: upstream.name,
       url,
-      expiresAtMs
+      expiresAtMs,
+      ttlMs: INVITE_TTL_MS,
+      serverTimeMs: time
     })
   }
 
@@ -978,7 +1024,7 @@ export function createNodes(options: CreateNodesOptions) {
     })
     await lanConn.waitUntilConnected(3000)
 
-    if (!autoLanInvite || autoLanInvite.expiresAtMs <= Date.now()) {
+    if (!autoLanInvite || autoLanInvite.expiresAtMs <= now()) {
       issueInviteInternal('lan', preferredHost)
     }
     ensureSweepTimer()
@@ -1163,14 +1209,15 @@ export function createNodes(options: CreateNodesOptions) {
         : []
     const primaryHost = embeddedLanBindHost !== '0.0.0.0' ? embeddedLanBindHost : lanHosts[0] ?? '127.0.0.1'
 
-    if (embeddedLanHub && (!autoLanInvite || autoLanInvite.expiresAtMs <= Date.now())) {
+    const time = now()
+    if (embeddedLanHub && (!autoLanInvite || autoLanInvite.expiresAtMs <= time)) {
       issueInviteInternal('lan', primaryHost)
     }
 
     const officialEndpoints = resolveOfficialEndpoints()
     const officialConn = connectors.get(OFFICIAL_HUB_ID)
     const officialOnline = Boolean(state.allowOfficial && officialConn?.isOnline())
-    if (officialOnline && (!autoOfficialInvite || autoOfficialInvite.expiresAtMs <= Date.now())) {
+    if (officialOnline && (!autoOfficialInvite || autoOfficialInvite.expiresAtMs <= time)) {
       issueInviteInternal(OFFICIAL_HUB_ID)
     }
 
@@ -1205,6 +1252,7 @@ export function createNodes(options: CreateNodesOptions) {
       nodeId: id.nodeId,
       publicKey: id.publicKey,
       name: deviceName(),
+      serverTimeMs: now(),
       allowLan: Boolean(embeddedLanHub),
       ...(lanPort ? { lanPort } : {}),
       lanUrls,
@@ -1485,7 +1533,7 @@ export function createNodes(options: CreateNodesOptions) {
     return buildNodeStatus()
   }
 
-  async function manageNodes(p: Record<string, unknown>): Promise<NodeStatus | string> {
+  async function manageNodes(p: Record<string, unknown>): Promise<NodeStatus | NodeInviteResult | string> {
     ensureIdentity()
 
     if (p.action === 'defaultHost') {
@@ -1556,7 +1604,16 @@ export function createNodes(options: CreateNodesOptions) {
       }
       const res = issueInviteInternal(targetHub, host)
       if (!res.ok) throw new Error(res.error.message)
-      return res.value.url
+      return {
+        inviteId: res.value.inviteId,
+        hubId: res.value.hubId,
+        hubName: res.value.hubName,
+        url: res.value.url,
+        link: res.value.url,
+        expiresAtMs: res.value.expiresAtMs,
+        ttlMs: res.value.ttlMs ?? INVITE_TTL_MS,
+        serverTimeMs: res.value.serverTimeMs ?? now()
+      }
     }
 
     if (p.action === 'pair') {

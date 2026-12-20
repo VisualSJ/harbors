@@ -10,6 +10,7 @@ import {
 
 const pairingMs = 120_000
 const lifetimeMs = 30 * 86_400_000
+const activeRenewThrottleMs = 24 * 60 * 60 * 1000
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
 const secret = () => randomBytes(32).toString('base64url')
 const label = (s: string, size: number) => s.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, size)
@@ -69,6 +70,9 @@ export function createDeviceRegistry(
   const lookup = db.prepare('SELECT deviceId FROM devices WHERE hash = ? AND expiresAtMs > ?')
   const lookupPubKey = db.prepare(
     'SELECT deviceId, publicKey, name, ip, hubId, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost FROM devices WHERE deviceId = ? AND publicKey = ? AND expiresAtMs > ?'
+  )
+  const lookupActiveDevice = db.prepare(
+    'SELECT lastSeenAtMs, expiresAtMs FROM devices WHERE deviceId = ? AND expiresAtMs > ?'
   )
   const touchPubKey = db.prepare(
     'UPDATE devices SET lastSeenAtMs = ?, expiresAtMs = ? WHERE deviceId = ?'
@@ -207,6 +211,19 @@ export function createDeviceRegistry(
         lastSeenAtMs: time,
         expiresAtMs: nextExpires
       }
+    },
+    touchActiveDevice(deviceId: string, throttleMs = activeRenewThrottleMs): boolean {
+      const time = now()
+      const row = lookupActiveDevice.get(deviceId, time) as
+        | { lastSeenAtMs?: number | null; expiresAtMs?: number }
+        | undefined
+      if (!row) return false
+      const lastSeen = typeof row.lastSeenAtMs === 'number' ? row.lastSeenAtMs : 0
+      if (throttleMs > 0 && lastSeen > 0 && time - lastSeen < throttleMs) {
+        return false
+      }
+      touchPubKey.run(time, time + lifetimeMs, deviceId)
+      return true
     },
     multiHost(id: string) {
       return access.get(id, now())?.multiHost === 1

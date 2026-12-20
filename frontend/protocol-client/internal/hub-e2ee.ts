@@ -5,6 +5,7 @@ import {
   deriveE2eeSessionKeys,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CLOSE_REASON_INVITE_EXPIRED,
   isValidHex64,
   nodeIdFromPublicKey,
   parsePairUrl,
@@ -607,6 +608,10 @@ export async function hubBrowserAccess(
 
     ws.onclose = (ev) => {
       if (!settled) {
+        if (ev.code === 4001 && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
+          finish({ state: 'expired', reason: HUB_CLOSE_REASON_INVITE_EXPIRED }, false)
+          return
+        }
         if (ev.code === 4001 && action === 'status') {
           finish({ state: 'unpaired' }, false)
           return
@@ -811,17 +816,18 @@ export async function hubBrowserAccess(
             return
           }
 
-          if (payload.state === 'denied' || payload.state === 'expired') {
-            clearConsumedPairTicket()
-          }
           if (payload.state === 'revoked') {
             clearConsumedPairTicket()
             removeStoredHubTarget(targetNodeId)
           }
+          const nextAccess: LanAccess = {
+            state: payload.state === 'revoked' ? 'denied' : payload.state,
+            ...(payload.reason ? { reason: payload.reason } : {})
+          }
           if (!settled) {
-            finish({ state: payload.state === 'revoked' ? 'denied' : payload.state }, false)
+            finish(nextAccess, false)
           } else {
-            pendingStateOverride = { state: payload.state === 'revoked' ? 'denied' : payload.state }
+            pendingStateOverride = nextAccess
             try {
               ws.close(1000, 'pairing decided')
             } catch {

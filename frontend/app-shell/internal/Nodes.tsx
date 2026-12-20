@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useState } from 'react'
-import { parsePairUrl, type NodeStatus } from '@harbor/contracts'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { INVITE_TTL_MS, parsePairUrl, type NodeInviteResult, type NodeStatus } from '@harbor/contracts'
 import {
   Badge,
   Banner,
@@ -134,6 +134,31 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
 type Nodes = ReturnType<typeof useNodes>
 export const NodesContext = createContext<Nodes | null>(null)
 
+type NodeInviteState = {
+  readonly url: string
+  readonly expiresAtMs: number
+  readonly serverTimeMs?: number
+  readonly ttlMs?: number
+}
+
+const NODE_INVITE_REFRESH_THRESHOLD_MS = 15_000
+
+function formatNodeInviteCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000))
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function isNodeInviteResult(value: unknown): value is NodeInviteResult {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      typeof (value as NodeInviteResult).url === 'string' &&
+      typeof (value as NodeInviteResult).expiresAtMs === 'number'
+  )
+}
+
 export function NodePanel() {
   const t = useT()
   const { status, changed, error: loadError, preferred: defaultHost } = useContext(NodesContext)!
@@ -150,15 +175,42 @@ export function NodePanel() {
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
   const [host, setHost] = useState<string>()
-  const [invite, setInvite] = useState('')
+  const [invite, setInvite] = useState<NodeInviteState | null>(null)
+  const [inviteDeadlineMs, setInviteDeadlineMs] = useState<number | undefined>()
+  const [inviteNowMs, setInviteNowMs] = useState(() => Date.now())
+  const [refreshCopyState, setRefreshCopyState] = useState<'idle' | 'working' | 'copied' | 'failed'>('idle')
+  const copyFeedbackTimer = useRef<number | null>(null)
   const [link, setLink] = useState('')
   const [invitedFrom, setInvitedFrom] = useState<string[]>([])
   const [nearby, setNearby] = useState('')
 
+  useEffect(() => {
+    if (!invite) {
+      setInviteDeadlineMs(undefined)
+      return
+    }
+    const current = Date.now()
+    setInviteNowMs(current)
+    const remaining = Math.max(0, invite.expiresAtMs - (invite.serverTimeMs ?? current))
+    setInviteDeadlineMs(current + remaining)
+  }, [invite])
+
+  useEffect(() => {
+    if (inviteDeadlineMs === undefined) return
+    const timer = window.setInterval(() => setInviteNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [inviteDeadlineMs])
+
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current)
+    }
+  }, [])
+
   function openDevice(peer: Peer) {
     setPage('home')
     setError('')
-    setInvite('')
+    setInvite(null)
     select(peer.nodeId)
     setPeerName(peer.name ?? peer.alias ?? '')
     setConfirmRemoval(false)
@@ -189,41 +241,60 @@ export function NodePanel() {
     }
   }
 
-  async function manage(action: string, fields = {}) {
+  async function manage(action: string, fields = {}): Promise<NodeInviteState | undefined> {
     setBusy(true)
     setError('')
     try {
-      const value = await rpc<NodeStatus | string>('node.manage', { action, ...fields })
+      const value = await rpc<NodeStatus | NodeInviteResult | string>('node.manage', { action, ...fields })
       if (typeof value === 'string') {
+        const now = Date.now()
+        const nextInvite: NodeInviteState = {
+          url: value,
+          expiresAtMs: now + INVITE_TTL_MS,
+          serverTimeMs: now,
+          ttlMs: INVITE_TTL_MS
+        }
         setInvitedFrom(status?.peers.map((p) => p.nodeId) ?? [])
-        setInvite(value)
-      } else {
-        if (action === 'revoke' && defaultHost === selected) {
-          localStorage.removeItem(defaultKey(value.nodeId))
-        }
-        if (action === 'rename') setName(undefined)
-        changed(value)
-        if (action === 'pair' || action === 'requestPeer') {
-          const parsedLink = link.trim() ? parsePairUrl(link.trim()) : null
-          const targetId =
-            parsedLink && parsedLink.ok
-              ? parsedLink.value.nodeId
-              : (fields as { nodeId?: string }).nodeId
-          setLink('')
-          setNearby('')
-          const peer = targetId ? value.peers.find((p) => p.nodeId === targetId) : undefined
-          if (peer) openDevice(peer)
-          else home()
-        }
-        if (action === 'revoke') home()
-        if (!value.discovery) setNearby('')
-        if (!value.enabled) setInvite('')
+        setInvite(nextInvite)
+        return nextInvite
       }
+      if (isNodeInviteResult(value)) {
+        const nextInvite: NodeInviteState = {
+          url: value.url,
+          expiresAtMs: value.expiresAtMs,
+          serverTimeMs: value.serverTimeMs,
+          ttlMs: value.ttlMs
+        }
+        setInvitedFrom(status?.peers.map((p) => p.nodeId) ?? [])
+        setInvite(nextInvite)
+        return nextInvite
+      }
+      if (action === 'revoke' && defaultHost === selected) {
+        localStorage.removeItem(defaultKey(value.nodeId))
+      }
+      if (action === 'rename') setName(undefined)
+      changed(value)
+      if (action === 'pair' || action === 'requestPeer') {
+        const parsedLink = link.trim() ? parsePairUrl(link.trim()) : null
+        const targetId =
+          parsedLink && parsedLink.ok
+            ? parsedLink.value.nodeId
+            : (fields as { nodeId?: string }).nodeId
+        setLink('')
+        setNearby('')
+        const peer = targetId ? value.peers.find((p) => p.nodeId === targetId) : undefined
+        if (peer) openDevice(peer)
+        else home()
+      }
+      if (action === 'revoke') home()
+      if (!value.discovery) setNearby('')
+      if (!value.enabled) setInvite(null)
     } catch (e) {
       setError(message(e))
     } finally {
       setBusy(false)
     }
+    return undefined
   }
 
   if (!status) return <p>{loadError || error || t('nodes.loading')}</p>
@@ -586,43 +657,123 @@ export function NodePanel() {
         </>
       )}
 
-      {page === 'invite' && (
-        <>
-          <p>{t('nodes.inviteHint')}</p>
-          <div className="hb-nodes-row">
-            {hosts.length > 1 ? (
-              <Select
-                ariaLabel={t('nodes.localAddress')}
-                value={host ?? hosts[0] ?? ''}
-                onValueChange={setHost}
-                options={hosts.map((ip) => ({ value: ip, label: ip }))}
-                monospace
-              />
-            ) : (
-              <Input
-                aria-label={t('nodes.localAddress')}
-                placeholder={t('nodes.host')}
-                value={host ?? hosts[0] ?? ''}
-                onChange={(e) => setHost(e.target.value)}
-              />
-            )}
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy}
-              onClick={() => void manage('invite', { host: host || hosts[0] })}
-            >
-              {t('nodes.generate')}
-            </Button>
-          </div>
-          {invite && (
-            <div className="hb-adapter-card__cmd">
-              <code>{invite}</code>
-              <CopyButton key={invite} variant="secondary" text={invite} />
+      {page === 'invite' && (() => {
+        const inviteRemainingMs =
+          inviteDeadlineMs !== undefined ? Math.max(0, inviteDeadlineMs - inviteNowMs) : undefined
+        const inviteExpired = inviteRemainingMs !== undefined && inviteRemainingMs <= 0
+        const inviteExpiringSoon =
+          inviteRemainingMs !== undefined &&
+          inviteRemainingMs > 0 &&
+          inviteRemainingMs <= NODE_INVITE_REFRESH_THRESHOLD_MS
+
+        async function handleNodeRefreshAndCopy() {
+          if (refreshCopyState === 'working') return
+          setRefreshCopyState('working')
+          try {
+            const next = await manage('invite', { host: host || hosts[0] })
+            if (!next) {
+              setRefreshCopyState('failed')
+              return
+            }
+            await navigator.clipboard.writeText(next.url)
+            setRefreshCopyState('copied')
+          } catch {
+            setRefreshCopyState('failed')
+          } finally {
+            if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current)
+            copyFeedbackTimer.current = window.setTimeout(() => setRefreshCopyState('idle'), 1800)
+          }
+        }
+
+        return (
+          <>
+            <p>{t('nodes.inviteHint')}</p>
+            <div className="hb-nodes-row">
+              {hosts.length > 1 ? (
+                <Select
+                  ariaLabel={t('nodes.localAddress')}
+                  value={host ?? hosts[0] ?? ''}
+                  onValueChange={setHost}
+                  options={hosts.map((ip) => ({ value: ip, label: ip }))}
+                  monospace
+                />
+              ) : (
+                <Input
+                  aria-label={t('nodes.localAddress')}
+                  placeholder={t('nodes.host')}
+                  value={host ?? hosts[0] ?? ''}
+                  onChange={(e) => setHost(e.target.value)}
+                />
+              )}
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => void manage('invite', { host: host || hosts[0] })}
+              >
+                {t('nodes.generate')}
+              </Button>
             </div>
-          )}
-        </>
-      )}
+            {invite && (
+              <div
+                className={`hb-node-invite${inviteExpired ? ' hb-node-invite--expired' : ''}`}
+                data-expired={inviteExpired ? 'true' : 'false'}
+              >
+                {inviteRemainingMs !== undefined && (
+                  <div className="hb-nodes-row">
+                    <Badge
+                      variant={inviteExpired ? 'danger' : inviteExpiringSoon ? 'warning' : 'neutral'}
+                      data-testid="node-invite-countdown"
+                    >
+                      {inviteExpired
+                        ? t('hub.inviteExpiredBadge')
+                        : inviteExpiringSoon
+                          ? t('hub.inviteExpiringSoon', { time: formatNodeInviteCountdown(inviteRemainingMs) })
+                          : t('hub.inviteCountdown', { time: formatNodeInviteCountdown(inviteRemainingMs) })}
+                    </Badge>
+                  </div>
+                )}
+                <div className="hb-adapter-card__cmd">
+                  <code>{invite.url}</code>
+                  {inviteExpired ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busy}
+                      data-testid="node-invite-regenerate-btn"
+                      onClick={() => void manage('invite', { host: host || hosts[0] })}
+                    >
+                      {t('hub.inviteRegenerate')}
+                    </Button>
+                  ) : inviteExpiringSoon ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy || refreshCopyState === 'working'}
+                      data-testid="node-invite-refresh-copy-btn"
+                      onClick={() => void handleNodeRefreshAndCopy()}
+                    >
+                      {refreshCopyState === 'copied'
+                        ? t('hub.inviteCopyRefreshed')
+                        : refreshCopyState === 'failed'
+                          ? t('common.copyFailed')
+                          : t('hub.inviteRefreshAndCopy')}
+                    </Button>
+                  ) : (
+                    <CopyButton key={invite.url} variant="secondary" text={invite.url} />
+                  )}
+                </div>
+                {inviteExpired && (
+                  <p className="hb-node-invite__expired" role="status">
+                    {t('hub.inviteExpiredHint')}
+                  </p>
+                )}
+                <small className="hb-node-invite__hint">{t('hub.inviteOneTimeHint')}</small>
+              </div>
+            )}
+          </>
+        )
+      })()}
 
       {page === 'add' && (
         <>

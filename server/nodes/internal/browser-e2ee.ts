@@ -23,7 +23,6 @@ import {
   RpcRequestSchema,
   signE2eeTranscript,
   verifyE2eeTranscript,
-  verifyInviteProof,
   type E2eeChannel,
   type HubAuthorizedDevice,
   type HubEnvelopePayload,
@@ -52,6 +51,7 @@ export interface HubDeviceStorePort {
     readonly hubName: string
     readonly multiHost: boolean
   } | undefined
+  touchActiveDevice?(deviceId: string, throttleMs?: number): boolean
   multiHost(id: string): boolean
   setMultiHost(id: string, enabled: boolean): boolean
   decide?(id: string, allow: boolean, multiHost?: boolean): boolean
@@ -108,7 +108,14 @@ export interface BrowserE2eeManagerDeps {
   readonly bridge: RemoteBrowserDispatcherBridge
   readonly getLocalName: () => string
   readonly getHubName: (hubId: string) => string
-  readonly verifyAndBindInvite: (inviteId: string, deviceId: string) => string | undefined
+  readonly now?: () => number
+  readonly verifyAndBindInvite: (input: {
+    readonly inviteId: string
+    readonly hubId: string
+    readonly deviceId: string
+    readonly transcriptHash: string
+    readonly inviteProof: string
+  }) => boolean
   readonly consumeInvite: (inviteId: string) => void
   readonly sendRelay: (hubId: string, toId: string, channelId: string, payload: HubEnvelopePayload) => boolean
   readonly onQueueSasApproval: (pending: PendingDeviceSasApproval) => void
@@ -143,6 +150,7 @@ interface ActiveBrowserSession {
 }
 
 export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
+  const now = () => (deps.now ? deps.now() : Date.now())
   const handshakes = new Map<string, PendingBrowserHandshake>()
   const awaitingApproval = new Map<
     string,
@@ -314,7 +322,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               ...(currentAuth.multiHost ? { multiHost: true } : {}),
               bootId: deps.bridge.bootId,
               chatAttachments: true,
-              serverTimeMs: Date.now()
+              serverTimeMs: now()
             }
           })
           continue
@@ -327,6 +335,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           })
           continue
         }
+
+        // Slide 30-day expiry forward (throttled in device registry) while the paired session stays active
+        deps.devices.touchActiveDevice?.(session.deviceId)
 
         // Refresh live multiHost flag in case host toggled it
         session.conn.multiHost = deps.devices.multiHost(session.deviceId) ? true : undefined
@@ -373,6 +384,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
 
       if (!session.helloCompleted) continue
+
+      deps.devices.touchActiveDevice?.(session.deviceId)
 
       if (frame.kind === FRAME_KIND.PTY_WRITE) {
         const decoded = decodePtyWritePayload(frame.payload)
@@ -500,7 +513,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
 
         // 2. Status check for unpaired/pending/denied browser
-        const nowMs = Date.now()
+        const nowMs = now()
         if (hs.action === 'status') {
           const deniedAt = recentDenied.get(hs.deviceId)
           if (deniedAt && nowMs - deniedAt < 60_000) {
@@ -524,7 +537,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
 
-        // 3. New #pair pairing request -> verify single-use inviteProof & queue 6-digit SAS!
+        // 3. New #pair pairing request -> verify single-use inviteProof & hubId BEFORE binding deviceId!
         if (!hs.inviteId || !payload.inviteProof) {
           deps.sendRelay(hubId, fromId, channelId, {
             kind: 'e2ee.state',
@@ -534,8 +547,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
 
-        const inviteSecret = deps.verifyAndBindInvite(hs.inviteId, hs.deviceId)
-        if (!inviteSecret || !verifyInviteProof(payload.inviteProof, inviteSecret, hs.transcriptHash)) {
+        const verified = deps.verifyAndBindInvite({
+          inviteId: hs.inviteId,
+          hubId,
+          deviceId: hs.deviceId,
+          transcriptHash: hs.transcriptHash,
+          inviteProof: payload.inviteProof
+        })
+        if (!verified) {
           deps.sendRelay(hubId, fromId, channelId, {
             kind: 'e2ee.state',
             state: 'expired',
@@ -602,7 +621,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           },
           deny() {
             awaitingApproval.delete(mapKey)
-            recentDenied.set(hs.deviceId, Date.now())
+            recentDenied.set(hs.deviceId, now())
             deps.consumeInvite(boundInviteId)
             deps.sendRelay(hubId, fromId, channelId, {
               kind: 'e2ee.state',
@@ -651,6 +670,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     },
 
     handleClientOffline(hubId: string, clientId: string, channelId?: string): void {
+      for (const [k, h] of [...handshakes]) {
+        if (h.hubId === hubId && h.deviceId === clientId && (!channelId || h.channelId === channelId)) {
+          handshakes.delete(k)
+        }
+      }
       for (const [k, s] of activeSessions) {
         if (s.hubId === hubId && s.deviceId === clientId && (!channelId || s.channelId === channelId)) {
           s.destroy(false)
@@ -660,6 +684,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       for (const [k, w] of awaitingApproval) {
         if (w.hubId === hubId && w.deviceId === clientId && (!channelId || w.channelId === channelId)) {
           awaitingApproval.delete(k)
+        }
+      }
+    },
+
+    renewActiveDevices(): void {
+      for (const session of activeSessions.values()) {
+        if (session.helloCompleted && !session.closed) {
+          deps.devices.touchActiveDevice?.(session.deviceId)
         }
       }
     },

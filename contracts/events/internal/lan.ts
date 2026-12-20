@@ -2,6 +2,7 @@ export interface LanAccess {
   readonly state: 'unpaired' | 'pending' | 'denied' | 'expired' | 'authorized'
   readonly code?: string
   readonly expiresAtMs?: number
+  readonly reason?: string
 }
 
 export interface LanRequest {

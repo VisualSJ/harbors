@@ -33,7 +33,13 @@ async function boot(harborHome: string) {
     rpc,
     status: () => call<NodeStatus>('node.status'),
     manage: (action: string, rest = {}) => call<NodeStatus>('node.manage', { action, ...rest }),
-    invite: () => call<string>('node.manage', { action: 'invite', host: '127.0.0.1' }),
+    invite: async () => {
+      const res = await call<string | { readonly url: string; readonly expiresAtMs: number; readonly ttlMs: number }>('node.manage', { action: 'invite', host: '127.0.0.1' })
+      if (typeof res === 'string') return res
+      expect(res.ttlMs).toBe(120_000)
+      expect(res.expiresAtMs).toBeGreaterThan(Date.now())
+      return res.url
+    },
     list: (nodeId: string) => call<NodeSnapshot>('node.call', { nodeId, input: { op: 'list' } }),
     send: (nodeId: string, input: unknown) => call('node.call', { nodeId, input }),
     async close() {

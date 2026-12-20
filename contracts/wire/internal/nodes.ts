@@ -230,6 +230,17 @@ export interface NodeDiscoverableHost {
   readonly hubName: string
 }
 
+export interface NodeInviteResult {
+  readonly inviteId: string
+  readonly hubId: string
+  readonly hubName: string
+  readonly url: string
+  readonly link: string
+  readonly expiresAtMs: number
+  readonly ttlMs: number
+  readonly serverTimeMs: number
+}
+
 export interface NodeStatus {
   defaultHost?: string
   name?: string

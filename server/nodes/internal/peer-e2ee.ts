@@ -9,7 +9,6 @@ import {
   randomHex,
   signE2eeTranscript,
   verifyE2eeTranscript,
-  verifyInviteProof,
   type E2eeChannel,
   type HubEnvelopePayload
 } from '@harbor/contracts'
@@ -76,7 +75,12 @@ export interface PeerHandshakeManagerDeps {
     readonly syncTasks?: boolean
   } | undefined
   readonly getLocalPermissions: (peerNodeId: string) => PeerPermissionsPayload
-  readonly consumeInviteSecret: (inviteId: string) => string | undefined
+  readonly verifyAndConsumeInvite: (input: {
+    readonly inviteId: string
+    readonly hubId: string
+    readonly transcriptHash: string
+    readonly inviteProof: string
+  }) => boolean
   readonly onAutoPairWithInvite: (peerNodeId: string, peerPublicKey: string, peerName?: string) => void
   readonly onQueueSasApproval: (pending: PendingSasApproval) => void
   readonly onRouteEstablished: (route: PeerRouteLink) => void
@@ -525,10 +529,17 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           recvKey: derived.value.recvKey
         })
 
-        // If an explicit #pair inviteId was presented, strictly enforce single-use inviteProof even for known peers!
+        // If an explicit #pair inviteId was presented, verify hubId + inviteProof BEFORE consuming the single-use invite!
         if (hs.inviteId) {
-          const inviteSecret = payload.inviteProof ? deps.consumeInviteSecret(hs.inviteId) : undefined
-          if (!inviteSecret || !payload.inviteProof || !verifyInviteProof(payload.inviteProof, inviteSecret, hs.transcriptHash)) {
+          const verified =
+            Boolean(payload.inviteProof) &&
+            deps.verifyAndConsumeInvite({
+              inviteId: hs.inviteId,
+              hubId,
+              transcriptHash: hs.transcriptHash,
+              inviteProof: payload.inviteProof!
+            })
+          if (!verified) {
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'expired', reason: '配对链接已过期或失效' })
             return
           }

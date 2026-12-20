@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
+export const INVITE_TTL_MS = 120_000
+export const HUB_CLOSE_REASON_INVITE_EXPIRED = 'invite_expired' as const
 export const OFFICIAL_HUB_ID = 'official' as const
 export const OFFICIAL_HUB_NAME = 'relay.itharbors.com' as const
 export const OFFICIAL_HUB_URL = 'wss://relay.itharbors.com/ws' as const
@@ -231,12 +233,15 @@ export interface HubInviteResult {
   readonly hubName: string
   readonly url: string
   readonly expiresAtMs: number
+  readonly ttlMs?: number
+  readonly serverTimeMs?: number
 }
 
 export interface HubStatus {
   readonly nodeId: string
   readonly publicKey: string
   readonly name?: string
+  readonly serverTimeMs?: number
   readonly allowLan: boolean
   readonly lanPort?: number
   readonly lanUrls: readonly string[]

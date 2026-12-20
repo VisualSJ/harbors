@@ -20,6 +20,7 @@ import {
 } from '@harbor/contracts'
 import {
   buildLocalImagePreviewUrl,
+  cancelActiveHubPairing,
   consumePairFragmentFromLocation,
   createProtocolClient,
   fetchLocalImageBlobUrl,
@@ -623,4 +624,285 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('treats Hub 4001 invite_expired as explicit expired without degrading to unpaired/error, preserves #pair state on expired/denied, and lets paired devices bypass stale invites', async () => {
+  const hostKey = generateEd25519KeyPair()
+  const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
+  const pairHref = buildPairUrl({
+    baseUrl: 'https://relay.itharbors.com',
+    nodeId: targetNodeId,
+    inviteId: 'inv_stale_0001',
+    oneTimeSecret: randomHex(32)
+  })
+  const loc = new URL(pairHref)
+  const localData = new Map<string, string>()
+  const sessionData = new Map<string, string>()
+
+  vi.stubGlobal('location', loc)
+  vi.stubGlobal('window', {
+    isSecureContext: true,
+    location: loc,
+    history: {
+      replaceState: (_s: unknown, _t: string, next: string) => {
+        loc.hash = ''
+        loc.pathname = next
+      }
+    }
+  })
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => localData.get(k) ?? null,
+    setItem: (k: string, v: string) => localData.set(k, v),
+    removeItem: (k: string) => localData.delete(k)
+  })
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => sessionData.get(k) ?? null,
+    setItem: (k: string, v: string) => sessionData.set(k, v),
+    removeItem: (k: string) => sessionData.delete(k)
+  })
+  vi.stubGlobal('document', {
+    querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
+  })
+
+  // 1. Unpaired device with stale #pair link -> Hub closes 4001 invite_expired -> explicit expired state
+  class ExpiredInviteHubWs {
+    static OPEN = 1
+    readyState = 1
+    onmessage: ((ev: { data: string }) => void) | null = null
+    onerror: (() => void) | null = null
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null
+
+    constructor() {
+      queueMicrotask(() => {
+        this.onmessage?.({
+          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+        })
+      })
+    }
+
+    send(raw: string) {
+      const msg = JSON.parse(raw) as Record<string, unknown>
+      if (msg.type === 'hub.auth_client') {
+        queueMicrotask(() => {
+          this.readyState = 3
+          this.onclose?.({ code: 4001, reason: 'invite_expired' })
+        })
+      }
+    }
+
+    close() {
+      this.readyState = 3
+    }
+  }
+
+  vi.stubGlobal('WebSocket', ExpiredInviteHubWs)
+  expect(await hubBrowserAccess('status')).toEqual({ state: 'expired', reason: 'invite_expired' })
+  expect(await hubBrowserAccess('request', 'Phone')).toEqual({ state: 'expired', reason: 'invite_expired' })
+  // Pair ticket remains in place so LanGate keeps rendering the expired notice instead of jumping away
+  expect(resolveHubEndpointConfig().mode).toBe('pair')
+
+  // 2. Host returning e2ee.state = 'denied' also preserves pair ticket until explicit cancelActiveHubPairing()
+  class DeniedHostHubWs {
+    static OPEN = 1
+    readyState = 1
+    onmessage: ((ev: { data: string }) => void) | null = null
+    onerror: (() => void) | null = null
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null
+    clientId = ''
+
+    constructor() {
+      queueMicrotask(() => {
+        this.onmessage?.({
+          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+        })
+      })
+    }
+
+    send(raw: string) {
+      const msg = JSON.parse(raw) as Record<string, unknown>
+      if (msg.type === 'hub.auth_client') {
+        this.clientId = String(msg.clientId)
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.welcome',
+              connectionId: 'hc_deny',
+              actorId: this.clientId,
+              role: 'client',
+              serverTimeMs: Date.now()
+            })
+          })
+        })
+        return
+      }
+      if (msg.type !== 'hub.relay') return
+      const payload = msg.payload as Record<string, unknown>
+      const channelId = String(msg.channelId)
+      if (payload.kind === 'e2ee.init') {
+        const respEph = generateX25519KeyPair()
+        const respNonce = randomHex(32)
+        const initiatorPublicKey = String(payload.initiatorPublicKey)
+        const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+        const transcriptHash = computeE2eeTranscriptHash({
+          initiatorId,
+          initiatorPublicKey,
+          initiatorEphPublicKey: String(payload.ephPublicKey),
+          initiatorNonce: String(payload.nonce),
+          responderNodeId: targetNodeId,
+          responderPublicKey: hostKey.publicKey,
+          responderEphPublicKey: respEph.publicKey,
+          responderNonce: respNonce
+        })
+        const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.relay',
+              fromId: targetNodeId,
+              toId: initiatorId,
+              channelId,
+              payload: {
+                kind: 'e2ee.resp',
+                responderNodeId: targetNodeId,
+                responderPublicKey: hostKey.publicKey,
+                ephPublicKey: respEph.publicKey,
+                nonce: respNonce,
+                signature
+              }
+            })
+          })
+        })
+      } else if (payload.kind === 'e2ee.auth') {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.relay',
+              fromId: targetNodeId,
+              toId: this.clientId,
+              channelId,
+              payload: { kind: 'e2ee.state', state: 'denied', reason: 'Host denied' }
+            })
+          })
+        })
+      }
+    }
+
+    close() {
+      this.readyState = 3
+    }
+  }
+
+  vi.stubGlobal('WebSocket', DeniedHostHubWs)
+  expect(await hubBrowserAccess('request', 'Phone')).toEqual({ state: 'denied', reason: 'Host denied' })
+  expect(resolveHubEndpointConfig().mode).toBe('pair')
+
+  cancelActiveHubPairing()
+  expect(resolveHubEndpointConfig().mode).toBe('welcome')
+
+  // 3. Already-paired device opening a stale #pair link omits inviteId on status check and auto-authorizes
+  saveStoredHubTarget({
+    nodeId: targetNodeId,
+    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    pairedAtMs: 1_000,
+    name: 'Studio Mac'
+  })
+  loc.hash = new URL(pairHref).hash
+  consumePairFragmentFromLocation()
+
+  const authClientFrames: Record<string, unknown>[] = []
+  class PairedAutoAuthWs {
+    static OPEN = 1
+    readyState = 1
+    onmessage: ((ev: { data: string }) => void) | null = null
+    onerror: (() => void) | null = null
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null
+    clientId = ''
+
+    constructor() {
+      queueMicrotask(() => {
+        this.onmessage?.({
+          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+        })
+      })
+    }
+
+    send(raw: string) {
+      const msg = JSON.parse(raw) as Record<string, unknown>
+      if (msg.type === 'hub.auth_client') {
+        authClientFrames.push(msg)
+        this.clientId = String(msg.clientId)
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.welcome',
+              connectionId: 'hc_paired',
+              actorId: this.clientId,
+              role: 'client',
+              serverTimeMs: Date.now()
+            })
+          })
+        })
+        return
+      }
+      if (msg.type !== 'hub.relay') return
+      const payload = msg.payload as Record<string, unknown>
+      const channelId = String(msg.channelId)
+      if (payload.kind === 'e2ee.init') {
+        const respEph = generateX25519KeyPair()
+        const respNonce = randomHex(32)
+        const initiatorPublicKey = String(payload.initiatorPublicKey)
+        const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+        const transcriptHash = computeE2eeTranscriptHash({
+          initiatorId,
+          initiatorPublicKey,
+          initiatorEphPublicKey: String(payload.ephPublicKey),
+          initiatorNonce: String(payload.nonce),
+          responderNodeId: targetNodeId,
+          responderPublicKey: hostKey.publicKey,
+          responderEphPublicKey: respEph.publicKey,
+          responderNonce: respNonce
+        })
+        const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.relay',
+              fromId: targetNodeId,
+              toId: initiatorId,
+              channelId,
+              payload: {
+                kind: 'e2ee.resp',
+                responderNodeId: targetNodeId,
+                responderName: 'Studio Mac',
+                responderPublicKey: hostKey.publicKey,
+                ephPublicKey: respEph.publicKey,
+                nonce: respNonce,
+                signature
+              }
+            })
+          })
+        })
+      } else if (payload.kind === 'e2ee.auth') {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.relay',
+              fromId: targetNodeId,
+              toId: this.clientId,
+              channelId,
+              payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+            })
+          })
+        })
+      }
+    }
+
+    close() {
+      this.readyState = 3
+    }
+  }
+
+  vi.stubGlobal('WebSocket', PairedAutoAuthWs)
+  expect(await hubBrowserAccess('status')).toEqual({ state: 'authorized' })
+  expect(authClientFrames[0]?.inviteId).toBeUndefined()
 })

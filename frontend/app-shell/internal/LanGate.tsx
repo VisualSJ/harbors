@@ -12,6 +12,7 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  cancelActiveHubPairing,
   consumePairFragmentFromLocation,
   isHubClient,
   isLanClient,
@@ -311,6 +312,28 @@ function DevicePairing({ children }: { children: ReactNode }) {
                       {t('hub.forgetHost')}
                     </Button>
                   )}
+                </div>
+              </div>
+            ) : access && !pending && hubMode && hubEndpoint?.mode === 'pair' && (access.state === 'expired' || access.state === 'denied') ? (
+              <div
+                className="hb-pair__form"
+                data-testid={access.state === 'expired' ? 'hub-pair-expired' : 'hub-pair-denied'}
+              >
+                <Banner variant={access.state === 'denied' ? 'danger' : 'warning'}>
+                  {access.state === 'denied' ? t('lan.denied') : t('hub.pairExpiredTitle')}
+                </Banner>
+                <p className="hb-pair__desc">
+                  {access.state === 'denied' ? t('hub.pairDeniedDesc') : t('hub.pairExpiredDesc')}
+                </p>
+                <div className="hb-pair__host-actions">
+                  {canPickSavedHosts && (
+                    <Button variant="secondary" onClick={() => requestHubHostPicker()}>
+                      {t('hub.switchHost')}
+                    </Button>
+                  )}
+                  <Button variant="primary" onClick={() => cancelActiveHubPairing()}>
+                    {t('hub.backToStart')}
+                  </Button>
                 </div>
               </div>
             ) : (

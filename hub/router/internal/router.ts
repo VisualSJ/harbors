@@ -37,7 +37,7 @@ export interface HubRouterOptions {
   readonly maxChannelsPerNode?: number
 }
 
-export type ClientRegisterOutcome = 'admitted' | 'unauthorized' | 'quota_exceeded'
+export type ClientRegisterOutcome = 'admitted' | 'unauthorized' | 'invite_expired' | 'quota_exceeded'
 
 export interface HubRouter {
   registerNode(input: {
@@ -161,6 +161,9 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     registerClient(input): ClientRegisterOutcome {
       const target = nodesById.get(input.targetNodeId)
       if (!canClientAccessNode(target, input.clientId, input.inviteId, input.hasValidHubSecret)) {
+        if (target && input.inviteId) {
+          return 'invite_expired'
+        }
         return 'unauthorized'
       }
       const activeForTarget = clientCountByTargetNode.get(input.targetNodeId) ?? 0

@@ -2,6 +2,7 @@ import { createServer as createHttpServer, type IncomingMessage, type Server as 
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
+  HUB_CLOSE_REASON_INVITE_EXPIRED,
   MAX_HUB_FRAME_BYTES,
   randomHex,
   type HubServerMessage
@@ -302,6 +303,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           })
           if (outcome === 'quota_exceeded') {
             peer.close(1008, 'Target node concurrent channel quota exceeded')
+            return
+          }
+          if (outcome === 'invite_expired') {
+            limiter.recordAuthFailure(ip)
+            peer.close(4001, HUB_CLOSE_REASON_INVITE_EXPIRED)
             return
           }
           if (outcome !== 'admitted') {

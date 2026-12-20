@@ -17,23 +17,173 @@ import {
 import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
 import { ConnectionPage } from './ConnectionModal.js'
 
-function PairQrCard({ url, title }: { readonly url: string; readonly title?: string }) {
+const INVITE_REFRESH_THRESHOLD_MS = 15_000
+
+function formatInviteRemaining(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000))
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function useInviteCountdown(
+  url: string,
+  expiresAtMs?: number,
+  serverTimeMs?: number
+): { readonly remainingMs?: number; readonly expired: boolean; readonly expiringSoon: boolean } {
+  const [deadlineMs, setDeadlineMs] = useState<number | undefined>(() =>
+    expiresAtMs !== undefined
+      ? Date.now() + Math.max(0, expiresAtMs - (serverTimeMs ?? Date.now()))
+      : undefined
+  )
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    const current = Date.now()
+    setNowMs(current)
+    if (expiresAtMs === undefined) {
+      setDeadlineMs(undefined)
+      return
+    }
+    const remaining = Math.max(0, expiresAtMs - (serverTimeMs ?? current))
+    setDeadlineMs(current + remaining)
+  }, [url, expiresAtMs, serverTimeMs])
+
+  useEffect(() => {
+    if (deadlineMs === undefined) return
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [deadlineMs])
+
+  if (deadlineMs === undefined) {
+    return { remainingMs: undefined, expired: false, expiringSoon: false }
+  }
+  const remainingMs = Math.max(0, deadlineMs - nowMs)
+  return {
+    remainingMs,
+    expired: remainingMs <= 0,
+    expiringSoon: remainingMs > 0 && remainingMs <= INVITE_REFRESH_THRESHOLD_MS
+  }
+}
+
+function PairQrCard({
+  url,
+  expiresAtMs,
+  serverTimeMs,
+  title,
+  busy,
+  onRefresh
+}: {
+  readonly url: string
+  readonly expiresAtMs?: number
+  readonly serverTimeMs?: number
+  readonly title?: string
+  readonly busy?: boolean
+  readonly onRefresh?: () => Promise<string | undefined>
+}) {
   const t = useT()
   const [qr, setQr] = useState<typeof import('qrcode.react') | null>()
+  const [refreshCopyState, setRefreshCopyState] = useState<'idle' | 'working' | 'copied' | 'failed'>('idle')
+  const copyFeedbackTimer = useRef<number | null>(null)
+  const { remainingMs, expired, expiringSoon } = useInviteCountdown(url, expiresAtMs, serverTimeMs)
+
   useEffect(() => {
     void import('qrcode.react').then(setQr, () => setQr(null))
   }, [])
 
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current)
+    }
+  }, [])
+
+  async function handleRefreshAndCopy() {
+    if (!onRefresh || refreshCopyState === 'working') return
+    setRefreshCopyState('working')
+    try {
+      const nextUrl = await onRefresh()
+      if (!nextUrl) {
+        setRefreshCopyState('failed')
+        return
+      }
+      await navigator.clipboard.writeText(nextUrl)
+      setRefreshCopyState('copied')
+    } catch {
+      setRefreshCopyState('failed')
+    } finally {
+      if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current)
+      copyFeedbackTimer.current = window.setTimeout(() => setRefreshCopyState('idle'), 1800)
+    }
+  }
+
   return (
-    <section className="hb-lan-address">
-      {qr && <qr.QRCodeSVG value={url} title={t('lan.qr')} size={148} marginSize={4} />}
-      <div className="hb-lan-stack">
-        <strong>{title ?? t('lan.open')}</strong>
-        <div className="hb-adapter-card__cmd">
-          <code>{url}</code>
-          <CopyButton text={url} />
+    <section
+      className={`hb-lan-address${expired ? ' hb-lan-address--expired' : ''}`}
+      data-expired={expired ? 'true' : 'false'}
+    >
+      {qr && (
+        <div className={expired ? 'hb-lan-qr--expired' : undefined} aria-hidden={expired || undefined}>
+          <qr.QRCodeSVG value={url} title={t('lan.qr')} size={148} marginSize={4} />
         </div>
-        <p>{t(qr === null ? 'lan.manual' : 'lan.scan')}</p>
+      )}
+      <div className="hb-lan-stack">
+        <div className="hb-invite-meta">
+          <strong>{title ?? t('lan.open')}</strong>
+          {remainingMs !== undefined && (
+            <Badge
+              variant={expired ? 'danger' : expiringSoon ? 'warning' : 'neutral'}
+              data-testid="invite-countdown"
+            >
+              {expired
+                ? t('hub.inviteExpiredBadge')
+                : expiringSoon
+                  ? t('hub.inviteExpiringSoon', { time: formatInviteRemaining(remainingMs) })
+                  : t('hub.inviteCountdown', { time: formatInviteRemaining(remainingMs) })}
+            </Badge>
+          )}
+        </div>
+        <div className={`hb-adapter-card__cmd${expired ? ' hb-adapter-card__cmd--expired' : ''}`}>
+          <code>{url}</code>
+          {expired ? (
+            onRefresh ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || refreshCopyState === 'working'}
+                data-testid="invite-regenerate-btn"
+                onClick={() => void onRefresh()}
+              >
+                {t('hub.inviteRegenerate')}
+              </Button>
+            ) : (
+              <CopyButton text={url} disabled={true} />
+            )
+          ) : expiringSoon && onRefresh ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || refreshCopyState === 'working'}
+              data-testid="invite-refresh-copy-btn"
+              onClick={() => void handleRefreshAndCopy()}
+            >
+              {refreshCopyState === 'copied'
+                ? t('hub.inviteCopyRefreshed')
+                : refreshCopyState === 'failed'
+                  ? t('common.copyFailed')
+                  : t('hub.inviteRefreshAndCopy')}
+            </Button>
+          ) : (
+            <CopyButton text={url} />
+          )}
+        </div>
+        {expired ? (
+          <p className="hb-invite-expired-hint" role="status">
+            {t('hub.inviteExpiredHint')}
+          </p>
+        ) : (
+          <p>{t(qr === null ? 'lan.manual' : 'lan.scan')}</p>
+        )}
+        <small className="hb-invite-scope-hint">{t('hub.inviteOneTimeHint')}</small>
       </div>
     </section>
   )
@@ -45,6 +195,7 @@ export interface HubStatusController {
   readonly error: string
   readonly busy: boolean
   runManage(params: HubManageParams): Promise<boolean>
+  refreshInvite(hubId: string): Promise<string | undefined>
   clearActiveInvite(): void
 }
 
@@ -55,6 +206,16 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
   const [busy, setBusy] = useState(false)
   const revision = useRef(0)
 
+  const syncActiveInviteWithStatus = useCallback((next: HubStatus) => {
+    setActiveInvite((prev) => {
+      if (!prev) return prev
+      if (prev.hubId === 'lan' || prev.hubId === 'official') return undefined
+      const upstream = next.upstreams.find((u) => u.hubId === prev.hubId)
+      if (!upstream || !upstream.enabled || !upstream.online) return undefined
+      return prev
+    })
+  }, [])
+
   const refresh = useCallback(async () => {
     if (!enabled) return
     const ver = ++revision.current
@@ -62,15 +223,17 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
     if (ver !== revision.current) return
     if (res.ok) {
       setStatus(res.value)
+      syncActiveInviteWithStatus(res.value)
       setError('')
     } else {
       setError(res.error.message)
     }
-  }, [enabled])
+  }, [enabled, syncActiveInviteWithStatus])
 
   useEffect(() => {
     if (!enabled) {
       setStatus(undefined)
+      setActiveInvite(undefined)
       setError('')
       return
     }
@@ -82,24 +245,57 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
     }
   }, [enabled, refresh])
 
-  const runManage = useCallback(async (params: HubManageParams): Promise<boolean> => {
-    const ver = ++revision.current
-    setBusy(true)
-    setError('')
-    const res = await settings.hubManage(params)
-    setBusy(false)
-    if (!res.ok) {
-      setError(res.error.message)
-      return false
-    }
-    if (ver === revision.current) {
-      setStatus(res.value)
-      if (res.value.invite) {
-        setActiveInvite(res.value.invite)
+  const runManage = useCallback(
+    async (params: HubManageParams): Promise<boolean> => {
+      const ver = ++revision.current
+      setBusy(true)
+      setError('')
+      const res = await settings.hubManage(params)
+      setBusy(false)
+      if (!res.ok) {
+        setError(res.error.message)
+        return false
       }
-    }
-    return true
-  }, [])
+      if (ver === revision.current) {
+        setStatus(res.value)
+        if (res.value.invite) {
+          if (res.value.invite.hubId !== 'lan' && res.value.invite.hubId !== 'official') {
+            setActiveInvite(res.value.invite)
+          } else {
+            syncActiveInviteWithStatus(res.value)
+          }
+        } else {
+          syncActiveInviteWithStatus(res.value)
+        }
+      }
+      return true
+    },
+    [syncActiveInviteWithStatus]
+  )
+
+  const refreshInvite = useCallback(
+    async (hubId: string): Promise<string | undefined> => {
+      const ver = ++revision.current
+      setBusy(true)
+      setError('')
+      const res = await settings.hubManage({ action: 'createInvite', hubId })
+      setBusy(false)
+      if (!res.ok) {
+        setError(res.error.message)
+        return undefined
+      }
+      if (ver === revision.current) {
+        setStatus(res.value)
+        if (res.value.invite && res.value.invite.hubId !== 'lan' && res.value.invite.hubId !== 'official') {
+          setActiveInvite(res.value.invite)
+        } else {
+          syncActiveInviteWithStatus(res.value)
+        }
+      }
+      return res.value.invite?.url
+    },
+    [syncActiveInviteWithStatus]
+  )
 
   return {
     status,
@@ -107,6 +303,7 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
     error,
     busy,
     runManage,
+    refreshInvite,
     clearActiveInvite: () => setActiveInvite(undefined)
   }
 }
@@ -161,7 +358,7 @@ export function HubGatewaySection({
   readonly controller: HubStatusController
 }) {
   const t = useT()
-  const { status, activeInvite, error, busy, runManage } = controller
+  const { status, activeInvite, error, busy, runManage, refreshInvite } = controller
   const [addingHub, setAddingHub] = useState(false)
   const [hubName, setHubName] = useState('')
   const [hubUrl, setHubUrl] = useState('')
@@ -317,7 +514,13 @@ export function HubGatewaySection({
 
             {status?.allowLan && status.lanInviteUrl && (
               <>
-                <PairQrCard url={status.lanInviteUrl} />
+                <PairQrCard
+                  url={status.lanInviteUrl}
+                  expiresAtMs={status.lanInviteExpiresAtMs}
+                  serverTimeMs={status.serverTimeMs}
+                  busy={busy}
+                  onRefresh={() => refreshInvite('lan')}
+                />
                 <div className="hb-adapters-toolbar">
                   <Button
                     size="sm"
@@ -386,10 +589,14 @@ export function HubGatewaySection({
               <small className="hb-adapter-card__reason">{status.officialLastError}</small>
             )}
 
-            {status?.allowOfficial && status.officialOnline && (status.officialInviteUrl || activeInvite?.hubId === 'official') && (
+            {status?.allowOfficial && status.officialOnline && status.officialInviteUrl && (
               <>
                 <PairQrCard
-                  url={(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl)!}
+                  url={status.officialInviteUrl}
+                  expiresAtMs={status.officialInviteExpiresAtMs}
+                  serverTimeMs={status.serverTimeMs}
+                  busy={busy}
+                  onRefresh={() => refreshInvite('official')}
                 />
                 <div className="hb-adapters-toolbar">
                   <Button
@@ -486,7 +693,11 @@ export function HubGatewaySection({
             {activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
               <PairQrCard
                 url={activeInvite.url}
+                expiresAtMs={activeInvite.expiresAtMs}
+                serverTimeMs={activeInvite.serverTimeMs}
                 title={`${activeInvite.hubName} · ${t('hub.remoteInvite')}`}
+                busy={busy}
+                onRefresh={() => refreshInvite(activeInvite.hubId)}
               />
             )}
 
