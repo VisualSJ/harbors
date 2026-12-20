@@ -62,6 +62,7 @@ interface SpawnCall {
   readonly model?: string
   readonly effort?: string
   readonly safetyMode?: string
+  readonly nativeLaunchMode?: string
   readonly resumeExternalSessionId?: string
 }
 
@@ -74,6 +75,7 @@ function makeAdapter(
   const adapter: IAgentAdapter = {
     kind,
     supportsStructured: true,
+    nativeLaunchModes: kind === 'claude' ? [{ value: 'native-special', name: 'Special' }] : [],
     manifest: {
       kind,
       displayName: kind,
@@ -91,6 +93,7 @@ function makeAdapter(
         model: opts.model,
         effort: opts.effort,
         safetyMode: opts.safetyMode,
+        nativeLaunchMode: opts.nativeLaunchMode,
         resumeExternalSessionId: opts.resumeExternalSessionId
       })
       const listeners = new Set<(event: AgentEvent) => void>()
@@ -100,7 +103,7 @@ function makeAdapter(
       const state: Record<string, string> = {
         model: opts.model ?? 'cli-default',
         thought_level: opts.effort ?? 'cli-default',
-        mode: opts.safetyMode ?? 'default'
+        mode: opts.nativeLaunchMode ?? opts.safetyMode ?? 'default'
       }
       const currentOptions = (): AgentConfigOption[] => [
         {
@@ -134,7 +137,7 @@ function makeAdapter(
           name: 'Mode',
           type: 'select',
           currentValue: state.mode!,
-          options: supportedModes.map((m) => ({ value: m, name: m }))
+          options: [...supportedModes, ...(kind === 'claude' ? ['native-special'] : [])].map((m) => ({ value: m, name: m }))
         }
       ]
       const live: IStructuredAgentSession = {
@@ -203,7 +206,8 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
       [...adapters.values()].map((a) => ({
         ...a.manifest,
         resolvedBinaryPath: `/bin/${a.kind}`,
-        installed: true
+        installed: true,
+        ...(a.nativeLaunchModes?.length ? { nativeLaunchModes: a.nativeLaunchModes } : {})
       })),
     detector: {} as IAgentRegistry['detector'],
     hookBridge: {} as IAgentRegistry['hookBridge']
@@ -522,4 +526,36 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     effort: 'low',
     safetyMode: 'plan'
   })
+
+  const oldGlobal = storage.defaults.list().find(row => row.scope === 'global')!
+  const saveNative = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'native-default', method: RPC_METHOD.SETTINGS_SAVE,
+    params: { ...oldGlobal, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
+  })
+  expect(saveNative.error).toBeUndefined()
+  const native = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'native-create', method: RPC_METHOD.AGENT_CREATE,
+    params: { workspaceId: 'ws-1', agentKind: 'claude', useDefaultAgent: true, lazy: true }
+  })
+  expect(native.error).toBeUndefined()
+  const nativeSession = native.result as { sessionId: string; launch: { nativeLaunchMode?: string } }
+  expect(nativeSession.launch.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'test')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'resume')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
+  adapters.set('claude', { ...claude.adapter, nativeLaunchModes: [] })
+  const unavailable = await supervisor.sendTurn(nativeSession.sessionId, 'resume again')
+  expect(unavailable.ok).toBe(false)
+  if (!unavailable.ok) expect(unavailable.error.message).toContain('未声明支持')
+  adapters.set('claude', claude.adapter)
+
+  const badNative = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'native-unsupported', method: RPC_METHOD.SETTINGS_SAVE,
+    params: { scope: 'global', id: '', version: oldGlobal.version + 1,
+      values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'runtime-only' } } }
+  })
+  expect(badNative.error?.code).toBe('INVALID_ARGUMENT')
 })

@@ -34,6 +34,15 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       const targetBot = row.scope === 'bot' ? botService?.get(row.id) : undefined
       const exists = row.scope === 'global' ? row.id === '' : Boolean(targetBot)
       if (!exists) return rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
+      const native = row.values.nativeLaunchMode
+      if (native) {
+        if (row.values.safetyMode || (agent && native.agent !== agent) ||
+            (targetBot && !agent && native.agent !== targetBot.agentKind)) return invalid()
+        const target = (await agentSupervisor.catalog()).find(item => item.kind === native.agent)
+        if (!target?.nativeLaunchModes?.some(mode => mode.value === native.value && !mode.disabled)) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', '该引擎未声明支持此启动模式，请在运行时选择'))
+        }
+      }
       const prevRow = defaults.list().find(r => r.scope === row.scope && r.id === row.id)
       const isEnablingBypass = row.values.safetyMode === 'bypass'
       const isLeavingBypass = prevRow?.values.safetyMode === 'bypass' && !isEnablingBypass

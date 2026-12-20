@@ -9,7 +9,7 @@ import {
   type PermissionTier,
   type RunDefaults
 } from '@harbor/contracts'
-import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
+import { Banner, Button, Field, Input, Select, useHarborLocale, useT } from '../../design-system/index.js'
 import { SettingsResources, useDefaults, DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
@@ -24,6 +24,7 @@ const inherit = '@inherit'
 
 export function RunPage({ scope, target, status, drafts }: SettingsPageProps & { scope: DefaultScope; drafts?: Map<string, DefaultsRow> }) {
   const t = useT()
+  const { locale } = useHarborLocale()
   const resources = useContext(SettingsResources)
   const [selectedHost, setSelectedHost] = useState('')
   const host = scope === 'global' ? (resourceHost(target) || selectedHost) : resourceHost(target)
@@ -74,17 +75,19 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const safetyChoices = (supported || knownEngine ? enginePermissionChoices(agent) : [])
     .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
     .map(choice => ({ value: choice.value, label: choice.name }))
-  const effectiveSafety = effective.safetyMode ?? 'default'
+  const nativeChoices = (selectedAdapter?.nativeLaunchModes ?? []).filter(choice => !choice.disabled)
+  const effectiveSafety = effective.nativeLaunchMode ?? effective.safetyMode ?? 'default'
   function update(nextValues: RunDefaults) {
     setFailure('')
     setSaved(false)
-    const { agent, modelAgent, model, effort, safetyMode } = nextValues
+    const { agent, modelAgent, model, effort, safetyMode, nativeLaunchMode } = nextValues
     const cleaned: RunDefaults = {
       ...(agent ? { agent } : {}),
       ...(modelAgent ? { modelAgent } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
-      ...(safetyMode ? { safetyMode } : {})
+      ...(safetyMode ? { safetyMode } : {}),
+      ...(nativeLaunchMode ? { nativeLaunchMode } : {})
     }
     const next = { ...editing, values: cleaned }
     drafts?.set(key, next)
@@ -139,12 +142,12 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
         {option.input === 'catalog' ? <Select value={model ?? inherit} disabled={busy}
           options={[{ label: fallback, value: inherit }, ...option.models.map(m => ({ label: m.name, value: m.name }))]}
           onValueChange={v => update(v === inherit
-            ? { agent: values.agent, safetyMode: values.safetyMode }
-            : { agent: values.agent, modelAgent: agent, model: v, safetyMode: values.safetyMode })} />
+            ? { agent: values.agent, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode }
+            : { agent: values.agent, modelAgent: agent, model: v, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode })} />
           : <Input value={model ?? ''} disabled={busy} placeholder={fallback} maxLength={128}
             onChange={e => update(e.target.value
-              ? { agent: values.agent, modelAgent: agent, model: e.target.value, safetyMode: values.safetyMode }
-              : { agent: values.agent, safetyMode: values.safetyMode })} />}
+              ? { agent: values.agent, modelAgent: agent, model: e.target.value, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode }
+              : { agent: values.agent, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode })} />}
       </Field>}
     {option?.input === 'catalog' && !option.models.length && <p>{t('prefs.never')}</p>}
     {option?.input === 'catalog' && levels.length > 0 && <Field label={t('prefs.effort')}>
@@ -157,18 +160,25 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
       hint={t('prefs.source') + ' · ' + source(effective.safetySource) + ' · ' + effectiveSafety}
     >
       <Select
-        value={values.safetyMode ?? inherit}
+        value={values.nativeLaunchMode ? `@native:${values.nativeLaunchMode.value}` : values.safetyMode ?? inherit}
         disabled={busy}
         options={[
           { label: scope === 'bot' ? t('prefs.inherit') : t('prefs.factory'), value: inherit },
-          ...safetyChoices
+          ...safetyChoices,
+          ...nativeChoices.map(choice => ({ value: `@native:${choice.value}`, label: choice.name }))
         ]}
         onValueChange={v => {
           const next = isPermissionTier(v) ? v : undefined
-          update({ ...values, safetyMode: next })
+          const native = nativeChoices.find(choice => `@native:${choice.value}` === v)
+          update({ ...values, safetyMode: next, nativeLaunchMode: native && agent ? { agent, value: native.value } : undefined })
         }}
       />
     </Field>
+    {!nativeChoices.length && !supported && !knownEngine && (
+      <p>{locale === 'zh'
+        ? '此引擎未声明可在启动时设置的模式；会话启动后可选择其实际提供的选项。'
+        : 'This engine has not declared startup modes. Choose its available options after the session starts.'}</p>
+    )}
     {effectiveSafety === 'bypass' && (
       <Banner variant="warning" layout="strip">{t('prefs.safetyBypassWarning')}</Banner>
     )}

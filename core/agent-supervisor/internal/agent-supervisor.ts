@@ -93,6 +93,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   })
 
   function managedMode(session: SessionRecord) {
+    if (session.launch?.nativeLaunchMode) return undefined
     const owner = session.botId || session.createdByBotId
     return safetyMode(owner ? storage.getBot?.(owner) : undefined, session, options.defaults?.list() ?? [])
   }
@@ -293,6 +294,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         (hasPrompt && input.initialPrompt ? summarizePromptTitle(input.initialPrompt) : null) ||
         undefined
       const explicitSafety = normalizePermissionTier(input.defaultSafetyMode, input.kind)
+      const nativeLaunchMode = explicitSafety ? undefined : defaults.nativeLaunchMode
+      if (nativeLaunchMode && !adapter.nativeLaunchModes?.some(choice => choice.value === nativeLaunchMode && !choice.disabled)) {
+        return err(createHarborError('CONFLICT', `${input.kind} 未声明支持启动模式 ${nativeLaunchMode}，请重新选择`))
+      }
       const isManagedBotOrChild = Boolean(input.botId || input.createdByBotId || input.delegatedFrom)
       const botPolicyTier = isManagedBotOrChild
         ? safetyMode(
@@ -308,8 +313,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           )
         : undefined
 
-      const effectiveLaunchSafety: PermissionTier | undefined =
-        explicitSafety ?? botPolicyTier ?? defaults.safetyMode
+      const effectiveLaunchSafety: PermissionTier | undefined = nativeLaunchMode
+        ? undefined : explicitSafety ?? botPolicyTier ?? defaults.safetyMode
       const persistedSafetyMode: PermissionTier | undefined = !isManagedBotOrChild
         ? effectiveLaunchSafety
         : explicitSafety
@@ -356,11 +361,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             createdBySessionId: null,
             createdByBotId: null,
             sideOfSessionId: input.sideOfSessionId ?? null,
-            ...((effectiveModel || effectiveEffort || persistedSafetyMode) && {
+            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode) && {
               launch: {
                 ...(effectiveModel ? { model: effectiveModel } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-                ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {})
+                ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {}),
+                ...(nativeLaunchMode ? { nativeLaunchMode } : {})
               }
             })
           })
@@ -406,6 +412,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           model: effectiveModel,
           effort: effectiveEffort,
           ...(effectiveLaunchSafety ? { safetyMode: effectiveLaunchSafety } : {}),
+          ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(
             sessionId,
@@ -443,11 +450,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
-          ...((effectiveModel || effectiveEffort || persistedSafetyMode || input.delegatedFrom) && {
+          ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || input.delegatedFrom) && {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
               ...(persistedSafetyMode && { safetyMode: persistedSafetyMode }),
+              ...(nativeLaunchMode && { nativeLaunchMode }),
               ...(input.delegatedFrom && { delegatedFrom: input.delegatedFrom })
             }
           }),
@@ -469,7 +477,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
         const effectiveSession = session
 
-        const requiredMode: PermissionTier | undefined =
+        if (nativeLaunchMode && !history.config(sessionId)?.some(option =>
+          option.id === 'mode' && option.currentValue === nativeLaunchMode)) {
+          await registry.stopHandle(sessionId, handle)
+          return err(createHarborError('CONFLICT', `${input.kind} 未确认启动模式 ${nativeLaunchMode}`))
+        }
+        const requiredMode: PermissionTier | undefined = nativeLaunchMode ? undefined :
           !input.botId && !input.createdByBotId && !input.delegatedFrom
             ? effectiveLaunchSafety
             : (managedMode(effectiveSession) ?? effectiveLaunchSafety)
@@ -627,7 +640,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                 agentKind: value,
                 title: nextTitle,
                 attachmentCapabilities: defaultAttachmentCapabilities(value),
-                launch: { ...current.launch, model: undefined, effort: undefined }
+                launch: { ...current.launch, model: undefined, effort: undefined, nativeLaunchMode: undefined }
               })
               return updated.ok ? ok([]) : updated
             }
@@ -637,7 +650,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                 return err(createHarborError('INVALID_ARGUMENT', `Unsupported permission mode "${value}"`))
               }
               const updated = sessionService.updateAgentState(sessionId, {
-                launch: { ...current.launch, safetyMode: tier }
+                launch: { ...current.launch, safetyMode: tier, nativeLaunchMode: undefined }
               })
               return updated.ok ? ok([]) : updated
             }
@@ -674,7 +687,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             if (appliedTier) {
               handle.value.appliedMode = appliedTier
               sessionService.updateAgentState(sessionId, {
-                launch: { ...latest.launch, safetyMode: appliedTier }
+                launch: { ...latest.launch, safetyMode: appliedTier, nativeLaunchMode: undefined }
               })
             }
           } else if (latest && configId === 'model') {
