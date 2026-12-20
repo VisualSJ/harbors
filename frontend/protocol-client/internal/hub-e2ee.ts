@@ -22,6 +22,11 @@ import {
   type LanAccess,
   type PairLinkPayload
 } from '@harbor/contracts'
+import {
+  assertRelayAuthorized,
+  isStandaloneRelayMode,
+  RelayBlockedError
+} from './relay-allowlist.js'
 
 const DEVICE_IDENTITY_KEY = 'harbor.hub.deviceIdentity.v1'
 const IDENTITY_IDB_NAME = 'harbor-hub-identity-v1'
@@ -761,6 +766,9 @@ export function clearStoredHubTarget(): void {
 }
 
 export function isHubClient(): boolean {
+  if (isStandaloneRelayMode()) {
+    return true
+  }
   if (typeof location !== 'undefined' && typeof location.hash === 'string' && location.hash.includes('pair=')) {
     return true
   }
@@ -887,6 +895,33 @@ export async function hubBrowserAccess(
   }
   const targetNodeId = endpoint.targetNodeId
   const hubWsUrl = endpoint.hubWsUrl
+
+  if (isStandaloneRelayMode()) {
+    const relayCheck = assertRelayAuthorized(hubWsUrl)
+    if (!relayCheck.ok) {
+      throw new RelayBlockedError(
+        relayCheck.code,
+        relayCheck.reason,
+        relayCheck.normalizedOrigin,
+        relayCheck.normalizedWsUrl
+      )
+    }
+  } else {
+    try {
+      const parsedHub = new URL(hubWsUrl)
+      if (parsedHub.protocol === 'ws:' && !isPrivateOrLoopbackHostname(parsedHub.hostname)) {
+        throw new RelayBlockedError(
+          'PLAINTEXT_WS_FORBIDDEN',
+          'Public plaintext ws:// Hub connections are strictly forbidden; use wss://',
+          parsedHub.origin
+        )
+      }
+    } catch (error) {
+      if (error instanceof RelayBlockedError) throw error
+      throw new RelayBlockedError('INVALID_RELAY_URL', 'Invalid Hub WebSocket URL')
+    }
+  }
+
   const signer = await getOrCreateBrowserDeviceSigner()
 
   if (

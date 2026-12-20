@@ -16,7 +16,13 @@ const HUB_HELP = [
   '',
   'Commands:',
   '  keygen                                   Generate a random 64-hex Hub admission secret',
-  '  start [options]                          Start standalone Harbor Hub blind E2EE relay & web gateway',
+  '  start [options]                          Start standalone Harbor Hub blind E2EE relay (WS-only by default)',
+  '',
+  'Trust Boundary:',
+  '  Standalone harbor-hub defaults to pure WebSocket blind relay mode (--no-web).',
+  '  All non-/healthz HTTP requests return 404. Host the trusted frontend separately',
+  '  (e.g. scripts/serve-standalone-frontend.mjs or static HTTPS CDN), or opt in with',
+  '  --web / HARBOR_HUB_WEB=1 / --static-dir <dir> only for self-hosted trusted origins.',
   '',
   'Start Options (must specify --public OR --secret/--secret-file):',
   '  --host <addr>                            Bind address (default: 0.0.0.0)',
@@ -28,8 +34,9 @@ const HUB_HELP = [
   '  --max-channels-per-node <n>              Max concurrent client channels per nodeId (default: 16 public)',
   '  --max-bytes-per-sec <bytes>              Max inbound bytes/sec per connection (default: 4MiB public)',
   '  --trust-proxy                            Trust X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers',
-  '  --static-dir <dir>                       Directory containing built frontend/dist assets',
-  '  --no-web                                 Disable HTTP static frontend hosting (WebSocket /ws only)',
+  '  --web                                    Explicitly enable HTTP static frontend hosting (or HARBOR_HUB_WEB=1)',
+  '  --static-dir <dir>                       Explicitly enable static hosting from <dir> (frontend/dist)',
+  '  --no-web                                 Force-disable HTTP static frontend hosting (default; overrides --web)',
   '  --tls-cert <pem-path>                    TLS certificate path for HTTPS/WSS',
   '  --tls-key <pem-path>                     TLS private key path for HTTPS/WSS'
 ].join('\n')
@@ -78,6 +85,7 @@ export async function runHubCli(
   let maxChannelsPerNode: number | undefined
   let maxBytesPerSec: number | undefined
   let staticDir: string | null | undefined
+  let webEnabled = env.HARBOR_HUB_WEB?.trim() === '1'
   let noWeb = false
   let tlsCert = ''
   let tlsKey = ''
@@ -86,6 +94,10 @@ export async function runHubCli(
     const arg = rest[i]!
     if (arg === '--no-web') {
       noWeb = true
+      continue
+    }
+    if (arg === '--web') {
+      webEnabled = true
       continue
     }
     if (arg === '--public') {
@@ -191,7 +203,15 @@ export async function runHubCli(
     return 2
   }
 
-  const resolvedStaticDir = noWeb ? null : staticDir !== undefined ? staticDir : resolveDefaultStaticDir()
+  // Default standalone Hub behavior is pure WS blind relay (staticDir = null).
+  // --no-web always wins if combined with --web, HARBOR_HUB_WEB=1, or --static-dir.
+  const resolvedStaticDir = noWeb
+    ? null
+    : staticDir !== undefined
+      ? staticDir
+      : webEnabled
+        ? resolveDefaultStaticDir()
+        : null
 
   try {
     const tls = tlsCert && tlsKey ? { cert: readFileSync(tlsCert), key: readFileSync(tlsKey) } : undefined

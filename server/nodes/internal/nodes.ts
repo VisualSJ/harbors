@@ -1,4 +1,5 @@
-import { existsSync, lstatSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { createSecureContext } from 'node:tls'
 import { hostname, networkInterfaces } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -162,6 +163,8 @@ export interface CreateNodesOptions {
   readonly loopbackOnly: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly lanTlsCertPath?: string
+  readonly lanTlsKeyPath?: string
   readonly devices?: HubDeviceStorePort
   readonly authz?: AuthzPort
   readonly securityAudit?: SecurityAuditPort
@@ -196,6 +199,72 @@ export interface CreateNodesOptions {
   ) => WorkbenchChannelHandle
   readonly getLocalTaskCount?: () => number
   readonly now?: () => number
+}
+
+function readTlsFileStrict(rawPath: string, isPrivateKey: boolean): Buffer {
+  const abs = resolve(rawPath)
+  const label = isPrivateKey ? 'LAN TLS private key' : 'LAN TLS certificate'
+  const st = lstatSync(abs)
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlink ${label}: ${abs}`)
+  }
+  if (!st.isFile()) {
+    throw new Error(`Expected regular file for ${label}: ${abs}`)
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`Insecure ownership on ${label} (${abs}): expected uid ${process.getuid()}, got ${st.uid}`)
+  }
+  if (isPrivateKey && process.platform !== 'win32' && (st.mode & 0o777) !== 0o600) {
+    throw new Error(
+      `Insecure permissions on ${label} (${abs}): expected 0600, got 0${(st.mode & 0o777).toString(8)}`
+    )
+  }
+  const noFollow =
+    process.platform !== 'win32' && typeof constants.O_NOFOLLOW === 'number'
+      ? constants.O_NOFOLLOW
+      : 0
+  const fd = openSync(abs, constants.O_RDONLY | noFollow)
+  try {
+    const fst = fstatSync(fd)
+    if (!fst.isFile()) {
+      throw new Error(`Expected regular file descriptor for ${label}: ${abs}`)
+    }
+    if (typeof process.getuid === 'function' && fst.uid !== process.getuid()) {
+      throw new Error(`Insecure ownership on ${label} (${abs})`)
+    }
+    if (isPrivateKey && process.platform !== 'win32' && (fst.mode & 0o777) !== 0o600) {
+      throw new Error(
+        `Insecure permissions on ${label} (${abs}): expected 0600, got 0${(fst.mode & 0o777).toString(8)}`
+      )
+    }
+    return readFileSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function loadValidatedLanTls(
+  certPathRaw?: string,
+  keyPathRaw?: string
+): { readonly cert: Buffer; readonly key: Buffer } | undefined {
+  const certPath = certPathRaw?.trim() || ''
+  const keyPath = keyPathRaw?.trim() || ''
+  if (!certPath && !keyPath) return undefined
+  if (!certPath || !keyPath) {
+    throw new Error(
+      'Fail-closed: both lanTlsCertPath and lanTlsKeyPath must be provided together (refusing plaintext HTTP fallback)'
+    )
+  }
+  const cert = readTlsFileStrict(certPath, false)
+  const key = readTlsFileStrict(keyPath, true)
+  try {
+    createSecureContext({ cert, key })
+  } catch (error) {
+    throw new Error(
+      `Fail-closed: invalid LAN TLS certificate/key pair: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  return { cert, key }
 }
 
 function resolveProductionFrontendDist(configured?: string): string | null {
@@ -266,6 +335,7 @@ export function createNodes(options: CreateNodesOptions) {
   let identity: NodeIdentity | undefined
   let embeddedLanHub: HubServerHandle | null = null
   let embeddedLanBindHost = '0.0.0.0'
+  let embeddedLanTlsActive = false
   let lanLinkState: HubLinkState = 'disabled'
   let lanLastError: string | undefined
   let restoreError: string | undefined
@@ -1146,6 +1216,7 @@ export function createNodes(options: CreateNodesOptions) {
     readonly secret?: string
     readonly visibility: HubVisibility
     readonly isLan: boolean
+    readonly tlsCa?: string | Buffer
   }): HubConnectorHandle {
     const prev = connectors.get(config.hubId)
     if (prev) prev.close()
@@ -1156,6 +1227,7 @@ export function createNodes(options: CreateNodesOptions) {
       url: config.url,
       secret: config.secret,
       isLan: config.isLan,
+      ...(config.tlsCa ? { tlsCa: config.tlsCa } : {}),
       identity: ensureIdentity(),
       getPolicy: () => {
         const latestVisibility: HubVisibility =
@@ -1269,8 +1341,10 @@ export function createNodes(options: CreateNodesOptions) {
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
       const expiresAtMs = time + INVITE_TTL_MS
-      const baseUrl = `http://${chosenHost}:${embeddedLanHub.port}`
-      const wsUrl = `ws://${chosenHost}:${embeddedLanHub.port}/ws`
+      const httpProto = embeddedLanTlsActive ? 'https' : 'http'
+      const wsProto = embeddedLanTlsActive ? 'wss' : 'ws'
+      const baseUrl = `${httpProto}://${chosenHost}:${embeddedLanHub.port}`
+      const wsUrl = `${wsProto}://${chosenHost}:${embeddedLanHub.port}/ws`
       // Never embed &hs=<lanSecret> in browser QR/device pairing URLs!
       // Only include hubSecret for node-to-node pairing links where the peer daemon needs LAN admission.
       const url = buildPairUrl({
@@ -1418,6 +1492,18 @@ export function createNodes(options: CreateNodesOptions) {
         : '0.0.0.0'
     const staticDir = resolveProductionFrontendDist(options.frontendDistDir)
     const desiredPort = isLanLoopback ? (state.port || 0) : (state.port || 8787)
+    const tlsCertPath = options.lanTlsCertPath ?? process.env.HARBOR_LAN_TLS_CERT
+    const tlsKeyPath = options.lanTlsKeyPath ?? process.env.HARBOR_LAN_TLS_KEY
+
+    let tls: { readonly cert: Buffer; readonly key: Buffer } | undefined
+    try {
+      tls = loadValidatedLanTls(tlsCertPath, tlsKeyPath)
+    } catch (error) {
+      lanLinkState = 'failed'
+      lanLastError = error instanceof Error ? error.message : String(error)
+      emitHubChanged()
+      throw error
+    }
 
     let hub: HubServerHandle
     try {
@@ -1425,7 +1511,8 @@ export function createNodes(options: CreateNodesOptions) {
         host: bindHost,
         port: desiredPort,
         secret: secrets.lanSecret,
-        staticDir
+        staticDir,
+        ...(tls ? { tls } : {})
       })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || desiredPort === 0) {
@@ -1439,7 +1526,8 @@ export function createNodes(options: CreateNodesOptions) {
           host: bindHost,
           port: 0,
           secret: secrets.lanSecret,
-          staticDir
+          staticDir,
+          ...(tls ? { tls } : {})
         })
       } catch (retryError) {
         lanLinkState = 'failed'
@@ -1451,19 +1539,22 @@ export function createNodes(options: CreateNodesOptions) {
 
     embeddedLanHub = hub
     embeddedLanBindHost = bindHost
+    embeddedLanTlsActive = Boolean(tls)
     state.port = hub.port
     state.enabled = true
     state.allowLan = true
     restoreError = undefined
 
     const selfConnectHost = bindHost === '0.0.0.0' ? '127.0.0.1' : bindHost
+    const selfWsScheme = tls ? 'wss' : 'ws'
     const lanConn = attachHubConnector({
       hubId: 'lan',
       name: '本机局域网',
-      url: `ws://${selfConnectHost}:${hub.port}/ws`,
+      url: `${selfWsScheme}://${selfConnectHost}:${hub.port}/ws`,
       secret: secrets.lanSecret,
       visibility: state.discovery ? 'discoverable' : 'paired_only',
-      isLan: true
+      isLan: true,
+      ...(tls ? { tlsCa: tls.cert } : {})
     })
     const selfConnected = await lanConn.waitUntilConnected(3000)
     if (!selfConnected) {
@@ -1471,6 +1562,7 @@ export function createNodes(options: CreateNodesOptions) {
       connectors.delete('lan')
       lanConn.close()
       embeddedLanHub = null
+      embeddedLanTlsActive = false
       state.allowLan = false
       state.enabled = Boolean(state.allowOfficial) || (state.upstreams ?? []).some((u) => u.enabled)
       lanLinkState = 'failed'
@@ -1493,6 +1585,7 @@ export function createNodes(options: CreateNodesOptions) {
     options.securityAudit?.markSwitchDisabled('allowLan')
     const oldHub = embeddedLanHub
     embeddedLanHub = null
+    embeddedLanTlsActive = false
     lanLinkState = 'disabled'
     lanLastError = undefined
     hubLinkStates.delete('lan')
@@ -1781,10 +1874,12 @@ export function createNodes(options: CreateNodesOptions) {
 
     const lanHosts = listLanHosts()
     const lanPort = embeddedLanHub?.port
+    const lanScheme = embeddedLanTlsActive ? 'https' : 'http'
+    const lanWsScheme = embeddedLanTlsActive ? 'wss' : 'ws'
     const lanUrls =
       embeddedLanHub && lanPort
         ? (embeddedLanBindHost !== '0.0.0.0' ? [embeddedLanBindHost] : lanHosts).map(
-            (h) => `http://${h}:${lanPort}`
+            (h) => `${lanScheme}://${h}:${lanPort}`
           )
         : []
     const primaryHost = embeddedLanBindHost !== '0.0.0.0' ? embeddedLanBindHost : lanHosts[0] ?? '127.0.0.1'
@@ -1866,7 +1961,7 @@ export function createNodes(options: CreateNodesOptions) {
       ...(lanLastError ? { lanLastError } : {}),
       ...(lanPort ? { lanPort } : {}),
       lanUrls,
-      ...(embeddedLanHub && lanPort ? { lanWsUrl: `ws://${primaryHost}:${lanPort}/ws` } : {}),
+      ...(embeddedLanHub && lanPort ? { lanWsUrl: `${lanWsScheme}://${primaryHost}:${lanPort}/ws` } : {}),
       lanCanonicalHubKey: canonicalHubKeyForHub('lan'),
       hasLanSecret: Boolean(secrets.lanSecret),
       ...(embeddedLanHub && autoLanInvite ? { lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
@@ -3317,6 +3412,7 @@ export function createNodes(options: CreateNodesOptions) {
       }
       const oldLan = embeddedLanHub
       embeddedLanHub = null
+      embeddedLanTlsActive = false
       if (oldLan) {
         await oldLan.close(1001).catch(() => {})
       }

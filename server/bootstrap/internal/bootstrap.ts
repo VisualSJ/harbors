@@ -74,6 +74,8 @@ export interface StartHarborDaemonOptions {
   readonly nodeLoopbackOnly?: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly lanTlsCertPath?: string
+  readonly lanTlsKeyPath?: string
   readonly processHost?: 'external' | 'inline'
 }
 
@@ -709,6 +711,8 @@ export async function startHarborDaemon(
     loopbackOnly: !!options.nodeLoopbackOnly,
     lanLoopbackOnly: !!options.lanLoopbackOnly,
     frontendDistDir: options.frontendDistDir,
+    lanTlsCertPath: options.lanTlsCertPath,
+    lanTlsKeyPath: options.lanTlsKeyPath,
     devices: deviceRegistry,
     authz,
     securityAudit,

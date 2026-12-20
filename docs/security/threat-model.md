@@ -36,17 +36,22 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
 
 - **拓扑**：`局域网移动/桌面浏览器` ↔ `Daemon 内嵌 HTTPS/WSS LAN Hub` ↔ `本机 Daemon (BrowserE2eeManager)`。
 - **信任边界**：
-  - 默认关闭（`allowLan = false`）；开启后由 Daemon 在指定私网接口提供静态前端与 Hub 盲交换服务。
+  - 默认关闭（`allowLan = false`）；开启后由 Daemon 在指定私网接口显式传入 `staticDir` 提供静态前端与 Hub 盲交换服务（零回归）。
+  - **可选本地 TLS（M5）**：支持 `lanTlsCertPath` / `lanTlsKeyPath`（或 `HARBOR_LAN_TLS_CERT` / `HARBOR_LAN_TLS_KEY`）。加载前强制校验属主 UID、拒绝软链（`lstat` + `O_NOFOLLOW`）、私钥权限严格 `0o600` 与 `createSecureContext` PEM 校验；显式配置 TLS 但文件缺失、无效或权限不安全时严格 **fail-closed 启动失败**，严禁静默降级回明文 HTTP。自连通道通过 pinned `tlsCa` 验证证书，绝不禁用 TLS 校验。
   - 配对必须经由短期邀请（`INVITE_TTL_MS = 120_000`）与 6 位 SAS 校验码确认，授权绑定设备 Ed25519 公钥（零明文密码/Cookie 凭据）。
   - 传输层与 E2EE 层解耦：即使局域网存在中间人嗅探或伪造证书，未通过 SAS 公钥指纹绑定的通道无法完成会话密钥派生。
   - 关闭 LAN 入口时以 `WS_CLOSE_CODES.LAN_STOPPED`（`4004`）立即断开已连接远程会话，撤销设备时以 `WS_CLOSE_CODES.REVOKED`（`4003`）立即断开。
 
-### 模式 C：未来公网独立前端 + 纯转发 Relay（Standalone Web + Blind Relay）
+### 模式 C：公网独立前端 + 默认纯转发 Relay（M5 已落地，Standalone Web + Blind Relay）
 
-- **拓扑**：`独立托管前端（如 GitHub Pages / 自托管静态源）` ↔ `公网/自托管纯转发 Hub Relay（wss://）` ↔ `一台或多台主机 Daemon（出站 WSS）`。
+- **拓扑**：`独立托管前端（scripts/serve-standalone-frontend.mjs 或静态 HTTPS 源，meta[name="harbor-mode"]="standalone-relay"）` ↔ `公网/自托管纯转发 Hub Relay（默认 --no-web，wss://）` ↔ `一台或多台主机 Daemon（出站 WSS）`。
 - **信任边界**：
-  - **纯转发 Relay 视为不可信（Untrusted Transport / Blind Relay）**：Relay 仅负责挑战验签、配额限流、`paired_only` 隐身目录过滤与 `e2ee.frame` 密文盲转，**绝不持有会话密钥、绝不可解密业务载荷、绝不具备单方面授予设备权限的能力**。
-  - **独立前端视为独立 Origin 域**：每个前端 Origin 持有独立的本地 WebCrypto 密钥对与设备身份，跨域不共享凭据，详见 [兼容与迁移策略](./compatibility-and-migration.md)。
+  - **纯转发 Relay 视为不可信（Untrusted Transport / Blind Relay）**：`harbor-hub` CLI 默认 `staticDir = null`（非 `/healthz` HTTP 请求返回 `404`），仅需显式传 `--web` / `HARBOR_HUB_WEB=1` / `--static-dir <dir>` 才托管前端，`--no-web` 始终优先。Relay 仅负责挑战验签、配额限流、`paired_only` 隐身目录过滤与 `e2ee.frame` 密文盲转，**绝不持有会话密钥、绝不可解密业务载荷、绝不具备单方面授予设备权限的能力**。
+  - **授权 Relay 白名单与动态 vs 静态 CSP 边界**：
+    - 独立前端模式通过 `frontend/protocol-client/internal/relay-allowlist.ts` 在发起任何 WebSocket 连接前严格校验目标 Relay 是否在当前 Origin `localStorage` 已授权白名单内；公网明文 `ws://` 严格阻断（回环地址仅开发显式放行）。
+    - **动态 CSP 托管（`scripts/serve-standalone-frontend.mjs`）**：按已确认 Relay 列表下发精确 `connect-src 'self' wss://<relay>`（禁通配 `*`、禁裸 `wss:`/`ws:`）；遵守 MDN CSP 不可追加放宽规则，新增/移除 Relay 后经受控重载接口（需 Bearer `adminToken`）原子切换并提示页面重载。
+    - **纯静态托管（`scripts/standalone-static-headers.template`）**：无法按用户动态改写响应头，仅下发 `connect-src 'self' wss:;`（禁通配 `*` 与明文 `ws:`），并依赖前端 Relay 白名单拦截器强制人工确认后方可建连。
+  - **独立前端视为独立 Origin 域**：每个前端 Origin 持有独立的本地 WebCrypto 密钥对与设备身份，跨域切换时明确引导「重新配对授权」，不迁移旧身份，详见 [兼容与迁移策略](./compatibility-and-migration.md)。
   - **主机侧自主裁决**：设备身份验证、11 项原子能力授权、跨主机 `multiHost` 转发与高危审批均由目标主机 Daemon 本地最终裁决。
 
 ---

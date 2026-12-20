@@ -10,12 +10,14 @@ export const REQUIRED_SECURITY_TEST_FILES = Object.freeze([
   'tests/security/authz-engine.test.ts',
   'tests/security/connection-state-and-revocation.test.ts',
   'tests/security/device-lifecycle.test.ts',
+  'tests/security/hub-decouple-and-standalone.test.ts',
   'tests/security/local-surface-hardening.test.ts',
   'tests/security/managed-tokens-and-failclosed.test.ts',
   'tests/security/pairing-secrets-and-identity.test.ts',
   'tests/security/peer-authz-and-compat.test.ts',
   'tests/security/policy-completeness.test.ts',
   'tests/security/security-gate.test.ts',
+  'tests/security/standalone-ui-allowlist.test.tsx',
   'tests/security/task-grants-and-safety.test.ts',
   'tests/security/zero-egress.test.ts'
 ])

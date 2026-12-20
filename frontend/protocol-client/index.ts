@@ -44,5 +44,26 @@ export {
   type ProtocolClientConfig,
   type PtyDataMessage
 } from './internal/client.js'
+export {
+  addAuthorizedRelay,
+  assertRelayAuthorized,
+  isLoopbackRelayHost,
+  isLoopbackWsAllowedByEnv,
+  isRelayAuthorized,
+  isRelayBlockedError,
+  isStandaloneRelayMode,
+  listAuthorizedRelays,
+  normalizeRelayWsUrl,
+  onRelayAllowlistChanged,
+  RelayBlockedError,
+  removeAuthorizedRelay,
+  resetRelayAllowlistForTests,
+  setStandaloneRelayModeOverride,
+  type AuthorizedRelayEntry,
+  type NormalizedRelayUrl,
+  type RelayCheckResult,
+  type RelayValidationErrorCode,
+  type RelayValidationOptions
+} from './internal/relay-allowlist.js'
 export { clientDiagnostics, clientTrace, notify as notifyListener, recordClientDiagnostic } from './internal/diagnostics.js'
 export { sessionFromReply } from './internal/session-reply.js'

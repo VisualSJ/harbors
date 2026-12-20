@@ -1,0 +1,42 @@
+# Harbors Standalone Frontend — Pure Static Hosting Security Headers Template
+#
+# TRUST BOUNDARY NOTICE:
+# Pure static hosts (GitHub Pages, Cloudflare Pages, Netlify, S3/CDN) CANNOT
+# dynamically rewrite HTTP Content-Security-Policy headers per user when a new
+# custom Relay is added. Per MDN CSP semantics, already-sent CSP response headers
+# cannot be relaxed by appending another header/meta tag.
+#
+# Therefore:
+#   - Dynamic CSP server (`scripts/serve-standalone-frontend.mjs`):
+#     Emits exact `connect-src 'self' wss://<relay1> wss://<relay2>` (no bare `wss:`).
+#   - Pure static host (this template):
+#     Emits `connect-src 'self' wss:;` (strictly NO `*`, NO plaintext `ws:`) and
+#     RELIES on the frontend Relay Allowlist interceptor (`relay-allowlist.ts`)
+#     to require explicit user confirmation before opening any WebSocket connection.
+#
+# Make sure `index.html` includes:
+#   <meta name="harbor-access" content="hub">
+#   <meta name="harbor-mode" content="standalone-relay">
+
+# ------------------------------------------------------------------------------
+# Cloudflare Pages / Netlify (`_headers`)
+# ------------------------------------------------------------------------------
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Cross-Origin-Resource-Policy: same-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss:; script-src 'self'
+
+# ------------------------------------------------------------------------------
+# Nginx (exact-Relay recommended when self-hosting; replace list accordingly)
+# ------------------------------------------------------------------------------
+# add_header X-Content-Type-Options "nosniff" always;
+# add_header X-Frame-Options "DENY" always;
+# add_header Referrer-Policy "no-referrer" always;
+# add_header Cross-Origin-Resource-Policy "same-origin" always;
+# add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;
+# add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+# add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss://relay.itharbors.com; script-src 'self'" always;

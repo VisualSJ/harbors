@@ -106,3 +106,17 @@
   2. 本机工作台端口/主机变更导致 Origin 改变；
   3. 独立前端更换托管域名或用户主动清除站点数据。
 - **原则**：每个 Origin 对应一个独立的浏览器设备身份（独立 `deviceId` / 公钥指纹），可独立授予权限、独立撤销，互不连带泄露。
+
+---
+
+## 6. M5 公网 Hub 解耦与部署模式迁移
+
+1. **独立 `harbor-hub` 默认切换为纯转发（`--no-web`）**：
+   - 未传 `--web` / `HARBOR_HUB_WEB=1` / `--static-dir <dir>` 时，`harbor-hub start` 默认 `staticDir = null`，仅开放 `/healthz`（`200`）与 `/ws` 盲转发，所有其他 HTTP 路径返回 `404`。
+   - 需要兼容旧版一体化托管行为的自建部署必须显式添加 `--web`、`HARBOR_HUB_WEB=1` 或 `--static-dir <dir>`；同时传 `--no-web` 时以 `--no-web` 为最高优先级关闭静态托管。
+   - 本地 `server/` 内嵌 LAN Hub 继续显式传入 `staticDir`，保持局域网开箱即用零回归。
+2. **独立可信前端（`standalone-relay`）部署与 CSP 边界**：
+   - 通过 `<meta name="harbor-mode" content="standalone-relay">` 或 `?mode=standalone-relay` 启用严格 Relay 白名单拦截器（未授权 Relay 建连前直接阻断并引导确认；公网明文 `ws://` 拒绝）。
+   - 自托管推荐 `scripts/serve-standalone-frontend.mjs`（下发精确 `connect-src 'self' wss://<relay>`，配合受控重载更新响应头）；纯静态 CDN/Pages 使用 `scripts/standalone-static-headers.template`（`connect-src 'self' wss:;` + 前端白名单强制确认）。
+3. **可选本地 LAN TLS（Fail-Closed）**：
+   - 通过 `lanTlsCertPath` / `lanTlsKeyPath` 或环境变量 `HARBOR_LAN_TLS_CERT` / `HARBOR_LAN_TLS_KEY` 启用；私钥权限非 `0o600`、属主不符、软链或 PEM 无效时立即报错拒绝启动，绝不静默降级回明文 HTTP。

@@ -39,6 +39,7 @@ export interface HubConnectorOptions {
   readonly url: string
   readonly secret?: string
   readonly isLan: boolean
+  readonly tlsCa?: string | Buffer
   readonly identity: NodeIdentity
   readonly getPolicy: () => HubNodePolicySnapshot
   readonly callbacks: HubConnectorCallbacks
@@ -195,7 +196,8 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     try {
       socket = new WebSocket(options.url, {
         maxPayload: MAX_HUB_FRAME_BYTES,
-        handshakeTimeout: 5000
+        handshakeTimeout: 5000,
+        ...(options.tlsCa ? { ca: options.tlsCa } : {})
       })
     } catch (error) {
       resolveWaiters(false)
