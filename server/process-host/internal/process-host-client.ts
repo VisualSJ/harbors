@@ -770,7 +770,11 @@ export async function ensureProcessHost(
     let socketDead = false
     for (let attempt = 0; attempt < 10; attempt++) {
       const msg = connected.error.message
-      if (!msg.includes('ECONNREFUSED') && !msg.includes('ENOENT')) {
+      if (
+        !msg.includes('ECONNREFUSED') &&
+        !msg.includes('ENOENT') &&
+        !msg.includes('ECONNRESET')
+      ) {
         return connected
       }
       await new Promise((r) => setTimeout(r, 80))

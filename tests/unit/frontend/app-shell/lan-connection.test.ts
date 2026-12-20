@@ -201,3 +201,24 @@ it('uses lightweight client.probe on resume when available and only disconnects 
   expect(client.connect).toHaveBeenCalledTimes(2)
   session.dispose()
 })
+
+it('reports protocol version mismatch errors and tolerates non-Error rejections', async () => {
+  const { access, session, update } = fixture()
+  await vi.advanceTimersByTimeAsync(0)
+  access.mockRejectedValueOnce('Unsupported protocolVersion 99; expected 1')
+  session.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      failed: true,
+      versionMismatch: true,
+      error: 'Unsupported protocolVersion 99; expected 1'
+    })
+  )
+
+  access.mockRejectedValueOnce({ code: 'TRANSIENT' })
+  session.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(update).toHaveBeenCalledWith(expect.objectContaining({ failed: true }))
+  session.dispose()
+})

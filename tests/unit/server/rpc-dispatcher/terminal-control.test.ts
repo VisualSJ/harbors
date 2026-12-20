@@ -82,3 +82,21 @@ it('drops terminal state only when the last viewer detaches', () => {
   control.detach(two, 'a')
   expect(control.canWrite(two, 'a')).toBe(false)
 })
+
+it('denies writes without terminalControl capability and revokes active ownership', () => {
+  const control = createTerminalControl()
+  const computer = peer()
+  const restricted = { ...peer('phone-r'), deviceCapabilities: { terminalControl: false } }
+  const writer = { ...peer('phone-w'), deviceCapabilities: { terminalControl: true } }
+  control.attach(computer, 's')
+  control.attach(restricted, 's')
+  control.attach(writer, 's')
+  expect(control.canWrite(restricted, 's')).toBe(false)
+  expect(control.change(writer, 's', 'take').ok).toBe(true)
+  expect(control.canWrite(writer, 's')).toBe(true)
+  control.revoke(restricted)
+  expect(control.canWrite(writer, 's')).toBe(true)
+  control.revoke(writer)
+  expect(control.canWrite(computer, 's')).toBe(true)
+  expect(control.canWrite(writer, 's')).toBe(false)
+})

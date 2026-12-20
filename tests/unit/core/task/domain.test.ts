@@ -99,6 +99,30 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   expect(taskDocument({ ...base, author: 'system' }).author).toBe('system')
   expect(taskDocument({ ...base, author: 'schedule #2' }).author).toBe('schedule #2')
   expect(
+    taskDocument({
+      ...base,
+      executionGrant: {
+        grantId: 'grant_1',
+        grantedBy: { kind: 'local_admin' },
+        grantScope: 'single_run',
+        taskContentHash: 'a'.repeat(64),
+        targetHost: 'self',
+        assigneeBotId: 'bot_1',
+        maxSafetyMode: 'default',
+        allowSchedule: false,
+        allowMissedCatchUp: false,
+        grantedAtMs: 1000,
+        authorizationStatus: 'active'
+      }
+    }).executionGrant?.grantId
+  ).toBe('grant_1')
+  expect(
+    taskDocument({
+      ...base,
+      executionGrant: { invalid: true } as unknown as TaskRecord['executionGrant']
+    }).executionGrant
+  ).toBeUndefined()
+  expect(
     taskDocument({ ...base, assigneeBotId: 'bot_1', sessionId: 'sess_1' })
   ).toMatchObject({ assigneeBotId: 'bot_1', sessionId: 'sess_1', sessionIds: ['sess_1'] })
   expect(

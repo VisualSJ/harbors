@@ -1,8 +1,8 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { ensurePrivateDir, loadOrCreateToken, verifyBearerToken } from '../../../../server/auth/index.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ensurePrivateDir, loadOrCreateToken, verifyBearerToken, verifyPrivateDirTrust } from '../../../../server/auth/index.js'
 
 describe('server/auth', () => {
   const tempDirs: string[] = []
@@ -59,5 +59,75 @@ describe('server/auth', () => {
     expect(verifyBearerToken(expected, '')).toBe(false)
     expect(verifyBearerToken('', expected)).toBe(false)
     expect(verifyBearerToken('', '')).toBe(false)
+  })
+
+  it('enforces read-only trust checks in verifyPrivateDirTrust', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'harbor-trust-'))
+    tempDirs.push(base)
+    const privDir = join(base, 'private')
+    await mkdir(privDir, { mode: 0o700 })
+    const filePath = join(base, 'file.txt')
+    await writeFile(filePath, 'x', 'utf8')
+    const linkPath = join(base, 'link')
+    await symlink(privDir, linkPath)
+
+    expect((await verifyPrivateDirTrust('')).ok).toBe(false)
+    expect((await verifyPrivateDirTrust('/tmp')).ok).toBe(false)
+    expect((await verifyPrivateDirTrust(join(base, 'missing'))).ok).toBe(false)
+    expect((await verifyPrivateDirTrust(linkPath)).ok).toBe(false)
+    expect((await verifyPrivateDirTrust(filePath)).ok).toBe(false)
+
+    if (process.platform !== 'win32') {
+      await chmod(privDir, 0o755)
+      expect((await verifyPrivateDirTrust(privDir)).ok).toBe(false)
+      await chmod(privDir, 0o700)
+
+      const uidSpy = vi.spyOn(process, 'getuid').mockReturnValue((process.getuid?.() ?? 0) + 1)
+      try {
+        expect((await verifyPrivateDirTrust(privDir)).ok).toBe(false)
+      } finally {
+        uidSpy.mockRestore()
+      }
+    }
+
+    expect((await verifyPrivateDirTrust(privDir)).ok).toBe(true)
+
+    const origPlatform = process.platform
+    const origGetuid = process.getuid
+    try {
+      Object.defineProperty(process, 'getuid', { value: undefined, configurable: true })
+      expect((await verifyPrivateDirTrust(privDir)).ok).toBe(true)
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+      expect((await verifyPrivateDirTrust(privDir)).ok).toBe(true)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: origPlatform, configurable: true })
+      Object.defineProperty(process, 'getuid', { value: origGetuid, configurable: true })
+    }
+  })
+
+  it('rejects verifyPrivateDirTrust when realpath fails or resolves to a shared root', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'harbor-trust-rp-'))
+    tempDirs.push(base)
+    const privDir = join(base, 'private')
+    await mkdir(privDir, { mode: 0o700 })
+
+    vi.resetModules()
+    const realFs = await import('node:fs/promises')
+    const realpathMock = vi
+      .fn<typeof realFs.realpath>()
+      .mockRejectedValueOnce(new Error('realpath EIO'))
+      .mockResolvedValueOnce('/tmp')
+    vi.doMock('node:fs/promises', () => ({
+      ...realFs,
+      realpath: realpathMock
+    }))
+    try {
+      const mockedAuth = await import('../../../../server/auth/index.js')
+      expect((await mockedAuth.verifyPrivateDirTrust(privDir)).ok).toBe(false)
+      expect((await mockedAuth.verifyPrivateDirTrust(privDir)).ok).toBe(false)
+    } finally {
+      vi.doUnmock('node:fs/promises')
+      vi.resetModules()
+    }
   })
 })
