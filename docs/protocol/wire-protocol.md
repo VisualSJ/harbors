@@ -140,7 +140,6 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 - **替代旧局域网自签 HTTPS 网关**：原 `ADR-0009` 基于独立 `:4310` 自签 `Harbors.crt` 根证书与 Cookie 的局域网接入已统一升级为 `hub/` 前端网关 + 同构应用层端到端加密（E2EE）机制（详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 与 [nodes.md](./nodes.md)）。本机经认证通过 `hub.status` 与 `hub.manage` 管理内置局域网共享开关（`allowLan`）、外部公网/局域网 Hub 连接列表、`#pair` 一次性配对码生成、6 位 SAS 短码批准以及已授权浏览设备吊销（管理身份严格取自服务端本机认证连接，远端浏览设备与受管 Agent 子进程一律拒绝）。
 - **`#pair` 零证书配对与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对，经 Hub 建立临时 `X25519` 前向保密握手并展示由公钥转录哈希派生的 **6 位 SAS 验证码**；120 秒内在本机电脑核对批准（可选 `multiHost: true` 完整工作台或仅本机）后绑定该设备公钥（默认 30 天闲置过期）。后续刷新或从手机主屏幕 PWA 打开时直接凭设备私钥双向验签秒连，无需 Cookie 或安装任何根证书。
-- **前端构建完整性反向验签（含跨小版本官方发布公钥签名兼容）**：已配对浏览器建立 E2EE 通道后核对远端 `/integrity-manifest.json` 与当前静态脚本 SHA-256——若清单 `rootHash` 与受信守护进程 `frontendIntegrity.rootHash` 完全一致则直接通过；若官方云端（如 `relay.itharbors.com`）与本机存在小版本差异导致 `rootHash` 不同，但清单携带通过内置受信官方发布公钥 `Ed25519` 验签的有效 `signature`（且静态脚本自身 SHA-256 与该已签名清单一致）亦安全放行；凡既不匹配目标守护进程 `rootHash` 又无有效官方签名（或脚本内容与清单 SHA-256 不符）时，立即阻断控制连接并告警。
 - **按可见会话无损恢复与终端接管控制**：断线或切换 Hub 路径重连后先取 `session.list` 与有效 `pendingApprovalCount`，再按 `afterSeq` 游标补齐缺失记录；只重发读取和订阅，写操作绝不自动盲目重发（远端浏览器禁止订阅全局 `all`）。`terminal.attach` 快照附带当前连接的 `control` 状态，远端浏览设备默认只读防滚屏误触，显式调用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管输入或释放控制（本机也可随时取回控制）。应用关闭码 `4003` 表示设备公钥授权已被撤销，`4004` 表示目标主机已关闭该接入通道（收到后清理前端业务状态并停止重连）。
 
 

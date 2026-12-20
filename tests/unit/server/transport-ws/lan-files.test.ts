@@ -25,7 +25,7 @@ function mockReqRes(url: string, method = 'GET') {
   return { req, res, headers, getStatus: () => status, getBody: () => body }
 }
 
-it('serves static PWA assets & /integrity-manifest.json with strict CSP while blocking symlinks and /api/ routes', () => {
+it('serves static PWA assets with strict CSP while blocking /integrity-manifest.json, symlinks, and /api/ routes', () => {
   const rootDir = mkdtempSync(join(tmpdir(), 'hb-hub-web-'))
   onTestFinished(() => rmSync(rootDir, { recursive: true, force: true }))
 
@@ -55,17 +55,7 @@ it('serves static PWA assets & /integrity-manifest.json with strict CSP while bl
 
   const integrity = mockReqRes('/integrity-manifest.json')
   host.handleRequest(integrity.req, integrity.res)
-  expect(integrity.getStatus()).toBe(200)
-  const parsedIntegrity = JSON.parse(String(integrity.getBody()))
-  expect(parsedIntegrity).toMatchObject({
-    version: 1,
-    rootHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-    files: {
-      'index.html': expect.stringMatching(/^[a-f0-9]{64}$/),
-      'assets/app.js': expect.stringMatching(/^[a-f0-9]{64}$/)
-    }
-  })
-  expect(parsedIntegrity.files).not.toHaveProperty('assets/leak.js')
+  expect(integrity.getStatus()).toBe(404)
 
   const manifest = mockReqRes('/manifest.webmanifest')
   host.handleRequest(manifest.req, manifest.res)

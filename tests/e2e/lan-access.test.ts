@@ -28,7 +28,6 @@ import {
   type Ed25519KeyPair,
   type HubServerMessage,
   type HubStatus,
-  type IntegrityManifest,
   type Result,
   type RpcResponse,
   type ServerEvent,
@@ -201,13 +200,9 @@ async function openE2eeBrowser(input: {
       authenticated: true,
       chatAttachments: true,
       clientKind: 'remote',
-      deviceId: clientId,
-      frontendIntegrity: expect.objectContaining({
-        version: 1,
-        rootHash: expect.stringMatching(/^[a-f0-9]{64}$/)
-      })
+      deviceId: clientId
     })
-    for (const field of ['canManageLan', 'socketPath', 'wsUrl']) {
+    for (const field of ['canManageLan', 'socketPath', 'wsUrl', 'frontendIntegrity']) {
       expect(hello.result).not.toHaveProperty(field)
     }
     return hello.result as Record<string, unknown>
@@ -226,7 +221,7 @@ async function openE2eeBrowser(input: {
   }
 }
 
-it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local RPC boundaries, serves encrypted attachments/integrity, and revokes with 4003/4004', async () => {
+it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local RPC boundaries, serves encrypted attachments, and revokes with 4003/4004', async () => {
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-hub-e2ee-'))
   const frontendDistDir = join(harborHome, 'dist')
   const repoPath = join(harborHome, 'work')
@@ -277,11 +272,10 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     expect(enabled.allowLan).toBe(true)
     expect(enabled.lanInviteUrl).toContain('#pair=')
 
-    // Verify Hub never exposes plaintext /api/local-image and serves /integrity-manifest.json
+    // Verify Hub never exposes plaintext /api/local-image or /integrity-manifest.json
     const httpOrigin = enabled.lanUrls[0]!
     expect((await fetch(`${httpOrigin}/api/local-image?path=/etc/passwd`)).status).toBe(404)
-    const servedIntegrity = (await (await fetch(`${httpOrigin}/integrity-manifest.json`)).json()) as IntegrityManifest
-    expect(servedIntegrity.version).toBe(1)
+    expect((await fetch(`${httpOrigin}/integrity-manifest.json`)).status).toBe(404)
 
     // 1. Unapproved browser sending encrypted RPC before SAS decision MUST be blocked immediately (4003)
     const impatientPhoneKey = generateEd25519KeyPair()
@@ -350,7 +344,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     )
     expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: false })
     const helloInfo = await phone.sendHello()
-    expect(helloInfo.frontendIntegrity).toEqual(servedIntegrity)
+    expect(helloInfo).not.toHaveProperty('frontendIntegrity')
     const deviceId = phone.clientId
 
     // 3. Single-host E2EE phone is strictly blocked from all local/hub/node management RPCs

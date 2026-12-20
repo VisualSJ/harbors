@@ -3,14 +3,12 @@ export {
   cancelActiveHubPairing,
   clearStoredHubTarget,
   consumePairFragmentFromLocation,
-  getIntegrityTamperedMessage,
   getOrCreateBrowserDeviceIdentity,
   getSelectedHubTargetId,
   isHubClient,
   isHubHostPickerRequested,
   listStoredHubTargets,
   onHubTargetsChanged,
-  onIntegrityTampered,
   readStoredHubTarget,
   removeStoredHubTarget,
   requestHubHostPicker,
@@ -18,8 +16,6 @@ export {
   resolveHubEndpointConfig,
   saveStoredHubTarget,
   selectHubTarget,
-  setIntegrityTamperedMessage,
-  verifyHubBundleIntegrity,
   type HubGateMode,
   type StoredTargetBinding
 } from './internal/hub-e2ee.js'

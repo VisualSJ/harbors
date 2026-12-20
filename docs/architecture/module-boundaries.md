@@ -118,7 +118,7 @@ agent-adapters/
 hub/
 ├── auth-gate/           # [Level 0] --secret HMAC 准入与 --public Ed25519 挑战防伪、多维配额限流及 4 MiB 帧上限 -> contracts
 ├── router/              # [Level 0] 内存态节点验签登记、--public 强制 paired_only 全隐身过滤、E2EE 信封盲转与 RTT 测量 -> contracts
-├── web-host/            # [Level 0] 可选托管静态 frontend/dist（SPA 回退 + 安全响应头）与带可选官方发布签名的 /integrity-manifest.json -> contracts
+├── web-host/            # [Level 0] 可选托管静态 frontend/dist（SPA 入口与严格 CSP/安全响应头） -> contracts
 ├── server/              # [Level 1] 组合 HTTP/HTTPS + WebSocket (/ws) 网关实例 createHubServer -> auth-gate, router, web-host
 ├── cli.ts               # [Level 2] 独立服务器启动与密钥生成可执行入口 harbor-hub (start --public|--secret / keygen)
 └── index.ts             # 仅导出 createHubServer 等公有装配接口（零 SQLite、零 PTY、零 Agent 依赖）

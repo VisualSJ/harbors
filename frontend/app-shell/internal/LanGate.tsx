@@ -13,13 +13,11 @@ import {
 } from '../../design-system/index.js'
 import {
   consumePairFragmentFromLocation,
-  getIntegrityTamperedMessage,
   isHubClient,
   isLanClient,
   lanAccess,
   listStoredHubTargets,
   onHubTargetsChanged,
-  onIntegrityTampered,
   removeStoredHubTarget,
   requestHubHostPicker,
   resolveHubEndpointConfig,
@@ -58,7 +56,6 @@ function DevicePairing({ children }: { children: ReactNode }) {
     : location.protocol === 'https:' && window.isSecureContext && !!window.crypto?.randomUUID
 
   const [{ access, requesting, failed, ended, stopped }, setPairing] = useState<PairingState>({})
-  const [tamperedError, setTamperedError] = useState<string | null>(() => getIntegrityTamperedMessage())
   const [name, setName] = useState(
     () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/i)?.[0] ?? 'Browser'
   )
@@ -67,10 +64,6 @@ function DevicePairing({ children }: { children: ReactNode }) {
   useEffect(() => {
     consumePairFragmentFromLocation()
     const unsubTargets = onHubTargetsChanged(() => bumpHubTargets((n) => n + 1))
-    const unsubIntegrity = onIntegrityTampered((msg) => {
-      if (msg) forgetDeviceState()
-      setTamperedError(msg)
-    })
     const onHashChange = () => {
       consumePairFragmentFromLocation()
       bumpHubTargets((n) => n + 1)
@@ -79,7 +72,6 @@ function DevicePairing({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener('hashchange', onHashChange)
       unsubTargets()
-      unsubIntegrity()
     }
   }, [])
 
@@ -93,7 +85,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setPairing({})
-    if (!cryptoAvailable || tamperedError || !activeTargetKey) {
+    if (!cryptoAvailable || !activeTargetKey) {
       sharedProtocolClient.disconnect()
       forgetDeviceState()
       return
@@ -117,13 +109,13 @@ function DevicePairing({ children }: { children: ReactNode }) {
       session.dispose()
       connection.current = null
     }
-  }, [cryptoAvailable, tamperedError, activeTargetKey])
+  }, [cryptoAvailable, activeTargetKey])
 
-  if (cryptoAvailable && !tamperedError && Boolean(activeTargetKey) && access?.state === 'authorized') {
+  if (cryptoAvailable && Boolean(activeTargetKey) && access?.state === 'authorized') {
     return children
   }
 
-  if (!tamperedError && hubMode && hubEndpoint?.mode === 'welcome') {
+  if (hubMode && hubEndpoint?.mode === 'welcome') {
     return (
       <main className="hb-pair" data-testid="hub-welcome-gate">
         <section className="hb-pair__panel">
@@ -154,7 +146,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
     )
   }
 
-  if (!tamperedError && hubMode && hubEndpoint?.mode === 'pick') {
+  if (hubMode && hubEndpoint?.mode === 'pick') {
     return (
       <main className="hb-pair" data-testid="hub-host-picker-gate">
         <section className="hb-pair__panel hb-pair__panel--wide">
@@ -256,9 +248,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
             )}
           </div>
         )}
-        {tamperedError ? (
-          <Banner variant="danger">{tamperedError}</Banner>
-        ) : stopped ? (
+        {stopped ? (
           <Banner variant="warning">{t('lan.stopped')}</Banner>
         ) : !cryptoAvailable ? (
           <Banner variant="danger">{t('lan.insecure')}</Banner>

@@ -2,12 +2,9 @@ import { CHAT_ATTACHMENT_LIMITS, randomUuid, resourceHost } from '@harbor/contra
 import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
   createHubE2eeSocket,
-  getIntegrityTamperedMessage,
   hubBrowserAccess,
   isHubClient,
   resolveHubEndpointConfig,
-  setIntegrityTamperedMessage,
-  verifyHubBundleIntegrity,
   type SocketLike
 } from './hub-e2ee.js'
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
@@ -340,11 +337,6 @@ export class HarborProtocolClient {
   async connect(override?: Partial<ProtocolClientConfig>): Promise<Result<ConnectionSnapshot>> {
     const hubMode = isHubClient()
     if (hubMode) {
-      if (getIntegrityTamperedMessage()) {
-        const msg = getIntegrityTamperedMessage()!
-        this.updateSnapshot({ state: 'error', wsUrl: '', error: msg, serverInfo: null })
-        return err(createHarborError('UNAUTHORIZED', msg))
-      }
       this.config = readInitialConnectionConfig()
     } else if (isLanClient()) {
       this.config = readInitialConnectionConfig()
@@ -461,24 +453,6 @@ export class HarborProtocolClient {
           }
           const serverInfo =
             helloRes.value && typeof helloRes.value === 'object' ? helloRes.value : null
-          if (hubMode && serverInfo?.frontendIntegrity) {
-            const check = await verifyHubBundleIntegrity(serverInfo.frontendIntegrity)
-            if (this.socket !== ws) return
-            if (!check.ok) {
-              const reason = check.reason ?? '远程 Hub 前端构建完整性校验失败'
-              setIntegrityTamperedMessage(reason)
-              const secErr = createHarborError('UNAUTHORIZED', reason)
-              this.updateSnapshot({
-                state: 'error',
-                wsUrl: this.config.wsUrl,
-                error: reason,
-                serverInfo: null
-              })
-              settle(err(secErr))
-              ws.close(4003, 'integrity mismatch')
-              return
-            }
-          }
           this.updateSnapshot({
             state: 'connected',
             wsUrl: this.config.wsUrl,

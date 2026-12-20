@@ -19,12 +19,7 @@ export {
   type HubRouterOptions,
   type HubSocketPeer
 } from './router/index.js'
-export {
-  buildDirectoryIntegrityManifest,
-  createHubWebHost,
-  readOrBuildIntegrityManifest,
-  type HubWebHost
-} from './web-host/index.js'
+export { createHubWebHost, type HubWebHost } from './web-host/index.js'
 export {
   createHubServer,
   runHubCli,

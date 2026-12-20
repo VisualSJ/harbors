@@ -1,64 +1,10 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join, normalize, relative, resolve, sep } from 'node:path'
-import {
-  computeIntegrityRootHash,
-  sha256Hex,
-  workbenchAssetType,
-  type IntegrityManifest
-} from '@harbor/contracts'
-
-function walkStaticFiles(baseDir: string, currentDir: string, out: Record<string, string>): void {
-  if (!existsSync(currentDir)) return
-  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || entry.name === 'integrity-manifest.json') continue
-    const abs = join(currentDir, entry.name)
-    try {
-      if (lstatSync(abs).isSymbolicLink()) continue
-    } catch {
-      continue
-    }
-    if (entry.isDirectory()) {
-      walkStaticFiles(baseDir, abs, out)
-    } else if (entry.isFile()) {
-      const rel = relative(baseDir, abs).split(sep).join('/')
-      out[rel] = sha256Hex(new Uint8Array(readFileSync(abs)))
-    }
-  }
-}
-
-export function buildDirectoryIntegrityManifest(staticDir: string): IntegrityManifest | null {
-  const root = resolve(staticDir)
-  const indexHtml = join(root, 'index.html')
-  if (!existsSync(indexHtml)) return null
-  const files: Record<string, string> = {}
-  walkStaticFiles(root, root, files)
-  return {
-    version: 1,
-    rootHash: computeIntegrityRootHash(files),
-    files
-  }
-}
-
-export function readOrBuildIntegrityManifest(staticDir: string): IntegrityManifest | null {
-  const root = resolve(staticDir)
-  const manifestPath = join(root, 'integrity-manifest.json')
-  if (existsSync(manifestPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as IntegrityManifest
-      if (parsed && parsed.version === 1 && typeof parsed.rootHash === 'string' && parsed.files) {
-        return parsed
-      }
-    } catch {
-      // Fallback to dynamic computation below
-    }
-  }
-  return buildDirectoryIntegrityManifest(root)
-}
+import { join, normalize, resolve, sep } from 'node:path'
+import { workbenchAssetType } from '@harbor/contracts'
 
 export interface HubWebHost {
   handleRequest(req: IncomingMessage, res: ServerResponse): void
-  getIntegrityManifest(): IntegrityManifest | null
 }
 
 function applySecurityHeaders(res: ServerResponse): void {
@@ -97,11 +43,6 @@ export function createHubWebHost(staticDir?: string | null): HubWebHost {
   const root = staticDir ? resolve(staticDir) : null
 
   return {
-    getIntegrityManifest(): IntegrityManifest | null {
-      if (!root) return null
-      return readOrBuildIntegrityManifest(root)
-    },
-
     handleRequest(req: IncomingMessage, res: ServerResponse): void {
       applySecurityHeaders(res)
 
@@ -122,18 +63,6 @@ export function createHubWebHost(staticDir?: string | null): HubWebHost {
 
       if (!root) {
         res.writeHead(404).end()
-        return
-      }
-
-      if (pathname === '/integrity-manifest.json') {
-        const manifest = readOrBuildIntegrityManifest(root)
-        if (!manifest) {
-          res.writeHead(404).end()
-          return
-        }
-        res.setHeader('Cache-Control', 'no-store')
-        res.setHeader('Content-Type', 'application/json; charset=utf-8')
-        res.writeHead(200).end(req.method === 'HEAD' ? undefined : JSON.stringify(manifest))
         return
       }
 

@@ -4,7 +4,6 @@ import {
   buildPairUrl,
   bytesToBase64,
   computeE2eeTranscriptHash,
-  computeIntegrityRootHash,
   computeInviteProof,
   createE2eeChannel,
   deriveE2eeSessionKeys,
@@ -16,7 +15,6 @@ import {
   randomHex,
   signE2eeTranscript,
   verifyE2eeTranscript,
-  verifyIntegrityManifest,
   verifyInviteProof
 } from '../../../contracts/index.js'
 
@@ -150,7 +148,7 @@ describe('isomorphic E2EE handshake, AEAD anti-replay, SAS MITM detection, and #
     expect(verifyE2eeTranscript('responder', browserTranscript, realHostSig, realHost.publicKey)).toBe(false)
   })
 
-  it('keeps #pair secrets strictly inside the URL hash fragment and verifies integrity manifests', () => {
+  it('keeps #pair secrets strictly inside the URL hash fragment and verifies invite proofs', () => {
     const host = generateEd25519KeyPair()
     const nodeId = nodeIdFromPublicKey(host.publicKey)
     const secret = randomHex(32)
@@ -181,20 +179,5 @@ describe('isomorphic E2EE handshake, AEAD anti-replay, SAS MITM detection, and #
     const proof = computeInviteProof(secret, th)
     expect(verifyInviteProof(proof, secret, th)).toBe(true)
     expect(verifyInviteProof(proof, randomHex(32), th)).toBe(false)
-
-    const files = {
-      'index.html': randomHex(32),
-      'assets/app.js': randomHex(32)
-    }
-    const expected = { version: 1 as const, rootHash: computeIntegrityRootHash(files), files }
-    expect(verifyIntegrityManifest(expected, { ...expected })).toBe(true)
-    const poisonedFiles = { ...files, 'assets/app.js': randomHex(32) }
-    expect(
-      verifyIntegrityManifest(expected, {
-        version: 1,
-        rootHash: computeIntegrityRootHash(poisonedFiles),
-        files: poisonedFiles
-      })
-    ).toBe(false)
   })
 })
