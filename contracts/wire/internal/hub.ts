@@ -253,6 +253,7 @@ export interface HubInviteResult {
   readonly expiresAtMs: number
   readonly ttlMs?: number
   readonly serverTimeMs?: number
+  readonly pairWebWarning?: string
 }
 
 export interface HubStatus {
@@ -281,6 +282,8 @@ export interface HubStatus {
   readonly officialLastError?: string
   readonly officialInviteUrl?: string
   readonly officialInviteExpiresAtMs?: number
+  readonly pairWebBaseUrl?: string
+  readonly pairWebUrlWarning?: string
   readonly restoreError?: string
   readonly securityPersistenceDegraded?: boolean
   readonly securityPersistenceWarning?: string
@@ -313,6 +316,12 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
     .object({
       action: z.literal('setOfficial'),
       enabled: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setPairWebBaseUrl'),
+      url: z.string().trim().max(1024).nullable()
     })
     .strict(),
   z

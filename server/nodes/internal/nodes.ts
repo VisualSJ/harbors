@@ -117,6 +117,7 @@ interface StoredNodesState {
   enabled: boolean
   allowLan?: boolean
   allowOfficial?: boolean
+  pairWebBaseUrl?: string
   discovery: boolean
   port: number
   lanSecret?: string
@@ -163,6 +164,7 @@ export interface CreateNodesOptions {
   readonly loopbackOnly: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly pairWebBaseUrl?: string
   readonly lanTlsCertPath?: string
   readonly lanTlsKeyPath?: string
   readonly devices?: HubDeviceStorePort
@@ -309,6 +311,35 @@ function normalizeWsUrl(rawUrl: string): Result<{ readonly wsUrl: string; readon
   }
 }
 
+export function validatePairWebBaseUrl(rawUrl: string): Result<string> {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端地址不能为空'))
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return err(createHarborError('INVALID_ARGUMENT', '无效的独立前端 URL，请输入完整 http(s):// 地址'))
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端 URL 须使用 https://（或回环/私网 http://）'))
+  }
+  if (parsed.username || parsed.password) {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端 URL 不得包含内嵌账号密码'))
+  }
+  if (parsed.search || parsed.hash) {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端 URL 不得包含查询参数或 #fragment'))
+  }
+  if (parsed.protocol === 'http:' && !isPrivateOrLoopbackHostname(parsed.hostname)) {
+    return err(
+      createHarborError('INVALID_ARGUMENT', '公网独立前端地址必须使用 https://；仅回环或私网地址允许 http://')
+    )
+  }
+  const cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+  return ok(cleanPath && cleanPath !== '/' ? `${parsed.origin}${cleanPath}` : parsed.origin)
+}
+
 export function createNodes(options: CreateNodesOptions) {
   const now = () => (options.now ? options.now() : Date.now())
   const dir = join(options.dataDir, 'nodes')
@@ -351,6 +382,27 @@ export function createNodes(options: CreateNodesOptions) {
       }
     }
     return { wsUrl: OFFICIAL_HUB_URL, webUrl: OFFICIAL_HUB_WEB_URL }
+  }
+
+  function resolvePairWebBase(): { readonly url?: string; readonly invalidError?: string } {
+    const candidates: readonly (readonly [string, string | undefined])[] = [
+      ['pairWebBaseUrl', state.pairWebBaseUrl],
+      ['pairWebBaseUrl option', options.pairWebBaseUrl],
+      ['HARBOR_FRONTEND_URL', process.env.HARBOR_FRONTEND_URL]
+    ]
+    for (const [label, raw] of candidates) {
+      const trimmed = raw?.trim()
+      if (!trimmed) continue
+      const validated = validatePairWebBaseUrl(trimmed)
+      if (validated.ok) return { url: validated.value }
+      return { invalidError: `独立前端地址（${label}）配置无效：${validated.error.message}` }
+    }
+    return {}
+  }
+
+  function pureRelayPairWarning(targetLabel?: string): string {
+    const scope = targetLabel ? `「${targetLabel}」` : ''
+    return `纯转发 Hub${scope}默认不托管网页，直接扫码打开配对链接会返回 404。请配置 HARBOR_FRONTEND_URL（或 pairWebBaseUrl）、给自建 Hub 添加 --web，或改用局域网入口。`
   }
 
   const connectors = new Map<string, HubConnectorHandle>()
@@ -1391,11 +1443,15 @@ export function createNodes(options: CreateNodesOptions) {
         autoOfficialInvite = undefined
       }
       const officialEndpoints = resolveOfficialEndpoints()
+      const pairWeb = resolvePairWebBase()
+      const pairWebWarning = pairWeb.url
+        ? undefined
+        : pairWeb.invalidError ?? pureRelayPairWarning(OFFICIAL_HUB_NAME)
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
       const expiresAtMs = time + INVITE_TTL_MS
       const url = buildPairUrl({
-        baseUrl: officialEndpoints.webUrl,
+        baseUrl: pairWeb.url ?? officialEndpoints.webUrl,
         nodeId: id.nodeId,
         inviteId,
         oneTimeSecret,
@@ -1423,7 +1479,8 @@ export function createNodes(options: CreateNodesOptions) {
         url,
         expiresAtMs,
         ttlMs: INVITE_TTL_MS,
-        serverTimeMs: time
+        serverTimeMs: time,
+        ...(pairWebWarning ? { pairWebWarning } : {})
       })
     }
 
@@ -1438,11 +1495,15 @@ export function createNodes(options: CreateNodesOptions) {
     const norm = normalizeWsUrl(upstream.url)
     if (!norm.ok) return norm
 
+    const pairWeb = resolvePairWebBase()
+    const pairWebWarning = pairWeb.url
+      ? undefined
+      : pairWeb.invalidError ?? pureRelayPairWarning(upstream.name)
     const inviteId = `inv_${randomHex(12)}`
     const oneTimeSecret = randomHex(32)
     const expiresAtMs = time + INVITE_TTL_MS
     const url = buildPairUrl({
-      baseUrl: norm.value.httpOrigin,
+      baseUrl: pairWeb.url ?? norm.value.httpOrigin,
       nodeId: id.nodeId,
       inviteId,
       oneTimeSecret,
@@ -1469,7 +1530,8 @@ export function createNodes(options: CreateNodesOptions) {
       url,
       expiresAtMs,
       ttlMs: INVITE_TTL_MS,
-      serverTimeMs: time
+      serverTimeMs: time,
+      ...(pairWebWarning ? { pairWebWarning } : {})
     })
   }
 
@@ -1951,6 +2013,13 @@ export function createNodes(options: CreateNodesOptions) {
 
     // Redact lanSecret and usable pairing URLs (#pair=... / oneTimeSecret) from routine hub.status!
     // One-time pairing links are returned ONLY via explicit hub.manage { action: 'createInvite' }.
+    const pairWeb = resolvePairWebBase()
+    const hasPureRelayEnabled = Boolean(state.allowOfficial || (state.upstreams ?? []).some((u) => u.enabled))
+    const pairWebUrlWarning = pairWeb.invalidError
+      ? pairWeb.invalidError
+      : !pairWeb.url && hasPureRelayEnabled
+        ? pureRelayPairWarning()
+        : undefined
     return {
       nodeId: id.nodeId,
       publicKey: id.publicKey,
@@ -1978,6 +2047,8 @@ export function createNodes(options: CreateNodesOptions) {
             officialInviteExpiresAtMs: autoOfficialInvite.expiresAtMs
           }
         : {}),
+      ...(pairWeb.url ? { pairWebBaseUrl: pairWeb.url } : {}),
+      ...(pairWebUrlWarning ? { pairWebUrlWarning } : {}),
       ...(restoreError ? { restoreError } : {}),
       ...persistence,
       upstreams,
@@ -2098,6 +2169,42 @@ export function createNodes(options: CreateNodesOptions) {
             outcome: saved.ok ? 'allowed' : 'degraded',
             subject: 'local:admin',
             target: 'switch:allowOfficial',
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
+        }
+        case 'setPairWebBaseUrl': {
+          const raw = input.url?.trim() ?? ''
+          let nextUrl: string | undefined
+          if (raw) {
+            const validated = validatePairWebBaseUrl(raw)
+            if (!validated.ok) return validated
+            nextUrl = validated.value
+          }
+          if (nextUrl) {
+            state.pairWebBaseUrl = nextUrl
+          } else {
+            delete state.pairWebBaseUrl
+          }
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
+          }
+          const auditRes = await recordAudit({
+            actionClass: 'informational',
+            category: 'hub',
+            action: nextUrl ? 'hub.setPairWebBaseUrl' : 'hub.clearPairWebBaseUrl',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: 'setting:pairWebBaseUrl',
+            ...(nextUrl ? { meta: { pairWebBaseUrl: nextUrl } } : {}),
             ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
           })
           return ok(

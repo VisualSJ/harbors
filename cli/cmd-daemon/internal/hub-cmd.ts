@@ -51,6 +51,18 @@ function formatHubStatus(status: HubStatus): string {
     `  lan:      ${status.allowLan ? `enabled (${status.lanUrls.join(', ') || 'listening'})` : 'disabled'}`,
     `  official: ${officialLabel}`
   ]
+  if (status.pairWebBaseUrl) {
+    lines.push(`  pairWeb:  ${status.pairWebBaseUrl}`)
+  }
+  if (status.securityPersistenceDegraded) {
+    lines.push(`  WARNING:  ${status.securityPersistenceWarning || 'Security audit persistence degraded'}`)
+  }
+  if (status.restoreError) {
+    lines.push(`  WARNING:  ${status.restoreError}`)
+  }
+  if (status.pairWebUrlWarning) {
+    lines.push(`  WARNING:  ${status.pairWebUrlWarning}`)
+  }
   if (status.allowLan && (status.lanInviteExpiresAtMs || status.lanInviteUrl)) {
     lines.push('  lanPair:  [hidden; run "harbor hub invite --hub lan" to generate a one-time link]')
   }
@@ -77,9 +89,14 @@ function formatHubStatus(status: HubStatus): string {
     }
   }
   if (status.devices.length > 0) {
+    const nowMs = status.serverTimeMs ?? Date.now()
     lines.push(`  authorized browsers (${status.devices.length}):`)
     for (const d of status.devices) {
-      lines.push(`    - ${d.deviceId.slice(0, 12)}  ${d.name} (${d.hubName})${d.multiHost ? ' [multi-host]' : ''}`)
+      const graceNote =
+        d.graceExpiresAtMs !== undefined
+          ? ` [grace · ${Math.max(0, Math.ceil((d.graceExpiresAtMs - nowMs) / 86_400_000))}d left]`
+          : ''
+      lines.push(`    - ${d.deviceId.slice(0, 12)}  ${d.name} (${d.hubName})${d.multiHost ? ' [multi-host]' : ''}${graceNote}`)
     }
   }
   return lines.join('\n')
@@ -239,7 +256,9 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
           exitCode: 0,
           data: invite ?? res.value,
           text: invite
-            ? `Pairing link (${invite.hubName}, valid for 120s, single-use):\n  ${invite.url}`
+            ? `Pairing link (${invite.hubName}, valid for 120s, single-use):\n  ${invite.url}${
+                invite.pairWebWarning ? `\n  WARNING: ${invite.pairWebWarning}` : ''
+              }`
             : formatHubStatus(res.value)
         }
       }
@@ -261,6 +280,21 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
           requestId,
           allow,
           ...(input.flags['multi-host'] === true ? { multiHost: true } : {})
+        })
+        if (!res.ok) return { exitCode: 1, error: res.error }
+        return { exitCode: 0, data: res.value, text: formatHubStatus(res.value) }
+      }
+      case 'frontend': {
+        const rawUrl = input.positionals[0]?.trim()
+        if (!rawUrl) {
+          return {
+            exitCode: 2,
+            error: createHarborError('INVALID_ARGUMENT', 'Usage: harbor hub frontend <https-url|clear>')
+          }
+        }
+        const res = await rpc.call<HubStatus>(RPC_METHOD.HUB_MANAGE, {
+          action: 'setPairWebBaseUrl',
+          url: rawUrl === 'clear' ? null : rawUrl
         })
         if (!res.ok) return { exitCode: 1, error: res.error }
         return { exitCode: 0, data: res.value, text: formatHubStatus(res.value) }

@@ -1176,7 +1176,20 @@ export function createTaskService(
                 authorizationStatus: 'invalidated',
                 revokedAtMs: tickNow
               }
+              rule.schedule = { ...sched, paused: true }
               log(rule, 'grant_invalidated', ruleCheck.reason, 'system', undefined, tickNow)
+              mutated.push({ prev: prevRule, next: rule })
+            } else {
+              // Pause and log once so missing/invalidated/revoked grants never skip silently every tick.
+              rule.schedule = { ...sched, paused: true }
+              log(
+                rule,
+                ruleCheck.code === 'GRANT_REVOKED' ? 'grant_revoked' : 'grant_invalidated',
+                ruleCheck.reason,
+                'system',
+                undefined,
+                tickNow
+              )
               mutated.push({ prev: prevRule, next: rule })
             }
             continue
@@ -1324,7 +1337,19 @@ export function createTaskService(
                 authorizationStatus: 'invalidated',
                 revokedAtMs: tickNow
               }
+              rule.schedule = { ...sched, paused: true }
               log(rule, 'grant_invalidated', schedCheck.reason, 'system', undefined, tickNow)
+              mutated.push({ prev: prevRule, next: rule })
+            } else {
+              rule.schedule = { ...sched, paused: true }
+              log(
+                rule,
+                schedCheck.code === 'GRANT_REVOKED' ? 'grant_revoked' : 'grant_invalidated',
+                schedCheck.reason,
+                'system',
+                undefined,
+                tickNow
+              )
               mutated.push({ prev: prevRule, next: rule })
             }
             continue

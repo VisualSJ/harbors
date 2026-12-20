@@ -82,6 +82,7 @@ function PairQrCard({
   expiresAtMs,
   serverTimeMs,
   title,
+  warning,
   busy,
   onRefresh
 }: {
@@ -89,6 +90,7 @@ function PairQrCard({
   readonly expiresAtMs?: number
   readonly serverTimeMs?: number
   readonly title?: string
+  readonly warning?: string
   readonly busy?: boolean
   readonly onRefresh?: () => Promise<string | undefined>
 }) {
@@ -193,6 +195,11 @@ function PairQrCard({
           </p>
         ) : (
           <p>{t(qr === null ? 'lan.manual' : 'lan.scan')}</p>
+        )}
+        {warning && (
+          <Banner variant="warning" data-testid="invite-pair-web-warning">
+            {warning}
+          </Banner>
         )}
         <small className="hb-invite-scope-hint">{t('hub.inviteOneTimeHint')}</small>
       </div>
@@ -472,7 +479,12 @@ export function HubGatewaySection({
   const [hubUrl, setHubUrl] = useState('')
   const [hubSecret, setHubSecret] = useState('')
   const [hubVis, setHubVis] = useState<HubVisibility>('paired_only')
+  const [pairWebDraft, setPairWebDraft] = useState('')
   const [pendingCapsByReq, setPendingCapsByReq] = useState<Record<string, Partial<Record<ExtendedCapKey, boolean>>>>({})
+
+  useEffect(() => {
+    setPairWebDraft(status?.pairWebBaseUrl ?? '')
+  }, [status?.pairWebBaseUrl])
 
   const pending = status?.pending ?? []
 
@@ -630,6 +642,56 @@ export function HubGatewaySection({
             </Banner>
           )}
           {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
+          {status?.pairWebUrlWarning && (
+            <Banner variant="warning" data-testid="hub-pair-web-warning-banner">
+              {status.pairWebUrlWarning}
+            </Banner>
+          )}
+
+          <article className="hb-adapter-card" data-testid="hub-pair-web-card">
+            <div className="hb-adapter-card__header">
+              <div className="hb-adapter-card__title-group">
+                <span className="hb-adapter-card__name">{t('hub.pairWebTitle')}</span>
+              </div>
+            </div>
+            <p className="hb-adapter-card__desc">{t('hub.pairWebDesc')}</p>
+            <div className="hb-adapters-toolbar">
+              <Input
+                value={pairWebDraft}
+                placeholder={t('hub.pairWebPlaceholder')}
+                onChange={(e) => setPairWebDraft(e.target.value)}
+                data-testid="hub-pair-web-input"
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() =>
+                  void runManage({
+                    action: 'setPairWebBaseUrl',
+                    url: pairWebDraft.trim() || null
+                  })
+                }
+              >
+                {t('hub.pairWebSave')}
+              </Button>
+              {status?.pairWebBaseUrl && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    void runManage({
+                      action: 'setPairWebBaseUrl',
+                      url: null
+                    })
+                  }
+                >
+                  {t('hub.pairWebClear')}
+                </Button>
+              )}
+            </div>
+          </article>
 
           <article className="hb-adapter-card" data-testid="hub-lan-card">
             <div className="hb-adapter-card__header">
@@ -748,6 +810,7 @@ export function HubGatewaySection({
                     url={activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl!}
                     expiresAtMs={activeInvite?.hubId === 'official' ? activeInvite.expiresAtMs : status.officialInviteExpiresAtMs}
                     serverTimeMs={activeInvite?.hubId === 'official' ? activeInvite.serverTimeMs : status.serverTimeMs}
+                    warning={activeInvite?.hubId === 'official' ? activeInvite.pairWebWarning : status.pairWebUrlWarning}
                     busy={busy}
                     onRefresh={() => refreshInvite('official')}
                   />
@@ -852,6 +915,7 @@ export function HubGatewaySection({
                 expiresAtMs={activeInvite.expiresAtMs}
                 serverTimeMs={activeInvite.serverTimeMs}
                 title={`${activeInvite.hubName} · ${t('hub.remoteInvite')}`}
+                warning={activeInvite.pairWebWarning ?? status?.pairWebUrlWarning}
                 busy={busy}
                 onRefresh={() => refreshInvite(activeInvite.hubId)}
               />

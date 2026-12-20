@@ -33,6 +33,8 @@ export interface ManagedTokenRegistryOptions {
 export interface ManagedTokenRegistry {
   issue(ctx: IssueManagedTokenContext): IssuedManagedToken
   verify(candidate: string): ManagedTokenClaims | null
+  extendSession(sessionId: string, ttlMs?: number): boolean
+  listSessionIds(): readonly string[]
   renew(
     sessionId: string,
     override?: {
@@ -47,8 +49,9 @@ export interface ManagedTokenRegistry {
   size(): number
 }
 
-interface StoredManagedTokenEntry extends ManagedTokenClaims {
+interface StoredManagedTokenEntry extends Omit<ManagedTokenClaims, 'expiresAtMs'> {
   readonly hash: Buffer
+  expiresAtMs: number
 }
 
 export function isManagedTokenFormat(candidate: string): boolean {
@@ -164,6 +167,10 @@ export function createManagedTokenRegistry(
       return null
     }
 
+    // Sliding renewal on valid active use: keep the exact same token string/hash
+    // so running child processes never lose CLI capability mid-turn.
+    matched.expiresAtMs = currentMs + defaultTtlMs
+
     return {
       sessionId: matched.sessionId,
       ...(matched.botId ? { botId: matched.botId } : {}),
@@ -172,6 +179,34 @@ export function createManagedTokenRegistry(
       issuedAtMs: matched.issuedAtMs,
       expiresAtMs: matched.expiresAtMs
     }
+  }
+
+  /**
+   * Extends an existing valid managed token's expiration in place without rotating
+   * the token string (running child processes hold the token in env).
+   * Expired or unknown tokens are never resurrected.
+   */
+  function extendSession(sessionId: string, ttlMs?: number): boolean {
+    const trimmed = sessionId?.trim()
+    if (!trimmed) return false
+    const existingHex = bySessionId.get(trimmed)
+    const existing = existingHex ? byHashHex.get(existingHex) : undefined
+    if (!existing) return false
+    const currentMs = now()
+    if (currentMs > existing.expiresAtMs) {
+      deleteEntryBySession(trimmed)
+      return false
+    }
+    const effectiveTtlMs = ttlMs ?? defaultTtlMs
+    if (!Number.isFinite(effectiveTtlMs) || effectiveTtlMs <= 0) {
+      throw new Error('ttlMs must be a positive finite number')
+    }
+    existing.expiresAtMs = currentMs + effectiveTtlMs
+    return true
+  }
+
+  function listSessionIds(): readonly string[] {
+    return [...bySessionId.keys()]
   }
 
   function renew(
@@ -214,6 +249,8 @@ export function createManagedTokenRegistry(
   return {
     issue,
     verify,
+    extendSession,
+    listSessionIds,
     renew,
     revokeSession,
     revokeAll,

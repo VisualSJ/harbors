@@ -12,6 +12,7 @@ import {
 import type { PeerHost } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import {
+  Badge,
   Banner,
   BotIcon,
   Button,
@@ -43,6 +44,8 @@ import {
   parseChecklist,
   recurringRuleId,
   serializeChecklist,
+  taskNeedsReauthorization,
+  taskReauthMessage,
   type ChecklistItem
 } from './task-view.js'
 
@@ -811,6 +814,7 @@ export function RecurringOverview({
         const offline = unavailable(rule.host)
         const isEditing = draft?.id === rule.id
         const waitingActive = hasActiveRuleInstance(runs, rule.id)
+        const needsReauth = taskNeedsReauthorization(rule)
         const safetyLabel = rule.assigneeBotId ? (schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
         const assignedLabel = rule.assigneeBotId ? (botName?.(rule.assigneeBotId) ?? rule.assigneeBotId) : undefined
 
@@ -865,6 +869,11 @@ export function RecurringOverview({
                       {safetyLabel ? ` · ${safetyLabel}` : ''}
                     </span>
                   )}
+                  {needsReauth && (
+                    <Badge variant="warning" data-testid="recurring-reauth-badge">
+                      {l('需重新授权', 'Re-auth required')}
+                    </Badge>
+                  )}
                   {rule.tags.map((tag) => (
                     <span key={tag} className="task-tag-pill">
                       {tag}
@@ -875,43 +884,61 @@ export function RecurringOverview({
                 <small className="task-next">
                   {formatRecurrenceSummary(schedule, locale)} ·{' '}
                   {offline && <strong>{l('设备未连接', 'Device offline')} · </strong>}
-                  {schedule.paused
-                    ? l('已暂停', 'Paused')
-                    : waitingActive
-                      ? l('等待当前一期完成后继续', 'Waiting for current run to finish')
-                      : l('下次 ', 'Next ') + formatTaskDate(schedule.at, locale)}
+                  {needsReauth
+                    ? taskReauthMessage(rule, locale)
+                    : schedule.paused
+                      ? l('已暂停', 'Paused')
+                      : waitingActive
+                        ? l('等待当前一期完成后继续', 'Waiting for current run to finish')
+                        : l('下次 ', 'Next ') + formatTaskDate(schedule.at, locale)}
                 </small>
               </span>
             </button>
             <span className="task-row__trail">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || offline}
-                onClick={() =>
-                  void save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host)
-                }
-              >
-                <PlayIcon size={12} aria-hidden />
-                {l('立即运行', 'Run now')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || offline}
-                onClick={() =>
-                  void save(
-                    {
-                      action: schedule.paused ? 'resume' : 'pause',
-                      id: rule.id,
-                      version: rule.version
-                    },
-                    rule.host
-                  )
-                }
-              >
-                {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
-              </Button>
+              {needsReauth ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || offline}
+                  data-testid="recurring-reauth-btn"
+                  onClick={() =>
+                    void save({ action: 'resume', id: rule.id, version: rule.version }, rule.host)
+                  }
+                >
+                  {l('重新授权', 'Re-authorize')}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || offline}
+                    onClick={() =>
+                      void save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host)
+                    }
+                  >
+                    <PlayIcon size={12} aria-hidden />
+                    {l('立即运行', 'Run now')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || offline}
+                    onClick={() =>
+                      void save(
+                        {
+                          action: schedule.paused ? 'resume' : 'pause',
+                          id: rule.id,
+                          version: rule.version
+                        },
+                        rule.host
+                      )
+                    }
+                  >
+                    {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
+                  </Button>
+                </>
+              )}
             </span>
           </div>
         )

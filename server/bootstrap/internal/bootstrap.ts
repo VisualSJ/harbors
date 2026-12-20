@@ -74,6 +74,7 @@ export interface StartHarborDaemonOptions {
   readonly nodeLoopbackOnly?: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly pairWebBaseUrl?: string
   readonly lanTlsCertPath?: string
   readonly lanTlsKeyPath?: string
   readonly processHost?: 'external' | 'inline'
@@ -301,7 +302,14 @@ export async function startHarborDaemon(
   const agentPluginManager = createAgentPluginManager({
     registry: agentRegistry,
     agentsDir: paths.agentsConfigDir,
-    linksFilePath: join(paths.configDir, 'agent-links.json')
+    linksFilePath: join(paths.configDir, 'agent-links.json'),
+    onLog(level, pluginId, message) {
+      const safeId = sanitizeLogArg(pluginId)
+      const safeMsg = sanitizeLogArg(message)
+      const line = `[agent-plugin][${safeId}] ${safeMsg}`
+      if (level === 'error') console.error(line)
+      else if (level === 'warn') console.warn(line)
+    }
   })
   const pluginLoadResult = await agentPluginManager.ensureFresh()
   for (const pluginErr of pluginLoadResult.errors) {
@@ -711,6 +719,7 @@ export async function startHarborDaemon(
     loopbackOnly: !!options.nodeLoopbackOnly,
     lanLoopbackOnly: !!options.lanLoopbackOnly,
     frontendDistDir: options.frontendDistDir,
+    pairWebBaseUrl: options.pairWebBaseUrl,
     lanTlsCertPath: options.lanTlsCertPath,
     lanTlsKeyPath: options.lanTlsKeyPath,
     devices: deviceRegistry,
@@ -996,6 +1005,25 @@ export async function startHarborDaemon(
   cleanupAttachments()
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
   attachmentTimer.unref()
+  const isSessionTokenActive = (s: NonNullable<ReturnType<typeof sessionService.getSession>>): boolean =>
+    s.management !== 'archived' &&
+    s.status !== 'exited' &&
+    s.runtimeState !== 'dormant' &&
+    s.runtimeState !== 'stopped' &&
+    s.runtimeState !== 'exited' &&
+    s.runtimeState !== 'failed'
+  const managedTokenRenewTimer = setInterval(() => {
+    for (const sessionId of managedTokens.listSessionIds()) {
+      const session = sessionService.getSession(sessionId)
+      if (!session) continue
+      if (isSessionTokenActive(session)) {
+        managedTokens.extendSession(sessionId)
+      } else {
+        managedTokens.revokeSession(sessionId)
+      }
+    }
+  }, 3600000)
+  managedTokenRenewTimer.unref()
   const taskTimer = setInterval(() => {
     if (available('task') && nodes.connected()) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
@@ -1215,6 +1243,7 @@ export async function startHarborDaemon(
       clearTimeout(taskSyncDebounce)
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
+      clearInterval(managedTokenRenewTimer)
       evolution?.dispose()
       tasks.close()
       dispatcher.dispose()
@@ -1291,6 +1320,11 @@ export async function startHarborDaemon(
         if (isManagedTokenFormat(candidate)) {
           const claims = managedTokens.verify(candidate)
           if (!claims) return null
+          const session = sessionService.getSession(claims.sessionId)
+          if (session && !isSessionTokenActive(session)) {
+            managedTokens.revokeSession(claims.sessionId)
+            return null
+          }
           return {
             kind: 'managed',
             sessionId: claims.sessionId,
