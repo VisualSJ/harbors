@@ -94,6 +94,14 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.launchSafetyMode === 'string' && t.launchSafetyMode
       ? (t.launchSafetyMode as TaskRecord['launchSafetyMode'])
       : undefined
+  const launchSessionId =
+    typeof t.launchSessionId === 'string' && t.launchSessionId.trim()
+      ? t.launchSessionId.trim()
+      : undefined
+  const dispatchRequestedAtMs =
+    typeof t.dispatchRequestedAtMs === 'number' && Number.isFinite(t.dispatchRequestedAtMs)
+      ? t.dispatchRequestedAtMs
+      : undefined
   return {
     id,
     ...(legacyLocalId !== undefined ? { legacyLocalId } : {}),
@@ -102,6 +110,8 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(sourceRuleId ? { sourceRuleId } : {}),
     ...(missedScheduleAtMs !== undefined ? { missedScheduleAtMs } : {}),
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
+    ...(launchSessionId ? { launchSessionId } : {}),
+    ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
     title: typeof t.title === 'string' ? t.title : '',
     description: typeof t.description === 'string' ? t.description : '',
     acceptance: typeof t.acceptance === 'string' ? t.acceptance : '',
@@ -255,6 +265,8 @@ const SCALAR_FIELDS = [
   'sourceRuleId',
   'missedScheduleAtMs',
   'launchSafetyMode',
+  'launchSessionId',
+  'dispatchRequestedAtMs',
   'schedule',
   'created',
   'author',

@@ -2,12 +2,14 @@ export { createTaskRepository, taskDocument } from './internal/record.js'
 export {
   add,
   blockers,
+  buildTaskPromptContext,
   findAndBreakCycles,
   formatTaskPrompt,
   log,
   requireTask,
   resolveTaskRef,
-  validateGraph
+  validateGraph,
+  type TaskPromptContext
 } from './internal/domain.js'
 export { createTaskService, type TaskServiceOptions, type TaskSyncApplyResult } from './internal/service.js'
 export {

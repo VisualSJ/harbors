@@ -155,7 +155,8 @@ export function nodeResources({
             createdByBotId: null,
             createdBySessionId: null,
             defaultSafetyMode:
-              hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined,
+              input.safetyMode ??
+              (hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined),
             delegatedFrom
           })
           if (!created.ok) throw Error(created.error.message)

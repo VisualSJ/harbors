@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   isRecurringSchedule,
+  type PermissionTier,
   type TaskCommand,
   type TaskRecurrence,
   type TaskRecord,
@@ -18,9 +19,11 @@ import {
   FlagIcon,
   LinkIcon,
   MoreIcon,
+  PlayIcon,
   PlusIcon,
   Popover,
   Select,
+  ShieldIcon,
   StarIcon,
   TagIcon,
   TaskIcon,
@@ -37,7 +40,9 @@ import {
   formatShortDue,
   parseChecklist,
   resolveLinkedSessions,
+  safetyModeShortLabel,
   serializeChecklist,
+  TASK_LAUNCH_SAFETY_OPTIONS,
   taskSessionIds,
   type ChecklistItem,
   type TaskLinkedSessionOption
@@ -56,6 +61,7 @@ export interface InlineCreateInitial {
   readonly due?: number | null
   readonly tags?: readonly string[]
   readonly assigneeBotId?: string | null
+  readonly launchSafetyMode?: PermissionTier | null
   readonly sessionIds?: readonly string[]
   readonly priority?: number
   readonly parent?: string | null
@@ -73,6 +79,7 @@ export function TaskInlineCreateCard({
   busy,
   error,
   onCreate,
+  onCreateAndStart,
   onCancel
 }: {
   initial: InlineCreateInitial
@@ -90,6 +97,10 @@ export function TaskInlineCreateCard({
     keepOpen: boolean,
     recurrence?: TaskRecurrence
   ) => Promise<boolean>
+  onCreateAndStart?: (
+    fields: NonNullable<TaskCommand['fields']>,
+    recurrence?: TaskRecurrence
+  ) => Promise<boolean>
   onCancel: () => void
 }) {
   const { locale } = useI18n()
@@ -104,35 +115,43 @@ export function TaskInlineCreateCard({
   const [tags, setTags] = useState<string[]>(() => [...(initial.tags ?? [])])
   const [tagDraft, setTagDraft] = useState('')
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(initial.assigneeBotId ?? null)
+  const [launchSafetyMode, setLaunchSafetyMode] = useState<PermissionTier | null>(initial.launchSafetyMode ?? null)
   const [sessionIds, setSessionIds] = useState<string[]>(() => [...(initial.sessionIds ?? [])])
   const [priority, setPriority] = useState<number>(initial.priority ?? 2)
   const [recurrence, setRecurrence] = useState<TaskRecurrence | undefined>(undefined)
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
+  const [safetyOpen, setSafetyOpen] = useState(false)
 
   useEffect(() => {
     titleRef.current?.focus()
   }, [])
 
-  async function submit(keepOpen: boolean) {
+  function buildFields(clean: string): NonNullable<TaskCommand['fields']> {
+    return {
+      title: clean,
+      description: description.trim(),
+      acceptance: serializeChecklist(items),
+      planned,
+      due,
+      tags,
+      assigneeBotId,
+      ...(assigneeBotId && launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(sessionIds.length ? { sessionIds } : {}),
+      priority,
+      parent: initial.parent ?? null
+    }
+  }
+
+  async function submit(keepOpen: boolean, startImmediately = false) {
     const clean = title.trim()
     if (!clean || busy) return
-    const ok = await onCreate(
-      {
-        title: clean,
-        description: description.trim(),
-        acceptance: serializeChecklist(items),
-        planned,
-        due,
-        tags,
-        assigneeBotId,
-        ...(sessionIds.length ? { sessionIds } : {}),
-        priority,
-        parent: initial.parent ?? null
-      },
-      keepOpen,
-      recurrence
-    )
+    const fields = buildFields(clean)
+    if (startImmediately && onCreateAndStart) {
+      await onCreateAndStart(fields, recurrence)
+      return
+    }
+    const ok = await onCreate(fields, keepOpen, recurrence)
     if (ok && keepOpen) {
       setTitle('')
       setDescription('')
@@ -381,6 +400,46 @@ export function TaskInlineCreateCard({
             </Popover>
           )}
 
+          {assigneeBotId && !recurrence && sessionIds.length === 0 && (
+            <Popover
+              open={safetyOpen}
+              onOpenChange={setSafetyOpen}
+              className="task-bot-popover"
+              tooltip={l('启动权限档位', 'Launch permission')}
+              trigger={
+                <button
+                  type="button"
+                  className="task-attr-chip"
+                  data-active={!!launchSafetyMode || undefined}
+                  aria-label={l('启动权限档位', 'Launch permission')}
+                >
+                  <ShieldIcon size={13} />
+                  {launchSafetyMode && <span>{safetyModeShortLabel(launchSafetyMode, locale)}</span>}
+                </button>
+              }
+            >
+              <div className="task-popover-presets">
+                {TASK_LAUNCH_SAFETY_OPTIONS.map((opt) => {
+                  const val = opt.value === 'inherit' ? null : opt.value
+                  return (
+                    <button
+                      type="button"
+                      key={opt.value}
+                      className="task-popover-preset"
+                      data-active={launchSafetyMode === val || undefined}
+                      onClick={() => {
+                        setLaunchSafetyMode(val)
+                        setSafetyOpen(false)
+                      }}
+                    >
+                      <span>{l(opt.zh, opt.en)}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </Popover>
+          )}
+
           <Tooltip content={l('检查清单', 'Checklist')}>
             <button
               type="button"
@@ -423,9 +482,30 @@ export function TaskInlineCreateCard({
             <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
               {l('取消', 'Cancel')}
             </Button>
-            <Button size="sm" variant="primary" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
-              {l('添加', 'Add')}
-            </Button>
+            {assigneeBotId && !recurrence && sessionIds.length === 0 && onCreateAndStart && (
+              <Tooltip content={l('保存并立即启动 Bot 发送完整任务信息', 'Save and launch Bot immediately')}>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy || !title.trim()}
+                  onClick={() => void submit(false, true)}
+                >
+                  <PlayIcon size={11} aria-hidden />
+                  {l('添加并启动', 'Add & Launch')}
+                </Button>
+              </Tooltip>
+            )}
+            <Tooltip
+              content={
+                assigneeBotId && !recurrence && sessionIds.length === 0
+                  ? l('先存为待开始草稿，完善后手动启动 Bot', 'Save as to-do draft; launch Bot when ready')
+                  : undefined
+              }
+            >
+              <Button size="sm" variant="primary" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
+                {l('添加', 'Add')}
+              </Button>
+            </Tooltip>
           </div>
         </div>
       </div>
@@ -452,6 +532,7 @@ export function TaskInlineEditCard({
   onSaveFields,
   onCommand,
   onOpenSession,
+  onSendToSession,
   onOpenActivity,
   onAddSubtask,
   onDuplicate,
@@ -475,6 +556,7 @@ export function TaskInlineEditCard({
   onSaveFields: (fields: NonNullable<TaskCommand['fields']>) => Promise<boolean>
   onCommand: (action: TaskCommand['action'], extra?: Partial<TaskCommand>) => void
   onOpenSession?: (sessionId: string) => void
+  onSendToSession?: (sessionId: string) => Promise<void> | void
   onOpenActivity: () => void
   onAddSubtask: () => void
   onDuplicate: () => void
@@ -491,6 +573,7 @@ export function TaskInlineEditCard({
   const [tagDraft, setTagDraft] = useState('')
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
+  const [safetyOpen, setSafetyOpen] = useState(false)
 
   useEffect(() => {
     setTitle(task.title)
@@ -506,18 +589,43 @@ export function TaskInlineEditCard({
     if (parsed.length > 0) setShowChecklist(true)
   }, [task.acceptance, task.version])
 
-  async function flushTextIfChanged() {
-    if (!editable) return
+  function getDirtyTextFields(): NonNullable<TaskCommand['fields']> | undefined {
+    if (!editable) return undefined
     const nextTitle = title.trim() || task.title
     const nextDesc = description
     const nextAcc = serializeChecklist(items)
     if (nextTitle !== task.title || nextDesc !== task.description || nextAcc !== task.acceptance) {
-      await onSaveFields({
+      return {
         title: nextTitle,
         description: nextDesc,
         acceptance: nextAcc
-      })
+      }
     }
+    return undefined
+  }
+
+  async function flushTextIfChanged(): Promise<boolean> {
+    const dirty = getDirtyTextFields()
+    if (!dirty) return true
+    return onSaveFields(dirty)
+  }
+
+  async function saveFieldsWithFlush(extra: NonNullable<TaskCommand['fields']>): Promise<boolean> {
+    const dirty = getDirtyTextFields()
+    return onSaveFields(dirty ? { ...dirty, ...extra } : extra)
+  }
+
+  async function commandWithFlush(action: TaskCommand['action'], extra?: Partial<TaskCommand>) {
+    const saved = await flushTextIfChanged()
+    if (!saved) return
+    onCommand(action, extra)
+  }
+
+  async function sendToSessionWithFlush(sessionId: string) {
+    if (!onSendToSession) return
+    const saved = await flushTextIfChanged()
+    if (!saved) return
+    await onSendToSession(sessionId)
   }
 
   useEffect(() => {
@@ -548,32 +656,41 @@ export function TaskInlineEditCard({
   })
 
   const moreItems: DropdownMenuItemSpec[] = []
+  const sendableSessions = resolvedSessions.filter((s) => s.kind !== 'terminal' && !s.isRemoteOffline)
+  const willLaunchBot = Boolean(task.assigneeBotId && linkedIds.length === 0)
   if (editable && !isRule) {
-    if (task.status === 'todo' && !blocked) {
+    if (task.status === 'todo' && !blocked && !task.launchError && task.missedScheduleAtMs === undefined) {
       moreItems.push({
         id: 'start',
-        label: l('开始推进', 'Start working'),
-        onSelect: () => onCommand('start')
+        label: willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start working'),
+        onSelect: () => void commandWithFlush('start')
+      })
+    }
+    if (onSendToSession && sendableSessions.length === 1) {
+      moreItems.push({
+        id: 'send-session',
+        label: l('发送任务内容到会话', 'Send task to session'),
+        onSelect: () => void sendToSessionWithFlush(sendableSessions[0]!.id)
       })
     }
     if (task.status === 'in_progress') {
       moreItems.push({
         id: 'backlog',
         label: l('退回待开始', 'Return to to-do'),
-        onSelect: () => onCommand('backlog')
+        onSelect: () => void commandWithFlush('backlog')
       })
     }
     if (isDone) {
       moreItems.push({
         id: 'reopen',
         label: l('重新打开', 'Reopen'),
-        onSelect: () => onCommand('reopen')
+        onSelect: () => void commandWithFlush('reopen')
       })
     }
     moreItems.push({
       id: 'priority',
       label: task.priority <= 1 ? l('设为普通优先级', 'Normal priority') : l('标为重要 (P1)', 'Mark important (P1)'),
-      onSelect: () => void onSaveFields({ priority: task.priority <= 1 ? 2 : 1 })
+      onSelect: () => void saveFieldsWithFlush({ priority: task.priority <= 1 ? 2 : 1 })
     })
     moreItems.push({
       id: 'subtask',
@@ -635,7 +752,7 @@ export function TaskInlineEditCard({
         <Banner variant="warning">
           {formatMissedTime(task.missedScheduleAtMs, locale)}{' '}
           {editable && (
-            <Button size="sm" variant="primary" disabled={busy || blocked} onClick={() => onCommand('confirmMissedRun')}>
+            <Button size="sm" variant="primary" disabled={busy || blocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
               {l('立即运行', 'Run now')}
             </Button>
           )}
@@ -645,7 +762,7 @@ export function TaskInlineEditCard({
         <Banner variant="danger">
           {task.launchError}{' '}
           {editable && (
-            <Button size="sm" disabled={busy || blocked} onClick={() => onCommand('reopen')}>
+            <Button size="sm" disabled={busy || blocked} onClick={() => void commandWithFlush('reopen')}>
               {l('已核对，重新派发', 'Verified, dispatch again')}
             </Button>
           )}
@@ -727,8 +844,9 @@ export function TaskInlineEditCard({
           editable={editable}
           busy={busy}
           onOpenSession={onOpenSession}
-          onLink={(sessionId) => onCommand('link', { sessionId })}
-          onUnlink={(sessionId) => onCommand('unlink', { sessionId })}
+          onSendToSession={onSendToSession ? (sid) => void sendToSessionWithFlush(sid) : undefined}
+          onLink={(sessionId) => void commandWithFlush('link', { sessionId })}
+          onUnlink={(sessionId) => void commandWithFlush('unlink', { sessionId })}
         />
 
         {task.tags.length > 0 && (
@@ -740,7 +858,7 @@ export function TaskInlineEditCard({
                   <button
                     type="button"
                     aria-label={l('移除标签 ', 'Remove tag ') + tag}
-                    onClick={() => void onSaveFields({ tags: task.tags.filter((t) => t !== tag) })}
+                    onClick={() => void saveFieldsWithFlush({ tags: task.tags.filter((t) => t !== tag) })}
                   >
                     <CloseIcon size={10} />
                   </button>
@@ -760,9 +878,9 @@ export function TaskInlineEditCard({
             hasBot={Boolean(task.assigneeBotId)}
             onSelectRecurrence={(nextRec) => {
               if (nextRec) {
-                onCommand('schedule', { recurrence: nextRec, keepCurrentInstance: !isRule })
+                void commandWithFlush('schedule', { recurrence: nextRec, keepCurrentInstance: !isRule })
               } else if (task.schedule || task.sourceRuleId) {
-                onCommand('unschedule', { keepCurrentInstance: !isRule })
+                void commandWithFlush('unschedule', { keepCurrentInstance: !isRule })
               }
             }}
             trigger={
@@ -782,7 +900,7 @@ export function TaskInlineEditCard({
                 {task.planned && <span>{formatShortDay(task.planned, today, locale)}</span>}
               </button>
             }
-            onSelect={(planned) => void onSaveFields({ planned })}
+            onSelect={(planned) => void saveFieldsWithFlush({ planned })}
           />
 
           <DueDatePopover
@@ -803,7 +921,7 @@ export function TaskInlineEditCard({
                 {dueInfo && <span>{dueInfo.label}</span>}
               </button>
             }
-            onSelect={(due) => void onSaveFields({ due })}
+            onSelect={(due) => void saveFieldsWithFlush({ due })}
           />
 
           <Popover
@@ -828,7 +946,7 @@ export function TaskInlineEditCard({
               knownTags={mergedTags}
               draft={tagDraft}
               setDraft={setTagDraft}
-              onChange={(nextTags) => void onSaveFields({ tags: nextTags })}
+              onChange={(nextTags) => void saveFieldsWithFlush({ tags: nextTags })}
             />
           </Popover>
 
@@ -838,7 +956,7 @@ export function TaskInlineEditCard({
               linkedIds={linkedIds}
               disabled={busy}
               tooltip={l('关联会话', 'Link session')}
-              onToggle={(sessionId, next) => onCommand(next ? 'link' : 'unlink', { sessionId })}
+              onToggle={(sessionId, next) => void commandWithFlush(next ? 'link' : 'unlink', { sessionId })}
               trigger={
                 <button
                   type="button"
@@ -889,7 +1007,7 @@ export function TaskInlineEditCard({
                     className="task-popover-preset"
                     data-active={!task.assigneeBotId || undefined}
                     onClick={() => {
-                      void onSaveFields({ assigneeBotId: null })
+                      void saveFieldsWithFlush({ assigneeBotId: null })
                       setBotOpen(false)
                     }}
                   >
@@ -902,7 +1020,7 @@ export function TaskInlineEditCard({
                       className="task-popover-preset"
                       data-active={task.assigneeBotId === a.id || undefined}
                       onClick={() => {
-                        void onSaveFields({ assigneeBotId: a.id })
+                        void saveFieldsWithFlush({ assigneeBotId: a.id })
                         setBotOpen(false)
                       }}
                     >
@@ -913,6 +1031,57 @@ export function TaskInlineEditCard({
                 </div>
               </Popover>
             ))}
+
+          {!isRule && !!task.assigneeBotId &&
+            (editable && linkedIds.length === 0 ? (
+              <Popover
+                open={safetyOpen}
+                onOpenChange={setSafetyOpen}
+                className="task-bot-popover"
+                tooltip={l('启动权限档位', 'Launch permission')}
+                trigger={
+                  <button
+                    type="button"
+                    className="task-attr-chip"
+                    data-active={!!task.launchSafetyMode || undefined}
+                    aria-label={l('启动权限档位', 'Launch permission')}
+                  >
+                    <ShieldIcon size={13} />
+                    {task.launchSafetyMode && (
+                      <span>{safetyModeShortLabel(task.launchSafetyMode, locale)}</span>
+                    )}
+                  </button>
+                }
+              >
+                <div className="task-popover-presets">
+                  {TASK_LAUNCH_SAFETY_OPTIONS.map((opt) => {
+                    const val = opt.value === 'inherit' ? null : opt.value
+                    const activeOpt = (task.launchSafetyMode ?? null) === val
+                    return (
+                      <button
+                        type="button"
+                        key={opt.value}
+                        className="task-popover-preset"
+                        data-active={activeOpt || undefined}
+                        onClick={() => {
+                          void saveFieldsWithFlush({ launchSafetyMode: val })
+                          setSafetyOpen(false)
+                        }}
+                      >
+                        <span>{l(opt.zh, opt.en)}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </Popover>
+            ) : task.launchSafetyMode ? (
+              <Tooltip content={l('启动权限档位（已锁定）', 'Launch permission (locked)')}>
+                <span className="task-attr-chip" data-active="true">
+                  <ShieldIcon size={13} />
+                  <span>{safetyModeShortLabel(task.launchSafetyMode, locale)}</span>
+                </span>
+              </Tooltip>
+            ) : null)}
 
           {editable && (
             <Tooltip content={l('检查清单', 'Checklist')}>
@@ -936,7 +1105,9 @@ export function TaskInlineEditCard({
               type="button"
               className="task-attr-chip"
               aria-label={l('详情与动态', 'Activity & details')}
-              onClick={onOpenActivity}
+              onClick={() => {
+                void flushTextIfChanged().finally(onOpenActivity)
+              }}
             >
               <ClockIcon size={13} />
             </button>
@@ -956,6 +1127,28 @@ export function TaskInlineEditCard({
               </button>
             }
           />
+
+          {editable && !isRule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
+            <div className="task-inline-card__start">
+              <Tooltip
+                content={
+                  willLaunchBot
+                    ? l('启动并发送完整任务信息给 Bot', 'Launch Bot with full task details')
+                    : l('开始推进任务', 'Start working on this task')
+                }
+              >
+                <Button
+                  size="sm"
+                  variant={willLaunchBot ? 'primary' : 'secondary'}
+                  disabled={busy || blocked}
+                  onClick={() => void commandWithFlush('start')}
+                >
+                  <PlayIcon size={11} aria-hidden />
+                  {willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start')}
+                </Button>
+              </Tooltip>
+            </div>
+          )}
         </div>
       </div>
     </div>

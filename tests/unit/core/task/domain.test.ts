@@ -3,6 +3,7 @@ import { expect, it } from 'vitest'
 import {
   add,
   blockers,
+  buildTaskPromptContext,
   findAndBreakCycles,
   formatTaskPrompt,
   log,
@@ -112,7 +113,9 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
     sessionIds: ['s1', 's2']
   })
   expect(formatTaskPrompt({ title: 'Title only', description: '  ', acceptance: '' })).toBe('Title only')
-  expect(formatTaskPrompt({ title: 'Full', description: 'Desc', acceptance: 'Check' })).toBe('Full\n\nDesc\n\nCheck')
+  expect(formatTaskPrompt({ title: 'Full', description: 'Desc', acceptance: 'Check' })).toBe(
+    '# Full\n\n## 任务描述\n\nDesc\n\n## 验收标准\n\nCheck'
+  )
 
   const db = new DatabaseSync(':memory:')
   try {
@@ -260,4 +263,75 @@ it('covers resolveTaskRef edge cases, deterministic cycle breaker branches, and 
   } finally {
     db.close()
   }
+})
+
+it('formats structured Markdown task prompts with metadata, comments and DAG context while keeping title-only minimal and task-ID-free', () => {
+  // Title-only with default priority P2 and no other info stays plain title without boilerplate
+  const rows: TaskRecord[] = []
+  const minimal = add(rows, 'uid-secret-minimal', { title: '  Quick ping  ', priority: 2 }, 'user')
+  expect(formatTaskPrompt(minimal)).toBe('Quick ping')
+
+  // Full structured task with parent, child, completed dependency (with completion note & session preview), comments, and source rule
+  const rule = add(rows, 'uid-rule-1', { title: '每日安全巡检' }, 'user')
+  const parent = add(rows, 'uid-parent-1', { title: '发布 v2.0 认证改造' }, 'user')
+  const dep = add(rows, 'uid-dep-1', { title: '完成 JWT 密钥轮换', sessionIds: ['sess-dep-1'] }, 'user')
+  dep.status = 'done'
+  log(dep, 'complete', '已切换 RS256 并通过回归测试', 'user', undefined, 2000)
+
+  const dueMs = new Date(2026, 11, 20, 18, 30, 0, 0).getTime()
+  const main = add(
+    rows,
+    'uid-main-999',
+    {
+      title: '审计鉴权边界',
+      description: '排查跨节点 RPC 权限校验',
+      acceptance: '- [ ] 覆盖受管 Agent 拦截\n- [ ] 补齐单测',
+      priority: 1,
+      planned: '2026-12-20',
+      due: dueMs,
+      tags: ['security', 'rpc'],
+      source: 'https://github.com/org/repo/issues/42',
+      parent: parent.id,
+      depends: [dep.id]
+    },
+    'user'
+  )
+  main.sourceRuleId = rule.id
+  log(main, 'comment', '第二条备注', 'user', undefined, 3000)
+  log(main, 'comment', '第一条备注', 'user', undefined, 2000)
+  log(main, 'comment', '系统失败日志不应进入 prompt', 'system', undefined, 2500)
+  const child = add(rows, 'uid-child-1', { title: '检查 CLI 环境变量隔离', parent: main.id }, 'user')
+  child.status = 'in_progress'
+
+  const ctx = buildTaskPromptContext(rows, main, (sid) =>
+    sid === 'sess-dep-1' ? 'RS256 key rotation verified across 3 tests.' : undefined
+  )
+  const prompt = formatTaskPrompt(main, ctx)
+
+  expect(prompt).toContain('# 审计鉴权边界')
+  expect(prompt).toContain('- 优先级：P1')
+  expect(prompt).toContain('- 计划日期：2026-12-20')
+  expect(prompt).toContain('- 截止时间：2026-12-20 18:30')
+  expect(prompt).toContain('- 标签：security, rpc')
+  expect(prompt).toContain('- 来源：https://github.com/org/repo/issues/42')
+  expect(prompt).toContain('- 周期规则：每日安全巡检')
+  expect(prompt).toContain('## 任务描述\n\n排查跨节点 RPC 权限校验')
+  expect(prompt).toContain('## 验收标准\n\n- [ ] 覆盖受管 Agent 拦截\n- [ ] 补齐单测')
+  expect(prompt).toContain('## 补充备注\n\n- 第一条备注\n- 第二条备注')
+  expect(prompt).not.toContain('系统失败日志不应进入 prompt')
+  expect(prompt).toContain('## 上下文关系')
+  expect(prompt).toContain('- 所属父任务：发布 v2.0 认证改造')
+  expect(prompt).toContain('  - [进行中] 检查 CLI 环境变量隔离')
+  expect(prompt).toContain('  - [已完成] 完成 JWT 密钥轮换 — 已切换 RS256 并通过回归测试')
+  expect(prompt).toContain('    - 关联会话摘要：RS256 key rotation verified across 3 tests.')
+  // Strictly no task UIDs or callback instructions
+  expect(prompt).not.toContain('uid-main-999')
+  expect(prompt).not.toContain('uid-dep-1')
+  expect(prompt).not.toContain('harbor task')
+
+  // P2 is included when other metadata exists
+  const p2WithTag = add(rows, 'uid-p2-tag', { title: 'Tag task', priority: 2, tags: ['ops'] }, 'user')
+  const p2Prompt = formatTaskPrompt(p2WithTag)
+  expect(p2Prompt).toContain('- 优先级：P2')
+  expect(p2Prompt).toContain('- 标签：ops')
 })

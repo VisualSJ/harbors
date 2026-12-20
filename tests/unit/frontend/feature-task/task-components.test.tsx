@@ -302,4 +302,118 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     )
     expect(expandedHtml.match(/class="task-session-item__unlink"/g)).toHaveLength(3)
   })
+
+  it('renders explicit Launch Bot button, launchSafetyMode selector on plain Bot tasks, and send-to-session button only for non-terminal online sessions', () => {
+    const botDraft = makeTask(30, {
+      status: 'todo',
+      assigneeBotId: 'bot-steward',
+      launchSafetyMode: 'plan'
+    })
+    const boardHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskBoard
+          visible={[botDraft]}
+          relations={taskRelations([botDraft])}
+          board={false}
+          filter="today"
+          progress={new Map()}
+          botName={() => 'Repo Steward'}
+          onStart={vi.fn()}
+          onComplete={vi.fn()}
+          onSelect={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    expect(boardHtml).toContain('task-row__start--bot')
+    expect(boardHtml).toMatch(/启动 Bot|Launch Bot/)
+
+    const expandedHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskInlineEditCard
+          task={botDraft}
+          today="2026-12-20"
+          assignees={[{ id: 'bot-steward', name: 'Repo Steward' }]}
+          botName={() => 'Repo Steward'}
+          onToggleComplete={vi.fn()}
+          onSaveFields={vi.fn(async () => true)}
+          onCommand={vi.fn()}
+          onOpenActivity={vi.fn()}
+          onAddSubtask={vi.fn()}
+          onDuplicate={vi.fn()}
+          onCollapse={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    expect(expandedHtml).toContain('task-inline-card__start')
+    expect(expandedHtml).toMatch(/启动权限档位|Launch permission/)
+    expect(expandedHtml).toContain('Plan')
+
+    const detailHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskDetail
+          task={botDraft}
+          rows={[botDraft]}
+          progress={new Map()}
+          assignees={[{ id: 'bot-steward', name: 'Repo Steward' }]}
+          botName={() => 'Repo Steward'}
+          busy={false}
+          error=""
+          note=""
+          onNoteChange={vi.fn()}
+          onViewTask={vi.fn()}
+          onEditTask={vi.fn()}
+          onCommand={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    expect(detailHtml).toMatch(/启动 Bot|Launch Bot/)
+    expect(detailHtml).toMatch(/启动权限|Launch permission/)
+
+    // Linked sessions: only non-terminal online sessions get the explicit send-to-session button
+    const sessions: TaskLinkedSessionOption[] = [
+      {
+        id: 'sess-proj',
+        host: '',
+        title: 'API Refactor',
+        scopeName: 'harbors',
+        kind: 'project',
+        updatedAtMs: 200,
+        mirror: { state: 'idle' }
+      },
+      {
+        id: 'sess-term',
+        host: '',
+        title: 'Shell',
+        scopeName: 'harbors',
+        kind: 'terminal',
+        updatedAtMs: 100,
+        mirror: { state: 'running' }
+      }
+    ]
+    const linkedTask = makeTask(31, {
+      status: 'in_progress',
+      sessionIds: ['sess-proj', 'sess-term']
+    })
+    const linkedHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskInlineEditCard
+          task={linkedTask}
+          today="2026-12-20"
+          sessions={sessions}
+          sessionsById={new Map(sessions.map((s) => [s.id, s]))}
+          onToggleComplete={vi.fn()}
+          onSaveFields={vi.fn(async () => true)}
+          onCommand={vi.fn()}
+          onOpenSession={vi.fn()}
+          onSendToSession={vi.fn()}
+          onOpenActivity={vi.fn()}
+          onAddSubtask={vi.fn()}
+          onDuplicate={vi.fn()}
+          onCollapse={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    // Only 1 send button (for project session, NOT terminal)
+    expect(linkedHtml.match(/class="task-session-item__send"/g)).toHaveLength(1)
+  })
 })

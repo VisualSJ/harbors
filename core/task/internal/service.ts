@@ -87,6 +87,8 @@ const SCALAR_KEYS = [
   'sourceRuleId',
   'missedScheduleAtMs',
   'launchSafetyMode',
+  'launchSessionId',
+  'dispatchRequestedAtMs',
   'schedule',
   'created',
   'author',
@@ -109,7 +111,10 @@ function localizeRefOnImport(ref: string | null | undefined, localNodeId: string
 }
 
 function mutatePayloadForExport(m: TaskMutation, originNodeId: string): TaskMutation {
-  if (m.opKind === 'set_scalar' && m.fieldOrSet === 'assigneeBotId') {
+  if (
+    m.opKind === 'set_scalar' &&
+    (m.fieldOrSet === 'assigneeBotId' || m.fieldOrSet === 'launchSessionId')
+  ) {
     const val = JSON.parse(m.payloadJson) as string | null
     if (val) {
       return { ...m, payloadJson: JSON.stringify(qualifyRefForExport(val, originNodeId)) }
@@ -431,6 +436,8 @@ export function createTaskService(
     }
     if (missedScheduleAtMs !== undefined) {
       spawned.missedScheduleAtMs = missedScheduleAtMs
+    } else if (rule.assigneeBotId) {
+      spawned.status = 'in_progress'
     }
     return spawned
   }
@@ -620,6 +627,7 @@ export function createTaskService(
             due: task.due,
             source: task.source,
             assigneeBotId: task.assigneeBotId ?? null,
+            launchSafetyMode: task.launchSafetyMode ?? null,
             ...resolvedFields
           })
           if (merged.parent === task.id || merged.depends.includes(task.id)) {
@@ -636,7 +644,10 @@ export function createTaskService(
             resolvedFields.sessionRefs !== undefined
               ? { ...(task.sessionRefs ?? {}), ...resolvedFields.sessionRefs }
               : task.sessionRefs
-          Object.assign(task, merged)
+          const { launchSafetyMode: nextSafetyMode, ...restMerged } = merged
+          Object.assign(task, restMerged)
+          if (nextSafetyMode) task.launchSafetyMode = nextSafetyMode
+          else delete task.launchSafetyMode
           syncSessions(
             task,
             resolvedFields.sessionIds !== undefined ? (merged.sessionIds ?? []) : existingSessions,
@@ -659,9 +670,13 @@ export function createTaskService(
         assertNotRecurringRule(task)
         if (task.status !== 'todo') throw Error('只有待开始事项可以开始推进')
         if (blockers(candidate, task).length) throw Error('请先完成子任务或前置依赖任务')
+        if (task.schedule && !isRecurringSchedule(task.schedule)) {
+          delete task.schedule
+        }
         task.status = 'in_progress'
         delete task.launchError
         delete task.missedScheduleAtMs
+        delete task.dispatchRequestedAtMs
         log(task, input.action, note, 'user', undefined, now())
         break
       }
@@ -675,11 +690,27 @@ export function createTaskService(
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
         if (input.action === 'backlog') {
           syncSessions(task, [])
+          delete task.launchSessionId
+          delete task.dispatchRequestedAtMs
           task.status = 'todo'
         } else if (hadLaunchError) {
-          syncSessions(task, currentIds.slice(1))
-          task.status = 'todo'
+          const failedSid = task.launchSessionId ?? currentIds[0]
+          delete task.launchSessionId
+          const remainingIds = failedSid ? currentIds.filter((s) => s !== failedSid) : currentIds
+          syncSessions(task, remainingIds)
+          if (!blockers(candidate, task).length) {
+            task.status = 'in_progress'
+            if (task.assigneeBotId) {
+              task.dispatchRequestedAtMs = now()
+            } else {
+              delete task.dispatchRequestedAtMs
+            }
+          } else {
+            task.status = 'todo'
+            delete task.dispatchRequestedAtMs
+          }
         } else {
+          delete task.dispatchRequestedAtMs
           syncSessions(task, currentIds)
           task.status = currentIds.length > 0 && !blockers(candidate, task).length ? 'in_progress' : 'todo'
         }
@@ -720,7 +751,14 @@ export function createTaskService(
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
         if (!currentIds.includes(sid)) return structuredClone(task)
         const nextIds = currentIds.filter((item) => item !== sid)
-        if (task.launchError && (currentIds[0] === sid || nextIds.length === 0)) {
+        const prevLaunchSid = task.launchSessionId
+        if (prevLaunchSid === sid) {
+          delete task.launchSessionId
+        }
+        if (
+          task.launchError &&
+          (sid === prevLaunchSid || (!prevLaunchSid && currentIds[0] === sid) || nextIds.length === 0)
+        ) {
           delete task.launchError
         }
         syncSessions(task, nextIds)
@@ -736,6 +774,7 @@ export function createTaskService(
         task.status = 'done'
         delete task.schedule
         delete task.missedScheduleAtMs
+        delete task.dispatchRequestedAtMs
         const doneAt = now()
         log(task, 'complete', note, 'user', undefined, doneAt)
         rescheduleAfterCompletionRule(candidate, task, doneAt, extraMutated)
@@ -750,6 +789,7 @@ export function createTaskService(
         task.status = 'cancelled'
         delete task.schedule
         delete task.missedScheduleAtMs
+        delete task.dispatchRequestedAtMs
         const cancelledAt = now()
         log(task, 'cancel', note, 'user', undefined, cancelledAt)
         rescheduleAfterCompletionRule(candidate, task, cancelledAt, extraMutated)
@@ -762,6 +802,9 @@ export function createTaskService(
           throw Error('该任务无需确认补跑')
         }
         delete task.missedScheduleAtMs
+        if (!blockers(candidate, task).length) {
+          task.status = 'in_progress'
+        }
         log(task, 'confirm_missed_run', note, 'user', undefined, now())
         break
       }
@@ -1000,7 +1043,7 @@ export function createTaskService(
         }
       } else if (rule.status === 'todo' && !blockers(candidate, rule).length) {
         delete rule.schedule
-        if (!rule.assigneeBotId) rule.status = 'in_progress'
+        rule.status = 'in_progress'
         log(rule, 'trigger', '', 'system', undefined, tickNow)
         mutated.push({ prev: prevRule, next: rule })
       }
@@ -1010,25 +1053,23 @@ export function createTaskService(
     }
   }
 
-  function canDispatch(t: TaskRecord, today: string) {
+  function canDispatch(t: TaskRecord) {
     const linked = normalizeSessionIds(t.sessionIds, t.sessionId)
     return (
       !t.archived &&
-      t.status === 'todo' &&
+      t.status === 'in_progress' &&
       !!t.assigneeBotId &&
-      linked.length === 0 &&
       !t.launchError &&
       !t.schedule &&
       t.missedScheduleAtMs === undefined &&
-      (!t.planned || t.planned <= today) &&
-      !blockers(rows, t).length
+      !blockers(rows, t).length &&
+      (linked.length === 0 || t.dispatchRequestedAtMs !== undefined)
     )
   }
 
-  function readyForBot(atMs = now()): TaskRecord[] {
-    const today = localDay(new Date(atMs))
+  function readyForBot(_atMs = now()): TaskRecord[] {
     return rows
-      .filter((t) => canDispatch(t, today))
+      .filter((t) => canDispatch(t))
       .sort(
         (a, b) =>
           a.priority - b.priority ||
@@ -1040,19 +1081,27 @@ export function createTaskService(
 
   function linkSession(
     id: string | number,
-    expectedVersion: number,
+    _expectedVersion: number,
     sessionId: string,
-    snapshot?: TaskSessionSnapshot
+    snapshot?: TaskSessionSnapshot,
+    expectedBotId?: string
   ): TaskRecord | undefined {
     const current = resolveTaskRef(rows, id)
-    if (!current || current.version !== expectedVersion || !canDispatch(current, localDay(new Date(now())))) {
+    if (!current || !canDispatch(current)) {
+      return undefined
+    }
+    if (expectedBotId !== undefined && current.assigneeBotId !== expectedBotId) {
       return undefined
     }
     const prevSnap = structuredClone(current)
     const next = structuredClone(current)
     next.status = 'in_progress'
+    const existingIds = normalizeSessionIds(current.sessionIds, current.sessionId)
     const nextRefs = snapshot ? { ...(next.sessionRefs ?? {}), [sessionId]: snapshot } : next.sessionRefs
-    syncSessions(next, [sessionId], nextRefs)
+    syncSessions(next, [sessionId, ...existingIds], nextRefs)
+    next.launchSessionId = sessionId
+    delete next.dispatchRequestedAtMs
+    delete next.launchError
     delete next.schedule
     log(next, 'start', '', 'system', undefined, now())
     commitLocal([{ prev: prevSnap, next }])
@@ -1187,7 +1236,7 @@ export function createTaskService(
                 appliedMutationKey: mutKey
               })
               let val = JSON.parse(mut.payloadJson)
-              if (field === 'assigneeBotId' && typeof val === 'string') {
+              if ((field === 'assigneeBotId' || field === 'launchSessionId') && typeof val === 'string') {
                 val = localizeRefOnImport(val, localNodeId)
               }
               if (
@@ -1196,7 +1245,9 @@ export function createTaskService(
                   field === 'schedule' ||
                   field === 'sourceRuleId' ||
                   field === 'missedScheduleAtMs' ||
-                  field === 'launchSafetyMode')
+                  field === 'launchSafetyMode' ||
+                  field === 'launchSessionId' ||
+                  field === 'dispatchRequestedAtMs')
               ) {
                 delete task[field]
               } else {
@@ -1542,7 +1593,9 @@ export function createTaskService(
               field === 'schedule' ||
               field === 'sourceRuleId' ||
               field === 'missedScheduleAtMs' ||
-              field === 'launchSafetyMode')
+              field === 'launchSafetyMode' ||
+              field === 'launchSessionId' ||
+              field === 'dispatchRequestedAtMs')
           ) {
             delete task[field]
           } else {
@@ -1641,11 +1694,23 @@ export function createTaskService(
     linkSession,
     launchFailed(id: string | number, sessionId: string, message: string) {
       const current = resolveTaskRef(rows, id)
-      if (!current || current.sessionId !== sessionId || current.status !== 'in_progress') return
+      if (!current || current.status !== 'in_progress') return
+      const currentIds = normalizeSessionIds(current.sessionIds, current.sessionId)
+      if (current.launchSessionId && current.launchSessionId !== sessionId) return
+      if (
+        !current.launchSessionId &&
+        currentIds.length > 0 &&
+        !currentIds.includes(sessionId) &&
+        current.dispatchRequestedAtMs === undefined
+      ) {
+        return
+      }
       const prev = structuredClone(current)
       const next = structuredClone(current)
       next.status = 'todo'
       next.launchError = message
+      next.launchSessionId = sessionId
+      delete next.dispatchRequestedAtMs
       log(next, 'comment', message, 'system', undefined, now())
       commitLocal([{ prev, next }])
     },

@@ -157,3 +157,101 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
   expect(db.list()[0]?.status).toBe('todo')
   expect(actions).toEqual(['create', 'edit', 'start', 'comment', 'complete', 'reopen'])
 })
+
+it('flushes dirty inline description before explicit Launch Bot and sends full prompt on explicit Send to Session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'manual-launch-ui-'))
+  const db = createTaskService(join(dir, 'tasks.db'))
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const calls: { action: string; fields?: Record<string, unknown> }[] = []
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) => {
+    if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
+    calls.push({ action: p.action, ...(p.fields ? { fields: p.fields } : {}) })
+    return { ok: true, value: structuredClone(db.command(p)) }
+  })
+  const sendTurnSpy = vi.spyOn(client, 'sendAgentTurn').mockResolvedValue({ ok: true, value: {} })
+
+  const { View } = taskPlugin.page
+  const assignees = [{ id: 'bot_1', name: 'Steward', host: '' }]
+  const sessions = [
+    {
+      id: 'sess_proj_1',
+      host: '',
+      title: 'Auth refactor',
+      scopeName: 'harbors',
+      kind: 'project' as const,
+      updatedAtMs: Date.now(),
+      mirror: { state: 'idle' as const }
+    }
+  ]
+
+  // Seed a todo Bot-assigned task BEFORE rendering so initial task.list loads it immediately
+  const created = db.command({
+    action: 'create',
+    fields: {
+      title: 'Audit auth',
+      assigneeBotId: 'bot_1',
+      planned: new Date().toLocaleDateString('sv-SE')
+    }
+  })
+
+  await act(async () => {
+    await import('../../../../frontend/feature-task/internal/TaskCenter.js')
+    root.render(
+      <Suspense>
+        <View active assignees={assignees} sessions={sessions} />
+      </Suspense>
+    )
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-task-id=":${created.id}"]`)!.click()
+  })
+
+  // Type description WITHOUT firing blur, then immediately click Launch Bot
+  const notes = document.querySelector<HTMLTextAreaElement>('.task-inline-card--expanded .task-inline-card__notes')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(notes), 'value')!.set!.call(notes, 'Verify JWT scopes')
+    notes.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const startBtn = document.querySelector<HTMLButtonElement>('.task-inline-card__start button')!
+  await act(async () => {
+    startBtn.click()
+  })
+
+  // Verify description was flushed via edit BEFORE start, with zero stale-version failure!
+  expect(calls.map((c) => c.action)).toEqual(['edit', 'start'])
+  expect(db.list()[0]).toMatchObject({
+    description: 'Verify JWT scopes',
+    status: 'in_progress'
+  })
+
+  // Link an existing project session via UI popover (must NOT auto-send), then click explicit Send button
+  const linkTrigger = document.querySelector<HTMLButtonElement>(
+    '.task-inline-card--expanded button[aria-label="关联会话"], .task-inline-card--expanded button[aria-label="Link session"]'
+  )!
+  await act(async () => {
+    linkTrigger.click()
+  })
+  const sessionOpt = document.querySelector<HTMLButtonElement>('.task-session-picker__item')!
+  await act(async () => {
+    sessionOpt.click()
+  })
+  expect(sendTurnSpy).not.toHaveBeenCalled()
+
+  const sendBtn = document.querySelector<HTMLButtonElement>('.task-session-item__send')!
+  await act(async () => {
+    sendBtn.click()
+  })
+  expect(sendTurnSpy).toHaveBeenCalledTimes(1)
+  expect(sendTurnSpy.mock.calls[0]![0]).toBe('sess_proj_1')
+  expect(sendTurnSpy.mock.calls[0]![1]).toContain('# Audit auth')
+  expect(sendTurnSpy.mock.calls[0]![1]).toContain('Verify JWT scopes')
+  expect(sendTurnSpy.mock.calls[0]![1]).not.toContain(created.id)
+})

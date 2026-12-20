@@ -463,6 +463,36 @@ export async function startHarborDaemon(
   await releases.restore()
   botSync.attachBotService(botService)
   await botSync.syncAllExistingBots()
+  function readSessionPreview(sessionId: string): string | undefined {
+    if (resourceHost(sessionId)) return undefined
+    const page = storage.readAgentHistory(sessionId, { limit: 64, maxBytes: 32 * 1024 })
+    if (!page.events.length) return undefined
+    const turnTexts = new Map<string, string[]>()
+    const turnOrder: string[] = []
+    let latestError: string | undefined
+    for (const env of page.events) {
+      const ev = env.event
+      if (ev.type === 'message.delta' && ev.role === 'assistant' && ev.delta) {
+        if (!turnTexts.has(ev.turnId)) {
+          turnTexts.set(ev.turnId, [])
+          turnOrder.push(ev.turnId)
+        }
+        turnTexts.get(ev.turnId)!.push(ev.delta)
+      } else if (ev.type === 'turn.finished' && ev.errorMessage) {
+        latestError = ev.errorMessage
+      }
+    }
+    for (let i = turnOrder.length - 1; i >= 0; i--) {
+      const joined = (turnTexts.get(turnOrder[i]!) ?? []).join('').replace(/\s+/g, ' ').trim()
+      if (joined) return joined.length > 140 ? joined.slice(0, 139) + '…' : joined
+    }
+    if (latestError) {
+      const clean = latestError.replace(/\s+/g, ' ').trim()
+      return clean.length > 140 ? clean.slice(0, 139) + '…' : clean
+    }
+    return undefined
+  }
+
   const control = createBusinessControl(paths.configDir, releases.request, enabled => createBusinessPlugins({
     tasks, workers, eventBus, recoverWorkers,
     taskLauncher: {
@@ -485,6 +515,11 @@ export async function startHarborDaemon(
         if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
         return s.status === 'running'
       },
+      readSessionPreview,
+      async cleanupSession(sessionId) {
+        await sessionService.archiveSession(sessionId).catch(() => {})
+        sessionService.deleteSession(sessionId, true)
+      },
       async startConversation(botId, title, prompt, options) {
         const created = await botService.createSession(
           botId,
@@ -498,7 +533,7 @@ export async function startHarborDaemon(
           kickoff: () => agentSupervisor.sendTurn(sessionId, prompt)
         }
       },
-      async startRemoteConversation(hostId, botId, reservedSessionId, title, prompt) {
+      async startRemoteConversation(hostId, botId, reservedSessionId, title, prompt, options) {
         const current = nodes.nodeStatus()
         const peer = current?.peers.find((p) => p.nodeId === hostId)
         if (!current?.enabled || !peer || !peer.online || peer.paused || !peer.workbench) return null
@@ -509,6 +544,7 @@ export async function startHarborDaemon(
           botId,
           title,
           prompt,
+          ...(options?.safetyMode ? { safetyMode: options.safetyMode } : {}),
           origin: {
             hostId: current.nodeId,
             ...(current.name ? { hostName: current.name } : {}),
@@ -999,34 +1035,7 @@ export async function startHarborDaemon(
       }
       return stopped
     },
-    readSessionPreview: sessionId => {
-      const page = storage.readAgentHistory(sessionId, { limit: 64, maxBytes: 32 * 1024 })
-      if (!page.events.length) return undefined
-      const turnTexts = new Map<string, string[]>()
-      const turnOrder: string[] = []
-      let latestError: string | undefined
-      for (const env of page.events) {
-        const ev = env.event
-        if (ev.type === 'message.delta' && ev.role === 'assistant' && ev.delta) {
-          if (!turnTexts.has(ev.turnId)) {
-            turnTexts.set(ev.turnId, [])
-            turnOrder.push(ev.turnId)
-          }
-          turnTexts.get(ev.turnId)!.push(ev.delta)
-        } else if (ev.type === 'turn.finished' && ev.errorMessage) {
-          latestError = ev.errorMessage
-        }
-      }
-      for (let i = turnOrder.length - 1; i >= 0; i--) {
-        const joined = (turnTexts.get(turnOrder[i]!) ?? []).join('').replace(/\s+/g, ' ').trim()
-        if (joined) return joined.length > 140 ? joined.slice(0, 139) + '…' : joined
-      }
-      if (latestError) {
-        const clean = latestError.replace(/\s+/g, ' ').trim()
-        return clean.length > 140 ? clean.slice(0, 139) + '…' : clean
-      }
-      return undefined
-    },
+    readSessionPreview,
     workers, notifications,
     diagnostics,
     onNodeRequest: nodes.request,

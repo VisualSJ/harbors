@@ -62,3 +62,35 @@ it('never starts the same reserved remote session twice and rejects another orig
   await expect(run(input, { nodeId: 'other' })).rejects.toThrow('已占用')
   expect(createStructuredAgent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reservedSessionId }))
 })
+
+it('forwards explicit safetyMode on remote delegate.start to agentSupervisor.createStructuredAgent', async () => {
+  const reservedSessionId = 'sess_task_remote_1'
+  const origin = { sessionId: reservedSessionId, botId: 'harbor-task' }
+  const session = { sessionId: reservedSessionId, botId: 'B', title: 'Audit', delegatedFrom: { ...origin, hostId: 'host' } }
+  const createStructuredAgent = vi.fn().mockResolvedValue({ ok: true, value: session })
+  const run = nodeResources({
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex', homePath: '/tmp/b' }) },
+    sessionService: { getSession: () => undefined },
+    agentSupervisor: { createStructuredAgent }
+  } as unknown as Parameters<typeof nodeResources>[0])
+
+  await run(
+    {
+      op: 'delegate',
+      action: 'start',
+      reservedSessionId,
+      origin,
+      botId: 'B',
+      title: 'Audit',
+      prompt: 'Check repo',
+      safetyMode: 'plan'
+    },
+    { nodeId: 'host' }
+  )
+  expect(createStructuredAgent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reservedSessionId,
+      defaultSafetyMode: 'plan'
+    })
+  )
+})

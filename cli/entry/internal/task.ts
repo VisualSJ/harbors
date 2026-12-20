@@ -4,6 +4,7 @@ import {
   createHarborError,
   RPC_METHOD,
   TaskCommandSchema,
+  TaskRecurrenceSafetySchema,
   TaskRecurrenceSchema,
   TaskStatusSchema,
   TaskUnmergeRequestSchema,
@@ -53,7 +54,10 @@ function matchTaskRef(rows: readonly TaskRecord[], ref?: string): TaskRecord | u
   return matches.length === 1 ? matches[0] : undefined
 }
 
-function parseCliRecurrence(flag: (key: string) => string | undefined):
+function parseCliRecurrence(
+  flag: (key: string) => string | undefined,
+  allowStandaloneSafety = false
+):
   | { readonly ok: true; readonly recurrence?: TaskRecurrence }
   | { readonly ok: false; readonly message: string } {
   const every = flag('every')?.trim()
@@ -62,7 +66,7 @@ function parseCliRecurrence(flag: (key: string) => string | undefined):
   const domRaw = flag('day-of-month')?.trim()
   const onMissRaw = flag('on-miss')?.trim()
   const safety = flag('safety')?.trim()
-  if (!every && !time && !daysRaw && !domRaw && !onMissRaw && !safety) {
+  if (!every && !time && !daysRaw && !domRaw && !onMissRaw && (allowStandaloneSafety || !safety)) {
     return { ok: true }
   }
   if (!every) {
@@ -220,6 +224,18 @@ export async function runTask(
   if (flag('planned') !== undefined) fields.planned = flag('planned') || null
   if (flag('due') !== undefined) fields.due = flag('due') ? Date.parse(flag('due')!) : null
   if (flag('bot') !== undefined) fields.assigneeBotId = flag('bot') || null
+  if ((sub === 'create' || sub === 'edit') && flag('safety') !== undefined && !flag('every')?.trim()) {
+    const rawSafety = flag('safety')!.trim()
+    if (!rawSafety) {
+      fields.launchSafetyMode = null
+    } else {
+      const parsedSafety = TaskRecurrenceSafetySchema.safeParse(rawSafety)
+      if (!parsedSafety.success) {
+        return invalid('Invalid --safety. Expected plan|default|accept-edits|auto|bypass')
+      }
+      fields.launchSafetyMode = parsedSafety.data
+    }
+  }
   if ((sub === 'create' || sub === 'edit') && flag('session') !== undefined) {
     fields.sessionIds = flag('session')!
       .split(',')
@@ -252,7 +268,10 @@ export async function runTask(
     if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
       return invalid('Invalid --status. Expected todo|in_progress|done|cancelled')
   }
-  const recParsed = sub === 'schedule' || sub === 'create' || sub === 'edit' ? parseCliRecurrence(flag) : { ok: true as const }
+  const recParsed =
+    sub === 'schedule' || sub === 'create' || sub === 'edit'
+      ? parseCliRecurrence(flag, sub === 'create' || sub === 'edit')
+      : { ok: true as const }
   if (!recParsed.ok) return invalid(recParsed.message)
   const action = sub === 'import' ? 'create' : sub === 'run-now' ? 'runNow' : sub === 'confirm-missed' ? 'confirmMissedRun' : sub
   const parsed = TaskCommandSchema.safeParse({

@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import {
+  ArrowUpIcon,
   BotIcon,
   ChatIcon,
   CheckIcon,
@@ -164,6 +165,7 @@ export function TaskLinkedSessionsList({
   editable,
   busy,
   onOpenSession,
+  onSendToSession,
   onLink,
   onUnlink
 }: {
@@ -173,6 +175,7 @@ export function TaskLinkedSessionsList({
   editable?: boolean
   busy?: boolean
   onOpenSession?: (sessionId: string) => void
+  onSendToSession?: (sessionId: string) => void
   onLink?: (sessionId: string) => void
   onUnlink?: (sessionId: string) => void
 }) {
@@ -241,6 +244,19 @@ export function TaskLinkedSessionsList({
                   </span>
                 )}
               </button>
+              {editable && onSendToSession && item.kind !== 'terminal' && !item.isRemoteOffline && (
+                <Tooltip content={l('发送任务内容到该会话', 'Send task details to this session')}>
+                  <button
+                    type="button"
+                    className="task-session-item__send"
+                    disabled={busy}
+                    aria-label={l('发送任务内容到 ', 'Send task to ') + displayHead}
+                    onClick={() => onSendToSession(item.id)}
+                  >
+                    <ArrowUpIcon size={12} />
+                  </button>
+                </Tooltip>
+              )}
               {editable && onUnlink && (
                 <Tooltip content={l('解除关联（不删除原会话）', 'Unlink (keeps original session)')}>
                   <button

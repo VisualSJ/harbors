@@ -176,9 +176,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     let waitingForHost: string | undefined
     if (
       t.assigneeBotId &&
-      sessionIds.length === 0 &&
       !t.archived &&
-      t.status === 'todo' &&
+      t.status === 'in_progress' &&
+      (sessionIds.length === 0 || t.dispatchRequestedAtMs !== undefined) &&
       !t.launchError
     ) {
       const botHost = resourceHost(t.assigneeBotId)
@@ -488,6 +488,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         )
         const deny = (message: string) => rpcErr(id, createHarborError('UNAUTHORIZED', message))
 
+        if (method.startsWith('task.')) {
+          return deny('受管 Agent 进程无权读取或操作个人任务')
+        }
         if (method === RPC_METHOD.AGENT_APPROVE) {
           return deny('受管 Agent 进程无权自行或代为批准工具权限（agent.approve），必须由人工审批')
         }
