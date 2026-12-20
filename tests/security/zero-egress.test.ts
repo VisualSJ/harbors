@@ -359,10 +359,39 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
         rows: 24
       })
       let ptyOutput = ''
-      ptyProc.onData((chunk) => { ptyOutput += Buffer.from(chunk).toString('utf8') })
+      let checkDrain
+      ptyProc.onData((chunk) => {
+        ptyOutput += Buffer.from(chunk).toString('utf8')
+        if (ptyOutput.includes('zero-egress-pty-ok')) {
+          checkDrain?.()
+        }
+      })
       await new Promise((resolveExit, rejectExit) => {
-        const t = setTimeout(() => rejectExit(new Error('PTY timeout')), 5000)
-        ptyProc.onExit(() => { clearTimeout(t); resolveExit(undefined) })
+        let settled = false
+        let exited = false
+        let drainTimer
+        const finish = (fn) => {
+          if (settled) return
+          settled = true
+          clearTimeout(t)
+          if (drainTimer) clearTimeout(drainTimer)
+          fn()
+        }
+        const t = setTimeout(() => finish(() => rejectExit(new Error('PTY timeout'))), 5000)
+        // stdout (fd 1) and ctrlOut (fd 4) are separate pipes; wait for both exit and data drain.
+        checkDrain = () => {
+          if (exited) {
+            finish(() => resolveExit(undefined))
+          }
+        }
+        ptyProc.onExit(() => {
+          exited = true
+          if (ptyOutput.includes('zero-egress-pty-ok')) {
+            finish(() => resolveExit(undefined))
+            return
+          }
+          drainTimer = setTimeout(() => finish(() => resolveExit(undefined)), 1000)
+        })
       })
       if (!ptyOutput.includes('zero-egress-pty-ok')) {
         throw new Error('Unexpected PTY output: ' + ptyOutput)

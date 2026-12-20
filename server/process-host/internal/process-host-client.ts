@@ -756,12 +756,49 @@ export async function ensureProcessHost(
     )
   }
   if (probe === 'alive') {
-    const connected = await connectProcessHost({
+    let connected = await connectProcessHost({
       socketPath: paths.socketPath,
       token,
       claimController: true
     })
-    return connected
+    if (connected.ok) {
+      return connected
+    }
+    // A previous sidecar can finish closing between probeUnixSocket('alive') and
+    // connectProcessHost(). Re-probe briefly only for ECONNREFUSED/ENOENT; fail
+    // closed on 'indeterminate' and only spawn once the socket is confirmed 'dead'.
+    let socketDead = false
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const msg = connected.error.message
+      if (!msg.includes('ECONNREFUSED') && !msg.includes('ENOENT')) {
+        return connected
+      }
+      await new Promise((r) => setTimeout(r, 80))
+      const reProbe = await probeUnixSocket(paths.socketPath, 300)
+      if (reProbe === 'indeterminate') {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Process host socket probe is indeterminate at ${paths.socketPath}; refusing to spawn duplicate sidecar`
+          )
+        )
+      }
+      if (reProbe === 'dead') {
+        socketDead = true
+        break
+      }
+      connected = await connectProcessHost({
+        socketPath: paths.socketPath,
+        token,
+        claimController: true
+      })
+      if (connected.ok) {
+        return connected
+      }
+    }
+    if (!socketDead) {
+      return connected
+    }
   }
 
   const entryPath = options.entryPath ?? defaultProcessHostEntryPath()
