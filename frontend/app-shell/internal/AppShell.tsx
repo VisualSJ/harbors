@@ -6,7 +6,7 @@ import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
 import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
 import type { AgentCatalogEntry, BotRecord, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
-import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import { PageShellSlotsContext, type PageShellSlots } from '../../plugin-api/index.js'
 import {
   Banner, Button, Panel, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
@@ -90,6 +90,8 @@ const RECONNECT_NOTICE_DELAY_MS = 1_500
 
 const botScope = (id: string) => 'bot:' + id
 const projectScope = (id: string) => 'project:' + id
+
+export const ManagementHosts = createContext<readonly { id: string; name: string }[]>([])
 
 export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlugin[] }) {
   const { t, locale } = useI18n()
@@ -1222,7 +1224,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     <QuotaMenu hosts={quotaHosts} defaultHost={activeQuotaHost} compact />
   ) : undefined
 
-  const compactNodeStatus = !remote && nodes.status?.enabled && connectionKey ? (
+  const compactNodeStatus = !(hubRemote && savedHubTargets.length >= 2) && nodes.status?.enabled && connectionKey ? (
     <NodeStatusMenu status={nodes.status} items={network.items} compact onOpenConnection={() => {
       if (overlaySessions) {
         setNarrowFullSidebar(false)
@@ -1648,7 +1650,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const displayConn: ConnectionSnapshot = { ...conn, serverInfo: activeServerInfo }
   const connectionActions = (
     <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={displayConn} onOpenConnection={openConnection}
-      deviceMenu={!remote && nodes.status?.enabled ? (
+      deviceMenu={!(hubRemote && savedHubTargets.length >= 2) && nodes.status?.enabled ? (
         <NodeStatusMenu status={nodes.status} items={network.items} connState={displayConn.state} onOpenConnection={openConnection} />
       ) : hubRemote && savedHubTargets.length >= 2 ? (
         <RemoteHubHostMenu
@@ -1743,6 +1745,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   if (!remote && conn.needsLaunch && workbenchGrantKey()) return <LocalBrowser />
 
   return (
+    <ManagementHosts.Provider value={[{ id: '', name: localName }, ...writableHosts]}>
     <TooltipProvider>
       <div className="hb-shell">
         <header className="hb-topbar" inert={inlineNavigation} aria-hidden={inlineNavigation} data-folded={inlineNavigation}>
@@ -2076,5 +2079,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         )}
       </div>
     </TooltipProvider>
+    </ManagementHosts.Provider>
   )
 }

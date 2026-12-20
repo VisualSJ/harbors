@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { RPC_METHOD, type PluginBundle, type PluginStatus } from '@harbor/contracts'
+import { RPC_METHOD, WorkbenchReleaseRequest, type PluginBundle, type PluginStatus } from '@harbor/contracts'
 import type { HarborRpcClient } from '../../rpc-client/index.js'
 
 const PLUGIN_COOKIE_NAME = 'harbor_plugin_session'
@@ -62,6 +62,19 @@ export async function servePlugins(
     return res.end(reply.value.js)
   }
   if (!safeEqual(req.headers.authorization, 'Bearer ' + session)) return res.writeHead(403).end()
+  // Business changes require bearer authentication and both optimistic locks.
+  const selection = /^\/api\/plugins\/business\/(task|bot)\/(builtin|[a-f0-9-]{36})\/([a-f0-9-]{36})\/(enable|disable)$/.exec(url)
+  if (selection && req.method === 'POST') {
+    const parsed = WorkbenchReleaseRequest.safeParse({
+      action: 'setEnabled', businessVersion: 1, id: selection[1], revision: selection[2],
+      generation: selection[3], enabled: selection[4] === 'enable'
+    })
+    if (!parsed.success) return res.writeHead(400).end()
+    const result = await client.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, parsed.data)
+    if (!result.ok) return res.writeHead(409).end()
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify(result.value))
+  }
   const action = /^\/api\/plugins\/(restart|rollback|css)\/([a-z]+)\/([a-f0-9-]{36})$/.exec(url)
   res.setHeader('Content-Type', 'application/json')
   if (action?.[1] === 'css' && req.method === 'GET') {

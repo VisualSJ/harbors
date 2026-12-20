@@ -25,6 +25,13 @@ export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
   { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass', shortZh: 'Bypass', shortEn: 'Bypass' }
 ]
 
+export function duplicateTaskFields(task: TaskRecord) {
+  const { title, description, acceptance, planned, due, tags, assigneeBotId, launchSafetyMode,
+    nativeLaunchMode, priority } = task
+  return { title, description, acceptance, planned, due, tags, assigneeBotId, launchSafetyMode,
+    nativeLaunchMode, priority }
+}
+
 export function taskLaunchSafetyOptions(assignee?: { readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly PermissionTier[]; readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[] }) {
   const inherit = TASK_LAUNCH_SAFETY_OPTIONS[0]!
   if (!assignee?.agentKind) return [inherit]
@@ -57,8 +64,8 @@ export function taskReauthMessage(
   const status = task.executionGrant?.authorizationStatus
   if (status === 'authorization_revoked') {
     return locale === 'zh'
-      ? '原授权已被撤销，需本机管理员重新授权后恢复自动执行'
-      : 'Authorization was revoked. Re-authorize on the host to resume automatic runs.'
+      ? '原授权已被撤销，需本人重新授权后恢复自动执行'
+      : 'Authorization was revoked. Re-authorize to resume automatic runs.'
   }
   if (status === 'invalidated') {
     return locale === 'zh'
@@ -515,13 +522,15 @@ export function defaultRecurrenceForPreset(
   preset: string,
   hasBot: boolean,
   timeOfDay = '09:00',
-  todayStr = localDay()
+  todayStr = localDay(),
+  previous?: TaskRecurrence
 ): TaskRecurrence | undefined {
   const [y, m, d] = todayStr.split('-').map(Number)
   const dateObj = y && m && d ? new Date(y, m - 1, d) : new Date()
   const isoWd = dateObj.getDay() === 0 ? 7 : dateObj.getDay()
-  const baseMissed = hasBot ? 'remind_only' : 'catch_up_once'
-  const baseSafety = hasBot ? ('plan' as const) : undefined
+  const baseMissed = previous?.missedPolicy ?? (hasBot ? 'remind_only' : 'catch_up_once')
+  const launch = hasBot && previous?.nativeLaunchMode ? { nativeLaunchMode: previous.nativeLaunchMode }
+    : hasBot && previous?.launchSafetyMode ? { launchSafetyMode: previous.launchSafetyMode } : {}
   const timeZone = (() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -530,19 +539,19 @@ export function defaultRecurrenceForPreset(
     }
   })()
   if (preset === 'daily') {
-    return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+    return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
   if (preset === 'weekdays') {
-    return { mode: 'calendar', frequency: 'weekdays', timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+    return { mode: 'calendar', frequency: 'weekdays', timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
   if (preset === 'weekly') {
-    return { mode: 'calendar', frequency: 'weekly', daysOfWeek: [isoWd], timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+    return { mode: 'calendar', frequency: 'weekly', daysOfWeek: [isoWd], timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
   if (preset === 'monthly') {
-    return { mode: 'calendar', frequency: 'monthly', dayOfMonth: dateObj.getDate(), timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+    return { mode: 'calendar', frequency: 'monthly', dayOfMonth: dateObj.getDate(), timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
   if (preset === 'after_7d') {
-    return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed, ...(baseSafety ? { launchSafetyMode: baseSafety } : {}) }
+    return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
   return undefined
 }

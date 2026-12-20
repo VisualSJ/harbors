@@ -817,7 +817,7 @@ export function RecurringOverview({
         const native = schedule.recurrence?.nativeLaunchMode
         const nativeLabel = native ? taskLaunchSafetyOptions(assignees.find(a => a.id === rule.assigneeBotId))
           .find(option => option.value === `@native:${native.value}`)?.en ?? native.value : undefined
-        const safetyLabel = rule.assigneeBotId ? (nativeLabel ?? schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
+        const safetyLabel = rule.assigneeBotId ? (nativeLabel ?? schedule.recurrence?.launchSafetyMode ?? l('继承 Bot 默认', 'Bot default')) : undefined
         const assignedLabel = rule.assigneeBotId ? (botName?.(rule.assigneeBotId) ?? rule.assigneeBotId) : undefined
 
         if (isEditing) {

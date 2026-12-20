@@ -56,6 +56,7 @@ function matchTaskRef(rows: readonly TaskRecord[], ref?: string): TaskRecord | u
 
 function parseCliRecurrence(
   flag: (key: string) => string | undefined,
+  nativeLaunchMode?: { agent: string; value: string },
   allowStandaloneSafety = false
 ):
   | { readonly ok: true; readonly recurrence?: TaskRecurrence }
@@ -124,7 +125,7 @@ function parseCliRecurrence(
     ...base,
     ...(time ? { timeOfDay: time } : {}),
     ...(missedPolicy ? { missedPolicy } : {}),
-    ...(safety ? { launchSafetyMode: safety } : {})
+    ...(nativeLaunchMode ? { nativeLaunchMode } : safety ? { launchSafetyMode: safety } : {})
   })
   if (!parsed.success) {
     return { ok: false, message: 'Invalid recurrence flags. Check --time HH:mm, --days 1..7, --day-of-month 1..31|last, --safety tier' }
@@ -224,7 +225,21 @@ export async function runTask(
   if (flag('planned') !== undefined) fields.planned = flag('planned') || null
   if (flag('due') !== undefined) fields.due = flag('due') ? Date.parse(flag('due')!) : null
   if (flag('bot') !== undefined) fields.assigneeBotId = flag('bot') || null
+  const rawNative = flag('native-mode')?.trim()
+  const separator = rawNative?.indexOf(':') ?? -1
+  const native = rawNative && separator > 0 && rawNative.slice(separator + 1).trim()
+    ? { agent: rawNative.slice(0, separator).trim(), value: rawNative.slice(separator + 1).trim() }
+    : undefined
+  if ('native-mode' in input.flags && (!native || 'safety' in input.flags ||
+      !['create', 'edit', 'schedule', 'run-now'].includes(sub) || (sub === 'schedule' && !flag('every')))) {
+    return invalid('Use --native-mode <agent>:<value> without --safety (schedule requires --every)')
+  }
+  if (native && (sub === 'create' || sub === 'edit') && !flag('every')?.trim()) {
+    fields.nativeLaunchMode = native
+    fields.launchSafetyMode = null
+  }
   if ((sub === 'create' || sub === 'edit') && flag('safety') !== undefined && !flag('every')?.trim()) {
+    fields.nativeLaunchMode = null
     const rawSafety = flag('safety')!.trim()
     if (!rawSafety) {
       fields.launchSafetyMode = null
@@ -270,13 +285,15 @@ export async function runTask(
   }
   const recParsed =
     sub === 'schedule' || sub === 'create' || sub === 'edit'
-      ? parseCliRecurrence(flag, sub === 'create' || sub === 'edit')
+      ? parseCliRecurrence(flag, native, sub === 'create' || sub === 'edit')
       : { ok: true as const }
   if (!recParsed.ok) return invalid(recParsed.message)
   const action = sub === 'import' ? 'create' : sub === 'run-now' ? 'runNow' : sub === 'confirm-missed' ? 'confirmMissedRun' : sub
   const parsed = TaskCommandSchema.safeParse({
     action,
     id: arg && sub !== 'import' ? arg.trim() : undefined,
+    ...(sub === 'run-now' && native ? { runNowNativeLaunchMode: native } : {}),
+    ...(sub === 'run-now' && flag('safety') !== undefined ? { runNowSafetyMode: flag('safety') || null } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
     note: flag('note'),

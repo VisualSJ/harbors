@@ -1005,7 +1005,7 @@ export function createTaskService(
           task.executionGrant?.authorizationStatus === 'authorization_revoked' &&
           actor.kind === 'remote_device'
         ) {
-          throw Error('该任务授权已被撤销，需本机管理员显式接管重签')
+          throw Error('该任务授权已被撤销，需本人重新授权')
         }
         const nowMs = now()
         if (input.keepCurrentInstance && input.recurrence !== undefined && !isRecurringSchedule(task.schedule)) {
@@ -1017,7 +1017,7 @@ export function createTaskService(
               existingRule.executionGrant?.authorizationStatus === 'authorization_revoked' &&
               actor.kind === 'remote_device'
             ) {
-              throw Error('该循环规则授权已被撤销，需本机管理员显式接管重签')
+              throw Error('该循环规则授权已被撤销，需本人重新授权')
             }
             const prevRule = structuredClone(existingRule)
             existingRule.schedule = buildNextCycleSchedule(
@@ -1150,7 +1150,7 @@ export function createTaskService(
           task.executionGrant?.authorizationStatus === 'authorization_revoked' &&
           actor.kind === 'remote_device'
         ) {
-          throw Error('该自动化任务授权已被撤销，需本机管理员显式接管重签后方可恢复')
+          throw Error('该自动化任务授权已被撤销，需本人重新授权后方可恢复')
         }
         if (actor.kind === 'remote_device' && requestedTaskSafetyMode(task) === 'bypass') {
           throw Error('远程设备严禁恢复 bypass 权限自动化任务')

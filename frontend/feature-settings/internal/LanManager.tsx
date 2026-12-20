@@ -11,6 +11,7 @@ import {
   Badge,
   Banner,
   Button,
+  ConfirmDialog,
   CopyButton,
   Disclosure,
   Field,
@@ -956,6 +957,7 @@ export function AuthorizedBrowsersSection({
   const t = useT()
   const { status, busy, runManage } = controller
   const devices = status?.devices ?? []
+  const [confirm, setConfirm] = useState<{ node: string; id: string; approved: number }>()
   const [expiryEdits, setExpiryEdits] = useState<Record<string, string>>({})
   const nowMs = status?.serverTimeMs ?? Date.now()
 
@@ -971,7 +973,7 @@ export function AuthorizedBrowsersSection({
               device.graceExpiresAtMs !== undefined
                 ? Math.max(0, Math.ceil((device.graceExpiresAtMs - nowMs) / 86_400_000))
                 : undefined
-            const effectiveMax = device.graceExpiresAtMs ?? device.maxExpiresAtMs ?? device.expiresAtMs
+            const effectiveMax = Math.min(device.expiresAtMs, device.graceExpiresAtMs ?? device.maxExpiresAtMs ?? Infinity)
             const remainingDays = Math.max(0, Math.ceil((effectiveMax - nowMs) / 86_400_000))
             const showExpiryWarn = graceDays === undefined && remainingDays <= 7
 
@@ -1010,7 +1012,24 @@ export function AuthorizedBrowsersSection({
                     </Button>
                   </div>
                 </div>
-                {!device.fullTrust && <p>{t('hub.legacyTrustHint')}</p>}
+                {!device.fullTrust && status && <>
+                  <p>{t('hub.legacyTrustHint')}</p>
+                  <Button size="sm" disabled={busy} onClick={() => setConfirm({
+                    node: status.nodeId, id: device.deviceId, approved: device.approvedAtMs
+                  })}>{t('nodes.confirmTrust')}</Button>
+                  {confirm?.node === status.nodeId && confirm.id === device.deviceId &&
+                    confirm.approved === device.approvedAtMs && (
+                    <ConfirmDialog title={t('nodes.confirmTrust')} confirmLabel={t('nodes.confirmTrust')}
+                      onClose={() => setConfirm(undefined)} onConfirm={() => {
+                        setConfirm(undefined)
+                        void runManage({ action: 'confirmDeviceTrust', deviceId: device.deviceId,
+                          approvedAtMs: device.approvedAtMs, fullTrust: true })
+                      }}>
+                      <p>{status.name} · <bdi>{device.name}</bdi> · {device.hubName} · {device.deviceId.slice(0, 16)}</p>
+                      <p>{t('hub.fullTrustHint')}</p>
+                    </ConfirmDialog>
+                  )}
+                </>}
                 <div className="hb-lan-row">
                   <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryEdits[device.deviceId] ?? ''} onChange={event => setExpiryEdits(old => ({ ...old, [device.deviceId]: event.target.value }))} /></label>
                   <Button size="sm" disabled={busy || Boolean(expiryEdits[device.deviceId]) && (!Number.isInteger(Number(expiryEdits[device.deviceId])) || Number(expiryEdits[device.deviceId]) < 1 || Number(expiryEdits[device.deviceId]) > 3650)} onClick={() => void runManage({ action: 'setDeviceExpiry', deviceId: device.deviceId, ...(expiryEdits[device.deviceId] ? { expiresInDays: Number(expiryEdits[device.deviceId]) } : {}) })}>{t('hub.applyExpiry')}</Button>

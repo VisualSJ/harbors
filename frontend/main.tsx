@@ -6,24 +6,47 @@ import * as agentUi from './agent-ui/index.js'
 
 import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
 import { liveView } from './plugin-api/index.js'
-import { StrictMode, useContext } from 'react'
+import { StrictMode, useContext, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { settingsPlugin, terminalSection, RunPage } from './feature-settings/index.js'
-import { botPlugin, nodesPlugin, AppShell, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
-import { CpuIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
-import { RPC_METHOD } from '@harbor/contracts'
-import { clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
+import { botPlugin, nodesPlugin, AppShell, ManagementHosts, LanGate, SessionPresentation, type ShellPlugin } from './app-shell/index.js'
+import { Select, useT, CpuIcon, BotIcon, TerminalIcon, initLocale, initTheme } from './design-system/index.js'
+import { RPC_METHOD, type DiagnosticsSnapshot, type PluginStatus } from '@harbor/contracts'
+import { isLanClient, clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
+
+function ManagementTarget({ children }: { children: (host: string) => ReactNode }) {
+  const hosts = useContext(ManagementHosts)
+  const [host, setHost] = useState('')
+  const t = useT()
+  const offline = !!host && !hosts.some(item => item.id === host)
+  return <>
+    <Select ariaLabel={t('prefs.targetHost')} value={host || 'local'}
+      options={[...hosts.map(item => ({ value: item.id || 'local', label: item.name })),
+        ...(offline ? [{ value: host, label: t('prefs.offline'), disabled: true }] : [])]}
+      onValueChange={key => setHost(key === 'local' ? '' : key)} />
+    {offline ? <p>{t('prefs.offline')}</p> : children(host)}
+  </>
+}
+
+async function manageRelease(host: string, params: Record<string, unknown>) {
+  const result = await sharedProtocolClient.callHost<PluginStatus[]>(host, RPC_METHOD.DAEMON_PLUGINS, params)
+  if (!result.ok) throw Error(result.error.message)
+  return result.value
+}
 
 const localReleases = startReleases({
   'agent-ui': agentUi, 'state-agents': agents, 'state-bots': bots, 'state-tasks': tasks, 'state-workspaces': workspaces
 })
 const plugins: readonly ShellPlugin[] = [
-  ...(localReleases ? [{
+  {
     id: 'harbor.releases', label: 'plugins.title', required: true, panels: [],
-    settings: [{ id: 'releases', label: 'plugins.title', group: 'service', localOnly: true,
-      navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 20 }, Page: ReleaseSettings }]
-  } as const] : []),
+    settings: [{ id: 'releases', label: 'plugins.title', group: 'service',
+      navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 20 }, Page: () => (
+        <ManagementTarget>{host => <ReleaseSettings key={host} host={host}
+          manage={host || !localReleases ? manageRelease : undefined} />}</ManagementTarget>
+      ) }]
+  },
   settingsPlugin, nodesPlugin, botPlugin, taskPlugin,
   {
     id: 'harbor.agent-defaults', label: 'prefs.global', required: true, panels: [],
@@ -72,19 +95,20 @@ const plugins: readonly ShellPlugin[] = [
     }]
   },
   {
-    id: 'harbor.developer', label: 'dev.title', localOnly: true, inspect: true,
+    id: 'harbor.developer', label: 'dev.title', localOnly: !isLanClient(), inspect: !isLanClient(),
     panels: [{
       id: 'developer.viewer', kind: 'workbench', commandId: 'developer.open',
       menu: { id: 'developer.tools', label: 'dev.title', icon: <CpuIcon size={15} aria-hidden /> },
       load: async () => {
         const { DeveloperTools } = await import('./feature-developer/index.js')
-        return ({ visible, inspect, connectionKey }) => inspect
-          ? <DeveloperTools visible={visible} inspect={inspect} connectionKey={connectionKey}
-              readClient={after => clientDiagnostics.read({ after, limit: 500 })}
-              readServer={(after, signal) => sharedProtocolClient.request(
-                RPC_METHOD.DIAGNOSTICS_READ, { after, limit: 500 }, { signal, timeoutMs: 5000 }
-              )} />
-          : null
+        return ({ visible, inspect, connectionKey }) => (
+          <ManagementTarget>{host => <DeveloperTools key={host} visible={visible}
+            inspect={inspect} connectionKey={connectionKey}
+            readClient={after => clientDiagnostics.read({ after, limit: 500 })}
+            readServer={(after, signal) => sharedProtocolClient.callHost<DiagnosticsSnapshot>(
+              host, RPC_METHOD.DIAGNOSTICS_READ, { after, limit: 500 }, 5000, { signal }
+            )} />}</ManagementTarget>
+        )
       }
     }]
   }

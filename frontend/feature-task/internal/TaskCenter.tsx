@@ -40,6 +40,7 @@ import {
 } from './TaskInlineCard.js'
 import {
   dependenciesOf,
+  duplicateTaskFields,
   newestTaskFirst,
   recurringRuleId,
   taskSessionIds,
@@ -952,17 +953,7 @@ export function TaskCenter({
                     }}
                     onDuplicate={() => {
                       setExpandedKey('')
-                      setCreating({
-                        title: row.title,
-                        description: row.description,
-                        acceptance: row.acceptance,
-                        planned: row.planned,
-                        due: row.due,
-                        tags: row.tags,
-                        assigneeBotId: row.assigneeBotId,
-                        launchSafetyMode: row.launchSafetyMode,
-                        priority: row.priority
-                      })
+                      setCreating(duplicateTaskFields(row))
                     }}
                     onCollapse={() => {
                       setExpandedKey('')

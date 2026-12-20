@@ -230,7 +230,9 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 
 ## daemon.plugins
 
-本人可通过可信工作台或人工 CLI 管理目标主机插件。所有入口校验操作来源、目标、签名和版本，拒绝受管进程。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
+远程工作台调用 `daemon.plugins` 或 `hub.manage.confirmDeviceTrust` 前须协商 `workbench-management-v1`。跨机中转逐段检查能力交集，缺少能力时仅拒绝相应操作。能力不代表授权，目标主机仍校验实时信任状态。现有 CLI 与本机后台使用同包入口。
+
+本人可通过可信工作台或人工 CLI 管理目标主机插件。远程工作台仅允许查询状态、按当前 revision 重启或回滚、按 revision 和 generation 启停业务插件。跨机经 `node.call` 转发到选定主机，不通过此通道下载或安装插件代码。所有入口校验操作来源、目标、签名和版本，拒绝受管进程。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
 
 - `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。本人经 CLI 或任一可信工作台可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-plugin-control.md)。
 - `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。

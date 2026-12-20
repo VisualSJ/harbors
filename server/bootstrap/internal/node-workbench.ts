@@ -245,7 +245,7 @@ export function openNodeWorkbench(
           error: createHarborError(
             'UNAUTHORIZED',
             method === 'agent.plugins' && (params.action === 'installLink' || params.action === 'uninstall')
-              ? '自定义 Agent 适配器本地目录挂载与卸载仅限目标主机本机执行'
+              ? '请使用已确认完整信任的个人工作台管理适配器目录'
               : decision.reason
           )
         }

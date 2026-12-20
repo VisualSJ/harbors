@@ -81,7 +81,7 @@ export function ConnectionActions({
   const isConnected = conn.state === 'connected'
   return (
     <div className="hb-topbar__right">
-      {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
+      {isConnected && (remote ? conn.serverInfo?.multiHost : conn.serverInfo?.canManageLan) === true && (
         <LanManager conn={conn} onOpen={onOpenPhone} />
       )}
       {isConnected && deviceMenu ? deviceMenu : (

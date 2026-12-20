@@ -11,7 +11,7 @@ interface Inspection {
 interface Props {
   readonly visible: boolean
   readonly connectionKey: string
-  readonly inspect: () => Inspection
+  readonly inspect?: () => Inspection
   readonly readClient: (after: number) => DiagnosticPage
   readonly readServer: (after: number, signal: AbortSignal) => Promise<Result<DiagnosticsSnapshot>>
 }
@@ -25,7 +25,7 @@ function time(ms: number) {
 }
 
 function Runtime({ snapshot, inspection, rows }: {
-  snapshot?: DiagnosticsSnapshot['runtime']; inspection: Inspection; rows: readonly Row[]
+  snapshot?: DiagnosticsSnapshot['runtime']; inspection?: Inspection; rows: readonly Row[]
 }) {
   const t = useT()
   const metrics = stats(rows)
@@ -41,15 +41,17 @@ function Runtime({ snapshot, inspection, rows }: {
       <div>P95<strong>{duration(metrics.p95)}</strong></div>
       <div>{t('dev.errors')}<strong>{metrics.errors}</strong></div>
     </div>
-    <h3>{t('dev.plugins')} · {inspection.plugins.length}</h3>
-    {inspection.plugins.map(plugin => <div className="hb-dev__item" key={plugin.id}>
-      <code>{plugin.id}</code><span>{t('dev.subscriptions')} {plugin.subscriptions}</span>
-    </div>)}
-    <h3>{t('dev.panels')} · {inspection.panels.length}</h3>
-    {inspection.panels.map(panel => <div className="hb-dev__item" key={panel.id}>
-      <span><b>{panel.pluginId}</b><br/><code>{panel.id}</code></span>
-      <span>{t(panel.visible ? 'dev.visible' : 'dev.hidden')} · {t('dev.subscriptions')} {panel.subscriptions}</span>
-    </div>)}
+    {inspection && <>
+      <h3>{t('dev.plugins')} · {inspection.plugins.length}</h3>
+      {inspection.plugins.map(plugin => <div className="hb-dev__item" key={plugin.id}>
+        <code>{plugin.id}</code><span>{t('dev.subscriptions')} {plugin.subscriptions}</span>
+      </div>)}
+      <h3>{t('dev.panels')} · {inspection.panels.length}</h3>
+      {inspection.panels.map(panel => <div className="hb-dev__item" key={panel.id}>
+        <span><b>{panel.pluginId}</b><br/><code>{panel.id}</code></span>
+        <span>{t(panel.visible ? 'dev.visible' : 'dev.hidden')} · {t('dev.subscriptions')} {panel.subscriptions}</span>
+      </div>)}
+    </>}
   </div>
 }
 
@@ -97,7 +99,7 @@ export function DeveloperTools(props: Props) {
   const [selected, select] = useState<string>()
   const [rows, setRows] = useState<readonly Row[]>([])
   const [take, setTake] = useState(100)
-  const [inspection, setInspection] = useState<Inspection>({ plugins: [], panels: [] })
+  const [inspection, setInspection] = useState<Inspection>()
   const [snapshot, setSnapshot] = useState<DiagnosticsSnapshot['runtime']>()
   const [error, setError] = useState(false)
   const [drops, setDrops] = useState(0)
@@ -124,7 +126,7 @@ export function DeveloperTools(props: Props) {
         pos.server = server?.cursor ?? pos.server
         setError(!server)
         setSnapshot(server?.runtime)
-        setInspection(services.current.inspect())
+        setInspection(services.current.inspect?.())
         const total = client.dropped + (server?.dropped ?? 0)
         const more = server?.hasMore || client.hasMore
         if (pos.dropped < 0 && server) pos.dropped = total

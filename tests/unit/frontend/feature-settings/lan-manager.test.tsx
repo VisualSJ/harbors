@@ -9,7 +9,7 @@ import {
   type NodeInviteResult,
   type NodeStatus
 } from '@harbor/contracts'
-import { HubGatewaySection, useHubStatusController } from '../../../../frontend/feature-settings/internal/LanManager.js'
+import { AuthorizedBrowsersSection, HubGatewaySection, useHubStatusController } from '../../../../frontend/feature-settings/internal/LanManager.js'
 import { NodePanel, NodesContext } from '../../../../frontend/app-shell/internal/Nodes.js'
 import { settings } from '../../../../frontend/state-settings/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
@@ -79,6 +79,32 @@ function makeHubStatus(baseMs: number, overrides: Partial<HubStatus> = {}): HubS
     ...overrides
   }
 }
+
+it('warns at actual expiry and requires confirmation before upgrading an existing browser', () => {
+  const { container, root } = mountContainer()
+  const runManage = vi.fn().mockResolvedValue(true)
+  const now = Date.now()
+  const deviceId = 'd'.repeat(64)
+  const status = makeHubStatus(now, { devices: [{
+    deviceId, name: 'Old Phone', hubName: 'LAN', fullTrust: false, approvedAtMs: now,
+    expiresAtMs: now + 86_400_000, maxExpiresAtMs: now + 90 * 86_400_000
+  }] })
+  try {
+    act(() => root.render(<AuthorizedBrowsersSection controller={{
+      status, error: '', busy: false, runManage, refreshInvite: async () => undefined, clearActiveInvite: () => {}
+    }} />))
+    expect(container.querySelector('[data-testid="device-expiry-warn-badge"]')).not.toBeNull()
+    const button = container.querySelectorAll('button')[1]!
+    act(() => button.click())
+    expect(runManage).not.toHaveBeenCalled()
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Old Phone')
+    act(() => Array.from(dialog.querySelectorAll('button')).find(b => b.textContent === button.textContent)!.click())
+    expect(runManage).toHaveBeenCalledWith({ action: 'confirmDeviceTrust', deviceId, approvedAtMs: now, fullTrust: true })
+  } finally {
+    act(() => root.unmount())
+  }
+})
 
 it('requires an explicit full-trust decision for a browser pairing', () => {
   const { container, root } = mountContainer()

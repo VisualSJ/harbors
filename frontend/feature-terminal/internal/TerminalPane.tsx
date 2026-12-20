@@ -489,12 +489,12 @@ export function TerminalPane({
       }
     >
       <div className="hb-terminal" style={{ backgroundColor: appearance.theme.background }}>
-        {(touchMode || control?.remoteControlled) && (
+        {(touchMode || (control && !serverWritable)) && (
           <div className="hb-terminal__control">
             <span role="status">
               {t(writable ? 'terminal.inputHint' : control?.remoteControlled ? 'terminal.controlledRemotely' : 'terminal.viewOnly')}
             </span>
-            <Button size="sm" variant="secondary" disabled={!control || (remote && !serverWritable && control.remoteControlled)}
+            <Button size="sm" variant="secondary" disabled={!control}
               onClick={handleControl}>
               {t(!touchMode ? 'terminal.reclaimControl' : writable ? 'terminal.releaseControl' : 'terminal.takeControl')}
             </Button>

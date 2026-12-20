@@ -3,6 +3,7 @@ import { chmodSync, existsSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import {
   DEFAULT_DEVICE_CAPABILITIES,
+  FULL_DEVICE_CAPABILITIES,
   DENY_ALL_DEVICE_CAPABILITIES,
   nodeIdFromPublicKey,
   normalizeDeviceCapabilities,
@@ -520,6 +521,18 @@ export function createDeviceRegistry(
       const normalized = normalizeDeviceCapabilities(caps)
       const res = setCapsStmt.run(JSON.stringify(normalized), normalized.multiHost ? 1 : 0, id, time, time)
       if (!res.changes) return false
+      changed()
+      return true
+    },
+    confirmDeviceTrust(id: string, approvedAtMs: number): boolean {
+      const time = now()
+      const row = lookupActiveDevice.get(id, time)
+      if (!row || row.fullTrust !== 0 || row.approvedAtMs !== approvedAtMs) return false
+      const result = db.prepare(`UPDATE devices SET fullTrust = 1, capabilities = ?, multiHost = 1
+        WHERE deviceId = ? AND approvedAtMs = ? AND publicKey IS NOT NULL AND fullTrust = 0
+        AND expiresAtMs > ? AND COALESCE(graceExpiresAtMs, maxExpiresAtMs) > ?`)
+        .run(JSON.stringify(FULL_DEVICE_CAPABILITIES), id, approvedAtMs, time, time)
+      if (!result.changes) return false
       changed()
       return true
     },

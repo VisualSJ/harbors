@@ -158,7 +158,7 @@ export function verifyTaskExecutionGrant(
     return {
       ok: false,
       code: 'GRANT_REVOKED',
-      reason: '任务执行授权已被撤销（authorization_revoked），需本机管理员显式接管重签'
+      reason: '任务执行授权已被撤销（authorization_revoked），需本人重新授权'
     }
   }
   if (grant.authorizationStatus !== 'active') {

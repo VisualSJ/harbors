@@ -385,6 +385,40 @@ describe('Device capabilities enforcement and audit fail-closed vs immediate red
     expect(DEVICE_CAPABILITIES).toHaveLength(11)
   })
 
+  it('confirms only a current legacy approval after audit and preserves its deadline', async () => {
+    await withTempDir(async (dir) => {
+      const devices = createDeviceRegistry(join(dir, 'devices.db'), () => {}, () => {})
+      const key = generateEd25519KeyPair()
+      const legacy = devices.approvePublicKey({
+        publicKey: key.publicKey, name: 'Browser', hubId: 'lan', hubName: 'LAN'
+      })
+      const options = { failIncrease: true }
+      const securityAudit = makeStubAudit(options)
+      const nodes = createNodes({
+        dataDir: dir, loopbackOnly: true, devices, securityAudit,
+        execute: async () => ({}), changed: () => {},
+        openWorkbench: () => ({ call: async () => ({}), close: () => {} })
+      })
+      try {
+        const approve = { action: 'confirmDeviceTrust', deviceId: legacy.deviceId,
+          approvedAtMs: legacy.approvedAtMs, fullTrust: true } as const
+        expect((await nodes.manageHub(approve)).ok).toBe(false)
+        expect(devices.listHubDevices()[0]?.fullTrust).toBe(false)
+        options.failIncrease = false
+        expect((await nodes.manageHub({ ...approve, approvedAtMs: 1 })).ok).toBe(false)
+        expect((await nodes.manageHub(approve)).ok).toBe(true)
+        expect(devices.authorizePublicKey(key.publicKey)).toMatchObject({
+          fullTrust: true, expiresAtMs: legacy.expiresAtMs, capabilities: FULL_DEVICE_CAPABILITIES
+        })
+        expect((await nodes.manageHub(approve)).ok).toBe(false)
+        expect(securityAudit.events.at(-1)?.action).toBe('device.confirmFullTrust')
+      } finally {
+        await nodes.close()
+        devices.close()
+      }
+    })
+  })
+
   it('rechecks trusted device authorization after an asynchronous management audit', async () => {
     await withTempDir(async (dir) => {
       const devices = createDeviceRegistry(join(dir, 'devices.db'), () => {}, () => {})
@@ -410,6 +444,13 @@ describe('Device capabilities enforcement and audit fail-closed vs immediate red
         }, () => authorized)
         expect(result.ok).toBe(false)
         expect(devices.capabilities(approved.deviceId)).toEqual(DEFAULT_DEVICE_CAPABILITIES)
+        authorized = true
+        const upgrade = await nodes.manageHub({
+          action: 'confirmDeviceTrust', deviceId: approved.deviceId,
+          approvedAtMs: approved.approvedAtMs, fullTrust: true
+        }, () => authorized)
+        expect(upgrade.ok).toBe(false)
+        expect(devices.listHubDevices()[0]?.fullTrust).toBe(false)
       } finally {
         await nodes.close()
         devices.close()

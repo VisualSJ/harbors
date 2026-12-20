@@ -38,7 +38,7 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
       return false
     }
     const owner = terminals.get(id)?.owner
-    return owner ? owner === conn : local(conn)
+    return owner ? owner === conn : local(conn) && !terminals.get(id)?.viewers.has(conn)
   }
 
   function state(conn: Peer, sessionId: SessionId, control: Control): TerminalControlState {
@@ -46,11 +46,13 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
       sessionId,
       revision: control.revision,
       writable: canWrite(conn, sessionId),
-      remoteControlled: !!control.owner
+      remoteControlled: !!control.owner && !local(control.owner)
     }
   }
 
   function transfer(id: SessionId, control: Control, owner?: Peer) {
+    // On disconnect or release only one local viewer resumes input.
+    owner ??= [...control.viewers].find(viewer => local(viewer) && viewer !== control.owner)
     if (control.owner === owner) return
     control.owner = owner
     control.revision = ++revision
@@ -68,6 +70,7 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
         terminals.set(id, control)
       }
       control.viewers.add(conn)
+      if (!control.owner && local(conn)) control.owner = conn
       return state(conn, id, control)
     },
     detach(conn: Peer, id: SessionId): void {
@@ -84,12 +87,10 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
       if (action === 'release') {
         if (control.owner !== conn) return err(createHarborError('CONFLICT', 'Only the controller can release control'))
         transfer(id, control)
-      } else if (local(conn)) {
-        transfer(id, control)
-      } else if (conn.fullTrust === true) {
+      } else if (local(conn) || conn.fullTrust === true) {
         transfer(id, control, conn)
       } else {
-        if (control.owner && control.owner !== conn) {
+        if (control.owner && !local(control.owner) && control.owner !== conn) {
           return err(createHarborError('CONFLICT', 'Another remote view controls this terminal'))
         }
         transfer(id, control, conn)

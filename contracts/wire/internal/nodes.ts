@@ -29,6 +29,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
         'node.manage',
         'daemon.status',
         'daemon.autostart',
+        'daemon.plugins',
         'diagnostics.read',
         'workspace.directories',
         'workspace.files',

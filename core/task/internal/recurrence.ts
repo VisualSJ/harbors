@@ -157,8 +157,7 @@ export function normalizeRecurrence(
       frequency: 'custom_minutes',
       minutes,
       timeZone: tz,
-      missedPolicy: hasBot ? 'remind_only' : 'catch_up_once',
-      ...(hasBot ? { launchSafetyMode: 'plan' } : {})
+      missedPolicy: hasBot ? 'remind_only' : 'catch_up_once'
     }
   }
 
@@ -166,7 +165,7 @@ export function normalizeRecurrence(
   if (input.nativeLaunchMode && input.launchSafetyMode) throw Error('请选择一种启动模式')
   parseTimeOfDay(timeOfDay)
   const missedPolicy = input.missedPolicy ?? (hasBot ? 'remind_only' : 'catch_up_once')
-  const launchSafetyMode = input.nativeLaunchMode ? undefined : hasBot ? (input.launchSafetyMode ?? 'plan') : input.launchSafetyMode
+  const launchSafetyMode = input.launchSafetyMode
 
   if (input.mode === 'after_completion') {
     const afterDays = input.afterDays ?? 1

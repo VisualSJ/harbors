@@ -153,11 +153,16 @@ export function TaskInlineCreateCard({
     const clean = title.trim()
     if (!clean || busy) return
     const fields = buildFields(clean)
+    const schedule = recurrence && {
+      ...recurrence,
+      ...(fields.nativeLaunchMode ? { nativeLaunchMode: fields.nativeLaunchMode } : {}),
+      ...(fields.launchSafetyMode ? { launchSafetyMode: fields.launchSafetyMode } : {})
+    }
     if (startImmediately && onCreateAndStart) {
-      await onCreateAndStart(fields, recurrence)
+      await onCreateAndStart(fields, schedule)
       return
     }
-    const ok = await onCreate(fields, keepOpen, recurrence)
+    const ok = await onCreate(fields, keepOpen, schedule)
     if (ok && keepOpen) {
       setTitle('')
       setDescription('')
@@ -382,6 +387,7 @@ export function TaskInlineCreateCard({
                   data-active={!assigneeBotId || undefined}
                   onClick={() => {
                     setAssigneeBotId(null)
+                    setLaunchSafetyMode(null)
                     setBotOpen(false)
                   }}
                 >
@@ -394,6 +400,7 @@ export function TaskInlineCreateCard({
                     className="task-popover-preset"
                     data-active={assigneeBotId === a.id || undefined}
                     onClick={() => {
+                      if (a.id !== assigneeBotId) setLaunchSafetyMode(null)
                       setAssigneeBotId(a.id)
                       setBotOpen(false)
                     }}

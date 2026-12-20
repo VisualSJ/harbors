@@ -15,6 +15,8 @@ import {
   MAX_HUB_FRAME_BYTES,
   negotiateProtocol,
   NODE_CAPABILITIES,
+  WORKBENCH_MANAGEMENT,
+  needsWorkbenchManagement,
   nodeIdFromPublicKey,
   NodeOperation,
   normalizeDeviceCapabilities,
@@ -299,6 +301,9 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       })
     }
 
+    const supported = (input: NodeOperation) => input.op !== 'workbench' ||
+      !needsWorkbenchManagement(input.method, input.params) ||
+      negotiation.effectiveCapabilities.includes(WORKBENCH_MANAGEMENT)
     const link: PeerRouteLink = {
       hubId,
       channelId,
@@ -331,6 +336,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       },
       call(input: NodeOperation): Promise<unknown> {
         if (closed) return Promise.reject(new Error('节点离线'))
+        if (!supported(input)) return Promise.reject(new Error('请更新并重新连接目标主机以使用此管理操作'))
         const id = nextReqId++
         const timeoutMs =
           input.op === 'delegate' ? 185_000 : input.op === 'workbench' ? 65_000 : 15_000
@@ -448,7 +454,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         case 'request': {
           const parsed = NodeOperation.safeParse(msg.input)
-          if (!parsed.success) {
+          if (!parsed.success || !supported(parsed.data)) {
             sendEncrypted({ type: 'response', id: msg.id, ok: false, error: '无效的节点请求参数' })
             return
           }
