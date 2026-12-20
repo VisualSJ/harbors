@@ -357,7 +357,6 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       RPC_METHOD.LAN_STATUS,
       RPC_METHOD.LAN_ENABLE,
       RPC_METHOD.LAN_DISABLE,
-      RPC_METHOD.WORKSPACE_DIRECTORIES,
       RPC_METHOD.DIAGNOSTICS_READ,
       RPC_METHOD.DAEMON_STATUS,
       RPC_METHOD.DAEMON_SHUTDOWN,
@@ -436,9 +435,13 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         trace: expect.objectContaining({ traceId: parent.traceId })
       })
     )
-    const botReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
-    expect(botReply.error).toBeUndefined()
-    const phoneBotId = (botReply.result as { botId: string }).botId
+    // Default-capability phone lacks adminSettings (bot.create denied); create MobileBot via local CLI.
+    const deniedBotReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    expect(deniedBotReply.error?.code).toBe('UNAUTHORIZED')
+    const createdBot = unwrap(
+      await cli.call<{ botId: string }>(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    )
+    const phoneBotId = createdBot.botId
     const sessReply = await phone.call(RPC_METHOD.BOT_CREATE_SESSION, { botId: phoneBotId })
     const sessId = (sessReply.result as { sessionId: string }).sessionId
 

@@ -6,6 +6,7 @@ import {
   type AgentKind,
   type BotRecord
 } from '@harbor/contracts'
+import { endpoint } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalString,
@@ -121,6 +122,20 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
       if (!validBotSafety)
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot safety mode'))
       const existing = botService.get(botId)
+      if (safetyMode === 'bypass') {
+        if (endpoint(conn) === 'device') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
+        }
+        if (params.confirmDangerousBypass !== true) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
+            )
+          )
+        }
+      }
       if (safetyMode === 'bypass' && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',

@@ -149,6 +149,7 @@ export interface IAgentSupervisor {
   listAgentEvents(sessionId: SessionId, afterSeq?: number): readonly AgentEventEnvelope[]
   lastAgentSeq(sessionId: SessionId): number
   pendingApprovalCount(sessionId: SessionId): number
+  getPendingApproval?(sessionId: SessionId, requestId: RequestId): AgentEventEnvelope | undefined
   readAgentHistory(
     sessionId: SessionId,
     query: AgentHistoryQuery,

@@ -171,6 +171,10 @@ export function NodePanel() {
     name: string
     localTaskCount: number
   } | null>(null)
+  const [confirmAuthorizePeer, setConfirmAuthorizePeer] = useState<{
+    nodeId: string
+    name: string
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
@@ -530,7 +534,12 @@ export function NodePanel() {
                   <Button
                     variant="primary"
                     disabled={busy}
-                    onClick={() => void manage('authorize', { nodeId: device.nodeId })}
+                    onClick={() =>
+                      setConfirmAuthorizePeer({
+                        nodeId: device.nodeId,
+                        name: device.name || device.alias || short(device.nodeId)
+                      })
+                    }
                   >
                     {t('nodes.allow')}
                   </Button>
@@ -583,6 +592,25 @@ export function NodePanel() {
                 </Button>
               )}
             </section>
+          )}
+          {confirmAuthorizePeer && (
+            <ConfirmDialog
+              title={t('hub.peerAuthorizeTitle')}
+              confirmLabel={t('hub.peerAuthorizeConfirm')}
+              onClose={() => setConfirmAuthorizePeer(null)}
+              onConfirm={() => {
+                const target = confirmAuthorizePeer
+                setConfirmAuthorizePeer(null)
+                void manage('authorize', { nodeId: target.nodeId })
+              }}
+            >
+              <p className="hb-confirm-copy">
+                {t('hub.peerAuthorizeDesc', {
+                  name: confirmAuthorizePeer.name,
+                  id: short(confirmAuthorizePeer.nodeId)
+                })}
+              </p>
+            </ConfirmDialog>
           )}
           {confirmSyncPeer && (
             <ConfirmDialog

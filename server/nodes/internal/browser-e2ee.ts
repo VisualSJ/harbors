@@ -7,6 +7,8 @@ import {
   decodePtyFencedWritePayload,
   decodePtyFlowPayload,
   decodePtyWritePayload,
+  DEFAULT_DEVICE_CAPABILITIES,
+  DENY_ALL_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
   encodeFrame,
   encodeJsonFrame,
@@ -17,6 +19,7 @@ import {
   HelloParamsSchema,
   nodeIdFromPublicKey,
   NON_RPC_AUTHZ_RULES,
+  normalizeDeviceCapabilities,
   PROTOCOL_VERSION,
   randomHex,
   resolveCompositeSubAction,
@@ -28,6 +31,7 @@ import {
   type AuthzContext,
   type AuthzDecision,
   type AuthzPort,
+  type DeviceCapabilities,
   type DeviceCapability,
   type E2eeChannel,
   type HubAuthorizedDevice,
@@ -49,6 +53,7 @@ export interface HubDeviceStorePort {
     readonly hubId: string
     readonly hubName: string
     readonly multiHost?: boolean
+    readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
   }): HubAuthorizedDevice
   authorizePublicKey(publicKey: string): {
     readonly deviceId: string
@@ -57,11 +62,21 @@ export interface HubDeviceStorePort {
     readonly hubId?: string
     readonly hubName: string
     readonly multiHost: boolean
+    readonly capabilities?: DeviceCapabilities
+    readonly maxExpiresAtMs?: number
+    readonly graceExpiresAtMs?: number
   } | undefined
   touchActiveDevice?(deviceId: string, throttleMs?: number): boolean
+  capabilities?(id: string): DeviceCapabilities
+  setDeviceCapabilities?(id: string, caps: Partial<Record<DeviceCapability, boolean>>): boolean
   multiHost(id: string): boolean
   setMultiHost(id: string, enabled: boolean): boolean
-  decide?(id: string, allow: boolean, multiHost?: boolean): boolean
+  decide?(
+    id: string,
+    allow: boolean,
+    multiHost?: boolean,
+    capabilities?: Partial<Record<DeviceCapability, boolean>>
+  ): boolean
   revoke(id: string): boolean
   sweep(): void
 }
@@ -72,7 +87,7 @@ export interface BrowserVirtualConnection {
   readonly clientKind: 'remote'
   readonly deviceId: string
   multiHost?: boolean
-  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
+  deviceCapabilities?: DeviceCapabilities
   readonly capabilities: readonly string[]
   sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
   sendEvent(event: ServerEvent): boolean
@@ -106,7 +121,7 @@ export interface PendingDeviceSasApproval {
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(multiHost: boolean): void
+  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>): void
   deny(): void
 }
 
@@ -210,20 +225,56 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     if (effectiveRule.requestsBypass) {
       return { allowed: false, code: 'BYPASS_DENIED', reason: 'Remote devices cannot enable bypass', requiredCapability: 'bypass' }
     }
-    // Fail-closed fallback when AuthzPort is not injected (unit tests):
-    // Mirrors legacyCompatibilityBridge without widening permissions.
-    if (Object.hasOwn(RPC_POLICIES, action) && RPC_POLICIES[action as RpcMethod].permission === 'local') {
-      const allowMultiHostNodeCall =
-        subject.multiHost === true &&
-        (action === RPC_METHOD.NODE_STATUS || action === RPC_METHOD.NODE_CALL)
-      if (!allowMultiHostNodeCall) {
-        return { allowed: false, code: 'LOCAL_ONLY', reason: 'Local access required', requiredCapability: 'local_only' }
+    // Fail-closed fallback when AuthzPort is not injected (unit tests).
+    const caps = normalizeDeviceCapabilities(subject.capabilities)
+    if (effectiveRule.allOfCapabilities?.length) {
+      const missing = effectiveRule.allOfCapabilities.find((cap) => !caps[cap])
+      if (missing) {
+        return {
+          allowed: false,
+          code: missing === 'multiHost' ? 'MULTI_HOST_DENIED' : 'CAPABILITY_DENIED',
+          reason: `Missing required capability: ${missing}`,
+          requiredCapability: missing
+        }
+      }
+      return { allowed: true, code: 'ALLOWED', reason: 'Authorized' }
+    }
+    if (effectiveRule.anyOfCapabilities?.length) {
+      if (effectiveRule.anyOfCapabilities.some((cap) => caps[cap])) {
+        return { allowed: true, code: 'ALLOWED', reason: 'Authorized' }
+      }
+      return {
+        allowed: false,
+        code: 'CAPABILITY_DENIED',
+        reason: `Requires one of capabilities: ${effectiveRule.anyOfCapabilities.join(', ')}`,
+        requiredCapability: effectiveRule.capability ?? effectiveRule.anyOfCapabilities[0]
       }
     }
-    if (action === RPC_METHOD.NODE_CALL && subject.multiHost !== true) {
-      return { allowed: false, code: 'MULTI_HOST_DENIED', reason: 'multiHost required', requiredCapability: 'multiHost' }
+    if (effectiveRule.capability) {
+      if (caps[effectiveRule.capability]) {
+        return { allowed: true, code: 'ALLOWED', reason: 'Authorized' }
+      }
+      return {
+        allowed: false,
+        code: effectiveRule.capability === 'multiHost' ? 'MULTI_HOST_DENIED' : 'CAPABILITY_DENIED',
+        reason: `Missing required capability: ${effectiveRule.capability}`,
+        requiredCapability: effectiveRule.capability
+      }
     }
-    return { allowed: true, code: 'ALLOWED', reason: 'Allowed by M2.1 fallback bridge' }
+    return { allowed: false, code: 'POLICY_MISSING', reason: `Incomplete capability rule for ${action}` }
+  }
+
+  function resolveLiveDeviceCapabilities(
+    deviceId: string,
+    fallbackMultiHost: boolean
+  ): DeviceCapabilities {
+    if (deps.devices.capabilities) {
+      return normalizeDeviceCapabilities(deps.devices.capabilities(deviceId))
+    }
+    return normalizeDeviceCapabilities({
+      ...DENY_ALL_DEVICE_CAPABILITIES,
+      multiHost: fallbackMultiHost
+    })
   }
 
   function authorizeRemote(
@@ -231,18 +282,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     action: string,
     params?: Record<string, unknown>
   ): AuthzDecision {
-    const hasExplicitCaps = session.conn.deviceCapabilities !== undefined
     const ctx: AuthzContext = {
       subject: {
         kind: 'remote_device',
         deviceId: session.deviceId,
-        ...(hasExplicitCaps
-          ? { capabilities: session.conn.deviceCapabilities }
-          : {
-              multiHost: session.conn.multiHost === true,
-              // M2.1 legacyCompatibilityBridge: switch to strict default capabilities in M2.3
-              legacyCompatibilityBridge: true
-            })
+        capabilities: session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
       },
       action,
       params
@@ -255,7 +299,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     channelId: string,
     deviceId: string,
     publicKey: string,
-    initialMultiHost: boolean,
+    initialCaps: DeviceCapabilities,
     e2ee: E2eeChannel
   ): ActiveBrowserSession {
     const mapKey = keyOf(hubId, deviceId, channelId)
@@ -279,7 +323,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       transport: 'ws',
       clientKind: 'remote',
       deviceId,
-      ...(initialMultiHost ? { multiHost: true } : {}),
+      ...(initialCaps.multiHost ? { multiHost: true } : {}),
+      deviceCapabilities: initialCaps,
       capabilities: CLIENT_CAPABILITIES,
       sendFrame(kind, payload) {
         const encoded = encodeFrame(kind as import('@harbor/contracts').FrameKind, payload)
@@ -393,7 +438,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             session.destroy(true, 4003, 'Device revoked')
             return
           }
-          session.conn.multiHost = currentAuth.multiHost ? true : undefined
+          const liveCaps = currentAuth.capabilities
+            ? normalizeDeviceCapabilities(currentAuth.capabilities)
+            : resolveLiveDeviceCapabilities(session.deviceId, currentAuth.multiHost)
+          session.conn.deviceCapabilities = liveCaps
+          session.conn.multiHost = liveCaps.multiHost ? true : undefined
           if (!session.helloCompleted) {
             session.helloCompleted = true
             deps.bridge.onConnect(session.conn)
@@ -405,7 +454,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               authenticated: true,
               clientKind: 'remote',
               deviceId: session.deviceId,
-              ...(currentAuth.multiHost ? { multiHost: true } : {}),
+              ...(liveCaps.multiHost ? { multiHost: true } : {}),
               bootId: deps.bridge.bootId,
               chatAttachments: true,
               serverTimeMs: now()
@@ -425,8 +474,15 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         // Slide 30-day expiry forward (throttled in device registry) while the paired session stays active
         deps.devices.touchActiveDevice?.(session.deviceId)
 
-        // Refresh live multiHost flag in case host toggled it
-        session.conn.multiHost = deps.devices.multiHost(session.deviceId) ? true : undefined
+        // Refresh live persisted capabilities in case host changed or tightened them
+        const refreshedCaps = deps.devices.capabilities
+          ? normalizeDeviceCapabilities(deps.devices.capabilities(session.deviceId))
+          : normalizeDeviceCapabilities({
+              ...(session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES),
+              multiHost: deps.devices.multiHost(session.deviceId)
+            })
+        session.conn.deviceCapabilities = refreshedCaps
+        session.conn.multiHost = refreshedCaps.multiHost ? true : undefined
 
         // Chunked chat attachment upload/read over E2EE channel (zero plaintext on Hub!)
         if (
@@ -484,6 +540,15 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       if (!session.helloCompleted) continue
 
       deps.devices.touchActiveDevice?.(session.deviceId)
+
+      const frameCaps = deps.devices.capabilities
+        ? normalizeDeviceCapabilities(deps.devices.capabilities(session.deviceId))
+        : normalizeDeviceCapabilities({
+            ...(session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES),
+            multiHost: deps.devices.multiHost(session.deviceId)
+          })
+      session.conn.deviceCapabilities = frameCaps
+      session.conn.multiHost = frameCaps.multiHost ? true : undefined
 
       if (frame.kind === FRAME_KIND.PTY_WRITE) {
         const decoded = decodePtyWritePayload(frame.payload)
@@ -618,12 +683,15 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
         const existingDevice = deps.devices.authorizePublicKey(hs.publicKey)
         if (existingDevice) {
+          const existingCaps = existingDevice.capabilities
+            ? normalizeDeviceCapabilities(existingDevice.capabilities)
+            : resolveLiveDeviceCapabilities(hs.deviceId, existingDevice.multiHost)
           deps.sendRelay(hubId, fromId, channelId, {
             kind: 'e2ee.state',
             state: 'authorized',
-            multiHost: existingDevice.multiHost
+            multiHost: existingCaps.multiHost
           })
-          openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, existingDevice.multiHost, e2ee)
+          openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, existingCaps, e2ee)
           return true
         }
 
@@ -715,23 +783,30 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           channelId,
           code: sasCode,
           expiresAtMs,
-          approve(multiHost: boolean) {
+          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>) {
             awaitingApproval.delete(mapKey)
             recentDenied.delete(hs.deviceId)
             deps.consumeInvite(boundInviteId)
+            const approvedCaps = capabilities !== undefined
+              ? normalizeDeviceCapabilities(capabilities)
+              : normalizeDeviceCapabilities({
+                  ...DEFAULT_DEVICE_CAPABILITIES,
+                  multiHost
+                })
             deps.devices.approvePublicKey({
               publicKey: hs.publicKey,
               name: hs.deviceName,
               hubId,
               hubName,
-              multiHost
+              multiHost: approvedCaps.multiHost,
+              capabilities: approvedCaps
             })
             deps.onAuthPolicyChanged()
-            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, multiHost, e2ee)
+            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, e2ee)
             deps.sendRelay(hubId, fromId, channelId, {
               kind: 'e2ee.state',
               state: 'authorized',
-              multiHost
+              multiHost: approvedCaps.multiHost
             })
           },
           deny() {

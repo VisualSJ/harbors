@@ -1,5 +1,5 @@
 import {
-  createHarborError, createTrace, RPC_METHOD, RPC_POLICIES, validateRpcParams,
+  createHarborError, createTrace, DENY_ALL_DEVICE_CAPABILITIES, RPC_METHOD, RPC_POLICIES, validateRpcParams,
   type AuthzContext, type AuthzPort, type DeviceCapability, type DiagnosticsSnapshot,
   type RpcMethod, type RpcRequest, type RpcResponse
 } from '@harbor/contracts'
@@ -50,13 +50,7 @@ export function guardRequests<C extends Peer>(
         ? {
             kind: 'remote_device',
             deviceId: conn.deviceId ?? conn.id ?? 'remote',
-            ...(conn.deviceCapabilities !== undefined
-              ? { capabilities: conn.deviceCapabilities }
-              : {
-                  multiHost: conn.multiHost === true,
-                  // M2.1 legacyCompatibilityBridge: switch to strict default capabilities in M2.3
-                  legacyCompatibilityBridge: true
-                })
+            capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
           }
         : {
             kind: 'local_admin',

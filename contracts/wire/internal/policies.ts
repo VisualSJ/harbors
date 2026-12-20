@@ -43,6 +43,7 @@ const schemas = {
   'settings.save': z.object({
     scope: z.enum(['global', 'bot']), id: z.string().max(256),
     version: z.number().int().nonnegative().safe(),
+    confirmDangerousBypass: z.boolean().optional(),
     values: z.object({
       agent: token.optional(), modelAgent: token.optional(), model: token.optional(),
       effort: z.string().regex(/^[a-z_]{1,32}$/).optional(),

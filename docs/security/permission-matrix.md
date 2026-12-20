@@ -1,6 +1,6 @@
 # Harbors 权限矩阵与访问控制规范（Permission Matrix）
 
-> 状态：M2.1 统一授权契约与鉴权切口已落地（`contracts/wire/internal/authz.ts`、`contracts/wire/internal/policies.ts`、`server/auth/internal/authz.ts`）。`browser-e2ee.ts`、`requests.ts`、`node-workbench.ts` 与 `dispatcher.ts` 已接入统一 `authorizeAction` 切口并消除 `memory.manage`/`workspace.directories` 策略脑裂；在 M2.3 完成设备能力与 `PeerEffectiveGrant` 持久化之前，存量未携带显式 `capabilities` 的连接通过显式命名的 `legacyCompatibilityBridge` 保持零扩权兼容，未知方法/子动作一律 `fail-closed` 拒绝。
+> 状态：M2.1 统一授权契约与鉴权切口、M2.2 审计日志与失败分流、M2.3 设备 11 项能力持久化（`devices.db` 0o600、90 天绝对上限、一次性 7 天宽限期）、移除设备 `legacyCompatibilityBridge`、`approval.requested` 服务端可信风险分级、`bypass` 双确认及终端/Agent 覆写封堵已落地。仅 `peer_node` (`node-workbench.ts` / `authorizePeerNode`) 保留 M2.1 `legacyCompatibilityBridge` 留待 M2.5 处理。
 
 ---
 

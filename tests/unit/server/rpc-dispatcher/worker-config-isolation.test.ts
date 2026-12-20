@@ -313,7 +313,7 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
   await dispatcher.handler.onRpcRequest(ui, {
     id: 'p1-mode',
     method: RPC_METHOD.AGENT_SET_CONFIG,
-    params: { sessionId: proj1.sessionId, configId: 'mode', value: 'bypass' }
+    params: { sessionId: proj1.sessionId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
   })
   expect(sessionService.getSession(proj1.sessionId)?.launch).toEqual({
     model: 'opus',
@@ -375,7 +375,7 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
   await dispatcher.handler.onRpcRequest(ui, {
     id: 'par-mode',
     method: RPC_METHOD.AGENT_SET_CONFIG,
-    params: { sessionId: parentId, configId: 'mode', value: 'bypass' }
+    params: { sessionId: parentId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
   })
 
   // Another new Bot A conversation still cleanly uses Bot A's saved defaults (unpolluted).

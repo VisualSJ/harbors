@@ -538,13 +538,14 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
 
     // Unknown method must be blocked immediately with UNAUTHORIZED (never reaching bridge.onRpcRequest!)
     sendRpc('u1', 'security.unknownEvilMethod', {})
-    // memory.manage & workspace.directories must match requests.ts (blocked under legacy bridge)
+    // M2.3: default device has workspaceRead=true (read allowed) and adminSettings=false / terminalControl=false (write & PTY denied)
     sendRpc('m1', RPC_METHOD.MEMORY, { action: 'read', bot: 'b1' })
+    sendRpc('m2', RPC_METHOD.MEMORY, { action: 'save', bot: 'b1', text: 'nope' })
     sendRpc('w1', RPC_METHOD.WORKSPACE_DIRECTORIES, {})
     // bypass create blocked immediately
     sendRpc('b1', RPC_METHOD.AGENT_CREATE, { safetyMode: 'bypass' })
 
-    // PTY frame without explicit error, also verified via authz cutpoint
+    // PTY frame blocked because default device lacks terminalControl
     const ptyFrame = encodeFrame(FRAME_KIND.PTY_WRITE, encodePtyWritePayload('term-1', new Uint8Array([65])))
     if (!ptyFrame.ok) throw new Error('pty encode failed')
     const sealedPty = clientChannel.seal(ptyFrame.value)
@@ -555,11 +556,11 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
     })
 
     await vi.waitFor(() => {
-      expect(relays.filter((r) => r.payload.kind === 'e2ee.frame').length).toBeGreaterThanOrEqual(5)
+      expect(relays.filter((r) => r.payload.kind === 'e2ee.frame').length).toBeGreaterThanOrEqual(6)
     })
 
-    expect(onRpcRequest).not.toHaveBeenCalled()
-    expect(onPtyWrite).toHaveBeenCalledTimes(1) // legacy bridge permits pty.write until M2.3 persists capabilities
+    expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toEqual(['m1', 'w1'])
+    expect(onPtyWrite).not.toHaveBeenCalled()
     devices.close()
   })
 

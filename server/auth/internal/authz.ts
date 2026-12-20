@@ -165,18 +165,27 @@ function checkCapabilitiesAgainstRule(
   action: string,
   ctx: AuthzContext
 ): AuthzDecision {
-  // Special case: high-risk approval requires approvalHighRisk (denying high-risk is allowed with approvalStandard).
+  // Special case: high-risk or unknown approval requires approvalHighRisk (denying is allowed with approvalStandard).
   if (action === RPC_METHOD.AGENT_APPROVE) {
-    const isHighRisk = ctx.resource?.approvalRisk === 'high' || ctx.params?.risk === 'high'
+    const risk = ctx.resource?.approvalRisk ?? (typeof ctx.params?.risk === 'string' ? ctx.params.risk : undefined)
+    const isHighOrUnknown = risk === 'high' || risk === 'unknown'
     const isAllow = ctx.params?.decision !== 'deny'
-    if (isHighRisk && isAllow) {
+    if (isHighOrUnknown && isAllow) {
       if (caps.approvalHighRisk) return allow()
-      return deny('CAPABILITY_DENIED', 'High-risk tool approval requires approvalHighRisk capability', 'approvalHighRisk')
+      return deny(
+        'CAPABILITY_DENIED',
+        risk === 'unknown'
+          ? 'Unknown-risk tool approval requires approvalHighRisk capability'
+          : 'High-risk tool approval requires approvalHighRisk capability',
+        'approvalHighRisk'
+      )
     }
-    if (isHighRisk && !isAllow) {
+    if (!isAllow) {
       if (caps.approvalStandard || caps.approvalHighRisk) return allow()
       return deny('CAPABILITY_DENIED', 'Tool approval requires approvalStandard capability', 'approvalStandard')
     }
+    if (caps.approvalStandard) return allow()
+    return deny('CAPABILITY_DENIED', 'Tool approval requires approvalStandard capability', 'approvalStandard')
   }
 
   if (rule.allOfCapabilities && rule.allOfCapabilities.length > 0) {
@@ -281,10 +290,7 @@ function authorizeRemoteDevice(ctx: AuthzContext, effectiveRule: AuthzActionRule
     return deny('PEER_DENIED', `Action ${action} is restricted to peer-to-peer sync`, 'syncTasks')
   }
 
-  const isLegacyBridge = subject.legacyCompatibilityBridge === true && subject.capabilities == null
-
-  // Bypass safety mode boundary for remote devices (always fail-closed, never bypassed
-  // even under M2.1 legacyCompatibilityBridge).
+  // Bypass safety mode boundary for remote devices (always fail-closed).
   if (effectiveRule.requestsBypass || isBypassRequestedByParams(action, params)) {
     return deny('BYPASS_DENIED', 'Remote devices cannot create or switch to bypass mode', 'bypass')
   }
@@ -302,28 +308,6 @@ function authorizeRemoteDevice(ctx: AuthzContext, effectiveRule: AuthzActionRule
         'bypass'
       )
     }
-  }
-
-  if (isLegacyBridge) {
-    // Legacy compatibility bridge (M2.1 -> M2.3 transition):
-    // Does NOT expand permissions beyond existing browser-e2ee/requests stricter intersection.
-    // Specifically: local-only RPCs (including memory.manage and workspace.directories) are
-    // denied unless multiHost && (node.status | node.call).
-    if (Object.hasOwn(RPC_POLICIES, action)) {
-      const legacyPolicy = RPC_POLICIES[action as RpcMethod]
-      if (legacyPolicy.permission === 'local') {
-        const allowMultiHostNode =
-          subject.multiHost === true &&
-          (action === RPC_METHOD.NODE_STATUS || action === RPC_METHOD.NODE_CALL)
-        if (!allowMultiHostNode) {
-          return deny('LOCAL_ONLY', `Action ${action} requires local host access`, 'local_only')
-        }
-      }
-      if (action === RPC_METHOD.NODE_CALL && subject.multiHost !== true) {
-        return deny('MULTI_HOST_DENIED', 'Cross-host calls require multiHost permission', 'multiHost')
-      }
-    }
-    return allow('Allowed via M2.1 legacyCompatibilityBridge (scheduled for strict default capabilities in M2.3)')
   }
 
   const caps = normalizeDeviceCapabilities(subject.capabilities)

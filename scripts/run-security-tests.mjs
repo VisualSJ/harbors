@@ -8,6 +8,7 @@ import { runZeroEgressStaticCheck } from './check-zero-egress.mjs'
 export const REQUIRED_SECURITY_TEST_FILES = Object.freeze([
   'tests/security/audit-logging.test.ts',
   'tests/security/authz-engine.test.ts',
+  'tests/security/device-lifecycle.test.ts',
   'tests/security/local-surface-hardening.test.ts',
   'tests/security/policy-completeness.test.ts',
   'tests/security/security-gate.test.ts',

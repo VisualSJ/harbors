@@ -384,9 +384,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           cwd: input.cwd,
           model: effectiveModel,
           effort: effectiveEffort,
-          ...(effectiveLaunchSafety && !input.commandOverride && !input.argsOverride
-            ? { safetyMode: effectiveLaunchSafety }
-            : {}),
+          ...(effectiveLaunchSafety ? { safetyMode: effectiveLaunchSafety } : {}),
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(
             sessionId,
@@ -730,6 +728,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     lastAgentSeq: (id) => storage.lastAgentSeq(id),
     pendingApprovalCount: registry.pendingApprovalCount,
+    getPendingApproval: (sessionId, requestId) =>
+      registry.activeStructured.get(sessionId)?.approvals.get(requestId)?.envelope,
 
     readAgentHistory(sessionId, query, includeRuntime = false) {
       const page = storage.readAgentHistory(sessionId, query)

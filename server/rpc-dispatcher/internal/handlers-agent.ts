@@ -5,6 +5,7 @@ import {
   ADAPTER_API_VERSION,
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
+  classifyApprovalRisk,
   HARBOR_VERSION,
   isPermissionTier,
   normalizePermissionTier,
@@ -15,6 +16,8 @@ import {
   type AgentKind,
   type PermissionTier
 } from '@harbor/contracts'
+import { createDefaultAuthzPort } from '../../auth/index.js'
+import { endpoint } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -25,12 +28,16 @@ import {
   auditSubjectForConn,
   fromResult,
   resolveEffectiveSessionConfig,
+  resolveEffectiveSessionTier,
   rpcErr,
   rpcOk,
   type DispatcherContext,
   type RpcCallContext,
   type RpcMethodTable
 } from './rpc-helpers.js'
+
+const SENSITIVE_OVERRIDE_ENV_RE =
+  /^(PATH|LD_|DYLD_|NODE_OPTIONS|HARBOR_|HOME|SHELL|SSH_|AWS_|ANTHROPIC_|OPENAI_|GOOGLE_|GEMINI_|GH_|GITHUB_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|.*_(TOKEN|KEY|SECRET|PASSWORD|COOKIE))$/i
 
 export function createAgentHandlers(ctx: DispatcherContext) {
   const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
@@ -121,6 +128,15 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
+    if (conn && endpoint(conn) === 'device' && !stopping && worker) {
+      const effectiveTier = resolveEffectiveSessionTier(worker, ctx.deps).tier
+      if (effectiveTier === 'bypass') {
+        return rpcErr(
+          id,
+          createHarborError('UNAUTHORIZED', 'Remote devices cannot send instructions to bypass sessions')
+        )
+      }
+    }
     const parent = worker?.createdBySessionId
     if (!stopping && source && parent && workers) {
       const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
@@ -399,6 +415,43 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const commandOverride = asNonEmptyString(params.commandOverride)
       const argsOverride = asOptionalStringArray(params.argsOverride)
 
+      if (endpoint(conn) === 'device') {
+        if (params.commandOverride !== undefined || commandOverride !== undefined) {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot specify commandOverride')
+          )
+        }
+        if (params.argsOverride !== undefined || argsOverride !== undefined) {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot specify argsOverride')
+          )
+        }
+        if (env && Object.keys(env).some((k) => SENSITIVE_OVERRIDE_ENV_RE.test(k))) {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot override sensitive environment variables')
+          )
+        }
+        if (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass') {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot create bypass sessions')
+          )
+        }
+      } else if (!sideOfSessionId && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
+        if (params.confirmDangerousBypass !== true) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Creating a bypass session requires explicit confirmDangerousBypass: true'
+            )
+          )
+        }
+      }
+
       if (defaultSafetyMode === 'bypass' && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
@@ -603,6 +656,39 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const reason = asOptionalString(params.reason)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
+      if (decision === 'allow' && endpoint(conn) === 'device') {
+        const sess = sessionService.getSession(sessionId)
+        const pending = agentSupervisor.getPendingApproval?.(sessionId, requestId)
+        const riskLevel =
+          pending?.event.type === 'approval.requested'
+            ? classifyApprovalRisk({
+                action: pending.event.action,
+                title: pending.event.title,
+                detail: pending.event.detail,
+                workspaceRoot: sess?.cwd
+              })
+            : 'unknown'
+        const effectiveTier = sess ? resolveEffectiveSessionTier(sess, ctx.deps).tier : undefined
+        const authz = ctx.deps.authz ?? createDefaultAuthzPort()
+        const approveDecision = authz.authorize({
+          subject: {
+            kind: 'remote_device',
+            deviceId: conn.deviceId ?? conn.id,
+            capabilities: conn.deviceCapabilities
+          },
+          action: RPC_METHOD.AGENT_APPROVE,
+          params,
+          resource: {
+            kind: 'session',
+            id: sessionId,
+            approvalRisk: riskLevel,
+            ...(effectiveTier ? { safetyMode: effectiveTier } : {})
+          }
+        })
+        if (!approveDecision.allowed) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', approveDecision.reason))
+        }
+      }
       if (decision === 'allow' && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
@@ -668,6 +754,23 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const isModeConfig = configId === 'mode' || configId === 'safetyMode'
       const targetTier = isModeConfig ? normalizePermissionTier(value, session?.agentKind) : undefined
       const isEnablingBypass = isModeConfig && (value === 'bypass' || targetTier === 'bypass')
+      if (isEnablingBypass) {
+        if (endpoint(conn) === 'device') {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot switch sessions to bypass mode')
+          )
+        }
+        if (params.confirmDangerousBypass !== true) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
+            )
+          )
+        }
+      }
       if (isEnablingBypass && ctx.deps.securityAudit) {
         const auditRes = await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',

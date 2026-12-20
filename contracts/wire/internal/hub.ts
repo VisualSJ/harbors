@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 
 export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
 export const INVITE_TTL_MS = 120_000
@@ -224,7 +225,10 @@ export interface HubAuthorizedDevice {
   readonly approvedAtMs: number
   readonly lastSeenAtMs?: number
   readonly expiresAtMs: number
+  readonly maxExpiresAtMs?: number
+  readonly graceExpiresAtMs?: number
   readonly multiHost?: boolean
+  readonly capabilities?: DeviceCapabilities
 }
 
 export interface HubInviteResult {
@@ -324,7 +328,8 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('decidePairing'),
       requestId: z.string().trim().min(1).max(128),
       allow: z.boolean(),
-      multiHost: z.boolean().optional()
+      multiHost: z.boolean().optional(),
+      capabilities: DeviceCapabilitiesSchema.optional()
     })
     .strict(),
   z
@@ -332,6 +337,13 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('setDeviceMultiHost'),
       deviceId: z.string().trim().min(1).max(128),
       enabled: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setDeviceCapabilities'),
+      deviceId: z.string().trim().min(1).max(128),
+      capabilities: DeviceCapabilitiesSchema
     })
     .strict(),
   z

@@ -6,7 +6,7 @@ import {
 } from '@harbor/contracts'
 import { useEffect, useState } from 'react'
 import {
-  Badge, Banner, Button, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
+  Badge, Banner, Button, ConfirmDialog, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import {
@@ -39,6 +39,8 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const [purpose, setPurpose] = useState(bot.purpose)
   const [icon, setIcon] = useState<string | null>(bot.icon ?? null)
   const [safetyMode, setSafetyMode] = useState<BotSafetyChoice>(() => toUiBotSafety(bot))
+  const [confirmBypass, setConfirmBypass] = useState(false)
+  const [bypassConfirmed, setBypassConfirmed] = useState(false)
   const [policyError, setPolicyError] = useState(false)
   const zh = locale === 'zh'
   const modes: readonly { value: BotSafetyChoice; label: string; description?: string }[] = [
@@ -130,13 +132,17 @@ export function BotSettings({ bot, initialTab, status }: Props) {
         const saved = await update({
           botId, name: name.trim(), purpose: purpose.trim(),
           ...(icon !== baselineIcon ? { icon } : {}),
-          ...(safetyMode !== baselineSafety && { safetyMode })
+          ...(safetyMode !== baselineSafety && {
+            safetyMode,
+            ...(safetyMode === 'bypass' && bypassConfirmed ? { confirmDangerousBypass: true } : {})
+          })
         })
         if (!saved) return
         if (toUiBotSafety(saved) !== safetyMode) {
           setPolicyError(true)
           return
         }
+        setBypassConfirmed(false)
         setPolicyError(false)
         setOriginal(saved)
         setName(saved.name)
@@ -212,8 +218,20 @@ export function BotSettings({ bot, initialTab, status }: Props) {
             onChange={event => setPurpose(event.target.value)} />
         </Field>
         <Field label={t('bot.safetyLabel')} hint={t('bot.safetyHint')}>
-          <Select disabled={saving} value={safetyMode} onValueChange={v => setSafetyMode(v as BotSafetyChoice)}
-            options={modes} />
+          <Select
+            disabled={saving}
+            value={safetyMode}
+            onValueChange={v => {
+              const next = v as BotSafetyChoice
+              if (next === 'bypass' && safetyMode !== 'bypass') {
+                setConfirmBypass(true)
+                return
+              }
+              setBypassConfirmed(false)
+              setSafetyMode(next)
+            }}
+            options={modes}
+          />
         </Field>
         {safetyMode === 'bypass' && (
           <Banner variant="warning" layout="strip">{t('prefs.safetyBypassWarning')}</Banner>
@@ -264,6 +282,20 @@ export function BotSettings({ bot, initialTab, status }: Props) {
         </Button>
         <Button type="submit" variant="primary" disabled={!valid}>{t(saving ? 'common.saving' : 'common.save')}</Button>
       </div>
+      {confirmBypass && (
+        <ConfirmDialog
+          title={t('safety.bypassConfirmTitle')}
+          confirmLabel={t('safety.bypassConfirmAction')}
+          onClose={() => setConfirmBypass(false)}
+          onConfirm={() => {
+            setConfirmBypass(false)
+            setBypassConfirmed(true)
+            setSafetyMode('bypass')
+          }}
+        >
+          <p className="hb-confirm-copy">{t('safety.bypassConfirmDesc')}</p>
+        </ConfirmDialog>
+      )}
     </form>
   )
 }

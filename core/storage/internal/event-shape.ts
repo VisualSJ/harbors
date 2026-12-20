@@ -59,7 +59,8 @@ export function isAgentEvent(event: unknown): event is AgentEvent {
         text(event.outputSummary) && (event.durationMs === undefined || Number.isFinite(event.durationMs))
     case 'approval.requested':
       return id(event.requestId) && (event.turnId === undefined || id(event.turnId)) &&
-        text(event.action) && text(event.title) && 'detail' in event
+        text(event.action) && text(event.title) && 'detail' in event &&
+        (event.riskLevel === undefined || oneOf(event.riskLevel, 'low', 'medium', 'high', 'unknown'))
     case 'approval.resolved':
       return id(event.requestId) && oneOf(event.decision, 'allow', 'deny') &&
         oneOf(event.resolvedBy, 'user', 'policy', 'timeout')

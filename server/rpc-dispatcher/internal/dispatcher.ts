@@ -2,6 +2,7 @@ import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
+  DENY_ALL_DEVICE_CAPABILITIES,
   NON_RPC_AUTHZ_ACTIONS,
   resourceHost,
   TaskCommandSchema,
@@ -372,13 +373,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       return {
         kind: 'remote_device',
         deviceId: conn.deviceId ?? conn.id,
-        ...(conn.deviceCapabilities !== undefined
-          ? { capabilities: conn.deviceCapabilities }
-          : {
-              multiHost: conn.multiHost === true,
-              // M2.1 legacyCompatibilityBridge: switch to strict default capabilities in M2.3
-              legacyCompatibilityBridge: true
-            })
+        capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
       }
     }
     return {

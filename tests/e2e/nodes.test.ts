@@ -130,13 +130,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     await expect(
-      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0 })
+      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0, confirmDangerousBypass: true })
     ).resolves.toMatchObject({ result: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } } })
     await expect(
       remote('settings.save', { scope: 'bot', id: bot.botId, values: { safetyMode: 'auto' }, version: 1 })
     ).resolves.toMatchObject({ result: { id: bot.botId, version: 2, values: { safetyMode: 'auto' } } })
     await expect(
-      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass' })
+      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass', confirmDangerousBypass: true })
     ).resolves.toMatchObject({ result: { botId: bot.botId, safetyMode: 'bypass' } })
     await expect(remote('settings.read')).resolves.toMatchObject({
       result: {
@@ -205,7 +205,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       lazy: true
     })) as { result: { sessionId: string } }
     await expect(
-      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass' })
+      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true })
     ).resolves.toMatchObject({ result: { sessionId: configSession.sessionId } })
     await expect(
       remote('agent.commands', { sessionId: configSession.sessionId, workspaceId, agentKind: 'claude' })

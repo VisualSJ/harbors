@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION,
   RPC_METHOD,
   RpcRequestSchema,
+  type DeviceCapability,
   type Result,
   type RpcResponse,
   type SecurityAuditPort,
@@ -572,7 +573,12 @@ export async function startWsTransport(
 export function bindWsConnection(
   ws: WebSocket,
   options: WsTransportOptions,
-  device?: { readonly id: string; readonly multiHost?: boolean; authorized(): boolean }
+  device?: {
+    readonly id: string
+    readonly multiHost?: boolean
+    readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
+    authorized(): boolean
+  }
 ): void {
   const { token } = options
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
@@ -749,6 +755,7 @@ export function bindWsConnection(
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
         multiHost: device?.multiHost,
+        ...(device?.capabilities ? { deviceCapabilities: device.capabilities } : {}),
         capabilities: parsedHello.data.capabilities,
         ...frameSender(active, bytes => ws.send(bytes)),
         close(reason?: string): void {

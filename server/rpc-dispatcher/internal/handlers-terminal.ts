@@ -1,4 +1,7 @@
+import { realpathSync } from 'node:fs'
+import path from 'node:path'
 import { createHarborError, RPC_METHOD } from '@harbor/contracts'
+import { endpoint } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalInt,
@@ -17,18 +20,45 @@ export function createTerminalHandlers(ctx: DispatcherContext): RpcMethodTable {
   const { connections, control, detach, releaseFlow } = ctx
 
   return {
-    [RPC_METHOD.TERMINAL_CREATE]: async ({ id, params }) => {
+    [RPC_METHOD.TERMINAL_CREATE]: async ({ id, params, conn }) => {
       const workspaceId = asNonEmptyString(params.workspaceId)
       if (!workspaceId) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'workspaceId is required'))
       }
-      let cwd = asNonEmptyString(params.cwd)
-      if (!cwd) {
-        const ws = workspaceService.get(workspaceId)
-        if (!ws) {
-          return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`))
+      const ws = workspaceService.get(workspaceId)
+      if (!ws && (!asNonEmptyString(params.cwd) || endpoint(conn) === 'device')) {
+        return rpcErr(id, createHarborError('NOT_FOUND', `Workspace not found: ${workspaceId}`))
+      }
+      let cwd = asNonEmptyString(params.cwd) ?? ws!.path
+
+      // Remote terminal creation requires terminalControl and strictly bounds cwd to the registered workspace tree.
+      // Note: cwd restriction does NOT constitute an OS filesystem sandbox.
+      if (endpoint(conn) === 'device') {
+        if (conn.deviceCapabilities?.terminalControl !== true) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Missing required capability: terminalControl'))
         }
-        cwd = ws.path
+        let realWs: string
+        let realCwd: string
+        try {
+          realWs = realpathSync(ws!.path)
+          realCwd = realpathSync(cwd)
+        } catch {
+          return rpcErr(
+            id,
+            createHarborError('INVALID_ARGUMENT', 'Remote terminal cwd does not exist or cannot be resolved')
+          )
+        }
+        const prefix = realWs.endsWith(path.sep) ? realWs : realWs + path.sep
+        if (realCwd !== realWs && !realCwd.startsWith(prefix)) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Remote terminal cwd must be within the registered workspace directory tree (note: not an OS sandbox)'
+            )
+          )
+        }
+        cwd = realCwd
       }
 
       const cols = asOptionalInt(params.cols)
@@ -93,6 +123,9 @@ export function createTerminalHandlers(ctx: DispatcherContext): RpcMethodTable {
           id,
           createHarborError('INVALID_ARGUMENT', 'Expected sessionId and take or release')
         )
+      }
+      if (action === 'take' && endpoint(conn) === 'device' && conn.deviceCapabilities?.terminalControl !== true) {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', 'Missing required capability: terminalControl'))
       }
       const result = control.change(conn, sessionId, action)
       if (result.ok) releaseFlow(sessionId)

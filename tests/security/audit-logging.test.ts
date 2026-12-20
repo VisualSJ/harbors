@@ -487,7 +487,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const bypassConfigRes = await agentHandlers[RPC_METHOD.AGENT_SET_CONFIG]!({
       id: '2',
       method: RPC_METHOD.AGENT_SET_CONFIG,
-      params: { sessionId: 'sess_1', configId: 'mode', value: 'bypass' },
+      params: { sessionId: 'sess_1', configId: 'mode', value: 'bypass', confirmDangerousBypass: true },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
@@ -498,7 +498,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const settingsBypassRes = await settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
       id: '3',
       method: RPC_METHOD.SETTINGS_SAVE,
-      params: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } },
+      params: { scope: 'global', id: '', version: 1, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
@@ -509,7 +509,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const botBypassRes = await botHandlers[RPC_METHOD.BOT_UPDATE]!({
       id: '4',
       method: RPC_METHOD.BOT_UPDATE,
-      params: { botId: 'bot_1', name: 'Bot', purpose: 'Test', safetyMode: 'bypass' },
+      params: { botId: 'bot_1', name: 'Bot', purpose: 'Test', safetyMode: 'bypass', confirmDangerousBypass: true },
       conn,
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false

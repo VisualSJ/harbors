@@ -1,4 +1,5 @@
 import { createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contracts'
+import { endpoint } from './requests.js'
 import {
   auditSubjectForConn,
   rpcErr,
@@ -36,6 +37,20 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       const prevRow = defaults.list().find(r => r.scope === row.scope && r.id === row.id)
       const isEnablingBypass = row.values.safetyMode === 'bypass'
       const isLeavingBypass = prevRow?.values.safetyMode === 'bypass' && !isEnablingBypass
+      if (isEnablingBypass) {
+        if (endpoint(conn) === 'device') {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
+        }
+        if ((params as { confirmDangerousBypass?: unknown }).confirmDangerousBypass !== true) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
+            )
+          )
+        }
+      }
       if (isEnablingBypass && securityAudit) {
         const auditRes = await securityAudit.record({
           actionClass: 'privilege_increase',

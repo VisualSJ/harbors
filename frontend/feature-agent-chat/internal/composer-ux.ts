@@ -288,9 +288,17 @@ export function cycleNextPermissionMode(
     (opt) => opt.id === 'mode' || opt.category?.trim().toLowerCase() === 'mode'
   )
   if (!modeOpt || modeOpt.options.length < 2) return null
-  const currentIdx = modeOpt.options.findIndex((c) => c.value === modeOpt.currentValue)
-  const nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % modeOpt.options.length
-  const nextChoice = modeOpt.options[nextIdx]
+  const safeOptions = modeOpt.options.filter(
+    (c) => normalizePermissionTier(c.value) !== 'bypass'
+  )
+  if (safeOptions.length === 0) return null
+  if (safeOptions.length === 1) {
+    const only = safeOptions[0]!
+    return only.value === modeOpt.currentValue ? null : { configId: modeOpt.id, nextValue: only.value }
+  }
+  const currentIdx = safeOptions.findIndex((c) => c.value === modeOpt.currentValue)
+  const nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % safeOptions.length
+  const nextChoice = safeOptions[nextIdx]
   if (!nextChoice || nextChoice.value === modeOpt.currentValue) return null
   return { configId: modeOpt.id, nextValue: nextChoice.value }
 }

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import {
   buildPairUrl,
   createHarborError,
+  DEFAULT_DEVICE_CAPABILITIES,
+  DEVICE_CAPABILITIES,
   err,
   hostKey,
   HubManageParamsSchema,
@@ -14,6 +16,7 @@ import {
   NodeOperation,
   NodeProgress,
   NodeSnapshot,
+  normalizeDeviceCapabilities,
   OFFICIAL_HUB_ID,
   OFFICIAL_HUB_NAME,
   OFFICIAL_HUB_URL,
@@ -1625,6 +1628,12 @@ export function createNodes(options: CreateNodesOptions) {
         case 'decidePairing': {
           sweepExpiredTickets()
           const item = pendingSas.get(input.requestId)
+          const effectiveCaps = input.capabilities !== undefined
+            ? normalizeDeviceCapabilities(input.capabilities)
+            : normalizeDeviceCapabilities({
+                ...DEFAULT_DEVICE_CAPABILITIES,
+                multiHost: input.multiHost === true
+              })
           if (!item) {
             if (input.allow) {
               const auditRes = await recordAudit({
@@ -1634,7 +1643,10 @@ export function createNodes(options: CreateNodesOptions) {
                 outcome: 'allowed',
                 subject: 'local:admin',
                 target: formatAuditTarget('request', input.requestId),
-                meta: { multiHost: input.multiHost === true }
+                meta: {
+                  multiHost: effectiveCaps.multiHost,
+                  capabilities: DEVICE_CAPABILITIES.filter((k) => effectiveCaps[k])
+                }
               })
               if (auditRes && !auditRes.ok) {
                 return err(
@@ -1645,7 +1657,7 @@ export function createNodes(options: CreateNodesOptions) {
                 )
               }
             }
-            if (options.devices?.decide?.(input.requestId, input.allow, input.multiHost === true)) {
+            if (options.devices?.decide?.(input.requestId, input.allow, effectiveCaps.multiHost, effectiveCaps)) {
               emitHubChanged()
               if (!input.allow) {
                 const auditRes = await recordAudit({
@@ -1674,7 +1686,10 @@ export function createNodes(options: CreateNodesOptions) {
                 requestId: item.requestId,
                 hubId: item.hubId,
                 publicKey: item.publicKey,
-                multiHost: input.multiHost === true
+                multiHost: effectiveCaps.multiHost,
+                ...(item.kind === 'device'
+                  ? { capabilities: DEVICE_CAPABILITIES.filter((k) => effectiveCaps[k]) }
+                  : {})
               }
             })
             if (auditRes && !auditRes.ok) {
@@ -1688,7 +1703,7 @@ export function createNodes(options: CreateNodesOptions) {
             pendingSas.delete(input.requestId)
             if (item.kind === 'device') {
               options.securityAudit?.clearDeviceRevoked(item.peerId)
-              item.approve(input.multiHost === true)
+              item.approve(effectiveCaps.multiHost, effectiveCaps)
             } else {
               options.securityAudit?.clearPeerRevoked(item.peerId)
               item.approve()
@@ -1711,6 +1726,75 @@ export function createNodes(options: CreateNodesOptions) {
             meta: { requestId: item.requestId, hubId: item.hubId }
           })
           return ok(withAuditDegraded(buildHubStatus(), auditRes))
+        }
+        case 'setDeviceCapabilities': {
+          const existing = options.devices?.listHubDevices().find((d) => d.deviceId === input.deviceId)
+          if (!existing) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          const prevCaps = options.devices?.capabilities
+            ? normalizeDeviceCapabilities(options.devices.capabilities(input.deviceId))
+            : normalizeDeviceCapabilities(existing.capabilities ?? { ...DEFAULT_DEVICE_CAPABILITIES, multiHost: Boolean(existing.multiHost) })
+          const nextCaps = normalizeDeviceCapabilities(input.capabilities)
+          const increased = DEVICE_CAPABILITIES.filter((k) => !prevCaps[k] && nextCaps[k])
+          const reduced = DEVICE_CAPABILITIES.filter((k) => prevCaps[k] && !nextCaps[k])
+          if (increased.length > 0) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'device',
+              action: 'device.setCapabilities.increase',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget('device', input.deviceId),
+              meta: { increased, reduced }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝扩大设备权限：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            const okUpdate = options.devices?.setDeviceCapabilities
+              ? options.devices.setDeviceCapabilities(input.deviceId, nextCaps)
+              : false
+            if (!okUpdate) {
+              return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+            }
+            emitHubChanged()
+            return ok(buildHubStatus())
+          }
+          let dbError: string | undefined
+          let updated = false
+          try {
+            updated = options.devices?.setDeviceCapabilities
+              ? options.devices.setDeviceCapabilities(input.deviceId, nextCaps)
+              : false
+          } catch (cause) {
+            dbError = cause instanceof Error ? cause.message : String(cause)
+          }
+          if (!updated && !dbError) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          emitHubChanged()
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'device',
+            action: 'device.setCapabilities.reduce',
+            outcome: dbError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId),
+            meta: { increased, reduced },
+            ...(dbError ? { reason: `device db write failed: ${dbError}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              dbError ? `device persistence failed: ${dbError}` : undefined
+            )
+          )
         }
         case 'setDeviceMultiHost': {
           if (input.enabled) {
@@ -2246,6 +2330,9 @@ export function createNodes(options: CreateNodesOptions) {
         ip: d.hubName,
         approvedAtMs: d.approvedAtMs,
         expiresAtMs: d.expiresAtMs,
+        ...(d.maxExpiresAtMs !== undefined ? { maxExpiresAtMs: d.maxExpiresAtMs } : {}),
+        ...(d.graceExpiresAtMs !== undefined ? { graceExpiresAtMs: d.graceExpiresAtMs } : {}),
+        ...(d.capabilities ? { capabilities: d.capabilities } : {}),
         ...(d.multiHost ? { multiHost: true } : {})
       }))
     }

@@ -525,6 +525,7 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       scope: 'global',
       id: '',
       version: 0,
+      confirmDangerousBypass: true,
       values: { safetyMode: 'bypass' }
     })
 
@@ -611,14 +612,16 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
         sessionId: strictWorker.sessionId,
         configId: 'mode',
-        value: 'bypass'
+        value: 'bypass',
+        confirmDangerousBypass: true
       })
     ).toMatchObject({ ok: true })
     expect(
       await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
         sessionId: strictChat.sessionId,
         configId: 'mode',
-        value: 'bypass'
+        value: 'bypass',
+        confirmDangerousBypass: true
       })
     ).toMatchObject({ ok: true })
 

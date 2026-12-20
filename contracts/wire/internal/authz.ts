@@ -258,7 +258,7 @@ export interface AuthzResource {
   readonly owner?: string
   readonly isMainWorktree?: boolean
   readonly createdBySessionId?: string
-  readonly approvalRisk?: 'standard' | 'high'
+  readonly approvalRisk?: 'standard' | 'low' | 'medium' | 'high' | 'unknown'
   readonly targetHostId?: string
 }
 
@@ -281,12 +281,6 @@ export type AuthzSubject =
       readonly deviceId: string
       readonly capabilities?: Partial<Record<DeviceCapability, boolean>> | null
       readonly multiHost?: boolean
-      /**
-       * Temporary M2.1 compatibility bridge for callers/tests that have not yet persisted
-       * per-device capabilities (scheduled for strict default enforcement in M2.3).
-       * Never permits unknown/missing policies, local-only admin RPCs, or bypass escalation.
-       */
-      readonly legacyCompatibilityBridge?: boolean
     }
   | {
       readonly kind: 'peer_node'

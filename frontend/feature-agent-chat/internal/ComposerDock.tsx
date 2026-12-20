@@ -14,6 +14,7 @@ import {
   BotIcon,
   Button,
   CloseIcon,
+  ConfirmDialog,
   CpuIcon,
   PaperclipIcon,
   Popover,
@@ -262,7 +263,7 @@ export interface ComposerDockProps {
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
   readonly onResetConfig?: () => Promise<void>
-  readonly onConfigChange: (configId: string, value: string) => void
+  readonly onConfigChange: (configId: string, value: string, confirmDangerousBypass?: boolean) => void
   readonly onDismissError: () => void
   readonly newBotChat?: boolean
   readonly autoFocus?: boolean
@@ -331,6 +332,19 @@ export function ComposerDock({
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
+  const [pendingBypassConfig, setPendingBypassConfig] = useState<{
+    readonly configId: string
+    readonly value: string
+  } | null>(null)
+  const handleConfigChange = (configId: string, value: string) => {
+    const opt = configOptions.find((o) => o.id === configId)
+    const isModeOpt = opt && resolveConfigCategory(opt) === 'mode'
+    if (isModeOpt && normalizePermissionTier(value) === 'bypass' && normalizePermissionTier(opt.currentValue) !== 'bypass') {
+      setPendingBypassConfig({ configId, value })
+      return
+    }
+    onConfigChange(configId, value)
+  }
   const [composerFocused, setComposerFocused] = useState(false)
   const [openSelectIds, setOpenSelectIds] = useState<ReadonlySet<string>>(() => new Set())
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -1167,7 +1181,7 @@ export function ComposerDock({
                   options={configOptions}
                   disabled={!canConfigure}
                   updating={updatingConfig}
-                  onChange={onConfigChange}
+                  onChange={handleConfigChange}
                   onSelectOpenChange={handleSelectOpenChange}
                 />
               ) : !inlineConfig && hasConfigTrigger ? (
@@ -1205,7 +1219,7 @@ export function ComposerDock({
                           options={configOptions}
                           disabled={!canConfigure}
                           updating={updatingConfig}
-                          onChange={onConfigChange}
+                          onChange={handleConfigChange}
                           onSelectOpenChange={handleSelectOpenChange}
                         />
                       ) : trimmedModeLabel ? (
@@ -1256,6 +1270,20 @@ export function ComposerDock({
         </div>
         </div>
       </div>
+      {pendingBypassConfig && (
+        <ConfirmDialog
+          title={t('safety.bypassConfirmTitle')}
+          confirmLabel={t('safety.bypassConfirmAction')}
+          onClose={() => setPendingBypassConfig(null)}
+          onConfirm={() => {
+            const target = pendingBypassConfig
+            setPendingBypassConfig(null)
+            onConfigChange(target.configId, target.value, true)
+          }}
+        >
+          <p className="hb-confirm-copy">{t('safety.bypassConfirmDesc')}</p>
+        </ConfirmDialog>
+      )}
     </div>
   )
 }

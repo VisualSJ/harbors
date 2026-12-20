@@ -1,6 +1,6 @@
 # Harbors 安全验证与可追溯矩阵（Verification Matrix）
 
-> 状态：M0 已建立防漏跑测试基础设施与基线门禁（SEC-12）；M1 已落地三层零外连自动化验收（SEC-01）、Markdown 自动外链图片阻断、全端 CSP 收紧、禁用非同源/非回环 `?ws=` 及基础 HTTP 安全加固（SEC-11）；M2.1 已落地统一授权契约、11 项原子设备能力模型、复合 RPC 与非 RPC 策略完整性校验及全入口 `authorizeAction` 鉴权切口（`SEC-02`/`SEC-03`/`SEC-04`/`SEC-07` 核心引擎与契约层）；M2.2 已落地共享脱敏器与防日志注入转义、结构化 JSONL 安全审计日志（`0o700`/`0o600`、拒软链、串行锁、10MB×5/90 天轮转）、内存撤销止损保护、失败分流策略（对应 M2.2 计划 `SEC-01` / 本矩阵 `SEC-10`）、`daemon.log` 轮转及 `evidence.ts`/引导层日志卫生加固。后续里程碑（M2.3+）每落地一项持久化/UI/实时降权能力，必须同步补齐对应的 `tests/security/` 自动化验证与本表映射。
+> 状态：M0 已建立防漏跑测试基础设施与基线门禁（SEC-12）；M1 已落地三层零外连自动化验收（SEC-01）、Markdown 自动外链图片阻断、全端 CSP 收紧、禁用非同源/非回环 `?ws=` 及基础 HTTP 安全加固（SEC-11）；M2.1 已落地统一授权契约、11 项原子设备能力模型、复合 RPC 与非 RPC 策略完整性校验及全入口 `authorizeAction` 鉴权切口（`SEC-02`/`SEC-03`/`SEC-04`/`SEC-07` 核心引擎与契约层）；M2.2 已落地共享脱敏器与防日志注入转义、结构化 JSONL 安全审计日志（`0o700`/`0o600`、拒软链、串行锁、10MB×5/90 天轮转）、内存撤销止损保护、失败分流策略（对应 M2.2 计划 `SEC-01` / 本矩阵 `SEC-10`）、`daemon.log` 轮转及 `evidence.ts`/引导层日志卫生加固；M2.3 已落地 `devices.db` 11 项能力持久化、`0o600` 文件权限、90 天绝对上限与存量一次性 7 天宽限期（宽限期内自动收紧扩展权限）、移除设备 `legacyCompatibilityBridge`、`approval.requested` 服务端可信风险分级、`bypass` 前后端双确认及终端 cwd 约束（非 OS 文件系统沙箱）/Agent 覆写封堵。
 
 ---
 
@@ -24,7 +24,7 @@
 | **SEC-03** | 11 项设备原子能力与默认拒绝裁决（含 `bypass` 显式隔离、6 复合 RPC 子动作、10 非 RPC 动作、`browser-e2ee`/`requests`/`node-workbench`/`dispatcher` 统一鉴权切口与 `POLICY_MISSING` fail-closed） | **M2.1**（M2.3 接入持久化默认 capabilities） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 契约/引擎/切口已落地并通过** |
 | **SEC-04** | 跨机来源主机代理四层交集裁决（`computeEffectiveCapabilities` 任一层缺失 fail-closed、`peer_node` 硬上限与禁多跳 `multiHost`；M2.3/M2.4 接入持久化与实时降权） | **M2.1**（M2.3/M2.4 持久化） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 纯函数与引擎已落地并通过** |
 | **SEC-05** | `TaskExecutionGrant` 异步执行授权与安全档位裁决（禁止静默提权、过期/撤销即中止） | M3 | `tests/security/task-execution-grant.test.ts`（计划） | `pnpm test:security` | M0 已冻结裁决规范；M3 实现与验证 |
-| **SEC-06** | 存量设备 90 天绝对上限 + 仅限存量有效设备的一次性 7 天宽限期（不可重置、过期断连） | M2 | `tests/security/device-lifetime-migration.test.ts`（计划） | `pnpm test:security` | M0 已冻结迁移策略；M2 实现与验证 |
+| **SEC-06** | 存量设备 90 天绝对上限 + 仅限存量有效设备的一次性 7 天宽限期（宽限期收紧扩展权限、不可重置、过期断连、0o600 权限、`approval.requested` 风险分级、`bypass` 双确认、终端 cwd 限制与 Agent 覆写封堵；对应 M2.3 `SEC-08`） | **M2.3** | [`tests/security/device-lifecycle.test.ts`](../../tests/security/device-lifecycle.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.3 已落地并通过** |
 | **SEC-07** | Peer v2/v3 混合兼容且严禁版本差异扩权（缺失 `delegatedCapabilities` / 旧版 v2 缺字段保守拒绝） | **M2.1**（M2.3/M2.4 v3 协议交换） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 引擎收敛已落地并通过** |
 | **SEC-08** | `canonicalHubKey` 归一化一致性与 `secrets.json` 原子拆分/崩溃恢复（禁止损坏降级为公开模式） | M2 / 后续 | `tests/security/secrets-and-hub-key.test.ts`（计划） | `pnpm test:security` | M0 已冻结规范；待后续里程碑落地 |
 | **SEC-09** | 浏览器同源 WebCrypto 不可导出密钥无感迁移与跨域重授权隔离边界 | M3 | `tests/security/browser-webcrypto-origin.test.ts`（计划） | `pnpm test:security` | M0 已冻结迁移边界；M3 实现与验证 |
