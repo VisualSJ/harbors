@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -18,14 +18,14 @@ import {
 } from '../../contracts/index.js'
 import { createHubServer } from '../../hub/index.js'
 import { startHarborDaemon } from '../../server/index.js'
-import { plugin } from './task-fixture.js'
+import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function bootDaemon(harborHome: string, name: string) {
   const agentsDir = join(harborHome, 'config', 'agents')
   const repoDir = join(harborHome, 'repo')
   await mkdir(agentsDir, { recursive: true })
   await mkdir(repoDir, { recursive: true })
-  await writeFile(join(agentsDir, 'fixture.mjs'), plugin)
+  await writeTrustedSingleFilePlugin(agentsDir, 'fixture.mjs', plugin)
 
   const daemon = await startHarborDaemon({
     harborHome,

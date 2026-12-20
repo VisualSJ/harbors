@@ -41,8 +41,31 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Audit dependencies (high severity and above)
+        run: pnpm audit --audit-level=high
+
       - name: Build backend, CLI & frontend
         run: pnpm build
+
+      - name: Smoke-test release manifest signing and verification
+        run: |
+          TMP_REL="$(mktemp -d)"
+          trap 'rm -rf "$TMP_REL"' EXIT
+          node -e "
+            const { generateKeyPairSync } = require('node:crypto');
+            const { writeFileSync } = require('node:fs');
+            const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+            writeFileSync(process.argv[1] + '/pub.pem', publicKey.export({ type: 'spki', format: 'pem' }));
+            writeFileSync(process.argv[1] + '/priv.pem', privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+          " "$TMP_REL"
+          node scripts/generate-release-manifest.mjs \
+            --private-key "$TMP_REL/priv.pem" \
+            --out "$TMP_REL/release-manifest.json" \
+            --sig-out "$TMP_REL/release-manifest.json.sig"
+          node scripts/verify-release-integrity.mjs \
+            --public-key "$TMP_REL/pub.pem" \
+            --manifest "$TMP_REL/release-manifest.json" \
+            --sig "$TMP_REL/release-manifest.json.sig"
 
       - name: Typecheck test suites
         run: pnpm check:tests

@@ -121,27 +121,37 @@ All commands support `--json`, `--home <path>`, `-h` / `--help`, and `-v` / `--v
 
 ## Architecture
 
-Harbors enforces a strict **7-layer unidirectional DAG** across workspace packages using TypeScript Project References (`tsc -b`) and `dependency-cruiser`:
+Harbors enforces a strict **8-layer unidirectional DAG** across workspace packages using TypeScript Project References (`tsc -b`) and `dependency-cruiser`:
 
 ```text
 harbors/
-├── contracts/       L0   @harbor/contracts      Zero-dependency schemas, events, ports & wire protocol codecs (Zod)
+├── contracts/       L0   @harbor/contracts      Zero-dependency schemas, events, ports, 11-capability authz & wire codecs (Zod)
 ├── pty/             L1-A @harbor/pty            Headless POSIX PTY engine, VT snapshot (@xterm/headless) & flow control
-├── agent-adapters/  L1-B @harbor/agent-adapters Adapters for Claude Code, Codex, Antigravity, ACP & dynamic plugins
+├── agent-adapters/  L1-B @harbor/agent-adapters Adapters for Claude Code, Codex, Antigravity, ACP & trust-gated plugins
+├── hub/             L1-C @harbor/hub            Stateless blind relay & optional static host (default pure-relay --no-web)
 ├── core/            L2   @harbor/core           Domain services: SQLite storage, workspace, session, worker, bot & isolated task
-├── server/          L3   @harbor/server         Composition root & daemon: auth, mTLS nodes, Unix socket & WebSocket RPC
+├── server/          L3   @harbor/server         Composition root & daemon: E2EE v2, 11-cap authz, audit logs, optional LAN TLS & RPC
 ├── cli/             L4-A @harbor/cli            `harbor` CLI client (connects to server over Unix domain socket)
-├── frontend/        L4-B @harbor/frontend       React 19 + Vite 6 + xterm.js workbench (connects over WS/WSS)
-├── tests/                Unit, E2E, and real-CLI integration test suites (Vitest)
-└── docs/                 Architecture specs, wire protocols, UI design tokens, ADRs & guides (Chinese)
+├── frontend/        L4-B @harbor/frontend       React 19 + Vite 6 + xterm.js workbench (standalone trusted origin or local WB)
+├── tests/                Unit, E2E, security (SEC-01..SEC-12), and real-CLI integration suites (Vitest)
+└── docs/                 Architecture specs, wire protocols, threat model, UI design tokens, ADRs & guides (Chinese)
 ```
+
+### Security Architecture Highlights
+
+- **Default Zero-Egress & Pure-Relay Hub**: Daemon runs loopback-only by default (`allowLan = false`, `allowOfficial = false`). Standalone `harbor-hub` defaults to pure blind relay (`--no-web`), with a standalone trusted frontend enforcing a confirmed Relay allowlist and dynamic exact CSP.
+- **Application-Layer E2EE v2 & Optional LAN TLS**: Remote browsers and paired hosts authenticate via Ed25519 identity keys, `#pair` zero-knowledge invites, bidirectional 6-digit SAS verification, and X25519 + HKDF-SHA256 + AES-256-GCM transcript-bound encryption. Embedded LAN Hub supports optional fail-closed local TLS (`0o600`, no symlinks, no silent HTTP fallback).
+- **11 Least-Privilege Capabilities & Audit Logging**: Remote devices are scoped by 11 explicit atomic capabilities plus decoupled `taskRead`/`syncTasks`, with tamper-evident JSONL security audit logging (`data/logs/security-audit.jsonl`, `0o600`, symlink-rejected, rotated 10MB×5/90 days).
+- **Release & Plugin Integrity**: Production builds inject SHA-384 Subresource Integrity (SRI) into `frontend/dist/index.html`, accompanied by Ed25519-signed `release-manifest.json` verification, anti-downgrade/revocation checks for business plugins (preserving legitimate rollback), and explicit `trusted-plugins.json` gating for custom Agent adapters.
 
 ### Development & Quality Gates
 
 ```bash
-pnpm check            # Full quality gate: build -> test typecheck -> depcruise DAG check -> Vitest
-pnpm build            # Build backend, CLI, and frontend bundle
-pnpm check:arch       # Verify unidirectional module & plugin boundaries
+pnpm check            # Full quality gate: build -> test typecheck -> depcruise -> Vitest -> zero-egress -> security
+pnpm build            # Build backend, CLI, and frontend bundle (with build-time SRI)
+pnpm check:arch       # Verify 8-layer unidirectional module & plugin boundaries
+pnpm test:zero-egress # Run static bundle scan + 3-layer zero-egress verification (SEC-01)
+pnpm test:security    # Run complete security suite gate with 0-skip enforcement (SEC-12)
 pnpm test             # Run unit and E2E tests
 pnpm test:main        # Enforce main-flow coverage and <60s runtime budget
 ```

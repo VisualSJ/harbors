@@ -707,7 +707,8 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
     })
     const pluginPort = (pluginServer.address() as { port: number }).port
     const pluginScriptRes = await guardedFetch(
-      `http://127.0.0.1:${pluginPort}/api/plugins/task/11111111-1111-1111-1111-111111111111.js`
+      `http://127.0.0.1:${pluginPort}/api/plugins/task/11111111-1111-1111-1111-111111111111.js`,
+      { headers: { Authorization: 'Bearer local-session' } }
     )
     expect(pluginScriptRes.status).toBe(200)
     expect(await pluginScriptRes.text()).not.toMatch(/https?:\/\//i)

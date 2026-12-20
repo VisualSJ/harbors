@@ -6,12 +6,12 @@ import { startHarborDaemon } from '../../server/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload } from '../../contracts/index.js'
 import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord, TaskRecord } from '../../contracts/index.js'
-import { plugin } from './task-fixture.js'
+import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function boot(harborHome: string) {
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'fixture.mjs'), plugin.replace("'missing goal'",
+  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', plugin.replace("'missing goal'",
     "userPrompt.includes('worker job')?'[image](./sample.png)':'missing goal'"))
   const daemon = await startHarborDaemon({
     harborHome,

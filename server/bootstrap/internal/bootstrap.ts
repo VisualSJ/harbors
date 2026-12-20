@@ -480,9 +480,10 @@ export async function startHarborDaemon(
   let shutdownPromise: Promise<void> | null = null
   let stopHostOnShutdown = false
 
+  const securityAudit = createSecurityAuditLogger({ logsDir: paths.logsDir })
   const slots = createPluginSlots(paths.configDir, paths.dbPath, {
     storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
-  }, agentRegistry)
+  }, agentRegistry, { securityAudit })
   const { tasks, bots: botService, releases } = slots
   workers.onChange(id => {
     const session = sessionService.getSession(id)
@@ -691,7 +692,6 @@ export async function startHarborDaemon(
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
   const authz = createDefaultAuthzPort()
-  const securityAudit = createSecurityAuditLogger({ logsDir: paths.logsDir })
   const deviceRegistry = createDeviceRegistry(
     join(paths.dataDir, 'devices.db'),
     publishHubChanged,

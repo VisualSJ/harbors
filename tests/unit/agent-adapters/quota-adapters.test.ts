@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createAgentRegistry, loadAgentPluginsIntoRegistry } from '../../../agent-adapters/adapter-registry/index.js'
+import { computeFileSha256, writeTrustedPluginsFileAtomic } from '../../../agent-adapters/plugin-loader/index.js'
 import { parseAntigravityUsageOutput, queryAntigravityQuota } from '../../../agent-adapters/antigravity-adapter/index.js'
 import { createClaudeParserState, parseClaudeStreamMessage } from '../../../agent-adapters/claude-adapter/index.js'
 import {
@@ -397,7 +398,12 @@ export default {
     )
 
     const registry = createAgentRegistry()
-    const loaded = await loadAgentPluginsIntoRegistry(registry, dir)
+    const trustedPluginsPath = path.join(dir, '.trusted-plugins.json')
+    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+      'custom-quota': { sha256: await computeFileSha256(path.join(dir, 'custom-quota.mjs')), source: 'single-file' },
+      'bad-quota-mode': { sha256: await computeFileSha256(path.join(dir, 'bad-quota-mode.mjs')), source: 'single-file' }
+    })
+    const loaded = await loadAgentPluginsIntoRegistry(registry, dir, { trustedPluginsPath })
     expect(loaded.loaded).toHaveLength(1)
     expect(loaded.errors).toHaveLength(1)
     expect(loaded.errors[0]?.message).toContain('quotaMode')

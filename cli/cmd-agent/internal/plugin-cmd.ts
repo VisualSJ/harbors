@@ -162,7 +162,8 @@ function createCliHostContext(pluginDir: string): AdapterHostContext {
 
 async function validateFolderLocally(
   targetDir: string,
-  pluginSource: AgentPluginSource = 'managed'
+  pluginSource: AgentPluginSource = 'managed',
+  options?: { readonly execProbe?: boolean }
 ): Promise<
   | {
       readonly ok: true
@@ -400,33 +401,66 @@ async function validateFolderLocally(
       }
     }
 
-    try {
-      const moduleUrl = `${pathToFileURL(entryReal).href}?mtime=${entryMtime}&validate=${Date.now()}`
-      let importer: (url: string) => Promise<Record<string, unknown>>
-      if (!process.env.VITEST) {
-        importer = (u: string) => import(u) as Promise<Record<string, unknown>>
-      } else {
-        const req = createRequire(import.meta.url)
-        const Mod = req('node:module') as {
-          new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
+    if (options?.execProbe === true) {
+      try {
+        const moduleUrl = `${pathToFileURL(entryReal).href}?mtime=${entryMtime}&validate=${Date.now()}`
+        let importer: (url: string) => Promise<Record<string, unknown>>
+        if (!process.env.VITEST) {
+          importer = (u: string) => import(u) as Promise<Record<string, unknown>>
+        } else {
+          const req = createRequire(import.meta.url)
+          const Mod = req('node:module') as {
+            new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
+          }
+          const helper = new Mod('harbor-cli-esm-loader.cjs')
+          helper._compile('module.exports = (u) => import(u)', path.join(process.cwd(), 'harbor-cli-esm-loader.cjs'))
+          importer = helper.exports as (url: string) => Promise<Record<string, unknown>>
         }
-        const helper = new Mod('harbor-cli-esm-loader.cjs')
-        helper._compile('module.exports = (u) => import(u)', path.join(process.cwd(), 'harbor-cli-esm-loader.cjs'))
-        importer = helper.exports as (url: string) => Promise<Record<string, unknown>>
-      }
-      const mod = await importer(moduleUrl)
-      const def = mod.default
-      const createFn =
-        typeof mod.createAdapter === 'function'
-          ? mod.createAdapter
-          : typeof def === 'function'
-            ? def
-            : isRecord(def) && typeof def.createAdapter === 'function'
-              ? def.createAdapter.bind(def)
-              : isRecord(mod.plugin) && typeof mod.plugin.createAdapter === 'function'
-                ? mod.plugin.createAdapter.bind(mod.plugin)
-                : null
-      if (!createFn) {
+        const mod = await importer(moduleUrl)
+        const def = mod.default
+        const createFn =
+          typeof mod.createAdapter === 'function'
+            ? mod.createAdapter
+            : typeof def === 'function'
+              ? def
+              : isRecord(def) && typeof def.createAdapter === 'function'
+                ? def.createAdapter.bind(def)
+                : isRecord(mod.plugin) && typeof mod.plugin.createAdapter === 'function'
+                  ? mod.plugin.createAdapter.bind(mod.plugin)
+                  : null
+        if (!createFn) {
+          return {
+            ok: false,
+            diagnostic: {
+              ...hintBase,
+              id: m.id,
+              pluginDir: resolvedDir,
+              pluginSource,
+              reason: 'load_error',
+              message: `未加载：入口模块 "${entryRel}" 未导出 createAdapter(ctx) 函数`
+            }
+          }
+        }
+        const rawAdapter = await Promise.resolve(
+          (createFn as (ctx: AdapterHostContext) => unknown)(createCliHostContext(resolvedDir))
+        )
+        if (
+          !isRecord(rawAdapter) ||
+          (supportsStructured && typeof rawAdapter.spawnStructured !== 'function')
+        ) {
+          return {
+            ok: false,
+            diagnostic: {
+              ...hintBase,
+              id: m.id,
+              pluginDir: resolvedDir,
+              pluginSource,
+              reason: 'load_error',
+              message: '未加载：createAdapter(ctx) 必须返回包含 spawnStructured(options) 的适配器对象'
+            }
+          }
+        }
+      } catch (cause) {
         return {
           ok: false,
           diagnostic: {
@@ -435,39 +469,8 @@ async function validateFolderLocally(
             pluginDir: resolvedDir,
             pluginSource,
             reason: 'load_error',
-            message: `未加载：入口模块 "${entryRel}" 未导出 createAdapter(ctx) 函数`
+            message: `未加载：插件初始化异常（${cause instanceof Error ? cause.message : String(cause)}）`
           }
-        }
-      }
-      const rawAdapter = await Promise.resolve(
-        (createFn as (ctx: AdapterHostContext) => unknown)(createCliHostContext(resolvedDir))
-      )
-      if (
-        !isRecord(rawAdapter) ||
-        (supportsStructured && typeof rawAdapter.spawnStructured !== 'function')
-      ) {
-        return {
-          ok: false,
-          diagnostic: {
-            ...hintBase,
-            id: m.id,
-            pluginDir: resolvedDir,
-            pluginSource,
-            reason: 'load_error',
-            message: '未加载：createAdapter(ctx) 必须返回包含 spawnStructured(options) 的适配器对象'
-          }
-        }
-      }
-    } catch (cause) {
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'load_error',
-          message: `未加载：插件初始化异常（${cause instanceof Error ? cause.message : String(cause)}）`
         }
       }
     }
@@ -806,7 +809,8 @@ export async function runAgentPluginSubcommand(
 
   if (sub === 'validate') {
     const targetDir = input.positionals[0] ?? stringFlag(input.flags, 'dir', 'path') ?? '.'
-    const validated = await validateFolderLocally(targetDir)
+    const execProbe = Boolean(input.flags['exec-probe'])
+    const validated = await validateFolderLocally(targetDir, 'managed', { execProbe })
     if (!validated.ok) {
       return {
         exitCode: 1,
@@ -821,15 +825,17 @@ export async function runAgentPluginSubcommand(
     const cliLine = validated.binaryInstalled
       ? `CLI binary "${validated.manifest.defaultCommand}" found at ${validated.resolvedBinaryPath}`
       : `CLI binary "${validated.manifest.defaultCommand}" not currently on PATH (adapter will load with installed=false)`
+    const modeLabel = execProbe ? 'static+exec-probe' : 'static-only (no code executed)'
     return {
       exitCode: 0,
       data: {
         valid: true,
+        validationMode: execProbe ? 'exec-probe' : 'static',
         manifest: validated.manifest,
         binaryInstalled: validated.binaryInstalled,
         resolvedBinaryPath: validated.resolvedBinaryPath
       },
-      text: `✓ Valid Agent Adapter "${validated.manifest.displayName}" (${validated.manifest.kind} v${validated.manifest.version}, API v${validated.manifest.adapterApiVersion}, driver=${validated.manifest.driver})\n  ${cliLine}`
+      text: `✓ Valid Agent Adapter "${validated.manifest.displayName}" (${validated.manifest.kind} v${validated.manifest.version}, API v${validated.manifest.adapterApiVersion}, driver=${validated.manifest.driver}, ${modeLabel})\n  ${cliLine}`
     }
   }
 

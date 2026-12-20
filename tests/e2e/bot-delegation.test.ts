@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
+import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
   hostKey,
@@ -147,7 +148,7 @@ async function bootHost(harborHome: string) {
   const projectDir = join(harborHome, 'repo')
   await mkdir(agentsDir, { recursive: true })
   await mkdir(projectDir, { recursive: true })
-  await writeFile(join(agentsDir, 'delegation-fixture.mjs'), delegationFixturePlugin)
+  await writeTrustedSingleFilePlugin(agentsDir, 'delegation-fixture.mjs', delegationFixturePlugin)
   const daemon = await startHarborDaemon({
     harborHome,
     wsHost: '127.0.0.1',

@@ -9,9 +9,12 @@ import {
   readModelOptions
 } from '../../../../agent-adapters/adapter-registry/index.js'
 import {
+  computeFolderPluginSha256,
   loadAgentPluginsFromDirectory,
-  sanitizePluginAgentEvent
+  sanitizePluginAgentEvent,
+  writeTrustedPluginsFileAtomic
 } from '../../../../agent-adapters/plugin-loader/index.js'
+import { readFile } from 'node:fs/promises'
 
 const tempDirs: string[] = []
 
@@ -94,11 +97,19 @@ export function createAdapter(ctx) {
       'utf8'
     )
 
+    const trustedPluginsPath = path.join(root, 'trusted-plugins.json')
+    const manifestRaw = await readFile(path.join(pkgDir, 'adapter.json'), 'utf8')
+    const entryBytes = await readFile(path.join(pkgDir, 'index.mjs'))
+    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+      'cursor-agent': { sha256: computeFolderPluginSha256(manifestRaw, entryBytes), source: 'managed' }
+    })
+
     const registry = createAgentRegistry()
     const manager = createAgentPluginManager({
       registry,
       agentsDir: root,
-      linksFilePath: path.join(root, 'agent-links.json')
+      linksFilePath: path.join(root, 'agent-links.json'),
+      trustedPluginsPath
     })
 
     const snap = await manager.snapshot(true)
@@ -408,10 +419,12 @@ export function createAdapter(ctx) {
     )
 
     const registry = createAgentRegistry()
+    const trustedPluginsPath = path.join(root, 'trusted-plugins.json')
     const manager = createAgentPluginManager({
       registry,
       agentsDir,
-      linksFilePath: linksFile
+      linksFilePath: linksFile,
+      trustedPluginsPath
     })
 
     const initialCatalog = await registry.catalog()
@@ -467,14 +480,23 @@ export function createAdapter(ctx) {
     }
 
     await writeModelVersion('model-v1', 1)
+    const trustFolder = async () => {
+      const mRaw = await readFile(path.join(externalDevDir, 'adapter.json'), 'utf8')
+      const eBuf = await readFile(entryFile)
+      await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+        'hot-dev-agent': { sha256: computeFolderPluginSha256(mRaw, eBuf), source: 'linked' }
+      })
+    }
+    await trustFolder()
     const linkRes = await manager.installLink(externalDevDir, true)
     expect(linkRes.ok).toBe(true)
     expect((await readModelOptions(registry, 'hot-dev-agent'))[0]?.models).toEqual([
       { name: 'model-v1', levels: [] }
     ])
 
-    // Edit index.mjs in-place -> automatic mtimeMs discovery busts Node ESM cache without daemon restart!
+    // Edit index.mjs in-place -> automatic mtimeMs discovery busts Node ESM cache once re-trusted!
     await writeModelVersion('model-v2', 5)
+    await trustFolder()
     expect((await readModelOptions(registry, 'hot-dev-agent'))[0]?.models).toEqual([
       { name: 'model-v2', levels: [] }
     ])
