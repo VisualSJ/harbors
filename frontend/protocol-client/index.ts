@@ -1,15 +1,27 @@
 export { authorizeLocalBrowser, workbenchGrantKey } from './internal/local-browser.js'
 export {
+  cancelActiveHubPairing,
   clearStoredHubTarget,
   consumePairFragmentFromLocation,
   getIntegrityTamperedMessage,
   getOrCreateBrowserDeviceIdentity,
+  getSelectedHubTargetId,
   isHubClient,
+  isHubHostPickerRequested,
+  listStoredHubTargets,
+  onHubTargetsChanged,
   onIntegrityTampered,
   readStoredHubTarget,
+  removeStoredHubTarget,
+  requestHubHostPicker,
   resetHubClientMemoryForTests,
+  resolveHubEndpointConfig,
+  saveStoredHubTarget,
+  selectHubTarget,
   setIntegrityTamperedMessage,
-  verifyHubBundleIntegrity
+  verifyHubBundleIntegrity,
+  type HubGateMode,
+  type StoredTargetBinding
 } from './internal/hub-e2ee.js'
 export {
   HarborProtocolClient,
