@@ -223,20 +223,16 @@ export function resolveEffectiveSessionTier(
   const ownerBot = ownerBotId ? deps.botService?.get(ownerBotId) : undefined
   const agentKind = session?.agentKind ?? ownerBot?.agentKind ?? undefined
 
-  const launchTier = normalizePermissionTier(session?.launch?.safetyMode, agentKind)
-  if (launchTier) {
-    return { tier: launchTier, hasExplicitPolicy: true }
-  }
-
-  const liveModeVal = session
+  const liveModeVal = session && deps.agentSupervisor.hasLiveSession?.(session.sessionId)
     ? deps.agentSupervisor
         .readAgentHistory?.(session.sessionId, { limit: 1 }, true)
         ?.configOptions?.find((o) => o.id === 'mode')?.currentValue
     : undefined
   const liveTier = normalizePermissionTier(liveModeVal, agentKind)
-  if (liveTier && liveModeVal && liveModeVal !== 'default') {
-    return { tier: liveTier, hasExplicitPolicy: true }
-  }
+  if (liveTier) return { tier: liveTier, hasExplicitPolicy: true }
+
+  const launchTier = normalizePermissionTier(session?.launch?.safetyMode, agentKind)
+  if (launchTier) return { tier: launchTier, hasExplicitPolicy: true }
 
   const resolved = resolveDefaults(deps.defaults?.list() ?? [], {
     botId: session?.botId ?? fallbackBotId,
@@ -292,29 +288,19 @@ export function resolveEffectiveSessionConfig(
     | import('@harbor/contracts').AgentKind
     | undefined
 
-  const liveOptions = session
+  const liveOptions = session && deps.agentSupervisor.hasLiveSession?.(session.sessionId)
     ? deps.agentSupervisor.readAgentHistory?.(session.sessionId, { limit: 1 }, true)?.configOptions
     : undefined
   const liveModelOpt = liveOptions?.find((o) => o.id === 'model')?.currentValue
   const liveEffortOpt = liveOptions?.find((o) => o.id === 'thought_level')?.currentValue
 
-  const model = session?.launch?.model
-    ? session.launch.model
-    : liveModelOpt !== undefined
-      ? liveModelOpt === 'cli-default' || !liveModelOpt.trim()
-        ? undefined
-        : liveModelOpt.trim()
-      : resolved.model
+  const model = liveModelOpt !== undefined
+    ? liveModelOpt === 'cli-default' || !liveModelOpt.trim() ? undefined : liveModelOpt.trim()
+    : session?.launch?.model ?? resolved.model
 
-  const effort = session?.launch?.effort
-    ? session.launch.effort
-    : liveEffortOpt !== undefined
-      ? liveEffortOpt === 'cli-default' || !liveEffortOpt.trim()
-        ? undefined
-        : liveEffortOpt.trim()
-      : !model || model === resolved.model
-        ? resolved.effort
-        : undefined
+  const effort = liveEffortOpt !== undefined
+    ? liveEffortOpt === 'cli-default' || !liveEffortOpt.trim() ? undefined : liveEffortOpt.trim()
+    : session?.launch?.effort ?? (!model || model === resolved.model ? resolved.effort : undefined)
 
   const safety = resolveEffectiveSessionTier(session, deps, fallbackBotId)
   return {
