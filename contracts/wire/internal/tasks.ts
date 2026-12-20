@@ -47,6 +47,7 @@ export const TaskFieldsSchema = z
     due: z.number().int().nonnegative().max(8640000000000000).nullable(),
     source: z.string().max(512),
     assigneeBotId: z.string().trim().min(1).max(256).nullable().optional(),
+    launchSafetyMode: z.enum(['plan', 'default', 'accept-edits', 'auto', 'bypass']).nullable().optional(),
     sessionIds: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
     sessionRefs: z.record(z.string(), TaskSessionSnapshotSchema).optional()
   })
@@ -169,7 +170,9 @@ export interface TaskRecord extends TaskFields {
   deletedHlc?: string | null
   sourceRuleId?: TaskUid
   missedScheduleAtMs?: number
-  launchSafetyMode?: PermissionTier
+  launchSafetyMode?: PermissionTier | null
+  launchSessionId?: string
+  dispatchRequestedAtMs?: number
   version: number
   status: TaskStatus
   archived: boolean
@@ -422,4 +425,177 @@ export function taskOperation(entry: {
     note,
     ...(entry.mutationKey ? { mutationKey: entry.mutationKey } : {})
   }
+}
+
+export interface TaskPromptContext {
+  readonly parent?: { readonly title: string }
+  readonly children?: readonly { readonly title: string; readonly status: TaskStatus }[]
+  readonly dependencies?: readonly {
+    readonly title: string
+    readonly status: TaskStatus
+    readonly completionNote?: string
+    readonly sessionPreview?: string
+  }[]
+  readonly sourceRuleTitle?: string
+}
+
+function formatTaskLocalDue(dueMs: number): string {
+  const d = new Date(dueMs)
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const min = String(d.getMinutes()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`
+}
+
+function formatPromptStatus(status: TaskStatus): string {
+  switch (status) {
+    case 'todo':
+      return '待开始'
+    case 'in_progress':
+      return '进行中'
+    case 'done':
+      return '已完成'
+    case 'cancelled':
+      return '已取消'
+  }
+}
+
+export function buildTaskPromptContext(
+  rows: readonly TaskRecord[],
+  task: Pick<TaskRecord, 'id' | 'parent' | 'depends' | 'sourceRuleId'>,
+  resolveSessionPreview?: (sessionId: string) => string | undefined
+): TaskPromptContext {
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const parentRow = task.parent ? byId.get(task.parent) : undefined
+  const children = rows
+    .filter((r) => r.parent === task.id && !r.archived)
+    .map((c) => ({ title: c.title, status: c.status }))
+  const dependencies = task.depends.flatMap((depId) => {
+    const dep = byId.get(depId)
+    if (!dep) return []
+    let completionNote: string | undefined
+    for (let i = dep.history.length - 1; i >= 0; i--) {
+      const h = dep.history[i]!
+      if (h.action === 'complete' && h.note.trim()) {
+        completionNote = h.note.trim()
+        break
+      }
+    }
+    const depSessionIds = dep.sessionIds?.length ? dep.sessionIds : dep.sessionId ? [dep.sessionId] : []
+    let sessionPreview: string | undefined
+    for (const sid of depSessionIds) {
+      const fromResolver = resolveSessionPreview?.(sid)?.trim()
+      if (fromResolver) {
+        sessionPreview = fromResolver
+        break
+      }
+      const fromMirror = (dep.sessionMirrors?.[sid]?.preview ?? (sid === dep.sessionId ? dep.sessionMirror?.preview : undefined))?.trim()
+      if (fromMirror) {
+        sessionPreview = fromMirror
+        break
+      }
+    }
+    return [
+      {
+        title: dep.title,
+        status: dep.status,
+        ...(completionNote ? { completionNote } : {}),
+        ...(sessionPreview ? { sessionPreview } : {})
+      }
+    ]
+  })
+  const sourceRule = task.sourceRuleId ? byId.get(task.sourceRuleId) : undefined
+  return {
+    ...(parentRow ? { parent: { title: parentRow.title } } : {}),
+    ...(children.length ? { children } : {}),
+    ...(dependencies.length ? { dependencies } : {}),
+    ...(sourceRule?.title ? { sourceRuleTitle: sourceRule.title } : {})
+  }
+}
+
+export function formatTaskPrompt(
+  task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
+    Partial<Pick<TaskRecord, 'priority' | 'planned' | 'due' | 'tags' | 'source' | 'history'>>,
+  context?: TaskPromptContext
+): string {
+  const titleText = task.title.trim()
+  const descText = task.description.trim()
+  const accText = task.acceptance.trim()
+  const plannedText = typeof task.planned === 'string' ? task.planned.trim() : ''
+  const hasDue = typeof task.due === 'number' && Number.isFinite(task.due)
+  const tags = (task.tags ?? []).map((t) => t.trim()).filter(Boolean)
+  const sourceText = (task.source ?? '').trim()
+  const sourceRuleTitle = (context?.sourceRuleTitle ?? '').trim()
+
+  const hasOtherMeta = Boolean(plannedText || hasDue || tags.length > 0 || sourceText || sourceRuleTitle)
+  const hasNonDefaultPriority = task.priority !== undefined && task.priority !== 2
+
+  const metaLines: string[] = []
+  if (hasNonDefaultPriority || (hasOtherMeta && task.priority !== undefined)) {
+    metaLines.push(`- 优先级：P${task.priority}`)
+  }
+  if (plannedText) metaLines.push(`- 计划日期：${plannedText}`)
+  if (hasDue) metaLines.push(`- 截止时间：${formatTaskLocalDue(task.due!)}`)
+  if (tags.length > 0) metaLines.push(`- 标签：${tags.join(', ')}`)
+  if (sourceText) metaLines.push(`- 来源：${sourceText}`)
+  if (sourceRuleTitle) metaLines.push(`- 周期规则：${sourceRuleTitle}`)
+
+  const comments = (task.history ?? [])
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry }) => entry.action === 'comment' && entry.author !== 'system' && entry.note.trim().length > 0)
+    .sort((a, b) => a.entry.time - b.entry.time || a.idx - b.idx)
+    .map(({ entry }) => entry.note.trim())
+
+  const relationLines: string[] = []
+  if (context?.parent?.title.trim()) {
+    relationLines.push(`- 所属父任务：${context.parent.title.trim()}`)
+  }
+  const validChildren = (context?.children ?? []).filter((c) => c.title.trim().length > 0)
+  if (validChildren.length > 0) {
+    relationLines.push('- 子任务：')
+    for (const c of validChildren) {
+      relationLines.push(`  - [${formatPromptStatus(c.status)}] ${c.title.trim()}`)
+    }
+  }
+  const validDeps = (context?.dependencies ?? []).filter((d) => d.title.trim().length > 0)
+  if (validDeps.length > 0) {
+    relationLines.push('- 前置任务：')
+    for (const d of validDeps) {
+      const base = `  - [${formatPromptStatus(d.status)}] ${d.title.trim()}`
+      relationLines.push(d.completionNote?.trim() ? `${base} — ${d.completionNote.trim()}` : base)
+      if (d.sessionPreview?.trim()) {
+        relationLines.push(`    - 关联会话摘要：${d.sessionPreview.trim()}`)
+      }
+    }
+  }
+
+  if (
+    !descText &&
+    !accText &&
+    metaLines.length === 0 &&
+    comments.length === 0 &&
+    relationLines.length === 0
+  ) {
+    return titleText
+  }
+
+  const sections: string[] = [`# ${titleText}`]
+  if (metaLines.length > 0) {
+    sections.push(metaLines.join('\n'))
+  }
+  if (descText) {
+    sections.push(`## 任务描述\n\n${descText}`)
+  }
+  if (accText) {
+    sections.push(`## 验收标准\n\n${accText}`)
+  }
+  if (comments.length > 0) {
+    sections.push(`## 补充备注\n\n${comments.map((c) => `- ${c}`).join('\n')}`)
+  }
+  if (relationLines.length > 0) {
+    sections.push(`## 上下文关系\n\n${relationLines.join('\n')}`)
+  }
+  return sections.join('\n\n')
 }

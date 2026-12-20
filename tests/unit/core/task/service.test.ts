@@ -137,6 +137,7 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
         description: 'Inspect token refresh',
         acceptance: 'Write summary',
         assigneeBotId: 'bot_1',
+        launchSafetyMode: 'plan',
         priority: 2
       }
     })
@@ -156,15 +157,26 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
         depends: [first.id]
       }
     })
-    expect(formatTaskPrompt(first)).toBe('Audit auth boundary\n\nInspect token refresh\n\nWrite summary')
+    expect(first.launchSafetyMode).toBe('plan')
+    expect(formatTaskPrompt(first)).toBe(
+      '# Audit auth boundary\n\n## 任务描述\n\nInspect token refresh\n\n## 验收标准\n\nWrite summary'
+    )
     expect(formatTaskPrompt(first)).not.toContain('harbor task')
+    expect(formatTaskPrompt(first)).not.toContain(first.id)
 
-    // Both independent tasks for the same Bot are ready immediately, ordered by priority.
+    // Creating tasks with assigneeBotId keeps them as todo drafts (never auto-dispatched before explicit start).
+    expect(tasks.readyForBot()).toEqual([])
+
+    // Explicit start transitions both human & Bot tasks to in_progress; readyForBot orders by priority.
+    const startedFirst = tasks.command({ action: 'start', id: first.id })
+    const startedSecond = tasks.command({ action: 'start', id: second.id })
     expect(tasks.readyForBot().map(t => t.id)).toEqual([second.id, first.id])
 
-    const linkedFirst = tasks.linkSession(first.id, first.version, 'sess-1')
-    expect(linkedFirst).toMatchObject({ id: first.id, status: 'in_progress', sessionId: 'sess-1' })
-    expect(tasks.linkSession(first.id, first.version, 'sess-duplicate')).toBeUndefined()
+    // Unrelated edits (e.g., adding tags) do not invalidate linkSession as long as task still matches canDispatch + assigneeBotId.
+    tasks.command({ action: 'edit', id: first.id, fields: { tags: ['auth'] } })
+    const linkedFirst = tasks.linkSession(first.id, startedFirst.version, 'sess-1', undefined, 'bot_1')
+    expect(linkedFirst).toMatchObject({ id: first.id, status: 'in_progress', sessionId: 'sess-1', launchSessionId: 'sess-1' })
+    expect(tasks.linkSession(first.id, startedFirst.version, 'sess-duplicate', undefined, 'bot_1')).toBeUndefined()
 
     for (const assigneeBotId of ['bot_2', null]) {
       expect(() => tasks.command({ action: 'edit', id: first.id, fields: { assigneeBotId } })).toThrow('无法直接改派')
@@ -172,29 +184,74 @@ it('computes ready Bot-assigned tasks, links external conversations cleanly, and
     expect(tasks.command({ action: 'edit', id: first.id, fields: { title: 'edited' } }))
       .toMatchObject({ sessionId: 'sess-1', assigneeBotId: 'bot_1' })
 
-    // Downstream task stays blocked until the human marks `first` done.
+    // Downstream task cannot start until human marks `first` done.
+    expect(() => tasks.command({ action: 'start', id: blocked.id })).toThrow('请先完成子任务或前置依赖任务')
     expect(tasks.readyForBot().map(t => t.id)).toEqual([second.id])
     tasks.command({ action: 'complete', id: first.id })
+    // Still todo until explicitly started, then ready for Bot dispatch.
+    expect(tasks.readyForBot().map(t => t.id)).toEqual([second.id])
+    tasks.command({ action: 'start', id: blocked.id })
     expect(tasks.readyForBot().map(t => t.id)).toEqual([second.id, blocked.id])
 
-    // Reopening a completed Bot-linked task (undo complete) preserves `sessionId` and returns to `in_progress`;
-    // explicit `backlog` resets it back to `todo` and clears `sessionId`.
+    // Reopening a completed Bot-linked task (undo complete) preserves `sessionId` and returns to `in_progress` without re-dispatch;
+    // explicit `backlog` resets it back to `todo` and clears `sessionId` WITHOUT re-dispatching.
     const undone = tasks.command({ action: 'reopen', id: first.id })
     expect(undone).toMatchObject({ status: 'in_progress', sessionId: 'sess-1' })
+    expect(tasks.readyForBot().map(t => t.id)).not.toContain(first.id)
     const reset = tasks.command({ action: 'backlog', id: first.id })
     expect(reset.status).toBe('todo')
     expect(reset.sessionId).toBeUndefined()
+    expect(reset.launchSessionId).toBeUndefined()
+    expect(tasks.readyForBot().map(t => t.id)).not.toContain(first.id)
 
-    const linkedSecond = tasks.linkSession(second.id, second.version, 'sess-2')
+    // Clearing launchSafetyMode on a plain task works via edit with null.
+    const clearedSafety = tasks.command({ action: 'edit', id: first.id, fields: { launchSafetyMode: null } })
+    expect(clearedSafety.launchSafetyMode).toBeUndefined()
+
+    const linkedSecond = tasks.linkSession(second.id, startedSecond.version, 'sess-2')
     expect(linkedSecond?.sessionId).toBe('sess-2')
     tasks.launchFailed(second.id, 'sess-2', '首条消息发送失败')
     expect(tasks.list().find(t => t.id === second.id)).toMatchObject({
       status: 'todo',
       sessionId: 'sess-2',
+      launchSessionId: 'sess-2',
       launchError: '首条消息发送失败'
     })
     expect(tasks.readyForBot().map(t => t.id)).not.toContain(second.id)
-    expect(tasks.command({ action: 'reopen', id: second.id }).launchError).toBeUndefined()
+    const retriedSecond = tasks.command({ action: 'reopen', id: second.id })
+    expect(retriedSecond.launchError).toBeUndefined()
+    expect(retriedSecond.status).toBe('in_progress')
+    expect(tasks.readyForBot().map(t => t.id)).toContain(second.id)
+  } finally {
+    tasks.close()
+  }
+})
+
+it('starts one-time scheduled Bot tasks uniformly on tick or manual early start', () => {
+  const tasks = createTaskService(':memory:')
+  try {
+    const scheduled = tasks.command({
+      action: 'create',
+      fields: { title: 'Timed Bot check', assigneeBotId: 'bot_1' },
+      at: 5_000
+    })
+    expect(tasks.readyForBot()).toEqual([])
+    tasks.tick(5_000)
+    const triggered = tasks.list().find((t) => t.id === scheduled.id)!
+    expect(triggered.status).toBe('in_progress')
+    expect(triggered.schedule).toBeUndefined()
+    expect(tasks.readyForBot().map((t) => t.id)).toContain(scheduled.id)
+
+    // Early manual start on a one-time scheduled task clears schedule and immediately readies it
+    const early = tasks.command({
+      action: 'create',
+      fields: { title: 'Early Bot run', assigneeBotId: 'bot_1', planned: '2099-01-01' },
+      at: 99_000_000
+    })
+    const startedEarly = tasks.command({ action: 'start', id: early.id })
+    expect(startedEarly.status).toBe('in_progress')
+    expect(startedEarly.schedule).toBeUndefined()
+    expect(tasks.readyForBot().map((t) => t.id)).toContain(early.id)
   } finally {
     tasks.close()
   }
@@ -208,14 +265,15 @@ it('checks newly added children and reopened dependencies again before linking',
     const parent = tasks.command({ action: 'create', fields: {
       title: 'parent', depends: [dep.id], assigneeBotId: 'bot'
     } })
-    expect(tasks.readyForBot()).toEqual([parent])
+    const startedParent = tasks.command({ action: 'start', id: parent.id })
+    expect(tasks.readyForBot()).toEqual([startedParent])
     const child = tasks.command({ action: 'create', fields: { title: 'child', parent: parent.id } })
-    expect(tasks.linkSession(parent.id, parent.version, 'too-early')).toBeUndefined()
+    expect(tasks.linkSession(parent.id, startedParent.version, 'too-early')).toBeUndefined()
     tasks.command({ action: 'complete', id: child.id })
     tasks.command({ action: 'reopen', id: dep.id })
-    expect(tasks.linkSession(parent.id, parent.version, 'blocked')).toBeUndefined()
+    expect(tasks.linkSession(parent.id, startedParent.version, 'blocked')).toBeUndefined()
     tasks.command({ action: 'complete', id: dep.id })
-    expect(tasks.linkSession(parent.id, parent.version, 'ready')?.sessionId).toBe('ready')
+    expect(tasks.linkSession(parent.id, startedParent.version, 'ready')?.sessionId).toBe('ready')
   } finally {
     tasks.close()
   }
@@ -283,32 +341,42 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
     tasks.command({ action: 'complete', id: dep.id })
     expect(tasks.readyForBot().map((t) => t.id)).not.toContain(guarded.id)
 
-    // 6. Auto-launched task with launchError: adding a manual bookmark and retrying clears ONLY the failed session.
+    // 6. Auto-launched task with launchError: adding a manual bookmark and retrying clears ONLY the failed session
+    //    and re-dispatches a fresh Bot conversation while preserving the manually linked reference session.
     const autoTask = tasks.command({
       action: 'create',
       fields: { title: 'Auto launch task', assigneeBotId: 'bot_1' }
     })
-    const autoLinked = tasks.linkSession(autoTask.id, autoTask.version, 'bot-sess-failed')!
+    const startedAuto = tasks.command({ action: 'start', id: autoTask.id })
+    const autoLinked = tasks.linkSession(autoTask.id, startedAuto.version, 'bot-sess-failed')!
     expect(autoLinked.sessionIds).toEqual(['bot-sess-failed'])
     tasks.launchFailed(autoTask.id, 'bot-sess-failed', '首条消息发送失败')
     const withManual = tasks.command({ action: 'link', id: autoTask.id, sessionId: 'manual-proj' })
     expect(withManual).toMatchObject({
       status: 'todo',
       launchError: '首条消息发送失败',
+      launchSessionId: 'bot-sess-failed',
       sessionIds: ['bot-sess-failed', 'manual-proj']
     })
     const retried = tasks.command({ action: 'reopen', id: autoTask.id })
     expect(retried).toMatchObject({
-      status: 'todo',
+      status: 'in_progress',
       sessionId: 'manual-proj',
       sessionIds: ['manual-proj']
     })
     expect(retried.launchError).toBeUndefined()
-    // Because manual-proj is still linked, auto-dispatch does not spawn a duplicate Bot conversation.
-    expect(tasks.readyForBot().map((t) => t.id)).not.toContain(autoTask.id)
-    // Unlinking manual-proj frees it for auto-dispatch again.
-    tasks.command({ action: 'unlink', id: autoTask.id, sessionId: 'manual-proj' })
+    expect(retried.dispatchRequestedAtMs).toBeTypeOf('number')
+    // Even with manual-proj preserved, explicit retry sets dispatchRequestedAtMs so Bot re-dispatches cleanly.
     expect(tasks.readyForBot().map((t) => t.id)).toContain(autoTask.id)
+    const relaunched = tasks.linkSession(autoTask.id, retried.version, 'bot-sess-new')!
+    expect(relaunched).toMatchObject({
+      status: 'in_progress',
+      sessionId: 'bot-sess-new',
+      launchSessionId: 'bot-sess-new',
+      sessionIds: ['bot-sess-new', 'manual-proj']
+    })
+    expect(relaunched.dispatchRequestedAtMs).toBeUndefined()
+    expect(tasks.readyForBot().map((t) => t.id)).not.toContain(autoTask.id)
   } finally {
     tasks.close()
   }

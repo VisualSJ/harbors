@@ -345,7 +345,19 @@ export default {
       })
       if (!t3.ok) throw Error(t3.error.message)
 
-      // 2. Both t1 & t2 auto-open distinct pure conversations on the same Bot in parallel!
+      // Creating tasks with assigneeBotId keeps them as todo drafts until explicitly started.
+      const beforeStart = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
+      if (!beforeStart.ok) throw Error(beforeStart.error.message)
+      expect(beforeStart.value.find(r => r.id === t1.value.id)?.status).toBe('todo')
+      expect(beforeStart.value.find(r => r.id === t2.value.id)?.status).toBe('todo')
+      expect(beforeStart.value.find(r => r.id === t3.value.id)?.status).toBe('todo')
+
+      // Explicitly start t1 & t2; t3 remains blocked while t1 is unfinished.
+      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: t1.value.id })).ok).toBe(true)
+      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: t2.value.id })).ok).toBe(true)
+      expect((await rpc.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: t3.value.id })).ok).toBe(false)
+
+      // 2. Both t1 & t2 open distinct pure conversations on the same Bot in parallel!
       //    t1 finishes its turn and stays `in_progress` (no fake auto-done!) with assistant reply preview;
       //    t2 pauses in `waiting_approval`; t3 stays `todo` waiting on t1.
       let s1 = ''
@@ -366,7 +378,7 @@ export default {
           expect(row1.sessionId).not.toBe(row2.sessionId)
           expect(row1.sessionMirror).toEqual({
             state: 'idle',
-            preview: 'Summary for: Audit auth flow'
+            preview: 'Summary for: # Audit auth flow'
           })
           expect(row2.sessionMirror?.state).toBe('waiting_approval')
           s1 = row1.sessionId!
@@ -375,23 +387,31 @@ export default {
         { timeout: 6_000, interval: 80 }
       )
 
-      // Verify zero task protocol/command injection in the conversation history!
+      // Verify structured Markdown prompt and zero task protocol/command/ID injection!
       const hist1 = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, { sessionId: s1 })
       if (!hist1.ok) throw Error(hist1.error.message)
       const turnStart = hist1.value.events.find(e => e.event.type === 'turn.started')
       expect(turnStart?.event).toMatchObject({
         type: 'turn.started',
-        userPrompt: 'Audit auth flow\n\nCheck token rotation'
+        userPrompt: '# Audit auth flow\n\n## 任务描述\n\nCheck token rotation'
       })
 
-      // 3. Human checks off t1 as `done` -> downstream t3 immediately auto-launches on the same Bot
-      //    EVEN WHILE t2's conversation is still paused in `waiting_approval`!
+      // 3. Human checks off t1 as `done` (with note) and explicitly starts downstream t3 ->
+      //    t3 launches on the same Bot EVEN WHILE t2 is still paused in `waiting_approval`,
+      //    receiving upstream dependency title, completion note, and session preview!
       const completed1 = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
         action: 'complete',
-        id: t1.value.id
+        id: t1.value.id,
+        note: 'All tokens rotated safely'
       })
       expect(completed1).toMatchObject({ ok: true, value: { status: 'done' } })
+      const started3 = await rpc.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+        action: 'start',
+        id: t3.value.id
+      })
+      expect(started3).toMatchObject({ ok: true, value: { status: 'in_progress' } })
 
+      let s3 = ''
       await vi.waitFor(
         async () => {
           const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST, { compact: true })
@@ -403,11 +423,21 @@ export default {
           expect(row3.sessionId).not.toBe(s2)
           expect(row3.sessionMirror).toEqual({
             state: 'idle',
-            preview: 'Summary for: Draft release changelog'
+            preview: 'Summary for: # Draft release changelog'
           })
+          s3 = row3.sessionId!
         },
         { timeout: 6_000, interval: 80 }
       )
+      const hist3 = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, { sessionId: s3 })
+      if (!hist3.ok) throw Error(hist3.error.message)
+      const turnStart3 = hist3.value.events.find(e => e.event.type === 'turn.started')?.event
+      const prompt3 = turnStart3?.type === 'turn.started' ? (turnStart3.userPrompt ?? '') : ''
+      expect(prompt3).toContain('# Draft release changelog')
+      expect(prompt3).toContain('## 上下文关系')
+      expect(prompt3).toContain('Audit auth flow — All tokens rotated safely')
+      expect(prompt3).toContain('关联会话摘要：Summary for: # Audit auth flow')
+      expect(prompt3).not.toContain(t3.value.id)
 
       // Resolve t2's approval so all Bot sessions become idle, then verify independent plugin disablement!
       const sub2 = await rpc.call<{ events: AgentEventEnvelope[] }>(RPC_METHOD.AGENT_HISTORY, {

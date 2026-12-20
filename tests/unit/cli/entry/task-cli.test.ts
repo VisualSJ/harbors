@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
 import {
   filterTaskList,
@@ -29,6 +29,23 @@ const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord =
 })
 
 describe('CLI personal task list filtering and status formatting', () => {
+  let prevBotEnv: string | undefined
+  let prevWorkerEnv: string | undefined
+
+  beforeEach(() => {
+    prevBotEnv = process.env.HARBOR_BOT_ID
+    prevWorkerEnv = process.env.HARBOR_WORKER_OWNER
+    delete process.env.HARBOR_BOT_ID
+    delete process.env.HARBOR_WORKER_OWNER
+  })
+
+  afterEach(() => {
+    if (prevBotEnv === undefined) delete process.env.HARBOR_BOT_ID
+    else process.env.HARBOR_BOT_ID = prevBotEnv
+    if (prevWorkerEnv === undefined) delete process.env.HARBOR_WORKER_OWNER
+    else process.env.HARBOR_WORKER_OWNER = prevWorkerEnv
+  })
+
   it('formats 4 personal task states clearly', () => {
     expect(formatTaskStatus({ status: 'todo' })).toBe('todo')
     expect(formatTaskStatus({ status: 'in_progress' })).toBe('in_progress')
@@ -129,5 +146,21 @@ describe('CLI personal task list filtering and status formatting', () => {
     })
     expect(badTime.exitCode).toBe(2)
     expect('error' in badTime ? badTime.error?.message : '').toContain('--time')
+
+    const badCreateSafety = await runTask({
+      subcommand: 'create',
+      positionals: [],
+      flags: { title: 'Test', safety: 'yolo' }
+    })
+    expect(badCreateSafety.exitCode).toBe(2)
+    expect('error' in badCreateSafety ? badCreateSafety.error?.message : '').toContain('--safety')
+
+    const badEditSafety = await runTask({
+      subcommand: 'edit',
+      positionals: ['t1'],
+      flags: { safety: 'unknown' }
+    })
+    expect(badEditSafety.exitCode).toBe(2)
+    expect('error' in badEditSafety ? badEditSafety.error?.message : '').toContain('--safety')
   })
 })

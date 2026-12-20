@@ -8,7 +8,12 @@ import {
   type Result,
   type TaskSessionSnapshot
 } from '@harbor/contracts'
-import { formatTaskPrompt, type createTaskService, type WorkerService } from '@harbor/core'
+import {
+  buildTaskPromptContext,
+  formatTaskPrompt,
+  type createTaskService,
+  type WorkerService
+} from '@harbor/core'
 import { createBusinessRuntime, type BusinessId } from './business-runtime.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 
@@ -20,6 +25,8 @@ export interface TaskBotLauncher {
   peerName?(hostId: string): string | undefined
   hasBot(botId: string): boolean
   isSessionRunning(sessionId: string): boolean
+  readSessionPreview?(sessionId: string): string | undefined
+  cleanupSession?(sessionId: string): Promise<void> | void
   startConversation(
     botId: string,
     title: string,
@@ -31,7 +38,8 @@ export interface TaskBotLauncher {
     botId: string,
     reservedSessionId: string,
     title: string,
-    prompt: string
+    prompt: string,
+    options?: { readonly safetyMode?: PermissionTier }
   ): Promise<{ readonly sessionId: string; readonly hostName?: string } | null>
 }
 
@@ -86,21 +94,25 @@ export function createBusinessPlugins(
     if (activeRunning >= maxRunning) return
 
     const localId = taskLauncher.localNodeId?.() ?? ''
+    const allTasks = tasks.list()
     for (const ready of tasks.readyForBot()) {
       if (activeRunning >= maxRunning) break
       if (launchingTasks.has(ready.id) || !ready.assigneeBotId) continue
       const targetHost = resourceHost(ready.assigneeBotId)
       const isRemote = Boolean(targetHost && targetHost !== localId)
+      const promptContext = buildTaskPromptContext(allTasks, ready, taskLauncher.readSessionPreview)
       if (isRemote) {
         // Ledger peers strictly trigger their own Bots locally to avoid duplicate conversations.
         if (taskLauncher.isLedgerPeer?.(targetHost)) continue
         if (!taskLauncher.startRemoteConversation || !taskLauncher.isPeerOnline?.(targetHost)) continue
         launchingTasks.add(ready.id)
         activeRunning++
-        const prompt = formatTaskPrompt(ready)
+        const prompt = formatTaskPrompt(ready, promptContext)
         const rawBotId = onHostId(targetHost, ready.assigneeBotId)
         const title = ready.title.slice(0, 120)
         const reserved = taskReservedSessionId(ready.id)
+        const qualifiedReserved = hostKey(targetHost, reserved)
+        const launchOptions = ready.launchSafetyMode ? { safetyMode: ready.launchSafetyMode } : undefined
         void (async () => {
           let releaseTask: (() => void) | undefined
           try {
@@ -111,7 +123,8 @@ export function createBusinessPlugins(
               rawBotId,
               reserved,
               title,
-              prompt
+              prompt,
+              launchOptions
             )
             if (!started) return
             const qualifiedSid = hostKey(targetHost, started.sessionId)
@@ -122,9 +135,11 @@ export function createBusinessPlugins(
               kind: 'bot',
               lastState: 'running'
             }
-            tasks.linkSession(ready.id, ready.version, qualifiedSid, snapshot)
+            tasks.linkSession(ready.id, ready.version, qualifiedSid, snapshot, ready.assigneeBotId ?? undefined)
           } catch (error) {
             console.error('Remote task Bot conversation launch failed', ready.id, error)
+            const msg = error instanceof Error ? error.message : String(error)
+            tasks.launchFailed(ready.id, qualifiedReserved, '跨机任务启动失败：' + msg)
           } finally {
             releaseTask?.()
             launchingTasks.delete(ready.id)
@@ -138,8 +153,9 @@ export function createBusinessPlugins(
       if (!taskLauncher.hasBot(rawBotId)) continue
       launchingTasks.add(ready.id)
       activeRunning++
-      const prompt = formatTaskPrompt(ready)
+      const prompt = formatTaskPrompt(ready, promptContext)
       const title = ready.title.slice(0, 120)
+      const launchOptions = ready.launchSafetyMode ? { safetyMode: ready.launchSafetyMode } : undefined
       void (async () => {
         let releaseTask: (() => void) | undefined
         let releaseBot: (() => void) | undefined
@@ -151,11 +167,20 @@ export function createBusinessPlugins(
             rawBotId,
             title,
             prompt,
-            ready.launchSafetyMode ? { safetyMode: ready.launchSafetyMode } : undefined
+            launchOptions
           )
           if (!started) return
-          const linked = tasks.linkSession(ready.id, ready.version, started.sessionId)
-          if (!linked) return
+          const linked = tasks.linkSession(
+            ready.id,
+            ready.version,
+            started.sessionId,
+            undefined,
+            ready.assigneeBotId ?? undefined
+          )
+          if (!linked) {
+            await Promise.resolve(taskLauncher.cleanupSession?.(started.sessionId)).catch(() => {})
+            return
+          }
           // Some adapters resolve only after approval or turn completion.
           void sendInitialPrompt(ready.id, started.sessionId, started.kickoff).catch(error => {
             console.error('Task launch result could not be saved', ready.id, error)

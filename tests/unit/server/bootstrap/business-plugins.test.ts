@@ -538,6 +538,7 @@ it.each(['UNAVAILABLE', 'OUTCOME_UNKNOWN', 'TIMEOUT', 'throw'] as const)(
       startConversation: async () => ({ sessionId: 'original', kickoff })
     })
     const task = tasks.command({ action: 'create', fields: { title: 'launch', assigneeBotId: 'bot' } })
+    tasks.command({ action: 'start', id: task.id })
     host.tick()
     await vi.waitFor(() => expect(tasks.list()[0]).toMatchObject({
       status: 'todo', sessionId: 'original',
@@ -566,11 +567,192 @@ it('does not count a conversation waiting for approval as a launch in progress',
     startConversation: async (_, title) => ({ sessionId: title, kickoff })
   })
   for (const title of ['first', 'next']) {
-    tasks.command({ action: 'create', fields: { title, assigneeBotId: 'bot' } })
+    const created = tasks.command({ action: 'create', fields: { title, assigneeBotId: 'bot' } })
+    tasks.command({ action: 'start', id: created.id })
   }
   host.tick()
   await vi.waitFor(() => expect(kickoff).toHaveBeenCalledTimes(1))
   host.tick()
   await vi.waitFor(() => expect(kickoff).toHaveBeenCalledTimes(2))
   finish()
+})
+
+it('passes full structured prompt context with upstream previews and cleans up orphan sessions on link race', async () => {
+  const capturedPrompts: string[] = []
+  let releaseStart!: () => void
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve
+  })
+  const cleanupSession = vi.fn()
+  const kickoff = vi.fn(async () => ok(undefined))
+
+  const { host, tasks } = fixture(['task', 'bot'], {
+    hasBot: () => true,
+    isSessionRunning: () => false,
+    readSessionPreview: (sid) => (sid === 'dep-sess' ? 'Spec verified and merged.' : undefined),
+    cleanupSession,
+    startConversation: async (_botId, title, prompt) => {
+      capturedPrompts.push(prompt)
+      if (title === 'Race task') {
+        await startGate
+        return { sessionId: 'orphan-sess', kickoff }
+      }
+      return { sessionId: 'ok-sess', kickoff }
+    }
+  })
+
+  const dep = tasks.command({
+    action: 'create',
+    fields: { title: 'Prepare API spec', sessionIds: ['dep-sess'] }
+  })
+  tasks.command({ action: 'complete', id: dep.id, note: 'OpenAPI v3 ready' })
+
+  const main = tasks.command({
+    action: 'create',
+    fields: {
+      title: 'Implement client',
+      description: 'Generate typed SDK',
+      assigneeBotId: 'bot_1',
+      depends: [dep.id]
+    }
+  })
+  tasks.command({ action: 'comment', id: main.id, note: 'Keep bundle small' })
+  tasks.command({ action: 'start', id: main.id })
+  host.tick()
+
+  await vi.waitFor(() => expect(capturedPrompts).toHaveLength(1))
+  expect(capturedPrompts[0]).toContain('# Implement client')
+  expect(capturedPrompts[0]).toContain('## 任务描述\n\nGenerate typed SDK')
+  expect(capturedPrompts[0]).toContain('## 补充备注\n\n- Keep bundle small')
+  expect(capturedPrompts[0]).toContain('Prepare API spec — OpenAPI v3 ready')
+  expect(capturedPrompts[0]).toContain('关联会话摘要：Spec verified and merged.')
+  expect(capturedPrompts[0]).not.toContain(main.id)
+
+  // Race: task is backlogged while startConversation is in-flight -> linkSession returns undefined -> cleanupSession runs and kickoff does NOT
+  const raced = tasks.command({
+    action: 'create',
+    fields: { title: 'Race task', assigneeBotId: 'bot_1' }
+  })
+  tasks.command({ action: 'start', id: raced.id })
+  host.tick()
+  tasks.command({ action: 'backlog', id: raced.id })
+  releaseStart()
+  await vi.waitFor(() => expect(cleanupSession).toHaveBeenCalledWith('orphan-sess'))
+  expect(kickoff).toHaveBeenCalledTimes(1)
+})
+
+it('forwards launchSafetyMode on remote Bot launch and records launchFailed to stop silent retries on error', async () => {
+  const remoteHost = 'a'.repeat(64)
+  const startRemoteConversation = vi
+    .fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>()
+    .mockRejectedValueOnce(new Error('remote bot unavailable'))
+    .mockResolvedValueOnce({ sessionId: 'remote-sess-1', hostName: 'BuildBox' })
+
+  const { host, tasks } = fixture(['task', 'bot'], {
+    localNodeId: () => 'b'.repeat(64),
+    isLedgerPeer: () => false,
+    isPeerOnline: () => true,
+    peerName: () => 'BuildBox',
+    hasBot: () => false,
+    isSessionRunning: () => false,
+    startConversation: async () => null,
+    startRemoteConversation
+  })
+
+  const task = tasks.command({
+    action: 'create',
+    fields: {
+      title: 'Remote audit',
+      assigneeBotId: `@${remoteHost}/bot_remote`,
+      launchSafetyMode: 'plan'
+    }
+  })
+  tasks.command({ action: 'start', id: task.id })
+  host.tick()
+
+  await vi.waitFor(() =>
+    expect(tasks.list()[0]).toMatchObject({
+      status: 'todo',
+      launchError: expect.stringContaining('remote bot unavailable')
+    })
+  )
+  expect(startRemoteConversation).toHaveBeenCalledTimes(1)
+  expect(startRemoteConversation).toHaveBeenCalledWith(
+    remoteHost,
+    'bot_remote',
+    expect.stringMatching(/^sess_task_/),
+    'Remote audit',
+    'Remote audit',
+    { safetyMode: 'plan' }
+  )
+
+  // Subsequent ticks must NOT keep hammering the remote host while launchError is set
+  host.tick()
+  expect(startRemoteConversation).toHaveBeenCalledTimes(1)
+
+  // Reopen retries and succeeds with safetyMode forwarded
+  tasks.command({ action: 'reopen', id: task.id })
+  host.tick()
+  await vi.waitFor(() =>
+    expect(tasks.list()[0]).toMatchObject({
+      status: 'in_progress',
+      sessionId: `@${remoteHost}/remote-sess-1`
+    })
+  )
+  expect(startRemoteConversation).toHaveBeenCalledTimes(2)
+})
+
+it('blocks managed Bot and Worker callers from invoking task.* RPC methods at the dispatcher', async () => {
+  const { host, tasks, workers, bots, eventBus } = fixture(['task', 'bot'])
+  const rpc = createRpcDispatcher({
+    tasks,
+    workers,
+    eventBus,
+    botService: bots,
+    agentSupervisor: {} as IAgentSupervisor,
+    workspaceService: { list: () => [] } as unknown as IWorkspaceService,
+    sessionService: {
+      listSessions: () => [],
+      getSession: (id: string) =>
+        id === 'bot-sess'
+          ? ({ sessionId: 'bot-sess', botId: 'bot_1', management: 'active' } as SessionRecord)
+          : undefined
+    } as unknown as ISessionService,
+    admitBusiness: host.admit,
+    ptyRuntime: { onData: () => () => {} } as unknown as IPtyRuntime,
+    getMetadata: () => {
+      throw Error('Unexpected metadata request')
+    },
+    onShutdown: () => {}
+  })
+  onTestFinished(() => rpc.dispose())
+
+  const managedConn: DispatcherConnection = {
+    id: 'managed-cli',
+    transport: 'unix',
+    clientKind: 'cli',
+    managedAgent: true,
+    managedSessionId: 'bot-sess',
+    capabilities: [],
+    sendFrame: () => true,
+    sendEvent: () => true,
+    sendPtyData: () => true,
+    close() {}
+  }
+  rpc.handler.onConnect(managedConn)
+
+  const listRes = await rpc.handler.onRpcRequest(managedConn, {
+    id: 't1',
+    method: RPC_METHOD.TASK_LIST,
+    params: {}
+  })
+  expect(listRes.error?.code).toBe('UNAUTHORIZED')
+
+  const changeRes = await rpc.handler.onRpcRequest(managedConn, {
+    id: 't2',
+    method: RPC_METHOD.TASK_CHANGE,
+    params: { action: 'create', fields: { title: 'Unauthorized bot task' } }
+  })
+  expect(changeRes.error?.code).toBe('UNAUTHORIZED')
+  expect(tasks.list()).toHaveLength(0)
 })

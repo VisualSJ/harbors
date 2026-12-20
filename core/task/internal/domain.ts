@@ -1,11 +1,16 @@
 import {
+  buildTaskPromptContext,
+  formatTaskPrompt,
   TaskFieldsSchema,
   type TaskFields,
   type TaskFieldsInput,
   type TaskMergeCycleFix,
+  type TaskPromptContext,
   type TaskRecord
 } from '@harbor/contracts'
 import { normalizeSessionIds } from './record.js'
+
+export { buildTaskPromptContext, formatTaskPrompt, type TaskPromptContext }
 
 export function resolveTaskRef(rows: readonly TaskRecord[], ref?: string | number | null): TaskRecord | undefined {
   if (ref === undefined || ref === null) return undefined
@@ -235,12 +240,15 @@ export function add(
     due: null,
     source: '',
     assigneeBotId: null,
+    launchSafetyMode: null,
     ...fields
   })
+  const { launchSafetyMode, ...restData } = data
   const linked = normalizeSessionIds(data.sessionIds)
   const nowMs = options?.nowMs ?? Date.now()
   const task: TaskRecord = {
-    ...data,
+    ...restData,
+    ...(launchSafetyMode ? { launchSafetyMode } : {}),
     sessionIds: linked,
     ...(linked[0] ? { sessionId: linked[0] } : {}),
     ...(data.sessionRefs && Object.keys(data.sessionRefs).length ? { sessionRefs: data.sessionRefs } : {}),
@@ -257,11 +265,4 @@ export function add(
   log(task, 'create', '', author, undefined, nowMs)
   rows.push(task)
   return task
-}
-
-export function formatTaskPrompt(task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'>): string {
-  const parts = [task.title.trim()]
-  if (task.description.trim()) parts.push(task.description.trim())
-  if (task.acceptance.trim()) parts.push(task.acceptance.trim())
-  return parts.join('\n\n')
 }
