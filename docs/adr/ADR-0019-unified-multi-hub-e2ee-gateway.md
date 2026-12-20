@@ -1,6 +1,6 @@
 # ADR-0019: 采用独立 `hub/` 前端网关层、多 Hub 并发择优路由与全场景应用层端到端加密（合并局域网与公网接入）
 
-- **状态**: Accepted（替代 [ADR-0009](./ADR-0009-lan-access.md) 的自签 IP 根证书局域网网关机制，并将 [ADR-0001](./ADR-0001-layered-dag-isolation.md) 顶层物理隔离包扩展为 8 层）
+- **状态**: Accepted（替代 [ADR-0009](./ADR-0009-lan-access.md) 的自签 IP 根证书局域网网关机制，并将 [ADR-0001](./ADR-0001-layered-dag-isolation.md) 顶层物理隔离包扩展为 8 层）（部分条款由 [ADR-0021](ADR-0021-personal-workbench.md) 取代）
 - **日期**: 2026-12-20
 - **相关文档**: [module-boundaries.md](../architecture/module-boundaries.md)、[nodes.md](../protocol/nodes.md)、[wire-protocol.md](../protocol/wire-protocol.md)、[settings.md](../design/features/settings.md)、[multi-host.md](../design/features/multi-host.md)
 

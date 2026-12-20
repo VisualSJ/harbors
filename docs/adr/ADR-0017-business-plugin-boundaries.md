@@ -1,6 +1,6 @@
 # ADR-0017: 隔离任务管理与 Agent 编排
 
-- **状态**: Proposed
+- **状态**: Proposed（部分条款由 [ADR-0021](ADR-0021-personal-workbench.md) 取代）
 - **日期**: 2026-12-16
 - **相关文档**: [模块边界](../architecture/module-boundaries.md)、[工作台插件](./ADR-0006-workbench-plugins.md)、[Worker 派发](./ADR-0016-worker-dispatch.md)、[阶段记录归档](../roadmap/archive/2026-12-business-plugins.md)
 

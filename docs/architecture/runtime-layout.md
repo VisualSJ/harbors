@@ -21,7 +21,7 @@
 ├── data/                              # [持久态] 权限 0o700，跨重启保留
 │   ├── state.db                       # SQLite (WAL 模式，0o600): Workspaces, Sessions, AgentEvents, Tasks
 │   ├── state.db-wal / state.db-shm    # SQLite WAL/SHM 附属文件 (0o600)
-│   ├── devices.db                     # 已授权浏览设备的公钥指纹、11 项最小权限、配对来源 Hub 与 90 天绝对上限 (0o600，零明文凭据)
+│   ├── devices.db                     # 已授权浏览设备的公钥指纹、配对来源 Hub 与可选到期时间 (0o600，零明文凭据)
 │   ├── nodes/                         # 节点与多 Hub 互联私有目录 (0o700)，身份与授权留在本机
 │   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，禁软链 + O_NOFOLLOW，公钥 SHA-256 即 nodeId)
 │   │   ├── secrets.json               # 独立凭据文件：lanSecret 与 upstreams[].secret (0o600，禁软链 + O_NOFOLLOW + O_EXCL 原子替换)
@@ -77,7 +77,7 @@
 
 ### 2.5 局域网入口
 
-守护进程默认仅开放本机控制通道。开启手机访问后重启会尝试恢复原私网 IP 的 HTTPS 4310 监听。设备库在查询或管理设备时按需创建，与会话库分开。签发根私钥只在临时签发目录使用，发布证书前删除。待批申请和终端控制权不落盘。devices 表的 multiHost 为 INTEGER NOT NULL DEFAULT 0，已有授权迁移时保留原访问范围。设备到期或被撤销后，摘要失效并关闭对应连接。手动关闭入口保留有效设备记录并清除自动恢复设置。参见[配对及证书指南](../guides/usage/lan-access.md)。
+守护进程默认只开放回环入口。启用局域网共享后按配置恢复内嵌 Hub。设备库与会话库分开，待批申请和终端控制权不落盘。撤销或到期后关闭该身份的所有连接。关闭某条路径保留有效配对。参见[设备接入](../guides/usage/lan-access.md)。
 
 
 ## Agent 工作历史
@@ -107,7 +107,7 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 | `HARBOR_WS_PORT` | `--port <port>` | `0`（随机可用端口） | WebSocket / HTTP 监听端口（`0..65535`） |
 | `HARBOR_ALLOWED_ORIGINS` | `--allowed-origins <origins>` | 空 | 逗号分隔的允许 Origin 白名单（支持精确 Origin 如 `https://workbench.example.com`、`app://harbors`，以及显式传入 `file://` 以放行 Electron `loadFile` 的 `null`/`file://` Origin） |
 
-- **纯后端启动与可选开机用户级自启**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。用户可通过 `harbor daemon autostart enable`（或本机桌面设置中心「设备与连接」）按需开启登录系统自动拉起守护进程（macOS 写入 `~/Library/LaunchAgents/dev.harbors.daemon.plist`，Linux 写入 `~/.config/systemd/user/harbors-daemon.service`，默认关闭，不强行写入系统目录；`harbor daemon autostart disable` 彻底卸载服务项）。
+- **纯后端启动与可选开机用户级自启**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。用户可通过 `harbor daemon autostart enable`（或任一可信工作台的设置中心「设备与连接」）按需开启登录系统自动拉起守护进程（macOS 写入 `~/Library/LaunchAgents/dev.harbors.daemon.plist`，Linux 写入 `~/.config/systemd/user/harbors-daemon.service`，默认关闭，不强行写入系统目录；`harbor daemon autostart disable` 彻底卸载服务项）。
 - **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm --filter @harbor/frontend start`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。
 
 ### 工作台构建目录
@@ -126,4 +126,4 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 
 ## 多主机工作台
 
-内置插件 `harbor.nodes` 在通用设置中注册本机设备管理页。应用外壳只聚合已由所属设备明确授权控制且在线的主机计算资源（项目、Bot 与会话），待确认或旧版设备仅显示连接状态。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。
+内置插件 `harbor.nodes` 在通用设置中注册本机设备管理页。应用外壳只聚合已配对且在线的主机计算资源（项目、Bot 与会话），待确认或旧版设备仅显示连接状态。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。
