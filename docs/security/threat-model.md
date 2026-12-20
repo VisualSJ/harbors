@@ -59,6 +59,7 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
 2. **Git Worktree 边界**：Git Worktree 仅提供**代码分支与工作目录层面的工作空间隔离**，**不构成** Linux Namespace/cgroups 容器、macOS Sandbox 或虚拟机级安全沙箱。
 3. **凭据与运行面防护**：
    - Daemon 与 CLI 在向子进程派生环境时不主动注入 `daemon.token` 或节点私钥；但处于同一 OS UID 下的恶意进程理论上仍受宿主 OS 权限模型支配，因此高敏/不可信代码库执行必须由用户结合容器、VM、低权账号或独立远程主机隔离。
+   - **协议层身份绑定（M2.6）**：全部 4 条受管会话创建/恢复路径（结构化 Agent、休眠唤醒重签、外部会话导入、PTY Agent）由纯内存 `ManagedTokenRegistry` 签发高熵会话级令牌 `HARBOR_MANAGED_TOKEN`（`hmt_<base64url>`，≥32B 熵，仅存 SHA-256 哈希，Daemon 重启即全量失效），服务端权威绑定 `managedAgent` / `managedSessionId` / `botId` / `workerOwner` / `delegatedBy` 并忽略客户端伪造 HELLO 字段；受管 CLI 环境严禁回退读取 `daemon.token`。该令牌承担**协议层身份绑定**职责，**不构成**同 OS UID 进程间文件系统隔离（后者仍需后续 OS 沙箱 / 容器 / VM 配合）。
    - `resource.read` 等读取接口对凭证文件名模式（如 `credentials`/`secrets`/`private-key`/`auth.json`/`id_rsa`）执行默认拦截，防止通过工作台只读预览意外外泄敏感文件。
 4. **审批与安全档位**：结构化 Agent 的工具调用受 `safetyMode`（`plan` / `default` / `accept-edits` / `auto` / `bypass`）及显式人工审批（`agent.approve`）约束；`bypass` 属于显式高危授权，详见 [权限矩阵](./permission-matrix.md)。
 

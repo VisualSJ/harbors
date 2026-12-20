@@ -31,6 +31,13 @@ import type { createTerminalControl } from './terminal-control.js'
 export interface RpcDispatcherDeps {
   readonly authz?: AuthzPort
   readonly securityAudit?: SecurityAuditPort
+  readonly issueManagedToken?: (ctx: {
+    readonly sessionId: SessionId
+    readonly botId?: string | null
+    readonly workerOwner?: string | null
+    readonly delegatedBy?: string | null
+  }) => string | undefined
+  readonly revokeManagedToken?: (sessionId: SessionId) => void
   readonly readResource?: (params: import('@harbor/contracts').RequestParams<'resource.read'>) =>
     Promise<import('@harbor/contracts').RequestResults['resource.read']>
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>

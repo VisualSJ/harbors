@@ -1,10 +1,15 @@
 import { spawn } from 'node:child_process'
+import { createHarborError, err } from '@harbor/contracts'
 import { terminalEnvironment } from './environment.js'
 import type { ProcessExitInfo, SpawnPtyOptions, SpawnedPtyProcess } from './types.js'
 
 export async function spawnPipeFallbackProcess(
-  options: SpawnPtyOptions
+  options: SpawnPtyOptions,
+  degradedReason?: string
 ): Promise<SpawnedPtyProcess> {
+  const effectiveReason =
+    degradedReason ??
+    'Running in degraded pipe-fallback mode without controlling TTY or foreground PGID tracking'
   const child = spawn(options.command, [...options.args], {
     cwd: options.cwd,
     env: terminalEnvironment(options.env),
@@ -83,6 +88,8 @@ export async function spawnPipeFallbackProcess(
   return {
     pid,
     isPty: false,
+    degraded: true,
+    degradedReason: effectiveReason,
     write(data: Uint8Array): void {
       if (exited || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
         return
@@ -92,6 +99,14 @@ export async function spawnPipeFallbackProcess(
       } catch {
         // Ignore write to closed stdin
       }
+    },
+    fencedWrite(_expectedFgPgid: number, _data: Uint8Array) {
+      return err(
+        createHarborError(
+          'FENCE_MISMATCH',
+          'Refusing fencedWrite in degraded pipe-fallback mode: cannot verify foreground process group (PGID)'
+        )
+      )
     },
     resize(_cols: number, _rows: number): void {
       // Pipe fallback has no controlling TTY to resize

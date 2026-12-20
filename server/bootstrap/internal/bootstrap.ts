@@ -48,6 +48,9 @@ import { createPtyRuntime } from '@harbor/pty'
 import {
   createDefaultAuthzPort,
   createDeviceRegistry,
+  createManagedTokenRegistry,
+  isManagedTokenFormat,
+  verifyBearerToken,
   createSecurityAuditLogger,
   ensurePrivateDir,
   loadOrCreateToken
@@ -257,6 +260,16 @@ export async function startHarborDaemon(
     throw new Error(`Failed to prepare daemon token: ${tokenRes.error.message}`)
   }
   const token = tokenRes.value
+  const managedTokens = createManagedTokenRegistry()
+  const issueManagedToken = (ctx: {
+    readonly sessionId: string
+    readonly botId?: string | null
+    readonly workerOwner?: string | null
+    readonly delegatedBy?: string | null
+  }): string => managedTokens.issue(ctx).token
+  const revokeManagedToken = (sessionId: string): void => {
+    managedTokens.revokeSession(sessionId)
+  }
 
   const storage = createSqliteStorage(paths.dbPath)
   try {
@@ -346,7 +359,9 @@ export async function startHarborDaemon(
     processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
-    beforeSessionSpawn: botSync.beforeSessionSpawn
+    beforeSessionSpawn: botSync.beforeSessionSpawn,
+    issueManagedToken,
+    revokeManagedToken
   })
   sessionService.registerRuntime({
     kind: 'structured',
@@ -993,6 +1008,8 @@ export async function startHarborDaemon(
   const dispatcher = createRpcDispatcher({
     authz,
     securityAudit,
+    issueManagedToken,
+    revokeManagedToken,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
@@ -1187,6 +1204,7 @@ export async function startHarborDaemon(
         activeUnix ? activeUnix.close() : Promise.resolve()
       ])
       browserAttachmentUploads.clear()
+      managedTokens.revokeAll()
       deviceRegistry.close()
 
       clearTimeout(taskSyncDebounce)
@@ -1264,6 +1282,20 @@ export async function startHarborDaemon(
     const unixRes = await startUnixTransport({
       socketPath: paths.socketPath,
       token,
+      verifyToken(candidate) {
+        if (isManagedTokenFormat(candidate)) {
+          const claims = managedTokens.verify(candidate)
+          if (!claims) return null
+          return {
+            kind: 'managed',
+            sessionId: claims.sessionId,
+            ...(claims.botId ? { botId: claims.botId } : {}),
+            ...(claims.workerOwner ? { workerOwner: claims.workerOwner } : {}),
+            ...(claims.delegatedBy ? { delegatedBy: claims.delegatedBy } : {})
+          }
+        }
+        return verifyBearerToken(token, candidate) ? { kind: 'admin' } : null
+      },
       handler: dispatcher.handler,
       getServerInfo,
       securityAudit

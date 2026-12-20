@@ -1,8 +1,21 @@
 export {
   ensurePrivateDir,
   loadOrCreateToken,
-  verifyBearerToken
+  verifyBearerToken,
+  verifyPrivateDirTrust
 } from './internal/auth.js'
+export {
+  createManagedTokenRegistry,
+  DEFAULT_MANAGED_TOKEN_TTL_MS,
+  isManagedTokenFormat,
+  MANAGED_TOKEN_BYTES,
+  MANAGED_TOKEN_PREFIX,
+  type IssuedManagedToken,
+  type IssueManagedTokenContext,
+  type ManagedTokenClaims,
+  type ManagedTokenRegistry,
+  type ManagedTokenRegistryOptions
+} from './internal/managed-tokens.js'
 export {
   authorizeAction,
   checkDangerousBypassSwitch,

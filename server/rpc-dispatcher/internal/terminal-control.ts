@@ -3,6 +3,8 @@ import { createHarborError, err, ok, type DeviceCapability, type Result, type Se
 interface Peer {
   readonly deviceId?: string
   readonly clientKind?: string
+  readonly managedAgent?: boolean
+  readonly managedSessionId?: string
   readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   sendEvent(event: ServerEvent): boolean
 }
@@ -14,7 +16,12 @@ interface Control {
 }
 
 function local(conn: Peer) {
-  return conn.deviceId === undefined && conn.clientKind !== 'remote'
+  return (
+    conn.deviceId === undefined &&
+    conn.clientKind !== 'remote' &&
+    conn.managedAgent !== true &&
+    !conn.managedSessionId
+  )
 }
 
 // The authenticated transport assigns deviceId. Each socket, including a second

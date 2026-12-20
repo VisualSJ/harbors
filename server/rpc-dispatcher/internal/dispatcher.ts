@@ -130,6 +130,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const paused = new Map<SessionId, DispatcherConnection>()
 
   function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
+    if (conn.managedAgent === true || conn.managedSessionId !== undefined) {
+      return false
+    }
     if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
       return false
     }
@@ -476,6 +479,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         fact.type === 'session.archived'
       ) {
         const id = fact.type === 'session.archived' ? fact.session.sessionId : fact.sessionId
+        deps.revokeManagedToken?.(id)
         control.clear(id)
         paused.delete(id)
       }
@@ -604,13 +608,63 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (
           method === RPC_METHOD.SETTINGS_SAVE ||
           method === RPC_METHOD.WORKSPACE_UPDATE ||
+          method === RPC_METHOD.WORKSPACE_REGISTER ||
+          method === RPC_METHOD.WORKSPACE_CREATE ||
           method === RPC_METHOD.BOT_UPDATE ||
           method === RPC_METHOD.BOT_CREATE ||
           method === RPC_METHOD.BOT_REMOVE ||
           method === RPC_METHOD.BOT_CREATE_SESSION ||
           method === RPC_METHOD.AGENT_SET_CONFIG
         ) {
-          return deny('受管 Agent 进程无权修改全局、Bot 或会话执行权限与安全配置')
+          return deny('受管 Agent 进程无权修改全局、工作区、Bot 或会话执行权限与安全配置')
+        }
+        if (
+          method === RPC_METHOD.TERMINAL_ATTACH ||
+          method === RPC_METHOD.TERMINAL_CONTROL ||
+          method === RPC_METHOD.TERMINAL_RESIZE
+        ) {
+          return deny('受管 Agent 进程无权附着、控制或调整宿主机用户交互终端')
+        }
+        if (method === RPC_METHOD.BOT_SET_MEMORY) {
+          const targetBotId = asNonEmptyString(params.botId)
+          if (!isGenuineBotCaller || !targetBotId || targetBotId !== callerSession!.botId) {
+            return deny('受管 Agent 进程无权修改非本 Bot 的记忆')
+          }
+        }
+        if (method === RPC_METHOD.MEMORY) {
+          const action = asNonEmptyString(params.action)
+          const targetBotId = asNonEmptyString(params.bot)
+          if (action !== 'read' && action !== 'list') {
+            if (!isGenuineBotCaller || !targetBotId || targetBotId !== callerSession!.botId) {
+              return deny('受管 Agent 进程无权写入或删除非本 Bot 的记忆')
+            }
+          }
+        }
+        if (method === RPC_METHOD.AGENT_SEND_TURN) {
+          if (!isGenuineBotCaller) {
+            return deny('受管 Agent 进程无权跨会话注入提示词（agent.sendTurn）')
+          }
+          const explicitFrom = asNonEmptyString(params.fromBotSession)
+          const effectiveFrom = conn.managedSessionId ?? explicitFrom
+          if (conn.managedSessionId && explicitFrom && explicitFrom !== conn.managedSessionId) {
+            return deny('受管 Bot 会话不能冒用其他父会话身份发送指令')
+          }
+          const targetId = asNonEmptyString(params.sessionId)
+          const targetSession = targetId ? sessionService.getSession(targetId) : undefined
+          if (
+            !effectiveFrom ||
+            !targetSession ||
+            targetSession.createdBySessionId !== effectiveFrom ||
+            targetSession.createdByBotId !== callerSession!.botId
+          ) {
+            return deny('受管 Agent 进程无权无合法委派上下文跨会话注入提示词（agent.sendTurn）')
+          }
+          if (conn.managedSessionId) {
+            params = {
+              ...params,
+              fromBotSession: conn.managedSessionId
+            }
+          }
         }
         if (
           method === RPC_METHOD.AGENT_PLUGINS &&
@@ -678,6 +732,15 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             params = {
               ...params,
               parentSessionId: conn.managedSessionId,
+              fromBotSession: conn.managedSessionId
+            }
+          } else if (method === RPC_METHOD.WORKER_SEND || method === RPC_METHOD.WORKER_STOP) {
+            const explicitFrom = asNonEmptyString(params.fromBotSession)
+            if (explicitFrom && explicitFrom !== conn.managedSessionId) {
+              return deny('受管 Bot 会话不能冒用其他父会话身份操作 Worker')
+            }
+            params = {
+              ...params,
               fromBotSession: conn.managedSessionId
             }
           } else if (method === RPC_METHOD.AGENT_CREATE) {
@@ -767,6 +830,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     },
 
     onPtyFlow(conn: DispatcherConnection, sessionId: SessionId, action: 'pause' | 'resume'): void {
+      if (conn.managedAgent === true || conn.managedSessionId !== undefined) {
+        return
+      }
       if (conn.deviceCapabilities && conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
         return
       }
