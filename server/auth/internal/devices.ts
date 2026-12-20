@@ -42,6 +42,7 @@ export interface AuthorizedPublicKeyDevice {
   readonly hubName: string
   readonly multiHost: boolean
   readonly capabilities: DeviceCapabilities
+  readonly fullTrust: boolean
   readonly approvedAtMs: number
   readonly lastSeenAtMs: number
   readonly expiresAtMs: number
@@ -158,6 +159,9 @@ export function createDeviceRegistry(
   if (!cols.has('capabilities')) {
     db.exec('ALTER TABLE devices ADD COLUMN capabilities TEXT')
   }
+  if (!cols.has('fullTrust')) {
+    db.exec('ALTER TABLE devices ADD COLUMN fullTrust INTEGER NOT NULL DEFAULT 0')
+  }
   if (!cols.has('maxExpiresAtMs')) {
     db.exec('ALTER TABLE devices ADD COLUMN maxExpiresAtMs INTEGER')
   }
@@ -258,13 +262,13 @@ export function createDeviceRegistry(
     'SELECT multiHost, capabilities, approvedAtMs, expiresAtMs, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND expiresAtMs > ?'
   )
   const setCapsStmt = db.prepare(
-    'UPDATE devices SET capabilities = ?, multiHost = ? WHERE deviceId = ? AND expiresAtMs > ? AND COALESCE(graceExpiresAtMs, maxExpiresAtMs) > ?'
+    'UPDATE devices SET capabilities = ?, multiHost = ?, fullTrust = 0 WHERE deviceId = ? AND expiresAtMs > ? AND COALESCE(graceExpiresAtMs, maxExpiresAtMs) > ?'
   )
   const lookup = db.prepare(
     'SELECT deviceId, approvedAtMs, expiresAtMs, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE hash = ? AND expiresAtMs > ?'
   )
   const lookupPubKey = db.prepare(
-    'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND publicKey = ? AND expiresAtMs > ?'
+    'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, fullTrust, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND publicKey = ? AND expiresAtMs > ?'
   )
   const lookupActiveDevice = db.prepare(
     'SELECT lastSeenAtMs, approvedAtMs, expiresAtMs, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND expiresAtMs > ?'
@@ -282,8 +286,8 @@ export function createDeviceRegistry(
     'INSERT INTO devices (deviceId, hash, name, ip, approvedAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
   const upsertPubKey = db.prepare(`
-    INSERT INTO devices (deviceId, hash, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO devices (deviceId, hash, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs, fullTrust)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(deviceId) DO UPDATE SET
       hash = excluded.hash,
       publicKey = excluded.publicKey,
@@ -298,7 +302,8 @@ export function createDeviceRegistry(
       multiHost = excluded.multiHost,
       capabilities = excluded.capabilities,
       maxExpiresAtMs = excluded.maxExpiresAtMs,
-      graceExpiresAtMs = excluded.graceExpiresAtMs
+      graceExpiresAtMs = excluded.graceExpiresAtMs,
+      fullTrust = excluded.fullTrust
   `)
   const remove = db.prepare('DELETE FROM devices WHERE deviceId = ?')
   const expire = db.prepare(
@@ -406,6 +411,7 @@ export function createDeviceRegistry(
       readonly hubId: string
       readonly canonicalHubKey?: string
       readonly hubName: string
+      readonly fullTrust?: boolean
       readonly multiHost?: boolean
       readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
     }): HubAuthorizedDevice {
@@ -431,7 +437,8 @@ export function createDeviceRegistry(
         caps.multiHost ? 1 : 0,
         JSON.stringify(caps),
         maxExpiresAtMs,
-        null
+        null,
+        input.fullTrust === true ? 1 : 0
       )
       enforcePrivateDbPermissions(file)
       changed()
@@ -473,6 +480,7 @@ export function createDeviceRegistry(
       return {
         deviceId,
         publicKey,
+        fullTrust: row.fullTrust === 1,
         name: String(row.name),
         ...(typeof row.hubId === 'string' ? { hubId: row.hubId } : {}),
         ...(typeof row.canonicalHubKey === 'string' ? { canonicalHubKey: row.canonicalHubKey } : {}),

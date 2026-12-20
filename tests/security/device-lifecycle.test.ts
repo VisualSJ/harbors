@@ -151,6 +151,27 @@ describe('SEC-08: devices.db persistence, 0o600 permissions, 90d absolute cap, a
     })
   })
 
+  it('persists explicit full trust without upgrading earlier approvals', () => {
+    withTempDir((dir) => {
+      const file = join(dir, 'devices.db')
+      const key = generateEd25519KeyPair()
+      let devices = createDeviceRegistry(file, () => {}, () => {})
+      const input = { publicKey: key.publicKey, name: 'Browser', hubId: 'lan', hubName: 'LAN' }
+      const approved = devices.approvePublicKey(input)
+      expect(devices.authorizePublicKey(key.publicKey)?.fullTrust).toBe(false)
+      devices.approvePublicKey({ ...input, fullTrust: true })
+      devices.close()
+      devices = createDeviceRegistry(file, () => {}, () => {})
+      try {
+        expect(devices.authorizePublicKey(key.publicKey)?.fullTrust).toBe(true)
+        devices.setDeviceCapabilities(approved.deviceId, DEFAULT_DEVICE_CAPABILITIES)
+        expect(devices.authorizePublicKey(key.publicKey)?.fullTrust).toBe(false)
+      } finally {
+        devices.close()
+      }
+    })
+  })
+
   it('caps continuous online sliding renewals at day 90 (day 30 renews, day 89 warns, day 90 expires)', () => {
     withTempDir((dir) => {
       const file = join(dir, 'devices.db')
