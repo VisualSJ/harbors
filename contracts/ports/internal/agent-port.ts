@@ -25,6 +25,8 @@ export interface StructuredAgentSpawnOptions {
   readonly model?: string
   readonly effort?: string
   readonly safetyMode?: PermissionTier
+  /** An adapter-declared native mode to apply before the first turn. */
+  readonly nativeLaunchMode?: string
   /**
    * Run in strict text/JSON reply-only isolation: disable tools, external MCPs, and
    * CLI session persistence; hard-deny and terminate on any tool or permission request.
@@ -54,9 +56,15 @@ export interface ExternalAgentSessionSummary {
   readonly updatedAtMs?: number
 }
 
+export interface AdapterSafetyCapabilities {
+  readonly supportedModes: readonly PermissionTier[]
+  readonly enforce: boolean
+}
+
 export interface IStructuredAgentSession {
   readonly sessionId: SessionId
   readonly agentKind: AgentKind
+  readonly safetyCapabilities?: AdapterSafetyCapabilities
   sendTurn(content: string, options?: { readonly readOnly?: boolean; readonly interrupt?: boolean; readonly attachments?: readonly ResolvedChatAttachment[] }): Promise<Result<void>>
   resolveApproval(requestId: RequestId, decision: 'allow' | 'deny', reason?: string): Promise<Result<void>>
   setConfigOption?(configId: string, value: string): Promise<Result<readonly AgentConfigOption[]>>
@@ -106,6 +114,9 @@ export interface IAgentAdapter {
   readonly kind: AgentKind
   readonly supportsStructured: boolean
   readonly manifest: AgentAdapterManifest
+  readonly safetyCapabilities?: AdapterSafetyCapabilities
+  /** Native modes the adapter guarantees it can apply before the first turn. */
+  readonly nativeLaunchModes?: readonly import('../../events/index.js').AgentConfigChoice[]
   listModels?(): Promise<readonly { name: string; levels: readonly string[] }[]>
   resolveBinary?(env?: Readonly<Record<string, string | undefined>>): Promise<string | null>
   getQuota?(options?: AgentQuotaQueryOptions): Promise<Result<AgentQuotaSnapshot>>

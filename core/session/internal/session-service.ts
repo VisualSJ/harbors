@@ -28,6 +28,7 @@ export interface SessionServiceOptions {
 }
 
 export interface CreateTerminalSessionInput {
+  readonly sessionId?: SessionId
   readonly agentKind?: AgentKind
   readonly createdBySessionId?: SessionId | null
   readonly createdByBotId?: BotId
@@ -197,7 +198,7 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         return err(createHarborError('INVALID_ARGUMENT', 'cols and rows must be positive integers'))
       }
 
-      const sessionId: SessionId = `sess_${randomUUID()}`
+      const sessionId: SessionId = input.sessionId ?? `sess_${randomUUID()}`
       const created = await ptyRuntime.create({
         sessionId,
         cwd: input.cwd,

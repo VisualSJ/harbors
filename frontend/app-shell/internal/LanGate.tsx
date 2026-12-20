@@ -12,13 +12,21 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  addAuthorizedRelay,
+  assertRelayAuthorized,
   cancelActiveHubPairing,
   consumePairFragmentFromLocation,
+  getBrowserIdentityStorageInfo,
   isHubClient,
   isLanClient,
+  isStandaloneRelayMode,
   lanAccess,
+  listAuthorizedRelays,
   listStoredHubTargets,
+  normalizeRelayWsUrl,
   onHubTargetsChanged,
+  onRelayAllowlistChanged,
+  removeAuthorizedRelay,
   removeStoredHubTarget,
   requestHubHostPicker,
   resolveHubEndpointConfig,
@@ -41,6 +49,144 @@ function forgetDeviceState() {
   useWorkspacesStore.getState().reset()
 }
 
+function StandaloneRelayManager() {
+  const t = useT()
+  const relays = listAuthorizedRelays()
+  const [open, setOpen] = useState(false)
+  const [urlInput, setUrlInput] = useState('')
+  const [pendingOrigin, setPendingOrigin] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [cspReloadNeeded, setCspReloadNeeded] = useState(false)
+
+  const onReview = (event: { preventDefault(): void }) => {
+    event.preventDefault()
+    setErrorMsg(null)
+    const checked = normalizeRelayWsUrl(urlInput)
+    if (!checked.ok) {
+      setPendingOrigin(null)
+      setErrorMsg(checked.code === 'PLAINTEXT_WS_FORBIDDEN' ? t('hub.relayPlaintextBlocked') : checked.reason)
+      return
+    }
+    setPendingOrigin(checked.relay.origin)
+  }
+
+  const onConfirmAdd = () => {
+    if (!pendingOrigin) return
+    const res = addAuthorizedRelay(pendingOrigin)
+    if (!res.ok) {
+      setErrorMsg(res.code === 'PLAINTEXT_WS_FORBIDDEN' ? t('hub.relayPlaintextBlocked') : res.reason)
+      return
+    }
+    setPendingOrigin(null)
+    setUrlInput('')
+    setErrorMsg(null)
+    setCspReloadNeeded(true)
+  }
+
+  const onRemove = (origin: string) => {
+    if (removeAuthorizedRelay(origin)) {
+      setCspReloadNeeded(true)
+    }
+  }
+
+  return (
+    <div className="hb-relay-section" data-testid="standalone-relay-section">
+      <Button
+        size="sm"
+        variant="ghost"
+        type="button"
+        data-testid="standalone-relay-toggle"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {t('hub.relayManageToggle', { count: relays.length })}
+      </Button>
+      {open && (
+        <section className="hb-relay-panel" data-testid="standalone-relay-manager">
+          <h2>{t('hub.relayManageTitle')}</h2>
+          <p className="hb-pair__desc">{t('hub.relayManageDesc')}</p>
+          {cspReloadNeeded && (
+            <Banner
+              variant="info"
+              data-testid="relay-csp-reload-hint"
+              action={
+                <Button size="sm" variant="secondary" type="button" onClick={() => window.location.reload()}>
+                  {t('hub.relayReloadNow')}
+                </Button>
+              }
+            >
+              {t('hub.relayCspReloadHint')}
+            </Banner>
+          )}
+          <div className="hb-relay-list" role="list">
+            {relays.length === 0 ? (
+              <p className="hb-pair__desc">{t('hub.relayEmpty')}</p>
+            ) : (
+              relays.map((entry) => (
+                <div key={entry.origin} className="hb-relay-item" role="listitem">
+                  <code>{entry.origin}</code>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    type="button"
+                    data-testid={`relay-remove-${entry.origin}`}
+                    onClick={() => onRemove(entry.origin)}
+                  >
+                    {t('hub.relayRemove')}
+                  </Button>
+                </div>
+              ))
+            )}
+          </div>
+          <form className="hb-relay-form" onSubmit={onReview}>
+            <Field label={t('hub.relayUrlLabel')} htmlFor="hb-relay-url-input">
+              <Input
+                id="hb-relay-url-input"
+                value={urlInput}
+                placeholder={t('hub.relayUrlPlaceholder')}
+                autoComplete="off"
+                onChange={(event) => {
+                  setUrlInput(event.target.value)
+                  setPendingOrigin(null)
+                  setErrorMsg(null)
+                }}
+              />
+            </Field>
+            {errorMsg && (
+              <Banner variant="danger" data-testid="relay-input-error">
+                {errorMsg}
+              </Banner>
+            )}
+            {pendingOrigin ? (
+              <div className="hb-relay-confirm" data-testid="relay-confirm-box">
+                <strong>{t('hub.relayConfirmTitle')}</strong>
+                <p className="hb-pair__desc">{t('hub.relayConfirmDesc', { origin: pendingOrigin })}</p>
+                <div className="hb-pair__host-actions">
+                  <Button size="sm" variant="ghost" type="button" onClick={() => setPendingOrigin(null)}>
+                    {t('hub.backToStart')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    type="button"
+                    data-testid="relay-add-confirm"
+                    onClick={onConfirmAdd}
+                  >
+                    {t('hub.relayConfirmAction')}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <Button size="sm" variant="secondary" type="submit" disabled={!urlInput.trim()}>
+                {t('hub.relayPreviewConfirm')}
+              </Button>
+            )}
+          </form>
+        </section>
+      )}
+    </div>
+  )
+}
+
 export function LanGate({ children }: { children: ReactNode }) {
   if (!isLanClient()) return children
   return <DevicePairing>{children}</DevicePairing>
@@ -49,14 +195,18 @@ export function LanGate({ children }: { children: ReactNode }) {
 function DevicePairing({ children }: { children: ReactNode }) {
   const t = useT()
   const [, bumpHubTargets] = useState(0)
+  const [relayAuthorizedNotice, setRelayAuthorizedNotice] = useState(false)
   const hubMode = isHubClient()
+  const standaloneMode = isStandaloneRelayMode()
   // Isomorphic application-layer E2EE (@noble Ed25519 + X25519 + ChaCha20-Poly1305)
   // works identically over plain LAN HTTP (http://192.168.x.x) and public HTTPS!
   const cryptoAvailable = hubMode
     ? typeof globalThis.crypto?.getRandomValues === 'function'
     : location.protocol === 'https:' && window.isSecureContext && !!window.crypto?.randomUUID
+  const storageInfo = hubMode ? getBrowserIdentityStorageInfo() : null
+  const isInsecureLan = hubMode && storageInfo?.storage === 'insecure-lan'
 
-  const [{ access, requesting, failed, ended, stopped }, setPairing] = useState<PairingState>({})
+  const [{ access, requesting, failed, error: pairingError, versionMismatch, ended, stopped }, setPairing] = useState<PairingState>({})
   const [name, setName] = useState(
     () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/i)?.[0] ?? 'Browser'
   )
@@ -65,6 +215,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
   useEffect(() => {
     consumePairFragmentFromLocation()
     const unsubTargets = onHubTargetsChanged(() => bumpHubTargets((n) => n + 1))
+    const unsubRelays = onRelayAllowlistChanged(() => bumpHubTargets((n) => n + 1))
     const onHashChange = () => {
       // Ignore normal workbench route hashes (#/project/..., #/bot/..., #/plugin/...)
       // so browser back/forward never triggers pairing re-checks or disconnects.
@@ -76,6 +227,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
     return () => {
       window.removeEventListener('hashchange', onHashChange)
       unsubTargets()
+      unsubRelays()
     }
   }, [])
 
@@ -86,10 +238,15 @@ function DevicePairing({ children }: { children: ReactNode }) {
       ? `${hubEndpoint.mode}:${hubEndpoint.targetNodeId}:${hubEndpoint.inviteId ?? ''}`
       : ''
     : 'legacy-lan'
+  const relayCheck =
+    standaloneMode && activeTargetKey && hubEndpoint?.hubWsUrl
+      ? assertRelayAuthorized(hubEndpoint.hubWsUrl)
+      : null
+  const relayBlocked = Boolean(relayCheck && !relayCheck.ok)
 
   useEffect(() => {
     setPairing({})
-    if (!cryptoAvailable || !activeTargetKey) {
+    if (!cryptoAvailable || !activeTargetKey || relayBlocked) {
       sharedProtocolClient.disconnect()
       forgetDeviceState()
       return
@@ -113,10 +270,65 @@ function DevicePairing({ children }: { children: ReactNode }) {
       session.dispose()
       connection.current = null
     }
-  }, [cryptoAvailable, activeTargetKey])
+  }, [cryptoAvailable, activeTargetKey, relayBlocked])
 
-  if (cryptoAvailable && Boolean(activeTargetKey) && access?.state === 'authorized') {
+  if (cryptoAvailable && Boolean(activeTargetKey) && !relayBlocked && access?.state === 'authorized') {
     return children
+  }
+
+  if (standaloneMode && relayCheck && !relayCheck.ok && activeTargetKey) {
+    const canAuthorize = relayCheck.code === 'RELAY_NOT_AUTHORIZED' && Boolean(relayCheck.normalizedOrigin)
+    return (
+      <main className="hb-pair" data-testid="relay-unauthorized-gate">
+        <section className="hb-pair__panel">
+          <header className="hb-pair__header">
+            <ShieldIcon size={18} aria-hidden />
+            <strong>Harbors</strong>
+            <span>{location.host}</span>
+          </header>
+          <h1>{t('hub.relayBlockedTitle')}</h1>
+          <div className="hb-pair__welcome">
+            <Banner variant={canAuthorize ? 'warning' : 'danger'}>
+              {canAuthorize
+                ? t('hub.relayBlockedDesc', { origin: relayCheck.normalizedOrigin! })
+                : relayCheck.code === 'PLAINTEXT_WS_FORBIDDEN'
+                  ? t('hub.relayPlaintextBlocked')
+                  : relayCheck.reason}
+            </Banner>
+            <div className="hb-pair__host-actions">
+              <Button
+                variant="secondary"
+                type="button"
+                onClick={() => {
+                  if (savedTargets.length > 0) requestHubHostPicker()
+                  else cancelActiveHubPairing()
+                }}
+              >
+                {t('hub.backToStart')}
+              </Button>
+              {canAuthorize && (
+                <Button
+                  variant="primary"
+                  type="button"
+                  data-testid="relay-authorize-confirm"
+                  onClick={() => {
+                    const res = addAuthorizedRelay(relayCheck.normalizedOrigin!)
+                    if (res.ok) setRelayAuthorizedNotice(true)
+                  }}
+                >
+                  {t('hub.relayConfirmAction')}
+                </Button>
+              )}
+            </div>
+            <StandaloneRelayManager />
+          </div>
+          <footer className="hb-pair__footer">
+            <LocaleToggle />
+            <ThemeToggle />
+          </footer>
+        </section>
+      </main>
+    )
   }
 
   if (hubMode && hubEndpoint?.mode === 'welcome') {
@@ -131,6 +343,14 @@ function DevicePairing({ children }: { children: ReactNode }) {
           <h1>{t('hub.welcomeTitle')}</h1>
           <div className="hb-pair__welcome">
             <p className="hb-pair__desc">{t('hub.welcomeDesc')}</p>
+            <Banner variant="info" data-testid="hub-cross-origin-hint">
+              {t('hub.crossOriginHint')}
+            </Banner>
+            {standaloneMode && (
+              <Banner variant="info" data-testid="hub-cross-origin-reauth">
+                <strong>{t('hub.crossOriginReauthTitle')}</strong> — {t('hub.crossOriginReauthDesc')}
+              </Banner>
+            )}
             <a
               className="hb-btn hb-btn--primary hb-btn--md hb-pair__cta"
               href={HARBORS_OFFICIAL_SITE_URL}
@@ -140,6 +360,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
               <span>{t('hub.welcomeCta')}</span>
               <ArrowUpRightIcon size={16} aria-hidden />
             </a>
+            {standaloneMode && <StandaloneRelayManager />}
           </div>
           <footer className="hb-pair__footer">
             <LocaleToggle />
@@ -202,6 +423,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
                 )
               })}
             </div>
+            {standaloneMode && <StandaloneRelayManager />}
           </div>
           <footer className="hb-pair__footer">
             <a
@@ -252,6 +474,24 @@ function DevicePairing({ children }: { children: ReactNode }) {
             )}
           </div>
         )}
+        {isInsecureLan && (
+          <Banner variant="warning" data-testid="hub-insecure-lan-banner">
+            {t('hub.insecureLanHint')}
+          </Banner>
+        )}
+        {standaloneMode && relayAuthorizedNotice && (
+          <Banner
+            variant="info"
+            data-testid="relay-csp-reload-hint"
+            action={
+              <Button size="sm" variant="secondary" type="button" onClick={() => window.location.reload()}>
+                {t('hub.relayReloadNow')}
+              </Button>
+            }
+          >
+            {t('hub.relayCspReloadHint')}
+          </Banner>
+        )}
         {stopped ? (
           <Banner variant="warning">{t('lan.stopped')}</Banner>
         ) : !cryptoAvailable ? (
@@ -260,7 +500,8 @@ function DevicePairing({ children }: { children: ReactNode }) {
           <>
             {failed && (
               <Banner
-                variant="warning"
+                variant={versionMismatch ? 'danger' : 'warning'}
+                data-testid={versionMismatch ? 'lan-version-mismatch-banner' : undefined}
                 action={
                   <div className="hb-pair__host-actions">
                     {canPickSavedHosts ? (
@@ -282,7 +523,19 @@ function DevicePairing({ children }: { children: ReactNode }) {
                   </div>
                 }
               >
-                {t('lan.unavailable')}
+                {versionMismatch ? (
+                  <>
+                    {t('conn.versionMismatch')}
+                    {pairingError && (
+                      <>
+                        {' '}
+                        <small>{t('conn.versionMismatchDetail', { detail: pairingError })}</small>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  t('lan.unavailable')
+                )}
               </Banner>
             )}
             {!access && !failed && <p role="status">{t('lan.checking')}</p>}

@@ -13,27 +13,33 @@
 ├── run/                               # [运行态] 权限 0o700，仅当前用户可读写，重启可重建
 │   ├── daemon.sock                    # 主控制面/数据面 Unix Domain Socket (0o600)
 │   ├── daemon.pid                     # JSON 元数据: pid, bootId, protocolVersion, wsUrl
-│   ├── daemon.token                   # 随机 32 字节 Bearer Token (0o600)
-│   ├── process-host.sock              # Detached process-host Sidecar Socket，Daemon 重启期间托管子进程并支持热重附 (0o600)
+│   ├── daemon.token                   # 随机 32 字节 Bearer Token (0o600，绝不进入浏览器或受管 Agent)
+│   ├── process-host.sock              # Detached process-host Sidecar Socket (0o600；连接前校验父目录 0o700/属主 UID/禁软链，indeterminate 时 fail-closed)
 │   ├── process-host.pid               # process-host 进程元数据 (pid, socketPath, startedAtMs)
 │   └── hook.sock                      # 专供外部 CLI Agent Hooks 上报状态的轻量入口 (0o600)
 │
 ├── data/                              # [持久态] 权限 0o700，跨重启保留
-│   ├── state.db                       # SQLite (WAL 模式): Workspaces, Sessions, AgentEvents, Tasks
-│   ├── state.db-wal / state.db-shm
-│   ├── devices.db                     # 已授权浏览设备的公钥指纹、名称、配对来源 Hub 与过期时间（零明文凭据）
+│   ├── state.db                       # SQLite (WAL 模式，0o600): Workspaces, Sessions, AgentEvents, Tasks
+│   ├── state.db-wal / state.db-shm    # SQLite WAL/SHM 附属文件 (0o600)
+│   ├── devices.db                     # 已授权浏览设备的公钥指纹、配对来源 Hub 与可选到期时间 (0o600，零明文凭据)
 │   ├── nodes/                         # 节点与多 Hub 互联私有目录 (0o700)，身份与授权留在本机
-│   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，公钥 SHA-256 即 nodeId，严禁跨机拷贝)
-│   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 列表 (upstreams[])、协作主机公钥及 syncTasks 状态 (0o600)
+│   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，禁软链 + O_NOFOLLOW，公钥 SHA-256 即 nodeId)
+│   │   ├── secrets.json               # 独立凭据文件：lanSecret 与 upstreams[].secret (0o600，禁软链 + O_NOFOLLOW + O_EXCL 原子替换)
+│   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 元数据 (无密钥)、协作主机公钥及 syncTasks 状态 (0o600)
 │   ├── removals/                      # 未完成 Worktree 删除意图记录（崩溃恢复用）
 │   └── logs/
-│       ├── daemon.log                 # 守护进程滚动日志
-│       └── sessions/<session-id>.log  # 可选会话审计日志
+│       ├── daemon.log                 # 守护进程滚动日志（轮转限额管理）
+│       ├── security-audit.jsonl       # 结构化安全审计日志（父目录 0o700、文件 0o600、拒软链 + O_NOFOLLOW、串行锁、10MB×5 备份及 90 天轮转）
+│       └── sessions/<session-id>.log  # [规划态 / 未实现占位] 可选会话级审计日志，当前会话事件统一持久化于 state.db
 │
 ├── config/                            # [配置态] 用户可版本化/备份的配置
-│   ├── config.toml                    # 全局配置（默认 Shell、Agent 路径、端口、遥测开关）
-│   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表
-│   └── agents/                        # 自定义 Agent Adapter 包目录 (<id>/adapter.json + index.mjs，兼容单文件 *.mjs)
+│   ├── config.toml                    # [规划态 / 未实现占位] 全局静态配置文件，当前设置通过 RPC 持久化于 state.db
+│   ├── publisher.pem                  # 业务插件发布者 Ed25519 公钥（校验属主 UID、禁软链、禁 group/world 写；可配合 publishers.d/ 与 publisher-keyring.json 轮换）
+│   ├── revoked-versions.json          # [可选] 经发布者验签的业务插件吊销列表（install/重启/rollback 全路径阻断）
+│   ├── plugins-v1/                    # 已验签业务插件归档与 current/previous/superseded 指针 (0o700/0o600)
+│   ├── trusted-plugins.json           # Agent 适配器显式信任登记表（pluginId + 内容/入口 SHA-256，0o600，未授权 custom/单文件插件严禁 import()）
+│   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表 (0o600)
+│   └── agents/                        # 自定义 Agent Adapter 包目录 (<id>/adapter.json + index.mjs，兼容单文件 *.mjs 需显式信任并提示迁移)
 │
 └── worktrees/                         # [隔离工作树] 与控制数据物理分离，便于空间管理
     └── <repo-slug>/
@@ -71,7 +77,7 @@
 
 ### 2.5 局域网入口
 
-守护进程默认仅开放本机控制通道。开启手机访问后重启会尝试恢复原私网 IP 的 HTTPS 4310 监听。设备库在查询或管理设备时按需创建，与会话库分开。签发根私钥只在临时签发目录使用，发布证书前删除。待批申请和终端控制权不落盘。devices 表的 multiHost 为 INTEGER NOT NULL DEFAULT 0，已有授权迁移时保留原访问范围。设备到期或被撤销后，摘要失效并关闭对应连接。手动关闭入口保留有效设备记录并清除自动恢复设置。参见[配对及证书指南](../guides/usage/lan-access.md)。
+守护进程默认只开放回环入口。启用局域网共享后按配置恢复内嵌 Hub。设备库与会话库分开，待批申请和终端控制权不落盘。撤销或到期后关闭该身份的所有连接。关闭某条路径保留有效配对。参见[设备接入](../guides/usage/lan-access.md)。
 
 
 ## Agent 工作历史
@@ -101,7 +107,7 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 | `HARBOR_WS_PORT` | `--port <port>` | `0`（随机可用端口） | WebSocket / HTTP 监听端口（`0..65535`） |
 | `HARBOR_ALLOWED_ORIGINS` | `--allowed-origins <origins>` | 空 | 逗号分隔的允许 Origin 白名单（支持精确 Origin 如 `https://workbench.example.com`、`app://harbors`，以及显式传入 `file://` 以放行 Electron `loadFile` 的 `null`/`file://` Origin） |
 
-- **纯后端启动与可选开机用户级自启**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。用户可通过 `harbor daemon autostart enable`（或本机桌面设置中心「设备与连接」）按需开启登录系统自动拉起守护进程（macOS 写入 `~/Library/LaunchAgents/dev.harbors.daemon.plist`，Linux 写入 `~/.config/systemd/user/harbors-daemon.service`，默认关闭，不强行写入系统目录；`harbor daemon autostart disable` 彻底卸载服务项）。
+- **纯后端启动与可选开机用户级自启**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。用户可通过 `harbor daemon autostart enable`（或任一可信工作台的设置中心「设备与连接」）按需开启登录系统自动拉起守护进程（macOS 写入 `~/Library/LaunchAgents/dev.harbors.daemon.plist`，Linux 写入 `~/.config/systemd/user/harbors-daemon.service`，默认关闭，不强行写入系统目录；`harbor daemon autostart disable` 彻底卸载服务项）。
 - **独立前端与 Electron-Ready**：`frontend/` 使用 `base: './'` 构建，通过 `pnpm --filter @harbor/frontend start`（`vite preview`）或 Electron `BrowserWindow.loadFile('dist/index.html')` 启动，并通过可选 `window.__HARBOR_HOST__`（`HarborHostBridge`）读取宿主注入的连接配置。
 
 ### 工作台构建目录
@@ -120,4 +126,4 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 
 ## 多主机工作台
 
-内置插件 `harbor.nodes` 在通用设置中注册本机设备管理页。应用外壳只聚合已由所属设备明确授权控制且在线的主机计算资源（项目、Bot 与会话），待确认或旧版设备仅显示连接状态。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。
+内置插件 `harbor.nodes` 在通用设置中注册本机设备管理页。应用外壳只聚合已配对且在线的主机计算资源（项目、Bot 与会话），待确认或旧版设备仅显示连接状态。本机 daemon 负责转发，对端通过独立的分发器连接复用原有业务服务。终端附着和会话订阅随浏览器连接释放。工作区与会话的持久数据保留在所属主机；个人任务统一存入当前接入主机的本地漫游任务账本（纯计算节点默认不存个人任务、也不被轮询 `task.list`，仅双方显式双向开启「共享个人任务账本」的主力机之间经 HLC 增量同步）。授权、兼容范围与消息格式见[节点互联协议](../protocol/nodes.md)。

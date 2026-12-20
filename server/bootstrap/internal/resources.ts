@@ -17,6 +17,7 @@ type Sources = {
   dir: string
   brain?: string
   roots: () => string[]
+  blockedPorts?: () => Iterable<number | string>
   session: (id: string) => SessionRecord | undefined | null
   history: (id: string) => readonly AgentEventEnvelope[]
 }
@@ -189,7 +190,9 @@ export function createResources(src: Sources) {
       if (!resourceLinks(raw.buf.toString()).has(q.path)) return denied()
       cwd = dirname(resolve(cwd, parent))
     }
-    if (/^https?:\/\//i.test(q.path)) return previewPage(q)
+    if (/^https?:\/\//i.test(q.path)) {
+      return previewPage(q, src.blockedPorts ? { getBlockedPorts: src.blockedPorts } : undefined)
+    }
     const ext = extname(q.path).toLowerCase()
     let source
     if (images[ext] || /^\.(md|markdown)$/.test(ext)) {

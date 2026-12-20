@@ -52,6 +52,13 @@ export interface AgentSupervisorOptions {
   readonly harborBinDir?: string
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly issueManagedToken?: (ctx: {
+    readonly sessionId: SessionId
+    readonly botId?: BotId | null
+    readonly workerOwner?: string | null
+    readonly delegatedBy?: string | null
+  }) => string | undefined
+  readonly revokeManagedToken?: (sessionId: SessionId) => void
 }
 
 export interface CreateStructuredAgentInput {
@@ -70,6 +77,8 @@ export interface CreateStructuredAgentInput {
   readonly sideOfSessionId?: SessionId | null
   readonly delegatedFrom?: SessionDelegationOrigin
   readonly defaultSafetyMode?: string
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
+  readonly runtimeNativeMode?: { readonly agent: string; readonly value: string }
   readonly fallbackUnsupportedSafetyToDefault?: boolean
   readonly env?: Readonly<Record<string, string>>
   readonly commandOverride?: string
@@ -149,6 +158,7 @@ export interface IAgentSupervisor {
   listAgentEvents(sessionId: SessionId, afterSeq?: number): readonly AgentEventEnvelope[]
   lastAgentSeq(sessionId: SessionId): number
   pendingApprovalCount(sessionId: SessionId): number
+  getPendingApproval?(sessionId: SessionId, requestId: RequestId): AgentEventEnvelope | undefined
   readAgentHistory(
     sessionId: SessionId,
     query: AgentHistoryQuery,
@@ -255,12 +265,16 @@ export function buildSessionEnv(
   harborHome: string | undefined,
   harborBinDir: string | undefined,
   worker?: string | null,
-  delegatedBy?: string | null
+  delegatedBy?: string | null,
+  managedToken?: string
 ): Readonly<Record<string, string>> | undefined {
   const merged: Record<string, string> = {
     ...baseEnv,
     HARBOR_SESSION_ID: sessionId,
     HARBOR_MANAGED_AGENT: '1'
+  }
+  if (managedToken) {
+    merged.HARBOR_MANAGED_TOKEN = managedToken
   }
   if (!botId && worker) merged.HARBOR_WORKER_OWNER = worker
   if (botId) {

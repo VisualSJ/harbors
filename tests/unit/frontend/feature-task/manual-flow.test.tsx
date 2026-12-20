@@ -22,6 +22,9 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
     rmSync(dir, { recursive: true, force: true })
   })
   const actions: string[] = []
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
   vi.spyOn(client, 'callHost').mockImplementation(async (host, method, p: any) => {
     expect(host).toBe('')
     if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
@@ -171,6 +174,9 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
     rmSync(dir, { recursive: true, force: true })
   })
   const calls: { action: string; fields?: Record<string, unknown> }[] = []
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
   vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) => {
     if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
     calls.push({ action: p.action, ...(p.fields ? { fields: p.fields } : {}) })

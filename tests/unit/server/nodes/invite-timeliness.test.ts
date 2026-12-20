@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   computeInviteProof,
   createE2eeChannel,
@@ -13,8 +16,9 @@ import {
   FRAME_KIND,
   generateEd25519KeyPair,
   generateX25519KeyPair,
-  HUB_CLOSE_REASON_INVITE_EXPIRED,
+  HUB_CAPABILITIES,
   INVITE_TTL_MS,
+  NODE_CAPABILITIES,
   nodeIdFromPublicKey,
   parsePairUrl,
   PROTOCOL_VERSION,
@@ -79,7 +83,10 @@ async function attemptClientAuth(
       publicKey: clientKey.publicKey,
       signature: signHubChallenge('client', ch.nonce, clientId, targetNodeId, clientKey.secretKey),
       targetNodeId,
-      ...(inviteId ? { inviteId } : {})
+      ...(inviteId ? { inviteId } : {}),
+      compatTag: COMPAT_PROTOCOL_TAG,
+      protocolVersion: COMPAT_PROTOCOL_VERSION,
+      capabilities: [...HUB_CAPABILITIES]
     })
   )
   return await new Promise((resolve) => {
@@ -120,23 +127,27 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
 
     const socketsToClose: WebSocket[] = []
     try {
-      // 1. Enable LAN Hub & verify 2-minute TTL + serverTimeMs
+      // 1. Enable LAN Hub & verify 2-minute TTL + serverTimeMs (redacted hub.status)
       const lanStatusRes = await nodes.manageHub({ action: 'setLan', enabled: true })
       expect(lanStatusRes.ok).toBe(true)
       if (!lanStatusRes.ok) throw new Error(lanStatusRes.error.message)
       const lanStatus = lanStatusRes.value
-      expect(lanStatus.lanInviteUrl).toBeTruthy()
+      expect(lanStatus.lanSecret).toBeUndefined()
+      expect(lanStatus.lanInviteUrl).toBeUndefined()
       expect(lanStatus.lanInviteExpiresAtMs).toBe(clock + INVITE_TTL_MS)
       expect(lanStatus.serverTimeMs).toBe(clock)
 
-      const firstLanParsed = parsePairUrl(lanStatus.lanInviteUrl!)
+      const firstLanRes = await nodes.manageHub({ action: 'createInvite', hubId: 'lan', kind: 'device' })
+      expect(firstLanRes.ok).toBe(true)
+      if (!firstLanRes.ok) throw new Error(firstLanRes.error.message)
+      const firstLanParsed = parsePairUrl(firstLanRes.value.invite!.url)
       expect(firstLanParsed.ok).toBe(true)
       if (!firstLanParsed.ok) throw new Error('bad lan pair url')
       const lanWsUrl = lanStatus.lanWsUrl!
       const hostNodeId = lanStatus.nodeId
 
       // 2. Manual refresh immediately invalidates the previous auto LAN invite on Hub!
-      const refreshedRes = await nodes.manageHub({ action: 'createInvite', hubId: 'lan' })
+      const refreshedRes = await nodes.manageHub({ action: 'createInvite', hubId: 'lan', kind: 'device' })
       expect(refreshedRes.ok).toBe(true)
       if (!refreshedRes.ok) throw new Error(refreshedRes.error.message)
       const secondLanParsed = parsePairUrl(refreshedRes.value.invite!.url)
@@ -149,7 +160,8 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         const oldAttempt = await attemptClientAuth(lanWsUrl, hostNodeId, stranger, firstLanParsed.value.inviteId)
         expect(oldAttempt.admitted).toBe(false)
         expect(oldAttempt.code).toBe(4001)
-        expect(oldAttempt.reason).toBe(HUB_CLOSE_REASON_INVITE_EXPIRED)
+        // Without a valid private Hub secret HMAC, stranger probes MUST receive generic 'Unauthorized' (no oracle!)
+        expect(oldAttempt.reason).toBe('Unauthorized')
       })
       const newAttempt = await attemptClientAuth(lanWsUrl, hostNodeId, stranger, secondLanParsed.value.inviteId)
       expect(newAttempt.admitted).toBe(true)
@@ -190,7 +202,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
           )
           expect(expiredAttempt.admitted).toBe(false)
           expect(expiredAttempt.code).toBe(4001)
-          expect(expiredAttempt.reason).toBe(HUB_CLOSE_REASON_INVITE_EXPIRED)
+          expect(expiredAttempt.reason).toBe('Unauthorized')
         },
         { timeout: 5000 }
       )
@@ -202,12 +214,15 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         const offEnabled = await nodes.manageHub({ action: 'setOfficial', enabled: true })
         expect(offEnabled.ok).toBe(true)
         await vi.waitFor(() => expect(nodes.hubStatus().officialOnline).toBe(true))
-        const firstOfficialUrl = nodes.hubStatus().officialInviteUrl!
+        const firstOfficialRes = await nodes.manageHub({ action: 'createInvite', hubId: 'official', kind: 'device' })
+        expect(firstOfficialRes.ok).toBe(true)
+        if (!firstOfficialRes.ok) throw new Error(firstOfficialRes.error.message)
+        const firstOfficialUrl = firstOfficialRes.value.invite!.url
         const firstOfficial = parsePairUrl(firstOfficialUrl)
         expect(firstOfficial.ok).toBe(true)
         if (!firstOfficial.ok) throw new Error('bad official url')
 
-        const refreshedOff = await nodes.manageHub({ action: 'createInvite', hubId: 'official' })
+        const refreshedOff = await nodes.manageHub({ action: 'createInvite', hubId: 'official', kind: 'device' })
         expect(refreshedOff.ok).toBe(true)
         if (!refreshedOff.ok) throw new Error(refreshedOff.error.message)
         const secondOfficial = parsePairUrl(refreshedOff.value.invite!.url)
@@ -219,7 +234,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
           const oldOff = await attemptClientAuth(externalHub.wsUrl, hostNodeId, stranger, firstOfficial.value.inviteId)
           expect(oldOff.admitted).toBe(false)
           expect(oldOff.code).toBe(4001)
-          expect(oldOff.reason).toBe(HUB_CLOSE_REASON_INVITE_EXPIRED)
+          expect(oldOff.reason).toBe('Unauthorized')
         })
         const newOff = await attemptClientAuth(externalHub.wsUrl, hostNodeId, stranger, secondOfficial.value.inviteId)
         expect(newOff.admitted).toBe(true)
@@ -257,7 +272,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       const evictedAttempt = await attemptClientAuth(externalHub.wsUrl, hostNodeId, stranger, issuedIds[0])
       expect(evictedAttempt.admitted).toBe(false)
       expect(evictedAttempt.code).toBe(4001)
-      expect(evictedAttempt.reason).toBe(HUB_CLOSE_REASON_INVITE_EXPIRED)
+      expect(evictedAttempt.reason).toBe('Unauthorized')
 
       const latestAttempt = await attemptClientAuth(
         externalHub.wsUrl,
@@ -365,12 +380,17 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         initiatorPublicKey: input.deviceKey.publicKey,
         ephPublicKey: eph.publicKey,
         nonce,
+        transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...CLIENT_CAPABILITIES],
         inviteId: input.inviteId,
         action: 'request'
       })
       const resp = browserRelays.find((r) => r.payload.kind === 'e2ee.resp')!
       if (resp.payload.kind !== 'e2ee.resp') throw new Error('expected e2ee.resp')
       const transcriptHash = computeE2eeTranscriptHash({
+        version: 2,
         initiatorId: deviceId,
         initiatorPublicKey: input.deviceKey.publicKey,
         initiatorEphPublicKey: eph.publicKey,
@@ -378,7 +398,14 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         responderNodeId: hostIdentity.nodeId,
         responderPublicKey: hostIdentity.publicKey,
         responderEphPublicKey: resp.payload.ephPublicKey,
-        responderNonce: resp.payload.nonce
+        responderNonce: resp.payload.nonce,
+        initiatorKind: 'device',
+        channelId,
+        inviteId: input.inviteId,
+        canonicalHubKey: resp.payload.canonicalHubKey,
+        compatTag: resp.payload.compatTag,
+        wireVersion: resp.payload.wireVersion,
+        effectiveCapabilities: resp.payload.capabilities
       })
       expect(verifyE2eeTranscript('responder', transcriptHash, resp.payload.signature, hostIdentity.publicKey)).toBe(true)
 
@@ -495,11 +522,16 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         initiatorPublicKey: input.peerKey.publicKey,
         ephPublicKey: eph.publicKey,
         nonce,
+        transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...NODE_CAPABILITIES],
         inviteId: input.inviteId
       })
       const resp = peerRelays.find((r) => r.payload.kind === 'e2ee.resp')!
       if (resp.payload.kind !== 'e2ee.resp') throw new Error('expected peer e2ee.resp')
       const transcriptHash = computeE2eeTranscriptHash({
+        version: 2,
         initiatorId: peerId,
         initiatorPublicKey: input.peerKey.publicKey,
         initiatorEphPublicKey: eph.publicKey,
@@ -507,7 +539,14 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         responderNodeId: hostIdentity.nodeId,
         responderPublicKey: hostIdentity.publicKey,
         responderEphPublicKey: resp.payload.ephPublicKey,
-        responderNonce: resp.payload.nonce
+        responderNonce: resp.payload.nonce,
+        initiatorKind: 'node',
+        channelId,
+        inviteId: input.inviteId,
+        canonicalHubKey: resp.payload.canonicalHubKey,
+        compatTag: resp.payload.compatTag,
+        wireVersion: resp.payload.wireVersion,
+        effectiveCapabilities: resp.payload.capabilities
       })
 
       peerRelays.length = 0
@@ -544,7 +583,9 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
     ).toMatchObject({ kind: 'e2ee.state', state: 'expired' })
     expect(tickets.has(peerTicket.inviteId)).toBe(true)
 
-    // (Peer 3) Legitimate peer consumes the invite once and succeeds
+    // (Peer 3) Legitimate peer consumes the invite once -> requires bidirectional SAS (no skip-SAS!)
+    const peerSasQueued: Array<{ approve: () => boolean }> = []
+    void peerSasQueued
     expect(
       runPeerHandshake({
         hubId: 'hub_custom_1',
@@ -552,7 +593,7 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         inviteId: peerTicket.inviteId,
         secretForProof: peerTicket.oneTimeSecret
       })
-    ).toMatchObject({ kind: 'e2ee.state', state: 'authorized' })
+    ).toMatchObject({ kind: 'e2ee.state', state: 'pending' })
     expect(tickets.has(peerTicket.inviteId)).toBe(false)
 
     // (Peer 4) Replay of consumed invite is rejected
@@ -617,7 +658,8 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         name: 'Long-Lived Phone',
         hubId: 'lan',
         hubName: 'LAN',
-        multiHost: false
+        multiHost: false,
+        fullTrust: true
       })
 
       // Complete handshake & HELLO to open an active session
@@ -630,11 +672,16 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         initiatorPublicKey: browserKey.publicKey,
         ephPublicKey: eph.publicKey,
         nonce,
+        transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...CLIENT_CAPABILITIES],
         action: 'status'
       })
       const resp = relays.find((r) => r.payload.kind === 'e2ee.resp')!
       if (resp.payload.kind !== 'e2ee.resp') throw new Error('expected resp')
       const transcriptHash = computeE2eeTranscriptHash({
+        version: 2,
         initiatorId: deviceId,
         initiatorPublicKey: browserKey.publicKey,
         initiatorEphPublicKey: eph.publicKey,
@@ -642,7 +689,13 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         responderNodeId: hostIdentity.nodeId,
         responderPublicKey: hostIdentity.publicKey,
         responderEphPublicKey: resp.payload.ephPublicKey,
-        responderNonce: resp.payload.nonce
+        responderNonce: resp.payload.nonce,
+        initiatorKind: 'device',
+        channelId,
+        canonicalHubKey: resp.payload.canonicalHubKey,
+        compatTag: resp.payload.compatTag,
+        wireVersion: resp.payload.wireVersion,
+        effectiveCapabilities: resp.payload.capabilities
       })
       const keys = deriveE2eeSessionKeys('initiator', eph.secretKey, resp.payload.ephPublicKey, transcriptHash)
       if (!keys.ok) throw new Error('key derivation failed')
@@ -660,7 +713,13 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       const helloFrame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
         id: '1',
         method: RPC_METHOD.HELLO,
-        params: { protocolVersion: PROTOCOL_VERSION, token: 'e2ee-paired-browser', clientKind: 'frontend' }
+        params: {
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: PROTOCOL_VERSION,
+          token: 'e2ee-paired-browser',
+          clientKind: 'frontend',
+          capabilities: [...CLIENT_CAPABILITIES]
+        }
       })
       if (!helloFrame.ok) throw new Error('encode hello failed')
       const sealedHello = clientChannel.seal(helloFrame.value)

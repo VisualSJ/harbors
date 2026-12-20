@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   encodeJsonFrame,
   FRAME_KIND,
   generateEd25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   PROTOCOL_VERSION,
   RPC_METHOD,
@@ -54,7 +57,7 @@ describe('Server & Hub WebSocket heartbeats', () => {
       const hello = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
         id: '1',
         method: RPC_METHOD.HELLO,
-        params: { protocolVersion: PROTOCOL_VERSION, token, clientKind: 'frontend', capabilities: [] }
+        params: { compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: PROTOCOL_VERSION, token, clientKind: 'frontend', capabilities: [] }
       })
       if (!hello.ok) throw new Error('hello encode failed')
       silentClient.send(hello.value)
@@ -102,7 +105,10 @@ describe('Server & Hub WebSocket heartbeats', () => {
               signature,
               visibility: 'paired_only',
               allowedClients: [],
-              activeInvites: []
+              activeInvites: [],
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
             })
           )
         }
@@ -127,7 +133,16 @@ describe('Server & Hub WebSocket heartbeats', () => {
     let connections = 0
     wss.on('connection', (ws) => {
       connections += 1
-      ws.send(JSON.stringify({ type: 'hub.challenge', nonce: '0'.repeat(32), serverTimeMs: Date.now() }))
+      ws.send(
+        JSON.stringify({
+          type: 'hub.challenge',
+          nonce: '0'.repeat(32),
+          serverTimeMs: Date.now(),
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: COMPAT_PROTOCOL_VERSION,
+          capabilities: [...HUB_CAPABILITIES]
+        })
+      )
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString()) as { type: string; nodeId?: string }
         if (msg.type === 'hub.auth') {

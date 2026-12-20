@@ -1,8 +1,12 @@
-import { createHarborError, err, ok, type Result, type ServerEvent, type SessionId, type TerminalControlState } from '@harbor/contracts'
+import { createHarborError, err, ok, type DeviceCapability, type Result, type ServerEvent, type SessionId, type TerminalControlState } from '@harbor/contracts'
 
 interface Peer {
   readonly deviceId?: string
+  readonly fullTrust?: boolean
   readonly clientKind?: string
+  readonly managedAgent?: boolean
+  readonly managedSessionId?: string
+  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   sendEvent(event: ServerEvent): boolean
 }
 
@@ -13,7 +17,12 @@ interface Control {
 }
 
 function local(conn: Peer) {
-  return conn.deviceId === undefined && conn.clientKind !== 'remote'
+  return (
+    conn.deviceId === undefined &&
+    conn.clientKind !== 'remote' &&
+    conn.managedAgent !== true &&
+    !conn.managedSessionId
+  )
 }
 
 // The authenticated transport assigns deviceId. Each socket, including a second
@@ -25,6 +34,9 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
   let revision = 0
 
   function canWrite(conn: Peer, id: SessionId) {
+    if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
+      return false
+    }
     const owner = terminals.get(id)?.owner
     return owner ? owner === conn : local(conn)
   }
@@ -74,6 +86,8 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
         transfer(id, control)
       } else if (local(conn)) {
         transfer(id, control)
+      } else if (conn.fullTrust === true) {
+        transfer(id, control, conn)
       } else {
         if (control.owner && control.owner !== conn) {
           return err(createHarborError('CONFLICT', 'Another remote view controls this terminal'))
@@ -84,6 +98,13 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
     },
     clear(id: SessionId): void {
       terminals.delete(id)
+    },
+    revoke(conn: Peer): void {
+      for (const [id, control] of terminals) {
+        if (control.owner === conn) {
+          transfer(id, control)
+        }
+      }
     }
   }
 }

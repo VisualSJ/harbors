@@ -77,7 +77,10 @@ async function openE2eeBrowser(input: {
           publicKey: input.identity.publicKey,
           signature: signHubChallenge('client', msg.nonce, clientId, input.targetNodeId, input.identity.secretKey),
           targetNodeId: input.targetNodeId,
-          ...(input.inviteId ? { inviteId: input.inviteId } : {})
+          ...(input.inviteId ? { inviteId: input.inviteId } : {}),
+          compatTag: 'harbor.compat.v1',
+          protocolVersion: 1,
+          capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
         })
       )
       return
@@ -95,8 +98,12 @@ async function openE2eeBrowser(input: {
             initiatorPublicKey: input.identity.publicKey,
             ephPublicKey: eph.publicKey,
             nonce,
+            transcriptVersion: 2,
             ...(input.inviteId ? { inviteId: input.inviteId } : {}),
-            action: input.action ?? 'request'
+            action: input.action ?? 'request',
+            compatTag: 'harbor.compat.v1',
+            protocolVersion: 1,
+            capabilities: ['binary-frames', 'agent-events-v1', 'fenced-write']
           }
         })
       )
@@ -107,6 +114,7 @@ async function openE2eeBrowser(input: {
       if (p.kind === 'e2ee.resp') {
         expect(nodeIdFromPublicKey(p.responderPublicKey)).toBe(input.targetNodeId)
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: clientId,
           initiatorPublicKey: input.identity.publicKey,
           initiatorEphPublicKey: eph.publicKey,
@@ -114,7 +122,14 @@ async function openE2eeBrowser(input: {
           responderNodeId: input.targetNodeId,
           responderPublicKey: p.responderPublicKey,
           responderEphPublicKey: p.ephPublicKey,
-          responderNonce: p.nonce
+          responderNonce: p.nonce,
+          initiatorKind: 'device',
+          channelId,
+          inviteId: input.inviteId,
+          canonicalHubKey: p.canonicalHubKey,
+          compatTag: p.compatTag,
+          wireVersion: p.wireVersion,
+          effectiveCapabilities: p.capabilities
         })
         expect(verifyE2eeTranscript('responder', transcriptHash, p.signature, p.responderPublicKey)).toBe(true)
         const keys = unwrap(deriveE2eeSessionKeys('initiator', eph.secretKey, p.ephPublicKey, transcriptHash))
@@ -192,6 +207,7 @@ async function openE2eeBrowser(input: {
 
   async function sendHello() {
     const hello = await call(RPC_METHOD.HELLO, {
+      compatTag: 'harbor.compat.v1',
       protocolVersion: PROTOCOL_VERSION,
       token: 'e2ee-paired-browser',
       clientKind: 'frontend'
@@ -270,7 +286,20 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       await cli.call<HubStatus>(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: true })
     )
     expect(enabled.allowLan).toBe(true)
-    expect(enabled.lanInviteUrl).toContain('#pair=')
+    // hub.status MUST redact lanSecret & usable invite URLs (M4 credential hygiene)
+    expect(enabled.lanSecret).toBeUndefined()
+    expect(enabled.lanInviteUrl).toBeUndefined()
+    expect(enabled.hasLanSecret).toBe(true)
+
+    const invite0 = unwrap(
+      await cli.call<HubStatus & { invite: { url: string } }>(RPC_METHOD.HUB_MANAGE, {
+        action: 'createInvite',
+        hubId: 'lan',
+        kind: 'device'
+      })
+    )
+    expect(invite0.invite.url).toContain('#pair=')
+    expect(invite0.invite.url).not.toContain('hs=')
 
     // Verify Hub never exposes plaintext /api/local-image or /integrity-manifest.json
     const httpOrigin = enabled.lanUrls[0]!
@@ -279,7 +308,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
 
     // 1. Unapproved browser sending encrypted RPC before SAS decision MUST be blocked immediately (4003)
     const impatientPhoneKey = generateEd25519KeyPair()
-    const parsedInvite1 = unwrap(parsePairUrl(enabled.lanInviteUrl!))
+    const parsedInvite1 = unwrap(parsePairUrl(invite0.invite.url))
     const impatient = await openE2eeBrowser({
       hubWsUrl: parsedInvite1.hubWsUrl!,
       targetNodeId: parsedInvite1.nodeId,
@@ -289,9 +318,9 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       oneTimeSecret: parsedInvite1.oneTimeSecret
     })
     expect(impatient.initialState).toMatchObject({
-      state: 'pending',
-      code: impatient.getSasCode()
+      state: 'pending'
     })
+    expect((impatient.initialState as { code?: string }).code).toBeUndefined()
     const impatientClosed = once(impatient.ws, 'close')
     void impatient.call(RPC_METHOD.WORKSPACE_LIST).catch(() => {})
     expect((await impatientClosed)[0]).toBe(4003)
@@ -339,33 +368,20 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         action: 'decidePairing',
         requestId: pendingReq.requestId,
         allow: true,
+        fullTrust: true,
         multiHost: false
       })
     )
-    expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: false })
+    expect(await waitAuth).toMatchObject({ state: 'authorized', multiHost: true })
     const helloInfo = await phone.sendHello()
     expect(helloInfo).not.toHaveProperty('frontendIntegrity')
     const deviceId = phone.clientId
 
-    // 3. Single-host E2EE phone is strictly blocked from all local/hub/node management RPCs
-    for (const method of [
-      RPC_METHOD.HUB_STATUS,
-      RPC_METHOD.HUB_MANAGE,
-      RPC_METHOD.NODE_STATUS,
-      RPC_METHOD.NODE_MANAGE,
-      RPC_METHOD.NODE_CALL,
-      RPC_METHOD.LAN_STATUS,
-      RPC_METHOD.LAN_ENABLE,
-      RPC_METHOD.LAN_DISABLE,
-      RPC_METHOD.WORKSPACE_DIRECTORIES,
-      RPC_METHOD.DIAGNOSTICS_READ,
-      RPC_METHOD.DAEMON_STATUS,
-      RPC_METHOD.DAEMON_SHUTDOWN,
-      RPC_METHOD.AGENT_HOOK
-    ]) {
-      const reply = await phone.call(method, {})
-      expect(reply.error?.code, method).toBe('UNAUTHORIZED')
-    }
+    // The confirmed browser can manage the host; hook injection remains local-only.
+    expect((await phone.call(RPC_METHOD.HUB_STATUS, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.NODE_STATUS, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.DIAGNOSTICS_READ, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.AGENT_HOOK, {})).error?.code).toBe('UNAUTHORIZED')
 
     // 4. Pair a multiHost=true tablet, verify node.status works, then revoke and confirm 4003 disconnect!
     const inviteRes3 = unwrap(
@@ -391,6 +407,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         action: 'decidePairing',
         requestId: tabletReq.requestId,
         allow: true,
+        fullTrust: true,
         multiHost: true
       })
     )
@@ -418,7 +435,10 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         clientId: tablet.clientId,
         publicKey: tabletKey.publicKey,
         signature: signHubChallenge('client', revCh.nonce, tablet.clientId, parsedInvite3.nodeId, tabletKey.secretKey),
-        targetNodeId: parsedInvite3.nodeId
+        targetNodeId: parsedInvite3.nodeId,
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     expect((await once(revokedRetry, 'close'))[0]).toBe(4001)
@@ -436,9 +456,9 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         trace: expect.objectContaining({ traceId: parent.traceId })
       })
     )
-    const botReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
-    expect(botReply.error).toBeUndefined()
-    const phoneBotId = (botReply.result as { botId: string }).botId
+    const createdBotReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    expect(createdBotReply.error).toBeUndefined()
+    const phoneBotId = (createdBotReply.result as { botId: string }).botId
     const sessReply = await phone.call(RPC_METHOD.BOT_CREATE_SESSION, { botId: phoneBotId })
     const sessId = (sessReply.result as { sessionId: string }).sessionId
 

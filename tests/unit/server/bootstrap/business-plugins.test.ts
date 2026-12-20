@@ -371,6 +371,7 @@ it('negotiates local control only, persists switches across boots and rejects st
     expect(
       (
         await exchange(RPC_METHOD.HELLO, {
+          compatTag: 'harbor.compat.v1',
           protocolVersion: PROTOCOL_VERSION,
           token,
           clientKind: 'frontend',
@@ -683,7 +684,7 @@ it('forwards launchSafetyMode on remote Bot launch and records launchFailed to s
     expect.stringMatching(/^sess_task_/),
     'Remote audit',
     'Remote audit',
-    { safetyMode: 'plan' }
+    { safetyMode: 'plan', personalOwner: true }
   )
 
   // Subsequent ticks must NOT keep hammering the remote host while launchError is set

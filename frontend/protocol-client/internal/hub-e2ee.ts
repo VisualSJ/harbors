@@ -1,27 +1,197 @@
 import {
+  canonicalizeE2eeCapabilities,
+  CAPABILITY_RELAY_REQUIREMENTS,
+  checkCompatChainRange,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
   computeE2eeTranscriptHash,
   computeInviteProof,
+  computePathEffectiveCapabilities,
   createE2eeChannel,
+  createProtocolCompatError,
+  decodeJsonPayload,
+  deriveCanonicalHubKey,
   deriveE2eeSessionKeys,
+  encodeFrame,
+  encodeJsonFrame,
+  FRAME_KIND,
+  FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
+  isPrivateOrLoopbackHostname,
   isValidHex64,
+  MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
   nodeIdFromPublicKey,
+  normalizeBuildId,
+  parseCompatHello,
   parsePairUrl,
   publicKeyFromEd25519Secret,
   randomHex,
-  signE2eeTranscript,
-  signHubChallenge,
+  runCompatDown,
+  runCompatUp,
+  signEd25519,
   verifyE2eeTranscript,
+  WS_CLOSE_CODES,
+  type CompatStep,
   type E2eeChannel,
   type Ed25519KeyPair,
   type HubServerMessage,
   type LanAccess,
-  type PairLinkPayload
+  type PairLinkPayload,
+  type ProtocolCompatError
 } from '@harbor/contracts'
+import {
+  assertRelayAuthorized,
+  isStandaloneRelayMode,
+  RelayBlockedError
+} from './relay-allowlist.js'
+
+export interface HubCompatRuntimeOptions {
+  readonly protocolVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly compatSteps?: readonly CompatStep<any, any>[]
+  readonly relayCapabilityRequirements?: Readonly<Record<string, readonly string[]>>
+  readonly localBuildId?: string
+}
+
+let lastHubBuildMismatch = false
+export function getLastHubBuildMismatch(): boolean {
+  return lastHubBuildMismatch
+}
+export function setLastHubBuildMismatchForTests(value: boolean): void {
+  lastHubBuildMismatch = value
+}
+
+export function isSameOriginHubWs(hubWsUrl: string): boolean {
+  if (typeof location === 'undefined' || !location.host) return false
+  try {
+    const parsed = new URL(hubWsUrl)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false
+    return parsed.host.toLowerCase() === location.host.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+function readBrowserBuildId(override?: string): string | undefined {
+  const fromOverride = normalizeBuildId(override)
+  if (fromOverride) return fromOverride
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="harbor-build-id"]')?.getAttribute('content')
+    const normalized = normalizeBuildId(meta)
+    if (normalized) return normalized
+  }
+  return normalizeBuildId((globalThis as { __HARBOR_BUILD_ID__?: unknown }).__HARBOR_BUILD_ID__)
+}
+
+function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!
+  let total = 0
+  for (const c of chunks) total += c.byteLength
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.byteLength
+  }
+  return merged
+}
+
+/**
+ * Applies `runCompatDown` only to outbound `CTRL_RPC_REQ` control frames when
+ * `localVersion > wireVersion`. Same-generation traffic returns the exact input
+ * reference with zero decoding or copying.
+ */
+function transformOutgoingControlFrames(
+  rawBytes: Uint8Array,
+  localVersion: number,
+  wireVersion: number,
+  steps: readonly CompatStep<any, any>[]
+): Uint8Array {
+  if (localVersion <= wireVersion) return rawBytes
+  const dec = new FrameDecoder()
+  const decoded = dec.push(rawBytes)
+  if (!decoded.ok) throw new Error(decoded.error.message)
+  const out: Uint8Array[] = []
+  for (const frame of decoded.value) {
+    if (frame.kind === FRAME_KIND.CTRL_RPC_REQ) {
+      const json = decodeJsonPayload<unknown>(frame.payload)
+      if (!json.ok) throw new Error(json.error.message)
+      const downgraded = runCompatDown<unknown>(json.value, localVersion, wireVersion, steps)
+      const reencoded = encodeJsonFrame(frame.kind, downgraded)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    } else {
+      const reencoded = encodeFrame(frame.kind, frame.payload)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    }
+  }
+  return concatUint8Arrays(out)
+}
+
+/**
+ * Applies `runCompatUp` only to inbound `CTRL_RPC_RES` and `CTRL_EVENT` control
+ * frames when `localVersion > wireVersion`. Same-generation traffic returns the
+ * exact input reference with zero decoding or copying.
+ */
+function transformIncomingControlFrames(
+  rawBytes: Uint8Array,
+  localVersion: number,
+  wireVersion: number,
+  steps: readonly CompatStep<any, any>[]
+): Uint8Array {
+  if (localVersion <= wireVersion) return rawBytes
+  const dec = new FrameDecoder()
+  const decoded = dec.push(rawBytes)
+  if (!decoded.ok) throw new Error(decoded.error.message)
+  const out: Uint8Array[] = []
+  for (const frame of decoded.value) {
+    if (frame.kind === FRAME_KIND.CTRL_RPC_RES || frame.kind === FRAME_KIND.CTRL_EVENT) {
+      const json = decodeJsonPayload<unknown>(frame.payload)
+      if (!json.ok) throw new Error(json.error.message)
+      const upgraded = runCompatUp<unknown>(json.value, wireVersion, localVersion, steps)
+      const reencoded = encodeJsonFrame(frame.kind, upgraded)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    } else {
+      const reencoded = encodeFrame(frame.kind, frame.payload)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    }
+  }
+  return concatUint8Arrays(out)
+}
+
+export class HubCompatFailureError extends Error {
+  readonly compatError: ProtocolCompatError
+  constructor(compatError: ProtocolCompatError) {
+    super(compatError.message)
+    this.name = 'HubCompatFailureError'
+    this.compatError = compatError
+  }
+}
+
+let lastHubCompatError: ProtocolCompatError | null = null
+export function consumeLastHubCompatError(): ProtocolCompatError | null {
+  const err = lastHubCompatError
+  lastHubCompatError = null
+  return err
+}
+export function getLastHubCompatError(): ProtocolCompatError | null {
+  return lastHubCompatError
+}
 
 const DEVICE_IDENTITY_KEY = 'harbor.hub.deviceIdentity.v1'
+const IDENTITY_IDB_NAME = 'harbor-hub-identity-v1'
+const IDENTITY_IDB_STORE = 'keys'
+const IDENTITY_IDB_RECORD_KEY = 'device-identity-v1'
+const ED25519_PKCS8_PREFIX_HEX = '302e020100300506032b657004220420'
 const PAIRED_TARGET_PREFIX = 'harbor.hub.target.v1:'
 const PAIRED_TARGETS_PREFIX = 'harbor.hub.targets.v1:'
 const SESSION_PAIR_KEY = 'harbor.hub.activePair.v1'
@@ -29,6 +199,22 @@ const SESSION_SELECTED_NODE_KEY = 'harbor.hub.selectedNode.v1'
 const HUB_PING_INTERVAL_MS = 25_000
 const HUB_PING_TIMEOUT_MS = 10_000
 const HUB_MAX_MISSED_PONGS = 3
+
+export type BrowserIdentityStorageKind = 'webcrypto-idb' | 'insecure-lan' | 'memory'
+
+export interface BrowserDeviceSigner {
+  readonly deviceId: string
+  readonly publicKey: string
+  readonly storage: BrowserIdentityStorageKind
+  readonly migratedFromLocalStorage?: boolean
+  sign(message: Uint8Array | string): Promise<string>
+}
+
+interface StoredIdbIdentityRecord {
+  readonly publicKey: string
+  readonly deviceId: string
+  readonly privateKey: CryptoKey
+}
 
 export interface SocketLike {
   readyState: number
@@ -58,12 +244,20 @@ interface LiveHubE2eeSession {
   readonly targetNodeId: string
   readonly hubWsUrl: string
   readonly e2ee: E2eeChannel
+  readonly localVersion: number
+  readonly wireVersion: number
+  readonly compatSteps: readonly CompatStep<any, any>[]
+  readonly effectiveCapabilities: readonly string[]
+  readonly relayBuildMismatch: boolean
   adopted: boolean
   closed: boolean
   closeCode?: number
 }
 
 let inMemoryIdentity: Ed25519KeyPair | null = null
+let inMemorySigner: BrowserDeviceSigner | null = null
+let inMemorySignerOrigin: string | null = null
+let cachedStorageKind: BrowserIdentityStorageKind | null = null
 let inMemoryPairPayload: PairLinkPayload | null = null
 let inMemoryTargetBindings: StoredTargetBinding[] = []
 let inMemorySelectedNodeId: string | null = null
@@ -152,6 +346,331 @@ function clearConsumedPairTicket(): void {
   } catch {
     // Ignore
   }
+}
+
+function hexToUint8(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  }
+  return bytes
+}
+
+function uint8ToHex(bytes: Uint8Array): string {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i]!.toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+function toUtf8Bytes(input: Uint8Array | string): Uint8Array {
+  return typeof input === 'string' ? new TextEncoder().encode(input) : input
+}
+
+function concatUint8(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.byteLength + b.byteLength)
+  out.set(a, 0)
+  out.set(b, a.byteLength)
+  return out
+}
+
+function isSecureBrowserContext(): boolean {
+  try {
+    if (typeof window !== 'undefined' && typeof window.isSecureContext === 'boolean') {
+      return window.isSecureContext
+    }
+    if (typeof globalThis.isSecureContext === 'boolean') {
+      return globalThis.isSecureContext
+    }
+    if (typeof location !== 'undefined' && location.protocol === 'https:') {
+      return true
+    }
+    if (typeof location !== 'undefined' && location.protocol === 'http:') {
+      return false
+    }
+  } catch {
+    // Fall through
+  }
+  return false
+}
+
+function hasIndexedDb(): boolean {
+  try {
+    return typeof indexedDB !== 'undefined' && indexedDB !== null && typeof indexedDB.open === 'function'
+  } catch {
+    return false
+  }
+}
+
+function hasSubtleCrypto(): boolean {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    return Boolean(
+      subtle &&
+        typeof subtle.generateKey === 'function' &&
+        typeof subtle.importKey === 'function' &&
+        typeof subtle.sign === 'function'
+    )
+  } catch {
+    return false
+  }
+}
+
+async function isWebCryptoEd25519Available(): Promise<boolean> {
+  if (!isSecureBrowserContext() || !hasSubtleCrypto() || !hasIndexedDb()) return false
+  try {
+    const subtle = globalThis.crypto.subtle
+    const probe = await subtle.generateKey({ name: 'Ed25519' } as AlgorithmIdentifier, false, ['sign', 'verify'])
+    return Boolean((probe as CryptoKeyPair)?.privateKey && (probe as CryptoKeyPair)?.publicKey)
+  } catch {
+    return false
+  }
+}
+
+function openIdentityDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDENTITY_IDB_NAME, 1)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(IDENTITY_IDB_STORE)) {
+        db.createObjectStore(IDENTITY_IDB_STORE)
+      }
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'))
+  })
+}
+
+async function idbGetIdentity(): Promise<StoredIdbIdentityRecord | null> {
+  const db = await openIdentityDb()
+  try {
+    return await new Promise<StoredIdbIdentityRecord | null>((resolve, reject) => {
+      const tx = db.transaction(IDENTITY_IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDENTITY_IDB_STORE).get(IDENTITY_IDB_RECORD_KEY)
+      req.onsuccess = () => {
+        const val = req.result as Partial<StoredIdbIdentityRecord> | undefined
+        if (
+          val &&
+          typeof val.publicKey === 'string' &&
+          isValidHex64(val.publicKey) &&
+          typeof val.deviceId === 'string' &&
+          val.deviceId === nodeIdFromPublicKey(val.publicKey) &&
+          val.privateKey &&
+          typeof val.privateKey === 'object'
+        ) {
+          resolve({
+            publicKey: val.publicKey,
+            deviceId: val.deviceId,
+            privateKey: val.privateKey as CryptoKey
+          })
+          return
+        }
+        resolve(null)
+      }
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'))
+    })
+  } finally {
+    db.close()
+  }
+}
+
+async function idbPutIdentity(record: StoredIdbIdentityRecord): Promise<void> {
+  const db = await openIdentityDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDENTITY_IDB_STORE, 'readwrite')
+      tx.objectStore(IDENTITY_IDB_STORE).put(record, IDENTITY_IDB_RECORD_KEY)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'))
+    })
+  } finally {
+    db.close()
+  }
+}
+
+function readLegacyLocalStorageIdentity(): Ed25519KeyPair | null {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_IDENTITY_KEY) : null
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<Ed25519KeyPair>
+    if (
+      isValidHex64(parsed.secretKey) &&
+      isValidHex64(parsed.publicKey) &&
+      publicKeyFromEd25519Secret(parsed.secretKey) === parsed.publicKey
+    ) {
+      return { publicKey: parsed.publicKey, secretKey: parsed.secretKey }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null
+}
+
+function createNobleSigner(
+  pair: Ed25519KeyPair,
+  storage: BrowserIdentityStorageKind
+): BrowserDeviceSigner {
+  const deviceId = nodeIdFromPublicKey(pair.publicKey)
+  return {
+    deviceId,
+    publicKey: pair.publicKey,
+    storage,
+    async sign(message: Uint8Array | string): Promise<string> {
+      return signEd25519(message, pair.secretKey)
+    }
+  }
+}
+
+function createWebCryptoSigner(
+  record: StoredIdbIdentityRecord,
+  migratedFromLocalStorage = false
+): BrowserDeviceSigner {
+  return {
+    deviceId: record.deviceId,
+    publicKey: record.publicKey,
+    storage: 'webcrypto-idb',
+    ...(migratedFromLocalStorage ? { migratedFromLocalStorage: true } : {}),
+    async sign(message: Uint8Array | string): Promise<string> {
+      const data = toUtf8Bytes(message)
+      const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+      const sig = await globalThis.crypto.subtle.sign({ name: 'Ed25519' } as AlgorithmIdentifier, record.privateKey, ab)
+      return uint8ToHex(new Uint8Array(sig))
+    }
+  }
+}
+
+export function detectBrowserIdentityStorageKind(): BrowserIdentityStorageKind {
+  if (cachedStorageKind) return cachedStorageKind
+  if (!isSecureBrowserContext()) {
+    try {
+      if (typeof location !== 'undefined' && location.protocol === 'http:') {
+        return 'insecure-lan'
+      }
+    } catch {
+      // Ignore
+    }
+    return 'memory'
+  }
+  if (hasSubtleCrypto() && hasIndexedDb()) return 'webcrypto-idb'
+  return 'memory'
+}
+
+export function getBrowserIdentityStorageInfo(): {
+  readonly storage: BrowserIdentityStorageKind
+  readonly migratedFromLocalStorage: boolean
+} {
+  return {
+    storage: inMemorySigner?.storage ?? detectBrowserIdentityStorageKind(),
+    migratedFromLocalStorage: Boolean(inMemorySigner?.migratedFromLocalStorage)
+  }
+}
+
+export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSigner> {
+  const origin = safeOriginKey()
+  if (inMemorySigner && inMemorySignerOrigin === origin) {
+    return inMemorySigner
+  }
+
+  // 1. Secure context + WebCrypto Ed25519 + IndexedDB -> non-extractable CryptoKey!
+  if (await isWebCryptoEd25519Available()) {
+    const subtle = globalThis.crypto.subtle
+    const existing = await idbGetIdentity().catch(() => null)
+    if (existing) {
+      const signer = createWebCryptoSigner(existing, false)
+      inMemorySigner = signer
+      inMemorySignerOrigin = origin
+      cachedStorageKind = 'webcrypto-idb'
+      // Clean up any leftover plaintext localStorage copy if present.
+      try {
+        localStorage?.removeItem(DEVICE_IDENTITY_KEY)
+      } catch {
+        // Ignore
+      }
+      return signer
+    }
+
+    // Same-origin smooth upgrade from legacy localStorage plaintext Ed25519 seed:
+    // Wrap 32B seed with 16B PKCS#8 prefix and import with extractable: false.
+    const legacy = readLegacyLocalStorageIdentity()
+    if (legacy) {
+      const pkcs8 = hexToUint8(ED25519_PKCS8_PREFIX_HEX + legacy.secretKey)
+      const pkcs8Ab = pkcs8.buffer.slice(pkcs8.byteOffset, pkcs8.byteOffset + pkcs8.byteLength) as ArrayBuffer
+      const privateKey = await subtle.importKey(
+        'pkcs8',
+        pkcs8Ab,
+        { name: 'Ed25519' } as AlgorithmIdentifier,
+        false,
+        ['sign']
+      )
+      const record: StoredIdbIdentityRecord = {
+        publicKey: legacy.publicKey,
+        deviceId: nodeIdFromPublicKey(legacy.publicKey),
+        privateKey
+      }
+      await idbPutIdentity(record)
+      try {
+        localStorage?.removeItem(DEVICE_IDENTITY_KEY)
+      } catch {
+        // Ignore
+      }
+      const signer = createWebCryptoSigner(record, true)
+      inMemorySigner = signer
+      inMemorySignerOrigin = origin
+      cachedStorageKind = 'webcrypto-idb'
+      return signer
+    }
+
+    // Fresh non-extractable Ed25519 keypair in IndexedDB.
+    const keyPair = (await subtle.generateKey(
+      { name: 'Ed25519' } as AlgorithmIdentifier,
+      false,
+      ['sign', 'verify']
+    )) as CryptoKeyPair
+    const rawPub = new Uint8Array(await subtle.exportKey('raw', keyPair.publicKey))
+    const publicKey = uint8ToHex(rawPub)
+    const record: StoredIdbIdentityRecord = {
+      publicKey,
+      deviceId: nodeIdFromPublicKey(publicKey),
+      privateKey: keyPair.privateKey
+    }
+    await idbPutIdentity(record)
+    const signer = createWebCryptoSigner(record, false)
+    inMemorySigner = signer
+    inMemorySignerOrigin = origin
+    cachedStorageKind = 'webcrypto-idb'
+    return signer
+  }
+
+  // 2. Non-secure plain HTTP LAN context: explicit insecure-lan degradation (never silent!).
+  const isPlainHttp = (() => {
+    try {
+      return typeof location !== 'undefined' && location.protocol === 'http:' && !isSecureBrowserContext()
+    } catch {
+      return false
+    }
+  })()
+
+  if (isPlainHttp) {
+    const pair = getOrCreateBrowserDeviceIdentity()
+    const signer = createNobleSigner(
+      { publicKey: pair.publicKey, secretKey: pair.secretKey },
+      'insecure-lan'
+    )
+    inMemorySigner = signer
+    inMemorySignerOrigin = origin
+    cachedStorageKind = 'insecure-lan'
+    return signer
+  }
+
+  // 3. Fallback (no IndexedDB / no WebCrypto Ed25519 support): ephemeral memory signer.
+  const pair = readLegacyLocalStorageIdentity() ?? inMemoryIdentity ?? (inMemoryIdentity = generateEd25519KeyPair())
+  const signer = createNobleSigner(pair, 'memory')
+  inMemorySigner = signer
+  inMemorySignerOrigin = origin
+  cachedStorageKind = 'memory'
+  return signer
 }
 
 export function getOrCreateBrowserDeviceIdentity(): Ed25519KeyPair & { readonly deviceId: string } {
@@ -411,6 +930,9 @@ export function clearStoredHubTarget(): void {
 }
 
 export function isHubClient(): boolean {
+  if (isStandaloneRelayMode()) {
+    return true
+  }
   if (typeof location !== 'undefined' && typeof location.hash === 'string' && location.hash.includes('pair=')) {
     return true
   }
@@ -492,17 +1014,31 @@ export function resolveHubEndpointConfig(): {
 
 export function resetHubClientMemoryForTests(): void {
   inMemoryIdentity = null
+  inMemorySigner = null
+  inMemorySignerOrigin = null
+  cachedStorageKind = null
   inMemoryPairPayload = null
   inMemoryTargetBindings = []
   inMemorySelectedNodeId = null
   hostPickerRequested = false
+  lastHubCompatError = null
+  lastHubBuildMismatch = false
   transientHostNames.clear()
   dropLiveHubSockets()
 }
 
+function clearSessionPairStorageOnly(): void {
+  try {
+    sessionStorage?.removeItem(SESSION_PAIR_KEY)
+  } catch {
+    // Ignore
+  }
+}
+
 export async function hubBrowserAccess(
   action: 'status' | 'request',
-  deviceName?: string
+  deviceName?: string,
+  compatOptions: HubCompatRuntimeOptions = {}
 ): Promise<LanAccess> {
   // If a live pending socket already received a decision from the host, surface it immediately!
   if (action === 'status' && pendingStateOverride) {
@@ -514,6 +1050,7 @@ export async function hubBrowserAccess(
       pendingSocketCleanup?.()
       pendingSocketCleanup = null
       pendingStateOverride = null
+      clearSessionPairStorageOnly()
       return { state: 'expired' }
     }
     return current
@@ -525,7 +1062,34 @@ export async function hubBrowserAccess(
   }
   const targetNodeId = endpoint.targetNodeId
   const hubWsUrl = endpoint.hubWsUrl
-  const identity = getOrCreateBrowserDeviceIdentity()
+
+  if (isStandaloneRelayMode()) {
+    const relayCheck = assertRelayAuthorized(hubWsUrl)
+    if (!relayCheck.ok) {
+      throw new RelayBlockedError(
+        relayCheck.code,
+        relayCheck.reason,
+        relayCheck.normalizedOrigin,
+        relayCheck.normalizedWsUrl
+      )
+    }
+  } else {
+    try {
+      const parsedHub = new URL(hubWsUrl)
+      if (parsedHub.protocol === 'ws:' && !isPrivateOrLoopbackHostname(parsedHub.hostname)) {
+        throw new RelayBlockedError(
+          'PLAINTEXT_WS_FORBIDDEN',
+          'Public plaintext ws:// Hub connections are strictly forbidden; use wss://',
+          parsedHub.origin
+        )
+      }
+    } catch (error) {
+      if (error instanceof RelayBlockedError) throw error
+      throw new RelayBlockedError('INVALID_RELAY_URL', 'Invalid Hub WebSocket URL')
+    }
+  }
+
+  const signer = await getOrCreateBrowserDeviceSigner()
 
   if (
     action === 'status' &&
@@ -590,7 +1154,7 @@ export async function hubBrowserAccess(
       resolve(result)
     }
 
-    const fail = (message: string) => {
+    const fail = (message: string, compatError?: ProtocolCompatError) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -599,8 +1163,25 @@ export async function hubBrowserAccess(
       } catch {
         // Ignore
       }
-      reject(new Error(message))
+      if (compatError) {
+        lastHubCompatError = compatError
+        reject(new HubCompatFailureError(compatError))
+      } else {
+        reject(new Error(message))
+      }
     }
+
+    const localVersion = compatOptions.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+    const localCapabilities = compatOptions.capabilities ?? CLIENT_CAPABILITIES
+    const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
+    const relayCapabilityRequirements =
+      compatOptions.relayCapabilityRequirements ?? CAPABILITY_RELAY_REQUIREMENTS
+    const localBuildId = readBrowserBuildId(compatOptions.localBuildId)
+    let relayCapabilities: readonly string[] | undefined
+    let relayMaxFrameBytes: number | undefined
+    let relayBuildMismatch = false
+    let negotiatedWireVersion = localVersion
+    let negotiatedEffectiveCaps: readonly string[] = canonicalizeE2eeCapabilities(localCapabilities)
 
     ws.onerror = () => {
       if (!settled) fail('Hub WebSocket unavailable')
@@ -608,19 +1189,33 @@ export async function hubBrowserAccess(
 
     ws.onclose = (ev) => {
       if (!settled) {
-        if (ev.code === 4001 && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
+        if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
+          clearSessionPairStorageOnly()
           finish({ state: 'expired', reason: HUB_CLOSE_REASON_INVITE_EXPIRED }, false)
           return
         }
-        if (ev.code === 4001 && action === 'status') {
-          finish({ state: 'unpaired' }, false)
+        if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && action === 'status') {
+          // NEVER synthesize 4003 revoked from Hub 4001; preserve existing pairing!
+          finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Hub unauthorized (4001)' }, false)
           return
         }
-        if (ev.code === 4004) {
+        if (ev.code === WS_CLOSE_CODES.HOST_OFFLINE) {
+          finish({ state: 'unpaired', hostOffline: true, reason: ev.reason || 'Target host offline (4005)' }, false)
+          return
+        }
+        if (ev.code === WS_CLOSE_CODES.AUTH_FAILED) {
+          finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Authentication failed (4006)' }, false)
+          return
+        }
+        if (ev.code === WS_CLOSE_CODES.LAN_STOPPED) {
           fail('Target host stopped LAN/Hub access')
           return
         }
-        fail(`Hub connection closed (${ev.code})`)
+        if (ev.code === WS_CLOSE_CODES.PROTOCOL_ERROR) {
+          fail(ev.reason ? `Hub connection closed (4002): ${ev.reason}` : 'Hub connection closed (4002)')
+          return
+        }
+        fail(ev.reason ? `Hub connection closed (${ev.code}): ${ev.reason}` : `Hub connection closed (${ev.code})`)
       }
     }
 
@@ -632,28 +1227,97 @@ export async function hubBrowserAccess(
         return
       }
 
+      if (msg.type === 'hub.error') {
+        if (msg.compatError) {
+          lastHubCompatError = msg.compatError
+          if (!settled) {
+            fail(msg.compatError.message, msg.compatError)
+          }
+        }
+        return
+      }
+
       if (msg.type === 'hub.challenge') {
-        const signature = signHubChallenge(
-          'client',
-          msg.nonce,
-          identity.deviceId,
-          targetNodeId,
-          identity.secretKey
+        const parsedChallenge = parseCompatHello(
+          {
+            compatTag: msg.compatTag,
+            protocolVersion: msg.protocolVersion,
+            capabilities: msg.capabilities ?? [],
+            ...(msg.maxFrameBytes !== undefined ? { maxFrameBytes: msg.maxFrameBytes } : {})
+          },
+          { layer: 'hub', localVersion }
         )
-        ws.send(
-          JSON.stringify({
-            type: 'hub.auth_client',
-            clientId: identity.deviceId,
-            publicKey: identity.publicKey,
-            signature,
-            targetNodeId,
-            ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {})
+        if (!parsedChallenge.ok) {
+          fail(parsedChallenge.error.message, {
+            ...parsedChallenge.error,
+            upgradeTarget: parsedChallenge.error.code === 'LEGACY_PRE_BASELINE' ? 'hub' : parsedChallenge.error.upgradeTarget
           })
+          return
+        }
+        const hubNeg = negotiateProtocol({
+          layer: 'hub',
+          localVersion,
+          remoteVersion: parsedChallenge.value.protocolVersion,
+          localCapabilities: HUB_CAPABILITIES,
+          remoteCapabilities: parsedChallenge.value.capabilities
+        })
+        if (!hubNeg.ok) {
+          fail(hubNeg.error.message, hubNeg.error)
+          return
+        }
+        relayCapabilities = hubNeg.value.effectiveCapabilities
+        relayMaxFrameBytes = Math.min(
+          MAX_HUB_FRAME_BYTES,
+          parsedChallenge.value.maxFrameBytes ?? MAX_HUB_FRAME_BYTES
         )
+
+        const challengePayload = `harbor-hub-client-v1:${msg.nonce}:${signer.deviceId}:${targetNodeId}`
+        void signer
+          .sign(challengePayload)
+          .then((signature) => {
+            const openState = typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1
+            if (settled || ws.readyState !== openState) return
+            ws.send(
+              JSON.stringify({
+                type: 'hub.auth_client',
+                clientId: signer.deviceId,
+                publicKey: signer.publicKey,
+                signature,
+                targetNodeId,
+                ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {}),
+                compatTag: COMPAT_PROTOCOL_TAG,
+                protocolVersion: localVersion,
+                capabilities: [...HUB_CAPABILITIES],
+                maxFrameBytes: MAX_HUB_FRAME_BYTES
+              })
+            )
+          })
+          .catch(() => {
+            fail('Failed to sign Hub authentication challenge')
+          })
         return
       }
 
       if (msg.type === 'hub.welcome') {
+        if (msg.effectiveCapabilities) {
+          relayCapabilities = msg.effectiveCapabilities
+        }
+        if (msg.maxFrameBytes !== undefined) {
+          relayMaxFrameBytes = Math.min(MAX_HUB_FRAME_BYTES, msg.maxFrameBytes)
+        }
+        // Only compare buildId when connecting to the exact same-origin Hub serving this page.
+        // External Hubs and remote Host B buildIds MUST NEVER trigger a reload prompt.
+        const remoteHubBuildId = normalizeBuildId(msg.buildId)
+        const sameOriginHub = isSameOriginHubWs(hubWsUrl)
+        relayBuildMismatch =
+          sameOriginHub &&
+          localBuildId !== undefined &&
+          remoteHubBuildId !== undefined &&
+          localBuildId !== remoteHubBuildId
+        if (sameOriginHub) {
+          lastHubBuildMismatch = relayBuildMismatch
+        }
+        const initInviteId = useInvite && endpoint.inviteId ? endpoint.inviteId : undefined
         ws.send(
           JSON.stringify({
             type: 'hub.relay',
@@ -663,11 +1327,15 @@ export async function hubBrowserAccess(
               kind: 'e2ee.init',
               initiatorKind: 'device',
               ...(deviceName ? { initiatorName: deviceName } : {}),
-              initiatorPublicKey: identity.publicKey,
+              initiatorPublicKey: signer.publicKey,
               ephPublicKey: eph.publicKey,
               nonce: initNonce,
-              ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {}),
-              action
+              transcriptVersion: 2,
+              ...(initInviteId ? { inviteId: initInviteId } : {}),
+              action,
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: localVersion,
+              capabilities: [...localCapabilities]
             }
           })
         )
@@ -676,9 +1344,9 @@ export async function hubBrowserAccess(
 
       if (msg.type === 'hub.peer_offline') {
         if (!settled) {
-          fail('Target host is currently offline on this Hub')
+          finish({ state: 'unpaired', hostOffline: true, reason: 'Target host is currently offline on this Hub' }, false)
         } else if (pendingStateOverride?.state === 'pending') {
-          pendingStateOverride = { state: 'expired' }
+          pendingStateOverride = { state: 'expired', hostOffline: true }
         }
         return
       }
@@ -686,7 +1354,22 @@ export async function hubBrowserAccess(
       if (msg.type === 'hub.relay' && msg.fromId === targetNodeId && msg.channelId === channelId) {
         const payload = msg.payload
 
+        if (payload.kind === 'e2ee.close') {
+          if (payload.compatError) {
+            fail(payload.compatError.message, payload.compatError)
+          } else {
+            fail(payload.reason || `Host closed channel (${payload.code ?? 1000})`)
+          }
+          return
+        }
+
         if (payload.kind === 'e2ee.resp') {
+          if (payload.transcriptVersion !== 2) {
+            fail(
+              `Incompatible host E2EE transcript version (got ${String(payload.transcriptVersion)}, expected 2); please upgrade the host daemon`
+            )
+            return
+          }
           let responderId: string
           try {
             responderId = nodeIdFromPublicKey(payload.responderPublicKey)
@@ -698,21 +1381,142 @@ export async function hubBrowserAccess(
             fail('MITM detected: responder Ed25519 fingerprint does not match target nodeId')
             return
           }
+
+          let expectedCanonicalKey: string
+          try {
+            expectedCanonicalKey = deriveCanonicalHubKey({ url: hubWsUrl })
+          } catch {
+            fail('Invalid Hub WebSocket URL')
+            return
+          }
+          const isPrivateHub = (() => {
+            try {
+              return isPrivateOrLoopbackHostname(new URL(hubWsUrl).hostname)
+            } catch {
+              return false
+            }
+          })()
+          const lanCanonicalKey = `lan:${targetNodeId.toLowerCase()}`
+          const respCanonicalKey = payload.canonicalHubKey
+          if (
+            !respCanonicalKey ||
+            (respCanonicalKey !== expectedCanonicalKey && !(isPrivateHub && respCanonicalKey === lanCanonicalKey))
+          ) {
+            fail('MITM detected: Hub canonical key mismatch')
+            return
+          }
+
           if (typeof payload.responderName === 'string' && payload.responderName.trim()) {
             responderName = payload.responderName.trim()
             transientHostNames.set(targetNodeId, responderName)
             notifyHubTargetsChanged()
           }
 
+          const parsedRespCompat = parseCompatHello(
+            {
+              compatTag: payload.compatTag,
+              protocolVersion: payload.protocolVersion,
+              capabilities: payload.capabilities ?? []
+            },
+            { layer: 'e2ee', localVersion }
+          )
+          if (!parsedRespCompat.ok) {
+            fail(parsedRespCompat.error.message, {
+              ...parsedRespCompat.error,
+              upgradeTarget: parsedRespCompat.error.code === 'LEGACY_PRE_BASELINE' ? 'node' : parsedRespCompat.error.upgradeTarget
+            })
+            return
+          }
+
+          const e2eeNeg = negotiateProtocol({
+            layer: 'e2ee',
+            localVersion,
+            remoteVersion: parsedRespCompat.value.protocolVersion,
+            localCapabilities,
+            remoteCapabilities: parsedRespCompat.value.capabilities
+          })
+          if (!e2eeNeg.ok) {
+            fail(e2eeNeg.error.message, e2eeNeg.error)
+            return
+          }
+
+          if (localVersion > e2eeNeg.value.wireVersion) {
+            const chainCheck = checkCompatChainRange(e2eeNeg.value.wireVersion, localVersion, compatSteps)
+            if (!chainCheck.ok) {
+              const compatError = createProtocolCompatError({
+                code: 'COMPAT_STEP_MISSING',
+                layer: 'e2ee',
+                localVersion,
+                remoteVersion: parsedRespCompat.value.protocolVersion,
+                upgradeTarget: 'frontend',
+                message: chainCheck.message,
+                reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+              })
+              ws.send(
+                JSON.stringify({
+                  type: 'hub.relay',
+                  toId: targetNodeId,
+                  channelId,
+                  payload: {
+                    kind: 'e2ee.close',
+                    code: 4002,
+                    reason: 'compat step missing',
+                    compatError
+                  }
+                })
+              )
+              fail(compatError.message, compatError)
+              return
+            }
+          }
+
+          const pathRes = computePathEffectiveCapabilities({
+            layer: 'e2ee',
+            localVersion,
+            remoteVersion: parsedRespCompat.value.protocolVersion,
+            localCapabilities,
+            remoteCapabilities: parsedRespCompat.value.capabilities,
+            ...(relayCapabilities !== undefined ? { relayCapabilities } : {}),
+            relayCapabilityRequirements,
+            localMaxFrameBytes: MAX_HUB_FRAME_BYTES,
+            remoteMaxFrameBytes: MAX_HUB_FRAME_BYTES,
+            ...(relayMaxFrameBytes !== undefined ? { relayMaxFrameBytes } : {})
+          })
+          if (!pathRes.ok) {
+            fail(pathRes.error.message, pathRes.error)
+            return
+          }
+
+          const expectedCaps = canonicalizeE2eeCapabilities(pathRes.value.effectiveCapabilities)
+          const reportedCaps = canonicalizeE2eeCapabilities(payload.capabilities)
+          if (
+            payload.wireVersion !== e2eeNeg.value.wireVersion ||
+            reportedCaps.join(',') !== expectedCaps.join(',')
+          ) {
+            fail('MITM/downgrade detected: E2EE negotiated version or capabilities mismatch')
+            return
+          }
+          negotiatedWireVersion = e2eeNeg.value.wireVersion
+          negotiatedEffectiveCaps = expectedCaps
+
+          const initInviteId = useInvite && endpoint.inviteId ? endpoint.inviteId : undefined
           const transcriptHash = computeE2eeTranscriptHash({
-            initiatorId: identity.deviceId,
-            initiatorPublicKey: identity.publicKey,
+            version: 2,
+            initiatorId: signer.deviceId,
+            initiatorPublicKey: signer.publicKey,
             initiatorEphPublicKey: eph.publicKey,
             initiatorNonce: initNonce,
             responderNodeId: targetNodeId,
             responderPublicKey: payload.responderPublicKey,
             responderEphPublicKey: payload.ephPublicKey,
-            responderNonce: payload.nonce
+            responderNonce: payload.nonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: initInviteId,
+            canonicalHubKey: respCanonicalKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: e2eeNeg.value.wireVersion,
+            effectiveCapabilities: expectedCaps
           })
 
           if (!verifyE2eeTranscript('responder', transcriptHash, payload.signature, payload.responderPublicKey)) {
@@ -739,24 +1543,36 @@ export async function hubBrowserAccess(
             recvKey: keysRes.value.recvKey
           })
 
-          const mySignature = signE2eeTranscript('initiator', transcriptHash, identity.secretKey)
+          const initSignPayload = concatUint8(
+            toUtf8Bytes('harbor-e2ee-init:'),
+            hexToUint8(transcriptHash)
+          )
           const inviteProof =
             action === 'request' && endpoint.oneTimeSecret
               ? computeInviteProof(endpoint.oneTimeSecret, transcriptHash)
               : undefined
 
-          ws.send(
-            JSON.stringify({
-              type: 'hub.relay',
-              toId: targetNodeId,
-              channelId,
-              payload: {
-                kind: 'e2ee.auth',
-                signature: mySignature,
-                ...(inviteProof ? { inviteProof } : {})
-              }
+          void signer
+            .sign(initSignPayload)
+            .then((mySignature) => {
+              const openState = typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1
+              if (settled || ws.readyState !== openState) return
+              ws.send(
+                JSON.stringify({
+                  type: 'hub.relay',
+                  toId: targetNodeId,
+                  channelId,
+                  payload: {
+                    kind: 'e2ee.auth',
+                    signature: mySignature,
+                    ...(inviteProof ? { inviteProof } : {})
+                  }
+                })
+              )
             })
-          )
+            .catch(() => {
+              fail('Failed to sign E2EE handshake transcript')
+            })
           return
         }
 
@@ -784,6 +1600,11 @@ export async function hubBrowserAccess(
               targetNodeId,
               hubWsUrl,
               e2ee: derivedE2ee,
+              localVersion,
+              wireVersion: negotiatedWireVersion,
+              compatSteps,
+              effectiveCapabilities: negotiatedEffectiveCaps,
+              relayBuildMismatch,
               adopted: false,
               closed: false
             }
@@ -798,10 +1619,11 @@ export async function hubBrowserAccess(
           }
 
           if (payload.state === 'pending') {
-            // Always use our locally derived 6-digit SAS code from transcriptHash!
+            // Always use our locally derived 6-digit SAS code from the verified v2 transcriptHash!
+            // Never accept a plaintext SAS code transmitted over the Hub control plane.
             const pendingStatus: LanAccess = {
               state: 'pending',
-              code: localSasCode ?? payload.code,
+              ...(localSasCode ? { code: localSasCode } : {}),
               expiresAtMs: payload.expiresAtMs
             }
             pendingStateOverride = pendingStatus
@@ -816,12 +1638,17 @@ export async function hubBrowserAccess(
             return
           }
 
-          if (payload.state === 'revoked') {
+          const hostConfirmedRevoke = payload.state === 'revoked'
+          if (hostConfirmedRevoke) {
             clearConsumedPairTicket()
             removeStoredHubTarget(targetNodeId)
+          } else if (payload.state === 'denied' || payload.state === 'expired') {
+            // Immediately clear sessionStorage['harbor.hub.activePair.v1'] on denied/expired!
+            clearSessionPairStorageOnly()
           }
           const nextAccess: LanAccess = {
             state: payload.state === 'revoked' ? 'denied' : payload.state,
+            ...(hostConfirmedRevoke ? { revoked: true } : {}),
             ...(payload.reason ? { reason: payload.reason } : {})
           }
           if (!settled) {
@@ -840,7 +1667,7 @@ export async function hubBrowserAccess(
   })
 }
 
-export function createHubE2eeSocket(): SocketLike {
+export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {}): SocketLike {
   let readyState = 0 // CONNECTING
   const virtualSocket: SocketLike = {
     get readyState() {
@@ -965,7 +1792,27 @@ export function createHubE2eeSocket(): SocketLike {
         throw new Error('E2EE WebSocket is not open')
       }
       const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes)
-      const sealed = e2ee.seal(bytes)
+      let outboundBytes: Uint8Array
+      try {
+        outboundBytes = transformOutgoingControlFrames(
+          bytes,
+          session.localVersion,
+          session.wireVersion,
+          session.compatSteps
+        )
+      } catch (error) {
+        lastHubCompatError = createProtocolCompatError({
+          code: 'COMPAT_STEP_MISSING',
+          layer: 'e2ee',
+          localVersion: session.localVersion,
+          remoteVersion: session.wireVersion,
+          upgradeTarget: 'frontend',
+          message: error instanceof Error ? error.message : 'Outbound E2EE compat transform failed'
+        })
+        virtualSocket.close(4002, 'compat transform failed')
+        throw lastHubCompatError
+      }
+      const sealed = e2ee.seal(outboundBytes)
       ws.send(
         JSON.stringify({
           type: 'hub.relay',
@@ -1036,7 +1883,12 @@ export function createHubE2eeSocket(): SocketLike {
         } catch {
           // Ignore
         }
-        virtualSocket.onclose?.({ code: 1006, reason: 'Target host went offline' })
+        virtualSocket.onclose?.({ code: WS_CLOSE_CODES.HOST_OFFLINE, reason: 'Target host went offline' })
+        return
+      }
+
+      if (msg.type === 'hub.error' && msg.compatError) {
+        lastHubCompatError = msg.compatError
         return
       }
 
@@ -1059,12 +1911,46 @@ export function createHubE2eeSocket(): SocketLike {
             virtualSocket.onclose?.({ code: 4002, reason: opened.error.message })
             return
           }
-          virtualSocket.onmessage?.({ data: opened.value })
+          let inboundBytes: Uint8Array
+          try {
+            inboundBytes = transformIncomingControlFrames(
+              opened.value,
+              session.localVersion,
+              session.wireVersion,
+              session.compatSteps
+            )
+          } catch (error) {
+            const compatError = createProtocolCompatError({
+              code: 'COMPAT_STEP_MISSING',
+              layer: 'e2ee',
+              localVersion: session.localVersion,
+              remoteVersion: session.wireVersion,
+              upgradeTarget: 'frontend',
+              message: error instanceof Error ? error.message : 'Inbound E2EE compat transform failed'
+            })
+            lastHubCompatError = compatError
+            readyState = 3
+            session.closed = true
+            stopHeartbeat()
+            if (liveAuthorizedSession === session) liveAuthorizedSession = null
+            try {
+              ws.close(4002, 'compat transform failed')
+            } catch {
+              // Ignore
+            }
+            virtualSocket.onerror?.()
+            virtualSocket.onclose?.({ code: 4002, reason: 'compat transform failed' })
+            return
+          }
+          virtualSocket.onmessage?.({ data: inboundBytes })
           return
         }
 
         if (payload.kind === 'e2ee.close') {
           const closeCode = payload.code ?? 1000
+          if (payload.compatError) {
+            lastHubCompatError = payload.compatError
+          }
           session.closeCode = closeCode
           readyState = 3
           session.closed = true
@@ -1093,8 +1979,14 @@ export function createHubE2eeSocket(): SocketLike {
       session.closed = true
       stopHeartbeat()
       if (liveAuthorizedSession === session) liveAuthorizedSession = null
-      const code = session.closeCode ?? ev.code ?? 1006
-      if (code === 4003) {
+      // Only treat 4003 as confirmed revocation if it arrived inside a host E2EE close frame.
+      // An untrusted Hub transport closing with 4003/4001 must NOT wipe stored pairing!
+      const hostConfirmedRevoke = session.closeCode === WS_CLOSE_CODES.REVOKED
+      const code = hostConfirmedRevoke
+        ? WS_CLOSE_CODES.REVOKED
+        : session.closeCode ??
+          (ev.code === WS_CLOSE_CODES.REVOKED ? WS_CLOSE_CODES.AUTH_FAILED : (ev.code ?? 1006))
+      if (hostConfirmedRevoke) {
         removeStoredHubTarget(targetNodeId)
       }
       virtualSocket.onclose?.({ code, reason: ev.reason ?? '' })
@@ -1125,7 +2017,7 @@ export function createHubE2eeSocket(): SocketLike {
   }
 
   // Otherwise establish a fresh Ed25519 + X25519 reconnect session automatically!
-  void hubBrowserAccess('status')
+  void hubBrowserAccess('status', undefined, compatOptions)
     .then((status) => {
       if (readyState !== 0) return
       if (
@@ -1138,14 +2030,33 @@ export function createHubE2eeSocket(): SocketLike {
         return
       }
       readyState = 3
-      const code = status.state === 'denied' || status.state === 'unpaired' ? 4003 : 1006
-      virtualSocket.onclose?.({ code, reason: `Device state: ${status.state}` })
+      // NEVER synthesize 4003 revoked from Hub 4001 / unpaired without host-confirmed revocation!
+      const code = status.revoked
+        ? WS_CLOSE_CODES.REVOKED
+        : status.hostOffline
+          ? WS_CLOSE_CODES.HOST_OFFLINE
+          : status.authFailed || status.state === 'unpaired' || status.state === 'denied'
+            ? WS_CLOSE_CODES.AUTH_FAILED
+            : 1006
+      virtualSocket.onclose?.({ code, reason: status.reason ?? `Device state: ${status.state}` })
     })
     .catch((errObj) => {
       if (readyState !== 0) return
       readyState = 3
+      if (errObj instanceof HubCompatFailureError) {
+        lastHubCompatError = errObj.compatError
+        virtualSocket.onerror?.()
+        virtualSocket.onclose?.({ code: 4002, reason: errObj.compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible' })
+        return
+      }
       const msg = errObj instanceof Error ? errObj.message : 'E2EE handshake failed'
-      const code = msg.includes('stopped') ? 4004 : 1006
+      const code = msg.includes('stopped')
+        ? WS_CLOSE_CODES.LAN_STOPPED
+        : msg.includes('offline')
+          ? WS_CLOSE_CODES.HOST_OFFLINE
+          : msg.includes('4001') || msg.includes('4006') || msg.toLowerCase().includes('auth')
+            ? WS_CLOSE_CODES.AUTH_FAILED
+            : 1006
       virtualSocket.onerror?.()
       virtualSocket.onclose?.({ code, reason: msg })
     })

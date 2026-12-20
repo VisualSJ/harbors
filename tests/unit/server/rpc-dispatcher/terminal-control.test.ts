@@ -14,6 +14,20 @@ function peer(deviceId?: string) {
 }
 
 describe('terminal control per authenticated connection', () => {
+  it('lets an attached fully trusted device take control from the previous writer', () => {
+    const control = createTerminalControl()
+    const phone = { ...peer('phone'), fullTrust: true }
+    const tablet = { ...peer('tablet'), fullTrust: true }
+    control.attach(phone, 'a')
+    expect(control.change(phone, 'a', 'take')).toMatchObject({ value: { writable: true } })
+    expect(control.change(tablet, 'a', 'take').ok).toBe(false)
+    expect(control.attach(tablet, 'a').writable).toBe(false)
+    expect(control.change(tablet, 'a', 'take')).toMatchObject({ value: { writable: true } })
+    expect(phone.events.at(-1)).toMatchObject({ payload: { writable: false, remoteControlled: true } })
+    expect(control.change(phone, 'a', 'release').ok).toBe(false)
+    expect(control.canWrite(tablet, 'a')).toBe(true)
+  })
+
   it('grants one attached phone, rejects competing tabs, and lets the computer reclaim', () => {
     const control = createTerminalControl()
     const computer = peer()
@@ -81,4 +95,22 @@ it('drops terminal state only when the last viewer detaches', () => {
   expect(control.change(two, 'a', 'take').ok).toBe(true)
   control.detach(two, 'a')
   expect(control.canWrite(two, 'a')).toBe(false)
+})
+
+it('denies writes without terminalControl capability and revokes active ownership', () => {
+  const control = createTerminalControl()
+  const computer = peer()
+  const restricted = { ...peer('phone-r'), deviceCapabilities: { terminalControl: false } }
+  const writer = { ...peer('phone-w'), deviceCapabilities: { terminalControl: true } }
+  control.attach(computer, 's')
+  control.attach(restricted, 's')
+  control.attach(writer, 's')
+  expect(control.canWrite(restricted, 's')).toBe(false)
+  expect(control.change(writer, 's', 'take').ok).toBe(true)
+  expect(control.canWrite(writer, 's')).toBe(true)
+  control.revoke(restricted)
+  expect(control.canWrite(writer, 's')).toBe(true)
+  control.revoke(writer)
+  expect(control.canWrite(computer, 's')).toBe(true)
+  expect(control.canWrite(writer, 's')).toBe(false)
 })

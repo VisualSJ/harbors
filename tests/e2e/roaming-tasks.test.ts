@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -12,12 +12,12 @@ import {
   type TaskRecord,
   type TaskUnmergeResult
 } from '../../contracts/index.js'
-import { plugin } from './task-fixture.js'
+import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function bootNode(harborHome: string, name: string) {
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', plugin)
   const daemon = await startHarborDaemon({
     harborHome,
     wsHost: '127.0.0.1',
@@ -56,9 +56,56 @@ async function pairAndAuthorize(
   right: Awaited<ReturnType<typeof bootNode>>
 ) {
   const link = await left.invite()
-  await right.manage('pair', { link })
-  await left.manage('authorize', { nodeId: right.nodeId })
-  await right.manage('authorize', { nodeId: left.nodeId })
+  const pairPromise = right.manage('pair', { link, confirmNewHub: true })
+  await vi.waitFor(async () => {
+    const hs = await left.call<{ pending: { requestId: string; kind: string }[] }>(RPC_METHOD.HUB_STATUS, {})
+    const req = hs.pending.find((p) => p.kind === 'node')
+    expect(req).toBeTruthy()
+    await left.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
+  })
+  await pairPromise
+  await left.manage('authorize', {
+    nodeId: right.nodeId,
+    grant: 'write',
+    taskRead: true,
+    taskWrite: true,
+    taskExecute: true,
+    delegatedCapCeiling: {
+      workspaceRead: true,
+      agentChat: true,
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      approvalStandard: true,
+      approvalHighRisk: false,
+      terminalRead: false,
+      terminalControl: false,
+      adminSettings: false,
+      multiHost: false
+    }
+  })
+  await right.manage('authorize', {
+    nodeId: left.nodeId,
+    grant: 'write',
+    taskRead: true,
+    taskWrite: true,
+    taskExecute: true,
+    delegatedCapCeiling: {
+      workspaceRead: true,
+      agentChat: true,
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      approvalStandard: true,
+      approvalHighRisk: false,
+      terminalRead: false,
+      terminalControl: false,
+      adminSettings: false,
+      multiHost: false
+    }
+  })
+  await left.manage('confirmFullTrust', { nodeId: right.nodeId })
+  await right.manage('confirmFullTrust', { nodeId: left.nodeId })
   await vi.waitFor(
     async () => {
       const sl = (await left.status()).peers.find((p) => p.nodeId === right.nodeId)

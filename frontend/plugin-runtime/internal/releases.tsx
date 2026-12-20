@@ -16,15 +16,48 @@ let polling = false
 const deferred = () => document.querySelector('[role="dialog"], [data-plugin-busy="true"]')
 const rejected = new Set<string>()
 
+export async function verifyPluginCssIntegrity(css: unknown, expectedIntegrity?: string): Promise<string> {
+  if (typeof css !== 'string') {
+    throw Error('Invalid plugin CSS payload')
+  }
+  if (!expectedIntegrity) {
+    if (css.length > 0) {
+      throw Error('Missing plugin CSS integrity digest')
+    }
+    return css
+  }
+  const trimmed = expectedIntegrity.trim()
+  const match = /^(sha256|sha384)-([A-Za-z0-9+/=]+)$/.exec(trimmed)
+  if (!match) {
+    throw Error('Unsupported plugin CSS integrity format')
+  }
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle) {
+    throw Error('WebCrypto subtle digest unavailable for plugin CSS verification')
+  }
+  const algo = match[1] === 'sha384' ? 'SHA-384' : 'SHA-256'
+  const digest = await subtle.digest(algo, new TextEncoder().encode(css))
+  const bytes = new Uint8Array(digest)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]!)
+  const actual = `${match[1]}-${btoa(binary)}`
+  if (actual !== trimmed) {
+    throw Error('Plugin CSS integrity mismatch')
+  }
+  return css
+}
+
 async function request(path = '', method = 'GET') {
   const response = await fetch('/api/plugins' + path, {
-    method, headers: { Authorization: 'Bearer ' + sessionStorage.getItem('harbor.local') }
+    method,
+    credentials: 'same-origin',
+    headers: { Authorization: 'Bearer ' + sessionStorage.getItem('harbor.local') }
   })
   if (!response.ok) throw Error('Plugin request failed (' + response.status + ')')
   return response.json()
 }
 
-async function load(status: PluginStatus) {
+export async function loadPluginRelease(status: PluginStatus) {
   const { id, revision, frontend } = status
   const old = loaded.get(id)
   if (old?.generation === frontend?.generation) return
@@ -35,7 +68,8 @@ async function load(status: PluginStatus) {
     return
   }
   if (rejected.has(frontend.generation)) throw Error('Failed generation')
-  const css = await request('/css/' + id + '/' + revision)
+  const rawCss = await request('/css/' + id + '/' + revision)
+  const css = await verifyPluginCssIntegrity(rawCss, frontend.cssIntegrity)
   const script = document.createElement('script')
   script.integrity = frontend.integrity
   script.src = '/api/plugins/' + id + '/' + revision + '.js'
@@ -87,7 +121,7 @@ async function refresh() {
     // Script evaluation shares a single temporary export slot. Load in order.
     for (const item of snapshot) {
       if (deferred()) break
-      try { await load(item) } catch { error = 'Update failed: ' + item.id }
+      try { await loadPluginRelease(item) } catch { error = 'Update failed: ' + item.id }
     }
   } catch { snapshot = []; error = 'Plugin service unavailable' }
   finally {

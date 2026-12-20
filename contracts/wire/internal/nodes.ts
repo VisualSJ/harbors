@@ -1,8 +1,11 @@
 import { z } from 'zod'
+import type { HubLinkState, PeerLinkState } from '../../events/index.js'
+import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 import {
   TaskCommandSchema,
   TaskMutationSchema,
   TaskRecurrenceSafetySchema,
+  NativeLaunchModeSchema,
   TaskRefSchema,
   TaskStatusSchema,
   VersionVectorSchema
@@ -17,8 +20,16 @@ export const NodeOperation = z.discriminatedUnion('op', [
       op: z.literal('workbench'),
       channel: id.optional(),
       viaPhone: z.literal(true).optional(),
+      delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional(),
       method: z.enum([
         'device.rename',
+        'hub.status',
+        'hub.manage',
+        'node.status',
+        'node.manage',
+        'daemon.status',
+        'daemon.autostart',
+        'diagnostics.read',
         'workspace.directories',
         'workspace.files',
         'workspace.list',
@@ -89,13 +100,36 @@ export const NodeOperation = z.discriminatedUnion('op', [
       params: z.record(z.string(), z.unknown()).optional()
     })
     .strict(),
-  z.object({ op: z.literal('list') }).strict(),
-  z.object({ op: z.literal('progress'), sessionId: id }).strict(),
-  z.object({ op: z.literal('send'), sessionId: id, text: z.string().trim().min(1).max(16000) }).strict(),
+  z
+    .object({
+      op: z.literal('list'),
+      viaPhone: z.literal(true).optional(),
+      delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional()
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal('progress'),
+      sessionId: id,
+      viaPhone: z.literal(true).optional(),
+      delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional()
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal('send'),
+      sessionId: id,
+      text: z.string().trim().min(1).max(16000),
+      viaPhone: z.literal(true).optional(),
+      delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional()
+    })
+    .strict(),
   z
     .object({
       op: z.literal('delegate'),
       action: z.enum(['start', 'send', 'stop', 'status']),
+      viaPhone: z.literal(true).optional(),
+      delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional(),
       reservedSessionId: z.string().regex(/^sess_(?:[a-f0-9-]{36}|task_[A-Za-z0-9_-]{1,120})$/).optional(),
       botId: id.optional(),
       sessionId: id.optional(),
@@ -103,6 +137,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
       title: z.string().max(160).optional(),
       prompt: z.string().trim().min(1).max(16000).optional(),
       safetyMode: TaskRecurrenceSafetySchema.optional(),
+      nativeLaunchMode: NativeLaunchModeSchema.optional(),
       origin: z
         .object({
           hostId: id.optional(),
@@ -125,6 +160,8 @@ export const NodeOperation = z.discriminatedUnion('op', [
   z
     .object({
       op: z.literal('task'),
+      viaPhone: z.literal(true).optional(),
+      delegatedCapabilities: DeviceCapabilitiesSchema.partial().optional(),
       command: TaskCommandSchema.pick({
         id: true,
         version: true,
@@ -241,12 +278,25 @@ export interface NodeInviteResult {
   readonly serverTimeMs: number
 }
 
+export interface NodeOutgoingPairing {
+  readonly targetNodeId: string
+  readonly hubId: string
+  readonly hubName?: string
+  readonly sasCode: string
+  readonly state: 'handshaking' | 'pending'
+  readonly expiresAtMs?: number
+}
+
 export interface NodeStatus {
   defaultHost?: string
   name?: string
   publicKey?: string
-  pairingVersion: 2
+  pairingVersion: 2 | 3
   enabled: boolean
+  linkState?: HubLinkState
+  lastError?: string
+  securityPersistenceDegraded?: boolean
+  securityPersistenceWarning?: string
   discovery: boolean
   nodeId: string
   port: number
@@ -254,17 +304,31 @@ export interface NodeStatus {
   hosts: string[]
   nearby: NodeAddress[]
   discoverable?: NodeDiscoverableHost[]
+  outgoingPairings?: NodeOutgoingPairing[]
   peers: {
     nodeId: string
     publicKey?: string
+    fullTrust?: boolean
     online: boolean
+    linkState?: PeerLinkState
+    lastError?: string
     name?: string
     alias?: string
     paused?: boolean
+    grant?: NodeGrant
     allowWorkbench?: boolean
     workbench?: boolean
+    taskRead?: boolean
+    taskWrite?: boolean
+    taskExecute?: boolean
     syncTasks?: boolean
+    delegatedCapCeiling?: Partial<DeviceCapabilities>
+    peerGrant?: NodeGrant
+    peerTaskRead?: boolean
+    peerTaskWrite?: boolean
+    peerTaskExecute?: boolean
     peerSyncTasks?: boolean
+    peerDelegatedCapCeiling?: Partial<DeviceCapabilities>
     syncClockDriftMs?: number
     supportsControl: boolean
     address?: string

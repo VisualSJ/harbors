@@ -1,8 +1,15 @@
 import { createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contracts'
-import { rpcErr, rpcOk, type DispatcherContext, type RpcMethodTable } from './rpc-helpers.js'
+import { endpoint } from './requests.js'
+import {
+  auditSubjectForConn,
+  rpcErr,
+  rpcOk,
+  type DispatcherContext,
+  type RpcMethodTable
+} from './rpc-helpers.js'
 
 export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTable {
-  const { defaults, botService, agentSupervisor, eventBus } = deps
+  const { defaults, botService, agentSupervisor, eventBus, securityAudit } = deps
   const options = async (kind?: string) => await deps.modelOptions?.(kind) ?? []
   return {
     [RPC_METHOD.SETTINGS_READ]: async ({ id }) => {
@@ -11,7 +18,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       const codex = modelOptions.find(option => option.kind === 'codex')?.models ?? []
       return rpcOk(id, { codex, modelOptions, rows: defaults.list() })
     },
-    [RPC_METHOD.SETTINGS_SAVE]: async ({ id, params }) => {
+    [RPC_METHOD.SETTINGS_SAVE]: async ({ id, params, conn }) => {
       if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
       const row = params as unknown as DefaultsRow // validated by guardRequests
       const { agent, modelAgent, model, effort } = row.values
@@ -27,6 +34,43 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       const targetBot = row.scope === 'bot' ? botService?.get(row.id) : undefined
       const exists = row.scope === 'global' ? row.id === '' : Boolean(targetBot)
       if (!exists) return rpcErr(id, createHarborError('NOT_FOUND', 'Settings target unavailable'))
+      const native = row.values.nativeLaunchMode
+      if (native) {
+        if (row.values.safetyMode || (agent && native.agent !== agent) ||
+            (targetBot && !agent && native.agent !== targetBot.agentKind)) return invalid()
+        const target = (await agentSupervisor.catalog()).find(item => item.kind === native.agent)
+        if (!target?.nativeLaunchModes?.some(mode => mode.value === native.value && !mode.disabled)) {
+          return rpcErr(id, createHarborError('INVALID_ARGUMENT', '该引擎未声明支持此启动模式，请在运行时选择'))
+        }
+      }
+      const prevRow = defaults.list().find(r => r.scope === row.scope && r.id === row.id)
+      const isEnablingBypass = row.values.safetyMode === 'bypass'
+      const isLeavingBypass = prevRow?.values.safetyMode === 'bypass' && !isEnablingBypass
+      if (isEnablingBypass) {
+        if (endpoint(conn) === 'device' && !conn.fullTrust) {
+          return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
+        }
+      }
+      if (isEnablingBypass && securityAudit) {
+        const auditRes = await securityAudit.record({
+          actionClass: 'privilege_increase',
+          category: 'settings',
+          action: 'settings.save.bypass',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: row.scope === 'global' ? 'settings:global' : `bot:${row.id}`,
+          meta: { scope: row.scope, safetyMode: row.values.safetyMode, version: row.version }
+        })
+        if (!auditRes.ok) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'UNAVAILABLE',
+              `Security audit write failed; refusing to save bypass setting: ${auditRes.error ?? 'audit write failed'}`
+            )
+          )
+        }
+      }
       if (!defaults.save(row)) return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
       if (targetBot && targetBot.safetyMode !== row.values.safetyMode) {
         await botService?.update({
@@ -34,6 +78,22 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           name: targetBot.name,
           purpose: targetBot.purpose,
           safetyMode: row.values.safetyMode ?? 'inherit'
+        })
+      }
+      if (!isEnablingBypass && securityAudit) {
+        await securityAudit.record({
+          actionClass: isLeavingBypass ? 'privilege_reduction' : 'informational',
+          category: 'settings',
+          action: 'settings.save',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: row.scope === 'global' ? 'settings:global' : `bot:${row.id}`,
+          meta: {
+            scope: row.scope,
+            safetyMode: row.values.safetyMode ?? null,
+            agent: row.values.agent ?? null,
+            version: row.version
+          }
         })
       }
       eventBus.publish({ kind: 'settings', payload: { type: 'settings.changed' } })

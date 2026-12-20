@@ -297,14 +297,12 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         })
         const effectiveKind = defaults.agent ?? targetBot.agentKind
         const hasTargetExplicit = Boolean(
-          defaults.safetyMode ||
-            (targetBot.safetyMode && targetBot.safetyMode !== 'compat') ||
-            effectiveKind === 'antigravity'
+          defaults.safetyMode || (targetBot.safetyMode && targetBot.safetyMode !== 'compat')
         )
         const targetOwnTier: PermissionTier =
           defaults.safetyMode ??
           normalizePermissionTier(targetBot.safetyMode, effectiveKind) ??
-          (effectiveKind === 'antigravity' ? 'auto' : 'default')
+          'default'
         try {
           const created = await agentSupervisor.createStructuredAgent({
             reservedSessionId: dispatch.workerSessionId,
@@ -318,8 +316,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
             botId: targetBot.botId,
             createdBySessionId: parent,
             createdByBotId: parentSession.botId,
-            defaultSafetyMode:
-              hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined,
+            ...(defaults.nativeLaunchMode
+              ? { nativeLaunchMode: { agent: effectiveKind, value: defaults.nativeLaunchMode } }
+              : { defaultSafetyMode: hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined }),
             delegatedFrom: {
               botId: parentSession.botId,
               ...(parentBot?.name ? { botName: parentBot.name } : {}),

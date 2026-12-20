@@ -1,5 +1,5 @@
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
-import type { HarborProtocolClient, lanAccess } from '../../protocol-client/index.js'
+import { isProtocolVersionMismatchError, type HarborProtocolClient, type lanAccess } from '../../protocol-client/index.js'
 
 type Client = Pick<HarborProtocolClient, 'call' | 'connect' | 'disconnect' | 'getConnectionSnapshot' | 'onConnectionState'> & {
   readonly probe?: HarborProtocolClient['probe']
@@ -9,6 +9,8 @@ export interface PairingState {
   readonly access?: LanAccess
   readonly requesting?: boolean
   readonly failed?: boolean
+  readonly error?: string
+  readonly versionMismatch?: boolean
   readonly ended?: boolean
   readonly stopped?: boolean
 }
@@ -84,10 +86,16 @@ export function watchLanAccess(
           client.disconnect()
         }
       }
-    } catch {
+    } catch (cause) {
       if (revision !== version) return
       // A temporary network loss must keep the mounted Workbench and its drafts.
-      update({ access: current, failed: true })
+      const error = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : undefined
+      const versionMismatch = isProtocolVersionMismatchError(error)
+      update(
+        versionMismatch
+          ? { access: current, failed: true, error, versionMismatch: true }
+          : { access: current, failed: true }
+      )
       retry()
     } finally {
       if (revision === version) checking = false

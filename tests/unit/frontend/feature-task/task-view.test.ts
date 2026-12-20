@@ -5,6 +5,7 @@ import {
   parseChecklist,
   serializeChecklist,
   taskMarkdown,
+  taskLaunchSafetyOptions,
   taskView
 } from '../../../../frontend/feature-task/internal/task-view.js'
 
@@ -71,4 +72,11 @@ it('retains unscheduled todo tasks with preset dependencies or assignee bot in i
   ]
   const { views } = taskView(rows, '', 'inbox', '2026-12-19')
   expect(views.inbox.map((t) => t.id)).toEqual(['1', '2', '3'])
+})
+
+it('offers only modes supported by the selected engine', () => {
+  expect(taskLaunchSafetyOptions({ agentKind: 'codex', supportedSafetyModes: ['plan', 'auto'] }).map(option => option.value)).toEqual(['inherit', 'plan', 'auto'])
+  expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter' }).map(option => option.value)).toEqual(['inherit'])
+  expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter', nativeLaunchModes: [{ value: 'special', name: 'Special' }, { value: 'disabled', name: 'Unavailable', disabled: true }] }).map(option => option.value)).toEqual(['inherit', '@native:special'])
+  expect(taskLaunchSafetyOptions({ agentKind: 'antigravity', supportedSafetyModes: ['bypass'] }).at(-1)?.en).toBe('Turbo')
 })

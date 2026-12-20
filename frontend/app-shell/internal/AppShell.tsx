@@ -1,7 +1,7 @@
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
-import { NodePanel, NodesContext, useNodes } from './Nodes.js'
+import { NodePanel, TargetNodesPanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
 import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
@@ -143,6 +143,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const h = resourceHost(id)
     return Boolean(h && !network.hosts.some(peer => peer.id === h))
   }, [network.hosts])
+  // Unified fail-closed mutation gate (M3):
+  // canMutateHost = conn.state === 'connected' && (!isRemote || peer.linkState === 'connected')
+  const canMutateHost = useCallback((id?: string | null) => {
+    if (conn.state !== 'connected') return false
+    const h = resourceHost(id)
+    if (!h) return true
+    const peer = nodes.status?.peers.find((p) => p.nodeId === h)
+    if (!peer) return false
+    return peer.linkState ? peer.linkState === 'connected' && !peer.paused : network.hosts.some((x) => x.id === h)
+  }, [conn.state, nodes.status, network.hosts])
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
   const [syncFailed, setSyncFailed] = useState(false)
@@ -273,6 +283,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const manageSession = useTerminalsStore((s) => s.manageSession)
 
   const catalog = useAgentsStore((s) => s.catalog)
+  const pluginsByHost = useAgentsStore((s) => s.pluginsByHost)
   const loadCatalog = useAgentsStore((s) => s.loadCatalog)
   const loadPlugins = useAgentsStore((s) => s.loadPlugins)
 
@@ -315,6 +326,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       useAgentsStore.getState().setHistoryConnected(false)
       setConn(snapshot)
       if (snapshot.state !== 'connected') {
+        // Fail-closed immediately: revoke terminal writable flags on disconnect
+        // while preserving sessions, drafts, selection, and scrollback (M3).
+        useTerminalsStore.getState().clearAllWritable()
         if (snapshot.revoked || snapshot.lanStopped || snapshot.needsLaunch) {
           currentIdentity = null
           setDaemonIdentity('')
@@ -662,9 +676,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const taskAssignees = useMemo(
     () =>
       tools.activePlugins.includes(botPlugin)
-        ? bots.map((b) => ({ id: b.botId, name: b.name, host: resourceHost(b.botId) }))
+        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
         : [],
-    [bots, tools.activePlugins]
+    [bots, tools.activePlugins, catalog, pluginsByHost]
   )
   const resolveTaskSessionMirror = useCallback(
     (sessionId: string): TaskSessionMirror | undefined => {
@@ -1347,7 +1361,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             onInspect={setDetailsId}
           />
     )
-    const scopeOffline = isHostOffline(id)
+    const scopeOffline = !canMutateHost(id)
     const exited = !isBot && !scopeOffline && projectSessionsByWorkspace(pickerRows.chats.concat(pickerRows.workers)).get(id)?.exited
     const parent = tools.focusedSessionId
     const addLabel = isBot ? t('bot.newChat') : t('sidebar.addAgent') + ' / ' + t('sidebar.addTerm')
@@ -1427,11 +1441,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const localWorkbench = typeof document !== 'undefined' && !!document.querySelector('meta[name="harbor-local"]')
 
   useEffect(() => {
-    if (remote || conn.needsLaunch || !sharedProtocolClient.getConfig().token) return
-    if (conn.state !== 'disconnected' && conn.state !== 'error') return
+    if (remote || conn.needsLaunch || conn.revoked || !sharedProtocolClient.getConfig().token) return
+    if (conn.state !== 'disconnected' && conn.state !== 'error' && conn.state !== 'host_offline') return
     const timer = setTimeout(() => { void sharedProtocolClient.connect() }, 1500)
     return () => clearTimeout(timer)
-  }, [remote, conn.state, conn.needsLaunch])
+  }, [remote, conn.state, conn.needsLaunch, conn.revoked])
 
   // Direct/local mode foreground wakeup: reconnect immediately if already dropped,
   // or probe lightly to catch silently dead sockets after tab suspension / sleep.
@@ -1556,7 +1570,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       return {
         ...sideChatProps,
         record: session,
-        hostOffline: offline,
+        hostOffline: !canMutateHost(sessionId),
         runDefaults: runDefaults || undefined,
         remoteCatalog: host ? (host === settingsHost ? remoteDefaults.catalog : undefined) : undefined,
         modelOptions: snapshot ? snapshot.modelOptions : undefined,
@@ -1565,9 +1579,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         resolveLocalImageUrl: host || hubRemote ? undefined : resolveLocalImageUrl,
         loadLocalImageUrl: host || hubRemote ? undefined : loadLocalImageUrl,
         onContinueInterrupted: session?.createdByBotId ? () => setDetailsId(sessionId) : undefined,
-        onLaunchAgent: ws && !offline ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
+        onLaunchAgent: ws && canMutateHost(ws.workspaceId) ? () => { void handleNewProjectChat(ws.workspaceId) } : undefined,
         onImportExternal:
-          ws && !offline && !session?.createdByBotId && !session?.delegatedFrom
+          ws && canMutateHost(ws.workspaceId) && !session?.createdByBotId && !session?.delegatedFrom
             ? () => handleOpenImportExternal(ws.workspaceId)
             : undefined
       }
@@ -1575,7 +1589,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return {
       ...sideChatProps,
       record: session,
-      hostOffline: offline,
+      hostOffline: !canMutateHost(sessionId),
       runDefaults: runDefaults || undefined,
       remoteCatalog: host ? (host === settingsHost ? remoteDefaults.catalog : undefined) : undefined,
       modelOptions: snapshot ? snapshot.modelOptions : undefined,
@@ -1630,18 +1644,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const inlineNavigation = Boolean(connectionKey) && (!collapsed || compact || hasTabBar)
   const brand = <SidebarBrand collapsed={overlaySessions ? !narrowFullSidebar : collapsed}>{leftToggle}</SidebarBrand>
   const openConnection = () => openSettings({ section: 'connection' })
-  const displayConn: ConnectionSnapshot =
-    daemonIdentity && conn.state !== 'connected' && !showReconnectNotice
-      ? { ...conn, state: 'connected', serverInfo: activeServerInfo }
-      : { ...conn, serverInfo: activeServerInfo }
+  // Never mask a disconnected/failed connection as 'connected' (M3).
+  const displayConn: ConnectionSnapshot = { ...conn, serverInfo: activeServerInfo }
   const connectionActions = (
     <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={displayConn} onOpenConnection={openConnection}
       deviceMenu={!remote && nodes.status?.enabled ? (
-        <NodeStatusMenu status={nodes.status} items={network.items} onOpenConnection={openConnection} />
+        <NodeStatusMenu status={nodes.status} items={network.items} connState={displayConn.state} onOpenConnection={openConnection} />
       ) : hubRemote && savedHubTargets.length >= 2 ? (
         <RemoteHubHostMenu
           targets={savedHubTargets}
           currentNodeId={currentHubNodeId}
+          connState={displayConn.state}
           onSelectHost={(nodeId) => selectHubTarget(nodeId)}
           onSwitchHost={() => requestHubHostPicker()}
           onOpenConnection={openConnection}
@@ -1649,6 +1662,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       ) : undefined}
     />
   )
+  const localConnected = conn.state === 'connected'
   const botSectionContent = tools.activePlugins.includes(botPlugin) ? (
     <botPlugin.Sidebar
       bots={bots}
@@ -1656,12 +1670,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       {...botOrder}
       selectedId={activePage ? null : activeBotId}
       managedCountByBot={managedCountByBot}
-      canCreateBot={Boolean(connectionKey)}
-      supportsStructured={tools.supports('structured')}
+      canCreateBot={Boolean(connectionKey) && localConnected}
+      supportsStructured={localConnected && tools.supports('structured')}
       conversations={conversations}
       onAddBot={handleOpenCreateBotModal}
       onSelectBot={handleSelectBot}
       onChangeIcon={(bot, nextIcon) => {
+        if (!canMutateHost(bot.botId)) return
         void useBotsStore.getState().updateBot({
           botId: bot.botId,
           name: bot.name,
@@ -1684,8 +1699,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       hostLabel={resourceLabel}
       sessions={projectSessions}
       selectedId={!activePage && activeBotId === null ? activeWorkspaceId : null}
-      canCreateTerminal={Boolean(connectionKey) && tools.supports('pty')}
-      canCreateAgent={Boolean(connectionKey) && tools.supports('structured')}
+      canCreateTerminal={Boolean(connectionKey) && localConnected && tools.supports('pty')}
+      canCreateAgent={Boolean(connectionKey) && localConnected && tools.supports('structured')}
       ptyOnlyAgents={ptyOnlyAgents}
       {...projectOrder}
       onAdd={handleOpenProjectModal}
@@ -1694,6 +1709,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         if (window.innerWidth <= 760) setCollapsed(true)
       }}
       onChangeIcon={(ws, nextIcon) => {
+        if (!canMutateHost(ws.workspaceId)) return
         void useWorkspacesStore.getState().updateWorkspace(ws.workspaceId, nextIcon)
       }}
       onRemove={handleRequestRemoveWorkspace}
@@ -1835,7 +1851,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       {t('nodes.hostOfflineReadonly')}
                     </Banner>
                   )}
-                  <Button variant="primary" disabled={isHostOffline(activeBotId)} onClick={() => { void handleNewBotChat(activeBotId) }}>
+                  <Button variant="primary" disabled={!canMutateHost(activeBotId)} onClick={() => { void handleNewBotChat(activeBotId) }}>
                     <PlusIcon size={14} />{t('bot.newChat')}
                   </Button>
                 </Panel> :
@@ -1844,7 +1860,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                   hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
                   hasWorkspaces={workspaces.length > 0}
                   activeWorkspace={activeWorkspace}
-                  hostOffline={isHostOffline(activeWorkspace?.workspaceId)}
+                  hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
                   connected={conn.state === 'connected'}
                   hasConnectionKey={Boolean(connectionKey)}
                   supportsStructured={tools.supports('structured')}
@@ -1934,6 +1950,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             <SessionDetails
               key={inspected.sessionId + inspected.management}
               session={inspected}
+              canMutate={canMutateHost(inspected.sessionId)}
               parentSessionId={orig?.parentSessionId}
               onOpen={id=>{
                 const target=sessionsById.get(id)
@@ -1960,6 +1977,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} canManageLan={canManageLan}
             nodesPanel={<NodePanel />}
+            renderTargetNodesPanel={(host) => <TargetNodesPanel key={host} host={host} connected={conn.state === 'connected'} />}
             remoteHostsPanel={hubRemote ? (
               <BrowserSavedHostsSection
                 targets={savedHubTargets}

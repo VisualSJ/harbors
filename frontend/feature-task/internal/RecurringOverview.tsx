@@ -12,6 +12,7 @@ import {
 import type { PeerHost } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import {
+  Badge,
   Banner,
   BotIcon,
   Button,
@@ -43,12 +44,18 @@ import {
   parseChecklist,
   recurringRuleId,
   serializeChecklist,
+  taskNeedsReauthorization,
+  taskReauthMessage,
+  taskLaunchSafetyOptions,
   type ChecklistItem
 } from './task-view.js'
 
 interface AssigneeOption {
   readonly id: string
   readonly name: string
+  readonly agentKind?: string | null
+  readonly supportedSafetyModes?: readonly PermissionTier[]
+  readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]
 }
 
 interface Props {
@@ -93,7 +100,6 @@ function initialRecurrence(rule?: Partial<HostedTask>): TaskRecurrence {
       minutes: rule.schedule.minutes,
       timeZone: defaultTimeZone(),
       missedPolicy: rule.assigneeBotId ? 'remind_only' : 'catch_up_once',
-      ...(rule.assigneeBotId ? { launchSafetyMode: 'plan' } : {})
     }
   }
   return {
@@ -102,7 +108,6 @@ function initialRecurrence(rule?: Partial<HostedTask>): TaskRecurrence {
     timeOfDay: '09:00',
     timeZone: defaultTimeZone(),
     missedPolicy: rule?.assigneeBotId ? 'remind_only' : 'catch_up_once',
-    ...(rule?.assigneeBotId ? { launchSafetyMode: 'plan' } : {})
   }
 }
 
@@ -114,14 +119,6 @@ const WEEKDAYS: readonly { readonly value: number; readonly zh: string; readonly
   { value: 5, zh: '五', en: 'Fr' },
   { value: 6, zh: '六', en: 'Sa' },
   { value: 7, zh: '日', en: 'Su' }
-]
-
-const SAFETY_OPTIONS: readonly { readonly value: PermissionTier; readonly zh: string; readonly en: string }[] = [
-  { value: 'plan', zh: 'Plan（只读·推荐）', en: 'Plan (read-only · recommended)' },
-  { value: 'default', zh: 'Default（需审批）', en: 'Default (ask before edits)' },
-  { value: 'accept-edits', zh: 'Accept Edits', en: 'Accept Edits' },
-  { value: 'auto', zh: 'Auto', en: 'Auto' },
-  { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass' }
 ]
 
 function RuleInlineEditor({
@@ -143,7 +140,7 @@ function RuleInlineEditor({
   error: string
   onSave: (command: TaskCommand) => Promise<void>
   onCancel: () => void
-  onRunNow?: () => Promise<void>
+  onRunNow?: (mode?: string | null, agent?: string | null) => Promise<void>
   onTogglePause?: () => Promise<void>
   onArchive?: () => Promise<void>
 }) {
@@ -173,8 +170,8 @@ function RuleInlineEditor({
   const [missedPolicy, setMissedPolicy] = useState<TaskRecurrenceMissedPolicy>(
     initial.missedPolicy ?? (rule.assigneeBotId ? 'remind_only' : 'catch_up_once')
   )
-  const [launchSafetyMode, setLaunchSafetyMode] = useState<PermissionTier>(
-    initial.launchSafetyMode ?? 'plan'
+  const [launchSafetyMode, setLaunchSafetyMode] = useState<string>(
+    initial.nativeLaunchMode ? `@native:${initial.nativeLaunchMode.value}` : initial.launchSafetyMode ?? 'inherit'
   )
 
   useEffect(() => {
@@ -195,7 +192,9 @@ function RuleInlineEditor({
       mode,
       timeZone: initial.timeZone || defaultTimeZone(),
       missedPolicy,
-      ...(assigneeBotId ? { launchSafetyMode } : {})
+      ...(assigneeBotId && launchSafetyMode.startsWith('@native:')
+        ? { nativeLaunchMode: { agent: assignees.find(a => a.id === assigneeBotId)?.agentKind ?? '', value: launchSafetyMode.slice(8) } }
+        : assigneeBotId && launchSafetyMode !== 'inherit' ? { launchSafetyMode: launchSafetyMode as PermissionTier } : {})
     }
     if (mode === 'after_completion') {
       return { ...base, afterDays: Math.max(1, Math.min(365, Number(afterDays) || 1)), timeOfDay }
@@ -485,7 +484,7 @@ function RuleInlineEditor({
                   setAssigneeBotId(nextBot)
                   if (nextBot && !assigneeBotId) {
                     setMissedPolicy('remind_only')
-                    setLaunchSafetyMode('plan')
+                    setLaunchSafetyMode('inherit')
                   } else if (!nextBot && assigneeBotId) {
                     setMissedPolicy('catch_up_once')
                   }
@@ -500,12 +499,15 @@ function RuleInlineEditor({
               <Select
                 ariaLabel={l('启动权限档位', 'Launch permission')}
                 value={launchSafetyMode}
-                options={SAFETY_OPTIONS.map((opt) => ({
+                options={taskLaunchSafetyOptions(assignees.find(a => a.id === assigneeBotId)).map((opt) => ({
                   value: opt.value,
                   label: l(opt.zh, opt.en)
                 }))}
-                onValueChange={(v) => setLaunchSafetyMode(v as PermissionTier)}
+                onValueChange={setLaunchSafetyMode}
               />
+              {taskLaunchSafetyOptions(assignees.find(a => a.id === assigneeBotId)).length === 1 && (
+                <small>{l('目标引擎未声明启动模式；运行时选项只能在会话启动后选择。', 'The target engine has not declared startup modes; runtime options can be selected after the session starts.')}</small>
+              )}
             </div>
           )}
         </div>
@@ -602,7 +604,7 @@ function RuleInlineEditor({
             </div>
           </Popover>
           {rule.id && onRunNow && (
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow()}>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow(assigneeBotId ? launchSafetyMode === 'inherit' ? null : launchSafetyMode : undefined, assignees.find(a => a.id === assigneeBotId)?.agentKind)}>
               <PlayIcon size={12} aria-hidden />
               {l('立即运行一次', 'Run now')}
             </Button>
@@ -713,9 +715,9 @@ export function RecurringOverview({
 
   return (
     <div className="recurring-overview" data-plugin-busy={busy || undefined}>
-      {hasActiveRule && autostartState && !autostartState.enabled && !autostartBannerDismissed && (
+      {hasActiveRule && autostartState && (autostartState.state === 'error' || autostartState.state === 'unknown' || !autostartState.enabled) && !autostartBannerDismissed && (
         <Banner
-          variant="info"
+          variant={autostartState.state === 'error' ? 'danger' : 'info'}
           action={
             <div className="recurring-banner-actions">
               {onOpenSettings && autostartState.supported && (
@@ -729,15 +731,25 @@ export function RecurringOverview({
             </div>
           }
         >
-          {autostartState.supported
+          {autostartState.state === 'error'
             ? l(
-                '未开启开机后台自启，后台未运行期间到期的任务将在下次启动时按错过策略处理。',
-                'Login autostart is off. Rules due while the daemon is stopped will follow their missed-run policy on next launch.'
+                `开机自启配置异常：${autostartState.lastError || autostartState.reason || '未知错误'}`,
+                `Login autostart error: ${autostartState.lastError || autostartState.reason || 'Unknown error'}`
               )
-            : l(
-                '当前系统暂不支持开机自启，请手动保持 harbor daemon 运行。',
-                'Login autostart is unsupported on this platform; keep harbor daemon running manually.'
-              )}
+            : autostartState.state === 'unknown'
+              ? l(
+                  '当前无法确认开机自启状态，请检查后台连接与系统服务。',
+                  'Unable to verify login autostart status; check daemon connection and system service.'
+                )
+              : autostartState.supported
+                ? l(
+                    '未开启开机后台自启，后台未运行期间到期的任务将在下次启动时按错过策略处理。',
+                    'Login autostart is off. Rules due while the daemon is stopped will follow their missed-run policy on next launch.'
+                  )
+                : l(
+                    '当前系统暂不支持开机自启，请手动保持 harbor daemon 运行。',
+                    'Login autostart is unsupported on this platform; keep harbor daemon running manually.'
+                  )}
         </Banner>
       )}
 
@@ -801,7 +813,11 @@ export function RecurringOverview({
         const offline = unavailable(rule.host)
         const isEditing = draft?.id === rule.id
         const waitingActive = hasActiveRuleInstance(runs, rule.id)
-        const safetyLabel = rule.assigneeBotId ? (schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
+        const needsReauth = taskNeedsReauthorization(rule)
+        const native = schedule.recurrence?.nativeLaunchMode
+        const nativeLabel = native ? taskLaunchSafetyOptions(assignees.find(a => a.id === rule.assigneeBotId))
+          .find(option => option.value === `@native:${native.value}`)?.en ?? native.value : undefined
+        const safetyLabel = rule.assigneeBotId ? (nativeLabel ?? schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
         const assignedLabel = rule.assigneeBotId ? (botName?.(rule.assigneeBotId) ?? rule.assigneeBotId) : undefined
 
         if (isEditing) {
@@ -818,7 +834,11 @@ export function RecurringOverview({
                 setDraft(undefined)
                 setError('')
               }}
-              onRunNow={() => save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host ?? '')}
+              onRunNow={(mode, agent) => {
+                return save({ action: 'runNow', id: rule.id, version: rule.version,
+                  ...(mode?.startsWith('@native:') && agent ? { runNowNativeLaunchMode: { agent, value: mode.slice(8) } }
+                    : mode !== undefined ? { runNowSafetyMode: mode as PermissionTier | null } : {}) }, rule.host ?? '')
+              }}
               onTogglePause={() =>
                 save(
                   { action: schedule.paused ? 'resume' : 'pause', id: rule.id, version: rule.version },
@@ -855,6 +875,11 @@ export function RecurringOverview({
                       {safetyLabel ? ` · ${safetyLabel}` : ''}
                     </span>
                   )}
+                  {needsReauth && (
+                    <Badge variant="warning" data-testid="recurring-reauth-badge">
+                      {l('需重新授权', 'Re-auth required')}
+                    </Badge>
+                  )}
                   {rule.tags.map((tag) => (
                     <span key={tag} className="task-tag-pill">
                       {tag}
@@ -865,43 +890,61 @@ export function RecurringOverview({
                 <small className="task-next">
                   {formatRecurrenceSummary(schedule, locale)} ·{' '}
                   {offline && <strong>{l('设备未连接', 'Device offline')} · </strong>}
-                  {schedule.paused
-                    ? l('已暂停', 'Paused')
-                    : waitingActive
-                      ? l('等待当前一期完成后继续', 'Waiting for current run to finish')
-                      : l('下次 ', 'Next ') + formatTaskDate(schedule.at, locale)}
+                  {needsReauth
+                    ? taskReauthMessage(rule, locale)
+                    : schedule.paused
+                      ? l('已暂停', 'Paused')
+                      : waitingActive
+                        ? l('等待当前一期完成后继续', 'Waiting for current run to finish')
+                        : l('下次 ', 'Next ') + formatTaskDate(schedule.at, locale)}
                 </small>
               </span>
             </button>
             <span className="task-row__trail">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || offline}
-                onClick={() =>
-                  void save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host)
-                }
-              >
-                <PlayIcon size={12} aria-hidden />
-                {l('立即运行', 'Run now')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || offline}
-                onClick={() =>
-                  void save(
-                    {
-                      action: schedule.paused ? 'resume' : 'pause',
-                      id: rule.id,
-                      version: rule.version
-                    },
-                    rule.host
-                  )
-                }
-              >
-                {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
-              </Button>
+              {needsReauth ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || offline}
+                  data-testid="recurring-reauth-btn"
+                  onClick={() =>
+                    void save({ action: 'resume', id: rule.id, version: rule.version }, rule.host)
+                  }
+                >
+                  {l('重新授权', 'Re-authorize')}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || offline}
+                    onClick={() =>
+                      void save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host)
+                    }
+                  >
+                    <PlayIcon size={12} aria-hidden />
+                    {l('立即运行', 'Run now')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || offline}
+                    onClick={() =>
+                      void save(
+                        {
+                          action: schedule.paused ? 'resume' : 'pause',
+                          id: rule.id,
+                          version: rule.version
+                        },
+                        rule.host
+                      )
+                    }
+                  >
+                    {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
+                  </Button>
+                </>
+              )}
             </span>
           </div>
         )

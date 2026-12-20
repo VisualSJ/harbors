@@ -87,13 +87,13 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
   const snapshot = hostState?.snapshot ?? null
   const loading = hostState?.loading ?? false
   const loadError = hostState?.error ?? null
-  const canManageLocal = !host && Boolean(snapshot?.canManageLocal)
+  const canManageLocal = Boolean(snapshot?.canManageLocal)
   const catalog: readonly AgentCatalogEntry[] = snapshot?.catalog ?? (host ? [] : fallbackCatalog)
   const rejected: readonly AgentPluginDiagnostic[] = snapshot?.rejected ?? []
 
   const openDirectoryBrowser = async (targetPath?: string) => {
     setBrowseLoading(true)
-    const res = await listDirectories(targetPath)
+    const res = await listDirectories(targetPath, undefined, undefined, host)
     setBrowseLoading(false)
     if (res.ok) {
       setBrowsing(true)
@@ -116,7 +116,7 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
     if (!trimmed || actionBusy) return
     setActionError('')
     setActionBusy(true)
-    const res = await installPluginLink(trimmed)
+    const res = await installPluginLink(trimmed, host)
     setActionBusy(false)
     if (!res.ok) {
       setActionError(res.error.message)
@@ -131,7 +131,7 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
     if (!idOrPath || actionBusy) return
     setActionError('')
     setActionBusy(true)
-    const res = await uninstallPlugin(idOrPath)
+    const res = await uninstallPlugin(idOrPath, host)
     setActionBusy(false)
     if (!res.ok) {
       setActionError(res.error.message)

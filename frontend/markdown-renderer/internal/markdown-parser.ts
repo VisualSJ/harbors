@@ -25,13 +25,48 @@ export type MarkdownBlock =
 
 const relativePath = /^(?!(?:[a-z][\w+.-]*:|\/|#))[^<>\\\n]+?\.[a-z0-9]{1,10}(?:[?#].*)?$/i
 const SAFE_LINK_RE = /^(?:https?:\/\/|mailto:|file:\/\/\/|\/(?!\/))/i
+const EXTERNAL_HTTP_URL_RE = /^https?:\/\//i
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,/i
+const SAFE_BLOB_IMAGE_RE = /^blob:(?:https?:\/\/|null\/)[^\s<>"]+$/i
+const SAFE_LOCAL_IMAGE_ENDPOINT_RE = /^\/api\/local-image(?:[?#].*)?$/i
 const SAFE_IMAGE_SRC_RE =
-  /^(?:https?:\/\/|file:\/\/\/|\/(?!\/)|data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,)/i
+  /^(?:https?:\/\/|file:\/\/\/|\/(?!\/)|blob:(?:https?:\/\/|null\/)|data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,)/i
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|ico|svg)(?:[?#].*)?$/i
+
+export function isExternalHttpUrl(href: string): boolean {
+  return EXTERNAL_HTTP_URL_RE.test(href.trim())
+}
+
+export function extractExternalImageDomain(href: string): string {
+  const trimmed = href.trim()
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.host || parsed.hostname || trimmed
+  } catch {
+    return trimmed
+  }
+}
+
+export function isAutoRenderableImageSrc(src: string): boolean {
+  const trimmed = src.trim()
+  if (!trimmed || trimmed.startsWith('//') || EXTERNAL_HTTP_URL_RE.test(trimmed)) {
+    return false
+  }
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) return true
+  if (SAFE_BLOB_IMAGE_RE.test(trimmed)) return true
+  if (SAFE_LOCAL_IMAGE_ENDPOINT_RE.test(trimmed)) return true
+  if (/^file:\/\/\//i.test(trimmed)) return true
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true
+  if (relativePath.test(trimmed) && isImageHref(trimmed)) return true
+  return false
+}
 
 export function isImageHref(href: string): boolean {
   const trimmed = href.trim()
-  if (/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,/i.test(trimmed)) {
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) {
+    return true
+  }
+  if (SAFE_BLOB_IMAGE_RE.test(trimmed) || SAFE_LOCAL_IMAGE_ENDPOINT_RE.test(trimmed)) {
     return true
   }
   return IMAGE_EXT_RE.test(trimmed)
@@ -39,6 +74,9 @@ export function isImageHref(href: string): boolean {
 
 export function extractLocalFilePath(href: string): string | null {
   const trimmed = href.trim()
+  if (SAFE_LOCAL_IMAGE_ENDPOINT_RE.test(trimmed)) {
+    return null
+  }
   if (/^file:\/\//i.test(trimmed)) {
     let raw = trimmed.replace(/^file:\/\//i, '')
     if (/^localhost\//i.test(raw)) {
@@ -107,9 +145,11 @@ export function collectPreviewableImages(
   const walk = (nodes: readonly MarkdownInline[]): void => {
     for (const node of nodes) {
       if (node.type === 'image') {
-        pushUnique(node.src, node.alt)
+        if (isAutoRenderableImageSrc(node.src)) {
+          pushUnique(node.src, node.alt)
+        }
       } else if (node.type === 'link') {
-        if (isImageHref(node.href)) {
+        if (isAutoRenderableImageSrc(node.href) && isImageHref(node.href)) {
           pushUnique(node.href, flattenInlineText(node.label) || node.href)
         }
         walk(node.label)

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, it, vi } from 'vitest'
@@ -12,7 +12,7 @@ import {
   type SessionRecord,
   type TaskRecord
 } from '../../contracts/index.js'
-import { plugin } from './task-fixture.js'
+import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 it('manages the personal task kanban lifecycle through real CLI, daemon and persistent storage', async () => {
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-t-'))
@@ -132,7 +132,7 @@ it('delivers an asynchronous Worker result to the original Bot after --wait time
       " emit({type:'message.delta'",
       " if (userPrompt.includes('slow-fixture')) {setTimeout(()=>{emit({type:'turn.finished',turnId,outcome:'completed'});emit({type:'session.status',status:'idle'})},200);return {ok:true}}\n emit({type:'message.delta'"
     )
-  await writeFile(join(dir, 'fixture.mjs'), delayed)
+  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', delayed)
   const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0 })
   try {
     const client = await connectRpcClient({ harborHome, autoStart: false })
@@ -250,10 +250,13 @@ it('launches parallel pure Bot conversations for ready assigned tasks, mirrors a
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-p001-'))
   const pluginsDir = join(harborHome, 'config', 'agents')
   await mkdir(pluginsDir, { recursive: true })
-  await writeFile(
-    join(pluginsDir, 'p001-bot.mjs'),
+  await writeTrustedSingleFilePlugin(
+    pluginsDir,
+    'p001-bot.mjs',
     `
 const manifest = { kind: 'p001-bot', displayName: 'P001 Bot', description: 'offline', defaultCommand: 'node', supportsStructured: true, supportsPty: false }
+const modes = ['plan', 'default', 'accept-edits', 'auto', 'bypass']
+const safetyCapabilities = { supportedModes: modes, enforce: true }
 export default {
   apiVersion: 1,
   manifest,
@@ -262,16 +265,27 @@ export default {
       kind: manifest.kind,
       manifest,
       supportsStructured: true,
+      safetyCapabilities,
       async spawnStructured({ sessionId }) {
         let emit
         let pendingResolve
+        let currentMode = 'default'
+        const configOptions = () => [{ id: 'mode', name: 'Mode', type: 'select', currentValue: currentMode, options: modes.map(v => ({ value: v, name: v })) }]
         return {
           ok: true,
           value: {
             sessionId,
             agentKind: manifest.kind,
+            safetyCapabilities,
             stop: async () => { pendingResolve?.(); return { ok: true } },
             onEvent(listener) { emit = listener; return () => {} },
+            async setConfigOption(id, value) {
+              if (id !== 'mode' || !modes.includes(value)) return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'unsupported mode' } }
+              currentMode = value
+              const opts = configOptions()
+              emit?.({ type: 'config.updated', options: opts })
+              return { ok: true, value: opts }
+            },
             async resolveApproval() {
               pendingResolve?.()
               return { ok: true }
@@ -541,7 +555,7 @@ it('links and unlinks multiple existing project and Bot sessions as one-way book
   const project = join(harborHome, 'work')
   await mkdir(dir, { recursive: true })
   await mkdir(project)
-  await writeFile(join(dir, 'fixture.mjs'), plugin)
+  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', plugin)
   const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
   async function taskCli(...args: string[]) {
     let line = ''

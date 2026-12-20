@@ -19,7 +19,7 @@ import {
   type SessionRecord,
   type TraceContext
 } from '@harbor/contracts'
-import { applySafety, safetyMode } from './safety.js'
+import { applySafety, checkAdapterSafetyCapabilities, safetyMode } from './safety.js'
 import { createComposerCommandCache } from './composer-discovery.js'
 import { createAgentEventBridge } from './event-bridge.js'
 import { createExternalSessionManager } from './external-sessions.js'
@@ -93,6 +93,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
   })
 
   function managedMode(session: SessionRecord) {
+    if (session.launch?.nativeLaunchMode || session.launch?.runtimeNativeMode) return undefined
     const owner = session.botId || session.createdByBotId
     return safetyMode(owner ? storage.getBot?.(owner) : undefined, session, options.defaults?.list() ?? [])
   }
@@ -109,6 +110,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     harborHome,
     harborBinDir,
     beforeSessionSpawn: options.beforeSessionSpawn,
+    issueManagedToken: options.issueManagedToken,
+    revokeManagedToken: options.revokeManagedToken,
     isDisposed
   })
 
@@ -116,6 +119,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     attachmentDir: options.attachmentDir,
     harborHome,
     harborBinDir,
+    issueManagedToken: options.issueManagedToken,
+    revokeManagedToken: options.revokeManagedToken,
     sessionService,
     agentRegistry,
     processHost,
@@ -135,6 +140,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
   const unsubscribeRemoval = eventBus.subscribe((event) => {
     if (event.kind === 'session' && event.payload.type === 'session.removed') {
+      options.revokeManagedToken?.(event.payload.sessionId)
       eventBridge.forgetSession(event.payload.sessionId)
       registry.clearIdleTimer(event.payload.sessionId)
     }
@@ -288,6 +294,17 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         (hasPrompt && input.initialPrompt ? summarizePromptTitle(input.initialPrompt) : null) ||
         undefined
       const explicitSafety = normalizePermissionTier(input.defaultSafetyMode, input.kind)
+      if (input.nativeLaunchMode && input.nativeLaunchMode.agent !== input.kind) {
+        return err(createHarborError('CONFLICT', '指定的原厂模式不属于目标引擎，请重新选择'))
+      }
+      if (input.runtimeNativeMode && input.runtimeNativeMode.agent !== input.kind) {
+        return err(createHarborError('CONFLICT', '运行时模式不属于目标引擎，请重新选择'))
+      }
+      const runtimeNativeMode = input.runtimeNativeMode?.value
+      const nativeLaunchMode = input.nativeLaunchMode?.value ?? (explicitSafety || runtimeNativeMode || input.fallbackUnsupportedSafetyToDefault ? undefined : defaults.nativeLaunchMode)
+      if (nativeLaunchMode && !adapter.nativeLaunchModes?.some(choice => choice.value === nativeLaunchMode && !choice.disabled)) {
+        return err(createHarborError('CONFLICT', `${input.kind} 未声明支持启动模式 ${nativeLaunchMode}，请重新选择`))
+      }
       const isManagedBotOrChild = Boolean(input.botId || input.createdByBotId || input.delegatedFrom)
       const botPolicyTier = isManagedBotOrChild
         ? safetyMode(
@@ -303,11 +320,20 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           )
         : undefined
 
-      const effectiveLaunchSafety: PermissionTier | undefined =
-        explicitSafety ?? botPolicyTier ?? defaults.safetyMode
+      const effectiveLaunchSafety: PermissionTier | undefined = nativeLaunchMode || runtimeNativeMode || input.fallbackUnsupportedSafetyToDefault
+        ? undefined : explicitSafety ?? botPolicyTier ?? defaults.safetyMode
       const persistedSafetyMode: PermissionTier | undefined = !isManagedBotOrChild
         ? effectiveLaunchSafety
         : explicitSafety
+
+      const preSpawnCapCheck = checkAdapterSafetyCapabilities(
+        adapter.safetyCapabilities,
+        effectiveLaunchSafety,
+        input.kind
+      )
+      if (!preSpawnCapCheck.ok) {
+        return preSpawnCapCheck
+      }
 
       const suppressDefaults = Boolean(input.commandOverride || input.argsOverride)
       const effectiveModel = input.model ?? (suppressDefaults ? undefined : defaults.model)
@@ -342,11 +368,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             createdBySessionId: null,
             createdByBotId: null,
             sideOfSessionId: input.sideOfSessionId ?? null,
-            ...((effectiveModel || effectiveEffort || persistedSafetyMode) && {
+            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode) && {
               launch: {
                 ...(effectiveModel ? { model: effectiveModel } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-                ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {})
+                ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {}),
+                ...(nativeLaunchMode ? { nativeLaunchMode } : {})
               }
             })
           })
@@ -377,6 +404,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           await options.beforeSessionSpawn(pendingRecord).catch(() => {})
         }
 
+        const managedToken = options.issueManagedToken?.({
+          sessionId,
+          botId: input.botId,
+          workerOwner: input.createdByBotId,
+          delegatedBy: input.delegatedFrom?.botId ?? null
+        })
+
         const spawned = await adapter.spawnStructured({
           attachmentDir: options.attachmentDir?.(sessionId),
           sessionId,
@@ -384,9 +418,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           cwd: input.cwd,
           model: effectiveModel,
           effort: effectiveEffort,
-          ...(effectiveLaunchSafety && !input.commandOverride && !input.argsOverride
-            ? { safetyMode: effectiveLaunchSafety }
-            : {}),
+          ...(effectiveLaunchSafety ? { safetyMode: effectiveLaunchSafety } : {}),
+          ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(
             sessionId,
@@ -395,7 +428,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             harborHome,
             harborBinDir,
             input.createdByBotId,
-            input.delegatedFrom?.botId ?? null
+            input.delegatedFrom?.botId ?? null,
+            managedToken
           ),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride,
@@ -403,11 +437,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         })
 
         if (!spawned.ok) {
+          options.revokeManagedToken?.(sessionId)
           return spawned
         }
 
         const liveSession = spawned.value
         if (disposed) {
+          options.revokeManagedToken?.(sessionId)
           await liveSession.stop()
           return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
         }
@@ -421,11 +457,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           status: hasPrompt ? 'running' : 'idle',
           botId: input.botId ?? null,
           createdBySessionId: input.createdBySessionId,
-          ...((effectiveModel || effectiveEffort || persistedSafetyMode || input.delegatedFrom) && {
+          ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode || input.delegatedFrom) && {
             launch: {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
               ...(persistedSafetyMode && { safetyMode: persistedSafetyMode }),
+              ...(nativeLaunchMode && { nativeLaunchMode }),
+              ...(runtimeNativeMode && { runtimeNativeMode }),
               ...(input.delegatedFrom && { delegatedFrom: input.delegatedFrom })
             }
           }),
@@ -445,35 +483,56 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           detectedBy: 'adapter'
         })
 
-        let effectiveSession = session
-        if (
-          input.fallbackUnsupportedSafetyToDefault &&
-          persistedSafetyMode &&
-          persistedSafetyMode !== 'default'
-        ) {
-          const modeOpt = history.config(sessionId).find((o) => o.id === 'mode')
-          if (
-            modeOpt &&
-            modeOpt.options.length > 0 &&
-            !modeOpt.options.some(
-              (c) =>
-                c.value === persistedSafetyMode ||
-                normalizePermissionTier(c.value, input.kind) === persistedSafetyMode
-            )
-          ) {
-            const fellBack = sessionService.updateAgentState(sessionId, {
-              launch: { ...session.launch, safetyMode: 'default' }
-            })
-            if (fellBack.ok) effectiveSession = fellBack.value
+        const effectiveSession = session
+
+        if (nativeLaunchMode && !history.config(sessionId)?.some(option =>
+          option.id === 'mode' && option.currentValue === nativeLaunchMode)) {
+          await registry.stopHandle(sessionId, handle)
+          return err(createHarborError('CONFLICT', `${input.kind} 未确认启动模式 ${nativeLaunchMode}`))
+        }
+        if (runtimeNativeMode) {
+          const option = history.config(sessionId)?.find(item => item.id === 'mode')
+          if (!option?.options.some(choice => choice.value === runtimeNativeMode && !choice.disabled) || !liveSession.setConfigOption) {
+            await registry.stopHandle(sessionId, handle)
+            return err(createHarborError('CONFLICT', `${input.kind} 未提供运行时模式 ${runtimeNativeMode}`))
+          }
+          if (option.currentValue !== runtimeNativeMode) {
+            const changed = await liveSession.setConfigOption('mode', runtimeNativeMode)
+            if (!changed.ok || !changed.value.some(item => item.id === 'mode' && item.currentValue === runtimeNativeMode)) {
+              await registry.stopHandle(sessionId, handle)
+              return err(createHarborError('CONFLICT', `${input.kind} 未确认运行时模式 ${runtimeNativeMode}`))
+            }
           }
         }
-
-        if (!input.botId && !input.createdByBotId && !input.delegatedFrom && effectiveLaunchSafety) {
-          await liveSession.setConfigOption?.('mode', effectiveLaunchSafety).catch(() => {})
-        } else if (!hasPrompt) {
-          const checked = await applySafety(handle, managedMode(effectiveSession), history.config(sessionId))
+        let fallbackMode: string | undefined
+        if (input.fallbackUnsupportedSafetyToDefault) {
+          const current = history.config(sessionId)?.find(option => option.id === 'mode')?.currentValue
+          if (!current) {
+            await registry.stopHandle(sessionId, handle)
+            return err(createHarborError('CONFLICT', `${input.kind} 未声明默认模式，无法安全回退`))
+          }
+          const tier = normalizePermissionTier(current, input.kind)
+          fallbackMode = current
+          const saved = sessionService.updateAgentState(sessionId, { launch: { ...session.launch,
+            ...(tier ? { safetyMode: tier } : { runtimeNativeMode: current }) } })
+          if (!saved.ok) {
+            await registry.stopHandle(sessionId, handle)
+            return saved
+          }
+        }
+        const requiredMode: PermissionTier | undefined = nativeLaunchMode || runtimeNativeMode || input.fallbackUnsupportedSafetyToDefault ? undefined :
+          !input.botId && !input.createdByBotId && !input.delegatedFrom
+            ? effectiveLaunchSafety
+            : (managedMode(effectiveSession) ?? effectiveLaunchSafety)
+        if (requiredMode) {
+          const checked = await applySafety(handle, requiredMode, history.config(sessionId))
           if (!checked.ok) {
             await registry.stopHandle(sessionId, handle)
+            eventBridge.recordAndPublishEvent(sessionId, input.workspaceId, {
+              type: 'session.status',
+              status: 'error',
+              reason: checked.error.message
+            })
             return checked
           }
         }
@@ -498,6 +557,14 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
         if (!hasPrompt) {
           registry.refreshIdleTimer(sessionId)
+        }
+
+        if (fallbackMode) {
+          const latest = sessionService.getSession(sessionId)
+          const tier = normalizePermissionTier(fallbackMode, input.kind)
+          const saved = sessionService.updateAgentState(sessionId, { launch: { ...latest?.launch,
+            ...(tier ? { safetyMode: tier } : { runtimeNativeMode: fallbackMode }) } })
+          if (!saved.ok) return saved
         }
 
         return ok(sessionService.getSession(sessionId) ?? session)
@@ -619,7 +686,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                 agentKind: value,
                 title: nextTitle,
                 attachmentCapabilities: defaultAttachmentCapabilities(value),
-                launch: { ...current.launch, model: undefined, effort: undefined }
+                launch: { ...current.launch, model: undefined, effort: undefined, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
               })
               return updated.ok ? ok([]) : updated
             }
@@ -629,7 +696,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
                 return err(createHarborError('INVALID_ARGUMENT', `Unsupported permission mode "${value}"`))
               }
               const updated = sessionService.updateAgentState(sessionId, {
-                launch: { ...current.launch, safetyMode: tier }
+                launch: { ...current.launch, safetyMode: tier, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
               })
               return updated.ok ? ok([]) : updated
             }
@@ -666,7 +733,11 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             if (appliedTier) {
               handle.value.appliedMode = appliedTier
               sessionService.updateAgentState(sessionId, {
-                launch: { ...latest.launch, safetyMode: appliedTier }
+                launch: { ...latest.launch, safetyMode: appliedTier, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
+              })
+            } else if (res.value.some(option => option.id === 'mode' && option.currentValue === value)) {
+              sessionService.updateAgentState(sessionId, {
+                launch: { ...latest.launch, safetyMode: undefined, nativeLaunchMode: undefined, runtimeNativeMode: value }
               })
             }
           } else if (latest && configId === 'model') {
@@ -706,6 +777,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       const result = await registry.stopHandle(sessionId, handle)
       if (!result.ok) return result
+      options.revokeManagedToken?.(sessionId)
       const session = sessionService.getSession(sessionId)
       if (!session) return err(createHarborError('NOT_FOUND', 'Session removed during stop'))
       const recorded = eventBridge.recordAndPublishEvent(
@@ -730,6 +802,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     lastAgentSeq: (id) => storage.lastAgentSeq(id),
     pendingApprovalCount: registry.pendingApprovalCount,
+    getPendingApproval: (sessionId, requestId) =>
+      registry.activeStructured.get(sessionId)?.approvals.get(requestId)?.envelope,
 
     readAgentHistory(sessionId, query, includeRuntime = false) {
       const page = storage.readAgentHistory(sessionId, query)

@@ -19,3 +19,12 @@ export {
 export * from './internal/chat-attachments.js'
 export * from './internal/scope-icons.js'
 export * from './internal/memory-checkbox.js'
+export * from './internal/approval-risk.js'
+export {
+  escapeLogControlChars,
+  redactAuditValue,
+  redactPublicKey,
+  redactSensitiveText,
+  sanitizeLogArg,
+  sanitizeLogLine
+} from './internal/redaction.js'

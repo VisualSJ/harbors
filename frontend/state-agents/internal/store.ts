@@ -108,8 +108,8 @@ export interface AgentsState extends AgentHistoryActions {
     host?: string,
     options?: { readonly reload?: boolean }
   ) => Promise<void>
-  installPluginLink: (targetPath: string) => Promise<Result<AgentPluginsResult>>
-  uninstallPlugin: (pluginId: string) => Promise<Result<AgentPluginsResult>>
+  installPluginLink: (targetPath: string, host?: string) => Promise<Result<AgentPluginsResult>>
+  uninstallPlugin: (pluginId: string, host?: string) => Promise<Result<AgentPluginsResult>>
   loadQuotas: (
     host?: string,
     options?: { readonly refresh?: boolean; readonly agentKind?: AgentKind }
@@ -145,7 +145,12 @@ export interface AgentsState extends AgentHistoryActions {
     reason?: string,
     parent?: TraceContext
   ) => Promise<boolean>
-  setConfigOption: (sessionId: SessionId, configId: string, value: string) => Promise<boolean>
+  setConfigOption: (
+    sessionId: SessionId,
+    configId: string,
+    value: string,
+    options?: { readonly confirmDangerousBypass?: boolean }
+  ) => Promise<boolean>
   hibernateSession: (sessionId: SessionId) => Promise<boolean>
   clearSessionError: (sessionId: SessionId) => void
   clearError: () => void
@@ -550,7 +555,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     return res.ok
   },
 
-  setConfigOption: async (sessionId, configId, value) => {
+  setConfigOption: async (sessionId, configId, value, options) => {
     if (removed.has(sessionId)) return false
     const current = generation
     const previousOptions = get().bySession[sessionId]?.configOptions
@@ -565,7 +570,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     }>(RPC_METHOD.AGENT_SET_CONFIG, {
       sessionId,
       configId,
-      value
+      value,
+      ...(options?.confirmDangerousBypass === true ? { confirmDangerousBypass: true } : {})
     })
     if (generation !== current || removed.has(sessionId)) return false
     if (!res.ok) {
@@ -723,46 +729,22 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }
     }))
   },
-  installPluginLink: async (targetPath) => {
-    const res = await sharedProtocolClient.request('agent.plugins', {
-      action: 'installLink',
-      targetPath
-    })
-    if (res.ok) {
-      set((state) => ({
-        catalog: res.value.catalog,
-        pluginsByHost: {
-          ...state.pluginsByHost,
-          '': {
-            snapshot: res.value,
-            loading: false,
-            error: null,
-            fetchedAtMs: Date.now()
-          }
-        }
-      }))
-    }
+  installPluginLink: async (targetPath, host = '') => {
+    const input = { action: 'installLink' as const, targetPath }
+    const res = host ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input) : await sharedProtocolClient.request('agent.plugins', input)
+    if (res.ok) set((state) => ({
+      ...(!host ? { catalog: res.value.catalog } : {}),
+      pluginsByHost: { ...state.pluginsByHost, [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() } }
+    }))
     return res
   },
-  uninstallPlugin: async (pluginId) => {
-    const res = await sharedProtocolClient.request('agent.plugins', {
-      action: 'uninstall',
-      pluginId
-    })
-    if (res.ok) {
-      set((state) => ({
-        catalog: res.value.catalog,
-        pluginsByHost: {
-          ...state.pluginsByHost,
-          '': {
-            snapshot: res.value,
-            loading: false,
-            error: null,
-            fetchedAtMs: Date.now()
-          }
-        }
-      }))
-    }
+  uninstallPlugin: async (pluginId, host = '') => {
+    const input = { action: 'uninstall' as const, pluginId }
+    const res = host ? await sharedProtocolClient.callHost<AgentPluginsResult>(host, 'agent.plugins', input) : await sharedProtocolClient.request('agent.plugins', input)
+    if (res.ok) set((state) => ({
+      ...(!host ? { catalog: res.value.catalog } : {}),
+      pluginsByHost: { ...state.pluginsByHost, [host]: { snapshot: res.value, loading: false, error: null, fetchedAtMs: Date.now() } }
+    }))
     return res
   },
   loadQuotas: async (host = '', options) => {

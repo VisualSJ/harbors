@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
 | **主 WebSocket 通道** | 独立前端 / Electron / 远程工作台 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
-| **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:4310/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
+| **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<所选私有 IPv4>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
 
 ### 1.1 能力协商 (`hello` 握手)
 客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级（本机受管 Agent 子进程经 Unix Socket 连接时同步携带 `managedSessionId` 与 `managedAgent: true` 身份溯源，供服务端执行三层控制面防越权护栏）：
@@ -51,13 +51,13 @@
 
 ### 3.1 守护进程与健康检查
 - `daemon.status`：返回 `pid`, `bootId`, `protocolVersion`, `uptimeMs`, `activeSessions`。
-- `daemon.autostart`：`{ action: 'status' | 'enable' | 'disable' }` → 返回 `{ supported: boolean, enabled: boolean, platform: string, servicePath?: string, reason?: string }`。管理当前操作系统用户登录时的后台守护进程自启动项（macOS `~/Library/LaunchAgents/dev.harbors.daemon.plist`、Linux `~/.config/systemd/user/harbors-daemon.service`）；**严格仅限本机认证通道（Unix CLI 或本机桌面回环工作台）执行 `enable / disable`**，局域网远程连接、跨节点转发与受管 Agent 子进程调用一律拒绝（远程工作台仅可只读获取状态或由 `hello` 标志识别无权修改）。
+- `daemon.autostart`：`{ action: 'status' | 'enable' | 'disable' }` → 返回 `{ supported: boolean, enabled: boolean, platform: string, servicePath?: string, reason?: string }`。管理当前操作系统用户登录时的后台守护进程自启动项（macOS `~/Library/LaunchAgents/dev.harbors.daemon.plist`、Linux `~/.config/systemd/user/harbors-daemon.service`）。所有可信工作台均可查询和切换目标主机自启，受管 Agent 禁止修改。系统不支持或需要现场确认时返回明确原因。
 - `daemon.shutdown`：触发优雅停机（落盘状态并按策略清理/保留会话）。
 
 ### 3.2 Workspace / Worktree 管理
 - `workspace.list`：列出已纳管仓库与所有 Worktree（含可选 `icon?: string | null` 专属线框图标标识）。
 - `workspace.create`：`{ repoPath, name, baseRef?, icon?, runSetupHook? }` → 创建或注册项目/隔离 Worktree 并返回元数据。
-- `workspace.update`：`{ workspaceId, icon: string | null }` → 更新项目专属线框图标标识，返回更新后的 `WorkspaceInfo` 并广播 `workspace.updated`（本机桌面、已配对手机与已获控制权的跨机工作台均可调用）。
+- `workspace.update`：`{ workspaceId, icon: string | null }` → 更新项目专属线框图标标识，返回更新后的 `WorkspaceInfo` 并广播 `workspace.updated`（本机桌面、已配对手机与已配对的跨机工作台均可调用）。
 - `workspace.remove`：`{ workspaceId, destroy?, deleteBranch?, force? }` → 默认关闭会话并取消注册，保留磁盘文件。仅 destroy=true 时销毁无活动会话的干净受管 Git 工作树。deleteBranch 仅可用于销毁，force 仅允许强制删除对应分支。
 
 ### 3.3 持久会话与终端
@@ -95,13 +95,13 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ### 3.4 Agent 原生会话、配置与唤醒导入
 - `agent.catalog`：列出已成功加载的内置与自定义插件 Agent 适配器（请求时自动按插件目录与 `agent-links.json` 的 `mtimeMs` 指纹增量热重扫）及本机 CLI 安装探测结果，返回 `AgentCatalogEntry[]` 数组（保持结构稳定以兼容跨机旧节点；`AgentKind` 覆盖 5 个内置枚举与合法的自定义插件 `id`）。
-- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'uninstall', targetPath?, pluginId? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）严格限本机认证前端/本机人工 CLI 调用，跨机转发、远端移动端与受管 Agent 子进程调用一律拒绝。
+- `agent.plugins`：`{ action?: 'list' | 'reload' | 'installLink' | 'uninstall', targetPath?, pluginId? }` → 返回 `{ catalog: AgentCatalogEntry[], rejected: AgentPluginDiagnostic[], agentsDir: string, linkedDirs: string[], hostApiVersion: string, harborVersion: string, canManageLocal: boolean }`。`list`（默认，带 `mtimeMs` 自动增量发现）与 `reload`（强制穿透 ESM 缓存热重扫）支持本机、已授权手机与跨机工作台查询以透出被静态版本门禁拒载的插件（`invalid_manifest | incompatible_plugin_too_old | incompatible_host_too_old | load_error` 及 `upgradeHint`）；`installLink`（向 `$HARBOR_HOME/config/agent-links.json` 登记外部本地 Adapter 文件夹并热加载）与 `uninstall`（移除受管目录插件或取消外部目录链接）由本人从任一可信工作台或人工 CLI 操作，路径按目标主机解释。禁止受管进程管理插件。
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
 - `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全局搜索列表中）
 - `agent.sendTurn`：`{ sessionId, content, interrupt?, attachments?: readonly { id: string }[] }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送；当目标会话存在在途 Worker 派发单时，带非空 `content` 的 `interrupt` 或待发队列消息延续同一在途派发单待最终轮次完成后回传父会话，纯停止 `interrupt: true, content: ""` 则将该在途派发单结单为 `interrupted` 并向父 Bot 会话投递人工中断通知）。
 - `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`（仅限真实人工工作台或人工终端调用；所有受管 Agent 子进程调用一律返回 `UNAUTHORIZED`）。
-- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及五档原厂执行权限模式（`plan | default | accept-edits | auto | bypass`；任何已授权设备在任何正式基础会话底栏均可自由切换；未调 `session.promoteSideChat` 升格的 `sideOfSessionId` 附属旁路会话锁定 `plan` 只读，拒绝切换至其他权限档位；受管 Agent 子进程无权自调此接口）。
+- `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及目标引擎支持的原厂执行权限模式（例如 `plan | default | accept-edits | auto | bypass`；任何已授权设备在任何正式基础会话底栏均可自由切换；未调 `session.promoteSideChat` 升格的 `sideOfSessionId` 附属旁路会话锁定 `plan` 只读，拒绝切换至其他权限档位；受管 Agent 子进程无权自调此接口）。
 - `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
 - `agent.readSummary`：`{ sessionId }` → 读取会话最新一轮回复摘要、工具调用计数与状态（供 Bot 与 `harbor session read` 使用）。
 - `agent.waitTurn`：`{ sessionId, afterSeq?, timeoutMs? }` → 等待目标会话当前轮次收束（`turn.finished` / `waiting_approval` / `error`）并返回结构化摘要（供 `harbor session start|send --wait` 使用）。
@@ -110,16 +110,16 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
 - `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
 - `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
-- **本地图片安全预览（本机 HTTP 与 Hub E2EE 分块双通道）**：本机回环直连下支持 `GET /api/local-image?path=<absPath>`（`Authorization: Bearer <token>` 鉴权、图片白名单后缀、`<= 25 MiB`、`nosniff`）；经由任何局域网或公网 `Hub` E2EE 通道连接的浏览设备，一律通过加密通道内的受控图片分块读取 RPC 拉取二进制块并在浏览器本地合成为 `Blob URL` 渲染，严禁向公网/局域网 Hub 发起明文图片 HTTP 请求或在 URL 中暴露任何 token。
+- **本地图片安全预览（本机 HTTP Bearer-only 与 Hub E2EE 分块双通道）**：本机回环直连下支持 `GET /api/local-image?path=<absPath>`（**严格 Bearer-only**：仅接受 `Authorization: Bearer <session>`，任何携带 `?token=` 查询参数的请求直接返回 `401`；`realpath` 根目录限制、图片白名单后缀、`<= 25 MiB`、`nosniff`、SVG `sandbox`）；经由任何局域网或公网 `Hub` E2EE 通道连接的浏览设备，一律通过加密通道内的受控图片分块读取 RPC 拉取二进制块并在浏览器本地合成为 `Blob URL` 渲染，严禁向公网/局域网 Hub 发起明文图片 HTTP 请求或在 URL 中暴露任何 token。
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `icon?`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
 - `bot.create`：`{ name, purpose?, icon?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
-- `bot.update` 接受 `{ botId, name, purpose, icon?, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空，`icon` 为受控图标注册表键名（或 `null` 回退按名称确定性默认图标）。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已获控制权的跨机工作台均可直接调用。
-- 执行权限直接透传各引擎原厂多档模式：`plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`，对历史旧库遗留的 `compat` 记录自动平滑兼容映射（Antigravity → `auto`，其余引擎 → `default`），界面不再暴露 `compat`。`safetyMode` 支持设为 `inherit`（回退继承全局默认）或五档之一；`settings.save`（`scope: 'global' | 'bot'`）同样支持 `values.safetyMode` 并与 `BotRecord.safetyMode` 保持双向同步。
+- `bot.update` 接受 `{ botId, name, purpose, icon?, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空，`icon` 为受控图标注册表键名（或 `null` 回退按名称确定性默认图标）。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已配对的跨机工作台均可直接调用。
+- 执行权限直接透传各引擎原厂模式，例如 `plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`，对历史旧库遗留的 `compat` 记录自动平滑兼容映射（Antigravity → `auto`，其余引擎 → `default`），界面不再暴露 `compat`。`safetyMode` 支持设为 `inherit`（回退继承全局默认）或引擎支持的模式；`settings.save`（`scope: 'global' | 'bot'`）同样支持 `values.safetyMode` 并与 `BotRecord.safetyMode` 保持双向同步。
 - **启动配置三界隔离与全端底栏自由切换（无父子天花板封顶锁）**：
-  - **设置基准与单会话底栏隔离**：所有新建项目对话初始四项配置（Agent 工具、模型、思考等级、权限模式）严格取主机「全局默认 Agent 配置」；所有新建或任务中心自动启动的 Bot 对话严格取「该 Bot 自身默认运行配置（未覆盖项继承全局）」。任何会话建立后，人在本机桌面、已配对手机或跨机工作台均可通过 `agent.setConfig` 在底栏随时自由切换配置，严格只保存并作用于当前这一条会话自身（含休眠唤醒回放），绝不回写全局默认或 Bot 默认。
-  - **同机项目 Worker 实时继承 + 按需覆盖**：`worker.start` / `harbor worker start` 不提供 `--safety` / `safetyMode` 参数；不传配置参数时，同机项目 Worker 100% 实时继承触发它的父 Bot 会话此刻生效的四件套（Agent 工具、模型、思考等级、权限档位）；同时支持可选 `--agent` / `--model` / `--effort`（仅在用户点名时单次覆盖；跨引擎启动时未指定模型/思考采用目标引擎默认项，五档原厂权限语义直接平移映射，仅目标适配器声明不支持该档时安全回退 `default`）。向已有 Worker 追加派发（`worker.send`）或唤醒时，完整保留该 Worker 会话自身配置不被父会话覆盖。
+  - **设置基准与单会话底栏隔离**：所有新建项目对话初始四项配置（Agent 工具、模型、思考等级、权限模式）严格取主机「全局默认 Agent 配置」；所有新建或任务中心自动启动的 Bot 对话严格取「该 Bot 自身默认运行配置（未覆盖项继承全局）」。任务显式选择的原厂模式只覆盖本次新会话。任何会话建立后，人在本机桌面、已配对手机或跨机工作台均可通过 `agent.setConfig` 在底栏随时自由切换配置，严格只保存并作用于当前这一条会话自身（含休眠唤醒回放），绝不回写全局默认或 Bot 默认。
+  - **同机项目 Worker 实时继承 + 按需覆盖**：`worker.start` / `harbor worker start` 不提供 `--safety` / `safetyMode` 参数；不传配置参数时，同机项目 Worker 100% 实时继承触发它的父 Bot 会话此刻生效的四件套（Agent 工具、模型、思考等级、权限档位）；同时支持可选 `--agent` / `--model` / `--effort`（仅在用户点名时单次覆盖；跨引擎启动时未指定模型/思考采用目标引擎默认项，仅在语义等价时沿用原厂模式，否则使用目标引擎默认并提示）。向已有 Worker 追加派发（`worker.send`）或唤醒时，完整保留该 Worker 会话自身配置不被父会话覆盖。
   - **跨 Bot 委派（含跨主机 `op: 'delegate'`）**：始终使用目标子 Bot 自身配置的默认四件套（含 `agentKind`、`model`、`effort`、`safetyMode`），拒绝在 `--bot` 委派时传入 `--agent / --model / --effort` 覆盖参数。
 - **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
 - `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
@@ -138,9 +138,9 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ## 5. 统一 Hub 端到端加密浏览接入与断线重连（ADR-0019）
 
-- **替代旧局域网自签 HTTPS 网关**：原 `ADR-0009` 基于独立 `:4310` 自签 `Harbors.crt` 根证书与 Cookie 的局域网接入已统一升级为 `hub/` 前端网关 + 同构应用层端到端加密（E2EE）机制（详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 与 [nodes.md](./nodes.md)）。本机经认证通过 `hub.status` 与 `hub.manage` 管理内置局域网共享开关（`allowLan`）、外部公网/局域网 Hub 连接列表、`#pair` 一次性配对码生成、6 位 SAS 短码批准以及已授权浏览设备吊销（管理身份严格取自服务端本机认证连接，远端浏览设备与受管 Agent 子进程一律拒绝）。
-- **`#pair` 零证书配对与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对，经 Hub 建立临时 `X25519` 前向保密握手并展示由公钥转录哈希派生的 **6 位 SAS 验证码**；120 秒内在本机电脑核对批准（可选 `multiHost: true` 完整工作台或仅本机）后绑定该设备公钥（默认 30 天闲置过期）。后续刷新或从手机主屏幕 PWA 打开时直接凭设备私钥双向验签秒连，无需 Cookie 或安装任何根证书。
-- **按可见会话无损恢复与终端接管控制**：断线或切换 Hub 路径重连后先取 `session.list` 与有效 `pendingApprovalCount`，再按 `afterSeq` 游标补齐缺失记录；只重发读取和订阅，写操作绝不自动盲目重发（远端浏览器禁止订阅全局 `all`）。`terminal.attach` 快照附带当前连接的 `control` 状态，远端浏览设备默认只读防滚屏误触，显式调用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管输入或释放控制（本机也可随时取回控制）。应用关闭码 `4003` 表示设备公钥授权已被撤销，`4004` 表示目标主机已关闭该接入通道（收到后清理前端业务状态并停止重连）。
+- **替代旧局域网自签 HTTPS 网关**：原 `ADR-0009` 基于独立 `:4310` 自签 `Harbors.crt` 根证书与 Cookie 的局域网接入已统一升级为 `hub/` 前端网关 + 同构应用层端到端加密（E2EE）机制（详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 与 [nodes.md](./nodes.md)）。本人在任一可信工作台通过 `hub.status` 与 `hub.manage` 管理内置局域网共享开关（`allowLan`）、外部公网/局域网 Hub 连接列表、`#pair` 一次性配对码生成、6 位 SAS 短码批准以及已授权浏览设备吊销。拒绝申请设备自批及受管进程管理请求。
+- **`#pair` 零证书配对、E2EE v2 transcript 与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对（安全上下文优先 WebCrypto `extractable: false` + IndexedDB），经 Hub 建立临时 `X25519` 前向保密握手。**E2EE v2** `computeE2eeTranscriptHash` 绑定 `initiatorKind`、`channelId`、`inviteId` 与 `canonicalHubKey`，双方独立派生 **6 位 SAS 验证码**（`e2ee.state` 不再经 Hub 明文传递 SAS）；120 秒内由本人在目标主机或已信任工作台核对批准后绑定设备公钥。后续重连直接凭设备私钥双向验签，无需 Cookie 或安装任何根证书。
+- **按可见会话无损恢复与终端接管控制**：断线或切换 Hub 路径重连后先取 `session.list` 与有效 `pendingApprovalCount`，再按 `afterSeq` 游标补齐缺失记录；只重发读取和订阅，写操作绝不自动盲目重发（工作台按可见会话订阅，避免全局 `all`）。`terminal.attach` 快照附带当前连接的 `control` 状态，远端浏览设备默认只读防滚屏误触，显式调用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管输入或释放控制（本机也可随时取回控制）。应用关闭码 `4003` 表示设备公钥授权已被撤销，`4004` 表示目标主机已关闭该接入通道（收到后清理前端业务状态并停止重连）。
 
 
 ## 6. 历史页与实时流
@@ -163,9 +163,9 @@ RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法�
 
 | 请求 | 参数与结果 | 范围与限制 |
 | --- | --- | --- |
-| workspace.directories | { path?, offset? } → { path, parent, directories, nextOffset } | 可信本机或开启跨机工作台的已配对手机。默认用户主目录，接受绝对路径或 ~/。每页最多 200 个直接子目录名，忽略隐藏项、符号链接与文件，不读取内容。 |
+| workspace.directories | { path?, offset? } → { path, parent, directories, nextOffset } | 任一可信工作台。默认用户主目录，接受绝对路径或 ~/。每页最多 200 个直接子目录名，忽略隐藏项、符号链接与文件，不读取内容。 |
 | agent.approve | sessionId、requestId、decision、可选 reason → sessionId、requestId、decision | 已认证，后台复核会话能力、有效待办和提交占用。写入 |
-| diagnostics.read | 可选 after、limit → records、cursor、hasMore、dropped、runtime | 本机 Web 或 Unix CLI，只读。拒绝手机和 hook，不转发、不追踪本方法 |
+| diagnostics.read | 可选 after、limit → records、cursor、hasMore、dropped、runtime | 本人从任一可信工作台或 CLI 读取目标主机脱敏诊断。拒绝 hook，不追踪本方法 |
 
 所有 RPC 默认等待 15 秒。agent.create、agent.sendTurn、workspace.create 和 bot.create 默认 60 秒，agent.waitTurn 默认 185 秒，调用者可以显式覆盖。查询可以主动取消等待，显式开启重试时仅可在原连接就 TIMEOUT 或 UNAVAILABLE 再尝试一次。浏览器与 CLI 不自动重发写入。CANCELLED 仅表示停止本次等待。已发送写入超时、等待响应期间断线或无法确认提交时报告 OUTCOME_UNKNOWN，先核对状态，不能据此判断执行失败。中断任务仍须调用现有业务命令。
 
@@ -199,16 +199,16 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 任务状态统一收敛为四态：`todo | in_progress | done | cancelled`，无交付验收子状态与会话锁；单向跨机活书签列表 `sessionIds: string[]`（向后兼容首项 `sessionId`，远端引用格式 `@<nodeId>/<sessionId>` 并附 `sessionRefs` 离线显示快照）仅保存在任务插件侧，核心会话与 Bot 零感知。
 - `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选本机或跨主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；已取消子任务不阻塞父任务。
 - 状态与备注动作：
-  - `create` / `edit`：新建或修改未归档任务内容。
+  - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发。`launchSafetyMode` 可选，缺省使用目标 Bot 默认，显式模式仅覆盖本次新会话，目标不支持时提示重选。
   - `link` / `unlink`：手动单向关联或解绑已有会话书签（支持本机与跨机项目对话、Bot 对话、Worker 与持久终端）；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
-  - `start` / `take`：满足依赖的 `todo` 任务进入 `in_progress`。
+  - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。已绑定会话不自动投递，目标离线等待，结果未知先核实。
   - `backlog` / `reopen`：`backlog` 退回 `todo` 并清空会话关联；正常已完成任务的 `reopen`（含撤销勾选）完整保留全部 `sessionIds` 并在有关联会话且无阻塞时恢复为 `in_progress`；存在 `launchError` 时的 `reopen` 仅清除失败的首条自动派发会话并保留手动追加的其余书签。
   - `complete` / `cancel`：将任务直接标记为 `done` 或 `cancelled`（若该任务由 `after_completion` 循环母版派生，同时按母版 `afterDays` 与 `timeZone` 排定母版下一周期）。
   - `comment`：追加个人备注到 `history`，不触发任何会话消息。
   - `archive` / `restore` / `delete`：控制归档可见性；永久删除要求已归档且无其他子任务或前置依赖引用。
 - 定时、日历循环规则与停机错过补跑护栏：
   - `schedule` / `unschedule` / `pause` / `resume` / `runNow` / `confirmMissedRun` 管理一次性提醒或循环母版（`recurrence.mode: 'calendar'` 支持 `daily | weekdays | weekly | monthly | custom_minutes` 绑定 IANA `timeZone` 与 `timeOfDay`；`mode: 'after_completion'` 支持完成后隔 `afterDays` 天；向后兼容旧 `{ at, minutes }`）。循环母版不能包含父任务或前置依赖。
-  - 派生实例使用确定性 ID（日历槽 `rec-<ruleUid>-<slotKey>`、完成后间隔 `rec-<ruleUid>-after-<doneUid>`），自动重置 Checklist 勾选项为未勾选（`- [ ]`）并携带 `sourceRuleId`。调度器强制执行双层硬护栏：① 同一母版存在未完结（`todo / in_progress`）未归档实例时严格 `Forbid` 不叠生新卡、不重跑 Bot；② 停机错过多个周期再启动时合并至多评估最近 1 期（超 7 天陈旧停机截止）。按 `missedPolicy`（`catch_up_once | remind_only | skip`）处理滞后窗口：需人工确认时写入 `missedScheduleAtMs` 暂停自动跑 Bot，待调用 `confirmMissedRun` 后再按 `launchSafetyMode`（指派本机或同步账本主机 Bot 时生效；纯计算节点跨机 `delegate` 仍遵循远端 Bot 自身默认权限）拉起原生 Bot 对话。
+  - 派生实例使用确定性 ID（日历槽 `rec-<ruleUid>-<slotKey>`、完成后间隔 `rec-<ruleUid>-after-<doneUid>`），自动重置 Checklist 勾选项为未勾选（`- [ ]`）并携带 `sourceRuleId`。调度器强制执行双层硬护栏：① 同一母版存在未完结（`todo / in_progress`）未归档实例时严格 `Forbid` 不叠生新卡、不重跑 Bot；② 停机错过多个周期再启动时合并至多评估最近 1 期（超 7 天陈旧停机截止）。按 `missedPolicy`（`catch_up_once | remind_only | skip`）处理滞后窗口：需人工确认时写入 `missedScheduleAtMs` 暂停自动跑 Bot，待调用 `confirmMissedRun` 后再按 `launchSafetyMode`（本机、同步账本主机与纯计算节点一致）拉起原生 Bot 对话。
 - 本机合并审计与无痕物理剥离回滚：
   - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
   - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。
@@ -226,17 +226,17 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 
 ### 运行默认值的兼容扩展
 
-`settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort` 与五档原厂权限模式 `safetyMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已获控制权的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
+`settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort` 与目标引擎支持的原厂权限模式 `safetyMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
 
 ## daemon.plugins
 
-仅允许已认证的本机 Unix CLI。WebSocket 不开放此方法。本地工作台经 CLI 代理查询状态、读取当前资源和按 revision 重启或回滚。安装仅通过 CLI。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
+本人可通过可信工作台或人工 CLI 管理目标主机插件。所有入口校验操作来源、目标、签名和版本，拒绝受管进程。前端脚本使用随机 revision 地址及 SHA-256 SRI 校验。
 
-- `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。仅本机 CLI 可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-plugin-control.md)。
+- `status` 仅在显式传入 `businessVersion: 1` 时，为 task、bot 增加可选 business。旧宿主缺字段表示未知，离线不视作停用。本人经 CLI 或任一可信工作台可写 `setEnabled`，要求版本 1、id、enabled 和当前 revision、generation。冲突不自动重试。详见[兼容性评审](business-plugin-control.md)。
 - `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。
 - `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 3，其他插件为 1）及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
 - `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。
-- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`，签名包与当前、上一组版本指针位于 `config/plugins-v1/`。详见[插件发布指南](../guides/usage/plugin-releases.md)。
+- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`（或轮换 keyring `config/publishers.d/`、`config/publisher-keyring.json`，强制校验属主 UID、禁软链与禁 group/world 写权限），可选签名吊销列表位于 `config/revoked-versions.json`（被吊销版本在 `install`、重启恢复与 `rollback` 全路径均被拒），签名包与当前/上一组版本指针位于 `config/plugins-v1/`。`GET /api/plugins/<id>/<uuid>.js` 绑定本地会话鉴权（接受 `Authorization: Bearer <session>` 或由已认证 `GET /api/plugins` 下发的 `HttpOnly; SameSite=Strict; Path=/api/plugins` Cookie，未授权返回 `401`）；前端加载插件 CSS 前强制校验 `cssIntegrity` SHA-256 完整性。详见[插件发布指南](../guides/usage/plugin-releases.md)。
 
 ## 聊天附件
 
@@ -244,7 +244,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 `attachmentCapabilities.images` 和 `.files` 分别启用选择器。缺字段时关闭对应入口。
 结构化 Codex、Claude 默认支持两类附件。Codex 自定义启动参数时关闭图片入口。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用，图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
 
-- 本机 HTTP 使用 `Authorization: Bearer <token>`。LAN HTTPS 使用已配对设备 Cookie，POST 须带匹配的 Origin，GET 沿用同源规则。
+- 本机 HTTP 使用 `Authorization: Bearer <token>`（工作台代理层使用会话令牌 `Bearer <session>`），POST 须带匹配的 Origin，GET 沿用同源规则；远程/局域网浏览通道经 E2EE v2 会话鉴权并校验配对状态与会话归属，不使用旧设备 Cookie。
 - `POST /api/sessions/:sessionId/attachments` 每次传一个二进制请求体，文件名用 `encodeURIComponent(name)` 放入 `X-Attachment-Name`。仅接受活跃管理状态的会话。成功返回 201 和 `ChatAttachmentMeta`，字段为 `id, name, mimeType, size, kind`，大小单位为字节。超限返回 413。
 - `GET /api/sessions/:sessionId/attachments/:id` 返回原始字节。PNG、JPEG、WebP 按文件头确定类型，每张最多 4 MiB。普通文件限白名单内 UTF-8 文本或 PDF，每个最多 10 MiB，一律下载。具体白名单和上限见 contracts 的 `CHAT_IMAGE_TYPES`、`CHAT_FILE_EXTENSIONS`、`CHAT_ATTACHMENT_LIMITS`。
 - 调用 `agent.sendTurn` 时只传当前会话的附件 ID，最多 8 个且合计不超过 20 MiB。仅附件消息传 `content: ""`。待决回复须含非空白文字。中断不能带附件，空文本加 `interrupt: true` 表示停止当前轮。

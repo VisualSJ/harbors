@@ -1,4 +1,4 @@
-import type { IAgentRegistry } from '@harbor/contracts'
+import type { IAgentRegistry, SecurityAuditPort } from '@harbor/contracts'
 import {
   createBotService, createTaskRepository, createTaskService, type BotServiceOptions
 } from '@harbor/core'
@@ -11,7 +11,8 @@ function checkService(original: object, candidate: Record<string, unknown>) {
 }
 
 export function createPluginSlots(config: string, db: string,
-  botOptions: BotServiceOptions, registry: IAgentRegistry): {
+  botOptions: BotServiceOptions, registry: IAgentRegistry,
+  options?: { readonly securityAudit?: SecurityAuditPort }): {
     tasks: ReturnType<typeof createTaskService>
     bots: ReturnType<typeof createBotService>
     releases: ReturnType<typeof createReleaseManager>
@@ -48,5 +49,9 @@ export function createPluginSlots(config: string, db: string,
       throw Error('Invalid adapter')
     return { activate() { registry.register(adapter) } }
   }
-  return { tasks, bots, releases: createReleaseManager(config, prepare) }
+  return {
+    tasks,
+    bots,
+    releases: createReleaseManager(config, prepare, { securityAudit: options?.securityAudit })
+  }
 }

@@ -44,6 +44,16 @@ export function connectionTone(
     case 'connecting':
     case 'authenticating':
       return { tone: 'running', pulse: true, label: t('conn.connecting') }
+    case 'reconnecting':
+      return { tone: 'warning', pulse: true, label: t('conn.reconnecting') }
+    case 'host_offline':
+      return { tone: 'warning', pulse: false, label: t('conn.hostOffline') }
+    case 'revoked':
+      return { tone: 'error', pulse: false, label: t('conn.revoked') }
+    case 'auth_failed':
+      return { tone: 'error', pulse: false, label: t('conn.authFailed') }
+    case 'unknown':
+      return { tone: 'muted', pulse: false, label: t('conn.unknown') }
     case 'error':
       return { tone: 'error', pulse: false, label: t('conn.error') }
     case 'disconnected':

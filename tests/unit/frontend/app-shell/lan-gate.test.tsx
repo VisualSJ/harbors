@@ -4,9 +4,13 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   buildPairUrl,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   randomHex,
   signE2eeTranscript
@@ -277,7 +281,14 @@ it('renders a stable expired-link screen (without unpaired form, unavailable ret
         openedSockets.push(this)
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -360,7 +371,14 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
       constructor() {
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -390,7 +408,9 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
           const respNonce = randomHex(32)
           const initiatorPublicKey = String(payload.initiatorPublicKey)
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = `lan:${targetNodeId}`
           const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
             initiatorId,
             initiatorPublicKey,
             initiatorEphPublicKey: String(payload.ephPublicKey),
@@ -398,7 +418,14 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
             responderNodeId: targetNodeId,
             responderPublicKey: hostKey.publicKey,
             responderEphPublicKey: respEph.publicKey,
-            responderNonce: respNonce
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: [...CLIENT_CAPABILITIES]
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           queueMicrotask(() => {
@@ -414,7 +441,13 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
-                  signature
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES]
                 }
               })
             })
@@ -492,7 +525,14 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
       constructor() {
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -522,7 +562,9 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
           const respNonce = randomHex(32)
           const initiatorPublicKey = String(payload.initiatorPublicKey)
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = `lan:${targetNodeId}`
           const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
             initiatorId,
             initiatorPublicKey,
             initiatorEphPublicKey: String(payload.ephPublicKey),
@@ -530,7 +572,14 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
             responderNodeId: targetNodeId,
             responderPublicKey: hostKey.publicKey,
             responderEphPublicKey: respEph.publicKey,
-            responderNonce: respNonce
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: [...CLIENT_CAPABILITIES]
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           queueMicrotask(() => {
@@ -547,7 +596,13 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
-                  signature
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES]
                 }
               })
             })

@@ -4,13 +4,13 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { WebSocket } from 'ws'
 import { expect, it, vi } from 'vitest'
-import { encodeJsonFrame, FRAME_KIND, PROTOCOL_VERSION, RPC_METHOD, FrameDecoder, decodeJsonPayload } from '@harbor/contracts'
+import { COMPAT_PROTOCOL_TAG, encodeJsonFrame, FRAME_KIND, PROTOCOL_VERSION, RPC_METHOD, FrameDecoder, decodeJsonPayload } from '@harbor/contracts'
 import { runDaemonCommand, runWorkbench } from '../../../../cli/cmd-daemon/index.js'
 
 async function hello(origin: string, token: string) {
   const frame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
     id: 'check', method: RPC_METHOD.HELLO,
-    params: { protocolVersion: PROTOCOL_VERSION, clientKind: 'frontend', token, capabilities: [] }
+    params: { compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: PROTOCOL_VERSION, clientKind: 'frontend', token, capabilities: [] }
   })
   if (!frame.ok) throw new Error(frame.error.message)
   const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws', { origin })

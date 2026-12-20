@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  classifyApprovalRisk,
   defaultAttachmentCapabilities,
   createTrace,
   ok,
@@ -136,12 +137,25 @@ export function createAgentEventBridge(deps: AgentEventBridgeDeps): AgentEventBr
       }
     }
 
+    const finalEvent: AgentEvent =
+      event.type === 'approval.requested'
+        ? {
+            ...event,
+            riskLevel: classifyApprovalRisk({
+              action: event.action,
+              title: event.title,
+              detail: event.detail,
+              workspaceRoot: currentSession.cwd
+            })
+          }
+        : event
+
     const envelope: AgentEventEnvelope = {
       seq: (previous?.seq ?? storage.lastAgentSeq(sessionId)) + 1,
       timestampMs: Date.now(),
       sessionId,
       workspaceId,
-      event
+      event: finalEvent
     }
 
     const active = registry.activeStructured.get(sessionId)

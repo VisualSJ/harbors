@@ -26,7 +26,7 @@ import {
   type Result,
   type SessionId
 } from '@harbor/contracts'
-import { loadOrCreateToken } from '../../auth/index.js'
+import { loadOrCreateToken, verifyPrivateDirTrust } from '../../auth/index.js'
 import { probeUnixSocket } from '../../socket-publisher/index.js'
 import { readProcessHostPid, resolveProcessHostPaths } from './process-host-server.js'
 import { createProcessManager } from './process-manager.js'
@@ -253,6 +253,11 @@ export async function connectProcessHost(
 ): Promise<Result<IProcessHostClient>> {
   const connectTimeoutMs = options.connectTimeoutMs ?? 3_000
   const requestTimeoutMs = options.requestTimeoutMs ?? 15_000
+
+  const trustRes = await verifyPrivateDirTrust(dirname(options.socketPath))
+  if (!trustRes.ok) {
+    return trustRes
+  }
 
   let socket: Socket
   try {
@@ -717,6 +722,11 @@ async function waitForProcessHostSocket(
       })
       if (conn.ok) return conn
       lastError = conn.error
+    } else if (probe === 'indeterminate') {
+      lastError = createHarborError(
+        'UNAVAILABLE',
+        `Process host socket probe is indeterminate at ${socketPath}`
+      )
     }
     await new Promise((r) => setTimeout(r, 80))
   }
@@ -737,14 +747,62 @@ export async function ensureProcessHost(
   }
 
   const probe = await probeUnixSocket(paths.socketPath, 300)
+  if (probe === 'indeterminate') {
+    return err(
+      createHarborError(
+        'UNAVAILABLE',
+        `Process host socket probe is indeterminate at ${paths.socketPath}; refusing to spawn duplicate sidecar`
+      )
+    )
+  }
   if (probe === 'alive') {
-    const connected = await connectProcessHost({
+    let connected = await connectProcessHost({
       socketPath: paths.socketPath,
       token,
       claimController: true
     })
-    if (connected.ok) return connected
-    return connected
+    if (connected.ok) {
+      return connected
+    }
+    // A previous sidecar can finish closing between probeUnixSocket('alive') and
+    // connectProcessHost(). Re-probe briefly only for ECONNREFUSED/ENOENT; fail
+    // closed on 'indeterminate' and only spawn once the socket is confirmed 'dead'.
+    let socketDead = false
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const msg = connected.error.message
+      if (
+        !msg.includes('ECONNREFUSED') &&
+        !msg.includes('ENOENT') &&
+        !msg.includes('ECONNRESET')
+      ) {
+        return connected
+      }
+      await new Promise((r) => setTimeout(r, 80))
+      const reProbe = await probeUnixSocket(paths.socketPath, 300)
+      if (reProbe === 'indeterminate') {
+        return err(
+          createHarborError(
+            'UNAVAILABLE',
+            `Process host socket probe is indeterminate at ${paths.socketPath}; refusing to spawn duplicate sidecar`
+          )
+        )
+      }
+      if (reProbe === 'dead') {
+        socketDead = true
+        break
+      }
+      connected = await connectProcessHost({
+        socketPath: paths.socketPath,
+        token,
+        claimController: true
+      })
+      if (connected.ok) {
+        return connected
+      }
+    }
+    if (!socketDead) {
+      return connected
+    }
   }
 
   const entryPath = options.entryPath ?? defaultProcessHostEntryPath()
@@ -773,27 +831,51 @@ export async function ensureProcessHost(
 }
 
 export async function probeProcessHostStatus(runDir: string): Promise<{
+  readonly status: 'alive' | 'dead' | 'indeterminate'
   readonly alive: boolean
   readonly pid: number | null
   readonly socketPath: string
   readonly hostedCount?: number
+  readonly error?: string
 }> {
   const paths = resolveProcessHostPaths(runDir)
   const pidMeta = await readProcessHostPid(paths.pidPath)
   const probe = await probeUnixSocket(paths.socketPath, 300)
-  if (probe !== 'alive') {
+  if (probe === 'dead') {
     return {
+      status: 'dead',
       alive: false,
       pid: null,
       socketPath: paths.socketPath
     }
   }
+  if (probe === 'indeterminate') {
+    return {
+      status: 'indeterminate',
+      alive: false,
+      pid: pidMeta?.pid ?? null,
+      socketPath: paths.socketPath,
+      error: 'Process host socket probe returned indeterminate'
+    }
+  }
+  const trustRes = await verifyPrivateDirTrust(dirname(paths.socketPath))
+  if (!trustRes.ok) {
+    return {
+      status: 'indeterminate',
+      alive: false,
+      pid: pidMeta?.pid ?? null,
+      socketPath: paths.socketPath,
+      error: trustRes.error.message
+    }
+  }
   const tokRes = await loadOrCreateToken(paths.tokenPath)
   if (!tokRes.ok) {
     return {
-      alive: true,
+      status: 'indeterminate',
+      alive: false,
       pid: pidMeta?.pid ?? null,
-      socketPath: paths.socketPath
+      socketPath: paths.socketPath,
+      error: tokRes.error.message
     }
   }
   const conn = await connectProcessHost({
@@ -804,15 +886,27 @@ export async function probeProcessHostStatus(runDir: string): Promise<{
   })
   if (!conn.ok) {
     return {
-      alive: true,
+      status: 'indeterminate',
+      alive: false,
       pid: pidMeta?.pid ?? null,
-      socketPath: paths.socketPath
+      socketPath: paths.socketPath,
+      error: conn.error.message
     }
   }
   const listRes = await conn.value.list()
   const hostedCount = listRes.ok ? listRes.value.filter((p) => p.running).length : undefined
   await conn.value.dispose()
+  if (!listRes.ok) {
+    return {
+      status: 'indeterminate',
+      alive: false,
+      pid: pidMeta?.pid ?? null,
+      socketPath: paths.socketPath,
+      error: listRes.error.message
+    }
+  }
   return {
+    status: 'alive',
     alive: true,
     pid: pidMeta?.pid ?? null,
     socketPath: paths.socketPath,
@@ -822,6 +916,10 @@ export async function probeProcessHostStatus(runDir: string): Promise<{
 
 export async function stopDetachedProcessHost(runDir: string, token?: string): Promise<void> {
   const paths = resolveProcessHostPaths(runDir)
+  const trustRes = await verifyPrivateDirTrust(dirname(paths.socketPath))
+  if (!trustRes.ok) {
+    throw new Error(trustRes.error.message)
+  }
   const credential = token ?? (await readFile(paths.tokenPath, 'utf8')).trim()
   const conn = await connectProcessHost({
     socketPath: paths.socketPath, token: credential, claimController: false, connectTimeoutMs: 1500

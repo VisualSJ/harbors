@@ -3,6 +3,7 @@ import { createConnection, type Socket } from 'node:net'
 import { resolve } from 'node:path'
 import {
   CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
   createHarborError,
   createTrace,
   decodeJsonPayload,
@@ -48,6 +49,7 @@ export interface RpcClientOptions {
   readonly serverEntry?: string
   readonly managedSessionId?: string
   readonly managedAgent?: boolean
+  readonly buildId?: string
 }
 
 export interface RpcCallOptions {
@@ -345,7 +347,27 @@ export async function connectRpcClient(
   const connectTimeoutMs = options.connectTimeoutMs ?? 3000
   const requestTimeoutMs = options.requestTimeoutMs
 
-  if (autoStart && !options.socketPath) {
+  const isManagedEnv =
+    process.env.HARBOR_MANAGED_AGENT === '1' ||
+    process.env.HARBOR_MANAGED_TOKEN !== undefined
+
+  let token = options.token
+  if (!token) {
+    if (isManagedEnv) {
+      const managedToken = process.env.HARBOR_MANAGED_TOKEN?.trim()
+      if (!managedToken) {
+        return err(
+          createHarborError(
+            'UNAUTHORIZED',
+            'Managed agent environment requires a valid HARBOR_MANAGED_TOKEN; refusing to fall back to daemon.token (SEC-09)'
+          )
+        )
+      }
+      token = managedToken
+    }
+  }
+
+  if (autoStart && !options.socketPath && !isManagedEnv) {
     const probe = await probeDaemonSocket(socketPath)
     if (probe === 'dead') {
       const launch = await ensureDaemonRunning({
@@ -359,7 +381,6 @@ export async function connectRpcClient(
   const trust = await verifySocketParentTrust(socketPath)
   if (!trust.ok) return trust
 
-  let token = options.token
   if (!token) {
     const tokenRes = await readDaemonToken(paths.tokenPath)
     if (!tokenRes.ok) return tokenRes
@@ -390,10 +411,12 @@ export async function connectRpcClient(
   const helloRes = await client.call(
     RPC_METHOD.HELLO,
     {
+      compatTag: COMPAT_PROTOCOL_TAG,
       protocolVersion: PROTOCOL_VERSION,
       token,
       clientKind: 'cli',
       capabilities: [...CLIENT_CAPABILITIES],
+      ...(options.buildId ? { buildId: options.buildId } : {}),
       ...(managedSessionId ? { managedSessionId } : {}),
       ...(managedAgent ? { managedAgent: true } : {})
     },

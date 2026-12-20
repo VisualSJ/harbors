@@ -108,6 +108,13 @@ module.exports = {
       from: { path: '^contracts/(ports|wire)/' },
       to: { path: '^contracts/(ports|wire)/', pathNot: '^contracts/$1/' }
     },
+    {
+      name: 'contracts-compat-isolated',
+      severity: 'error',
+      comment: 'contracts/compat/ must remain pure data and never depend on runtime/wire/events/ports modules.',
+      from: { path: '^contracts/compat/' },
+      to: { path: '^contracts/(primitives|events|ports|wire)/' }
+    },
 
     // 8. pty/ 内部单向 DAG：4 个 Level 0 原子模块互不引用且不反向引用 session-runtime
     {

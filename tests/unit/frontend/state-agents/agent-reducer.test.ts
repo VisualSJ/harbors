@@ -427,3 +427,22 @@ it('keeps attachment metadata across live deltas and leaves older turns without 
   expect(next.turns[0]?.attachments).toEqual(attachments)
   expect(reduceAgentEvent(next, env(3, { type: 'turn.started', turnId: 'old' })).turns[1]!.attachments).toBeUndefined()
 })
+
+it('preserves session state without returning undefined on unknown future AgentEvent types', () => {
+  const existing = reduceAgentEvent(
+    undefined,
+    env(1, { type: 'turn.started', turnId: 't1', userPrompt: 'hello' })
+  )
+  const unknownEvent = { type: 'future.unknown_event', payload: { x: 1 } } as unknown as Parameters<
+    typeof reduceAgentEvent
+  >[1]['event']
+
+  const afterUnknown = reduceAgentEvent(existing, env(2, unknownEvent))
+  expect(afterUnknown).toBe(existing)
+  expect(afterUnknown.lastSeq).toBe(1)
+
+  const fromEmpty = reduceAgentEvent(undefined, env(1, unknownEvent))
+  expect(fromEmpty).toBeDefined()
+  expect(fromEmpty.lastSeq).toBe(0)
+  expect(fromEmpty.turns).toEqual([])
+})

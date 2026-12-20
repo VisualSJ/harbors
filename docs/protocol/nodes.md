@@ -23,38 +23,40 @@
 - **`#pair` 零知识一次性配对与 SAS 防中间人核验**：
   - 配对网页链接格式为 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（前后端分离部署时可附 `&hub=wss://...`；`#` 锚点内容永不经 HTTP 发往 Hub 服务器，有效期 120 秒、单次有效）。
   - 每次建立端到端通道（浏览器 ↔ 主机，或 主机 ↔ 主机）均使用临时 `X25519` 密钥对执行 ECDH 前向保密密钥派生（HKDF-SHA256），并以双方 `Ed25519` 长期私钥对握手转录哈希（`transcriptHash`）双向签名。
-  - 新浏览设备或新协作主机首次申请绑定时，两端屏幕根据 `transcriptHash` 确定性派生 **6 位数字短验证码（SAS）**；须在目标主机本机核对 6 位数字一致并点击批准（浏览设备可选「完整工作台」或「仅本机」）后，目标主机才记住对方公钥指纹。已获授信的公钥后续在任意共同 Hub 相遇均自动双向验签恢复 E2EE 通道，无需重复配对。
+  - 新浏览设备或新协作主机首次申请绑定时，两端屏幕根据 `transcriptHash` 确定性派生 **6 位数字短验证码（SAS）**；本人在目标主机或已有可信工作台核对短码并允许后，目标主机才记住对方公钥指纹。已获授信的公钥后续在任意共同 Hub 相遇均自动双向验签恢复 E2EE 通道，同一身份切换路径无需重复配对。浏览器更换网页来源时按[跨域重授权规则](../security/compatibility-and-migration.md)处理。
 - **逐帧 AEAD 加密与网关权限边界**：
   - 握手建立后的业务帧（`hello / request / response / stream / ping / pong / changed` 及二进制终端/资源块）全部使用 AEAD（`ChaCha20-Poly1305` / `AES-256-GCM`）配合严格单调递增 64 位 `seq` 加密防重放；任何比特篡改或重放立即断开通道。
-  - 仅获单机授权的浏览设备无权调用跨机 `node.*` RPC；获准完整工作台（`multiHost: true`）的手机/远程浏览器可调用精简版 `node.status` 与受限 `node.call`（网关强制标记 `viaPhone / remoteBrowser` 按远端规则处理终端默认只读接管，且严禁修改 Hub 配置、批准新设备或做多跳转发）。`hook` 与受管 Agent 子进程无权调用任何 `hub.*` / `node.*` 管理接口。
+  - 每次请求核验发起方身份、配对状态和目标归属。已配对浏览器均可使用完整工作台。hook 和受管 Agent 不得管理设备或批准配对。常规 Bot 编排沿用独立的会话身份校验。
 
 ### 1.3 多 Hub 按 `nodeId` 全局去重与最低 RTT 自动择优切路
 - 当两台主机同时接入多个共同 Hub（如同时在线于 `1ms` 的局域网 Hub 与 `38ms` 的公网云端 Hub）时，连接池按唯一 `nodeId` 合并路由候选（工作台绝不出现重复主机），每 `10s` 测量各 Hub 路径 RTT。
 - 对同一远端 `nodeId` 始终单活选用最优健康路径（局域网可达路径优先，其次取最低 RTT；新路径显著更优时平滑切路）；当前活跃 Hub 路径断线或心跳超时时，`<100ms` 自动故障切换至备用在线 Hub 路径，不会盲目重放非幂等写请求，超时或切换后先核实任务与会话连续序号状态。
-- 每个浏览器通道在对端按 `channel` 持有独立会话订阅与终端附着；通道关闭、撤销控制权或吊销浏览设备公钥时立即释放全部关联订阅与终端控制权。
+- 每个浏览器通道在对端按 `channel` 持有独立会话订阅与终端附着；通道关闭、解除配对或吊销浏览设备公钥时立即释放全部关联订阅与终端控制权。
 
 ---
 
 ## 2. 远端资源寻址与白名单边界
 
 - 本机与远程前端统一使用 `@<64 位节点指纹>/<资源 ID>` 区分非当前主控主机的远端资源，发送前校验归属并还原原始 ID（含附属旁路会话引用 `sideOfSessionId`）；个人任务统一采用全局唯一紧凑 `TaskUid`（`<8位节点前缀>-<ULID>`，兼容解析本机旧数字别名），任务内的跨机多会话活书签数组 `sessionIds[]` 与跨机指派 `assigneeBotId` 直接持有规范化的 `@<64 位节点指纹>/<原始会话或Bot ID>` 全局引用（本机资源同步时自动补齐本机节点指纹前缀，接收端落本机视图时自动识别还原）。
-- 所有跨机请求都先校验控制权，工作台按明确列举的方法分发请求。控制方法白名单见 [contracts/wire/internal/nodes.ts](../../contracts/wire/internal/nodes.ts)，**不包含** Hub 与设备配对管理（`hub.*` / `node.manage`）、业务插件安装卸载、本机自定义 Adapter 路径挂载/卸载（`agent.plugins` 的 `installLink` / `uninstall` 严格限本机）、凭据或递归多跳转发；可读写目标主机的运行默认值（`global` 与 `bot` 范围）、修改 Bot 基本资料/专属图标与默认权限档位（`bot.update`）、修改项目专属图标（`workspace.update`）、在任意远端会话底栏切换权限模式与模型（`agent.setConfig`）、发起与升格远端会话的附属侧边对话（`sideOfSessionId` 与 `session.promoteSideChat`）、查询远端主机的自定义 Agent 适配器加载与拒载升级诊断（`agent.plugins` 的只读 `list` / `reload`）、原厂命令/技能列表（`agent.commands`）与受控工作区 `@` 引用文件列表（`workspace.files`），以及编辑 Bot 记忆与专题笔记。
+- 目标主机校验直接配对关系，按明确列举的操作处理请求。同一目标的项目、Bot、会话、审批、终端、任务、诊断、设置、插件、设备和 Hub 管理在各端一致。校验内部操作及其参数，禁止透传原始凭据或递归代理。平台管理请求需来自本人，未配对设备不能自批。
 - 聊天附件与远程会话内的本地图片预览均通过 E2EE 通道按偏移分块传输（`attachment.upload` / `attachment.read` 及受控工作区图片分块读取），在浏览器端合成 `Blob URL` 渲染，Hub 服务器全程零明文接触；上传缓存随浏览器通道释放。
 - 设备授权变更记录节点/浏览设备公钥指纹前缀和动作；跨机工作台 RPC 的诊断连接 ID 带有 `peer-<指纹前缀>-`，便于按来源排查。
 
 ---
 
-## 3. 本机 Hub 与节点管理 RPC 契约
+## 3. 目标主机的 Hub 与节点管理 RPC 契约
 
 | 方法 | 输入与结果 |
 | --- | --- |
-| `hub.status` | 返回本机统一连接枢纽状态 `HubStatus`：含本机 `nodeId`、展示名称、内置入口 `allowLan` 状态与局域网可达 URL、**官方云端中继状态**（`allowOfficial`、`officialUrl` 固定 `wss://relay.itharbors.com/ws`、`officialWebUrl` 固定 `https://relay.itharbors.com`、`officialOnline`、`officialRttMs?`、`officialLastError?`、`officialInviteUrl?`、`officialInviteExpiresAtMs?`）、所有自定义外部 `upstreams[]`（`hubId`、`name`、`url`、`visibility`、`online`、`rttMs`、`lastError?`）、待人工核对 6 位 SAS 的接入申请 `pending[]` 以及已授权浏览设备列表 `devices[]`（`deviceId`、`name`、`hubName`、`approvedAtMs`、`expiresAtMs`、`multiHost`） |
-| `hub.manage` | 严格限本机认证通道调用：`action` 支持 `setLan`（`enabled: boolean`，一键开关本机局域网共享 Hub）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: 'local' \| 'official' \| string }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, multiHost?: boolean }`，核对 6 位 SAS 后批准或拒绝）、`setDeviceMultiHost`（`{ deviceId, enabled: boolean }`）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
-| `node.status` | 返回按 `nodeId` 全局唯一归并后的协作主机状态 `NodeStatus`：含本机身份、已配对协作主机列表（`online`、`activeHubId`、`activeHubName`、`rttMs`、`candidateHubCount`、`workbench` 对方是否授权本机、`allowWorkbench` 本机是否授权对方、`syncTasks` / `peerSyncTasks` 是否已双向开启「共享个人任务账本」）以及同 Hub 可发现的未配对候选主机 |
-| `node.manage` | 严格限本机认证通道调用：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`authorize` 或 `deauthorize`（`nodeId`，开关允许对方控制本机）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |
+| `hub.status` | 返回本机统一连接枢纽状态 `HubStatus`：含本机 `nodeId`、展示名称、内置入口 `allowLan` 状态与局域网可达 URL、**官方云端中继状态**（`allowOfficial`、`officialUrl` 固定 `wss://relay.itharbors.com/ws`、`officialWebUrl` 固定 `https://relay.itharbors.com`、`officialOnline`、`officialRttMs?`、`officialLastError?`、`officialInviteUrl?`、`officialInviteExpiresAtMs?`）、所有自定义外部 `upstreams[]`（`hubId`、`name`、`url`、`visibility`、`online`、`rttMs`、`lastError?`）、待人工核对 6 位 SAS 的接入申请 `pending[]` 以及已授权浏览设备列表 `devices[]`（`deviceId`、`name`、`hubName`、`approvedAtMs`、可选 `expiresAtMs`） |
+| `hub.manage` | 本人经任一可信工作台调用：`action` 支持 `setLan`（`enabled: boolean`，一键开关本机局域网共享 Hub）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: 'local' \| 'official' \| string }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean }`，核对 6 位 SAS 后批准或拒绝）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
+| `node.status` | 返回按 `nodeId` 全局唯一归并后的协作主机状态 `NodeStatus`：含本机身份、已配对协作主机列表（`online`、`activeHubId`、`activeHubName`、`rttMs`、`candidateHubCount`、`syncTasks` / `peerSyncTasks` 是否已双向开启「共享个人任务账本」）以及同 Hub 可发现的未配对候选主机 |
+| `node.manage` | 本人经任一可信工作台调用：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |
 | `node.call` | `nodeId` 指定唯一归属主机（底层自动走当前最优 RTT 的活跃 Hub E2EE 通道），`input` 允许 `list`、`progress`、`send`、`delegate`（跨机 1 跳 Bot 委派及跨机任务单点幂等开聊 `reservedSessionId = "sess_task_" + taskUid`）、`taskSync`（仅双方双向开启 `syncTasks` 时交换 `{ versionVector, mutations }` HLC 增量任务日志，接收方须在单 SQLite 事务内完整重放并写入本机 `task_merge_batches` 前像回滚日志后再唤醒本地调度器）、`workbench`。资源 ID 在该节点内解释，禁止会话与控制面嵌套路由 |
-| `node.changed` | 本机和获准 `multiHost` 的浏览设备接收变更通知。`host` 指明来源，`topic` 为 `tasks`、`settings` 或 `catalog`。无 `topic` 时重读连接状态和资源。事件不含原始内容或凭据 |
+| `node.changed` | 本机和已配对的浏览设备接收变更通知。`host` 指明来源，`topic` 为 `tasks`、`settings` 或 `catalog`。无 `topic` 时重读连接状态和资源。事件不含原始内容或凭据 |
 
 ### 跨主机委派启动
 
-`delegate` 的 `start` 操作支持 `reservedSessionId`（由发起方预留，不携带权限覆盖参数）。接收方校验来源主机、父会话和目标 Bot，直接使用目标 Bot 自身配置的默认运行配置与权限档位（未配置时回退接收端全局默认），重复收到相同预留编号时不会再次发送首条消息。活跃 Hub 路径切换或启动结果未知时由发起方查询该编号的状态。
+- **普通委派**。验证来源、父会话和目标 Bot，按目标 Bot 默认配置新建，未覆盖项继承目标主机全局配置。调用方不指定模式，父会话的模式不限制子 Bot。最多跨 Bot 一跳。
+- **任务启动**。用户显式启动或规则触发时，由任务扩展按需传入用户选定的原厂 `safetyMode`。未选则用目标 Bot 默认，选项不可用时提示重选。纯计算节点与账本节点遵循同一规则，目标无需启用任务扩展。
+- **去重与核实**。任务扩展预留 `reservedSessionId = sess_task_<taskUid>`。接收方按预留编号去重，不重复发送首条消息。断线或结果未知时先查询该编号，不能盲目重发。

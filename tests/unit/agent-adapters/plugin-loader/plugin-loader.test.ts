@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentRegistry, loadAgentPluginsIntoRegistry, readModelOptions } from '../../../../agent-adapters/adapter-registry/index.js'
-import { loadAgentPluginsFromDirectory, probeExecutableOnPath } from '../../../../agent-adapters/plugin-loader/index.js'
+import {
+  computeFileSha256,
+  loadAgentPluginsFromDirectory,
+  probeExecutableOnPath,
+  writeTrustedPluginsFileAtomic
+} from '../../../../agent-adapters/plugin-loader/index.js'
 
 const tempDirs: string[] = []
 
@@ -69,10 +74,16 @@ export default {
     await writeFile(path.join(dir, '.hidden.mjs'), 'throw new Error("should be ignored")', 'utf8')
     await writeFile(path.join(dir, 'ignored.test.mjs'), 'throw new Error("should be ignored")', 'utf8')
 
+    const trustedPluginsPath = path.join(dir, '.trusted-plugins.json')
+    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+      'custom-echo': { sha256: await computeFileSha256(path.join(dir, 'custom-echo.mjs')), source: 'single-file' },
+      broken: { sha256: await computeFileSha256(path.join(dir, 'broken.mjs')), source: 'single-file' }
+    })
+
     const registry = createAgentRegistry()
     expect(registry.listKinds().slice(0, 2)).toEqual(['antigravity', 'codex'])
 
-    const result = await loadAgentPluginsIntoRegistry(registry, dir)
+    const result = await loadAgentPluginsIntoRegistry(registry, dir, { trustedPluginsPath })
 
     expect(result.loaded).toHaveLength(1)
     expect(result.loaded[0]?.kind).toBe('custom-echo')
@@ -123,6 +134,11 @@ it('loads model capabilities from external adapters and isolates broken catalogs
       },
       createAdapter() {
         return {
+          nativeLaunchModes: [
+            { value: 'native-special', name: 'Special', description: 'Native mode' },
+            { value: 'bad mode', name: 'Bad' },
+            { value: 'disabled', name: 'Disabled', disabled: true }
+          ],
           async listModels() {
             return [{ name: 'model.v2', levels: ['low', 'bad value'], other: 'ignored' },
               { name: '-invalid', levels: [] }]
@@ -132,10 +148,14 @@ it('loads model capabilities from external adapters and isolates broken catalogs
       }
     }
   `)
+  const trustedPluginsPath = path.join(dir, '.trusted-plugins.json')
+  await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+    example: { sha256: await computeFileSha256(path.join(dir, 'example.mjs')), source: 'single-file' }
+  })
   const registry = createAgentRegistry()
   const codex = registry.getAdapter('codex')!
   registry.register({ ...codex, listModels: async () => { throw Error('offline') } })
-  expect((await loadAgentPluginsIntoRegistry(registry, dir)).errors).toEqual([])
+  expect((await loadAgentPluginsIntoRegistry(registry, dir, { trustedPluginsPath })).errors).toEqual([])
   const options = await readModelOptions(registry)
   expect(options.find(o => o.kind === 'example')).toEqual({
     kind: 'example', input: 'catalog', models: [{ name: 'model.v2', levels: ['low'] }]
@@ -143,6 +163,8 @@ it('loads model capabilities from external adapters and isolates broken catalogs
   expect(options.find(o => o.kind === 'codex')?.models).toEqual([])
   expect(options.find(o => o.kind === 'claude')?.input).toBe('text')
   expect(options.some(o => o.kind === 'generic')).toBe(false)
+  expect((await registry.catalog()).find(entry => entry.kind === 'example')?.nativeLaunchModes)
+    .toEqual([{ value: 'native-special', name: 'Special', description: 'Native mode' }])
 })
 
 it('bounds slow model catalogs and skips unrelated adapters on save', async () => {

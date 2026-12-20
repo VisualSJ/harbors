@@ -128,6 +128,9 @@ it('operates on the single local roaming ledger without polling remote compute n
   const polledHosts: string[] = []
   const changes: unknown[] = []
   let fail = false
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
   vi.spyOn(client, 'callHost').mockImplementation(async (host, method, args: any) => {
     if (method === 'task.list') {
       polledHosts.push(host)

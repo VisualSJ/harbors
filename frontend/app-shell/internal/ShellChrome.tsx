@@ -82,7 +82,7 @@ export function ConnectionActions({
   return (
     <div className="hb-topbar__right">
       {!remote && isConnected && conn.serverInfo?.canManageLan === true && (
-        <LanManager onOpen={onOpenPhone} />
+        <LanManager conn={conn} onOpen={onOpenPhone} />
       )}
       {isConnected && deviceMenu ? deviceMenu : (
         <Button
@@ -106,6 +106,7 @@ export function ConnectionActions({
 export function RemoteHubHostMenu({
   targets,
   currentNodeId,
+  connState = 'unknown',
   compact = false,
   onSelectHost,
   onSwitchHost,
@@ -113,6 +114,7 @@ export function RemoteHubHostMenu({
 }: {
   readonly targets: readonly StoredTargetBinding[]
   readonly currentNodeId: string | null
+  readonly connState?: ConnectionSnapshot['state']
   readonly compact?: boolean
   readonly onSelectHost: (nodeId: string) => void
   readonly onSwitchHost: () => void
@@ -122,6 +124,7 @@ export function RemoteHubHostMenu({
   const [open, setOpen] = useState(false)
   const current = targets.find((item) => item.nodeId === currentNodeId)
   const currentLabel = current?.name || (currentNodeId ? currentNodeId.slice(0, 12) : t('conn.connected'))
+  const connMeta = connectionTone(connState, t)
 
   return (
     <Popover
@@ -135,10 +138,10 @@ export function RemoteHubHostMenu({
           variant="ghost"
           size="sm"
           className={compact ? 'hb-rail-btn hb-rail-status-btn' : 'hb-topbar__icon-btn'}
-          aria-label={`${t('hub.savedHostsTitle')} · ${currentLabel}`}
-          title={`${t('hub.savedHostsTitle')} · ${currentLabel}`}
+          aria-label={`${t('hub.savedHostsTitle')} · ${currentLabel} · ${connMeta.label}`}
+          title={`${t('hub.savedHostsTitle')} · ${currentLabel} · ${connMeta.label}`}
         >
-          <StatusIcon tone="idle">
+          <StatusIcon tone={connMeta.tone} pulse={connMeta.pulse} title={connMeta.label}>
             <ServerIcon size={compact ? 17 : 15} aria-hidden />
           </StatusIcon>
           {!compact && targets.length >= 2 && <span>{targets.length}</span>}
@@ -152,7 +155,7 @@ export function RemoteHubHostMenu({
           const label = target.name || target.nodeId.slice(0, 12)
           return (
             <div key={target.nodeId}>
-              <StatusDot tone={isCurrent ? 'idle' : 'muted'} />
+              <StatusDot tone={isCurrent ? connMeta.tone : 'muted'} pulse={isCurrent && connMeta.pulse} />
               <bdi>{label}</bdi>
               {isCurrent ? (
                 <span className="hb-node-grant">{t('hub.currentHostBadge')}</span>
@@ -288,33 +291,89 @@ export function ShellBanners({
   const { t } = useI18n()
   const hasSession = Boolean(connectionKey)
 
+  const connMessage =
+    conn.versionMismatch
+      ? conn.error
+        ? `${t('conn.versionMismatch')} (${t('conn.versionMismatchDetail', { detail: conn.error })})`
+        : t('conn.versionMismatch')
+      : conn.state === 'revoked'
+        ? t('conn.revokedHint')
+        : conn.state === 'host_offline'
+          ? t('conn.hostOfflineHint')
+          : conn.state === 'auth_failed'
+            ? t('conn.authFailedHint')
+            : conn.state === 'unknown'
+              ? t('conn.unknownHint')
+              : conn.needsLaunch
+                ? t('conn.launch')
+                : conn.state === 'connecting' || conn.state === 'authenticating'
+                  ? t('conn.connecting')
+                  : t(remote ? 'lan.reconnecting' : 'conn.retrying')
+  const connBannerVariant =
+    conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
+      ? 'danger'
+      : 'warning'
+  const connDotTone =
+    conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
+      ? 'error'
+      : conn.state === 'unknown'
+        ? 'muted'
+        : 'warning'
+  const connPulse = conn.state === 'connecting' || conn.state === 'authenticating' || conn.state === 'reconnecting'
+
   return (
     <>
-      {!hasSession && remote && conn.state !== 'connected' ? (
-        <Banner layout="strip" variant="warning">
-          {t('lan.reconnecting')}
+      {conn.buildMismatch && (
+        <Banner
+          layout="strip"
+          variant="warning"
+          action={
+            <Button size="sm" variant="primary" onClick={() => window.location.reload()}>
+              {t('conn.refresh')}
+            </Button>
+          }
+        >
+          {t('conn.buildMismatch')}
+        </Banner>
+      )}
+      {!hasSession && conn.compatError ? (
+        <Banner
+          layout="strip"
+          variant="danger"
+          action={
+            <Button size="sm" variant="secondary" onClick={onOpenConnection}>
+              {t('conn.settings')}
+            </Button>
+          }
+        >
+          {`${t('conn.compatError')} (${conn.compatError.code}/${conn.compatError.layer}/${conn.compatError.upgradeTarget}): ${conn.compatError.message}`}
+        </Banner>
+      ) : !hasSession && remote && conn.state !== 'connected' ? (
+        <Banner layout="strip" variant={connBannerVariant}>
+          {connMessage}
         </Banner>
       ) : !hasSession && conn.state !== 'connected' ? (
         <Banner
           layout="strip"
-          variant={conn.state === 'error' ? 'danger' : 'warning'}
+          variant={connBannerVariant}
           action={
             <>
               <Button size="sm" variant="secondary" onClick={onOpenConnection}>
                 {t('conn.settings')}
               </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => void sharedProtocolClient.connect()}
-              >
-                {t('conn.reconnect')}
-              </Button>
+              {conn.state !== 'revoked' && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void sharedProtocolClient.connect()}
+                >
+                  {t('conn.reconnect')}
+                </Button>
+              )}
             </>
           }
         >
-          {t(conn.needsLaunch ? 'conn.launch'
-            : conn.state === 'connecting' || conn.state === 'authenticating' ? 'conn.connecting' : 'conn.retrying')}
+          {connMessage}
         </Banner>
       ) : hasSession && conn.state !== 'connected' && showReconnectNotice ? (
         <div
@@ -323,9 +382,9 @@ export function ShellBanners({
           aria-live="polite"
           data-testid="reconnect-notice"
         >
-          <StatusDot tone={conn.state === 'error' ? 'error' : 'warning'} pulse />
-          <span>{t(remote ? 'lan.reconnecting' : 'conn.retrying')}</span>
-          {!remote && (
+          <StatusDot tone={connDotTone} pulse={connPulse} />
+          <span>{connMessage}</span>
+          {!remote && conn.state !== 'revoked' && (
             <Button
               size="sm"
               variant="ghost"

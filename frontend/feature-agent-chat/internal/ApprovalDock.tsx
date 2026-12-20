@@ -5,13 +5,15 @@ import { formatApprovalPreview, ShieldIcon } from './chat-helpers.js'
 export interface ApprovalDockProps {
   readonly approvals: readonly AgentApprovalModel[]
   readonly busy: boolean
+  readonly disabled?: boolean
   readonly onDecision: (requestId: string, decision: 'allow' | 'deny') => void
 }
 
-export function ApprovalDock({ approvals, busy, onDecision }: ApprovalDockProps) {
+export function ApprovalDock({ approvals, busy, disabled = false, onDecision }: ApprovalDockProps) {
   const t = useT()
   const { locale } = useI18n()
   if (approvals.length === 0) return null
+  const isDisabled = busy || disabled
 
   return (
     <div className="hb-chat__approval-dock" role="region" aria-label={t('chat.approvalsAria')}>
@@ -34,7 +36,7 @@ export function ApprovalDock({ approvals, busy, onDecision }: ApprovalDockProps)
                   size="sm"
                   variant="ghost"
                   className="hb-chat__deny-btn"
-                  disabled={busy}
+                  disabled={isDisabled}
                   onClick={() => onDecision(item.requestId, 'deny')}
                 >
                   {t('chat.deny')}
@@ -42,7 +44,7 @@ export function ApprovalDock({ approvals, busy, onDecision }: ApprovalDockProps)
                 <Button
                   size="sm"
                   variant="primary"
-                  disabled={busy}
+                  disabled={isDisabled}
                   onClick={() => onDecision(item.requestId, 'allow')}
                 >
                   {t('chat.allow')}

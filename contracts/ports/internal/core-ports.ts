@@ -110,6 +110,7 @@ export interface CreateBotSessionOptions {
   readonly model?: string
   readonly effort?: string
   readonly safetyMode?: PermissionTier
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
 }
 
 export interface IBotService {

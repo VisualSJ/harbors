@@ -1,5 +1,15 @@
 import { spawn } from 'node:child_process'
-import { existsSync, openSync, closeSync } from 'node:fs'
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fchmodSync,
+  lstatSync,
+  openSync,
+  renameSync,
+  unlinkSync
+} from 'node:fs'
 import { chmod, mkdir, readFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
@@ -13,6 +23,104 @@ import {
   type Result
 } from '@harbor/contracts'
 import { verifySocketDirTrust } from './socket-dir-trust.js'
+
+export const DEFAULT_DAEMON_LOG_MAX_BYTES = 10 * 1024 * 1024
+export const DEFAULT_DAEMON_LOG_MAX_BACKUPS = 5
+
+export interface DaemonLogRotationOptions {
+  readonly maxBytes?: number
+  readonly maxBackups?: number
+}
+
+export function rotateLogFileIfNeeded(
+  logPath: string,
+  options: DaemonLogRotationOptions = {}
+): { readonly rotated: boolean; readonly refused?: string } {
+  const maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_DAEMON_LOG_MAX_BYTES)
+  const maxBackups = Math.max(1, options.maxBackups ?? DEFAULT_DAEMON_LOG_MAX_BACKUPS)
+  let stats
+  try {
+    stats = lstatSync(logPath)
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { rotated: false }
+    }
+    return { rotated: false, refused: (cause as Error).message }
+  }
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    return { rotated: false, refused: 'daemon log path must be a regular file (no symlinks)' }
+  }
+  if (stats.size < maxBytes) {
+    return { rotated: false }
+  }
+
+  const oldest = `${logPath}.${maxBackups}`
+  try {
+    unlinkSync(oldest)
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return { rotated: false, refused: (cause as Error).message }
+    }
+  }
+  for (let i = maxBackups - 1; i >= 1; i -= 1) {
+    const src = `${logPath}.${i}`
+    const dst = `${logPath}.${i + 1}`
+    try {
+      renameSync(src, dst)
+      if (process.platform !== 'win32') {
+        chmodSync(dst, 0o600)
+      }
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return { rotated: false, refused: (cause as Error).message }
+      }
+    }
+  }
+  const firstBackup = `${logPath}.1`
+  try {
+    renameSync(logPath, firstBackup)
+    if (process.platform !== 'win32') {
+      chmodSync(firstBackup, 0o600)
+    }
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return { rotated: false, refused: (cause as Error).message }
+    }
+  }
+  return { rotated: true }
+}
+
+export function openRotatingLogFile(
+  logPath: string,
+  options: DaemonLogRotationOptions = {}
+): number | undefined {
+  const rotation = rotateLogFileIfNeeded(logPath, options)
+  if (rotation.refused) {
+    return undefined
+  }
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_APPEND |
+    fsConstants.O_CREAT |
+    (process.platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+      ? fsConstants.O_NOFOLLOW
+      : 0)
+  let fd: number
+  try {
+    fd = openSync(logPath, flags, 0o600)
+  } catch {
+    return undefined
+  }
+  if (process.platform !== 'win32') {
+    try {
+      fchmodSync(fd, 0o600)
+    } catch {
+      closeSync(fd)
+      return undefined
+    }
+  }
+  return fd
+}
 
 export interface DaemonPaths {
   readonly harborHome: string
@@ -223,6 +331,9 @@ async function ensureSecureRuntimeDirs(paths: DaemonPaths): Promise<Result<void>
 
   try {
     await mkdir(paths.logsDir, { recursive: true, mode: 0o700 })
+    if (process.platform !== 'win32') {
+      await chmod(paths.logsDir, 0o700)
+    }
   } catch {
     // Non-fatal: daemon can still launch with stdio ignored if log directory is unavailable
   }
@@ -275,12 +386,7 @@ export async function spawnDaemon(
   const compatible = await checkBusinessCompatibility(paths.harborHome, serverEntry)
   if (!compatible.ok) return compatible
 
-  let logFd: number | undefined
-  try {
-    logFd = openSync(paths.daemonLogPath, 'a', 0o600)
-  } catch {
-    logFd = undefined
-  }
+  const logFd = openRotatingLogFile(paths.daemonLogPath)
 
   let childPid: number | undefined
   let exited = false

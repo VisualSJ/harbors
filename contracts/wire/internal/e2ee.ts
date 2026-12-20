@@ -30,6 +30,19 @@ export interface E2eeTranscriptInput {
   readonly responderPublicKey: string
   readonly responderEphPublicKey: string
   readonly responderNonce: string
+  readonly version?: 1 | 2
+  readonly initiatorKind?: 'device' | 'node'
+  readonly channelId?: string
+  readonly inviteId?: string
+  readonly canonicalHubKey?: string
+  /**
+   * When any v2 security or compat negotiation field is present, the transcript
+   * upgrades to `harbor-e2ee-v2` and binds hub/channel context plus compatTag,
+   * wireVersion, and canonical sorted effectiveCapabilities under Ed25519.
+   */
+  readonly compatTag?: string
+  readonly wireVersion?: number
+  readonly effectiveCapabilities?: readonly string[]
 }
 
 export interface DerivedE2eeKeys {
@@ -165,7 +178,130 @@ export function generateX25519KeyPair(): X25519KeyPair {
   }
 }
 
+export function canonicalizeE2eeCapabilities(
+  capabilities: readonly string[] | undefined
+): string[] {
+  if (!capabilities || capabilities.length === 0) return []
+  return [...new Set(capabilities)].sort((a, b) => a.localeCompare(b))
+}
+
+function normalizeIpv6Host(hostname: string): string {
+  const lower = hostname.toLowerCase().replace(/\.+$/, '')
+  return lower.includes(':') && !lower.startsWith('[') ? `[${lower}]` : lower
+}
+
+export function isLoopbackHostname(rawHostname: string): boolean {
+  const host = rawHostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (host === 'localhost' || host === '::1') return true
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true
+  if (/^::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true
+  return false
+}
+
+export function isPrivateOrLoopbackHostname(rawHostname: string): boolean {
+  const host = rawHostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (isLoopbackHostname(host)) return true
+  const ipv4 = host.startsWith('::ffff:') ? host.slice(7) : host
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ipv4)) return true
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(ipv4)) return true
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(ipv4)) return true
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(ipv4)) return true
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(ipv4)) return true
+  // IPv6 ULA (fc00::/7) and link-local (fe80::/10)
+  if (/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host)) return true
+  return false
+}
+
+export function isPublicPlaintextWsUrl(rawUrl: string): boolean {
+  try {
+    const trimmed = rawUrl.trim()
+    const parsed = new URL(/^[a-z]+:\/\//i.test(trimmed) ? trimmed : `ws://${trimmed}`)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'http:') return false
+    return !isPrivateOrLoopbackHostname(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+export function deriveCanonicalHubKey(input: {
+  readonly url?: string
+  readonly hubId?: string
+  readonly isLan?: boolean
+  readonly hostNodeId?: string
+  readonly hubPublicKey?: string
+}): string {
+  if ((input.isLan || input.hubId === 'lan' || input.hubId === 'local') && input.hostNodeId) {
+    return `lan:${input.hostNodeId.toLowerCase()}`
+  }
+  const rawUrl = input.url?.trim()
+  if (!rawUrl) {
+    if (input.hubId) return `hub:${input.hubId}`
+    return 'unknown'
+  }
+  const withProto = /^[a-z]+:\/\//i.test(rawUrl) ? rawUrl : `ws://${rawUrl}`
+  const parsed = new URL(withProto)
+  let scheme = parsed.protocol.toLowerCase()
+  if (scheme === 'https:') scheme = 'wss:'
+  else if (scheme === 'http:') scheme = 'ws:'
+  if (scheme !== 'ws:' && scheme !== 'wss:') {
+    throw new Error(`Unsupported Hub URL scheme: ${scheme}`)
+  }
+  const host = normalizeIpv6Host(parsed.hostname)
+  const port = parsed.port
+  const isDefaultPort = (scheme === 'wss:' && port === '443') || (scheme === 'ws:' && port === '80')
+  const hostPort = port && !isDefaultPort ? `${host}:${port}` : host
+  let path = parsed.pathname.replace(/\/{2,}/g, '/')
+  if (!path || path === '/') {
+    path = '/ws'
+  } else {
+    path = path.replace(/\/+$/, '') || '/ws'
+  }
+  const base = `${scheme}//${hostPort}${path}`
+  if (input.hubPublicKey && HEX_64_RE.test(input.hubPublicKey)) {
+    return `${base}#fp:${sha256Hex(input.hubPublicKey).slice(0, 16)}`
+  }
+  return base
+}
+
 export function computeE2eeTranscriptHash(input: E2eeTranscriptInput): string {
+  const bindCompat =
+    input.compatTag !== undefined ||
+    input.wireVersion !== undefined ||
+    input.effectiveCapabilities !== undefined
+  const useV2 =
+    input.version === 2 ||
+    (input.version !== 1 &&
+      (input.initiatorKind !== undefined ||
+        input.channelId !== undefined ||
+        input.inviteId !== undefined ||
+        input.canonicalHubKey !== undefined ||
+        bindCompat))
+  if (useV2) {
+    const canonicalCaps = canonicalizeE2eeCapabilities(input.effectiveCapabilities).join(',')
+    const canonical = [
+      'harbor-e2ee-v2',
+      input.initiatorId,
+      input.initiatorPublicKey,
+      input.initiatorEphPublicKey,
+      input.initiatorNonce,
+      input.responderNodeId,
+      input.responderPublicKey,
+      input.responderEphPublicKey,
+      input.responderNonce,
+      input.initiatorKind ?? '',
+      input.channelId ?? '',
+      input.inviteId ?? '',
+      input.canonicalHubKey ?? '',
+      ...(bindCompat
+        ? [
+            input.compatTag ?? '',
+            input.wireVersion !== undefined ? String(input.wireVersion) : '',
+            canonicalCaps
+          ]
+        : [])
+    ].join('|')
+    return sha256Hex(canonical)
+  }
   const canonical = [
     'harbor-e2ee-v1',
     input.initiatorId,

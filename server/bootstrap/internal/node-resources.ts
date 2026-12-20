@@ -1,14 +1,36 @@
 import {
+  arbitrateTaskSafetyMode,
+  computeEffectiveCapabilities,
   NodeDelegateResult,
   NodeSnapshot,
   normalizePermissionTier,
+  PEER_SOURCE_FORWARD_POLICY,
+  PEER_TARGET_RESOURCE_POLICY_DIRECT,
+  PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
+  peerGrantToCapabilities,
   resolveDefaults,
   TaskSyncDeltaSchema,
+  type DeviceCapability,
   type NodeOperation,
+  type PeerEffectiveGrant,
   type PermissionTier,
   type SessionDelegationOrigin
 } from '@harbor/contracts'
 import type { RpcDispatcherDeps } from '../../rpc-dispatcher/index.js'
+
+export interface NodeResourceCaller {
+  readonly nodeId: string
+  readonly name?: string
+  readonly taskRead?: boolean
+  readonly fullTrust?: boolean
+  readonly peerGrant?: Partial<PeerEffectiveGrant> | null
+  readonly delegatedCapabilities?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly sourceForwardPolicy?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly targetResourcePolicy?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly pairingVersion?: 2 | 3
+  readonly viaPhone?: boolean
+  readonly isLocalSelf?: boolean
+}
 
 export function nodeResources({
   admit,
@@ -32,15 +54,78 @@ export function nodeResources({
   const starting = new Set<string>()
   return async (
     input: NodeOperation,
-    caller?: { readonly nodeId: string; readonly name?: string }
+    caller?: NodeResourceCaller
   ) => {
     if (input.op === 'workbench') throw Error('需要独立授权')
+
+    // Four-layer intersection enforcement for inbound peer requests.
+    let canReadTasksByAuthz = caller?.taskRead !== false
+    let canExecuteTasks = false
+    if (caller && !caller.isLocalSelf && caller.peerGrant !== undefined) {
+      const peerGrant = caller.peerGrant
+      const viaPhone = caller.viaPhone === true || (input.op !== 'taskSync' && input.viaPhone === true)
+      if (!peerGrant || (peerGrant.grant !== 'read' && peerGrant.grant !== 'write')) {
+        throw Error('未授权访问')
+      }
+      if (input.op === 'taskSync') {
+        if (peerGrant.grant !== 'write' || peerGrant.syncTasks !== true) {
+          throw Error('未开启任务账本共享')
+        }
+      } else {
+        const delegatedCaps = input.delegatedCapabilities ?? caller.delegatedCapabilities
+        if (!delegatedCaps) {
+          // Strict conservative ceiling for missing delegatedCapabilities (v2 peers):
+          // NEVER allow write, execute, task, or sync; allow only read-only workspace list/progress with tasks hidden.
+          if (input.op !== 'list' && input.op !== 'progress') {
+            throw Error('未授权：缺少 delegatedCapabilities，已拒绝写操作或特权请求')
+          }
+          if (peerGrant.workbench !== true) {
+            throw Error('未授权访问')
+          }
+          canReadTasksByAuthz = false
+        } else {
+          const targetPeerCaps = peerGrantToCapabilities(peerGrant)
+          const effectiveCaps = computeEffectiveCapabilities({
+            deviceGrant: delegatedCaps,
+            sourceForwardPolicy: caller.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
+            targetPeerGrant: targetPeerCaps,
+            targetResourcePolicy:
+              caller.targetResourcePolicy ??
+              (viaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
+          })
+          canExecuteTasks = effectiveCaps.taskExecute === true
+          if (input.op === 'list' || input.op === 'progress') {
+            if (!effectiveCaps.workspaceRead) throw Error('未授权访问工作区')
+            canReadTasksByAuthz = canReadTasksByAuthz && effectiveCaps.taskRead === true
+          } else if (input.op === 'send') {
+            if (peerGrant.grant !== 'write' || !effectiveCaps.agentChat) {
+              throw Error('未授权发送会话消息')
+            }
+          } else if (input.op === 'task') {
+            if (peerGrant.grant !== 'write' || !effectiveCaps.taskWrite) {
+              throw Error('未授权修改任务')
+            }
+          } else if (input.op === 'delegate') {
+            const canDelegate =
+              peerGrant.grant === 'write' &&
+              (input.action === 'status'
+                ? effectiveCaps.workspaceRead || effectiveCaps.taskExecute
+                : effectiveCaps.taskExecute)
+            if (!canDelegate) {
+              throw Error('未授权跨机委派执行')
+            }
+          }
+        }
+      }
+    }
+
     if (input.op === 'list') {
       const workspaces = workspaceService.list().filter(w => w.workspaceId !== '__harbor_bots__')
       const shared = new Set(workspaces.map(w => w.workspaceId))
+      const canReadTasks = available('task') && canReadTasksByAuthz
       return NodeSnapshot.parse({
         workspaces,
-        tasks: available('task') ? (tasks?.list() ?? []) : [],
+        tasks: canReadTasks ? (tasks?.list() ?? []) : [],
         bots: available('bot') ? botService.list() : [],
         sessions: (available('bot') ? sessionService.listSessions() : []).flatMap((s) => {
           const botId = s.botId || s.createdByBotId
@@ -92,7 +177,12 @@ export function nodeResources({
       const command = input.command
       if (command.action === 'create' ? command.id !== undefined : !command.id) throw Error('任务编号无效')
       const release = admit?.('task.change', command)
-      try { tasks.command(command) } finally { release?.() }
+      try {
+        const actor = caller && !caller.isLocalSelf && !caller.fullTrust
+          ? { kind: 'remote_device' as const, deviceId: `peer:${caller.nodeId}`, canExecute: canExecuteTasks }
+          : { kind: 'local_admin' as const }
+        tasks.command(command, actor)
+      } finally { release?.() }
       return true
     }
     if (!available('bot')) throw Error('Orchestration unavailable')
@@ -118,15 +208,29 @@ export function nodeResources({
           botSafetyMode: targetBot.safetyMode
         })
         const effectiveKind = resolved.agent ?? targetBot.agentKind
-        const hasTargetExplicit = Boolean(
-          resolved.safetyMode ||
-            (targetBot.safetyMode && targetBot.safetyMode !== 'compat') ||
-            effectiveKind === 'antigravity'
-        )
         const targetOwnTier: PermissionTier =
           resolved.safetyMode ??
           normalizePermissionTier(targetBot.safetyMode, effectiveKind) ??
-          (effectiveKind === 'antigravity' ? 'auto' : 'default')
+          'default'
+        // Ordinary Bot delegation uses the target Bot's own default. Explicit
+        // task launch modes retain their existing task authorization checks.
+        let effectiveSafetyMode = targetOwnTier
+        const effectiveNativeMode = input.nativeLaunchMode ??
+          (resolved.nativeLaunchMode && !input.safetyMode ? { agent: effectiveKind, value: resolved.nativeLaunchMode } : undefined)
+        if (input.nativeLaunchMode && (input.origin.botId !== 'harbor-task' || caller?.fullTrust !== true)) {
+          throw Error('该目标不支持此原厂任务模式或尚未确认完整信任')
+        }
+        if (input.origin.botId === 'harbor-task' && caller?.fullTrust === true) {
+          effectiveSafetyMode = input.safetyMode ?? targetOwnTier
+        } else if (input.origin.botId === 'harbor-task') {
+          const arbitration = arbitrateTaskSafetyMode({
+            requestedMode: input.safetyMode,
+            targetCeilingMode: targetOwnTier,
+            isRemoteOrCrossHost: true
+          })
+          if (!arbitration.ok) throw Error(arbitration.reason)
+          effectiveSafetyMode = arbitration.effectiveMode
+        }
         const reserved = input.reservedSessionId
         if (reserved) {
           if (starting.has(reserved)) throw Error('委派正在启动')
@@ -154,9 +258,7 @@ export function nodeResources({
             botId: targetBot.botId,
             createdByBotId: null,
             createdBySessionId: null,
-            defaultSafetyMode:
-              input.safetyMode ??
-              (hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined),
+            ...(effectiveNativeMode ? { nativeLaunchMode: effectiveNativeMode } : { defaultSafetyMode: effectiveSafetyMode }),
             delegatedFrom
           })
           if (!created.ok) throw Error(created.error.message)

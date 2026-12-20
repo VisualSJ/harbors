@@ -18,7 +18,7 @@ Harbors 提供可插拔的动态 Agent 适配器架构，允许外部开发者�
 
 ### 安全与隔离红线
 1. **禁止覆盖内置核心引擎 ID**：自定义 Adapter 的 `id`（即 `AgentKind`，须匹配 `/^[a-z0-9][a-z0-9-_]{1,47}$/`）严禁与上述 5 个内置 `kind` 重名，防止损坏的第三方插件覆盖原厂核心引擎；同 `id` 重复的外部插件亦按确定性扫描顺序拦截后加载项并记入拒载诊断列表。
-2. **严禁自动扫描并执行项目 Git 工作区脚本**：自定义 Adapter 在本机 `daemon` 进程内以当前系统用户权限运行，**绝不扫描或自动加载克隆代码仓库内的目录（如拒绝 `<repo>/.harbor/agents/`）**，杜绝打开陌生仓库触发远程代码执行（RCE）。所有插件仅从本机受保护的 `$HARBOR_HOME/config/agents/`（`0o700`）或本机用户显式批准写入 `$HARBOR_HOME/config/agent-links.json` 的本地目录加载。
+2. **严禁自动扫描并执行项目 Git 工作区脚本**：自定义 Adapter 在本机 `daemon` 进程内以当前系统用户权限运行，**绝不扫描或自动加载克隆代码仓库内的目录（如拒绝 `<repo>/.harbor/agents/`）**，杜绝打开陌生仓库触发远程代码执行（RCE）。所有插件仅从本机受保护的 `$HARBOR_HOME/config/agents/`（`0o700`）或本人在可信工作台或目标主机 CLI 显式批准写入 `$HARBOR_HOME/config/agent-links.json` 的本地目录加载。
 
 ---
 
@@ -30,7 +30,7 @@ Harbors 提供可插拔的动态 Agent 适配器架构，允许外部开发者�
    - **标准文件夹包（推荐）**：`~/.harbor/config/agents/<adapter-id>/adapter.json`（及 `"driver": "custom"` 模式下的 `index.mjs` 等本地模块）；
    - **向下兼容单文件插件**：继续兼容该根目录下的单文件 `*.mjs` / `*.js`（旧整数 `apiVersion: 1` 自动归一化为 `adapterApiVersion: "1.0"`；忽略隐藏文件与 `*.test.*`）。
 2. **任意本地开发目录直连（`--link` 免拷贝挂载）**：
-   - `$HARBOR_HOME/config/agent-links.json` 持久化记录本机用户通过 `harbor agent install <dir> --link` 或本机桌面「设置 → Agent 适配器 → 添加本地文件夹」显式批准的外部文件夹绝对路径列表（如 `~/Projects/my-cursor-adapter`），扫描时与受管目录一并校验加载。
+   - `$HARBOR_HOME/config/agent-links.json` 持久化记录本人通过 `harbor agent install <dir> --link` 或任一可信工作台的目标主机「设置 → Agent 适配器 → 添加本地文件夹」显式批准的外部文件夹绝对路径列表（如 `~/Projects/my-cursor-adapter`），扫描时与受管目录一并校验加载。
 
 ### 2.2 免重启自动发现与 ESM 缓存穿透热重载
 

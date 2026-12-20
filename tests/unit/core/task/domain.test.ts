@@ -99,6 +99,30 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   expect(taskDocument({ ...base, author: 'system' }).author).toBe('system')
   expect(taskDocument({ ...base, author: 'schedule #2' }).author).toBe('schedule #2')
   expect(
+    taskDocument({
+      ...base,
+      executionGrant: {
+        grantId: 'grant_1',
+        grantedBy: { kind: 'local_admin' },
+        grantScope: 'single_run',
+        taskContentHash: 'a'.repeat(64),
+        targetHost: 'self',
+        assigneeBotId: 'bot_1',
+        maxSafetyMode: 'default',
+        allowSchedule: false,
+        allowMissedCatchUp: false,
+        grantedAtMs: 1000,
+        authorizationStatus: 'active'
+      }
+    }).executionGrant?.grantId
+  ).toBe('grant_1')
+  expect(
+    taskDocument({
+      ...base,
+      executionGrant: { invalid: true } as unknown as TaskRecord['executionGrant']
+    }).executionGrant
+  ).toBeUndefined()
+  expect(
     taskDocument({ ...base, assigneeBotId: 'bot_1', sessionId: 'sess_1' })
   ).toMatchObject({ assigneeBotId: 'bot_1', sessionId: 'sess_1', sessionIds: ['sess_1'] })
   expect(
@@ -334,4 +358,28 @@ it('formats structured Markdown task prompts with metadata, comments and DAG con
   const p2Prompt = formatTaskPrompt(p2WithTag)
   expect(p2Prompt).toContain('- 优先级：P2')
   expect(p2Prompt).toContain('- 标签：ops')
+})
+
+it('preserves native launch settings and rejects a second launch mode before inserting', () => {
+  const rows: TaskRecord[] = []
+  const nativeLaunchMode = { agent: 'claude', value: 'native-special' }
+  const fields = { title: 'Review', nativeLaunchMode }
+  const task = add(rows, '1', fields, 'user')
+  expect(task.nativeLaunchMode).toEqual(nativeLaunchMode)
+  const restored = taskDocument(task)
+  expect(restored.nativeLaunchMode).toEqual(nativeLaunchMode)
+  expect(restored.launchSafetyMode).toBeUndefined()
+
+  expect(() => add(rows, '2', { ...fields, launchSafetyMode: 'plan' }, 'user')).toThrow(
+    '请选择一种启动模式'
+  )
+  expect(rows).toEqual([task])
+})
+
+it('discards malformed native launch settings when reading a task', () => {
+  const task = add([], '1', { title: 'Review' }, 'user')
+  for (const nativeLaunchMode of ['plan', { value: 'plan' }, { agent: 'claude', value: 1 }]) {
+    const record = { ...task, nativeLaunchMode } as unknown as TaskRecord
+    expect(taskDocument(record).nativeLaunchMode).toBeUndefined()
+  }
 })

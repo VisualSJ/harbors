@@ -1,5 +1,6 @@
 import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
+  enginePermissionChoices,
   isRecurringSchedule,
   type PermissionTier,
   type TaskRecurrence,
@@ -24,10 +25,49 @@ export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
   { value: 'bypass', zh: 'Turbo / Bypass', en: 'Turbo / Bypass', shortZh: 'Bypass', shortEn: 'Bypass' }
 ]
 
+export function taskLaunchSafetyOptions(assignee?: { readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly PermissionTier[]; readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[] }) {
+  const inherit = TASK_LAUNCH_SAFETY_OPTIONS[0]!
+  if (!assignee?.agentKind) return [inherit]
+  const supported = assignee.supportedSafetyModes
+  const known = ['codex', 'claude'].includes(assignee.agentKind)
+  const standard = supported || known ? enginePermissionChoices(assignee.agentKind)
+    .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
+    .map(choice => ({ value: choice.value, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name })) : []
+  return [inherit, ...standard, ...(assignee.nativeLaunchModes ?? []).filter(choice => !choice.disabled)
+    .map(choice => ({ value: `@native:${choice.value}`, zh: choice.name, en: choice.name, shortZh: choice.name, shortEn: choice.name }))]
+}
+
 export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' | 'en' = 'zh'): string {
   const found = TASK_LAUNCH_SAFETY_OPTIONS.find((opt) => opt.value === (mode ?? 'inherit'))
   if (!found) return mode ?? (locale === 'zh' ? '继承权限' : 'Inherit')
   return locale === 'zh' ? found.shortZh : found.shortEn
+}
+
+export function taskNeedsReauthorization(
+  task: Pick<TaskRecord, 'assigneeBotId' | 'executionGrant' | 'schedule'>
+): boolean {
+  if (!task.assigneeBotId || !task.schedule) return false
+  return !task.executionGrant || task.executionGrant.authorizationStatus !== 'active'
+}
+
+export function taskReauthMessage(
+  task: Pick<TaskRecord, 'executionGrant'>,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const status = task.executionGrant?.authorizationStatus
+  if (status === 'authorization_revoked') {
+    return locale === 'zh'
+      ? '原授权已被撤销，需本机管理员重新授权后恢复自动执行'
+      : 'Authorization was revoked. Re-authorize on the host to resume automatic runs.'
+  }
+  if (status === 'invalidated') {
+    return locale === 'zh'
+      ? '任务内容或配置已变更，原授权已失效，需重新授权'
+      : 'Task content changed and the previous grant was invalidated. Re-authorize to resume.'
+  }
+  return locale === 'zh'
+    ? '缺少有效执行授权，已暂停自动触发，请重新授权'
+    : 'Missing execution grant; automatic runs are paused until re-authorized.'
 }
 
 export const lanes = {

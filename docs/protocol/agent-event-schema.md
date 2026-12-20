@@ -10,9 +10,9 @@
 
 | 模式 | `agentMode` 值 | 数据来源 | 前端能力级别 |
 | :--- | :--- | :--- | :--- |
-| **结构化原生模式** | `structured` | 具体 Agent Adapter 直接对接 CLI 的 `stream-json` / JSONL-RPC / ACP / SDK 与本地 Transcript | **完整原生体验**：流式聊天气泡、Thinking 折叠、Tool Call 卡片、行内审批按钮、Token 用量统计、可一键切回日志/终端 |
+| **结构化原生模式** | `structured` | 具体 Agent Adapter 直接对接 CLI 的 `stream-json` / JSONL-RPC / ACP / SDK 与本地 Transcript | **完整原生体验**：流式聊天气泡、Thinking 折叠、Tool Call 卡片、行内审批按钮、Token 用量统计、可从第二栏切换到独立终端 |
 | **终端感知模式** | `pty` | `process-detector` 进程探测 + `hook-bridge` Hook 信号 + 轻量静默/状态探测 | **增强终端体验**：完整 `xterm.js` 终端 + 侧边栏 Agent 图标/状态灯（运行中 / 等待审批 / 空闲）+ 桌面通知 |
-| **普通 Shell 模式** | `none` | 纯 PTY 终端（未检测到任何已知 Agent） | 标准多终端分屏体验 |
+| **普通 Shell 模式** | `none` | 纯 PTY 终端（未检测到任何已知 Agent） | 单会话终端视图，第二栏可切换终端 |
 
 > 当用户在 `none` 模式的普通终端中手动运行 `claude` 或 `codex` 时，服务端检测到进程/Hook 后自动发出 `agent.detected` 事件，将前端该会话无缝升级为 `pty` 感知态；当该 Agent 退出回到 Shell 时自动回落为 `none`。
 

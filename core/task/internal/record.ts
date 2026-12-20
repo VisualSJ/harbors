@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   formatHlc,
+  TaskExecutionGrantSchema,
   taskIdPrefix,
   taskOperation,
+  type TaskExecutionGrant,
   type TaskMergeBatch,
   type TaskMergeCycleFix,
   type TaskMutation,
@@ -94,6 +96,10 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.launchSafetyMode === 'string' && t.launchSafetyMode
       ? (t.launchSafetyMode as TaskRecord['launchSafetyMode'])
       : undefined
+  const nativeMode = t.nativeLaunchMode && typeof t.nativeLaunchMode === 'object'
+    ? (t.nativeLaunchMode as Record<string, unknown>) : undefined
+  const nativeLaunchMode = nativeMode && typeof nativeMode.agent === 'string' && typeof nativeMode.value === 'string'
+    ? { agent: nativeMode.agent, value: nativeMode.value } : undefined
   const launchSessionId =
     typeof t.launchSessionId === 'string' && t.launchSessionId.trim()
       ? t.launchSessionId.trim()
@@ -102,6 +108,11 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.dispatchRequestedAtMs === 'number' && Number.isFinite(t.dispatchRequestedAtMs)
       ? t.dispatchRequestedAtMs
       : undefined
+  let executionGrant: TaskExecutionGrant | undefined
+  if (t.executionGrant && typeof t.executionGrant === 'object') {
+    const parsedGrant = TaskExecutionGrantSchema.safeParse(t.executionGrant)
+    if (parsedGrant.success) executionGrant = parsedGrant.data
+  }
   return {
     id,
     ...(legacyLocalId !== undefined ? { legacyLocalId } : {}),
@@ -110,8 +121,10 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(sourceRuleId ? { sourceRuleId } : {}),
     ...(missedScheduleAtMs !== undefined ? { missedScheduleAtMs } : {}),
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
+    ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
+    ...(executionGrant ? { executionGrant } : {}),
     title: typeof t.title === 'string' ? t.title : '',
     description: typeof t.description === 'string' ? t.description : '',
     acceptance: typeof t.acceptance === 'string' ? t.acceptance : '',
@@ -265,6 +278,7 @@ const SCALAR_FIELDS = [
   'sourceRuleId',
   'missedScheduleAtMs',
   'launchSafetyMode',
+  'nativeLaunchMode',
   'launchSessionId',
   'dispatchRequestedAtMs',
   'schedule',

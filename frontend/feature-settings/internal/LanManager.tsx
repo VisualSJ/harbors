@@ -1,4 +1,11 @@
-import type { HubInviteResult, HubManageParams, HubStatus, HubVisibility } from '@harbor/contracts'
+import {
+  HUB_SECRET_MIN_LENGTH,
+  type HubInviteResult,
+  type HubLinkState,
+  type HubManageParams,
+  type HubStatus,
+  type HubVisibility
+} from '@harbor/contracts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Badge,
@@ -71,6 +78,7 @@ function PairQrCard({
   expiresAtMs,
   serverTimeMs,
   title,
+  warning,
   busy,
   onRefresh
 }: {
@@ -78,6 +86,7 @@ function PairQrCard({
   readonly expiresAtMs?: number
   readonly serverTimeMs?: number
   readonly title?: string
+  readonly warning?: string
   readonly busy?: boolean
   readonly onRefresh?: () => Promise<string | undefined>
 }) {
@@ -183,6 +192,11 @@ function PairQrCard({
         ) : (
           <p>{t(qr === null ? 'lan.manual' : 'lan.scan')}</p>
         )}
+        {warning && (
+          <Banner variant="warning" data-testid="invite-pair-web-warning">
+            {warning}
+          </Banner>
+        )}
         <small className="hb-invite-scope-hint">{t('hub.inviteOneTimeHint')}</small>
       </div>
     </section>
@@ -199,17 +213,28 @@ export interface HubStatusController {
   clearActiveInvite(): void
 }
 
-export function useHubStatusController(enabled: boolean): HubStatusController {
+export function useHubStatusController(enabled: boolean, host = ''): HubStatusController {
   const [status, setStatus] = useState<HubStatus>()
+  const [statusHost, setStatusHost] = useState(host)
   const [activeInvite, setActiveInvite] = useState<HubInviteResult>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const revision = useRef(0)
+  const pending = useRef<{ refresh: boolean } | undefined>(undefined)
 
   const syncActiveInviteWithStatus = useCallback((next: HubStatus) => {
     setActiveInvite((prev) => {
       if (!prev) return prev
-      if (prev.hubId === 'lan' || prev.hubId === 'official') return undefined
+      if (prev.hubId === 'lan') {
+        if (!next.allowLan) return undefined
+        const expiry = next.lanInviteExpiresAtMs
+        return next.lanInviteUrl || (expiry !== undefined && expiry !== prev.expiresAtMs) ? undefined : prev
+      }
+      if (prev.hubId === 'official') {
+        if (!next.allowOfficial || !next.officialOnline) return undefined
+        const expiry = next.officialInviteExpiresAtMs
+        return next.officialInviteUrl || (expiry !== undefined && expiry !== prev.expiresAtMs) ? undefined : prev
+      }
       const upstream = next.upstreams.find((u) => u.hubId === prev.hubId)
       if (!upstream || !upstream.enabled || !upstream.online) return undefined
       return prev
@@ -219,16 +244,22 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
   const refresh = useCallback(async () => {
     if (!enabled) return
     const ver = ++revision.current
-    const res = await settings.hubStatus()
+    const res = await settings.hubStatus(host)
     if (ver !== revision.current) return
     if (res.ok) {
+      setStatusHost(host)
       setStatus(res.value)
       syncActiveInviteWithStatus(res.value)
       setError('')
     } else {
       setError(res.error.message)
     }
-  }, [enabled, syncActiveInviteWithStatus])
+  }, [enabled, host, syncActiveInviteWithStatus])
+
+  useEffect(() => {
+    setActiveInvite(undefined)
+    setError('')
+  }, [host])
 
   useEffect(() => {
     if (!enabled) {
@@ -237,69 +268,63 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       setError('')
       return
     }
-    const unsubscribe = settings.onHubChanged(() => void refresh())
+    setBusy(false)
+    const unsubscribe = settings.onHubChanged(() => {
+      // hub.changed can precede the manage response, which alone contains the pairing URL.
+      if (pending.current) pending.current.refresh = true
+      else void refresh()
+    }, host)
     void refresh()
     return () => {
       revision.current++
+      pending.current = undefined
       unsubscribe()
     }
   }, [enabled, refresh])
 
-  const runManage = useCallback(
-    async (params: HubManageParams): Promise<boolean> => {
+  const manage = useCallback(
+    async (params: HubManageParams) => {
       const ver = ++revision.current
+      const request = { refresh: false }
+      pending.current = request
       setBusy(true)
       setError('')
-      const res = await settings.hubManage(params)
-      setBusy(false)
-      if (!res.ok) {
-        setError(res.error.message)
-        return false
-      }
-      if (ver === revision.current) {
+      try {
+        const res = await settings.hubManage(params, host)
+        if (ver !== revision.current) return
+        if (!res.ok) {
+          setError(res.error.message)
+          return
+        }
+        setStatusHost(host)
         setStatus(res.value)
-        if (res.value.invite) {
-          if (res.value.invite.hubId !== 'lan' && res.value.invite.hubId !== 'official') {
-            setActiveInvite(res.value.invite)
-          } else {
-            syncActiveInviteWithStatus(res.value)
-          }
-        } else {
-          syncActiveInviteWithStatus(res.value)
+        if (res.value.invite) setActiveInvite(res.value.invite)
+        else syncActiveInviteWithStatus(res.value)
+        return res.value
+      } finally {
+        if (pending.current === request) {
+          pending.current = undefined
+          setBusy(false)
+          if (request.refresh) void refresh()
         }
       }
-      return true
     },
-    [syncActiveInviteWithStatus]
+    [host, refresh, syncActiveInviteWithStatus]
+  )
+
+  const runManage = useCallback(
+    async (params: HubManageParams) => Boolean(await manage(params)),
+    [manage]
   )
 
   const refreshInvite = useCallback(
-    async (hubId: string): Promise<string | undefined> => {
-      const ver = ++revision.current
-      setBusy(true)
-      setError('')
-      const res = await settings.hubManage({ action: 'createInvite', hubId })
-      setBusy(false)
-      if (!res.ok) {
-        setError(res.error.message)
-        return undefined
-      }
-      if (ver === revision.current) {
-        setStatus(res.value)
-        if (res.value.invite && res.value.invite.hubId !== 'lan' && res.value.invite.hubId !== 'official') {
-          setActiveInvite(res.value.invite)
-        } else {
-          syncActiveInviteWithStatus(res.value)
-        }
-      }
-      return res.value.invite?.url
-    },
-    [syncActiveInviteWithStatus]
+    async (hubId: string) => (await manage({ action: 'createInvite', hubId, kind: 'device' }))?.invite?.url,
+    [manage]
   )
 
   return {
-    status,
-    activeInvite,
+    status: statusHost === host ? status : undefined,
+    activeInvite: statusHost === host ? activeInvite : undefined,
     error,
     busy,
     runManage,
@@ -308,7 +333,51 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
   }
 }
 
-export function LanManager({ onOpen }: { onOpen?: () => void }) {
+export function describeHubLinkState(
+  linkState: HubLinkState | undefined,
+  options: {
+    readonly loaded: boolean
+    readonly enabled: boolean
+    readonly online: boolean
+    readonly rttMs?: number
+    readonly disabledKey: 'hub.lanOff' | 'hub.paused'
+    readonly t: ReturnType<typeof useT>
+  }
+): { readonly variant: 'neutral' | 'success' | 'warning' | 'danger'; readonly label: string } {
+  const { loaded, enabled, online, rttMs, disabledKey, t } = options
+  if (!loaded || linkState === 'unknown') {
+    return { variant: 'neutral', label: t('hub.unknown') }
+  }
+  const effective: HubLinkState =
+    linkState ?? (!enabled ? 'disabled' : online ? 'connected' : 'reconnecting')
+  switch (effective) {
+    case 'disabled':
+      return { variant: 'neutral', label: t(disabledKey) }
+    case 'connected':
+      return {
+        variant: 'success',
+        label: rttMs !== undefined ? t('hub.onlineRtt', { rtt: rttMs }) : t('hub.online')
+      }
+    case 'starting':
+      return { variant: 'warning', label: t('hub.starting') }
+    case 'connecting':
+      return { variant: 'warning', label: t('hub.connecting') }
+    case 'authenticating':
+      return { variant: 'warning', label: t('hub.authenticating') }
+    case 'reconnecting':
+      return { variant: 'warning', label: t('hub.reconnecting') }
+    case 'disconnected':
+      return { variant: 'neutral', label: t('hub.disconnected') }
+    case 'auth_failed':
+      return { variant: 'danger', label: t('hub.authFailed') }
+    case 'config_invalid':
+      return { variant: 'danger', label: t('hub.configInvalid') }
+    case 'failed':
+      return { variant: 'danger', label: t('hub.failed') }
+  }
+}
+
+export function LanManager({ onOpen, conn }: { onOpen?: () => void; conn?: ConnectionSnapshot }) {
   const t = useT()
   const controller = useHubStatusController(true)
   const status = controller.status
@@ -318,18 +387,41 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
       (status?.allowOfficial && status?.officialOnline) ||
       status?.upstreams.some((u) => u.online)
   )
+  const hasError = Boolean(
+    controller.error ||
+      status?.securityPersistenceDegraded ||
+      status?.lanLinkState === 'failed' ||
+      status?.officialLinkState === 'auth_failed' ||
+      status?.officialLinkState === 'config_invalid' ||
+      status?.officialLinkState === 'failed' ||
+      status?.upstreams.some(
+        (u) => u.enabled && (u.linkState === 'auth_failed' || u.linkState === 'config_invalid' || u.linkState === 'failed')
+      )
+  )
 
   if (onOpen) {
+    const label =
+      t('prefs.devices') +
+      (hasError
+        ? ' · ' + t('hub.failed')
+        : anyOnline
+          ? ' · ' + t('hub.online')
+          : !status
+            ? ' · ' + t('hub.unknown')
+            : '')
     return (
       <Button
         size="sm"
         variant={pendingCount ? 'primary' : 'ghost'}
         className="hb-topbar__icon-btn"
-        aria-label={t('prefs.devices') + (anyOnline ? ' · ' + t('hub.online') : '')}
-        title={t('prefs.devices') + (anyOnline ? ' · ' + t('hub.online') : '')}
+        aria-label={label}
+        title={label}
         onClick={onOpen}
       >
-        <StatusIcon tone={anyOnline ? 'idle' : undefined} title={t('hub.online')}>
+        <StatusIcon
+          tone={hasError ? 'error' : anyOnline ? 'idle' : 'muted'}
+          title={label}
+        >
           <SmartphoneIcon size={15} aria-hidden />
         </StatusIcon>
         <span className="hb-lan-notice" aria-live="polite">
@@ -341,7 +433,14 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
 
   return (
     <HubGatewaySection
-      conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
+      conn={
+        conn ?? {
+          state: controller.error ? 'error' : status ? 'connected' : 'unknown',
+          wsUrl: '',
+          error: controller.error || null,
+          serverInfo: null
+        }
+      }
       remote={false}
       controller={controller}
     />
@@ -351,11 +450,13 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
 export function HubGatewaySection({
   conn,
   remote,
-  controller
+  controller,
+  host = ''
 }: {
   readonly conn: ConnectionSnapshot
   readonly remote: boolean
   readonly controller: HubStatusController
+  readonly host?: string
 }) {
   const t = useT()
   const { status, activeInvite, error, busy, runManage, refreshInvite } = controller
@@ -364,12 +465,18 @@ export function HubGatewaySection({
   const [hubUrl, setHubUrl] = useState('')
   const [hubSecret, setHubSecret] = useState('')
   const [hubVis, setHubVis] = useState<HubVisibility>('paired_only')
+  const [pairWebDraft, setPairWebDraft] = useState('')
+  const [expiryDays, setExpiryDays] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    setPairWebDraft(status?.pairWebBaseUrl ?? '')
+  }, [status?.pairWebBaseUrl])
 
   const pending = status?.pending ?? []
 
   async function handleAddHub() {
     const cleanSecret = hubSecret.trim()
-    if (!hubName.trim() || !hubUrl.trim() || (cleanSecret.length > 0 && cleanSecret.length < 8)) return
+    if (!hubName.trim() || !hubUrl.trim() || (cleanSecret.length > 0 && cleanSecret.length < HUB_SECRET_MIN_LENGTH)) return
     const ok = await runManage({
       action: 'addUpstream',
       name: hubName.trim(),
@@ -388,7 +495,7 @@ export function HubGatewaySection({
 
   return (
     <div className="hb-pref-form">
-      {!remote && pending.length > 0 && (
+      {pending.length > 0 && (
         <section className="hb-adapters-section" aria-live="polite" data-testid="hub-pending-sas">
           <h4 className="hb-adapters-section__title hb-adapters-section__title--warning">
             {t('hub.pendingTitle', { count: pending.length })}
@@ -409,42 +516,26 @@ export function HubGatewaySection({
                     {t('lan.expires', { time: new Date(req.expiresAtMs).toLocaleTimeString() })}
                   </small>
                 </div>
+                {req.kind === 'device' && <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryDays[req.requestId] ?? ''} onChange={event => setExpiryDays(old => ({ ...old, [req.requestId]: event.target.value }))} /></label>}
                 <div className="hb-lan-row">
                   <strong className="hb-lan-code" data-testid="sas-code">{req.code}</strong>
                   <div className="hb-adapters-toolbar__actions">
                     {req.kind === 'device' ? (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={busy}
-                          onClick={() =>
-                            void runManage({
-                              action: 'decidePairing',
-                              requestId: req.requestId,
-                              allow: true,
-                              multiHost: true
-                            })
-                          }
-                        >
-                          {t('hub.allowFull')}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={busy}
-                          onClick={() =>
-                            void runManage({
-                              action: 'decidePairing',
-                              requestId: req.requestId,
-                              allow: true,
-                              multiHost: false
-                            })
-                          }
-                        >
-                          {t('hub.allowLocal')}
-                        </Button>
-                      </>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={busy || Boolean(expiryDays[req.requestId]) && (!Number.isInteger(Number(expiryDays[req.requestId])) || Number(expiryDays[req.requestId]) < 1 || Number(expiryDays[req.requestId]) > 3650)}
+                        data-testid="sas-approve-standard"
+                        onClick={() => void runManage({
+                          action: 'decidePairing',
+                          requestId: req.requestId,
+                          allow: true,
+                          fullTrust: true,
+                          ...(expiryDays[req.requestId] ? { expiresInDays: Number(expiryDays[req.requestId]) } : {})
+                        })}
+                      >
+                        {t('hub.allowStandard')}
+                      </Button>
                     ) : (
                       <Button
                         size="sm"
@@ -454,7 +545,8 @@ export function HubGatewaySection({
                           void runManage({
                             action: 'decidePairing',
                             requestId: req.requestId,
-                            allow: true
+                            allow: true,
+                            fullTrust: true
                           })
                         }
                       >
@@ -476,33 +568,98 @@ export function HubGatewaySection({
                     </Button>
                   </div>
                 </div>
+                <p>{t('hub.fullTrustHint')}</p>
               </article>
             ))}
           </div>
         </section>
       )}
 
-      <ConnectionPage conn={conn} remote={remote} />
+      <ConnectionPage key={host} conn={conn} remote={remote} host={host} />
 
-      {remote ? (
-        <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
-      ) : (
-        <>
+      <>
           {error && <Banner variant="danger">{error}</Banner>}
+          {status?.securityPersistenceDegraded && (
+            <Banner variant="danger" data-testid="hub-persistence-degraded-banner">
+              <strong>{t('hub.persistenceDegradedTitle')}</strong>{' '}
+              {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+            </Banner>
+          )}
           {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
+          {status?.pairWebUrlWarning && (
+            <Banner variant="warning" data-testid="hub-pair-web-warning-banner">
+              {status.pairWebUrlWarning}
+            </Banner>
+          )}
+
+          <article className="hb-adapter-card" data-testid="hub-pair-web-card">
+            <div className="hb-adapter-card__header">
+              <div className="hb-adapter-card__title-group">
+                <span className="hb-adapter-card__name">{t('hub.pairWebTitle')}</span>
+              </div>
+            </div>
+            <p className="hb-adapter-card__desc">{t('hub.pairWebDesc')}</p>
+            <div className="hb-adapters-toolbar">
+              <Input
+                value={pairWebDraft}
+                placeholder={t('hub.pairWebPlaceholder')}
+                onChange={(e) => setPairWebDraft(e.target.value)}
+                data-testid="hub-pair-web-input"
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() =>
+                  void runManage({
+                    action: 'setPairWebBaseUrl',
+                    url: pairWebDraft.trim() || null
+                  })
+                }
+              >
+                {t('hub.pairWebSave')}
+              </Button>
+              {status?.pairWebBaseUrl && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() =>
+                    void runManage({
+                      action: 'setPairWebBaseUrl',
+                      url: null
+                    })
+                  }
+                >
+                  {t('hub.pairWebClear')}
+                </Button>
+              )}
+            </div>
+          </article>
 
           <article className="hb-adapter-card" data-testid="hub-lan-card">
             <div className="hb-adapter-card__header">
               <div className="hb-adapter-card__title-group">
                 <span className="hb-adapter-card__name">{t('hub.lanTitle')}</span>
-                <Badge variant={status?.allowLan ? 'success' : 'neutral'}>
-                  {t(status?.allowLan ? 'hub.lanOn' : 'hub.lanOff')}
-                </Badge>
+                {(() => {
+                  const badge = describeHubLinkState(status?.lanLinkState, {
+                    loaded: Boolean(status),
+                    enabled: Boolean(status?.allowLan),
+                    online: Boolean(status?.allowLan),
+                    disabledKey: 'hub.lanOff',
+                    t
+                  })
+                  return (
+                    <Badge variant={badge.variant} data-testid="hub-lan-state-badge">
+                      {badge.label}
+                    </Badge>
+                  )
+                })()}
               </div>
               <Button
                 size="sm"
                 variant={status?.allowLan ? 'secondary' : 'primary'}
-                disabled={busy || !status}
+                disabled={busy || !status || status.lanLinkState === 'unknown'}
                 onClick={() =>
                   void runManage({ action: 'setLan', enabled: !status?.allowLan })
                 }
@@ -511,37 +668,40 @@ export function HubGatewaySection({
               </Button>
             </div>
             <p className="hb-adapter-card__desc">{t('hub.lanDesc')}</p>
+            {status?.lanLastError && !status.allowLan && (
+              <small className="hb-adapter-card__reason">{status.lanLastError}</small>
+            )}
 
-            {status?.allowLan && status.lanInviteUrl && (
+            {status?.allowLan && (
               <>
-                <PairQrCard
-                  url={status.lanInviteUrl}
-                  expiresAtMs={status.lanInviteExpiresAtMs}
-                  serverTimeMs={status.serverTimeMs}
-                  busy={busy}
-                  onRefresh={() => refreshInvite('lan')}
-                />
+                {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl) ? (
+                  <PairQrCard
+                    url={activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl!}
+                    expiresAtMs={activeInvite?.hubId === 'lan' ? activeInvite.expiresAtMs : status.lanInviteExpiresAtMs}
+                    serverTimeMs={activeInvite?.hubId === 'lan' ? activeInvite.serverTimeMs : status.serverTimeMs}
+                    busy={busy}
+                    onRefresh={() => refreshInvite('lan')}
+                  />
+                ) : null}
                 <div className="hb-adapters-toolbar">
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() => void runManage({ action: 'createInvite', hubId: 'lan' })}
+                    onClick={() => void runManage({ action: 'createInvite', hubId: 'lan', kind: 'device' })}
                   >
-                    {t('hub.refreshInvite')}
+                    {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl)
+                      ? t('hub.refreshInvite')
+                      : t('hub.generateInvite')}
                   </Button>
                 </div>
-                {status.lanWsUrl && status.lanSecret && (
+                {status.lanWsUrl && (
                   <Disclosure summary={t('hub.peerHubInfo')}>
                     <div className="hb-adapter-card__cmd">
                       <span className="hb-adapter-card__cmd-label">WS</span>
                       <code>{status.lanWsUrl}</code>
                       <CopyButton text={status.lanWsUrl} />
                     </div>
-                    <div className="hb-adapter-card__cmd">
-                      <span className="hb-adapter-card__cmd-label">Secret</span>
-                      <code>{status.lanSecret}</code>
-                      <CopyButton text={status.lanSecret} />
-                    </div>
+                    <small className="hb-adapter-card__desc">{t('hub.secretStoredInFile')}</small>
                   </Disclosure>
                 )}
               </>
@@ -552,23 +712,21 @@ export function HubGatewaySection({
             <div className="hb-adapter-card__header">
               <div className="hb-adapter-card__title-group">
                 <span className="hb-adapter-card__name">{t('hub.officialTitle')}</span>
-                <Badge
-                  variant={
-                    !status?.allowOfficial
-                      ? 'neutral'
-                      : status.officialOnline
-                        ? 'success'
-                        : 'warning'
-                  }
-                >
-                  {!status?.allowOfficial
-                    ? t('hub.lanOff')
-                    : status.officialOnline
-                      ? status.officialRttMs !== undefined
-                        ? t('hub.onlineRtt', { rtt: status.officialRttMs })
-                        : t('hub.online')
-                      : t('hub.reconnecting')}
-                </Badge>
+                {(() => {
+                  const badge = describeHubLinkState(status?.officialLinkState, {
+                    loaded: Boolean(status),
+                    enabled: Boolean(status?.allowOfficial),
+                    online: Boolean(status?.officialOnline),
+                    rttMs: status?.officialRttMs,
+                    disabledKey: 'hub.lanOff',
+                    t
+                  })
+                  return (
+                    <Badge variant={badge.variant} data-testid="hub-official-state-badge">
+                      {badge.label}
+                    </Badge>
+                  )
+                })()}
                 <Badge variant="neutral">{t('hub.publicModeBadge')}</Badge>
               </div>
               <Button
@@ -589,22 +747,27 @@ export function HubGatewaySection({
               <small className="hb-adapter-card__reason">{status.officialLastError}</small>
             )}
 
-            {status?.allowOfficial && status.officialOnline && status.officialInviteUrl && (
+            {status?.allowOfficial && status.officialOnline && (
               <>
-                <PairQrCard
-                  url={status.officialInviteUrl}
-                  expiresAtMs={status.officialInviteExpiresAtMs}
-                  serverTimeMs={status.serverTimeMs}
-                  busy={busy}
-                  onRefresh={() => refreshInvite('official')}
-                />
+                {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl) ? (
+                  <PairQrCard
+                    url={activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl!}
+                    expiresAtMs={activeInvite?.hubId === 'official' ? activeInvite.expiresAtMs : status.officialInviteExpiresAtMs}
+                    serverTimeMs={activeInvite?.hubId === 'official' ? activeInvite.serverTimeMs : status.serverTimeMs}
+                    warning={activeInvite?.hubId === 'official' ? activeInvite.pairWebWarning : status.pairWebUrlWarning}
+                    busy={busy}
+                    onRefresh={() => refreshInvite('official')}
+                  />
+                ) : null}
                 <div className="hb-adapters-toolbar">
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() => void runManage({ action: 'createInvite', hubId: 'official' })}
+                    onClick={() => void runManage({ action: 'createInvite', hubId: 'official', kind: 'device' })}
                   >
-                    {t('hub.refreshInvite')}
+                    {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl)
+                      ? t('hub.refreshInvite')
+                      : t('hub.generateInvite')}
                   </Button>
                 </div>
               </>
@@ -677,7 +840,7 @@ export function HubGatewaySection({
                       busy ||
                       !hubName.trim() ||
                       !hubUrl.trim() ||
-                      (hubSecret.trim().length > 0 && hubSecret.trim().length < 8)
+                      (hubSecret.trim().length > 0 && hubSecret.trim().length < HUB_SECRET_MIN_LENGTH)
                     }
                     onClick={() => void handleAddHub()}
                   >
@@ -696,6 +859,7 @@ export function HubGatewaySection({
                 expiresAtMs={activeInvite.expiresAtMs}
                 serverTimeMs={activeInvite.serverTimeMs}
                 title={`${activeInvite.hubName} · ${t('hub.remoteInvite')}`}
+                warning={activeInvite.pairWebWarning ?? status?.pairWebUrlWarning}
                 busy={busy}
                 onRefresh={() => refreshInvite(activeInvite.hubId)}
               />
@@ -710,17 +874,21 @@ export function HubGatewaySection({
                     <div className="hb-adapter-card__header">
                       <div className="hb-adapter-card__title-group">
                         <span className="hb-adapter-card__name">{u.name}</span>
-                        <Badge
-                          variant={!u.enabled ? 'neutral' : u.online ? 'success' : 'warning'}
-                        >
-                          {!u.enabled
-                            ? t('hub.paused')
-                            : u.online
-                              ? u.rttMs !== undefined
-                                ? t('hub.onlineRtt', { rtt: u.rttMs })
-                                : t('hub.online')
-                              : t('hub.reconnecting')}
-                        </Badge>
+                        {(() => {
+                          const badge = describeHubLinkState(u.linkState, {
+                            loaded: true,
+                            enabled: u.enabled,
+                            online: u.online,
+                            rttMs: u.rttMs,
+                            disabledKey: 'hub.paused',
+                            t
+                          })
+                          return (
+                            <Badge variant={badge.variant} data-testid={`hub-upstream-state-${u.hubId}`}>
+                              {badge.label}
+                            </Badge>
+                          )
+                        })()}
                         <Badge variant="neutral">
                           {u.isPublic
                             ? t('hub.publicModeBadge')
@@ -775,8 +943,7 @@ export function HubGatewaySection({
               </div>
             )}
           </section>
-        </>
-      )}
+      </>
     </div>
   )
 }
@@ -789,6 +956,8 @@ export function AuthorizedBrowsersSection({
   const t = useT()
   const { status, busy, runManage } = controller
   const devices = status?.devices ?? []
+  const [expiryEdits, setExpiryEdits] = useState<Record<string, string>>({})
+  const nowMs = status?.serverTimeMs ?? Date.now()
 
   return (
     <section className="hb-adapters-section" data-testid="hub-authorized-browsers">
@@ -797,57 +966,65 @@ export function AuthorizedBrowsersSection({
         <div className="hb-memory-empty">{t('hub.noBrowsers')}</div>
       ) : (
         <div className="hb-adapters-list">
-          {devices.map((device) => (
-            <article key={device.deviceId} className="hb-adapter-card">
-              <div className="hb-adapter-card__header">
-                <div className="hb-adapter-card__title-group">
-                  <span className="hb-adapter-card__name">
-                    <bdi>{device.name}</bdi>
-                  </span>
-                  <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
-                  <Badge variant={device.multiHost ? 'success' : 'neutral'}>
-                    {t(device.multiHost ? 'hub.multiHostOn' : 'hub.multiHostOff')}
-                  </Badge>
+          {devices.map((device) => {
+            const graceDays =
+              device.graceExpiresAtMs !== undefined
+                ? Math.max(0, Math.ceil((device.graceExpiresAtMs - nowMs) / 86_400_000))
+                : undefined
+            const effectiveMax = device.graceExpiresAtMs ?? device.maxExpiresAtMs ?? device.expiresAtMs
+            const remainingDays = Math.max(0, Math.ceil((effectiveMax - nowMs) / 86_400_000))
+            const showExpiryWarn = graceDays === undefined && remainingDays <= 7
+
+            return (
+              <article key={device.deviceId} className="hb-adapter-card">
+                <div className="hb-adapter-card__header">
+                  <div className="hb-adapter-card__title-group">
+                    <span className="hb-adapter-card__name">
+                      <bdi>{device.name}</bdi>
+                    </span>
+                    <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
+                    {graceDays !== undefined && (
+                      <Badge variant="danger" data-testid="device-grace-badge">
+                        {t('hub.graceBadge', { days: graceDays })}
+                      </Badge>
+                    )}
+                    {showExpiryWarn && (
+                      <Badge variant="warning" data-testid="device-expiry-warn-badge">
+                        {t('hub.expirySoonBadge', { days: remainingDays })}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="hb-adapters-toolbar__actions">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={busy}
+                      onClick={() =>
+                        void runManage({
+                          action: 'revokeDevice',
+                          deviceId: device.deviceId
+                        })
+                      }
+                    >
+                      {t('hub.revokeBrowser')}
+                    </Button>
+                  </div>
                 </div>
-                <div className="hb-adapters-toolbar__actions">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void runManage({
-                        action: 'setDeviceMultiHost',
-                        deviceId: device.deviceId,
-                        enabled: !device.multiHost
-                      })
-                    }
-                  >
-                    {t('hub.multiHostToggle')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={busy}
-                    onClick={() =>
-                      void runManage({
-                        action: 'revokeDevice',
-                        deviceId: device.deviceId
-                      })
-                    }
-                  >
-                    {t('hub.revokeBrowser')}
-                  </Button>
+                {!device.fullTrust && <p>{t('hub.legacyTrustHint')}</p>}
+                <div className="hb-lan-row">
+                  <label>{t('hub.trustExpiryDays')} <input type="number" min={1} max={3650} value={expiryEdits[device.deviceId] ?? ''} onChange={event => setExpiryEdits(old => ({ ...old, [device.deviceId]: event.target.value }))} /></label>
+                  <Button size="sm" disabled={busy || Boolean(expiryEdits[device.deviceId]) && (!Number.isInteger(Number(expiryEdits[device.deviceId])) || Number(expiryEdits[device.deviceId]) < 1 || Number(expiryEdits[device.deviceId]) > 3650)} onClick={() => void runManage({ action: 'setDeviceExpiry', deviceId: device.deviceId, ...(expiryEdits[device.deviceId] ? { expiresInDays: Number(expiryEdits[device.deviceId]) } : {}) })}>{t('hub.applyExpiry')}</Button>
                 </div>
-              </div>
-              <small className="hb-adapter-card__path">
-                ID: {device.deviceId.slice(0, 16)} ·{' '}
-                {t('lan.approved', {
-                  approved: new Date(device.approvedAtMs).toLocaleDateString(),
-                  expires: new Date(device.expiresAtMs).toLocaleDateString()
-                })}
-              </small>
-            </article>
-          ))}
+                <small className="hb-adapter-card__path">
+                  ID: {device.deviceId.slice(0, 16)} ·{' '}
+                  {device.expiresAtMs >= 8_640_000_000_000_000 ? t('hub.noExpiry') : t('lan.approved', {
+                    approved: new Date(device.approvedAtMs).toLocaleDateString(),
+                    expires: new Date(device.expiresAtMs).toLocaleDateString()
+                  })}
+                </small>
+              </article>
+            )
+          })}
         </div>
       )}
     </section>

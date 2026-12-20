@@ -2,16 +2,21 @@ import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
+  DENY_ALL_DEVICE_CAPABILITIES,
+  NON_RPC_AUTHZ_ACTIONS,
   resourceHost,
   TaskCommandSchema,
   TaskUnmergeRequestSchema,
   RPC_METHOD,
+  type AuthzSubject,
   type RpcRequest,
   type RpcResponse,
+  type ServerEvent,
   type SessionId,
   type SessionRecord
 } from '@harbor/contracts'
 import { RuntimeDiagnostics } from '@harbor/core'
+import { createDefaultAuthzPort } from '../../auth/index.js'
 import type {
   RpcReceiver,
   TransportConnection,
@@ -31,6 +36,7 @@ import { endpoint, guardRequests } from './requests.js'
 import {
   asNonEmptyString,
   asRecord,
+  auditSubjectForConn,
   checkSessionAction,
   fromResult,
   rpcOk,
@@ -124,6 +130,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const paused = new Map<SessionId, DispatcherConnection>()
 
   function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
+    if (conn.managedAgent === true || conn.managedSessionId !== undefined) {
+      return false
+    }
+    if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
+      return false
+    }
     return control.canWrite(conn, sessionId) && sessionService.acceptsRuntimeInput(sessionId)
   }
 
@@ -289,12 +301,20 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       projectTask(t, params.compact === true && String(params.selected ?? '') !== t.id &&
         !(typeof params.selected === 'number' && params.selected === t.legacyLocalId))
     )),
-    [RPC_METHOD.TASK_CHANGE]: async ({ id, params }) => {
+    [RPC_METHOD.TASK_CHANGE]: async ({ id, params, conn }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
+      const actor =
+        endpoint(conn) === 'device' && conn.fullTrust !== true
+          ? {
+              kind: 'remote_device' as const,
+              deviceId: conn.deviceId ?? conn.id,
+              canExecute: conn.deviceCapabilities?.taskExecute === true
+            }
+          : { kind: 'local_admin' as const }
       try {
-        const updated = ctx.deps.tasks.command(parsed.data)
+        const updated = ctx.deps.tasks.command(parsed.data, actor)
         ctx.deps.onTasksChanged?.()
         return rpcOk(id, projectTask(updated, false))
       } catch (error) {
@@ -318,7 +338,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
       return rpcOk(id, ctx.deps.tasks.previewUnmerge(parsed.data))
     },
-    [RPC_METHOD.TASK_UNMERGE]: async ({ id, params }) => {
+    [RPC_METHOD.TASK_UNMERGE]: async ({ id, params, conn }) => {
       if (!ctx.deps.tasks) return rpcErr(id, createHarborError('UNAVAILABLE', 'Tasks unavailable'))
       const parsed = TaskUnmergeRequestSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请指定要回滚的批次或来源设备'))
@@ -335,6 +355,23 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         // Step 2: strictly local Before-Image reverse replay & physical purge.
         const outcome = ctx.deps.tasks.unmerge(parsed.data)
         ctx.deps.onTasksChanged?.()
+        await ctx.deps.securityAudit?.record({
+          actionClass: 'privilege_reduction',
+          category: 'task',
+          action: 'task.unmerge',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: parsed.data.batchId
+            ? `batch:${parsed.data.batchId}`
+            : parsed.data.fromNodeId
+              ? `peer:${parsed.data.fromNodeId.slice(0, 12)}`
+              : 'task:unmerge',
+          meta: {
+            peerCount: preview.peerNodeIds.length,
+            stoppedSessions: stoppedSessions.length,
+            stopSessions: Boolean(parsed.data.stopSessions)
+          }
+        })
         return rpcOk(id, { ...outcome, stoppedSessions })
       } catch (error) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '回滚剥离失败'))
@@ -343,9 +380,81 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createBotHandlers(ctx)
   }
 
+  const authz = deps.authz ?? createDefaultAuthzPort()
+
+  function subjectForConnection(conn: DispatcherConnection): AuthzSubject {
+    if (endpoint(conn) === 'device') {
+      return {
+        kind: 'remote_device',
+        deviceId: conn.deviceId ?? conn.id,
+        fullTrust: conn.fullTrust === true,
+        capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
+      }
+    }
+    return {
+      kind: 'local_admin',
+      clientKind: conn.clientKind === 'cli' || conn.clientKind === 'hook' ? conn.clientKind : 'frontend'
+    }
+  }
+
+  /**
+   * Unified push/subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
+   */
+  function canReceivePtyData(conn: DispatcherConnection, sessionId: SessionId): boolean {
+    if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
+      return conn.deviceCapabilities.terminalRead === true || conn.deviceCapabilities.terminalControl === true
+    }
+    return authz.authorize({
+      subject: subjectForConnection(conn),
+      action: NON_RPC_AUTHZ_ACTIONS.PTY_DATA,
+      resource: { kind: 'terminal', id: sessionId }
+    }).allowed
+  }
+
+  /**
+   * Unified event subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
+   */
+  function canReceiveEvent(conn: DispatcherConnection, event: ServerEvent): boolean {
+    if (conn.clientKind === 'hook') return false
+    const eventKind = (event as { readonly kind: string }).kind
+    if (eventKind === 'task' || eventKind === 'task.changed') {
+      if (endpoint(conn) === 'device' || conn.deviceCapabilities) {
+        return conn.deviceCapabilities?.taskRead === true
+      }
+      return true
+    }
+    if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
+      if (eventKind === 'agent' || eventKind === 'agent.historyGap' || eventKind === 'session' || eventKind === 'bot' || eventKind === 'workspace' || eventKind === 'quota') {
+        if (conn.deviceCapabilities.workspaceRead !== true) return false
+      }
+      if (eventKind === 'terminal') {
+        if (conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
+          return false
+        }
+      }
+    }
+    if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
+      if (endpoint(conn) === 'device') {
+        if (!(event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote')) {
+          return false
+        }
+        if (event.kind === 'node' && event.payload.topic === 'tasks') {
+          if (conn.deviceCapabilities?.taskRead !== true) {
+            return false
+          }
+        }
+      }
+    }
+    return authz.authorize({
+      subject: subjectForConnection(conn),
+      action: NON_RPC_AUTHZ_ACTIONS.EVENT_SUBSCRIBE,
+      params: { eventKind: event.kind }
+    }).allowed
+  }
+
   const unsubPtyData = ptyRuntime.onData((chunk) => {
     for (const state of connections.values()) {
-      if (state.attachedPtySessions.has(chunk.sessionId)) {
+      if (state.attachedPtySessions.has(chunk.sessionId) && canReceivePtyData(state.conn, chunk.sessionId)) {
         delivery.pty(state.conn, chunk.sessionId, chunk.seq, () =>
           state.conn.sendPtyData(chunk.sessionId, chunk.seq, chunk.fgPgid, chunk.data)
         )
@@ -356,8 +465,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const unsubEventBus = eventBus.subscribe((event) => {
     if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
       for (const { conn } of connections.values()) {
-        if (conn.clientKind !== 'hook' && (endpoint(conn) !== 'device' ||
-            (event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote'))) delivery.send(conn, event)
+        if (canReceiveEvent(conn, event)) delivery.send(conn, event)
       }
       return
     }
@@ -372,6 +480,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         fact.type === 'session.archived'
       ) {
         const id = fact.type === 'session.archived' ? fact.session.sessionId : fact.sessionId
+        deps.revokeManagedToken?.(id)
         control.clear(id)
         paused.delete(id)
       }
@@ -393,7 +502,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             state.attachedPtySessions.delete(fact.session.sessionId)
           }
         }
-        delivery.send(state.conn, event)
+        if (canReceiveEvent(state.conn, event)) delivery.send(state.conn, event)
       }
       return
     }
@@ -403,6 +512,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       let oversized: boolean | undefined
       for (const state of connections.values()) {
         if (!state.agentSubscriptions.includes(sessionId)) continue
+        if (!canReceiveEvent(state.conn, event)) continue
         if (oversized === undefined) {
           try {
             oversized = Buffer.byteLength(JSON.stringify(event)) > 2 * 1024 * 1024
@@ -420,7 +530,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             kind: 'session' as const,
             payload: { type: 'session.updated' as const, session: withApprovals(parent) }
           }
-          for (const state of connections.values()) delivery.send(state.conn, update)
+          for (const state of connections.values()) {
+            if (canReceiveEvent(state.conn, update)) delivery.send(state.conn, update)
+          }
         }
       }
     }
@@ -497,13 +609,63 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         if (
           method === RPC_METHOD.SETTINGS_SAVE ||
           method === RPC_METHOD.WORKSPACE_UPDATE ||
+          method === RPC_METHOD.WORKSPACE_REGISTER ||
+          method === RPC_METHOD.WORKSPACE_CREATE ||
           method === RPC_METHOD.BOT_UPDATE ||
           method === RPC_METHOD.BOT_CREATE ||
           method === RPC_METHOD.BOT_REMOVE ||
           method === RPC_METHOD.BOT_CREATE_SESSION ||
           method === RPC_METHOD.AGENT_SET_CONFIG
         ) {
-          return deny('受管 Agent 进程无权修改全局、Bot 或会话执行权限与安全配置')
+          return deny('受管 Agent 进程无权修改全局、工作区、Bot 或会话执行权限与安全配置')
+        }
+        if (
+          method === RPC_METHOD.TERMINAL_ATTACH ||
+          method === RPC_METHOD.TERMINAL_CONTROL ||
+          method === RPC_METHOD.TERMINAL_RESIZE
+        ) {
+          return deny('受管 Agent 进程无权附着、控制或调整宿主机用户交互终端')
+        }
+        if (method === RPC_METHOD.BOT_SET_MEMORY) {
+          const targetBotId = asNonEmptyString(params.botId)
+          if (!isGenuineBotCaller || !targetBotId || targetBotId !== callerSession!.botId) {
+            return deny('受管 Agent 进程无权修改非本 Bot 的记忆')
+          }
+        }
+        if (method === RPC_METHOD.MEMORY) {
+          const action = asNonEmptyString(params.action)
+          const targetBotId = asNonEmptyString(params.bot)
+          if (action !== 'read' && action !== 'list') {
+            if (!isGenuineBotCaller || !targetBotId || targetBotId !== callerSession!.botId) {
+              return deny('受管 Agent 进程无权写入或删除非本 Bot 的记忆')
+            }
+          }
+        }
+        if (method === RPC_METHOD.AGENT_SEND_TURN) {
+          if (!isGenuineBotCaller) {
+            return deny('受管 Agent 进程无权跨会话注入提示词（agent.sendTurn）')
+          }
+          const explicitFrom = asNonEmptyString(params.fromBotSession)
+          const effectiveFrom = conn.managedSessionId ?? explicitFrom
+          if (conn.managedSessionId && explicitFrom && explicitFrom !== conn.managedSessionId) {
+            return deny('受管 Bot 会话不能冒用其他父会话身份发送指令')
+          }
+          const targetId = asNonEmptyString(params.sessionId)
+          const targetSession = targetId ? sessionService.getSession(targetId) : undefined
+          if (
+            !effectiveFrom ||
+            !targetSession ||
+            targetSession.createdBySessionId !== effectiveFrom ||
+            targetSession.createdByBotId !== callerSession!.botId
+          ) {
+            return deny('受管 Agent 进程无权无合法委派上下文跨会话注入提示词（agent.sendTurn）')
+          }
+          if (conn.managedSessionId) {
+            params = {
+              ...params,
+              fromBotSession: conn.managedSessionId
+            }
+          }
         }
         if (
           method === RPC_METHOD.AGENT_PLUGINS &&
@@ -573,6 +735,15 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
               parentSessionId: conn.managedSessionId,
               fromBotSession: conn.managedSessionId
             }
+          } else if (method === RPC_METHOD.WORKER_SEND || method === RPC_METHOD.WORKER_STOP) {
+            const explicitFrom = asNonEmptyString(params.fromBotSession)
+            if (explicitFrom && explicitFrom !== conn.managedSessionId) {
+              return deny('受管 Bot 会话不能冒用其他父会话身份操作 Worker')
+            }
+            params = {
+              ...params,
+              fromBotSession: conn.managedSessionId
+            }
           } else if (method === RPC_METHOD.AGENT_CREATE) {
             const explicitCreator = asNonEmptyString(params.createdBySessionId)
             if (explicitCreator && explicitCreator !== conn.managedSessionId) {
@@ -588,7 +759,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
-        if ((remote && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
+        if ((remote && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
         try {
           return rpcOk(id, await deps.onNodeRequest(method, params, conn))
         } catch (error) {
@@ -597,17 +768,17 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
 
       if (method.startsWith('hub.') && deps.onHubRequest) {
-        if (remote || conn.clientKind === 'hook') {
+        if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
         }
-        return fromResult(id, await deps.onHubRequest(method, params))
+        return fromResult(id, await deps.onHubRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
       }
 
       if (method.startsWith('lan.') && deps.onLanRequest) {
-        if (remote || conn.clientKind === 'hook') {
+        if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
         }
-        return fromResult(id, await deps.onLanRequest(method, params))
+        return fromResult(id, await deps.onLanRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
       }
 
       const routeHandler = Object.prototype.hasOwnProperty.call(methods, method)
@@ -660,6 +831,12 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     },
 
     onPtyFlow(conn: DispatcherConnection, sessionId: SessionId, action: 'pause' | 'resume'): void {
+      if (conn.managedAgent === true || conn.managedSessionId !== undefined) {
+        return
+      }
+      if (conn.deviceCapabilities && conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
+        return
+      }
       if (!control.canWrite(conn, sessionId)) return
       diagnostics.record({
         name: 'pty.flow',
@@ -672,13 +849,37 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (action === 'pause') {
         if (ptyRuntime.pause(sessionId).ok) paused.set(sessionId, conn)
       } else releaseFlow(sessionId)
+    },
+
+    onPermissionsChanged(conn: DispatcherConnection): void {
+      const state = connections.get(conn.id)
+      if (!state) return
+      const caps = conn.deviceCapabilities
+      const canControlTerminal = !caps || caps.terminalControl === true
+      const canReadTerminal = !caps || caps.terminalRead === true || caps.terminalControl === true
+      const canReadWorkspace = !caps || caps.workspaceRead === true
+      if (!canControlTerminal) {
+        control.revoke(conn)
+        for (const [sid, holder] of [...paused]) {
+          if (holder === conn) releaseFlow(sid)
+        }
+      }
+      if (!canReadTerminal) {
+        for (const sessionId of [...state.attachedPtySessions]) {
+          state.attachedPtySessions.delete(sessionId)
+          detach(conn, sessionId)
+        }
+      }
+      if (!canReadWorkspace) {
+        state.agentSubscriptions.clear()
+      }
     }
   }
 
   return {
     handler: {
       ...handler,
-      onRpcRequest: guardRequests(diagnostics, runtime, handler.onRpcRequest)
+      onRpcRequest: guardRequests(diagnostics, runtime, handler.onRpcRequest, authz)
     },
     dispose(): void {
       queue.dispose()

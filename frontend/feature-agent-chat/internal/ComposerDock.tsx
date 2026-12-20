@@ -96,34 +96,16 @@ export function localizeConfigChoiceLabel(
     if (val === 'high' || val === 'deep') return t('chat.configThoughtHigh')
     if (val === 'xhigh' || val === 'extra') return t('chat.configThoughtXhigh')
   }
-  if (cat === 'mode') {
-    if (choice.name && choice.name !== choice.value) return choice.name
-    const tier = normalizePermissionTier(choice.value)
-    if (tier === 'plan') return 'Plan'
-    if (tier === 'default') return 'Default'
-    if (tier === 'accept-edits') return 'Accept Edits'
-    if (tier === 'auto') return 'Auto'
-    if (tier === 'bypass') return 'Turbo'
-  }
+  if (cat === 'mode') return choice.name || choice.value
   return choice.name
 }
 
 function localizeConfigChoiceDesc(
   option: AgentConfigOption,
   choice: AgentConfigChoice | undefined,
-  t: TranslatorFn
+  _t: TranslatorFn
 ): string | undefined {
-  if (!choice) return option.description
-  const cat = resolveConfigCategory(option)
-  if (cat === 'mode') {
-    const tier = normalizePermissionTier(choice.value)
-    if (tier === 'plan') return t('chat.configModePlanDesc')
-    if (tier === 'default') return t('chat.configModeDefaultDesc')
-    if (tier === 'accept-edits') return t('chat.configModeAcceptEditsDesc')
-    if (tier === 'auto') return t('chat.configModeAutoDesc')
-    if (tier === 'bypass') return t('chat.configModeBypassDesc')
-  }
-  return choice.description ?? option.description
+  return choice?.description ?? option.description
 }
 
 function ComposerConfigBar({
@@ -159,11 +141,7 @@ function ComposerConfigBar({
           cat === 'mode' && normalizePermissionTier(option.currentValue) === 'bypass'
         const isFastThought = cat === 'thought_level' && option.currentValue === 'low'
 
-        const tone: SelectTone = isBypassSafety
-          ? 'warning'
-          : isFastThought
-            ? 'accent'
-            : 'neutral'
+        const tone: SelectTone = isBypassSafety ? 'warning' : isFastThought ? 'accent' : 'neutral'
 
         const items: readonly SelectOptionItem[] = option.options.map((choice) => ({
           value: choice.value,
@@ -262,7 +240,7 @@ export interface ComposerDockProps {
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
   readonly onResetConfig?: () => Promise<void>
-  readonly onConfigChange: (configId: string, value: string) => void
+  readonly onConfigChange: (configId: string, value: string, confirmDangerousBypass?: boolean) => void
   readonly onDismissError: () => void
   readonly newBotChat?: boolean
   readonly autoFocus?: boolean
@@ -331,6 +309,7 @@ export function ComposerDock({
   const t = useT()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
+  const handleConfigChange = (configId: string, value: string) => onConfigChange(configId, value)
   const [composerFocused, setComposerFocused] = useState(false)
   const [openSelectIds, setOpenSelectIds] = useState<ReadonlySet<string>>(() => new Set())
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -1167,7 +1146,7 @@ export function ComposerDock({
                   options={configOptions}
                   disabled={!canConfigure}
                   updating={updatingConfig}
-                  onChange={onConfigChange}
+                  onChange={handleConfigChange}
                   onSelectOpenChange={handleSelectOpenChange}
                 />
               ) : !inlineConfig && hasConfigTrigger ? (
@@ -1205,7 +1184,7 @@ export function ComposerDock({
                           options={configOptions}
                           disabled={!canConfigure}
                           updating={updatingConfig}
-                          onChange={onConfigChange}
+                          onChange={handleConfigChange}
                           onSelectOpenChange={handleSelectOpenChange}
                         />
                       ) : trimmedModeLabel ? (

@@ -1,26 +1,39 @@
 import { serveChatAttachment } from './chat-attachments.js'
 import { randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, realpath } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isIP, isIPv4, type AddressInfo } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  checkCompatChainRange,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
   createHarborError,
+  createProtocolCompatError,
   decodeJsonPayload,
   err,
   FRAME_KIND,
   FrameDecoder,
   HelloParamsSchema,
   MAX_FRAME_PAYLOAD_BYTES,
+  negotiateProtocol,
+  normalizeBuildId,
   ok,
   parseAllowedOrigins,
-  PROTOCOL_VERSION,
+  parseCompatHello,
   RPC_METHOD,
   RpcRequestSchema,
+  runCompatDown,
+  SERVER_CAPABILITIES,
+  type CompatSecurityFloor,
+  type CompatStep,
+  type DeviceCapability,
   type Result,
   type RpcResponse,
+  type SecurityAuditPort,
   type WireFrame
 } from '@harbor/contracts'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
@@ -36,15 +49,23 @@ export type WsTransportHandler = TransportHandler
 
 export interface WsTransportOptions {
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
+  readonly getLocalImageRoots?: () => readonly string[]
   readonly host?: string
   readonly port?: number
   readonly allowedOrigins?: readonly string[]
   readonly token: string
   readonly handler: WsTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
+  readonly securityAudit?: SecurityAuditPort
   readonly authTimeoutMs?: number
   readonly heartbeatIntervalMs?: number
   readonly maxMissedPongs?: number
+  readonly buildId?: string
+  readonly protocolVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
+  readonly sameOriginDeployment?: boolean
+  readonly compatSteps?: readonly CompatStep<any, any>[]
 }
 
 export interface WsTransportServer {
@@ -100,7 +121,7 @@ export const IMAGE_MIME_BY_EXT: Readonly<Record<string, string>> = {
 
 function normalizeLocalImagePath(rawPath: string): string | null {
   const trimmed = rawPath.trim()
-  if (trimmed.length === 0) return null
+  if (trimmed.length === 0 || trimmed.includes('\0')) return null
   let resolved = trimmed
   if (/^file:\/\//i.test(trimmed)) {
     try {
@@ -113,6 +134,32 @@ function normalizeLocalImagePath(rawPath: string): string | null {
     return null
   }
   return path.normalize(resolved)
+}
+
+function isPathInsideRoot(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(rootDir, targetPath)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+async function resolveAllowedRoots(getRoots?: () => readonly string[]): Promise<string[]> {
+  if (!getRoots) return []
+  const rawRoots = getRoots()
+  const resolved: string[] = []
+  const seen = new Set<string>()
+  for (const root of rawRoots) {
+    if (!root || !path.isAbsolute(root)) continue
+    let canonical: string
+    try {
+      canonical = await realpath(root)
+    } catch {
+      canonical = path.resolve(root)
+    }
+    if (!seen.has(canonical)) {
+      seen.add(canonical)
+      resolved.push(canonical)
+    }
+  }
+  return resolved
 }
 
 function buildCorsHeaders(req: IncomingMessage, attachments = false): Record<string, string> {
@@ -129,9 +176,28 @@ function buildCorsHeaders(req: IncomingMessage, attachments = false): Record<str
 async function handleLocalMediaHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
-  expectedToken: string
+  expectedToken: string,
+  getLocalImageRoots?: () => readonly string[],
+  securityAudit?: SecurityAuditPort
 ): Promise<void> {
   const corsHeaders = buildCorsHeaders(req)
+  const auditDeny = (denialReason: string, status: number, requestedPath?: string): void => {
+    void securityAudit?.record({
+      actionClass: 'informational',
+      category: 'http',
+      action: 'local-image.denied',
+      outcome: 'denied',
+      subject: `http:${req.socket.remoteAddress ?? 'unknown'}`,
+      target: '/api/local-image',
+      denialReason,
+      meta: {
+        status,
+        method: req.method,
+        ...(req.headers.origin ? { origin: req.headers.origin } : {}),
+        ...(requestedPath ? { path: requestedPath } : {})
+      }
+    })
+  }
 
   let parsedUrl: URL
   try {
@@ -163,14 +229,20 @@ async function handleLocalMediaHttpRequest(
     return
   }
 
+  if (parsedUrl.searchParams.has('token')) {
+    auditDeny('Query token authentication is not allowed', 401)
+    res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Query token authentication is not allowed')
+    return
+  }
+
   const authHeader = req.headers.authorization
   const headerToken =
     typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
       ? authHeader.slice('Bearer '.length).trim()
       : ''
-  const queryToken = parsedUrl.searchParams.get('token') ?? ''
-  const providedToken = headerToken || queryToken
-  if (!verifyBearerToken(providedToken, expectedToken)) {
+  if (!verifyBearerToken(headerToken, expectedToken)) {
+    auditDeny('Invalid or missing bearer token', 401)
     res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Unauthorized')
     return
@@ -179,6 +251,7 @@ async function handleLocalMediaHttpRequest(
   const rawPath = parsedUrl.searchParams.get('path') ?? ''
   const filePath = normalizeLocalImagePath(rawPath)
   if (!filePath) {
+    auditDeny('Absolute image path is required', 400, rawPath)
     res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Absolute image path is required')
     return
@@ -187,55 +260,132 @@ async function handleLocalMediaHttpRequest(
   const ext = path.extname(filePath).toLowerCase()
   const mime = IMAGE_MIME_BY_EXT[ext]
   if (!mime) {
+    auditDeny('Only image files may be previewed', 403, filePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Only image files may be previewed')
     return
   }
 
-  let fileStat: Awaited<ReturnType<typeof stat>>
+  const allowedRoots = await resolveAllowedRoots(getLocalImageRoots)
+  if (allowedRoots.length === 0) {
+    auditDeny('Image path is outside allowed directories', 403, filePath)
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image path is outside allowed directories')
+    return
+  }
+
+  let canonicalFilePath: string
   try {
-    fileStat = await stat(filePath)
+    canonicalFilePath = await realpath(filePath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') {
+      let parentCanonical: string | null = null
+      try {
+        parentCanonical = await realpath(path.dirname(filePath))
+      } catch {
+        parentCanonical = null
+      }
+      const lexicalCandidate = parentCanonical
+        ? path.join(parentCanonical, path.basename(filePath))
+        : path.resolve(filePath)
+      const inside = allowedRoots.some((rootDir) => isPathInsideRoot(rootDir, lexicalCandidate))
+      if (!inside) {
+        auditDeny('Image path is outside allowed directories', 403, filePath)
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+        res.end('Image path is outside allowed directories')
+        return
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+      res.end('Image not found')
+      return
+    }
+    auditDeny('Image path resolution failed or outside allowed directories', 403, filePath)
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image path is outside allowed directories')
+    return
+  }
+
+  if (!allowedRoots.some((rootDir) => isPathInsideRoot(rootDir, canonicalFilePath))) {
+    auditDeny('Canonical image path is outside allowed directories', 403, canonicalFilePath)
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image path is outside allowed directories')
+    return
+  }
+
+  const canonicalExt = path.extname(canonicalFilePath).toLowerCase()
+  const canonicalMime = IMAGE_MIME_BY_EXT[canonicalExt]
+  if (!canonicalMime) {
+    auditDeny('Canonical target is not an allowed image extension', 403, canonicalFilePath)
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Only image files may be previewed')
+    return
+  }
+
+  let fileHandle: Awaited<ReturnType<typeof open>>
+  try {
+    fileHandle = await open(canonicalFilePath, constants.O_RDONLY | constants.O_NOFOLLOW)
   } catch {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image not found')
     return
   }
 
+  let fileStat: Awaited<ReturnType<typeof fileHandle.stat>>
+  try {
+    fileStat = await fileHandle.stat()
+  } catch {
+    await fileHandle.close().catch(() => {})
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
+    res.end('Image not found')
+    return
+  }
+
   if (!fileStat.isFile()) {
+    await fileHandle.close().catch(() => {})
+    auditDeny('Not a regular file', 403, canonicalFilePath)
     res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Not a regular file')
     return
   }
 
   if (fileStat.size > MAX_LOCAL_IMAGE_BYTES) {
+    await fileHandle.close().catch(() => {})
+    auditDeny('Image exceeds 25 MiB preview limit', 413, canonicalFilePath)
     res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     res.end('Image exceeds 25 MiB preview limit')
     return
   }
 
   const headers: Record<string, string | number> = {
-    'Content-Type': mime,
+    'Content-Type': canonicalMime,
     'Content-Length': fileStat.size,
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'private, max-age=30',
     ...corsHeaders
   }
-  if (ext === '.svg') {
+  if (canonicalExt === '.svg') {
     headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    headers['Content-Disposition'] = 'attachment'
   }
 
   res.writeHead(200, headers)
   if (req.method === 'HEAD') {
+    await fileHandle.close().catch(() => {})
     res.end()
     return
   }
 
-  const stream = createReadStream(filePath)
+  const stream = fileHandle.createReadStream({ autoClose: true })
   stream.on('error', () => {
+    void fileHandle.close().catch(() => {})
     if (!res.headersSent) {
       res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', ...corsHeaders })
     }
     res.end()
+  })
+  res.on('close', () => {
+    stream.destroy()
   })
   stream.pipe(res)
 }
@@ -358,7 +508,13 @@ export async function startWsTransport(
         .catch(() => res.headersSent ? res.destroy() : res.writeHead(500).end())
       return
     }
-    void handleLocalMediaHttpRequest(req, res, options.token)
+    void handleLocalMediaHttpRequest(
+      req,
+      res,
+      options.token,
+      options.getLocalImageRoots,
+      options.securityAudit
+    )
   })
   const listenRes = await new Promise<Result<AddressInfo>>((resolveListen) => {
     const onError = (cause: Error): void => {
@@ -434,7 +590,12 @@ export async function startWsTransport(
 export function bindWsConnection(
   ws: WebSocket,
   options: WsTransportOptions,
-  device?: { readonly id: string; readonly multiHost?: boolean; authorized(): boolean }
+  device?: {
+    readonly id: string
+    readonly multiHost?: boolean
+    readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
+    authorized(): boolean
+  }
 ): void {
   const { token } = options
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
@@ -511,6 +672,16 @@ export function bindWsConnection(
 
       const req = parsedReq.data
       if (req.method !== RPC_METHOD.HELLO) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : 'ws:unauthenticated',
+          target: 'ws',
+          denialReason: 'Must authenticate with hello first',
+          meta: { method: req.method }
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -525,6 +696,15 @@ export function bindWsConnection(
 
       const parsedHello = HelloParamsSchema.safeParse(req.params)
       if (!parsedHello.success) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : 'ws:unauthenticated',
+          target: 'ws',
+          denialReason: 'Invalid hello parameters'
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -537,23 +717,106 @@ export function bindWsConnection(
         return
       }
 
-      if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+      const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+      const localCapabilities = options.capabilities ?? SERVER_CAPABILITIES
+      const compatHello = parseCompatHello(
+        {
+          compatTag: parsedHello.data.compatTag,
+          protocolVersion: parsedHello.data.protocolVersion,
+          capabilities: parsedHello.data.capabilities,
+          ...(parsedHello.data.buildId ? { buildId: parsedHello.data.buildId } : {})
+        },
+        { layer: 'rpc', localVersion }
+      )
+      if (!compatHello.ok) {
+        const compatError = {
+          ...compatHello.error,
+          upgradeTarget: compatHello.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' as const : compatHello.error.upgradeTarget
+        }
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : `ws:${parsedHello.data.clientKind}`,
+          target: 'ws',
+          denialReason: compatError.message
+        })
         sendWsRpcResponse(
           ws,
           {
             id: req.id,
-            error: createHarborError(
-              'INVALID_ARGUMENT',
-              `Unsupported protocolVersion ${parsedHello.data.protocolVersion}; expected ${PROTOCOL_VERSION}`
-            )
+            error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
           },
           4002,
-          'unsupported protocol'
+          compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible'
         )
         return
       }
 
+      const localBuildId = normalizeBuildId(options.buildId)
+      const negotiated = negotiateProtocol({
+        layer: 'rpc',
+        localVersion,
+        remoteVersion: compatHello.value.protocolVersion,
+        localCapabilities,
+        remoteCapabilities: compatHello.value.capabilities,
+        localBuildId,
+        remoteBuildId: compatHello.value.buildId,
+        sameOriginDeployment: options.sameOriginDeployment,
+        securityFloor: options.securityFloor
+      })
+      if (!negotiated.ok) {
+        sendWsRpcResponse(
+          ws,
+          {
+            id: req.id,
+            error: createHarborError('INVALID_ARGUMENT', negotiated.error.message, {
+              compatError: negotiated.error
+            })
+          },
+          4002,
+          'protocol incompatible'
+        )
+        return
+      }
+
+      const compatSteps = options.compatSteps ?? COMPAT_STEPS
+      if (localVersion > negotiated.value.wireVersion) {
+        const chainCheck = checkCompatChainRange(negotiated.value.wireVersion, localVersion, compatSteps)
+        if (!chainCheck.ok) {
+          const compatError = createProtocolCompatError({
+            code: 'COMPAT_STEP_MISSING',
+            layer: 'rpc',
+            localVersion,
+            remoteVersion: compatHello.value.protocolVersion,
+            upgradeTarget: 'local',
+            message: chainCheck.message,
+            reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+          })
+          sendWsRpcResponse(
+            ws,
+            {
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
+            },
+            4002,
+            'compat step missing'
+          )
+          return
+        }
+      }
+
       if (!verifyBearerToken(token, parsedHello.data.token)) {
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'ws.hello',
+          outcome: 'denied',
+          subject: device ? `device:${device.id.slice(0, 12)}` : `ws:${parsedHello.data.clientKind}`,
+          target: 'ws',
+          denialReason: 'Invalid bearer token'
+        })
         sendWsRpcResponse(
           ws,
           {
@@ -568,14 +831,23 @@ export function bindWsConnection(
 
       clearTimeout(authTimer)
 
+      const baseSender = frameSender(active, bytes => ws.send(bytes))
       const conn: WsTransportConnection = {
         id: `ws_${randomUUID()}`,
         transport: 'ws',
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
         multiHost: device?.multiHost,
-        capabilities: parsedHello.data.capabilities,
-        ...frameSender(active, bytes => ws.send(bytes)),
+        ...(device?.capabilities ? { deviceCapabilities: device.capabilities } : {}),
+        capabilities: negotiated.value.effectiveCapabilities,
+        ...baseSender,
+        sendEvent(event) {
+          const outgoing =
+            localVersion > negotiated.value.wireVersion
+              ? runCompatDown<typeof event>(event, localVersion, negotiated.value.wireVersion, compatSteps)
+              : event
+          return baseSender.sendEvent(outgoing)
+        },
         close(reason?: string): void {
           if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
             ws.close(1000, reason ?? 'closing')
@@ -583,8 +855,37 @@ export function bindWsConnection(
         }
       }
 
-      router = createTransportRouter(conn, options, (response, observer) =>
-        sendWsRpcResponse(ws, response, undefined, undefined, observer, active))
+      void options.securityAudit?.record({
+        actionClass: 'informational',
+        category: 'auth',
+        action: 'ws.hello',
+        outcome: 'allowed',
+        subject: device ? `device:${device.id.slice(0, 12)}` : `ws:${parsedHello.data.clientKind}`,
+        target: 'ws',
+        meta: {
+          connectionId: conn.id,
+          clientKind: conn.clientKind
+        }
+      })
+
+      router = createTransportRouter(
+        conn,
+        {
+          ...options,
+          getHelloMetadata: () => ({
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: localVersion,
+            wireVersion: negotiated.value.wireVersion,
+            capabilities: negotiated.value.effectiveCapabilities,
+            maxFrameBytes: MAX_FRAME_PAYLOAD_BYTES,
+            ...(localBuildId ? { buildId: localBuildId } : {}),
+            ...(negotiated.value.buildIdMismatch ? { buildIdMismatch: true } : {}),
+            compatSteps
+          })
+        },
+        (response, observer) =>
+          sendWsRpcResponse(ws, response, undefined, undefined, observer, active)
+      )
       router.onConnect(req.id)
       startHeartbeat()
       return

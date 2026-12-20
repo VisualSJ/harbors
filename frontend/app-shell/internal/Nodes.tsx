@@ -24,11 +24,19 @@ import './nodes.css'
 
 type Peer = NodeStatus['peers'][number]
 export function connected(p: Peer) {
-  return p.online && !p.paused && p.supportsControl && p.workbench === true
+  const isOnline = p.linkState ? p.linkState === 'connected' : p.online
+  return isOnline && !p.paused && p.supportsControl && p.workbench === true
+}
+export function isPeerReadOnly(p: Peer) {
+  return p.peerGrant === 'read'
 }
 export function connectionLabel(p: Peer, t: TranslatorFn) {
-  if (p.paused) return t('nodes.disconnected')
-  if (!p.online) return t('nodes.offline')
+  if (p.linkState === 'paused' || p.paused) return t('nodes.disconnected')
+  if (p.linkState === 'pending_sas') return t('nodes.pendingSas')
+  if (p.linkState === 'handshaking') return t('nodes.handshaking')
+  if (p.linkState === 'auth_failed') return t('nodes.authFailed')
+  if (p.linkState === 'unknown') return t('nodes.unknown')
+  if (!p.online || p.linkState === 'offline') return t('nodes.offline')
   if (!p.supportsControl) return t('nodes.update')
   if (connected(p)) return t('nodes.connected')
   if (p.allowWorkbench) return t('nodes.incoming')
@@ -51,8 +59,8 @@ function connectionHint(p: Peer, t: TranslatorFn) {
 export const short = (id: string) => id.slice(0, 12)
 export const message = (e: unknown) => (e instanceof Error ? e.message : translate('nodes.failure'))
 
-async function rpc<T>(method: string, params?: unknown) {
-  const result = await client.call<T>(method, params)
+async function rpc<T>(method: string, params?: unknown, host = '') {
+  const result = host ? await client.callHost<T>(host, method, params) : await client.call<T>(method, params)
   if (!result.ok) throw Error(result.error.message)
   return result.value
 }
@@ -69,7 +77,7 @@ function defaultKey(id: string) {
   return 'harbor.defaultHost.' + id
 }
 
-export function useNodes(connection: string, reconnectEpoch = 0) {
+export function useNodes(connection: string, reconnectEpoch = 0, targetHost = '') {
   const [status, setStatus] = useState<NodeStatus>()
   const [error, setError] = useState('')
   const [refresh, reload] = useState(0)
@@ -87,13 +95,15 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
       running = true
       dirty = false
       try {
-        const next = await rpc<NodeStatus>('node.status')
+        const next = await rpc<NodeStatus>('node.status', undefined, targetHost)
         if (!disposed) {
           setStatus(next)
           setError('')
         }
       } catch (e) {
         if (!disposed) {
+          // Do not keep serving stale "N online" counts when node.status fails.
+          setStatus(undefined)
           setError(message(e))
         }
       } finally {
@@ -117,15 +127,18 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
       off()
       clearInterval(timer)
     }
-  }, [connection, refresh, reconnectEpoch])
+  }, [connection, refresh, reconnectEpoch, targetHost])
   return {
-    status: connection ? status : undefined,
+    targetHost,
+    status: connection && !error ? status : undefined,
     error,
+    linkState: !connection ? ('disabled' as const) : error || status?.linkState === 'unknown' ? ('unknown' as const) : (status?.linkState ?? 'unknown'),
     preferred: status?.enabled
       ? (status.defaultHost ?? localStorage.getItem(defaultKey(status.nodeId)) ?? '')
       : '',
     changed: (next: NodeStatus) => {
       setStatus(next)
+      setError('')
       reload((n) => n + 1)
     }
   }
@@ -161,7 +174,7 @@ function isNodeInviteResult(value: unknown): value is NodeInviteResult {
 
 export function NodePanel() {
   const t = useT()
-  const { status, changed, error: loadError, preferred: defaultHost } = useContext(NodesContext)!
+  const { status, changed, error: loadError, preferred: defaultHost, targetHost } = useContext(NodesContext)!
   const [error, setError] = useState('')
   const [peerName, setPeerName] = useState('')
   const [name, setName] = useState<string>()
@@ -171,6 +184,8 @@ export function NodePanel() {
     name: string
     localTaskCount: number
   } | null>(null)
+  const [confirmTrustPeer, setConfirmTrustPeer] = useState(false)
+  const [confirmDiscovery, setConfirmDiscovery] = useState<{ nodeId: string; hubId: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
@@ -228,12 +243,13 @@ export function NodePanel() {
   }, [status, page, invite, invitedFrom])
 
   async function renamePeer(device: Peer) {
+    if (targetHost) return
     setBusy(true)
     setError('')
     try {
       const result = await client.callHost(device.nodeId, 'device.rename', { name: peerName.trim() })
       if (!result.ok) throw Error(result.error.message)
-      changed(await rpc<NodeStatus>('node.status'))
+      changed(await rpc<NodeStatus>('node.status', undefined, targetHost))
     } catch (e) {
       setError(message(e))
     } finally {
@@ -245,7 +261,7 @@ export function NodePanel() {
     setBusy(true)
     setError('')
     try {
-      const value = await rpc<NodeStatus | NodeInviteResult | string>('node.manage', { action, ...fields })
+      const value = await rpc<NodeStatus | NodeInviteResult | string>('node.manage', { action, ...fields }, targetHost)
       if (typeof value === 'string') {
         const now = Date.now()
         const nextInvite: NodeInviteState = {
@@ -298,13 +314,18 @@ export function NodePanel() {
   }
 
   if (!status) return <p>{loadError || error || t('nodes.loading')}</p>
-  if (status.pairingVersion !== 2) return <p>{t('nodes.version')}</p>
+  if (status.pairingVersion !== 2 && status.pairingVersion !== 3) return <p>{t('nodes.version')}</p>
   const { enabled, peers, nodeId, hosts, discovery, discoverable = [] } = status
   const device = peers.find((p) => p.nodeId === selected)
 
   return (
     <div className="hb-nodes">
       {(error || loadError) && <Banner variant="danger">{error || loadError}</Banner>}
+      {status.securityPersistenceDegraded && (
+        <Banner variant="danger" data-testid="nodes-persistence-degraded-banner">
+          {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+        </Banner>
+      )}
 
       {!device && page === 'home' && (
         <div className="hb-nodes-row">
@@ -389,17 +410,45 @@ export function NodePanel() {
               {p.online && (p.candidateHubCount ?? 0) > 1 && (
                 <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
               )}
+              {isPeerReadOnly(p) && (
+                <Badge variant="neutral" data-testid="peer-readonly-badge">
+                  {t('nodes.readonlyBadge')}
+                </Badge>
+              )}
               <StatusDot
                 tone={
-                  connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
-                    ? 'running'
-                    : 'muted'
+                  p.linkState === 'auth_failed'
+                    ? 'error'
+                    : p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+                      ? 'warning'
+                      : connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
+                        ? 'running'
+                        : 'muted'
                 }
               />
               {connectionLabel(p, t)}
               <ChevronRightIcon size={16} />
             </button>
           ))}
+
+          {status.outgoingPairings && status.outgoingPairings.length > 0 && (
+            <section className="hb-nodes-settings" aria-live="polite" data-testid="outgoing-pairings">
+              <strong>{t('hub.outgoingSasTitle')}</strong>
+              <p>{t('hub.outgoingSasHint')}</p>
+              {status.outgoingPairings.map((op) => (
+                <div key={`${op.hubId}:${op.targetNodeId}`} className="hb-nodes-row">
+                  <ServerIcon size={16} />
+                  <span>
+                    {short(op.targetNodeId)}
+                    {op.hubName ? ` · ${t('hub.viaRoute', { hub: op.hubName })}` : ''}
+                  </span>
+                  <strong className="hb-lan-code" data-testid="outgoing-sas-code">
+                    {op.sasCode}
+                  </strong>
+                </div>
+              ))}
+            </section>
+          )}
 
           {discoverable.length > 0 && (
             <section className="hb-nodes-settings" data-testid="discoverable-hosts">
@@ -416,7 +465,7 @@ export function NodePanel() {
                     variant="secondary"
                     disabled={busy}
                     onClick={() =>
-                      void manage('requestPeer', { nodeId: cand.nodeId, hubId: cand.hubId })
+                      setConfirmDiscovery({ nodeId: cand.nodeId, hubId: cand.hubId })
                     }
                   >
                     {t('hub.requestPeer')}
@@ -425,6 +474,12 @@ export function NodePanel() {
               ))}
             </section>
           )}
+
+          {confirmDiscovery && <ConfirmDialog title={t('nodes.confirmTrust')} confirmLabel={t('hub.requestPeer')} onClose={() => setConfirmDiscovery(null)} onConfirm={() => {
+            const target = confirmDiscovery
+            setConfirmDiscovery(null)
+            void manage('requestPeer', { ...target, fullTrust: true })
+          }}><p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p></ConfirmDialog>}
 
           {peers.length > 0 && (
             <div className="hb-nodes-row">
@@ -467,18 +522,28 @@ export function NodePanel() {
               <Input
                 aria-label={t('nodes.deviceName')}
                 maxLength={48}
+                disabled={isPeerReadOnly(device)}
                 value={peerName}
                 onChange={(e) => setPeerName(e.target.value)}
               />
               <Button
                 size="sm"
                 onClick={() => void renamePeer(device)}
-                disabled={busy || !peerName.trim() || peerName.trim() === device.name}
+                disabled={busy || Boolean(targetHost) || isPeerReadOnly(device) || !peerName.trim() || peerName.trim() === device.name}
               >
                 {t('nodes.saveName')}
               </Button>
-              <small>{t('nodes.renameHint')}</small>
+              {isPeerReadOnly(device) ? (
+                <Badge variant="neutral" data-testid="peer-readonly-badge">
+                  {t('nodes.readonlyBadge')}
+                </Badge>
+              ) : (
+                <small>{t('nodes.renameHint')}</small>
+              )}
             </div>
+          )}
+          {connected(device) && isPeerReadOnly(device) && (
+            <Banner variant="info">{t('nodes.readonlyHint')}</Banner>
           )}
           <Disclosure summary={t('nodes.connectionInfo')}>
             <p>
@@ -505,40 +570,28 @@ export function NodePanel() {
             )}
           </section>
           {(device.allowWorkbench || (device.online && device.supportsControl)) && (
-            <section className="hb-nodes-settings">
+            <section className="hb-nodes-settings" data-testid="peer-grant-section">
               <strong>
                 {device.allowWorkbench
-                  ? t('nodes.allowed')
+                  ? device.grant === 'read'
+                    ? t('nodes.grantRead')
+                    : t('nodes.allowed')
                   : device.address || connected(device)
                     ? t('nodes.reverse')
                     : t('nodes.request')}
               </strong>
               <p>{t('nodes.trustHint')}</p>
-              {device.allowWorkbench ? (
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}
-                >
-                  {t('nodes.revoke')}
-                </Button>
-              ) : (
-                <>
-                  <p>
-                    {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
-                  </p>
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() => void manage('authorize', { nodeId: device.nodeId })}
-                  >
-                    {t('nodes.allow')}
-                  </Button>
-                </>
-              )}
+              <p>
+                {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
+              </p>
+              {!device.fullTrust && <p>{t('nodes.legacyTrustHint')}</p>}
+              <div className="hb-nodes-row">
+                {!device.fullTrust && <Button variant="primary" size="sm" disabled={busy || !device.online} onClick={() => setConfirmTrustPeer(true)}>{t('nodes.confirmTrust')}</Button>}
+                {device.allowWorkbench && <Button size="sm" disabled={busy} onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}>{t('nodes.revoke')}</Button>}
+              </div>
             </section>
           )}
-          {device.allowWorkbench && (
+          {device.allowWorkbench && device.grant === 'write' && (
             <section className="hb-nodes-settings">
               <strong>{t('nodes.syncTasks')}</strong>
               <p>{t('nodes.syncTasksHint')}</p>
@@ -583,6 +636,12 @@ export function NodePanel() {
                 </Button>
               )}
             </section>
+          )}
+          {confirmTrustPeer && (
+            <ConfirmDialog title={t('nodes.confirmTrust')} confirmLabel={t('nodes.confirmTrust')} onClose={() => setConfirmTrustPeer(false)} onConfirm={() => {
+              setConfirmTrustPeer(false)
+              void manage('confirmFullTrust', { nodeId: device.nodeId })
+            }}><p className="hb-confirm-copy">{t('nodes.fullTrustHint')}</p></ConfirmDialog>
           )}
           {confirmSyncPeer && (
             <ConfirmDialog
@@ -778,6 +837,7 @@ export function NodePanel() {
       {page === 'add' && (
         <>
           <p>{t('nodes.addHint')}</p>
+          <p>{t('nodes.fullTrustHint')}</p>
           <div className="hb-nodes-row">
             <Input
               aria-label={t('nodes.peerInvite')}
@@ -789,7 +849,7 @@ export function NodePanel() {
               size="sm"
               variant="primary"
               disabled={busy || !link.trim()}
-              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined })}
+              onClick={() => void manage('pair', { link: link.trim(), nearby: nearby || undefined, fullTrust: true })}
             >
               {t('nodes.connect')}
             </Button>
@@ -798,4 +858,9 @@ export function NodePanel() {
       )}
     </div>
   )
+}
+
+export function TargetNodesPanel({ host, connected }: { readonly host: string; readonly connected: boolean }) {
+  const nodes = useNodes(connected ? host : '', 0, host)
+  return <NodesContext.Provider value={nodes}><NodePanel /></NodesContext.Provider>
 }

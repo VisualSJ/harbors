@@ -2,15 +2,23 @@ import { createServer as createHttpServer, type IncomingMessage, type Server as 
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { WebSocketServer, WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  HUB_CAPABILITIES,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
+  HUB_SECRET_MIN_LENGTH,
   MAX_HUB_FRAME_BYTES,
+  normalizeAllowedOrigin,
   randomHex,
+  WS_CLOSE_CODES,
+  type CompatSecurityFloor,
   type HubServerMessage
 } from '@harbor/contracts'
 import {
   createConnectionTrafficMeter,
   createIpRateLimiter,
   issueHubChallenge,
+  negotiateHubAdmission,
   parseAndCheckFrameSize,
   verifyHubAdmission,
   type HubAdmissionPolicy,
@@ -26,7 +34,14 @@ export interface HubServerOptions {
   readonly secret?: string
   readonly publicMode?: boolean
   readonly trustProxy?: boolean
+  readonly trustedProxyHops?: number
+  readonly allowedOrigins?: readonly string[]
   readonly staticDir?: string | null
+  readonly buildId?: string
+  readonly protocolVersion?: number
+  readonly maxFrameBytes?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
   readonly tls?: {
     readonly cert: string | Buffer
     readonly key: string | Buffer
@@ -49,24 +64,48 @@ export interface HubServerHandle {
   close(closeCode?: number): Promise<void>
 }
 
-function isLoopbackAddress(addr: string): boolean {
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
-}
-
-function remoteIp(req: IncomingMessage, trustProxy: boolean): string {
+function remoteIp(req: IncomingMessage, trustProxy: boolean, trustedProxyHops = 1): string {
   const socketIp = req.socket.remoteAddress ?? 'unknown'
-  if (trustProxy || isLoopbackAddress(socketIp)) {
-    const cf = req.headers['cf-connecting-ip']
-    if (typeof cf === 'string' && cf.trim().length > 0) return cf.trim()
-    const real = req.headers['x-real-ip']
-    if (typeof real === 'string' && real.trim().length > 0) return real.trim()
-    const xff = req.headers['x-forwarded-for']
-    if (typeof xff === 'string' && xff.trim().length > 0) {
-      const first = xff.split(',')[0]?.trim()
-      if (first) return first
+  if (!trustProxy) return socketIp
+  const xff = req.headers['x-forwarded-for']
+  if (typeof xff === 'string' && xff.trim().length > 0) {
+    const hops = xff
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (hops.length > 0) {
+      // Always index from the RIGHT side (proxy-appended hops), NEVER client-controlled index 0.
+      const idx = Math.max(0, hops.length - Math.max(1, trustedProxyHops))
+      return hops[idx]!
     }
   }
+  const real = req.headers['x-real-ip']
+  if (typeof real === 'string' && real.trim().length > 0) return real.trim()
   return socketIp
+}
+
+function isAllowedUpgradeOrigin(
+  req: IncomingMessage,
+  allowedOrigins: ReadonlySet<string>
+): boolean {
+  const originHeader = req.headers.origin
+  // Allow native daemon / CLI clients that send no Origin header.
+  if (originHeader === undefined) return true
+  if (typeof originHeader !== 'string' || !originHeader.trim() || originHeader === 'null') {
+    return false
+  }
+  const normalized = normalizeAllowedOrigin(originHeader)
+  if (!normalized) return false
+  if (allowedOrigins.has(normalized)) return true
+  const reqHost = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : ''
+  if (!reqHost) return false
+  try {
+    const parsedOrigin = new URL(normalized)
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false
+    return parsedOrigin.host.toLowerCase() === reqHost
+  } catch {
+    return false
+  }
 }
 
 export async function createHubServer(options: HubServerOptions): Promise<HubServerHandle> {
@@ -78,8 +117,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       'Must specify exactly one of publicMode (--public) or secret (--secret / --secret-file)'
     )
   }
-  if (!isPublic && options.secret!.trim().length < 8) {
-    throw new Error('Hub secret must be at least 8 characters')
+  if (!isPublic && options.secret!.trim().length < HUB_SECRET_MIN_LENGTH) {
+    throw new Error(`Hub secret must be at least ${HUB_SECRET_MIN_LENGTH} characters`)
+  }
+
+  const allowedOrigins = new Set<string>()
+  for (const rawOrigin of options.allowedOrigins ?? []) {
+    const normalized = normalizeAllowedOrigin(rawOrigin)
+    if (normalized) allowedOrigins.add(normalized)
   }
 
   const admissionPolicy: HubAdmissionPolicy = isPublic
@@ -101,7 +146,17 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     publicMode: isPublic,
     maxChannelsPerNode: options.maxChannelsPerNode ?? (isPublic ? 16 : 256)
   })
-  const webHost = createHubWebHost(options.staticDir)
+  const hubProtocolVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const hubMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
+  const hubCapabilities = options.capabilities ?? HUB_CAPABILITIES
+  const webHost = createHubWebHost(options.staticDir, {
+    ...(options.buildId ? { buildId: options.buildId } : {}),
+    protocolVersion: hubProtocolVersion,
+    maxFrameBytes: hubMaxFrameBytes,
+    capabilities: hubCapabilities,
+    tls: Boolean(options.tls),
+    trustProxy: Boolean(options.trustProxy)
+  })
 
   const server: HttpServer | HttpsServer = options.tls
     ? createHttpsServer({ cert: options.tls.cert, key: options.tls.key }, (req, res) =>
@@ -141,7 +196,12 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       socket.destroy()
       return
     }
-    const ip = remoteIp(req, Boolean(options.trustProxy))
+    if (!isAllowedUpgradeOrigin(req, allowedOrigins)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    const ip = remoteIp(req, Boolean(options.trustProxy), options.trustedProxyHops)
     if (!limiter.allowConnection(ip) || !limiter.acquireActive(ip)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n')
       socket.destroy()
@@ -150,7 +210,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       const connectionId = `hc_${randomHex(12)}`
-      const challenge = issueHubChallenge()
+      const challenge = issueHubChallenge(Date.now(), {
+        protocolVersion: hubProtocolVersion,
+        maxFrameBytes: hubMaxFrameBytes,
+        capabilities: hubCapabilities
+      })
       const trafficMeter = createConnectionTrafficMeter({
         maxBytesPerSec: isPublic ? 4 * 1024 * 1024 : 32 * 1024 * 1024,
         maxFramesPerSec: isPublic ? 200 : 2000,
@@ -214,7 +278,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       const authDeadline = setTimeout(() => {
         if (!authenticated) {
           limiter.recordAuthFailure(ip)
-          peer.close(4001, 'Authentication timeout')
+          peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Authentication timeout')
         }
       }, authTimeoutMs)
       authDeadline.unref()
@@ -256,7 +320,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
         const parsed = parseAndCheckFrameSize(buffer)
         if (!parsed.ok) {
           if (!authenticated) limiter.recordAuthFailure(ip)
-          peer.close(parsed.error.code === 'BACKPRESSURE' ? 1009 : 4002, parsed.error.message)
+          peer.close(parsed.error.code === 'BACKPRESSURE' ? 1009 : WS_CLOSE_CODES.PROTOCOL_ERROR, parsed.error.message)
           return
         }
 
@@ -264,10 +328,32 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
         if (!authenticated) {
           clearTimeout(authDeadline)
+          const negotiated = negotiateHubAdmission(msg, {
+            protocolVersion: hubProtocolVersion,
+            maxFrameBytes: hubMaxFrameBytes,
+            capabilities: hubCapabilities,
+            securityFloor: options.securityFloor
+          })
+          if (!negotiated.ok) {
+            limiter.recordAuthFailure(ip)
+            peer.send({
+              type: 'hub.error',
+              code: negotiated.error.code,
+              message: negotiated.error.message,
+              compatError: negotiated.error
+            })
+            const shortReason =
+              negotiated.error.code === 'LEGACY_PRE_BASELINE'
+                ? 'legacy pre-baseline'
+                : 'protocol incompatible'
+            peer.close(4002, shortReason)
+            return
+          }
+
           const admission = verifyHubAdmission(admissionPolicy, challenge.nonce, msg)
           if (!admission.ok) {
             limiter.recordAuthFailure(ip)
-            peer.close(4001, 'Unauthorized')
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Unauthorized')
             return
           }
 
@@ -278,7 +364,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
               connectionId,
               actorId: admission.value.nodeId,
               role: 'node',
-              serverTimeMs: Date.now()
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: hubProtocolVersion,
+              wireVersion: negotiated.value.wireVersion,
+              maxFrameBytes: negotiated.value.maxFrameBytes,
+              ...(options.buildId ? { buildId: options.buildId } : {}),
+              capabilities: [...hubCapabilities],
+              effectiveCapabilities: [...negotiated.value.effectiveCapabilities]
             })
             router.registerNode({
               peer,
@@ -287,7 +380,8 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
               name: admission.value.name,
               visibility: admission.value.visibility,
               allowedClients: admission.value.allowedClients,
-              activeInvites: admission.value.activeInvites
+              activeInvites: admission.value.activeInvites,
+              negotiation: negotiated.value
             })
             startHeartbeat()
             return
@@ -299,7 +393,8 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             publicKey: admission.value.publicKey,
             targetNodeId: admission.value.targetNodeId,
             inviteId: admission.value.inviteId,
-            hasValidHubSecret: admission.value.hasValidHubSecret
+            hasValidHubSecret: admission.value.hasValidHubSecret,
+            negotiation: negotiated.value
           })
           if (outcome === 'quota_exceeded') {
             peer.close(1008, 'Target node concurrent channel quota exceeded')
@@ -307,12 +402,12 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           }
           if (outcome === 'invite_expired') {
             limiter.recordAuthFailure(ip)
-            peer.close(4001, HUB_CLOSE_REASON_INVITE_EXPIRED)
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, HUB_CLOSE_REASON_INVITE_EXPIRED)
             return
           }
           if (outcome !== 'admitted') {
             limiter.recordAuthFailure(ip)
-            peer.close(4001, 'Unauthorized')
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Unauthorized')
             return
           }
           authenticated = true
@@ -321,7 +416,14 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             connectionId,
             actorId: admission.value.clientId,
             role: 'client',
-            serverTimeMs: Date.now()
+            serverTimeMs: Date.now(),
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: hubProtocolVersion,
+            wireVersion: negotiated.value.wireVersion,
+            maxFrameBytes: negotiated.value.maxFrameBytes,
+            ...(options.buildId ? { buildId: options.buildId } : {}),
+            capabilities: [...hubCapabilities],
+            effectiveCapabilities: [...negotiated.value.effectiveCapabilities]
           })
           startHeartbeat()
           return
@@ -345,11 +447,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             })
             return
           case 'hub.relay':
-            router.relay(connectionId, msg.toId, msg.channelId, msg.payload)
+            router.relay(connectionId, msg.toId, msg.channelId, msg.payload, buffer.byteLength)
             return
           case 'hub.auth':
           case 'hub.auth_client':
-            peer.close(4002, 'Duplicate authentication frame')
+            peer.close(WS_CLOSE_CODES.PROTOCOL_ERROR, 'Duplicate authentication frame')
             return
         }
       })
@@ -357,7 +459,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       peer.send({
         type: 'hub.challenge',
         nonce: challenge.nonce,
-        serverTimeMs: challenge.serverTimeMs
+        serverTimeMs: challenge.serverTimeMs,
+        compatTag: challenge.compatTag,
+        protocolVersion: challenge.protocolVersion,
+        maxFrameBytes: challenge.maxFrameBytes,
+        capabilities: [...challenge.capabilities]
       })
     })
   })
@@ -399,11 +505,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       if (closed) return
       closed = true
       clearInterval(sweepTimer)
-      router.closeAll(closeCode, closeCode === 4004 ? 'Host disabled access' : 'Hub shutting down')
+      router.closeAll(closeCode, closeCode === WS_CLOSE_CODES.LAN_STOPPED ? 'Host disabled access' : 'Hub shutting down')
       for (const client of wss.clients) {
         try {
-          if ((closeCode === 4004 || closeCode === 1008) && client.readyState === WebSocket.OPEN) {
-            client.close(closeCode, closeCode === 4004 ? 'Host disabled access' : 'Quota exceeded')
+          if ((closeCode === WS_CLOSE_CODES.LAN_STOPPED || closeCode === 1008) && client.readyState === WebSocket.OPEN) {
+            client.close(closeCode, closeCode === WS_CLOSE_CODES.LAN_STOPPED ? 'Host disabled access' : 'Quota exceeded')
           } else {
             client.terminate()
           }

@@ -355,7 +355,7 @@ function gate() {
 }
 
 // Keep retired listeners callable to simulate messages already queued in the adapter.
-function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = false, storage = createTestStorage() } = {}) {
+function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = false, supportsMode = false, storage = createTestStorage() } = {}) {
   const eventBus = createEventBus()
   const ptyRuntime = createPtyStub()
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
@@ -408,6 +408,24 @@ function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = fal
             await controls.beforeApprove
             return ok(undefined)
           },
+          ...(supportsMode
+            ? {
+                async setConfigOption(configId: string, value: string) {
+                  if (configId !== 'mode') return err(createHarborError('INVALID_ARGUMENT', 'unsupported'))
+                  const opts = [
+                    {
+                      id: 'mode',
+                      name: 'Mode',
+                      type: 'select' as const,
+                      currentValue: value,
+                      options: ['plan', 'default', 'accept-edits', 'auto', 'bypass'].map(v => ({ value: v, name: v }))
+                    }
+                  ]
+                  emit?.({ type: 'config.updated', options: opts })
+                  return ok(opts)
+                }
+              }
+            : {}),
           async stop() {
             calls.push('stop')
             await controls.beforeStop
@@ -595,7 +613,7 @@ describe('structured runtime ownership and session coordination', () => {
   })
 
   it('retains a published session and diagnostics if the initial prompt fails', async () => {
-    const { sessionService, supervisor, controls, params, facts } = createRuntimeFixture()
+    const { sessionService, supervisor, controls, params, facts } = createRuntimeFixture({ supportsMode: true })
     controls.failSend = true
     const res = await supervisor.createStructuredAgent({
       ...params, defaultSafetyMode: 'auto', initialPrompt: 'test'

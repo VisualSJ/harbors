@@ -109,21 +109,25 @@ export const settings = {
       bot: onHostId(host, input.bot)
     })
   },
-  save: (row: DefaultsRow, explicitHost?: string) => {
+  save: (row: DefaultsRow, explicitHost?: string, options?: { readonly confirmDangerousBypass?: boolean }) => {
     const host = explicitHost || resourceHost(row.id)
+    const payload = {
+      ...row,
+      ...(options?.confirmDangerousBypass === true ? { confirmDangerousBypass: true } : {})
+    }
     return host
-      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: row.id ? onHostId(host, row.id) : '' })
-      : client.request('settings.save', row)
+      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...payload, id: row.id ? onHostId(host, row.id) : '' })
+      : client.request('settings.save', payload)
   },
   connect: () => client.connect(),
-  autostart: (action: 'status' | 'enable' | 'disable') =>
-    client.request('daemon.autostart', { action }),
-  hubStatus: () => client.request('hub.status', {}),
-  hubManage: (input: import('@harbor/contracts').RequestParams<'hub.manage'>) =>
-    client.request('hub.manage', input),
-  onHubChanged: (refresh: () => void) =>
+  autostart: (action: 'status' | 'enable' | 'disable', host = '') =>
+    host ? client.callHost<RequestResults['daemon.autostart']>(host, 'daemon.autostart', { action }) : client.request('daemon.autostart', { action }),
+  hubStatus: (host = '') => host ? client.callHost<RequestResults['hub.status']>(host, 'hub.status', {}) : client.request('hub.status', {}),
+  hubManage: (input: import('@harbor/contracts').RequestParams<'hub.manage'>, host = '') =>
+    host ? client.callHost<RequestResults['hub.manage']>(host, 'hub.manage', input) : client.request('hub.manage', input),
+  onHubChanged: (refresh: () => void, host = '') =>
     client.onServerEvent((event) => {
-      if (event.kind === 'hub' || event.kind === 'lan') refresh()
+      if ((!host && (event.kind === 'hub' || event.kind === 'lan')) || (host && event.kind === 'node' && event.payload.host === host && (!event.payload.topic || event.payload.topic === 'settings'))) refresh()
     }),
   lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
   onLanChanged: (refresh: () => void) =>

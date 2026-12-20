@@ -110,7 +110,7 @@ describe('daemon autostart manager (isolated temp dirs only)', () => {
     }
   })
 
-  it('returns unsupported gracefully on win32 and blocks remote/cross-node mutations', async () => {
+  it('returns unsupported gracefully on win32 and requires trust for remote mutations', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'hb-autostart-win-'))
     try {
       const mgr = createAutostartManager({
@@ -125,10 +125,10 @@ describe('daemon autostart manager (isolated temp dirs only)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
 
-    // Never in cross-node workbench allowlist
+    // The peer protocol admits the operation; authorization still requires trust.
     expect(
       NodeOperation.safeParse({ op: 'workbench', method: 'daemon.autostart', params: { action: 'status' } }).success
-    ).toBe(false)
+    ).toBe(true)
 
     const manageAutostart = vi.fn(async (action: 'status' | 'enable' | 'disable') => ({
       supported: true,
@@ -178,6 +178,13 @@ describe('daemon autostart manager (isolated temp dirs only)', () => {
     } as never)
     expect(phoneEnable.error?.code).toBe('UNAUTHORIZED')
 
+    const trustedEnable = await call({
+      id: 'trusted', method: RPC_METHOD.DAEMON_AUTOSTART, params: { action: 'enable' },
+      conn: { id: 'c2', transport: 'ws', clientKind: 'remote', deviceId: 'phone-1', fullTrust: true },
+      state: {}, remote: true
+    } as never)
+    expect(trustedEnable.result).toMatchObject({ enabled: true })
+
     // Local desktop allowed enable
     const localEnable = await call({
       id: '4',
@@ -188,6 +195,6 @@ describe('daemon autostart manager (isolated temp dirs only)', () => {
       remote: false
     } as never)
     expect(localEnable.result).toMatchObject({ supported: true, enabled: true })
-    expect(manageAutostart).toHaveBeenCalledTimes(2)
+    expect(manageAutostart).toHaveBeenCalledTimes(3)
   })
 })

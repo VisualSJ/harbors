@@ -28,6 +28,13 @@ export interface HibernateWakeDeps {
   readonly harborHome: string | undefined
   readonly harborBinDir: string | undefined
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly issueManagedToken?: (ctx: {
+    readonly sessionId: SessionId
+    readonly botId?: string | null
+    readonly workerOwner?: string | null
+    readonly delegatedBy?: string | null
+  }) => string | undefined
+  readonly revokeManagedToken?: (sessionId: SessionId) => void
   readonly isDisposed: () => boolean
 }
 
@@ -72,6 +79,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
 
     const stopped = await registry.stopHandle(sessionId, handle)
     if (!stopped.ok) return stopped
+    deps.revokeManagedToken?.(sessionId)
     const recorded = eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
       type: 'session.status',
       status: 'dormant',
@@ -145,13 +153,26 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         await beforeSessionSpawn(session).catch(() => {})
       }
 
-      const mode = deps.managedMode(session)
+      const nativeLaunchMode = session.launch?.nativeLaunchMode
+      const runtimeNativeMode = session.launch?.runtimeNativeMode
+      if (nativeLaunchMode && !adapter.nativeLaunchModes?.some(choice => choice.value === nativeLaunchMode && !choice.disabled)) {
+        return err(createHarborError('CONFLICT', `${session.agentKind} 未声明支持启动模式 ${nativeLaunchMode}，请重新选择`))
+      }
+      const mode = nativeLaunchMode || runtimeNativeMode ? undefined : deps.managedMode(session)
       const launchSafety =
-        mode ??
+        nativeLaunchMode || runtimeNativeMode ? undefined : mode ??
         normalizePermissionTier(
           savedConfigSelections.get('mode') ?? session.launch?.safetyMode,
           session.agentKind
         )
+
+      // Issue a fresh managed token on wake/resume (superseding and invalidating any prior token).
+      const managedToken = deps.issueManagedToken?.({
+        sessionId,
+        botId: session.botId,
+        workerOwner: session.createdByBotId,
+        delegatedBy: session.delegatedFrom?.botId ?? null
+      })
 
       const spawned = await adapter.spawnStructured({
         attachmentDir: deps.attachmentDir?.(sessionId),
@@ -166,6 +187,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
             }
           : {}),
         ...(launchSafety ? { safetyMode: launchSafety } : {}),
+        ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
         isBotHome: Boolean(session.botId),
         processHost,
         env: buildSessionEnv(
@@ -175,11 +197,13 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           harborHome,
           harborBinDir,
           session.createdByBotId,
-          session.delegatedFrom?.botId ?? null
+          session.delegatedFrom?.botId ?? null,
+          managedToken
         )
       })
 
       if (!spawned.ok) {
+        deps.revokeManagedToken?.(sessionId)
         if (!fresh && spawned.error.code === 'NOT_FOUND') {
           eventBridge.recordAndPublishEvent(
             sessionId,
@@ -197,12 +221,33 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
 
       const liveSession = spawned.value
       if (isDisposed() || !sessionService.acceptsRuntimeInput(sessionId)) {
+        deps.revokeManagedToken?.(sessionId)
         await liveSession.stop()
         return err(createHarborError('CONFLICT', 'Resume is no longer current'))
       }
       const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
 
-      if (mode) savedConfigSelections.delete('mode')
+      if (mode || nativeLaunchMode) savedConfigSelections.delete('mode')
+      if (nativeLaunchMode && !getSavedConfig(sessionId).some(option =>
+        option.id === 'mode' && option.currentValue === nativeLaunchMode)) {
+        await registry.stopHandle(sessionId, handle)
+        return err(createHarborError('CONFLICT', `${session.agentKind} 未确认启动模式 ${nativeLaunchMode}`))
+      }
+      if (runtimeNativeMode) {
+        savedConfigSelections.delete('mode')
+        const option = getSavedConfig(sessionId).find(item => item.id === 'mode')
+        if (!option?.options.some(choice => choice.value === runtimeNativeMode && !choice.disabled) || !liveSession.setConfigOption) {
+          await registry.stopHandle(sessionId, handle)
+          return err(createHarborError('CONFLICT', `引擎未提供运行时模式 ${runtimeNativeMode}，请重新选择`))
+        }
+        if (option.currentValue !== runtimeNativeMode) {
+          const updated = await liveSession.setConfigOption('mode', runtimeNativeMode)
+          if (!updated.ok || !updated.value.some(item => item.id === 'mode' && item.currentValue === runtimeNativeMode)) {
+            await registry.stopHandle(sessionId, handle)
+            return err(createHarborError('CONFLICT', `引擎未确认运行时模式 ${runtimeNativeMode}`))
+          }
+        }
+      }
 
       // Replay saved runtime config selections (model first so dependent options update cleanly)
       if (savedConfigSelections.size > 0 && liveSession.setConfigOption) {
@@ -216,6 +261,23 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
             currentOpt === undefined ||
             currentOpt.options.some((choice) => choice.value === desiredVal)
           if (valueStillSupported && currentOpt?.currentValue !== desiredVal) {
+            if (cfgId === 'mode') {
+              const targetMode = normalizePermissionTier(desiredVal, session.agentKind)
+              if (targetMode) {
+                const modeCheck = await applySafety(handle, targetMode, currentOpts)
+                if (!modeCheck.ok) {
+                  const stopped = await registry.stopHandle(sessionId, handle)
+                  if (!stopped.ok) return stopped
+                  eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+                    type: 'session.status',
+                    status: 'dormant',
+                    reason: modeCheck.error.message
+                  })
+                  return modeCheck
+                }
+                continue
+              }
+            }
             await liveSession.setConfigOption(cfgId, desiredVal).catch(() => {})
           }
         }

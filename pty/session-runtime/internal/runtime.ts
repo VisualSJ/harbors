@@ -557,6 +557,20 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       if (!session) {
         return err(createHarborError('NOT_FOUND', `PTY session "${sessionId}" not found`))
       }
+      if (session.process.degraded || !session.process.isPty) {
+        if (session.process.fencedWrite) {
+          const check = session.process.fencedWrite(expectedFgPgid, data)
+          if (!check.ok) {
+            return err(createHarborError('FENCE_MISMATCH', check.error.message))
+          }
+        }
+        return err(
+          createHarborError(
+            'FENCE_MISMATCH',
+            `Refusing fencedWrite for session "${sessionId}" in degraded pipe-fallback mode: cannot verify foreground process group (PGID)`
+          )
+        )
+      }
       const actualFgPgid = session.process.getFgPgid()
       if (actualFgPgid !== expectedFgPgid) {
         return err(

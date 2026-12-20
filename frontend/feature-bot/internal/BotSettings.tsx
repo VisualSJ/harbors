@@ -1,14 +1,18 @@
 import {
+  enginePermissionChoices,
   normalizePermissionTier,
+  resourceHost,
   type BotMemorySnapshot,
   type BotRecord,
   type PermissionTier
 } from '@harbor/contracts'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import {
   Badge, Banner, Button, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
+import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
+import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import {
   buildDirtyMemorySaveParams,
   getBotMemoryActionLabels,
@@ -41,13 +45,21 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const [safetyMode, setSafetyMode] = useState<BotSafetyChoice>(() => toUiBotSafety(bot))
   const [policyError, setPolicyError] = useState(false)
   const zh = locale === 'zh'
-  const modes: readonly { value: BotSafetyChoice; label: string; description?: string }[] = [
+  const catalog = useAgentsStore(s => s.catalog)
+  const pluginsByHost = useAgentsStore(s => s.pluginsByHost)
+  const host = resourceHost(bot.botId)
+  const localDefaults = useContext(DefaultsContext)
+  const hostDefaults = useDefaults(host || 'local', host)
+  const defaultRows = host ? hostDefaults.data?.rows : (localDefaults?.data?.rows ?? hostDefaults.data?.rows)
+  const nativeDefault = defaultRows?.find(row => row.scope === 'bot' && row.id === bot.botId)?.values.nativeLaunchMode
+  const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog
+  const supported = adapters.find(item => item.kind === bot.agentKind)?.supportedSafetyModes
+  const knownEngine = bot.agentKind === 'codex' || bot.agentKind === 'claude'
+  const modes = [
     { value: 'inherit', label: t('prefs.inherit') },
-    { value: 'plan', label: t('bot.safetyTierPlan'), description: t('chat.configModePlanDesc') },
-    { value: 'default', label: t('bot.safetyTierDefault'), description: t('chat.configModeDefaultDesc') },
-    { value: 'accept-edits', label: t('bot.safetyTierAcceptEdits'), description: t('chat.configModeAcceptEditsDesc') },
-    { value: 'auto', label: t('bot.safetyTierAuto'), description: t('chat.configModeAutoDesc') },
-    { value: 'bypass', label: t('bot.safetyTierBypass'), description: t('chat.configModeBypassDesc') }
+    ...(supported || knownEngine ? enginePermissionChoices(bot.agentKind) : [])
+      .filter(choice => !supported || supported.includes(choice.value as PermissionTier))
+      .map(choice => ({ value: choice.value, label: choice.name }))
   ]
   const [files, setFiles] = useState<BotMemorySnapshot | null>(null)
   const [memory, setMemory] = useState('')
@@ -130,7 +142,9 @@ export function BotSettings({ bot, initialTab, status }: Props) {
         const saved = await update({
           botId, name: name.trim(), purpose: purpose.trim(),
           ...(icon !== baselineIcon ? { icon } : {}),
-          ...(safetyMode !== baselineSafety && { safetyMode })
+          ...(safetyMode !== baselineSafety && {
+            safetyMode
+          })
         })
         if (!saved) return
         if (toUiBotSafety(saved) !== safetyMode) {
@@ -212,9 +226,17 @@ export function BotSettings({ bot, initialTab, status }: Props) {
             onChange={event => setPurpose(event.target.value)} />
         </Field>
         <Field label={t('bot.safetyLabel')} hint={t('bot.safetyHint')}>
-          <Select disabled={saving} value={safetyMode} onValueChange={v => setSafetyMode(v as BotSafetyChoice)}
-            options={modes} />
+          <Select
+            disabled={saving}
+            value={safetyMode}
+            onValueChange={v => {
+              const next = v as BotSafetyChoice
+              setSafetyMode(next)
+            }}
+            options={modes}
+          />
         </Field>
+        {nativeDefault && <p>{zh ? `原厂启动模式 ${nativeDefault.value} 已在运行默认设置中配置。` : `Native startup mode ${nativeDefault.value} is configured in Run defaults.`}</p>}
         {safetyMode === 'bypass' && (
           <Banner variant="warning" layout="strip">{t('prefs.safetyBypassWarning')}</Banner>
         )}

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -18,14 +18,14 @@ import {
 } from '../../contracts/index.js'
 import { createHubServer } from '../../hub/index.js'
 import { startHarborDaemon } from '../../server/index.js'
-import { plugin } from './task-fixture.js'
+import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function bootDaemon(harborHome: string, name: string) {
   const agentsDir = join(harborHome, 'config', 'agents')
   const repoDir = join(harborHome, 'repo')
   await mkdir(agentsDir, { recursive: true })
   await mkdir(repoDir, { recursive: true })
-  await writeFile(join(agentsDir, 'fixture.mjs'), plugin)
+  await writeTrustedSingleFilePlugin(agentsDir, 'fixture.mjs', plugin)
 
   const daemon = await startHarborDaemon({
     harborHome,
@@ -121,18 +121,71 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     })
     const betaHubAId = betaAddA.upstreams.find((u) => u.name === 'LanHubA')!.hubId
 
-    // Pair Alpha <-> Beta once via #pair invite on Hub A
+    // Pair Alpha <-> Beta once via #pair node invite on Hub A + bidirectional SAS confirmation
     const inviteRes = await alpha.call<HubStatus & { invite: HubInviteResult }>(RPC_METHOD.HUB_MANAGE, {
       action: 'createInvite',
-      hubId: alphaHubAId
+      hubId: alphaHubAId,
+      kind: 'node'
     })
-    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'pair', link: inviteRes.invite.url })
+    const pairAB = beta.call(RPC_METHOD.NODE_MANAGE, { action: 'pair', link: inviteRes.invite.url })
+    await vi.waitFor(async () => {
+      const hs = await alpha.hubStatus()
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      const bOut = (await beta.nodeStatus()).outgoingPairings ?? []
+      expect(bOut.some((o) => o.sasCode === req!.code)).toBe(true)
+      await alpha.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairAB
 
     const alphaId = (await alpha.nodeStatus()).nodeId
     const betaId = (await beta.nodeStatus()).nodeId
 
-    await alpha.call(RPC_METHOD.NODE_MANAGE, { action: 'authorize', nodeId: betaId })
-    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'authorize', nodeId: alphaId })
+    await alpha.call(RPC_METHOD.NODE_MANAGE, {
+      action: 'authorize',
+      nodeId: betaId,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: false,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
+    await beta.call(RPC_METHOD.NODE_MANAGE, {
+      action: 'authorize',
+      nodeId: alphaId,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: false,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
+
+    await alpha.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: betaId })
+    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'confirmFullTrust', nodeId: alphaId })
 
     // Wait for both Hub A and Hub B E2EE candidate routes to establish and deduplicate into ONE peer!
     await vi.waitFor(
@@ -206,6 +259,7 @@ it('deduplicates dual-Hub peers by nodeId, selects lowest RTT, fails over in <10
     expect(failoverElapsedMs).toBeLessThan(250) // Typically < 25ms after hubA.close() completes!
 
     // 1. Live attached cross-host PTY terminal continues streaming seamlessly over Hub B!
+    await remoteCall('terminal.control', { sessionId: termId, action: 'take' })
     await remoteCall('pty.write', {
       sessionId: termId,
       data: Buffer.from("printf '%s_%s\\n' FAILOVER_OK 7788\n").toString('base64')
@@ -345,21 +399,68 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
     expect((await alpha.nodeStatus()).discoverable).toEqual([])
     expect((await beta.nodeStatus()).discoverable).toEqual([])
 
-    // 3. Pair via `harbor hub invite --hub official`
+    // 3. Pair via `harbor hub invite --hub official --kind node` + bidirectional SAS approval
     out.length = 0
     expect(
-      await runCli(['hub', 'invite', '--hub', 'official', '--home', alpha.harborHome], {
+      await runCli(['hub', 'invite', '--hub', 'official', '--kind', 'node', '--home', alpha.harborHome], {
         stdout: (l) => out.push(l)
       })
     ).toBe(0)
     const inviteLine = out.join('\n').match(/http:\/\/127\.0\.0\.1:\d+\/#pair=[^\s]+/)?.[0]
     expect(inviteLine).toBeTruthy()
 
-    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'pair', link: inviteLine! })
+    const pairOff = beta.call(RPC_METHOD.NODE_MANAGE, { action: 'pair', link: inviteLine! })
+    await vi.waitFor(async () => {
+      const hs = await alpha.hubStatus()
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await alpha.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairOff
     const alphaId = (await alpha.nodeStatus()).nodeId
     const betaId = (await beta.nodeStatus()).nodeId
-    await alpha.call(RPC_METHOD.NODE_MANAGE, { action: 'authorize', nodeId: betaId })
-    await beta.call(RPC_METHOD.NODE_MANAGE, { action: 'authorize', nodeId: alphaId })
+    await alpha.call(RPC_METHOD.NODE_MANAGE, {
+      action: 'authorize',
+      nodeId: betaId,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: false,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
+    await beta.call(RPC_METHOD.NODE_MANAGE, {
+      action: 'authorize',
+      nodeId: alphaId,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: false,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
 
     await vi.waitFor(async () => {
       const peer = (await beta.nodeStatus()).peers[0]!
@@ -373,11 +474,15 @@ it('keeps official cloud relay disabled by default (zero outbound traffic), enab
       action: 'setLan',
       enabled: true
     })
+    expect(lanEnabled.lanSecret).toBeUndefined()
+    const alphaSecrets = JSON.parse(
+      await readFile(join(alpha.harborHome, 'data', 'nodes', 'secrets.json'), 'utf8')
+    ) as { lanSecret: string }
     await beta.call(RPC_METHOD.HUB_MANAGE, {
       action: 'addUpstream',
       name: 'HomeLan',
       url: lanEnabled.lanWsUrl!,
-      secret: lanEnabled.lanSecret!
+      secret: alphaSecrets.lanSecret
     })
     await vi.waitFor(async () => {
       const peer = (await beta.nodeStatus()).peers[0]!

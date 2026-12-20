@@ -1,14 +1,23 @@
 import { performance } from 'node:perf_hooks'
 import { WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
+  HUB_CAPABILITIES,
   MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
+  parseCompatHello,
   signHubChallenge,
+  WS_CLOSE_CODES,
+  type CompatSecurityFloor,
   type HubClientMessage,
   type HubDirectoryEntry,
   type HubEnvelopePayload,
+  type HubLinkState,
   type HubServerMessage,
-  type HubVisibility
+  type HubVisibility,
+  type ProtocolCompatError
 } from '@harbor/contracts'
 import type { NodeIdentity } from './identity.js'
 
@@ -24,11 +33,17 @@ export interface HubNodePolicySnapshot {
 }
 
 export interface HubConnectorCallbacks {
-  onStatusChange(hubId: string, online: boolean, lastError?: string): void
+  onStatusChange(hubId: string, online: boolean, lastError?: string, linkState?: HubLinkState): void
   onRttUpdate(hubId: string, rttMs: number): void
   onDirectory(hubId: string, nodes: readonly HubDirectoryEntry[]): void
   onRelay(hubId: string, fromId: string, channelId: string, payload: HubEnvelopePayload): void
   onPeerOffline(hubId: string, targetId: string, channelId?: string): void
+}
+
+export interface HubConnectorNegotiation {
+  readonly wireVersion: number
+  readonly effectiveCapabilities: readonly string[]
+  readonly maxFrameBytes: number
 }
 
 export interface HubConnectorOptions {
@@ -37,11 +52,16 @@ export interface HubConnectorOptions {
   readonly url: string
   readonly secret?: string
   readonly isLan: boolean
+  readonly tlsCa?: string | Buffer
   readonly identity: NodeIdentity
   readonly getPolicy: () => HubNodePolicySnapshot
   readonly callbacks: HubConnectorCallbacks
   readonly pingIntervalMs?: number
   readonly maxMissedPongs?: number
+  readonly protocolVersion?: number
+  readonly maxFrameBytes?: number
+  readonly capabilities?: readonly string[]
+  readonly securityFloor?: CompatSecurityFloor
 }
 
 export interface HubConnectorHandle {
@@ -50,8 +70,11 @@ export interface HubConnectorHandle {
   readonly url: string
   readonly isLan: boolean
   isOnline(): boolean
+  getLinkState(): HubLinkState
   getRttMs(): number | undefined
   getLastError(): string | undefined
+  getLastCompatError(): ProtocolCompatError | undefined
+  getNegotiation(): HubConnectorNegotiation | undefined
   waitUntilConnected(timeoutMs?: number): Promise<boolean>
   syncPolicy(): void
   queryDirectory(targetNodeIds?: readonly string[]): void
@@ -60,14 +83,35 @@ export interface HubConnectorHandle {
   close(): void
 }
 
+function validateHubWsUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+      return 'Invalid Hub URL protocol: must be ws:// or wss://'
+    }
+    if (!parsed.host) {
+      return 'Invalid Hub URL: missing host'
+    }
+    return null
+  } catch {
+    return 'Invalid Hub URL'
+  }
+}
+
 export function createHubConnector(options: HubConnectorOptions): HubConnectorHandle {
   const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS
   const maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS
+  const localVersion = options.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const localMaxFrameBytes = Math.min(options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
+  const localCapabilities = options.capabilities ?? HUB_CAPABILITIES
   let ws: WebSocket | null = null
   let closed = false
   let authenticated = false
+  let linkState: HubLinkState = 'connecting'
   let rttMs: number | undefined
   let lastError: string | undefined
+  let lastCompatError: ProtocolCompatError | undefined
+  let negotiation: HubConnectorNegotiation | undefined
   let attempt = 0
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let pingTimer: ReturnType<typeof setInterval> | undefined
@@ -83,6 +127,17 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
       connectWaiters.delete(waiter)
       waiter(okVal)
     }
+  }
+
+  function emitStatus(online: boolean, nextState: HubLinkState, errMsg?: string): void {
+    linkState = nextState
+    if (!online) {
+      rttMs = undefined
+    }
+    if (errMsg !== undefined) {
+      lastError = errMsg
+    }
+    options.callbacks.onStatusChange(options.hubId, online, lastError, linkState)
   }
 
   function sendRaw(msg: HubClientMessage): boolean {
@@ -119,10 +174,9 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     sendRaw({ type: 'hub.ping', ts: id })
   }
 
-  function scheduleReconnect(errMsg?: string): void {
-    if (closed) return
-    const wasOnline = authenticated
+  function stopPingAndClearMetrics(): void {
     authenticated = false
+    rttMs = undefined
     awaitingPong = false
     missedPongs = 0
     pendingPings.clear()
@@ -130,9 +184,15 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
       clearInterval(pingTimer)
       pingTimer = undefined
     }
-    if (errMsg) lastError = errMsg
-    if (wasOnline || errMsg) {
-      options.callbacks.onStatusChange(options.hubId, false, lastError)
+  }
+
+  function scheduleReconnect(errMsg?: string, nextState: HubLinkState = 'reconnecting'): void {
+    if (closed) return
+    stopPingAndClearMetrics()
+    emitStatus(false, nextState, errMsg)
+    if (nextState === 'auth_failed' || nextState === 'config_invalid') {
+      // Do not spin in reconnect loops on explicit credential or configuration errors.
+      return
     }
     if (reconnectTimer) return
     const delay = BACKOFF_STEPS_MS[Math.min(attempt, BACKOFF_STEPS_MS.length - 1)]!
@@ -146,18 +206,34 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
 
   function connect(): void {
     if (closed) return
+    const urlError = validateHubWsUrl(options.url)
+    if (urlError) {
+      stopPingAndClearMetrics()
+      emitStatus(false, 'config_invalid', urlError)
+      resolveWaiters(false)
+      return
+    }
+
+    emitStatus(false, attempt > 0 ? 'reconnecting' : 'connecting', lastError)
+
     let socket: WebSocket
     try {
       socket = new WebSocket(options.url, {
         maxPayload: MAX_HUB_FRAME_BYTES,
-        handshakeTimeout: 5000
+        handshakeTimeout: 5000,
+        ...(options.tlsCa ? { ca: options.tlsCa } : {})
       })
     } catch (error) {
       resolveWaiters(false)
-      scheduleReconnect((error as Error).message || 'Invalid Hub URL')
+      scheduleReconnect((error as Error).message || 'Invalid Hub URL', 'config_invalid')
       return
     }
     ws = socket
+
+    socket.on('open', () => {
+      if (ws !== socket || closed) return
+      emitStatus(false, 'authenticating')
+    })
 
     socket.on('error', (errObj) => {
       if (ws !== socket) return
@@ -167,9 +243,12 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     socket.on('close', (code, reasonBuf) => {
       if (ws !== socket) return
       ws = null
-      const reason = reasonBuf?.toString('utf8') || (code === 4001 ? 'Hub 准入密钥校验失败' : undefined)
+      const isAuthFailure = code === WS_CLOSE_CODES.UNAUTHORIZED || code === WS_CLOSE_CODES.AUTH_FAILED
+      const reason =
+        reasonBuf?.toString('utf8') ||
+        (isAuthFailure ? 'Hub 准入密钥校验失败' : undefined)
       if (!authenticated) resolveWaiters(false)
-      scheduleReconnect(reason ?? lastError)
+      scheduleReconnect(reason ?? lastError, isAuthFailure ? 'auth_failed' : 'reconnecting')
     })
 
     socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
@@ -190,6 +269,43 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
 
       switch (msg.type) {
         case 'hub.challenge': {
+          emitStatus(false, 'authenticating')
+          const parsedChallenge = parseCompatHello(
+            {
+              compatTag: msg.compatTag,
+              protocolVersion: msg.protocolVersion,
+              capabilities: msg.capabilities ?? [],
+              ...(msg.maxFrameBytes !== undefined ? { maxFrameBytes: msg.maxFrameBytes } : {})
+            },
+            { layer: 'hub', localVersion }
+          )
+          if (!parsedChallenge.ok) {
+            lastCompatError = { ...parsedChallenge.error, upgradeTarget: parsedChallenge.error.code === 'LEGACY_PRE_BASELINE' ? 'hub' : parsedChallenge.error.upgradeTarget }
+            lastError = lastCompatError.message
+            try { socket.close(4002, 'protocol incompatible') } catch { socket.terminate() }
+            return
+          }
+          const neg = negotiateProtocol({
+            layer: 'hub',
+            localVersion,
+            remoteVersion: parsedChallenge.value.protocolVersion,
+            localCapabilities,
+            remoteCapabilities: parsedChallenge.value.capabilities,
+            securityFloor: options.securityFloor
+          })
+          if (!neg.ok) {
+            lastCompatError = neg.error
+            lastError = neg.error.message
+            try { socket.close(4002, 'protocol incompatible') } catch { socket.terminate() }
+            return
+          }
+          const hubLimit = parsedChallenge.value.maxFrameBytes ?? localMaxFrameBytes
+          negotiation = {
+            wireVersion: neg.value.wireVersion,
+            effectiveCapabilities: neg.value.effectiveCapabilities,
+            maxFrameBytes: Math.min(localMaxFrameBytes, hubLimit)
+          }
+
           const policy = options.getPolicy()
           const secretHmac =
             options.secret && options.secret.length > 0
@@ -212,7 +328,11 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
             ...(policy.name ? { name: policy.name } : {}),
             visibility: policy.visibility,
             allowedClients: [...policy.allowedClients],
-            activeInvites: [...policy.activeInvites]
+            activeInvites: [...policy.activeInvites],
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: localVersion,
+            capabilities: [...localCapabilities],
+            maxFrameBytes: localMaxFrameBytes
           })
           return
         }
@@ -220,9 +340,17 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
           authenticated = true
           attempt = 0
           lastError = undefined
+          lastCompatError = undefined
+          if (msg.wireVersion !== undefined || msg.effectiveCapabilities !== undefined || msg.maxFrameBytes !== undefined) {
+            negotiation = {
+              wireVersion: msg.wireVersion ?? negotiation?.wireVersion ?? localVersion,
+              effectiveCapabilities: msg.effectiveCapabilities ?? negotiation?.effectiveCapabilities ?? [],
+              maxFrameBytes: Math.min(localMaxFrameBytes, msg.maxFrameBytes ?? negotiation?.maxFrameBytes ?? localMaxFrameBytes)
+            }
+          }
           awaitingPong = false
           missedPongs = 0
-          options.callbacks.onStatusChange(options.hubId, true)
+          emitStatus(true, 'connected')
           resolveWaiters(true)
           sendPing(false)
           if (pingTimer) clearInterval(pingTimer)
@@ -250,9 +378,23 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
         case 'hub.peer_offline':
           options.callbacks.onPeerOffline(options.hubId, msg.targetId, msg.channelId)
           return
-        case 'hub.error':
+        case 'hub.error': {
+          const isAuthErr = msg.code === 'UNAUTHORIZED' || msg.code === 'AUTH_FAILED'
           lastError = msg.message
+          if (msg.compatError) {
+            lastCompatError = msg.compatError
+          }
+          const online = !isAuthErr && authenticated && ws !== null && ws.readyState === WebSocket.OPEN
+          const nextState: HubLinkState = isAuthErr ? 'auth_failed' : linkState
+          if (isAuthErr) {
+            rttMs = undefined
+          }
+          options.callbacks.onStatusChange(options.hubId, online, lastError, nextState)
+          if (isAuthErr) {
+            linkState = 'auth_failed'
+          }
           return
+        }
       }
     })
   }
@@ -265,11 +407,16 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     url: options.url,
     isLan: options.isLan,
     isOnline: () => authenticated && ws !== null && ws.readyState === WebSocket.OPEN,
+    getLinkState: () => linkState,
     getRttMs: () => rttMs,
     getLastError: () => lastError,
+    getLastCompatError: () => lastCompatError,
+    getNegotiation: () => negotiation,
     waitUntilConnected(timeoutMs = 5000): Promise<boolean> {
       if (authenticated && ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(true)
-      if (closed) return Promise.resolve(false)
+      if (closed || linkState === 'config_invalid' || linkState === 'auth_failed') {
+        return Promise.resolve(false)
+      }
       return new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => {
           connectWaiters.delete(onDone)
@@ -316,17 +463,13 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     close(): void {
       if (closed) return
       closed = true
-      authenticated = false
+      stopPingAndClearMetrics()
+      linkState = 'disconnected'
       resolveWaiters(false)
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = undefined
       }
-      if (pingTimer) {
-        clearInterval(pingTimer)
-        pingTimer = undefined
-      }
-      pendingPings.clear()
       const current = ws
       ws = null
       if (current) {

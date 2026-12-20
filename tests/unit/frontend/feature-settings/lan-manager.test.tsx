@@ -80,6 +80,30 @@ function makeHubStatus(baseMs: number, overrides: Partial<HubStatus> = {}): HubS
   }
 }
 
+it('requires an explicit full-trust decision for a browser pairing', () => {
+  const { container, root } = mountContainer()
+  const runManage = vi.fn().mockResolvedValue(true)
+  const now = Date.now()
+  const status = makeHubStatus(now, { pending: [{
+    requestId: 'req-1', kind: 'device', peerId: 'device', publicKey: 'key', name: 'Phone',
+    hubId: 'lan', hubName: 'LAN', code: '123456', expiresAtMs: now + 60_000
+  }] })
+  try {
+    act(() => root.render(<HubGatewaySection
+      conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }} remote={true}
+      controller={{ status, error: '', busy: false, runManage, refreshInvite: async () => undefined, clearActiveInvite: () => {} }}
+    />))
+    const pending = container.querySelector('[data-testid="hub-pending-sas"]')!
+    expect(pending.textContent).toContain('123456')
+    expect(pending.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(pending.querySelectorAll('button')).toHaveLength(2)
+    act(() => (pending.querySelector('[data-testid="sas-approve-standard"]') as HTMLButtonElement).click())
+    expect(runManage).toHaveBeenCalledWith({ action: 'decidePairing', requestId: 'req-1', allow: true, fullTrust: true })
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
 describe('LanManager and NodePanel invite countdown, expiration, and activeInvite handling', () => {
   it('never lets stale activeInvite override updated officialInviteUrl, compensates clock skew, auto-refreshes copy when <15s, and blocks expired copy until regenerated', async () => {
     vi.useFakeTimers()
@@ -315,7 +339,7 @@ describe('LanManager and NodePanel invite countdown, expiration, and activeInvit
     try {
       act(() => {
         nodeMount.root.render(
-          <NodesContext.Provider value={{ status: nodeStatus, error: '', preferred: '', changed: () => {} }}>
+          <NodesContext.Provider value={{ targetHost: '', status: nodeStatus, error: '', linkState: 'connected', preferred: '', changed: () => {} }}>
             <NodePanel />
           </NodesContext.Provider>
         )
@@ -369,4 +393,42 @@ describe('LanManager and NodePanel invite countdown, expiration, and activeInvit
       act(() => nodeMount.root.unmount())
     }
   })
+})
+
+it.each(['lan', 'official'] as const)('keeps the explicit %s invite until another device rotates it', async (hubId) => {
+  const now = Date.now()
+  let status = makeHubStatus(now, { lanInviteUrl: undefined, officialInviteUrl: undefined })
+  let notify: (() => void) | undefined
+  vi.spyOn(settings, 'onHubChanged').mockImplementation((cb) => {
+    notify = cb
+    return () => { notify = undefined }
+  })
+  vi.spyOn(settings, 'hubStatus').mockImplementation(async () => ({ ok: true, value: status }))
+  const invite = {
+    inviteId: 'first', hubId, hubName: hubId, url: 'https://example.com/#pair=first',
+    expiresAtMs: now + INVITE_TTL_MS, ttlMs: INVITE_TTL_MS, serverTimeMs: now
+  }
+  vi.spyOn(settings, 'hubManage').mockImplementation(async () => {
+    // The daemon emits hub.changed before returning the only copy of the URL.
+    notify?.()
+    return { ok: true, value: { ...status, invite } }
+  })
+  let controller!: ReturnType<typeof useHubStatusController>
+  function Harness() {
+    controller = useHubStatusController(true)
+    return null
+  }
+  const { root } = mountContainer()
+  try {
+    await act(async () => { root.render(<Harness />) })
+    await act(async () => { await controller.runManage({ action: 'createInvite', hubId, kind: 'device' }) })
+    expect(controller.activeInvite?.url).toBe(invite.url)
+    await act(async () => { notify?.() })
+    expect(controller.activeInvite?.url).toBe(invite.url)
+    status = { ...status, [hubId + 'InviteExpiresAtMs']: invite.expiresAtMs + 1000 }
+    await act(async () => { notify?.() })
+    expect(controller.activeInvite).toBeUndefined()
+  } finally {
+    act(() => root.unmount())
+  }
 })

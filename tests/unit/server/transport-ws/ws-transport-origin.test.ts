@@ -232,6 +232,7 @@ describe('ws-transport origin allowlist, non-loopback host, and CORS', () => {
       host: '127.0.0.1',
       port: 0,
       allowedOrigins: ['https://workbench.example.com', 'file://'],
+      getLocalImageRoots: () => [tempDir!],
       token,
       handler: { onRpcRequest: async (_c, req) => ({ id: req.id }) }
     })

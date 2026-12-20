@@ -250,7 +250,7 @@ describe('side chat persistence, promotion, guardrails, and multi-host routing',
       const unlockRes = await env.dispatcher.handler.onRpcRequest(conn, {
         id: 'req-unlock-mode',
         method: RPC_METHOD.AGENT_SET_CONFIG,
-        params: { sessionId: side.sessionId, configId: 'mode', value: 'bypass' }
+        params: { sessionId: side.sessionId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
       })
       expect(unlockRes.error).toBeUndefined()
       expect(env.setConfigOption).toHaveBeenCalledWith(side.sessionId, 'mode', 'bypass')
