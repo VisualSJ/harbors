@@ -4,8 +4,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   MAX_HUB_FRAME_BYTES,
   randomHex,
-  type HubServerMessage,
-  type IntegrityManifest
+  type HubServerMessage
 } from '@harbor/contracts'
 import {
   createConnectionTrafficMeter,
@@ -44,7 +43,6 @@ export interface HubServerHandle {
   readonly publicMode: boolean
   readonly httpUrl: string
   readonly wsUrl: string
-  getIntegrityManifest(): IntegrityManifest | null
   close(closeCode?: number): Promise<void>
 }
 
@@ -346,7 +344,6 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
     publicMode: isPublic,
     httpUrl: `${httpScheme}://${displayHost}:${address.port}`,
     wsUrl: `${wsScheme}://${displayHost}:${address.port}/ws`,
-    getIntegrityManifest: () => webHost.getIntegrityManifest(),
     async close(closeCode = 1001): Promise<void> {
       if (closed) return
       closed = true

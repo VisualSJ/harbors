@@ -9,7 +9,7 @@
 ### 1.1 唯一接入拓扑（`Frontend ──► Hub ◄── Backends`）
 全系统无论是本机回环、纯局域网直连还是跨公网异地连接，统一使用同一套 `Hub` WebSocket 盲交换网关与应用层 E2EE 通道（彻底取代旧版独立裸 TCP TLS 节点监听、UDP mDNS 组播与局域网 OpenSSL 自签 `Harbors.crt` 根证书网关）：
 - **本机内置保底 Hub**：守护进程默认在 `127.0.0.1:4310` 启动内嵌 `@harbor/hub` 实例并完成本机后端注册，断外网时本机浏览器与 CLI 100% 可用；开启 `allowLan: true` 时本机内嵌 Hub 同时监听局域网接口作为局域网共享 Hub。
-- **内置官方云端中继（`relay.itharbors.com` · 默认关闭一键开启）**：内置官方托管端点 `https://relay.itharbors.com`（静态网页壳与完整性清单）及 `wss://relay.itharbors.com/ws`（固定标识 `hubId = 'official'`）。坚守 Local-First 原则默认关闭（`allowOfficial: false`，关闭态零外网连接、零后台报错）；用户显式开启后免填地址与密钥直接建立出站 E2EE 中继待命。
+- **内置官方云端中继（`relay.itharbors.com` · 默认关闭一键开启）**：内置官方托管端点 `https://relay.itharbors.com`（静态网页入口）及 `wss://relay.itharbors.com/ws`（固定标识 `hubId = 'official'`）。坚守 Local-First 原则默认关闭（`allowOfficial: false`，关闭态零外网连接、零后台报错）；用户显式开启后免填地址与密钥直接建立出站 E2EE 中继待命。
 - **并发接入 `0..N` 台自定义外部 Hub**：每台守护进程可同时主动向外连接多台自建私有（带 `secret`）或自建公共（无 `secret`，对应 `--public`）外部 Hub，断线按 `1s → 2s → 5s → 30s` 指数退避安静重连。
 - **Hub 零信任盲转边界（`--secret` 私有模式与 `--public` 公共模式显式二选一）**：
   - `hub/` 不包含数据库、不持有节点私钥、不执行任何命令，`harbor-hub start` 必须显式指定 `--secret`（或 `--secret-file`）与 `--public` 二者之一（严防误裸奔）；

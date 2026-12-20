@@ -27,7 +27,6 @@ import {
   type E2eeChannel,
   type HubAuthorizedDevice,
   type HubEnvelopePayload,
-  type IntegrityManifest,
   type RpcMethod,
   type RpcRequest,
   type RpcResponse,
@@ -75,7 +74,6 @@ export interface BrowserVirtualConnection {
 
 export interface RemoteBrowserDispatcherBridge {
   readonly bootId: string
-  getFrontendIntegrity(): IntegrityManifest | null
   onConnect(conn: BrowserVirtualConnection): void
   onDisconnect(conn: BrowserVirtualConnection): void
   onRpcRequest(conn: BrowserVirtualConnection, request: RpcRequest): Promise<RpcResponse>
@@ -306,7 +304,6 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             session.helloCompleted = true
             deps.bridge.onConnect(session.conn)
           }
-          const integrity = deps.bridge.getFrontendIntegrity()
           sendReply({
             id: req.id,
             result: {
@@ -317,8 +314,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               ...(currentAuth.multiHost ? { multiHost: true } : {}),
               bootId: deps.bridge.bootId,
               chatAttachments: true,
-              serverTimeMs: Date.now(),
-              ...(integrity ? { frontendIntegrity: integrity } : {})
+              serverTimeMs: Date.now()
             }
           })
           continue

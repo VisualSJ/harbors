@@ -30,7 +30,6 @@ import {
   type HubUpstreamConfig,
   type HubUpstreamStatus,
   type HubVisibility,
-  type IntegrityManifest,
   type LanStatus,
   type NodeDiscoverableHost,
   type NodeStatus,
@@ -39,7 +38,6 @@ import {
 } from '@harbor/contracts'
 import {
   createHubServer,
-  readOrBuildIntegrityManifest,
   type HubServerHandle
 } from '@harbor/hub'
 import {
@@ -1793,11 +1791,6 @@ export function createNodes(options: CreateNodesOptions) {
     },
 
     nodeId: () => ensureIdentity().nodeId,
-    getFrontendIntegrity(): IntegrityManifest | null {
-      if (embeddedLanHub) return embeddedLanHub.getIntegrityManifest()
-      const dist = resolveProductionFrontendDist(options.frontendDistDir)
-      return dist ? readOrBuildIntegrityManifest(dist) : null
-    },
     connected: () => state.peers.some((p) => Boolean(selectOptimalRoute(p.nodeId))),
     isLedgerPeer: (nodeId: string) => {
       const p = findPeer(nodeId)

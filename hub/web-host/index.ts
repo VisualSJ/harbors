@@ -1,6 +1,1 @@
-export {
-  buildDirectoryIntegrityManifest,
-  createHubWebHost,
-  readOrBuildIntegrityManifest,
-  type HubWebHost
-} from './internal/web-host.js'
+export { createHubWebHost, type HubWebHost } from './internal/web-host.js'

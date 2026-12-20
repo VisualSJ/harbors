@@ -1074,7 +1074,6 @@ export async function startHarborDaemon(
 
   browserBridge = {
     bootId,
-    getFrontendIntegrity: () => nodes.getFrontendIntegrity(),
     onConnect: (conn) => dispatcher.handler.onConnect(conn),
     onDisconnect: (conn) => {
       browserAttachmentUploads.delete(conn.id)

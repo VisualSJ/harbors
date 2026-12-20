@@ -61,19 +61,6 @@ export interface PairLinkPayload {
   readonly httpOrigin?: string
 }
 
-export const OFFICIAL_RELEASE_PUBLIC_KEYS: readonly string[] = Object.freeze([
-  '7e4c9f8b2a1d6e5309f847c2b1a6d5e4f3c2b1a0987654321fedcba987654321'
-])
-
-export interface IntegrityManifest {
-  readonly version: 1
-  readonly rootHash: string
-  readonly files: Readonly<Record<string, string>>
-  readonly harborVersion?: string
-  readonly publisherPublicKey?: string
-  readonly signature?: string
-}
-
 function toBytes(input: Uint8Array | string): Uint8Array {
   return typeof input === 'string' ? utf8ToBytes(input) : input
 }
@@ -467,91 +454,4 @@ export function parsePairUrl(rawInput: string): Result<PairLinkPayload> {
     ...(hubSecret ? { hubSecret } : {}),
     ...(httpOrigin ? { httpOrigin } : {})
   })
-}
-
-export function computeIntegrityRootHash(files: Readonly<Record<string, string>>): string {
-  const canonical = Object.keys(files)
-    .sort()
-    .map((name) => `${name}:${files[name]}`)
-    .join('\n')
-  return sha256Hex(canonical)
-}
-
-function integritySigningPayload(rootHash: string, harborVersion?: string): string {
-  return `harbor-integrity-v1:${rootHash}:${harborVersion ?? ''}`
-}
-
-export function signIntegrityManifest(
-  manifest: {
-    readonly version: 1
-    readonly rootHash: string
-    readonly files: Readonly<Record<string, string>>
-    readonly harborVersion?: string
-  },
-  secretKeyHex: string
-): IntegrityManifest {
-  const publisherPublicKey = publicKeyFromEd25519Secret(secretKeyHex)
-  const signature = signEd25519(
-    integritySigningPayload(manifest.rootHash, manifest.harborVersion),
-    secretKeyHex
-  )
-  return {
-    version: 1,
-    rootHash: manifest.rootHash,
-    files: manifest.files,
-    ...(manifest.harborVersion ? { harborVersion: manifest.harborVersion } : {}),
-    publisherPublicKey,
-    signature
-  }
-}
-
-function isWellFormedIntegrityManifest(actual: unknown): actual is IntegrityManifest {
-  if (!actual || typeof actual !== 'object') return false
-  const candidate = actual as Partial<IntegrityManifest>
-  if (
-    candidate.version !== 1 ||
-    typeof candidate.rootHash !== 'string' ||
-    !HEX_64_RE.test(candidate.rootHash) ||
-    !candidate.files ||
-    typeof candidate.files !== 'object'
-  ) {
-    return false
-  }
-  const files = candidate.files as Record<string, unknown>
-  for (const [k, v] of Object.entries(files)) {
-    if (!k || typeof v !== 'string' || !HEX_64_RE.test(v)) return false
-  }
-  const computedRoot = computeIntegrityRootHash(files as Record<string, string>)
-  return constantTimeEqualHex(computedRoot, candidate.rootHash)
-}
-
-export function verifySignedIntegrityManifest(
-  actual: unknown,
-  trustedPublicKeys: readonly string[] = OFFICIAL_RELEASE_PUBLIC_KEYS
-): boolean {
-  if (!isWellFormedIntegrityManifest(actual)) return false
-  if (
-    typeof actual.publisherPublicKey !== 'string' ||
-    typeof actual.signature !== 'string' ||
-    !trustedPublicKeys.some((trusted) => constantTimeEqualHex(trusted, actual.publisherPublicKey!))
-  ) {
-    return false
-  }
-  return verifyEd25519(
-    actual.signature,
-    integritySigningPayload(actual.rootHash, actual.harborVersion),
-    actual.publisherPublicKey
-  )
-}
-
-export function verifyIntegrityManifest(
-  expected: IntegrityManifest | null | undefined,
-  actual: unknown,
-  trustedPublicKeys: readonly string[] = OFFICIAL_RELEASE_PUBLIC_KEYS
-): boolean {
-  if (!isWellFormedIntegrityManifest(actual)) return false
-  if (expected && isValidHex64(expected.rootHash) && constantTimeEqualHex(expected.rootHash, actual.rootHash)) {
-    return true
-  }
-  return verifySignedIntegrityManifest(actual, trustedPublicKeys)
 }

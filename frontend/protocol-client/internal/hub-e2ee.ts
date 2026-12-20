@@ -10,15 +10,12 @@ import {
   parsePairUrl,
   publicKeyFromEd25519Secret,
   randomHex,
-  sha256Hex,
   signE2eeTranscript,
   signHubChallenge,
   verifyE2eeTranscript,
-  verifyIntegrityManifest,
   type E2eeChannel,
   type Ed25519KeyPair,
   type HubServerMessage,
-  type IntegrityManifest,
   type LanAccess,
   type PairLinkPayload
 } from '@harbor/contracts'
@@ -70,8 +67,6 @@ const transientHostNames = new Map<string, string>()
 let liveAuthorizedSession: LiveHubE2eeSession | null = null
 let pendingStateOverride: LanAccess | null = null
 let pendingSocketCleanup: (() => void) | null = null
-let integrityTamperedMessage: string | null = null
-const integrityListeners = new Set<(message: string | null) => void>()
 const hubTargetListeners = new Set<() => void>()
 
 function notifyHubTargetsChanged(): void {
@@ -82,22 +77,6 @@ export function onHubTargetsChanged(listener: () => void): () => void {
   hubTargetListeners.add(listener)
   return () => {
     hubTargetListeners.delete(listener)
-  }
-}
-
-export function getIntegrityTamperedMessage(): string | null {
-  return integrityTamperedMessage
-}
-
-export function setIntegrityTamperedMessage(message: string | null): void {
-  integrityTamperedMessage = message
-  for (const fn of integrityListeners) fn(message)
-}
-
-export function onIntegrityTampered(listener: (message: string | null) => void): () => void {
-  integrityListeners.add(listener)
-  return () => {
-    integrityListeners.delete(listener)
   }
 }
 
@@ -125,7 +104,6 @@ export function consumePairFragmentFromLocation(): PairLinkPayload | null {
       inMemoryPairPayload = parsed.value
       hostPickerRequested = false
       pendingStateOverride = null
-      setIntegrityTamperedMessage(null)
       try {
         sessionStorage?.setItem(SESSION_PAIR_KEY, JSON.stringify(parsed.value))
       } catch {
@@ -515,17 +493,12 @@ export function resetHubClientMemoryForTests(): void {
   hostPickerRequested = false
   transientHostNames.clear()
   dropLiveHubSockets()
-  setIntegrityTamperedMessage(null)
 }
 
 export async function hubBrowserAccess(
   action: 'status' | 'request',
   deviceName?: string
 ): Promise<LanAccess> {
-  if (integrityTamperedMessage) {
-    throw new Error(integrityTamperedMessage)
-  }
-
   // If a live pending socket already received a decision from the host, surface it immediately!
   if (action === 'status' && pendingStateOverride) {
     const current = pendingStateOverride
@@ -1056,76 +1029,4 @@ export function createHubE2eeSocket(): SocketLike {
     })
 
   return virtualSocket
-}
-
-export async function verifyHubBundleIntegrity(
-  expected: unknown,
-  trustedPublicKeys?: readonly string[]
-): Promise<{
-  readonly ok: boolean
-  readonly reason?: string
-}> {
-  if (!expected || typeof expected !== 'object') {
-    return { ok: true }
-  }
-  const manifest = expected as IntegrityManifest
-  if (manifest.version !== 1 || typeof manifest.rootHash !== 'string' || !manifest.files) {
-    return { ok: true }
-  }
-  if (typeof fetch !== 'function') {
-    return { ok: true }
-  }
-
-  try {
-    const res = await fetch('/integrity-manifest.json', {
-      method: 'GET',
-      cache: 'no-store',
-      redirect: 'error'
-    })
-    if (!res.ok) {
-      return {
-        ok: false,
-        reason: `远程 Hub 未提供可验证的构建完整性清单 (HTTP ${res.status})`
-      }
-    }
-    const remoteManifest = (await res.json()) as IntegrityManifest
-    const verified = trustedPublicKeys
-      ? verifyIntegrityManifest(manifest, remoteManifest, trustedPublicKeys)
-      : verifyIntegrityManifest(manifest, remoteManifest)
-    if (!verified) {
-      return {
-        ok: false,
-        reason: '检测到远程 Hub 前端静态资源指纹与受信守护进程不一致且无有效官方发布签名，已阻断加密控制连接'
-      }
-    }
-
-    // Spot-verify actual loaded script assets referenced in the DOM against the verified manifest's SHA-256 table!
-    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-      const scripts = Array.from(document.querySelectorAll('script[src]'))
-      for (const script of scripts) {
-        const src = script.getAttribute('src') ?? ''
-        const rel = src.replace(/^\.?\//, '').split('?')[0] ?? ''
-        const expectedFileHash = rel ? remoteManifest.files[rel] : undefined
-        if (!expectedFileHash) continue
-        const assetRes = await fetch(`/${rel}`, { cache: 'no-store', redirect: 'error' })
-        if (!assetRes.ok) {
-          return { ok: false, reason: `前端脚本完整性核验失败 (/${rel})` }
-        }
-        const actualHash = sha256Hex(new Uint8Array(await assetRes.arrayBuffer()))
-        if (actualHash !== expectedFileHash) {
-          return {
-            ok: false,
-            reason: `检测到远程 Hub 静态脚本 /${rel} 内容被篡改（SHA-256 校验失败），已立即断开控制通道`
-          }
-        }
-      }
-    }
-
-    return { ok: true }
-  } catch {
-    return {
-      ok: false,
-      reason: '无法核验远程 Hub 前端静态资源完整性，已阻断控制连接'
-    }
-  }
 }
