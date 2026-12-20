@@ -43,6 +43,8 @@ export interface WsTransportOptions {
   readonly handler: WsTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
   readonly authTimeoutMs?: number
+  readonly heartbeatIntervalMs?: number
+  readonly maxMissedPongs?: number
 }
 
 export interface WsTransportServer {
@@ -436,6 +438,8 @@ export function bindWsConnection(
 ): void {
   const { token } = options
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000
+  const maxMissedPongs = options.maxMissedPongs ?? 3
 
   function active() {
     if (ws.readyState !== WebSocket.OPEN) return false
@@ -449,6 +453,8 @@ export function bindWsConnection(
 
   const decoder = new FrameDecoder()
   let router: ReturnType<typeof createTransportRouter> | undefined
+  let missedPongs = 0
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined
 
   const authTimer = setTimeout(() => {
     if (!router && ws.readyState === WebSocket.OPEN) {
@@ -457,8 +463,30 @@ export function bindWsConnection(
   }, authTimeoutMs)
   authTimer.unref?.()
 
+  const startHeartbeat = (): void => {
+    if (heartbeatTimer || heartbeatIntervalMs <= 0) return
+    heartbeatTimer = setInterval(() => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      if (missedPongs >= maxMissedPongs) {
+        ws.terminate()
+        return
+      }
+      missedPongs += 1
+      try {
+        ws.ping()
+      } catch {
+        ws.terminate()
+      }
+    }, heartbeatIntervalMs)
+    heartbeatTimer.unref?.()
+  }
+
   const cleanupConnection = (): void => {
     clearTimeout(authTimer)
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = undefined
+    }
     router?.onDisconnect()
   }
 
@@ -558,13 +586,19 @@ export function bindWsConnection(
       router = createTransportRouter(conn, options, (response, observer) =>
         sendWsRpcResponse(ws, response, undefined, undefined, observer, active))
       router.onConnect(req.id)
+      startHeartbeat()
       return
     }
 
     router.onFrame(frame)
   }
 
+  ws.on('pong', () => {
+    missedPongs = 0
+  })
+
   ws.on('message', (data: RawData) => {
+    missedPongs = 0
     const bytes = rawDataToUint8Array(data)
     const decoded = decoder.push(bytes)
     if (!decoded.ok) {

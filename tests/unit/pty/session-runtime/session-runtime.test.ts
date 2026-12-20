@@ -215,4 +215,70 @@ describe('PtyRuntime', () => {
       await runtime.dispose()
     }
   })
+
+  it('supports incremental attach with afterSeq: empty delta, buffered delta, and overflow snapshot fallback', async () => {
+    const mock = createMockPtyProcess(7777)
+    const runtime = createPtyRuntime({
+      spawnProcess: async () => mock.process,
+      replayBufferMaxBytes: 32
+    })
+    const emitted: { seq: number; text: string }[] = []
+    const unsub = runtime.onData((chunk) => {
+      emitted.push({ seq: chunk.seq, text: dec.decode(chunk.data) })
+    })
+
+    try {
+      const created = await runtime.create({
+        sessionId: 'sess-delta',
+        cwd: '/tmp',
+        cols: 80,
+        rows: 24
+      })
+      expect(created.ok).toBe(true)
+
+      mock.emitOutput('line-1\r\n')
+      mock.emitOutput('line-2\r\n')
+      expect(emitted.map((c) => c.seq)).toEqual([1, 2])
+
+      // 1. No afterSeq -> backward-compatible full snapshot
+      const full = await runtime.attach('sess-delta', 80, 24)
+      expect(full.ok).toBe(true)
+      if (!full.ok) return
+      expect(full.value.mode).toBe('snapshot')
+      expect(full.value.seq).toBe(2)
+      expect(full.value.snapshotAnsi).toContain('line-1')
+      expect(full.value.snapshotAnsi).toContain('line-2')
+
+      // 2. afterSeq === currentSeq -> empty delta
+      const emptyDelta = await runtime.attach('sess-delta', 80, 24, 2)
+      expect(emptyDelta.ok).toBe(true)
+      if (!emptyDelta.ok) return
+      expect(emptyDelta.value.mode).toBe('delta')
+      expect(emptyDelta.value.seq).toBe(2)
+      expect(emptyDelta.value.deltaBase64).toBe('')
+
+      // 3. New output within replay buffer -> exact incremental delta
+      mock.emitOutput('line-3\r\n')
+      mock.emitOutput('line-4\r\n')
+      const incDelta = await runtime.attach('sess-delta', 80, 24, 2)
+      expect(incDelta.ok).toBe(true)
+      if (!incDelta.ok) return
+      expect(incDelta.value.mode).toBe('delta')
+      expect(incDelta.value.seq).toBe(4)
+      expect(Buffer.from(incDelta.value.deltaBase64 ?? '', 'base64').toString('utf8')).toBe('line-3\r\nline-4\r\n')
+
+      // 4. Overflow replay buffer -> falls back to full snapshot
+      mock.emitOutput('0123456789abcdef0123456789abcdef\r\n')
+      mock.emitOutput('tail-after-overflow\r\n')
+      const fallback = await runtime.attach('sess-delta', 80, 24, 2)
+      expect(fallback.ok).toBe(true)
+      if (!fallback.ok) return
+      expect(fallback.value.mode).toBe('snapshot')
+      expect(fallback.value.seq).toBe(6)
+      expect(fallback.value.snapshotAnsi).toContain('tail-after-overflow')
+    } finally {
+      unsub()
+      await runtime.dispose()
+    }
+  })
 })

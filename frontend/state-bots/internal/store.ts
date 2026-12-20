@@ -300,7 +300,8 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     const list = [...records.values()]
     const currentActive = get().activeBotId
     const activeStillExists =
-      currentActive !== null && list.some((b) => b.botId === currentActive)
+      currentActive !== null &&
+      (Boolean(resourceHost(currentActive)) || list.some((b) => b.botId === currentActive))
     set({
       bots: list,
       activeBotId: activeStillExists ? currentActive : null,

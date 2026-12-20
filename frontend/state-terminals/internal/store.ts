@@ -3,6 +3,7 @@ import {
   createHarborError,
   err,
   ok,
+  resourceHost,
   type Result,
   type AgentEventEnvelope,
   type SessionId,
@@ -49,7 +50,8 @@ export interface TerminalsState {
     sessionId: SessionId,
     cols: number,
     rows: number,
-    owner?: symbol
+    owner?: symbol,
+    afterSeq?: number
   ) => Promise<TerminalSnapshot | null>
   detachSession: (sessionId: SessionId, owner?: symbol) => Promise<void>
   isRemote: () => boolean
@@ -148,7 +150,7 @@ function extractSessionList(raw: unknown): Map<SessionId, SessionRecord> | null 
 
 function extractSnapshot(raw: unknown): TerminalSnapshot | null {
   if (!raw || typeof raw !== 'object') return null
-  if ('snapshotAnsi' in raw && 'sessionId' in raw) return raw as TerminalSnapshot
+  if ('sessionId' in raw && ('snapshotAnsi' in raw || 'deltaBase64' in raw)) return raw as TerminalSnapshot
   if ('snapshot' in raw && (raw as { snapshot?: unknown }).snapshot) {
     return (raw as { snapshot: TerminalSnapshot }).snapshot
   }
@@ -198,11 +200,14 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
       } else records.set(id, change)
     }
     for (const id of removed) records.delete(id)
-    // A permanent deletion can occur while this window is disconnected.
+    const remoteSessions = get().sessions.filter((s) => Boolean(resourceHost(s.sessionId)))
+    // A permanent deletion can occur while this window is disconnected (local host only).
     for (const { sessionId } of get().sessions) {
-      if (!records.has(sessionId)) get().applySessionEvent({ type: 'session.removed', sessionId })
+      if (!resourceHost(sessionId) && !records.has(sessionId)) {
+        get().applySessionEvent({ type: 'session.removed', sessionId })
+      }
     }
-    set({ sessions: [...records.values()] })
+    set({ sessions: [...records.values(), ...remoteSessions] })
     return true
   },
 
@@ -236,14 +241,18 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     return record
   },
 
-  attachSession: async (sessionId, cols, rows, owner) => {
+  attachSession: async (sessionId, cols, rows, owner, afterSeq) => {
     const connection = sharedProtocolClient.getConnectionSnapshot()
     // The server balances repeated attaches per connection. Do not overlap
     // two snapshot requests when an instance reopens during its teardown.
     const previous = attachments.get(sessionId)
     const remote = isLanClient()
+    const seqParam =
+      afterSeq !== undefined && Number.isSafeInteger(afterSeq) && afterSeq >= 0
+        ? { afterSeq }
+        : {}
     const request = () => sharedProtocolClient.call<unknown>(RPC_METHOD.TERMINAL_ATTACH,
-      remote ? { sessionId } : { sessionId, cols, rows })
+      remote ? { sessionId, ...seqParam } : { sessionId, cols, rows, ...seqParam })
     const reply = previous?.connection === connection
       ? previous.settled.then(async () => {
           if (!isCurrent(sessionId, owner)) return null
@@ -274,7 +283,7 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     if (control.sessionId === sessionId) get().applyTerminalControl(control)
     if (current.pending) get().applyTerminalControl(current.pending)
     delete current.pending
-    if (snapshot.seq >= (lastSeqBySession.get(sessionId) ?? -1)) {
+    if (snapshot.mode === 'snapshot' || snapshot.seq >= (lastSeqBySession.get(sessionId) ?? -1)) {
       rememberPosition(snapshot)
     }
     return snapshot

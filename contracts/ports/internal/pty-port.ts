@@ -25,7 +25,12 @@ export interface PtyDataChunk {
 
 export interface IPtyRuntime {
   create(options: PtyCreateOptions): Promise<Result<TerminalSnapshot>>
-  attach(sessionId: SessionId, cols?: number, rows?: number): Promise<Result<TerminalSnapshot>>
+  attach(
+    sessionId: SessionId,
+    cols?: number,
+    rows?: number,
+    afterSeq?: number
+  ): Promise<Result<TerminalSnapshot>>
   attachHosted?(info: HostedProcessInfo): Promise<Result<TerminalSnapshot>>
   detach(sessionId: SessionId): void
   write(sessionId: SessionId, data: Uint8Array): Result<void>

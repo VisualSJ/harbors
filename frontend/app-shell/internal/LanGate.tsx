@@ -65,6 +65,9 @@ function DevicePairing({ children }: { children: ReactNode }) {
     consumePairFragmentFromLocation()
     const unsubTargets = onHubTargetsChanged(() => bumpHubTargets((n) => n + 1))
     const onHashChange = () => {
+      // Ignore normal workbench route hashes (#/project/..., #/bot/..., #/plugin/...)
+      // so browser back/forward never triggers pairing re-checks or disconnects.
+      if (!location.hash.includes('pair=')) return
       consumePairFragmentFromLocation()
       bumpHubTargets((n) => n + 1)
     }
@@ -93,7 +96,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
     const session = watchLanAccess(sharedProtocolClient, lanAccess, setPairing, forgetDeviceState)
     connection.current = session
     const resume = () => {
-      consumePairFragmentFromLocation()
+      if (location.hash.includes('pair=')) consumePairFragmentFromLocation()
       if (!document.hidden) session.resume()
     }
     const offline = () => sharedProtocolClient.disconnect()

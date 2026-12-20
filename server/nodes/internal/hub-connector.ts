@@ -14,6 +14,7 @@ import type { NodeIdentity } from './identity.js'
 
 const BACKOFF_STEPS_MS = [1000, 2000, 5000, 30000] as const
 const PING_INTERVAL_MS = 10_000
+const DEFAULT_MAX_MISSED_PONGS = 3
 
 export interface HubNodePolicySnapshot {
   readonly name?: string
@@ -39,6 +40,8 @@ export interface HubConnectorOptions {
   readonly identity: NodeIdentity
   readonly getPolicy: () => HubNodePolicySnapshot
   readonly callbacks: HubConnectorCallbacks
+  readonly pingIntervalMs?: number
+  readonly maxMissedPongs?: number
 }
 
 export interface HubConnectorHandle {
@@ -58,6 +61,8 @@ export interface HubConnectorHandle {
 }
 
 export function createHubConnector(options: HubConnectorOptions): HubConnectorHandle {
+  const pingIntervalMs = options.pingIntervalMs ?? PING_INTERVAL_MS
+  const maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS
   let ws: WebSocket | null = null
   let closed = false
   let authenticated = false
@@ -68,6 +73,8 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
   let pingTimer: ReturnType<typeof setInterval> | undefined
   const pendingPings = new Map<number, number>()
   let pingCounter = 1
+  let awaitingPong = false
+  let missedPongs = 0
   const connectWaiters = new Set<(ok: boolean) => void>()
 
   function resolveWaiters(okVal: boolean): void {
@@ -88,14 +95,27 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     }
   }
 
-  function sendPing(): void {
-    if (!authenticated) return
+  function sendPing(checkMissed = false): void {
+    if (!authenticated || !ws) return
+    if (checkMissed && awaitingPong) {
+      missedPongs += 1
+      if (missedPongs >= maxMissedPongs) {
+        lastError = 'Hub heartbeat timeout'
+        try {
+          ws.terminate()
+        } catch {
+          // Ignore
+        }
+        return
+      }
+    }
     const id = pingCounter++
     pendingPings.set(id, performance.now())
     if (pendingPings.size > 8) {
       const oldest = pendingPings.keys().next().value
       if (oldest !== undefined) pendingPings.delete(oldest)
     }
+    awaitingPong = true
     sendRaw({ type: 'hub.ping', ts: id })
   }
 
@@ -103,6 +123,8 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     if (closed) return
     const wasOnline = authenticated
     authenticated = false
+    awaitingPong = false
+    missedPongs = 0
     pendingPings.clear()
     if (pingTimer) {
       clearInterval(pingTimer)
@@ -152,6 +174,8 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
 
     socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
       if (ws !== socket) return
+      awaitingPong = false
+      missedPongs = 0
       let msg: HubServerMessage
       try {
         const text = Array.isArray(raw)
@@ -196,12 +220,16 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
           authenticated = true
           attempt = 0
           lastError = undefined
+          awaitingPong = false
+          missedPongs = 0
           options.callbacks.onStatusChange(options.hubId, true)
           resolveWaiters(true)
-          sendPing()
+          sendPing(false)
           if (pingTimer) clearInterval(pingTimer)
-          pingTimer = setInterval(sendPing, PING_INTERVAL_MS)
-          pingTimer.unref()
+          if (pingIntervalMs > 0) {
+            pingTimer = setInterval(() => sendPing(true), pingIntervalMs)
+            pingTimer.unref()
+          }
           return
         }
         case 'hub.pong': {

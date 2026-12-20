@@ -88,7 +88,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 
 - `terminal.create`：`{ workspaceId, cols, rows, command?, env? }` → 启动受管 PTY + Headless VT 仿真器。
-- `terminal.attach`：`{ sessionId, cols, rows }` → 返回 `{ snapshotAnsi, seq, fgPgid }` 并订阅后续 `PTY_DATA`。
+- `terminal.attach`：`{ sessionId, cols, rows, afterSeq? }` → 返回 `{ snapshotAnsi, seq, fgPgid, mode?, deltaBase64? }` 并订阅后续 `PTY_DATA`（同时释放该会话的流控暂停）。未传 `afterSeq` 或服务端回放缓冲已溢出时返回全量快照（`mode: 'snapshot'`）；传入 `afterSeq` 且可与服务端有界回放缓冲无缝衔接时返回增量字节（`mode: 'delta'`、`deltaBase64`，当 `afterSeq === seq` 时为空增量），前端保留现有终端实例直接追加而不清屏。
 - `terminal.detach`：`{ sessionId }` → 取消当前客户端订阅，后台进程保持运行。
 - `terminal.resize`：`{ sessionId, cols, rows }` → 同步调整 PTY 与 Headless VT 尺寸。
 - `terminal.kill`：`{ sessionId, signal? }` → 显式结束进程。旧 remove=true 请求被拒绝，须改用归档和确认删除。
@@ -132,7 +132,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 ---
 
 ## 4. 关键协议不变量
-1. **快照与实时流严格衔接**：`terminal.attach` 返回的 `snapshotAnsi` 必然对应确定的 `seq`，客户端丢弃 `<= seq` 的历史帧并从 `seq + 1` 起按序应用。
+1. **快照/增量与实时流严格衔接**：`terminal.attach` 返回的 `snapshotAnsi`（全量 `mode: 'snapshot'`）或 `deltaBase64`（增量 `mode: 'delta'`）必然对应确定的 `seq`，客户端丢弃 `<= seq` 的历史帧并从 `seq + 1` 起按序应用。
 2. **自动化写入必须使用围栏**：编排器或 CLI 自动注入命令时必须优先使用 `PTY_FENCED_WRITE`，当 `fg_pgid` 不匹配时服务端拒绝写入并返回冲突错误。
 3. **背压防雪崩**：服务端对每个客户端连接维护有界发送队列；慢客户端未及时消费时触发丢弃/降级或保护性断连，绝不拖慢后台 PTY 进程与其他正常客户端。
 

@@ -29,13 +29,14 @@ interface Context {
   readonly resources: readonly Resource[]
   readonly storageKey: string | null
   readonly connectionKey: string
+  readonly reconnectEpoch?: number
   readonly trustedLocal: boolean
   readonly diagnostics?: DiagnosticBuffer
 }
 
 export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Context) {
   const t = useT()
-  const { resources, workspaceId, storageKey, connectionKey, trustedLocal, diagnostics } = context
+  const { resources, workspaceId, storageKey, connectionKey, reconnectEpoch, trustedLocal, diagnostics } = context
   const [host] = useState(() => new WorkbenchHost())
   const previousKey = useRef<string | null>(null)
   const [disabled, setDisabled] = useState<readonly WorkbenchPlugin[]>([])
@@ -142,7 +143,8 @@ export function useWorkbench(plugins: readonly WorkbenchPlugin[], context: Conte
           <PanelBoundary key={item.revision} fallback={retry}
             onError={error => host.report({ pluginId: item.owner.plugin.id, phase: 'render', error })}>
             <item.Panel instanceId={id} resource={resource} visible={visible} focused={focused}
-              messages={item.messages} trace={item.trace} inspect={item.inspect} connectionKey={connectionKey} />
+              messages={item.messages} trace={item.trace} inspect={item.inspect} connectionKey={connectionKey}
+              reconnectEpoch={reconnectEpoch} />
           </PanelBoundary>
         )
       }}

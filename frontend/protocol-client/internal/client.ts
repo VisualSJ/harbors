@@ -592,6 +592,19 @@ export class HarborProtocolClient {
     this.closeSocket(true)
   }
 
+  /** Lightweight liveness check for foreground wakeup without interrupting a healthy socket. */
+  async probe(timeoutMs = 5_000): Promise<boolean> {
+    if (!this.isSocketWritable()) return false
+    const socket = this.socket
+    if (!socket) return false
+    if (socket.probe) {
+      const alive = await socket.probe(timeoutMs)
+      return alive && this.socket === socket && this.isSocketWritable()
+    }
+    const res = await this.call(RPC_METHOD.WORKSPACE_LIST, undefined, timeoutMs)
+    return res.ok && this.socket === socket
+  }
+
   /** Migrated v1 methods bind the argument and response to the method name. */
   request<M extends keyof RequestResults>(
     method: M, params: RequestParams<M>, options?: RpcCallOptions & { timeoutMs?: number }

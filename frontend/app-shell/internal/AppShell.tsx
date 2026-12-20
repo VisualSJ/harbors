@@ -4,7 +4,7 @@ import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRout
 import { NodePanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
-import { hostKey, randomUuid, resourceHost, resolveDefaults } from '@harbor/contracts'
+import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
 import type { AgentCatalogEntry, BotRecord, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
 import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import { PageShellSlotsContext, type PageShellSlots } from '../../plugin-api/index.js'
@@ -86,6 +86,7 @@ import './app-shell.css'
 const BOT_INTERNAL_WORKSPACE_ID = '__harbor_bots__'
 const BOT_STARTER_KEYS: readonly I18nKey[] = ['bot.starter1', 'bot.starter2', 'bot.starter3']
 const NO_PLUGINS: readonly ShellPlugin[] = []
+const RECONNECT_NOTICE_DELAY_MS = 1_500
 
 const botScope = (id: string) => 'bot:' + id
 const projectScope = (id: string) => 'project:' + id
@@ -96,9 +97,28 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [conn, setConn] = useState<ConnectionSnapshot>(() =>
     sharedProtocolClient.getConnectionSnapshot()
   )
-  const [connectionKey, setConnectionKey] = useState('')
-  const multiHost = remote && conn.serverInfo?.multiHost === true
-  const nodes = useNodes(multiHost || (!remote && conn.serverInfo?.canManageLan === true) ? connectionKey : '')
+  // daemonIdentity tracks the authenticated daemon bootId (layoutStorageKey).
+  // It stays stable across transient same-daemon disconnects and only changes
+  // on initial sign-in, daemon switch (new bootId), or auth revocation.
+  const [daemonIdentity, setDaemonIdentity] = useState('')
+  const [reconnectEpoch, setReconnectEpoch] = useState(0)
+  const [sessionServerInfo, setSessionServerInfo] = useState<Readonly<Record<string, unknown>> | null>(
+    () => sharedProtocolClient.getConnectionSnapshot().serverInfo
+  )
+  const [showReconnectNotice, setShowReconnectNotice] = useState(false)
+  useEffect(() => {
+    if (!daemonIdentity || conn.state === 'connected') {
+      setShowReconnectNotice(false)
+      return
+    }
+    const timer = window.setTimeout(() => setShowReconnectNotice(true), RECONNECT_NOTICE_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [daemonIdentity, conn.state])
+  const connectionKey = daemonIdentity
+  const activeServerInfo = conn.serverInfo ?? (daemonIdentity ? sessionServerInfo : null)
+  const multiHost = remote && activeServerInfo?.multiHost === true
+  const canManageLan = activeServerInfo?.canManageLan === true
+  const nodes = useNodes(multiHost || (!remote && canManageLan) ? daemonIdentity : '', reconnectEpoch)
   const hubRemote = isHubClient()
   const [, bumpHubTargets] = useState(0)
   useEffect(() => {
@@ -114,7 +134,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       saveStoredHubTarget({ ...existing, name: nodes.status.name })
     }
   }, [hubRemote, currentHubNodeId, nodes.status?.name])
-  const network = useNodeCatalog(nodes.status, connectionKey)
+  const network = useNodeCatalog(nodes.status, daemonIdentity, reconnectEpoch)
   const [creationHost,setCreationHost] = useState('')
   const localName = nodes.status?.name || t('sidebar.localHost')
   const hostLabel = (id:string) => resourceHost(id)
@@ -215,7 +235,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setSearching(false)
     return true
   })
-  const defaults = useDefaults(connectionKey)
+  const defaults = useDefaults(daemonIdentity, '', reconnectEpoch)
   const rows = defaults.data?.rows ?? []
   const [showWsModal, setShowWsModal] = useState(false)
   const [workspaceToRemove, setWorkspaceToRemove] = useState<WorkspaceInfo | null>(null)
@@ -281,10 +301,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   useEffect(() => {
     let currentIdentity: string | null = null
     let disposed = false
-    const unsubConn = sharedProtocolClient.onConnectionState((snapshot) => {
-      useAgentsStore.getState().setHistoryConnected(false)
-      setConn(snapshot)
-      setConnectionKey('')
+    const clearTransientShellUi = () => {
       setSyncFailed(false)
       setPendingSession(null)
       setSearching(false)
@@ -293,18 +310,35 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       setActivePage(null)
       setDetailsId(null)
       setBulkFailure(0)
-      if (snapshot.state !== 'connected') return
+    }
+    const unsubConn = sharedProtocolClient.onConnectionState((snapshot) => {
+      useAgentsStore.getState().setHistoryConnected(false)
+      setConn(snapshot)
+      if (snapshot.state !== 'connected') {
+        if (snapshot.revoked || snapshot.lanStopped || snapshot.needsLaunch) {
+          currentIdentity = null
+          setDaemonIdentity('')
+          setSessionServerInfo(null)
+          clearTransientShellUi()
+        }
+        return
+      }
+      setSyncFailed(false)
       const identity = layoutStorageKey(snapshot)
       if (!identity) {
         setSyncFailed(true)
         return
       }
-      if (currentIdentity && currentIdentity !== identity) {
+      const switchedDaemon = Boolean(currentIdentity && currentIdentity !== identity)
+      if (switchedDaemon) {
         clientDiagnostics.reset()
         useAgentsStore.getState().reset()
         useTerminalsStore.getState().reset()
         useWorkspacesStore.getState().reset()
         useBotsStore.getState().reset()
+        setDaemonIdentity('')
+        setSessionServerInfo(null)
+        clearTransientShellUi()
         openSettings(null)
         setConversationBot(undefined)
         setShowAgentModal(false)
@@ -325,7 +359,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
         reconcileAgentSessions()
         useAgentsStore.getState().setHistoryConnected(true)
-        setConnectionKey(randomUuid())
+        setSessionServerInfo(snapshot.serverInfo)
+        setDaemonIdentity(identity)
+        setReconnectEpoch((n) => n + 1)
       })
       void useAgentsStore.getState().loadCatalog()
       void useAgentsStore.getState().loadPlugins()
@@ -390,7 +426,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const agentHost = resourceHost(agentTargetId)
   const launchHost = showAgentModal ? agentHost : showBotModal ? creationHost : ''
   const settingsHost = launchHost || resourceHost(activeBotId || activeWorkspaceId)
-  const remoteDefaults = useDefaults(settingsHost && connectionKey, settingsHost)
+  const remoteDefaults = useDefaults(settingsHost && daemonIdentity, settingsHost, reconnectEpoch)
   const launchRows = launchHost ? remoteDefaults.data?.rows ?? [] : rows
   const launchCatalog = launchHost ? remoteDefaults.catalog : catalog
   const launchModels = (launchHost ? remoteDefaults : defaults).data?.modelOptions
@@ -519,7 +555,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setCollapsed(!collapsed)
       }} />
   )
-  const layoutKey = connectionKey ? layoutStorageKey(conn) : null
+  const layoutKey = daemonIdentity || null
   const [restored, setRestored] = useState('')
   const saved = useMemo(() => {
     if (!layoutKey) return
@@ -533,7 +569,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [layoutKey, connectionKey])
   // Layout restoration prunes unknown resources. Wait for the saved peers' first catalog,
   // including publication of their sessions into the combined session store.
-  const waiting = restored !== connectionKey && (multiHost || conn.serverInfo?.canManageLan) &&
+  const waiting = restored !== connectionKey && (multiHost || canManageLan) &&
     !nodes.error && saved && [...saved.hosts].some(host => !nodes.status ||
       (network.hosts.some(h => h.id === host) && (!network.items[host] ||
         network.items[host]?.catalog?.sessions.some(s => !sessionsById.has(s.sessionId)))))
@@ -573,7 +609,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const tools = useWorkbench(configuredPlugins, {
     hidden: !!activePage,
     onOpenView: () => setActivePage(null),
-    trustedLocal: !remote && conn.serverInfo?.canManageLan === true,
+    trustedLocal: !remote && canManageLan,
     diagnostics: clientDiagnostics,
     resources,
     tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
@@ -618,7 +654,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     },
     workspaceId: activeBotId ? BOT_INTERNAL_WORKSPACE_ID : activeWorkspace?.workspaceId ?? null,
     storageKey: waiting ? null : layoutKey,
-    connectionKey
+    connectionKey,
+    reconnectEpoch
   })
 
   const agentBySession = useAgentsStore((s) => s.bySession)
@@ -1119,7 +1156,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   )
 
   const sections = availableSettings(tools.settings, {
-    remote, multiHost, canManageLan: conn.serverInfo?.canManageLan === true,
+    remote, multiHost, canManageLan,
     hasPluginActions: tools.pluginActions.length > 0
   })
 
@@ -1396,6 +1433,36 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return () => clearTimeout(timer)
   }, [remote, conn.state, conn.needsLaunch])
 
+  // Direct/local mode foreground wakeup: reconnect immediately if already dropped,
+  // or probe lightly to catch silently dead sockets after tab suspension / sleep.
+  useEffect(() => {
+    if (remote) return
+    let probing = false
+    const wake = () => {
+      if (document.hidden) return
+      const snap = sharedProtocolClient.getConnectionSnapshot()
+      if (snap.needsLaunch || !sharedProtocolClient.getConfig().token) return
+      if (snap.state === 'disconnected' || snap.state === 'error') {
+        void sharedProtocolClient.connect()
+      } else if (snap.state === 'connected' && !probing) {
+        probing = true
+        void sharedProtocolClient.probe(5000).then((alive) => {
+          probing = false
+          if (!alive && snap === sharedProtocolClient.getConnectionSnapshot()) {
+            sharedProtocolClient.disconnect()
+            void sharedProtocolClient.connect()
+          }
+        })
+      }
+    }
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('online', wake)
+    return () => {
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('online', wake)
+    }
+  }, [remote])
+
   const resolveLocalImageUrl = useCallback(
     (localPath: string): string | null => {
       if (hubRemote || (!remote && !localWorkbench)) return null
@@ -1563,8 +1630,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const inlineNavigation = Boolean(connectionKey) && (!collapsed || compact || hasTabBar)
   const brand = <SidebarBrand collapsed={overlaySessions ? !narrowFullSidebar : collapsed}>{leftToggle}</SidebarBrand>
   const openConnection = () => openSettings({ section: 'connection' })
+  const displayConn: ConnectionSnapshot =
+    daemonIdentity && conn.state !== 'connected' && !showReconnectNotice
+      ? { ...conn, state: 'connected', serverInfo: activeServerInfo }
+      : { ...conn, serverInfo: activeServerInfo }
   const connectionActions = (
-    <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={conn} onOpenConnection={openConnection}
+    <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={displayConn} onOpenConnection={openConnection}
       deviceMenu={!remote && nodes.status?.enabled ? (
         <NodeStatusMenu status={nodes.status} items={network.items} onOpenConnection={openConnection} />
       ) : hubRemote && savedHubTargets.length >= 2 ? (
@@ -1665,6 +1736,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           remote={remote}
           conn={conn}
           connectionKey={connectionKey}
+          showReconnectNotice={showReconnectNotice}
           syncFailed={syncFailed}
           terminalError={terminalError}
           bulkFailure={bulkFailure}
@@ -1886,7 +1958,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, hosts: writableHosts.length > 0 ? [{ id: '', name: localName }, ...writableHosts] : undefined, openSession: (sessionId) => { clearBotError(); setSettingsDirty(false); openSettings(null); handleSelectSession(sessionId) }}}><DefaultsContext.Provider value={defaults}>
           <settingsPlugin.Center initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
-            conn={conn} remote={remote} canManageLan={conn.serverInfo?.canManageLan === true}
+            conn={conn} remote={remote} canManageLan={canManageLan}
             nodesPanel={<NodePanel />}
             remoteHostsPanel={hubRemote ? (
               <BrowserSavedHostsSection
@@ -1915,7 +1987,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
-          canBrowse={multiHost || (!remote && conn.serverInfo?.canManageLan === true)}
+          canBrowse={multiHost || (!remote && canManageLan)}
           onClose={() => setShowWsModal(false)}
           onCreated={() => {
             const id = useWorkspacesStore.getState().activeWorkspaceId

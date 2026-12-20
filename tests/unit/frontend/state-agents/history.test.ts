@@ -356,7 +356,11 @@ describe('older pages, runtime authority and approval boundaries', () => {
     state().applyAgentEvent(approval(5, 'live'))
     expect(model().approvals.map(item => item.requestId)).toEqual(['live'])
     state().setHistoryConnected(false)
-    expect(model().approvals).toEqual([])
+    // Transient disconnect keeps approval cards rendered to avoid UI flicker,
+    // while still blocking approve() until reconnect confirms authority.
+    expect(model().approvals.map(item => item.requestId)).toEqual(['live'])
+    expect(await state().approve(id, 'live', 'allow')).toBe(false)
+    expect(call.mock.calls.filter(([method]) => method === 'agent.approve')).toHaveLength(0)
     call.mockResolvedValue(ok(page([], { throughSeq: 5, pendingApprovals: [approval(5, 'live')] })))
     state().setHistoryConnected(true)
     await flush()
@@ -410,6 +414,51 @@ describe('older pages, runtime authority and approval boundaries', () => {
     expect(call).toHaveBeenLastCalledWith('agent.subscribe', { sessionId: id, paged: true, afterSeq: 10 }, undefined, readOptions)
     expect(model().turns[0]?.messages[0]?.text).toBe('1011')
     expect(view()).toMatchObject({ loading: false, loadingOlder: false, error: null })
+  })
+
+  it('keeps loading false during silent incremental reconnect for both populated and empty sessions', async () => {
+    const emptyId = 'empty-session'
+    state().seedFromSession({ ...SESSION, sessionId: emptyId })
+    const initial = deferred()
+    const initialEmpty = deferred()
+    const call = rpc()
+      .mockReturnValueOnce(initial.result)
+      .mockReturnValueOnce(initialEmpty.result)
+    state().retainHistory(id, 'live')
+    state().retainHistory(emptyId, 'live')
+    await flush()
+    expect(view().loading).toBe(true)
+    expect(state().historyBySession[emptyId]?.loading).toBe(true)
+
+    initial.send(page([start]))
+    initialEmpty.send(page([], { sessionId: emptyId, fromSeq: 0, toSeq: 0, throughSeq: 0 }))
+    await flush()
+    expect(view().loading).toBe(false)
+    expect(state().historyBySession[emptyId]?.loading).toBe(false)
+
+    // Reconnect: incremental catch-up must NOT flip loading back to true
+    const loadingDuringReconnect: boolean[] = []
+    const stop = useAgentsStore.subscribe((s) => {
+      loadingDuringReconnect.push(Boolean(s.historyBySession[id]?.loading))
+      loadingDuringReconnect.push(Boolean(s.historyBySession[emptyId]?.loading))
+    })
+    const reconnectPopulated = deferred()
+    const reconnectEmpty = deferred()
+    call
+      .mockReturnValueOnce(reconnectPopulated.result)
+      .mockReturnValueOnce(reconnectEmpty.result)
+    state().setHistoryConnected(false)
+    state().setHistoryConnected(true)
+    await flush()
+    expect(view().loading).toBe(false)
+    expect(state().historyBySession[emptyId]?.loading).toBe(false)
+
+    reconnectPopulated.send(page([delta(2)], { throughSeq: 2 }))
+    reconnectEmpty.send(page([], { sessionId: emptyId, fromSeq: 0, toSeq: 0, throughSeq: 0 }))
+    await flush()
+    stop()
+    expect(loadingDuringReconnect.every((flag) => flag === false)).toBe(true)
+    expect(model().lastSeq).toBe(2)
   })
 })
 
