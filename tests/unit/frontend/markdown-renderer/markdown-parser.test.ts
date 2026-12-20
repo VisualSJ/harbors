@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   collectPreviewableImages,
+  extractExternalImageDomain,
   extractLocalFilePath,
+  isAutoRenderableImageSrc,
+  isExternalHttpUrl,
   isImageHref,
   parseInlineMarkdown,
   parseMarkdownBlocks
@@ -216,6 +219,54 @@ describe('markdown-parser', () => {
     expect(collectPreviewableImages(inlines)).toEqual([
       { src: 'file:///tmp/apple.png', alt: 'apple.png' },
       { src: '/tmp/my%20shot.jpg', alt: 'shot' }
+    ])
+  })
+
+  it('blocks http(s):// external images from auto-preview while allowing data:, blob:, relative paths, and /api/local-image', () => {
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const blobUrl = 'blob:http://127.0.0.1:4310/11111111-2222-3333-4444-555555555555'
+    const localEndpoint = '/api/local-image?path=%2Fworkspace%2Fshot.png'
+
+    expect(isExternalHttpUrl('https://evil.example/tracker.png')).toBe(true)
+    expect(isExternalHttpUrl('http://cdn.example.org/banner.jpg')).toBe(true)
+    expect(isExternalHttpUrl(dataUrl)).toBe(false)
+    expect(isExternalHttpUrl(blobUrl)).toBe(false)
+    expect(extractExternalImageDomain('https://cdn.example.org:8443/a/b.png')).toBe('cdn.example.org:8443')
+
+    expect(isAutoRenderableImageSrc('https://evil.example/tracker.png')).toBe(false)
+    expect(isAutoRenderableImageSrc('http://evil.example/pixel.gif')).toBe(false)
+    expect(isAutoRenderableImageSrc('//evil.example/proto-rel.png')).toBe(false)
+    expect(isAutoRenderableImageSrc('javascript:alert(1)')).toBe(false)
+    expect(isAutoRenderableImageSrc('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe(false)
+
+    expect(isAutoRenderableImageSrc(dataUrl)).toBe(true)
+    expect(isAutoRenderableImageSrc(blobUrl)).toBe(true)
+    expect(isAutoRenderableImageSrc(localEndpoint)).toBe(true)
+    expect(isAutoRenderableImageSrc('./diagram.png')).toBe(true)
+    expect(isAutoRenderableImageSrc('assets/chart.webp')).toBe(true)
+    expect(isAutoRenderableImageSrc('/workspace/shot.png')).toBe(true)
+    expect(isAutoRenderableImageSrc('file:///workspace/shot.png')).toBe(true)
+    expect(extractLocalFilePath(localEndpoint)).toBeNull()
+
+    const inlines = parseInlineMarkdown(
+      [
+        '![tracker](https://tracker.evil.example/pixel.png)',
+        '![http-img](http://insecure.evil.example/a.jpg)',
+        '[external-photo-link](https://photos.evil.example/hero.webp)',
+        `![inline-data](${dataUrl})`,
+        `![inline-blob](${blobUrl})`,
+        `![api-img](${localEndpoint})`,
+        '![rel](./local.png)',
+        '[local-link](file:///tmp/local2.png)'
+      ].join(' ')
+    )
+
+    expect(collectPreviewableImages(inlines)).toEqual([
+      { src: dataUrl, alt: 'inline-data' },
+      { src: blobUrl, alt: 'inline-blob' },
+      { src: localEndpoint, alt: 'api-img' },
+      { src: './local.png', alt: 'rel' },
+      { src: 'file:///tmp/local2.png', alt: 'local-link' }
     ])
   })
 })

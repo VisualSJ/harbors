@@ -45,10 +45,15 @@ export function useTaskList(
   active: boolean,
   selected?: string | number,
   _selectedHost = '',
-  _hosts: readonly Feed[] = []
+  hosts: readonly Feed[] = []
 ) {
   const [state, setState] = useState<{ rows: HostedTask[]; error?: string; synced?: number } | undefined>()
+  const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
   const seq = useRef(0)
+
+  useEffect(() => {
+    return client.onConnectionState((snap) => setConnState(snap.state))
+  }, [])
 
   async function refresh(_host = '') {
     const n = ++seq.current
@@ -125,7 +130,14 @@ export function useTaskList(
     })
   }
 
-  const stale = (_id: string) => Boolean(state?.error)
+  const stale = (id: string) => {
+    if (connState !== 'connected' || Boolean(state?.error)) return true
+    if (id) {
+      const peer = hosts.find((h) => h.id === id)
+      return !peer || Boolean(peer.offline)
+    }
+    return false
+  }
   const disabled = (_id: string) => state?.error === 'Task management is disabled'
   return {
     rows,

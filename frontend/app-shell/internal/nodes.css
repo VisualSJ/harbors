@@ -118,6 +118,25 @@ div.hb-node-device { cursor: default; }
   padding: 16px 18px 4px;
   overflow: auto;
 }
+.hb-node-invite {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.hb-node-invite--expired code {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+.hb-node-invite__expired {
+  color: var(--danger-fg, var(--text-secondary));
+  font-size: var(--font-size-control);
+  margin: 0;
+}
+.hb-node-invite__hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-meta);
+}
 .hb-node-content__header {
   display: flex;
   align-items: center;

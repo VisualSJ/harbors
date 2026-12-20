@@ -1,8 +1,9 @@
-import type {
-  HubDirectoryEntry,
-  HubEnvelopePayload,
-  HubServerMessage,
-  HubVisibility
+import {
+  WS_CLOSE_CODES,
+  type HubDirectoryEntry,
+  type HubEnvelopePayload,
+  type HubServerMessage,
+  type HubVisibility
 } from '@harbor/contracts'
 
 export interface HubSocketPeer {
@@ -37,7 +38,7 @@ export interface HubRouterOptions {
   readonly maxChannelsPerNode?: number
 }
 
-export type ClientRegisterOutcome = 'admitted' | 'unauthorized' | 'quota_exceeded'
+export type ClientRegisterOutcome = 'admitted' | 'unauthorized' | 'invite_expired' | 'quota_exceeded'
 
 export interface HubRouter {
   registerNode(input: {
@@ -87,7 +88,9 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
   const clientsByActor = new Map<string, Set<RegisteredClient>>()
   const clientCountByTargetNode = new Map<string, number>()
   const channelToClientConn = new Map<string, string>()
-  const authorizedNodePairChannels = new Set<string>()
+  const authorizedNodePairChannels = new Map<string, { readonly nodeA: string; readonly nodeB: string }>()
+  const clientChannelKey = (nodeId: string, clientId: string, channelId: string) =>
+    `${nodeId}:${clientId}:${channelId}`
 
   function effectiveVisibility(requested: HubVisibility): HubVisibility {
     return publicMode ? 'paired_only' : requested
@@ -141,7 +144,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
       const existing = nodesById.get(input.nodeId)
       if (existing && existing.connectionId !== input.peer.connectionId) {
         nodesByConn.delete(existing.connectionId)
-        existing.peer.close(4000, 'Replaced by newer node session')
+        existing.peer.close(WS_CLOSE_CODES.REPLACED, 'Replaced by newer node session')
       }
       const record: RegisteredNode = {
         connectionId: input.peer.connectionId,
@@ -161,6 +164,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     registerClient(input): ClientRegisterOutcome {
       const target = nodesById.get(input.targetNodeId)
       if (!canClientAccessNode(target, input.clientId, input.inviteId, input.hasValidHubSecret)) {
+        // In public mode, NEVER distinguish invite_expired from unauthorized so
+        // unauthenticated probes cannot detect whether a nodeId is currently online.
+        if (!publicMode && input.hasValidHubSecret && target && input.inviteId) {
+          return 'invite_expired'
+        }
         return 'unauthorized'
       }
       const activeForTarget = clientCountByTargetNode.get(input.targetNodeId) ?? 0
@@ -195,6 +203,29 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
       node.visibility = effectiveVisibility(policy.visibility)
       node.allowedClients = new Set(policy.allowedClients)
       node.activeInvites = new Set(policy.activeInvites)
+
+      // Immediately evict existing connected clients removed from policy (SEC-02 / M3).
+      for (const client of [...clientsByConn.values()]) {
+        if (client.targetNodeId !== node.nodeId) continue
+        if (!canClientAccessNode(node, client.clientId, client.inviteId, client.hasValidHubSecret)) {
+          clientsByConn.delete(client.connectionId)
+          const currentCount = clientCountByTargetNode.get(client.targetNodeId) ?? 0
+          if (currentCount <= 1) clientCountByTargetNode.delete(client.targetNodeId)
+          else clientCountByTargetNode.set(client.targetNodeId, currentCount - 1)
+          const group = clientsByActor.get(client.clientId)
+          if (group) {
+            group.delete(client)
+            if (group.size === 0) clientsByActor.delete(client.clientId)
+          }
+          for (const [key, connId] of [...channelToClientConn]) {
+            if (connId === client.connectionId) {
+              channelToClientConn.delete(key)
+            }
+          }
+          client.peer.close(WS_CLOSE_CODES.REVOKED, 'Authorization revoked')
+        }
+      }
+
       pushDirectoryUpdates()
     },
 
@@ -207,7 +238,8 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     relay(fromConnectionId, toId, channelId, payload): void {
       const senderNode = nodesByConn.get(fromConnectionId)
       if (senderNode) {
-        const targetClientConnId = channelToClientConn.get(`${senderNode.nodeId}:${channelId}`)
+        const directKey = clientChannelKey(senderNode.nodeId, toId, channelId)
+        const targetClientConnId = channelToClientConn.get(directKey)
         if (targetClientConnId) {
           const targetClient = clientsByConn.get(targetClientConnId)
           if (targetClient && targetClient.clientId === toId) {
@@ -219,8 +251,13 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
               payload
             })
             if (payload.kind === 'e2ee.close') {
-              channelToClientConn.delete(`${senderNode.nodeId}:${channelId}`)
-              if (payload.code === 4003 || payload.code === 4004) {
+              channelToClientConn.delete(directKey)
+              if (
+                payload.code === WS_CLOSE_CODES.REVOKED ||
+                payload.code === WS_CLOSE_CODES.LAN_STOPPED ||
+                payload.code === WS_CLOSE_CODES.HOST_OFFLINE ||
+                payload.code === WS_CLOSE_CODES.AUTH_FAILED
+              ) {
                 targetClient.peer.close(payload.code, payload.reason ?? 'Closed by host')
               }
             }
@@ -241,7 +278,13 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
               payload
             })
             delivered = true
-            if (payload.kind === 'e2ee.close' && (payload.code === 4003 || payload.code === 4004)) {
+            if (
+              payload.kind === 'e2ee.close' &&
+              (payload.code === WS_CLOSE_CODES.REVOKED ||
+                payload.code === WS_CLOSE_CODES.LAN_STOPPED ||
+                payload.code === WS_CLOSE_CODES.HOST_OFFLINE ||
+                payload.code === WS_CLOSE_CODES.AUTH_FAILED)
+            ) {
               client.peer.close(payload.code, payload.reason ?? 'Closed by host')
             }
           }
@@ -249,7 +292,8 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         }
 
         const targetNode = nodesById.get(toId)
-        const pairChannelKey = `${[senderNode.nodeId, toId].sort().join(':')}:${channelId}`
+        const [nodeA, nodeB] = [senderNode.nodeId, toId].sort() as [string, string]
+        const pairChannelKey = `${nodeA}:${nodeB}:${channelId}`
         const allowed =
           targetNode &&
           (isNodeVisibleToNode(targetNode, senderNode.nodeId) ||
@@ -266,7 +310,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           return
         }
         if (payload.kind === 'e2ee.init') {
-          authorizedNodePairChannels.add(pairChannelKey)
+          authorizedNodePairChannels.set(pairChannelKey, { nodeA, nodeB })
         } else if (payload.kind === 'e2ee.close') {
           authorizedNodePairChannels.delete(pairChannelKey)
         }
@@ -299,7 +343,10 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           })
           return
         }
-        channelToClientConn.set(`${targetNode.nodeId}:${channelId}`, senderClient.connectionId)
+        channelToClientConn.set(
+          clientChannelKey(targetNode.nodeId, senderClient.clientId, channelId),
+          senderClient.connectionId
+        )
         targetNode.peer.send({
           type: 'hub.relay',
           fromId: senderClient.clientId,
@@ -316,13 +363,24 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         nodesByConn.delete(connectionId)
         if (nodesById.get(node.nodeId)?.connectionId === connectionId) {
           nodesById.delete(node.nodeId)
+          for (const [pairKey, entry] of [...authorizedNodePairChannels]) {
+            if (entry.nodeA === node.nodeId || entry.nodeB === node.nodeId) {
+              authorizedNodePairChannels.delete(pairKey)
+            }
+          }
+          for (const [key] of [...channelToClientConn]) {
+            if (key.startsWith(`${node.nodeId}:`)) {
+              channelToClientConn.delete(key)
+            }
+          }
         }
-        for (const client of clientsByConn.values()) {
+        for (const client of [...clientsByConn.values()]) {
           if (client.targetNodeId === node.nodeId) {
             client.peer.send({
               type: 'hub.peer_offline',
               targetId: node.nodeId
             })
+            client.peer.close(WS_CLOSE_CODES.HOST_OFFLINE, 'Target host offline')
           }
         }
         pushDirectoryUpdates()
@@ -342,10 +400,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           if (group.size === 0) clientsByActor.delete(client.clientId)
         }
         const targetNode = nodesById.get(client.targetNodeId)
+        const prefix = `${client.targetNodeId}:${client.clientId}:`
         for (const [key, connId] of channelToClientConn) {
           if (connId === connectionId) {
             channelToClientConn.delete(key)
-            const channelId = key.slice(key.indexOf(':') + 1)
+            const channelId = key.startsWith(prefix) ? key.slice(prefix.length) : key.slice(key.lastIndexOf(':') + 1)
             targetNode?.peer.send({
               type: 'hub.peer_offline',
               targetId: client.clientId,

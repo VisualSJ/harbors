@@ -14,9 +14,10 @@ import {
   RpcRequestSchema,
   type Result,
   type RpcResponse,
+  type SecurityAuditPort,
   type WireFrame
 } from '@harbor/contracts'
-import { ensurePrivateDir, verifyBearerToken } from '../../auth/index.js'
+import { ensurePrivateDir, isManagedTokenFormat, verifyBearerToken } from '../../auth/index.js'
 import { publishUnixSocket } from '../../socket-publisher/index.js'
 import {
   createTransportRouter, frameSender, writeRpcResponse,
@@ -27,11 +28,23 @@ export type UnixClientKind = TransportConnection['clientKind']
 export type UnixTransportConnection = TransportConnection
 export type UnixTransportHandler = TransportHandler
 
+export type UnixVerifiedToken =
+  | { readonly kind: 'admin' }
+  | {
+      readonly kind: 'managed'
+      readonly sessionId: string
+      readonly botId?: string
+      readonly workerOwner?: string
+      readonly delegatedBy?: string
+    }
+
 export interface UnixTransportOptions {
   readonly socketPath: string
-  readonly token: string
+  readonly token?: string
+  readonly verifyToken?: (candidate: string) => UnixVerifiedToken | null
   readonly handler: UnixTransportHandler
   readonly getServerInfo?: () => Readonly<Record<string, unknown>>
+  readonly securityAudit?: SecurityAuditPort
   readonly authTimeoutMs?: number
   readonly probeTimeoutMs?: number
 }
@@ -68,7 +81,7 @@ function sendRpcResponse(
 export async function startUnixTransport(
   options: UnixTransportOptions
 ): Promise<Result<UnixTransportServer>> {
-  const { socketPath, token } = options
+  const { socketPath } = options
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
 
   const dirRes = await ensurePrivateDir(dirname(socketPath))
@@ -117,6 +130,16 @@ export async function startUnixTransport(
 
         const req = parsedReq.data
         if (req.method !== RPC_METHOD.HELLO) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: 'unix:unauthenticated',
+            target: 'daemon.sock',
+            denialReason: 'Must authenticate with hello first',
+            meta: { method: req.method }
+          })
           sendRpcResponse(
             socket,
             {
@@ -130,6 +153,15 @@ export async function startUnixTransport(
 
         const parsedHello = HelloParamsSchema.safeParse(req.params)
         if (!parsedHello.success) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: 'unix:unauthenticated',
+            target: 'daemon.sock',
+            denialReason: 'Invalid hello parameters'
+          })
           sendRpcResponse(
             socket,
             {
@@ -142,6 +174,15 @@ export async function startUnixTransport(
         }
 
         if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: `unix:${parsedHello.data.clientKind}`,
+            target: 'daemon.sock',
+            denialReason: `Unsupported protocolVersion ${parsedHello.data.protocolVersion}`
+          })
           sendRpcResponse(
             socket,
             {
@@ -156,12 +197,39 @@ export async function startUnixTransport(
           return
         }
 
-        if (!verifyBearerToken(token, parsedHello.data.token)) {
+        const candidate = parsedHello.data.token
+        const verified: UnixVerifiedToken | null = options.verifyToken
+          ? options.verifyToken(candidate)
+          : options.token && verifyBearerToken(options.token, candidate)
+            ? { kind: 'admin' }
+            : null
+
+        if (!verified) {
+          const isStaleManaged = isManagedTokenFormat(candidate)
+          void options.securityAudit?.record({
+            actionClass: 'informational',
+            category: 'auth',
+            action: 'unix.hello',
+            outcome: 'denied',
+            subject: `unix:${parsedHello.data.clientKind}`,
+            target: 'daemon.sock',
+            denialReason: isStaleManaged
+              ? 'Invalid, expired, or revoked managed token'
+              : 'Invalid bearer token',
+            meta: {
+              tokenKind: isStaleManaged ? 'managed' : 'bearer'
+            }
+          })
           sendRpcResponse(
             socket,
             {
               id: req.id,
-              error: createHarborError('UNAUTHORIZED', 'Invalid bearer token')
+              error: createHarborError(
+                'UNAUTHORIZED',
+                isStaleManaged
+                  ? 'Invalid, expired, or revoked managed token'
+                  : 'Invalid bearer token'
+              )
             },
             true
           )
@@ -170,15 +238,28 @@ export async function startUnixTransport(
 
         clearTimeout(authTimer)
 
+        const identityFields =
+          verified.kind === 'managed'
+            ? {
+                managedAgent: true as const,
+                managedSessionId: verified.sessionId,
+                ...(verified.botId ? { managedBotId: verified.botId } : {}),
+                ...(verified.workerOwner ? { managedWorkerOwner: verified.workerOwner } : {}),
+                ...(verified.delegatedBy ? { managedDelegatedBy: verified.delegatedBy } : {})
+              }
+            : {
+                ...(parsedHello.data.managedSessionId
+                  ? { managedSessionId: parsedHello.data.managedSessionId }
+                  : {}),
+                ...(parsedHello.data.managedAgent ? { managedAgent: true as const } : {})
+              }
+
         const conn: UnixTransportConnection = {
           id: `unix_${randomUUID()}`,
           transport: 'unix',
           clientKind: parsedHello.data.clientKind,
           capabilities: parsedHello.data.capabilities,
-          ...(parsedHello.data.managedSessionId
-            ? { managedSessionId: parsedHello.data.managedSessionId }
-            : {}),
-          ...(parsedHello.data.managedAgent ? { managedAgent: true } : {}),
+          ...identityFields,
           ...frameSender(() => canWrite(socket), bytes => socket.write(bytes)),
           close(): void {
             if (!socket.destroyed) {
@@ -186,6 +267,23 @@ export async function startUnixTransport(
             }
           }
         }
+
+        void options.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'auth',
+          action: 'unix.hello',
+          outcome: 'allowed',
+          subject:
+            verified.kind === 'managed'
+              ? `agent:${verified.sessionId.slice(0, 24)}`
+              : `unix:${parsedHello.data.clientKind}`,
+          target: 'daemon.sock',
+          meta: {
+            connectionId: conn.id,
+            managedAgent: Boolean(identityFields.managedAgent),
+            tokenKind: verified.kind
+          }
+        })
 
         router = createTransportRouter(conn, options, (response, observer) =>
           sendRpcResponse(socket, response, false, observer))

@@ -125,3 +125,57 @@ it('previews only a referenced loopback page with same-origin assets and no redi
   await expect(load('http://localhost:4311/')).rejects.toThrow()
   expect(seen).toEqual(['/page', '/app.css', '/redirect'])
 })
+
+it('blocks dynamically configured daemon/workbench/LAN-Hub ports and cross-port 302 redirects in previewPage', async () => {
+  const secretServer = createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' }).end('<p>internal-daemon</p>')
+  })
+  secretServer.listen(0, '127.0.0.1')
+  await once(secretServer, 'listening')
+  const secretPort = (secretServer.address() as { port: number }).port
+
+  const redirectorHits: string[] = []
+  const redirector = createServer((req, res) => {
+    redirectorHits.push(req.url ?? '')
+    res.writeHead(302, { Location: `http://127.0.0.1:${secretPort}/secret` }).end()
+  })
+  redirector.listen(0, '127.0.0.1')
+  await once(redirector, 'listening')
+  const redirectorPort = (redirector.address() as { port: number }).port
+
+  onTestFinished(() => {
+    secretServer.close()
+    secretServer.closeAllConnections()
+    redirector.close()
+    redirector.closeAllConnections()
+  })
+
+  const root = mkdtempSync(join(tmpdir(), 'hb-ssrf-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const cwd = join(root, 'repo')
+  mkdirSync(cwd, { recursive: true })
+  const secretUrl = `http://127.0.0.1:${secretPort}/secret`
+  const redirectUrl = `http://127.0.0.1:${redirectorPort}/bounce`
+  const reader = createResources({
+    dir: join(root, 'data'),
+    roots: () => [cwd],
+    blockedPorts: () => [secretPort],
+    session: (id) => (id === 's' ? ({ cwd } as SessionRecord) : undefined),
+    history: () => [
+      {
+        sessionId: 's',
+        event: {
+          type: 'message.delta',
+          turnId: 't',
+          messageId: 'm',
+          role: 'assistant',
+          delta: `[internal](${secretUrl}) [bounce](${redirectUrl})`
+        }
+      } as AgentEventEnvelope
+    ]
+  })
+
+  await expect(reader.load({ sessionId: 's', turnId: 't', path: secretUrl, offset: 0 })).rejects.toThrow()
+  await expect(reader.load({ sessionId: 's', turnId: 't', path: redirectUrl, offset: 0 })).rejects.toThrow('重定向')
+  expect(redirectorHits).toEqual(['/bounce'])
+})

@@ -43,6 +43,8 @@ import {
   statusLabel,
   TASK_LAUNCH_SAFETY_OPTIONS,
   taskMarkdown,
+  taskNeedsReauthorization,
+  taskReauthMessage,
   taskSessionIds,
   type TaskLinkedSessionOption
 } from './task-view.js'
@@ -237,6 +239,23 @@ export function TaskDetail({
               </Button>
             ))}
           </section>
+        )}
+
+        {task.schedule && taskNeedsReauthorization(task) && (
+          <Banner variant="warning" data-testid="task-reauth-banner">
+            {taskReauthMessage(task, locale)}{' '}
+            {canEdit && (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                data-testid="task-reauth-btn"
+                onClick={() => onCommand('resume')}
+              >
+                {l('重新授权', 'Re-authorize')}
+              </Button>
+            )}
+          </Banner>
         )}
 
         {task.missedScheduleAtMs !== undefined && task.status === 'todo' && (

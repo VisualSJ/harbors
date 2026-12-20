@@ -5,7 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { runAgentCommand } from '../../../../cli/cmd-agent/index.js'
 import { connectRpcClient } from '../../../../cli/rpc-client/index.js'
-import { RPC_METHOD, type AgentPluginsResult } from '../../../../contracts/index.js'
+import { DEFAULT_DEVICE_CAPABILITIES, RPC_METHOD, type AgentPluginsResult } from '../../../../contracts/index.js'
 import { createRpcDispatcher } from '../../../../server/rpc-dispatcher/index.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../../../server/index.js'
 
@@ -256,7 +256,8 @@ describe('P-013 harbor agent CLI toolchain & agent.plugins RPC authorization', (
       ...baseConn,
       id: 'ws-phone-1',
       clientKind: 'remote' as const,
-      deviceId: 'dev-1'
+      deviceId: 'dev-1',
+      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, adminSettings: true }
     }
     const managedConn = {
       ...baseConn,

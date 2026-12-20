@@ -12,6 +12,7 @@ import {
 import type { PeerHost } from '../../plugin-api/index.js'
 import type { HostedTask } from '../../state-tasks/index.js'
 import {
+  Badge,
   Banner,
   BotIcon,
   Button,
@@ -43,6 +44,8 @@ import {
   parseChecklist,
   recurringRuleId,
   serializeChecklist,
+  taskNeedsReauthorization,
+  taskReauthMessage,
   type ChecklistItem
 } from './task-view.js'
 
@@ -713,9 +716,9 @@ export function RecurringOverview({
 
   return (
     <div className="recurring-overview" data-plugin-busy={busy || undefined}>
-      {hasActiveRule && autostartState && !autostartState.enabled && !autostartBannerDismissed && (
+      {hasActiveRule && autostartState && (autostartState.state === 'error' || autostartState.state === 'unknown' || !autostartState.enabled) && !autostartBannerDismissed && (
         <Banner
-          variant="info"
+          variant={autostartState.state === 'error' ? 'danger' : 'info'}
           action={
             <div className="recurring-banner-actions">
               {onOpenSettings && autostartState.supported && (
@@ -729,15 +732,25 @@ export function RecurringOverview({
             </div>
           }
         >
-          {autostartState.supported
+          {autostartState.state === 'error'
             ? l(
-                '未开启开机后台自启，后台未运行期间到期的任务将在下次启动时按错过策略处理。',
-                'Login autostart is off. Rules due while the daemon is stopped will follow their missed-run policy on next launch.'
+                `开机自启配置异常：${autostartState.lastError || autostartState.reason || '未知错误'}`,
+                `Login autostart error: ${autostartState.lastError || autostartState.reason || 'Unknown error'}`
               )
-            : l(
-                '当前系统暂不支持开机自启，请手动保持 harbor daemon 运行。',
-                'Login autostart is unsupported on this platform; keep harbor daemon running manually.'
-              )}
+            : autostartState.state === 'unknown'
+              ? l(
+                  '当前无法确认开机自启状态，请检查后台连接与系统服务。',
+                  'Unable to verify login autostart status; check daemon connection and system service.'
+                )
+              : autostartState.supported
+                ? l(
+                    '未开启开机后台自启，后台未运行期间到期的任务将在下次启动时按错过策略处理。',
+                    'Login autostart is off. Rules due while the daemon is stopped will follow their missed-run policy on next launch.'
+                  )
+                : l(
+                    '当前系统暂不支持开机自启，请手动保持 harbor daemon 运行。',
+                    'Login autostart is unsupported on this platform; keep harbor daemon running manually.'
+                  )}
         </Banner>
       )}
 
@@ -801,6 +814,7 @@ export function RecurringOverview({
         const offline = unavailable(rule.host)
         const isEditing = draft?.id === rule.id
         const waitingActive = hasActiveRuleInstance(runs, rule.id)
+        const needsReauth = taskNeedsReauthorization(rule)
         const safetyLabel = rule.assigneeBotId ? (schedule.recurrence?.launchSafetyMode ?? 'plan') : undefined
         const assignedLabel = rule.assigneeBotId ? (botName?.(rule.assigneeBotId) ?? rule.assigneeBotId) : undefined
 
@@ -855,6 +869,11 @@ export function RecurringOverview({
                       {safetyLabel ? ` · ${safetyLabel}` : ''}
                     </span>
                   )}
+                  {needsReauth && (
+                    <Badge variant="warning" data-testid="recurring-reauth-badge">
+                      {l('需重新授权', 'Re-auth required')}
+                    </Badge>
+                  )}
                   {rule.tags.map((tag) => (
                     <span key={tag} className="task-tag-pill">
                       {tag}
@@ -865,43 +884,61 @@ export function RecurringOverview({
                 <small className="task-next">
                   {formatRecurrenceSummary(schedule, locale)} ·{' '}
                   {offline && <strong>{l('设备未连接', 'Device offline')} · </strong>}
-                  {schedule.paused
-                    ? l('已暂停', 'Paused')
-                    : waitingActive
-                      ? l('等待当前一期完成后继续', 'Waiting for current run to finish')
-                      : l('下次 ', 'Next ') + formatTaskDate(schedule.at, locale)}
+                  {needsReauth
+                    ? taskReauthMessage(rule, locale)
+                    : schedule.paused
+                      ? l('已暂停', 'Paused')
+                      : waitingActive
+                        ? l('等待当前一期完成后继续', 'Waiting for current run to finish')
+                        : l('下次 ', 'Next ') + formatTaskDate(schedule.at, locale)}
                 </small>
               </span>
             </button>
             <span className="task-row__trail">
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || offline}
-                onClick={() =>
-                  void save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host)
-                }
-              >
-                <PlayIcon size={12} aria-hidden />
-                {l('立即运行', 'Run now')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy || offline}
-                onClick={() =>
-                  void save(
-                    {
-                      action: schedule.paused ? 'resume' : 'pause',
-                      id: rule.id,
-                      version: rule.version
-                    },
-                    rule.host
-                  )
-                }
-              >
-                {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
-              </Button>
+              {needsReauth ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy || offline}
+                  data-testid="recurring-reauth-btn"
+                  onClick={() =>
+                    void save({ action: 'resume', id: rule.id, version: rule.version }, rule.host)
+                  }
+                >
+                  {l('重新授权', 'Re-authorize')}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || offline}
+                    onClick={() =>
+                      void save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host)
+                    }
+                  >
+                    <PlayIcon size={12} aria-hidden />
+                    {l('立即运行', 'Run now')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy || offline}
+                    onClick={() =>
+                      void save(
+                        {
+                          action: schedule.paused ? 'resume' : 'pause',
+                          id: rule.id,
+                          version: rule.version
+                        },
+                        rule.host
+                      )
+                    }
+                  >
+                    {schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
+                  </Button>
+                </>
+              )}
             </span>
           </div>
         )

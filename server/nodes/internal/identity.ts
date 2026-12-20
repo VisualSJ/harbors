@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   generateEd25519KeyPair,
@@ -6,6 +6,11 @@ import {
   nodeIdFromPublicKey,
   publicKeyFromEd25519Secret
 } from '@harbor/contracts'
+import {
+  ensureSecurePrivateDir,
+  readPrivateJsonFile,
+  writePrivateJsonAtomic
+} from './secrets.js'
 
 export interface NodeIdentity {
   readonly nodeId: string
@@ -14,10 +19,20 @@ export interface NodeIdentity {
 }
 
 export function loadOrCreateNodeIdentity(dir: string): NodeIdentity {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  ensureSecurePrivateDir(dir)
   const file = join(dir, 'identity.json')
-  if (existsSync(file)) {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<NodeIdentity>
+  let exists = true
+  try {
+    lstatSync(file)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      exists = false
+    } else {
+      throw error
+    }
+  }
+  if (exists) {
+    const parsed = readPrivateJsonFile<Partial<NodeIdentity>>(file)
     if (
       isValidHex64(parsed.secretKey) &&
       isValidHex64(parsed.publicKey) &&
@@ -41,8 +56,6 @@ export function loadOrCreateNodeIdentity(dir: string): NodeIdentity {
     publicKey: pair.publicKey,
     secretKey: pair.secretKey
   }
-  const tmp = `${file}.tmp`
-  writeFileSync(tmp, JSON.stringify(identity, null, 2) + '\n', { mode: 0o600 })
-  renameSync(tmp, file)
+  writePrivateJsonAtomic(file, identity)
   return identity
 }

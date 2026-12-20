@@ -3,7 +3,10 @@ import { createContext, Fragment, useContext, useEffect, useMemo, useState, type
 import { Button, CopyButton, Modal, useI18n, useOverlayHistory, useT } from '../../design-system/index.js'
 import {
   collectPreviewableImages,
+  extractExternalImageDomain,
   extractLocalFilePath,
+  isAutoRenderableImageSrc,
+  isExternalHttpUrl,
   isImageHref,
   parseMarkdownBlocks,
   type MarkdownBlock,
@@ -45,10 +48,16 @@ function useResolvedImageSource(
   readonly reason?: string
 } {
   const loadLocalImageUrl = useContext(LocalImageLoader)
-  const localPath = extractLocalFilePath(rawSrc) ?? (isLoopback(rawSrc) ? rawSrc : null)
+  const autoRenderable = isAutoRenderableImageSrc(rawSrc)
+  const localPath = autoRenderable ? extractLocalFilePath(rawSrc) : null
   const imageLoadingEnabled = useContext(ImageLoading) || (!!localPath && !!loadLocalImageUrl)
-  const syncUrl =
-    localPath !== null ? (resolveLocalImageUrl ? resolveLocalImageUrl(localPath) : null) : rawSrc
+  const syncUrl = !autoRenderable
+    ? null
+    : localPath !== null
+      ? resolveLocalImageUrl
+        ? resolveLocalImageUrl(localPath)
+        : null
+      : rawSrc
   const pathLabel = localPath ?? rawSrc
 
   const [asyncState, setAsyncState] = useState<{
@@ -128,6 +137,9 @@ function resolveImageUrl(
   rawSrc: string,
   resolveLocalImageUrl?: (localPath: string) => string | null
 ): { readonly url: string | null; readonly localPath: string | null; readonly pathLabel: string } {
+  if (!isAutoRenderableImageSrc(rawSrc)) {
+    return { url: null, localPath: null, pathLabel: rawSrc }
+  }
   const localPath = extractLocalFilePath(rawSrc)
   if (localPath !== null) {
     return {
@@ -137,6 +149,31 @@ function resolveImageUrl(
     }
   }
   return { url: rawSrc, localPath: null, pathLabel: rawSrc }
+}
+
+function ExternalImageLinkCard({ alt, src }: { readonly alt: string; readonly src: string }) {
+  const t = useT()
+  const host = extractExternalImageDomain(src)
+  const label = alt && alt !== src ? alt : host
+  return (
+    <span className="hb-md__ext-img-card" data-external-image-blocked="true">
+      <span className="hb-md__ext-img-meta">
+        <span className="hb-md__ext-img-title" title={src}>
+          {label}
+        </span>
+        <span className="hb-md__ext-img-hint">{t('chat.externalImageBlocked', { host })}</span>
+      </span>
+      <a
+        className="hb-md__ext-img-link"
+        href={src}
+        target="_blank"
+        rel="noopener noreferrer"
+        title={src}
+      >
+        {t('chat.externalImageOpen')}
+      </a>
+    </span>
+  )
 }
 
 function CodeBlock({ language, content }: { readonly language: string; readonly content: string }) {
@@ -296,6 +333,9 @@ function renderInlines(
       case 'strike':
         return <del key={key}>{renderInlines(node.children, key, resolveLocalImageUrl, onZoom)}</del>
       case 'image': {
+        if (isExternalHttpUrl(node.src) || !isAutoRenderableImageSrc(node.src)) {
+          return <ExternalImageLinkCard key={key} alt={node.alt} src={node.src} />
+        }
         // Rendered in the block's preview gallery right below; show a quiet inline chip if mixed with text
         const { url, localPath, pathLabel } = resolveImageUrl(node.src, resolveLocalImageUrl)
         if (!url && localPath === null) {
@@ -418,7 +458,11 @@ function renderBlocks(
         const previewImages = collectPreviewableImages(block.inlines)
         const onlyImageNodes =
           block.inlines.length > 0 &&
-          block.inlines.every((n) => n.type === 'image' || (n.type === 'text' && n.value.trim() === ''))
+          block.inlines.every(
+            (n) =>
+              (n.type === 'image' && isAutoRenderableImageSrc(n.src)) ||
+              (n.type === 'text' && n.value.trim() === '')
+          )
         return (
           <Fragment key={key}>
             {!onlyImageNodes ? (

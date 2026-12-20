@@ -109,11 +109,15 @@ export const settings = {
       bot: onHostId(host, input.bot)
     })
   },
-  save: (row: DefaultsRow, explicitHost?: string) => {
+  save: (row: DefaultsRow, explicitHost?: string, options?: { readonly confirmDangerousBypass?: boolean }) => {
     const host = explicitHost || resourceHost(row.id)
+    const payload = {
+      ...row,
+      ...(options?.confirmDangerousBypass === true ? { confirmDangerousBypass: true } : {})
+    }
     return host
-      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...row, id: row.id ? onHostId(host, row.id) : '' })
-      : client.request('settings.save', row)
+      ? client.callHost<DefaultsRow>(host, 'settings.save', { ...payload, id: row.id ? onHostId(host, row.id) : '' })
+      : client.request('settings.save', payload)
   },
   connect: () => client.connect(),
   autostart: (action: 'status' | 'enable' | 'disable') =>

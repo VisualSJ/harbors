@@ -2,6 +2,7 @@ import {
   hostKey,
   onHostId,
   resourceHost,
+  sanitizeLogArg,
   taskReservedSessionId,
   type IEventBus,
   type PermissionTier,
@@ -24,6 +25,7 @@ export interface TaskBotLauncher {
   isPeerOnline?(hostId: string): boolean
   peerName?(hostId: string): string | undefined
   hasBot(botId: string): boolean
+  resolveBotSafetyCeiling?(botId: string): PermissionTier
   isSessionRunning(sessionId: string): boolean
   readSessionPreview?(sessionId: string): string | undefined
   cleanupSession?(sessionId: string): Promise<void> | void
@@ -100,19 +102,34 @@ export function createBusinessPlugins(
       if (launchingTasks.has(ready.id) || !ready.assigneeBotId) continue
       const targetHost = resourceHost(ready.assigneeBotId)
       const isRemote = Boolean(targetHost && targetHost !== localId)
-      const promptContext = buildTaskPromptContext(allTasks, ready, taskLauncher.readSessionPreview)
+      const promptContext = buildTaskPromptContext(
+        allTasks,
+        ready,
+        isRemote ? undefined : taskLauncher.readSessionPreview,
+        { isCrossHost: isRemote, shareSessionPreviews: !isRemote }
+      )
       if (isRemote) {
         // Ledger peers strictly trigger their own Bots locally to avoid duplicate conversations.
         if (taskLauncher.isLedgerPeer?.(targetHost)) continue
         if (!taskLauncher.startRemoteConversation || !taskLauncher.isPeerOnline?.(targetHost)) continue
-        launchingTasks.add(ready.id)
-        activeRunning++
-        const prompt = formatTaskPrompt(ready, promptContext)
-        const rawBotId = onHostId(targetHost, ready.assigneeBotId)
-        const title = ready.title.slice(0, 120)
+        const remoteGrantCheck = tasks.verifyExecutionGrant(ready.id, {
+          isCrossHost: true,
+          requestedSafetyMode: ready.launchSafetyMode ?? undefined
+        })
         const reserved = taskReservedSessionId(ready.id)
         const qualifiedReserved = hostKey(targetHost, reserved)
-        const launchOptions = ready.launchSafetyMode ? { safetyMode: ready.launchSafetyMode } : undefined
+        if (!remoteGrantCheck.ok) {
+          tasks.launchFailed(ready.id, qualifiedReserved, remoteGrantCheck.reason)
+          continue
+        }
+        launchingTasks.add(ready.id)
+        activeRunning++
+        const prompt = formatTaskPrompt(ready, promptContext, { isCrossHost: true })
+        const rawBotId = onHostId(targetHost, ready.assigneeBotId)
+        const title = ready.title.slice(0, 120)
+        const effectiveSafety =
+          remoteGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
+        const launchOptions = effectiveSafety ? { safetyMode: effectiveSafety } : undefined
         void (async () => {
           let releaseTask: (() => void) | undefined
           try {
@@ -137,7 +154,11 @@ export function createBusinessPlugins(
             }
             tasks.linkSession(ready.id, ready.version, qualifiedSid, snapshot, ready.assigneeBotId ?? undefined)
           } catch (error) {
-            console.error('Remote task Bot conversation launch failed', ready.id, error)
+            console.error(
+              'Remote task Bot conversation launch failed',
+              sanitizeLogArg(ready.id),
+              sanitizeLogArg(error)
+            )
             const msg = error instanceof Error ? error.message : String(error)
             tasks.launchFailed(ready.id, qualifiedReserved, '跨机任务启动失败：' + msg)
           } finally {
@@ -151,16 +172,37 @@ export function createBusinessPlugins(
       if (!runtime.available('bot')) continue
       const rawBotId = targetHost ? onHostId(targetHost, ready.assigneeBotId) : ready.assigneeBotId
       if (!taskLauncher.hasBot(rawBotId)) continue
+      const localCeiling = taskLauncher.resolveBotSafetyCeiling?.(rawBotId)
+      const localGrantCheck = tasks.verifyExecutionGrant(ready.id, {
+        isCrossHost: false,
+        requestedSafetyMode: ready.launchSafetyMode ?? undefined,
+        ...(localCeiling ? { targetCeilingMode: localCeiling } : {})
+      })
+      if (!localGrantCheck.ok) {
+        tasks.launchFailed(ready.id, taskReservedSessionId(ready.id), localGrantCheck.reason)
+        continue
+      }
       launchingTasks.add(ready.id)
       activeRunning++
       const prompt = formatTaskPrompt(ready, promptContext)
       const title = ready.title.slice(0, 120)
-      const launchOptions = ready.launchSafetyMode ? { safetyMode: ready.launchSafetyMode } : undefined
+      const effectiveLocalSafety =
+        localGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
+      const launchOptions = effectiveLocalSafety ? { safetyMode: effectiveLocalSafety } : undefined
       void (async () => {
         let releaseTask: (() => void) | undefined
         let releaseBot: (() => void) | undefined
         try {
           if (!claimed || !runtime.available('task') || !runtime.available('bot')) return
+          const recheck = tasks.verifyExecutionGrant(ready.id, {
+            isCrossHost: false,
+            requestedSafetyMode: ready.launchSafetyMode ?? undefined,
+            ...(localCeiling ? { targetCeilingMode: localCeiling } : {})
+          })
+          if (!recheck.ok) {
+            tasks.launchFailed(ready.id, taskReservedSessionId(ready.id), recheck.reason)
+            return
+          }
           releaseTask = runtime.acquire('task.manage', 1)
           releaseBot = runtime.acquire('bot.execute', 1)
           const started = await taskLauncher.startConversation(
@@ -183,10 +225,20 @@ export function createBusinessPlugins(
           }
           // Some adapters resolve only after approval or turn completion.
           void sendInitialPrompt(ready.id, started.sessionId, started.kickoff).catch(error => {
-            console.error('Task launch result could not be saved', ready.id, error)
+            console.error(
+              'Task launch result could not be saved',
+              sanitizeLogArg(ready.id),
+              sanitizeLogArg(error)
+            )
           })
         } catch (error) {
-          console.error('Task Bot conversation launch failed', ready.id, error)
+          console.error(
+            'Task Bot conversation launch failed',
+            sanitizeLogArg(ready.id),
+            sanitizeLogArg(error)
+          )
+          const msg = error instanceof Error ? error.message : String(error)
+          tasks.launchFailed(ready.id, taskReservedSessionId(ready.id), '任务启动失败：' + msg)
         } finally {
           releaseBot?.()
           releaseTask?.()
@@ -278,7 +330,7 @@ export function createBusinessPlugins(
     available: runtime.available,
     tick() {
       if (!claimed) return
-      try { ensureReady() } catch (error) { console.error('Worker recovery failed', error); return }
+      try { ensureReady() } catch (error) { console.error('Worker recovery failed', sanitizeLogArg(error)); return }
       runtime.tick()
     },
     close: runtime.close,

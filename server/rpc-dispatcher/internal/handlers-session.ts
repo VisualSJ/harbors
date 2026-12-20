@@ -2,6 +2,7 @@ import { createHarborError, RPC_METHOD } from '@harbor/contracts'
 import {
   asNonEmptyString,
   asOptionalString,
+  auditSubjectForConn,
   fromResult,
   rpcErr,
   rpcOk,
@@ -14,7 +15,7 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
   const { sessionService } = ctx.deps
   const { withApprovals } = ctx
 
-  const handleSessionMutationOrLookup = async ({ id, method, params }: RpcCallContext) => {
+  const handleSessionMutationOrLookup = async ({ id, method, params, conn }: RpcCallContext) => {
     const sessionId = asNonEmptyString(params.sessionId)
     if (!sessionId) {
       return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'sessionId is required'))
@@ -34,12 +35,20 @@ export function createSessionHandlers(ctx: DispatcherContext): RpcMethodTable {
         return fromResult(id, await sessionService.archiveSession(sessionId), withApprovals)
       case RPC_METHOD.SESSION_RESTORE:
         return fromResult(id, await sessionService.restoreSession(sessionId), withApprovals)
-      case RPC_METHOD.SESSION_DELETE:
-        return fromResult(
-          id,
-          await sessionService.deleteSession(sessionId, params.confirm === true),
-          () => ({ sessionId })
-        )
+      case RPC_METHOD.SESSION_DELETE: {
+        const res = await sessionService.deleteSession(sessionId, params.confirm === true)
+        void ctx.deps.securityAudit?.record({
+          actionClass: 'informational',
+          category: 'session',
+          action: 'session.delete',
+          outcome: res.ok ? 'allowed' : 'failed',
+          subject: auditSubjectForConn(conn),
+          target: `session:${sessionId}`,
+          ...(res.ok ? {} : { denialReason: res.error.message }),
+          meta: { confirm: params.confirm === true }
+        })
+        return fromResult(id, res, () => ({ sessionId }))
+      }
       default: {
         const session = sessionService.getSession(sessionId)
         if (!session) return rpcErr(id, createHarborError('NOT_FOUND', 'Session not found'))

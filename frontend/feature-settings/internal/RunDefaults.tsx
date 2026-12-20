@@ -8,7 +8,7 @@ import {
   type PermissionTier,
   type RunDefaults
 } from '@harbor/contracts'
-import { Banner, Button, Field, Input, Select, useT } from '../../design-system/index.js'
+import { Banner, Button, ConfirmDialog, Field, Input, Select, useT } from '../../design-system/index.js'
 import { SettingsResources, useDefaults, DefaultsContext, settings, modelOptions } from '../../state-settings/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
@@ -43,6 +43,8 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const rowTarget = scope === 'global' ? '' : target
   const key = scope + ':' + (host ? '@' + host + '/' + rowTarget : rowTarget)
   const [draft, setDraft] = useState(() => drafts?.get(key))
+  const [confirmBypass, setConfirmBypass] = useState(false)
+  const [bypassConfirmed, setBypassConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState(false)
@@ -99,13 +101,20 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   async function save() {
     if (!draft || busy || conflict) return
     setBusy(true)
-    const result = await settings.save(draft, host)
+    const result = await settings.save(
+      draft,
+      host,
+      draft.values.safetyMode === 'bypass' && (bypassConfirmed || stored?.values.safetyMode === 'bypass')
+        ? { confirmDangerousBypass: true }
+        : undefined
+    )
     setBusy(false)
     if (!result.ok) {
       setFailure(result.error.code === 'CONFLICT' ? t('prefs.conflict') : result.error.message)
       reload()
       return
     }
+    setBypassConfirmed(false)
     cancel()
     setSaved(true)
     reload()
@@ -163,7 +172,15 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
           { label: scope === 'bot' ? t('prefs.inherit') : t('prefs.factory'), value: inherit },
           ...safetyChoices
         ]}
-        onValueChange={v => update({ ...values, safetyMode: isPermissionTier(v) ? v : undefined })}
+        onValueChange={v => {
+          const next = isPermissionTier(v) ? v : undefined
+          if (next === 'bypass' && values.safetyMode !== 'bypass') {
+            setConfirmBypass(true)
+            return
+          }
+          setBypassConfirmed(false)
+          update({ ...values, safetyMode: next })
+        }}
       />
     </Field>
     {effectiveSafety === 'bypass' && (
@@ -178,5 +195,19 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
       {draft && <Button disabled={busy} onClick={() => { cancel(); reload() }}>{t(conflict ? 'prefs.retry' : 'common.cancel')}</Button>}
       <Button disabled={!draft || busy || !!conflict} variant="primary" onClick={() => void save()}>{t('common.save')}</Button>
     </div>
+    {confirmBypass && (
+      <ConfirmDialog
+        title={t('safety.bypassConfirmTitle')}
+        confirmLabel={t('safety.bypassConfirmAction')}
+        onClose={() => setConfirmBypass(false)}
+        onConfirm={() => {
+          setConfirmBypass(false)
+          setBypassConfirmed(true)
+          update({ ...values, safetyMode: 'bypass' })
+        }}
+      >
+        <p className="hb-confirm-copy">{t('safety.bypassConfirmDesc')}</p>
+      </ConfirmDialog>
+    )}
   </div>
 }

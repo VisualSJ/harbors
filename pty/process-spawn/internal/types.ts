@@ -17,7 +17,15 @@ export interface ProcessExitInfo {
 export interface SpawnedPtyProcess {
   readonly pid: number
   readonly isPty: boolean
+  readonly degraded?: boolean
+  readonly degradedReason?: string
   write(data: Uint8Array): void
+  fencedWrite?(
+    expectedFgPgid: number,
+    data: Uint8Array
+  ):
+    | { readonly ok: true; readonly value: undefined }
+    | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } }
   resize(cols: number, rows: number): void
   kill(signal?: string): void
   getFgPgid(): number

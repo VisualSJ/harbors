@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
 | **主 WebSocket 通道** | 独立前端 / Electron / 远程工作台 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
-| **局域网 WSS** | 已授权浏览器 | `wss://<所选私有 IPv4>:4310/ws`（显式启用） | 同源升级验证设备 Cookie，随后使用下文的局域网 `hello` |
+| **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<所选私有 IPv4>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
 
 ### 1.1 能力协商 (`hello` 握手)
 客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级（本机受管 Agent 子进程经 Unix Socket 连接时同步携带 `managedSessionId` 与 `managedAgent: true` 身份溯源，供服务端执行三层控制面防越权护栏）：
@@ -110,7 +110,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.subscribe {sessionId, paged:true, afterSeq?, limit?, maxBytes?}` 先注册本连接的单会话订阅，返回固定上界的历史页、当前有效 pendingApprovals 和 configOptions。首次不传 afterSeq，恢复传已确认的连续序号。
 - `agent.history {sessionId, beforeSeq? | afterSeq?, throughSeq?, limit?, maxBytes?}` 只回请求方，不订阅、不恢复进程。默认读取末页。beforeSeq 和 afterSeq 互斥且不含端点，throughSeq 是本批补齐的含端点上界。
 - `agent.unsubscribe {sessionId}` 幂等退订，返回 sessionId 和 unsubscribed。面板关闭或隐藏只改变本机订阅，后台会话继续运行。
-- **本地图片安全预览（本机 HTTP 与 Hub E2EE 分块双通道）**：本机回环直连下支持 `GET /api/local-image?path=<absPath>`（`Authorization: Bearer <token>` 鉴权、图片白名单后缀、`<= 25 MiB`、`nosniff`）；经由任何局域网或公网 `Hub` E2EE 通道连接的浏览设备，一律通过加密通道内的受控图片分块读取 RPC 拉取二进制块并在浏览器本地合成为 `Blob URL` 渲染，严禁向公网/局域网 Hub 发起明文图片 HTTP 请求或在 URL 中暴露任何 token。
+- **本地图片安全预览（本机 HTTP Bearer-only 与 Hub E2EE 分块双通道）**：本机回环直连下支持 `GET /api/local-image?path=<absPath>`（**严格 Bearer-only**：仅接受 `Authorization: Bearer <session>`，任何携带 `?token=` 查询参数的请求直接返回 `401`；`realpath` 根目录限制、图片白名单后缀、`<= 25 MiB`、`nosniff`、SVG `sandbox`）；经由任何局域网或公网 `Hub` E2EE 通道连接的浏览设备，一律通过加密通道内的受控图片分块读取 RPC 拉取二进制块并在浏览器本地合成为 `Blob URL` 渲染，严禁向公网/局域网 Hub 发起明文图片 HTTP 请求或在 URL 中暴露任何 token。
 
 ### 3.5 多 Bot 与长期记忆管理（ADR-0005）
 - `bot.list`：列出所有已创建的 Bot 实体（`botId`, `name`, `purpose`, `icon?`, `agentKind`, `homePath`）。Bot 可以没有会话，通过 SessionRecord.botId 查询所属会话。
@@ -139,7 +139,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 ## 5. 统一 Hub 端到端加密浏览接入与断线重连（ADR-0019）
 
 - **替代旧局域网自签 HTTPS 网关**：原 `ADR-0009` 基于独立 `:4310` 自签 `Harbors.crt` 根证书与 Cookie 的局域网接入已统一升级为 `hub/` 前端网关 + 同构应用层端到端加密（E2EE）机制（详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 与 [nodes.md](./nodes.md)）。本机经认证通过 `hub.status` 与 `hub.manage` 管理内置局域网共享开关（`allowLan`）、外部公网/局域网 Hub 连接列表、`#pair` 一次性配对码生成、6 位 SAS 短码批准以及已授权浏览设备吊销（管理身份严格取自服务端本机认证连接，远端浏览设备与受管 Agent 子进程一律拒绝）。
-- **`#pair` 零证书配对与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对，经 Hub 建立临时 `X25519` 前向保密握手并展示由公钥转录哈希派生的 **6 位 SAS 验证码**；120 秒内在本机电脑核对批准（可选 `multiHost: true` 完整工作台或仅本机）后绑定该设备公钥（默认 30 天闲置过期）。后续刷新或从手机主屏幕 PWA 打开时直接凭设备私钥双向验签秒连，无需 Cookie 或安装任何根证书。
+- **`#pair` 零证书配对、E2EE v2 transcript 与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对（安全上下文优先 WebCrypto `extractable: false` + IndexedDB），经 Hub 建立临时 `X25519` 前向保密握手。**E2EE v2** `computeE2eeTranscriptHash` 绑定 `initiatorKind`、`channelId`、`inviteId` 与 `canonicalHubKey`，双方独立派生 **6 位 SAS 验证码**（`e2ee.state` 不再经 Hub 明文传递 SAS）；120 秒内在本机电脑核对批准（按 11 项最小权限授予，默认保守权限）后绑定该设备公钥（绝对上限 90 天）。后续重连直接凭设备私钥双向验签，无需 Cookie 或安装任何根证书。
 - **按可见会话无损恢复与终端接管控制**：断线或切换 Hub 路径重连后先取 `session.list` 与有效 `pendingApprovalCount`，再按 `afterSeq` 游标补齐缺失记录；只重发读取和订阅，写操作绝不自动盲目重发（远端浏览器禁止订阅全局 `all`）。`terminal.attach` 快照附带当前连接的 `control` 状态，远端浏览设备默认只读防滚屏误触，显式调用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管输入或释放控制（本机也可随时取回控制）。应用关闭码 `4003` 表示设备公钥授权已被撤销，`4004` 表示目标主机已关闭该接入通道（收到后清理前端业务状态并停止重连）。
 
 
@@ -236,7 +236,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - `status` 返回各槽位 id、revision、rollback 和已安装端的 version、hash。frontend 另含 integrity 与 generation。后端单独更新保持前端 generation 不变。
 - `install` 接收 archive 字符串。外层为 payload 字符串和 Base64 编码的 Ed25519 signature，签名对象为原始 payload 的 UTF-8 字节。清单定义在 `contracts/wire/internal/plugins.ts`，要求 id、version、sdk=1、protocol（task 为 3，其他插件为 1）及至少一端 frontend（js、css）或 backend（ESM）。不允许额外字段。
 - `restart`、`rollback`、`uninstall` 接收 id，提供 revision 时校验当前版本。`restart` 可指定 side 为 frontend、backend 或 both。上述操作及 install 成功返回状态列表。并发变更被拒绝。
-- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`，签名包与当前、上一组版本指针位于 `config/plugins-v1/`。详见[插件发布指南](../guides/usage/plugin-releases.md)。
+- `assets` 要求 id 和当前 revision，返回 js、css。公钥位于实例的 `config/publisher.pem`（或轮换 keyring `config/publishers.d/`、`config/publisher-keyring.json`，强制校验属主 UID、禁软链与禁 group/world 写权限），可选签名吊销列表位于 `config/revoked-versions.json`（被吊销版本在 `install`、重启恢复与 `rollback` 全路径均被拒），签名包与当前/上一组版本指针位于 `config/plugins-v1/`。`GET /api/plugins/<id>/<uuid>.js` 绑定本地会话鉴权（接受 `Authorization: Bearer <session>` 或由已认证 `GET /api/plugins` 下发的 `HttpOnly; SameSite=Strict; Path=/api/plugins` Cookie，未授权返回 `401`）；前端加载插件 CSS 前强制校验 `cssIntegrity` SHA-256 完整性。详见[插件发布指南](../guides/usage/plugin-releases.md)。
 
 ## 聊天附件
 
@@ -244,7 +244,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 `attachmentCapabilities.images` 和 `.files` 分别启用选择器。缺字段时关闭对应入口。
 结构化 Codex、Claude 默认支持两类附件。Codex 自定义启动参数时关闭图片入口。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用，图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
 
-- 本机 HTTP 使用 `Authorization: Bearer <token>`。LAN HTTPS 使用已配对设备 Cookie，POST 须带匹配的 Origin，GET 沿用同源规则。
+- 本机 HTTP 使用 `Authorization: Bearer <token>`（工作台代理层使用会话令牌 `Bearer <session>`），POST 须带匹配的 Origin，GET 沿用同源规则；远程/局域网浏览通道经 E2EE v2 会话鉴权并校验设备能力，不使用旧设备 Cookie。
 - `POST /api/sessions/:sessionId/attachments` 每次传一个二进制请求体，文件名用 `encodeURIComponent(name)` 放入 `X-Attachment-Name`。仅接受活跃管理状态的会话。成功返回 201 和 `ChatAttachmentMeta`，字段为 `id, name, mimeType, size, kind`，大小单位为字节。超限返回 413。
 - `GET /api/sessions/:sessionId/attachments/:id` 返回原始字节。PNG、JPEG、WebP 按文件头确定类型，每张最多 4 MiB。普通文件限白名单内 UTF-8 文本或 PDF，每个最多 10 MiB，一律下载。具体白名单和上限见 contracts 的 `CHAT_IMAGE_TYPES`、`CHAT_FILE_EXTENSIONS`、`CHAT_ATTACHMENT_LIMITS`。
 - 调用 `agent.sendTurn` 时只传当前会话的附件 ID，最多 8 个且合计不超过 20 MiB。仅附件消息传 `content: ""`。待决回复须含非空白文字。中断不能带附件，空文本加 `interrupt: true` 表示停止当前轮。

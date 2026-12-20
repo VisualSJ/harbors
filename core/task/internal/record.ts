@@ -2,8 +2,10 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   formatHlc,
+  TaskExecutionGrantSchema,
   taskIdPrefix,
   taskOperation,
+  type TaskExecutionGrant,
   type TaskMergeBatch,
   type TaskMergeCycleFix,
   type TaskMutation,
@@ -102,6 +104,11 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.dispatchRequestedAtMs === 'number' && Number.isFinite(t.dispatchRequestedAtMs)
       ? t.dispatchRequestedAtMs
       : undefined
+  let executionGrant: TaskExecutionGrant | undefined
+  if (t.executionGrant && typeof t.executionGrant === 'object') {
+    const parsedGrant = TaskExecutionGrantSchema.safeParse(t.executionGrant)
+    if (parsedGrant.success) executionGrant = parsedGrant.data
+  }
   return {
     id,
     ...(legacyLocalId !== undefined ? { legacyLocalId } : {}),
@@ -112,6 +119,7 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
+    ...(executionGrant ? { executionGrant } : {}),
     title: typeof t.title === 'string' ? t.title : '',
     description: typeof t.description === 'string' ? t.description : '',
     acceptance: typeof t.acceptance === 'string' ? t.acceptance : '',

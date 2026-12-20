@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useState } from 'react'
-import { parsePairUrl, type NodeStatus } from '@harbor/contracts'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { INVITE_TTL_MS, parsePairUrl, type NodeGrant, type NodeInviteResult, type NodeStatus } from '@harbor/contracts'
 import {
   Badge,
   Banner,
@@ -24,11 +24,19 @@ import './nodes.css'
 
 type Peer = NodeStatus['peers'][number]
 export function connected(p: Peer) {
-  return p.online && !p.paused && p.supportsControl && p.workbench === true
+  const isOnline = p.linkState ? p.linkState === 'connected' : p.online
+  return isOnline && !p.paused && p.supportsControl && p.workbench === true
+}
+export function isPeerReadOnly(p: Peer) {
+  return p.peerGrant === 'read'
 }
 export function connectionLabel(p: Peer, t: TranslatorFn) {
-  if (p.paused) return t('nodes.disconnected')
-  if (!p.online) return t('nodes.offline')
+  if (p.linkState === 'paused' || p.paused) return t('nodes.disconnected')
+  if (p.linkState === 'pending_sas') return t('nodes.pendingSas')
+  if (p.linkState === 'handshaking') return t('nodes.handshaking')
+  if (p.linkState === 'auth_failed') return t('nodes.authFailed')
+  if (p.linkState === 'unknown') return t('nodes.unknown')
+  if (!p.online || p.linkState === 'offline') return t('nodes.offline')
   if (!p.supportsControl) return t('nodes.update')
   if (connected(p)) return t('nodes.connected')
   if (p.allowWorkbench) return t('nodes.incoming')
@@ -94,6 +102,8 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
         }
       } catch (e) {
         if (!disposed) {
+          // Do not keep serving stale "N online" counts when node.status fails.
+          setStatus(undefined)
           setError(message(e))
         }
       } finally {
@@ -119,13 +129,15 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
     }
   }, [connection, refresh, reconnectEpoch])
   return {
-    status: connection ? status : undefined,
+    status: connection && !error ? status : undefined,
     error,
+    linkState: !connection ? ('disabled' as const) : error || status?.linkState === 'unknown' ? ('unknown' as const) : (status?.linkState ?? 'unknown'),
     preferred: status?.enabled
       ? (status.defaultHost ?? localStorage.getItem(defaultKey(status.nodeId)) ?? '')
       : '',
     changed: (next: NodeStatus) => {
       setStatus(next)
+      setError('')
       reload((n) => n + 1)
     }
   }
@@ -133,6 +145,31 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
 
 type Nodes = ReturnType<typeof useNodes>
 export const NodesContext = createContext<Nodes | null>(null)
+
+type NodeInviteState = {
+  readonly url: string
+  readonly expiresAtMs: number
+  readonly serverTimeMs?: number
+  readonly ttlMs?: number
+}
+
+const NODE_INVITE_REFRESH_THRESHOLD_MS = 15_000
+
+function formatNodeInviteCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000))
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function isNodeInviteResult(value: unknown): value is NodeInviteResult {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      typeof (value as NodeInviteResult).url === 'string' &&
+      typeof (value as NodeInviteResult).expiresAtMs === 'number'
+  )
+}
 
 export function NodePanel() {
   const t = useT()
@@ -146,21 +183,67 @@ export function NodePanel() {
     name: string
     localTaskCount: number
   } | null>(null)
+  const [confirmAuthorizePeer, setConfirmAuthorizePeer] = useState<{
+    nodeId: string
+    name: string
+    grant: NodeGrant
+    taskRead: boolean
+    taskWrite: boolean
+    taskExecute: boolean
+    syncTasks: boolean
+  } | null>(null)
+  const [draftGrant, setDraftGrant] = useState<NodeGrant>('read')
+  const [draftTaskRead, setDraftTaskRead] = useState(false)
+  const [draftTaskWrite, setDraftTaskWrite] = useState(false)
+  const [draftTaskExecute, setDraftTaskExecute] = useState(false)
+  const [draftSyncTasks, setDraftSyncTasks] = useState(false)
   const [busy, setBusy] = useState(false)
   const [selected, select] = useState('')
   const [page, setPage] = useState<'home' | 'add' | 'invite' | 'settings'>('home')
   const [host, setHost] = useState<string>()
-  const [invite, setInvite] = useState('')
+  const [invite, setInvite] = useState<NodeInviteState | null>(null)
+  const [inviteDeadlineMs, setInviteDeadlineMs] = useState<number | undefined>()
+  const [inviteNowMs, setInviteNowMs] = useState(() => Date.now())
+  const [refreshCopyState, setRefreshCopyState] = useState<'idle' | 'working' | 'copied' | 'failed'>('idle')
+  const copyFeedbackTimer = useRef<number | null>(null)
   const [link, setLink] = useState('')
   const [invitedFrom, setInvitedFrom] = useState<string[]>([])
   const [nearby, setNearby] = useState('')
 
+  useEffect(() => {
+    if (!invite) {
+      setInviteDeadlineMs(undefined)
+      return
+    }
+    const current = Date.now()
+    setInviteNowMs(current)
+    const remaining = Math.max(0, invite.expiresAtMs - (invite.serverTimeMs ?? current))
+    setInviteDeadlineMs(current + remaining)
+  }, [invite])
+
+  useEffect(() => {
+    if (inviteDeadlineMs === undefined) return
+    const timer = window.setInterval(() => setInviteNowMs(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [inviteDeadlineMs])
+
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current)
+    }
+  }, [])
+
   function openDevice(peer: Peer) {
     setPage('home')
     setError('')
-    setInvite('')
+    setInvite(null)
     select(peer.nodeId)
     setPeerName(peer.name ?? peer.alias ?? '')
+    setDraftGrant(peer.grant ?? (peer.allowWorkbench ? 'write' : 'none'))
+    setDraftTaskRead(peer.taskRead === true)
+    setDraftTaskWrite(peer.taskWrite === true)
+    setDraftTaskExecute(peer.taskExecute === true)
+    setDraftSyncTasks(peer.syncTasks === true)
     setConfirmRemoval(false)
   }
   function home() {
@@ -189,51 +272,75 @@ export function NodePanel() {
     }
   }
 
-  async function manage(action: string, fields = {}) {
+  async function manage(action: string, fields = {}): Promise<NodeInviteState | undefined> {
     setBusy(true)
     setError('')
     try {
-      const value = await rpc<NodeStatus | string>('node.manage', { action, ...fields })
+      const value = await rpc<NodeStatus | NodeInviteResult | string>('node.manage', { action, ...fields })
       if (typeof value === 'string') {
+        const now = Date.now()
+        const nextInvite: NodeInviteState = {
+          url: value,
+          expiresAtMs: now + INVITE_TTL_MS,
+          serverTimeMs: now,
+          ttlMs: INVITE_TTL_MS
+        }
         setInvitedFrom(status?.peers.map((p) => p.nodeId) ?? [])
-        setInvite(value)
-      } else {
-        if (action === 'revoke' && defaultHost === selected) {
-          localStorage.removeItem(defaultKey(value.nodeId))
-        }
-        if (action === 'rename') setName(undefined)
-        changed(value)
-        if (action === 'pair' || action === 'requestPeer') {
-          const parsedLink = link.trim() ? parsePairUrl(link.trim()) : null
-          const targetId =
-            parsedLink && parsedLink.ok
-              ? parsedLink.value.nodeId
-              : (fields as { nodeId?: string }).nodeId
-          setLink('')
-          setNearby('')
-          const peer = targetId ? value.peers.find((p) => p.nodeId === targetId) : undefined
-          if (peer) openDevice(peer)
-          else home()
-        }
-        if (action === 'revoke') home()
-        if (!value.discovery) setNearby('')
-        if (!value.enabled) setInvite('')
+        setInvite(nextInvite)
+        return nextInvite
       }
+      if (isNodeInviteResult(value)) {
+        const nextInvite: NodeInviteState = {
+          url: value.url,
+          expiresAtMs: value.expiresAtMs,
+          serverTimeMs: value.serverTimeMs,
+          ttlMs: value.ttlMs
+        }
+        setInvitedFrom(status?.peers.map((p) => p.nodeId) ?? [])
+        setInvite(nextInvite)
+        return nextInvite
+      }
+      if (action === 'revoke' && defaultHost === selected) {
+        localStorage.removeItem(defaultKey(value.nodeId))
+      }
+      if (action === 'rename') setName(undefined)
+      changed(value)
+      if (action === 'pair' || action === 'requestPeer') {
+        const parsedLink = link.trim() ? parsePairUrl(link.trim()) : null
+        const targetId =
+          parsedLink && parsedLink.ok
+            ? parsedLink.value.nodeId
+            : (fields as { nodeId?: string }).nodeId
+        setLink('')
+        setNearby('')
+        const peer = targetId ? value.peers.find((p) => p.nodeId === targetId) : undefined
+        if (peer) openDevice(peer)
+        else home()
+      }
+      if (action === 'revoke') home()
+      if (!value.discovery) setNearby('')
+      if (!value.enabled) setInvite(null)
     } catch (e) {
       setError(message(e))
     } finally {
       setBusy(false)
     }
+    return undefined
   }
 
   if (!status) return <p>{loadError || error || t('nodes.loading')}</p>
-  if (status.pairingVersion !== 2) return <p>{t('nodes.version')}</p>
+  if (status.pairingVersion !== 2 && status.pairingVersion !== 3) return <p>{t('nodes.version')}</p>
   const { enabled, peers, nodeId, hosts, discovery, discoverable = [] } = status
   const device = peers.find((p) => p.nodeId === selected)
 
   return (
     <div className="hb-nodes">
       {(error || loadError) && <Banner variant="danger">{error || loadError}</Banner>}
+      {status.securityPersistenceDegraded && (
+        <Banner variant="danger" data-testid="nodes-persistence-degraded-banner">
+          {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+        </Banner>
+      )}
 
       {!device && page === 'home' && (
         <div className="hb-nodes-row">
@@ -318,17 +425,45 @@ export function NodePanel() {
               {p.online && (p.candidateHubCount ?? 0) > 1 && (
                 <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
               )}
+              {isPeerReadOnly(p) && (
+                <Badge variant="neutral" data-testid="peer-readonly-badge">
+                  {t('nodes.readonlyBadge')}
+                </Badge>
+              )}
               <StatusDot
                 tone={
-                  connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
-                    ? 'running'
-                    : 'muted'
+                  p.linkState === 'auth_failed'
+                    ? 'error'
+                    : p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+                      ? 'warning'
+                      : connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
+                        ? 'running'
+                        : 'muted'
                 }
               />
               {connectionLabel(p, t)}
               <ChevronRightIcon size={16} />
             </button>
           ))}
+
+          {status.outgoingPairings && status.outgoingPairings.length > 0 && (
+            <section className="hb-nodes-settings" aria-live="polite" data-testid="outgoing-pairings">
+              <strong>{t('hub.outgoingSasTitle')}</strong>
+              <p>{t('hub.outgoingSasHint')}</p>
+              {status.outgoingPairings.map((op) => (
+                <div key={`${op.hubId}:${op.targetNodeId}`} className="hb-nodes-row">
+                  <ServerIcon size={16} />
+                  <span>
+                    {short(op.targetNodeId)}
+                    {op.hubName ? ` · ${t('hub.viaRoute', { hub: op.hubName })}` : ''}
+                  </span>
+                  <strong className="hb-lan-code" data-testid="outgoing-sas-code">
+                    {op.sasCode}
+                  </strong>
+                </div>
+              ))}
+            </section>
+          )}
 
           {discoverable.length > 0 && (
             <section className="hb-nodes-settings" data-testid="discoverable-hosts">
@@ -396,18 +531,28 @@ export function NodePanel() {
               <Input
                 aria-label={t('nodes.deviceName')}
                 maxLength={48}
+                disabled={isPeerReadOnly(device)}
                 value={peerName}
                 onChange={(e) => setPeerName(e.target.value)}
               />
               <Button
                 size="sm"
                 onClick={() => void renamePeer(device)}
-                disabled={busy || !peerName.trim() || peerName.trim() === device.name}
+                disabled={busy || isPeerReadOnly(device) || !peerName.trim() || peerName.trim() === device.name}
               >
                 {t('nodes.saveName')}
               </Button>
-              <small>{t('nodes.renameHint')}</small>
+              {isPeerReadOnly(device) ? (
+                <Badge variant="neutral" data-testid="peer-readonly-badge">
+                  {t('nodes.readonlyBadge')}
+                </Badge>
+              ) : (
+                <small>{t('nodes.renameHint')}</small>
+              )}
             </div>
+          )}
+          {connected(device) && isPeerReadOnly(device) && (
+            <Banner variant="info">{t('nodes.readonlyHint')}</Banner>
           )}
           <Disclosure summary={t('nodes.connectionInfo')}>
             <p>
@@ -434,40 +579,136 @@ export function NodePanel() {
             )}
           </section>
           {(device.allowWorkbench || (device.online && device.supportsControl)) && (
-            <section className="hb-nodes-settings">
+            <section className="hb-nodes-settings" data-testid="peer-grant-section">
               <strong>
                 {device.allowWorkbench
-                  ? t('nodes.allowed')
+                  ? device.grant === 'read'
+                    ? t('nodes.grantRead')
+                    : t('nodes.allowed')
                   : device.address || connected(device)
                     ? t('nodes.reverse')
                     : t('nodes.request')}
               </strong>
               <p>{t('nodes.trustHint')}</p>
-              {device.allowWorkbench ? (
+              <p>
+                {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
+              </p>
+              <div className="hb-nodes-row">
+                <span>{t('nodes.grantLabel')}</span>
+                <Select
+                  ariaLabel={t('nodes.grantLabel')}
+                  value={draftGrant}
+                  disabled={busy}
+                  options={[
+                    { value: 'none', label: t('nodes.grantNone') },
+                    { value: 'read', label: t('nodes.grantRead') },
+                    { value: 'write', label: t('nodes.grantWrite') }
+                  ]}
+                  onValueChange={(next) => {
+                    const g = next as NodeGrant
+                    setDraftGrant(g)
+                    if (g !== 'write') {
+                      setDraftTaskWrite(false)
+                      setDraftTaskExecute(false)
+                      setDraftSyncTasks(false)
+                    }
+                    if (g === 'none') {
+                      setDraftTaskRead(false)
+                    }
+                  }}
+                />
+              </div>
+              {draftGrant !== 'none' && (
+                <div className="hb-nodes-row" role="group" aria-label={t('nodes.taskPermissions')}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draftTaskRead}
+                      disabled={busy}
+                      onChange={(e) => setDraftTaskRead(e.target.checked)}
+                    />{' '}
+                    {t('nodes.taskRead')}
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draftGrant === 'write' && draftTaskWrite}
+                      disabled={busy || draftGrant !== 'write'}
+                      onChange={(e) => setDraftTaskWrite(e.target.checked)}
+                    />{' '}
+                    {t('nodes.taskWrite')}
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draftGrant === 'write' && draftTaskExecute}
+                      disabled={busy || draftGrant !== 'write'}
+                      onChange={(e) => setDraftTaskExecute(e.target.checked)}
+                    />{' '}
+                    {t('nodes.taskExecute')}
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={draftGrant === 'write' && draftSyncTasks}
+                      disabled={busy || draftGrant !== 'write'}
+                      onChange={(e) => setDraftSyncTasks(e.target.checked)}
+                    />{' '}
+                    {t('nodes.taskSyncToggle')}
+                  </label>
+                </div>
+              )}
+              <div className="hb-nodes-row">
                 <Button
+                  variant={draftGrant === 'none' ? 'secondary' : 'primary'}
                   size="sm"
                   disabled={busy}
-                  onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}
+                  data-testid="peer-apply-grant-btn"
+                  onClick={() => {
+                    const next = {
+                      nodeId: device.nodeId,
+                      name: device.name || device.alias || short(device.nodeId),
+                      grant: draftGrant,
+                      taskRead: draftGrant !== 'none' && draftTaskRead,
+                      taskWrite: draftGrant === 'write' && draftTaskWrite,
+                      taskExecute: draftGrant === 'write' && draftTaskExecute,
+                      syncTasks: draftGrant === 'write' && draftSyncTasks
+                    }
+                    const needsConfirm =
+                      (next.grant === 'write' && device.grant !== 'write') ||
+                      (next.taskExecute && !device.taskExecute) ||
+                      (next.syncTasks && !device.syncTasks)
+                    if (needsConfirm) {
+                      setConfirmAuthorizePeer(next)
+                    } else if (next.grant === 'none') {
+                      void manage('deauthorize', { nodeId: next.nodeId })
+                    } else {
+                      void manage('authorize', {
+                        nodeId: next.nodeId,
+                        grant: next.grant,
+                        taskRead: next.taskRead,
+                        taskWrite: next.taskWrite,
+                        taskExecute: next.taskExecute,
+                        syncTasks: next.syncTasks
+                      })
+                    }
+                  }}
                 >
-                  {t('nodes.revoke')}
+                  {t('nodes.applyGrant')}
                 </Button>
-              ) : (
-                <>
-                  <p>
-                    {t('nodes.verifyPeer')}　<strong>{short(device.nodeId)}</strong>
-                  </p>
+                {device.allowWorkbench && (
                   <Button
-                    variant="primary"
+                    size="sm"
                     disabled={busy}
-                    onClick={() => void manage('authorize', { nodeId: device.nodeId })}
+                    onClick={() => void manage('deauthorize', { nodeId: device.nodeId })}
                   >
-                    {t('nodes.allow')}
+                    {t('nodes.revoke')}
                   </Button>
-                </>
-              )}
+                )}
+              </div>
             </section>
           )}
-          {device.allowWorkbench && (
+          {device.allowWorkbench && device.grant === 'write' && (
             <section className="hb-nodes-settings">
               <strong>{t('nodes.syncTasks')}</strong>
               <p>{t('nodes.syncTasksHint')}</p>
@@ -512,6 +753,39 @@ export function NodePanel() {
                 </Button>
               )}
             </section>
+          )}
+          {confirmAuthorizePeer && (
+            <ConfirmDialog
+              title={t('nodes.highRiskGrantConfirmTitle', { name: confirmAuthorizePeer.name })}
+              confirmLabel={t('hub.peerAuthorizeConfirm')}
+              onClose={() => setConfirmAuthorizePeer(null)}
+              onConfirm={() => {
+                const target = confirmAuthorizePeer
+                setConfirmAuthorizePeer(null)
+                void manage('authorize', {
+                  nodeId: target.nodeId,
+                  grant: target.grant,
+                  taskRead: target.taskRead,
+                  taskWrite: target.taskWrite,
+                  taskExecute: target.taskExecute,
+                  syncTasks: target.syncTasks
+                })
+              }}
+            >
+              <p className="hb-confirm-copy">
+                {t('nodes.highRiskGrantConfirmDesc', {
+                  name: confirmAuthorizePeer.name,
+                  id: short(confirmAuthorizePeer.nodeId),
+                  details: [
+                    confirmAuthorizePeer.grant === 'write' ? 'write' : '',
+                    confirmAuthorizePeer.taskExecute ? 'taskExecute' : '',
+                    confirmAuthorizePeer.syncTasks ? 'syncTasks' : ''
+                  ]
+                    .filter(Boolean)
+                    .join(', ')
+                })}
+              </p>
+            </ConfirmDialog>
           )}
           {confirmSyncPeer && (
             <ConfirmDialog
@@ -586,43 +860,123 @@ export function NodePanel() {
         </>
       )}
 
-      {page === 'invite' && (
-        <>
-          <p>{t('nodes.inviteHint')}</p>
-          <div className="hb-nodes-row">
-            {hosts.length > 1 ? (
-              <Select
-                ariaLabel={t('nodes.localAddress')}
-                value={host ?? hosts[0] ?? ''}
-                onValueChange={setHost}
-                options={hosts.map((ip) => ({ value: ip, label: ip }))}
-                monospace
-              />
-            ) : (
-              <Input
-                aria-label={t('nodes.localAddress')}
-                placeholder={t('nodes.host')}
-                value={host ?? hosts[0] ?? ''}
-                onChange={(e) => setHost(e.target.value)}
-              />
-            )}
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy}
-              onClick={() => void manage('invite', { host: host || hosts[0] })}
-            >
-              {t('nodes.generate')}
-            </Button>
-          </div>
-          {invite && (
-            <div className="hb-adapter-card__cmd">
-              <code>{invite}</code>
-              <CopyButton key={invite} variant="secondary" text={invite} />
+      {page === 'invite' && (() => {
+        const inviteRemainingMs =
+          inviteDeadlineMs !== undefined ? Math.max(0, inviteDeadlineMs - inviteNowMs) : undefined
+        const inviteExpired = inviteRemainingMs !== undefined && inviteRemainingMs <= 0
+        const inviteExpiringSoon =
+          inviteRemainingMs !== undefined &&
+          inviteRemainingMs > 0 &&
+          inviteRemainingMs <= NODE_INVITE_REFRESH_THRESHOLD_MS
+
+        async function handleNodeRefreshAndCopy() {
+          if (refreshCopyState === 'working') return
+          setRefreshCopyState('working')
+          try {
+            const next = await manage('invite', { host: host || hosts[0] })
+            if (!next) {
+              setRefreshCopyState('failed')
+              return
+            }
+            await navigator.clipboard.writeText(next.url)
+            setRefreshCopyState('copied')
+          } catch {
+            setRefreshCopyState('failed')
+          } finally {
+            if (copyFeedbackTimer.current !== null) window.clearTimeout(copyFeedbackTimer.current)
+            copyFeedbackTimer.current = window.setTimeout(() => setRefreshCopyState('idle'), 1800)
+          }
+        }
+
+        return (
+          <>
+            <p>{t('nodes.inviteHint')}</p>
+            <div className="hb-nodes-row">
+              {hosts.length > 1 ? (
+                <Select
+                  ariaLabel={t('nodes.localAddress')}
+                  value={host ?? hosts[0] ?? ''}
+                  onValueChange={setHost}
+                  options={hosts.map((ip) => ({ value: ip, label: ip }))}
+                  monospace
+                />
+              ) : (
+                <Input
+                  aria-label={t('nodes.localAddress')}
+                  placeholder={t('nodes.host')}
+                  value={host ?? hosts[0] ?? ''}
+                  onChange={(e) => setHost(e.target.value)}
+                />
+              )}
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => void manage('invite', { host: host || hosts[0] })}
+              >
+                {t('nodes.generate')}
+              </Button>
             </div>
-          )}
-        </>
-      )}
+            {invite && (
+              <div
+                className={`hb-node-invite${inviteExpired ? ' hb-node-invite--expired' : ''}`}
+                data-expired={inviteExpired ? 'true' : 'false'}
+              >
+                {inviteRemainingMs !== undefined && (
+                  <div className="hb-nodes-row">
+                    <Badge
+                      variant={inviteExpired ? 'danger' : inviteExpiringSoon ? 'warning' : 'neutral'}
+                      data-testid="node-invite-countdown"
+                    >
+                      {inviteExpired
+                        ? t('hub.inviteExpiredBadge')
+                        : inviteExpiringSoon
+                          ? t('hub.inviteExpiringSoon', { time: formatNodeInviteCountdown(inviteRemainingMs) })
+                          : t('hub.inviteCountdown', { time: formatNodeInviteCountdown(inviteRemainingMs) })}
+                    </Badge>
+                  </div>
+                )}
+                <div className="hb-adapter-card__cmd">
+                  <code>{invite.url}</code>
+                  {inviteExpired ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busy}
+                      data-testid="node-invite-regenerate-btn"
+                      onClick={() => void manage('invite', { host: host || hosts[0] })}
+                    >
+                      {t('hub.inviteRegenerate')}
+                    </Button>
+                  ) : inviteExpiringSoon ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy || refreshCopyState === 'working'}
+                      data-testid="node-invite-refresh-copy-btn"
+                      onClick={() => void handleNodeRefreshAndCopy()}
+                    >
+                      {refreshCopyState === 'copied'
+                        ? t('hub.inviteCopyRefreshed')
+                        : refreshCopyState === 'failed'
+                          ? t('common.copyFailed')
+                          : t('hub.inviteRefreshAndCopy')}
+                    </Button>
+                  ) : (
+                    <CopyButton key={invite.url} variant="secondary" text={invite.url} />
+                  )}
+                </div>
+                {inviteExpired && (
+                  <p className="hb-node-invite__expired" role="status">
+                    {t('hub.inviteExpiredHint')}
+                  </p>
+                )}
+                <small className="hb-node-invite__hint">{t('hub.inviteOneTimeHint')}</small>
+              </div>
+            )}
+          </>
+        )
+      })()}
 
       {page === 'add' && (
         <>

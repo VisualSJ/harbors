@@ -28,6 +28,14 @@ export default defineConfig({
           include: ['tests/unit/**/*.test.{ts,tsx}', 'tests/e2e/**/*.test.ts'],
           exclude: [pty]
         }
+      },
+      {
+        extends: true,
+        test: {
+          name: 'security',
+          sequence: { groupOrder: 1 },
+          include: ['tests/security/**/*.test.{ts,tsx}']
+        }
       }
     ]
   }

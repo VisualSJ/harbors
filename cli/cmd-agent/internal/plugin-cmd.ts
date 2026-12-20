@@ -1,9 +1,10 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
   access,
   chmod,
   cp,
+  lstat,
   mkdir,
   readFile,
   realpath,
@@ -162,7 +163,8 @@ function createCliHostContext(pluginDir: string): AdapterHostContext {
 
 async function validateFolderLocally(
   targetDir: string,
-  pluginSource: AgentPluginSource = 'managed'
+  pluginSource: AgentPluginSource = 'managed',
+  options?: { readonly execProbe?: boolean }
 ): Promise<
   | {
       readonly ok: true
@@ -400,33 +402,66 @@ async function validateFolderLocally(
       }
     }
 
-    try {
-      const moduleUrl = `${pathToFileURL(entryReal).href}?mtime=${entryMtime}&validate=${Date.now()}`
-      let importer: (url: string) => Promise<Record<string, unknown>>
-      if (!process.env.VITEST) {
-        importer = (u: string) => import(u) as Promise<Record<string, unknown>>
-      } else {
-        const req = createRequire(import.meta.url)
-        const Mod = req('node:module') as {
-          new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
+    if (options?.execProbe === true) {
+      try {
+        const moduleUrl = `${pathToFileURL(entryReal).href}?mtime=${entryMtime}&validate=${Date.now()}`
+        let importer: (url: string) => Promise<Record<string, unknown>>
+        if (!process.env.VITEST) {
+          importer = (u: string) => import(u) as Promise<Record<string, unknown>>
+        } else {
+          const req = createRequire(import.meta.url)
+          const Mod = req('node:module') as {
+            new (id: string): { _compile(code: string, filename: string): void; exports: unknown }
+          }
+          const helper = new Mod('harbor-cli-esm-loader.cjs')
+          helper._compile('module.exports = (u) => import(u)', path.join(process.cwd(), 'harbor-cli-esm-loader.cjs'))
+          importer = helper.exports as (url: string) => Promise<Record<string, unknown>>
         }
-        const helper = new Mod('harbor-cli-esm-loader.cjs')
-        helper._compile('module.exports = (u) => import(u)', path.join(process.cwd(), 'harbor-cli-esm-loader.cjs'))
-        importer = helper.exports as (url: string) => Promise<Record<string, unknown>>
-      }
-      const mod = await importer(moduleUrl)
-      const def = mod.default
-      const createFn =
-        typeof mod.createAdapter === 'function'
-          ? mod.createAdapter
-          : typeof def === 'function'
-            ? def
-            : isRecord(def) && typeof def.createAdapter === 'function'
-              ? def.createAdapter.bind(def)
-              : isRecord(mod.plugin) && typeof mod.plugin.createAdapter === 'function'
-                ? mod.plugin.createAdapter.bind(mod.plugin)
-                : null
-      if (!createFn) {
+        const mod = await importer(moduleUrl)
+        const def = mod.default
+        const createFn =
+          typeof mod.createAdapter === 'function'
+            ? mod.createAdapter
+            : typeof def === 'function'
+              ? def
+              : isRecord(def) && typeof def.createAdapter === 'function'
+                ? def.createAdapter.bind(def)
+                : isRecord(mod.plugin) && typeof mod.plugin.createAdapter === 'function'
+                  ? mod.plugin.createAdapter.bind(mod.plugin)
+                  : null
+        if (!createFn) {
+          return {
+            ok: false,
+            diagnostic: {
+              ...hintBase,
+              id: m.id,
+              pluginDir: resolvedDir,
+              pluginSource,
+              reason: 'load_error',
+              message: `未加载：入口模块 "${entryRel}" 未导出 createAdapter(ctx) 函数`
+            }
+          }
+        }
+        const rawAdapter = await Promise.resolve(
+          (createFn as (ctx: AdapterHostContext) => unknown)(createCliHostContext(resolvedDir))
+        )
+        if (
+          !isRecord(rawAdapter) ||
+          (supportsStructured && typeof rawAdapter.spawnStructured !== 'function')
+        ) {
+          return {
+            ok: false,
+            diagnostic: {
+              ...hintBase,
+              id: m.id,
+              pluginDir: resolvedDir,
+              pluginSource,
+              reason: 'load_error',
+              message: '未加载：createAdapter(ctx) 必须返回包含 spawnStructured(options) 的适配器对象'
+            }
+          }
+        }
+      } catch (cause) {
         return {
           ok: false,
           diagnostic: {
@@ -435,39 +470,8 @@ async function validateFolderLocally(
             pluginDir: resolvedDir,
             pluginSource,
             reason: 'load_error',
-            message: `未加载：入口模块 "${entryRel}" 未导出 createAdapter(ctx) 函数`
+            message: `未加载：插件初始化异常（${cause instanceof Error ? cause.message : String(cause)}）`
           }
-        }
-      }
-      const rawAdapter = await Promise.resolve(
-        (createFn as (ctx: AdapterHostContext) => unknown)(createCliHostContext(resolvedDir))
-      )
-      if (
-        !isRecord(rawAdapter) ||
-        (supportsStructured && typeof rawAdapter.spawnStructured !== 'function')
-      ) {
-        return {
-          ok: false,
-          diagnostic: {
-            ...hintBase,
-            id: m.id,
-            pluginDir: resolvedDir,
-            pluginSource,
-            reason: 'load_error',
-            message: '未加载：createAdapter(ctx) 必须返回包含 spawnStructured(options) 的适配器对象'
-          }
-        }
-      }
-    } catch (cause) {
-      return {
-        ok: false,
-        diagnostic: {
-          ...hintBase,
-          id: m.id,
-          pluginDir: resolvedDir,
-          pluginSource,
-          reason: 'load_error',
-          message: `未加载：插件初始化异常（${cause instanceof Error ? cause.message : String(cause)}）`
         }
       }
     }
@@ -684,18 +688,158 @@ function formatPluginsReport(snap: AgentPluginsResult): string {
   return lines.join('\n')
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+
+interface LocalTrustedPluginEntry {
+  readonly sha256: string
+  readonly entrySha256?: string
+  readonly source?: AgentPluginSource
+  readonly trustedAt?: string
+}
+
+function checkTrustedFileOwnerAndMode(targetPath: string, info: import('node:fs').Stats): string | null {
+  if (process.platform === 'win32') return null
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+  if (uid !== undefined && info.uid !== uid) {
+    return `trusted-plugins.json 属主 UID 不匹配（uid=${info.uid}, expected=${uid}）：${targetPath}`
+  }
+  if ((info.mode & 0o022) !== 0) {
+    return `trusted-plugins.json 存在 group/world 写权限（mode=0o${(info.mode & 0o777).toString(8)}）：${targetPath}`
+  }
+  return null
+}
+
+async function computeFolderTrustSha256(pluginDir: string): Promise<{
+  readonly sha256: string
+  readonly entrySha256: string
+  readonly entryPath: string
+}> {
+  const manifestPath = path.join(pluginDir, 'adapter.json')
+  const manifestRaw = await readFile(manifestPath, 'utf8')
+  const parsed = JSON.parse(manifestRaw) as { entry?: unknown }
+  const entryRel =
+    typeof parsed.entry === 'string' && parsed.entry.trim().length > 0
+      ? parsed.entry.trim()
+      : './index.mjs'
+  const entryPath = path.resolve(pluginDir, entryRel)
+  const entryBytes = await readFile(entryPath)
+  const manifestHash = createHash('sha256').update(manifestRaw, 'utf8').digest('hex')
+  const entryHash = createHash('sha256').update(entryBytes).digest('hex')
+  const sha256 = createHash('sha256').update(`${manifestHash}:${entryHash}`, 'utf8').digest('hex')
+  return { sha256, entrySha256: entryHash, entryPath }
+}
+
+async function readTrustedPluginsLocal(
+  trustedPath: string
+): Promise<
+  | { readonly ok: true; readonly plugins: Record<string, LocalTrustedPluginEntry> }
+  | { readonly ok: false; readonly error: string }
+> {
+  let st: import('node:fs').Stats
+  try {
+    st = await lstat(trustedPath)
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      return { ok: true, plugins: {} }
+    }
+    return {
+      ok: false,
+      error: `无法读取 trusted-plugins.json：${cause instanceof Error ? cause.message : String(cause)}`
+    }
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return { ok: false, error: `trusted-plugins.json 禁止为软链接或非常规文件：${trustedPath}` }
+  }
+  const permErr = checkTrustedFileOwnerAndMode(trustedPath, st)
+  if (permErr) return { ok: false, error: permErr }
+  try {
+    const parsed: unknown = JSON.parse(await readFile(trustedPath, 'utf8'))
+    if (!isRecord(parsed) || !isRecord(parsed.plugins)) {
+      return { ok: false, error: 'trusted-plugins.json 格式无效（缺少 plugins 对象）' }
+    }
+    const out: Record<string, LocalTrustedPluginEntry> = {}
+    for (const [pluginId, rawEntry] of Object.entries(parsed.plugins)) {
+      if (!isRecord(rawEntry) || typeof rawEntry.sha256 !== 'string' || !SHA256_HEX_RE.test(rawEntry.sha256)) {
+        return { ok: false, error: `trusted-plugins.json 条目无效：${pluginId}` }
+      }
+      out[pluginId] = {
+        sha256: rawEntry.sha256,
+        ...(typeof rawEntry.entrySha256 === 'string' && SHA256_HEX_RE.test(rawEntry.entrySha256)
+          ? { entrySha256: rawEntry.entrySha256 }
+          : {}),
+        ...(rawEntry.source === 'managed' || rawEntry.source === 'linked' || rawEntry.source === 'single-file'
+          ? { source: rawEntry.source }
+          : {}),
+        ...(typeof rawEntry.trustedAt === 'string' ? { trustedAt: rawEntry.trustedAt } : {})
+      }
+    }
+    return { ok: true, plugins: out }
+  } catch (cause) {
+    return {
+      ok: false,
+      error: `解析 trusted-plugins.json 失败：${cause instanceof Error ? cause.message : String(cause)}`
+    }
+  }
+}
+
+async function writeTrustedPluginsLocalAtomic(
+  trustedPath: string,
+  plugins: Readonly<Record<string, LocalTrustedPluginEntry>>
+): Promise<void> {
+  const dir = path.dirname(trustedPath)
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const tempPath = path.join(dir, `.trusted-plugins-${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    await writeFile(tempPath, `${JSON.stringify({ version: 1, plugins }, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600
+    })
+    if (process.platform !== 'win32') {
+      await chmod(tempPath, 0o600)
+    }
+    await rename(tempPath, trustedPath)
+  } catch (cause) {
+    await unlink(tempPath).catch(() => {})
+    throw cause
+  }
+}
+
+async function trustFolderPluginLocal(
+  trustedPath: string,
+  pluginId: string,
+  pluginDir: string,
+  source: AgentPluginSource
+): Promise<
+  | { readonly ok: true; readonly sha256: string; readonly entrySha256: string; readonly trustedPath: string }
+  | { readonly ok: false; readonly error: string }
+> {
+  const existing = await readTrustedPluginsLocal(trustedPath)
+  if (!existing.ok) return existing
+  const digest = await computeFolderTrustSha256(pluginDir)
+  await writeTrustedPluginsLocalAtomic(trustedPath, {
+    ...existing.plugins,
+    [pluginId]: {
+      sha256: digest.sha256,
+      entrySha256: digest.entrySha256,
+      source,
+      trustedAt: new Date().toISOString()
+    }
+  })
+  return { ok: true, sha256: digest.sha256, entrySha256: digest.entrySha256, trustedPath }
+}
+
 export async function runAgentPluginSubcommand(
   input: PluginCommandInput,
   isManagedEnv: boolean
 ): Promise<PluginCommandResult> {
   const sub = input.subcommand!
 
-  if (isManagedEnv && (sub === 'install' || sub === 'uninstall')) {
+  if (isManagedEnv && (sub === 'install' || sub === 'uninstall' || sub === 'trust')) {
     return {
       exitCode: 1,
       error: createHarborError(
         'UNAUTHORIZED',
-        '受管 Agent 进程无权安装、挂载或卸载自定义 Agent 适配器'
+        '受管 Agent 进程无权安装、挂载、信任授权或卸载自定义 Agent 适配器'
       )
     }
   }
@@ -806,7 +950,8 @@ export async function runAgentPluginSubcommand(
 
   if (sub === 'validate') {
     const targetDir = input.positionals[0] ?? stringFlag(input.flags, 'dir', 'path') ?? '.'
-    const validated = await validateFolderLocally(targetDir)
+    const execProbe = Boolean(input.flags['exec-probe'])
+    const validated = await validateFolderLocally(targetDir, 'managed', { execProbe })
     if (!validated.ok) {
       return {
         exitCode: 1,
@@ -821,15 +966,169 @@ export async function runAgentPluginSubcommand(
     const cliLine = validated.binaryInstalled
       ? `CLI binary "${validated.manifest.defaultCommand}" found at ${validated.resolvedBinaryPath}`
       : `CLI binary "${validated.manifest.defaultCommand}" not currently on PATH (adapter will load with installed=false)`
+    const modeLabel = execProbe ? 'static+exec-probe' : 'static-only (no code executed)'
     return {
       exitCode: 0,
       data: {
         valid: true,
+        validationMode: execProbe ? 'exec-probe' : 'static',
         manifest: validated.manifest,
         binaryInstalled: validated.binaryInstalled,
         resolvedBinaryPath: validated.resolvedBinaryPath
       },
-      text: `✓ Valid Agent Adapter "${validated.manifest.displayName}" (${validated.manifest.kind} v${validated.manifest.version}, API v${validated.manifest.adapterApiVersion}, driver=${validated.manifest.driver})\n  ${cliLine}`
+      text: `✓ Valid Agent Adapter "${validated.manifest.displayName}" (${validated.manifest.kind} v${validated.manifest.version}, API v${validated.manifest.adapterApiVersion}, driver=${validated.manifest.driver}, ${modeLabel})\n  ${cliLine}`
+    }
+  }
+
+  if (sub === 'trust') {
+    const target = input.positionals[0] ?? stringFlag(input.flags, 'id', 'dir', 'path', 'plugin')
+    if (!target) {
+      return {
+        exitCode: 2,
+        error: createHarborError(
+          'INVALID_ARGUMENT',
+          'Missing adapter ID or directory. Usage: harbor agent trust <id|dir>'
+        )
+      }
+    }
+    const harborHome = resolveHarborHomePath(input.harborHome)
+    const agentsDir = path.join(harborHome, 'config', 'agents')
+    const linksFilePath = path.join(harborHome, 'config', 'agent-links.json')
+    const trustedPluginsPath = path.join(harborHome, 'config', 'trusted-plugins.json')
+
+    let pluginDir: string | undefined
+    let source: AgentPluginSource = 'managed'
+    const asPath = path.resolve(target)
+    const targetIsDir = await stat(asPath)
+      .then((s) => s.isDirectory())
+      .catch(() => false)
+
+    if (targetIsDir && (await stat(path.join(asPath, 'adapter.json')).then((s) => s.isFile()).catch(() => false))) {
+      pluginDir = asPath
+      const agentsPrefix = agentsDir.endsWith(path.sep) ? agentsDir : agentsDir + path.sep
+      source = asPath.startsWith(agentsPrefix) ? 'managed' : 'linked'
+    } else {
+      const managedCandidate = path.join(agentsDir, target)
+      const managedExists = await stat(path.join(managedCandidate, 'adapter.json'))
+        .then((s) => s.isFile())
+        .catch(() => false)
+      if (managedExists) {
+        pluginDir = managedCandidate
+        source = 'managed'
+      } else {
+        const linkedDirs = await readLinksFile(linksFilePath)
+        for (const linkedDir of linkedDirs) {
+          try {
+            const raw = JSON.parse(await readFile(path.join(linkedDir, 'adapter.json'), 'utf8')) as unknown
+            if (isRecord(raw) && raw.id === target) {
+              pluginDir = linkedDir
+              source = 'linked'
+              break
+            }
+          } catch {
+            // Skip invalid linked manifests
+          }
+        }
+      }
+    }
+
+    if (!pluginDir) {
+      return {
+        exitCode: 1,
+        error: createHarborError(
+          'NOT_FOUND',
+          `未找到自定义 Agent 适配器 "${target}"（请检查 ${agentsDir}、${linksFilePath} 或传入插件目录路径）`
+        )
+      }
+    }
+
+    const validated = await validateFolderLocally(pluginDir, source)
+    if (!validated.ok) {
+      return {
+        exitCode: 1,
+        error: createHarborError('INVALID_ARGUMENT', validated.diagnostic.message, {
+          reason: validated.diagnostic.reason,
+          pluginDir: validated.diagnostic.pluginDir
+        })
+      }
+    }
+
+    const { kind, driver } = validated.manifest
+    if (driver !== 'custom') {
+      return {
+        exitCode: 0,
+        data: { id: kind, driver, pluginDir, trusted: true, trustRequired: false },
+        text: `Adapter "${kind}" (driver=${driver}, path=${pluginDir}) does not require script trust in trusted-plugins.json.`
+      }
+    }
+
+    const trusted = await trustFolderPluginLocal(trustedPluginsPath, kind, pluginDir, source)
+    if (!trusted.ok) {
+      return { exitCode: 1, error: createHarborError('INTERNAL', trusted.error) }
+    }
+
+    let hotReloaded = false
+    let rejectedDiag: AgentPluginDiagnostic | undefined
+    const clientRes = await connectRpcClient({ harborHome, autoStart: false })
+    if (clientRes.ok) {
+      try {
+        const reloadRes = await clientRes.value.call<AgentPluginsResult>(RPC_METHOD.AGENT_PLUGINS, {
+          action: 'reload'
+        })
+        if (reloadRes.ok) {
+          rejectedDiag = reloadRes.value.rejected.find(
+            (r) => r.id === kind || path.resolve(r.pluginDir) === path.resolve(pluginDir!)
+          )
+          hotReloaded = !rejectedDiag && reloadRes.value.catalog.some((c) => c.kind === kind)
+        }
+      } finally {
+        await clientRes.value.close()
+      }
+    }
+
+    const summaryLines = [
+      `Trusted Agent Adapter "${kind}"`,
+      `  driver: ${driver}`,
+      `  path:   ${pluginDir}`,
+      `  sha256: ${trusted.sha256}`,
+      `  store:  ${trusted.trustedPath}`
+    ]
+    if (rejectedDiag) {
+      summaryLines.push(`  status: rejected on daemon reload (${rejectedDiag.message})`)
+      return {
+        exitCode: 1,
+        data: {
+          id: kind,
+          driver,
+          pluginDir,
+          sha256: trusted.sha256,
+          trustedPluginsPath: trusted.trustedPath,
+          trusted: true,
+          hotReloaded: false,
+          rejected: rejectedDiag
+        },
+        text: summaryLines.join('\n'),
+        error: createHarborError('INVALID_ARGUMENT', rejectedDiag.message, {
+          reason: rejectedDiag.reason,
+          pluginDir: rejectedDiag.pluginDir
+        })
+      }
+    }
+    if (hotReloaded) {
+      summaryLines.push('  status: loaded into running daemon')
+    }
+    return {
+      exitCode: 0,
+      data: {
+        id: kind,
+        driver,
+        pluginDir,
+        sha256: trusted.sha256,
+        trustedPluginsPath: trusted.trustedPath,
+        trusted: true,
+        hotReloaded
+      },
+      text: summaryLines.join('\n')
     }
   }
 
@@ -840,12 +1139,13 @@ export async function runAgentPluginSubcommand(
         exitCode: 2,
         error: createHarborError(
           'INVALID_ARGUMENT',
-          'Missing adapter directory. Usage: harbor agent install <dir> [--link]'
+          'Missing adapter directory. Usage: harbor agent install <dir> [--link] [--trust]'
         )
       }
     }
     const absDir = path.resolve(targetDir)
     const linkMode = Boolean(input.flags.link)
+    const explicitTrust = Boolean(input.flags.trust)
     const validated = await validateFolderLocally(absDir, linkMode ? 'linked' : 'managed')
     if (!validated.ok) {
       return {
@@ -860,6 +1160,8 @@ export async function runAgentPluginSubcommand(
     const harborHome = resolveHarborHomePath(input.harborHome)
     const agentsDir = path.join(harborHome, 'config', 'agents')
     const linksFilePath = path.join(harborHome, 'config', 'agent-links.json')
+    const trustedPluginsPath = path.join(harborHome, 'config', 'trusted-plugins.json')
+    const needsTrust = validated.manifest.driver === 'custom'
 
     if (linkMode) {
       const clientRes = await connectRpcClient({ harborHome, autoStart: false })
@@ -870,15 +1172,30 @@ export async function runAgentPluginSubcommand(
             targetPath: absDir
           })
           if (!rpcRes.ok) return { exitCode: 1, error: rpcRes.error }
+          const rejectedDiag = rpcRes.value.rejected.find(
+            (r) => r.id === validated.manifest.kind || path.resolve(r.pluginDir) === absDir
+          )
+          const loadedOk = !rejectedDiag && rpcRes.value.catalog.some((c) => c.kind === validated.manifest.kind)
           return {
-            exitCode: 0,
+            exitCode: rejectedDiag ? 1 : 0,
             data: {
               id: validated.manifest.kind,
               mode: 'linked',
               pluginDir: absDir,
-              hotReloaded: true
+              hotReloaded: loadedOk,
+              ...(rejectedDiag ? { rejected: rejectedDiag } : {})
             },
-            text: `Linked Agent Adapter "${validated.manifest.kind}" -> ${absDir} (hot-loaded into running daemon)`
+            text: rejectedDiag
+              ? `Linked Agent Adapter "${validated.manifest.kind}" -> ${absDir}, but NOT loaded: ${rejectedDiag.message}`
+              : `Linked Agent Adapter "${validated.manifest.kind}" -> ${absDir} (hot-loaded into running daemon)`,
+            ...(rejectedDiag
+              ? {
+                  error: createHarborError('INVALID_ARGUMENT', rejectedDiag.message, {
+                    reason: rejectedDiag.reason,
+                    pluginDir: rejectedDiag.pluginDir
+                  })
+                }
+              : {})
           }
         } finally {
           await clientRes.value.close()
@@ -899,15 +1216,36 @@ export async function runAgentPluginSubcommand(
       if (!existing.includes(absDir)) {
         await writeLinksFileAtomic(linksFilePath, [...existing, absDir])
       }
+      let trustedSha256: string | undefined
+      if (needsTrust && explicitTrust) {
+        const trusted = await trustFolderPluginLocal(
+          trustedPluginsPath,
+          validated.manifest.kind,
+          absDir,
+          'linked'
+        )
+        if (!trusted.ok) {
+          return { exitCode: 1, error: createHarborError('INTERNAL', trusted.error) }
+        }
+        trustedSha256 = trusted.sha256
+      }
+      const trustHint =
+        needsTrust && !explicitTrust
+          ? `\n  NOTE: Not yet trusted; daemon will skip loading until you run: harbor agent trust ${validated.manifest.kind} (or re-run with --trust)`
+          : trustedSha256
+            ? `\n  trusted sha256: ${trustedSha256}`
+            : ''
       return {
         exitCode: 0,
         data: {
           id: validated.manifest.kind,
           mode: 'linked',
           pluginDir: absDir,
+          trusted: !needsTrust || explicitTrust,
+          ...(trustedSha256 ? { sha256: trustedSha256 } : {}),
           hotReloaded: false
         },
-        text: `Linked Agent Adapter "${validated.manifest.kind}" -> ${absDir} in ${linksFilePath}`
+        text: `Linked Agent Adapter "${validated.manifest.kind}" -> ${absDir} in ${linksFilePath}${trustHint}`
       }
     }
 
@@ -923,7 +1261,22 @@ export async function runAgentPluginSubcommand(
       })
     }
 
+    let trustedSha256: string | undefined
+    if (needsTrust && explicitTrust) {
+      const trusted = await trustFolderPluginLocal(
+        trustedPluginsPath,
+        validated.manifest.kind,
+        destDir,
+        'managed'
+      )
+      if (!trusted.ok) {
+        return { exitCode: 1, error: createHarborError('INTERNAL', trusted.error) }
+      }
+      trustedSha256 = trusted.sha256
+    }
+
     let hotReloaded = false
+    let rejectedDiag: AgentPluginDiagnostic | undefined
     const clientRes = await connectRpcClient({ harborHome, autoStart: false })
     if (clientRes.ok) {
       try {
@@ -931,11 +1284,44 @@ export async function runAgentPluginSubcommand(
           RPC_METHOD.AGENT_PLUGINS,
           { action: 'reload' }
         )
-        hotReloaded = reloadRes.ok
+        if (reloadRes.ok) {
+          rejectedDiag = reloadRes.value.rejected.find(
+            (r) => r.id === validated.manifest.kind || path.resolve(r.pluginDir) === path.resolve(destDir)
+          )
+          hotReloaded =
+            !rejectedDiag && reloadRes.value.catalog.some((c) => c.kind === validated.manifest.kind)
+        }
       } finally {
         await clientRes.value.close()
       }
     }
+
+    if (rejectedDiag) {
+      const trustNeededMsg =
+        needsTrust && !explicitTrust
+          ? `\n  Run: harbor agent trust ${validated.manifest.kind} (or re-run install with --trust)`
+          : ''
+      return {
+        exitCode: 0,
+        data: {
+          id: validated.manifest.kind,
+          mode: 'managed',
+          pluginDir: destDir,
+          trusted: !needsTrust || explicitTrust,
+          ...(trustedSha256 ? { sha256: trustedSha256 } : {}),
+          hotReloaded: false,
+          rejected: rejectedDiag
+        },
+        text: `Installed Agent Adapter "${validated.manifest.kind}" to ${destDir}, NOT loaded by daemon:\n  ${rejectedDiag.message}${trustNeededMsg}`
+      }
+    }
+
+    const offlineTrustHint =
+      !hotReloaded && needsTrust && !explicitTrust
+        ? `\n  NOTE: Not yet trusted; daemon will skip loading until you run: harbor agent trust ${validated.manifest.kind} (or re-run with --trust)`
+        : trustedSha256
+          ? `\n  trusted sha256: ${trustedSha256}`
+          : ''
 
     return {
       exitCode: 0,
@@ -943,9 +1329,11 @@ export async function runAgentPluginSubcommand(
         id: validated.manifest.kind,
         mode: 'managed',
         pluginDir: destDir,
+        trusted: !needsTrust || explicitTrust,
+        ...(trustedSha256 ? { sha256: trustedSha256 } : {}),
         hotReloaded
       },
-      text: `Installed Agent Adapter "${validated.manifest.kind}" to ${destDir}${hotReloaded ? ' (hot-loaded into running daemon)' : ''}`
+      text: `Installed Agent Adapter "${validated.manifest.kind}" to ${destDir}${hotReloaded ? ' (hot-loaded into running daemon)' : ''}${offlineTrustHint}`
     }
   }
 

@@ -1,6 +1,11 @@
 import { z } from 'zod'
+import type { HubLinkState } from '../../events/index.js'
+import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 
 export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
+export const HUB_SECRET_MIN_LENGTH = 24
+export const INVITE_TTL_MS = 120_000
+export const HUB_CLOSE_REASON_INVITE_EXPIRED = 'invite_expired' as const
 export const OFFICIAL_HUB_ID = 'official' as const
 export const OFFICIAL_HUB_NAME = 'relay.itharbors.com' as const
 export const OFFICIAL_HUB_URL = 'wss://relay.itharbors.com/ws' as const
@@ -24,7 +29,9 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
       ephPublicKey: hex64,
       nonce: hex64,
       inviteId: inviteIdSchema.optional(),
-      action: z.enum(['status', 'request']).optional()
+      action: z.enum(['status', 'request']).optional(),
+      transcriptVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+      canonicalHubKey: z.string().max(256).optional()
     })
     .strict(),
   z
@@ -35,7 +42,9 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
       responderPublicKey: hex64,
       ephPublicKey: hex64,
       nonce: hex64,
-      signature: hex128
+      signature: hex128,
+      transcriptVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+      canonicalHubKey: z.string().max(256).optional()
     })
     .strict(),
   z
@@ -181,21 +190,25 @@ export type HubServerMessage =
 
 export interface HubUpstreamConfig {
   readonly hubId: string
+  readonly canonicalHubKey?: string
   readonly name: string
   readonly url: string
   readonly secret?: string
+  readonly requiresSecret?: boolean
   readonly enabled: boolean
   readonly visibility: HubVisibility
 }
 
 export interface HubUpstreamStatus {
   readonly hubId: string
+  readonly canonicalHubKey?: string
   readonly name: string
   readonly url: string
   readonly isPublic?: boolean
   readonly enabled: boolean
   readonly visibility: HubVisibility
   readonly online: boolean
+  readonly linkState?: HubLinkState
   readonly rttMs?: number
   readonly lastError?: string
 }
@@ -207,6 +220,7 @@ export interface HubPendingPairing {
   readonly publicKey: string
   readonly name: string
   readonly hubId: string
+  readonly canonicalHubKey?: string
   readonly hubName: string
   readonly code: string
   readonly expiresAtMs: number
@@ -217,42 +231,64 @@ export interface HubAuthorizedDevice {
   readonly publicKey?: string
   readonly name: string
   readonly hubId?: string
+  readonly canonicalHubKey?: string
   readonly hubName: string
   readonly ip?: string
   readonly approvedAtMs: number
   readonly lastSeenAtMs?: number
   readonly expiresAtMs: number
+  readonly maxExpiresAtMs?: number
+  readonly graceExpiresAtMs?: number
   readonly multiHost?: boolean
+  readonly capabilities?: DeviceCapabilities
 }
 
 export interface HubInviteResult {
   readonly inviteId: string
+  readonly kind?: 'device' | 'node'
   readonly hubId: string
+  readonly canonicalHubKey?: string
   readonly hubName: string
   readonly url: string
   readonly expiresAtMs: number
+  readonly ttlMs?: number
+  readonly serverTimeMs?: number
+  readonly pairWebWarning?: string
 }
 
 export interface HubStatus {
   readonly nodeId: string
   readonly publicKey: string
   readonly name?: string
+  readonly serverTimeMs?: number
   readonly allowLan: boolean
+  readonly lanLinkState?: HubLinkState
+  readonly lanLastError?: string
   readonly lanPort?: number
   readonly lanUrls: readonly string[]
   readonly lanWsUrl?: string
+  readonly lanCanonicalHubKey?: string
+  readonly hasLanSecret?: boolean
   readonly lanSecret?: string
   readonly lanInviteUrl?: string
   readonly lanInviteExpiresAtMs?: number
   readonly allowOfficial: boolean
   readonly officialUrl: string
+  readonly officialCanonicalHubKey?: string
   readonly officialWebUrl: string
   readonly officialOnline: boolean
+  readonly officialLinkState?: HubLinkState
   readonly officialRttMs?: number
   readonly officialLastError?: string
   readonly officialInviteUrl?: string
   readonly officialInviteExpiresAtMs?: number
+  readonly pairWebBaseUrl?: string
+  readonly pairWebUrlWarning?: string
   readonly restoreError?: string
+  readonly securityPersistenceDegraded?: boolean
+  readonly securityPersistenceWarning?: string
+  readonly auditDegraded?: boolean
+  readonly warning?: string
   readonly upstreams: readonly HubUpstreamStatus[]
   readonly pending: readonly HubPendingPairing[]
   readonly devices: readonly HubAuthorizedDevice[]
@@ -262,7 +298,10 @@ const optionalHubSecret = z
   .string()
   .trim()
   .max(512)
-  .refine((s) => s.length === 0 || s.length >= 8, 'Hub secret must be empty (public mode) or at least 8 chars')
+  .refine(
+    (s) => s.length === 0 || s.length >= HUB_SECRET_MIN_LENGTH,
+    `Hub secret must be empty (public mode) or at least ${HUB_SECRET_MIN_LENGTH} chars`
+  )
   .optional()
 
 export const HubManageParamsSchema = z.discriminatedUnion('action', [
@@ -277,6 +316,12 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
     .object({
       action: z.literal('setOfficial'),
       enabled: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setPairWebBaseUrl'),
+      url: z.string().trim().max(1024).nullable()
     })
     .strict(),
   z
@@ -309,7 +354,8 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
     .object({
       action: z.literal('createInvite'),
       hubId: z.string().trim().min(1).max(128).optional(),
-      host: z.string().trim().min(1).max(256).optional()
+      host: z.string().trim().min(1).max(256).optional(),
+      kind: z.enum(['device', 'node']).optional()
     })
     .strict(),
   z
@@ -317,7 +363,8 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('decidePairing'),
       requestId: z.string().trim().min(1).max(128),
       allow: z.boolean(),
-      multiHost: z.boolean().optional()
+      multiHost: z.boolean().optional(),
+      capabilities: DeviceCapabilitiesSchema.optional()
     })
     .strict(),
   z
@@ -325,6 +372,13 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('setDeviceMultiHost'),
       deviceId: z.string().trim().min(1).max(128),
       enabled: z.boolean()
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('setDeviceCapabilities'),
+      deviceId: z.string().trim().min(1).max(128),
+      capabilities: DeviceCapabilitiesSchema
     })
     .strict(),
   z

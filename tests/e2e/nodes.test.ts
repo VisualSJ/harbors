@@ -6,12 +6,12 @@ import { startHarborDaemon } from '../../server/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload } from '../../contracts/index.js'
 import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord, TaskRecord } from '../../contracts/index.js'
-import { plugin } from './task-fixture.js'
+import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function boot(harborHome: string) {
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'fixture.mjs'), plugin.replace("'missing goal'",
+  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', plugin.replace("'missing goal'",
     "userPrompt.includes('worker job')?'[image](./sample.png)':'missing goal'"))
   const daemon = await startHarborDaemon({
     harborHome,
@@ -33,7 +33,13 @@ async function boot(harborHome: string) {
     rpc,
     status: () => call<NodeStatus>('node.status'),
     manage: (action: string, rest = {}) => call<NodeStatus>('node.manage', { action, ...rest }),
-    invite: () => call<string>('node.manage', { action: 'invite', host: '127.0.0.1' }),
+    invite: async () => {
+      const res = await call<string | { readonly url: string; readonly expiresAtMs: number; readonly ttlMs: number }>('node.manage', { action: 'invite', host: '127.0.0.1' })
+      if (typeof res === 'string') return res
+      expect(res.ttlMs).toBe(120_000)
+      expect(res.expiresAtMs).toBeGreaterThan(Date.now())
+      return res.url
+    },
     list: (nodeId: string) => call<NodeSnapshot>('node.call', { nodeId, input: { op: 'list' } }),
     send: (nodeId: string, input: unknown) => call('node.call', { nodeId, input }),
     async close() {
@@ -63,9 +69,16 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     }
     const link = await a.invite()
     expect(link).not.toContain(a.daemon.token)
-    await expect(b.manage('pair', { link: link.replace(A, '0'.repeat(64)) })).rejects.toThrow()
-    await b.manage('pair', { link })
-    await expect(b.manage('pair', { link })).rejects.toThrow()
+    await expect(b.manage('pair', { link: link.replace(A, '0'.repeat(64)), confirmNewHub: true })).rejects.toThrow()
+    const pairPromise1 = b.manage('pair', { link, confirmNewHub: true })
+    await vi.waitFor(async () => {
+      const hs = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status', {})
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairPromise1
+    await expect(b.manage('pair', { link, confirmNewHub: true })).rejects.toThrow()
     expect((await b.status()).peers[0]?.name).toBe('Studio')
     await a.manage('rename', { name: 'New Studio' })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('New Studio'))
@@ -80,7 +93,26 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(a.manage('grant', { nodeId: B, grant: 'write' })).rejects.toThrow()
     await expect(a.manage('shareWorkspaces', { nodeId: B, enabled: true })).rejects.toThrow()
     await expect(a.manage('workbench', { nodeId: B, enabled: true })).rejects.toThrow()
-    await a.manage('authorize', { nodeId: B })
+    await a.manage('authorize', {
+      nodeId: B,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
     await remote('device.rename', { name: 'Mini' })
     expect((await a.status()).name).toBe('Mini')
@@ -92,7 +124,26 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(a.list(B)).rejects.toThrow()
     await expect(b.send(A, { op: 'list', nodeId: B })).rejects.toThrow()
     await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
-    await b.manage('authorize', { nodeId: A })
+    await b.manage('authorize', {
+      nodeId: A,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
     expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
     await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
@@ -124,13 +175,13 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     expect(snapshot.bots[0]).not.toHaveProperty('homePath')
     expect(snapshot.sessions[0]).not.toHaveProperty('cwd')
     await expect(
-      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0 })
+      remote('settings.save', { scope: 'global', id: '', values: { safetyMode: 'bypass' }, version: 0, confirmDangerousBypass: true })
     ).resolves.toMatchObject({ result: { scope: 'global', id: '', version: 1, values: { safetyMode: 'bypass' } } })
     await expect(
       remote('settings.save', { scope: 'bot', id: bot.botId, values: { safetyMode: 'auto' }, version: 1 })
     ).resolves.toMatchObject({ result: { id: bot.botId, version: 2, values: { safetyMode: 'auto' } } })
     await expect(
-      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass' })
+      remote('bot.update', { botId: bot.botId, name: 'Owner', purpose: 'Remote updated', safetyMode: 'bypass', confirmDangerousBypass: true })
     ).resolves.toMatchObject({ result: { botId: bot.botId, safetyMode: 'bypass' } })
     await expect(remote('settings.read')).resolves.toMatchObject({
       result: {
@@ -199,7 +250,7 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
       lazy: true
     })) as { result: { sessionId: string } }
     await expect(
-      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass' })
+      remote('agent.setConfig', { sessionId: configSession.sessionId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true })
     ).resolves.toMatchObject({ result: { sessionId: configSession.sessionId } })
     await expect(
       remote('agent.commands', { sessionId: configSession.sessionId, workspaceId, agentKind: 'claude' })
@@ -306,7 +357,14 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await b.send(B, create('offline'))
     a = await boot(join(root, 'a'))
     expect((await a.status()).nodeId).toBe(A)
-    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true), { timeout: 8000 })
+    await vi.waitFor(
+      async () => {
+        const peer = (await b.status()).peers[0]
+        expect(peer?.online).toBe(true)
+        expect(peer?.workbench).toBe(true)
+      },
+      { timeout: 8000 }
+    )
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
     expect((await a.list(B)).tasks).toHaveLength(2)
     expect((await a.status()).name).toBe('Mini')
@@ -437,7 +495,26 @@ it('keeps paired_only stealth by default on shared Hubs and pairs discoverable h
     })
     await requestPromise
     await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', { nodeId: B })
+    await a.manage('authorize', {
+      nodeId: B,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
   } finally {
     await Promise.all([a.close(), b.close(), sharedHub.close()])
@@ -452,7 +529,15 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
   try {
     const A = (await a.manage('enable')).nodeId
     const B = (await b.manage('enable')).nodeId
-    await b.manage('pair', { link: await a.invite() })
+    const link2 = await a.invite()
+    const pairPromise2 = b.manage('pair', { link: link2, confirmNewHub: true })
+    await vi.waitFor(async () => {
+      const hs = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status', {})
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairPromise2
     const path = join(a.daemon.paths.dataDir, 'nodes/state.json')
     await a.close()
     const state = JSON.parse(await readFile(path, 'utf8'))
@@ -475,7 +560,26 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
       { timeout: 8000 }
     )
     await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', { nodeId: B })
+    await a.manage('authorize', {
+      nodeId: B,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await b.list(A)).bots).toEqual([]))
     await b.manage('pause', { nodeId: A, paused: true })
     await expect(b.list(A)).rejects.toThrow()

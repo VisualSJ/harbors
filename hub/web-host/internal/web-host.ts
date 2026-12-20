@@ -3,26 +3,94 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, normalize, resolve, sep } from 'node:path'
 import { workbenchAssetType } from '@harbor/contracts'
 
+export interface HubWebHostOptions {
+  readonly tls?: boolean
+  readonly trustProxy?: boolean
+}
+
 export interface HubWebHost {
   handleRequest(req: IncomingMessage, res: ServerResponse): void
 }
 
-function applySecurityHeaders(res: ServerResponse): void {
+const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+
+function sanitizeRequestHost(rawHost: string | undefined): string | null {
+  if (!rawHost) return null
+  const trimmed = rawHost.trim()
+  if (!trimmed || /[\s/;,'"`\\]/.test(trimmed)) return null
+  try {
+    const parsed = new URL(`http://${trimmed}`)
+    if (
+      parsed.pathname !== '/' ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.username ||
+      parsed.password ||
+      !parsed.hostname
+    ) {
+      return null
+    }
+    const lower = trimmed.toLowerCase()
+    const matches =
+      lower === parsed.host || (parsed.port === '' && lower === `${parsed.hostname}:80`)
+    return matches ? parsed.host : null
+  } catch {
+    return null
+  }
+}
+
+function isTlsRequest(req: IncomingMessage, options?: HubWebHostOptions): boolean {
+  if (options?.tls) return true
+  const socket = req.socket as { encrypted?: boolean } | undefined
+  if (socket?.encrypted === true) return true
+  if (options?.trustProxy) {
+    const forwardedProto = req.headers?.['x-forwarded-proto']
+    if (typeof forwardedProto === 'string') {
+      const first = forwardedProto.split(',')[0]?.trim().toLowerCase()
+      if (first === 'https') return true
+    }
+  }
+  return false
+}
+
+function buildConnectSrc(req: IncomingMessage, isTls: boolean): string {
+  const host = sanitizeRequestHost(req.headers?.host)
+  if (!host) {
+    return "connect-src 'self'"
+  }
+  if (isTls) {
+    return `connect-src 'self' wss://${host}`
+  }
+  return `connect-src 'self' ws://${host} wss://${host}`
+}
+
+function applySecurityHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options?: HubWebHostOptions
+): void {
+  const isTls = isTlsRequest(req, options)
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
   res.setHeader('Referrer-Policy', 'no-referrer')
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+  res.setHeader('Permissions-Policy', PERMISSIONS_POLICY)
+  if (isTls) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
   res.setHeader(
     'Content-Security-Policy',
     [
       "default-src 'self'",
       "frame-ancestors 'none'",
       "base-uri 'none'",
+      "object-src 'none'",
+      "form-action 'none'",
       "manifest-src 'self'",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' ws: wss:",
+      buildConnectSrc(req, isTls),
       "script-src 'self'"
     ].join('; ')
   )
@@ -35,16 +103,20 @@ function normalizeIndexHtml(rawHtml: string): string {
   return withMeta
     .replaceAll('src="./assets/', 'src="/assets/')
     .replaceAll('href="./assets/', 'href="/assets/')
+    .replaceAll('src="./theme-init.js"', 'src="/theme-init.js"')
     .replaceAll('href="./favicon.svg"', 'href="/favicon.svg"')
     .replaceAll('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"')
 }
 
-export function createHubWebHost(staticDir?: string | null): HubWebHost {
+export function createHubWebHost(
+  staticDir?: string | null,
+  options?: HubWebHostOptions
+): HubWebHost {
   const root = staticDir ? resolve(staticDir) : null
 
   return {
     handleRequest(req: IncomingMessage, res: ServerResponse): void {
-      applySecurityHeaders(res)
+      applySecurityHeaders(req, res, options)
 
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405).end()
@@ -52,7 +124,14 @@ export function createHubWebHost(staticDir?: string | null): HubWebHost {
       }
 
       const rawUrl = req.url ?? '/'
-      const pathname = decodeURIComponent(rawUrl.split('?')[0] ?? '/')
+      let pathname: string
+      try {
+        pathname = decodeURIComponent(rawUrl.split('?')[0] ?? '/')
+      } catch {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+        res.writeHead(400).end(req.method === 'HEAD' ? undefined : 'Bad Request')
+        return
+      }
 
       if (pathname === '/healthz') {
         res.setHeader('Cache-Control', 'no-store')
@@ -97,9 +176,11 @@ export function createHubWebHost(staticDir?: string | null): HubWebHost {
           ? 'image/svg+xml'
           : pathname === '/manifest.webmanifest'
             ? 'application/manifest+json; charset=utf-8'
-            : pathname.startsWith('/assets/')
-              ? workbenchAssetType(pathname.slice('/assets/'.length))
-              : undefined
+            : pathname === '/theme-init.js'
+              ? 'text/javascript; charset=utf-8'
+              : pathname.startsWith('/assets/')
+                ? workbenchAssetType(pathname.slice('/assets/'.length))
+                : undefined
 
       if (contentType && existsSync(candidate)) {
         try {

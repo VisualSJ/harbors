@@ -1,6 +1,6 @@
 import { createMessageQueues } from './message-queue.js'
 import { createChatAttachments, type ChatAttachmentStore } from './chat-attachments.js'
-import { mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { createEventIndex } from './event-index.js'
@@ -150,14 +150,27 @@ function toBotRecord(row: SqlRow): BotRecord {
   }
 }
 
+function enforcePrivateDbPermissions(dbPath: string): void {
+  if (!dbPath || dbPath === ':memory:') return
+  for (const target of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    if (!existsSync(target)) continue
+    try {
+      chmodSync(target, 0o600)
+    } catch {
+      // Ignore chmod failures on filesystems that do not support POSIX modes.
+    }
+  }
+}
+
 export function createSqliteStorage(dbPath: string): ISessionStorage & { defaults: DefaultsStore; attachments: ChatAttachmentStore; queues: ReturnType<typeof createMessageQueues> } {
   if (dbPath !== ':memory:') {
-    mkdirSync(dirname(dbPath), { recursive: true })
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
   }
 
   const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA journal_mode = WAL;')
   db.exec('PRAGMA busy_timeout = 5000;')
+  enforcePrivateDbPermissions(dbPath)
   db.exec(`CREATE TABLE IF NOT EXISTS run_defaults (
     scope TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY(scope, id)
@@ -244,6 +257,7 @@ export function createSqliteStorage(dbPath: string): ISessionStorage & { default
     db.close()
     throw error
   }
+  enforcePrivateDbPermissions(dbPath)
 
   const queues = createMessageQueues(db)
   const attachments = createChatAttachments(db, dbPath === ':memory:' ? undefined : dirname(dbPath), (session, id) =>

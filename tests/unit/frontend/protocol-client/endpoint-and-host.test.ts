@@ -121,14 +121,46 @@ describe('protocol-client endpoint validation and host bridge', () => {
       token: ''
     })
 
-    // Host bridge providing only token must NOT leak hostToken to a URL query ?ws= target
+    // URL ?ws= pointing to non-same-origin, non-loopback host MUST be rejected (even wss://)
     stubStandaloneEnv({
-      href: 'http://127.0.0.1:4173/?ws=wss://attacker.example.com/ws',
+      href: 'http://127.0.0.1:4173/?ws=wss://attacker.example.com/ws&token=stolen-tok',
       hostConfig: { token: 'local-secret' }
     })
     expect(readInitialConnectionConfig()).toEqual({
-      wsUrl: 'wss://attacker.example.com/ws',
+      wsUrl: 'ws://127.0.0.1:4311/ws',
+      token: 'local-secret'
+    })
+
+    // Loopback ?ws= is allowed, and hostToken MUST NOT leak to a URL query ?ws= target
+    stubStandaloneEnv({
+      href: 'http://127.0.0.1:4173/?ws=ws://127.0.0.1:9998/ws',
+      hostConfig: { token: 'local-secret' }
+    })
+    expect(readInitialConnectionConfig()).toEqual({
+      wsUrl: 'ws://127.0.0.1:9998/ws',
       token: ''
+    })
+
+    // Same-origin ?ws= is allowed (e.g. https://workbench.example.com/?ws=wss://workbench.example.com/ws)
+    stubStandaloneEnv({
+      href: 'https://workbench.example.com/?ws=wss://workbench.example.com/ws',
+      storedWs: 'ws://127.0.0.1:4311/ws',
+      storedToken: 'stored-tok'
+    })
+    expect(readInitialConnectionConfig()).toEqual({
+      wsUrl: 'wss://workbench.example.com/ws',
+      token: ''
+    })
+
+    // Cross-origin ?ws= on HTTPS page is rejected and does not adopt query token
+    stubStandaloneEnv({
+      href: 'https://workbench.example.com/?ws=wss://evil.example.com/ws&token=evil-tok',
+      storedWs: 'wss://workbench.example.com/ws',
+      storedToken: 'stored-tok'
+    })
+    expect(readInitialConnectionConfig()).toEqual({
+      wsUrl: 'wss://workbench.example.com/ws',
+      token: 'stored-tok'
     })
 
     // Host bridge with invalid wsUrl must NOT attach hostToken even without query override
@@ -153,11 +185,11 @@ describe('protocol-client endpoint validation and host bridge', () => {
     saveConnectionConfig({ wsUrl: 'ws://harbor.example.com/ws', token: 'bad' })
     expect(store.get('harbor.wsUrl')).toBe('wss://harbor.example.com/ws')
 
-    // buildLocalImagePreviewUrl never puts token in remote URLs
+    // buildLocalImagePreviewUrl never puts ?token= in any URL (loopback or remote must use Bearer fetch -> Blob URL)
     expect(buildLocalImagePreviewUrl(remoteConfig, '/tmp/a.png')).toBeNull()
     expect(
       buildLocalImagePreviewUrl({ wsUrl: 'ws://127.0.0.1:4310/ws', token: 'secret-token' }, '/tmp/a.png')
-    ).toBe('http://127.0.0.1:4310/api/local-image?path=%2Ftmp%2Fa.png&token=secret-token')
+    ).toBeNull()
 
     // fetchLocalImageBlobUrl uses Authorization header without query token and converts to Blob URL
     const fetchMock = vi.fn().mockResolvedValue({

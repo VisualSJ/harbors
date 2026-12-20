@@ -84,3 +84,56 @@ it('persists only a digest, invalidates before disconnect and expires independen
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('slides 30-day expiry forward for active Ed25519 devices with 24h throttling while immediate revoke always disconnects', async () => {
+  const { generateEd25519KeyPair } = await import('@harbor/contracts')
+  let time = 1_700_000_000_000
+  const disconnected: string[] = []
+  const devices = createDeviceRegistry(':memory:', vi.fn(), (id) => disconnected.push(id), () => time)
+  try {
+    const activeKey = generateEd25519KeyPair()
+    const idleKey = generateEd25519KeyPair()
+    const activeDev = devices.approvePublicKey({
+      publicKey: activeKey.publicKey,
+      name: 'Always-On iPad',
+      hubId: 'lan',
+      hubName: 'LAN',
+      multiHost: true
+    })
+    const idleDev = devices.approvePublicKey({
+      publicKey: idleKey.publicKey,
+      name: 'Offline Phone',
+      hubId: 'lan',
+      hubName: 'LAN',
+      multiHost: false
+    })
+
+    const initialExpiry = activeDev.expiresAtMs
+
+    // Within 24h throttle window, touchActiveDevice is a no-op
+    time += 12 * 3_600_000
+    expect(devices.touchActiveDevice(activeDev.deviceId)).toBe(false)
+    expect(devices.listHubDevices().find((d) => d.deviceId === activeDev.deviceId)?.expiresAtMs).toBe(initialExpiry)
+
+    // Slide forward across 35 days with periodic daily activity; active device survives sweep, idle device expires
+    for (let day = 1; day <= 35; day += 1) {
+      time += 24 * 3_600_000
+      expect(devices.touchActiveDevice(activeDev.deviceId)).toBe(true)
+      devices.sweep()
+    }
+
+    expect(disconnected).toEqual([idleDev.deviceId])
+    const remaining = devices.listHubDevices()
+    expect(remaining.map((d) => d.deviceId)).toEqual([activeDev.deviceId])
+    expect(remaining[0]!.expiresAtMs).toBe(time + 30 * 86_400_000)
+
+    // Explicit admin revoke immediately removes & disconnects and prevents future touchActiveDevice resurrection
+    expect(devices.revoke(activeDev.deviceId)).toBe(true)
+    expect(disconnected).toEqual([idleDev.deviceId, activeDev.deviceId])
+    time += 48 * 3_600_000
+    expect(devices.touchActiveDevice(activeDev.deviceId)).toBe(false)
+    expect(devices.authorizePublicKey(activeKey.publicKey)).toBeUndefined()
+  } finally {
+    devices.close()
+  }
+})

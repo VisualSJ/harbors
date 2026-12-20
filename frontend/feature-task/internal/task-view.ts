@@ -30,6 +30,33 @@ export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' 
   return locale === 'zh' ? found.shortZh : found.shortEn
 }
 
+export function taskNeedsReauthorization(
+  task: Pick<TaskRecord, 'assigneeBotId' | 'executionGrant' | 'schedule'>
+): boolean {
+  if (!task.assigneeBotId || !task.schedule) return false
+  return !task.executionGrant || task.executionGrant.authorizationStatus !== 'active'
+}
+
+export function taskReauthMessage(
+  task: Pick<TaskRecord, 'executionGrant'>,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const status = task.executionGrant?.authorizationStatus
+  if (status === 'authorization_revoked') {
+    return locale === 'zh'
+      ? '原授权已被撤销，需本机管理员重新授权后恢复自动执行'
+      : 'Authorization was revoked. Re-authorize on the host to resume automatic runs.'
+  }
+  if (status === 'invalidated') {
+    return locale === 'zh'
+      ? '任务内容或配置已变更，原授权已失效，需重新授权'
+      : 'Task content changed and the previous grant was invalidated. Re-authorize to resume.'
+  }
+  return locale === 'zh'
+    ? '缺少有效执行授权，已暂停自动触发，请重新授权'
+    : 'Missing execution grant; automatic runs are paused until re-authorized.'
+}
+
 export const lanes = {
   todo: ['todo'],
   in_progress: ['in_progress'],

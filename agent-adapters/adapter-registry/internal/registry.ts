@@ -1,4 +1,4 @@
-import { realpath, rm } from 'node:fs/promises'
+import { readFile, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import {
@@ -28,11 +28,14 @@ import { createGenericPtyAdapter } from '../../generic-pty-adapter/index.js'
 import { createHookBridge } from '../../hook-bridge/index.js'
 import {
   computeAgentPluginsFingerprint,
+  computeFolderPluginSha256,
   loadAgentPluginsFromDirectory,
   probeExecutableOnPath,
   readAgentLinksFile,
+  readTrustedPluginsFile,
   validateAgentPluginFolder,
   writeAgentLinksFileAtomic,
+  writeTrustedPluginsFileAtomic,
   type AgentPluginDriverFactories,
   type AgentPluginLoadResult,
   type LoadAgentPluginsOptions
@@ -166,6 +169,7 @@ export interface AgentPluginManagerOptions {
   readonly registry: IAgentRegistry
   readonly agentsDir: string
   readonly linksFilePath?: string
+  readonly trustedPluginsPath?: string
   readonly hostApiVersion?: string
   readonly harborVersion?: string
   readonly onLog?: (level: 'info' | 'warn' | 'error', pluginId: string, message: string) => void
@@ -189,6 +193,9 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
   const linksFilePath = path.resolve(
     options.linksFilePath ?? path.join(path.dirname(agentsDir), 'agent-links.json')
   )
+  const trustedPluginsPath = path.resolve(
+    options.trustedPluginsPath ?? path.join(path.dirname(agentsDir), 'trusted-plugins.json')
+  )
   const hostApiVersion = options.hostApiVersion ?? ADAPTER_API_VERSION
   const harborVersion = options.harborVersion ?? HARBOR_VERSION
   const { registry } = options
@@ -211,6 +218,7 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
     const linkedDirs = await readAgentLinksFile(linksFilePath)
     const result = await loadAgentPluginsFromDirectory(agentsDir, {
       linkedDirs,
+      trustedPluginsPath,
       hostApiVersion,
       harborVersion,
       reloadGen,
@@ -337,6 +345,9 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
       await scheduleScan(false)
       const validated = await validateAgentPluginFolder(absDir, {
         pluginSource: 'linked',
+        executeEntry: false,
+        requireTrust: false,
+        trustedPluginsPath,
         hostApiVersion,
         harborVersion,
         reloadGen: reloadGen + 1,
@@ -363,6 +374,30 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
             `插件 id "${validated.manifest.kind}" 与已加载的适配器 (${existingAdapter.manifest.pluginDir}) 冲突`
           )
         )
+      }
+
+      if (validated.manifest.driver === 'custom') {
+        if (!canManageLocal) {
+          return err(createHarborError('UNAUTHORIZED', '仅本机管理员可授权信任 custom 适配器'))
+        }
+        const manifestRaw = await readFile(path.join(absDir, 'adapter.json'), 'utf8')
+        const parsedManifest = JSON.parse(manifestRaw) as { entry?: string }
+        const entryRel = typeof parsedManifest.entry === 'string' && parsedManifest.entry.trim()
+          ? parsedManifest.entry.trim()
+          : './index.mjs'
+        const entryBytes = await readFile(path.resolve(absDir, entryRel))
+        const existingTrust = await readTrustedPluginsFile(trustedPluginsPath)
+        if (!existingTrust.ok) {
+          return err(createHarborError('INTERNAL', existingTrust.error))
+        }
+        await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+          ...existingTrust.plugins,
+          [validated.manifest.kind]: {
+            sha256: computeFolderPluginSha256(manifestRaw, entryBytes),
+            source: 'linked',
+            trustedAt: new Date().toISOString()
+          }
+        })
       }
 
       const currentLinks = await readAgentLinksFile(linksFilePath)

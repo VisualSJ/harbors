@@ -133,8 +133,14 @@ export function createAgentSubscriptions(supervisor: IAgentSupervisor, sessions:
     return { id, result: replay }
   }
 
+  function clear() {
+    all = false
+    subscribed.clear()
+    excluded.clear()
+  }
+
   return {
-    handle, remove, size: () => all ? 1 : subscribed.size,
+    handle, remove, clear, size: () => all ? 1 : subscribed.size,
     includes: (id: SessionId) => all ? !excluded.has(id) : subscribed.has(id)
   }
 }

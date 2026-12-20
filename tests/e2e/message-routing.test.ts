@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createAgentRegistry } from '../../agent-adapters/index.js'
 import {
-  createTrace, ok, RPC_METHOD, type AgentEvent, type DiagnosticsSnapshot, type ServerEvent
+  createTrace, DEFAULT_DEVICE_CAPABILITIES, FULL_DEVICE_CAPABILITIES, ok, RPC_METHOD,
+  type AgentEvent, type DeviceCapabilities, type DiagnosticsSnapshot, type ServerEvent
 } from '../../contracts/index.js'
 import {
   createAgentSupervisor, createEventBus, createSessionService, createSqliteStorage, createWorkspaceService,
@@ -70,10 +71,11 @@ function fixture() {
   })
   const { handler } = dispatcher
   let counter = 0
-  function peer(clientKind: DispatcherClientKind, deviceId?: string) {
+  function peer(clientKind: DispatcherClientKind, deviceId?: string, deviceCapabilities?: DeviceCapabilities) {
     const events: ServerEvent[] = []
     const conn: DispatcherConnection = {
       id: String(++counter), clientKind, deviceId, transport: clientKind === 'cli' ? 'unix' : 'ws',
+      ...(deviceId ? { deviceCapabilities: deviceCapabilities ?? DEFAULT_DEVICE_CAPABILITIES } : {}),
       capabilities: [], sendFrame: () => true, sendPtyData: () => true,
       sendEvent(event) { events.push(event); return true }, close: vi.fn()
     }
@@ -154,7 +156,7 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
     const broken = f.peer('frontend')
     const slow = f.peer('frontend')
     const desktop = f.peer('frontend')
-    const phone = f.peer('remote', secret)
+    const phone = f.peer('remote', secret, FULL_DEVICE_CAPABILITIES)
     const cli = f.peer('cli')
     const subscribe = { sessionId, paged: true }
     for (const peer of [broken, slow, desktop, phone, cli]) await peer.call(RPC_METHOD.AGENT_SUBSCRIBE, subscribe)
@@ -179,7 +181,7 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
     expect((await cli.call(RPC_METHOD.AGENT_APPROVE, { ...submit, decision: 'other' })).error?.code).toBe('INVALID_ARGUMENT')
     const first = phone.call(RPC_METHOD.AGENT_APPROVE, submit, createTrace(request?.trace))
     phone.disconnect()
-    const reconnect = f.peer('remote', secret)
+    const reconnect = f.peer('remote', secret, FULL_DEVICE_CAPABILITIES)
     expect((await reconnect.call(RPC_METHOD.AGENT_SUBSCRIBE, subscribe)).result).toMatchObject({ pendingApprovals: [] })
     expect((await cli.call(RPC_METHOD.SESSION_GET, { sessionId })).result).toMatchObject({ pendingApprovalCount: 0 })
     for (const peer of [desktop, cli, reconnect]) {
@@ -229,7 +231,7 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
 it('validates scoped settings, publishes after commit and rejects stale device changes', async () => {
   const f = fixture()
   const desk = f.peer('frontend')
-  const phone = f.peer('remote', secret)
+  const phone = f.peer('remote', secret, { ...DEFAULT_DEVICE_CAPABILITIES, adminSettings: true })
   try {
     const row = { scope: 'global', id: '', version: 0, values: { modelAgent: 'codex', model: 'test', effort: 'high' } }
     const observed: number[] = []
@@ -248,8 +250,12 @@ it('validates scoped settings, publishes after commit and rejects stale device c
     expect(phone.events.filter(e => e.kind === 'settings')).toEqual([
       expect.objectContaining({ payload: { type: 'settings.changed' } })
     ])
+    // M2.1: remote devices cannot escalate global defaults to bypass mode.
     expect(
-      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).result
+      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).error?.code
+    ).toBe('UNAUTHORIZED')
+    expect(
+      (await desk.call('settings.save', { ...row, version: 1, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } })).result
     ).toMatchObject({ version: 2, values: { safetyMode: 'bypass' } })
     expect(observed).toEqual([1, 2])
   } finally { await f.close() }

@@ -13,27 +13,33 @@
 ├── run/                               # [运行态] 权限 0o700，仅当前用户可读写，重启可重建
 │   ├── daemon.sock                    # 主控制面/数据面 Unix Domain Socket (0o600)
 │   ├── daemon.pid                     # JSON 元数据: pid, bootId, protocolVersion, wsUrl
-│   ├── daemon.token                   # 随机 32 字节 Bearer Token (0o600)
-│   ├── process-host.sock              # Detached process-host Sidecar Socket，Daemon 重启期间托管子进程并支持热重附 (0o600)
+│   ├── daemon.token                   # 随机 32 字节 Bearer Token (0o600，绝不进入浏览器或受管 Agent)
+│   ├── process-host.sock              # Detached process-host Sidecar Socket (0o600；连接前校验父目录 0o700/属主 UID/禁软链，indeterminate 时 fail-closed)
 │   ├── process-host.pid               # process-host 进程元数据 (pid, socketPath, startedAtMs)
 │   └── hook.sock                      # 专供外部 CLI Agent Hooks 上报状态的轻量入口 (0o600)
 │
 ├── data/                              # [持久态] 权限 0o700，跨重启保留
-│   ├── state.db                       # SQLite (WAL 模式): Workspaces, Sessions, AgentEvents, Tasks
-│   ├── state.db-wal / state.db-shm
-│   ├── devices.db                     # 已授权浏览设备的公钥指纹、名称、配对来源 Hub 与过期时间（零明文凭据）
+│   ├── state.db                       # SQLite (WAL 模式，0o600): Workspaces, Sessions, AgentEvents, Tasks
+│   ├── state.db-wal / state.db-shm    # SQLite WAL/SHM 附属文件 (0o600)
+│   ├── devices.db                     # 已授权浏览设备的公钥指纹、11 项最小权限、配对来源 Hub 与 90 天绝对上限 (0o600，零明文凭据)
 │   ├── nodes/                         # 节点与多 Hub 互联私有目录 (0o700)，身份与授权留在本机
-│   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，公钥 SHA-256 即 nodeId，严禁跨机拷贝)
-│   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 列表 (upstreams[])、协作主机公钥及 syncTasks 状态 (0o600)
+│   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，禁软链 + O_NOFOLLOW，公钥 SHA-256 即 nodeId)
+│   │   ├── secrets.json               # 独立凭据文件：lanSecret 与 upstreams[].secret (0o600，禁软链 + O_NOFOLLOW + O_EXCL 原子替换)
+│   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 元数据 (无密钥)、协作主机公钥及 syncTasks 状态 (0o600)
 │   ├── removals/                      # 未完成 Worktree 删除意图记录（崩溃恢复用）
 │   └── logs/
-│       ├── daemon.log                 # 守护进程滚动日志
-│       └── sessions/<session-id>.log  # 可选会话审计日志
+│       ├── daemon.log                 # 守护进程滚动日志（轮转限额管理）
+│       ├── security-audit.jsonl       # 结构化安全审计日志（父目录 0o700、文件 0o600、拒软链 + O_NOFOLLOW、串行锁、10MB×5 备份及 90 天轮转）
+│       └── sessions/<session-id>.log  # [规划态 / 未实现占位] 可选会话级审计日志，当前会话事件统一持久化于 state.db
 │
 ├── config/                            # [配置态] 用户可版本化/备份的配置
-│   ├── config.toml                    # 全局配置（默认 Shell、Agent 路径、端口、遥测开关）
-│   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表
-│   └── agents/                        # 自定义 Agent Adapter 包目录 (<id>/adapter.json + index.mjs，兼容单文件 *.mjs)
+│   ├── config.toml                    # [规划态 / 未实现占位] 全局静态配置文件，当前设置通过 RPC 持久化于 state.db
+│   ├── publisher.pem                  # 业务插件发布者 Ed25519 公钥（校验属主 UID、禁软链、禁 group/world 写；可配合 publishers.d/ 与 publisher-keyring.json 轮换）
+│   ├── revoked-versions.json          # [可选] 经发布者验签的业务插件吊销列表（install/重启/rollback 全路径阻断）
+│   ├── plugins-v1/                    # 已验签业务插件归档与 current/previous/superseded 指针 (0o700/0o600)
+│   ├── trusted-plugins.json           # Agent 适配器显式信任登记表（pluginId + 内容/入口 SHA-256，0o600，未授权 custom/单文件插件严禁 import()）
+│   ├── agent-links.json               # 本机显式链接 (--link) 的外部自定义 Agent Adapter 开发目录列表 (0o600)
+│   └── agents/                        # 自定义 Agent Adapter 包目录 (<id>/adapter.json + index.mjs，兼容单文件 *.mjs 需显式信任并提示迁移)
 │
 └── worktrees/                         # [隔离工作树] 与控制数据物理分离，便于空间管理
     └── <repo-slug>/

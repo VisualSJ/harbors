@@ -234,3 +234,66 @@
   display: block;
   margin: 3px 0 10px;
 }
+
+.hb-relay-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hb-relay-panel {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.hb-relay-panel h2 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.hb-relay-list {
+  display: grid;
+  gap: 8px;
+}
+
+.hb-relay-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.hb-relay-item code {
+  font: 12px/1.4 var(--font-mono);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.hb-relay-confirm {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+
+.hb-relay-confirm strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.hb-relay-form {
+  display: grid;
+  gap: 10px;
+}

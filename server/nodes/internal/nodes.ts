@@ -1,29 +1,51 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { createSecureContext } from 'node:tls'
 import { hostname, networkInterfaces } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   buildPairUrl,
   createHarborError,
+  DEFAULT_DEVICE_CAPABILITIES,
+  DEFAULT_PEER_WRITE_CAP_CEILING,
+  DENY_ALL_DEVICE_CAPABILITIES,
+  DENY_PEER_EFFECTIVE_GRANT,
+  deriveCanonicalHubKey,
+  DEVICE_CAPABILITIES,
   err,
   hostKey,
+  HUB_SECRET_MIN_LENGTH,
   HubManageParamsSchema,
+  intersectDeviceCapabilities,
+  INVITE_TTL_MS,
+  isPrivateOrLoopbackHostname,
+  isPublicPlaintextWsUrl,
   NodeDelegateResult,
   NodeGrant,
   NodeOperation,
   NodeProgress,
   NodeSnapshot,
+  normalizeDeviceCapabilities,
   OFFICIAL_HUB_ID,
   OFFICIAL_HUB_NAME,
   OFFICIAL_HUB_URL,
   OFFICIAL_HUB_WEB_URL,
   ok,
   parsePairUrl,
+  PEER_SOURCE_FORWARD_POLICY,
+  PEER_TARGET_RESOURCE_POLICY_DIRECT,
+  PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
+  PEER_V2_LEGACY_UPGRADE_CAP_CEILING,
   randomHex,
+  READ_ONLY_PEER_CAP_CEILING,
   RPC_METHOD,
   TaskSyncDeltaSchema,
+  verifyInviteProof,
   workbenchBuilds,
+  type AuthzPort,
+  type DeviceCapabilities,
   type HubInviteResult,
+  type HubLinkState,
   type HubManageParams,
   type HubPendingPairing,
   type HubStatus,
@@ -32,8 +54,15 @@ import {
   type HubVisibility,
   type LanStatus,
   type NodeDiscoverableHost,
+  type NodeInviteResult,
+  type NodeOutgoingPairing,
   type NodeStatus,
+  type PeerEffectiveGrant,
+  type PeerLinkState,
   type Result,
+  type SecurityAuditEventInput,
+  type SecurityAuditPort,
+  type SecurityAuditRecordResult,
   type ServerEvent
 } from '@harbor/contracts'
 import {
@@ -54,8 +83,16 @@ import {
   type PeerRouteLink,
   type PendingSasApproval
 } from './peer-e2ee.js'
+import {
+  ensureSecurePrivateDir,
+  readNodeSecrets,
+  readPrivateJsonFile,
+  writeNodeSecrets,
+  writePrivateJsonAtomic,
+  type NodeSecrets
+} from './secrets.js'
 
-const INVITE_TTL_MS = 120_000
+const MAX_ACTIVE_INVITES = 64
 const hostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/
 
 interface StoredPeer {
@@ -66,15 +103,21 @@ interface StoredPeer {
   alias?: string
   paused?: boolean
   allowWorkbench?: boolean
+  taskRead?: boolean
+  taskWrite?: boolean
+  taskExecute?: boolean
   syncTasks?: boolean
+  delegatedCapCeiling?: Partial<DeviceCapabilities>
 }
 
 interface StoredNodesState {
+  version?: number
   defaultHost?: string
   name?: string
   enabled: boolean
   allowLan?: boolean
   allowOfficial?: boolean
+  pairWebBaseUrl?: string
   discovery: boolean
   port: number
   lanSecret?: string
@@ -85,6 +128,7 @@ interface StoredNodesState {
 interface BrowserSubscriber {
   readonly deviceId?: string
   readonly multiHost?: boolean
+  readonly deviceCapabilities?: Readonly<Record<string, boolean>>
   readonly id: string
   sendEvent(event: ServerEvent): boolean
   sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
@@ -92,17 +136,27 @@ interface BrowserSubscriber {
 
 export interface WorkbenchChannelHandle {
   call(input: Extract<NodeOperation, { op: 'workbench' }>): Promise<unknown>
+  updateAuthz?(authz: {
+    readonly peerGrant?: PeerEffectiveGrant
+    readonly delegatedCapabilities?: Partial<DeviceCapabilities>
+    readonly sourceForwardPolicy?: Partial<DeviceCapabilities>
+    readonly targetResourcePolicy?: Partial<DeviceCapabilities>
+    readonly pairingVersion?: 2 | 3
+  }): void
   close(): void
 }
 
 interface InviteTicket {
   readonly inviteId: string
+  readonly kind: 'device' | 'node'
   readonly hubId: string
+  readonly canonicalHubKey: string
   readonly hubName: string
   readonly oneTimeSecret: string
   readonly url: string
   readonly expiresAtMs: number
   boundPeerId?: string
+  consumed?: boolean
 }
 
 export interface CreateNodesOptions {
@@ -110,20 +164,109 @@ export interface CreateNodesOptions {
   readonly loopbackOnly: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly pairWebBaseUrl?: string
+  readonly lanTlsCertPath?: string
+  readonly lanTlsKeyPath?: string
   readonly devices?: HubDeviceStorePort
+  readonly authz?: AuthzPort
+  readonly securityAudit?: SecurityAuditPort
   readonly getBrowserBridge?: () => RemoteBrowserDispatcherBridge | undefined
   readonly onHubChanged?: () => void
+  readonly onDeviceRevoked?: (deviceId: string) => void
+  readonly onDeviceTaskExecuteRevoked?: (deviceId: string) => void
   readonly execute: (
     input: NodeOperation,
-    caller?: { readonly nodeId: string; readonly name?: string }
+    caller?: {
+      readonly nodeId: string
+      readonly name?: string
+      readonly taskRead?: boolean
+      readonly peerGrant?: Partial<PeerEffectiveGrant> | null
+      readonly delegatedCapabilities?: Partial<DeviceCapabilities> | null
+      readonly sourceForwardPolicy?: Partial<DeviceCapabilities> | null
+      readonly targetResourcePolicy?: Partial<DeviceCapabilities> | null
+      readonly pairingVersion?: 2 | 3
+      readonly viaPhone?: boolean
+      readonly isLocalSelf?: boolean
+    }
   ) => Promise<unknown>
   readonly changed: (host?: string, topic?: 'tasks' | 'settings' | 'catalog') => void
   readonly openWorkbench: (
     nodeId: string,
     send: (data: unknown) => void,
-    viaPhone: boolean
+    viaPhone: boolean,
+    initialAuthz?: {
+      readonly peerGrant: PeerEffectiveGrant
+      readonly pairingVersion?: 2 | 3
+    }
   ) => WorkbenchChannelHandle
   readonly getLocalTaskCount?: () => number
+  readonly now?: () => number
+}
+
+function readTlsFileStrict(rawPath: string, isPrivateKey: boolean): Buffer {
+  const abs = resolve(rawPath)
+  const label = isPrivateKey ? 'LAN TLS private key' : 'LAN TLS certificate'
+  const st = lstatSync(abs)
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlink ${label}: ${abs}`)
+  }
+  if (!st.isFile()) {
+    throw new Error(`Expected regular file for ${label}: ${abs}`)
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`Insecure ownership on ${label} (${abs}): expected uid ${process.getuid()}, got ${st.uid}`)
+  }
+  if (isPrivateKey && process.platform !== 'win32' && (st.mode & 0o777) !== 0o600) {
+    throw new Error(
+      `Insecure permissions on ${label} (${abs}): expected 0600, got 0${(st.mode & 0o777).toString(8)}`
+    )
+  }
+  const noFollow =
+    process.platform !== 'win32' && typeof constants.O_NOFOLLOW === 'number'
+      ? constants.O_NOFOLLOW
+      : 0
+  const fd = openSync(abs, constants.O_RDONLY | noFollow)
+  try {
+    const fst = fstatSync(fd)
+    if (!fst.isFile()) {
+      throw new Error(`Expected regular file descriptor for ${label}: ${abs}`)
+    }
+    if (typeof process.getuid === 'function' && fst.uid !== process.getuid()) {
+      throw new Error(`Insecure ownership on ${label} (${abs})`)
+    }
+    if (isPrivateKey && process.platform !== 'win32' && (fst.mode & 0o777) !== 0o600) {
+      throw new Error(
+        `Insecure permissions on ${label} (${abs}): expected 0600, got 0${(fst.mode & 0o777).toString(8)}`
+      )
+    }
+    return readFileSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function loadValidatedLanTls(
+  certPathRaw?: string,
+  keyPathRaw?: string
+): { readonly cert: Buffer; readonly key: Buffer } | undefined {
+  const certPath = certPathRaw?.trim() || ''
+  const keyPath = keyPathRaw?.trim() || ''
+  if (!certPath && !keyPath) return undefined
+  if (!certPath || !keyPath) {
+    throw new Error(
+      'Fail-closed: both lanTlsCertPath and lanTlsKeyPath must be provided together (refusing plaintext HTTP fallback)'
+    )
+  }
+  const cert = readTlsFileStrict(certPath, false)
+  const key = readTlsFileStrict(keyPath, true)
+  try {
+    createSecureContext({ cert, key })
+  } catch (error) {
+    throw new Error(
+      `Fail-closed: invalid LAN TLS certificate/key pair: ${error instanceof Error ? error.message : String(error)}`
+    )
+  }
+  return { cert, key }
 }
 
 function resolveProductionFrontendDist(configured?: string): string | null {
@@ -153,7 +296,12 @@ function normalizeWsUrl(rawUrl: string): Result<{ readonly wsUrl: string; readon
     }
     const wsProto = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:'
     const httpProto = wsProto === 'wss:' ? 'https:' : 'http:'
-    const wsPath = parsed.pathname === '/' || !parsed.pathname ? '/ws' : parsed.pathname
+    let wsPath = parsed.pathname.replace(/\/{2,}/g, '/')
+    if (!wsPath || wsPath === '/') {
+      wsPath = '/ws'
+    } else {
+      wsPath = wsPath.replace(/\/+$/, '') || '/ws'
+    }
     return ok({
       wsUrl: `${wsProto}//${parsed.host}${wsPath}`,
       httpOrigin: `${httpProto}//${parsed.host}`
@@ -163,26 +311,64 @@ function normalizeWsUrl(rawUrl: string): Result<{ readonly wsUrl: string; readon
   }
 }
 
+export function validatePairWebBaseUrl(rawUrl: string): Result<string> {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端地址不能为空'))
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return err(createHarborError('INVALID_ARGUMENT', '无效的独立前端 URL，请输入完整 http(s):// 地址'))
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端 URL 须使用 https://（或回环/私网 http://）'))
+  }
+  if (parsed.username || parsed.password) {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端 URL 不得包含内嵌账号密码'))
+  }
+  if (parsed.search || parsed.hash) {
+    return err(createHarborError('INVALID_ARGUMENT', '独立前端 URL 不得包含查询参数或 #fragment'))
+  }
+  if (parsed.protocol === 'http:' && !isPrivateOrLoopbackHostname(parsed.hostname)) {
+    return err(
+      createHarborError('INVALID_ARGUMENT', '公网独立前端地址必须使用 https://；仅回环或私网地址允许 http://')
+    )
+  }
+  const cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+  return ok(cleanPath && cleanPath !== '/' ? `${parsed.origin}${cleanPath}` : parsed.origin)
+}
+
 export function createNodes(options: CreateNodesOptions) {
+  const now = () => (options.now ? options.now() : Date.now())
   const dir = join(options.dataDir, 'nodes')
   const statePath = join(dir, 'state.json')
   const isLanLoopback = Boolean(options.lanLoopbackOnly || options.loopbackOnly)
 
   let state: StoredNodesState = {
+    version: 2,
     enabled: false,
     allowLan: false,
     allowOfficial: false,
     discovery: false,
     port: 0,
-    lanSecret: randomHex(32),
     upstreams: [],
     peers: []
+  }
+  let secrets: NodeSecrets = {
+    version: 1,
+    lanSecret: randomHex(32),
+    upstreamSecrets: {}
   }
   let unavailable = false
   let closed = false
   let identity: NodeIdentity | undefined
   let embeddedLanHub: HubServerHandle | null = null
   let embeddedLanBindHost = '0.0.0.0'
+  let embeddedLanTlsActive = false
+  let lanLinkState: HubLinkState = 'disabled'
+  let lanLastError: string | undefined
   let restoreError: string | undefined
   let autoLanInvite: InviteTicket | undefined
   let autoOfficialInvite: InviteTicket | undefined
@@ -198,10 +384,30 @@ export function createNodes(options: CreateNodesOptions) {
     return { wsUrl: OFFICIAL_HUB_URL, webUrl: OFFICIAL_HUB_WEB_URL }
   }
 
+  function resolvePairWebBase(): { readonly url?: string; readonly invalidError?: string } {
+    const candidates: readonly (readonly [string, string | undefined])[] = [
+      ['pairWebBaseUrl', state.pairWebBaseUrl],
+      ['pairWebBaseUrl option', options.pairWebBaseUrl],
+      ['HARBOR_FRONTEND_URL', process.env.HARBOR_FRONTEND_URL]
+    ]
+    for (const [label, raw] of candidates) {
+      const trimmed = raw?.trim()
+      if (!trimmed) continue
+      const validated = validatePairWebBaseUrl(trimmed)
+      if (validated.ok) return { url: validated.value }
+      return { invalidError: `独立前端地址（${label}）配置无效：${validated.error.message}` }
+    }
+    return {}
+  }
+
   const connectors = new Map<string, HubConnectorHandle>()
+  const hubLinkStates = new Map<string, HubLinkState>()
+  const hubLastErrors = new Map<string, string>()
   const directoriesByHub = new Map<string, readonly { nodeId: string; publicKey: string; name?: string; visibility: HubVisibility }[]>()
   const routesByPeer = new Map<string, Map<string, PeerRouteLink>>()
   const selectedHubByPeer = new Map<string, string>()
+  const lastPeerWorkbench = new Map<string, boolean>()
+  const peerAuthErrors = new Map<string, string>()
   const dialingPeerHub = new Set<string>()
   const invites = new Map<string, InviteTicket>()
   const pendingSas = new Map<string, PendingSasApproval | PendingDeviceSasApproval>()
@@ -220,7 +426,43 @@ export function createNodes(options: CreateNodesOptions) {
     return identity
   }
 
+  function formatAuditTarget(kind: string, id: string): string {
+    return `${kind}:${/^[a-f0-9]{32,}$/i.test(id) ? id.slice(0, 12) : id}`
+  }
+
+  async function recordAudit(
+    event: SecurityAuditEventInput
+  ): Promise<SecurityAuditRecordResult | undefined> {
+    if (!options.securityAudit) return undefined
+    return options.securityAudit.record(event)
+  }
+
+  function trySaveState(notifyNode = true): { readonly ok: boolean; readonly error?: string } {
+    try {
+      saveState(notifyNode)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  function withAuditDegraded(
+    status: HubStatus,
+    auditRes?: SecurityAuditRecordResult,
+    extraWarning?: string
+  ): HubStatus {
+    const degraded = Boolean(auditRes?.auditDegraded || extraWarning)
+    const warning = [auditRes?.warning, extraWarning].filter(Boolean).join('; ') || undefined
+    return {
+      ...status,
+      ...(degraded ? { auditDegraded: true } : {}),
+      ...(warning ? { warning } : {})
+    }
+  }
+
   function findPeer(id: unknown): StoredPeer | undefined {
+    if (typeof id !== 'string') return undefined
+    if (options.securityAudit?.isPeerRevoked(id)) return undefined
     return state.peers.find((p) => p.nodeId === id)
   }
 
@@ -232,6 +474,97 @@ export function createNodes(options: CreateNodesOptions) {
         .slice(0, 48) ||
       'Harbor Host'
     )
+  }
+
+  function isPublicHub(hubId: string): boolean {
+    if (hubId === 'lan' || hubId === 'local') return false
+    if (hubId === OFFICIAL_HUB_ID) return true
+    const upstream = (state.upstreams ?? []).find((u) => u.hubId === hubId)
+    if (!upstream) return true
+    const hasSecret = Boolean(getUpstreamSecret(upstream))
+    return !hasSecret && !upstream.requiresSecret
+  }
+
+  function publicSafeDisplayName(hubId: string): string {
+    if (!isPublicHub(hubId)) return deviceName()
+    // On public/official relays, never leak raw os.hostname(); use explicit user name or anonymous short ID.
+    if (state.name && state.name.trim()) return state.name.trim()
+    return `Host-${ensureIdentity().nodeId.slice(0, 8)}`
+  }
+
+  function canonicalHubKeyForHub(hubId: string): string {
+    const id = ensureIdentity()
+    if (hubId === 'lan' || hubId === 'local') {
+      return deriveCanonicalHubKey({ isLan: true, hostNodeId: id.nodeId })
+    }
+    if (hubId === OFFICIAL_HUB_ID) {
+      return deriveCanonicalHubKey({ url: resolveOfficialEndpoints().wsUrl })
+    }
+    const upstream = (state.upstreams ?? []).find((u) => u.hubId === hubId)
+    if (upstream) {
+      if (upstream.canonicalHubKey) return upstream.canonicalHubKey
+      try {
+        return deriveCanonicalHubKey({ url: upstream.url })
+      } catch {
+        return `hub:${upstream.hubId}`
+      }
+    }
+    const conn = connectors.get(hubId)
+    if (conn) {
+      try {
+        return deriveCanonicalHubKey({ url: conn.url, isLan: conn.isLan, hostNodeId: id.nodeId })
+      } catch {
+        return `hub:${hubId}`
+      }
+    }
+    return `hub:${hubId}`
+  }
+
+  function getUpstreamSecret(upstream: HubUpstreamConfig): string | undefined {
+    const byKey = upstream.canonicalHubKey ? secrets.upstreamSecrets[upstream.canonicalHubKey] : undefined
+    const byId = secrets.upstreamSecrets[upstream.hubId]
+    return byKey || byId || upstream.secret
+  }
+
+  function setUpstreamSecret(hubId: string, canonicalKey: string | undefined, secretValue: string | undefined): void {
+    const next: Record<string, string> = { ...secrets.upstreamSecrets }
+    delete next[hubId]
+    if (canonicalKey) delete next[canonicalKey]
+    if (secretValue && secretValue.length > 0) {
+      next[hubId] = secretValue
+      if (canonicalKey) next[canonicalKey] = secretValue
+    }
+    secrets = {
+      version: 1,
+      lanSecret: secrets.lanSecret,
+      upstreamSecrets: next
+    }
+  }
+
+  function stripSecretsForState(src: StoredNodesState): StoredNodesState {
+    const cleanUpstreams: HubUpstreamConfig[] = (src.upstreams ?? []).map((u) => {
+      const { secret: _drop, ...rest } = u
+      let cKey = rest.canonicalHubKey
+      if (!cKey) {
+        try {
+          cKey = deriveCanonicalHubKey({ url: rest.url })
+        } catch {
+          cKey = `hub:${rest.hubId}`
+        }
+      }
+      const hadSecret = Boolean(getUpstreamSecret(u) || rest.requiresSecret)
+      return {
+        ...rest,
+        canonicalHubKey: cKey,
+        ...(hadSecret ? { requiresSecret: true } : {})
+      }
+    })
+    const { lanSecret: _dropLan, ...restState } = src
+    return {
+      ...restState,
+      version: 2,
+      upstreams: cleanUpstreams
+    }
   }
 
   function listLanHosts(): string[] {
@@ -251,23 +584,108 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function saveState(notifyNode = true): void {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const tmp = `${statePath}.tmp`
-    writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
-    renameSync(tmp, statePath)
+    if (unavailable) {
+      throw new Error('节点配置不可用，拒绝覆盖损坏的 state.json')
+    }
+    ensureSecurePrivateDir(dir)
+    const cleanState = stripSecretsForState(state)
+    state = cleanState
+    writeNodeSecrets(dir, secrets)
+    writePrivateJsonAtomic(statePath, cleanState)
     if (notifyNode) options.changed()
     emitHubChanged()
   }
 
+  function persistenceDegradedMeta(): {
+    readonly securityPersistenceDegraded?: boolean
+    readonly securityPersistenceWarning?: string
+  } {
+    const auditStatus = options.securityAudit?.getStatus()
+    if (!auditStatus?.securityPersistenceDegraded) return {}
+    const warning =
+      auditStatus.lastError
+        ? `安全审计持久化已降级（${auditStatus.failedWriteCount} 次失败）：${auditStatus.lastError}`
+        : `安全审计持久化已降级（${auditStatus.failedWriteCount} 次失败）`
+    return {
+      securityPersistenceDegraded: true,
+      securityPersistenceWarning: warning
+    }
+  }
+
+  function peerToEffectiveGrant(p?: StoredPeer): PeerEffectiveGrant {
+    if (!p || p.paused || (p.grant !== 'read' && p.grant !== 'write')) {
+      return DENY_PEER_EFFECTIVE_GRANT
+    }
+    const workbench = p.allowWorkbench === true
+    if (p.grant === 'read') {
+      const rawCeiling = p.delegatedCapCeiling
+        ? normalizeDeviceCapabilities(p.delegatedCapCeiling)
+        : DENY_ALL_DEVICE_CAPABILITIES
+      return {
+        grant: 'read',
+        workbench,
+        taskRead: p.taskRead === true,
+        taskWrite: false,
+        taskExecute: false,
+        syncTasks: false,
+        delegatedCapCeiling: intersectDeviceCapabilities(rawCeiling, READ_ONLY_PEER_CAP_CEILING)
+      }
+    }
+    const ceiling = p.delegatedCapCeiling
+      ? normalizeDeviceCapabilities(p.delegatedCapCeiling)
+      : DENY_ALL_DEVICE_CAPABILITIES
+    return {
+      grant: 'write',
+      workbench,
+      taskRead: p.taskRead === true,
+      taskWrite: p.taskWrite === true,
+      taskExecute: p.taskExecute === true,
+      syncTasks: workbench && p.syncTasks === true,
+      delegatedCapCeiling: Object.freeze({ ...ceiling, multiHost: false })
+    }
+  }
+
   function localPermissions(peerNodeId: string): PeerPermissionsPayload {
-    const p = findPeer(peerNodeId)
-    const allow = p?.allowWorkbench === true
+    const eg = peerToEffectiveGrant(findPeer(peerNodeId))
     return {
       name: deviceName(),
-      pairingVersion: 2,
-      grant: 'none',
-      workbench: allow,
-      syncTasks: allow && p?.syncTasks === true
+      pairingVersion: 3,
+      grant: eg.grant,
+      workbench: eg.workbench,
+      taskRead: eg.taskRead,
+      taskWrite: eg.taskWrite,
+      taskExecute: eg.taskExecute,
+      syncTasks: eg.syncTasks,
+      delegatedCapCeiling: eg.delegatedCapCeiling
+    }
+  }
+
+  function computeOutboundDelegatedCaps(conn?: BrowserSubscriber): DeviceCapabilities {
+    if (conn?.deviceId) {
+      const deviceCaps =
+        conn.deviceCapabilities !== undefined
+          ? normalizeDeviceCapabilities(conn.deviceCapabilities)
+          : options.devices?.capabilities
+            ? normalizeDeviceCapabilities(options.devices.capabilities(conn.deviceId))
+            : DENY_ALL_DEVICE_CAPABILITIES
+      return intersectDeviceCapabilities(deviceCaps, PEER_SOURCE_FORWARD_POLICY)
+    }
+    return PEER_SOURCE_FORWARD_POLICY
+  }
+
+  function syncLiveWorkbenchChannels(peerNodeId: string): void {
+    const eg = peerToEffectiveGrant(findPeer(peerNodeId))
+    if (eg.grant === 'none' || !eg.workbench) {
+      closeInboundWorkbenchChannels(peerNodeId)
+      for (const route of onlineCandidateRoutes(peerNodeId)) {
+        route.sendRelease()
+      }
+      return
+    }
+    const map = inboundWorkbenchChannels.get(peerNodeId)
+    if (!map) return
+    for (const ch of map.values()) {
+      ch.updateAuthz?.({ peerGrant: eg })
     }
   }
 
@@ -277,11 +695,31 @@ export function createNodes(options: CreateNodesOptions) {
     return (state.upstreams ?? []).find((u) => u.hubId === hubId)?.name ?? hubId
   }
 
+  function inviteMatchesHub(inv: InviteTicket, hubId: string): boolean {
+    if (inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local')) return true
+    return inv.canonicalHubKey === canonicalHubKeyForHub(hubId)
+  }
+
+  function evictOldestInvitesIfNeeded(): void {
+    while (invites.size >= MAX_ACTIVE_INVITES) {
+      const oldestId = invites.keys().next().value
+      if (oldestId === undefined) break
+      invites.delete(oldestId)
+      if (autoLanInvite?.inviteId === oldestId) autoLanInvite = undefined
+      if (autoOfficialInvite?.inviteId === oldestId) autoOfficialInvite = undefined
+    }
+  }
+
+  function registerInviteTicket(ticket: InviteTicket): void {
+    evictOldestInvitesIfNeeded()
+    invites.set(ticket.inviteId, ticket)
+  }
+
   function sweepExpiredTickets(): void {
-    const now = Date.now()
+    const time = now()
     let dirty = false
     for (const [id, inv] of invites) {
-      if (inv.expiresAtMs <= now) {
+      if (inv.expiresAtMs <= time) {
         invites.delete(id)
         if (autoLanInvite?.inviteId === id) autoLanInvite = undefined
         if (autoOfficialInvite?.inviteId === id) autoOfficialInvite = undefined
@@ -289,12 +727,13 @@ export function createNodes(options: CreateNodesOptions) {
       }
     }
     for (const [id, req] of pendingSas) {
-      if (req.expiresAtMs <= now) {
+      if (req.expiresAtMs <= time) {
         pendingSas.delete(id)
         dirty = true
       }
     }
     try {
+      browserE2ee?.renewActiveDevices()
       options.devices?.sweep()
     } catch {
       // Never crash daemon on device sweep
@@ -305,21 +744,48 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
-  function buildAllowedClients(): string[] {
-    const peerIds = state.peers.filter((p) => !p.paused).map((p) => p.nodeId)
-    const deviceIds = options.devices?.allowedDeviceIds() ?? []
+  function buildAllowedClients(targetHubId?: string): string[] {
+    const peerIds = state.peers
+      .filter((p) => !p.paused && !options.securityAudit?.isPeerRevoked(p.nodeId))
+      .map((p) => p.nodeId)
+    const targetCanonicalKey = targetHubId ? canonicalHubKeyForHub(targetHubId) : undefined
+    const allDevices = options.devices?.listHubDevices() ?? []
+    const allowedDeviceSet = new Set(
+      (options.devices?.allowedDeviceIds() ?? []).filter(
+        (id) => !options.securityAudit?.isDeviceRevoked(id)
+      )
+    )
+    const deviceIds: string[] = []
+    if (targetCanonicalKey) {
+      for (const dev of allDevices) {
+        if (!allowedDeviceSet.has(dev.deviceId)) continue
+        const devKey = dev.canonicalHubKey || (dev.hubId ? canonicalHubKeyForHub(dev.hubId) : undefined)
+        if (devKey === targetCanonicalKey) {
+          deviceIds.push(dev.deviceId)
+        }
+      }
+      // Include devices that have allowedDeviceIds entries without metadata only for non-public hubs
+      if (!targetHubId || !isPublicHub(targetHubId)) {
+        const listed = new Set(allDevices.map((d) => d.deviceId))
+        for (const id of allowedDeviceSet) {
+          if (!listed.has(id)) deviceIds.push(id)
+        }
+      }
+    } else {
+      deviceIds.push(...allowedDeviceSet)
+    }
     return [...new Set([...peerIds, ...deviceIds])]
   }
 
   function buildActiveInvitesForHub(hubId: string): string[] {
-    const now = Date.now()
+    const time = now()
     const out: string[] = []
     for (const inv of invites.values()) {
-      if (inv.expiresAtMs > now && (inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local'))) {
+      if (inv.expiresAtMs > time && inviteMatchesHub(inv, hubId)) {
         out.push(inv.inviteId)
       }
     }
-    return out
+    return out.length > MAX_ACTIVE_INVITES ? out.slice(-MAX_ACTIVE_INVITES) : out
   }
 
   function syncAllHubPolicies(): void {
@@ -427,20 +893,62 @@ export function createNodes(options: CreateNodesOptions) {
     get identity() {
       return ensureIdentity()
     },
+    now,
+    getCanonicalHubKey: (hubId) => canonicalHubKeyForHub(hubId),
+    isCanonicalHubKeyCompatible(hubId, remoteKey, peerNodeId) {
+      // Allow LAN-host <-> LAN-peer interoperability when one side uses `lan:<hostNodeId>`
+      // and the other dials the same private/loopback embedded LAN Hub via `ws://<lan-ip>:<port>/ws`.
+      if (hubId === 'lan' || hubId === 'local') {
+        try {
+          const parsed = new URL(remoteKey)
+          return (
+            (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+            isPrivateOrLoopbackHostname(parsed.hostname)
+          )
+        } catch {
+          return false
+        }
+      }
+      const conn = connectors.get(hubId)
+      if (conn && remoteKey === `lan:${peerNodeId.toLowerCase()}`) {
+        try {
+          const parsed = new URL(conn.url)
+          return (
+            (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+            isPrivateOrLoopbackHostname(parsed.hostname)
+          )
+        } catch {
+          return false
+        }
+      }
+      return false
+    },
     sendRelay(hubId, toId, channelId, payload) {
       return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
     },
     getKnownPeer: (nodeId) => findPeer(nodeId),
     getLocalPermissions: (peerNodeId) => localPermissions(peerNodeId),
-    consumeInviteSecret(inviteId) {
+    verifyAndConsumeInvite({ inviteId, hubId, peerNodeId, transcriptHash, inviteProof }) {
       sweepExpiredTickets()
       const inv = invites.get(inviteId)
-      if (!inv) return undefined
+      if (!inv || inv.consumed || inv.expiresAtMs <= now()) return false
+      // Strictly reject browser 'device' invite tickets on the peer/node handshake endpoint!
+      if (inv.kind !== 'node') return false
+      if (!inviteMatchesHub(inv, hubId)) return false
+      if (inv.boundPeerId) return false
+      if (!verifyInviteProof(inviteProof, inv.oneTimeSecret, transcriptHash)) return false
+      // Atomically claim & consume before any async boundary so concurrent attempts succeed only once.
+      inv.boundPeerId = peerNodeId ?? 'claimed'
+      inv.consumed = true
       invites.delete(inviteId)
       if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
       if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
       syncAllHubPolicies()
-      return inv.oneTimeSecret
+      return true
+    },
+    onOutgoingPairingChanged() {
+      options.changed()
+      emitHubChanged()
     },
     onAutoPairWithInvite(peerNodeId, peerPublicKey, peerName) {
       let existing = findPeer(peerNodeId)
@@ -487,11 +995,14 @@ export function createNodes(options: CreateNodesOptions) {
         previous.close()
       }
       hubMap.set(route.hubId, route)
+      lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
+      peerAuthErrors.delete(route.peerNodeId)
       selectOptimalRoute(route.peerNodeId)
       options.changed(route.peerNodeId)
       emitHubChanged()
     },
     onRouteUpdated(route, topic) {
+      lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
       const peerRecord = findPeer(route.peerNodeId)
       if (peerRecord && route.name && route.name !== peerRecord.name) {
         peerRecord.name = route.name
@@ -522,18 +1033,25 @@ export function createNodes(options: CreateNodesOptions) {
       }
       emitHubChanged()
     },
-    async onExecuteRequest(peerNodeId, input) {
+    async onExecuteRequest(peerNodeId, input, routeMeta) {
       const peerRecord = findPeer(peerNodeId)
       const active = selectOptimalRoute(peerNodeId)
-      if (!peerRecord || peerRecord.paused || !peerRecord.allowWorkbench || !active?.supportsControl) {
+      const peerGrant = peerToEffectiveGrant(peerRecord)
+      if (!peerRecord || peerRecord.paused || !active?.supportsControl || peerGrant.grant === 'none') {
         throw new Error('未授权工作台控制')
       }
-      if (input.op === 'taskSync' && !(peerRecord.syncTasks === true && active.syncTasks === true)) {
+      const pairingVersion = routeMeta?.pairingVersion ?? active.pairingVersion
+      if (input.op === 'taskSync' && !(peerGrant.grant === 'write' && peerGrant.syncTasks === true && active.syncTasks === true)) {
         throw new Error('未开启任务账本共享')
       }
       if (input.op === 'workbench') {
+        if (!peerGrant.workbench) {
+          throw new Error('未授权工作台控制')
+        }
         if (input.method === 'device.rename') {
-          if (input.viaPhone) throw new Error('仅限已授权的电脑')
+          if (input.viaPhone || peerGrant.grant !== 'write' || !input.delegatedCapabilities) {
+            throw new Error('仅限已授权的电脑')
+          }
           await manageNodes({ action: 'rename', name: input.params?.name })
           return { result: true }
         }
@@ -551,16 +1069,19 @@ export function createNodes(options: CreateNodesOptions) {
             peerNodeId,
             (streamData) => {
               const currentPeer = findPeer(peerNodeId)
+              const liveGrant = peerToEffectiveGrant(currentPeer)
               const liveRoute = selectOptimalRoute(peerNodeId)
               if (
-                currentPeer?.allowWorkbench === true &&
+                liveGrant.workbench &&
+                liveGrant.grant !== 'none' &&
                 liveRoute &&
                 inboundWorkbenchChannels.get(peerNodeId)?.get(channelId) === wbChannel
               ) {
                 liveRoute.sendStream(channelId, streamData)
               }
             },
-            input.viaPhone === true
+            input.viaPhone === true,
+            { peerGrant, pairingVersion }
           )
           peerChannels.set(channelId, wbChannel)
         }
@@ -573,11 +1094,22 @@ export function createNodes(options: CreateNodesOptions) {
         }
         return result
       }
+      const viaPhone = input.op !== 'taskSync' && input.viaPhone === true
+      const delegatedCapabilities = input.op === 'taskSync' ? undefined : input.delegatedCapabilities
       const result = await options.execute(input, {
         nodeId: peerRecord.nodeId,
-        name: peerRecord.alias || peerRecord.name
+        name: peerRecord.alias || peerRecord.name,
+        taskRead: peerGrant.taskRead,
+        peerGrant,
+        delegatedCapabilities,
+        sourceForwardPolicy: PEER_SOURCE_FORWARD_POLICY,
+        targetResourcePolicy: viaPhone
+          ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE
+          : PEER_TARGET_RESOURCE_POLICY_DIRECT,
+        pairingVersion,
+        viaPhone
       })
-      if (!peerRecord.allowWorkbench || !selectOptimalRoute(peerNodeId)) {
+      if (!selectOptimalRoute(peerNodeId)) {
         throw new Error('连接已断开')
       }
       return result
@@ -652,17 +1184,27 @@ export function createNodes(options: CreateNodesOptions) {
       identity: ensureIdentity(),
       devices: options.devices,
       bridge,
+      authz: options.authz,
+      securityAudit: options.securityAudit,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
-      verifyAndBindInvite(inviteId, deviceId) {
+      getCanonicalHubKey: (hubId) => canonicalHubKeyForHub(hubId),
+      now,
+      verifyAndBindInvite({ inviteId, hubId, deviceId, transcriptHash, inviteProof }) {
         sweepExpiredTickets()
         const inv = invites.get(inviteId)
-        if (!inv) return undefined
-        if (inv.boundPeerId && inv.boundPeerId !== deviceId) return undefined
+        if (!inv || inv.consumed || inv.expiresAtMs <= now()) return false
+        // Strictly reject 'node' invite tickets on the browser 'device' handshake endpoint!
+        if (inv.kind !== 'device') return false
+        if (!inviteMatchesHub(inv, hubId)) return false
+        if (inv.boundPeerId && inv.boundPeerId !== deviceId) return false
+        if (!verifyInviteProof(inviteProof, inv.oneTimeSecret, transcriptHash)) return false
         inv.boundPeerId = deviceId
-        return inv.oneTimeSecret
+        return true
       },
       consumeInvite(inviteId) {
+        const inv = invites.get(inviteId)
+        if (inv) inv.consumed = true
         invites.delete(inviteId)
         if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
         if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
@@ -690,7 +1232,7 @@ export function createNodes(options: CreateNodesOptions) {
     const visibleOnHub = new Set((directoriesByHub.get(hubId) ?? []).map((e) => e.nodeId))
 
     for (const p of state.peers) {
-      if (p.paused || p.nodeId === myId) continue
+      if (p.paused || p.nodeId === myId || options.securityAudit?.isPeerRevoked(p.nodeId)) continue
       const existing = routesByPeer.get(p.nodeId)?.get(hubId)
       if (existing?.isReady()) continue
       const dialKey = `${hubId}:${p.nodeId}`
@@ -721,6 +1263,7 @@ export function createNodes(options: CreateNodesOptions) {
     readonly secret?: string
     readonly visibility: HubVisibility
     readonly isLan: boolean
+    readonly tlsCa?: string | Buffer
   }): HubConnectorHandle {
     const prev = connectors.get(config.hubId)
     if (prev) prev.close()
@@ -731,6 +1274,7 @@ export function createNodes(options: CreateNodesOptions) {
       url: config.url,
       secret: config.secret,
       isLan: config.isLan,
+      ...(config.tlsCa ? { tlsCa: config.tlsCa } : {}),
       identity: ensureIdentity(),
       getPolicy: () => {
         const latestVisibility: HubVisibility =
@@ -742,14 +1286,28 @@ export function createNodes(options: CreateNodesOptions) {
                 : 'paired_only'
               : (state.upstreams ?? []).find((u) => u.hubId === config.hubId)?.visibility ?? config.visibility
         return {
-          name: deviceName(),
+          name: publicSafeDisplayName(config.hubId),
           visibility: latestVisibility,
-          allowedClients: buildAllowedClients(),
+          allowedClients: buildAllowedClients(config.hubId),
           activeInvites: buildActiveInvitesForHub(config.hubId)
         }
       },
       callbacks: {
-        onStatusChange(hubId, online) {
+        onStatusChange(hubId, online, lastErr, nextLinkState) {
+          if (nextLinkState) {
+            hubLinkStates.set(hubId, nextLinkState)
+          } else {
+            hubLinkStates.set(hubId, online ? 'connected' : 'reconnecting')
+          }
+          if (lastErr) {
+            hubLastErrors.set(hubId, lastErr)
+          } else if (online) {
+            hubLastErrors.delete(hubId)
+          }
+          if (hubId === 'lan') {
+            lanLinkState = nextLinkState ?? (online ? 'connected' : embeddedLanHub ? 'reconnecting' : 'disabled')
+            lanLastError = online ? undefined : lastErr ?? lanLastError
+          }
           if (!online) {
             directoriesByHub.delete(hubId)
             peerHandshakes.dropHub(hubId)
@@ -801,10 +1359,16 @@ export function createNodes(options: CreateNodesOptions) {
     return connector
   }
 
-  function issueInviteInternal(hubId?: string, preferredHost?: string): Result<HubInviteResult> {
+  function issueInviteInternal(
+    hubId?: string,
+    preferredHost?: string,
+    kind: 'device' | 'node' = 'device'
+  ): Result<HubInviteResult> {
     sweepExpiredTickets()
     const id = ensureIdentity()
     const targetHubId = !hubId || hubId === 'local' ? 'lan' : hubId
+    const time = now()
+    const cKey = canonicalHubKeyForHub(targetHubId)
 
     if (targetHubId === 'lan') {
       if (!embeddedLanHub) {
@@ -817,36 +1381,50 @@ export function createNodes(options: CreateNodesOptions) {
           : embeddedLanBindHost !== '0.0.0.0'
             ? embeddedLanBindHost
             : lanHosts[0] ?? '127.0.0.1'
+      if (kind === 'device' && autoLanInvite) {
+        invites.delete(autoLanInvite.inviteId)
+        autoLanInvite = undefined
+      }
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
-      const expiresAtMs = Date.now() + INVITE_TTL_MS
-      const baseUrl = `http://${chosenHost}:${embeddedLanHub.port}`
-      const wsUrl = `ws://${chosenHost}:${embeddedLanHub.port}/ws`
+      const expiresAtMs = time + INVITE_TTL_MS
+      const httpProto = embeddedLanTlsActive ? 'https' : 'http'
+      const wsProto = embeddedLanTlsActive ? 'wss' : 'ws'
+      const baseUrl = `${httpProto}://${chosenHost}:${embeddedLanHub.port}`
+      const wsUrl = `${wsProto}://${chosenHost}:${embeddedLanHub.port}/ws`
+      // Never embed &hs=<lanSecret> in browser QR/device pairing URLs!
+      // Only include hubSecret for node-to-node pairing links where the peer daemon needs LAN admission.
       const url = buildPairUrl({
         baseUrl,
         nodeId: id.nodeId,
         inviteId,
         oneTimeSecret,
         hubWsUrl: wsUrl,
-        hubSecret: state.lanSecret
+        ...(kind === 'node' ? { hubSecret: secrets.lanSecret } : {})
       })
       const ticket: InviteTicket = {
         inviteId,
+        kind,
         hubId: 'lan',
+        canonicalHubKey: cKey,
         hubName: '本机局域网',
         oneTimeSecret,
         url,
         expiresAtMs
       }
-      invites.set(inviteId, ticket)
-      autoLanInvite = ticket
+      registerInviteTicket(ticket)
+      if (kind === 'device') autoLanInvite = ticket
       syncAllHubPolicies()
       return ok({
         inviteId,
+        kind,
         hubId: 'lan',
+        canonicalHubKey: cKey,
         hubName: '本机局域网',
         url,
-        expiresAtMs
+        expiresAtMs,
+        ttlMs: INVITE_TTL_MS,
+        serverTimeMs: time
       })
     }
 
@@ -855,12 +1433,18 @@ export function createNodes(options: CreateNodesOptions) {
       if (!state.allowOfficial || !conn || !conn.isOnline()) {
         return err(createHarborError('UNAVAILABLE', '请先开启并连接官方云端中继 (relay.itharbors.com)'))
       }
+      if (kind === 'device' && autoOfficialInvite) {
+        invites.delete(autoOfficialInvite.inviteId)
+        autoOfficialInvite = undefined
+      }
       const officialEndpoints = resolveOfficialEndpoints()
+      const pairWeb = resolvePairWebBase()
+      const pairWebWarning = pairWeb.url ? undefined : pairWeb.invalidError
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
-      const expiresAtMs = Date.now() + INVITE_TTL_MS
+      const expiresAtMs = time + INVITE_TTL_MS
       const url = buildPairUrl({
-        baseUrl: officialEndpoints.webUrl,
+        baseUrl: pairWeb.url ?? officialEndpoints.webUrl,
         nodeId: id.nodeId,
         inviteId,
         oneTimeSecret,
@@ -868,21 +1452,28 @@ export function createNodes(options: CreateNodesOptions) {
       })
       const ticket: InviteTicket = {
         inviteId,
+        kind,
         hubId: OFFICIAL_HUB_ID,
+        canonicalHubKey: cKey,
         hubName: OFFICIAL_HUB_NAME,
         oneTimeSecret,
         url,
         expiresAtMs
       }
-      invites.set(inviteId, ticket)
-      autoOfficialInvite = ticket
+      registerInviteTicket(ticket)
+      if (kind === 'device') autoOfficialInvite = ticket
       syncAllHubPolicies()
       return ok({
         inviteId,
+        kind,
         hubId: OFFICIAL_HUB_ID,
+        canonicalHubKey: cKey,
         hubName: OFFICIAL_HUB_NAME,
         url,
-        expiresAtMs
+        expiresAtMs,
+        ttlMs: INVITE_TTL_MS,
+        serverTimeMs: time,
+        ...(pairWebWarning ? { pairWebWarning } : {})
       })
     }
 
@@ -897,11 +1488,13 @@ export function createNodes(options: CreateNodesOptions) {
     const norm = normalizeWsUrl(upstream.url)
     if (!norm.ok) return norm
 
+    const pairWeb = resolvePairWebBase()
+    const pairWebWarning = pairWeb.url ? undefined : pairWeb.invalidError
     const inviteId = `inv_${randomHex(12)}`
     const oneTimeSecret = randomHex(32)
-    const expiresAtMs = Date.now() + INVITE_TTL_MS
+    const expiresAtMs = time + INVITE_TTL_MS
     const url = buildPairUrl({
-      baseUrl: norm.value.httpOrigin,
+      baseUrl: pairWeb.url ?? norm.value.httpOrigin,
       nodeId: id.nodeId,
       inviteId,
       oneTimeSecret,
@@ -909,28 +1502,41 @@ export function createNodes(options: CreateNodesOptions) {
     })
     const ticket: InviteTicket = {
       inviteId,
+      kind,
       hubId: upstream.hubId,
+      canonicalHubKey: cKey,
       hubName: upstream.name,
       oneTimeSecret,
       url,
       expiresAtMs
     }
-    invites.set(inviteId, ticket)
+    registerInviteTicket(ticket)
     syncAllHubPolicies()
     return ok({
       inviteId,
+      kind,
       hubId: upstream.hubId,
+      canonicalHubKey: cKey,
       hubName: upstream.name,
       url,
-      expiresAtMs
+      expiresAtMs,
+      ttlMs: INVITE_TTL_MS,
+      serverTimeMs: time,
+      ...(pairWebWarning ? { pairWebWarning } : {})
     })
   }
 
   async function startEmbeddedLanHub(preferredHost?: string): Promise<void> {
     if (embeddedLanHub) return
     ensureIdentity()
-    if (!state.lanSecret || state.lanSecret.length < 16) {
-      state.lanSecret = randomHex(32)
+    lanLinkState = 'starting'
+    lanLastError = undefined
+    if (!secrets.lanSecret || secrets.lanSecret.length < HUB_SECRET_MIN_LENGTH) {
+      secrets = {
+        version: 1,
+        lanSecret: randomHex(32),
+        upstreamSecrets: { ...secrets.upstreamSecrets }
+      }
     }
     const bindHost = isLanLoopback
       ? '127.0.0.1'
@@ -939,55 +1545,104 @@ export function createNodes(options: CreateNodesOptions) {
         : '0.0.0.0'
     const staticDir = resolveProductionFrontendDist(options.frontendDistDir)
     const desiredPort = isLanLoopback ? (state.port || 0) : (state.port || 8787)
+    const tlsCertPath = options.lanTlsCertPath ?? process.env.HARBOR_LAN_TLS_CERT
+    const tlsKeyPath = options.lanTlsKeyPath ?? process.env.HARBOR_LAN_TLS_KEY
+
+    let tls: { readonly cert: Buffer; readonly key: Buffer } | undefined
+    try {
+      tls = loadValidatedLanTls(tlsCertPath, tlsKeyPath)
+    } catch (error) {
+      lanLinkState = 'failed'
+      lanLastError = error instanceof Error ? error.message : String(error)
+      emitHubChanged()
+      throw error
+    }
 
     let hub: HubServerHandle
     try {
       hub = await createHubServer({
         host: bindHost,
         port: desiredPort,
-        secret: state.lanSecret,
-        staticDir
+        secret: secrets.lanSecret,
+        staticDir,
+        ...(tls ? { tls } : {})
       })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || desiredPort === 0) {
+        lanLinkState = 'failed'
+        lanLastError = error instanceof Error ? error.message : String(error)
+        emitHubChanged()
         throw error
       }
-      hub = await createHubServer({
-        host: bindHost,
-        port: 0,
-        secret: state.lanSecret,
-        staticDir
-      })
+      try {
+        hub = await createHubServer({
+          host: bindHost,
+          port: 0,
+          secret: secrets.lanSecret,
+          staticDir,
+          ...(tls ? { tls } : {})
+        })
+      } catch (retryError) {
+        lanLinkState = 'failed'
+        lanLastError = retryError instanceof Error ? retryError.message : String(retryError)
+        emitHubChanged()
+        throw retryError
+      }
     }
 
     embeddedLanHub = hub
     embeddedLanBindHost = bindHost
+    embeddedLanTlsActive = Boolean(tls)
     state.port = hub.port
     state.enabled = true
     state.allowLan = true
     restoreError = undefined
 
     const selfConnectHost = bindHost === '0.0.0.0' ? '127.0.0.1' : bindHost
+    const selfWsScheme = tls ? 'wss' : 'ws'
     const lanConn = attachHubConnector({
       hubId: 'lan',
       name: '本机局域网',
-      url: `ws://${selfConnectHost}:${hub.port}/ws`,
-      secret: state.lanSecret,
+      url: `${selfWsScheme}://${selfConnectHost}:${hub.port}/ws`,
+      secret: secrets.lanSecret,
       visibility: state.discovery ? 'discoverable' : 'paired_only',
-      isLan: true
+      isLan: true,
+      ...(tls ? { tlsCa: tls.cert } : {})
     })
-    await lanConn.waitUntilConnected(3000)
+    const selfConnected = await lanConn.waitUntilConnected(3000)
+    if (!selfConnected) {
+      const failMsg = lanConn.getLastError() || 'Embedded LAN Hub failed self-connect'
+      connectors.delete('lan')
+      lanConn.close()
+      embeddedLanHub = null
+      embeddedLanTlsActive = false
+      state.allowLan = false
+      state.enabled = Boolean(state.allowOfficial) || (state.upstreams ?? []).some((u) => u.enabled)
+      lanLinkState = 'failed'
+      lanLastError = failMsg
+      await hub.close(1001).catch(() => {})
+      emitHubChanged()
+      throw new Error(failMsg)
+    }
 
-    if (!autoLanInvite || autoLanInvite.expiresAtMs <= Date.now()) {
+    lanLinkState = 'connected'
+    lanLastError = undefined
+    if (!autoLanInvite || autoLanInvite.expiresAtMs <= now()) {
       issueInviteInternal('lan', preferredHost)
     }
     ensureSweepTimer()
     saveState()
   }
 
-  async function stopEmbeddedLanHub(): Promise<void> {
+  async function stopEmbeddedLanHub(): Promise<{ readonly saveError?: string }> {
+    options.securityAudit?.markSwitchDisabled('allowLan')
     const oldHub = embeddedLanHub
     embeddedLanHub = null
+    embeddedLanTlsActive = false
+    lanLinkState = 'disabled'
+    lanLastError = undefined
+    hubLinkStates.delete('lan')
+    hubLastErrors.delete('lan')
     autoLanInvite = undefined
     for (const [id, inv] of [...invites]) {
       if (inv.hubId === 'lan') invites.delete(id)
@@ -1008,7 +1663,13 @@ export function createNodes(options: CreateNodesOptions) {
     }
     state.allowLan = false
     state.enabled = Boolean(state.allowOfficial) || (state.upstreams ?? []).some((u) => u.enabled)
-    saveState()
+    const saved = trySaveState()
+    if (!saved.ok) {
+      options.changed()
+      emitHubChanged()
+      return { saveError: saved.error }
+    }
+    return {}
   }
 
   function startEnabledUpstreams(): void {
@@ -1033,17 +1694,24 @@ export function createNodes(options: CreateNodesOptions) {
     }
     for (const upstream of state.upstreams ?? []) {
       if (!upstream.enabled) continue
-      desiredIds.add(upstream.hubId)
       const norm = normalizeWsUrl(upstream.url)
       if (!norm.ok) continue
+      const resolvedSecret = getUpstreamSecret(upstream)
+      // Fail-safe: NEVER silently downgrade a private upstream to public mode if its secret is missing!
+      if (upstream.requiresSecret && !resolvedSecret) {
+        hubLinkStates.set(upstream.hubId, 'config_invalid')
+        hubLastErrors.set(upstream.hubId, '缺少该私有 Hub 的准入密钥（请检查 data/nodes/secrets.json 或重新录入密钥）')
+        continue
+      }
+      desiredIds.add(upstream.hubId)
       const existing = connectors.get(upstream.hubId)
       if (existing && existing.url === norm.value.wsUrl) continue
       attachHubConnector({
         hubId: upstream.hubId,
         name: upstream.name,
         url: norm.value.wsUrl,
-        ...(upstream.secret ? { secret: upstream.secret } : {}),
-        visibility: upstream.secret ? upstream.visibility : 'paired_only',
+        ...(resolvedSecret ? { secret: resolvedSecret } : {}),
+        visibility: resolvedSecret ? upstream.visibility : 'paired_only',
         isLan: false
       })
     }
@@ -1094,16 +1762,75 @@ export function createNodes(options: CreateNodesOptions) {
     return [...seen.values()]
   }
 
+  function resolvePeerLinkState(peerRec: StoredPeer, optimal: PeerRouteLink | undefined): PeerLinkState {
+    if (unavailable) return 'unknown'
+    if (peerRec.paused) return 'paused'
+    for (const req of pendingSas.values()) {
+      if (req.kind === 'node' && req.peerId === peerRec.nodeId) return 'pending_sas'
+    }
+    if (optimal) return 'connected'
+    for (const key of dialingPeerHub) {
+      if (key.endsWith(`:${peerRec.nodeId}`)) return 'handshaking'
+    }
+    if (peerAuthErrors.has(peerRec.nodeId)) return 'auth_failed'
+    return 'offline'
+  }
+
+  function resolveNodeLinkState(): HubLinkState {
+    if (unavailable) return 'unknown'
+    if (embeddedLanHub && lanLinkState === 'connected') return 'connected'
+    const allStates = [...connectors.values()].map((c) => c.getLinkState())
+    if (allStates.includes('connected')) return 'connected'
+    if (lanLinkState === 'failed') return 'failed'
+    if (allStates.includes('config_invalid')) return 'config_invalid'
+    if (allStates.includes('auth_failed')) return 'auth_failed'
+    if (allStates.includes('reconnecting') || lanLinkState === 'reconnecting') return 'reconnecting'
+    if (allStates.includes('authenticating')) return 'authenticating'
+    if (allStates.includes('connecting')) return 'connecting'
+    if (lanLinkState === 'starting') return 'starting'
+    return 'disabled'
+  }
+
   function buildNodeStatus(): NodeStatus {
     const id = ensureIdentity()
+    const persistence = persistenceDegradedMeta()
+    if (unavailable) {
+      return {
+        pairingVersion: 3,
+        name: deviceName(),
+        publicKey: id.publicKey,
+        enabled: false,
+        linkState: 'unknown',
+        lastError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
+        ...persistence,
+        nodeId: id.nodeId,
+        discovery: false,
+        port: 0,
+        hosts: listLanHosts(),
+        nearby: [],
+        discoverable: [],
+        peers: []
+      }
+    }
     const discoverable = buildDiscoverableHosts()
     const hasActiveHub = Boolean(embeddedLanHub) || [...connectors.values()].some((c) => c.isOnline())
+    const outgoingPairings: NodeOutgoingPairing[] = peerHandshakes.getOutgoingPairings().map((item) => ({
+      targetNodeId: item.targetNodeId,
+      hubId: item.hubId,
+      hubName: getHubDisplayName(item.hubId),
+      sasCode: item.sasCode,
+      state: item.state,
+      ...(item.expiresAtMs !== undefined ? { expiresAtMs: item.expiresAtMs } : {})
+    }))
     return {
-      pairingVersion: 2,
+      pairingVersion: 3,
       defaultHost: state.defaultHost,
       name: deviceName(),
       publicKey: id.publicKey,
       enabled: state.enabled || hasActiveHub,
+      linkState: resolveNodeLinkState(),
+      ...(lanLastError ? { lastError: lanLastError } : {}),
+      ...persistence,
       nodeId: id.nodeId,
       discovery: state.discovery,
       port: embeddedLanHub?.port ?? state.port,
@@ -1115,24 +1842,43 @@ export function createNodes(options: CreateNodesOptions) {
         port: embeddedLanHub?.port ?? state.port
       })),
       discoverable,
-      peers: state.peers.map(({ nodeId, publicKey, name, alias, paused, allowWorkbench, syncTasks }) => {
+      ...(outgoingPairings.length > 0 ? { outgoingPairings } : {}),
+      peers: state.peers.map((peerRec) => {
+        const { nodeId, publicKey, name, alias, paused } = peerRec
+        const eg = peerToEffectiveGrant(peerRec)
         const optimal = selectOptimalRoute(nodeId)
         const candidates = onlineCandidateRoutes(nodeId)
         const activeConn = optimal ? connectors.get(optimal.hubId) : undefined
         const activeHubName = optimal ? getHubDisplayName(optimal.hubId) : undefined
+        const linkState = resolvePeerLinkState(peerRec, optimal)
+        const peerError = peerAuthErrors.get(nodeId)
         return {
           nodeId,
           ...(publicKey ? { publicKey } : {}),
           name,
           alias,
           paused: Boolean(paused),
-          allowWorkbench: allowWorkbench === true,
-          workbench: optimal?.workbench === true,
-          syncTasks: allowWorkbench === true && syncTasks === true,
+          grant: peerRec.grant,
+          allowWorkbench: eg.workbench,
+          // Keep workbench authorization config separate from online linkState so
+          // frontend retainedOffline() preserves offline peer context cleanly.
+          workbench: optimal ? optimal.workbench === true : (lastPeerWorkbench.get(nodeId) ?? eg.workbench),
+          taskRead: eg.taskRead,
+          taskWrite: eg.taskWrite,
+          taskExecute: eg.taskExecute,
+          syncTasks: eg.syncTasks,
+          delegatedCapCeiling: eg.delegatedCapCeiling,
+          peerGrant: optimal?.grant ?? 'none',
+          peerTaskRead: optimal?.taskRead === true,
+          peerTaskWrite: optimal?.taskWrite === true,
+          peerTaskExecute: optimal?.taskExecute === true,
           peerSyncTasks: optimal?.syncTasks === true,
+          ...(optimal ? { peerDelegatedCapCeiling: optimal.delegatedCapCeiling } : {}),
           ...(clockDrifts.get(nodeId) ? { syncClockDriftMs: clockDrifts.get(nodeId) } : {}),
           supportsControl: optimal ? optimal.supportsControl : true,
           online: Boolean(optimal),
+          linkState,
+          ...(peerError ? { lastError: peerError } : {}),
           ...(optimal ? { activeHubId: optimal.hubId } : {}),
           ...(activeHubName ? { activeHubName } : {}),
           ...(activeConn?.getRttMs() !== undefined ? { rttMs: activeConn.getRttMs() } : {}),
@@ -1153,39 +1899,93 @@ export function createNodes(options: CreateNodesOptions) {
   function buildHubStatus(): HubStatus {
     sweepExpiredTickets()
     const id = ensureIdentity()
+    const persistence = persistenceDegradedMeta()
+    const officialEndpoints = resolveOfficialEndpoints()
+
+    if (unavailable) {
+      return {
+        nodeId: id.nodeId,
+        publicKey: id.publicKey,
+        name: deviceName(),
+        serverTimeMs: now(),
+        allowLan: false,
+        lanLinkState: 'unknown',
+        lanLastError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
+        lanUrls: [],
+        allowOfficial: false,
+        officialUrl: officialEndpoints.wsUrl,
+        officialWebUrl: officialEndpoints.webUrl,
+        officialOnline: false,
+        officialLinkState: 'unknown',
+        restoreError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
+        ...persistence,
+        upstreams: [],
+        pending: [],
+        devices: options.devices?.listHubDevices() ?? []
+      }
+    }
+
     const lanHosts = listLanHosts()
     const lanPort = embeddedLanHub?.port
+    const lanScheme = embeddedLanTlsActive ? 'https' : 'http'
+    const lanWsScheme = embeddedLanTlsActive ? 'wss' : 'ws'
     const lanUrls =
       embeddedLanHub && lanPort
         ? (embeddedLanBindHost !== '0.0.0.0' ? [embeddedLanBindHost] : lanHosts).map(
-            (h) => `http://${h}:${lanPort}`
+            (h) => `${lanScheme}://${h}:${lanPort}`
           )
         : []
     const primaryHost = embeddedLanBindHost !== '0.0.0.0' ? embeddedLanBindHost : lanHosts[0] ?? '127.0.0.1'
 
-    if (embeddedLanHub && (!autoLanInvite || autoLanInvite.expiresAtMs <= Date.now())) {
+    const time = now()
+    if (embeddedLanHub && (!autoLanInvite || autoLanInvite.expiresAtMs <= time)) {
       issueInviteInternal('lan', primaryHost)
     }
 
-    const officialEndpoints = resolveOfficialEndpoints()
     const officialConn = connectors.get(OFFICIAL_HUB_ID)
     const officialOnline = Boolean(state.allowOfficial && officialConn?.isOnline())
-    if (officialOnline && (!autoOfficialInvite || autoOfficialInvite.expiresAtMs <= Date.now())) {
+    if (officialOnline && (!autoOfficialInvite || autoOfficialInvite.expiresAtMs <= time)) {
       issueInviteInternal(OFFICIAL_HUB_ID)
     }
+    const officialLinkState: HubLinkState = !state.allowOfficial
+      ? 'disabled'
+      : officialConn
+        ? officialConn.getLinkState()
+        : (hubLinkStates.get(OFFICIAL_HUB_ID) ?? 'connecting')
+
+    const effectiveLanLinkState: HubLinkState = embeddedLanHub
+      ? (connectors.get('lan')?.getLinkState() ?? lanLinkState)
+      : lanLinkState === 'failed' || lanLinkState === 'starting' || lanLinkState === 'unknown'
+        ? lanLinkState
+        : 'disabled'
 
     const upstreams: HubUpstreamStatus[] = (state.upstreams ?? []).map((u) => {
       const conn = connectors.get(u.hubId)
+      const resolvedSecret = getUpstreamSecret(u)
+      const cKey = u.canonicalHubKey || canonicalHubKeyForHub(u.hubId)
+      const upstreamLinkState: HubLinkState = !u.enabled
+        ? 'disabled'
+        : u.requiresSecret && !resolvedSecret
+          ? 'config_invalid'
+          : conn
+            ? conn.getLinkState()
+            : (hubLinkStates.get(u.hubId) ?? 'connecting')
       return {
         hubId: u.hubId,
+        canonicalHubKey: cKey,
         name: u.name,
         url: u.url,
-        isPublic: !u.secret,
+        isPublic: !resolvedSecret && !u.requiresSecret,
         enabled: u.enabled,
-        visibility: u.secret ? u.visibility : 'paired_only',
+        visibility: resolvedSecret ? u.visibility : 'paired_only',
         online: Boolean(conn?.isOnline()),
+        linkState: upstreamLinkState,
         ...(conn?.getRttMs() !== undefined ? { rttMs: conn.getRttMs() } : {}),
-        ...(conn?.getLastError() ? { lastError: conn.getLastError() } : {})
+        ...(conn?.getLastError()
+          ? { lastError: conn.getLastError() }
+          : hubLastErrors.get(u.hubId)
+            ? { lastError: hubLastErrors.get(u.hubId) }
+            : {})
       }
     })
 
@@ -1196,34 +1996,47 @@ export function createNodes(options: CreateNodesOptions) {
       publicKey: item.publicKey,
       name: item.name,
       hubId: item.hubId,
+      canonicalHubKey: item.canonicalHubKey ?? canonicalHubKeyForHub(item.hubId),
       hubName: getHubDisplayName(item.hubId),
       code: item.code,
       expiresAtMs: item.expiresAtMs
     }))
 
+    // Redact lanSecret and usable pairing URLs (#pair=... / oneTimeSecret) from routine hub.status!
+    // One-time pairing links are returned ONLY via explicit hub.manage { action: 'createInvite' }.
+    const pairWeb = resolvePairWebBase()
+    const pairWebUrlWarning = pairWeb.invalidError
     return {
       nodeId: id.nodeId,
       publicKey: id.publicKey,
       name: deviceName(),
+      serverTimeMs: now(),
       allowLan: Boolean(embeddedLanHub),
+      lanLinkState: effectiveLanLinkState,
+      ...(lanLastError ? { lanLastError } : {}),
       ...(lanPort ? { lanPort } : {}),
       lanUrls,
-      ...(embeddedLanHub && lanPort ? { lanWsUrl: `ws://${primaryHost}:${lanPort}/ws` } : {}),
-      ...(embeddedLanHub && state.lanSecret ? { lanSecret: state.lanSecret } : {}),
-      ...(embeddedLanHub && autoLanInvite ? { lanInviteUrl: autoLanInvite.url, lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
+      ...(embeddedLanHub && lanPort ? { lanWsUrl: `${lanWsScheme}://${primaryHost}:${lanPort}/ws` } : {}),
+      lanCanonicalHubKey: canonicalHubKeyForHub('lan'),
+      hasLanSecret: Boolean(secrets.lanSecret),
+      ...(embeddedLanHub && autoLanInvite ? { lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
       allowOfficial: Boolean(state.allowOfficial),
       officialUrl: officialEndpoints.wsUrl,
+      officialCanonicalHubKey: canonicalHubKeyForHub(OFFICIAL_HUB_ID),
       officialWebUrl: officialEndpoints.webUrl,
       officialOnline,
+      officialLinkState,
       ...(officialConn?.getRttMs() !== undefined ? { officialRttMs: officialConn.getRttMs() } : {}),
       ...(state.allowOfficial && officialConn?.getLastError() ? { officialLastError: officialConn.getLastError() } : {}),
       ...(officialOnline && autoOfficialInvite
         ? {
-            officialInviteUrl: autoOfficialInvite.url,
             officialInviteExpiresAtMs: autoOfficialInvite.expiresAtMs
           }
         : {}),
+      ...(pairWeb.url ? { pairWebBaseUrl: pairWeb.url } : {}),
+      ...(pairWebUrlWarning ? { pairWebUrlWarning } : {}),
       ...(restoreError ? { restoreError } : {}),
+      ...persistence,
       upstreams,
       pending,
       devices: options.devices?.listHubDevices() ?? []
@@ -1232,6 +2045,14 @@ export function createNodes(options: CreateNodesOptions) {
 
   async function manageHub(rawParams: unknown): Promise<Result<HubStatus & { readonly invite?: HubInviteResult }>> {
     if (closed) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
+    if (unavailable) {
+      return err(
+        createHarborError(
+          'CONFLICT',
+          restoreError || '节点配置不可用，已拒绝写入以防覆盖损坏的 state.json'
+        )
+      )
+    }
     const parsed = HubManageParamsSchema.safeParse(rawParams)
     if (!parsed.success) {
       return err(createHarborError('INVALID_ARGUMENT', '无效的 hub.manage 参数'))
@@ -1245,51 +2066,194 @@ export function createNodes(options: CreateNodesOptions) {
             if (input.host && !listLanHosts().includes(input.host)) {
               return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
             }
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'hub',
+              action: 'hub.setLan.enable',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: 'switch:allowLan',
+              meta: { host: input.host ?? 'auto' }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝开启局域网访问：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            options.securityAudit?.clearSwitchDisabled('allowLan')
             if (!embeddedLanHub) {
               await startEmbeddedLanHub(input.host)
             }
+            return ok(buildHubStatus())
           } else {
-            await stopEmbeddedLanHub()
+            const stopped = await stopEmbeddedLanHub()
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_reduction',
+              category: 'hub',
+              action: 'hub.setLan.disable',
+              outcome: stopped.saveError ? 'degraded' : 'allowed',
+              subject: 'local:admin',
+              target: 'switch:allowLan',
+              ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
+            })
+            return ok(
+              withAuditDegraded(
+                buildHubStatus(),
+                auditRes,
+                stopped.saveError ? `state persistence failed: ${stopped.saveError}` : undefined
+              )
+            )
           }
-          return ok(buildHubStatus())
         }
         case 'setOfficial': {
-          state.allowOfficial = input.enabled
-          if (!input.enabled) {
-            autoOfficialInvite = undefined
-            for (const [invId, inv] of [...invites]) {
-              if (inv.hubId === OFFICIAL_HUB_ID) invites.delete(invId)
+          if (input.enabled) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'hub',
+              action: 'hub.setOfficial.enable',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: 'switch:allowOfficial'
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝开启官方云端中继：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
             }
-            for (const [reqId, req] of [...pendingSas]) {
-              if (req.hubId === OFFICIAL_HUB_ID) pendingSas.delete(reqId)
-            }
+            options.securityAudit?.clearSwitchDisabled('allowOfficial')
+            state.allowOfficial = true
+            startEnabledUpstreams()
+            saveState()
+            await connectors.get(OFFICIAL_HUB_ID)?.waitUntilConnected(1500)
+            return ok(buildHubStatus())
+          }
+          options.securityAudit?.markSwitchDisabled('allowOfficial')
+          state.allowOfficial = false
+          autoOfficialInvite = undefined
+          for (const [invId, inv] of [...invites]) {
+            if (inv.hubId === OFFICIAL_HUB_ID) invites.delete(invId)
+          }
+          for (const [reqId, req] of [...pendingSas]) {
+            if (req.hubId === OFFICIAL_HUB_ID) pendingSas.delete(reqId)
           }
           startEnabledUpstreams()
-          saveState()
-          if (input.enabled) {
-            await connectors.get(OFFICIAL_HUB_ID)?.waitUntilConnected(1500)
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
           }
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'hub',
+            action: 'hub.setOfficial.disable',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: 'switch:allowOfficial',
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
+        }
+        case 'setPairWebBaseUrl': {
+          const raw = input.url?.trim() ?? ''
+          let nextUrl: string | undefined
+          if (raw) {
+            const validated = validatePairWebBaseUrl(raw)
+            if (!validated.ok) return validated
+            nextUrl = validated.value
+          }
+          if (nextUrl) {
+            state.pairWebBaseUrl = nextUrl
+          } else {
+            delete state.pairWebBaseUrl
+          }
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
+          }
+          const auditRes = await recordAudit({
+            actionClass: 'informational',
+            category: 'hub',
+            action: nextUrl ? 'hub.setPairWebBaseUrl' : 'hub.clearPairWebBaseUrl',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: 'setting:pairWebBaseUrl',
+            ...(nextUrl ? { meta: { pairWebBaseUrl: nextUrl } } : {}),
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
         }
         case 'addUpstream': {
           const norm = normalizeWsUrl(input.url)
           if (!norm.ok) return norm
+          if (isPublicPlaintextWsUrl(norm.value.wsUrl)) {
+            return err(createHarborError('INVALID_ARGUMENT', '拒绝通过明文 ws:// 连接公网 Hub，请使用 wss://'))
+          }
           if (isLanLoopback && !norm.value.wsUrl.includes('127.0.0.1') && !norm.value.wsUrl.includes('localhost')) {
             return err(createHarborError('INVALID_ARGUMENT', '测试回环模式仅允许连接本机回环 Hub'))
           }
+          const cKey = deriveCanonicalHubKey({ url: norm.value.wsUrl })
           const list = state.upstreams ?? []
-          if (list.some((u) => normalizeWsUrl(u.url).ok && (normalizeWsUrl(u.url) as { ok: true; value: { wsUrl: string } }).value.wsUrl === norm.value.wsUrl)) {
+          if (
+            list.some((u) => {
+              if (u.canonicalHubKey === cKey) return true
+              try {
+                return deriveCanonicalHubKey({ url: u.url }) === cKey
+              } catch {
+                return false
+              }
+            })
+          ) {
             return err(createHarborError('CONFLICT', '该 Hub 地址已存在'))
           }
           const cleanSecret = input.secret?.trim() || undefined
+          const visibility = cleanSecret ? (input.visibility ?? 'paired_only') : 'paired_only'
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_increase',
+            category: 'hub',
+            action: 'hub.upstream.add',
+            outcome: 'allowed',
+            subject: 'local:admin',
+            target: cKey,
+            meta: { name: input.name.trim(), visibility, hasSecret: Boolean(cleanSecret) }
+          })
+          if (auditRes && !auditRes.ok) {
+            return err(
+              createHarborError(
+                'UNAVAILABLE',
+                `安全审计写入失败，已拒绝添加 Hub：${auditRes.error ?? 'audit write failed'}`
+              )
+            )
+          }
+          const newHubId = `hub_${randomHex(6)}`
           const created: HubUpstreamConfig = {
-            hubId: `hub_${randomHex(6)}`,
+            hubId: newHubId,
+            canonicalHubKey: cKey,
             name: input.name.trim(),
             url: norm.value.wsUrl,
-            ...(cleanSecret ? { secret: cleanSecret } : {}),
+            ...(cleanSecret ? { requiresSecret: true } : {}),
             enabled: true,
-            visibility: cleanSecret ? (input.visibility ?? 'paired_only') : 'paired_only'
+            visibility
           }
+          setUpstreamSecret(newHubId, cKey, cleanSecret)
           state.upstreams = [...list, created]
           startEnabledUpstreams()
           saveState()
@@ -1305,15 +2269,21 @@ export function createNodes(options: CreateNodesOptions) {
           if (input.url !== undefined) {
             const norm = normalizeWsUrl(input.url)
             if (!norm.ok) return norm
+            if (isPublicPlaintextWsUrl(norm.value.wsUrl)) {
+              return err(createHarborError('INVALID_ARGUMENT', '拒绝通过明文 ws:// 连接公网 Hub，请使用 wss://'))
+            }
             nextUrl = norm.value.wsUrl
           }
+          const nextCanonicalKey = deriveCanonicalHubKey({ url: nextUrl })
+          const currentSecret = getUpstreamSecret(current)
           const nextSecret =
-            input.secret !== undefined ? input.secret.trim() || undefined : current.secret
+            input.secret !== undefined ? input.secret.trim() || undefined : currentSecret
           const updated: HubUpstreamConfig = {
             hubId: current.hubId,
+            canonicalHubKey: nextCanonicalKey,
             name: input.name !== undefined ? input.name.trim() : current.name,
             url: nextUrl,
-            ...(nextSecret ? { secret: nextSecret } : {}),
+            ...(nextSecret ? { requiresSecret: true } : {}),
             enabled: input.enabled !== undefined ? input.enabled : current.enabled,
             visibility: nextSecret
               ? input.visibility !== undefined
@@ -1321,7 +2291,36 @@ export function createNodes(options: CreateNodesOptions) {
                 : current.visibility
               : 'paired_only'
           }
-          const urlOrSecretChanged = updated.url !== current.url || updated.secret !== current.secret
+          const urlOrSecretChanged = updated.url !== current.url || nextSecret !== currentSecret
+          const isPrivilegeIncrease =
+            (!current.enabled && updated.enabled) ||
+            urlOrSecretChanged ||
+            (current.visibility !== 'discoverable' && updated.visibility === 'discoverable')
+          if (isPrivilegeIncrease) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'hub',
+              action: 'hub.upstream.update',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget('hub', current.hubId),
+              meta: {
+                url: updated.url,
+                canonicalHubKey: nextCanonicalKey,
+                enabled: updated.enabled,
+                visibility: updated.visibility,
+                secretChanged: nextSecret !== currentSecret
+              }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝修改 Hub 配置：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+          }
           if (urlOrSecretChanged) {
             const oldConn = connectors.get(updated.hubId)
             if (oldConn) {
@@ -1329,18 +2328,46 @@ export function createNodes(options: CreateNodesOptions) {
               oldConn.close()
             }
           }
+          setUpstreamSecret(current.hubId, current.canonicalHubKey, undefined)
+          setUpstreamSecret(updated.hubId, nextCanonicalKey, nextSecret)
           state.upstreams = list.map((item, i) => (i === idx ? updated : item))
           startEnabledUpstreams()
           syncAllHubPolicies()
-          saveState()
-          return ok(buildHubStatus())
+          if (isPrivilegeIncrease) {
+            saveState()
+            return ok(buildHubStatus())
+          }
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
+          }
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'hub',
+            action: 'hub.upstream.update',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: formatAuditTarget('hub', current.hubId),
+            meta: { enabled: updated.enabled, visibility: updated.visibility },
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
         }
         case 'removeUpstream': {
           const list = state.upstreams ?? []
-          if (!list.some((u) => u.hubId === input.hubId)) {
+          const removed = list.find((u) => u.hubId === input.hubId)
+          if (!removed) {
             return err(createHarborError('NOT_FOUND', '未找到指定 Hub'))
           }
           state.upstreams = list.filter((u) => u.hubId !== input.hubId)
+          setUpstreamSecret(removed.hubId, removed.canonicalHubKey, undefined)
           for (const [invId, inv] of [...invites]) {
             if (inv.hubId === input.hubId) invites.delete(invId)
           }
@@ -1348,11 +2375,30 @@ export function createNodes(options: CreateNodesOptions) {
             if (req.hubId === input.hubId) pendingSas.delete(reqId)
           }
           startEnabledUpstreams()
-          saveState()
-          return ok(buildHubStatus())
+          const saved = trySaveState()
+          if (!saved.ok) {
+            options.changed()
+            emitHubChanged()
+          }
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'hub',
+            action: 'hub.upstream.remove',
+            outcome: saved.ok ? 'allowed' : 'degraded',
+            subject: 'local:admin',
+            target: formatAuditTarget('hub', input.hubId),
+            ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              saved.error ? `state persistence failed: ${saved.error}` : undefined
+            )
+          )
         }
         case 'createInvite': {
-          const invited = issueInviteInternal(input.hubId, input.host)
+          const invited = issueInviteInternal(input.hubId, input.host, input.kind ?? 'device')
           if (!invited.ok) return invited
           emitHubChanged()
           return ok({ ...buildHubStatus(), invite: invited.value })
@@ -1360,42 +2406,281 @@ export function createNodes(options: CreateNodesOptions) {
         case 'decidePairing': {
           sweepExpiredTickets()
           const item = pendingSas.get(input.requestId)
+          const effectiveCaps = input.capabilities !== undefined
+            ? normalizeDeviceCapabilities(input.capabilities)
+            : normalizeDeviceCapabilities({
+                ...DEFAULT_DEVICE_CAPABILITIES,
+                multiHost: input.multiHost === true
+              })
           if (!item) {
-            if (options.devices?.decide?.(input.requestId, input.allow, input.multiHost === true)) {
+            if (input.allow) {
+              const auditRes = await recordAudit({
+                actionClass: 'privilege_increase',
+                category: 'pairing',
+                action: 'pairing.approve',
+                outcome: 'allowed',
+                subject: 'local:admin',
+                target: formatAuditTarget('request', input.requestId),
+                meta: {
+                  multiHost: effectiveCaps.multiHost,
+                  capabilities: DEVICE_CAPABILITIES.filter((k) => effectiveCaps[k])
+                }
+              })
+              if (auditRes && !auditRes.ok) {
+                return err(
+                  createHarborError(
+                    'UNAVAILABLE',
+                    `安全审计写入失败，已拒绝批准配对：${auditRes.error ?? 'audit write failed'}`
+                  )
+                )
+              }
+            }
+            if (options.devices?.decide?.(input.requestId, input.allow, effectiveCaps.multiHost, effectiveCaps)) {
               emitHubChanged()
+              if (!input.allow) {
+                const auditRes = await recordAudit({
+                  actionClass: 'privilege_reduction',
+                  category: 'pairing',
+                  action: 'pairing.deny',
+                  outcome: 'allowed',
+                  subject: 'local:admin',
+                  target: formatAuditTarget('request', input.requestId)
+                })
+                return ok(withAuditDegraded(buildHubStatus(), auditRes))
+              }
               return ok(buildHubStatus())
             }
             return err(createHarborError('NOT_FOUND', '配对请求不存在或已过期'))
           }
-          pendingSas.delete(input.requestId)
           if (input.allow) {
-            if (item.kind === 'device') {
-              item.approve(input.multiHost === true)
-            } else {
-              item.approve()
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'pairing',
+              action: item.kind === 'device' ? 'device.approve' : 'peer.approve',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget(item.kind, item.peerId),
+              meta: {
+                requestId: item.requestId,
+                hubId: item.hubId,
+                publicKey: item.publicKey,
+                multiHost: effectiveCaps.multiHost,
+                ...(item.kind === 'device'
+                  ? { capabilities: DEVICE_CAPABILITIES.filter((k) => effectiveCaps[k]) }
+                  : {})
+              }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝批准配对：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
             }
-          } else {
-            item.deny()
+            pendingSas.delete(input.requestId)
+            if (now() > item.expiresAtMs) {
+              item.deny()
+              return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
+            }
+            let approvedOk = false
+            if (item.kind === 'device') {
+              options.securityAudit?.clearDeviceRevoked(item.peerId)
+              approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps)
+            } else {
+              options.securityAudit?.clearPeerRevoked(item.peerId)
+              approvedOk = item.approve()
+            }
+            if (!approvedOk) {
+              return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
+            }
+            options.changed()
+            emitHubChanged()
+            return ok(buildHubStatus())
           }
+          pendingSas.delete(input.requestId)
+          item.deny()
           options.changed()
           emitHubChanged()
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'pairing',
+            action: item.kind === 'device' ? 'device.deny' : 'peer.deny',
+            outcome: 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget(item.kind, item.peerId),
+            meta: { requestId: item.requestId, hubId: item.hubId }
+          })
+          return ok(withAuditDegraded(buildHubStatus(), auditRes))
         }
-        case 'setDeviceMultiHost': {
-          if (!options.devices?.setMultiHost(input.deviceId, input.enabled)) {
+        case 'setDeviceCapabilities': {
+          const existing = options.devices?.listHubDevices().find((d) => d.deviceId === input.deviceId)
+          if (!existing) {
             return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
           }
+          const prevCaps = options.devices?.capabilities
+            ? normalizeDeviceCapabilities(options.devices.capabilities(input.deviceId))
+            : normalizeDeviceCapabilities(existing.capabilities ?? { ...DEFAULT_DEVICE_CAPABILITIES, multiHost: Boolean(existing.multiHost) })
+          const nextCaps = normalizeDeviceCapabilities(input.capabilities)
+          const increased = DEVICE_CAPABILITIES.filter((k) => !prevCaps[k] && nextCaps[k])
+          const reduced = DEVICE_CAPABILITIES.filter((k) => prevCaps[k] && !nextCaps[k])
+          if (increased.length > 0) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'device',
+              action: 'device.setCapabilities.increase',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget('device', input.deviceId),
+              meta: { increased, reduced }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝扩大设备权限：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            const okUpdate = options.devices?.setDeviceCapabilities
+              ? options.devices.setDeviceCapabilities(input.deviceId, nextCaps)
+              : false
+            if (!okUpdate) {
+              return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+            }
+            if (prevCaps.taskExecute && !nextCaps.taskExecute) {
+              options.onDeviceTaskExecuteRevoked?.(input.deviceId)
+            }
+            getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, nextCaps)
+            emitHubChanged()
+            return ok(buildHubStatus())
+          }
+          let dbError: string | undefined
+          let updated = false
+          try {
+            updated = options.devices?.setDeviceCapabilities
+              ? options.devices.setDeviceCapabilities(input.deviceId, nextCaps)
+              : false
+          } catch (cause) {
+            dbError = cause instanceof Error ? cause.message : String(cause)
+          }
+          if (!updated && !dbError) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          if (prevCaps.taskExecute && !nextCaps.taskExecute) {
+            options.onDeviceTaskExecuteRevoked?.(input.deviceId)
+          }
+          getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, nextCaps)
           emitHubChanged()
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'device',
+            action: 'device.setCapabilities.reduce',
+            outcome: dbError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId),
+            meta: { increased, reduced },
+            ...(dbError ? { reason: `device db write failed: ${dbError}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              dbError ? `device persistence failed: ${dbError}` : undefined
+            )
+          )
+        }
+        case 'setDeviceMultiHost': {
+          if (input.enabled) {
+            const auditRes = await recordAudit({
+              actionClass: 'privilege_increase',
+              category: 'device',
+              action: 'device.setMultiHost.enable',
+              outcome: 'allowed',
+              subject: 'local:admin',
+              target: formatAuditTarget('device', input.deviceId),
+              meta: { enabled: true }
+            })
+            if (auditRes && !auditRes.ok) {
+              return err(
+                createHarborError(
+                  'UNAVAILABLE',
+                  `安全审计写入失败，已拒绝扩大设备权限：${auditRes.error ?? 'audit write failed'}`
+                )
+              )
+            }
+            if (!options.devices?.setMultiHost(input.deviceId, true)) {
+              return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+            }
+            emitHubChanged()
+            return ok(buildHubStatus())
+          }
+          let dbError: string | undefined
+          let updated = false
+          try {
+            updated = options.devices?.setMultiHost(input.deviceId, false) ?? false
+          } catch (cause) {
+            dbError = cause instanceof Error ? cause.message : String(cause)
+          }
+          if (!updated && !dbError) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          const latestCaps = options.devices?.capabilities?.(input.deviceId)
+          if (latestCaps) {
+            getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, { ...latestCaps, multiHost: false })
+          }
+          emitHubChanged()
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'device',
+            action: 'device.setMultiHost.disable',
+            outcome: dbError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId),
+            meta: { enabled: false },
+            ...(dbError ? { reason: `device db write failed: ${dbError}` } : {})
+          })
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              dbError ? `device persistence failed: ${dbError}` : undefined
+            )
+          )
         }
         case 'revokeDevice': {
+          options.securityAudit?.markDeviceRevoked(input.deviceId)
+          options.onDeviceRevoked?.(input.deviceId)
           getBrowserE2ee()?.disconnectDevice(input.deviceId, 4003)
-          if (!options.devices?.revoke(input.deviceId)) {
-            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          let dbError: string | undefined
+          let revoked = false
+          try {
+            revoked = options.devices?.revoke(input.deviceId) ?? false
+          } catch (cause) {
+            dbError = cause instanceof Error ? cause.message : String(cause)
           }
           syncAllHubPolicies()
           emitHubChanged()
-          return ok(buildHubStatus())
+          const auditRes = await recordAudit({
+            actionClass: 'privilege_reduction',
+            category: 'device',
+            action: 'device.revoke',
+            outcome: dbError ? 'degraded' : 'allowed',
+            subject: 'local:admin',
+            target: formatAuditTarget('device', input.deviceId),
+            meta: { revokedInStore: revoked },
+            ...(dbError ? { reason: `device db write failed: ${dbError}` } : {})
+          })
+          if (!revoked && !dbError && !auditRes?.auditDegraded) {
+            return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          return ok(
+            withAuditDegraded(
+              buildHubStatus(),
+              auditRes,
+              dbError ? `device persistence failed: ${dbError}` : undefined
+            )
+          )
         }
       }
     } catch (error) {
@@ -1405,7 +2690,11 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
-  async function pairNodeWithLink(rawLink: string, expectedNearby?: unknown): Promise<NodeStatus> {
+  async function pairNodeWithLink(
+    rawLink: string,
+    expectedNearby?: unknown,
+    pairOptions?: { readonly confirmNewHub?: boolean }
+  ): Promise<NodeStatus> {
     const parsed = parsePairUrl(rawLink)
     if (!parsed.ok) {
       throw new Error('邀请无效')
@@ -1422,30 +2711,57 @@ export function createNodes(options: CreateNodesOptions) {
       }
     }
 
-    // Find an existing connected Hub matching hubWsUrl, or auto-add upstream if hubWsUrl + hubSecret provided
+    // Match existing connected Hub by canonicalHubKey (so different local hubIds or URL formatting match!).
     let targetHubId: string | undefined
     if (hubWsUrl) {
+      if (isPublicPlaintextWsUrl(hubWsUrl)) {
+        throw new Error('拒绝通过明文 ws:// 连接公网 Hub，请使用 wss://')
+      }
+      const norm = normalizeWsUrl(hubWsUrl)
+      if (!norm.ok) {
+        throw new Error(norm.error.message)
+      }
+      const linkCanonicalKey = deriveCanonicalHubKey({ url: norm.value.wsUrl })
       for (const [hid, conn] of connectors) {
-        if (conn.url === hubWsUrl && conn.isOnline()) {
+        if (conn.isOnline() && canonicalHubKeyForHub(hid) === linkCanonicalKey) {
           targetHubId = hid
           break
         }
       }
-      if (!targetHubId && hubSecret) {
+      if (!targetHubId) {
         const list = state.upstreams ?? []
-        let upstream = list.find((u) => u.url === hubWsUrl)
-        if (!upstream) {
-          upstream = {
-            hubId: `hub_${randomHex(6)}`,
-            name: `节点 Hub (${new URL(hubWsUrl).host})`,
-            url: hubWsUrl,
-            secret: hubSecret,
-            enabled: true,
-            visibility: state.discovery ? 'discoverable' : 'paired_only'
+        let upstream = list.find((u) => {
+          if (u.canonicalHubKey === linkCanonicalKey) return true
+          try {
+            return deriveCanonicalHubKey({ url: u.url }) === linkCanonicalKey
+          } catch {
+            return false
           }
+        })
+        if (!upstream) {
+          if (!pairOptions?.confirmNewHub) {
+            throw new Error(`配对链接指向未配置的新外部 Hub（${linkCanonicalKey}），请显式确认（confirmNewHub: true）后再添加连接`)
+          }
+          const newHubId = `hub_${randomHex(6)}`
+          upstream = {
+            hubId: newHubId,
+            canonicalHubKey: linkCanonicalKey,
+            name: `节点 Hub (${new URL(norm.value.wsUrl).host})`,
+            url: norm.value.wsUrl,
+            ...(hubSecret ? { requiresSecret: true } : {}),
+            enabled: true,
+            visibility: hubSecret && state.discovery ? 'discoverable' : 'paired_only'
+          }
+          if (hubSecret) setUpstreamSecret(newHubId, linkCanonicalKey, hubSecret)
           state.upstreams = [...list, upstream]
-        } else if (!upstream.enabled || upstream.secret !== hubSecret) {
-          upstream = { ...upstream, enabled: true, secret: hubSecret }
+        } else if (!upstream.enabled || (hubSecret && getUpstreamSecret(upstream) !== hubSecret)) {
+          if (hubSecret) setUpstreamSecret(upstream.hubId, linkCanonicalKey, hubSecret)
+          upstream = {
+            ...upstream,
+            canonicalHubKey: linkCanonicalKey,
+            ...(hubSecret ? { requiresSecret: true } : {}),
+            enabled: true
+          }
           state.upstreams = list.map((u) => (u.hubId === upstream!.hubId ? upstream! : u))
         }
         startEnabledUpstreams()
@@ -1473,10 +2789,10 @@ export function createNodes(options: CreateNodesOptions) {
       await peerHandshakes.initiatePeerChannel({
         hubId: targetHubId,
         targetNodeId,
-        localName: deviceName(),
+        localName: publicSafeDisplayName(targetHubId),
         inviteId,
         oneTimeSecret,
-        timeoutMs: 8000
+        timeoutMs: 125_000
       })
     } finally {
       dialingPeerHub.delete(dialKey)
@@ -1485,7 +2801,7 @@ export function createNodes(options: CreateNodesOptions) {
     return buildNodeStatus()
   }
 
-  async function manageNodes(p: Record<string, unknown>): Promise<NodeStatus | string> {
+  async function manageNodes(p: Record<string, unknown>): Promise<NodeStatus | NodeInviteResult | string> {
     ensureIdentity()
 
     if (p.action === 'defaultHost') {
@@ -1522,13 +2838,34 @@ export function createNodes(options: CreateNodesOptions) {
     }
 
     if (p.action === 'enable') {
+      const auditRes = await recordAudit({
+        actionClass: 'privilege_increase',
+        category: 'node',
+        action: 'node.enable',
+        outcome: 'allowed',
+        subject: 'local:admin',
+        target: 'switch:allowLan'
+      })
+      if (auditRes && !auditRes.ok) {
+        throw new Error(`安全审计写入失败，已拒绝开启远程接入：${auditRes.error ?? 'audit write failed'}`)
+      }
+      options.securityAudit?.clearSwitchDisabled('allowLan')
       await startEmbeddedLanHub()
       startEnabledUpstreams()
       return buildNodeStatus()
     }
 
     if (p.action === 'disable') {
-      await stopEmbeddedLanHub()
+      const stopped = await stopEmbeddedLanHub()
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'node',
+        action: 'node.disable',
+        outcome: stopped.saveError ? 'degraded' : 'allowed',
+        subject: 'local:admin',
+        target: 'switch:allowLan',
+        ...(stopped.saveError ? { reason: `state save failed: ${stopped.saveError}` } : {})
+      })
       return buildNodeStatus()
     }
 
@@ -1554,21 +2891,30 @@ export function createNodes(options: CreateNodesOptions) {
       if (!targetHub) {
         throw new Error('请先开启局域网接入或连接外部 Hub')
       }
-      const res = issueInviteInternal(targetHub, host)
+      const res = issueInviteInternal(targetHub, host, 'node')
       if (!res.ok) throw new Error(res.error.message)
-      return res.value.url
+      return {
+        inviteId: res.value.inviteId,
+        hubId: res.value.hubId,
+        hubName: res.value.hubName,
+        url: res.value.url,
+        link: res.value.url,
+        expiresAtMs: res.value.expiresAtMs,
+        ttlMs: res.value.ttlMs ?? INVITE_TTL_MS,
+        serverTimeMs: res.value.serverTimeMs ?? now()
+      }
     }
 
     if (p.action === 'pair') {
       if (typeof p.link !== 'string' || !p.link.trim()) {
         throw new Error('邀请无效')
       }
-      return pairNodeWithLink(p.link, p.nearby)
+      return pairNodeWithLink(p.link, p.nearby, { confirmNewHub: p.confirmNewHub === true })
     }
 
     if (p.action === 'requestPeer') {
       if (typeof p.link === 'string' && p.link.trim()) {
-        return pairNodeWithLink(p.link, p.nearby)
+        return pairNodeWithLink(p.link, p.nearby, { confirmNewHub: p.confirmNewHub === true })
       }
       const targetNodeId = typeof p.nodeId === 'string' ? p.nodeId.trim() : ''
       if (!/^[a-f0-9]{64}$/.test(targetNodeId) || targetNodeId === ensureIdentity().nodeId) {
@@ -1602,73 +2948,265 @@ export function createNodes(options: CreateNodesOptions) {
     const active = selectOptimalRoute(record.nodeId)
 
     if (p.action === 'pause' && typeof p.paused === 'boolean') {
-      record.paused = p.paused
-      if (record.paused) {
-        routesByPeer.delete(record.nodeId)
-        selectedHubByPeer.delete(record.nodeId)
-        browserSubscribers.delete(record.nodeId)
-        closeInboundWorkbenchChannels(record.nodeId)
-        peerHandshakes.closePeer(record.nodeId)
-      }
-      saveState()
-      syncAllHubPolicies()
-      if (!record.paused) {
+      if (!p.paused) {
+        const auditRes = await recordAudit({
+          actionClass: 'privilege_increase',
+          category: 'peer',
+          action: 'peer.resume',
+          outcome: 'allowed',
+          subject: 'local:admin',
+          target: formatAuditTarget('peer', record.nodeId)
+        })
+        if (auditRes && !auditRes.ok) {
+          throw new Error(`安全审计写入失败，已拒绝恢复节点连接：${auditRes.error ?? 'audit write failed'}`)
+        }
+        record.paused = false
+        saveState()
+        syncAllHubPolicies()
         for (const hubId of connectors.keys()) tryDialPairedPeersOnHub(hubId)
+        return buildNodeStatus()
       }
+      record.paused = true
+      routesByPeer.delete(record.nodeId)
+      selectedHubByPeer.delete(record.nodeId)
+      browserSubscribers.delete(record.nodeId)
+      closeInboundWorkbenchChannels(record.nodeId)
+      peerHandshakes.closePeer(record.nodeId)
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
+      syncAllHubPolicies()
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.pause',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
     if (p.action === 'authorize' || p.action === 'deauthorize') {
-      const allow = p.action === 'authorize'
-      if (allow && (!active?.supportsControl || record.paused)) {
+      const prevGrant = peerToEffectiveGrant(record)
+      const grantRank: Record<NodeGrant, number> = { none: 0, read: 1, write: 2 }
+
+      let nextGrantLevel: NodeGrant
+      if (p.action === 'deauthorize') {
+        nextGrantLevel = 'none'
+      } else if (p.grant === undefined) {
+        // Least-privilege default when grant is omitted: 'read' (never widens to 'write').
+        nextGrantLevel = 'read'
+      } else {
+        const parsedGrant = NodeGrant.safeParse(p.grant)
+        if (!parsedGrant.success) {
+          throw new Error('无效的节点授权级别')
+        }
+        nextGrantLevel = parsedGrant.data
+      }
+
+      let nextAllowWorkbench = false
+      let nextTaskRead = false
+      let nextTaskWrite = false
+      let nextTaskExecute = false
+      let nextSyncTasks = false
+      let nextCeiling: DeviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+
+      if (nextGrantLevel === 'read') {
+        nextAllowWorkbench = p.allowWorkbench !== false
+        nextTaskRead = p.taskRead === true
+        nextTaskWrite = false
+        nextTaskExecute = false
+        nextSyncTasks = false
+        const requestedCeiling =
+          p.delegatedCapCeiling && typeof p.delegatedCapCeiling === 'object'
+            ? normalizeDeviceCapabilities(p.delegatedCapCeiling as Partial<DeviceCapabilities>)
+            : Object.freeze({ ...READ_ONLY_PEER_CAP_CEILING, taskRead: nextTaskRead })
+        nextCeiling = intersectDeviceCapabilities(requestedCeiling, READ_ONLY_PEER_CAP_CEILING)
+      } else if (nextGrantLevel === 'write') {
+        nextAllowWorkbench = p.allowWorkbench !== false
+        nextTaskRead = p.taskRead === true
+        nextTaskWrite = p.taskWrite === true
+        nextTaskExecute = p.taskExecute === true
+        nextSyncTasks = nextAllowWorkbench && p.syncTasks === true
+        const requestedCeiling =
+          p.delegatedCapCeiling && typeof p.delegatedCapCeiling === 'object'
+            ? normalizeDeviceCapabilities(p.delegatedCapCeiling as Partial<DeviceCapabilities>)
+            : Object.freeze({
+                ...DEFAULT_PEER_WRITE_CAP_CEILING,
+                taskRead: nextTaskRead,
+                taskWrite: nextTaskWrite,
+                taskExecute: nextTaskExecute
+              })
+        nextCeiling = Object.freeze({ ...requestedCeiling, multiHost: false })
+      }
+
+      const increasedCaps = DEVICE_CAPABILITIES.filter(
+        (cap) => !prevGrant.delegatedCapCeiling[cap] && nextCeiling[cap]
+      )
+      const isPrivilegeIncrease =
+        grantRank[nextGrantLevel] > grantRank[prevGrant.grant] ||
+        (!prevGrant.workbench && nextAllowWorkbench) ||
+        (!prevGrant.taskRead && nextTaskRead) ||
+        (!prevGrant.taskWrite && nextTaskWrite) ||
+        (!prevGrant.taskExecute && nextTaskExecute) ||
+        (!prevGrant.syncTasks && nextSyncTasks) ||
+        increasedCaps.length > 0
+
+      if (isPrivilegeIncrease && (!prevGrant.workbench || prevGrant.grant === 'none') && (!active?.supportsControl || record.paused)) {
         throw new Error('请确认两台设备均已更新并在线')
       }
-      const previous = { ...record }
-      record.grant = allow ? 'write' : 'none'
-      record.allowWorkbench = allow
-      if (!allow) record.syncTasks = false
-      try {
-        saveState()
-      } catch (error) {
-        Object.assign(record, previous)
-        throw error
+
+      const nextRecordFields: Pick<
+        StoredPeer,
+        'grant' | 'allowWorkbench' | 'taskRead' | 'taskWrite' | 'taskExecute' | 'syncTasks' | 'delegatedCapCeiling'
+      > = {
+        grant: nextGrantLevel,
+        allowWorkbench: nextAllowWorkbench,
+        taskRead: nextTaskRead,
+        taskWrite: nextTaskWrite,
+        taskExecute: nextTaskExecute,
+        syncTasks: nextSyncTasks,
+        delegatedCapCeiling: nextCeiling
       }
-      if (!allow) {
-        clockDrifts.delete(record.nodeId)
-        closeInboundWorkbenchChannels(record.nodeId)
-        for (const route of onlineCandidateRoutes(record.nodeId)) {
-          route.sendRelease()
+
+      if (isPrivilegeIncrease) {
+        const auditRes = await recordAudit({
+          actionClass: 'privilege_increase',
+          category: 'peer',
+          action: 'peer.authorize',
+          outcome: 'allowed',
+          subject: 'local:admin',
+          target: formatAuditTarget('peer', record.nodeId),
+          meta: {
+            prevGrant: prevGrant.grant,
+            nextGrant: nextGrantLevel,
+            taskRead: nextTaskRead,
+            taskWrite: nextTaskWrite,
+            taskExecute: nextTaskExecute,
+            syncTasks: nextSyncTasks,
+            increasedCaps
+          }
+        })
+        if (auditRes && !auditRes.ok) {
+          throw new Error(`安全审计写入失败，已拒绝授予节点权限：${auditRes.error ?? 'audit write failed'}`)
         }
+        const previous = { ...record }
+        Object.assign(record, nextRecordFields)
+        try {
+          saveState()
+        } catch (error) {
+          Object.assign(record, previous)
+          throw error
+        }
+        if (nextGrantLevel !== 'write' || !nextSyncTasks) {
+          clockDrifts.delete(record.nodeId)
+        }
+        syncLiveWorkbenchChannels(record.nodeId)
+        const perms = localPermissions(record.nodeId)
+        for (const route of onlineCandidateRoutes(record.nodeId)) {
+          route.sendPermissions('changed', perms)
+        }
+        return buildNodeStatus()
       }
+
+      // Privilege reduction: apply immediately in memory, revoke active locks/subscriptions,
+      // push changed frame, and never revert even if persistence or audit write fails.
+      Object.assign(record, nextRecordFields)
+      if (nextGrantLevel !== 'write' || !nextSyncTasks) {
+        clockDrifts.delete(record.nodeId)
+      }
+      syncLiveWorkbenchChannels(record.nodeId)
       const perms = localPermissions(record.nodeId)
       for (const route of onlineCandidateRoutes(record.nodeId)) {
         route.sendPermissions('changed', perms)
       }
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: p.action === 'deauthorize' ? 'peer.deauthorize' : 'peer.downgrade',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        meta: {
+          prevGrant: prevGrant.grant,
+          nextGrant: nextGrantLevel,
+          taskRead: nextTaskRead,
+          taskWrite: nextTaskWrite,
+          taskExecute: nextTaskExecute,
+          syncTasks: nextSyncTasks
+        },
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
     if (p.action === 'syncTasks' && typeof p.enabled === 'boolean') {
       const enable = p.enabled
-      if (enable && (!record.allowWorkbench || !active?.supportsControl || record.paused)) {
-        throw new Error('请先开启工作台互控并确保两台设备均在线')
+      if (enable && (record.grant !== 'write' || !record.allowWorkbench || !active?.supportsControl || record.paused)) {
+        throw new Error('请先开启读写工作台互控并确保两台设备均在线')
       }
-      const previous = { ...record }
-      record.syncTasks = enable
-      try {
-        saveState()
-      } catch (error) {
-        Object.assign(record, previous)
-        throw error
+      if (enable) {
+        const auditRes = await recordAudit({
+          actionClass: 'privilege_increase',
+          category: 'peer',
+          action: 'peer.syncTasks.enable',
+          outcome: 'allowed',
+          subject: 'local:admin',
+          target: formatAuditTarget('peer', record.nodeId)
+        })
+        if (auditRes && !auditRes.ok) {
+          throw new Error(`安全审计写入失败，已拒绝开启任务账本共享：${auditRes.error ?? 'audit write failed'}`)
+        }
+        const previous = { ...record }
+        record.syncTasks = true
+        try {
+          saveState()
+        } catch (error) {
+          Object.assign(record, previous)
+          throw error
+        }
+        syncLiveWorkbenchChannels(record.nodeId)
+        const perms = localPermissions(record.nodeId)
+        for (const route of onlineCandidateRoutes(record.nodeId)) {
+          route.sendPermissions('changed', perms, 'tasks')
+        }
+        return buildNodeStatus()
       }
-      if (!enable) clockDrifts.delete(record.nodeId)
+      record.syncTasks = false
+      clockDrifts.delete(record.nodeId)
+      syncLiveWorkbenchChannels(record.nodeId)
       const perms = localPermissions(record.nodeId)
       for (const route of onlineCandidateRoutes(record.nodeId)) {
         route.sendPermissions('changed', perms, 'tasks')
       }
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.syncTasks.disable',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
     if (p.action === 'revoke') {
+      options.securityAudit?.markPeerRevoked(record.nodeId)
       browserSubscribers.delete(record.nodeId)
       clockDrifts.delete(record.nodeId)
       closeInboundWorkbenchChannels(record.nodeId)
@@ -1677,8 +3215,21 @@ export function createNodes(options: CreateNodesOptions) {
       routesByPeer.delete(record.nodeId)
       selectedHubByPeer.delete(record.nodeId)
       peerHandshakes.closePeer(record.nodeId)
-      saveState()
+      const saved = trySaveState()
+      if (!saved.ok) {
+        options.changed()
+        emitHubChanged()
+      }
       syncAllHubPolicies()
+      await recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'peer',
+        action: 'peer.revoke',
+        outcome: saved.ok ? 'allowed' : 'degraded',
+        subject: 'local:admin',
+        target: formatAuditTarget('peer', record.nodeId),
+        ...(saved.error ? { reason: `state save failed: ${saved.error}` } : {})
+      })
       return buildNodeStatus()
     }
 
@@ -1709,6 +3260,9 @@ export function createNodes(options: CreateNodesOptions) {
         ip: d.hubName,
         approvedAtMs: d.approvedAtMs,
         expiresAtMs: d.expiresAtMs,
+        ...(d.maxExpiresAtMs !== undefined ? { maxExpiresAtMs: d.maxExpiresAtMs } : {}),
+        ...(d.graceExpiresAtMs !== undefined ? { graceExpiresAtMs: d.graceExpiresAtMs } : {}),
+        ...(d.capabilities ? { capabilities: d.capabilities } : {}),
         ...(d.multiHost ? { multiHost: true } : {})
       }))
     }
@@ -1717,45 +3271,211 @@ export function createNodes(options: CreateNodesOptions) {
   let managing = false
 
   return {
+    listeningPorts(): readonly number[] {
+      return embeddedLanHub ? [embeddedLanHub.port] : []
+    },
     async restore(): Promise<void> {
       ensureIdentity()
-      if (!existsSync(statePath)) return
-      unavailable = true
-      const saved = JSON.parse(readFileSync(statePath, 'utf8')) as StoredNodesState
-      if (
-        !Array.isArray(saved.peers) ||
-        typeof saved.enabled !== 'boolean' ||
-        !saved.peers.every((p) => typeof p.nodeId === 'string' && NodeGrant.safeParse(p.grant).success)
-      ) {
-        throw new Error('节点配置损坏')
+      const secretsFileExists = (() => {
+        try {
+          lstatSync(join(dir, 'secrets.json'))
+          return true
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+        }
+      })()
+      if (!existsSync(statePath)) {
+        if (secretsFileExists) {
+          try {
+            const loadedSecrets = readNodeSecrets(dir)
+            if (loadedSecrets) secrets = loadedSecrets
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : 'secrets.json 损坏'
+            unavailable = true
+            restoreError = `密钥存储损坏（拒绝降级为公开模式）：${msg}`
+            lanLinkState = 'unknown'
+            lanLastError = restoreError
+            throw new Error(restoreError)
+          }
+        }
+        return
       }
-      saved.peers = saved.peers.map(
-        ({ nodeId, publicKey, name, alias, paused, grant, allowWorkbench, syncTasks }) => {
-          const allowed = grant === 'write' && allowWorkbench === true
+      unavailable = true
+      let saved: StoredNodesState
+      try {
+        saved = readPrivateJsonFile<StoredNodesState>(statePath)
+        if (
+          !saved ||
+          typeof saved !== 'object' ||
+          !Array.isArray(saved.peers) ||
+          typeof saved.enabled !== 'boolean' ||
+          !saved.peers.every((p) => typeof p.nodeId === 'string' && NodeGrant.safeParse(p.grant).success)
+        ) {
+          throw new Error('节点配置损坏')
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '节点配置损坏'
+        restoreError = `节点配置损坏（拒绝覆盖 state.json）：${msg}`
+        lanLinkState = 'unknown'
+        lanLastError = restoreError
+        throw new Error(restoreError)
+      }
+
+      // Load secrets.json safely first. If corrupted or symlinked, fail closed (never downgrade to public!).
+      let loadedSecrets: NodeSecrets | null = null
+      try {
+        loadedSecrets = readNodeSecrets(dir)
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'secrets.json 损坏'
+        restoreError = `密钥存储损坏（拒绝降级为公开模式或覆盖 secrets.json）：${msg}`
+        lanLinkState = 'unknown'
+        lanLastError = restoreError
+        throw new Error(restoreError)
+      }
+
+      const legacyHasLanSecret = typeof saved.lanSecret === 'string' && saved.lanSecret.length > 0
+      const legacyUpstreams = Array.isArray(saved.upstreams) ? saved.upstreams : []
+      const legacyHasUpstreamSecrets = legacyUpstreams.some(
+        (u) => typeof u.secret === 'string' && u.secret.length > 0
+      )
+      const needsMigration = legacyHasLanSecret || legacyHasUpstreamSecrets || (saved.version ?? 1) < 2
+
+      // Merge: if BOTH secrets.json and legacy inline secrets exist (crash between step 1 & step 2),
+      // secrets.json wins for already-present keys and fills any missing entries from state.json.
+      const mergedUpstreamSecrets: Record<string, string> = {
+        ...(loadedSecrets?.upstreamSecrets ?? {})
+      }
+      for (const u of legacyUpstreams) {
+        let cKey = u.canonicalHubKey
+        if (!cKey) {
+          try {
+            cKey = deriveCanonicalHubKey({ url: u.url })
+          } catch {
+            cKey = `hub:${u.hubId}`
+          }
+        }
+        if (typeof u.secret === 'string' && u.secret.length > 0) {
+          if (!mergedUpstreamSecrets[u.hubId]) mergedUpstreamSecrets[u.hubId] = u.secret
+          if (!mergedUpstreamSecrets[cKey]) mergedUpstreamSecrets[cKey] = u.secret
+        }
+      }
+      const mergedLanSecret =
+        loadedSecrets?.lanSecret ||
+        (legacyHasLanSecret && saved.lanSecret!.length >= HUB_SECRET_MIN_LENGTH
+          ? saved.lanSecret!
+          : randomHex(32))
+
+      secrets = {
+        version: 1,
+        lanSecret: mergedLanSecret,
+        upstreamSecrets: mergedUpstreamSecrets
+      }
+
+      saved.peers = saved.peers.map((rawPeer) => {
+        const {
+          nodeId,
+          publicKey,
+          name,
+          alias,
+          paused,
+          grant,
+          allowWorkbench,
+          taskRead,
+          taskWrite,
+          taskExecute,
+          syncTasks,
+          delegatedCapCeiling
+        } = rawPeer
+        if (grant === 'read') {
+          const wb = allowWorkbench === true
+          const tr = taskRead === true
+          const ceiling = delegatedCapCeiling
+            ? intersectDeviceCapabilities(normalizeDeviceCapabilities(delegatedCapCeiling), READ_ONLY_PEER_CAP_CEILING)
+            : wb
+              ? Object.freeze({ ...PEER_V2_LEGACY_UPGRADE_CAP_CEILING, taskRead: tr })
+              : DENY_ALL_DEVICE_CAPABILITIES
           return {
             nodeId,
             ...(publicKey ? { publicKey } : {}),
             name,
             alias,
             paused,
-            grant: allowed ? 'write' : 'none',
-            allowWorkbench: allowed,
-            syncTasks: allowed && syncTasks === true
+            grant: 'read' as const,
+            allowWorkbench: wb,
+            taskRead: tr,
+            taskWrite: false,
+            taskExecute: false,
+            syncTasks: false,
+            delegatedCapCeiling: ceiling
           }
         }
-      )
-      state = {
+        if (grant === 'write' && allowWorkbench === true) {
+          // Legacy v2 upgrade safety: missing fine-grained fields NEVER widen permissions!
+          const ceiling = delegatedCapCeiling
+            ? Object.freeze({ ...normalizeDeviceCapabilities(delegatedCapCeiling), multiHost: false })
+            : PEER_V2_LEGACY_UPGRADE_CAP_CEILING
+          return {
+            nodeId,
+            ...(publicKey ? { publicKey } : {}),
+            name,
+            alias,
+            paused,
+            grant: 'write' as const,
+            allowWorkbench: true,
+            taskRead: taskRead === true,
+            taskWrite: taskWrite === true,
+            taskExecute: taskExecute === true,
+            syncTasks: syncTasks === true,
+            delegatedCapCeiling: ceiling
+          }
+        }
+        return {
+          nodeId,
+          ...(publicKey ? { publicKey } : {}),
+          name,
+          alias,
+          paused,
+          grant: 'none' as const,
+          allowWorkbench: false,
+          taskRead: false,
+          taskWrite: false,
+          taskExecute: false,
+          syncTasks: false,
+          delegatedCapCeiling: DENY_ALL_DEVICE_CAPABILITIES
+        }
+      })
+
+      state = stripSecretsForState({
         ...saved,
         allowOfficial: Boolean(saved.allowOfficial),
-        lanSecret: saved.lanSecret || randomHex(32),
-        upstreams: Array.isArray(saved.upstreams) ? saved.upstreams : []
+        upstreams: legacyUpstreams
+      })
+
+      // One-way idempotent split migration:
+      // 1. Atomically write secrets.json first (0o600, O_EXCL temp, fsync, rename).
+      // 2. Only AFTER secrets.json succeeds, rewrite stripped state.json (version: 2).
+      if (needsMigration) {
+        writeNodeSecrets(dir, secrets)
+        writePrivateJsonAtomic(statePath, state)
+      } else if (!loadedSecrets && (state.allowLan || state.upstreams?.some((u) => u.requiresSecret))) {
+        restoreError = '缺少 data/nodes/secrets.json，已拒绝静默降级为无密钥公开模式；请恢复密钥文件或重新配置'
+        lanLinkState = 'unknown'
+        lanLastError = restoreError
       }
+
       unavailable = false
       if (state.allowLan || (state.enabled && !state.allowOfficial && (state.upstreams?.length ?? 0) === 0)) {
-        try {
-          await startEmbeddedLanHub()
-        } catch (error) {
-          restoreError = error instanceof Error ? error.message : 'Unable to start LAN Hub'
+        if (!loadedSecrets && !legacyHasLanSecret && (saved.version ?? 1) >= 2) {
+          // Do not silently rotate lanSecret when secrets.json was deleted on a v2 state.
+          restoreError = '缺少 data/nodes/secrets.json，已阻止局域网 Hub 使用新密钥静默重启'
+          lanLinkState = 'config_invalid'
+          lanLastError = restoreError
+        } else {
+          try {
+            await startEmbeddedLanHub()
+          } catch (error) {
+            restoreError = error instanceof Error ? error.message : 'Unable to start LAN Hub'
+          }
         }
       }
       startEnabledUpstreams()
@@ -1785,6 +3505,7 @@ export function createNodes(options: CreateNodesOptions) {
       }
       const oldLan = embeddedLanHub
       embeddedLanHub = null
+      embeddedLanTlsActive = false
       if (oldLan) {
         await oldLan.close(1001).catch(() => {})
       }
@@ -1796,14 +3517,14 @@ export function createNodes(options: CreateNodesOptions) {
       const p = findPeer(nodeId)
       const active = selectOptimalRoute(nodeId)
       return Boolean(
-        p && !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
+        p && !p.paused && p.grant === 'write' && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
       )
     },
     ledgerPeers: () =>
       state.peers
         .filter((p) => {
           const active = selectOptimalRoute(p.nodeId)
-          return !p.paused && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
+          return !p.paused && p.grant === 'write' && p.allowWorkbench && p.syncTasks && active?.workbench && active?.syncTasks
         })
         .map((p) => ({ nodeId: p.nodeId, name: p.alias || p.name || p.nodeId.slice(0, 8) })),
     setClockDrift: (nodeId: string, driftMs?: number) => {
@@ -1823,7 +3544,7 @@ export function createNodes(options: CreateNodesOptions) {
         route.sendPermissions('changed', perms, 'tasks')
       }
     },
-    nodeStatus: () => (unavailable ? undefined : buildNodeStatus()),
+    nodeStatus: () => buildNodeStatus(),
     hubStatus: () => buildHubStatus(),
     manageHub,
 
@@ -1880,8 +3601,18 @@ export function createNodes(options: CreateNodesOptions) {
     },
 
     disconnectDevice(deviceId: string): void {
+      options.securityAudit?.markDeviceRevoked(deviceId)
+      options.onDeviceRevoked?.(deviceId)
       getBrowserE2ee()?.disconnectDevice(deviceId, 4003)
       syncAllHubPolicies()
+      void recordAudit({
+        actionClass: 'privilege_reduction',
+        category: 'device',
+        action: 'device.disconnect',
+        outcome: 'allowed',
+        subject: 'system:nodes',
+        target: formatAuditTarget('device', deviceId)
+      })
     },
 
     async callPeer(nodeId: string, rawInput: NodeOperation) {
@@ -1889,15 +3620,24 @@ export function createNodes(options: CreateNodesOptions) {
       const input = NodeOperation.parse(rawInput)
       const myId = ensureIdentity().nodeId
       if (nodeId === myId) {
-        return options.execute(input, { nodeId, name: state.name })
+        return options.execute(input, { nodeId, name: state.name, isLocalSelf: true })
       }
       const active = selectOptimalRoute(nodeId)
       if (!active) throw new Error('节点离线')
       if (!active.workbench) throw new Error('请在对方设备上确认连接')
-      if (input.op === 'taskSync' && !(findPeer(nodeId)?.syncTasks === true && active.syncTasks === true)) {
+      if (input.op === 'taskSync' && !(findPeer(nodeId)?.grant === 'write' && findPeer(nodeId)?.syncTasks === true && active.syncTasks === true)) {
         throw new Error('未开启任务账本共享')
       }
-      const result = await active.call(input)
+      const outboundInput: NodeOperation =
+        input.op === 'taskSync'
+          ? input
+          : {
+              ...input,
+              delegatedCapabilities: input.delegatedCapabilities
+                ? intersectDeviceCapabilities(input.delegatedCapabilities, PEER_SOURCE_FORWARD_POLICY)
+                : PEER_SOURCE_FORWARD_POLICY
+            }
+      const result = await active.call(outboundInput)
       const after = selectOptimalRoute(nodeId)
       if (!after || !after.workbench) throw new Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)
@@ -1930,32 +3670,45 @@ export function createNodes(options: CreateNodesOptions) {
     },
 
     async request(method: string, p: Record<string, unknown>, conn: BrowserSubscriber) {
-      if (unavailable) throw new Error('节点配置不可用，请检查 data/nodes/state.json')
+      if (unavailable) {
+        if (method === 'node.status') return buildNodeStatus()
+        throw new Error('节点配置不可用，请检查 data/nodes/state.json')
+      }
       if (conn.deviceId && (!conn.multiHost || method === 'node.manage')) {
         throw new Error('仅限本机')
       }
       if (method === 'node.status') {
         const current = buildNodeStatus()
         if (!conn.deviceId) return current
+        const canReadTasks =
+          conn.deviceCapabilities?.taskRead !== undefined
+            ? conn.deviceCapabilities.taskRead === true
+            : options.devices?.capabilities?.(conn.deviceId)?.taskRead === true
         const seen = visiblePeers.get(conn.id)
         const peers = current.peers.filter(
           (item) => !item.paused && (item.workbench || (!item.online && seen?.has(item.nodeId)))
         )
         visiblePeers.set(conn.id, new Set(peers.map((item) => item.nodeId)))
+        const { localTaskCount: _hiddenTaskCount, outgoingPairings: _hiddenOutgoing, ...restCurrent } = current
         return {
-          ...current,
+          ...restCurrent,
+          ...(canReadTasks && _hiddenTaskCount !== undefined ? { localTaskCount: _hiddenTaskCount } : {}),
           hosts: [],
           nearby: [],
           discoverable: [],
           port: 0,
           discovery: false,
           peers: peers.map(
-            ({ nodeId, name, online, supportsControl, workbench, activeHubName, rttMs }) => ({
+            ({ nodeId, name, online, supportsControl, workbench, peerGrant, peerTaskRead, peerTaskWrite, peerTaskExecute, activeHubName, rttMs }) => ({
               nodeId,
               name,
               online,
               supportsControl,
               workbench,
+              ...(peerGrant ? { peerGrant } : {}),
+              ...(peerTaskRead !== undefined ? { peerTaskRead } : {}),
+              ...(peerTaskWrite !== undefined ? { peerTaskWrite } : {}),
+              ...(peerTaskExecute !== undefined ? { peerTaskExecute } : {}),
               ...(activeHubName ? { activeHubName } : {}),
               ...(rttMs !== undefined ? { rttMs } : {})
             })
@@ -1982,10 +3735,11 @@ export function createNodes(options: CreateNodesOptions) {
       ) {
         throw new Error('仅允许访问远程工作台')
       }
-      if (p.nodeId === myId) return options.execute(input)
+      if (p.nodeId === myId) return options.execute(input, { nodeId: myId, name: state.name, isLocalSelf: true })
       const active = selectOptimalRoute(p.nodeId)
       if (!active) throw new Error('节点离线')
       if (!active.workbench) throw new Error('请在对方设备上确认连接')
+      const delegatedCapabilities = computeOutboundDelegatedCaps(conn)
       if (input.op === 'workbench') {
         let clients = browserSubscribers.get(p.nodeId)
         if (!clients) browserSubscribers.set(p.nodeId, (clients = new Map()))
@@ -1993,13 +3747,22 @@ export function createNodes(options: CreateNodesOptions) {
         const result = await active.call({
           ...input,
           channel: conn.id,
-          viaPhone: conn.deviceId ? true : undefined
+          viaPhone: conn.deviceId ? true : undefined,
+          delegatedCapabilities
         })
         const after = selectOptimalRoute(p.nodeId)
         if (!after || !after.workbench) throw new Error('访问权限已变化')
         return result
       }
-      const result = await active.call(input)
+      const outboundInput: NodeOperation =
+        input.op === 'taskSync'
+          ? input
+          : {
+              ...input,
+              viaPhone: conn.deviceId ? true : undefined,
+              delegatedCapabilities
+            }
+      const result = await active.call(outboundInput)
       const after = selectOptimalRoute(p.nodeId)
       if (!after || !after.workbench) throw new Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)

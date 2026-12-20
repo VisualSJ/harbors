@@ -2,6 +2,10 @@ export interface LanAccess {
   readonly state: 'unpaired' | 'pending' | 'denied' | 'expired' | 'authorized'
   readonly code?: string
   readonly expiresAtMs?: number
+  readonly reason?: string
+  readonly revoked?: boolean
+  readonly hostOffline?: boolean
+  readonly authFailed?: boolean
 }
 
 export interface LanRequest {
@@ -15,11 +19,14 @@ export interface LanRequest {
 
 export interface LanDevice {
   readonly multiHost?: boolean
+  readonly capabilities?: Readonly<Record<string, boolean>>
   readonly deviceId: string
   readonly name: string
   readonly ip: string
   readonly approvedAtMs: number
   readonly expiresAtMs: number
+  readonly maxExpiresAtMs?: number
+  readonly graceExpiresAtMs?: number
 }
 
 export interface LanStatus {

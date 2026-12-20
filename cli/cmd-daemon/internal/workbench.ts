@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import { isIPv4 } from 'node:net'
@@ -21,6 +21,16 @@ import type { DaemonCommandInput, DaemonCommandResult } from './daemon-cmd.js'
 const limit = MAX_FRAME_PAYLOAD_BYTES + 5
 const secret = () => randomBytes(32).toString('hex')
 
+function safeEqual(a: string | undefined | null, b: string | undefined | null): boolean {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length === 0 || b.length === 0) {
+    return false
+  }
+  const bufA = Buffer.from(a, 'utf8')
+  const bufB = Buffer.from(b, 'utf8')
+  if (bufA.byteLength !== bufB.byteLength) return false
+  return timingSafeEqual(bufA, bufB)
+}
+
 // The CLI and proxy derive the same one-time path without sending a credential
 // to an unknown port. A fresh client nonce prevents replay of an old proof.
 function launchProof(token: string, purpose: 'verify' | 'open', origin: string, nonce: string) {
@@ -32,7 +42,7 @@ async function reopen(origin: string, token: string, open: (link: string) => Pro
   const response = await fetch(origin + '/api/open', {
     method: 'POST', headers: { 'X-Harbor-Nonce': nonce }, redirect: 'error', signal: AbortSignal.timeout(1500)
   })
-  if (response.status !== 204 || response.headers.get('X-Harbor-Proof') !== launchProof(token, 'verify', origin, nonce)) {
+  if (response.status !== 204 || !safeEqual(response.headers.get('X-Harbor-Proof'), launchProof(token, 'verify', origin, nonce))) {
     return false
   }
   await open(origin + '/open/' + launchProof(token, 'open', origin, nonce))
@@ -53,7 +63,7 @@ function bridge(browser: WebSocket, target: URL, session: string, token: string)
     const request = RpcRequestSchema.safeParse(json.ok && json.value)
     if (!request.success || request.data.method !== RPC_METHOD.HELLO) return browser.terminate()
     const hello = HelloParamsSchema.safeParse(request.data.params)
-    if (!hello.success || hello.data.clientKind !== 'frontend' || hello.data.token !== session) {
+    if (!hello.success || hello.data.clientKind !== 'frontend' || !safeEqual(hello.data.token, session)) {
       return browser.close(4001, 'Local session expired')
     }
     const message = encodeJsonFrame(frame.kind, { ...request.data, params: { ...hello.data, token } })
@@ -223,13 +233,19 @@ export async function runWorkbench(
       res.setHeader('Cache-Control', 'no-store')
       res.setHeader('Referrer-Policy', 'no-referrer')
       res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('X-Frame-Options', 'DENY')
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+      res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
       if (req.headers.host !== host ||
           (req.headers.origin && req.headers.origin !== origin)) return void res.writeHead(403).end()
       const path = req.url ?? '/'
       if (!ready && path.startsWith('/api/')) return void res.writeHead(503).end()
-      if (path === '/api/local-browser') {
-        if (req.headers['x-harbor-scope'] !== scope) return void res.writeHead(412).end()
+      const rawScopeHeader = typeof req.headers['x-harbor-scope'] === 'string' ? req.headers['x-harbor-scope'] : undefined
+      if (path === '/api/local-browser' || path.startsWith('/api/local-browser?')) {
+        if (!safeEqual(rawScopeHeader, scope)) return void res.writeHead(412).end()
+        if (req.method === 'DELETE' && !safeEqual(req.headers.authorization, 'Bearer ' + session)) {
+          return void res.writeHead(401).end()
+        }
         void browsers.serve(req, res).catch(() => res.writeHead(503).end())
         return
       }
@@ -249,7 +265,7 @@ export async function runWorkbench(
         return
       }
       if (/^\/api\/sessions\/[\w-]{1,128}\/attachments(?:\/[\w-]{1,128})?$/.test(path)) {
-        if (req.headers.authorization !== 'Bearer ' + session) return void res.writeHead(401).end()
+        if (!safeEqual(req.headers.authorization, 'Bearer ' + session)) return void res.writeHead(401).end()
         if (req.method !== 'GET' && req.method !== 'POST') return void res.writeHead(405).end()
         return forwardAttachment(req, res, backend.target, backend.token)
       }
@@ -266,34 +282,43 @@ export async function runWorkbench(
         if (grant) tickets.delete(path)
         const browser = grant ? browsers.issue() : ''
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
-        const nonce = secret()
         res.setHeader('Content-Security-Policy', [
-          "default-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "manifest-src 'self'", "style-src 'self' 'unsafe-inline'",
-          "img-src 'self' data: blob:", "font-src 'self' data:", "connect-src 'self' ws://" + host,
-          "script-src 'self' 'nonce-" + nonce + "'"
+          "default-src 'self'",
+          "frame-ancestors 'none'",
+          "base-uri 'none'",
+          "object-src 'none'",
+          "form-action 'none'",
+          "manifest-src 'self'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob:",
+          "font-src 'self' data:",
+          "connect-src 'self' ws://" + host,
+          "script-src 'self'"
         ].join('; '))
         return void res.end(html
           .replace('<head>', '<head><meta name="harbor-local" content="' + grant + '" data-scope="' + scope + '" data-browser="' + browser + '">')
           .replaceAll('src="./assets/', 'src="/assets/')
           .replaceAll('href="./assets/', 'href="/assets/')
+          .replaceAll('src="./theme-init.js"', 'src="/theme-init.js"')
           .replaceAll('href="./favicon.svg"', 'href="/favicon.svg"')
-          .replaceAll('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"')
-          .replaceAll('<script>', '<script nonce="' + nonce + '">'))
+          .replaceAll('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"'))
       }
       if (path.startsWith('/api/local-image?')) {
         const params = new URL(path, origin).searchParams
+        if (params.has('token')) return void res.writeHead(401).end()
         const authHeader = req.headers.authorization
         const headerToken =
           typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
             ? authHeader.slice('Bearer '.length).trim()
             : ''
-        if ((headerToken || params.get('token')) !== session) return void res.writeHead(401).end()
+        if (!safeEqual(headerToken, session)) return void res.writeHead(401).end()
         void preview(res, backend.target, params.get('path') ?? '', backend.token)
           .catch(() => res.writeHead(502).end())
         return
       }
       const type = path === '/favicon.svg' ? 'image/svg+xml'
         : path === '/manifest.webmanifest' ? 'application/manifest+json; charset=utf-8'
+        : path === '/theme-init.js' ? 'text/javascript; charset=utf-8'
         : path.startsWith('/assets/') ? workbenchAssetType(path.slice('/assets/'.length)) : undefined
       if (!type) return void res.writeHead(404).end()
       res.setHeader('Content-Type', type)

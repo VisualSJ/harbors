@@ -1,10 +1,22 @@
 export {
   buildTaskPromptContext,
+  canActorExecuteTask,
+  computeTaskContentHash,
   createTaskRepository,
   createTaskService,
   formatTaskPrompt,
+  issueTaskExecutionGrant,
+  normalizeTaskActor,
+  requestedTaskSafetyMode,
   taskDocument,
-  type TaskPromptContext
+  verifyTaskExecutionGrant,
+  type IssueTaskGrantOptions,
+  type RevokeDeviceGrantsResult,
+  type TaskCommandActor,
+  type TaskGrantVerificationFailureCode,
+  type TaskGrantVerificationResult,
+  type TaskPromptContext,
+  type VerifyTaskGrantOptions
 } from './task/index.js'
 export * from './evolution/index.js'
 export * from './event-bus/index.js'

@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { createHarborError, err, ok, RPC_METHOD } from '@harbor/contracts'
+import { createHarborError, DEFAULT_DEVICE_CAPABILITIES, err, ok, RPC_METHOD } from '@harbor/contracts'
 import type {
   AgentEventEnvelope,
   AgentHistoryPage,
@@ -102,7 +102,12 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
     getMetadata: () => { throw new Error('Unexpected metadata request') }, onShutdown: () => {}
   })
   const local = { ...createConnection('local'), sendEvent: vi.fn(() => true) }
-  const remote = { ...createConnection('phone'), deviceId: 'approved', sendEvent: vi.fn(() => true) }
+  const remote = {
+    ...createConnection('phone'),
+    deviceId: 'approved',
+    deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, adminSettings: true },
+    sendEvent: vi.fn(() => true)
+  }
   try {
     dispatcher.handler.onConnect(local)
     dispatcher.handler.onConnect(remote)
@@ -115,7 +120,13 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
     }
     expect((await update({ ...edit, botId: 'missing' })).error?.code).toBe('NOT_FOUND')
     expect((await update({ ...edit, safetyMode: 'always' })).error?.code).toBe('INVALID_ARGUMENT')
-    const reply = await update({ ...edit, safetyMode: 'bypass', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
+    // M2.1: remote devices cannot escalate Bot safetyMode to bypass.
+    expect((await update({ ...edit, safetyMode: 'bypass' })).error?.code).toBe('UNAUTHORIZED')
+    const reply = await dispatcher.handler.onRpcRequest(local, {
+      id: 'edit',
+      method: RPC_METHOD.BOT_UPDATE,
+      params: { ...edit, safetyMode: 'bypass', confirmDangerousBypass: true, mainSessionId: 'other', homePath: '/other', agentKind: 'codex' }
+    })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
     expect(stored).toMatchObject({ ...edit, safetyMode: 'bypass', homePath: '/unused', agentKind: 'generic' })
@@ -283,7 +294,11 @@ describe('rpc-dispatcher LAN terminal ownership', () => {
       if (!created.ok) throw new Error(created.error.message)
       const { sessionId } = created.value.session
       const computer = createConnection('desktop')
-      const phone = { ...createConnection('phone'), deviceId: 'phone' }
+      const phone = {
+        ...createConnection('phone'),
+        deviceId: 'phone',
+        deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, terminalRead: true, terminalControl: true }
+      }
       const tab = { ...phone, id: 'tab' }
       const events = vi.spyOn(computer, 'sendEvent')
       for (const peer of [computer, phone, tab]) handler.onConnect(peer)
@@ -408,8 +423,18 @@ it('routes live events per connection, keeps paging read-only, and publishes onl
     ptyRuntime, sessionService, eventBus, workspaceService: {} as IWorkspaceService, agentSupervisor,
     getMetadata: () => { throw new Error('Unexpected metadata request') }, onShutdown: () => {}
   })
-  const first = { ...createConnection('a'), deviceId: 'first', sendEvent: vi.fn(() => true) }
-  const second = { ...createConnection('b'), deviceId: 'second', sendEvent: vi.fn(() => true) }
+  const first = {
+    ...createConnection('a'),
+    deviceId: 'first',
+    deviceCapabilities: DEFAULT_DEVICE_CAPABILITIES,
+    sendEvent: vi.fn(() => true)
+  }
+  const second = {
+    ...createConnection('b'),
+    deviceId: 'second',
+    deviceCapabilities: DEFAULT_DEVICE_CAPABILITIES,
+    sendEvent: vi.fn(() => true)
+  }
   const session: SessionRecord = {
     sessionId: 's', workspaceId: 'project', cwd: '/tmp', title: 'test', status: 'waiting_approval',
     agentMode: 'structured', agentKind: 'codex', cols: 80, rows: 24, createdAtMs: 0, updatedAtMs: 0
