@@ -174,6 +174,108 @@ export const DENY_PEER_EFFECTIVE_GRANT: PeerEffectiveGrant = Object.freeze({
   delegatedCapCeiling: DENY_ALL_DEVICE_CAPABILITIES
 })
 
+export const READ_ONLY_PEER_CAP_CEILING: DeviceCapabilities = Object.freeze({
+  workspaceRead: true,
+  agentChat: false,
+  taskRead: true,
+  taskWrite: false,
+  taskExecute: false,
+  approvalStandard: false,
+  approvalHighRisk: false,
+  terminalRead: false,
+  terminalControl: false,
+  adminSettings: false,
+  multiHost: false
+})
+
+/**
+ * Conservative capability ceiling applied when migrating legacy v2 peers or
+ * handling v2 peers lacking explicit delegatedCapCeiling / task flags.
+ * Never grants any write, taskExecute, terminalControl, adminSettings, or multiHost capability.
+ */
+export const PEER_V2_LEGACY_UPGRADE_CAP_CEILING: DeviceCapabilities = Object.freeze({
+  workspaceRead: true,
+  agentChat: false,
+  taskRead: false,
+  taskWrite: false,
+  taskExecute: false,
+  approvalStandard: false,
+  approvalHighRisk: false,
+  terminalRead: false,
+  terminalControl: false,
+  adminSettings: false,
+  multiHost: false
+})
+
+/**
+ * Least-privilege default capability ceiling when a local admin grants write access
+ * to a peer without specifying an explicit delegatedCapCeiling.
+ */
+export const DEFAULT_PEER_WRITE_CAP_CEILING: DeviceCapabilities = Object.freeze({
+  workspaceRead: true,
+  agentChat: true,
+  taskRead: false,
+  taskWrite: false,
+  taskExecute: false,
+  approvalStandard: true,
+  approvalHighRisk: false,
+  terminalRead: true,
+  terminalControl: false,
+  adminSettings: false,
+  multiHost: false
+})
+
+/**
+ * Default outbound forwarding policy on a source host (never forwards transitive multiHost).
+ */
+export const PEER_SOURCE_FORWARD_POLICY: DeviceCapabilities = Object.freeze({
+  workspaceRead: true,
+  agentChat: true,
+  taskRead: true,
+  taskWrite: true,
+  taskExecute: true,
+  approvalStandard: true,
+  approvalHighRisk: true,
+  terminalRead: true,
+  terminalControl: true,
+  adminSettings: true,
+  multiHost: false
+})
+
+/**
+ * Target host resource policy for direct peer-to-peer requests (no transitive multiHost).
+ */
+export const PEER_TARGET_RESOURCE_POLICY_DIRECT: DeviceCapabilities = Object.freeze({
+  workspaceRead: true,
+  agentChat: true,
+  taskRead: true,
+  taskWrite: true,
+  taskExecute: true,
+  approvalStandard: true,
+  approvalHighRisk: true,
+  terminalRead: true,
+  terminalControl: true,
+  adminSettings: true,
+  multiHost: false
+})
+
+/**
+ * Target host resource policy for requests proxied via a remote/phone device (blocks adminSettings and multiHost).
+ */
+export const PEER_TARGET_RESOURCE_POLICY_VIA_PHONE: DeviceCapabilities = Object.freeze({
+  workspaceRead: true,
+  agentChat: true,
+  taskRead: true,
+  taskWrite: true,
+  taskExecute: true,
+  approvalStandard: true,
+  approvalHighRisk: true,
+  terminalRead: true,
+  terminalControl: true,
+  adminSettings: false,
+  multiHost: false
+})
+
 /**
  * Derive a fail-closed capability ceiling from a PeerEffectiveGrant.
  * Always disables transitive multiHost forwarding on inbound peer grants.
@@ -292,11 +394,6 @@ export type AuthzSubject =
       readonly pairingVersion?: number
       readonly viaPhone?: boolean
       readonly confirmDangerousBypass?: boolean
-      /**
-       * Temporary M2.1 compatibility bridge for legacy pairingVersion 2 peer links
-       * before M2.3/M2.4 persist PeerEffectiveGrant. Never expands permissions.
-       */
-      readonly legacyCompatibilityBridge?: boolean
     }
 
 export interface AuthzContext {

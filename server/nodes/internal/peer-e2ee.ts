@@ -2,15 +2,20 @@ import {
   computeE2eeTranscriptHash,
   computeInviteProof,
   createE2eeChannel,
+  DENY_ALL_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
   generateX25519KeyPair,
   nodeIdFromPublicKey,
   NodeOperation,
+  normalizeDeviceCapabilities,
+  PEER_V2_LEGACY_UPGRADE_CAP_CEILING,
   randomHex,
   signE2eeTranscript,
   verifyE2eeTranscript,
+  type DeviceCapabilities,
   type E2eeChannel,
-  type HubEnvelopePayload
+  type HubEnvelopePayload,
+  type NodeGrant
 } from '@harbor/contracts'
 import type { NodeIdentity } from './identity.js'
 
@@ -19,10 +24,14 @@ const utf8Decoder = new TextDecoder()
 
 export interface PeerPermissionsPayload {
   readonly name: string
-  readonly pairingVersion: 2
-  readonly grant: 'none'
+  readonly pairingVersion: 2 | 3
+  readonly grant: NodeGrant
   readonly workbench: boolean
+  readonly taskRead?: boolean
+  readonly taskWrite?: boolean
+  readonly taskExecute?: boolean
   readonly syncTasks: boolean
+  readonly delegatedCapCeiling?: Partial<DeviceCapabilities>
 }
 
 type EncryptedPeerWireMessage =
@@ -39,8 +48,14 @@ export interface PeerRouteLink {
   readonly peerNodeId: string
   readonly peerPublicKey: string
   name?: string
+  pairingVersion: 2 | 3
+  grant: NodeGrant
   workbench: boolean
+  taskRead: boolean
+  taskWrite: boolean
+  taskExecute: boolean
   syncTasks: boolean
+  delegatedCapCeiling: DeviceCapabilities
   supportsControl: boolean
   isReady(): boolean
   sendPermissions(type: 'hello' | 'changed', perms: PeerPermissionsPayload, topic?: 'tasks' | 'settings' | 'catalog'): boolean
@@ -86,7 +101,11 @@ export interface PeerHandshakeManagerDeps {
   readonly onRouteEstablished: (route: PeerRouteLink) => void
   readonly onRouteUpdated: (route: PeerRouteLink, topic?: 'tasks' | 'settings' | 'catalog') => void
   readonly onRouteClosed: (route: PeerRouteLink) => void
-  readonly onExecuteRequest: (peerNodeId: string, input: NodeOperation) => Promise<unknown>
+  readonly onExecuteRequest: (
+    peerNodeId: string,
+    input: NodeOperation,
+    routeMeta?: { readonly pairingVersion: 2 | 3 }
+  ) => Promise<unknown>
   readonly onStreamPacket: (peerNodeId: string, channel: string, data: unknown) => void
   readonly onReleaseChannel: (peerNodeId: string, channel?: string) => void
 }
@@ -174,8 +193,14 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       peerNodeId,
       peerPublicKey,
       name: peerInitialName,
+      pairingVersion: 2,
+      grant: 'none',
       workbench: false,
+      taskRead: false,
+      taskWrite: false,
+      taskExecute: false,
       syncTasks: false,
+      delegatedCapCeiling: DENY_ALL_DEVICE_CAPABILITIES,
       supportsControl: true,
       isReady: () => ready && !closed,
       sendPermissions(type, perms, topic) {
@@ -237,14 +262,52 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
     }
 
+    function applyPeerPermissions(msg: PeerPermissionsPayload): void {
+      link.name = msg.name || link.name
+      if (msg.pairingVersion === 3) {
+        link.pairingVersion = 3
+        link.supportsControl = true
+        link.grant = msg.grant === 'write' ? 'write' : msg.grant === 'read' ? 'read' : 'none'
+        link.workbench = msg.workbench === true && link.grant !== 'none'
+        link.taskRead = msg.taskRead === true
+        link.taskWrite = link.grant === 'write' && msg.taskWrite === true
+        link.taskExecute = link.grant === 'write' && msg.taskExecute === true
+        link.syncTasks = link.grant === 'write' && link.workbench && msg.syncTasks === true
+        link.delegatedCapCeiling = normalizeDeviceCapabilities(msg.delegatedCapCeiling)
+        return
+      }
+      if (msg.pairingVersion === 2) {
+        // Strict v2 conservative compatibility: NEVER widen write/task/execute/terminal/admin privileges.
+        link.pairingVersion = 2
+        link.supportsControl = true
+        link.workbench = msg.workbench === true
+        link.grant = msg.grant === 'read' ? 'read' : 'none'
+        link.taskRead = false
+        link.taskWrite = false
+        link.taskExecute = false
+        link.syncTasks = link.workbench && msg.syncTasks === true
+        link.delegatedCapCeiling =
+          link.grant === 'read' && link.workbench
+            ? PEER_V2_LEGACY_UPGRADE_CAP_CEILING
+            : DENY_ALL_DEVICE_CAPABILITIES
+        return
+      }
+      // Unknown pairing version -> fail closed.
+      link.supportsControl = false
+      link.grant = 'none'
+      link.workbench = false
+      link.taskRead = false
+      link.taskWrite = false
+      link.taskExecute = false
+      link.syncTasks = false
+      link.delegatedCapCeiling = DENY_ALL_DEVICE_CAPABILITIES
+    }
+
     function handleWire(msg: EncryptedPeerWireMessage): void {
       if (closed) return
       switch (msg.type) {
         case 'hello': {
-          link.name = msg.name || link.name
-          link.supportsControl = msg.pairingVersion === 2
-          link.workbench = link.supportsControl && msg.workbench === true
-          link.syncTasks = link.workbench && msg.syncTasks === true
+          applyPeerPermissions(msg)
           const firstHello = !helloReceived
           helloReceived = true
           deps.onRouteUpdated(link)
@@ -254,10 +317,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
         case 'changed': {
-          link.name = msg.name || link.name
-          link.supportsControl = msg.pairingVersion === 2
-          link.workbench = link.supportsControl && msg.workbench === true
-          link.syncTasks = link.workbench && msg.syncTasks === true
+          applyPeerPermissions(msg)
           deps.onRouteUpdated(link, msg.topic)
           return
         }
@@ -274,7 +334,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             return
           }
           void deps
-            .onExecuteRequest(peerNodeId, parsed.data)
+            .onExecuteRequest(peerNodeId, parsed.data, { pairingVersion: link.pairingVersion })
             .then((result) => {
               sendEncrypted({ type: 'response', id: msg.id, ok: true, result })
             })

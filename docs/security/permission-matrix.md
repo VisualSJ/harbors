@@ -1,6 +1,6 @@
 # Harbors 权限矩阵与访问控制规范（Permission Matrix）
 
-> 状态：M2.1 统一授权契约与鉴权切口、M2.2 审计日志与失败分流、M2.3 设备 11 项能力持久化（`devices.db` 0o600、90 天绝对上限、一次性 7 天宽限期）、移除设备 `legacyCompatibilityBridge`、`approval.requested` 服务端可信风险分级、`bypass` 双确认及终端/Agent 覆写封堵、M2.4 `TaskExecutionGrant` 异步执行授权与内容哈希失效/设备撤销暂停隔离、「只紧不松 + 目标主机最终裁决」安全档位裁决与适配器能力验证、4 维任务权限隔离及跨机 Prompt 脱敏边界已落地。仅 `peer_node` (`node-workbench.ts` / `authorizePeerNode`) 保留 M2.1 `legacyCompatibilityBridge` 留待 M2.5 处理。
+> 状态：M2.1 统一授权契约与鉴权切口、M2.2 审计日志与失败分流、M2.3 设备 11 项能力持久化（`devices.db` 0o600、90 天绝对上限、一次性 7 天宽限期）、移除设备 `legacyCompatibilityBridge`、`approval.requested` 服务端可信风险分级、`bypass` 双确认及终端/Agent 覆写封堵、M2.4 `TaskExecutionGrant` 异步执行授权与内容哈希失效/设备撤销暂停隔离、「只紧不松 + 目标主机最终裁决」安全档位裁决与适配器能力验证、4 维任务权限隔离及跨机 Prompt 脱敏边界、M2.5 Peer `pairingVersion: 3` 只读权限完整协议升级（向后兼容 v2 且保守钳制）、来源主机代理四层交集授权、存量活跃连接实时降权与终端写控锁/订阅/附件上传即时回收均已落地。**全仓 `server/` 与 `contracts/` 已彻底移除全部 `legacyCompatibilityBridge` 分支。**
 
 ---
 

@@ -325,33 +325,13 @@ function authorizePeerNode(ctx: AuthzContext, effectiveRule: AuthzActionRule): A
   }
 
   if (effectiveRule.access === 'sync_tasks') {
-    if (subject.peerGrant?.syncTasks === true) {
+    if (subject.peerGrant?.grant === 'write' && subject.peerGrant?.syncTasks === true) {
       return allow('Peer taskSync granted')
     }
     return deny('PEER_DENIED', 'Peer taskSync is not enabled', 'syncTasks')
   }
 
-  // Legacy M2.1 compatibility bridge for pairingVersion 2 peer links before M2.3/M2.4 persist PeerEffectiveGrant.
-  // Never expands permissions beyond existing node-workbench rules.
-  if (subject.legacyCompatibilityBridge === true && !subject.peerGrant) {
-    if (action === RPC_METHOD.AGENT_PLUGINS && (params?.action === 'installLink' || params?.action === 'uninstall')) {
-      return deny('LOCAL_ONLY', 'Plugin link mount/uninstall is local-only', 'local_only')
-    }
-    if (action === RPC_METHOD.NODE_MANAGE || action.startsWith('daemon.') || action.startsWith('hub.') || action.startsWith('lan.')) {
-      return deny('LOCAL_ONLY', `Action ${action} is local-only`, 'local_only')
-    }
-    if (viaPhone) {
-      if (effectiveRule.requestsBypass || isBypassRequestedByParams(action, params)) {
-        return deny('BYPASS_DENIED', 'Proxied remote devices cannot enable bypass mode', 'bypass')
-      }
-      if (resource?.safetyMode === 'bypass' && BYPASS_BLOCKED_ON_BYPASS_SESSION.has(action)) {
-        return deny('BYPASS_DENIED', 'Proxied remote devices cannot send/configure bypass sessions', 'bypass')
-      }
-    }
-    return allow('Allowed via M2.1 peer legacyCompatibilityBridge (scheduled for strict PeerEffectiveGrant in M2.3)')
-  }
-
-  // Strict trusted source-host proxy mode:
+  // Strict trusted source-host proxy mode (legacy v2 compatibility bypass removed in M2.5):
   // TargetPeerGrant + TargetResourcePolicy form the hard ceiling, intersected with
   // SourceForwardPolicy and explicit delegatedCapabilities.
   // Any missing layer or missing delegatedCapabilities fails closed (never expands permissions).

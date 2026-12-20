@@ -12,8 +12,8 @@ import { useTerminalsStore } from '../../state-terminals/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { subscribeRemoteBotUpdated } from '../../state-bots/index.js'
 import { subscribeRemoteWorkspaceUpdated } from '../../state-workspaces/index.js'
-import { Button, StatusDot, StatusIcon, ServerIcon, Popover, useT } from '../../design-system/index.js'
-import { connected, connectionLabel, message } from './Nodes.js'
+import { Badge, Button, StatusDot, StatusIcon, ServerIcon, Popover, useT } from '../../design-system/index.js'
+import { connected, connectionLabel, isPeerReadOnly, message } from './Nodes.js'
 import type { PeerHost } from '../../plugin-api/index.js'
 
 type Peer = NodeStatus['peers'][number]
@@ -115,9 +115,14 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
   }, [])
   useEffect(() => {
     const allowed =
-      connection && status?.enabled && status.pairingVersion === 2 ? status.peers.filter(connected) : []
+      connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+        ? status.peers.filter(connected)
+        : []
     const retained = new Set(
-      (connection && status?.enabled && status.pairingVersion === 2 ? status.peers : [])
+      (connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+        ? status.peers
+        : []
+      )
         .filter((p) => connected(p) || retainedOffline(p))
         .map((p) => p.nodeId)
     )
@@ -257,6 +262,11 @@ export function NodeStatusMenu({
           <div key={p.nodeId}>
             <StatusDot tone={connected(p) ? 'idle' : 'muted'} />
             {peerName(p)}
+            {isPeerReadOnly(p) && (
+              <Badge variant="neutral" data-testid="peer-readonly-badge">
+                {t('nodes.readonlyBadge')}
+              </Badge>
+            )}
             <span className="hb-node-grant">{connectionLabel(p, t)}</span>
             {connected(p) && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
           </div>

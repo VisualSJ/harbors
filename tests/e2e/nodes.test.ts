@@ -86,7 +86,26 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(a.manage('grant', { nodeId: B, grant: 'write' })).rejects.toThrow()
     await expect(a.manage('shareWorkspaces', { nodeId: B, enabled: true })).rejects.toThrow()
     await expect(a.manage('workbench', { nodeId: B, enabled: true })).rejects.toThrow()
-    await a.manage('authorize', { nodeId: B })
+    await a.manage('authorize', {
+      nodeId: B,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true))
     await remote('device.rename', { name: 'Mini' })
     expect((await a.status()).name).toBe('Mini')
@@ -98,7 +117,26 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await expect(a.list(B)).rejects.toThrow()
     await expect(b.send(A, { op: 'list', nodeId: B })).rejects.toThrow()
     await expect(b.send(A, { op: 'daemon.shutdown' })).rejects.toThrow()
-    await b.manage('authorize', { nodeId: A })
+    await b.manage('authorize', {
+      nodeId: A,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
     expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
     await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
@@ -443,7 +481,26 @@ it('keeps paired_only stealth by default on shared Hubs and pairs discoverable h
     })
     await requestPromise
     await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', { nodeId: B })
+    await a.manage('authorize', {
+      nodeId: B,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await b.list(A)).tasks).toEqual([]))
   } finally {
     await Promise.all([a.close(), b.close(), sharedHub.close()])
@@ -481,7 +538,26 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
       { timeout: 8000 }
     )
     await expect(b.list(A)).rejects.toThrow()
-    await a.manage('authorize', { nodeId: B })
+    await a.manage('authorize', {
+      nodeId: B,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: true,
+        terminalRead: true,
+        terminalControl: true,
+        adminSettings: true,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => expect((await b.list(A)).bots).toEqual([]))
     await b.manage('pause', { nodeId: A, paused: true })
     await expect(b.list(A)).rejects.toThrow()

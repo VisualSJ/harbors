@@ -1,15 +1,35 @@
 import {
   arbitrateTaskSafetyMode,
+  computeEffectiveCapabilities,
   NodeDelegateResult,
   NodeSnapshot,
   normalizePermissionTier,
+  PEER_SOURCE_FORWARD_POLICY,
+  PEER_TARGET_RESOURCE_POLICY_DIRECT,
+  PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
+  peerGrantToCapabilities,
   resolveDefaults,
   TaskSyncDeltaSchema,
+  type DeviceCapability,
   type NodeOperation,
+  type PeerEffectiveGrant,
   type PermissionTier,
   type SessionDelegationOrigin
 } from '@harbor/contracts'
 import type { RpcDispatcherDeps } from '../../rpc-dispatcher/index.js'
+
+export interface NodeResourceCaller {
+  readonly nodeId: string
+  readonly name?: string
+  readonly taskRead?: boolean
+  readonly peerGrant?: Partial<PeerEffectiveGrant> | null
+  readonly delegatedCapabilities?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly sourceForwardPolicy?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly targetResourcePolicy?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly pairingVersion?: 2 | 3
+  readonly viaPhone?: boolean
+  readonly isLocalSelf?: boolean
+}
 
 export function nodeResources({
   admit,
@@ -33,13 +53,73 @@ export function nodeResources({
   const starting = new Set<string>()
   return async (
     input: NodeOperation,
-    caller?: { readonly nodeId: string; readonly name?: string; readonly taskRead?: boolean }
+    caller?: NodeResourceCaller
   ) => {
     if (input.op === 'workbench') throw Error('需要独立授权')
+
+    // Four-layer intersection enforcement for inbound peer requests.
+    let canReadTasksByAuthz = caller?.taskRead !== false
+    if (caller && !caller.isLocalSelf && caller.peerGrant !== undefined) {
+      const peerGrant = caller.peerGrant
+      const viaPhone = caller.viaPhone === true || (input.op !== 'taskSync' && input.viaPhone === true)
+      if (!peerGrant || (peerGrant.grant !== 'read' && peerGrant.grant !== 'write')) {
+        throw Error('未授权访问')
+      }
+      if (input.op === 'taskSync') {
+        if (peerGrant.grant !== 'write' || peerGrant.syncTasks !== true) {
+          throw Error('未开启任务账本共享')
+        }
+      } else {
+        const delegatedCaps = input.delegatedCapabilities ?? caller.delegatedCapabilities
+        if (!delegatedCaps) {
+          // Strict conservative ceiling for missing delegatedCapabilities (v2 peers):
+          // NEVER allow write, execute, task, or sync; allow only read-only workspace list/progress with tasks hidden.
+          if (input.op !== 'list' && input.op !== 'progress') {
+            throw Error('未授权：缺少 delegatedCapabilities，已拒绝写操作或特权请求')
+          }
+          if (peerGrant.workbench !== true) {
+            throw Error('未授权访问')
+          }
+          canReadTasksByAuthz = false
+        } else {
+          const targetPeerCaps = peerGrantToCapabilities(peerGrant)
+          const effectiveCaps = computeEffectiveCapabilities({
+            deviceGrant: delegatedCaps,
+            sourceForwardPolicy: caller.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
+            targetPeerGrant: targetPeerCaps,
+            targetResourcePolicy:
+              caller.targetResourcePolicy ??
+              (viaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
+          })
+          if (input.op === 'list' || input.op === 'progress') {
+            if (!effectiveCaps.workspaceRead) throw Error('未授权访问工作区')
+            canReadTasksByAuthz = canReadTasksByAuthz && effectiveCaps.taskRead === true
+          } else if (input.op === 'send') {
+            if (peerGrant.grant !== 'write' || !effectiveCaps.agentChat) {
+              throw Error('未授权发送会话消息')
+            }
+          } else if (input.op === 'task') {
+            if (peerGrant.grant !== 'write' || !effectiveCaps.taskWrite) {
+              throw Error('未授权修改任务')
+            }
+          } else if (input.op === 'delegate') {
+            const canDelegate =
+              peerGrant.grant === 'write' &&
+              (input.action === 'status'
+                ? effectiveCaps.workspaceRead || effectiveCaps.taskExecute
+                : effectiveCaps.taskExecute)
+            if (!canDelegate) {
+              throw Error('未授权跨机委派执行')
+            }
+          }
+        }
+      }
+    }
+
     if (input.op === 'list') {
       const workspaces = workspaceService.list().filter(w => w.workspaceId !== '__harbor_bots__')
       const shared = new Set(workspaces.map(w => w.workspaceId))
-      const canReadTasks = available('task') && caller?.taskRead !== false
+      const canReadTasks = available('task') && canReadTasksByAuthz
       return NodeSnapshot.parse({
         workspaces,
         tasks: canReadTasks ? (tasks?.list() ?? []) : [],

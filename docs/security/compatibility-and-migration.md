@@ -33,7 +33,9 @@
 
 ## 2. Peer v2 / v3 兼容策略（严禁版本差异扩权）
 
-当前节点互联协议（`contracts/wire/internal/nodes.ts` 与 `server/nodes/internal/peer-e2ee.ts`）使用 `pairingVersion: 2`，交换 `{ name, pairingVersion: 2, grant: 'none', workbench, syncTasks }`。引入细粒度能力协商的 v3 协议后，混合集群必须遵循以下兼容铁律：
+> 状态：**M2.5 已落地**。节点互联协议已升级为 `pairingVersion: 3`，交换 `{ name, pairingVersion: 3, grant: 'none' | 'read' | 'write', workbench, taskRead, taskWrite, taskExecute, syncTasks, delegatedCapCeiling }`，同时向后兼容接收 `pairingVersion: 2`。
+
+混合集群严格遵循以下兼容铁律：
 
 1. **版本降级兼容（双向互通）**：
    - v3 节点与 v2 节点仍共用既有 E2EE 握手（X25519 + Ed25519 抄本签名），在加密通道内的 `hello` / `changed` 帧中通过 `pairingVersion` 与可选扩展能力字段协商。

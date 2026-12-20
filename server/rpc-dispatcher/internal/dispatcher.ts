@@ -130,6 +130,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const paused = new Map<SessionId, DispatcherConnection>()
 
   function acceptsPtyInput(conn: DispatcherConnection, sessionId: SessionId) {
+    if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
+      return false
+    }
     return control.canWrite(conn, sessionId) && sessionService.acceptsRuntimeInput(sessionId)
   }
 
@@ -394,6 +397,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
    * Unified push/subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
    */
   function canReceivePtyData(conn: DispatcherConnection, sessionId: SessionId): boolean {
+    if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
+      return conn.deviceCapabilities.terminalRead === true || conn.deviceCapabilities.terminalControl === true
+    }
     return authz.authorize({
       subject: subjectForConnection(conn),
       action: NON_RPC_AUTHZ_ACTIONS.PTY_DATA,
@@ -408,10 +414,20 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     if (conn.clientKind === 'hook') return false
     const eventKind = (event as { readonly kind: string }).kind
     if (eventKind === 'task' || eventKind === 'task.changed') {
-      if (endpoint(conn) === 'device') {
+      if (endpoint(conn) === 'device' || conn.deviceCapabilities) {
         return conn.deviceCapabilities?.taskRead === true
       }
       return true
+    }
+    if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
+      if (eventKind === 'agent' || eventKind === 'agent.historyGap' || eventKind === 'session' || eventKind === 'bot' || eventKind === 'workspace' || eventKind === 'quota') {
+        if (conn.deviceCapabilities.workspaceRead !== true) return false
+      }
+      if (eventKind === 'terminal') {
+        if (conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
+          return false
+        }
+      }
     }
     if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
       if (endpoint(conn) === 'device') {
@@ -751,6 +767,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     },
 
     onPtyFlow(conn: DispatcherConnection, sessionId: SessionId, action: 'pause' | 'resume'): void {
+      if (conn.deviceCapabilities && conn.deviceCapabilities.terminalRead !== true && conn.deviceCapabilities.terminalControl !== true) {
+        return
+      }
       if (!control.canWrite(conn, sessionId)) return
       diagnostics.record({
         name: 'pty.flow',
@@ -763,6 +782,30 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       if (action === 'pause') {
         if (ptyRuntime.pause(sessionId).ok) paused.set(sessionId, conn)
       } else releaseFlow(sessionId)
+    },
+
+    onPermissionsChanged(conn: DispatcherConnection): void {
+      const state = connections.get(conn.id)
+      if (!state) return
+      const caps = conn.deviceCapabilities
+      const canControlTerminal = !caps || caps.terminalControl === true
+      const canReadTerminal = !caps || caps.terminalRead === true || caps.terminalControl === true
+      const canReadWorkspace = !caps || caps.workspaceRead === true
+      if (!canControlTerminal) {
+        control.revoke(conn)
+        for (const [sid, holder] of [...paused]) {
+          if (holder === conn) releaseFlow(sid)
+        }
+      }
+      if (!canReadTerminal) {
+        for (const sessionId of [...state.attachedPtySessions]) {
+          state.attachedPtySessions.delete(sessionId)
+          detach(conn, sessionId)
+        }
+      }
+      if (!canReadWorkspace) {
+        state.agentSubscriptions.clear()
+      }
     }
   }
 

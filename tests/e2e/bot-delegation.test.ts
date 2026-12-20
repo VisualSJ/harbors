@@ -389,7 +389,27 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     const inviteRes = await hostB.call<string | { readonly url: string }>('node.manage', { action: 'invite', host: '127.0.0.1' })
     const invite = typeof inviteRes === 'string' ? inviteRes : inviteRes.url
     await hostA.call<NodeStatus>('node.manage', { action: 'pair', link: invite })
-    await hostB.call<NodeStatus>('node.manage', { action: 'authorize', nodeId: nodeA })
+    await hostB.call<NodeStatus>('node.manage', {
+      action: 'authorize',
+      nodeId: nodeA,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: false,
+        terminalRead: false,
+        terminalControl: false,
+        adminSettings: false,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => {
       const st = await hostA.call<NodeStatus>('node.status')
       expect(st.peers.find((p) => p.nodeId === nodeB)?.workbench).toBe(true)

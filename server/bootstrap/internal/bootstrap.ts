@@ -731,7 +731,7 @@ export async function startHarborDaemon(
       if (!topic || topic === 'tasks') scheduleTaskSync(host)
       void reconcileRemoteDispatches()
     },
-    openWorkbench: (nodeId, send, viaPhone) =>
+    openWorkbench: (nodeId, send, viaPhone, initialAuthz) =>
       openNodeWorkbench(
         dispatcher.handler,
         nodeId,
@@ -739,7 +739,11 @@ export async function startHarborDaemon(
         () => readModelOptions(agentRegistry),
         storage.attachments,
         viaPhone,
-        { authz }
+        {
+          authz,
+          peerGrant: initialAuthz?.peerGrant,
+          pairingVersion: initialAuthz?.pairingVersion
+        }
       ),
     getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
   })

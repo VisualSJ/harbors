@@ -31,6 +31,7 @@ export interface TransportListeners {
   onPtyWrite(conn: TransportConnection, sessionId: SessionId, data: Uint8Array): void
   onPtyFencedWrite(conn: TransportConnection, sessionId: SessionId, expectedFgPgid: number, data: Uint8Array): void
   onPtyFlow(conn: TransportConnection, sessionId: SessionId, action: 'pause' | 'resume'): void
+  onPermissionsChanged?(conn: TransportConnection): void
 }
 
 export type TransportHandler = RpcReceiver<TransportConnection> & Partial<TransportListeners>

@@ -57,8 +57,46 @@ async function pairAndAuthorize(
 ) {
   const link = await left.invite()
   await right.manage('pair', { link })
-  await left.manage('authorize', { nodeId: right.nodeId })
-  await right.manage('authorize', { nodeId: left.nodeId })
+  await left.manage('authorize', {
+    nodeId: right.nodeId,
+    grant: 'write',
+    taskRead: true,
+    taskWrite: true,
+    taskExecute: true,
+    delegatedCapCeiling: {
+      workspaceRead: true,
+      agentChat: true,
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      approvalStandard: true,
+      approvalHighRisk: false,
+      terminalRead: false,
+      terminalControl: false,
+      adminSettings: false,
+      multiHost: false
+    }
+  })
+  await right.manage('authorize', {
+    nodeId: left.nodeId,
+    grant: 'write',
+    taskRead: true,
+    taskWrite: true,
+    taskExecute: true,
+    delegatedCapCeiling: {
+      workspaceRead: true,
+      agentChat: true,
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      approvalStandard: true,
+      approvalHighRisk: false,
+      terminalRead: false,
+      terminalControl: false,
+      adminSettings: false,
+      multiHost: false
+    }
+  })
   await vi.waitFor(
     async () => {
       const sl = (await left.status()).peers.find((p) => p.nodeId === right.nodeId)

@@ -1,8 +1,9 @@
-import { createHarborError, err, ok, type Result, type ServerEvent, type SessionId, type TerminalControlState } from '@harbor/contracts'
+import { createHarborError, err, ok, type DeviceCapability, type Result, type ServerEvent, type SessionId, type TerminalControlState } from '@harbor/contracts'
 
 interface Peer {
   readonly deviceId?: string
   readonly clientKind?: string
+  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   sendEvent(event: ServerEvent): boolean
 }
 
@@ -25,6 +26,9 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
   let revision = 0
 
   function canWrite(conn: Peer, id: SessionId) {
+    if (conn.deviceCapabilities && conn.deviceCapabilities.terminalControl !== true) {
+      return false
+    }
     const owner = terminals.get(id)?.owner
     return owner ? owner === conn : local(conn)
   }
@@ -84,6 +88,13 @@ export function createTerminalControl(send: (peer: Peer, event: ServerEvent) => 
     },
     clear(id: SessionId): void {
       terminals.delete(id)
+    },
+    revoke(conn: Peer): void {
+      for (const [id, control] of terminals) {
+        if (control.owner === conn) {
+          transfer(id, control)
+        }
+      }
     }
   }
 }
