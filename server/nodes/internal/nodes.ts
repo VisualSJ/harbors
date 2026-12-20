@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { hostname, networkInterfaces } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,12 +9,16 @@ import {
   DEFAULT_PEER_WRITE_CAP_CEILING,
   DENY_ALL_DEVICE_CAPABILITIES,
   DENY_PEER_EFFECTIVE_GRANT,
+  deriveCanonicalHubKey,
   DEVICE_CAPABILITIES,
   err,
   hostKey,
+  HUB_SECRET_MIN_LENGTH,
   HubManageParamsSchema,
   intersectDeviceCapabilities,
   INVITE_TTL_MS,
+  isPrivateOrLoopbackHostname,
+  isPublicPlaintextWsUrl,
   NodeDelegateResult,
   NodeGrant,
   NodeOperation,
@@ -50,6 +54,7 @@ import {
   type LanStatus,
   type NodeDiscoverableHost,
   type NodeInviteResult,
+  type NodeOutgoingPairing,
   type NodeStatus,
   type PeerEffectiveGrant,
   type PeerLinkState,
@@ -77,6 +82,14 @@ import {
   type PeerRouteLink,
   type PendingSasApproval
 } from './peer-e2ee.js'
+import {
+  ensureSecurePrivateDir,
+  readNodeSecrets,
+  readPrivateJsonFile,
+  writeNodeSecrets,
+  writePrivateJsonAtomic,
+  type NodeSecrets
+} from './secrets.js'
 
 const MAX_ACTIVE_INVITES = 64
 const hostPattern = /^[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}$/
@@ -97,6 +110,7 @@ interface StoredPeer {
 }
 
 interface StoredNodesState {
+  version?: number
   defaultHost?: string
   name?: string
   enabled: boolean
@@ -132,12 +146,15 @@ export interface WorkbenchChannelHandle {
 
 interface InviteTicket {
   readonly inviteId: string
+  readonly kind: 'device' | 'node'
   readonly hubId: string
+  readonly canonicalHubKey: string
   readonly hubName: string
   readonly oneTimeSecret: string
   readonly url: string
   readonly expiresAtMs: number
   boundPeerId?: string
+  consumed?: boolean
 }
 
 export interface CreateNodesOptions {
@@ -208,7 +225,12 @@ function normalizeWsUrl(rawUrl: string): Result<{ readonly wsUrl: string; readon
     }
     const wsProto = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'wss:' : 'ws:'
     const httpProto = wsProto === 'wss:' ? 'https:' : 'http:'
-    const wsPath = parsed.pathname === '/' || !parsed.pathname ? '/ws' : parsed.pathname
+    let wsPath = parsed.pathname.replace(/\/{2,}/g, '/')
+    if (!wsPath || wsPath === '/') {
+      wsPath = '/ws'
+    } else {
+      wsPath = wsPath.replace(/\/+$/, '') || '/ws'
+    }
     return ok({
       wsUrl: `${wsProto}//${parsed.host}${wsPath}`,
       httpOrigin: `${httpProto}//${parsed.host}`
@@ -225,14 +247,19 @@ export function createNodes(options: CreateNodesOptions) {
   const isLanLoopback = Boolean(options.lanLoopbackOnly || options.loopbackOnly)
 
   let state: StoredNodesState = {
+    version: 2,
     enabled: false,
     allowLan: false,
     allowOfficial: false,
     discovery: false,
     port: 0,
-    lanSecret: randomHex(32),
     upstreams: [],
     peers: []
+  }
+  let secrets: NodeSecrets = {
+    version: 1,
+    lanSecret: randomHex(32),
+    upstreamSecrets: {}
   }
   let unavailable = false
   let closed = false
@@ -332,6 +359,97 @@ export function createNodes(options: CreateNodesOptions) {
     )
   }
 
+  function isPublicHub(hubId: string): boolean {
+    if (hubId === 'lan' || hubId === 'local') return false
+    if (hubId === OFFICIAL_HUB_ID) return true
+    const upstream = (state.upstreams ?? []).find((u) => u.hubId === hubId)
+    if (!upstream) return true
+    const hasSecret = Boolean(getUpstreamSecret(upstream))
+    return !hasSecret && !upstream.requiresSecret
+  }
+
+  function publicSafeDisplayName(hubId: string): string {
+    if (!isPublicHub(hubId)) return deviceName()
+    // On public/official relays, never leak raw os.hostname(); use explicit user name or anonymous short ID.
+    if (state.name && state.name.trim()) return state.name.trim()
+    return `Host-${ensureIdentity().nodeId.slice(0, 8)}`
+  }
+
+  function canonicalHubKeyForHub(hubId: string): string {
+    const id = ensureIdentity()
+    if (hubId === 'lan' || hubId === 'local') {
+      return deriveCanonicalHubKey({ isLan: true, hostNodeId: id.nodeId })
+    }
+    if (hubId === OFFICIAL_HUB_ID) {
+      return deriveCanonicalHubKey({ url: resolveOfficialEndpoints().wsUrl })
+    }
+    const upstream = (state.upstreams ?? []).find((u) => u.hubId === hubId)
+    if (upstream) {
+      if (upstream.canonicalHubKey) return upstream.canonicalHubKey
+      try {
+        return deriveCanonicalHubKey({ url: upstream.url })
+      } catch {
+        return `hub:${upstream.hubId}`
+      }
+    }
+    const conn = connectors.get(hubId)
+    if (conn) {
+      try {
+        return deriveCanonicalHubKey({ url: conn.url, isLan: conn.isLan, hostNodeId: id.nodeId })
+      } catch {
+        return `hub:${hubId}`
+      }
+    }
+    return `hub:${hubId}`
+  }
+
+  function getUpstreamSecret(upstream: HubUpstreamConfig): string | undefined {
+    const byKey = upstream.canonicalHubKey ? secrets.upstreamSecrets[upstream.canonicalHubKey] : undefined
+    const byId = secrets.upstreamSecrets[upstream.hubId]
+    return byKey || byId || upstream.secret
+  }
+
+  function setUpstreamSecret(hubId: string, canonicalKey: string | undefined, secretValue: string | undefined): void {
+    const next: Record<string, string> = { ...secrets.upstreamSecrets }
+    delete next[hubId]
+    if (canonicalKey) delete next[canonicalKey]
+    if (secretValue && secretValue.length > 0) {
+      next[hubId] = secretValue
+      if (canonicalKey) next[canonicalKey] = secretValue
+    }
+    secrets = {
+      version: 1,
+      lanSecret: secrets.lanSecret,
+      upstreamSecrets: next
+    }
+  }
+
+  function stripSecretsForState(src: StoredNodesState): StoredNodesState {
+    const cleanUpstreams: HubUpstreamConfig[] = (src.upstreams ?? []).map((u) => {
+      const { secret: _drop, ...rest } = u
+      let cKey = rest.canonicalHubKey
+      if (!cKey) {
+        try {
+          cKey = deriveCanonicalHubKey({ url: rest.url })
+        } catch {
+          cKey = `hub:${rest.hubId}`
+        }
+      }
+      const hadSecret = Boolean(getUpstreamSecret(u) || rest.requiresSecret)
+      return {
+        ...rest,
+        canonicalHubKey: cKey,
+        ...(hadSecret ? { requiresSecret: true } : {})
+      }
+    })
+    const { lanSecret: _dropLan, ...restState } = src
+    return {
+      ...restState,
+      version: 2,
+      upstreams: cleanUpstreams
+    }
+  }
+
   function listLanHosts(): string[] {
     if (isLanLoopback) return ['127.0.0.1']
     const ips = Object.values(networkInterfaces())
@@ -352,10 +470,11 @@ export function createNodes(options: CreateNodesOptions) {
     if (unavailable) {
       throw new Error('节点配置不可用，拒绝覆盖损坏的 state.json')
     }
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const tmp = `${statePath}.tmp`
-    writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
-    renameSync(tmp, statePath)
+    ensureSecurePrivateDir(dir)
+    const cleanState = stripSecretsForState(state)
+    state = cleanState
+    writeNodeSecrets(dir, secrets)
+    writePrivateJsonAtomic(statePath, cleanState)
     if (notifyNode) options.changed()
     emitHubChanged()
   }
@@ -460,7 +579,8 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function inviteMatchesHub(inv: InviteTicket, hubId: string): boolean {
-    return inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local')
+    if (inv.hubId === hubId || (hubId === 'lan' && inv.hubId === 'local')) return true
+    return inv.canonicalHubKey === canonicalHubKeyForHub(hubId)
   }
 
   function evictOldestInvitesIfNeeded(): void {
@@ -507,13 +627,36 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
-  function buildAllowedClients(): string[] {
+  function buildAllowedClients(targetHubId?: string): string[] {
     const peerIds = state.peers
       .filter((p) => !p.paused && !options.securityAudit?.isPeerRevoked(p.nodeId))
       .map((p) => p.nodeId)
-    const deviceIds = (options.devices?.allowedDeviceIds() ?? []).filter(
-      (id) => !options.securityAudit?.isDeviceRevoked(id)
+    const targetCanonicalKey = targetHubId ? canonicalHubKeyForHub(targetHubId) : undefined
+    const allDevices = options.devices?.listHubDevices() ?? []
+    const allowedDeviceSet = new Set(
+      (options.devices?.allowedDeviceIds() ?? []).filter(
+        (id) => !options.securityAudit?.isDeviceRevoked(id)
+      )
     )
+    const deviceIds: string[] = []
+    if (targetCanonicalKey) {
+      for (const dev of allDevices) {
+        if (!allowedDeviceSet.has(dev.deviceId)) continue
+        const devKey = dev.canonicalHubKey || (dev.hubId ? canonicalHubKeyForHub(dev.hubId) : undefined)
+        if (devKey === targetCanonicalKey) {
+          deviceIds.push(dev.deviceId)
+        }
+      }
+      // Include devices that have allowedDeviceIds entries without metadata only for non-public hubs
+      if (!targetHubId || !isPublicHub(targetHubId)) {
+        const listed = new Set(allDevices.map((d) => d.deviceId))
+        for (const id of allowedDeviceSet) {
+          if (!listed.has(id)) deviceIds.push(id)
+        }
+      }
+    } else {
+      deviceIds.push(...allowedDeviceSet)
+    }
     return [...new Set([...peerIds, ...deviceIds])]
   }
 
@@ -633,23 +776,62 @@ export function createNodes(options: CreateNodesOptions) {
     get identity() {
       return ensureIdentity()
     },
+    now,
+    getCanonicalHubKey: (hubId) => canonicalHubKeyForHub(hubId),
+    isCanonicalHubKeyCompatible(hubId, remoteKey, peerNodeId) {
+      // Allow LAN-host <-> LAN-peer interoperability when one side uses `lan:<hostNodeId>`
+      // and the other dials the same private/loopback embedded LAN Hub via `ws://<lan-ip>:<port>/ws`.
+      if (hubId === 'lan' || hubId === 'local') {
+        try {
+          const parsed = new URL(remoteKey)
+          return (
+            (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+            isPrivateOrLoopbackHostname(parsed.hostname)
+          )
+        } catch {
+          return false
+        }
+      }
+      const conn = connectors.get(hubId)
+      if (conn && remoteKey === `lan:${peerNodeId.toLowerCase()}`) {
+        try {
+          const parsed = new URL(conn.url)
+          return (
+            (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+            isPrivateOrLoopbackHostname(parsed.hostname)
+          )
+        } catch {
+          return false
+        }
+      }
+      return false
+    },
     sendRelay(hubId, toId, channelId, payload) {
       return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
     },
     getKnownPeer: (nodeId) => findPeer(nodeId),
     getLocalPermissions: (peerNodeId) => localPermissions(peerNodeId),
-    verifyAndConsumeInvite({ inviteId, hubId, transcriptHash, inviteProof }) {
+    verifyAndConsumeInvite({ inviteId, hubId, peerNodeId, transcriptHash, inviteProof }) {
       sweepExpiredTickets()
       const inv = invites.get(inviteId)
-      if (!inv || inv.expiresAtMs <= now()) return false
+      if (!inv || inv.consumed || inv.expiresAtMs <= now()) return false
+      // Strictly reject browser 'device' invite tickets on the peer/node handshake endpoint!
+      if (inv.kind !== 'node') return false
       if (!inviteMatchesHub(inv, hubId)) return false
       if (inv.boundPeerId) return false
       if (!verifyInviteProof(inviteProof, inv.oneTimeSecret, transcriptHash)) return false
+      // Atomically claim & consume before any async boundary so concurrent attempts succeed only once.
+      inv.boundPeerId = peerNodeId ?? 'claimed'
+      inv.consumed = true
       invites.delete(inviteId)
       if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
       if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
       syncAllHubPolicies()
       return true
+    },
+    onOutgoingPairingChanged() {
+      options.changed()
+      emitHubChanged()
     },
     onAutoPairWithInvite(peerNodeId, peerPublicKey, peerName) {
       let existing = findPeer(peerNodeId)
@@ -889,11 +1071,14 @@ export function createNodes(options: CreateNodesOptions) {
       securityAudit: options.securityAudit,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
+      getCanonicalHubKey: (hubId) => canonicalHubKeyForHub(hubId),
       now,
       verifyAndBindInvite({ inviteId, hubId, deviceId, transcriptHash, inviteProof }) {
         sweepExpiredTickets()
         const inv = invites.get(inviteId)
-        if (!inv || inv.expiresAtMs <= now()) return false
+        if (!inv || inv.consumed || inv.expiresAtMs <= now()) return false
+        // Strictly reject 'node' invite tickets on the browser 'device' handshake endpoint!
+        if (inv.kind !== 'device') return false
         if (!inviteMatchesHub(inv, hubId)) return false
         if (inv.boundPeerId && inv.boundPeerId !== deviceId) return false
         if (!verifyInviteProof(inviteProof, inv.oneTimeSecret, transcriptHash)) return false
@@ -901,6 +1086,8 @@ export function createNodes(options: CreateNodesOptions) {
         return true
       },
       consumeInvite(inviteId) {
+        const inv = invites.get(inviteId)
+        if (inv) inv.consumed = true
         invites.delete(inviteId)
         if (autoLanInvite?.inviteId === inviteId) autoLanInvite = undefined
         if (autoOfficialInvite?.inviteId === inviteId) autoOfficialInvite = undefined
@@ -980,9 +1167,9 @@ export function createNodes(options: CreateNodesOptions) {
                 : 'paired_only'
               : (state.upstreams ?? []).find((u) => u.hubId === config.hubId)?.visibility ?? config.visibility
         return {
-          name: deviceName(),
+          name: publicSafeDisplayName(config.hubId),
           visibility: latestVisibility,
-          allowedClients: buildAllowedClients(),
+          allowedClients: buildAllowedClients(config.hubId),
           activeInvites: buildActiveInvitesForHub(config.hubId)
         }
       },
@@ -1053,11 +1240,16 @@ export function createNodes(options: CreateNodesOptions) {
     return connector
   }
 
-  function issueInviteInternal(hubId?: string, preferredHost?: string): Result<HubInviteResult> {
+  function issueInviteInternal(
+    hubId?: string,
+    preferredHost?: string,
+    kind: 'device' | 'node' = 'device'
+  ): Result<HubInviteResult> {
     sweepExpiredTickets()
     const id = ensureIdentity()
     const targetHubId = !hubId || hubId === 'local' ? 'lan' : hubId
     const time = now()
+    const cKey = canonicalHubKeyForHub(targetHubId)
 
     if (targetHubId === 'lan') {
       if (!embeddedLanHub) {
@@ -1070,7 +1262,7 @@ export function createNodes(options: CreateNodesOptions) {
           : embeddedLanBindHost !== '0.0.0.0'
             ? embeddedLanBindHost
             : lanHosts[0] ?? '127.0.0.1'
-      if (autoLanInvite) {
+      if (kind === 'device' && autoLanInvite) {
         invites.delete(autoLanInvite.inviteId)
         autoLanInvite = undefined
       }
@@ -1079,28 +1271,34 @@ export function createNodes(options: CreateNodesOptions) {
       const expiresAtMs = time + INVITE_TTL_MS
       const baseUrl = `http://${chosenHost}:${embeddedLanHub.port}`
       const wsUrl = `ws://${chosenHost}:${embeddedLanHub.port}/ws`
+      // Never embed &hs=<lanSecret> in browser QR/device pairing URLs!
+      // Only include hubSecret for node-to-node pairing links where the peer daemon needs LAN admission.
       const url = buildPairUrl({
         baseUrl,
         nodeId: id.nodeId,
         inviteId,
         oneTimeSecret,
         hubWsUrl: wsUrl,
-        hubSecret: state.lanSecret
+        ...(kind === 'node' ? { hubSecret: secrets.lanSecret } : {})
       })
       const ticket: InviteTicket = {
         inviteId,
+        kind,
         hubId: 'lan',
+        canonicalHubKey: cKey,
         hubName: '本机局域网',
         oneTimeSecret,
         url,
         expiresAtMs
       }
       registerInviteTicket(ticket)
-      autoLanInvite = ticket
+      if (kind === 'device') autoLanInvite = ticket
       syncAllHubPolicies()
       return ok({
         inviteId,
+        kind,
         hubId: 'lan',
+        canonicalHubKey: cKey,
         hubName: '本机局域网',
         url,
         expiresAtMs,
@@ -1114,7 +1312,7 @@ export function createNodes(options: CreateNodesOptions) {
       if (!state.allowOfficial || !conn || !conn.isOnline()) {
         return err(createHarborError('UNAVAILABLE', '请先开启并连接官方云端中继 (relay.itharbors.com)'))
       }
-      if (autoOfficialInvite) {
+      if (kind === 'device' && autoOfficialInvite) {
         invites.delete(autoOfficialInvite.inviteId)
         autoOfficialInvite = undefined
       }
@@ -1131,18 +1329,22 @@ export function createNodes(options: CreateNodesOptions) {
       })
       const ticket: InviteTicket = {
         inviteId,
+        kind,
         hubId: OFFICIAL_HUB_ID,
+        canonicalHubKey: cKey,
         hubName: OFFICIAL_HUB_NAME,
         oneTimeSecret,
         url,
         expiresAtMs
       }
       registerInviteTicket(ticket)
-      autoOfficialInvite = ticket
+      if (kind === 'device') autoOfficialInvite = ticket
       syncAllHubPolicies()
       return ok({
         inviteId,
+        kind,
         hubId: OFFICIAL_HUB_ID,
+        canonicalHubKey: cKey,
         hubName: OFFICIAL_HUB_NAME,
         url,
         expiresAtMs,
@@ -1174,7 +1376,9 @@ export function createNodes(options: CreateNodesOptions) {
     })
     const ticket: InviteTicket = {
       inviteId,
+      kind,
       hubId: upstream.hubId,
+      canonicalHubKey: cKey,
       hubName: upstream.name,
       oneTimeSecret,
       url,
@@ -1184,7 +1388,9 @@ export function createNodes(options: CreateNodesOptions) {
     syncAllHubPolicies()
     return ok({
       inviteId,
+      kind,
       hubId: upstream.hubId,
+      canonicalHubKey: cKey,
       hubName: upstream.name,
       url,
       expiresAtMs,
@@ -1198,8 +1404,12 @@ export function createNodes(options: CreateNodesOptions) {
     ensureIdentity()
     lanLinkState = 'starting'
     lanLastError = undefined
-    if (!state.lanSecret || state.lanSecret.length < 16) {
-      state.lanSecret = randomHex(32)
+    if (!secrets.lanSecret || secrets.lanSecret.length < HUB_SECRET_MIN_LENGTH) {
+      secrets = {
+        version: 1,
+        lanSecret: randomHex(32),
+        upstreamSecrets: { ...secrets.upstreamSecrets }
+      }
     }
     const bindHost = isLanLoopback
       ? '127.0.0.1'
@@ -1214,7 +1424,7 @@ export function createNodes(options: CreateNodesOptions) {
       hub = await createHubServer({
         host: bindHost,
         port: desiredPort,
-        secret: state.lanSecret,
+        secret: secrets.lanSecret,
         staticDir
       })
     } catch (error) {
@@ -1228,7 +1438,7 @@ export function createNodes(options: CreateNodesOptions) {
         hub = await createHubServer({
           host: bindHost,
           port: 0,
-          secret: state.lanSecret,
+          secret: secrets.lanSecret,
           staticDir
         })
       } catch (retryError) {
@@ -1251,7 +1461,7 @@ export function createNodes(options: CreateNodesOptions) {
       hubId: 'lan',
       name: '本机局域网',
       url: `ws://${selfConnectHost}:${hub.port}/ws`,
-      secret: state.lanSecret,
+      secret: secrets.lanSecret,
       visibility: state.discovery ? 'discoverable' : 'paired_only',
       isLan: true
     })
@@ -1338,17 +1548,24 @@ export function createNodes(options: CreateNodesOptions) {
     }
     for (const upstream of state.upstreams ?? []) {
       if (!upstream.enabled) continue
-      desiredIds.add(upstream.hubId)
       const norm = normalizeWsUrl(upstream.url)
       if (!norm.ok) continue
+      const resolvedSecret = getUpstreamSecret(upstream)
+      // Fail-safe: NEVER silently downgrade a private upstream to public mode if its secret is missing!
+      if (upstream.requiresSecret && !resolvedSecret) {
+        hubLinkStates.set(upstream.hubId, 'config_invalid')
+        hubLastErrors.set(upstream.hubId, '缺少该私有 Hub 的准入密钥（请检查 data/nodes/secrets.json 或重新录入密钥）')
+        continue
+      }
+      desiredIds.add(upstream.hubId)
       const existing = connectors.get(upstream.hubId)
       if (existing && existing.url === norm.value.wsUrl) continue
       attachHubConnector({
         hubId: upstream.hubId,
         name: upstream.name,
         url: norm.value.wsUrl,
-        ...(upstream.secret ? { secret: upstream.secret } : {}),
-        visibility: upstream.secret ? upstream.visibility : 'paired_only',
+        ...(resolvedSecret ? { secret: resolvedSecret } : {}),
+        visibility: resolvedSecret ? upstream.visibility : 'paired_only',
         isLan: false
       })
     }
@@ -1451,6 +1668,14 @@ export function createNodes(options: CreateNodesOptions) {
     }
     const discoverable = buildDiscoverableHosts()
     const hasActiveHub = Boolean(embeddedLanHub) || [...connectors.values()].some((c) => c.isOnline())
+    const outgoingPairings: NodeOutgoingPairing[] = peerHandshakes.getOutgoingPairings().map((item) => ({
+      targetNodeId: item.targetNodeId,
+      hubId: item.hubId,
+      hubName: getHubDisplayName(item.hubId),
+      sasCode: item.sasCode,
+      state: item.state,
+      ...(item.expiresAtMs !== undefined ? { expiresAtMs: item.expiresAtMs } : {})
+    }))
     return {
       pairingVersion: 3,
       defaultHost: state.defaultHost,
@@ -1471,6 +1696,7 @@ export function createNodes(options: CreateNodesOptions) {
         port: embeddedLanHub?.port ?? state.port
       })),
       discoverable,
+      ...(outgoingPairings.length > 0 ? { outgoingPairings } : {}),
       peers: state.peers.map((peerRec) => {
         const { nodeId, publicKey, name, alias, paused } = peerRec
         const eg = peerToEffectiveGrant(peerRec)
@@ -1587,22 +1813,31 @@ export function createNodes(options: CreateNodesOptions) {
 
     const upstreams: HubUpstreamStatus[] = (state.upstreams ?? []).map((u) => {
       const conn = connectors.get(u.hubId)
+      const resolvedSecret = getUpstreamSecret(u)
+      const cKey = u.canonicalHubKey || canonicalHubKeyForHub(u.hubId)
       const upstreamLinkState: HubLinkState = !u.enabled
         ? 'disabled'
-        : conn
-          ? conn.getLinkState()
-          : (hubLinkStates.get(u.hubId) ?? 'connecting')
+        : u.requiresSecret && !resolvedSecret
+          ? 'config_invalid'
+          : conn
+            ? conn.getLinkState()
+            : (hubLinkStates.get(u.hubId) ?? 'connecting')
       return {
         hubId: u.hubId,
+        canonicalHubKey: cKey,
         name: u.name,
         url: u.url,
-        isPublic: !u.secret,
+        isPublic: !resolvedSecret && !u.requiresSecret,
         enabled: u.enabled,
-        visibility: u.secret ? u.visibility : 'paired_only',
+        visibility: resolvedSecret ? u.visibility : 'paired_only',
         online: Boolean(conn?.isOnline()),
         linkState: upstreamLinkState,
         ...(conn?.getRttMs() !== undefined ? { rttMs: conn.getRttMs() } : {}),
-        ...(conn?.getLastError() ? { lastError: conn.getLastError() } : {})
+        ...(conn?.getLastError()
+          ? { lastError: conn.getLastError() }
+          : hubLastErrors.get(u.hubId)
+            ? { lastError: hubLastErrors.get(u.hubId) }
+            : {})
       }
     })
 
@@ -1613,11 +1848,14 @@ export function createNodes(options: CreateNodesOptions) {
       publicKey: item.publicKey,
       name: item.name,
       hubId: item.hubId,
+      canonicalHubKey: item.canonicalHubKey ?? canonicalHubKeyForHub(item.hubId),
       hubName: getHubDisplayName(item.hubId),
       code: item.code,
       expiresAtMs: item.expiresAtMs
     }))
 
+    // Redact lanSecret and usable pairing URLs (#pair=... / oneTimeSecret) from routine hub.status!
+    // One-time pairing links are returned ONLY via explicit hub.manage { action: 'createInvite' }.
     return {
       nodeId: id.nodeId,
       publicKey: id.publicKey,
@@ -1629,10 +1867,12 @@ export function createNodes(options: CreateNodesOptions) {
       ...(lanPort ? { lanPort } : {}),
       lanUrls,
       ...(embeddedLanHub && lanPort ? { lanWsUrl: `ws://${primaryHost}:${lanPort}/ws` } : {}),
-      ...(embeddedLanHub && state.lanSecret ? { lanSecret: state.lanSecret } : {}),
-      ...(embeddedLanHub && autoLanInvite ? { lanInviteUrl: autoLanInvite.url, lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
+      lanCanonicalHubKey: canonicalHubKeyForHub('lan'),
+      hasLanSecret: Boolean(secrets.lanSecret),
+      ...(embeddedLanHub && autoLanInvite ? { lanInviteExpiresAtMs: autoLanInvite.expiresAtMs } : {}),
       allowOfficial: Boolean(state.allowOfficial),
       officialUrl: officialEndpoints.wsUrl,
+      officialCanonicalHubKey: canonicalHubKeyForHub(OFFICIAL_HUB_ID),
       officialWebUrl: officialEndpoints.webUrl,
       officialOnline,
       officialLinkState,
@@ -1640,7 +1880,6 @@ export function createNodes(options: CreateNodesOptions) {
       ...(state.allowOfficial && officialConn?.getLastError() ? { officialLastError: officialConn.getLastError() } : {}),
       ...(officialOnline && autoOfficialInvite
         ? {
-            officialInviteUrl: autoOfficialInvite.url,
             officialInviteExpiresAtMs: autoOfficialInvite.expiresAtMs
           }
         : {}),
@@ -1777,11 +2016,24 @@ export function createNodes(options: CreateNodesOptions) {
         case 'addUpstream': {
           const norm = normalizeWsUrl(input.url)
           if (!norm.ok) return norm
+          if (isPublicPlaintextWsUrl(norm.value.wsUrl)) {
+            return err(createHarborError('INVALID_ARGUMENT', '拒绝通过明文 ws:// 连接公网 Hub，请使用 wss://'))
+          }
           if (isLanLoopback && !norm.value.wsUrl.includes('127.0.0.1') && !norm.value.wsUrl.includes('localhost')) {
             return err(createHarborError('INVALID_ARGUMENT', '测试回环模式仅允许连接本机回环 Hub'))
           }
+          const cKey = deriveCanonicalHubKey({ url: norm.value.wsUrl })
           const list = state.upstreams ?? []
-          if (list.some((u) => normalizeWsUrl(u.url).ok && (normalizeWsUrl(u.url) as { ok: true; value: { wsUrl: string } }).value.wsUrl === norm.value.wsUrl)) {
+          if (
+            list.some((u) => {
+              if (u.canonicalHubKey === cKey) return true
+              try {
+                return deriveCanonicalHubKey({ url: u.url }) === cKey
+              } catch {
+                return false
+              }
+            })
+          ) {
             return err(createHarborError('CONFLICT', '该 Hub 地址已存在'))
           }
           const cleanSecret = input.secret?.trim() || undefined
@@ -1792,7 +2044,7 @@ export function createNodes(options: CreateNodesOptions) {
             action: 'hub.upstream.add',
             outcome: 'allowed',
             subject: 'local:admin',
-            target: norm.value.wsUrl,
+            target: cKey,
             meta: { name: input.name.trim(), visibility, hasSecret: Boolean(cleanSecret) }
           })
           if (auditRes && !auditRes.ok) {
@@ -1803,14 +2055,17 @@ export function createNodes(options: CreateNodesOptions) {
               )
             )
           }
+          const newHubId = `hub_${randomHex(6)}`
           const created: HubUpstreamConfig = {
-            hubId: `hub_${randomHex(6)}`,
+            hubId: newHubId,
+            canonicalHubKey: cKey,
             name: input.name.trim(),
             url: norm.value.wsUrl,
-            ...(cleanSecret ? { secret: cleanSecret } : {}),
+            ...(cleanSecret ? { requiresSecret: true } : {}),
             enabled: true,
             visibility
           }
+          setUpstreamSecret(newHubId, cKey, cleanSecret)
           state.upstreams = [...list, created]
           startEnabledUpstreams()
           saveState()
@@ -1826,15 +2081,21 @@ export function createNodes(options: CreateNodesOptions) {
           if (input.url !== undefined) {
             const norm = normalizeWsUrl(input.url)
             if (!norm.ok) return norm
+            if (isPublicPlaintextWsUrl(norm.value.wsUrl)) {
+              return err(createHarborError('INVALID_ARGUMENT', '拒绝通过明文 ws:// 连接公网 Hub，请使用 wss://'))
+            }
             nextUrl = norm.value.wsUrl
           }
+          const nextCanonicalKey = deriveCanonicalHubKey({ url: nextUrl })
+          const currentSecret = getUpstreamSecret(current)
           const nextSecret =
-            input.secret !== undefined ? input.secret.trim() || undefined : current.secret
+            input.secret !== undefined ? input.secret.trim() || undefined : currentSecret
           const updated: HubUpstreamConfig = {
             hubId: current.hubId,
+            canonicalHubKey: nextCanonicalKey,
             name: input.name !== undefined ? input.name.trim() : current.name,
             url: nextUrl,
-            ...(nextSecret ? { secret: nextSecret } : {}),
+            ...(nextSecret ? { requiresSecret: true } : {}),
             enabled: input.enabled !== undefined ? input.enabled : current.enabled,
             visibility: nextSecret
               ? input.visibility !== undefined
@@ -1842,7 +2103,7 @@ export function createNodes(options: CreateNodesOptions) {
                 : current.visibility
               : 'paired_only'
           }
-          const urlOrSecretChanged = updated.url !== current.url || updated.secret !== current.secret
+          const urlOrSecretChanged = updated.url !== current.url || nextSecret !== currentSecret
           const isPrivilegeIncrease =
             (!current.enabled && updated.enabled) ||
             urlOrSecretChanged ||
@@ -1857,9 +2118,10 @@ export function createNodes(options: CreateNodesOptions) {
               target: formatAuditTarget('hub', current.hubId),
               meta: {
                 url: updated.url,
+                canonicalHubKey: nextCanonicalKey,
                 enabled: updated.enabled,
                 visibility: updated.visibility,
-                secretChanged: updated.secret !== current.secret
+                secretChanged: nextSecret !== currentSecret
               }
             })
             if (auditRes && !auditRes.ok) {
@@ -1878,6 +2140,8 @@ export function createNodes(options: CreateNodesOptions) {
               oldConn.close()
             }
           }
+          setUpstreamSecret(current.hubId, current.canonicalHubKey, undefined)
+          setUpstreamSecret(updated.hubId, nextCanonicalKey, nextSecret)
           state.upstreams = list.map((item, i) => (i === idx ? updated : item))
           startEnabledUpstreams()
           syncAllHubPolicies()
@@ -1910,10 +2174,12 @@ export function createNodes(options: CreateNodesOptions) {
         }
         case 'removeUpstream': {
           const list = state.upstreams ?? []
-          if (!list.some((u) => u.hubId === input.hubId)) {
+          const removed = list.find((u) => u.hubId === input.hubId)
+          if (!removed) {
             return err(createHarborError('NOT_FOUND', '未找到指定 Hub'))
           }
           state.upstreams = list.filter((u) => u.hubId !== input.hubId)
+          setUpstreamSecret(removed.hubId, removed.canonicalHubKey, undefined)
           for (const [invId, inv] of [...invites]) {
             if (inv.hubId === input.hubId) invites.delete(invId)
           }
@@ -1944,7 +2210,7 @@ export function createNodes(options: CreateNodesOptions) {
           )
         }
         case 'createInvite': {
-          const invited = issueInviteInternal(input.hubId, input.host)
+          const invited = issueInviteInternal(input.hubId, input.host, input.kind ?? 'device')
           if (!invited.ok) return invited
           emitHubChanged()
           return ok({ ...buildHubStatus(), invite: invited.value })
@@ -2025,12 +2291,20 @@ export function createNodes(options: CreateNodesOptions) {
               )
             }
             pendingSas.delete(input.requestId)
+            if (now() > item.expiresAtMs) {
+              item.deny()
+              return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
+            }
+            let approvedOk = false
             if (item.kind === 'device') {
               options.securityAudit?.clearDeviceRevoked(item.peerId)
-              item.approve(effectiveCaps.multiHost, effectiveCaps)
+              approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps)
             } else {
               options.securityAudit?.clearPeerRevoked(item.peerId)
-              item.approve()
+              approvedOk = item.approve()
+            }
+            if (!approvedOk) {
+              return err(createHarborError('CONFLICT', '配对请求已过期，请重新生成'))
             }
             options.changed()
             emitHubChanged()
@@ -2228,7 +2502,11 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
-  async function pairNodeWithLink(rawLink: string, expectedNearby?: unknown): Promise<NodeStatus> {
+  async function pairNodeWithLink(
+    rawLink: string,
+    expectedNearby?: unknown,
+    pairOptions?: { readonly confirmNewHub?: boolean }
+  ): Promise<NodeStatus> {
     const parsed = parsePairUrl(rawLink)
     if (!parsed.ok) {
       throw new Error('邀请无效')
@@ -2245,30 +2523,57 @@ export function createNodes(options: CreateNodesOptions) {
       }
     }
 
-    // Find an existing connected Hub matching hubWsUrl, or auto-add upstream if hubWsUrl + hubSecret provided
+    // Match existing connected Hub by canonicalHubKey (so different local hubIds or URL formatting match!).
     let targetHubId: string | undefined
     if (hubWsUrl) {
+      if (isPublicPlaintextWsUrl(hubWsUrl)) {
+        throw new Error('拒绝通过明文 ws:// 连接公网 Hub，请使用 wss://')
+      }
+      const norm = normalizeWsUrl(hubWsUrl)
+      if (!norm.ok) {
+        throw new Error(norm.error.message)
+      }
+      const linkCanonicalKey = deriveCanonicalHubKey({ url: norm.value.wsUrl })
       for (const [hid, conn] of connectors) {
-        if (conn.url === hubWsUrl && conn.isOnline()) {
+        if (conn.isOnline() && canonicalHubKeyForHub(hid) === linkCanonicalKey) {
           targetHubId = hid
           break
         }
       }
-      if (!targetHubId && hubSecret) {
+      if (!targetHubId) {
         const list = state.upstreams ?? []
-        let upstream = list.find((u) => u.url === hubWsUrl)
-        if (!upstream) {
-          upstream = {
-            hubId: `hub_${randomHex(6)}`,
-            name: `节点 Hub (${new URL(hubWsUrl).host})`,
-            url: hubWsUrl,
-            secret: hubSecret,
-            enabled: true,
-            visibility: state.discovery ? 'discoverable' : 'paired_only'
+        let upstream = list.find((u) => {
+          if (u.canonicalHubKey === linkCanonicalKey) return true
+          try {
+            return deriveCanonicalHubKey({ url: u.url }) === linkCanonicalKey
+          } catch {
+            return false
           }
+        })
+        if (!upstream) {
+          if (!pairOptions?.confirmNewHub) {
+            throw new Error(`配对链接指向未配置的新外部 Hub（${linkCanonicalKey}），请显式确认（confirmNewHub: true）后再添加连接`)
+          }
+          const newHubId = `hub_${randomHex(6)}`
+          upstream = {
+            hubId: newHubId,
+            canonicalHubKey: linkCanonicalKey,
+            name: `节点 Hub (${new URL(norm.value.wsUrl).host})`,
+            url: norm.value.wsUrl,
+            ...(hubSecret ? { requiresSecret: true } : {}),
+            enabled: true,
+            visibility: hubSecret && state.discovery ? 'discoverable' : 'paired_only'
+          }
+          if (hubSecret) setUpstreamSecret(newHubId, linkCanonicalKey, hubSecret)
           state.upstreams = [...list, upstream]
-        } else if (!upstream.enabled || upstream.secret !== hubSecret) {
-          upstream = { ...upstream, enabled: true, secret: hubSecret }
+        } else if (!upstream.enabled || (hubSecret && getUpstreamSecret(upstream) !== hubSecret)) {
+          if (hubSecret) setUpstreamSecret(upstream.hubId, linkCanonicalKey, hubSecret)
+          upstream = {
+            ...upstream,
+            canonicalHubKey: linkCanonicalKey,
+            ...(hubSecret ? { requiresSecret: true } : {}),
+            enabled: true
+          }
           state.upstreams = list.map((u) => (u.hubId === upstream!.hubId ? upstream! : u))
         }
         startEnabledUpstreams()
@@ -2296,10 +2601,10 @@ export function createNodes(options: CreateNodesOptions) {
       await peerHandshakes.initiatePeerChannel({
         hubId: targetHubId,
         targetNodeId,
-        localName: deviceName(),
+        localName: publicSafeDisplayName(targetHubId),
         inviteId,
         oneTimeSecret,
-        timeoutMs: 8000
+        timeoutMs: 125_000
       })
     } finally {
       dialingPeerHub.delete(dialKey)
@@ -2398,7 +2703,7 @@ export function createNodes(options: CreateNodesOptions) {
       if (!targetHub) {
         throw new Error('请先开启局域网接入或连接外部 Hub')
       }
-      const res = issueInviteInternal(targetHub, host)
+      const res = issueInviteInternal(targetHub, host, 'node')
       if (!res.ok) throw new Error(res.error.message)
       return {
         inviteId: res.value.inviteId,
@@ -2416,12 +2721,12 @@ export function createNodes(options: CreateNodesOptions) {
       if (typeof p.link !== 'string' || !p.link.trim()) {
         throw new Error('邀请无效')
       }
-      return pairNodeWithLink(p.link, p.nearby)
+      return pairNodeWithLink(p.link, p.nearby, { confirmNewHub: p.confirmNewHub === true })
     }
 
     if (p.action === 'requestPeer') {
       if (typeof p.link === 'string' && p.link.trim()) {
-        return pairNodeWithLink(p.link, p.nearby)
+        return pairNodeWithLink(p.link, p.nearby, { confirmNewHub: p.confirmNewHub === true })
       }
       const targetNodeId = typeof p.nodeId === 'string' ? p.nodeId.trim() : ''
       if (!/^[a-f0-9]{64}$/.test(targetNodeId) || targetNodeId === ensureIdentity().nodeId) {
@@ -2783,11 +3088,34 @@ export function createNodes(options: CreateNodesOptions) {
     },
     async restore(): Promise<void> {
       ensureIdentity()
-      if (!existsSync(statePath)) return
+      const secretsFileExists = (() => {
+        try {
+          lstatSync(join(dir, 'secrets.json'))
+          return true
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+        }
+      })()
+      if (!existsSync(statePath)) {
+        if (secretsFileExists) {
+          try {
+            const loadedSecrets = readNodeSecrets(dir)
+            if (loadedSecrets) secrets = loadedSecrets
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : 'secrets.json 损坏'
+            unavailable = true
+            restoreError = `密钥存储损坏（拒绝降级为公开模式）：${msg}`
+            lanLinkState = 'unknown'
+            lanLastError = restoreError
+            throw new Error(restoreError)
+          }
+        }
+        return
+      }
       unavailable = true
       let saved: StoredNodesState
       try {
-        saved = JSON.parse(readFileSync(statePath, 'utf8')) as StoredNodesState
+        saved = readPrivateJsonFile<StoredNodesState>(statePath)
         if (
           !saved ||
           typeof saved !== 'object' ||
@@ -2804,6 +3132,57 @@ export function createNodes(options: CreateNodesOptions) {
         lanLastError = restoreError
         throw new Error(restoreError)
       }
+
+      // Load secrets.json safely first. If corrupted or symlinked, fail closed (never downgrade to public!).
+      let loadedSecrets: NodeSecrets | null = null
+      try {
+        loadedSecrets = readNodeSecrets(dir)
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'secrets.json 损坏'
+        restoreError = `密钥存储损坏（拒绝降级为公开模式或覆盖 secrets.json）：${msg}`
+        lanLinkState = 'unknown'
+        lanLastError = restoreError
+        throw new Error(restoreError)
+      }
+
+      const legacyHasLanSecret = typeof saved.lanSecret === 'string' && saved.lanSecret.length > 0
+      const legacyUpstreams = Array.isArray(saved.upstreams) ? saved.upstreams : []
+      const legacyHasUpstreamSecrets = legacyUpstreams.some(
+        (u) => typeof u.secret === 'string' && u.secret.length > 0
+      )
+      const needsMigration = legacyHasLanSecret || legacyHasUpstreamSecrets || (saved.version ?? 1) < 2
+
+      // Merge: if BOTH secrets.json and legacy inline secrets exist (crash between step 1 & step 2),
+      // secrets.json wins for already-present keys and fills any missing entries from state.json.
+      const mergedUpstreamSecrets: Record<string, string> = {
+        ...(loadedSecrets?.upstreamSecrets ?? {})
+      }
+      for (const u of legacyUpstreams) {
+        let cKey = u.canonicalHubKey
+        if (!cKey) {
+          try {
+            cKey = deriveCanonicalHubKey({ url: u.url })
+          } catch {
+            cKey = `hub:${u.hubId}`
+          }
+        }
+        if (typeof u.secret === 'string' && u.secret.length > 0) {
+          if (!mergedUpstreamSecrets[u.hubId]) mergedUpstreamSecrets[u.hubId] = u.secret
+          if (!mergedUpstreamSecrets[cKey]) mergedUpstreamSecrets[cKey] = u.secret
+        }
+      }
+      const mergedLanSecret =
+        loadedSecrets?.lanSecret ||
+        (legacyHasLanSecret && saved.lanSecret!.length >= HUB_SECRET_MIN_LENGTH
+          ? saved.lanSecret!
+          : randomHex(32))
+
+      secrets = {
+        version: 1,
+        lanSecret: mergedLanSecret,
+        upstreamSecrets: mergedUpstreamSecrets
+      }
+
       saved.peers = saved.peers.map((rawPeer) => {
         const {
           nodeId,
@@ -2877,18 +3256,38 @@ export function createNodes(options: CreateNodesOptions) {
           delegatedCapCeiling: DENY_ALL_DEVICE_CAPABILITIES
         }
       })
-      state = {
+
+      state = stripSecretsForState({
         ...saved,
         allowOfficial: Boolean(saved.allowOfficial),
-        lanSecret: saved.lanSecret || randomHex(32),
-        upstreams: Array.isArray(saved.upstreams) ? saved.upstreams : []
+        upstreams: legacyUpstreams
+      })
+
+      // One-way idempotent split migration:
+      // 1. Atomically write secrets.json first (0o600, O_EXCL temp, fsync, rename).
+      // 2. Only AFTER secrets.json succeeds, rewrite stripped state.json (version: 2).
+      if (needsMigration) {
+        writeNodeSecrets(dir, secrets)
+        writePrivateJsonAtomic(statePath, state)
+      } else if (!loadedSecrets && (state.allowLan || state.upstreams?.some((u) => u.requiresSecret))) {
+        restoreError = '缺少 data/nodes/secrets.json，已拒绝静默降级为无密钥公开模式；请恢复密钥文件或重新配置'
+        lanLinkState = 'unknown'
+        lanLastError = restoreError
       }
+
       unavailable = false
       if (state.allowLan || (state.enabled && !state.allowOfficial && (state.upstreams?.length ?? 0) === 0)) {
-        try {
-          await startEmbeddedLanHub()
-        } catch (error) {
-          restoreError = error instanceof Error ? error.message : 'Unable to start LAN Hub'
+        if (!loadedSecrets && !legacyHasLanSecret && (saved.version ?? 1) >= 2) {
+          // Do not silently rotate lanSecret when secrets.json was deleted on a v2 state.
+          restoreError = '缺少 data/nodes/secrets.json，已阻止局域网 Hub 使用新密钥静默重启'
+          lanLinkState = 'config_invalid'
+          lanLastError = restoreError
+        } else {
+          try {
+            await startEmbeddedLanHub()
+          } catch (error) {
+            restoreError = error instanceof Error ? error.message : 'Unable to start LAN Hub'
+          }
         }
       }
       startEnabledUpstreams()
@@ -3101,7 +3500,7 @@ export function createNodes(options: CreateNodesOptions) {
           (item) => !item.paused && (item.workbench || (!item.online && seen?.has(item.nodeId)))
         )
         visiblePeers.set(conn.id, new Set(peers.map((item) => item.nodeId)))
-        const { localTaskCount: _hiddenTaskCount, ...restCurrent } = current
+        const { localTaskCount: _hiddenTaskCount, outgoingPairings: _hiddenOutgoing, ...restCurrent } = current
         return {
           ...restCurrent,
           ...(canReadTasks && _hiddenTaskCount !== undefined ? { localTaskCount: _hiddenTaskCount } : {}),

@@ -69,9 +69,16 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     }
     const link = await a.invite()
     expect(link).not.toContain(a.daemon.token)
-    await expect(b.manage('pair', { link: link.replace(A, '0'.repeat(64)) })).rejects.toThrow()
-    await b.manage('pair', { link })
-    await expect(b.manage('pair', { link })).rejects.toThrow()
+    await expect(b.manage('pair', { link: link.replace(A, '0'.repeat(64)), confirmNewHub: true })).rejects.toThrow()
+    const pairPromise1 = b.manage('pair', { link, confirmNewHub: true })
+    await vi.waitFor(async () => {
+      const hs = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status', {})
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairPromise1
+    await expect(b.manage('pair', { link, confirmNewHub: true })).rejects.toThrow()
     expect((await b.status()).peers[0]?.name).toBe('Studio')
     await a.manage('rename', { name: 'New Studio' })
     await vi.waitFor(async () => expect((await b.status()).peers[0]?.name).toBe('New Studio'))
@@ -522,7 +529,15 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
   try {
     const A = (await a.manage('enable')).nodeId
     const B = (await b.manage('enable')).nodeId
-    await b.manage('pair', { link: await a.invite() })
+    const link2 = await a.invite()
+    const pairPromise2 = b.manage('pair', { link: link2, confirmNewHub: true })
+    await vi.waitFor(async () => {
+      const hs = await a.call<{ pending: { requestId: string; kind: string }[] }>('hub.status', {})
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await a.call('hub.manage', { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairPromise2
     const path = join(a.daemon.paths.dataDir, 'nodes/state.json')
     await a.close()
     const state = JSON.parse(await readFile(path, 'utf8'))

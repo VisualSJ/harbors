@@ -72,12 +72,14 @@ function establishHandshake(
     initiatorName: peerIdentity.name,
     initiatorPublicKey: peerIdentity.publicKey,
     ephPublicKey: eph.publicKey,
-    nonce
+    nonce,
+    transcriptVersion: 2
   })
   const resp = relays.find((r) => r.channelId === channelId && r.payload.kind === 'e2ee.resp')
   if (!resp || resp.payload.kind !== 'e2ee.resp') throw new Error('Expected e2ee.resp')
 
   const transcriptHash = computeE2eeTranscriptHash({
+    version: 2,
     initiatorId: peerIdentity.nodeId,
     initiatorPublicKey: peerIdentity.publicKey,
     initiatorEphPublicKey: eph.publicKey,
@@ -85,7 +87,10 @@ function establishHandshake(
     responderNodeId: hostIdentity.nodeId,
     responderPublicKey: hostIdentity.publicKey,
     responderEphPublicKey: resp.payload.ephPublicKey,
-    responderNonce: resp.payload.nonce
+    responderNonce: resp.payload.nonce,
+    initiatorKind: 'node',
+    channelId,
+    canonicalHubKey: resp.payload.canonicalHubKey
   })
   const derived = deriveE2eeSessionKeys('initiator', eph.secretKey, resp.payload.ephPublicKey, transcriptHash)
   if (!derived.ok) throw new Error(derived.error.message)
@@ -623,7 +628,7 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
   it('preserves grant: "read" across state.json restore() and never widens legacy v2 records', async () => {
     const dataDir = makeTempDir('hb-peer-restore-')
     const nodesDir = join(dataDir, 'nodes')
-    mkdirSync(nodesDir, { recursive: true })
+    mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
     const peerReadId = '1'.repeat(64)
     const peerLegacyWriteId = '2'.repeat(64)
 

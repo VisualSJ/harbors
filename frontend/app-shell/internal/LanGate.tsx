@@ -14,6 +14,7 @@ import {
 import {
   cancelActiveHubPairing,
   consumePairFragmentFromLocation,
+  getBrowserIdentityStorageInfo,
   isHubClient,
   isLanClient,
   lanAccess,
@@ -55,6 +56,8 @@ function DevicePairing({ children }: { children: ReactNode }) {
   const cryptoAvailable = hubMode
     ? typeof globalThis.crypto?.getRandomValues === 'function'
     : location.protocol === 'https:' && window.isSecureContext && !!window.crypto?.randomUUID
+  const storageInfo = hubMode ? getBrowserIdentityStorageInfo() : null
+  const isInsecureLan = hubMode && storageInfo?.storage === 'insecure-lan'
 
   const [{ access, requesting, failed, ended, stopped }, setPairing] = useState<PairingState>({})
   const [name, setName] = useState(
@@ -131,6 +134,9 @@ function DevicePairing({ children }: { children: ReactNode }) {
           <h1>{t('hub.welcomeTitle')}</h1>
           <div className="hb-pair__welcome">
             <p className="hb-pair__desc">{t('hub.welcomeDesc')}</p>
+            <Banner variant="info" data-testid="hub-cross-origin-hint">
+              {t('hub.crossOriginHint')}
+            </Banner>
             <a
               className="hb-btn hb-btn--primary hb-btn--md hb-pair__cta"
               href={HARBORS_OFFICIAL_SITE_URL}
@@ -251,6 +257,11 @@ function DevicePairing({ children }: { children: ReactNode }) {
               </Button>
             )}
           </div>
+        )}
+        {isInsecureLan && (
+          <Banner variant="warning" data-testid="hub-insecure-lan-banner">
+            {t('hub.insecureLanHint')}
+          </Banner>
         )}
         {stopped ? (
           <Banner variant="warning">{t('lan.stopped')}</Banner>

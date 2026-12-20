@@ -1,6 +1,7 @@
 // Offline, one-time migration & maintenance. Never run from a plugin or during daemon startup.
 import { DatabaseSync } from 'node:sqlite'
 import { existsSync, mkdirSync, renameSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { resolve, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
@@ -79,10 +80,40 @@ function pruneTombstonesAndReflog(db, retentionDays, nowMs) {
   return { prunedTombstones, prunedBatches }
 }
 
-export function migrate(home, apply = false, pruneDays = 90) {
+export function probeDaemonSocketAlive(sockPath, timeoutMs = 400) {
+  return new Promise((resolveProbe) => {
+    if (!existsSync(sockPath)) {
+      resolveProbe(false)
+      return
+    }
+    let settled = false
+    const done = (alive) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolveProbe(alive)
+    }
+    const socket = createConnection(sockPath)
+    socket.setTimeout(timeoutMs, () => done(true))
+    socket.once('connect', () => done(true))
+    socket.once('error', (err) => {
+      const code = err?.code
+      if (code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'ENOTSOCK') {
+        done(false)
+        return
+      }
+      // Permission errors or unexpected busy errors: fail closed as alive.
+      done(true)
+    })
+  })
+}
+
+export async function migrate(home, apply = false, pruneDays = 90) {
   const path = join(home, 'data', 'state.db')
   const artifacts = join(home, 'data', 'task-artifacts')
-  if (apply && existsSync(join(home, 'run', 'daemon.sock'))) throw Error('Stop the daemon first')
+  if (apply && await probeDaemonSocketAlive(join(home, 'run', 'daemon.sock'))) {
+    throw Error('Stop the daemon first')
+  }
   if (!existsSync(path)) throw Error('No state.db')
   const db = new DatabaseSync(path, { readOnly: !apply })
   let moved = false
@@ -155,5 +186,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!home || !Number.isFinite(pruneDays) || pruneDays < 0)
     throw Error('Usage: node scripts/compact-tasks.mjs HOME [--apply] [--prune-days N]')
   process.umask(0o077)
-  console.log(migrate(resolve(home), apply, pruneDays))
+  console.log(await migrate(resolve(home), apply, pruneDays))
 }

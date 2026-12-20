@@ -48,7 +48,7 @@ const HELP_TEXT = [
   '  task schedule <id> --every <daily|weekdays|weekly|monthly|after:Nd> [--time HH:mm --days 1,3,5 --day-of-month 1..31|last --on-miss catch-up|remind|skip --safety tier]',
   '  task schedule <id> --at ISO_DATE [--minutes N] | run-now <ruleId> | pause <id> | resume <id> | unschedule <id>',
   '  daemon   start [--host ADDR --port N --allowed-origins LIST] | restart | stop [--preserve | --all] | status | autostart <status|enable|disable>',
-  '  hub      status | lan <on|off> | official <on|off> | add <url> [--secret <key>|--public] [--name N] | remove <hubId> | invite [--hub local|official|<hubId>] | decide <reqId> <--allow|--deny> | revoke <deviceId>',
+  '  hub      status | lan <on|off> | official <on|off> | add <url> [--secret-stdin|--secret <key>|--public] [--name N] | remove <hubId> | invite [--hub local|official|<hubId>] [--kind device|node] | decide <reqId> <--allow|--deny> | revoke <deviceId>',
   '  ws rm <id> [--destroy [--delete-branch [--force]]]          Unregister by default, preserve files',
   '  ws       list | create | rm                                  Manage Git worktree projects (alias: project)',
   '  term     new | ls | send | kill                              Manage headless PTY terminal sessions',

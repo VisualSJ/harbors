@@ -388,7 +388,18 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     const nodeB = (await hostB.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
     const inviteRes = await hostB.call<string | { readonly url: string }>('node.manage', { action: 'invite', host: '127.0.0.1' })
     const invite = typeof inviteRes === 'string' ? inviteRes : inviteRes.url
-    await hostA.call<NodeStatus>('node.manage', { action: 'pair', link: invite })
+    const pairPromise = hostA.call<NodeStatus>('node.manage', {
+      action: 'pair',
+      link: invite,
+      confirmNewHub: true
+    })
+    await vi.waitFor(async () => {
+      const hs = await hostB.call<{ pending: { requestId: string; kind: string }[] }>(RPC_METHOD.HUB_STATUS, {})
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await hostB.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairPromise
     await hostB.call<NodeStatus>('node.manage', {
       action: 'authorize',
       nodeId: nodeA,

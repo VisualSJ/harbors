@@ -72,11 +72,20 @@ export interface PendingSasApproval {
   readonly publicKey: string
   readonly name: string
   readonly hubId: string
+  readonly canonicalHubKey?: string
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(): void
+  approve(): boolean
   deny(): void
+}
+
+export interface OutgoingPeerPairing {
+  readonly targetNodeId: string
+  readonly hubId: string
+  readonly sasCode: string
+  readonly state: 'handshaking' | 'pending'
+  readonly expiresAtMs?: number
 }
 
 export interface PeerHandshakeManagerDeps {
@@ -90,14 +99,21 @@ export interface PeerHandshakeManagerDeps {
     readonly syncTasks?: boolean
   } | undefined
   readonly getLocalPermissions: (peerNodeId: string) => PeerPermissionsPayload
+  readonly getCanonicalHubKey?: (hubId: string) => string
+  readonly isCanonicalHubKeyCompatible?: (hubId: string, remoteKey: string, peerNodeId: string) => boolean
+  readonly now?: () => number
+  readonly maxPendingHandshakes?: number
+  readonly handshakeTtlMs?: number
   readonly verifyAndConsumeInvite: (input: {
     readonly inviteId: string
     readonly hubId: string
+    readonly peerNodeId?: string
     readonly transcriptHash: string
     readonly inviteProof: string
   }) => boolean
   readonly onAutoPairWithInvite: (peerNodeId: string, peerPublicKey: string, peerName?: string) => void
   readonly onQueueSasApproval: (pending: PendingSasApproval) => void
+  readonly onOutgoingPairingChanged?: () => void
   readonly onRouteEstablished: (route: PeerRouteLink) => void
   readonly onRouteUpdated: (route: PeerRouteLink, topic?: 'tasks' | 'settings' | 'catalog') => void
   readonly onRouteClosed: (route: PeerRouteLink) => void
@@ -112,6 +128,7 @@ export interface PeerHandshakeManagerDeps {
 
 interface OutboundDial {
   readonly hubId: string
+  readonly canonicalHubKey: string
   readonly channelId: string
   readonly targetNodeId: string
   readonly ephSecretKey: string
@@ -120,13 +137,16 @@ interface OutboundDial {
   readonly inviteId?: string
   readonly oneTimeSecret?: string
   sasCode?: string
-  readonly timer: ReturnType<typeof setTimeout>
+  state: 'handshaking' | 'pending'
+  expiresAtMs?: number
+  timer: ReturnType<typeof setTimeout>
   readonly resolve: (route: PeerRouteLink) => void
   readonly reject: (error: Error) => void
 }
 
 interface InboundPendingHandshake {
   readonly hubId: string
+  readonly canonicalHubKey: string
   readonly channelId: string
   readonly initiatorNodeId: string
   readonly initiatorName?: string
@@ -142,8 +162,13 @@ interface InboundPendingHandshake {
 }
 
 export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
+  const now = () => (deps.now ? deps.now() : Date.now())
+  const maxPendingHandshakes = deps.maxPendingHandshakes ?? 128
+  const handshakeTtlMs = deps.handshakeTtlMs ?? 30_000
+  const canonicalHubKeyOf = (hubId: string) => (deps.getCanonicalHubKey ? deps.getCanonicalHubKey(hubId) : hubId)
   const outboundDials = new Map<string, OutboundDial>()
   const inboundHandshakes = new Map<string, InboundPendingHandshake>()
+  const awaitingNodeApproval = new Map<string, { readonly requestId: string; readonly expiresAtMs: number }>()
   const activeChannels = new Map<string, {
     readonly channel: E2eeChannel
     readonly link: PeerRouteLink
@@ -152,6 +177,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
   }>()
 
   const keyOf = (hubId: string, peerId: string, channelId: string) => `${hubId}:${peerId}:${channelId}`
+
+  function sweepInboundHandshakes(nowMs = now()): void {
+    for (const [k, hs] of inboundHandshakes) {
+      if (nowMs - hs.createdAtMs > handshakeTtlMs) {
+        inboundHandshakes.delete(k)
+      }
+    }
+    while (inboundHandshakes.size >= maxPendingHandshakes) {
+      const oldest = inboundHandshakes.keys().next().value
+      if (oldest === undefined) break
+      inboundHandshakes.delete(oldest)
+    }
+  }
 
   function activateRoute(
     hubId: string,
@@ -367,6 +405,21 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
   }
 
   return {
+    getOutgoingPairings(): readonly OutgoingPeerPairing[] {
+      const out: OutgoingPeerPairing[] = []
+      for (const dial of outboundDials.values()) {
+        if (!dial.sasCode) continue
+        out.push({
+          targetNodeId: dial.targetNodeId,
+          hubId: dial.hubId,
+          sasCode: dial.sasCode,
+          state: dial.state,
+          ...(dial.expiresAtMs !== undefined ? { expiresAtMs: dial.expiresAtMs } : {})
+        })
+      }
+      return out
+    },
+
     initiatePeerChannel(input: {
       readonly hubId: string
       readonly targetNodeId: string
@@ -378,17 +431,20 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       const channelId = `np_${randomHex(12)}`
       const eph = generateX25519KeyPair()
       const nonce = randomHex(32)
+      const canonicalHubKey = canonicalHubKeyOf(input.hubId)
       const mapKey = keyOf(input.hubId, input.targetNodeId, channelId)
 
       return new Promise<PeerRouteLink>((resolve, reject) => {
         const timer = setTimeout(() => {
           outboundDials.delete(mapKey)
+          deps.onOutgoingPairingChanged?.()
           reject(new Error('连接失败，请核对节点身份、Hub 状态与邀请有效期'))
-        }, input.timeoutMs ?? 8000)
+        }, input.timeoutMs ?? (input.inviteId ? 125_000 : 8000))
         timer.unref()
 
         outboundDials.set(mapKey, {
           hubId: input.hubId,
+          canonicalHubKey,
           channelId,
           targetNodeId: input.targetNodeId,
           ephSecretKey: eph.secretKey,
@@ -396,6 +452,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           nonce,
           inviteId: input.inviteId,
           oneTimeSecret: input.oneTimeSecret,
+          state: 'handshaking',
           timer,
           resolve,
           reject
@@ -408,6 +465,8 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           initiatorPublicKey: deps.identity.publicKey,
           ephPublicKey: eph.publicKey,
           nonce,
+          transcriptVersion: 2,
+          canonicalHubKey,
           ...(input.inviteId ? { inviteId: input.inviteId } : {})
         })
         if (!sent) {
@@ -426,7 +485,15 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
     ): void {
       const mapKey = keyOf(hubId, fromId, channelId)
 
-      if (payload.kind === 'e2ee.init' && payload.initiatorKind === 'node') {
+      if (payload.kind === 'e2ee.init') {
+        if (payload.initiatorKind !== 'node') {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'Browser device handshake rejected on peer endpoint'
+          })
+          return
+        }
         let derivedPeerId: string
         try {
           derivedPeerId = nodeIdFromPublicKey(payload.initiatorPublicKey)
@@ -434,6 +501,28 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
         if (derivedPeerId !== fromId || derivedPeerId === deps.identity.nodeId) return
+        if (payload.transcriptVersion !== 2) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'Incompatible E2EE transcript version; please upgrade'
+          })
+          return
+        }
+        const canonicalHubKey = canonicalHubKeyOf(hubId)
+        if (
+          payload.canonicalHubKey &&
+          payload.canonicalHubKey !== canonicalHubKey &&
+          !deps.isCanonicalHubKeyCompatible?.(hubId, payload.canonicalHubKey, fromId)
+        ) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4001,
+            reason: 'Hub canonical key mismatch'
+          })
+          return
+        }
+        const effectiveCanonicalKey = payload.canonicalHubKey || canonicalHubKey
 
         const known = deps.getKnownPeer(fromId)
         if (known?.paused) {
@@ -445,9 +534,13 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
 
+        const nowMs = now()
+        sweepInboundHandshakes(nowMs)
+
         const respEph = generateX25519KeyPair()
         const respNonce = randomHex(32)
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: fromId,
           initiatorPublicKey: payload.initiatorPublicKey,
           initiatorEphPublicKey: payload.ephPublicKey,
@@ -455,12 +548,17 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           responderNodeId: deps.identity.nodeId,
           responderPublicKey: deps.identity.publicKey,
           responderEphPublicKey: respEph.publicKey,
-          responderNonce: respNonce
+          responderNonce: respNonce,
+          initiatorKind: 'node',
+          channelId,
+          inviteId: payload.inviteId,
+          canonicalHubKey: effectiveCanonicalKey
         })
         const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
 
         inboundHandshakes.set(mapKey, {
           hubId,
+          canonicalHubKey: effectiveCanonicalKey,
           channelId,
           initiatorNodeId: fromId,
           initiatorName: payload.initiatorName,
@@ -472,7 +570,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           responderNonce: respNonce,
           transcriptHash,
           inviteId: payload.inviteId,
-          createdAtMs: Date.now()
+          createdAtMs: nowMs
         })
 
         deps.sendRelay(hubId, fromId, channelId, {
@@ -482,7 +580,9 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           responderPublicKey: deps.identity.publicKey,
           ephPublicKey: respEph.publicKey,
           nonce: respNonce,
-          signature
+          signature,
+          transcriptVersion: 2,
+          canonicalHubKey: effectiveCanonicalKey
         })
         return
       }
@@ -490,6 +590,23 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       if (payload.kind === 'e2ee.resp') {
         const dial = outboundDials.get(mapKey)
         if (!dial) return
+        if (payload.transcriptVersion !== 2) {
+          clearTimeout(dial.timer)
+          outboundDials.delete(mapKey)
+          dial.reject(new Error('对端节点 E2EE 协议版本不兼容，请升级后重试'))
+          return
+        }
+        if (
+          payload.canonicalHubKey &&
+          payload.canonicalHubKey !== dial.canonicalHubKey &&
+          !deps.isCanonicalHubKeyCompatible?.(hubId, payload.canonicalHubKey, dial.targetNodeId)
+        ) {
+          clearTimeout(dial.timer)
+          outboundDials.delete(mapKey)
+          dial.reject(new Error('Hub 规范标识不匹配，已阻断连接'))
+          return
+        }
+        const effectiveRespKey = payload.canonicalHubKey || dial.canonicalHubKey
         let responderId: string
         try {
           responderId = nodeIdFromPublicKey(payload.responderPublicKey)
@@ -512,6 +629,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         }
 
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: deps.identity.nodeId,
           initiatorPublicKey: deps.identity.publicKey,
           initiatorEphPublicKey: dial.ephPublicKey,
@@ -519,7 +637,11 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           responderNodeId: dial.targetNodeId,
           responderPublicKey: payload.responderPublicKey,
           responderEphPublicKey: payload.ephPublicKey,
-          responderNonce: payload.nonce
+          responderNonce: payload.nonce,
+          initiatorKind: 'node',
+          channelId,
+          inviteId: dial.inviteId,
+          canonicalHubKey: effectiveRespKey
         })
         if (!verifyE2eeTranscript('responder', transcriptHash, payload.signature, payload.responderPublicKey)) {
           clearTimeout(dial.timer)
@@ -536,19 +658,15 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
         dial.sasCode = derived.value.sasCode
+        deps.onOutgoingPairingChanged?.()
 
         const mySig = signE2eeTranscript('initiator', transcriptHash, deps.identity.secretKey)
         const inviteProof = dial.oneTimeSecret
           ? computeInviteProof(dial.oneTimeSecret, transcriptHash)
           : undefined
 
-        deps.sendRelay(hubId, dial.targetNodeId, channelId, {
-          kind: 'e2ee.auth',
-          signature: mySig,
-          ...(inviteProof ? { inviteProof } : {})
-        })
-
-        // Store derived keys while awaiting e2ee.state = authorized
+        // Store derived keys BEFORE sending e2ee.auth so synchronous or ultra-fast
+        // e2ee.state replies (e.g. 'expired' / 'pending') are never dropped!
         const e2ee = createE2eeChannel({
           channelId,
           role: 'initiator',
@@ -558,6 +676,12 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         ;(dial as OutboundDial & { e2ee?: E2eeChannel; responderPublicKey?: string; responderName?: string }).e2ee = e2ee
         ;(dial as OutboundDial & { responderPublicKey?: string }).responderPublicKey = payload.responderPublicKey
         ;(dial as OutboundDial & { responderName?: string }).responderName = payload.responderName
+
+        deps.sendRelay(hubId, dial.targetNodeId, channelId, {
+          kind: 'e2ee.auth',
+          signature: mySig,
+          ...(inviteProof ? { inviteProof } : {})
+        })
         return
       }
 
@@ -565,6 +689,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         const hs = inboundHandshakes.get(mapKey)
         if (!hs) return
         inboundHandshakes.delete(mapKey)
+        if (now() - hs.createdAtMs > handshakeTtlMs) {
+          deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.close', code: 4001, reason: 'Handshake expired' })
+          return
+        }
 
         if (!verifyE2eeTranscript('initiator', hs.transcriptHash, payload.signature, hs.initiatorPublicKey)) {
           deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.close', code: 4001, reason: 'Invalid transcript signature' })
@@ -589,13 +717,16 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           recvKey: derived.value.recvKey
         })
 
-        // If an explicit #pair inviteId was presented, verify hubId + inviteProof BEFORE consuming the single-use invite!
+        // If an explicit #pair inviteId was presented, verify kind === 'node' + hubId + inviteProof
+        // and atomically consume the single-use invite. Even with #pair, skip-SAS auto-pairing
+        // is disabled — both hosts MUST verify the 6-digit SAS code!
         if (hs.inviteId) {
           const verified =
             Boolean(payload.inviteProof) &&
             deps.verifyAndConsumeInvite({
               inviteId: hs.inviteId,
               hubId,
+              peerNodeId: fromId,
               transcriptHash: hs.transcriptHash,
               inviteProof: payload.inviteProof!
             })
@@ -603,26 +734,22 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'expired', reason: '配对链接已过期或失效' })
             return
           }
-          deps.onAutoPairWithInvite(fromId, hs.initiatorPublicKey, hs.initiatorName)
-          deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
-          activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee)
-          return
+        } else {
+          const known = deps.getKnownPeer(fromId)
+          if (known && !known.paused) {
+            deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
+            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee)
+            return
+          }
         }
 
-        const known = deps.getKnownPeer(fromId)
-        if (known && !known.paused) {
-          deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
-          activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee)
-          return
-        }
-
-        // Same-Hub discoverable host request -> require 6-digit SAS human verification!
-        const expiresAtMs = Date.now() + 120_000
+        // Require bidirectional 6-digit SAS human verification (never transmit plaintext code via Hub!).
+        const expiresAtMs = now() + 120_000
         const requestId = `req_node_${randomHex(8)}`
+        awaitingNodeApproval.set(mapKey, { requestId, expiresAtMs })
         deps.sendRelay(hubId, fromId, channelId, {
           kind: 'e2ee.state',
           state: 'pending',
-          code: derived.value.sasCode,
           expiresAtMs
         })
         deps.onQueueSasApproval({
@@ -632,15 +759,28 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           publicKey: hs.initiatorPublicKey,
           name: hs.initiatorName || fromId.slice(0, 12),
           hubId,
+          canonicalHubKey: hs.canonicalHubKey,
           channelId,
           code: derived.value.sasCode,
           expiresAtMs,
-          approve() {
+          approve(): boolean {
+            const pendingEntry = awaitingNodeApproval.get(mapKey)
+            awaitingNodeApproval.delete(mapKey)
+            if (!pendingEntry || pendingEntry.requestId !== requestId || now() > expiresAtMs) {
+              deps.sendRelay(hubId, fromId, channelId, {
+                kind: 'e2ee.state',
+                state: 'expired',
+                reason: '配对请求已过期，请重新生成'
+              })
+              return false
+            }
             deps.onAutoPairWithInvite(fromId, hs.initiatorPublicKey, hs.initiatorName)
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
             activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee)
+            return true
           },
           deny() {
+            awaitingNodeApproval.delete(mapKey)
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'denied' })
           }
         })
@@ -653,19 +793,24 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           | undefined
         if (!dial || !dial.e2ee || !dial.responderPublicKey) return
         if (payload.state === 'pending') {
-          // Wait up to 120s for remote human SAS approval
+          // Wait up to 120s for remote human SAS approval and surface local SAS code!
           clearTimeout(dial.timer)
+          dial.state = 'pending'
+          dial.expiresAtMs = payload.expiresAtMs ?? now() + 120_000
           const waitTimer = setTimeout(() => {
             if (outboundDials.delete(mapKey)) {
+              deps.onOutgoingPairingChanged?.()
               dial.reject(new Error('对端主机未在 120 秒内批准协同请求'))
             }
           }, 120_000)
           waitTimer.unref()
-          ;(dial as { timer: ReturnType<typeof setTimeout> }).timer = waitTimer
+          dial.timer = waitTimer
+          deps.onOutgoingPairingChanged?.()
           return
         }
         clearTimeout(dial.timer)
         outboundDials.delete(mapKey)
+        deps.onOutgoingPairingChanged?.()
         if (payload.state !== 'authorized') {
           dial.reject(new Error(payload.reason || `配对请求被拒绝 (${payload.state})`))
           return
@@ -702,10 +847,13 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
 
       if (payload.kind === 'e2ee.close') {
+        inboundHandshakes.delete(mapKey)
+        awaitingNodeApproval.delete(mapKey)
         const dial = outboundDials.get(mapKey)
         if (dial) {
           clearTimeout(dial.timer)
           outboundDials.delete(mapKey)
+          deps.onOutgoingPairingChanged?.()
           dial.reject(new Error(payload.reason || '对端关闭了握手通道'))
         }
         const active = activeChannels.get(mapKey)
@@ -720,7 +868,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         if (dial.hubId === hubId && dial.targetNodeId === targetId && (!channelId || dial.channelId === channelId)) {
           clearTimeout(dial.timer)
           outboundDials.delete(k)
+          deps.onOutgoingPairingChanged?.()
           dial.reject(new Error('目标节点离线'))
+        }
+      }
+      for (const k of [...inboundHandshakes.keys()]) {
+        const hs = inboundHandshakes.get(k)
+        if (hs && hs.hubId === hubId && hs.initiatorNodeId === targetId && (!channelId || hs.channelId === channelId)) {
+          inboundHandshakes.delete(k)
+        }
+      }
+      for (const k of [...awaitingNodeApproval.keys()]) {
+        if (k.startsWith(`${hubId}:${targetId}:`) && (!channelId || k === `${hubId}:${targetId}:${channelId}`)) {
+          awaitingNodeApproval.delete(k)
         }
       }
       for (const [k, active] of activeChannels) {
@@ -743,12 +903,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           dial.reject(new Error('Hub 连接断开'))
         }
       }
+      for (const k of [...inboundHandshakes.keys()]) {
+        if (k.startsWith(`${hubId}:`)) inboundHandshakes.delete(k)
+      }
+      for (const k of [...awaitingNodeApproval.keys()]) {
+        if (k.startsWith(`${hubId}:`)) awaitingNodeApproval.delete(k)
+      }
       for (const [k, active] of activeChannels) {
         if (active.link.hubId === hubId) {
           activeChannels.delete(k)
           active.destroy(false)
         }
       }
+      deps.onOutgoingPairingChanged?.()
     },
 
     closePeer(peerNodeId: string): void {
@@ -756,6 +923,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         if (dial.targetNodeId === peerNodeId) {
           clearTimeout(dial.timer)
           outboundDials.delete(k)
+          deps.onOutgoingPairingChanged?.()
           dial.reject(new Error('节点已断开'))
         }
       }
@@ -773,6 +941,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
       outboundDials.clear()
       inboundHandshakes.clear()
+      awaitingNodeApproval.clear()
       for (const active of [...activeChannels.values()]) {
         active.destroy(false)
       }

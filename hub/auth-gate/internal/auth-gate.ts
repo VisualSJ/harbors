@@ -3,6 +3,7 @@ import {
   constantTimeEqualHex,
   createHarborError,
   err,
+  HUB_SECRET_MIN_LENGTH,
   HubClientMessageSchema,
   MAX_HUB_FRAME_BYTES,
   ok,
@@ -192,7 +193,7 @@ export function verifyHubAdmission(
     typeof policy === 'string' ? { mode: 'secret', secret: policy } : policy
 
   if (normalizedPolicy.mode === 'secret') {
-    if (!normalizedPolicy.secret || normalizedPolicy.secret.length < 8) {
+    if (!normalizedPolicy.secret || normalizedPolicy.secret.length < HUB_SECRET_MIN_LENGTH) {
       return err(createHarborError('UNAUTHORIZED', 'Hub admission rejected'))
     }
   }

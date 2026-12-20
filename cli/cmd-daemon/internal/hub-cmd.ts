@@ -1,5 +1,6 @@
 import {
   createHarborError,
+  HUB_SECRET_MIN_LENGTH,
   RPC_METHOD,
   type HarborError,
   type HubInviteResult,
@@ -7,6 +8,21 @@ import {
   type HubVisibility
 } from '@harbor/contracts'
 import { connectRpcClient, resolveHarborHome } from '../../rpc-client/index.js'
+
+async function readSecretFromStdin(): Promise<string> {
+  if (process.stdin.isTTY) {
+    throw new Error('Refusing to read --secret-stdin from an interactive TTY; pipe the secret via stdin or set HARBOR_HUB_SECRET')
+  }
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of process.stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buf.byteLength
+    if (total > 4096) throw new Error('Secret from stdin exceeds maximum length')
+    chunks.push(buf)
+  }
+  return Buffer.concat(chunks).toString('utf8').trim()
+}
 
 export interface HubCommandInput {
   readonly subcommand?: string
@@ -35,11 +51,11 @@ function formatHubStatus(status: HubStatus): string {
     `  lan:      ${status.allowLan ? `enabled (${status.lanUrls.join(', ') || 'listening'})` : 'disabled'}`,
     `  official: ${officialLabel}`
   ]
-  if (status.allowLan && status.lanInviteUrl) {
-    lines.push(`  lanPair:  ${status.lanInviteUrl}`)
+  if (status.allowLan && (status.lanInviteExpiresAtMs || status.lanInviteUrl)) {
+    lines.push('  lanPair:  [hidden; run "harbor hub invite --hub lan" to generate a one-time link]')
   }
-  if (status.allowOfficial && status.officialInviteUrl) {
-    lines.push(`  cloudPair:${status.officialInviteUrl}`)
+  if (status.allowOfficial && (status.officialInviteExpiresAtMs || status.officialInviteUrl)) {
+    lines.push('  cloudPair:[hidden; run "harbor hub invite --hub official" to generate a one-time link]')
   }
   if (status.upstreams.length === 0) {
     lines.push('  upstreams: none')
@@ -132,21 +148,39 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
       }
       case 'add': {
         const url = input.positionals[0]?.trim()
-        const secret = typeof input.flags.secret === 'string' ? input.flags.secret.trim() : ''
+        const secretFromStdin = input.flags['secret-stdin'] === true
+        let secret = ''
+        if (secretFromStdin) {
+          try {
+            secret = await readSecretFromStdin()
+          } catch (error) {
+            return {
+              exitCode: 2,
+              error: createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : 'Failed to read secret from stdin')
+            }
+          }
+        } else if (typeof input.flags.secret === 'string') {
+          secret = input.flags.secret.trim()
+        } else if (process.env.HARBOR_HUB_SECRET?.trim()) {
+          secret = process.env.HARBOR_HUB_SECRET.trim()
+        }
         const isPublicFlag = input.flags.public === true
         if (!url || (isPublicFlag && secret.length > 0)) {
           return {
             exitCode: 2,
             error: createHarborError(
               'INVALID_ARGUMENT',
-              'Usage: harbor hub add <ws-or-wss-url> [--secret <hubSecret> | --public] [--name <label>] [--visibility paired_only|discoverable]'
+              'Usage: harbor hub add <ws-or-wss-url> [--secret-stdin | --secret <hubSecret> | --public] [--name <label>] [--visibility paired_only|discoverable] (or set HARBOR_HUB_SECRET)'
             )
           }
         }
-        if (secret.length > 0 && secret.length < 8) {
+        if (secret.length > 0 && secret.length < HUB_SECRET_MIN_LENGTH) {
           return {
             exitCode: 2,
-            error: createHarborError('INVALID_ARGUMENT', 'Invalid --secret; expected at least 8 characters (or omit for --public Hub)')
+            error: createHarborError(
+              'INVALID_ARGUMENT',
+              `Invalid secret; expected at least ${HUB_SECRET_MIN_LENGTH} characters (or omit for --public Hub)`
+            )
           }
         }
         const rawVis = typeof input.flags.visibility === 'string' ? input.flags.visibility.trim() : undefined
@@ -192,8 +226,10 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
       case 'invite': {
         const hubId = typeof input.flags.hub === 'string' ? input.flags.hub.trim() : undefined
         const host = typeof input.flags.host === 'string' ? input.flags.host.trim() : undefined
+        const kind = input.flags.kind === 'node' ? 'node' : 'device'
         const res = await rpc.call<HubStatus & { readonly invite?: HubInviteResult }>(RPC_METHOD.HUB_MANAGE, {
           action: 'createInvite',
+          kind,
           ...(hubId ? { hubId } : {}),
           ...(host ? { host } : {})
         })

@@ -1,5 +1,6 @@
 import {
   DEFAULT_DEVICE_CAPABILITIES,
+  HUB_SECRET_MIN_LENGTH,
   normalizeDeviceCapabilities,
   type DeviceCapabilities,
   type HubInviteResult,
@@ -219,7 +220,14 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
   const syncActiveInviteWithStatus = useCallback((next: HubStatus) => {
     setActiveInvite((prev) => {
       if (!prev) return prev
-      if (prev.hubId === 'lan' || prev.hubId === 'official') return undefined
+      if (prev.hubId === 'lan') {
+        if (!next.allowLan) return undefined
+        return next.lanInviteUrl ? undefined : prev
+      }
+      if (prev.hubId === 'official') {
+        if (!next.allowOfficial || !next.officialOnline) return undefined
+        return next.officialInviteUrl ? undefined : prev
+      }
       const upstream = next.upstreams.find((u) => u.hubId === prev.hubId)
       if (!upstream || !upstream.enabled || !upstream.online) return undefined
       return prev
@@ -269,11 +277,7 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       if (ver === revision.current) {
         setStatus(res.value)
         if (res.value.invite) {
-          if (res.value.invite.hubId !== 'lan' && res.value.invite.hubId !== 'official') {
-            setActiveInvite(res.value.invite)
-          } else {
-            syncActiveInviteWithStatus(res.value)
-          }
+          setActiveInvite(res.value.invite)
         } else {
           syncActiveInviteWithStatus(res.value)
         }
@@ -296,7 +300,7 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
       }
       if (ver === revision.current) {
         setStatus(res.value)
-        if (res.value.invite && res.value.invite.hubId !== 'lan' && res.value.invite.hubId !== 'official') {
+        if (res.value.invite) {
           setActiveInvite(res.value.invite)
         } else {
           syncActiveInviteWithStatus(res.value)
@@ -492,7 +496,7 @@ export function HubGatewaySection({
 
   async function handleAddHub() {
     const cleanSecret = hubSecret.trim()
-    if (!hubName.trim() || !hubUrl.trim() || (cleanSecret.length > 0 && cleanSecret.length < 8)) return
+    if (!hubName.trim() || !hubUrl.trim() || (cleanSecret.length > 0 && cleanSecret.length < HUB_SECRET_MIN_LENGTH)) return
     const ok = await runManage({
       action: 'addUpstream',
       name: hubName.trim(),
@@ -662,36 +666,36 @@ export function HubGatewaySection({
               <small className="hb-adapter-card__reason">{status.lanLastError}</small>
             )}
 
-            {status?.allowLan && status.lanInviteUrl && (
+            {status?.allowLan && (
               <>
-                <PairQrCard
-                  url={status.lanInviteUrl}
-                  expiresAtMs={status.lanInviteExpiresAtMs}
-                  serverTimeMs={status.serverTimeMs}
-                  busy={busy}
-                  onRefresh={() => refreshInvite('lan')}
-                />
+                {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl) ? (
+                  <PairQrCard
+                    url={activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl!}
+                    expiresAtMs={activeInvite?.hubId === 'lan' ? activeInvite.expiresAtMs : status.lanInviteExpiresAtMs}
+                    serverTimeMs={activeInvite?.hubId === 'lan' ? activeInvite.serverTimeMs : status.serverTimeMs}
+                    busy={busy}
+                    onRefresh={() => refreshInvite('lan')}
+                  />
+                ) : null}
                 <div className="hb-adapters-toolbar">
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() => void runManage({ action: 'createInvite', hubId: 'lan' })}
+                    onClick={() => void runManage({ action: 'createInvite', hubId: 'lan', kind: 'device' })}
                   >
-                    {t('hub.refreshInvite')}
+                    {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl)
+                      ? t('hub.refreshInvite')
+                      : t('hub.generateInvite')}
                   </Button>
                 </div>
-                {status.lanWsUrl && status.lanSecret && (
+                {status.lanWsUrl && (
                   <Disclosure summary={t('hub.peerHubInfo')}>
                     <div className="hb-adapter-card__cmd">
                       <span className="hb-adapter-card__cmd-label">WS</span>
                       <code>{status.lanWsUrl}</code>
                       <CopyButton text={status.lanWsUrl} />
                     </div>
-                    <div className="hb-adapter-card__cmd">
-                      <span className="hb-adapter-card__cmd-label">Secret</span>
-                      <code>{status.lanSecret}</code>
-                      <CopyButton text={status.lanSecret} />
-                    </div>
+                    <small className="hb-adapter-card__desc">{t('hub.secretStoredInFile')}</small>
                   </Disclosure>
                 )}
               </>
@@ -737,22 +741,26 @@ export function HubGatewaySection({
               <small className="hb-adapter-card__reason">{status.officialLastError}</small>
             )}
 
-            {status?.allowOfficial && status.officialOnline && status.officialInviteUrl && (
+            {status?.allowOfficial && status.officialOnline && (
               <>
-                <PairQrCard
-                  url={status.officialInviteUrl}
-                  expiresAtMs={status.officialInviteExpiresAtMs}
-                  serverTimeMs={status.serverTimeMs}
-                  busy={busy}
-                  onRefresh={() => refreshInvite('official')}
-                />
+                {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl) ? (
+                  <PairQrCard
+                    url={activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl!}
+                    expiresAtMs={activeInvite?.hubId === 'official' ? activeInvite.expiresAtMs : status.officialInviteExpiresAtMs}
+                    serverTimeMs={activeInvite?.hubId === 'official' ? activeInvite.serverTimeMs : status.serverTimeMs}
+                    busy={busy}
+                    onRefresh={() => refreshInvite('official')}
+                  />
+                ) : null}
                 <div className="hb-adapters-toolbar">
                   <Button
                     size="sm"
                     disabled={busy}
-                    onClick={() => void runManage({ action: 'createInvite', hubId: 'official' })}
+                    onClick={() => void runManage({ action: 'createInvite', hubId: 'official', kind: 'device' })}
                   >
-                    {t('hub.refreshInvite')}
+                    {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl)
+                      ? t('hub.refreshInvite')
+                      : t('hub.generateInvite')}
                   </Button>
                 </div>
               </>
@@ -825,7 +833,7 @@ export function HubGatewaySection({
                       busy ||
                       !hubName.trim() ||
                       !hubUrl.trim() ||
-                      (hubSecret.trim().length > 0 && hubSecret.trim().length < 8)
+                      (hubSecret.trim().length > 0 && hubSecret.trim().length < HUB_SECRET_MIN_LENGTH)
                     }
                     onClick={() => void handleAddHub()}
                   >

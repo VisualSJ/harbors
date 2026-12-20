@@ -3,7 +3,10 @@ export {
   cancelActiveHubPairing,
   clearStoredHubTarget,
   consumePairFragmentFromLocation,
+  detectBrowserIdentityStorageKind,
+  getBrowserIdentityStorageInfo,
   getOrCreateBrowserDeviceIdentity,
+  getOrCreateBrowserDeviceSigner,
   getSelectedHubTargetId,
   isHubClient,
   isHubHostPickerRequested,
@@ -16,6 +19,8 @@ export {
   resolveHubEndpointConfig,
   saveStoredHubTarget,
   selectHubTarget,
+  type BrowserDeviceSigner,
+  type BrowserIdentityStorageKind,
   type HubGateMode,
   type StoredTargetBinding
 } from './internal/hub-e2ee.js'

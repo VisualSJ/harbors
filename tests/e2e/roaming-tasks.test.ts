@@ -56,7 +56,14 @@ async function pairAndAuthorize(
   right: Awaited<ReturnType<typeof bootNode>>
 ) {
   const link = await left.invite()
-  await right.manage('pair', { link })
+  const pairPromise = right.manage('pair', { link, confirmNewHub: true })
+  await vi.waitFor(async () => {
+    const hs = await left.call<{ pending: { requestId: string; kind: string }[] }>(RPC_METHOD.HUB_STATUS, {})
+    const req = hs.pending.find((p) => p.kind === 'node')
+    expect(req).toBeTruthy()
+    await left.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
+  })
+  await pairPromise
   await left.manage('authorize', {
     nodeId: right.nodeId,
     grant: 'write',

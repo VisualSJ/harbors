@@ -51,6 +51,7 @@ export interface HubDeviceStorePort {
     readonly publicKey: string
     readonly name: string
     readonly hubId: string
+    readonly canonicalHubKey?: string
     readonly hubName: string
     readonly multiHost?: boolean
     readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
@@ -118,11 +119,12 @@ export interface PendingDeviceSasApproval {
   readonly publicKey: string
   readonly name: string
   readonly hubId: string
+  readonly canonicalHubKey?: string
   readonly hubName: string
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>): void
+  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>): boolean
   deny(): void
 }
 
@@ -134,7 +136,10 @@ export interface BrowserE2eeManagerDeps {
   readonly securityAudit?: SecurityAuditPort
   readonly getLocalName: () => string
   readonly getHubName: (hubId: string) => string
+  readonly getCanonicalHubKey?: (hubId: string) => string
   readonly now?: () => number
+  readonly maxPendingHandshakes?: number
+  readonly handshakeTtlMs?: number
   readonly verifyAndBindInvite: (input: {
     readonly inviteId: string
     readonly hubId: string
@@ -150,6 +155,7 @@ export interface BrowserE2eeManagerDeps {
 
 interface PendingBrowserHandshake {
   readonly hubId: string
+  readonly canonicalHubKey: string
   readonly channelId: string
   readonly deviceId: string
   readonly deviceName: string
@@ -160,6 +166,7 @@ interface PendingBrowserHandshake {
   readonly transcriptHash: string
   readonly inviteId?: string
   readonly action: 'status' | 'request'
+  readonly createdAtMs: number
 }
 
 interface ActiveBrowserSession {
@@ -177,6 +184,9 @@ interface ActiveBrowserSession {
 
 export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const now = () => (deps.now ? deps.now() : Date.now())
+  const maxPendingHandshakes = deps.maxPendingHandshakes ?? 128
+  const handshakeTtlMs = deps.handshakeTtlMs ?? 30_000
+  const canonicalHubKeyOf = (hubId: string) => (deps.getCanonicalHubKey ? deps.getCanonicalHubKey(hubId) : hubId)
   const handshakes = new Map<string, PendingBrowserHandshake>()
   const awaitingApproval = new Map<
     string,
@@ -197,6 +207,19 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const activeSessions = new Map<string, ActiveBrowserSession>()
 
   const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
+
+  function sweepHandshakes(nowMs = now()): void {
+    for (const [k, hs] of handshakes) {
+      if (nowMs - hs.createdAtMs > handshakeTtlMs) {
+        handshakes.delete(k)
+      }
+    }
+    while (handshakes.size >= maxPendingHandshakes) {
+      const oldest = handshakes.keys().next().value
+      if (oldest === undefined) break
+      handshakes.delete(oldest)
+    }
+  }
 
   function fallbackFailClosedAuthz(ctx: AuthzContext): AuthzDecision {
     const { action, params, subject } = ctx
@@ -592,10 +615,32 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           return true
         }
         if (deviceId !== fromId) return true
+        if (payload.transcriptVersion !== 2) {
+          deps.sendRelay(hubId, deviceId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'Incompatible E2EE transcript version; please reload or upgrade'
+          })
+          return true
+        }
+
+        const canonicalHubKey = canonicalHubKeyOf(hubId)
+        if (payload.canonicalHubKey && payload.canonicalHubKey !== canonicalHubKey) {
+          deps.sendRelay(hubId, deviceId, channelId, {
+            kind: 'e2ee.close',
+            code: 4001,
+            reason: 'Hub canonical key mismatch'
+          })
+          return true
+        }
+
+        const nowMs = now()
+        sweepHandshakes(nowMs)
 
         const respEph = generateX25519KeyPair()
         const respNonce = randomHex(32)
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: deviceId,
           initiatorPublicKey: payload.initiatorPublicKey,
           initiatorEphPublicKey: payload.ephPublicKey,
@@ -603,12 +648,17 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           responderNodeId: deps.identity.nodeId,
           responderPublicKey: deps.identity.publicKey,
           responderEphPublicKey: respEph.publicKey,
-          responderNonce: respNonce
+          responderNonce: respNonce,
+          initiatorKind: 'device',
+          channelId,
+          inviteId: payload.inviteId,
+          canonicalHubKey
         })
         const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
 
         handshakes.set(mapKey, {
           hubId,
+          canonicalHubKey,
           channelId,
           deviceId,
           deviceName: (payload.initiatorName ?? '').replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 60) || 'Browser',
@@ -618,7 +668,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           responderEphSecretKey: respEph.secretKey,
           transcriptHash,
           inviteId: payload.inviteId,
-          action: payload.action ?? 'request'
+          action: payload.action ?? 'request',
+          createdAtMs: nowMs
         })
 
         deps.sendRelay(hubId, deviceId, channelId, {
@@ -628,7 +679,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           responderPublicKey: deps.identity.publicKey,
           ephPublicKey: respEph.publicKey,
           nonce: respNonce,
-          signature
+          signature,
+          transcriptVersion: 2,
+          canonicalHubKey
         })
         return true
       }
@@ -636,6 +689,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       if (payload.kind === 'e2ee.auth' && handshakes.has(mapKey)) {
         const hs = handshakes.get(mapKey)!
         handshakes.delete(mapKey)
+        if (now() - hs.createdAtMs > handshakeTtlMs) {
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4001,
+            reason: 'Handshake expired'
+          })
+          return true
+        }
 
         if (!verifyE2eeTranscript('initiator', hs.transcriptHash, payload.signature, hs.publicKey)) {
           deps.sendRelay(hubId, fromId, channelId, {
@@ -709,10 +770,10 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             (item) => item.deviceId === hs.deviceId && item.expiresAtMs > nowMs && !item.decision
           )
           if (waiting) {
+            // Never transmit plaintext 6-digit SAS code over Hub control frames.
             deps.sendRelay(hubId, fromId, channelId, {
               kind: 'e2ee.state',
               state: 'pending',
-              code: waiting.code,
               expiresAtMs: waiting.expiresAtMs
             })
             return true
@@ -765,10 +826,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
         awaitingApproval.set(mapKey, waitEntry)
 
+        // Never transmit plaintext 6-digit SAS code over Hub control frames;
+        // both sides independently derive SAS from the verified v2 transcriptHash.
         deps.sendRelay(hubId, fromId, channelId, {
           kind: 'e2ee.state',
           state: 'pending',
-          code: sasCode,
           expiresAtMs
         })
 
@@ -780,12 +842,23 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           publicKey: hs.publicKey,
           name: hs.deviceName,
           hubId,
+          canonicalHubKey: hs.canonicalHubKey,
           hubName,
           channelId,
           code: sasCode,
           expiresAtMs,
-          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>) {
+          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>): boolean {
+            const pendingEntry = awaitingApproval.get(mapKey)
             awaitingApproval.delete(mapKey)
+            if (!pendingEntry || pendingEntry.requestId !== requestId || now() > expiresAtMs) {
+              deps.consumeInvite(boundInviteId)
+              deps.sendRelay(hubId, fromId, channelId, {
+                kind: 'e2ee.state',
+                state: 'expired',
+                reason: '配对请求已过期，请重新生成'
+              })
+              return false
+            }
             recentDenied.delete(hs.deviceId)
             const approvedCaps = capabilities !== undefined
               ? normalizeDeviceCapabilities(capabilities)
@@ -799,6 +872,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               publicKey: hs.publicKey,
               name: hs.deviceName,
               hubId,
+              canonicalHubKey: hs.canonicalHubKey,
               hubName,
               multiHost: approvedCaps.multiHost,
               capabilities: approvedCaps
@@ -811,6 +885,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               state: 'authorized',
               multiHost: approvedCaps.multiHost
             })
+            return true
           },
           deny() {
             awaitingApproval.delete(mapKey)

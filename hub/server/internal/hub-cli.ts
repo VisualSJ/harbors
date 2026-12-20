@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { randomHex, workbenchBuilds } from '@harbor/contracts'
+import { HUB_SECRET_MIN_LENGTH, randomHex, workbenchBuilds } from '@harbor/contracts'
 import { createHubServer, type HubServerHandle } from './hub-server.js'
 
 export interface HubCliIo {
@@ -168,8 +168,8 @@ export async function runHubCli(
     stderr('Must specify either --public or --secret/--secret-file (or HARBOR_HUB_SECRET).')
     return 2
   }
-  if (!publicMode && secret.length < 8) {
-    stderr('Hub secret must be at least 8 characters.')
+  if (!publicMode && secret.length < HUB_SECRET_MIN_LENGTH) {
+    stderr(`Hub secret must be at least ${HUB_SECRET_MIN_LENGTH} characters.`)
     return 2
   }
   if (!Number.isInteger(port) || port < 0 || port > 65535) {

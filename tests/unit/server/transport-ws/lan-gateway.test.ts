@@ -368,7 +368,8 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
     const [hostWelcome] = await once(hostWs, 'message')
     expect(JSON.parse(String(hostWelcome))).toMatchObject({ type: 'hub.welcome', role: 'node' })
 
-    // 1. Unpaired client presenting an expired/unknown inviteId receives 4001 with explicit 'invite_expired' reason
+    // 1. In publicMode, unpaired client presenting an expired/unknown inviteId MUST receive
+    //    identical 4001 'Unauthorized' (eliminating online-status probing oracle!)
     const expiredWs = track(new WebSocket(hub.wsUrl))
     const [expChRaw] = await once(expiredWs, 'message')
     const expCh = JSON.parse(String(expChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
@@ -385,7 +386,7 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
     )
     const [expCode, expReasonBuf] = await expClosed
     expect(expCode).toBe(4001)
-    expect(String(expReasonBuf)).toBe('invite_expired')
+    expect(String(expReasonBuf)).toBe('Unauthorized')
 
     // 2. Stranger without inviteId still gets stealth 'Unauthorized'
     const scanWs = track(new WebSocket(hub.wsUrl))

@@ -677,7 +677,7 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
   it('keeps allowWorkbench and workbench true while offline so retainedOffline() is reachable', async () => {
     const dir = makeTempDir('hb-m3-nodes-')
     const nodesDir = join(dir, 'nodes')
-    mkdirSync(nodesDir, { recursive: true })
+    mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
     const peerId = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
     writeFileSync(
       join(nodesDir, 'state.json'),
@@ -729,7 +729,7 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
   it('reports unknown and refuses to overwrite corrupt state.json', async () => {
     const dir = makeTempDir('hb-m3-corrupt-')
     const nodesDir = join(dir, 'nodes')
-    mkdirSync(nodesDir, { recursive: true })
+    mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
     const statePath = join(nodesDir, 'state.json')
     const rawCorrupt = '{not-valid-json'
     writeFileSync(statePath, rawCorrupt)
@@ -778,13 +778,13 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
     invalidConn.close()
 
     // 2. Auth failed on wrong secret -> auth_failed, clears rttMs
-    const hub = await createHubServer({ host: '127.0.0.1', port: 0, secret: 'correct-secret-1234' })
+    const hub = await createHubServer({ host: '127.0.0.1', port: 0, secret: 'correct-secret-1234567890-abcdef' })
     try {
       const authConn = createHubConnector({
         hubId: 'auth',
         name: 'auth',
         url: hub.wsUrl,
-        secret: 'wrong-secret-5678',
+        secret: 'wrong-secret-567890-abcdef-123456',
         isLan: false,
         identity,
         getPolicy: () => ({ visibility: 'paired_only', allowedClients: [], activeInvites: [] }),

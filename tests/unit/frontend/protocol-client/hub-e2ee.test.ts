@@ -186,7 +186,9 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
           const respNonce = randomHex(32)
           const initiatorPublicKey = payload.initiatorPublicKey as string
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = 'wss://relay.itharbors.com/ws'
           const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
             initiatorId,
             initiatorPublicKey,
             initiatorEphPublicKey: payload.ephPublicKey as string,
@@ -194,7 +196,11 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
             responderNodeId: targetNodeId,
             responderPublicKey: hostKey.publicKey,
             responderEphPublicKey: respEph.publicKey,
-            responderNonce: respNonce
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           const keys = deriveE2eeSessionKeys(
@@ -224,7 +230,9 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
-                  signature
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey
                 }
               })
             })
@@ -501,7 +509,9 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
           const respNonce = randomHex(32)
           const initiatorPublicKey = payload.initiatorPublicKey as string
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = 'wss://relay.itharbors.com/ws'
           const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
             initiatorId,
             initiatorPublicKey,
             initiatorEphPublicKey: payload.ephPublicKey as string,
@@ -509,7 +519,11 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
             responderNodeId: targetNodeId,
             responderPublicKey: hostKey.publicKey,
             responderEphPublicKey: respEph.publicKey,
-            responderNonce: respNonce
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId: msg.channelId as string,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           const keys = deriveE2eeSessionKeys(
@@ -540,7 +554,9 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
-                  signature
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey
                 }
               })
             })
@@ -697,8 +713,10 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
 
   vi.stubGlobal('WebSocket', ExpiredInviteHubWs)
   expect(await hubBrowserAccess('status')).toEqual({ state: 'expired', reason: 'invite_expired' })
+  expect(sessionData.has('harbor.hub.activePair.v1')).toBe(false)
   expect(await hubBrowserAccess('request', 'Phone')).toEqual({ state: 'expired', reason: 'invite_expired' })
-  // Pair ticket remains in place so LanGate keeps rendering the expired notice instead of jumping away
+  expect(sessionData.has('harbor.hub.activePair.v1')).toBe(false)
+  // In-memory pair ticket remains in place so LanGate keeps rendering the expired notice until user leaves
   expect(resolveHubEndpointConfig().mode).toBe('pair')
 
   // 2. Host returning e2ee.state = 'denied' also preserves pair ticket until explicit cancelActiveHubPairing()
@@ -743,7 +761,9 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
         const respNonce = randomHex(32)
         const initiatorPublicKey = String(payload.initiatorPublicKey)
         const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+        const canonicalHubKey = 'wss://relay.itharbors.com/ws'
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId,
           initiatorPublicKey,
           initiatorEphPublicKey: String(payload.ephPublicKey),
@@ -751,7 +771,11 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
           responderNodeId: targetNodeId,
           responderPublicKey: hostKey.publicKey,
           responderEphPublicKey: respEph.publicKey,
-          responderNonce: respNonce
+          responderNonce: respNonce,
+          initiatorKind: 'device',
+          channelId,
+          inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+          canonicalHubKey
         })
         const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
         queueMicrotask(() => {
@@ -767,7 +791,9 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
                 responderPublicKey: hostKey.publicKey,
                 ephPublicKey: respEph.publicKey,
                 nonce: respNonce,
-                signature
+                signature,
+                transcriptVersion: 2,
+                canonicalHubKey
               }
             })
           })
@@ -794,6 +820,8 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
 
   vi.stubGlobal('WebSocket', DeniedHostHubWs)
   expect(await hubBrowserAccess('request', 'Phone')).toEqual({ state: 'denied', reason: 'Host denied' })
+  // sessionStorage['harbor.hub.activePair.v1'] MUST be cleared immediately on denied!
+  expect(sessionData.has('harbor.hub.activePair.v1')).toBe(false)
   expect(resolveHubEndpointConfig().mode).toBe('pair')
 
   cancelActiveHubPairing()
@@ -852,7 +880,9 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
         const respNonce = randomHex(32)
         const initiatorPublicKey = String(payload.initiatorPublicKey)
         const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+        const canonicalHubKey = 'wss://relay.itharbors.com/ws'
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId,
           initiatorPublicKey,
           initiatorEphPublicKey: String(payload.ephPublicKey),
@@ -860,7 +890,11 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
           responderNodeId: targetNodeId,
           responderPublicKey: hostKey.publicKey,
           responderEphPublicKey: respEph.publicKey,
-          responderNonce: respNonce
+          responderNonce: respNonce,
+          initiatorKind: 'device',
+          channelId,
+          inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+          canonicalHubKey
         })
         const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
         queueMicrotask(() => {
@@ -877,7 +911,9 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
                 responderPublicKey: hostKey.publicKey,
                 ephPublicKey: respEph.publicKey,
                 nonce: respNonce,
-                signature
+                signature,
+                transcriptVersion: 2,
+                canonicalHubKey
               }
             })
           })

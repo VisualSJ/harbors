@@ -390,7 +390,9 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
           const respNonce = randomHex(32)
           const initiatorPublicKey = String(payload.initiatorPublicKey)
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = `lan:${targetNodeId}`
           const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
             initiatorId,
             initiatorPublicKey,
             initiatorEphPublicKey: String(payload.ephPublicKey),
@@ -398,7 +400,11 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
             responderNodeId: targetNodeId,
             responderPublicKey: hostKey.publicKey,
             responderEphPublicKey: respEph.publicKey,
-            responderNonce: respNonce
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           queueMicrotask(() => {
@@ -414,7 +420,9 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
-                  signature
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey
                 }
               })
             })
@@ -522,7 +530,9 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
           const respNonce = randomHex(32)
           const initiatorPublicKey = String(payload.initiatorPublicKey)
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = `lan:${targetNodeId}`
           const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
             initiatorId,
             initiatorPublicKey,
             initiatorEphPublicKey: String(payload.ephPublicKey),
@@ -530,7 +540,11 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
             responderNodeId: targetNodeId,
             responderPublicKey: hostKey.publicKey,
             responderEphPublicKey: respEph.publicKey,
-            responderNonce: respNonce
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           queueMicrotask(() => {
@@ -547,7 +561,9 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: respEph.publicKey,
                   nonce: respNonce,
-                  signature
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey
                 }
               })
             })

@@ -2,17 +2,18 @@ import {
   computeE2eeTranscriptHash,
   computeInviteProof,
   createE2eeChannel,
+  deriveCanonicalHubKey,
   deriveE2eeSessionKeys,
   generateEd25519KeyPair,
   generateX25519KeyPair,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
+  isPrivateOrLoopbackHostname,
   isValidHex64,
   nodeIdFromPublicKey,
   parsePairUrl,
   publicKeyFromEd25519Secret,
   randomHex,
-  signE2eeTranscript,
-  signHubChallenge,
+  signEd25519,
   verifyE2eeTranscript,
   WS_CLOSE_CODES,
   type E2eeChannel,
@@ -23,6 +24,10 @@ import {
 } from '@harbor/contracts'
 
 const DEVICE_IDENTITY_KEY = 'harbor.hub.deviceIdentity.v1'
+const IDENTITY_IDB_NAME = 'harbor-hub-identity-v1'
+const IDENTITY_IDB_STORE = 'keys'
+const IDENTITY_IDB_RECORD_KEY = 'device-identity-v1'
+const ED25519_PKCS8_PREFIX_HEX = '302e020100300506032b657004220420'
 const PAIRED_TARGET_PREFIX = 'harbor.hub.target.v1:'
 const PAIRED_TARGETS_PREFIX = 'harbor.hub.targets.v1:'
 const SESSION_PAIR_KEY = 'harbor.hub.activePair.v1'
@@ -30,6 +35,22 @@ const SESSION_SELECTED_NODE_KEY = 'harbor.hub.selectedNode.v1'
 const HUB_PING_INTERVAL_MS = 25_000
 const HUB_PING_TIMEOUT_MS = 10_000
 const HUB_MAX_MISSED_PONGS = 3
+
+export type BrowserIdentityStorageKind = 'webcrypto-idb' | 'insecure-lan' | 'memory'
+
+export interface BrowserDeviceSigner {
+  readonly deviceId: string
+  readonly publicKey: string
+  readonly storage: BrowserIdentityStorageKind
+  readonly migratedFromLocalStorage?: boolean
+  sign(message: Uint8Array | string): Promise<string>
+}
+
+interface StoredIdbIdentityRecord {
+  readonly publicKey: string
+  readonly deviceId: string
+  readonly privateKey: CryptoKey
+}
 
 export interface SocketLike {
   readyState: number
@@ -65,6 +86,9 @@ interface LiveHubE2eeSession {
 }
 
 let inMemoryIdentity: Ed25519KeyPair | null = null
+let inMemorySigner: BrowserDeviceSigner | null = null
+let inMemorySignerOrigin: string | null = null
+let cachedStorageKind: BrowserIdentityStorageKind | null = null
 let inMemoryPairPayload: PairLinkPayload | null = null
 let inMemoryTargetBindings: StoredTargetBinding[] = []
 let inMemorySelectedNodeId: string | null = null
@@ -153,6 +177,331 @@ function clearConsumedPairTicket(): void {
   } catch {
     // Ignore
   }
+}
+
+function hexToUint8(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  }
+  return bytes
+}
+
+function uint8ToHex(bytes: Uint8Array): string {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i]!.toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+function toUtf8Bytes(input: Uint8Array | string): Uint8Array {
+  return typeof input === 'string' ? new TextEncoder().encode(input) : input
+}
+
+function concatUint8(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.byteLength + b.byteLength)
+  out.set(a, 0)
+  out.set(b, a.byteLength)
+  return out
+}
+
+function isSecureBrowserContext(): boolean {
+  try {
+    if (typeof window !== 'undefined' && typeof window.isSecureContext === 'boolean') {
+      return window.isSecureContext
+    }
+    if (typeof globalThis.isSecureContext === 'boolean') {
+      return globalThis.isSecureContext
+    }
+    if (typeof location !== 'undefined' && location.protocol === 'https:') {
+      return true
+    }
+    if (typeof location !== 'undefined' && location.protocol === 'http:') {
+      return false
+    }
+  } catch {
+    // Fall through
+  }
+  return false
+}
+
+function hasIndexedDb(): boolean {
+  try {
+    return typeof indexedDB !== 'undefined' && indexedDB !== null && typeof indexedDB.open === 'function'
+  } catch {
+    return false
+  }
+}
+
+function hasSubtleCrypto(): boolean {
+  try {
+    const subtle = globalThis.crypto?.subtle
+    return Boolean(
+      subtle &&
+        typeof subtle.generateKey === 'function' &&
+        typeof subtle.importKey === 'function' &&
+        typeof subtle.sign === 'function'
+    )
+  } catch {
+    return false
+  }
+}
+
+async function isWebCryptoEd25519Available(): Promise<boolean> {
+  if (!isSecureBrowserContext() || !hasSubtleCrypto() || !hasIndexedDb()) return false
+  try {
+    const subtle = globalThis.crypto.subtle
+    const probe = await subtle.generateKey({ name: 'Ed25519' } as AlgorithmIdentifier, false, ['sign', 'verify'])
+    return Boolean((probe as CryptoKeyPair)?.privateKey && (probe as CryptoKeyPair)?.publicKey)
+  } catch {
+    return false
+  }
+}
+
+function openIdentityDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDENTITY_IDB_NAME, 1)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(IDENTITY_IDB_STORE)) {
+        db.createObjectStore(IDENTITY_IDB_STORE)
+      }
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'))
+  })
+}
+
+async function idbGetIdentity(): Promise<StoredIdbIdentityRecord | null> {
+  const db = await openIdentityDb()
+  try {
+    return await new Promise<StoredIdbIdentityRecord | null>((resolve, reject) => {
+      const tx = db.transaction(IDENTITY_IDB_STORE, 'readonly')
+      const req = tx.objectStore(IDENTITY_IDB_STORE).get(IDENTITY_IDB_RECORD_KEY)
+      req.onsuccess = () => {
+        const val = req.result as Partial<StoredIdbIdentityRecord> | undefined
+        if (
+          val &&
+          typeof val.publicKey === 'string' &&
+          isValidHex64(val.publicKey) &&
+          typeof val.deviceId === 'string' &&
+          val.deviceId === nodeIdFromPublicKey(val.publicKey) &&
+          val.privateKey &&
+          typeof val.privateKey === 'object'
+        ) {
+          resolve({
+            publicKey: val.publicKey,
+            deviceId: val.deviceId,
+            privateKey: val.privateKey as CryptoKey
+          })
+          return
+        }
+        resolve(null)
+      }
+      req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'))
+    })
+  } finally {
+    db.close()
+  }
+}
+
+async function idbPutIdentity(record: StoredIdbIdentityRecord): Promise<void> {
+  const db = await openIdentityDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDENTITY_IDB_STORE, 'readwrite')
+      tx.objectStore(IDENTITY_IDB_STORE).put(record, IDENTITY_IDB_RECORD_KEY)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'))
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'))
+    })
+  } finally {
+    db.close()
+  }
+}
+
+function readLegacyLocalStorageIdentity(): Ed25519KeyPair | null {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEVICE_IDENTITY_KEY) : null
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<Ed25519KeyPair>
+    if (
+      isValidHex64(parsed.secretKey) &&
+      isValidHex64(parsed.publicKey) &&
+      publicKeyFromEd25519Secret(parsed.secretKey) === parsed.publicKey
+    ) {
+      return { publicKey: parsed.publicKey, secretKey: parsed.secretKey }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null
+}
+
+function createNobleSigner(
+  pair: Ed25519KeyPair,
+  storage: BrowserIdentityStorageKind
+): BrowserDeviceSigner {
+  const deviceId = nodeIdFromPublicKey(pair.publicKey)
+  return {
+    deviceId,
+    publicKey: pair.publicKey,
+    storage,
+    async sign(message: Uint8Array | string): Promise<string> {
+      return signEd25519(message, pair.secretKey)
+    }
+  }
+}
+
+function createWebCryptoSigner(
+  record: StoredIdbIdentityRecord,
+  migratedFromLocalStorage = false
+): BrowserDeviceSigner {
+  return {
+    deviceId: record.deviceId,
+    publicKey: record.publicKey,
+    storage: 'webcrypto-idb',
+    ...(migratedFromLocalStorage ? { migratedFromLocalStorage: true } : {}),
+    async sign(message: Uint8Array | string): Promise<string> {
+      const data = toUtf8Bytes(message)
+      const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer
+      const sig = await globalThis.crypto.subtle.sign({ name: 'Ed25519' } as AlgorithmIdentifier, record.privateKey, ab)
+      return uint8ToHex(new Uint8Array(sig))
+    }
+  }
+}
+
+export function detectBrowserIdentityStorageKind(): BrowserIdentityStorageKind {
+  if (cachedStorageKind) return cachedStorageKind
+  if (!isSecureBrowserContext()) {
+    try {
+      if (typeof location !== 'undefined' && location.protocol === 'http:') {
+        return 'insecure-lan'
+      }
+    } catch {
+      // Ignore
+    }
+    return 'memory'
+  }
+  if (hasSubtleCrypto() && hasIndexedDb()) return 'webcrypto-idb'
+  return 'memory'
+}
+
+export function getBrowserIdentityStorageInfo(): {
+  readonly storage: BrowserIdentityStorageKind
+  readonly migratedFromLocalStorage: boolean
+} {
+  return {
+    storage: inMemorySigner?.storage ?? detectBrowserIdentityStorageKind(),
+    migratedFromLocalStorage: Boolean(inMemorySigner?.migratedFromLocalStorage)
+  }
+}
+
+export async function getOrCreateBrowserDeviceSigner(): Promise<BrowserDeviceSigner> {
+  const origin = safeOriginKey()
+  if (inMemorySigner && inMemorySignerOrigin === origin) {
+    return inMemorySigner
+  }
+
+  // 1. Secure context + WebCrypto Ed25519 + IndexedDB -> non-extractable CryptoKey!
+  if (await isWebCryptoEd25519Available()) {
+    const subtle = globalThis.crypto.subtle
+    const existing = await idbGetIdentity().catch(() => null)
+    if (existing) {
+      const signer = createWebCryptoSigner(existing, false)
+      inMemorySigner = signer
+      inMemorySignerOrigin = origin
+      cachedStorageKind = 'webcrypto-idb'
+      // Clean up any leftover plaintext localStorage copy if present.
+      try {
+        localStorage?.removeItem(DEVICE_IDENTITY_KEY)
+      } catch {
+        // Ignore
+      }
+      return signer
+    }
+
+    // Same-origin smooth upgrade from legacy localStorage plaintext Ed25519 seed:
+    // Wrap 32B seed with 16B PKCS#8 prefix and import with extractable: false.
+    const legacy = readLegacyLocalStorageIdentity()
+    if (legacy) {
+      const pkcs8 = hexToUint8(ED25519_PKCS8_PREFIX_HEX + legacy.secretKey)
+      const pkcs8Ab = pkcs8.buffer.slice(pkcs8.byteOffset, pkcs8.byteOffset + pkcs8.byteLength) as ArrayBuffer
+      const privateKey = await subtle.importKey(
+        'pkcs8',
+        pkcs8Ab,
+        { name: 'Ed25519' } as AlgorithmIdentifier,
+        false,
+        ['sign']
+      )
+      const record: StoredIdbIdentityRecord = {
+        publicKey: legacy.publicKey,
+        deviceId: nodeIdFromPublicKey(legacy.publicKey),
+        privateKey
+      }
+      await idbPutIdentity(record)
+      try {
+        localStorage?.removeItem(DEVICE_IDENTITY_KEY)
+      } catch {
+        // Ignore
+      }
+      const signer = createWebCryptoSigner(record, true)
+      inMemorySigner = signer
+      inMemorySignerOrigin = origin
+      cachedStorageKind = 'webcrypto-idb'
+      return signer
+    }
+
+    // Fresh non-extractable Ed25519 keypair in IndexedDB.
+    const keyPair = (await subtle.generateKey(
+      { name: 'Ed25519' } as AlgorithmIdentifier,
+      false,
+      ['sign', 'verify']
+    )) as CryptoKeyPair
+    const rawPub = new Uint8Array(await subtle.exportKey('raw', keyPair.publicKey))
+    const publicKey = uint8ToHex(rawPub)
+    const record: StoredIdbIdentityRecord = {
+      publicKey,
+      deviceId: nodeIdFromPublicKey(publicKey),
+      privateKey: keyPair.privateKey
+    }
+    await idbPutIdentity(record)
+    const signer = createWebCryptoSigner(record, false)
+    inMemorySigner = signer
+    inMemorySignerOrigin = origin
+    cachedStorageKind = 'webcrypto-idb'
+    return signer
+  }
+
+  // 2. Non-secure plain HTTP LAN context: explicit insecure-lan degradation (never silent!).
+  const isPlainHttp = (() => {
+    try {
+      return typeof location !== 'undefined' && location.protocol === 'http:' && !isSecureBrowserContext()
+    } catch {
+      return false
+    }
+  })()
+
+  if (isPlainHttp) {
+    const pair = getOrCreateBrowserDeviceIdentity()
+    const signer = createNobleSigner(
+      { publicKey: pair.publicKey, secretKey: pair.secretKey },
+      'insecure-lan'
+    )
+    inMemorySigner = signer
+    inMemorySignerOrigin = origin
+    cachedStorageKind = 'insecure-lan'
+    return signer
+  }
+
+  // 3. Fallback (no IndexedDB / no WebCrypto Ed25519 support): ephemeral memory signer.
+  const pair = readLegacyLocalStorageIdentity() ?? inMemoryIdentity ?? (inMemoryIdentity = generateEd25519KeyPair())
+  const signer = createNobleSigner(pair, 'memory')
+  inMemorySigner = signer
+  inMemorySignerOrigin = origin
+  cachedStorageKind = 'memory'
+  return signer
 }
 
 export function getOrCreateBrowserDeviceIdentity(): Ed25519KeyPair & { readonly deviceId: string } {
@@ -493,12 +842,23 @@ export function resolveHubEndpointConfig(): {
 
 export function resetHubClientMemoryForTests(): void {
   inMemoryIdentity = null
+  inMemorySigner = null
+  inMemorySignerOrigin = null
+  cachedStorageKind = null
   inMemoryPairPayload = null
   inMemoryTargetBindings = []
   inMemorySelectedNodeId = null
   hostPickerRequested = false
   transientHostNames.clear()
   dropLiveHubSockets()
+}
+
+function clearSessionPairStorageOnly(): void {
+  try {
+    sessionStorage?.removeItem(SESSION_PAIR_KEY)
+  } catch {
+    // Ignore
+  }
 }
 
 export async function hubBrowserAccess(
@@ -515,6 +875,7 @@ export async function hubBrowserAccess(
       pendingSocketCleanup?.()
       pendingSocketCleanup = null
       pendingStateOverride = null
+      clearSessionPairStorageOnly()
       return { state: 'expired' }
     }
     return current
@@ -526,7 +887,7 @@ export async function hubBrowserAccess(
   }
   const targetNodeId = endpoint.targetNodeId
   const hubWsUrl = endpoint.hubWsUrl
-  const identity = getOrCreateBrowserDeviceIdentity()
+  const signer = await getOrCreateBrowserDeviceSigner()
 
   if (
     action === 'status' &&
@@ -610,6 +971,7 @@ export async function hubBrowserAccess(
     ws.onclose = (ev) => {
       if (!settled) {
         if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
+          clearSessionPairStorageOnly()
           finish({ state: 'expired', reason: HUB_CLOSE_REASON_INVITE_EXPIRED }, false)
           return
         }
@@ -643,27 +1005,31 @@ export async function hubBrowserAccess(
       }
 
       if (msg.type === 'hub.challenge') {
-        const signature = signHubChallenge(
-          'client',
-          msg.nonce,
-          identity.deviceId,
-          targetNodeId,
-          identity.secretKey
-        )
-        ws.send(
-          JSON.stringify({
-            type: 'hub.auth_client',
-            clientId: identity.deviceId,
-            publicKey: identity.publicKey,
-            signature,
-            targetNodeId,
-            ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {})
+        const challengePayload = `harbor-hub-client-v1:${msg.nonce}:${signer.deviceId}:${targetNodeId}`
+        void signer
+          .sign(challengePayload)
+          .then((signature) => {
+            const openState = typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1
+            if (settled || ws.readyState !== openState) return
+            ws.send(
+              JSON.stringify({
+                type: 'hub.auth_client',
+                clientId: signer.deviceId,
+                publicKey: signer.publicKey,
+                signature,
+                targetNodeId,
+                ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {})
+              })
+            )
           })
-        )
+          .catch(() => {
+            fail('Failed to sign Hub authentication challenge')
+          })
         return
       }
 
       if (msg.type === 'hub.welcome') {
+        const initInviteId = useInvite && endpoint.inviteId ? endpoint.inviteId : undefined
         ws.send(
           JSON.stringify({
             type: 'hub.relay',
@@ -673,10 +1039,11 @@ export async function hubBrowserAccess(
               kind: 'e2ee.init',
               initiatorKind: 'device',
               ...(deviceName ? { initiatorName: deviceName } : {}),
-              initiatorPublicKey: identity.publicKey,
+              initiatorPublicKey: signer.publicKey,
               ephPublicKey: eph.publicKey,
               nonce: initNonce,
-              ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {}),
+              transcriptVersion: 2,
+              ...(initInviteId ? { inviteId: initInviteId } : {}),
               action
             }
           })
@@ -697,6 +1064,10 @@ export async function hubBrowserAccess(
         const payload = msg.payload
 
         if (payload.kind === 'e2ee.resp') {
+          if (payload.transcriptVersion !== 2) {
+            fail('Incompatible host E2EE transcript version; please upgrade the host daemon')
+            return
+          }
           let responderId: string
           try {
             responderId = nodeIdFromPublicKey(payload.responderPublicKey)
@@ -708,21 +1079,52 @@ export async function hubBrowserAccess(
             fail('MITM detected: responder Ed25519 fingerprint does not match target nodeId')
             return
           }
+
+          let expectedCanonicalKey: string
+          try {
+            expectedCanonicalKey = deriveCanonicalHubKey({ url: hubWsUrl })
+          } catch {
+            fail('Invalid Hub WebSocket URL')
+            return
+          }
+          const isPrivateHub = (() => {
+            try {
+              return isPrivateOrLoopbackHostname(new URL(hubWsUrl).hostname)
+            } catch {
+              return false
+            }
+          })()
+          const lanCanonicalKey = `lan:${targetNodeId.toLowerCase()}`
+          const respCanonicalKey = payload.canonicalHubKey
+          if (
+            !respCanonicalKey ||
+            (respCanonicalKey !== expectedCanonicalKey && !(isPrivateHub && respCanonicalKey === lanCanonicalKey))
+          ) {
+            fail('MITM detected: Hub canonical key mismatch')
+            return
+          }
+
           if (typeof payload.responderName === 'string' && payload.responderName.trim()) {
             responderName = payload.responderName.trim()
             transientHostNames.set(targetNodeId, responderName)
             notifyHubTargetsChanged()
           }
 
+          const initInviteId = useInvite && endpoint.inviteId ? endpoint.inviteId : undefined
           const transcriptHash = computeE2eeTranscriptHash({
-            initiatorId: identity.deviceId,
-            initiatorPublicKey: identity.publicKey,
+            version: 2,
+            initiatorId: signer.deviceId,
+            initiatorPublicKey: signer.publicKey,
             initiatorEphPublicKey: eph.publicKey,
             initiatorNonce: initNonce,
             responderNodeId: targetNodeId,
             responderPublicKey: payload.responderPublicKey,
             responderEphPublicKey: payload.ephPublicKey,
-            responderNonce: payload.nonce
+            responderNonce: payload.nonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: initInviteId,
+            canonicalHubKey: respCanonicalKey
           })
 
           if (!verifyE2eeTranscript('responder', transcriptHash, payload.signature, payload.responderPublicKey)) {
@@ -749,24 +1151,36 @@ export async function hubBrowserAccess(
             recvKey: keysRes.value.recvKey
           })
 
-          const mySignature = signE2eeTranscript('initiator', transcriptHash, identity.secretKey)
+          const initSignPayload = concatUint8(
+            toUtf8Bytes('harbor-e2ee-init:'),
+            hexToUint8(transcriptHash)
+          )
           const inviteProof =
             action === 'request' && endpoint.oneTimeSecret
               ? computeInviteProof(endpoint.oneTimeSecret, transcriptHash)
               : undefined
 
-          ws.send(
-            JSON.stringify({
-              type: 'hub.relay',
-              toId: targetNodeId,
-              channelId,
-              payload: {
-                kind: 'e2ee.auth',
-                signature: mySignature,
-                ...(inviteProof ? { inviteProof } : {})
-              }
+          void signer
+            .sign(initSignPayload)
+            .then((mySignature) => {
+              const openState = typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1
+              if (settled || ws.readyState !== openState) return
+              ws.send(
+                JSON.stringify({
+                  type: 'hub.relay',
+                  toId: targetNodeId,
+                  channelId,
+                  payload: {
+                    kind: 'e2ee.auth',
+                    signature: mySignature,
+                    ...(inviteProof ? { inviteProof } : {})
+                  }
+                })
+              )
             })
-          )
+            .catch(() => {
+              fail('Failed to sign E2EE handshake transcript')
+            })
           return
         }
 
@@ -808,10 +1222,11 @@ export async function hubBrowserAccess(
           }
 
           if (payload.state === 'pending') {
-            // Always use our locally derived 6-digit SAS code from transcriptHash!
+            // Always use our locally derived 6-digit SAS code from the verified v2 transcriptHash!
+            // Never accept a plaintext SAS code transmitted over the Hub control plane.
             const pendingStatus: LanAccess = {
               state: 'pending',
-              code: localSasCode ?? payload.code,
+              ...(localSasCode ? { code: localSasCode } : {}),
               expiresAtMs: payload.expiresAtMs
             }
             pendingStateOverride = pendingStatus
@@ -830,6 +1245,9 @@ export async function hubBrowserAccess(
           if (hostConfirmedRevoke) {
             clearConsumedPairTicket()
             removeStoredHubTarget(targetNodeId)
+          } else if (payload.state === 'denied' || payload.state === 'expired') {
+            // Immediately clear sessionStorage['harbor.hub.activePair.v1'] on denied/expired!
+            clearSessionPairStorageOnly()
           }
           const nextAccess: LanAccess = {
             state: payload.state === 'revoked' ? 'denied' : payload.state,

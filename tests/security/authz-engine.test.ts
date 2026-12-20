@@ -489,11 +489,13 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       initiatorPublicKey: deviceKey.publicKey,
       ephPublicKey: clientEph.publicKey,
       nonce: clientNonce,
+      transcriptVersion: 2,
       action: 'status'
     })
     const resp = relays.find((r) => r.payload.kind === 'e2ee.resp')!.payload
     if (resp.kind !== 'e2ee.resp') throw new Error('Expected e2ee.resp')
     const transcriptHash = computeE2eeTranscriptHash({
+      version: 2,
       initiatorId: deviceId,
       initiatorPublicKey: deviceKey.publicKey,
       initiatorEphPublicKey: clientEph.publicKey,
@@ -501,7 +503,10 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       responderNodeId: hostId,
       responderPublicKey: hostKey.publicKey,
       responderEphPublicKey: resp.ephPublicKey,
-      responderNonce: resp.nonce
+      responderNonce: resp.nonce,
+      initiatorKind: 'device',
+      channelId,
+      canonicalHubKey: resp.canonicalHubKey
     })
     const clientKeys = deriveE2eeSessionKeys('initiator', clientEph.secretKey, resp.ephPublicKey, transcriptHash)
     if (!clientKeys.ok) throw new Error('Key derivation failed')

@@ -88,7 +88,9 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
   const clientsByActor = new Map<string, Set<RegisteredClient>>()
   const clientCountByTargetNode = new Map<string, number>()
   const channelToClientConn = new Map<string, string>()
-  const authorizedNodePairChannels = new Set<string>()
+  const authorizedNodePairChannels = new Map<string, { readonly nodeA: string; readonly nodeB: string }>()
+  const clientChannelKey = (nodeId: string, clientId: string, channelId: string) =>
+    `${nodeId}:${clientId}:${channelId}`
 
   function effectiveVisibility(requested: HubVisibility): HubVisibility {
     return publicMode ? 'paired_only' : requested
@@ -162,7 +164,9 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     registerClient(input): ClientRegisterOutcome {
       const target = nodesById.get(input.targetNodeId)
       if (!canClientAccessNode(target, input.clientId, input.inviteId, input.hasValidHubSecret)) {
-        if (target && input.inviteId) {
+        // In public mode, NEVER distinguish invite_expired from unauthorized so
+        // unauthenticated probes cannot detect whether a nodeId is currently online.
+        if (!publicMode && input.hasValidHubSecret && target && input.inviteId) {
           return 'invite_expired'
         }
         return 'unauthorized'
@@ -234,7 +238,8 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     relay(fromConnectionId, toId, channelId, payload): void {
       const senderNode = nodesByConn.get(fromConnectionId)
       if (senderNode) {
-        const targetClientConnId = channelToClientConn.get(`${senderNode.nodeId}:${channelId}`)
+        const directKey = clientChannelKey(senderNode.nodeId, toId, channelId)
+        const targetClientConnId = channelToClientConn.get(directKey)
         if (targetClientConnId) {
           const targetClient = clientsByConn.get(targetClientConnId)
           if (targetClient && targetClient.clientId === toId) {
@@ -246,7 +251,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
               payload
             })
             if (payload.kind === 'e2ee.close') {
-              channelToClientConn.delete(`${senderNode.nodeId}:${channelId}`)
+              channelToClientConn.delete(directKey)
               if (
                 payload.code === WS_CLOSE_CODES.REVOKED ||
                 payload.code === WS_CLOSE_CODES.LAN_STOPPED ||
@@ -287,7 +292,8 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         }
 
         const targetNode = nodesById.get(toId)
-        const pairChannelKey = `${[senderNode.nodeId, toId].sort().join(':')}:${channelId}`
+        const [nodeA, nodeB] = [senderNode.nodeId, toId].sort() as [string, string]
+        const pairChannelKey = `${nodeA}:${nodeB}:${channelId}`
         const allowed =
           targetNode &&
           (isNodeVisibleToNode(targetNode, senderNode.nodeId) ||
@@ -304,7 +310,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           return
         }
         if (payload.kind === 'e2ee.init') {
-          authorizedNodePairChannels.add(pairChannelKey)
+          authorizedNodePairChannels.set(pairChannelKey, { nodeA, nodeB })
         } else if (payload.kind === 'e2ee.close') {
           authorizedNodePairChannels.delete(pairChannelKey)
         }
@@ -337,7 +343,10 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           })
           return
         }
-        channelToClientConn.set(`${targetNode.nodeId}:${channelId}`, senderClient.connectionId)
+        channelToClientConn.set(
+          clientChannelKey(targetNode.nodeId, senderClient.clientId, channelId),
+          senderClient.connectionId
+        )
         targetNode.peer.send({
           type: 'hub.relay',
           fromId: senderClient.clientId,
@@ -354,6 +363,16 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
         nodesByConn.delete(connectionId)
         if (nodesById.get(node.nodeId)?.connectionId === connectionId) {
           nodesById.delete(node.nodeId)
+          for (const [pairKey, entry] of [...authorizedNodePairChannels]) {
+            if (entry.nodeA === node.nodeId || entry.nodeB === node.nodeId) {
+              authorizedNodePairChannels.delete(pairKey)
+            }
+          }
+          for (const [key] of [...channelToClientConn]) {
+            if (key.startsWith(`${node.nodeId}:`)) {
+              channelToClientConn.delete(key)
+            }
+          }
         }
         for (const client of [...clientsByConn.values()]) {
           if (client.targetNodeId === node.nodeId) {
@@ -381,10 +400,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
           if (group.size === 0) clientsByActor.delete(client.clientId)
         }
         const targetNode = nodesById.get(client.targetNodeId)
+        const prefix = `${client.targetNodeId}:${client.clientId}:`
         for (const [key, connId] of channelToClientConn) {
           if (connId === connectionId) {
             channelToClientConn.delete(key)
-            const channelId = key.slice(key.indexOf(':') + 1)
+            const channelId = key.startsWith(prefix) ? key.slice(prefix.length) : key.slice(key.lastIndexOf(':') + 1)
             targetNode?.peer.send({
               type: 'hub.peer_offline',
               targetId: client.clientId,

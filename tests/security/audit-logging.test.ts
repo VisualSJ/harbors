@@ -342,12 +342,14 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
         initiatorPublicKey: devKeys.publicKey,
         ephPublicKey: initEph.publicKey,
         nonce: initNonce,
+        transcriptVersion: 2,
         action: 'status'
       })
       const resp = relays.find((r) => r.kind === 'e2ee.resp')
       expect(resp && resp.kind === 'e2ee.resp').toBe(true)
       if (resp && resp.kind === 'e2ee.resp') {
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: reApproved.deviceId,
           initiatorPublicKey: devKeys.publicKey,
           initiatorEphPublicKey: initEph.publicKey,
@@ -355,7 +357,10 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
           responderNodeId: hostNodeId,
           responderPublicKey: hostKeys.publicKey,
           responderEphPublicKey: resp.ephPublicKey,
-          responderNonce: resp.nonce
+          responderNonce: resp.nonce,
+          initiatorKind: 'device',
+          channelId: 'ch1',
+          canonicalHubKey: resp.canonicalHubKey
         })
         const sig = signE2eeTranscript('initiator', transcriptHash, devKeys.secretKey)
         bMgr.handleRelay('lan', reApproved.deviceId, 'ch1', {

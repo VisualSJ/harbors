@@ -446,6 +446,25 @@ export function NodePanel() {
             </button>
           ))}
 
+          {status.outgoingPairings && status.outgoingPairings.length > 0 && (
+            <section className="hb-nodes-settings" aria-live="polite" data-testid="outgoing-pairings">
+              <strong>{t('hub.outgoingSasTitle')}</strong>
+              <p>{t('hub.outgoingSasHint')}</p>
+              {status.outgoingPairings.map((op) => (
+                <div key={`${op.hubId}:${op.targetNodeId}`} className="hb-nodes-row">
+                  <ServerIcon size={16} />
+                  <span>
+                    {short(op.targetNodeId)}
+                    {op.hubName ? ` · ${t('hub.viaRoute', { hub: op.hubName })}` : ''}
+                  </span>
+                  <strong className="hb-lan-code" data-testid="outgoing-sas-code">
+                    {op.sasCode}
+                  </strong>
+                </div>
+              ))}
+            </section>
+          )}
+
           {discoverable.length > 0 && (
             <section className="hb-nodes-settings" data-testid="discoverable-hosts">
               <strong>{t('hub.discoverableHosts')}</strong>

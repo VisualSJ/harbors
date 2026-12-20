@@ -38,6 +38,7 @@ export interface AuthorizedPublicKeyDevice {
   readonly publicKey: string
   readonly name: string
   readonly hubId?: string
+  readonly canonicalHubKey?: string
   readonly hubName: string
   readonly multiHost: boolean
   readonly capabilities: DeviceCapabilities
@@ -144,6 +145,9 @@ export function createDeviceRegistry(
   }
   if (!cols.has('hubId')) {
     db.exec('ALTER TABLE devices ADD COLUMN hubId TEXT')
+  }
+  if (!cols.has('canonicalHubKey')) {
+    db.exec('ALTER TABLE devices ADD COLUMN canonicalHubKey TEXT')
   }
   if (!cols.has('hubName')) {
     db.exec('ALTER TABLE devices ADD COLUMN hubName TEXT')
@@ -260,7 +264,7 @@ export function createDeviceRegistry(
     'SELECT deviceId, approvedAtMs, expiresAtMs, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE hash = ? AND expiresAtMs > ?'
   )
   const lookupPubKey = db.prepare(
-    'SELECT deviceId, publicKey, name, ip, hubId, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND publicKey = ? AND expiresAtMs > ?'
+    'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND publicKey = ? AND expiresAtMs > ?'
   )
   const lookupActiveDevice = db.prepare(
     'SELECT lastSeenAtMs, approvedAtMs, expiresAtMs, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE deviceId = ? AND expiresAtMs > ?'
@@ -272,20 +276,21 @@ export function createDeviceRegistry(
     'SELECT deviceId, name, ip, approvedAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
   )
   const listHub = db.prepare(
-    'SELECT deviceId, publicKey, name, ip, hubId, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
+    'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
   )
   const insert = db.prepare(
     'INSERT INTO devices (deviceId, hash, name, ip, approvedAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
   const upsertPubKey = db.prepare(`
-    INSERT INTO devices (deviceId, hash, publicKey, name, ip, hubId, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO devices (deviceId, hash, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(deviceId) DO UPDATE SET
       hash = excluded.hash,
       publicKey = excluded.publicKey,
       name = excluded.name,
       ip = excluded.ip,
       hubId = excluded.hubId,
+      canonicalHubKey = excluded.canonicalHubKey,
       hubName = excluded.hubName,
       approvedAtMs = excluded.approvedAtMs,
       lastSeenAtMs = excluded.lastSeenAtMs,
@@ -374,6 +379,7 @@ export function createDeviceRegistry(
             ...(typeof rec.publicKey === 'string' ? { publicKey: rec.publicKey } : {}),
             name: String(rec.name),
             ...(typeof rec.hubId === 'string' ? { hubId: rec.hubId } : {}),
+            ...(typeof rec.canonicalHubKey === 'string' ? { canonicalHubKey: rec.canonicalHubKey } : {}),
             hubName: typeof rec.hubName === 'string' && rec.hubName ? rec.hubName : String(rec.ip || '局域网'),
             ...(typeof rec.ip === 'string' ? { ip: rec.ip } : {}),
             approvedAtMs: Number(rec.approvedAtMs),
@@ -398,6 +404,7 @@ export function createDeviceRegistry(
       readonly publicKey: string
       readonly name: string
       readonly hubId: string
+      readonly canonicalHubKey?: string
       readonly hubName: string
       readonly multiHost?: boolean
       readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
@@ -416,6 +423,7 @@ export function createDeviceRegistry(
         cleanName,
         cleanHubName,
         input.hubId,
+        input.canonicalHubKey ?? null,
         cleanHubName,
         time,
         time,
@@ -432,6 +440,7 @@ export function createDeviceRegistry(
         publicKey: input.publicKey,
         name: cleanName,
         hubId: input.hubId,
+        ...(input.canonicalHubKey ? { canonicalHubKey: input.canonicalHubKey } : {}),
         hubName: cleanHubName,
         approvedAtMs: time,
         lastSeenAtMs: time,
@@ -466,6 +475,7 @@ export function createDeviceRegistry(
         publicKey,
         name: String(row.name),
         ...(typeof row.hubId === 'string' ? { hubId: row.hubId } : {}),
+        ...(typeof row.canonicalHubKey === 'string' ? { canonicalHubKey: row.canonicalHubKey } : {}),
         hubName: typeof row.hubName === 'string' && row.hubName ? row.hubName : String(row.ip || 'Hub'),
         multiHost: caps.multiHost,
         capabilities: caps,

@@ -269,6 +269,15 @@ export interface NodeInviteResult {
   readonly serverTimeMs: number
 }
 
+export interface NodeOutgoingPairing {
+  readonly targetNodeId: string
+  readonly hubId: string
+  readonly hubName?: string
+  readonly sasCode: string
+  readonly state: 'handshaking' | 'pending'
+  readonly expiresAtMs?: number
+}
+
 export interface NodeStatus {
   defaultHost?: string
   name?: string
@@ -286,6 +295,7 @@ export interface NodeStatus {
   hosts: string[]
   nearby: NodeAddress[]
   discoverable?: NodeDiscoverableHost[]
+  outgoingPairings?: NodeOutgoingPairing[]
   peers: {
     nodeId: string
     publicKey?: string

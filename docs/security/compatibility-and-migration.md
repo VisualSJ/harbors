@@ -1,6 +1,6 @@
 # Harbors 安全兼容与平滑迁移策略（Compatibility & Migration）
 
-> 状态：M2.3 已落地存量设备 11 项能力持久化迁移、`devices.db` `0o600` 权限收敛、90 天绝对上限及仅限存量有效设备的一次性 7 天宽限期（宽限期内自动收紧 6 项扩展权限）。本文同时定义跨机标识统一、密钥拆分恢复及浏览器密钥迁移边界。
+> 状态：M2.3 已落地存量设备 11 项能力持久化迁移、`devices.db` `0o600` 权限收敛、90 天绝对上限及仅限存量有效设备的一次性 7 天宽限期（宽限期内自动收紧 6 项扩展权限）；M4 已落地 `canonicalHubKey` 跨主机统一标识、`secrets.json` 独立原子拆分与崩溃恢复，以及浏览器同源 WebCrypto 不可导出私钥与 PKCS#8 平滑迁移。
 
 ---
 
@@ -72,8 +72,8 @@
 
 当前 `~/.harbor/data/nodes/state.json` 同时存放普通拓扑配置（`allowLan`、`allowOfficial`、`upstreams[].url/name/visibility`、协作节点公钥列表）与敏感凭据（`lanSecret`、`upstreams[].secret`）。拆分后：
 
-- `~/.harbor/data/nodes/state.json`（`0o600`）：仅保存非密态配置与拓扑元数据（可安全导出诊断摘要、不含任何明文 Hub Secret）。
-- `~/.harbor/data/nodes/secrets.json`（`0o600`）：独立保存 `lanSecret` 及以 `hubId` / `canonicalHubKey` 索引的 `upstreams` 准入密钥，严格禁止写入诊断快照、日志或错误回报。
+- `~/.harbor/data/nodes/state.json`（`0o600`，`version: 2`）：仅保存非密态配置与拓扑元数据（可安全导出诊断摘要、不含任何明文 Hub Secret，记录 `canonicalHubKey` 与 `requiresSecret` 标记）。
+- `~/.harbor/data/nodes/secrets.json`（`0o600`，`{ version: 1, lanSecret, upstreamSecrets }`）：独立保存 `lanSecret` 及以 `hubId` / `canonicalHubKey` 索引的 `upstreams` 准入密钥，严格禁止写入诊断快照、日志或错误回报；读写前强制校验父目录 `0o700`、属主 UID、禁软链（`lstat` + `O_NOFOLLOW`），并使用 `O_EXCL` 临时文件 + `fsync` + `chmod 0o600` 原子替换。
 
 ### 4.2 原子迁移与崩溃恢复策略
 
@@ -91,12 +91,13 @@
 
 ## 5. 浏览器同源 WebCrypto 无感迁移与跨域重授权边界
 
-### 5.1 同源无感迁移（Same-Origin WebCrypto Upgrade）
+### 5.1 同源无感迁移（Same-Origin WebCrypto Upgrade，M4 已落地）
 
-- 在同一浏览器 Origin（例如同一 LAN Hub 地址或同一独立托管前端域名）下，设备身份从旧本地存储格式升级到 **IndexedDB + 不可导出 `CryptoKey`（`extractable: false`）** 时：
-  1. 若旧存储仍存在有效 Ed25519 私钥，同源首次加载时可导入为 WebCrypto 密钥或沿用既有公钥完成当前会话，并在后台发起一次由旧密钥签名的**同源密钥轮换/平滑迁移**，完成后立即清除旧明文私钥存储；
-  2. 若运行环境不支持非对称 Ed25519 WebCrypto（旧版浏览器），记录降级诊断并维持受限兼容或提示升级，绝不静默跳过签名校验；
-  3. 同源多标签页共享同一 IndexedDB 密钥句柄，避免标签页之间互相覆盖身份。
+- 在同一浏览器 Origin（如 `https://app.itharbors.com` 等安全上下文）下，`BrowserDeviceSigner`（`storage: 'webcrypto-idb' | 'insecure-lan' | 'memory'`）在 `isSecureContext` + WebCrypto Ed25519 + IndexedDB 可用时使用 `extractable: false` 不可导出私钥存入 IndexedDB：
+  1. 若检测到旧 `localStorage['harbor.hub.deviceIdentity.v1']` 明文 Ed25519 种子，同源首次加载时以 16B PKCS#8 前缀（`302e020100300506032b657004220420` + 32B seed）调用 `crypto.subtle.importKey(..., false, ['sign'])` 导入为不可导出 `CryptoKey` 并写入 IndexedDB（保持原 `deviceId` 不变），随后**立即删除**明文 `localStorage`；
+  2. 在明文 `http://<lan-ip>` 非安全上下文下显式标记 `storage: 'insecure-lan'` 并在 `LanGate` 清晰提示仅建议可信私网使用；
+  3. 安全上下文缺少 IndexedDB 或 Ed25519 WebCrypto 支持时标记 `storage: 'memory'`；
+  4. `sessionStorage['harbor.hub.activePair.v1']` 在 `denied` / `expired` 时立即清理。
 
 ### 5.2 跨域重授权边界（Cross-Origin Isolation）
 

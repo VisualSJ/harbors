@@ -166,6 +166,7 @@ async function openE2eeBrowserClient(input: {
             initiatorPublicKey: input.identity.publicKey,
             ephPublicKey: eph.publicKey,
             nonce,
+            transcriptVersion: 2,
             ...(input.inviteId ? { inviteId: input.inviteId } : {}),
             action: input.action ?? 'request'
           }
@@ -178,6 +179,7 @@ async function openE2eeBrowserClient(input: {
       if (p.kind === 'e2ee.resp') {
         expect(nodeIdFromPublicKey(p.responderPublicKey)).toBe(input.targetNodeId)
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: clientId,
           initiatorPublicKey: input.identity.publicKey,
           initiatorEphPublicKey: eph.publicKey,
@@ -185,7 +187,11 @@ async function openE2eeBrowserClient(input: {
           responderNodeId: input.targetNodeId,
           responderPublicKey: p.responderPublicKey,
           responderEphPublicKey: p.ephPublicKey,
-          responderNonce: p.nonce
+          responderNonce: p.nonce,
+          initiatorKind: 'device',
+          channelId,
+          inviteId: input.inviteId,
+          canonicalHubKey: p.canonicalHubKey
         })
         expect(verifyE2eeTranscript('responder', transcriptHash, p.signature, p.responderPublicKey)).toBe(true)
         const keys = unwrap(deriveE2eeSessionKeys('initiator', eph.secretKey, p.ephPublicKey, transcriptHash))
@@ -893,7 +899,14 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
         await cli.call<HubStatus>(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: true })
       )
       expect(lanEnabled.allowLan).toBe(true)
-      await verifyHubEntry('Entry-LAN-Hub', lanEnabled.lanUrls[0]!, lanEnabled.lanInviteUrl!)
+      const lanInvite = unwrap(
+        await cli.call<HubStatus & { invite: HubInviteResult }>(RPC_METHOD.HUB_MANAGE, {
+          action: 'createInvite',
+          hubId: 'lan',
+          kind: 'device'
+        })
+      )
+      await verifyHubEntry('Entry-LAN-Hub', lanEnabled.lanUrls[0]!, lanInvite.invite.url)
 
       // === Entry 3: Simulated Official Public Hub (--public) ===
       unwrap(await cli.call<HubStatus>(RPC_METHOD.HUB_MANAGE, { action: 'setOfficial', enabled: true }))

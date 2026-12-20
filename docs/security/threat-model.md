@@ -115,3 +115,13 @@ M0 在 `contracts/wire/` 冻结以下关闭码常量并 100% 兼容既有语义�
 - `hub/router` 的 `syncNodePolicy` 更新白名单后立即以 `4003` 踢除已被移除的存量客户端连接。
 - 异步受限请求（如 `agent.approve` 与 `node-workbench`）在提交副作用前二次复核调用方实时有效权限（`SEC-02`）；撤销单设备 A 仅移除 A 的审批资格，原会话 pending approval 队列保持完好供其他已授权设备与本机管理员审批（`SEC-11`）。
 - 前端移除断连 1500ms 假绿逻辑，统一以 `canMutateHost = conn.state === 'connected' && (!isRemote || peer.linkState === 'connected')` 执行 fail-closed 写控门禁并即时清空终端 `writable`，同时保留输入草稿、选中会话、滚动位置与本机可编辑性。
+
+---
+
+## 8. M4 配对安全、Hub 防滥用、独立密钥存储与浏览器密钥加固
+
+- **邀请票据类型隔离与双向 SAS**：`InviteTicket` 强制区分 `kind: 'device' | 'node'`；浏览器二维码仅签发 `'device'`，节点握手端点严格拒绝 `'device'` 票据并取消 `#pair` 跳过 SAS 自动配对；同一邀请并发申请原子消费仅允许成功一次；`approve()` 回调内二次校验 `now() <= expiresAtMs`。
+- **E2EE v2 Transcript 与无明文 SAS 传输**：`computeE2eeTranscriptHash` 升级为 v2 并绑定 `initiatorKind`、`channelId`、`inviteId`、`canonicalHubKey`；`e2ee.state` 不再经 Hub 明文传递 6 位 SAS 校验码（双方均从已验证 transcript 独立派生）；发起端通过 `node.status.outgoingPairings` 展示 6 位 SAS 供双向核验；拒绝未确认的新外部 Hub（`confirmNewHub`）及公网明文 `ws://`。
+- **Hub 防滥用与元数据最小化**：公共模式对未知/无有效授权客户端（含携带过期/未知 `inviteId` 探测）统一返回 `4001 Unauthorized` 消除在线预言机；`remoteIp()` 默认仅信 socket `remoteAddress`，`--trust-proxy` 下解析 `X-Forwarded-For` 右侧可信跳；`/ws` 升级校验浏览器 `Origin`（允许无 `Origin` 原生客户端）；`channelToClientConn` 按 `(nodeId, clientId, channelId)` 隔离防碰撞，`unregister()` 清理 `authorizedNodePairChannels`；握手缓存设容量上限与 TTL；私有 Hub 密钥最小长度提升至 24 字符；`buildAllowedClients()` 按 `canonicalHubKey` 过滤白名单且公网/官方中继默认不发送原始 `os.hostname()`。
+- **凭据卫生与独立存储**：`lanSecret` 与 `upstreams[].secret` 拆分至 `data/nodes/secrets.json`（`0o600`），与 `identity.json` 均强制校验父目录 `0o700`/属主 UID/禁软链（`lstat` + `O_NOFOLLOW`）与 `O_EXCL` 原子替换；局域网二维码 URL 移除 `&hs=<lanSecret>`；`hub.status` 与普通 `harbor hub status` 脱敏隐藏 `lanSecret` 与可用邀请凭据；`harbor hub add` 支持 `--secret-stdin` 与 `HARBOR_HUB_SECRET`；`state.db`（及 `-wal`/`-shm`）强制 `0o600`；`workbench.ts` 使用 `timingSafeEqual` 并支持单设备吊销本地浏览器会话；`scripts/compact-tasks.mjs` 通过探测 Unix Socket 存活判定 daemon 状态。
+- **浏览器 WebCrypto 不可导出私钥**：安全上下文下使用 `extractable: false` Ed25519 `CryptoKey` 持久化至 IndexedDB，同源检测旧 `localStorage` 时经 PKCS#8 导入迁移并立即删除明文种子；非安全 `http://` 局域网显式标记 `insecure-lan` 并在 UI 提示。

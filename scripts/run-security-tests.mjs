@@ -12,6 +12,7 @@ export const REQUIRED_SECURITY_TEST_FILES = Object.freeze([
   'tests/security/device-lifecycle.test.ts',
   'tests/security/local-surface-hardening.test.ts',
   'tests/security/managed-tokens-and-failclosed.test.ts',
+  'tests/security/pairing-secrets-and-identity.test.ts',
   'tests/security/peer-authz-and-compat.test.ts',
   'tests/security/policy-completeness.test.ts',
   'tests/security/security-gate.test.ts',
