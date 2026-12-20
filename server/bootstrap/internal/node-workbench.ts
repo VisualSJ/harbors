@@ -4,9 +4,14 @@ import {
   CHAT_ATTACHMENT_LIMITS,
   CLIENT_CAPABILITIES,
   createHarborError,
+  RPC_METHOD,
   type AgentModelOptions,
-  type NodeOperation
+  type AuthzPort,
+  type DeviceCapability,
+  type NodeOperation,
+  type PeerEffectiveGrant
 } from '@harbor/contracts'
+import { authorizeAction } from '../../auth/index.js'
 import type { DispatcherConnection, DispatcherTransportHandler } from '../../rpc-dispatcher/index.js'
 
 export interface AttachmentUploadState {
@@ -60,6 +65,14 @@ export function transferAttachmentChunk(
   return meta
 }
 
+export interface NodeWorkbenchAuthzOptions {
+  readonly authz?: AuthzPort
+  readonly peerGrant?: Partial<PeerEffectiveGrant> | null
+  readonly delegatedCapabilities?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly sourceForwardPolicy?: Partial<Record<DeviceCapability, boolean>> | null
+  readonly targetResourcePolicy?: Partial<Record<DeviceCapability, boolean>> | null
+}
+
 // One dispatcher connection per paired link and originating browser. The node
 // protocol allow-list excludes management, credentials, plugins and node routing.
 export function openNodeWorkbench(
@@ -68,8 +81,13 @@ export function openNodeWorkbench(
   send: (data: unknown) => void,
   models: () => Promise<AgentModelOptions[]>,
   attachments: ChatAttachmentStore,
-  viaPhone: boolean
+  viaPhone: boolean,
+  authzOptions?: NodeWorkbenchAuthzOptions
 ) {
+  const authorize = authzOptions?.authz
+    ? (ctx: Parameters<typeof authorizeAction>[0]) => authzOptions.authz!.authorize(ctx)
+    : authorizeAction
+  const hasStrictPeerGrant = authzOptions?.peerGrant !== undefined
   // Partial transfers belong to this browser channel and cannot cross a reconnect.
   const uploads = new Map<string, AttachmentUploadState>()
   const transfer = (method: string, params: Record<string, unknown>) =>
@@ -99,14 +117,35 @@ export function openNodeWorkbench(
   return {
     close: conn.close,
     async call({ method, params = {} }: Extract<NodeOperation, { op: 'workbench' }>) {
-      if (
-        method === 'agent.plugins' &&
-        (params.action === 'installLink' || params.action === 'uninstall')
-      ) {
+      const authzAction = method === 'agent.models' ? RPC_METHOD.AGENT_CATALOG : method
+      const decision = authorize({
+        subject: {
+          kind: 'peer_node',
+          nodeId,
+          viaPhone,
+          ...(hasStrictPeerGrant
+            ? {
+                peerGrant: authzOptions!.peerGrant,
+                delegatedCapabilities: authzOptions!.delegatedCapabilities,
+                sourceForwardPolicy: authzOptions!.sourceForwardPolicy,
+                targetResourcePolicy: authzOptions!.targetResourcePolicy
+              }
+            : {
+                // M2.1 legacyCompatibilityBridge: switch to strict PeerEffectiveGrant in M2.3/M2.4
+                legacyCompatibilityBridge: true
+              })
+        },
+        action: authzAction,
+        params,
+        viaPhone
+      })
+      if (!decision.allowed) {
         return {
           error: createHarborError(
             'UNAUTHORIZED',
-            '自定义 Agent 适配器本地目录挂载与卸载仅限目标主机本机执行'
+            method === 'agent.plugins' && (params.action === 'installLink' || params.action === 'uninstall')
+              ? '自定义 Agent 适配器本地目录挂载与卸载仅限目标主机本机执行'
+              : decision.reason
           )
         }
       }

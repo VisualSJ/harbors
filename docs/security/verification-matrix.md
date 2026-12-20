@@ -1,6 +1,6 @@
 # Harbors 安全验证与可追溯矩阵（Verification Matrix）
 
-> 状态：M0 已建立防漏跑测试基础设施与基线门禁（SEC-12）；M1 已落地三层零外连自动化验收（SEC-01）、Markdown 自动外链图片阻断、全端 CSP 收紧、禁用非同源/非回环 `?ws=` 及基础 HTTP 安全加固（SEC-11）。后续里程碑（M2+）每落地一项安全能力，必须同步补齐对应的 `tests/security/` 自动化验证与本表映射。
+> 状态：M0 已建立防漏跑测试基础设施与基线门禁（SEC-12）；M1 已落地三层零外连自动化验收（SEC-01）、Markdown 自动外链图片阻断、全端 CSP 收紧、禁用非同源/非回环 `?ws=` 及基础 HTTP 安全加固（SEC-11）；M2.1 已落地统一授权契约、11 项原子设备能力模型、复合 RPC 与非 RPC 策略完整性校验及全入口 `authorizeAction` 鉴权切口（`SEC-02`/`SEC-03`/`SEC-04`/`SEC-07` 核心引擎与契约层）。后续里程碑（M2.3+）每落地一项持久化/UI/实时降权能力，必须同步补齐对应的 `tests/security/` 自动化验证与本表映射。
 
 ---
 
@@ -20,12 +20,12 @@
 | 编号 | 安全承诺 / 控制项 | 所属里程碑 | 对应测试文件 | 对应 CI 门禁 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **SEC-01** | 默认零外连基线（构建产物零第三方外链与内联脚本；Daemon + Process Host + Workbench + Python PTY 冷启动与重启零非回环出站；Markdown 外链图片阻断；全端精确同源 CSP；四种入口连通性回归） | **M1** | [`tests/security/zero-egress.test.ts`](../../tests/security/zero-egress.test.ts) + [`scripts/check-zero-egress.mjs`](../../scripts/check-zero-egress.mjs) + [`tests/unit/frontend/markdown-renderer/markdown-external-image.test.tsx`](../../tests/unit/frontend/markdown-renderer/markdown-external-image.test.tsx) | `pnpm test:zero-egress`、`pnpm test:security`、`pnpm check`、CI | **M1 已落地并通过** |
-| **SEC-02** | RPC 策略表完备性与关闭码契约冻结（`RPC_METHOD` 100% 在 `RPC_POLICIES` 显式声明、未声明模拟方法必失败；`WS_CLOSE_CODES` 4000-4006 唯一无冲突） | **M0**（M2 扩展细粒度能力字段） | [`tests/security/policy-completeness.test.ts`](../../tests/security/policy-completeness.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M0 已落地并通过** |
-| **SEC-03** | 11 项设备原子能力与默认拒绝裁决（含 `bypass` 显式隔离与非 RPC 入口校验：`browser-e2ee` 附件/PTY 帧、`dispatcher` 推送、HTTP） | M2 | `tests/security/device-capabilities.test.ts`（计划） | `pnpm test:security` | M0 已冻结矩阵规格；M2 实现与验证 |
-| **SEC-04** | 跨机来源主机代理四层交集裁决与 `viaPhone` 强制标记（防二次代理越权） | M2 | `tests/security/cross-host-intersection.test.ts`（计划） | `pnpm test:security` | M0 已冻结四层交集公式；M2 实现与验证 |
+| **SEC-02** | RPC 策略表完备性与关闭码契约冻结（`RPC_METHOD` 100% 在 `RPC_POLICIES` 显式声明含 `authzRule`、6 个复合 RPC 子动作与 10 项 `NON_RPC_AUTHZ_ACTIONS` 全量完备、未声明模拟项必失败；`WS_CLOSE_CODES` 4000-4006 唯一无冲突） | **M0 / M2.1** | [`tests/security/policy-completeness.test.ts`](../../tests/security/policy-completeness.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 已扩展并通过** |
+| **SEC-03** | 11 项设备原子能力与默认拒绝裁决（含 `bypass` 显式隔离、6 复合 RPC 子动作、10 非 RPC 动作、`browser-e2ee`/`requests`/`node-workbench`/`dispatcher` 统一鉴权切口与 `POLICY_MISSING` fail-closed） | **M2.1**（M2.3 接入持久化默认 capabilities） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 契约/引擎/切口已落地并通过** |
+| **SEC-04** | 跨机来源主机代理四层交集裁决（`computeEffectiveCapabilities` 任一层缺失 fail-closed、`peer_node` 硬上限与禁多跳 `multiHost`；M2.3/M2.4 接入持久化与实时降权） | **M2.1**（M2.3/M2.4 持久化） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 纯函数与引擎已落地并通过** |
 | **SEC-05** | `TaskExecutionGrant` 异步执行授权与安全档位裁决（禁止静默提权、过期/撤销即中止） | M3 | `tests/security/task-execution-grant.test.ts`（计划） | `pnpm test:security` | M0 已冻结裁决规范；M3 实现与验证 |
 | **SEC-06** | 存量设备 90 天绝对上限 + 仅限存量有效设备的一次性 7 天宽限期（不可重置、过期断连） | M2 | `tests/security/device-lifetime-migration.test.ts`（计划） | `pnpm test:security` | M0 已冻结迁移策略；M2 实现与验证 |
-| **SEC-07** | Peer v2/v3 混合兼容且严禁版本差异扩权（$P_{\text{v2-compat}} \subseteq P_{\text{v3-explicit}}$） | M2 | `tests/security/peer-version-compat.test.ts`（计划） | `pnpm test:security` | M0 已冻结兼容约束；M2 实现与验证 |
+| **SEC-07** | Peer v2/v3 混合兼容且严禁版本差异扩权（缺失 `delegatedCapabilities` / 旧版 v2 缺字段保守拒绝） | **M2.1**（M2.3/M2.4 v3 协议交换） | [`tests/security/authz-engine.test.ts`](../../tests/security/authz-engine.test.ts) | `pnpm test:security`、`pnpm check`、CI | **M2.1 引擎收敛已落地并通过** |
 | **SEC-08** | `canonicalHubKey` 归一化一致性与 `secrets.json` 原子拆分/崩溃恢复（禁止损坏降级为公开模式） | M2 / 后续 | `tests/security/secrets-and-hub-key.test.ts`（计划） | `pnpm test:security` | M0 已冻结规范；待后续里程碑落地 |
 | **SEC-09** | 浏览器同源 WebCrypto 不可导出密钥无感迁移与跨域重授权隔离边界 | M3 | `tests/security/browser-webcrypto-origin.test.ts`（计划） | `pnpm test:security` | M0 已冻结迁移边界；M3 实现与验证 |
 | **SEC-10** | 审计日志防篡改与写入失败分流（增权 Fail-Closed 拒绝；撤销/降权立即内存生效并断连 `4003`/`4004`） | M4 | `tests/security/audit-fail-mode.test.ts`（计划） | `pnpm test:security` | M0 已冻结分流规则；M4 实现与验证 |

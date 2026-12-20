@@ -248,8 +248,12 @@ it('validates scoped settings, publishes after commit and rejects stale device c
     expect(phone.events.filter(e => e.kind === 'settings')).toEqual([
       expect.objectContaining({ payload: { type: 'settings.changed' } })
     ])
+    // M2.1: remote devices cannot escalate global defaults to bypass mode.
     expect(
-      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).result
+      (await phone.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).error?.code
+    ).toBe('UNAUTHORIZED')
+    expect(
+      (await desk.call('settings.save', { ...row, version: 1, values: { safetyMode: 'bypass' } })).result
     ).toMatchObject({ version: 2, values: { safetyMode: 'bypass' } })
     expect(observed).toEqual([1, 2])
   } finally { await f.close() }

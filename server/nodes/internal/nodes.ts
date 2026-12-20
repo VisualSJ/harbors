@@ -25,6 +25,7 @@ import {
   TaskSyncDeltaSchema,
   verifyInviteProof,
   workbenchBuilds,
+  type AuthzPort,
   type HubInviteResult,
   type HubManageParams,
   type HubPendingPairing,
@@ -114,6 +115,7 @@ export interface CreateNodesOptions {
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
   readonly devices?: HubDeviceStorePort
+  readonly authz?: AuthzPort
   readonly getBrowserBridge?: () => RemoteBrowserDispatcherBridge | undefined
   readonly onHubChanged?: () => void
   readonly execute: (
@@ -680,6 +682,7 @@ export function createNodes(options: CreateNodesOptions) {
       identity: ensureIdentity(),
       devices: options.devices,
       bridge,
+      authz: options.authz,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
       now,

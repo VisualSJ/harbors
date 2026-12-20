@@ -16,13 +16,19 @@ import {
   generateX25519KeyPair,
   HelloParamsSchema,
   nodeIdFromPublicKey,
+  NON_RPC_AUTHZ_RULES,
   PROTOCOL_VERSION,
   randomHex,
+  resolveCompositeSubAction,
   RPC_METHOD,
   RPC_POLICIES,
   RpcRequestSchema,
   signE2eeTranscript,
   verifyE2eeTranscript,
+  type AuthzContext,
+  type AuthzDecision,
+  type AuthzPort,
+  type DeviceCapability,
   type E2eeChannel,
   type HubAuthorizedDevice,
   type HubEnvelopePayload,
@@ -65,6 +71,7 @@ export interface BrowserVirtualConnection {
   readonly clientKind: 'remote'
   readonly deviceId: string
   multiHost?: boolean
+  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   readonly capabilities: readonly string[]
   sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
   sendEvent(event: ServerEvent): boolean
@@ -106,6 +113,7 @@ export interface BrowserE2eeManagerDeps {
   readonly identity: NodeIdentity
   readonly devices: HubDeviceStorePort
   readonly bridge: RemoteBrowserDispatcherBridge
+  readonly authz?: AuthzPort
   readonly getLocalName: () => string
   readonly getHubName: (hubId: string) => string
   readonly now?: () => number
@@ -171,6 +179,74 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const activeSessions = new Map<string, ActiveBrowserSession>()
 
   const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
+
+  function fallbackFailClosedAuthz(ctx: AuthzContext): AuthzDecision {
+    const { action, params, subject } = ctx
+    const baseRule = Object.hasOwn(NON_RPC_AUTHZ_RULES, action)
+      ? NON_RPC_AUTHZ_RULES[action as keyof typeof NON_RPC_AUTHZ_RULES]
+      : Object.hasOwn(RPC_POLICIES, action)
+        ? RPC_POLICIES[action as RpcMethod].authzRule
+        : undefined
+    if (!baseRule) {
+      return { allowed: false, code: 'POLICY_MISSING', reason: `No policy for ${action}` }
+    }
+    const effectiveRule = baseRule.access === 'composite'
+      ? resolveCompositeSubAction(action, params)?.rule
+      : baseRule
+    if (!effectiveRule) {
+      return { allowed: false, code: 'POLICY_MISSING', reason: `Unknown sub-action for ${action}` }
+    }
+    if (effectiveRule.access === 'local_only') {
+      return { allowed: false, code: 'LOCAL_ONLY', reason: 'Local access required', requiredCapability: 'local_only' }
+    }
+    if (effectiveRule.access === 'sync_tasks') {
+      return { allowed: false, code: 'PEER_DENIED', reason: 'Peer-only action', requiredCapability: 'syncTasks' }
+    }
+    if (subject.kind !== 'remote_device') {
+      return { allowed: false, code: 'POLICY_MISSING', reason: 'Unsupported subject' }
+    }
+    if (effectiveRule.requestsBypass) {
+      return { allowed: false, code: 'BYPASS_DENIED', reason: 'Remote devices cannot enable bypass', requiredCapability: 'bypass' }
+    }
+    // Fail-closed fallback when AuthzPort is not injected (unit tests):
+    // Mirrors legacyCompatibilityBridge without widening permissions.
+    if (Object.hasOwn(RPC_POLICIES, action) && RPC_POLICIES[action as RpcMethod].permission === 'local') {
+      const allowMultiHostNodeCall =
+        subject.multiHost === true &&
+        (action === RPC_METHOD.NODE_STATUS || action === RPC_METHOD.NODE_CALL)
+      if (!allowMultiHostNodeCall) {
+        return { allowed: false, code: 'LOCAL_ONLY', reason: 'Local access required', requiredCapability: 'local_only' }
+      }
+    }
+    if (action === RPC_METHOD.NODE_CALL && subject.multiHost !== true) {
+      return { allowed: false, code: 'MULTI_HOST_DENIED', reason: 'multiHost required', requiredCapability: 'multiHost' }
+    }
+    return { allowed: true, code: 'ALLOWED', reason: 'Allowed by M2.1 fallback bridge' }
+  }
+
+  function authorizeRemote(
+    session: ActiveBrowserSession,
+    action: string,
+    params?: Record<string, unknown>
+  ): AuthzDecision {
+    const hasExplicitCaps = session.conn.deviceCapabilities !== undefined
+    const ctx: AuthzContext = {
+      subject: {
+        kind: 'remote_device',
+        deviceId: session.deviceId,
+        ...(hasExplicitCaps
+          ? { capabilities: session.conn.deviceCapabilities }
+          : {
+              multiHost: session.conn.multiHost === true,
+              // M2.1 legacyCompatibilityBridge: switch to strict default capabilities in M2.3
+              legacyCompatibilityBridge: true
+            })
+      },
+      action,
+      params
+    }
+    return deps.authz ? deps.authz.authorize(ctx) : fallbackFailClosedAuthz(ctx)
+  }
 
   function openAuthorizedSession(
     hubId: string,
@@ -347,11 +423,19 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           (req.method === 'attachment.upload' || req.method === 'attachment.read') &&
           deps.bridge.transferAttachment
         ) {
+          const params =
+            req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+              ? (req.params as Record<string, unknown>)
+              : {}
+          const attachDecision = authorizeRemote(session, req.method, params)
+          if (!attachDecision.allowed) {
+            sendReply({
+              id: req.id,
+              error: createHarborError('UNAUTHORIZED', '无权访问或上传该附件')
+            })
+            continue
+          }
           try {
-            const params =
-              req.params && typeof req.params === 'object' && !Array.isArray(req.params)
-                ? (req.params as Record<string, unknown>)
-                : {}
             const result = deps.bridge.transferAttachment(session.conn.id, req.method, params)
             sendReply({ id: req.id, result })
           } catch {
@@ -363,17 +447,21 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           continue
         }
 
-        // Enforce local-only RPC policy for remote E2EE browsers!
-        const policy = Object.prototype.hasOwnProperty.call(RPC_POLICIES, req.method)
-          ? RPC_POLICIES[req.method as RpcMethod]
-          : undefined
-        const allowMultiHostNodeCall =
-          session.conn.multiHost === true &&
-          (req.method === RPC_METHOD.NODE_STATUS || req.method === RPC_METHOD.NODE_CALL)
-        if (policy?.permission === 'local' && !allowMultiHostNodeCall) {
+        // Enforce unified fail-closed authorization for remote E2EE browsers!
+        const rpcParams =
+          req.params && typeof req.params === 'object' && !Array.isArray(req.params)
+            ? (req.params as Record<string, unknown>)
+            : undefined
+        const decision = authorizeRemote(session, req.method, rpcParams)
+        if (!decision.allowed) {
           sendReply({
             id: req.id,
-            error: createHarborError('UNAUTHORIZED', '请在本机电脑执行该管理操作')
+            error: createHarborError(
+              'UNAUTHORIZED',
+              decision.code === 'POLICY_MISSING'
+                ? '未知或未声明权限策略的请求已被拒绝'
+                : '请在本机电脑执行该管理操作'
+            )
           })
           continue
         }
@@ -389,10 +477,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
 
       if (frame.kind === FRAME_KIND.PTY_WRITE) {
         const decoded = decodePtyWritePayload(frame.payload)
-        if (decoded.ok) deps.bridge.onPtyWrite(session.conn, decoded.value.sessionId, decoded.value.data)
+        if (decoded.ok && authorizeRemote(session, 'pty.write', { sessionId: decoded.value.sessionId }).allowed) {
+          deps.bridge.onPtyWrite(session.conn, decoded.value.sessionId, decoded.value.data)
+        }
       } else if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE) {
         const decoded = decodePtyFencedWritePayload(frame.payload)
-        if (decoded.ok) {
+        if (decoded.ok && authorizeRemote(session, 'pty.fencedWrite', { sessionId: decoded.value.sessionId }).allowed) {
           deps.bridge.onPtyFencedWrite(
             session.conn,
             decoded.value.sessionId,
@@ -402,7 +492,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         }
       } else if (frame.kind === FRAME_KIND.PTY_FLOW) {
         const decoded = decodePtyFlowPayload(frame.payload)
-        if (decoded.ok) deps.bridge.onPtyFlow(session.conn, decoded.value.sessionId, decoded.value.action)
+        if (decoded.ok && authorizeRemote(session, 'pty.flow', { sessionId: decoded.value.sessionId }).allowed) {
+          deps.bridge.onPtyFlow(session.conn, decoded.value.sessionId, decoded.value.action)
+        }
       }
     }
   }

@@ -1,6 +1,6 @@
 # Harbors 权限矩阵与访问控制规范（Permission Matrix）
 
-> 状态：M0 权限模型冻结。当前运行时（`contracts/wire/internal/policies.ts`、`server/rpc-dispatcher/internal/requests.ts`）处于粗粒度基线（`local` / `authenticated` + `multiHost` 布尔位）；本文冻结完整的 11 项设备原子能力、复合入口、跨机代理四层交集公式及异步任务授权规范，供 M2/M3 严格按表实现与验收。
+> 状态：M2.1 统一授权契约与鉴权切口已落地（`contracts/wire/internal/authz.ts`、`contracts/wire/internal/policies.ts`、`server/auth/internal/authz.ts`）。`browser-e2ee.ts`、`requests.ts`、`node-workbench.ts` 与 `dispatcher.ts` 已接入统一 `authorizeAction` 切口并消除 `memory.manage`/`workspace.directories` 策略脑裂；在 M2.3 完成设备能力与 `PeerEffectiveGrant` 持久化之前，存量未携带显式 `capabilities` 的连接通过显式命名的 `legacyCompatibilityBridge` 保持零扩权兼容，未知方法/子动作一律 `fail-closed` 拒绝。
 
 ---
 

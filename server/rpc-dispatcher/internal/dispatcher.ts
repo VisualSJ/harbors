@@ -2,16 +2,20 @@ import { createQueueHandler } from './message-queue.js'
 import { createSettingsHandlers } from './handlers-settings.js'
 import {
   createHarborError,
+  NON_RPC_AUTHZ_ACTIONS,
   resourceHost,
   TaskCommandSchema,
   TaskUnmergeRequestSchema,
   RPC_METHOD,
+  type AuthzSubject,
   type RpcRequest,
   type RpcResponse,
+  type ServerEvent,
   type SessionId,
   type SessionRecord
 } from '@harbor/contracts'
 import { RuntimeDiagnostics } from '@harbor/core'
+import { createDefaultAuthzPort } from '../../auth/index.js'
 import type {
   RpcReceiver,
   TransportConnection,
@@ -343,9 +347,61 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     ...createBotHandlers(ctx)
   }
 
+  const authz = deps.authz ?? createDefaultAuthzPort()
+
+  function subjectForConnection(conn: DispatcherConnection): AuthzSubject {
+    if (endpoint(conn) === 'device') {
+      return {
+        kind: 'remote_device',
+        deviceId: conn.deviceId ?? conn.id,
+        ...(conn.deviceCapabilities !== undefined
+          ? { capabilities: conn.deviceCapabilities }
+          : {
+              multiHost: conn.multiHost === true,
+              // M2.1 legacyCompatibilityBridge: switch to strict default capabilities in M2.3
+              legacyCompatibilityBridge: true
+            })
+      }
+    }
+    return {
+      kind: 'local_admin',
+      clientKind: conn.clientKind === 'cli' || conn.clientKind === 'hook' ? conn.clientKind : 'frontend'
+    }
+  }
+
+  /**
+   * Unified push/subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
+   */
+  function canReceivePtyData(conn: DispatcherConnection, sessionId: SessionId): boolean {
+    return authz.authorize({
+      subject: subjectForConnection(conn),
+      action: NON_RPC_AUTHZ_ACTIONS.PTY_DATA,
+      resource: { kind: 'terminal', id: sessionId }
+    }).allowed
+  }
+
+  /**
+   * Unified event subscription filter cutpoint for real-time downgrade/revocation (M2.3/M2.5).
+   */
+  function canReceiveEvent(conn: DispatcherConnection, event: ServerEvent): boolean {
+    if (conn.clientKind === 'hook') return false
+    if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
+      if (endpoint(conn) === 'device') {
+        if (!(event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote')) {
+          return false
+        }
+      }
+    }
+    return authz.authorize({
+      subject: subjectForConnection(conn),
+      action: NON_RPC_AUTHZ_ACTIONS.EVENT_SUBSCRIBE,
+      params: { eventKind: event.kind }
+    }).allowed
+  }
+
   const unsubPtyData = ptyRuntime.onData((chunk) => {
     for (const state of connections.values()) {
-      if (state.attachedPtySessions.has(chunk.sessionId)) {
+      if (state.attachedPtySessions.has(chunk.sessionId) && canReceivePtyData(state.conn, chunk.sessionId)) {
         delivery.pty(state.conn, chunk.sessionId, chunk.seq, () =>
           state.conn.sendPtyData(chunk.sessionId, chunk.seq, chunk.fgPgid, chunk.data)
         )
@@ -356,8 +412,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   const unsubEventBus = eventBus.subscribe((event) => {
     if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
       for (const { conn } of connections.values()) {
-        if (conn.clientKind !== 'hook' && (endpoint(conn) !== 'device' ||
-            (event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote'))) delivery.send(conn, event)
+        if (canReceiveEvent(conn, event)) delivery.send(conn, event)
       }
       return
     }
@@ -393,7 +448,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             state.attachedPtySessions.delete(fact.session.sessionId)
           }
         }
-        delivery.send(state.conn, event)
+        if (canReceiveEvent(state.conn, event)) delivery.send(state.conn, event)
       }
       return
     }
@@ -403,6 +458,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       let oversized: boolean | undefined
       for (const state of connections.values()) {
         if (!state.agentSubscriptions.includes(sessionId)) continue
+        if (!canReceiveEvent(state.conn, event)) continue
         if (oversized === undefined) {
           try {
             oversized = Buffer.byteLength(JSON.stringify(event)) > 2 * 1024 * 1024
@@ -420,7 +476,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
             kind: 'session' as const,
             payload: { type: 'session.updated' as const, session: withApprovals(parent) }
           }
-          for (const state of connections.values()) delivery.send(state.conn, update)
+          for (const state of connections.values()) {
+            if (canReceiveEvent(state.conn, update)) delivery.send(state.conn, update)
+          }
         }
       }
     }
@@ -678,7 +736,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   return {
     handler: {
       ...handler,
-      onRpcRequest: guardRequests(diagnostics, runtime, handler.onRpcRequest)
+      onRpcRequest: guardRequests(diagnostics, runtime, handler.onRpcRequest, authz)
     },
     dispose(): void {
       queue.dispose()

@@ -1,13 +1,16 @@
 import {
   createHarborError, createTrace, RPC_METHOD, RPC_POLICIES, validateRpcParams,
-  type DiagnosticsSnapshot, type RpcMethod, type RpcRequest, type RpcResponse
+  type AuthzContext, type AuthzPort, type DeviceCapability, type DiagnosticsSnapshot,
+  type RpcMethod, type RpcRequest, type RpcResponse
 } from '@harbor/contracts'
 import type { RuntimeDiagnostics } from '@harbor/core'
+import { authorizeAction } from '../../auth/index.js'
 
 export interface Peer {
   readonly id?: string
   readonly deviceId?: string
   readonly multiHost?: boolean
+  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   readonly clientKind?: string
 }
 
@@ -22,11 +25,19 @@ function identifier(params: unknown, name: string) {
   return typeof value === 'string' ? value : undefined
 }
 
+function asParamsRecord(params: unknown): Record<string, unknown> | undefined {
+  return params && typeof params === 'object' && !Array.isArray(params)
+    ? (params as Record<string, unknown>)
+    : undefined
+}
+
 export function guardRequests<C extends Peer>(
   diagnostics: Readonly<RuntimeDiagnostics>,
   runtime: () => DiagnosticsSnapshot['runtime'],
-  dispatch: (conn: C, request: RpcRequest) => Promise<RpcResponse>
+  dispatch: (conn: C, request: RpcRequest) => Promise<RpcResponse>,
+  authz?: AuthzPort
 ) {
+  const authorize = authz ? (ctx: AuthzContext) => authz.authorize(ctx) : authorizeAction
   return async function guarded(conn: C, request: RpcRequest): Promise<RpcResponse> {
     const { method, id, params } = request
     if (!Object.hasOwn(RPC_POLICIES, method)) {
@@ -34,13 +45,33 @@ export function guardRequests<C extends Peer>(
     }
     const policy = RPC_POLICIES[method as RpcMethod]
     const source = endpoint(conn)
-    const local = source !== 'device' && (conn.clientKind !== 'hook' || method === RPC_METHOD.AGENT_HOOK)
-    const phoneWorkbench = !!conn.deviceId && (
-      method === 'memory.manage' ||
-      (conn.multiHost === true && (method === 'node.status' || method === 'node.call' || method === 'workspace.directories'))
-    )
-    const rejection = policy.permission === 'local' && !local && !phoneWorkbench
-      ? createHarborError('UNAUTHORIZED', 'Local access required')
+    const subject: AuthzContext['subject'] =
+      source === 'device'
+        ? {
+            kind: 'remote_device',
+            deviceId: conn.deviceId ?? conn.id ?? 'remote',
+            ...(conn.deviceCapabilities !== undefined
+              ? { capabilities: conn.deviceCapabilities }
+              : {
+                  multiHost: conn.multiHost === true,
+                  // M2.1 legacyCompatibilityBridge: switch to strict default capabilities in M2.3
+                  legacyCompatibilityBridge: true
+                })
+          }
+        : {
+            kind: 'local_admin',
+            clientKind: conn.clientKind === 'cli' || conn.clientKind === 'hook' ? conn.clientKind : 'frontend'
+          }
+    const authzDecision = authorize({
+      subject,
+      action: method,
+      params: asParamsRecord(params)
+    })
+    const rejection = !authzDecision.allowed
+      ? createHarborError(
+          'UNAUTHORIZED',
+          authzDecision.code === 'LOCAL_ONLY' ? 'Local access required' : authzDecision.reason
+        )
       : !validateRpcParams(method as RpcMethod, params)
         ? createHarborError('INVALID_ARGUMENT', 'Invalid RPC parameters')
         : undefined

@@ -42,7 +42,12 @@ import {
   recoverWorkspaceRemovals
 } from '@harbor/core'
 import { createPtyRuntime } from '@harbor/pty'
-import { createDeviceRegistry, ensurePrivateDir, loadOrCreateToken } from '../../auth/index.js'
+import {
+  createDefaultAuthzPort,
+  createDeviceRegistry,
+  ensurePrivateDir,
+  loadOrCreateToken
+} from '../../auth/index.js'
 import {
   createInlineProcessHost,
   ensureProcessHost,
@@ -649,6 +654,7 @@ export async function startHarborDaemon(
   }
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
+  const authz = createDefaultAuthzPort()
   const deviceRegistry = createDeviceRegistry(
     join(paths.dataDir, 'devices.db'),
     publishHubChanged,
@@ -661,6 +667,7 @@ export async function startHarborDaemon(
     lanLoopbackOnly: !!options.lanLoopbackOnly,
     frontendDistDir: options.frontendDistDir,
     devices: deviceRegistry,
+    authz,
     getBrowserBridge: () => browserBridge,
     onHubChanged: publishHubChanged,
     execute: nodeResources({
@@ -696,7 +703,8 @@ export async function startHarborDaemon(
         send,
         () => readModelOptions(agentRegistry),
         storage.attachments,
-        viaPhone
+        viaPhone,
+        { authz }
       ),
     getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
   })
@@ -940,6 +948,7 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    authz,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input

@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  COMPOSITE_RPC_METHODS,
+  NON_RPC_AUTHZ_ACTIONS,
+  NON_RPC_AUTHZ_RULES,
   RPC_METHOD,
   RPC_POLICIES,
   WS_CLOSE_CODES,
+  isValidAuthzActionRule,
   validateRpcPolicyCompleteness,
+  type AuthzActionRule,
   type RequestPolicy
 } from '@harbor/contracts'
 
 describe('security contract baseline: RPC policies and WS close codes', () => {
-  it('declares an explicit valid policy in RPC_POLICIES for every method in RPC_METHOD', () => {
+  it('declares an explicit valid policy in RPC_POLICIES for every method, composite sub-action, and non-RPC action', () => {
     const allMethods = Object.values(RPC_METHOD)
     expect(allMethods.length).toBeGreaterThan(0)
 
@@ -17,7 +22,11 @@ describe('security contract baseline: RPC policies and WS close codes', () => {
       ok: true,
       missing: [],
       extra: [],
-      invalid: []
+      invalid: [],
+      missingNonRpc: [],
+      extraNonRpc: [],
+      missingComposite: [],
+      invalidComposite: []
     })
 
     for (const method of allMethods) {
@@ -27,6 +36,21 @@ describe('security contract baseline: RPC policies and WS close codes', () => {
       expect(['local', 'authenticated']).toContain(policy.permission)
       expect(typeof policy.readonly).toBe('boolean')
       expect(policy.timeoutMs).toBeGreaterThan(0)
+      expect(isValidAuthzActionRule(policy.authzRule)).toBe(true)
+    }
+
+    for (const compositeMethod of COMPOSITE_RPC_METHODS) {
+      const policy = RPC_POLICIES[compositeMethod]
+      expect(policy.authzRule.access).toBe('composite')
+      expect(typeof policy.subActionResolver).toBe('function')
+      expect(
+        policy.subActionResolver!({
+          action: '__unknown',
+          configId: '__unknown',
+          input: { op: '__unknown' },
+          safetyMode: '__unknown'
+        })
+      ).toBeNull()
     }
   })
 
@@ -38,6 +62,41 @@ describe('security contract baseline: RPC policies and WS close codes', () => {
     expect(result.missing).toEqual(['security.undeclaredMock'])
     expect(result.extra).toEqual([])
     expect(result.invalid).toEqual([])
+    expect(result.missingNonRpc).toEqual([])
+    expect(result.extraNonRpc).toEqual([])
+  })
+
+  it('fails completeness check for unregistered non-RPC actions or missing composite rules', () => {
+    const extraNonRpcResult = validateRpcPolicyCompleteness(
+      Object.values(RPC_METHOD),
+      RPC_POLICIES,
+      {
+        nonRpcActions: [...Object.values(NON_RPC_AUTHZ_ACTIONS), 'http.undeclaredEndpoint'],
+        nonRpcRules: NON_RPC_AUTHZ_RULES
+      }
+    )
+    expect(extraNonRpcResult.ok).toBe(false)
+    expect(extraNonRpcResult.missingNonRpc).toEqual(['http.undeclaredEndpoint'])
+
+    const orphanNonRpcRules: Record<string, AuthzActionRule> = {
+      ...NON_RPC_AUTHZ_RULES,
+      'legacy.orphanAction': { access: 'local_only', isWrite: false }
+    }
+    const orphanResult = validateRpcPolicyCompleteness(
+      Object.values(RPC_METHOD),
+      RPC_POLICIES,
+      { nonRpcRules: orphanNonRpcRules }
+    )
+    expect(orphanResult.ok).toBe(false)
+    expect(orphanResult.extraNonRpc).toEqual(['legacy.orphanAction'])
+
+    const missingCompositeResult = validateRpcPolicyCompleteness(
+      Object.values(RPC_METHOD),
+      RPC_POLICIES,
+      { compositeMethods: [...COMPOSITE_RPC_METHODS, 'security.undeclaredComposite'] }
+    )
+    expect(missingCompositeResult.ok).toBe(false)
+    expect(missingCompositeResult.missingComposite).toEqual(['security.undeclaredComposite'])
   })
 
   it('fails completeness check for orphaned extra policies or malformed policy entries', () => {
@@ -47,7 +106,8 @@ describe('security contract baseline: RPC policies and WS close codes', () => {
         route: 'daemon',
         permission: 'local',
         readonly: true,
-        timeoutMs: 15_000
+        timeoutMs: 15_000,
+        authzRule: { access: 'local_only', isWrite: false }
       }
     }
     const extraResult = validateRpcPolicyCompleteness(Object.values(RPC_METHOD), withExtra)
@@ -60,7 +120,8 @@ describe('security contract baseline: RPC policies and WS close codes', () => {
         route: 'daemon',
         permission: 'authenticated',
         readonly: true,
-        timeoutMs: 0
+        timeoutMs: 0,
+        authzRule: { access: 'capability', capability: 'workspaceRead', isWrite: false }
       }
     }
     const invalidResult = validateRpcPolicyCompleteness(Object.values(RPC_METHOD), withInvalid)

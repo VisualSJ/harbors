@@ -3,6 +3,7 @@ import {
   normalizePermissionTier,
   resolveDefaults,
   type AgentModelOptions,
+  type AuthzPort,
   type DaemonPidMetadata,
   type HarborError,
   type IEventBus,
@@ -27,6 +28,7 @@ import type { createAgentSubscriptions } from './agent-history.js'
 import type { createTerminalControl } from './terminal-control.js'
 
 export interface RpcDispatcherDeps {
+  readonly authz?: AuthzPort
   readonly readResource?: (params: import('@harbor/contracts').RequestParams<'resource.read'>) =>
     Promise<import('@harbor/contracts').RequestResults['resource.read']>
   readonly manageMemory?: (params: import('@harbor/contracts').RequestParams<'memory.manage'>) =>

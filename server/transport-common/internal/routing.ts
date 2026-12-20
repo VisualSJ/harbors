@@ -2,7 +2,7 @@ import {
   CLIENT_CAPABILITIES, FRAME_KIND, PROTOCOL_VERSION, RPC_METHOD, RpcRequestSchema,
   createHarborError, decodeJsonPayload, decodePtyFencedWritePayload, decodePtyFlowPayload,
   decodePtyWritePayload, encodeFrame, encodeJsonFrame, encodePtyDataPayload,
-  type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
+  type DeviceCapability, type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
 } from '@harbor/contracts'
 import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from './response.js'
 
@@ -10,6 +10,8 @@ export interface TransportConnection {
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
   readonly multiHost?: boolean
+  /** Optional explicit 11-capability grant for remote devices (persisted in M2.3). */
+  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   /** Provenance reported by managed Agent subprocesses over local Unix RPC. */
   readonly managedSessionId?: string
   readonly managedAgent?: boolean

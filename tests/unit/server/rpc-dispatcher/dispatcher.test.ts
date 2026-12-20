@@ -115,7 +115,13 @@ it('validates bot.update, preserves the binding and broadcasts the committed pro
     }
     expect((await update({ ...edit, botId: 'missing' })).error?.code).toBe('NOT_FOUND')
     expect((await update({ ...edit, safetyMode: 'always' })).error?.code).toBe('INVALID_ARGUMENT')
-    const reply = await update({ ...edit, safetyMode: 'bypass', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' })
+    // M2.1: remote devices cannot escalate Bot safetyMode to bypass.
+    expect((await update({ ...edit, safetyMode: 'bypass' })).error?.code).toBe('UNAUTHORIZED')
+    const reply = await dispatcher.handler.onRpcRequest(local, {
+      id: 'edit',
+      method: RPC_METHOD.BOT_UPDATE,
+      params: { ...edit, safetyMode: 'bypass', mainSessionId: 'other', homePath: '/other', agentKind: 'codex' }
+    })
     const stored = storage.getBot!(original.botId)
     expect(reply).toMatchObject({ id: 'edit', result: stored })
     expect(stored).toMatchObject({ ...edit, safetyMode: 'bypass', homePath: '/unused', agentKind: 'generic' })
