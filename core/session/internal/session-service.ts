@@ -82,7 +82,12 @@ export interface TerminalSessionCreated {
 export interface ISessionService extends SessionLifecycle {
   createTerminalSession(input: CreateTerminalSessionInput): Promise<Result<TerminalSessionCreated>>
   createAgentSessionRecord(input: CreateSessionRecordInput): SessionRecord
-  attachTerminal(sessionId: SessionId, cols?: number, rows?: number): Promise<Result<TerminalSnapshot>>
+  attachTerminal(
+    sessionId: SessionId,
+    cols?: number,
+    rows?: number,
+    afterSeq?: number
+  ): Promise<Result<TerminalSnapshot>>
   detachTerminal(sessionId: SessionId): Result<void>
   resizeTerminal(sessionId: SessionId, cols: number, rows: number): Result<void>
   markStaleSessionsExited(replayGaps?: ReadonlySet<SessionId>): number
@@ -263,14 +268,18 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
     async attachTerminal(
       sessionId: SessionId,
       cols?: number,
-      rows?: number
+      rows?: number,
+      afterSeq?: number
     ): Promise<Result<TerminalSnapshot>> {
       return lifecycle.withRuntimeUse(sessionId, async () => {
         const initial = storage.getSession(sessionId)
         if (!initial || !project(initial).capabilities?.includes('attach')) {
           return err(createHarborError('CONFLICT', 'No live PTY to attach'))
         }
-        const res = await ptyRuntime.attach(sessionId, cols, rows)
+        const res =
+          afterSeq !== undefined
+            ? await ptyRuntime.attach(sessionId, cols, rows, afterSeq)
+            : await ptyRuntime.attach(sessionId, cols, rows)
         if (!res.ok) return res
         const current = storage.getSession(sessionId)
         if (!current || !project(current).capabilities?.includes('attach')) {

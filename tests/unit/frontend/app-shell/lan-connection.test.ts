@@ -181,3 +181,23 @@ it('ignores a rejected access check after disposal', async () => {
   await vi.advanceTimersByTimeAsync(500)
   expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ failed: true }))
 })
+
+it('uses lightweight client.probe on resume when available and only disconnects if probe fails', async () => {
+  const { access, client, session } = fixture()
+  const probe = vi.fn<() => Promise<boolean>>().mockResolvedValue(true)
+  ;(client as typeof client & { probe?: typeof probe }).probe = probe
+  access.mockResolvedValue({ state: 'authorized' })
+  await vi.advanceTimersByTimeAsync(0)
+  session.resume()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(probe).toHaveBeenCalledWith(5000)
+  expect(client.call).not.toHaveBeenCalled()
+  expect(client.disconnect).not.toHaveBeenCalled()
+
+  probe.mockResolvedValueOnce(false)
+  session.resume()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(client.disconnect).toHaveBeenCalledTimes(1)
+  expect(client.connect).toHaveBeenCalledTimes(2)
+  session.dispose()
+})

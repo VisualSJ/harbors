@@ -41,6 +41,7 @@ export interface PanelContext {
   readonly visible: boolean
   readonly focused: boolean
   readonly connectionKey: string
+  readonly reconnectEpoch?: number
   readonly messages: WorkbenchMessages
   readonly trace?: TraceContext
   readonly inspect?: () => WorkbenchInspection

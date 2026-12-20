@@ -69,7 +69,7 @@ function defaultKey(id: string) {
   return 'harbor.defaultHost.' + id
 }
 
-export function useNodes(connection: string) {
+export function useNodes(connection: string, reconnectEpoch = 0) {
   const [status, setStatus] = useState<NodeStatus>()
   const [error, setError] = useState('')
   const [refresh, reload] = useState(0)
@@ -117,7 +117,7 @@ export function useNodes(connection: string) {
       off()
       clearInterval(timer)
     }
-  }, [connection, refresh])
+  }, [connection, refresh, reconnectEpoch])
   return {
     status: connection ? status : undefined,
     error,

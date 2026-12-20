@@ -61,7 +61,7 @@ async function readCatalog(peer: Peer): Promise<Catalog> {
   }
 }
 
-export function useNodeCatalog(status: NodeStatus | undefined, connection: string) {
+export function useNodeCatalog(status: NodeStatus | undefined, connection: string, reconnectEpoch = 0) {
   const [items, setItems] = useState<Record<string, Entry>>({})
   const requests = useRef(new Map<string, { dirty: boolean }>())
   useEffect(() => {
@@ -150,7 +150,7 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
       }
       void update()
     }
-  }, [status, connection])
+  }, [status, connection, reconnectEpoch])
   const catalog = useMemo(() => {
     const hosts: PeerHost[] = []
     const bots: BotRecord[] = [],

@@ -22,7 +22,7 @@ export const SettingsResources = createContext<{
   openSession?: (sessionId: string) => void
 } | null>(null)
 
-export function useDefaults(connection: string, host = '') {
+export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
   const [loadedHost, setLoadedHost] = useState(host)
   const [catalog, setCatalog] = useState<AgentCatalogEntry[]>([])
   const [data, setData] = useState<Snapshot>()
@@ -48,14 +48,14 @@ export function useDefaults(connection: string, host = '') {
       void client
         .callHost<AgentCatalogEntry[]>(host, 'agent.catalog', {}, undefined, { signal: abort.signal })
         .then((r) => {
-          if (!abort.signal.aborted) setCatalog(r.ok ? r.value : [])
+          if (!abort.signal.aborted && r.ok) setCatalog(r.value)
         })
     const read = host
       ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, { signal: abort.signal })
       : client.request('settings.read', {}, { signal: abort.signal })
     void read.then((result) => {
       if (abort.signal.aborted) return
-      if (result.ok)
+      if (result.ok) {
         setData(
           host
             ? {
@@ -64,11 +64,14 @@ export function useDefaults(connection: string, host = '') {
               }
             : result.value
         )
-      else setData(undefined)
-      setError(result.ok ? '' : result.error.message)
+        setError('')
+      } else {
+        setData((prev) => prev)
+        setError(result.error.message)
+      }
     })
     return () => abort.abort()
-  }, [connection, host, revision])
+  }, [connection, host, revision, reconnectEpoch])
   return { data: loadedHost === host ? data : undefined, error, reload, catalog: loadedHost === host ? catalog : [] }
 }
 

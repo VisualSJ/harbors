@@ -130,7 +130,8 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
     const list = [...records.values()]
     const currentActive = get().activeWorkspaceId
     const activeStillExists =
-      currentActive !== null && list.some((w) => w.workspaceId === currentActive)
+      currentActive !== null &&
+      (Boolean(resourceHost(currentActive)) || list.some((w) => w.workspaceId === currentActive))
     set({
       workspaces: list,
       activeWorkspaceId: activeStillExists ? currentActive : (list[0]?.workspaceId ?? null),

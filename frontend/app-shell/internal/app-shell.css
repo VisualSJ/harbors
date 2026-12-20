@@ -372,6 +372,26 @@
 .hb-sidebar__remove-btn:focus-visible { opacity: 1; }
 .hb-main[inert] { opacity: .7; }
 
+.hb-reconnect-pill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-default);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  box-shadow: var(--shadow-md);
+  white-space: nowrap;
+}
+
 @media (max-width: 1140px) {
 
   .hb-topbar__brand { min-width: 0; }

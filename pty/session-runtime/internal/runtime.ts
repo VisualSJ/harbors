@@ -33,6 +33,7 @@ import { createVtEmulator, type VtEmulator } from '../../vt-emulator/index.js'
 
 export interface PtyRuntimeOptions {
   readonly maxBufferedBytes?: number
+  readonly replayBufferMaxBytes?: number
   readonly autoResumeTimeoutMs?: number
   readonly scrollback?: number
   readonly killGraceTimeoutMs?: number
@@ -41,11 +42,65 @@ export interface PtyRuntimeOptions {
   readonly probeForeground?: (input: ForegroundProbeInput) => Promise<ForegroundProcessSnapshot>
 }
 
+const DEFAULT_REPLAY_BUFFER_MAX_BYTES = 2 * 1024 * 1024
+
+interface ReplayChunk {
+  readonly seq: number
+  readonly data: Uint8Array
+}
+
+interface ReplayBuffer {
+  readonly chunks: ReplayChunk[]
+  totalBytes: number
+  evictedThroughSeq: number
+}
+
+function createReplayBuffer(): ReplayBuffer {
+  return { chunks: [], totalBytes: 0, evictedThroughSeq: 0 }
+}
+
+function pushReplayChunk(buffer: ReplayBuffer, seq: number, data: Uint8Array, maxBytes: number): void {
+  const copy = new Uint8Array(data.byteLength)
+  copy.set(data)
+  buffer.chunks.push({ seq, data: copy })
+  buffer.totalBytes += copy.byteLength
+  while (buffer.chunks.length > 0 && buffer.totalBytes > maxBytes) {
+    const removed = buffer.chunks.shift()!
+    buffer.totalBytes -= removed.data.byteLength
+    buffer.evictedThroughSeq = removed.seq
+  }
+}
+
+function readReplayDeltaBase64(buffer: ReplayBuffer, afterSeq: number, currentSeq: number): string | null {
+  if (afterSeq === currentSeq) return ''
+  if (afterSeq > currentSeq || afterSeq < buffer.evictedThroughSeq) return null
+  const slice: Uint8Array[] = []
+  let expectedSeq = afterSeq + 1
+  let total = 0
+  for (const chunk of buffer.chunks) {
+    if (chunk.seq <= afterSeq) continue
+    if (chunk.seq > currentSeq) break
+    if (chunk.seq !== expectedSeq) return null
+    slice.push(chunk.data)
+    total += chunk.data.byteLength
+    expectedSeq += 1
+  }
+  if (expectedSeq !== currentSeq + 1) return null
+  const joined = Buffer.allocUnsafe(total)
+  let offset = 0
+  for (const part of slice) {
+    joined.set(part, offset)
+    offset += part.byteLength
+  }
+  return joined.toString('base64')
+}
+
 interface ActivePtySession {
   readonly sessionId: SessionId
   readonly process: SpawnedPtyProcess
   readonly hostedProcess?: IHostedProcess
   readonly emulator: VtEmulator
+  readonly replay: ReplayBuffer
   readonly flowController: BoundedFlowController<PtyDataChunk>
   readonly initialCommand: string
   readonly initialArgv: readonly string[]
@@ -127,6 +182,7 @@ function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<boo
 
 export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES
+  const replayBufferMaxBytes = Math.max(0, options.replayBufferMaxBytes ?? DEFAULT_REPLAY_BUFFER_MAX_BYTES)
   const autoResumeTimeoutMs = options.autoResumeTimeoutMs ?? DEFAULT_AUTO_RESUME_TIMEOUT_MS
   const scrollback = options.scrollback ?? 5000
   const killGraceTimeoutMs = Math.max(50, options.killGraceTimeoutMs ?? 1500)
@@ -171,6 +227,8 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
     }
     session.flowController.dispose()
     session.emulator.dispose()
+    session.replay.chunks.length = 0
+    session.replay.totalBytes = 0
     sessions.delete(session.sessionId)
     session.resolveExit()
     emitExit({
@@ -184,6 +242,7 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
     const vt = await session.emulator.snapshot()
     return {
       sessionId: session.sessionId,
+      mode: 'snapshot',
       snapshotAnsi: vt.snapshotAnsi,
       seq: vt.seq,
       cols: vt.cols,
@@ -294,6 +353,7 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
         process: proc,
         hostedProcess,
         emulator,
+        replay: createReplayBuffer(),
         flowController,
         initialCommand: command,
         initialArgv: [command, ...args],
@@ -312,6 +372,7 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
           return
         }
         const seq = session.emulator.write(data)
+        pushReplayChunk(session.replay, seq, data, replayBufferMaxBytes)
         const fgPgid = session.process.getFgPgid()
         session.flowController.push({
           sessionId: session.sessionId,
@@ -334,7 +395,8 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
     async attach(
       sessionId: SessionId,
       cols?: number,
-      rows?: number
+      rows?: number,
+      afterSeq?: number
     ): Promise<Result<TerminalSnapshot>> {
       const session = sessions.get(sessionId)
       if (!session) {
@@ -359,6 +421,24 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       }
 
       session.attachedCount += 1
+      if (afterSeq !== undefined && Number.isSafeInteger(afterSeq) && afterSeq >= 0) {
+        const currentSeq = session.emulator.seq
+        const deltaBase64 = readReplayDeltaBase64(session.replay, afterSeq, currentSeq)
+        if (deltaBase64 !== null) {
+          return ok({
+            sessionId: session.sessionId,
+            mode: 'delta',
+            snapshotAnsi: '',
+            deltaBase64,
+            seq: currentSeq,
+            cols: session.emulator.cols,
+            rows: session.emulator.rows,
+            fgPgid: session.process.getFgPgid(),
+            title: session.emulator.title,
+            cwd: session.emulator.cwd
+          })
+        }
+      }
       const snapshot = await buildSnapshot(session)
       return ok(snapshot)
     },
@@ -409,6 +489,7 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
         process: proc,
         hostedProcess,
         emulator,
+        replay: createReplayBuffer(),
         flowController,
         initialCommand: command,
         initialArgv: [command, ...args],
@@ -424,6 +505,7 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       const unsubData = proc.onData((data) => {
         if (session.finalized) return
         const seq = session.emulator.write(data)
+        pushReplayChunk(session.replay, seq, data, replayBufferMaxBytes)
         const fgPgid = session.process.getFgPgid()
         session.flowController.push({
           sessionId: session.sessionId,
@@ -440,7 +522,9 @@ export function createPtyRuntime(options: PtyRuntimeOptions = {}): IPtyRuntime {
       // Allow queued replay chunks scheduled on microtask queue by attach() to populate VT emulator.
       await Promise.resolve()
       if (hostedProcess.info.headSeq > 0) {
-        emulator.write(new TextEncoder().encode('\r\n[Harbors: earlier terminal output was truncated]\r\n'))
+        const notice = new TextEncoder().encode('\r\n[Harbors: earlier terminal output was truncated]\r\n')
+        const noticeSeq = emulator.write(notice)
+        pushReplayChunk(session.replay, noticeSeq, notice, replayBufferMaxBytes)
       }
       const snapshot = await buildSnapshot(session)
       return ok(snapshot)

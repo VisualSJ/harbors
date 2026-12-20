@@ -35,6 +35,8 @@ export interface HubServerOptions {
   readonly trafficQuota?: TrafficQuotaOptions
   readonly authTimeoutMs?: number
   readonly artificialLatencyMs?: number
+  readonly heartbeatIntervalMs?: number
+  readonly maxMissedPongs?: number
 }
 
 export interface HubServerHandle {
@@ -87,6 +89,8 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
   const bindPort = options.port ?? 8787
   const authTimeoutMs = options.authTimeoutMs ?? 10_000
   const delayMs = options.artificialLatencyMs ?? 0
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000
+  const maxMissedPongs = options.maxMissedPongs ?? 3
 
   const limiter = createIpRateLimiter({
     maxConcurrentPerIp: isPublic ? 32 : 128,
@@ -153,6 +157,38 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       })
       let authenticated = false
       let releasedIp = false
+      let missedPongs = 0
+      let heartbeatTimer: ReturnType<typeof setInterval> | undefined
+
+      const stopHeartbeat = () => {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer)
+          heartbeatTimer = undefined
+        }
+      }
+
+      const startHeartbeat = () => {
+        if (heartbeatTimer || heartbeatIntervalMs <= 0) return
+        heartbeatTimer = setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) {
+            stopHeartbeat()
+            return
+          }
+          if (missedPongs >= maxMissedPongs) {
+            stopHeartbeat()
+            ws.terminate()
+            return
+          }
+          missedPongs += 1
+          try {
+            ws.ping()
+          } catch {
+            stopHeartbeat()
+            ws.terminate()
+          }
+        }, heartbeatIntervalMs)
+        heartbeatTimer.unref()
+      }
 
       const releaseOnce = () => {
         if (releasedIp) return
@@ -182,8 +218,13 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       }, authTimeoutMs)
       authDeadline.unref()
 
+      ws.on('pong', () => {
+        missedPongs = 0
+      })
+
       ws.on('error', (errObj: Error & { code?: string }) => {
         clearTimeout(authDeadline)
+        stopHeartbeat()
         releaseOnce()
         router.unregister(connectionId)
         if (errObj?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
@@ -193,11 +234,13 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
 
       ws.on('close', () => {
         clearTimeout(authDeadline)
+        stopHeartbeat()
         releaseOnce()
         router.unregister(connectionId)
       })
 
       ws.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
+        missedPongs = 0
         const buffer = Array.isArray(raw)
           ? Buffer.concat(raw)
           : Buffer.isBuffer(raw)
@@ -245,6 +288,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
               allowedClients: admission.value.allowedClients,
               activeInvites: admission.value.activeInvites
             })
+            startHeartbeat()
             return
           }
 
@@ -273,6 +317,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             role: 'client',
             serverTimeMs: Date.now()
           })
+          startHeartbeat()
           return
         }
 

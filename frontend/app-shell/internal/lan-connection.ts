@@ -1,7 +1,9 @@
 import { RPC_METHOD, type LanAccess } from '@harbor/contracts'
 import type { HarborProtocolClient, lanAccess } from '../../protocol-client/index.js'
 
-type Client = Pick<HarborProtocolClient, 'call' | 'connect' | 'disconnect' | 'getConnectionSnapshot' | 'onConnectionState'>
+type Client = Pick<HarborProtocolClient, 'call' | 'connect' | 'disconnect' | 'getConnectionSnapshot' | 'onConnectionState'> & {
+  readonly probe?: HarborProtocolClient['probe']
+}
 
 export interface PairingState {
   readonly access?: LanAccess
@@ -73,10 +75,12 @@ export function watchLanAccess(
       if (snapshot.state === 'disconnected' || snapshot.state === 'error') {
         void client.connect()
       } else if (snapshot.state === 'connected') {
-        // A suspended tab can resume with a silently dead WebSocket. Check it
-        // without interrupting healthy terminals or resending work.
-        const probe = await client.call(RPC_METHOD.WORKSPACE_LIST, undefined, 5000)
-        if (!probe.ok && revision === version && snapshot === client.getConnectionSnapshot()) {
+        // A suspended tab can resume with a silently dead WebSocket. Probe it
+        // lightly without interrupting healthy terminals or resending work.
+        const alive = client.probe
+          ? await client.probe(5000)
+          : (await client.call(RPC_METHOD.WORKSPACE_LIST, undefined, 5000)).ok
+        if (!alive && revision === version && snapshot === client.getConnectionSnapshot()) {
           client.disconnect()
         }
       }

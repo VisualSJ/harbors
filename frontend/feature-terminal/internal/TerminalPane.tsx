@@ -29,6 +29,19 @@ export interface TerminalPaneProps {
   readonly visible?: boolean
   readonly focused?: boolean
   readonly connectionKey?: string
+  readonly reconnectEpoch?: number
+  readonly createTerminal?: (options: ConstructorParameters<typeof Terminal>[0]) => {
+    readonly terminal: Terminal
+    readonly fitAddon: FitAddon
+  }
+}
+
+function decodeBase64Bytes(encoded: string): Uint8Array {
+  if (!encoded) return new Uint8Array(0)
+  const raw = atob(encoded)
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+  return bytes
 }
 
 function statusLabel(status: AgentStatus, t: TranslatorFn): string {
@@ -126,18 +139,26 @@ export function TerminalPane({
   hostOffline = false,
   visible = true,
   focused = true,
-  connectionKey = 'default'
+  connectionKey = 'default',
+  reconnectEpoch = 0,
+  createTerminal
 }: TerminalPaneProps) {
   const t = useT()
   const { theme } = useHarborTheme()
   const preferences = useTerminalPreferences()
   const appearance = useMemo(() => terminalAppearance(preferences, theme), [preferences, theme])
   const appearanceRef = useRef(appearance)
+  const createTerminalRef = useRef(createTerminal)
+  createTerminalRef.current = createTerminal
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<Terminal | null>(null)
   const syncRef = useRef<(() => void) | null>(null)
+  const reattachRef = useRef<(() => void) | null>(null)
   const ownerRef = useRef<symbol | null>(null)
+  const lastEpochRef = useRef(reconnectEpoch)
+  const latestEpochRef = useRef(reconnectEpoch)
+  latestEpochRef.current = reconnectEpoch
   const [dims, setDims] = useState<{ readonly cols: number; readonly rows: number } | null>(null)
   const [mobileViewport, setMobileViewport] = useState(isMobileViewport)
   const [touchUnlocked, setTouchUnlocked] = useState(false)
@@ -208,6 +229,7 @@ export function TerminalPane({
     const container = containerRef.current
     if (!sessionId || !container || !connectionKey || !canAttach) return
 
+    lastEpochRef.current = latestEpochRef.current
     const owner = Symbol(sessionId)
     ownerRef.current = owner
     let sizedRevision: number | undefined
@@ -218,16 +240,60 @@ export function TerminalPane({
     let unsubChunks: (() => void) | null = null
     let resizeTimer: ReturnType<typeof setTimeout> | null = null
     let frame = 0
+    let lastAppliedSeq: number | undefined
+    let attachToken = 0
+    let attaching = false
+    const buffered: { seq: number; data: Uint8Array }[] = []
+
+    function attach(id: SessionId, initial: boolean) {
+      if (disposed || !terminal) return
+      const term = terminal
+      const token = ++attachToken
+      attaching = true
+      buffered.length = 0
+      const afterSeq = initial ? undefined : lastAppliedSeq
+      void attachSession(id, term.cols, term.rows, owner, afterSeq).then(snapshot => {
+        if (disposed || token !== attachToken || terminal !== term) return
+        if (snapshot) {
+          if (
+            snapshot.cols > 0 &&
+            snapshot.rows > 0 &&
+            (term.cols !== snapshot.cols || term.rows !== snapshot.rows)
+          ) {
+            term.resize(snapshot.cols, snapshot.rows)
+            setDims({ cols: term.cols, rows: term.rows })
+          }
+          if (snapshot.control?.writable) sizedRevision = snapshot.control.revision
+          if (snapshot.mode === 'delta') {
+            if (snapshot.deltaBase64) term.write(decodeBase64Bytes(snapshot.deltaBase64))
+          } else {
+            if (!initial) term.reset()
+            if (snapshot.snapshotAnsi) term.write(snapshot.snapshotAnsi)
+          }
+          lastAppliedSeq = snapshot.seq
+        }
+        attaching = false
+        for (const chunk of buffered) {
+          if (!snapshot || chunk.seq > snapshot.seq) {
+            term.write(chunk.data)
+            lastAppliedSeq = Math.max(lastAppliedSeq ?? -1, chunk.seq)
+          }
+        }
+        buffered.length = 0
+      })
+    }
 
     function mount(canvas: HTMLDivElement, id: SessionId) {
-      const term = new Terminal({
+      const termOptions = {
         disableStdin: true,
         ...appearanceRef.current,
         lineHeight: 1.28,
         scrollback: 5000
-      })
-      const fit = new FitAddon()
-      term.loadAddon(fit)
+      }
+      const injected = createTerminalRef.current?.(termOptions)
+      const term = injected?.terminal ?? new Terminal(termOptions)
+      const fit = injected?.fitAddon ?? new FitAddon()
+      if (!injected) term.loadAddon(fit)
       term.open(canvas)
       setInputMode(term, false)
       if (!safeFitTerminal(term, fit, canvas)) {
@@ -239,32 +305,22 @@ export function TerminalPane({
       termRef.current = term
       setDims({ cols: term.cols, rows: term.rows })
 
-      const buffered: { seq: number; data: Uint8Array }[] = []
-      let attached = false
       unsubChunks = subscribePtyChunks(id, chunk => {
         if (disposed) return
-        if (attached) term.write(chunk.data)
-        else buffered.push(chunk)
+        if (!attaching) {
+          term.write(chunk.data)
+          lastAppliedSeq = Math.max(lastAppliedSeq ?? -1, chunk.seq)
+        } else {
+          buffered.push(chunk)
+        }
       })
       dataDisposable = term.onData(data => {
         if (!disposed && view.current.visible && view.current.focused && view.current.writable) {
           sendInput(id, data, owner)
         }
       })
-      void attachSession(id, term.cols, term.rows, owner).then(snapshot => {
-        if (disposed) return
-        if (snapshot && snapshot.cols > 0 && snapshot.rows > 0) {
-          term.resize(snapshot.cols, snapshot.rows)
-          setDims({ cols: term.cols, rows: term.rows })
-          if (snapshot.control?.writable) sizedRevision = snapshot.control.revision
-        }
-        if (snapshot?.snapshotAnsi) term.write(snapshot.snapshotAnsi)
-        attached = true
-        for (const chunk of buffered) {
-          if (!snapshot || chunk.seq > snapshot.seq) term.write(chunk.data)
-        }
-        buffered.length = 0
-      })
+      reattachRef.current = () => attach(id, false)
+      attach(id, true)
     }
 
     const syncSize = () => {
@@ -314,6 +370,7 @@ export function TerminalPane({
     return () => {
       disposed = true
       syncRef.current = null
+      reattachRef.current = null
       termRef.current = null
       ownerRef.current = null
       window.cancelAnimationFrame(frame)
@@ -330,6 +387,15 @@ export function TerminalPane({
       }
     }
   }, [attachSession, canAttach, connectionKey, detachSession, resizeTerminal, sendInput, sessionId])
+
+  // On same-daemon reconnect, re-attach incrementally with afterSeq while keeping
+  // the live xterm instance, scrollback buffer, selection, and touch lock intact.
+  useEffect(() => {
+    if (reconnectEpoch === lastEpochRef.current) return
+    lastEpochRef.current = reconnectEpoch
+    if (!reconnectEpoch) return
+    reattachRef.current?.()
+  }, [reconnectEpoch])
 
   if (!sessionId) {
     return (

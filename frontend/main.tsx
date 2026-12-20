@@ -54,7 +54,7 @@ const plugins: readonly ShellPlugin[] = [
       menu: { id: 'terminal.sessions', label: 'nav.terminal', icon: <TerminalIcon size={15} aria-hidden /> },
       load: async () => {
         const { TerminalPane } = await import('./feature-terminal/index.js')
-        return function Terminal({ resource, visible, focused, connectionKey }) {
+        return function Terminal({ resource, visible, focused, connectionKey, reconnectEpoch }) {
           const presentation = useContext(SessionPresentation)
           const session = presentation(resource.sessionId!)
           return (
@@ -64,6 +64,7 @@ const plugins: readonly ShellPlugin[] = [
               visible={visible}
               focused={focused}
               connectionKey={connectionKey}
+              reconnectEpoch={reconnectEpoch}
             />
           )
         }

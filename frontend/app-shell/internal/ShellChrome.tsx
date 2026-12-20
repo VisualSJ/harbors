@@ -264,6 +264,7 @@ export interface ShellBannersProps {
   readonly remote: boolean
   readonly conn: ConnectionSnapshot
   readonly connectionKey: string
+  readonly showReconnectNotice?: boolean
   readonly syncFailed: boolean
   readonly terminalError: string | null
   readonly bulkFailure: number
@@ -276,6 +277,7 @@ export function ShellBanners({
   remote,
   conn,
   connectionKey,
+  showReconnectNotice = false,
   syncFailed,
   terminalError,
   bulkFailure,
@@ -284,14 +286,15 @@ export function ShellBanners({
   onClearBulkFailure
 }: ShellBannersProps) {
   const { t } = useI18n()
+  const hasSession = Boolean(connectionKey)
 
   return (
     <>
-      {remote && conn.state !== 'connected' ? (
+      {!hasSession && remote && conn.state !== 'connected' ? (
         <Banner layout="strip" variant="warning">
           {t('lan.reconnecting')}
         </Banner>
-      ) : conn.state !== 'connected' ? (
+      ) : !hasSession && conn.state !== 'connected' ? (
         <Banner
           layout="strip"
           variant={conn.state === 'error' ? 'danger' : 'warning'}
@@ -313,6 +316,25 @@ export function ShellBanners({
           {t(conn.needsLaunch ? 'conn.launch'
             : conn.state === 'connecting' || conn.state === 'authenticating' ? 'conn.connecting' : 'conn.retrying')}
         </Banner>
+      ) : hasSession && conn.state !== 'connected' && showReconnectNotice ? (
+        <div
+          className="hb-reconnect-pill"
+          role="status"
+          aria-live="polite"
+          data-testid="reconnect-notice"
+        >
+          <StatusDot tone={conn.state === 'error' ? 'error' : 'warning'} pulse />
+          <span>{t(remote ? 'lan.reconnecting' : 'conn.retrying')}</span>
+          {!remote && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => void sharedProtocolClient.connect()}
+            >
+              {t('conn.reconnect')}
+            </Button>
+          )}
+        </div>
       ) : null}
 
       {syncFailed && (

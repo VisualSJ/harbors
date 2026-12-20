@@ -191,3 +191,54 @@ it('selects the chosen host when clicking Connect in the host picker and enters 
     act(() => root.unmount())
   }
 })
+
+it('ignores ordinary workbench route hashchanges and does not open new sockets or disturb pairing state', () => {
+  const nodeA = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
+  const { root } = setupHubDom('https://relay.itharbors.com/')
+  saveStoredHubTarget({
+    nodeId: nodeA,
+    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    pairedAtMs: 1_000,
+    name: 'Host Alpha'
+  })
+
+  const openedSockets: unknown[] = []
+  vi.stubGlobal(
+    'WebSocket',
+    class FakeWs {
+      readyState = 0
+      constructor() {
+        openedSockets.push(this)
+      }
+      close() {
+        this.readyState = 3
+      }
+    }
+  )
+
+  try {
+    act(() => {
+      root.render(
+        <LanGate>
+          <div>Workbench</div>
+        </LanGate>
+      )
+    })
+    const initialCount = openedSockets.length
+
+    act(() => {
+      window.location.hash = '#/project/ws-1/session/sess-1'
+      window.dispatchEvent(new Event('hashchange'))
+      window.location.hash = '#/plugin/harbor.tasks'
+      window.dispatchEvent(new Event('hashchange'))
+    })
+
+    expect(openedSockets.length).toBe(initialCount)
+    expect(resolveHubEndpointConfig()).toMatchObject({
+      mode: 'connect',
+      targetNodeId: nodeA
+    })
+  } finally {
+    act(() => root.unmount())
+  }
+})

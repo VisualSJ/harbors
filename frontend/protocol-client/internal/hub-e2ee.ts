@@ -25,6 +25,9 @@ const PAIRED_TARGET_PREFIX = 'harbor.hub.target.v1:'
 const PAIRED_TARGETS_PREFIX = 'harbor.hub.targets.v1:'
 const SESSION_PAIR_KEY = 'harbor.hub.activePair.v1'
 const SESSION_SELECTED_NODE_KEY = 'harbor.hub.selectedNode.v1'
+const HUB_PING_INTERVAL_MS = 25_000
+const HUB_PING_TIMEOUT_MS = 10_000
+const HUB_MAX_MISSED_PONGS = 3
 
 export interface SocketLike {
   readyState: number
@@ -35,6 +38,7 @@ export interface SocketLike {
   onclose: ((event: { readonly code: number; readonly reason: string }) => void) | null
   send(data: Uint8Array | ArrayBuffer): void
   close(code?: number, reason?: string): void
+  probe?(timeoutMs?: number): Promise<boolean>
 }
 
 export interface StoredTargetBinding {
@@ -527,7 +531,7 @@ export async function hubBrowserAccess(
     liveAuthorizedSession &&
     liveAuthorizedSession.targetNodeId === targetNodeId &&
     !liveAuthorizedSession.closed &&
-    !liveAuthorizedSession.adopted
+    liveAuthorizedSession.ws.readyState === WebSocket.OPEN
   ) {
     return { state: 'authorized' }
   }
@@ -853,6 +857,102 @@ export function createHubE2eeSocket(): SocketLike {
   function bindToSession(session: LiveHubE2eeSession): void {
     session.adopted = true
     const { ws, e2ee, targetNodeId, channelId } = session
+    let pingSeq = 1
+    let missedPongs = 0
+    let lastTickMs = Date.now()
+    let pingTimer: ReturnType<typeof setInterval> | undefined
+    let pongTimer: ReturnType<typeof setTimeout> | undefined
+    const probeWaiters = new Set<(alive: boolean) => void>()
+
+    const resolveProbes = (alive: boolean) => {
+      if (!probeWaiters.size) return
+      for (const waiter of [...probeWaiters]) {
+        probeWaiters.delete(waiter)
+        waiter(alive)
+      }
+    }
+
+    const clearPongTimer = () => {
+      if (pongTimer !== undefined) {
+        clearTimeout(pongTimer)
+        pongTimer = undefined
+      }
+    }
+
+    const stopHeartbeat = () => {
+      if (pingTimer !== undefined) {
+        clearInterval(pingTimer)
+        pingTimer = undefined
+      }
+      clearPongTimer()
+      resolveProbes(false)
+    }
+
+    const sendHubPing = (): boolean => {
+      if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return false
+      try {
+        ws.send(JSON.stringify({ type: 'hub.ping', ts: pingSeq++ }))
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    const startHeartbeat = () => {
+      stopHeartbeat()
+      lastTickMs = Date.now()
+      pingTimer = setInterval(() => {
+        if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) {
+          stopHeartbeat()
+          return
+        }
+        const now = Date.now()
+        // A backgrounded tab can freeze timers for minutes; give it a clean probe window on wake.
+        if (now - lastTickMs > HUB_PING_INTERVAL_MS * 2) {
+          missedPongs = 0
+        }
+        lastTickMs = now
+        if (!sendHubPing()) {
+          stopHeartbeat()
+          return
+        }
+        clearPongTimer()
+        pongTimer = setTimeout(() => {
+          pongTimer = undefined
+          if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return
+          missedPongs += 1
+          if (missedPongs >= HUB_MAX_MISSED_PONGS) {
+            stopHeartbeat()
+            readyState = 3
+            session.closed = true
+            if (liveAuthorizedSession === session) liveAuthorizedSession = null
+            try {
+              ws.close(1000, 'Hub heartbeat timeout')
+            } catch {
+              // Ignore
+            }
+            virtualSocket.onclose?.({ code: 1006, reason: 'Hub heartbeat timeout' })
+          }
+        }, HUB_PING_TIMEOUT_MS)
+      }, HUB_PING_INTERVAL_MS)
+    }
+
+    virtualSocket.probe = (timeoutMs = 5_000) => {
+      if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false)
+      return new Promise<boolean>((resolve) => {
+        let settled = false
+        const done = (alive: boolean) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          probeWaiters.delete(done)
+          resolve(alive)
+        }
+        const timer = setTimeout(() => done(false), timeoutMs)
+        probeWaiters.add(done)
+        if (!sendHubPing()) done(false)
+      })
+    }
 
     virtualSocket.send = (rawBytes: Uint8Array | ArrayBuffer) => {
       if (readyState !== 1 || ws.readyState !== WebSocket.OPEN) {
@@ -878,6 +978,7 @@ export function createHubE2eeSocket(): SocketLike {
       if (readyState === 3) return
       readyState = 3
       session.closed = true
+      stopHeartbeat()
       if (liveAuthorizedSession === session) liveAuthorizedSession = null
       try {
         if (ws.readyState === WebSocket.OPEN) {
@@ -911,9 +1012,18 @@ export function createHubE2eeSocket(): SocketLike {
         return
       }
 
+      missedPongs = 0
+      clearPongTimer()
+
+      if (msg.type === 'hub.pong') {
+        resolveProbes(true)
+        return
+      }
+
       if (msg.type === 'hub.peer_offline' && msg.targetId === targetNodeId) {
         readyState = 3
         session.closed = true
+        stopHeartbeat()
         if (liveAuthorizedSession === session) liveAuthorizedSession = null
         try {
           ws.close()
@@ -925,12 +1035,14 @@ export function createHubE2eeSocket(): SocketLike {
       }
 
       if (msg.type === 'hub.relay' && msg.fromId === targetNodeId && msg.channelId === channelId) {
+        resolveProbes(true)
         const payload = msg.payload
         if (payload.kind === 'e2ee.frame') {
           const opened = e2ee.open(payload.seq, payload.data)
           if (!opened.ok) {
             readyState = 3
             session.closed = true
+            stopHeartbeat()
             if (liveAuthorizedSession === session) liveAuthorizedSession = null
             try {
               ws.close(4002, opened.error.message)
@@ -950,6 +1062,7 @@ export function createHubE2eeSocket(): SocketLike {
           session.closeCode = closeCode
           readyState = 3
           session.closed = true
+          stopHeartbeat()
           if (liveAuthorizedSession === session) liveAuthorizedSession = null
           if (closeCode === 4003) {
             removeStoredHubTarget(targetNodeId)
@@ -972,6 +1085,7 @@ export function createHubE2eeSocket(): SocketLike {
       if (readyState === 3) return
       readyState = 3
       session.closed = true
+      stopHeartbeat()
       if (liveAuthorizedSession === session) liveAuthorizedSession = null
       const code = session.closeCode ?? ev.code ?? 1006
       if (code === 4003) {
@@ -984,10 +1098,12 @@ export function createHubE2eeSocket(): SocketLike {
       if (readyState !== 0) return
       if (ws.readyState !== WebSocket.OPEN) {
         readyState = 3
+        stopHeartbeat()
         virtualSocket.onclose?.({ code: 1006, reason: 'Hub socket closed before adoption' })
         return
       }
       readyState = 1
+      startHeartbeat()
       virtualSocket.onopen?.()
     })
   }

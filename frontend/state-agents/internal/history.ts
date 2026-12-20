@@ -83,6 +83,7 @@ class Channel {
   cursor = 0
   through = 0
   missed = 0
+  syncing = false
   olderFailed = false
   scheduled = false
 }
@@ -124,19 +125,19 @@ export function createAgentHistory(host: Host) {
     }
   }
 
-  function suspend(channel: Channel, unsubscribe: boolean) {
+  function suspend(channel: Channel, unsubscribe: boolean, preserveApprovals = false) {
     channel.version++
     channel.controller?.abort()
     channel.controller = undefined
     if (unsubscribe && channel.registered && connection === client.getConnectionSnapshot()) {
       void client.call(RPC_METHOD.AGENT_UNSUBSCRIBE, { sessionId: channel.id })
     }
-    channel.active = channel.registered = channel.ready = false
+    channel.active = channel.registered = channel.ready = channel.syncing = false
     channel.queued.clear()
     channel.applied.length = 0
     channel.approvalTraces.clear()
     channel.missed = 0
-    const model = host.current(channel.id)
+    const model = preserveApprovals ? undefined : host.current(channel.id)
     publish(channel, { loading: false, loadingOlder: false },
       model?.approvals.length ? { ...model, approvals: [] } : undefined)
   }
@@ -208,10 +209,16 @@ export function createAgentHistory(host: Host) {
   // every physical sequence up to that bound has been accounted for.
   async function sync(channel: Channel, repairThrough?: number) {
     const version = channel.version
-    if (!owns(channel, version) || channel.view.loading) return
+    if (!owns(channel, version) || channel.syncing) return
     const subscribe = channel.live > 0 && !archived.has(channel.id) && repairThrough === undefined
+    const initialLoad = channel.first === undefined && repairThrough === undefined
+    channel.syncing = true
     channel.olderFailed = false
-    publish(channel, { loading: true, error: null })
+    if (initialLoad) {
+      publish(channel, { loading: true, error: null })
+    } else if (channel.view.error !== null) {
+      publish(channel, { error: null })
+    }
     let snapshot: AgentHistoryPage | undefined
     let through = repairThrough
     let refreshPending = false
@@ -268,15 +275,21 @@ export function createAgentHistory(host: Host) {
           if (!refreshPending) model = consumeQueued(channel, model, hasOlder)
         }
         publish(channel, {
-          loading: !caughtUp, hasOlder, partialStart: first ? page.partialStart : channel.view.partialStart,
+          loading: initialLoad ? !caughtUp : false, hasOlder, partialStart: first ? page.partialStart : channel.view.partialStart,
           incomplete: channel.view.incomplete || page.gaps.length > 0
         }, updateBody(channel, model))
         reply.applied()
         if (!owns(channel, version)) return
       } while (channel.cursor < through)
+      channel.syncing = false
       if (refreshPending) await sync(channel)
     } catch (error) {
-      if (owns(channel, version)) fail(channel, error)
+      if (owns(channel, version)) {
+        channel.syncing = false
+        fail(channel, error)
+      }
+    } finally {
+      if (channel.version === version) channel.syncing = false
     }
   }
 
@@ -294,7 +307,7 @@ export function createAgentHistory(host: Host) {
         channel.active = true
         channel.controller = new AbortController()
         void sync(channel)
-      } else if (channel.ready && !channel.view.loading) {
+      } else if (channel.ready && !channel.syncing) {
         const target = channel.queued.size ? Math.min(...channel.queued.keys()) - 1 : channel.missed
         if (target > channel.cursor) void sync(channel, target)
       }
@@ -304,7 +317,7 @@ export function createAgentHistory(host: Host) {
   async function loadOlder(id: SessionId) {
     const channel = channels.get(id)
     if (!channel?.ready || !channel.first || !channel.view.hasOlder ||
-        channel.view.loadingOlder || channel.view.loading || !connection) return
+        channel.view.loadingOlder || channel.syncing || channel.view.loading || !connection) return
     const version = channel.version
     channel.olderFailed = false
     publish(channel, { loadingOlder: true, error: null })
@@ -338,7 +351,7 @@ export function createAgentHistory(host: Host) {
     },
     approvalsReady(id: SessionId) {
       const channel = liveChannel(id)
-      return !!channel?.ready && !channel.view.loading && !channel.queued.size && channel.missed <= channel.cursor
+      return !!channel?.ready && !channel.syncing && !channel.view.loading && !channel.queued.size && channel.missed <= channel.cursor
     },
     recheckApprovals(id: SessionId) {
       const channel = liveChannel(id)
@@ -378,7 +391,9 @@ export function createAgentHistory(host: Host) {
       if (connection === next) return
       connection = next
       for (const channel of channels.values()) {
-        if (channel.active) suspend(channel, false)
+        // Keep approvals rendered across transient disconnects; channel.ready = false
+        // still blocks approve() until the next live subscribe replaces them atomically.
+        if (channel.active) suspend(channel, false, true)
         if (next && channel.retained) schedule(channel)
       }
     },
@@ -395,7 +410,7 @@ export function createAgentHistory(host: Host) {
         return observe(delivery, 'dropped')
       }
       channel.queued.set(envelope.seq, delivery)
-      if (!channel.ready || channel.view.loading || !current) return
+      if (!channel.ready || channel.syncing || !current) return
       if (envelope.seq !== channel.cursor + 1) schedule(channel)
       else publish(channel, {}, updateBody(channel, consumeQueued(channel, current)))
     },

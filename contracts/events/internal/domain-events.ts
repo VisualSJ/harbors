@@ -23,7 +23,9 @@ export interface TerminalControlState {
 export interface TerminalSnapshot {
   readonly control?: TerminalControlState
   readonly sessionId: SessionId
+  readonly mode?: 'snapshot' | 'delta'
   readonly snapshotAnsi: string
+  readonly deltaBase64?: string
   readonly seq: number
   readonly cols: number
   readonly rows: number

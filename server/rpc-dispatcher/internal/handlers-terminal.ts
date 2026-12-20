@@ -62,12 +62,17 @@ export function createTerminalHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       const cols = asOptionalInt(params.cols)
       const rows = asOptionalInt(params.rows)
+      const afterSeq = asOptionalInt(params.afterSeq)
+      if (afterSeq !== undefined && afterSeq < 0) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'afterSeq must be a non-negative integer'))
+      }
 
       const writable = control.canWrite(conn, sessionId)
       const res = await sessionService.attachTerminal(
         sessionId,
         writable ? cols : undefined,
-        writable ? rows : undefined
+        writable ? rows : undefined,
+        afterSeq
       )
       if (!res.ok) return rpcErr(id, res.error)
       if (connections.get(conn.id) !== state) {
@@ -76,6 +81,7 @@ export function createTerminalHandlers(ctx: DispatcherContext): RpcMethodTable {
       }
       if (state.attachedPtySessions.has(sessionId)) sessionService.detachTerminal(sessionId)
       state.attachedPtySessions.add(sessionId)
+      releaseFlow(sessionId)
       return rpcOk(id, { ...res.value, control: control.attach(conn, sessionId) })
     },
 

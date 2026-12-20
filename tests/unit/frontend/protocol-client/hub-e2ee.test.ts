@@ -35,6 +35,10 @@ import {
   saveStoredHubTarget,
   selectHubTarget
 } from '../../../../frontend/protocol-client/index.js'
+import {
+  createHubE2eeSocket,
+  hubBrowserAccess
+} from '../../../../frontend/protocol-client/internal/hub-e2ee.js'
 
 afterEach(() => {
   resetHubClientMemoryForTests()
@@ -419,4 +423,204 @@ it('defaults to welcome mode on bare Hub visits, remembers multiple paired hosts
   removeStoredHubTarget(nodeB)
   expect(listStoredHubTargets()).toEqual([])
   expect(resolveHubEndpointConfig().mode).toBe('welcome')
+})
+
+it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), probes via hub.ping/pong, and times out on missed heartbeats', async () => {
+  vi.useFakeTimers()
+  const hostKey = generateEd25519KeyPair()
+  const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
+  const loc = new URL('https://relay.itharbors.com/')
+  const localData = new Map<string, string>()
+  const sessionData = new Map<string, string>()
+
+  vi.stubGlobal('location', loc)
+  vi.stubGlobal('window', { isSecureContext: true, location: loc })
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => localData.get(k) ?? null,
+    setItem: (k: string, v: string) => localData.set(k, v),
+    removeItem: (k: string) => localData.delete(k)
+  })
+  vi.stubGlobal('sessionStorage', {
+    getItem: (k: string) => sessionData.get(k) ?? null,
+    setItem: (k: string, v: string) => sessionData.set(k, v),
+    removeItem: (k: string) => sessionData.delete(k)
+  })
+  vi.stubGlobal('document', {
+    querySelector: (sel: string) => (sel.includes('content="hub"') ? {} : null)
+  })
+
+  saveStoredHubTarget({
+    nodeId: targetNodeId,
+    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    pairedAtMs: 1_000,
+    name: 'Studio Mac'
+  })
+
+  let respondToPings = true
+  const createdSockets: FakeHubWs[] = []
+
+  class FakeHubWs {
+    static OPEN = 1
+    static CONNECTING = 0
+    readyState = 1
+    closed = false
+    sent: Record<string, unknown>[] = []
+    onmessage: ((ev: { data: string }) => void) | null = null
+    onerror: (() => void) | null = null
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null
+
+    constructor() {
+      createdSockets.push(this)
+      queueMicrotask(() => {
+        this.onmessage?.({
+          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+        })
+      })
+    }
+
+    send(raw: string) {
+      const msg = JSON.parse(raw) as Record<string, unknown>
+      this.sent.push(msg)
+      if (msg.type === 'hub.auth_client') {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.welcome',
+              connectionId: 'hc_1',
+              actorId: msg.clientId,
+              role: 'client',
+              serverTimeMs: Date.now()
+            })
+          })
+        })
+      } else if (msg.type === 'hub.relay') {
+        const payload = msg.payload as Record<string, unknown>
+        if (payload.kind === 'e2ee.init') {
+          const respEph = generateX25519KeyPair()
+          const respNonce = randomHex(32)
+          const initiatorPublicKey = payload.initiatorPublicKey as string
+          const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const transcriptHash = computeE2eeTranscriptHash({
+            initiatorId,
+            initiatorPublicKey,
+            initiatorEphPublicKey: payload.ephPublicKey as string,
+            initiatorNonce: payload.nonce as string,
+            responderNodeId: targetNodeId,
+            responderPublicKey: hostKey.publicKey,
+            responderEphPublicKey: respEph.publicKey,
+            responderNonce: respNonce
+          })
+          const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
+          const keys = deriveE2eeSessionKeys(
+            'responder',
+            respEph.secretKey,
+            payload.ephPublicKey as string,
+            transcriptHash
+          )
+          if (keys.ok) {
+            createE2eeChannel({
+              channelId: msg.channelId as string,
+              role: 'responder',
+              sendKey: keys.value.sendKey,
+              recvKey: keys.value.recvKey
+            })
+          }
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.relay',
+                fromId: targetNodeId,
+                toId: initiatorId,
+                channelId: msg.channelId,
+                payload: {
+                  kind: 'e2ee.resp',
+                  responderNodeId: targetNodeId,
+                  responderName: 'Studio Mac',
+                  responderPublicKey: hostKey.publicKey,
+                  ephPublicKey: respEph.publicKey,
+                  nonce: respNonce,
+                  signature
+                }
+              })
+            })
+          })
+        } else if (payload.kind === 'e2ee.auth') {
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.relay',
+                fromId: targetNodeId,
+                toId: 'client',
+                channelId: msg.channelId,
+                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+              })
+            })
+          })
+        }
+      } else if (msg.type === 'hub.ping' && respondToPings) {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({ type: 'hub.pong', ts: msg.ts, serverTimeMs: Date.now() })
+          })
+        })
+      }
+    }
+
+    close(code = 1000, reason = '') {
+      if (this.closed) return
+      this.closed = true
+      this.readyState = 3
+      this.onclose?.({ code, reason })
+    }
+  }
+
+  vi.stubGlobal('WebSocket', FakeHubWs)
+
+  try {
+    // 1. Initial authorization establishes 1 Hub WebSocket
+    const initialStatus = await hubBrowserAccess('status')
+    expect(initialStatus).toEqual({ state: 'authorized' })
+    expect(createdSockets).toHaveLength(1)
+    const primaryWs = createdSockets[0]!
+
+    // 2. Adopt into virtual E2EE socket
+    const vSocket = createHubE2eeSocket()
+    const onOpen = vi.fn()
+    const onClose = vi.fn()
+    vSocket.onopen = onOpen
+    vSocket.onclose = onClose
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onOpen).toHaveBeenCalledOnce()
+
+    // 3. Returning to tab calls hubBrowserAccess('status'): MUST NOT open a new WS or close primaryWs!
+    const resumeStatus = await hubBrowserAccess('status')
+    expect(resumeStatus).toEqual({ state: 'authorized' })
+    expect(createdSockets).toHaveLength(1)
+    expect(primaryWs.closed).toBe(false)
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 4. Lightweight probe sends hub.ping and resolves true on hub.pong
+    const alive = await vSocket.probe!(5000)
+    expect(alive).toBe(true)
+    expect(primaryWs.sent.some((m) => m.type === 'hub.ping')).toBe(true)
+
+    // 5. Probe times out cleanly (returns false) when Hub stops answering pongs
+    respondToPings = false
+    const probePromise = vSocket.probe!(2000)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await probePromise).toBe(false)
+    expect(primaryWs.closed).toBe(false)
+
+    // 6. Periodic heartbeat tolerates missed pongs until HUB_MAX_MISSED_PONGS (3), then closes with 1006
+    // Advance 2 full cycles (25s + 10s each) -> still open
+    await vi.advanceTimersByTimeAsync(25_000 + 10_000)
+    expect(onClose).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(25_000 + 10_000)
+    expect(onClose).not.toHaveBeenCalled()
+    // 3rd missed pong triggers heartbeat timeout close
+    await vi.advanceTimersByTimeAsync(25_000 + 10_000)
+    expect(onClose).toHaveBeenCalledWith({ code: 1006, reason: 'Hub heartbeat timeout' })
+  } finally {
+    vi.useRealTimers()
+  }
 })
