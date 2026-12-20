@@ -80,6 +80,30 @@ function makeHubStatus(baseMs: number, overrides: Partial<HubStatus> = {}): HubS
   }
 }
 
+it('requires an explicit full-trust decision for a browser pairing', () => {
+  const { container, root } = mountContainer()
+  const runManage = vi.fn().mockResolvedValue(true)
+  const now = Date.now()
+  const status = makeHubStatus(now, { pending: [{
+    requestId: 'req-1', kind: 'device', peerId: 'device', publicKey: 'key', name: 'Phone',
+    hubId: 'lan', hubName: 'LAN', code: '123456', expiresAtMs: now + 60_000
+  }] })
+  try {
+    act(() => root.render(<HubGatewaySection
+      conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }} remote={true}
+      controller={{ status, error: '', busy: false, runManage, refreshInvite: async () => undefined, clearActiveInvite: () => {} }}
+    />))
+    const pending = container.querySelector('[data-testid="hub-pending-sas"]')!
+    expect(pending.textContent).toContain('123456')
+    expect(pending.querySelectorAll('input[type="checkbox"]')).toHaveLength(0)
+    expect(pending.querySelectorAll('button')).toHaveLength(2)
+    act(() => (pending.querySelector('[data-testid="sas-approve-standard"]') as HTMLButtonElement).click())
+    expect(runManage).toHaveBeenCalledWith({ action: 'decidePairing', requestId: 'req-1', allow: true, fullTrust: true })
+  } finally {
+    act(() => root.unmount())
+  }
+})
+
 describe('LanManager and NodePanel invite countdown, expiration, and activeInvite handling', () => {
   it('never lets stale activeInvite override updated officialInviteUrl, compensates clock skew, auto-refreshes copy when <15s, and blocks expired copy until regenerated', async () => {
     vi.useFakeTimers()

@@ -3,7 +3,7 @@ import type { DaemonAutostartResult } from '@harbor/contracts'
 import { Badge, Banner, Button, useT } from '../../design-system/index.js'
 import { settings, type ConnectionSnapshot } from '../../state-settings/index.js'
 
-export function ConnectionPage({ conn, remote = false }: { conn: ConnectionSnapshot; remote?: boolean }) {
+export function ConnectionPage({ conn }: { conn: ConnectionSnapshot; remote?: boolean }) {
   const t = useT()
   const connected = conn.state === 'connected'
   const busy =
@@ -73,7 +73,7 @@ export function ConnectionPage({ conn, remote = false }: { conn: ConnectionSnaps
   }, [connected])
 
   async function toggleAutostart() {
-    if (!autostart?.supported || remote || autostartBusy) return
+    if (!autostart?.supported || autostartBusy) return
     setAutostartBusy(true)
     setAutostartError('')
     const res = await settings.autostart(autostart.enabled ? 'disable' : 'enable')
@@ -117,9 +117,7 @@ export function ConnectionPage({ conn, remote = false }: { conn: ConnectionSnaps
             <small>
               {autostart && !autostart.supported
                 ? t('conn.autostart.unsupported')
-                : remote
-                  ? t('conn.autostart.remoteHint')
-                  : t('conn.autostart.hint')}
+                : t('conn.autostart.hint')}
             </small>
             {autostart?.servicePath && <small><code>{autostart.servicePath}</code></small>}
           </div>
@@ -143,7 +141,7 @@ export function ConnectionPage({ conn, remote = false }: { conn: ConnectionSnaps
                   : t(autostart.enabled ? 'conn.autostart.enabled' : 'conn.autostart.disabled')}
             </Badge>
           )}
-          {!remote && autostart?.supported && (
+          {autostart?.supported && (
             <Button
               size="sm"
               variant={autostart.enabled ? 'secondary' : 'primary'}

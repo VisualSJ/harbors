@@ -57,7 +57,7 @@ it('keeps full Bot settings parity on mobile and opens every settings link on th
   }
 })
 
-it('consolidates Devices & Connections into the 2-section Hub & Trust page and shows read-only host notices on mobile', () => {
+it('consolidates Devices & Connections into the 2-section Hub & Trust page and offers management on mobile', () => {
   const mobileCtx = { remote: true, multiHost: false, canManageLan: false, hasPluginActions: false }
   const desktopCtx = { remote: false, multiHost: false, canManageLan: true, hasPluginActions: false }
   const mobileSections = availableSettings(settingsPlugin.settings, mobileCtx)
@@ -86,7 +86,8 @@ it('consolidates Devices & Connections into the 2-section Hub & Trust page and s
     const page = document.querySelector('.hb-pref-page:not([hidden])')
     expect(page?.querySelectorAll('.hb-pref-devices-stack > section')).toHaveLength(2)
     expect(page?.querySelector('[data-testid="nodes-panel"]')).toBeNull()
-    expect(page?.querySelectorAll('.hb-banner')).toHaveLength(2)
+    expect(page?.querySelector('[data-testid="hub-authorized-browsers"]')).not.toBeNull()
+    expect(page?.querySelector('[data-testid="hub-lan-card"]')).not.toBeNull()
 
     act(() =>
       root.render(

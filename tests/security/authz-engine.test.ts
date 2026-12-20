@@ -269,6 +269,15 @@ describe('M2.1 composite RPC sub-action resolution and authorization', () => {
     expect(missingSubAction).toMatchObject({ allowed: false, code: 'POLICY_MISSING' })
   })
 
+  it('grants confirmed personal devices management while keeping unknown and peer-only actions closed', () => {
+    const subject = { ...remoteWith(FULL_DEVICE_CAPABILITIES), fullTrust: true }
+    expect(authorizeAction({ subject, action: RPC_METHOD.HUB_MANAGE, params: { action: 'createInvite' } }).allowed).toBe(true)
+    expect(authorizeAction({ subject, action: RPC_METHOD.AGENT_PLUGINS, params: { action: 'uninstall' } }).allowed).toBe(true)
+    expect(authorizeAction({ subject, action: RPC_METHOD.AGENT_SET_CONFIG, params: { configId: 'mode', value: 'bypass' } }).allowed).toBe(true)
+    expect(authorizeAction({ subject, action: 'unknown.unregistered' }).allowed).toBe(false)
+    expect(authorizeAction({ subject: remoteWith(FULL_DEVICE_CAPABILITIES), action: RPC_METHOD.HUB_MANAGE, params: { action: 'createInvite' } }).allowed).toBe(false)
+  })
+
   it('enforces local_only for agent.plugins installLink/uninstall even with FULL capabilities', () => {
     expect(
       authorizeAction({
@@ -576,6 +585,20 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
 
     expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toEqual(['m1', 'w1'])
     expect(onPtyWrite).not.toHaveBeenCalled()
+
+    // A new explicit confirmation is persisted and picked up by an already connected channel.
+    devices.approvePublicKey({
+      publicKey: deviceKey.publicKey, name: 'Test Phone', hubId: 'lan', hubName: 'LAN',
+      fullTrust: true, capabilities: FULL_DEVICE_CAPABILITIES
+    })
+    sendRpc('trusted', RPC_METHOD.HUB_STATUS)
+    await vi.waitFor(() => expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).toContain('trusted'))
+    expect(onRpcRequest.mock.calls.find(([, req]) => req.id === 'trusted')?.[0].fullTrust).toBe(true)
+
+    devices.revoke(deviceId)
+    sendRpc('revoked', RPC_METHOD.HUB_STATUS)
+    await vi.waitFor(() => expect(relays.some(({ payload }) => payload.kind === 'e2ee.close')).toBe(true))
+    expect(onRpcRequest.mock.calls.map(([, req]) => req.id)).not.toContain('revoked')
     devices.close()
   })
 

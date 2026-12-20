@@ -262,6 +262,7 @@ export interface HubPendingPairing {
 export interface HubAuthorizedDevice {
   readonly deviceId: string
   readonly publicKey?: string
+  readonly fullTrust?: boolean
   readonly name: string
   readonly hubId?: string
   readonly canonicalHubKey?: string
@@ -396,6 +397,7 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
       action: z.literal('decidePairing'),
       requestId: z.string().trim().min(1).max(128),
       allow: z.boolean(),
+      fullTrust: z.boolean().optional(),
       multiHost: z.boolean().optional(),
       capabilities: DeviceCapabilitiesSchema.optional()
     })

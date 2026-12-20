@@ -67,6 +67,7 @@ export interface HubDeviceStorePort {
     readonly hubId: string
     readonly canonicalHubKey?: string
     readonly hubName: string
+    readonly fullTrust?: boolean
     readonly multiHost?: boolean
     readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
   }): HubAuthorizedDevice
@@ -77,6 +78,7 @@ export interface HubDeviceStorePort {
     readonly hubId?: string
     readonly hubName: string
     readonly multiHost: boolean
+    readonly fullTrust?: boolean
     readonly capabilities?: DeviceCapabilities
     readonly maxExpiresAtMs?: number
     readonly graceExpiresAtMs?: number
@@ -102,6 +104,7 @@ export interface BrowserVirtualConnection {
   readonly clientKind: 'remote'
   readonly deviceId: string
   multiHost?: boolean
+  fullTrust?: boolean
   deviceCapabilities?: DeviceCapabilities
   readonly capabilities: readonly string[]
   sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
@@ -138,7 +141,7 @@ export interface PendingDeviceSasApproval {
   readonly channelId: string
   readonly code: string
   readonly expiresAtMs: number
-  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>): boolean
+  approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean): boolean
   deny(): void
 }
 
@@ -285,6 +288,9 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     if (!effectiveRule) {
       return { allowed: false, code: 'POLICY_MISSING', reason: `Unknown sub-action for ${action}` }
     }
+    if (subject.kind === 'remote_device' && subject.fullTrust === true && effectiveRule.access !== 'sync_tasks') {
+      return { allowed: true, code: 'ALLOWED', reason: 'Confirmed personal device' }
+    }
     if (effectiveRule.access === 'local_only') {
       return { allowed: false, code: 'LOCAL_ONLY', reason: 'Local access required', requiredCapability: 'local_only' }
     }
@@ -358,6 +364,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       subject: {
         kind: 'remote_device',
         deviceId: session.deviceId,
+        fullTrust: session.conn.fullTrust === true,
         capabilities: session.conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
       },
       action,
@@ -372,6 +379,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     deviceId: string,
     publicKey: string,
     initialCaps: DeviceCapabilities,
+    fullTrust: boolean,
     e2ee: E2eeChannel,
     negotiation: E2eeChannelNegotiation
   ): ActiveBrowserSession {
@@ -396,6 +404,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       transport: 'ws',
       clientKind: 'remote',
       deviceId,
+      fullTrust,
       ...(initialCaps.multiHost ? { multiHost: true } : {}),
       deviceCapabilities: initialCaps,
       capabilities: negotiation.effectiveCapabilities,
@@ -585,6 +594,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           const liveCaps = currentAuth.capabilities
             ? normalizeDeviceCapabilities(currentAuth.capabilities)
             : resolveLiveDeviceCapabilities(session.deviceId, currentAuth.multiHost)
+          session.conn.fullTrust = currentAuth.fullTrust === true
           session.conn.deviceCapabilities = liveCaps
           session.conn.multiHost = liveCaps.multiHost ? true : undefined
           if (!session.helloCompleted) {
@@ -618,6 +628,15 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           })
           continue
         }
+
+        const liveAuth = deps.devices.authorizePublicKey(session.publicKey)
+        if (!liveAuth) {
+          session.conn.fullTrust = false
+          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+          session.destroy(true, 4003, 'Device revoked')
+          continue
+        }
+        session.conn.fullTrust = liveAuth.fullTrust === true
 
         // Slide 30-day expiry forward (throttled in device registry) while the paired session stays active
         deps.devices.touchActiveDevice?.(session.deviceId)
@@ -1010,6 +1029,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             hs.deviceId,
             hs.publicKey,
             existingCaps,
+            existingDevice.fullTrust === true,
             e2ee,
             hs.negotiation
           )
@@ -1106,7 +1126,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           channelId,
           code: sasCode,
           expiresAtMs,
-          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>): boolean {
+          approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>, fullTrust?: boolean): boolean {
             const pendingEntry = awaitingApproval.get(mapKey)
             awaitingApproval.delete(mapKey)
             if (!pendingEntry || pendingEntry.requestId !== requestId || now() > expiresAtMs) {
@@ -1133,12 +1153,13 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               hubId,
               canonicalHubKey: hs.canonicalHubKey,
               hubName,
+              fullTrust: fullTrust === true,
               multiHost: approvedCaps.multiHost,
               capabilities: approvedCaps
             })
             deps.consumeInvite(boundInviteId)
             deps.onAuthPolicyChanged()
-            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, e2ee, hs.negotiation)
+            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, fullTrust === true, e2ee, hs.negotiation)
             deps.sendRelay(hubId, fromId, channelId, {
               kind: 'e2ee.state',
               state: 'authorized',
@@ -1239,6 +1260,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       const normalized = normalizeDeviceCapabilities(nextCaps)
       for (const session of [...activeSessions.values()]) {
         if (session.deviceId !== deviceId || session.closed) continue
+        session.conn.fullTrust = false
         session.conn.deviceCapabilities = normalized
         session.conn.multiHost = normalized.multiHost ? true : undefined
         deps.bridge.onPermissionsChanged?.(session.conn)
@@ -1250,6 +1272,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         if (session.deviceId === deviceId) {
           // Immediately clear in-memory capabilities so any in-flight async RPC
           // fails closed on recheck before the socket close finishes (SEC-02).
+          session.conn.fullTrust = false
           session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
           session.conn.multiHost = undefined
           deps.bridge.onPermissionsChanged?.(session.conn)

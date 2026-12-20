@@ -1,8 +1,5 @@
 import {
-  DEFAULT_DEVICE_CAPABILITIES,
   HUB_SECRET_MIN_LENGTH,
-  normalizeDeviceCapabilities,
-  type DeviceCapabilities,
   type HubInviteResult,
   type HubLinkState,
   type HubManageParams,
@@ -14,7 +11,6 @@ import {
   Badge,
   Banner,
   Button,
-  ConfirmDialog,
   CopyButton,
   Disclosure,
   Field,
@@ -443,26 +439,6 @@ export function LanManager({ onOpen, conn }: { onOpen?: () => void; conn?: Conne
   )
 }
 
-const EXTENDED_CAPABILITY_KEYS = [
-  'taskExecute',
-  'approvalHighRisk',
-  'terminalRead',
-  'terminalControl',
-  'adminSettings',
-  'multiHost'
-] as const
-
-type ExtendedCapKey = (typeof EXTENDED_CAPABILITY_KEYS)[number]
-
-const CAP_LABEL_KEY: Readonly<Record<ExtendedCapKey, 'hub.cap.taskExecute' | 'hub.cap.approvalHighRisk' | 'hub.cap.terminalRead' | 'hub.cap.terminalControl' | 'hub.cap.adminSettings' | 'hub.cap.multiHost'>> = {
-  taskExecute: 'hub.cap.taskExecute',
-  approvalHighRisk: 'hub.cap.approvalHighRisk',
-  terminalRead: 'hub.cap.terminalRead',
-  terminalControl: 'hub.cap.terminalControl',
-  adminSettings: 'hub.cap.adminSettings',
-  multiHost: 'hub.cap.multiHost'
-}
-
 export function HubGatewaySection({
   conn,
   remote,
@@ -480,31 +456,12 @@ export function HubGatewaySection({
   const [hubSecret, setHubSecret] = useState('')
   const [hubVis, setHubVis] = useState<HubVisibility>('paired_only')
   const [pairWebDraft, setPairWebDraft] = useState('')
-  const [pendingCapsByReq, setPendingCapsByReq] = useState<Record<string, Partial<Record<ExtendedCapKey, boolean>>>>({})
 
   useEffect(() => {
     setPairWebDraft(status?.pairWebBaseUrl ?? '')
   }, [status?.pairWebBaseUrl])
 
   const pending = status?.pending ?? []
-
-  function togglePendingCap(requestId: string, cap: ExtendedCapKey) {
-    setPendingCapsByReq((prev) => {
-      const current = prev[requestId] ?? {}
-      return {
-        ...prev,
-        [requestId]: { ...current, [cap]: !current[cap] }
-      }
-    })
-  }
-
-  function buildApprovalCaps(requestId: string): DeviceCapabilities {
-    const extras = pendingCapsByReq[requestId] ?? {}
-    return normalizeDeviceCapabilities({
-      ...DEFAULT_DEVICE_CAPABILITIES,
-      ...extras
-    })
-  }
 
   async function handleAddHub() {
     const cleanSecret = hubSecret.trim()
@@ -527,7 +484,7 @@ export function HubGatewaySection({
 
   return (
     <div className="hb-pref-form">
-      {!remote && pending.length > 0 && (
+      {pending.length > 0 && (
         <section className="hb-adapters-section" aria-live="polite" data-testid="hub-pending-sas">
           <h4 className="hb-adapters-section__title hb-adapters-section__title--warning">
             {t('hub.pendingTitle', { count: pending.length })}
@@ -557,16 +514,12 @@ export function HubGatewaySection({
                         variant="primary"
                         disabled={busy}
                         data-testid="sas-approve-standard"
-                        onClick={() => {
-                          const caps = buildApprovalCaps(req.requestId)
-                          void runManage({
-                            action: 'decidePairing',
-                            requestId: req.requestId,
-                            allow: true,
-                            multiHost: caps.multiHost,
-                            capabilities: caps
-                          })
-                        }}
+                        onClick={() => void runManage({
+                          action: 'decidePairing',
+                          requestId: req.requestId,
+                          allow: true,
+                          fullTrust: true
+                        })}
                       >
                         {t('hub.allowStandard')}
                       </Button>
@@ -601,27 +554,7 @@ export function HubGatewaySection({
                     </Button>
                   </div>
                 </div>
-                {req.kind === 'device' && (
-                  <Disclosure summary={t('hub.extendedCapsTitle')}>
-                    <div className="hb-lan-stack">
-                      {EXTENDED_CAPABILITY_KEYS.map((capKey) => {
-                        const checked = Boolean(pendingCapsByReq[req.requestId]?.[capKey])
-                        return (
-                          <label key={capKey} className="hb-lan-row">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={busy}
-                              data-testid={`sas-cap-${capKey}`}
-                              onChange={() => togglePendingCap(req.requestId, capKey)}
-                            />
-                            <span>{t(CAP_LABEL_KEY[capKey])}</span>
-                          </label>
-                        )
-                      })}
-                    </div>
-                  </Disclosure>
-                )}
+                {req.kind === 'device' && <p>{t('hub.fullTrustHint')}</p>}
               </article>
             ))}
           </div>
@@ -630,10 +563,7 @@ export function HubGatewaySection({
 
       <ConnectionPage conn={conn} remote={remote} />
 
-      {remote ? (
-        <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
-      ) : (
-        <>
+      <>
           {error && <Banner variant="danger">{error}</Banner>}
           {status?.securityPersistenceDegraded && (
             <Banner variant="danger" data-testid="hub-persistence-degraded-banner">
@@ -999,8 +929,7 @@ export function HubGatewaySection({
               </div>
             )}
           </section>
-        </>
-      )}
+      </>
     </div>
   )
 }
@@ -1014,34 +943,6 @@ export function AuthorizedBrowsersSection({
   const { status, busy, runManage } = controller
   const devices = status?.devices ?? []
   const nowMs = status?.serverTimeMs ?? Date.now()
-  const [confirmCapIncrease, setConfirmCapIncrease] = useState<{
-    readonly deviceId: string
-    readonly name: string
-    readonly cap: ExtendedCapKey
-    readonly nextCaps: DeviceCapabilities
-  } | null>(null)
-
-  function handleToggleCap(
-    deviceId: string,
-    name: string,
-    currentCaps: DeviceCapabilities,
-    cap: ExtendedCapKey
-  ) {
-    const enabling = !currentCaps[cap]
-    const nextCaps = normalizeDeviceCapabilities({
-      ...currentCaps,
-      [cap]: enabling
-    })
-    if (enabling) {
-      setConfirmCapIncrease({ deviceId, name, cap, nextCaps })
-      return
-    }
-    void runManage({
-      action: 'setDeviceCapabilities',
-      deviceId,
-      capabilities: nextCaps
-    })
-  }
 
   return (
     <section className="hb-adapters-section" data-testid="hub-authorized-browsers">
@@ -1051,12 +952,6 @@ export function AuthorizedBrowsersSection({
       ) : (
         <div className="hb-adapters-list">
           {devices.map((device) => {
-            const deviceCaps = normalizeDeviceCapabilities(
-              device.capabilities ?? {
-                ...DEFAULT_DEVICE_CAPABILITIES,
-                multiHost: Boolean(device.multiHost)
-              }
-            )
             const graceDays =
               device.graceExpiresAtMs !== undefined
                 ? Math.max(0, Math.ceil((device.graceExpiresAtMs - nowMs) / 86_400_000))
@@ -1073,9 +968,6 @@ export function AuthorizedBrowsersSection({
                       <bdi>{device.name}</bdi>
                     </span>
                     <Badge variant="neutral">{t('hub.viaRoute', { hub: device.hubName })}</Badge>
-                    <Badge variant={deviceCaps.multiHost ? 'success' : 'neutral'}>
-                      {t(deviceCaps.multiHost ? 'hub.multiHostOn' : 'hub.multiHostOff')}
-                    </Badge>
                     {graceDays !== undefined && (
                       <Badge variant="danger" data-testid="device-grace-badge">
                         {t('hub.graceBadge', { days: graceDays })}
@@ -1088,16 +980,6 @@ export function AuthorizedBrowsersSection({
                     )}
                   </div>
                   <div className="hb-adapters-toolbar__actions">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() =>
-                        handleToggleCap(device.deviceId, device.name, deviceCaps, 'multiHost')
-                      }
-                    >
-                      {t('hub.multiHostToggle')}
-                    </Button>
                     <Button
                       size="sm"
                       variant="danger"
@@ -1113,6 +995,7 @@ export function AuthorizedBrowsersSection({
                     </Button>
                   </div>
                 </div>
+                {!device.fullTrust && <p>{t('hub.legacyTrustHint')}</p>}
                 <small className="hb-adapter-card__path">
                   ID: {device.deviceId.slice(0, 16)} ·{' '}
                   {t('lan.approved', {
@@ -1120,50 +1003,10 @@ export function AuthorizedBrowsersSection({
                     expires: new Date(device.expiresAtMs).toLocaleDateString()
                   })}
                 </small>
-                <Disclosure summary={t('hub.extendedCapsTitle')}>
-                  <div className="hb-lan-stack">
-                    {EXTENDED_CAPABILITY_KEYS.map((capKey) => (
-                      <label key={capKey} className="hb-lan-row">
-                        <input
-                          type="checkbox"
-                          checked={deviceCaps[capKey]}
-                          disabled={busy}
-                          onChange={() =>
-                            handleToggleCap(device.deviceId, device.name, deviceCaps, capKey)
-                          }
-                        />
-                        <span>{t(CAP_LABEL_KEY[capKey])}</span>
-                      </label>
-                    ))}
-                  </div>
-                </Disclosure>
               </article>
             )
           })}
         </div>
-      )}
-      {confirmCapIncrease && (
-        <ConfirmDialog
-          title={t('hub.capIncreaseTitle')}
-          confirmLabel={t('hub.capIncreaseConfirm')}
-          onClose={() => setConfirmCapIncrease(null)}
-          onConfirm={() => {
-            const target = confirmCapIncrease
-            setConfirmCapIncrease(null)
-            void runManage({
-              action: 'setDeviceCapabilities',
-              deviceId: target.deviceId,
-              capabilities: target.nextCaps
-            })
-          }}
-        >
-          <p className="hb-confirm-copy">
-            {t('hub.capIncreaseDesc', {
-              name: confirmCapIncrease.name,
-              cap: t(CAP_LABEL_KEY[confirmCapIncrease.cap])
-            })}
-          </p>
-        </ConfirmDialog>
       )}
     </section>
   )

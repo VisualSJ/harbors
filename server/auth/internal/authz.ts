@@ -141,7 +141,10 @@ export function checkDangerousBypassSwitch(input: {
         'bypass'
       )
     case 'remote_device':
-      return deny('BYPASS_DENIED', 'Remote devices cannot enable or switch to bypass mode', 'bypass')
+      if (input.subject.fullTrust === true && input.confirmDangerousBypass === true) {
+        return allow('Trusted device explicitly confirmed dangerous bypass mode')
+      }
+      return deny('BYPASS_DENIED', 'Remote devices cannot enable or switch to bypass mode without confirmation', 'bypass')
     case 'managed_agent':
       return deny('BYPASS_DENIED', 'Managed agent processes cannot enable or switch to bypass mode', 'bypass')
     case 'peer_node':
@@ -283,11 +286,12 @@ function authorizeRemoteDevice(ctx: AuthzContext, effectiveRule: AuthzActionRule
   const { subject, action, params, resource } = ctx
   if (subject.kind !== 'remote_device') return deny('CAPABILITY_DENIED', 'Invalid remote device subject')
 
-  if (effectiveRule.access === 'local_only') {
-    return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')
-  }
   if (effectiveRule.access === 'sync_tasks') {
     return deny('PEER_DENIED', `Action ${action} is restricted to peer-to-peer sync`, 'syncTasks')
+  }
+  if (subject.fullTrust === true) return allow('Confirmed personal device')
+  if (effectiveRule.access === 'local_only') {
+    return deny('LOCAL_ONLY', `Action ${action} is restricted to local host`, 'local_only')
   }
 
   // Bypass safety mode boundary for remote devices (always fail-closed).

@@ -277,10 +277,10 @@ export function createDeviceRegistry(
     'UPDATE devices SET lastSeenAtMs = ?, expiresAtMs = ? WHERE deviceId = ?'
   )
   const list = db.prepare(
-    'SELECT deviceId, name, ip, approvedAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
+    'SELECT deviceId, name, ip, approvedAtMs, expiresAtMs, multiHost, capabilities, fullTrust, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
   )
   const listHub = db.prepare(
-    'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
+    'SELECT deviceId, publicKey, name, ip, hubId, canonicalHubKey, hubName, approvedAtMs, lastSeenAtMs, expiresAtMs, multiHost, capabilities, fullTrust, maxExpiresAtMs, graceExpiresAtMs FROM devices WHERE expiresAtMs > ? ORDER BY approvedAtMs DESC'
   )
   const insert = db.prepare(
     'INSERT INTO devices (deviceId, hash, name, ip, approvedAtMs, expiresAtMs, multiHost, capabilities, maxExpiresAtMs, graceExpiresAtMs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -382,6 +382,7 @@ export function createDeviceRegistry(
           return {
             deviceId: String(rec.deviceId),
             ...(typeof rec.publicKey === 'string' ? { publicKey: rec.publicKey } : {}),
+            fullTrust: rec.fullTrust === 1,
             name: String(rec.name),
             ...(typeof rec.hubId === 'string' ? { hubId: rec.hubId } : {}),
             ...(typeof rec.canonicalHubKey === 'string' ? { canonicalHubKey: rec.canonicalHubKey } : {}),

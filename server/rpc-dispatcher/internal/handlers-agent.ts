@@ -127,7 +127,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
-    if (conn && endpoint(conn) === 'device' && !stopping && worker) {
+    if (conn && endpoint(conn) === 'device' && !conn.fullTrust && !stopping && worker) {
       const effectiveTier = resolveEffectiveSessionTier(worker, ctx.deps).tier
       if (effectiveTier === 'bypass') {
         return rpcErr(
@@ -241,8 +241,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         conn.managedAgent || conn.managedSessionId || asNonEmptyString(params.fromBotSession)
       )
       const canManageLocal =
-        !remote &&
-        conn.clientKind !== 'remote' &&
+        (!remote || conn.fullTrust === true) &&
+        (conn.clientKind !== 'remote' || conn.fullTrust === true) &&
         conn.clientKind !== 'hook' &&
         !conn.id.startsWith('peer-') &&
         !isManaged
@@ -433,13 +433,14 @@ export function createAgentHandlers(ctx: DispatcherContext) {
             createHarborError('UNAUTHORIZED', 'Remote devices cannot override sensitive environment variables')
           )
         }
-        if (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass') {
+        if (!conn.fullTrust && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
           return rpcErr(
             id,
             createHarborError('UNAUTHORIZED', 'Remote devices cannot create bypass sessions')
           )
         }
-      } else if (!sideOfSessionId && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
+      }
+      if (!sideOfSessionId && (endpoint(conn) !== 'device' || conn.fullTrust) && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
         if (params.confirmDangerousBypass !== true) {
           return rpcErr(
             id,
@@ -771,7 +772,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const targetTier = isModeConfig ? normalizePermissionTier(value, session?.agentKind) : undefined
       const isEnablingBypass = isModeConfig && (value === 'bypass' || targetTier === 'bypass')
       if (isEnablingBypass) {
-        if (endpoint(conn) === 'device') {
+        if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(
             id,
             createHarborError('UNAUTHORIZED', 'Remote devices cannot switch sessions to bypass mode')

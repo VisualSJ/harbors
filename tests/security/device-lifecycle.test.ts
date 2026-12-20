@@ -372,6 +372,38 @@ describe('Device capabilities enforcement and audit fail-closed vs immediate red
     expect(DEVICE_CAPABILITIES).toHaveLength(11)
   })
 
+  it('rechecks trusted device authorization after an asynchronous management audit', async () => {
+    await withTempDir(async (dir) => {
+      const devices = createDeviceRegistry(join(dir, 'devices.db'), () => {}, () => {})
+      const approved = devices.approvePublicKey({
+        publicKey: generateEd25519KeyPair().publicKey, name: 'Phone', hubId: 'lan', hubName: 'LAN'
+      })
+      const audit = makeStubAudit()
+      let authorized = true
+      const originalRecord = audit.record.bind(audit)
+      vi.spyOn(audit, 'record').mockImplementation(async (event) => {
+        const result = await originalRecord(event)
+        authorized = false
+        return result
+      })
+      const nodes = createNodes({
+        dataDir: dir, loopbackOnly: true, devices, securityAudit: audit,
+        execute: async () => ({}), changed: () => {},
+        openWorkbench: () => ({ call: async () => ({}), close: () => {} })
+      })
+      try {
+        const result = await nodes.manageHub({
+          action: 'setDeviceCapabilities', deviceId: approved.deviceId, capabilities: FULL_DEVICE_CAPABILITIES
+        }, () => authorized)
+        expect(result.ok).toBe(false)
+        expect(devices.capabilities(approved.deviceId)).toEqual(DEFAULT_DEVICE_CAPABILITIES)
+      } finally {
+        await nodes.close()
+        devices.close()
+      }
+    })
+  })
+
   it('fails closed on privilege_increase audit failure and applies privilege_reduction immediately even if audit fails', async () => {
     await withTempDir(async (dir) => {
       const devices = createDeviceRegistry(join(dir, 'devices.db'), () => {}, () => {})

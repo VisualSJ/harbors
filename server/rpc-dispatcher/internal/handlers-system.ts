@@ -28,14 +28,14 @@ export function createSystemHandlers(ctx: DispatcherContext): RpcMethodTable {
     },
 
     [RPC_METHOD.DAEMON_AUTOSTART]: async ({ id, conn, params, remote }) => {
-      if (conn.clientKind === 'remote' || conn.clientKind === 'hook' || !ctx.deps.manageAutostart) {
+      if ((conn.clientKind === 'remote' && !conn.fullTrust) || conn.clientKind === 'hook' || !ctx.deps.manageAutostart) {
         return rpcErr(id, createHarborError('UNAUTHORIZED', '仅限本机桌面端或本机 CLI 管理开机自启'))
       }
       const parsed = DaemonAutostartParamsSchema.safeParse(params)
       if (!parsed.success) {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效的 autostart 操作参数'))
       }
-      if (remote && parsed.data.action !== 'status') {
+      if (remote && !conn.fullTrust && parsed.data.action !== 'status') {
         return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理开机自启开关'))
       }
       try {

@@ -11,6 +11,7 @@ import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from '
 export interface TransportConnection {
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
+  readonly fullTrust?: boolean
   readonly multiHost?: boolean
   /** Optional explicit 11-capability grant for remote devices (persisted in M2.3). */
   readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>

@@ -381,6 +381,7 @@ export type AuthzSubject =
   | {
       readonly kind: 'remote_device'
       readonly deviceId: string
+      readonly fullTrust?: boolean
       readonly capabilities?: Partial<Record<DeviceCapability, boolean>> | null
       readonly multiHost?: boolean
     }

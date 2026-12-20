@@ -38,7 +38,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
       const isEnablingBypass = row.values.safetyMode === 'bypass'
       const isLeavingBypass = prevRow?.values.safetyMode === 'bypass' && !isEnablingBypass
       if (isEnablingBypass) {
-        if (endpoint(conn) === 'device') {
+        if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
         }
         if ((params as { confirmDangerousBypass?: unknown }).confirmDangerousBypass !== true) {

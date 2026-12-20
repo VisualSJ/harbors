@@ -8,6 +8,7 @@ import {
   COMPAT_STEPS,
   createHarborError,
   DEFAULT_DEVICE_CAPABILITIES,
+  FULL_DEVICE_CAPABILITIES,
   DEFAULT_PEER_WRITE_CAP_CEILING,
   DENY_ALL_DEVICE_CAPABILITIES,
   DENY_PEER_EFFECTIVE_GRANT,
@@ -127,6 +128,7 @@ interface StoredNodesState {
 }
 
 interface BrowserSubscriber {
+  readonly fullTrust?: boolean
   readonly deviceId?: string
   readonly multiHost?: boolean
   readonly deviceCapabilities?: Readonly<Record<string, boolean>>
@@ -2048,7 +2050,7 @@ export function createNodes(options: CreateNodesOptions) {
     }
   }
 
-  async function manageHub(rawParams: unknown): Promise<Result<HubStatus & { readonly invite?: HubInviteResult }>> {
+  async function manageHub(rawParams: unknown, stillAuthorized: () => boolean = () => true): Promise<Result<HubStatus & { readonly invite?: HubInviteResult }>> {
     if (closed) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
     if (unavailable) {
       return err(
@@ -2064,6 +2066,14 @@ export function createNodes(options: CreateNodesOptions) {
     }
     const input: HubManageParams = parsed.data
 
+    const recordManagedAudit: typeof recordAudit = async (entry) => {
+      const result = await recordAudit(entry)
+      if (entry.actionClass === 'privilege_increase' && !stillAuthorized()) {
+        throw new Error('Device authorization revoked')
+      }
+      return result
+    }
+    if (!stillAuthorized()) return err(createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
     try {
       switch (input.action) {
         case 'setLan': {
@@ -2071,7 +2081,7 @@ export function createNodes(options: CreateNodesOptions) {
             if (input.host && !listLanHosts().includes(input.host)) {
               return err(createHarborError('INVALID_ARGUMENT', '请选择有效的本机局域网地址'))
             }
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_increase',
               category: 'hub',
               action: 'hub.setLan.enable',
@@ -2095,7 +2105,7 @@ export function createNodes(options: CreateNodesOptions) {
             return ok(buildHubStatus())
           } else {
             const stopped = await stopEmbeddedLanHub()
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_reduction',
               category: 'hub',
               action: 'hub.setLan.disable',
@@ -2115,7 +2125,7 @@ export function createNodes(options: CreateNodesOptions) {
         }
         case 'setOfficial': {
           if (input.enabled) {
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_increase',
               category: 'hub',
               action: 'hub.setOfficial.enable',
@@ -2153,7 +2163,7 @@ export function createNodes(options: CreateNodesOptions) {
             options.changed()
             emitHubChanged()
           }
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'hub',
             action: 'hub.setOfficial.disable',
@@ -2188,7 +2198,7 @@ export function createNodes(options: CreateNodesOptions) {
             options.changed()
             emitHubChanged()
           }
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'informational',
             category: 'hub',
             action: nextUrl ? 'hub.setPairWebBaseUrl' : 'hub.clearPairWebBaseUrl',
@@ -2231,7 +2241,7 @@ export function createNodes(options: CreateNodesOptions) {
           }
           const cleanSecret = input.secret?.trim() || undefined
           const visibility = cleanSecret ? (input.visibility ?? 'paired_only') : 'paired_only'
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_increase',
             category: 'hub',
             action: 'hub.upstream.add',
@@ -2302,7 +2312,7 @@ export function createNodes(options: CreateNodesOptions) {
             urlOrSecretChanged ||
             (current.visibility !== 'discoverable' && updated.visibility === 'discoverable')
           if (isPrivilegeIncrease) {
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_increase',
               category: 'hub',
               action: 'hub.upstream.update',
@@ -2347,7 +2357,7 @@ export function createNodes(options: CreateNodesOptions) {
             options.changed()
             emitHubChanged()
           }
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'hub',
             action: 'hub.upstream.update',
@@ -2385,7 +2395,7 @@ export function createNodes(options: CreateNodesOptions) {
             options.changed()
             emitHubChanged()
           }
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'hub',
             action: 'hub.upstream.remove',
@@ -2411,7 +2421,9 @@ export function createNodes(options: CreateNodesOptions) {
         case 'decidePairing': {
           sweepExpiredTickets()
           const item = pendingSas.get(input.requestId)
-          const effectiveCaps = input.capabilities !== undefined
+          const effectiveCaps = input.fullTrust === true && input.allow
+            ? FULL_DEVICE_CAPABILITIES
+            : input.capabilities !== undefined
             ? normalizeDeviceCapabilities(input.capabilities)
             : normalizeDeviceCapabilities({
                 ...DEFAULT_DEVICE_CAPABILITIES,
@@ -2419,7 +2431,7 @@ export function createNodes(options: CreateNodesOptions) {
               })
           if (!item) {
             if (input.allow) {
-              const auditRes = await recordAudit({
+              const auditRes = await recordManagedAudit({
                 actionClass: 'privilege_increase',
                 category: 'pairing',
                 action: 'pairing.approve',
@@ -2443,7 +2455,7 @@ export function createNodes(options: CreateNodesOptions) {
             if (options.devices?.decide?.(input.requestId, input.allow, effectiveCaps.multiHost, effectiveCaps)) {
               emitHubChanged()
               if (!input.allow) {
-                const auditRes = await recordAudit({
+                const auditRes = await recordManagedAudit({
                   actionClass: 'privilege_reduction',
                   category: 'pairing',
                   action: 'pairing.deny',
@@ -2458,7 +2470,7 @@ export function createNodes(options: CreateNodesOptions) {
             return err(createHarborError('NOT_FOUND', '配对请求不存在或已过期'))
           }
           if (input.allow) {
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_increase',
               category: 'pairing',
               action: item.kind === 'device' ? 'device.approve' : 'peer.approve',
@@ -2491,7 +2503,7 @@ export function createNodes(options: CreateNodesOptions) {
             let approvedOk = false
             if (item.kind === 'device') {
               options.securityAudit?.clearDeviceRevoked(item.peerId)
-              approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps)
+              approvedOk = item.approve(effectiveCaps.multiHost, effectiveCaps, input.fullTrust === true)
             } else {
               options.securityAudit?.clearPeerRevoked(item.peerId)
               approvedOk = item.approve()
@@ -2507,7 +2519,7 @@ export function createNodes(options: CreateNodesOptions) {
           item.deny()
           options.changed()
           emitHubChanged()
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'pairing',
             action: item.kind === 'device' ? 'device.deny' : 'peer.deny',
@@ -2530,7 +2542,7 @@ export function createNodes(options: CreateNodesOptions) {
           const increased = DEVICE_CAPABILITIES.filter((k) => !prevCaps[k] && nextCaps[k])
           const reduced = DEVICE_CAPABILITIES.filter((k) => prevCaps[k] && !nextCaps[k])
           if (increased.length > 0) {
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_increase',
               category: 'device',
               action: 'device.setCapabilities.increase',
@@ -2577,7 +2589,7 @@ export function createNodes(options: CreateNodesOptions) {
           }
           getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, nextCaps)
           emitHubChanged()
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'device',
             action: 'device.setCapabilities.reduce',
@@ -2597,7 +2609,7 @@ export function createNodes(options: CreateNodesOptions) {
         }
         case 'setDeviceMultiHost': {
           if (input.enabled) {
-            const auditRes = await recordAudit({
+            const auditRes = await recordManagedAudit({
               actionClass: 'privilege_increase',
               category: 'device',
               action: 'device.setMultiHost.enable',
@@ -2635,7 +2647,7 @@ export function createNodes(options: CreateNodesOptions) {
             getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, { ...latestCaps, multiHost: false })
           }
           emitHubChanged()
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'device',
             action: 'device.setMultiHost.disable',
@@ -2666,7 +2678,7 @@ export function createNodes(options: CreateNodesOptions) {
           }
           syncAllHubPolicies()
           emitHubChanged()
-          const auditRes = await recordAudit({
+          const auditRes = await recordManagedAudit({
             actionClass: 'privilege_reduction',
             category: 'device',
             action: 'device.revoke',
@@ -3679,12 +3691,12 @@ export function createNodes(options: CreateNodesOptions) {
         if (method === 'node.status') return buildNodeStatus()
         throw new Error('节点配置不可用，请检查 data/nodes/state.json')
       }
-      if (conn.deviceId && (!conn.multiHost || method === 'node.manage')) {
+      if (conn.deviceId && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) {
         throw new Error('仅限本机')
       }
       if (method === 'node.status') {
         const current = buildNodeStatus()
-        if (!conn.deviceId) return current
+        if (!conn.deviceId || conn.fullTrust) return current
         const canReadTasks =
           conn.deviceCapabilities?.taskRead !== undefined
             ? conn.deviceCapabilities.taskRead === true

@@ -25,8 +25,7 @@ const DevicesContext = createContext<DevicesContextValue | null>(null)
 function DevicesAndConnectionsSettings() {
   const t = useT()
   const ctx = useContext(DevicesContext)!
-  const localDesktop = !ctx.remote
-  const hubController = useHubStatusController(localDesktop && ctx.conn.state === 'connected')
+  const hubController = useHubStatusController(ctx.conn.state === 'connected')
 
   return (
     <div className="hb-pref-devices-stack">
@@ -37,17 +36,8 @@ function DevicesAndConnectionsSettings() {
 
       <section className="hb-settings-group" aria-label={t('prefs.trustSection')}>
         <h3>2. {t('prefs.trustSection')}</h3>
-        {localDesktop ? (
-          <>
-            {ctx.nodesPanel}
-            <AuthorizedBrowsersSection controller={hubController} />
-          </>
-        ) : (
-          <>
-            {ctx.remoteHostsPanel}
-            <Banner variant="info">{t('prefs.manageOnHostHint')}</Banner>
-          </>
-        )}
+        {ctx.remote ? ctx.remoteHostsPanel : ctx.nodesPanel}
+        <AuthorizedBrowsersSection controller={hubController} />
       </section>
     </div>
   )

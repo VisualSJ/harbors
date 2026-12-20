@@ -123,7 +123,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'Invalid Bot safety mode'))
       const existing = botService.get(botId)
       if (safetyMode === 'bypass') {
-        if (endpoint(conn) === 'device') {
+        if (endpoint(conn) === 'device' && !conn.fullTrust) {
           return rpcErr(id, createHarborError('UNAUTHORIZED', 'Remote devices cannot enable bypass mode'))
         }
         if (params.confirmDangerousBypass !== true) {

@@ -310,6 +310,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           ? {
               kind: 'remote_device' as const,
               deviceId: conn.deviceId ?? conn.id,
+        fullTrust: conn.fullTrust === true,
               canExecute: conn.deviceCapabilities?.taskExecute === true
             }
           : { kind: 'local_admin' as const }
@@ -758,7 +759,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
-        if ((remote && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
+        if ((remote && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
         try {
           return rpcOk(id, await deps.onNodeRequest(method, params, conn))
         } catch (error) {
@@ -767,10 +768,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
 
       if (method.startsWith('hub.') && deps.onHubRequest) {
-        if (remote || conn.clientKind === 'hook') {
+        if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
         }
-        return fromResult(id, await deps.onHubRequest(method, params))
+        return fromResult(id, await deps.onHubRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
       }
 
       if (method.startsWith('lan.') && deps.onLanRequest) {

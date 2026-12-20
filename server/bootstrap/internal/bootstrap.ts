@@ -1153,12 +1153,12 @@ export async function startHarborDaemon(
     resolvePeerHost: host => resolvePeer(host).peer.nodeId,
     delegatePeer,
     reconcileRemote: reconcileRemoteDispatches,
-    onHubRequest: async (method, params) => {
+    onHubRequest: async (method, params, stillAuthorized) => {
       if (method === 'hub.status') {
         return { ok: true, value: nodes.hubStatus() }
       }
       if (method === 'hub.manage') {
-        return nodes.manageHub(params)
+        return nodes.manageHub(params, stillAuthorized)
       }
       return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown hub method: ${method}` } }
     },
