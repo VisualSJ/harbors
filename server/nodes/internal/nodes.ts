@@ -185,6 +185,7 @@ export interface CreateNodesOptions {
       readonly nodeId: string
       readonly name?: string
       readonly taskRead?: boolean
+      readonly fullTrust?: boolean
       readonly peerGrant?: Partial<PeerEffectiveGrant> | null
       readonly delegatedCapabilities?: Partial<DeviceCapabilities> | null
       readonly sourceForwardPolicy?: Partial<DeviceCapabilities> | null
@@ -1126,6 +1127,7 @@ export function createNodes(options: CreateNodesOptions) {
         nodeId: peerRecord.nodeId,
         name: peerRecord.alias || peerRecord.name,
         taskRead: peerGrant.taskRead,
+        fullTrust: peerRecord.fullTrust === true && delegatedCapabilities?.multiHost === true,
         peerGrant,
         delegatedCapabilities,
         sourceForwardPolicy: PEER_SOURCE_FORWARD_POLICY,
@@ -3696,7 +3698,7 @@ export function createNodes(options: CreateNodesOptions) {
       })
     },
 
-    async callPeer(nodeId: string, rawInput: NodeOperation) {
+    async callPeer(nodeId: string, rawInput: NodeOperation, callOptions?: { readonly personalTask?: boolean }) {
       if (unavailable) throw new Error('节点不可用')
       const input = NodeOperation.parse(rawInput)
       const myId = ensureIdentity().nodeId
@@ -3714,9 +3716,11 @@ export function createNodes(options: CreateNodesOptions) {
           ? input
           : {
               ...input,
-              delegatedCapabilities: input.delegatedCapabilities
-                ? intersectDeviceCapabilities(input.delegatedCapabilities, PEER_SOURCE_FORWARD_POLICY)
-                : PEER_SOURCE_FORWARD_POLICY
+              delegatedCapabilities: callOptions?.personalTask === true && input.op === 'delegate' && input.origin?.botId === 'harbor-task'
+                ? FULL_DEVICE_CAPABILITIES
+                : input.delegatedCapabilities
+                  ? intersectDeviceCapabilities(input.delegatedCapabilities, PEER_SOURCE_FORWARD_POLICY)
+                  : PEER_SOURCE_FORWARD_POLICY
             }
       const result = await active.call(outboundInput)
       const after = selectOptimalRoute(nodeId)

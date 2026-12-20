@@ -41,7 +41,7 @@ export interface TaskBotLauncher {
     reservedSessionId: string,
     title: string,
     prompt: string,
-    options?: { readonly safetyMode?: PermissionTier }
+    options?: { readonly safetyMode?: PermissionTier; readonly personalOwner?: boolean }
   ): Promise<{ readonly sessionId: string; readonly hostName?: string } | null>
 }
 
@@ -129,7 +129,10 @@ export function createBusinessPlugins(
         const title = ready.title.slice(0, 120)
         const effectiveSafety =
           remoteGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
-        const launchOptions = effectiveSafety ? { safetyMode: effectiveSafety } : undefined
+        const launchOptions = {
+          ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),
+          personalOwner: remoteGrantCheck.grant.personalOwner === true && remoteGrantCheck.grant.grantedBy.kind === 'local_admin'
+        }
         void (async () => {
           let releaseTask: (() => void) | undefined
           try {

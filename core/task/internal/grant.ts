@@ -27,6 +27,7 @@ export interface IssueTaskGrantOptions {
   readonly nowMs: number
   readonly overrideMaxSafetyMode?: PermissionTier
   readonly overrideGrantedBy?: TaskExecutionGrantGranter
+  readonly overridePersonalOwner?: boolean
 }
 
 export type TaskGrantVerificationFailureCode =
@@ -123,6 +124,7 @@ export function issueTaskExecutionGrant(
   const targetHost = extractTargetHostFromRef(assigneeBotId)
   return {
     grantId: `grant_${randomUUID()}`,
+    ...((options.overridePersonalOwner ?? (options.overrideGrantedBy === undefined && options.actor.kind === 'local_admin')) ? { personalOwner: true as const } : {}),
     grantedBy,
     grantScope: options.scope,
     taskContentHash: computeTaskContentHash(task),
@@ -222,6 +224,12 @@ export function verifyTaskExecutionGrant(
         reason: '原签发设备已被撤销或失去 taskExecute 权限，授权不再有效'
       }
     }
+  }
+
+  // Personal authorization records a user decision, not a mode ceiling. Legacy
+  // grants retain their original limits until explicitly re-authorized.
+  if (grant.personalOwner === true && grant.grantedBy.kind === 'local_admin') {
+    return { ok: true, grant, ...(requestedMode ? { effectiveSafetyMode: requestedMode } : {}) }
   }
 
   if (options.targetCeilingMode) {

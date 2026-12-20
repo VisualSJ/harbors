@@ -306,11 +306,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const parsed = TaskCommandSchema.safeParse(params)
       if (!parsed.success) return rpcErr(id, createHarborError('INVALID_ARGUMENT', '无效任务参数'))
       const actor =
-        endpoint(conn) === 'device'
+        endpoint(conn) === 'device' && conn.fullTrust !== true
           ? {
               kind: 'remote_device' as const,
               deviceId: conn.deviceId ?? conn.id,
-        fullTrust: conn.fullTrust === true,
               canExecute: conn.deviceCapabilities?.taskExecute === true
             }
           : { kind: 'local_admin' as const }
@@ -388,6 +387,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       return {
         kind: 'remote_device',
         deviceId: conn.deviceId ?? conn.id,
+        fullTrust: conn.fullTrust === true,
         capabilities: conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
       }
     }

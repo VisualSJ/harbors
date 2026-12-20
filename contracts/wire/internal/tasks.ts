@@ -116,6 +116,7 @@ export type TaskExecutionGrantGranter = z.infer<typeof TaskExecutionGrantGranter
 export const TaskExecutionGrantSchema = z
   .object({
     grantId: z.string().trim().min(1).max(128),
+    personalOwner: z.literal(true).optional(),
     grantedBy: TaskExecutionGrantGranterSchema,
     grantScope: TaskExecutionGrantScopeSchema,
     taskContentHash: z.string().regex(/^[a-f0-9]{64}$/),

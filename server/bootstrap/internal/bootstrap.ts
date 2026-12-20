@@ -602,7 +602,7 @@ export async function startHarborDaemon(
             botName: 'Tasks',
             sessionId: reservedSessionId
           }
-        })) as NodeDelegateResult
+        }, { personalTask: options?.personalOwner === true })) as NodeDelegateResult
         return { sessionId: res.sessionId, hostName: peer.alias || peer.name || hostId.slice(0, 8) }
       }
     },

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
-import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload } from '../../contracts/index.js'
+import { FRAME_KIND, decodePtyDataPayload, decodeJsonPayload, hostKey, onHostId } from '../../contracts/index.js'
 import type { NodeSnapshot, NodeStatus, NodeProgress, BotRecord, TaskRecord } from '../../contracts/index.js'
 import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
 
@@ -628,6 +628,18 @@ it('confirms full trust during new pairing and preserves it across restart', asy
     await expect(b.send(A, { op: 'workbench', method: 'agent.plugins', params: { action: 'list' } })).resolves.toMatchObject({ result: { canManageLocal: true } })
     await expect(b.send(A, { op: 'workbench', method: 'daemon.autostart', params: { action: 'status' } })).resolves.toMatchObject({ result: { supported: expect.any(Boolean) } })
     await expect(b.send(A, { op: 'workbench', method: 'diagnostics.read', params: {} })).resolves.toMatchObject({ result: { runtime: expect.any(Object) } })
+    const targetBot = await a.call<BotRecord>('bot.create', { name: 'Personal task target', agentKind: 'task-fixture', safetyMode: 'plan' })
+    const task = await b.call<TaskRecord>('task.change', { action: 'create', fields: {
+      title: 'Personal cross-host task', assigneeBotId: hostKey(A, targetBot.botId), launchSafetyMode: 'bypass'
+    } })
+    await b.call('task.change', { action: 'start', id: task.id, version: task.version })
+    await vi.waitFor(async () => {
+      const current = (await b.call<TaskRecord[]>('task.list')).find((entry) => entry.id === task.id)
+      expect(current?.launchError).toBeUndefined()
+      expect(current?.sessionIds?.length).toBeGreaterThan(0)
+      const session = await a.call<{ launch?: { safetyMode?: string } }>('session.get', { sessionId: onHostId(A, current!.sessionIds![0]!) })
+      expect(session.launch?.safetyMode).toBe('bypass')
+    }, { timeout: 8000 })
     await a.close()
     a = await boot(join(root, 'a'))
     expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)

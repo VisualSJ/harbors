@@ -32,7 +32,8 @@ import {
   createSessionService,
   createSqliteStorage,
   createTaskService,
-  createWorkerService
+  createWorkerService,
+  verifyTaskExecutionGrant
 } from '@harbor/core'
 import { safetyMode } from '../../core/agent-supervisor/internal/safety.js'
 import { createBusinessPlugins } from '../../server/bootstrap/internal/business-plugins.js'
@@ -76,6 +77,7 @@ function makeFakeConn(
     deviceId?: string
     multiHost?: boolean
     deviceCapabilities?: DeviceCapabilities
+    fullTrust?: boolean
   }
 ): { conn: DispatcherConnection; sentEvents: ServerEvent[] } {
   const sentEvents: ServerEvent[] = []
@@ -86,6 +88,7 @@ function makeFakeConn(
     deviceId: opts.deviceId,
     multiHost: opts.multiHost,
     deviceCapabilities: opts.deviceCapabilities,
+    fullTrust: opts.fullTrust,
     capabilities: [],
     sendFrame: () => true,
     sendEvent: (ev) => {
@@ -565,6 +568,25 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
     expect(noTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'catalog')).toBe(true)
     expect(withTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'tasks')).toBe(true)
 
+    // A confirmed device issues personal automation independent of device lifetime.
+    const { conn: trusted } = makeFakeConn('trusted', {
+      clientKind: 'remote', deviceId: DEVICE_1, fullTrust: true,
+      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: true }
+    })
+    const created = await dispatcher.handler.onRpcRequest(trusted, {
+      id: 'personal', method: RPC_METHOD.TASK_CHANGE,
+      params: { action: 'create', fields: { title: 'Personal automation', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' }, at: Date.now() + 3_600_000, minutes: 60 }
+    })
+    expect(created.error).toBeUndefined()
+    const personal = tasks.list().find((t) => t.title === 'Personal automation')!
+    expect(personal.executionGrant).toMatchObject({ grantedBy: { kind: 'local_admin' }, personalOwner: true })
+    tasks.revokeTaskGrantsForDevice(DEVICE_1)
+    expect(tasks.list().find((t) => t.id === personal.id)?.executionGrant?.authorizationStatus).toBe('active')
+    expect(tasks.verifyExecutionGrant(personal.id, { targetCeilingMode: 'plan', isCrossHost: true })).toMatchObject({ ok: true, effectiveSafetyMode: 'bypass' })
+    const { personalOwner: _marker, ...legacyGrant } = personal.executionGrant!
+    expect(verifyTaskExecutionGrant({ ...personal, executionGrant: legacyGrant }, { targetCeilingMode: 'plan', isCrossHost: true }).ok).toBe(false)
+    expect(verifyTaskExecutionGrant({ ...personal, title: 'Changed without approval' }).ok).toBe(false)
+
     // syncTasks=false independently blocks op: 'taskSync'
     await expect(
       nodes.callPeer(HOST_B, { op: 'taskSync', versionVector: {} })
@@ -890,7 +912,7 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     expect(syncedOnA.executionGrant).toBeUndefined()
     expect(tasks.readyForBot().some((t) => t.id === pt.id)).toBe(false)
 
-    // 5. business-plugins records launchError when target ceiling rejects safety mode
+    // 5. A personal task uses its explicitly selected mode for this launch.
     const tLoose = tasks.command({
       action: 'create',
       fields: { title: 'Too loose task', assigneeBotId: 'bot-strict', launchSafetyMode: 'auto' }
@@ -918,8 +940,8 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     })
     onTestFinished(() => business.close())
     business.tick()
-    expect(startConversation).not.toHaveBeenCalled()
-    expect(tasks.list().find((t) => t.id === tLoose.id)?.launchError).toContain('超出目标主机允许上限')
+    expect(startConversation).toHaveBeenCalledWith('bot-strict', 'Too loose task', expect.any(String), { safetyMode: 'auto' })
+    expect(tasks.list().find((t) => t.id === tLoose.id)?.launchError).toBeUndefined()
   })
 
   it('converges unconfigured Antigravity Bot safetyMode to default while respecting explicit persisted auto', () => {

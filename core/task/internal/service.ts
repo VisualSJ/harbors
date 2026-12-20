@@ -473,6 +473,7 @@ export function createTaskService(
       spawned.executionGrant = issueTaskExecutionGrant(spawned, {
         actor: { kind: 'local_admin' },
         overrideGrantedBy: rule.executionGrant.grantedBy,
+        overridePersonalOwner: rule.executionGrant.personalOwner === true,
         overrideMaxSafetyMode: rule.executionGrant.maxSafetyMode,
         scope: 'single_run',
         allowSchedule: false,
