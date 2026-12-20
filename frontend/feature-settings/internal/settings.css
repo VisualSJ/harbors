@@ -522,6 +522,33 @@
 .hb-adapter-card__cmd-label {
   color: var(--text-muted);
 }
+.hb-invite-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hb-lan-address--expired {
+  border-color: var(--border-subtle);
+}
+.hb-lan-qr--expired {
+  opacity: 0.32;
+  filter: grayscale(1);
+  pointer-events: none;
+}
+.hb-adapter-card__cmd--expired code {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+.hb-invite-expired-hint {
+  color: var(--danger-fg, var(--text-secondary));
+  font-size: var(--font-size-control);
+}
+.hb-invite-scope-hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-meta);
+}
 
 @media(max-width: 720px) {
   .hb-memory-row {

@@ -1,4 +1,5 @@
 import {
+  comparePermissionTiers,
   defaultAttachmentCapabilities,
   normalizePermissionTier,
   resolveDefaults
@@ -19,7 +20,7 @@ import {
   type SessionRecord,
   type TraceContext
 } from '@harbor/contracts'
-import { applySafety, safetyMode } from './safety.js'
+import { applySafety, checkAdapterSafetyCapabilities, safetyMode } from './safety.js'
 import { createComposerCommandCache } from './composer-discovery.js'
 import { createAgentEventBridge } from './event-bridge.js'
 import { createExternalSessionManager } from './external-sessions.js'
@@ -109,6 +110,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     harborHome,
     harborBinDir,
     beforeSessionSpawn: options.beforeSessionSpawn,
+    issueManagedToken: options.issueManagedToken,
+    revokeManagedToken: options.revokeManagedToken,
     isDisposed
   })
 
@@ -116,6 +119,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
     attachmentDir: options.attachmentDir,
     harborHome,
     harborBinDir,
+    issueManagedToken: options.issueManagedToken,
+    revokeManagedToken: options.revokeManagedToken,
     sessionService,
     agentRegistry,
     processHost,
@@ -135,6 +140,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
   const unsubscribeRemoval = eventBus.subscribe((event) => {
     if (event.kind === 'session' && event.payload.type === 'session.removed') {
+      options.revokeManagedToken?.(event.payload.sessionId)
       eventBridge.forgetSession(event.payload.sessionId)
       registry.clearIdleTimer(event.payload.sessionId)
     }
@@ -309,6 +315,15 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         ? effectiveLaunchSafety
         : explicitSafety
 
+      const preSpawnCapCheck = checkAdapterSafetyCapabilities(
+        adapter.safetyCapabilities,
+        effectiveLaunchSafety,
+        input.kind
+      )
+      if (!preSpawnCapCheck.ok) {
+        return preSpawnCapCheck
+      }
+
       const suppressDefaults = Boolean(input.commandOverride || input.argsOverride)
       const effectiveModel = input.model ?? (suppressDefaults ? undefined : defaults.model)
       const effectiveEffort = suppressDefaults
@@ -377,6 +392,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           await options.beforeSessionSpawn(pendingRecord).catch(() => {})
         }
 
+        const managedToken = options.issueManagedToken?.({
+          sessionId,
+          botId: input.botId,
+          workerOwner: input.createdByBotId,
+          delegatedBy: input.delegatedFrom?.botId ?? null
+        })
+
         const spawned = await adapter.spawnStructured({
           attachmentDir: options.attachmentDir?.(sessionId),
           sessionId,
@@ -384,9 +406,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           cwd: input.cwd,
           model: effectiveModel,
           effort: effectiveEffort,
-          ...(effectiveLaunchSafety && !input.commandOverride && !input.argsOverride
-            ? { safetyMode: effectiveLaunchSafety }
-            : {}),
+          ...(effectiveLaunchSafety ? { safetyMode: effectiveLaunchSafety } : {}),
           isBotHome: Boolean(input.botId),
           env: buildSessionEnv(
             sessionId,
@@ -395,7 +415,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             harborHome,
             harborBinDir,
             input.createdByBotId,
-            input.delegatedFrom?.botId ?? null
+            input.delegatedFrom?.botId ?? null,
+            managedToken
           ),
           commandOverride: input.commandOverride,
           argsOverride: input.argsOverride,
@@ -403,11 +424,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         })
 
         if (!spawned.ok) {
+          options.revokeManagedToken?.(sessionId)
           return spawned
         }
 
         const liveSession = spawned.value
         if (disposed) {
+          options.revokeManagedToken?.(sessionId)
           await liveSession.stop()
           return err(createHarborError('UNAVAILABLE', 'Supervisor disposed'))
         }
@@ -449,7 +472,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         if (
           input.fallbackUnsupportedSafetyToDefault &&
           persistedSafetyMode &&
-          persistedSafetyMode !== 'default'
+          comparePermissionTiers(persistedSafetyMode, 'default') > 0
         ) {
           const modeOpt = history.config(sessionId).find((o) => o.id === 'mode')
           if (
@@ -468,12 +491,19 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
           }
         }
 
-        if (!input.botId && !input.createdByBotId && !input.delegatedFrom && effectiveLaunchSafety) {
-          await liveSession.setConfigOption?.('mode', effectiveLaunchSafety).catch(() => {})
-        } else if (!hasPrompt) {
-          const checked = await applySafety(handle, managedMode(effectiveSession), history.config(sessionId))
+        const requiredMode: PermissionTier | undefined =
+          !input.botId && !input.createdByBotId && !input.delegatedFrom
+            ? effectiveLaunchSafety
+            : (managedMode(effectiveSession) ?? effectiveLaunchSafety)
+        if (requiredMode) {
+          const checked = await applySafety(handle, requiredMode, history.config(sessionId))
           if (!checked.ok) {
             await registry.stopHandle(sessionId, handle)
+            eventBridge.recordAndPublishEvent(sessionId, input.workspaceId, {
+              type: 'session.status',
+              status: 'error',
+              reason: checked.error.message
+            })
             return checked
           }
         }
@@ -706,6 +736,7 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       }
       const result = await registry.stopHandle(sessionId, handle)
       if (!result.ok) return result
+      options.revokeManagedToken?.(sessionId)
       const session = sessionService.getSession(sessionId)
       if (!session) return err(createHarborError('NOT_FOUND', 'Session removed during stop'))
       const recorded = eventBridge.recordAndPublishEvent(
@@ -730,6 +761,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
     lastAgentSeq: (id) => storage.lastAgentSeq(id),
     pendingApprovalCount: registry.pendingApprovalCount,
+    getPendingApproval: (sessionId, requestId) =>
+      registry.activeStructured.get(sessionId)?.approvals.get(requestId)?.envelope,
 
     readAgentHistory(sessionId, query, includeRuntime = false) {
       const page = storage.readAgentHistory(sessionId, query)

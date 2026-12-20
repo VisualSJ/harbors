@@ -34,23 +34,46 @@ export async function confirmBrowser(code: string): Promise<boolean> {
 // stays in the CLI and a new challenge invalidates proofs from earlier launches.
 export function localBrowserAccess(origin: string, token: string, session: string, confirm: typeof confirmBrowser) {
   const challenge = random()
+  const activeBrowsers = new Set<string>()
+  const revokedBrowsers = new Set<string>()
   const key = (id: string) => createHmac('sha256', token).update('browser:' + origin + ':' + id).digest()
   function issue() {
     const id = random()
+    activeBrowsers.add(id)
     return id + '.' + key(id).toString('hex')
+  }
+  function revoke(id: string): boolean {
+    if (!/^[a-f0-9]{64}$/.test(id)) return false
+    revokedBrowsers.add(id)
+    return activeBrowsers.delete(id)
+  }
+  function list(): readonly string[] {
+    return [...activeBrowsers]
   }
 
   let prompting = false
   async function serve(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8')
     if (req.method === 'GET') return res.end(challenge)
+    if (req.method === 'DELETE') {
+      if (req.headers.origin && req.headers.origin !== origin) return res.writeHead(403).end()
+      const url = new URL(req.url ?? '/api/local-browser', origin)
+      const targetId = url.searchParams.get('id') ?? ''
+      if (!targetId) return res.writeHead(400).end()
+      const ok = revoke(targetId)
+      res.setHeader('Content-Type', 'application/json; charset=utf-8')
+      return res.writeHead(ok ? 200 : 404).end(JSON.stringify({ revoked: ok, id: targetId }))
+    }
     if (req.method !== 'POST' || req.headers.origin !== origin) return res.writeHead(403).end()
     const proof = req.headers['x-harbor-proof']
     if (typeof proof === 'string') {
       const match = /^([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(proof)
       if (!match) return res.writeHead(401).end()
-      const expected = createHmac('sha256', key(match[1]!)).update(challenge).digest()
+      const browserId = match[1]!
+      if (revokedBrowsers.has(browserId)) return res.writeHead(401).end()
+      const expected = createHmac('sha256', key(browserId)).update(challenge).digest()
       if (!timingSafeEqual(expected, Buffer.from(match[2]!, 'hex'))) return res.writeHead(401).end()
+      activeBrowsers.add(browserId)
       return res.end(JSON.stringify({ session }))
     }
     const code = req.headers['x-harbor-confirm']
@@ -64,5 +87,5 @@ export function localBrowserAccess(origin: string, token: string, session: strin
       prompting = false
     }
   }
-  return { issue, serve }
+  return { issue, revoke, list, serve }
 }

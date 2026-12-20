@@ -360,10 +360,12 @@ describe('T-012 Native Composer UX four-piece suite', () => {
     act(() => {
       onConfigChange('mode', 'plan')
     })
-    // Put mode back to 'plan' via Shift+Tab cycle (accept-edits -> auto -> bypass -> plan)
+    // Put mode back to 'plan' via Shift+Tab cycle (plan -> default -> accept-edits -> auto -> plan; skips bypass)
+    act(() => {
+      onConfigChange('mode', 'accept-edits')
+    })
     keyDown(textarea, { key: 'Tab', shiftKey: true }) // auto
-    keyDown(textarea, { key: 'Tab', shiftKey: true }) // bypass
-    keyDown(textarea, { key: 'Tab', shiftKey: true }) // plan
+    keyDown(textarea, { key: 'Tab', shiftKey: true }) // plan (skips bypass!)
 
     setInputValue(textarea, '/rev')
     expect(hostEl.querySelector('.hb-chat__autocomplete')).toBeTruthy()

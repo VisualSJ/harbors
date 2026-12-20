@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { randomHex, workbenchBuilds } from '@harbor/contracts'
+import { HUB_SECRET_MIN_LENGTH, randomHex, workbenchBuilds } from '@harbor/contracts'
 import { createHubServer, type HubServerHandle } from './hub-server.js'
 
 export interface HubCliIo {
@@ -16,7 +16,14 @@ const HUB_HELP = [
   '',
   'Commands:',
   '  keygen                                   Generate a random 64-hex Hub admission secret',
-  '  start [options]                          Start standalone Harbor Hub blind E2EE relay & web gateway',
+  '  start [options]                          Start standalone Harbor Hub (built-in web UI + E2EE relay by default)',
+  '',
+  'Trust Boundary:',
+  '  By default, harbor-hub serves the bundled frontend/dist alongside the WebSocket E2EE relay',
+  '  (single-service deployment, zero 404 on QR scan). HTTPS protects transport and business data',
+  '  remains end-to-end encrypted; browsers loading the web UI from a Hub must trust that Hub for',
+  '  initial static asset delivery. Pass --no-web (or HARBOR_HUB_NO_WEB=1) to run in pure WebSocket',
+  '  blind relay mode (all non-/healthz HTTP requests return 404) for split/standalone client setups.',
   '',
   'Start Options (must specify --public OR --secret/--secret-file):',
   '  --host <addr>                            Bind address (default: 0.0.0.0)',
@@ -28,8 +35,9 @@ const HUB_HELP = [
   '  --max-channels-per-node <n>              Max concurrent client channels per nodeId (default: 16 public)',
   '  --max-bytes-per-sec <bytes>              Max inbound bytes/sec per connection (default: 4MiB public)',
   '  --trust-proxy                            Trust X-Forwarded-For / X-Real-IP / CF-Connecting-IP headers',
-  '  --static-dir <dir>                       Directory containing built frontend/dist assets',
-  '  --no-web                                 Disable HTTP static frontend hosting (WebSocket /ws only)',
+  '  --web                                    Serve bundled frontend/dist (default; retained for compatibility / HARBOR_HUB_WEB=1)',
+  '  --static-dir <dir>                       Serve static frontend assets from <dir> instead of bundled frontend/dist',
+  '  --no-web                                 Disable HTTP static frontend hosting (pure WS relay, 404 on non-/healthz; or HARBOR_HUB_NO_WEB=1; overrides --web/--static-dir)',
   '  --tls-cert <pem-path>                    TLS certificate path for HTTPS/WSS',
   '  --tls-key <pem-path>                     TLS private key path for HTTPS/WSS'
 ].join('\n')
@@ -78,7 +86,8 @@ export async function runHubCli(
   let maxChannelsPerNode: number | undefined
   let maxBytesPerSec: number | undefined
   let staticDir: string | null | undefined
-  let noWeb = false
+  let noWeb = env.HARBOR_HUB_NO_WEB?.trim() === '1'
+  let webEnabled = env.HARBOR_HUB_WEB?.trim() === '1'
   let tlsCert = ''
   let tlsKey = ''
 
@@ -86,6 +95,10 @@ export async function runHubCli(
     const arg = rest[i]!
     if (arg === '--no-web') {
       noWeb = true
+      continue
+    }
+    if (arg === '--web') {
+      webEnabled = true
       continue
     }
     if (arg === '--public') {
@@ -168,8 +181,8 @@ export async function runHubCli(
     stderr('Must specify either --public or --secret/--secret-file (or HARBOR_HUB_SECRET).')
     return 2
   }
-  if (!publicMode && secret.length < 8) {
-    stderr('Hub secret must be at least 8 characters.')
+  if (!publicMode && secret.length < HUB_SECRET_MIN_LENGTH) {
+    stderr(`Hub secret must be at least ${HUB_SECRET_MIN_LENGTH} characters.`)
     return 2
   }
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -191,7 +204,15 @@ export async function runHubCli(
     return 2
   }
 
-  const resolvedStaticDir = noWeb ? null : staticDir !== undefined ? staticDir : resolveDefaultStaticDir()
+  // Default standalone Hub hosts bundled frontend/dist (single-service, zero 404).
+  // --no-web / HARBOR_HUB_NO_WEB=1 always wins over --web, HARBOR_HUB_WEB=1, and --static-dir.
+  // Keep --web / HARBOR_HUB_WEB=1 accepted for backward compatibility.
+  void webEnabled
+  const resolvedStaticDir = noWeb
+    ? null
+    : staticDir !== undefined
+      ? staticDir
+      : resolveDefaultStaticDir()
 
   try {
     const tls = tlsCert && tlsKey ? { cert: readFileSync(tlsCert), key: readFileSync(tlsKey) } : undefined

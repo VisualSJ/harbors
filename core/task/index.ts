@@ -11,7 +11,25 @@ export {
   validateGraph,
   type TaskPromptContext
 } from './internal/domain.js'
-export { createTaskService, type TaskServiceOptions, type TaskSyncApplyResult } from './internal/service.js'
+export {
+  canActorExecuteTask,
+  computeTaskContentHash,
+  issueTaskExecutionGrant,
+  normalizeTaskActor,
+  requestedTaskSafetyMode,
+  verifyTaskExecutionGrant,
+  type IssueTaskGrantOptions,
+  type TaskCommandActor,
+  type TaskGrantVerificationFailureCode,
+  type TaskGrantVerificationResult,
+  type VerifyTaskGrantOptions
+} from './internal/grant.js'
+export {
+  createTaskService,
+  type RevokeDeviceGrantsResult,
+  type TaskServiceOptions,
+  type TaskSyncApplyResult
+} from './internal/service.js'
 export {
   BOT_CATCH_UP_MAX_LAG_MS,
   ON_TIME_WINDOW_MS,

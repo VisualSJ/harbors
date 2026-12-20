@@ -1,6 +1,7 @@
 import {
   annotateMemoryWithAnchors,
   parseMemoryEntries,
+  redactSensitiveText,
   type AgentEventEnvelope,
   type BotId,
   type BotMemoryNoteSummary,
@@ -16,23 +17,7 @@ export const MAX_EVIDENCE_PROMPT_CHARS = 24_000
 const MAX_EVENT_FIELD_CHARS = 600
 const MAX_EVENTS_IN_PACKET = 48
 
-const SECRET_REDACTION_PATTERNS: readonly [RegExp, string][] = [
-  [/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]'],
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, '[REDACTED_GH_TOKEN]'],
-  [/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_GOOGLE_KEY]'],
-  [/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]'],
-  [/\bBearer\s+[A-Za-z0-9._-]{16,}\b/gi, 'Bearer [REDACTED]'],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]'],
-  [/\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*['"]?[^\s'",;]{8,}['"]?/gi, '$1=[REDACTED]']
-]
-
-export function redactSensitiveText(input: string): string {
-  let out = input
-  for (const [pattern, replacement] of SECRET_REDACTION_PATTERNS) {
-    out = out.replace(pattern, replacement)
-  }
-  return out
-}
+export { redactSensitiveText }
 
 function summarizeInput(input: unknown): string {
   if (input === undefined || input === null) return ''
@@ -129,12 +114,13 @@ export function buildEvidencePacket(input: BuildEvidencePacketInput): EvolutionE
     }
   }
 
-  const annotatedMemory = annotateMemoryWithAnchors(input.memoryMarkdown).slice(0, 6000)
+  const redactedMemory = redactSensitiveText(input.memoryMarkdown)
+  const annotatedMemory = annotateMemoryWithAnchors(redactedMemory).slice(0, 6000)
   const notesIndexText =
     input.noteSummaries.length > 0
       ? input.noteSummaries
           .slice(0, 20)
-          .map((n) => `- memory/${n.fileName}: ${n.title}`)
+          .map((n) => `- memory/${redactSensitiveText(n.fileName)}: ${redactSensitiveText(n.title)}`)
           .join('\n')
       : '(none)'
 
@@ -142,7 +128,7 @@ export function buildEvidencePacket(input: BuildEvidencePacketInput): EvolutionE
     input.dismissed.length > 0
       ? input.dismissed
           .slice(-10)
-          .map((d) => `- ${d.summary}`)
+          .map((d) => `- ${redactSensitiveText(d.summary)}`)
           .join('\n')
       : '(none)'
 

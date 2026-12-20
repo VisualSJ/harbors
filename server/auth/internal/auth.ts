@@ -113,6 +113,96 @@ export async function ensurePrivateDir(dirPath: string): Promise<Result<void>> {
   return ok(undefined)
 }
 
+/**
+ * Read-only trust check for an existing private socket/runtime directory.
+ * Rejects symlinks, shared/root directories, foreign UID owners, and modes != 0o700
+ * without creating or chmodding the directory.
+ */
+export async function verifyPrivateDirTrust(dirPath: string): Promise<Result<void>> {
+  if (!dirPath || dirPath.trim().length === 0) {
+    return err(createHarborError('UNSAFE_PATH', 'Private directory path must not be empty'))
+  }
+
+  const normalized = resolve(dirPath)
+  if (FORBIDDEN_SHARED_DIRS.has(normalized)) {
+    return err(
+      createHarborError(
+        'UNSAFE_PATH',
+        `Refusing to trust shared or root directory as private runtime dir: ${normalized}`
+      )
+    )
+  }
+
+  let linkStats
+  try {
+    linkStats = await lstat(normalized)
+  } catch (cause) {
+    return err(
+      createHarborError(
+        'UNSAFE_PATH',
+        `Unable to stat private directory ${normalized}: ${(cause as Error).message}`
+      )
+    )
+  }
+
+  if (linkStats.isSymbolicLink()) {
+    return err(
+      createHarborError('UNSAFE_PATH', `Private directory must not be a symlink: ${normalized}`)
+    )
+  }
+
+  if (!linkStats.isDirectory()) {
+    return err(
+      createHarborError('UNSAFE_PATH', `Private directory path is not a directory: ${normalized}`)
+    )
+  }
+
+  let canonical: string
+  try {
+    canonical = await realpath(normalized)
+  } catch (cause) {
+    return err(
+      createHarborError(
+        'UNSAFE_PATH',
+        `Unable to resolve private directory ${normalized}: ${(cause as Error).message}`
+      )
+    )
+  }
+
+  if (FORBIDDEN_SHARED_DIRS.has(canonical)) {
+    return err(
+      createHarborError(
+        'UNSAFE_PATH',
+        `Refusing to trust shared or root directory as private runtime dir: ${canonical}`
+      )
+    )
+  }
+
+  if (process.platform !== 'win32') {
+    const expectedUid = typeof process.getuid === 'function' ? process.getuid() : undefined
+    if (expectedUid !== undefined && linkStats.uid !== expectedUid) {
+      return err(
+        createHarborError(
+          'UNSAFE_PATH',
+          `Directory ${normalized} is owned by uid ${linkStats.uid}, expected ${expectedUid}`
+        )
+      )
+    }
+
+    const mode = linkStats.mode & 0o777
+    if (mode !== 0o700) {
+      return err(
+        createHarborError(
+          'UNSAFE_PATH',
+          `Directory ${normalized} has mode 0o${mode.toString(8)}, required 0o700`
+        )
+      )
+    }
+  }
+
+  return ok(undefined)
+}
+
 async function readExistingToken(tokenPath: string): Promise<Result<string | null>> {
   let stats
   try {

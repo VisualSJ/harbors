@@ -191,29 +191,33 @@ harbor daemon stop [--preserve | --all]
 
 ## 代码与架构
 
-Harbors 使用 `pnpm` Workspace、TypeScript Project References（`tsc -b`）与 `dependency-cruiser` 静态门禁强制执行 **7 层单向 DAG 依赖边界**：
+Harbors 使用 `pnpm` Workspace、TypeScript Project References（`tsc -b`）与 `dependency-cruiser` 静态门禁强制执行 **8 层单向 DAG 依赖边界**：
 
 ```text
 harbors/
-├── contracts/       L0   @harbor/contracts      零依赖契约层：primitives、events、ports、wire 协议编解码与 Zod Schema
+├── contracts/       L0   @harbor/contracts      零依赖契约层：primitives、events、ports、11 项最小权限授权契约与 wire 编解码
 ├── pty/             L1-A @harbor/pty            无头 PTY 引擎：process-spawn、vt-emulator、flow-control、foreground-probe、session-runtime
-├── agent-adapters/  L1-B @harbor/agent-adapters 多 Agent 适配：antigravity/codex/claude/acp/generic-pty、plugin-loader、hook-bridge、process-detector
+├── agent-adapters/  L1-B @harbor/agent-adapters 多 Agent 适配：antigravity/codex/claude/acp/generic-pty、显式信任门禁 plugin-loader
+├── hub/             L1-C @harbor/hub            无状态 E2EE 中继网关（默认托管内置前端单服务运行，支持 --no-web 纯转发拆分模式）
 ├── core/            L2   @harbor/core           核心领域服务：storage (SQLite)、event-bus、workspace、session、agent-supervisor、worker、bot 及隔离的 task
-├── server/          L3   @harbor/server         唯一组合根与后台守护进程：bootstrap、auth、nodes、plugin-runtime、socket-publisher、rpc-dispatcher、transport-unix/ws
+├── server/          L3   @harbor/server         唯一组合根与后台守护进程：E2EE v2、11 项授权裁决、安全审计日志、可选 LAN TLS 与 RPC
 ├── cli/             L4-A @harbor/cli            harbor CLI 客户端（运行时经 Unix Socket 连接 server）
-├── frontend/        L4-B @harbor/frontend       React + Vite + xterm.js 工作台前端（运行时经 WebSocket/WSS 连接 server）
-├── tests/                单元测试、端到端与真实 CLI 集成测试套件
-└── docs/                 系统架构、协议规范、产品与交互设计、ADR 与开发指南
+├── frontend/        L4-B @harbor/frontend       React + Vite + xterm.js 工作台前端（独立可信前端或本机工作台）
+├── tests/                单元测试、端到端、安全门禁（SEC-01~SEC-12）与真实 CLI 集成测试套件
+└── docs/                 系统架构、协议规范、威胁模型、产品与交互设计、ADR 与开发指南
 ```
 
-> 除 `server/` 作为唯一组合根可汇聚 `contracts/`、`pty/`、`agent-adapters/`、`core/` 外，其余各层严禁互相静态引用；详见 [7 层模块边界规范](./docs/architecture/module-boundaries.md)。
+> 除 `server/` 作为唯一组合根可汇聚下层模块外，其余各层严禁跨层越权或静态互引；详见 [8 层模块边界规范](./docs/architecture/module-boundaries.md)。
+> 安全设计默认采用 **零外连、单服务 Hub（默认托管内置网页且业务数据全程 E2EE；浏览器访问 Hub 网页即信任该 Hub 首次静态分发，本机/局域网直连零第三方；保留 `--no-web` / `HARBOR_HUB_NO_WEB=1` 纯转发 + 独立签名客户端作为未来演进路径）、应用层 E2EE v2、可选 fail-closed LAN TLS、11 项最小权限模型、结构化安全审计日志（`security-audit.jsonl`）、构建期 SRI + Ed25519 签名清单、插件防降级/吊销与适配器 `trusted-plugins.json` 显式信任门禁**。
 
 ### 本地开发与质量门禁
 
 ```bash
-pnpm check              # 一键运行完整质量门禁（构建 -> 测试类型检查 -> depcruise 边界检查 -> Vitest）
-pnpm build              # 全量构建后端、CLI 与前端
-pnpm check:arch         # dependency-cruiser 单向 DAG 边界检查
+pnpm check              # 一键运行完整质量门禁（构建 -> 测试类型检查 -> depcruise -> Vitest -> 零外连 -> 安全门禁）
+pnpm build              # 全量构建后端、CLI 与前端（自动注入 SHA-384 SRI）
+pnpm check:arch         # dependency-cruiser 8 层单向 DAG 边界检查
+pnpm test:zero-egress  # 静态产物扫描 + 三层零外连自动化门禁 (SEC-01)
+pnpm test:security      # 安全测试防漏跑门禁 (SEC-12，0 skipped)
 pnpm test               # 运行单元测试与 E2E 测试 (Vitest)
 pnpm test:main          # 主流程覆盖率与 60 秒耗时门禁
 ```
@@ -227,7 +231,7 @@ pnpm test:main          # 主流程覆盖率与 60 秒耗时门禁
 完整知识库入口见 [`docs/README.md`](./docs/README.md)：
 
 - **使用与运维指南**：[任务看板使用指南](./docs/guides/usage/tasks.md) · [Bot 长期记忆与专题笔记](./docs/guides/usage/bot-memory.md) · [手机局域网访问](./docs/guides/usage/lan-access.md) · [多机节点互联](./docs/guides/usage/multi-host-nodes.md) · [插件独立发布与回滚](./docs/guides/usage/plugin-releases.md)
-- **架构与运行**：[系统总体架构](./docs/architecture/system-overview.md) · [7 层模块边界规范](./docs/architecture/module-boundaries.md) · [插件与模块边界规范](./docs/architecture/plugin-boundaries.md) · [运行时磁盘与安全边界](./docs/architecture/runtime-layout.md)
+- **架构与安全**：[系统总体架构](./docs/architecture/system-overview.md) · [8 层模块边界规范](./docs/architecture/module-boundaries.md) · [插件与模块边界规范](./docs/architecture/plugin-boundaries.md) · [运行时磁盘与安全边界](./docs/architecture/runtime-layout.md) · [威胁模型](./docs/security/threat-model.md) · [验证与可追溯矩阵](./docs/security/verification-matrix.md)
 - **通信与控制协议**：[双平面通信协议 (Wire Protocol)](./docs/protocol/wire-protocol.md) · [统一 Agent 事件模型](./docs/protocol/agent-event-schema.md) · [节点互联协议](./docs/protocol/nodes.md) · [本机业务插件控制协议](./docs/protocol/business-plugin-control.md)
 - **产品与界面设计**：[产品与界面设计总览](./docs/design/README.md) · [设计系统与双主题 Token](./docs/design/design-system.md) · [可复用 UI 组件库](./docs/design/component-library.md) · [工作台与多面板协作](./docs/design/workbench.md)
 - **工程实践与决策**：[AGENTS.md](./AGENTS.md) · [标准开发流程](./docs/guides/contributing/development-workflow.md) · [ADR 决策索引](./docs/adr/README.md) · [路线图与里程碑](./docs/roadmap/README.md)

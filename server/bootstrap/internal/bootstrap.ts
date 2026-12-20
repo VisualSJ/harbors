@@ -20,10 +20,13 @@ import {
   createAgentRegistry
 } from '@harbor/agent-adapters'
 import {
+  normalizePermissionTier,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
   resourceHost,
+  sanitizeLogArg,
+  sanitizeLogLine,
   type DaemonPidMetadata,
   type NodeDelegateResult,
   type NodeSnapshot
@@ -42,7 +45,16 @@ import {
   recoverWorkspaceRemovals
 } from '@harbor/core'
 import { createPtyRuntime } from '@harbor/pty'
-import { createDeviceRegistry, ensurePrivateDir, loadOrCreateToken } from '../../auth/index.js'
+import {
+  createDefaultAuthzPort,
+  createDeviceRegistry,
+  createManagedTokenRegistry,
+  isManagedTokenFormat,
+  verifyBearerToken,
+  createSecurityAuditLogger,
+  ensurePrivateDir,
+  loadOrCreateToken
+} from '../../auth/index.js'
 import {
   createInlineProcessHost,
   ensureProcessHost,
@@ -62,6 +74,9 @@ export interface StartHarborDaemonOptions {
   readonly nodeLoopbackOnly?: boolean
   readonly lanLoopbackOnly?: boolean
   readonly frontendDistDir?: string
+  readonly pairWebBaseUrl?: string
+  readonly lanTlsCertPath?: string
+  readonly lanTlsKeyPath?: string
   readonly processHost?: 'external' | 'inline'
 }
 
@@ -248,6 +263,16 @@ export async function startHarborDaemon(
     throw new Error(`Failed to prepare daemon token: ${tokenRes.error.message}`)
   }
   const token = tokenRes.value
+  const managedTokens = createManagedTokenRegistry()
+  const issueManagedToken = (ctx: {
+    readonly sessionId: string
+    readonly botId?: string | null
+    readonly workerOwner?: string | null
+    readonly delegatedBy?: string | null
+  }): string => managedTokens.issue(ctx).token
+  const revokeManagedToken = (sessionId: string): void => {
+    managedTokens.revokeSession(sessionId)
+  }
 
   const storage = createSqliteStorage(paths.dbPath)
   try {
@@ -277,11 +302,20 @@ export async function startHarborDaemon(
   const agentPluginManager = createAgentPluginManager({
     registry: agentRegistry,
     agentsDir: paths.agentsConfigDir,
-    linksFilePath: join(paths.configDir, 'agent-links.json')
+    linksFilePath: join(paths.configDir, 'agent-links.json'),
+    onLog(level, pluginId, message) {
+      const safeId = sanitizeLogArg(pluginId)
+      const safeMsg = sanitizeLogArg(message)
+      const line = `[agent-plugin][${safeId}] ${safeMsg}`
+      if (level === 'error') console.error(line)
+      else if (level === 'warn') console.warn(line)
+    }
   })
   const pluginLoadResult = await agentPluginManager.ensureFresh()
   for (const pluginErr of pluginLoadResult.errors) {
-    process.stderr.write(`Harbor agent plugin warning (${pluginErr.file}): ${pluginErr.message}\n`)
+    process.stderr.write(
+      `Harbor agent plugin warning (${sanitizeLogLine(pluginErr.file)}): ${sanitizeLogLine(pluginErr.message)}\n`
+    )
   }
   const workers = createWorkerService(
     paths.dbPath,
@@ -335,7 +369,9 @@ export async function startHarborDaemon(
     processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
-    beforeSessionSpawn: botSync.beforeSessionSpawn
+    beforeSessionSpawn: botSync.beforeSessionSpawn,
+    issueManagedToken,
+    revokeManagedToken
   })
   sessionService.registerRuntime({
     kind: 'structured',
@@ -452,9 +488,10 @@ export async function startHarborDaemon(
   let shutdownPromise: Promise<void> | null = null
   let stopHostOnShutdown = false
 
+  const securityAudit = createSecurityAuditLogger({ logsDir: paths.logsDir })
   const slots = createPluginSlots(paths.configDir, paths.dbPath, {
     storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
-  }, agentRegistry)
+  }, agentRegistry, { securityAudit })
   const { tasks, bots: botService, releases } = slots
   workers.onChange(id => {
     const session = sessionService.getSession(id)
@@ -508,6 +545,19 @@ export async function startHarborDaemon(
         return peer?.alias || peer?.name || hostId.slice(0, 8)
       },
       hasBot: botId => Boolean(botService.get(botId)),
+      resolveBotSafetyCeiling: (botId) => {
+        const bot = botService.get(botId)
+        const resolved = resolveDefaults(storage.defaults.list(), {
+          botId,
+          botAgent: bot?.agentKind,
+          botSafetyMode: bot?.safetyMode
+        })
+        return (
+          resolved.safetyMode ??
+          normalizePermissionTier(bot?.safetyMode, resolved.agent ?? bot?.agentKind) ??
+          'default'
+        )
+      },
       isSessionRunning: sessionId => {
         if (resourceHost(sessionId)) return false
         const s = sessionService.getSession(sessionId)
@@ -649,10 +699,19 @@ export async function startHarborDaemon(
   }
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
+  const authz = createDefaultAuthzPort()
   const deviceRegistry = createDeviceRegistry(
     join(paths.dataDir, 'devices.db'),
     publishHubChanged,
-    (deviceId) => nodes.disconnectDevice(deviceId)
+    (deviceId) => {
+      tasks.revokeTaskGrantsForDevice(deviceId)
+      nodes.disconnectDevice(deviceId)
+    }
+  )
+  tasks.setDevicePermissionChecker(
+    (deviceId) =>
+      !securityAudit.isDeviceRevoked(deviceId) &&
+      deviceRegistry.capabilities(deviceId).taskExecute === true
   )
 
   const nodes = createNodes({
@@ -660,9 +719,20 @@ export async function startHarborDaemon(
     loopbackOnly: !!options.nodeLoopbackOnly,
     lanLoopbackOnly: !!options.lanLoopbackOnly,
     frontendDistDir: options.frontendDistDir,
+    pairWebBaseUrl: options.pairWebBaseUrl,
+    lanTlsCertPath: options.lanTlsCertPath,
+    lanTlsKeyPath: options.lanTlsKeyPath,
     devices: deviceRegistry,
+    authz,
+    securityAudit,
     getBrowserBridge: () => browserBridge,
     onHubChanged: publishHubChanged,
+    onDeviceRevoked: (deviceId) => {
+      tasks.revokeTaskGrantsForDevice(deviceId)
+    },
+    onDeviceTaskExecuteRevoked: (deviceId) => {
+      tasks.revokeTaskGrantsForDevice(deviceId)
+    },
     execute: nodeResources({
       admit,
       available,
@@ -689,14 +759,19 @@ export async function startHarborDaemon(
       if (!topic || topic === 'tasks') scheduleTaskSync(host)
       void reconcileRemoteDispatches()
     },
-    openWorkbench: (nodeId, send, viaPhone) =>
+    openWorkbench: (nodeId, send, viaPhone, initialAuthz) =>
       openNodeWorkbench(
         dispatcher.handler,
         nodeId,
         send,
         () => readModelOptions(agentRegistry),
         storage.attachments,
-        viaPhone
+        viaPhone,
+        {
+          authz,
+          peerGrant: initialAuthz?.peerGrant,
+          pairingVersion: initialAuthz?.pairingVersion
+        }
       ),
     getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
   })
@@ -832,6 +907,13 @@ export async function startHarborDaemon(
   const resources = createResources({
     dir: join(paths.dataDir, 'conversation-assets'),
     roots: () => workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
+    blockedPorts: () => {
+      const ports: Array<number | string> = [4310, 4311, ...nodes.listeningPorts()]
+      if (wsServer?.port) ports.push(wsServer.port)
+      if (process.env.HARBOR_WEB_PORT) ports.push(process.env.HARBOR_WEB_PORT)
+      if (process.env.HARBOR_WS_PORT) ports.push(process.env.HARBOR_WS_PORT)
+      return ports
+    },
     session: id => sessionService.getSession(id),
     history: id => storage.listAgentEvents(id)
   })
@@ -914,11 +996,34 @@ export async function startHarborDaemon(
   })
   let taskVersions = ''
   function cleanupAttachments() {
-    try { storage.attachments.cleanup() } catch (error) { console.error('Chat attachment cleanup failed', error) }
+    try {
+      storage.attachments.cleanup()
+    } catch (error) {
+      console.error('Chat attachment cleanup failed:', sanitizeLogArg(error))
+    }
   }
   cleanupAttachments()
   const attachmentTimer = setInterval(cleanupAttachments, 3600000)
   attachmentTimer.unref()
+  const isSessionTokenActive = (s: NonNullable<ReturnType<typeof sessionService.getSession>>): boolean =>
+    s.management !== 'archived' &&
+    s.status !== 'exited' &&
+    s.runtimeState !== 'dormant' &&
+    s.runtimeState !== 'stopped' &&
+    s.runtimeState !== 'exited' &&
+    s.runtimeState !== 'failed'
+  const managedTokenRenewTimer = setInterval(() => {
+    for (const sessionId of managedTokens.listSessionIds()) {
+      const session = sessionService.getSession(sessionId)
+      if (!session) continue
+      if (isSessionTokenActive(session)) {
+        managedTokens.extendSession(sessionId)
+      } else {
+        managedTokens.revokeSession(sessionId)
+      }
+    }
+  }, 3600000)
+  managedTokenRenewTimer.unref()
   const taskTimer = setInterval(() => {
     if (available('task') && nodes.connected()) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
@@ -933,6 +1038,10 @@ export async function startHarborDaemon(
   }, 1500)
   taskTimer.unref()
   const dispatcher = createRpcDispatcher({
+    authz,
+    securityAudit,
+    issueManagedToken,
+    revokeManagedToken,
     readResource: resources.load,
     async manageMemory(input) {
       const { bot, action, name = 'MEMORY.md' } = input
@@ -1088,6 +1197,7 @@ export async function startHarborDaemon(
       browserAttachmentUploads.delete(conn.id)
       dispatcher.handler.onDisconnect(conn)
     },
+    onPermissionsChanged: (conn) => dispatcher.handler.onPermissionsChanged?.(conn),
     onRpcRequest: (conn, req) => dispatcher.handler.onRpcRequest(conn, req),
     onPtyWrite: (conn, sid, data) => dispatcher.handler.onPtyWrite(conn, sid, data),
     onPtyFencedWrite: (conn, sid, pgid, data) => dispatcher.handler.onPtyFencedWrite(conn, sid, pgid, data),
@@ -1127,11 +1237,13 @@ export async function startHarborDaemon(
         activeUnix ? activeUnix.close() : Promise.resolve()
       ])
       browserAttachmentUploads.clear()
+      managedTokens.revokeAll()
       deviceRegistry.close()
 
       clearTimeout(taskSyncDebounce)
       clearInterval(taskTimer)
       clearInterval(attachmentTimer)
+      clearInterval(managedTokenRenewTimer)
       evolution?.dispose()
       tasks.close()
       dispatcher.dispose()
@@ -1171,12 +1283,21 @@ export async function startHarborDaemon(
 
     const wsRes = await startWsTransport({
       attachments: storage.attachments,
+      getLocalImageRoots: () => [
+        ...workspaceService
+          .list()
+          .filter((w) => w.workspaceId !== '__harbor_bots__')
+          .map((w) => w.path),
+        join(paths.dataDir, 'chat-attachments'),
+        join(paths.dataDir, 'conversation-assets')
+      ],
       host: wsHost,
       port: wsPort,
       allowedOrigins,
       token,
       handler: dispatcher.handler,
-      getServerInfo
+      getServerInfo,
+      securityAudit
     })
     if (!wsRes.ok) {
       throw new Error(`Failed to start WebSocket transport: ${wsRes.error.message}`)
@@ -1195,8 +1316,28 @@ export async function startHarborDaemon(
     const unixRes = await startUnixTransport({
       socketPath: paths.socketPath,
       token,
+      verifyToken(candidate) {
+        if (isManagedTokenFormat(candidate)) {
+          const claims = managedTokens.verify(candidate)
+          if (!claims) return null
+          const session = sessionService.getSession(claims.sessionId)
+          if (session && !isSessionTokenActive(session)) {
+            managedTokens.revokeSession(claims.sessionId)
+            return null
+          }
+          return {
+            kind: 'managed',
+            sessionId: claims.sessionId,
+            ...(claims.botId ? { botId: claims.botId } : {}),
+            ...(claims.workerOwner ? { workerOwner: claims.workerOwner } : {}),
+            ...(claims.delegatedBy ? { delegatedBy: claims.delegatedBy } : {})
+          }
+        }
+        return verifyBearerToken(token, candidate) ? { kind: 'admin' } : null
+      },
       handler: dispatcher.handler,
-      getServerInfo
+      getServerInfo,
+      securityAudit
     })
     if (!unixRes.ok) {
       throw new Error(`Failed to start Unix transport: ${unixRes.error.message}`)
@@ -1211,7 +1352,9 @@ export async function startHarborDaemon(
       socketPath: unixServer.socketPath
     }
 
-    await nodes.restore().catch(() => console.error('Node listener unavailable'))
+    await nodes.restore().catch((error) =>
+      console.error('Node listener unavailable:', sanitizeLogArg(error))
+    )
     if (nodes.nodeId()) tasks.setNodeId(nodes.nodeId())
     scheduleTaskSync()
     await writePidMetadataAtomic(paths.runDir, paths.pidPath, metadata)

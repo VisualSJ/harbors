@@ -15,6 +15,7 @@ export type {
   IProcessHostClient
 } from './internal/process-host-port.js'
 export type {
+  AdapterSafetyCapabilities,
   StructuredAgentSpawnOptions,
   StructuredAgentAttachOptions,
   ExternalAgentSessionSummary,

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { startHarborDaemon } from '../../server/index.js'
+import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
   hostKey,
@@ -147,7 +148,7 @@ async function bootHost(harborHome: string) {
   const projectDir = join(harborHome, 'repo')
   await mkdir(agentsDir, { recursive: true })
   await mkdir(projectDir, { recursive: true })
-  await writeFile(join(agentsDir, 'delegation-fixture.mjs'), delegationFixturePlugin)
+  await writeTrustedSingleFilePlugin(agentsDir, 'delegation-fixture.mjs', delegationFixturePlugin)
   const daemon = await startHarborDaemon({
     harborHome,
     wsHost: '127.0.0.1',
@@ -386,9 +387,41 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     await hostB.call<NodeStatus>('node.manage', { action: 'rename', name: 'ServerB' })
     const nodeA = (await hostA.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
     const nodeB = (await hostB.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
-    const invite = await hostB.call<string>('node.manage', { action: 'invite', host: '127.0.0.1' })
-    await hostA.call<NodeStatus>('node.manage', { action: 'pair', link: invite })
-    await hostB.call<NodeStatus>('node.manage', { action: 'authorize', nodeId: nodeA })
+    const inviteRes = await hostB.call<string | { readonly url: string }>('node.manage', { action: 'invite', host: '127.0.0.1' })
+    const invite = typeof inviteRes === 'string' ? inviteRes : inviteRes.url
+    const pairPromise = hostA.call<NodeStatus>('node.manage', {
+      action: 'pair',
+      link: invite,
+      confirmNewHub: true
+    })
+    await vi.waitFor(async () => {
+      const hs = await hostB.call<{ pending: { requestId: string; kind: string }[] }>(RPC_METHOD.HUB_STATUS, {})
+      const req = hs.pending.find((p) => p.kind === 'node')
+      expect(req).toBeTruthy()
+      await hostB.call(RPC_METHOD.HUB_MANAGE, { action: 'decidePairing', requestId: req!.requestId, allow: true })
+    })
+    await pairPromise
+    await hostB.call<NodeStatus>('node.manage', {
+      action: 'authorize',
+      nodeId: nodeA,
+      grant: 'write',
+      taskRead: true,
+      taskWrite: true,
+      taskExecute: true,
+      delegatedCapCeiling: {
+        workspaceRead: true,
+        agentChat: true,
+        taskRead: true,
+        taskWrite: true,
+        taskExecute: true,
+        approvalStandard: true,
+        approvalHighRisk: false,
+        terminalRead: false,
+        terminalControl: false,
+        adminSettings: false,
+        multiHost: false
+      }
+    })
     await vi.waitFor(async () => {
       const st = await hostA.call<NodeStatus>('node.status')
       expect(st.peers.find((p) => p.nodeId === nodeB)?.workbench).toBe(true)
@@ -524,6 +557,7 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       scope: 'global',
       id: '',
       version: 0,
+      confirmDangerousBypass: true,
       values: { safetyMode: 'bypass' }
     })
 
@@ -610,14 +644,16 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
         sessionId: strictWorker.sessionId,
         configId: 'mode',
-        value: 'bypass'
+        value: 'bypass',
+        confirmDangerousBypass: true
       })
     ).toMatchObject({ ok: true })
     expect(
       await host.rpc.call(RPC_METHOD.AGENT_SET_CONFIG, {
         sessionId: strictChat.sessionId,
         configId: 'mode',
-        value: 'bypass'
+        value: 'bypass',
+        confirmDangerousBypass: true
       })
     ).toMatchObject({ ok: true })
 

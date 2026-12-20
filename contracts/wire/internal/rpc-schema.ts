@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { COMPAT_PROTOCOL_VERSION } from '../../compat/index.js'
+import type { AutostartState } from '../../events/index.js'
 import type { HarborError, TraceContext } from '../../primitives/index.js'
 
 /** Single source of truth: re-exported from `contracts/compat/`. */
@@ -204,6 +205,8 @@ export type DaemonAutostartParams = z.infer<typeof DaemonAutostartParamsSchema>
 export interface DaemonAutostartResult {
   readonly supported: boolean
   readonly enabled: boolean
+  readonly state?: AutostartState
+  readonly lastError?: string
   readonly platform: string
   readonly servicePath?: string
   readonly reason?: string

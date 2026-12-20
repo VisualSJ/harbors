@@ -828,9 +828,9 @@ function SessionChat({
                 const value = runDefaults.effort ?? 'cli-default'
                 if (level?.options.some(c => c.value === value)) await setConfigOption(sessionId, level.id, value)
               } : undefined}
-            onConfigChange={(configId, value) => {
+            onConfigChange={(configId, value, confirmDangerousBypass) => {
               if (!visible || !canConfigure) return
-              void setConfigOption(sessionId, configId, value)
+              void setConfigOption(sessionId, configId, value, confirmDangerousBypass ? { confirmDangerousBypass: true } : undefined)
             }}
             onDismissError={() => clearSessionError(sessionId)}
             newBotChat={!!record?.botId}

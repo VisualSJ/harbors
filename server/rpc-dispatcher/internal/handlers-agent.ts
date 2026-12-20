@@ -5,6 +5,7 @@ import {
   ADAPTER_API_VERSION,
   AgentPluginsParamsSchema,
   CHAT_ATTACHMENT_LIMITS,
+  classifyApprovalRisk,
   HARBOR_VERSION,
   isPermissionTier,
   normalizePermissionTier,
@@ -15,6 +16,7 @@ import {
   type AgentKind,
   type PermissionTier
 } from '@harbor/contracts'
+import { endpoint, recheckAuthorization } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -22,14 +24,19 @@ import {
   asOptionalString,
   asOptionalStringArray,
   asOptionalStringRecord,
+  auditSubjectForConn,
   fromResult,
   resolveEffectiveSessionConfig,
+  resolveEffectiveSessionTier,
   rpcErr,
   rpcOk,
   type DispatcherContext,
   type RpcCallContext,
   type RpcMethodTable
 } from './rpc-helpers.js'
+
+const SENSITIVE_OVERRIDE_ENV_RE =
+  /^(PATH|LD_|DYLD_|NODE_OPTIONS|HARBOR_|HOME|SHELL|SSH_|AWS_|ANTHROPIC_|OPENAI_|GOOGLE_|GEMINI_|GH_|GITHUB_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|.*_(TOKEN|KEY|SECRET|PASSWORD|COOKIE))$/i
 
 export function createAgentHandlers(ctx: DispatcherContext) {
   const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
@@ -120,6 +127,15 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     if (interrupt && refs.length) return invalid('Cannot interrupt with attachments')
     const stopping = interrupt && !content.trim()
     if (!stopping && !content.trim() && !refs.length) return invalid('Content or attachments required')
+    if (conn && endpoint(conn) === 'device' && !stopping && worker) {
+      const effectiveTier = resolveEffectiveSessionTier(worker, ctx.deps).tier
+      if (effectiveTier === 'bypass') {
+        return rpcErr(
+          id,
+          createHarborError('UNAUTHORIZED', 'Remote devices cannot send instructions to bypass sessions')
+        )
+      }
+    }
     const parent = worker?.createdBySessionId
     if (!stopping && source && parent && workers) {
       const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
@@ -398,6 +414,64 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const commandOverride = asNonEmptyString(params.commandOverride)
       const argsOverride = asOptionalStringArray(params.argsOverride)
 
+      if (endpoint(conn) === 'device') {
+        if (params.commandOverride !== undefined || commandOverride !== undefined) {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot specify commandOverride')
+          )
+        }
+        if (params.argsOverride !== undefined || argsOverride !== undefined) {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot specify argsOverride')
+          )
+        }
+        if (env && Object.keys(env).some((k) => SENSITIVE_OVERRIDE_ENV_RE.test(k))) {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot override sensitive environment variables')
+          )
+        }
+        if (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass') {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot create bypass sessions')
+          )
+        }
+      } else if (!sideOfSessionId && (defaultSafetyMode === 'bypass' || params.safetyMode === 'bypass')) {
+        if (params.confirmDangerousBypass !== true) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Creating a bypass session requires explicit confirmDangerousBypass: true'
+            )
+          )
+        }
+      }
+
+      if (defaultSafetyMode === 'bypass' && ctx.deps.securityAudit) {
+        const auditRes = await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_increase',
+          category: 'agent',
+          action: 'agent.create.bypass',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: `workspace:${workspaceId}`,
+          meta: { defaultSafetyMode, agentKind: explicitKind ?? 'default' }
+        })
+        if (!auditRes.ok) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'UNAVAILABLE',
+              `Security audit write failed; refusing to create bypass session: ${auditRes.error ?? 'audit write failed'}`
+            )
+          )
+        }
+      }
+
       let resolvedKind: AgentKind
       let effectiveModel: string | undefined = model
       let effectiveEffort: string | undefined = effort
@@ -490,7 +564,15 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         } else if (!ptyCommand) {
           ptyCommand = resolvedKind
         }
+        const sessionId = 'sess_' + randomUUID()
+        const managedToken = ctx.deps.issueManagedToken?.({
+          sessionId,
+          botId: null,
+          workerOwner: createdByBotId ?? null,
+          delegatedBy: null
+        })
         const termRes = await sessionService.createTerminalSession({
+          sessionId,
           workspaceId,
           cwd,
           title: title ?? `${resolvedKind} (pty)`,
@@ -501,11 +583,14 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           args: ptyArgs,
           env: {
             ...env,
+            HARBOR_SESSION_ID: sessionId,
             HARBOR_MANAGED_AGENT: '1',
+            ...(managedToken ? { HARBOR_MANAGED_TOKEN: managedToken } : {}),
             ...(createdByBotId ? { HARBOR_WORKER_OWNER: createdByBotId } : {})
           }
         })
         if (!termRes.ok) {
+          ctx.deps.revokeManagedToken?.(sessionId)
           return rpcErr(id, termRes.error)
         }
         return rpcOk(id, withApprovals(termRes.value.session))
@@ -565,7 +650,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
 
     [RPC_METHOD.AGENT_SEND_TURN]: ({ id, params, conn }) =>
       send(id, params, conn),
-    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params }) => {
+    [RPC_METHOD.AGENT_APPROVE]: async ({ id, params, conn }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const requestId = asNonEmptyString(params.requestId)
       const decision = params.decision
@@ -581,11 +666,83 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const reason = asOptionalString(params.reason)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
+      let approveResource: import('@harbor/contracts').AuthzContext['resource'] | undefined
+      if (decision === 'allow' && endpoint(conn) === 'device') {
+        const sess = sessionService.getSession(sessionId)
+        const pending = agentSupervisor.getPendingApproval?.(sessionId, requestId)
+        const riskLevel =
+          pending?.event.type === 'approval.requested'
+            ? classifyApprovalRisk({
+                action: pending.event.action,
+                title: pending.event.title,
+                detail: pending.event.detail,
+                workspaceRoot: sess?.cwd
+              })
+            : 'unknown'
+        const effectiveTier = sess ? resolveEffectiveSessionTier(sess, ctx.deps).tier : undefined
+        approveResource = {
+          kind: 'session',
+          id: sessionId,
+          approvalRisk: riskLevel,
+          ...(effectiveTier ? { safetyMode: effectiveTier } : {})
+        }
+        const preErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
+          authz: ctx.deps.authz,
+          securityAudit: ctx.deps.securityAudit,
+          resource: approveResource
+        })
+        if (preErr) {
+          return rpcErr(id, preErr)
+        }
+      }
+      if (decision === 'allow' && ctx.deps.securityAudit) {
+        const auditRes = await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_increase',
+          category: 'approval',
+          action: 'agent.approve.allow',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: `session:${sessionId}`,
+          ...(reason !== undefined ? { reason } : {}),
+          meta: { requestId, decision }
+        })
+        if (!auditRes.ok) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'UNAVAILABLE',
+              `Security audit write failed; refusing tool approval: ${auditRes.error ?? 'audit write failed'}`
+            )
+          )
+        }
+      }
+      // SEC-02: Re-check live caller privileges after async audit persistence and right
+      // before committing the approval side effect.
+      const commitErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
+        authz: ctx.deps.authz,
+        securityAudit: ctx.deps.securityAudit,
+        resource: approveResource
+      })
+      if (commitErr) {
+        return rpcErr(id, commitErr)
+      }
       const res = await agentSupervisor.approve(sessionId, requestId, decision, reason)
+      if (decision === 'deny' && ctx.deps.securityAudit) {
+        await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_reduction',
+          category: 'approval',
+          action: 'agent.approve.deny',
+          outcome: res.ok ? 'allowed' : 'failed',
+          subject: auditSubjectForConn(conn),
+          target: `session:${sessionId}`,
+          ...(reason !== undefined ? { reason } : {}),
+          meta: { requestId, decision }
+        })
+      }
       return fromResult(id, res, () => ({ sessionId, requestId, decision }))
     },
 
-    [RPC_METHOD.AGENT_SET_CONFIG]: async ({ id, params }) => {
+    [RPC_METHOD.AGENT_SET_CONFIG]: async ({ id, params, conn }) => {
       const sessionId = asNonEmptyString(params.sessionId)
       const configId = asNonEmptyString(params.configId)
       const value = asNonEmptyString(params.value)
@@ -610,7 +767,58 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           )
         }
       }
+      const isModeConfig = configId === 'mode' || configId === 'safetyMode'
+      const targetTier = isModeConfig ? normalizePermissionTier(value, session?.agentKind) : undefined
+      const isEnablingBypass = isModeConfig && (value === 'bypass' || targetTier === 'bypass')
+      if (isEnablingBypass) {
+        if (endpoint(conn) === 'device') {
+          return rpcErr(
+            id,
+            createHarborError('UNAUTHORIZED', 'Remote devices cannot switch sessions to bypass mode')
+          )
+        }
+        if (params.confirmDangerousBypass !== true) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'INVALID_ARGUMENT',
+              'Switching to bypass mode requires explicit confirmDangerousBypass: true'
+            )
+          )
+        }
+      }
+      if (isEnablingBypass && ctx.deps.securityAudit) {
+        const auditRes = await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_increase',
+          category: 'agent',
+          action: 'agent.setConfig.bypass',
+          outcome: 'allowed',
+          subject: auditSubjectForConn(conn),
+          target: `session:${sessionId}`,
+          meta: { configId, value }
+        })
+        if (!auditRes.ok) {
+          return rpcErr(
+            id,
+            createHarborError(
+              'UNAVAILABLE',
+              `Security audit write failed; refusing to switch to bypass mode: ${auditRes.error ?? 'audit write failed'}`
+            )
+          )
+        }
+      }
       const res = await agentSupervisor.setConfigOption(sessionId, configId, value)
+      if (isModeConfig && !isEnablingBypass && ctx.deps.securityAudit) {
+        await ctx.deps.securityAudit.record({
+          actionClass: 'privilege_reduction',
+          category: 'agent',
+          action: 'agent.setConfig.mode',
+          outcome: res.ok ? 'allowed' : 'failed',
+          subject: auditSubjectForConn(conn),
+          target: `session:${sessionId}`,
+          meta: { configId, value }
+        })
+      }
       return fromResult(id, res, (options) => ({ sessionId, options }))
     },
 

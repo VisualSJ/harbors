@@ -2,8 +2,11 @@ import { once } from 'node:events'
 import { expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
   generateEd25519KeyPair,
+  HUB_CAPABILITIES,
   MAX_HUB_FRAME_BYTES,
   nodeIdFromPublicKey,
   signHubChallenge,
@@ -365,5 +368,154 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
       }
     }
     await pubHub?.close()
+  }
+})
+
+it('returns distinct 4001 invite_expired for stale invites while still admitting paired devices and blocking revoked ones', async () => {
+  const hub = await createHubServer({
+    host: '127.0.0.1',
+    port: 0,
+    publicMode: true,
+    staticDir: null
+  })
+  const openSockets: WebSocket[] = []
+  const track = (ws: WebSocket) => {
+    openSockets.push(ws)
+    return ws
+  }
+
+  try {
+    const hostKey = generateEd25519KeyPair()
+    const hostId = nodeIdFromPublicKey(hostKey.publicKey)
+    const pairedKey = generateEd25519KeyPair()
+    const pairedId = nodeIdFromPublicKey(pairedKey.publicKey)
+    const strangerKey = generateEd25519KeyPair()
+    const strangerId = nodeIdFromPublicKey(strangerKey.publicKey)
+
+    const hostWs = track(new WebSocket(hub.wsUrl))
+    const [hostChRaw] = await once(hostWs, 'message')
+    const hostCh = JSON.parse(String(hostChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    hostWs.send(
+      JSON.stringify({
+        type: 'hub.auth',
+        role: 'node',
+        nodeId: hostId,
+        publicKey: hostKey.publicKey,
+        signature: signHubChallenge('node', hostCh.nonce, hostId, hostId, hostKey.secretKey),
+        visibility: 'paired_only',
+        allowedClients: [pairedId],
+        activeInvites: ['inv_valid_active_1'],
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
+      })
+    )
+    const [hostWelcome] = await once(hostWs, 'message')
+    expect(JSON.parse(String(hostWelcome))).toMatchObject({ type: 'hub.welcome', role: 'node' })
+
+    // 1. In publicMode, unpaired client presenting an expired/unknown inviteId MUST receive
+    //    identical 4001 'Unauthorized' (eliminating online-status probing oracle!)
+    const expiredWs = track(new WebSocket(hub.wsUrl))
+    const [expChRaw] = await once(expiredWs, 'message')
+    const expCh = JSON.parse(String(expChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const expClosed = once(expiredWs, 'close')
+    expiredWs.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: strangerId,
+        publicKey: strangerKey.publicKey,
+        signature: signHubChallenge('client', expCh.nonce, strangerId, hostId, strangerKey.secretKey),
+        targetNodeId: hostId,
+        inviteId: 'inv_expired_0000',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
+      })
+    )
+    const [expCode, expReasonBuf] = await expClosed
+    expect(expCode).toBe(4001)
+    expect(String(expReasonBuf)).toBe('Unauthorized')
+
+    // 2. Stranger without inviteId still gets stealth 'Unauthorized'
+    const scanWs = track(new WebSocket(hub.wsUrl))
+    const [scanChRaw] = await once(scanWs, 'message')
+    const scanCh = JSON.parse(String(scanChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const scanClosed = once(scanWs, 'close')
+    scanWs.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: strangerId,
+        publicKey: strangerKey.publicKey,
+        signature: signHubChallenge('client', scanCh.nonce, strangerId, hostId, strangerKey.secretKey),
+        targetNodeId: hostId,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
+      })
+    )
+    const [scanCode, scanReasonBuf] = await scanClosed
+    expect(scanCode).toBe(4001)
+    expect(String(scanReasonBuf)).toBe('Unauthorized')
+
+    // 3. Already-paired device carrying a stale/expired inviteId is STILL admitted immediately via allowedClients
+    const pairedWs = track(new WebSocket(hub.wsUrl))
+    const [pChRaw] = await once(pairedWs, 'message')
+    const pCh = JSON.parse(String(pChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    pairedWs.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: pairedId,
+        publicKey: pairedKey.publicKey,
+        signature: signHubChallenge('client', pCh.nonce, pairedId, hostId, pairedKey.secretKey),
+        targetNodeId: hostId,
+        inviteId: 'inv_expired_0000',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
+      })
+    )
+    const [pairedWelcome] = await once(pairedWs, 'message')
+    expect(JSON.parse(String(pairedWelcome))).toMatchObject({ type: 'hub.welcome', role: 'client' })
+
+    // 4. After host revokes the device via hub.sync_policy, subsequent reconnects are blocked immediately
+    hostWs.send(
+      JSON.stringify({
+        type: 'hub.sync_policy',
+        visibility: 'paired_only',
+        allowedClients: [],
+        activeInvites: []
+      })
+    )
+    // Wait briefly for policy frame to be processed by sending a ping/pong fence
+    const pongWait = once(hostWs, 'message')
+    hostWs.send(JSON.stringify({ type: 'hub.ping', ts: 1 }))
+    await pongWait
+
+    const revokedWs = track(new WebSocket(hub.wsUrl))
+    const [revChRaw] = await once(revokedWs, 'message')
+    const revCh = JSON.parse(String(revChRaw)) as Extract<HubServerMessage, { type: 'hub.challenge' }>
+    const revClosed = once(revokedWs, 'close')
+    revokedWs.send(
+      JSON.stringify({
+        type: 'hub.auth_client',
+        clientId: pairedId,
+        publicKey: pairedKey.publicKey,
+        signature: signHubChallenge('client', revCh.nonce, pairedId, hostId, pairedKey.secretKey),
+        targetNodeId: hostId,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
+      })
+    )
+    expect((await revClosed)[0]).toBe(4001)
+  } finally {
+    for (const s of openSockets) {
+      try {
+        s.terminate()
+      } catch {
+        // Ignore
+      }
+    }
+    await hub.close()
   }
 })

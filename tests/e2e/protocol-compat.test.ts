@@ -97,8 +97,8 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
   })
 
   it('rejects oversized relay frames per path maxFrameBytes without disconnecting other sessions on the same Hub', async () => {
-    const hub = await createHubServer({ host: '127.0.0.1', port: 0, secret: 'relay-limit-test-secret' })
-    const secret = 'relay-limit-test-secret'
+    const secret = 'relay-limit-test-secret-0123456789'
+    const hub = await createHubServer({ host: '127.0.0.1', port: 0, secret })
     async function connectPrivate(maxFrameBytes: number) {
       const key = generateEd25519KeyPair()
       const nodeId = nodeIdFromPublicKey(key.publicKey)
@@ -392,7 +392,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
           workbench: true,
           syncTasks: false
         }),
-        consumeInviteSecret: () => undefined,
+        verifyAndConsumeInvite: () => false,
         onAutoPairWithInvite: () => {},
         onQueueSasApproval: () => {},
         onRouteEstablished: () => {},
@@ -471,7 +471,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
       },
       getLocalName: () => 'Host',
       getHubName: () => 'Hub',
-      verifyAndBindInvite: () => undefined,
+      verifyAndBindInvite: () => false,
       consumeInvite: () => {},
       sendRelay: (_h, _to, _ch, payload) => {
         sent.push(payload)
@@ -488,6 +488,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
       initiatorPublicKey: browserKey.publicKey,
       ephPublicKey: randomHex(32),
       nonce: randomHex(32),
+      transcriptVersion: 2,
       protocolVersion: 1 // bare numeric 1 without compatTag!
     })
     expect(sent[0]).toMatchObject({
@@ -532,7 +533,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
       },
       getLocalName: () => 'V2Host',
       getHubName: () => 'Hub',
-      verifyAndBindInvite: () => undefined,
+      verifyAndBindInvite: () => false,
       consumeInvite: () => {},
       sendRelay: (_h, _to, _ch, payload) => {
         sent.push(payload)
@@ -549,6 +550,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
       initiatorPublicKey: browserKey.publicKey,
       ephPublicKey: randomHex(32),
       nonce: randomHex(32),
+      transcriptVersion: 2,
       compatTag: COMPAT_PROTOCOL_TAG,
       protocolVersion: 1,
       capabilities: ['binary-frames']

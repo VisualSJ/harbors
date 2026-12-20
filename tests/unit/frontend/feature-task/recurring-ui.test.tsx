@@ -38,6 +38,19 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
         launchSafetyMode: 'plan'
       }
     },
+    executionGrant: {
+      grantId: 'grant-rule-1',
+      grantedBy: { kind: 'local_admin' },
+      grantScope: 'persistent_automation',
+      taskContentHash: 'a'.repeat(64),
+      targetHost: '',
+      assigneeBotId: 'bot-rd',
+      maxSafetyMode: 'plan',
+      allowSchedule: true,
+      allowMissedCatchUp: false,
+      grantedAtMs: now - 10_000,
+      authorizationStatus: 'active'
+    },
     history: []
   }
   const missedInstance: TaskRecord = {
@@ -67,6 +80,9 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
   const actions: unknown[] = []
   const openedSettings: string[] = []
 
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
   vi.spyOn(client, 'call').mockImplementation(async (method) => {
     if (method === 'daemon.autostart') {
       return { ok: true, value: { supported: true, enabled: false, platform: 'darwin' } }
@@ -139,4 +155,74 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
   )
   expect(el.querySelector('.recurring-inline-card')).not.toBeNull()
   expect(el.querySelector('.hb-modal.task-schedule')).toBeNull()
+})
+
+it('shows re-authorization badge and triggers resume when a Bot recurring rule lacks an active executionGrant', async () => {
+  const now = Date.now()
+  const rule: TaskRecord = {
+    id: 'rule-legacy',
+    title: 'Legacy digest',
+    description: '',
+    acceptance: '',
+    priority: 2,
+    tags: [],
+    parent: null,
+    depends: [],
+    planned: null,
+    due: null,
+    source: '',
+    assigneeBotId: 'bot-rd',
+    version: 3,
+    status: 'todo',
+    archived: false,
+    created: now - 10_000,
+    author: 'user',
+    schedule: {
+      at: now + 86_400_000,
+      paused: true,
+      recurrence: {
+        mode: 'calendar',
+        frequency: 'weekdays',
+        timeOfDay: '09:00',
+        missedPolicy: 'remind_only',
+        launchSafetyMode: 'plan'
+      }
+    },
+    history: []
+  }
+
+  const actions: unknown[] = []
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
+  vi.spyOn(client, 'call').mockResolvedValue({ ok: true, value: { supported: true, enabled: true, platform: 'darwin' } })
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args) => {
+    if (method === 'task.list') return { ok: true, value: [structuredClone(rule)] }
+    actions.push(args)
+    return { ok: true, value: structuredClone(rule) }
+  })
+
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  await act(async () =>
+    root.render(<TaskCenter active assignees={[{ id: 'bot-rd', name: 'RD Bot', host: '' }]} />)
+  )
+  await act(async () =>
+    el.querySelector<HTMLButtonElement>('.task-lists [data-list-key=recurring]')!.click()
+  )
+  await act(async () => {})
+
+  expect(el.querySelector('[data-testid="recurring-reauth-badge"]')).not.toBeNull()
+  const btn = el.querySelector<HTMLButtonElement>('[data-testid="recurring-reauth-btn"]')!
+  expect(btn).not.toBeNull()
+  await act(async () => btn.click())
+  expect(actions[0]).toMatchObject({ action: 'resume', id: 'rule-legacy', version: 3 })
 })

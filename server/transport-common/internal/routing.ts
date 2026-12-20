@@ -4,7 +4,7 @@ import {
   createHarborError, decodeJsonPayload, decodePtyFencedWritePayload, decodePtyFlowPayload,
   decodePtyWritePayload, encodeFrame, encodeJsonFrame, encodePtyDataPayload,
   runCompatDown, runCompatUp,
-  type CompatStep, type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
+  type CompatStep, type DeviceCapability, type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
 } from '@harbor/contracts'
 import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from './response.js'
 
@@ -12,9 +12,14 @@ export interface TransportConnection {
   /** Assigned by the authenticated gateway, never copied from HELLO. */
   readonly deviceId?: string
   readonly multiHost?: boolean
-  /** Provenance reported by managed Agent subprocesses over local Unix RPC. */
+  /** Optional explicit 11-capability grant for remote devices (persisted in M2.3). */
+  readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
+  /** Provenance bound by server-verified managed token (or legacy downgrade-only HELLO). */
   readonly managedSessionId?: string
   readonly managedAgent?: boolean
+  readonly managedBotId?: string
+  readonly managedWorkerOwner?: string
+  readonly managedDelegatedBy?: string
   readonly id: string
   readonly transport: 'unix' | 'ws'
   readonly clientKind: HelloParams['clientKind']
@@ -31,6 +36,7 @@ export interface TransportListeners {
   onPtyWrite(conn: TransportConnection, sessionId: SessionId, data: Uint8Array): void
   onPtyFencedWrite(conn: TransportConnection, sessionId: SessionId, expectedFgPgid: number, data: Uint8Array): void
   onPtyFlow(conn: TransportConnection, sessionId: SessionId, action: 'pause' | 'resume'): void
+  onPermissionsChanged?(conn: TransportConnection): void
 }
 
 export type TransportHandler = RpcReceiver<TransportConnection> & Partial<TransportListeners>

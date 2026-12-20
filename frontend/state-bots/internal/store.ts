@@ -28,6 +28,7 @@ export interface UpdateBotParams {
   readonly purpose: string
   readonly icon?: string | null
   readonly safetyMode?: BotRecord['safetyMode'] | 'inherit'
+  readonly confirmDangerousBypass?: boolean
 }
 
 export interface UpdateBotMemoryParams {
@@ -370,13 +371,14 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     return created
   },
 
-  updateBot: ({ botId, name, purpose, icon, safetyMode }) =>
+  updateBot: ({ botId, name, purpose, icon, safetyMode, confirmDangerousBypass }) =>
     requestDetail('updatingByBot', RPC_METHOD.BOT_UPDATE, {
       botId,
       name,
       purpose,
       ...(icon !== undefined ? { icon } : {}),
-      ...(safetyMode && { safetyMode })
+      ...(safetyMode && { safetyMode }),
+      ...(confirmDangerousBypass === true ? { confirmDangerousBypass: true } : {})
     }, extractBotRecord),
 
   removeBot: async (botId) => {

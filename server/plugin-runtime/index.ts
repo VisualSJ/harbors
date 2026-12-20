@@ -1,1 +1,7 @@
-export { createReleaseManager, type Prepare, type Prepared } from './internal/releases.js'
+export {
+  createReleaseManager,
+  type PluginSecurityAlert,
+  type Prepare,
+  type Prepared,
+  type ReleaseManagerOptions
+} from './internal/releases.js'

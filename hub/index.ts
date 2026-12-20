@@ -24,7 +24,11 @@ export {
   type HubRouterOptions,
   type HubSocketPeer
 } from './router/index.js'
-export { createHubWebHost, type HubWebHost, type HubWebHostOptions } from './web-host/index.js'
+export {
+  createHubWebHost,
+  type HubWebHost,
+  type HubWebHostOptions
+} from './web-host/index.js'
 export {
   createHubServer,
   runHubCli,

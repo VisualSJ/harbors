@@ -6,9 +6,12 @@ export {
   consumeLastHubCompatError,
   consumePairFragmentFromLocation,
   createHubE2eeSocket,
+  detectBrowserIdentityStorageKind,
+  getBrowserIdentityStorageInfo,
   getLastHubBuildMismatch,
   getLastHubCompatError,
   getOrCreateBrowserDeviceIdentity,
+  getOrCreateBrowserDeviceSigner,
   getSelectedHubTargetId,
   hubBrowserAccess,
   isHubClient,
@@ -23,6 +26,8 @@ export {
   resolveHubEndpointConfig,
   saveStoredHubTarget,
   selectHubTarget,
+  type BrowserDeviceSigner,
+  type BrowserIdentityStorageKind,
   type HubCompatRuntimeOptions,
   type HubGateMode,
   type StoredTargetBinding
@@ -50,5 +55,27 @@ export {
   type ProtocolClientConfig,
   type PtyDataMessage
 } from './internal/client.js'
+export {
+  addAuthorizedRelay,
+  assertRelayAuthorized,
+  isLoopbackRelayHost,
+  isLoopbackWsAllowedByEnv,
+  isRelayAuthorized,
+  isRelayBlockedError,
+  isStandaloneRelayMode,
+  listAuthorizedRelays,
+  normalizeRelayWsUrl,
+  onRelayAllowlistChanged,
+  RelayBlockedError,
+  removeAuthorizedRelay,
+  resetRelayAllowlistForTests,
+  setStandaloneRelayModeOverride,
+  type AuthorizedRelayEntry,
+  type NormalizedRelayUrl,
+  type RelayCheckResult,
+  type RelayValidationErrorCode,
+  type RelayValidationOptions
+} from './internal/relay-allowlist.js'
+export { isProtocolVersionMismatchError } from './internal/version-mismatch.js'
 export { clientDiagnostics, clientTrace, notify as notifyListener, recordClientDiagnostic } from './internal/diagnostics.js'
 export { sessionFromReply } from './internal/session-reply.js'

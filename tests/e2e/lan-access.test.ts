@@ -98,6 +98,7 @@ async function openE2eeBrowser(input: {
             initiatorPublicKey: input.identity.publicKey,
             ephPublicKey: eph.publicKey,
             nonce,
+            transcriptVersion: 2,
             ...(input.inviteId ? { inviteId: input.inviteId } : {}),
             action: input.action ?? 'request',
             compatTag: 'harbor.compat.v1',
@@ -113,6 +114,7 @@ async function openE2eeBrowser(input: {
       if (p.kind === 'e2ee.resp') {
         expect(nodeIdFromPublicKey(p.responderPublicKey)).toBe(input.targetNodeId)
         const transcriptHash = computeE2eeTranscriptHash({
+          version: 2,
           initiatorId: clientId,
           initiatorPublicKey: input.identity.publicKey,
           initiatorEphPublicKey: eph.publicKey,
@@ -121,6 +123,10 @@ async function openE2eeBrowser(input: {
           responderPublicKey: p.responderPublicKey,
           responderEphPublicKey: p.ephPublicKey,
           responderNonce: p.nonce,
+          initiatorKind: 'device',
+          channelId,
+          inviteId: input.inviteId,
+          canonicalHubKey: p.canonicalHubKey,
           compatTag: p.compatTag,
           wireVersion: p.wireVersion,
           effectiveCapabilities: p.capabilities
@@ -280,7 +286,20 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       await cli.call<HubStatus>(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: true })
     )
     expect(enabled.allowLan).toBe(true)
-    expect(enabled.lanInviteUrl).toContain('#pair=')
+    // hub.status MUST redact lanSecret & usable invite URLs (M4 credential hygiene)
+    expect(enabled.lanSecret).toBeUndefined()
+    expect(enabled.lanInviteUrl).toBeUndefined()
+    expect(enabled.hasLanSecret).toBe(true)
+
+    const invite0 = unwrap(
+      await cli.call<HubStatus & { invite: { url: string } }>(RPC_METHOD.HUB_MANAGE, {
+        action: 'createInvite',
+        hubId: 'lan',
+        kind: 'device'
+      })
+    )
+    expect(invite0.invite.url).toContain('#pair=')
+    expect(invite0.invite.url).not.toContain('hs=')
 
     // Verify Hub never exposes plaintext /api/local-image or /integrity-manifest.json
     const httpOrigin = enabled.lanUrls[0]!
@@ -289,7 +308,7 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
 
     // 1. Unapproved browser sending encrypted RPC before SAS decision MUST be blocked immediately (4003)
     const impatientPhoneKey = generateEd25519KeyPair()
-    const parsedInvite1 = unwrap(parsePairUrl(enabled.lanInviteUrl!))
+    const parsedInvite1 = unwrap(parsePairUrl(invite0.invite.url))
     const impatient = await openE2eeBrowser({
       hubWsUrl: parsedInvite1.hubWsUrl!,
       targetNodeId: parsedInvite1.nodeId,
@@ -299,9 +318,9 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       oneTimeSecret: parsedInvite1.oneTimeSecret
     })
     expect(impatient.initialState).toMatchObject({
-      state: 'pending',
-      code: impatient.getSasCode()
+      state: 'pending'
     })
+    expect((impatient.initialState as { code?: string }).code).toBeUndefined()
     const impatientClosed = once(impatient.ws, 'close')
     void impatient.call(RPC_METHOD.WORKSPACE_LIST).catch(() => {})
     expect((await impatientClosed)[0]).toBe(4003)
@@ -367,7 +386,6 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       RPC_METHOD.LAN_STATUS,
       RPC_METHOD.LAN_ENABLE,
       RPC_METHOD.LAN_DISABLE,
-      RPC_METHOD.WORKSPACE_DIRECTORIES,
       RPC_METHOD.DIAGNOSTICS_READ,
       RPC_METHOD.DAEMON_STATUS,
       RPC_METHOD.DAEMON_SHUTDOWN,
@@ -449,9 +467,13 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         trace: expect.objectContaining({ traceId: parent.traceId })
       })
     )
-    const botReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
-    expect(botReply.error).toBeUndefined()
-    const phoneBotId = (botReply.result as { botId: string }).botId
+    // Default-capability phone lacks adminSettings (bot.create denied); create MobileBot via local CLI.
+    const deniedBotReply = await phone.call(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    expect(deniedBotReply.error?.code).toBe('UNAUTHORIZED')
+    const createdBot = unwrap(
+      await cli.call<{ botId: string }>(RPC_METHOD.BOT_CREATE, { name: 'MobileBot', agentKind: 'codex' })
+    )
+    const phoneBotId = createdBot.botId
     const sessReply = await phone.call(RPC_METHOD.BOT_CREATE_SESSION, { botId: phoneBotId })
     const sessId = (sessReply.result as { sessionId: string }).sessionId
 

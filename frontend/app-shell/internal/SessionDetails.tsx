@@ -12,6 +12,7 @@ interface Props {
   readonly origin?: string
   readonly session: SessionRecord
   readonly workspace: string
+  readonly canMutate?: boolean
   readonly onClose: () => void
 }
 
@@ -57,7 +58,7 @@ function SessionHistory({ session }: { session: SessionRecord }) {
   )
 }
 
-export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen }: Props) {
+export function SessionDetails({ session, workspace, onClose, origin, parentSessionId, onOpen, canMutate = true }: Props) {
   const { t, locale } = useI18n()
   const [draft, setDraft] = useState<string | null>(null)
   const [confirmation, setConfirmation] = useState<'stop' | 'delete' | null>(null)
@@ -72,7 +73,7 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
   const { sessionId, title, activity } = session
   const archived = session.management === 'archived'
   const name = draft ?? title
-  const can = (action: SessionAction) => Boolean(session.capabilities?.includes(action))
+  const can = (action: SessionAction) => canMutate && Boolean(session.capabilities?.includes(action))
 
   async function submit(command: SessionCommand) {
     if (busy || !can(command.action)) return
@@ -182,9 +183,9 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
             }}>
               <Field htmlFor="hb-session-title" label={t('session.title')}>
                 <div className="hb-session-details__rename">
-                  <Input id="hb-session-title" value={name} maxLength={120} disabled={busy}
+                  <Input id="hb-session-title" value={name} maxLength={120} disabled={busy || !canMutate}
                     onChange={event => setDraft(event.target.value)} />
-                  <Button type="submit" disabled={busy || !name.trim() || name.trim() === title}>
+                  <Button type="submit" disabled={busy || !canMutate || !name.trim() || name.trim() === title}>
                     {t('session.rename')}
                   </Button>
                 </div>

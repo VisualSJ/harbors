@@ -4,6 +4,7 @@ import {
   normalizePermissionTier,
   ok,
   resolveDefaults,
+  type AdapterSafetyCapabilities,
   type AgentConfigOption,
   type BotRecord,
   type DefaultsRow,
@@ -12,6 +13,31 @@ import {
   type SessionRecord
 } from '@harbor/contracts'
 import type { ActiveStructuredHandle } from './types.js'
+
+export function checkAdapterSafetyCapabilities(
+  capabilities: AdapterSafetyCapabilities | undefined,
+  mode: PermissionTier | undefined,
+  agentKind: string
+): Result<void> {
+  if (!mode || !capabilities) return ok(undefined)
+  if (!capabilities.enforce) {
+    return err(
+      createHarborError(
+        'CONFLICT',
+        `${agentKind} 适配器无法强制执行权限档位 ${mode}，已拒绝启动（fail-closed）`
+      )
+    )
+  }
+  if (!capabilities.supportedModes.includes(mode)) {
+    return err(
+      createHarborError(
+        'CONFLICT',
+        `${agentKind} 适配器不支持目标权限档位 ${mode}，已拒绝启动（fail-closed）`
+      )
+    )
+  }
+  return ok(undefined)
+}
 
 export function safetyMode(
   bot: BotRecord | undefined,
@@ -37,8 +63,9 @@ export function safetyMode(
   if (bot.safetyMode && bot.safetyMode !== 'compat') {
     return normalizePermissionTier(bot.safetyMode, session.agentKind)
   }
-  // Legacy Bot sessions without explicit tier used Antigravity Auto; other adapters keep native defaults.
-  return session.agentKind === 'antigravity' ? 'auto' : undefined
+  // Converge unconfigured Bots (including Antigravity without explicit tier) to fail-safe 'default'.
+  // Bots with explicit persisted 'auto' are already handled by resolveDefaults/bot.safetyMode above.
+  return session.agentKind === 'antigravity' ? 'default' : undefined
 }
 
 export async function applySafety(
@@ -48,6 +75,8 @@ export async function applySafety(
 ): Promise<Result<void>> {
   if (!mode || handle.appliedMode === mode) return ok(undefined)
   const live = handle.liveSession
+  const capCheck = checkAdapterSafetyCapabilities(live.safetyCapabilities, mode, live.agentKind)
+  if (!capCheck.ok) return capCheck
   const failure = (detail: string) =>
     err(
       createHarborError(

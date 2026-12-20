@@ -347,7 +347,27 @@ export async function connectRpcClient(
   const connectTimeoutMs = options.connectTimeoutMs ?? 3000
   const requestTimeoutMs = options.requestTimeoutMs
 
-  if (autoStart && !options.socketPath) {
+  const isManagedEnv =
+    process.env.HARBOR_MANAGED_AGENT === '1' ||
+    process.env.HARBOR_MANAGED_TOKEN !== undefined
+
+  let token = options.token
+  if (!token) {
+    if (isManagedEnv) {
+      const managedToken = process.env.HARBOR_MANAGED_TOKEN?.trim()
+      if (!managedToken) {
+        return err(
+          createHarborError(
+            'UNAUTHORIZED',
+            'Managed agent environment requires a valid HARBOR_MANAGED_TOKEN; refusing to fall back to daemon.token (SEC-09)'
+          )
+        )
+      }
+      token = managedToken
+    }
+  }
+
+  if (autoStart && !options.socketPath && !isManagedEnv) {
     const probe = await probeDaemonSocket(socketPath)
     if (probe === 'dead') {
       const launch = await ensureDaemonRunning({
@@ -361,7 +381,6 @@ export async function connectRpcClient(
   const trust = await verifySocketParentTrust(socketPath)
   if (!trust.ok) return trust
 
-  let token = options.token
   if (!token) {
     const tokenRes = await readDaemonToken(paths.tokenPath)
     if (!tokenRes.ok) return tokenRes

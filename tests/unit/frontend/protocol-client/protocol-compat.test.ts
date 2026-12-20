@@ -6,6 +6,7 @@ import {
   createHarborError,
   createProtocolCompatError,
   decodeJsonPayload,
+  deriveCanonicalHubKey,
   encodeJsonFrame,
   FRAME_KIND,
   FrameDecoder,
@@ -289,6 +290,8 @@ describe('frontend protocol-client compat & buildId behavior', () => {
         identity: { nodeId: hostId, publicKey: hostKey.publicKey, secretKey: hostKey.secretKey },
         protocolVersion: config.hostVersion,
         compatSteps: config.hostSteps,
+        authz: { authorize: () => ({ allowed: true, code: 'ALLOWED', reason: 'test' }) },
+        getCanonicalHubKey: () => deriveCanonicalHubKey({ url: config.hubWsUrl }),
         getRelayNegotiation: () => ({
           effectiveCapabilities: [...HUB_CAPABILITIES],
           maxFrameBytes: 4 * 1024 * 1024
@@ -335,7 +338,7 @@ describe('frontend protocol-client compat & buildId behavior', () => {
         },
         getLocalName: () => 'Host',
         getHubName: () => 'Hub',
-        verifyAndBindInvite: () => undefined,
+        verifyAndBindInvite: () => false,
         consumeInvite: () => {},
         sendRelay(_h, toId, channelId, payload: HubEnvelopePayload) {
           queueMicrotask(() => {

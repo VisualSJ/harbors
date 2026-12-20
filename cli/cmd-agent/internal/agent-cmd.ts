@@ -212,7 +212,7 @@ export async function runAgentCommand(
       return result.ok?{exitCode:0,data:result.value,text:JSON.stringify(result.value,null,2)}:{exitCode:1,error:result.error}
     }finally{await client.value.close()}
   }
-  const pluginSubs = ['init', 'validate', 'install', 'uninstall', 'plugins']
+  const pluginSubs = ['init', 'validate', 'install', 'uninstall', 'trust', 'plugins']
   if (!input.worker && sub && pluginSubs.includes(sub)) {
     return runAgentPluginSubcommand(input, isManagedEnv)
   }

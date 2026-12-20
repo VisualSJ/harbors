@@ -78,6 +78,8 @@ describe('workbench views and connection generations', () => {
   })
 
   it('ignores an old snapshot and stale cleanup when a terminal is immediately reopened', async () => {
+    const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+    vi.spyOn(sharedProtocolClient, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
     const sessionId = SESSION_B.sessionId
     const oldOwner = Symbol()
     const newOwner = Symbol()
@@ -293,6 +295,8 @@ describe('LAN terminal views', () => {
   })
 
   it('attaches without sizing, sends only after explicit takeover, and ignores stale grants', async () => {
+    const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+    vi.spyOn(sharedProtocolClient, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
     const store = useTerminalsStore.getState()
     const write = vi.spyOn(sharedProtocolClient, 'sendPtyWrite').mockReturnValue(ok(undefined))
     const rpc = vi.spyOn(sharedProtocolClient, 'call')

@@ -2,7 +2,19 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { buildPairUrl, generateEd25519KeyPair, nodeIdFromPublicKey, randomHex } from '@harbor/contracts'
+import {
+  buildPairUrl,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  computeE2eeTranscriptHash,
+  generateEd25519KeyPair,
+  generateX25519KeyPair,
+  HUB_CAPABILITIES,
+  nodeIdFromPublicKey,
+  randomHex,
+  signE2eeTranscript
+} from '@harbor/contracts'
 import { HARBORS_OFFICIAL_SITE_URL, LanGate } from '../../../../frontend/app-shell/internal/LanGate.js'
 import {
   resetHubClientMemoryForTests,
@@ -240,5 +252,402 @@ it('ignores ordinary workbench route hashchanges and does not open new sockets o
     })
   } finally {
     act(() => root.unmount())
+  }
+})
+
+it('renders a stable expired-link screen (without unpaired form, unavailable retry loop, or jumping away) when opening an expired #pair link', async () => {
+  vi.useFakeTimers()
+  const hostKey = generateEd25519KeyPair()
+  const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
+  const pairUrl = buildPairUrl({
+    baseUrl: 'https://relay.itharbors.com',
+    nodeId: targetNodeId,
+    inviteId: 'inv_expired_gate_1',
+    oneTimeSecret: randomHex(32)
+  })
+  const { root, container } = setupHubDom(pairUrl)
+
+  const openedSockets: unknown[] = []
+  vi.stubGlobal(
+    'WebSocket',
+    class ExpiredGateWs {
+      static OPEN = 1
+      readyState = 1
+      onmessage: ((ev: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null
+
+      constructor() {
+        openedSockets.push(this)
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
+          })
+        })
+      }
+
+      send(raw: string) {
+        const msg = JSON.parse(raw) as Record<string, unknown>
+        if (msg.type === 'hub.auth_client') {
+          queueMicrotask(() => {
+            this.readyState = 3
+            this.onclose?.({ code: 4001, reason: 'invite_expired' })
+          })
+        }
+      }
+
+      close() {
+        this.readyState = 3
+      }
+    }
+  )
+
+  try {
+    act(() => {
+      root.render(
+        <LanGate>
+          <div data-testid="workbench">Workbench</div>
+        </LanGate>
+      )
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    // Shows stable expired-link notice; does NOT show request-access form, unavailable retry banner, or welcome gate
+    expect(container.querySelector('[data-testid="hub-pair-expired"]')).not.toBeNull()
+    expect(container.querySelector('#hb-lan-name')).toBeNull()
+    expect(container.querySelector('[data-testid="hub-welcome-gate"]')).toBeNull()
+    expect(openedSockets).toHaveLength(1)
+
+    // Advancing timers must NOT enter a retry loop
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(openedSockets).toHaveLength(1)
+    expect(container.querySelector('[data-testid="hub-pair-expired"]')).not.toBeNull()
+
+    // Explicitly clicking Back clears the stale ticket and returns to the welcome screen
+    const backBtn = container.querySelector<HTMLButtonElement>('[data-testid="hub-pair-expired"] button')
+    expect(backBtn).not.toBeNull()
+    act(() => backBtn?.click())
+    expect(container.querySelector('[data-testid="hub-welcome-gate"]')).not.toBeNull()
+  } finally {
+    act(() => root.unmount())
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the denied pairing notice mounted without unmounting when the host rejects the request', async () => {
+  vi.useFakeTimers()
+  const hostKey = generateEd25519KeyPair()
+  const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
+  const pairUrl = buildPairUrl({
+    baseUrl: 'https://relay.itharbors.com',
+    nodeId: targetNodeId,
+    inviteId: 'inv_denied_gate_1',
+    oneTimeSecret: randomHex(32)
+  })
+  const { root, container } = setupHubDom(pairUrl)
+
+  vi.stubGlobal(
+    'WebSocket',
+    class DeniedGateWs {
+      static OPEN = 1
+      readyState = 1
+      onmessage: ((ev: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null
+      clientId = ''
+
+      constructor() {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
+          })
+        })
+      }
+
+      send(raw: string) {
+        const msg = JSON.parse(raw) as Record<string, unknown>
+        if (msg.type === 'hub.auth_client') {
+          this.clientId = String(msg.clientId)
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.welcome',
+                connectionId: 'hc_gate_deny',
+                actorId: this.clientId,
+                role: 'client',
+                serverTimeMs: Date.now()
+              })
+            })
+          })
+          return
+        }
+        if (msg.type !== 'hub.relay') return
+        const payload = msg.payload as Record<string, unknown>
+        const channelId = String(msg.channelId)
+        if (payload.kind === 'e2ee.init') {
+          const respEph = generateX25519KeyPair()
+          const respNonce = randomHex(32)
+          const initiatorPublicKey = String(payload.initiatorPublicKey)
+          const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = `lan:${targetNodeId}`
+          const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
+            initiatorId,
+            initiatorPublicKey,
+            initiatorEphPublicKey: String(payload.ephPublicKey),
+            initiatorNonce: String(payload.nonce),
+            responderNodeId: targetNodeId,
+            responderPublicKey: hostKey.publicKey,
+            responderEphPublicKey: respEph.publicKey,
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: [...CLIENT_CAPABILITIES]
+          })
+          const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.relay',
+                fromId: targetNodeId,
+                toId: initiatorId,
+                channelId,
+                payload: {
+                  kind: 'e2ee.resp',
+                  responderNodeId: targetNodeId,
+                  responderPublicKey: hostKey.publicKey,
+                  ephPublicKey: respEph.publicKey,
+                  nonce: respNonce,
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES]
+                }
+              })
+            })
+          })
+        } else if (payload.kind === 'e2ee.auth') {
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.relay',
+                fromId: targetNodeId,
+                toId: this.clientId,
+                channelId,
+                payload: { kind: 'e2ee.state', state: 'denied' }
+              })
+            })
+          })
+        }
+      }
+
+      close() {
+        this.readyState = 3
+      }
+    }
+  )
+
+  try {
+    act(() => {
+      root.render(
+        <LanGate>
+          <div data-testid="workbench">Workbench</div>
+        </LanGate>
+      )
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    expect(container.querySelector('[data-testid="hub-pair-denied"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="hub-welcome-gate"]')).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    vi.useRealTimers()
+  }
+})
+
+it('lets an already-paired device open an old #pair link and seamlessly enter the workbench without re-pairing', async () => {
+  vi.useFakeTimers()
+  const hostKey = generateEd25519KeyPair()
+  const targetNodeId = nodeIdFromPublicKey(hostKey.publicKey)
+  const stalePairUrl = buildPairUrl({
+    baseUrl: 'https://relay.itharbors.com',
+    nodeId: targetNodeId,
+    inviteId: 'inv_old_already_paired',
+    oneTimeSecret: randomHex(32)
+  })
+  const { root, container } = setupHubDom(stalePairUrl)
+  saveStoredHubTarget({
+    nodeId: targetNodeId,
+    hubWsUrl: 'wss://relay.itharbors.com/ws',
+    pairedAtMs: 1_000,
+    name: 'Studio Mac'
+  })
+
+  vi.stubGlobal(
+    'WebSocket',
+    class PairedAutoEnterWs {
+      static OPEN = 1
+      readyState = 1
+      onmessage: ((ev: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null
+      clientId = ''
+
+      constructor() {
+        queueMicrotask(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
+          })
+        })
+      }
+
+      send(raw: string) {
+        const msg = JSON.parse(raw) as Record<string, unknown>
+        if (msg.type === 'hub.auth_client') {
+          this.clientId = String(msg.clientId)
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.welcome',
+                connectionId: 'hc_paired_gate',
+                actorId: this.clientId,
+                role: 'client',
+                serverTimeMs: Date.now()
+              })
+            })
+          })
+          return
+        }
+        if (msg.type !== 'hub.relay') return
+        const payload = msg.payload as Record<string, unknown>
+        const channelId = String(msg.channelId)
+        if (payload.kind === 'e2ee.init') {
+          const respEph = generateX25519KeyPair()
+          const respNonce = randomHex(32)
+          const initiatorPublicKey = String(payload.initiatorPublicKey)
+          const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const canonicalHubKey = `lan:${targetNodeId}`
+          const transcriptHash = computeE2eeTranscriptHash({
+            version: 2,
+            initiatorId,
+            initiatorPublicKey,
+            initiatorEphPublicKey: String(payload.ephPublicKey),
+            initiatorNonce: String(payload.nonce),
+            responderNodeId: targetNodeId,
+            responderPublicKey: hostKey.publicKey,
+            responderEphPublicKey: respEph.publicKey,
+            responderNonce: respNonce,
+            initiatorKind: 'device',
+            channelId,
+            inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: [...CLIENT_CAPABILITIES]
+          })
+          const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.relay',
+                fromId: targetNodeId,
+                toId: initiatorId,
+                channelId,
+                payload: {
+                  kind: 'e2ee.resp',
+                  responderNodeId: targetNodeId,
+                  responderName: 'Studio Mac',
+                  responderPublicKey: hostKey.publicKey,
+                  ephPublicKey: respEph.publicKey,
+                  nonce: respNonce,
+                  signature,
+                  transcriptVersion: 2,
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES]
+                }
+              })
+            })
+          })
+        } else if (payload.kind === 'e2ee.auth') {
+          queueMicrotask(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                type: 'hub.relay',
+                fromId: targetNodeId,
+                toId: this.clientId,
+                channelId,
+                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+              })
+            })
+          })
+        }
+      }
+
+      close() {
+        this.readyState = 3
+      }
+    }
+  )
+
+  try {
+    act(() => {
+      root.render(
+        <LanGate>
+          <div data-testid="workbench">Workbench</div>
+        </LanGate>
+      )
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10)
+    })
+
+    expect(container.querySelector('[data-testid="workbench"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="hub-pair-expired"]')).toBeNull()
+  } finally {
+    act(() => root.unmount())
+    vi.useRealTimers()
   }
 })

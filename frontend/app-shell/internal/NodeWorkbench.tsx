@@ -12,8 +12,9 @@ import { useTerminalsStore } from '../../state-terminals/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { subscribeRemoteBotUpdated } from '../../state-bots/index.js'
 import { subscribeRemoteWorkspaceUpdated } from '../../state-workspaces/index.js'
-import { Button, StatusDot, StatusIcon, ServerIcon, Popover, useT } from '../../design-system/index.js'
-import { connected, connectionLabel, message } from './Nodes.js'
+import { Badge, Button, StatusDot, StatusIcon, ServerIcon, Popover, useT, type StatusDotTone } from '../../design-system/index.js'
+import type { ConnectionSnapshot } from '../../protocol-client/index.js'
+import { connected, connectionLabel, isPeerReadOnly, message } from './Nodes.js'
 import type { PeerHost } from '../../plugin-api/index.js'
 
 type Peer = NodeStatus['peers'][number]
@@ -115,9 +116,14 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
   }, [])
   useEffect(() => {
     const allowed =
-      connection && status?.enabled && status.pairingVersion === 2 ? status.peers.filter(connected) : []
+      connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+        ? status.peers.filter(connected)
+        : []
     const retained = new Set(
-      (connection && status?.enabled && status.pairingVersion === 2 ? status.peers : [])
+      (connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+        ? status.peers
+        : []
+      )
         .filter((p) => connected(p) || retainedOffline(p))
         .map((p) => p.nodeId)
     )
@@ -212,18 +218,60 @@ function catalogSummary(entry: Entry | undefined, t: ReturnType<typeof useT>) {
 export function NodeStatusMenu({
   status,
   items,
+  connState = 'connected',
   compact = false,
   onOpenConnection
 }: {
   status: NodeStatus
   items: Record<string, Entry>
+  connState?: ConnectionSnapshot['state']
   compact?: boolean
   onOpenConnection: () => void
 }) {
   const t = useT()
   const [open, setOpen] = useState(false)
-  const online = status.peers.filter(connected).length + 1
+  const localConnected = connState === 'connected'
+  const online = status.peers.filter(connected).length + (localConnected ? 1 : 0)
   const count = t('nodes.onlineCount', { count: online })
+  const hasErrorOrDegraded =
+    connState === 'error' ||
+    connState === 'revoked' ||
+    connState === 'auth_failed' ||
+    status.linkState === 'failed' ||
+    status.linkState === 'auth_failed' ||
+    status.linkState === 'config_invalid' ||
+    Boolean(status.securityPersistenceDegraded)
+  const localTone: StatusDotTone =
+    connState === 'connected'
+      ? 'idle'
+      : connState === 'connecting' || connState === 'authenticating' || connState === 'reconnecting'
+        ? 'warning'
+        : connState === 'error' || connState === 'revoked' || connState === 'auth_failed'
+          ? 'error'
+          : 'muted'
+  const triggerTone: StatusDotTone = hasErrorOrDegraded
+    ? 'error'
+    : !localConnected
+      ? localTone
+      : status.linkState === 'unknown'
+        ? 'muted'
+        : 'idle'
+  const localLabel =
+    connState === 'connected'
+      ? t('conn.connected')
+      : connState === 'host_offline'
+        ? t('conn.hostOffline')
+        : connState === 'revoked'
+          ? t('conn.revoked')
+          : connState === 'auth_failed'
+            ? t('conn.authFailed')
+            : connState === 'reconnecting'
+              ? t('conn.reconnecting')
+              : connState === 'error'
+                ? t('conn.error')
+                : connState === 'unknown'
+                  ? t('conn.unknown')
+                  : t('conn.disconnected')
   return (
     <Popover
       open={open}
@@ -239,7 +287,7 @@ export function NodeStatusMenu({
           aria-label={t('nodes.devices') + ' · ' + count}
           title={t('nodes.devices') + ' · ' + count}
         >
-          <StatusIcon tone="idle">
+          <StatusIcon tone={triggerTone} pulse={connState === 'connecting' || connState === 'reconnecting'}>
             <ServerIcon size={compact ? 17 : 15} aria-hidden />
           </StatusIcon>
           {!compact && <span>{count}</span>}
@@ -249,14 +297,29 @@ export function NodeStatusMenu({
       <div className="hb-node-connections">
         <strong>{t('nodes.devices')}</strong>
         <div>
-          <StatusDot tone="idle" />
+          <StatusDot tone={localTone} />
           {status.name || t('sidebar.localHost')}
-          <span className="hb-node-grant">{t('conn.connected')}</span>
+          <span className="hb-node-grant">{localLabel}</span>
         </div>
         {status.peers.map((p) => (
           <div key={p.nodeId}>
-            <StatusDot tone={connected(p) ? 'idle' : 'muted'} />
+            <StatusDot
+              tone={
+                p.linkState === 'auth_failed'
+                  ? 'error'
+                  : p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+                    ? 'warning'
+                    : connected(p)
+                      ? 'idle'
+                      : 'muted'
+              }
+            />
             {peerName(p)}
+            {isPeerReadOnly(p) && (
+              <Badge variant="neutral" data-testid="peer-readonly-badge">
+                {t('nodes.readonlyBadge')}
+              </Badge>
+            )}
             <span className="hb-node-grant">{connectionLabel(p, t)}</span>
             {connected(p) && <small>{catalogSummary(items[p.nodeId], t) ?? t('nodes.loading')}</small>}
           </div>
