@@ -120,7 +120,7 @@ const WEEKDAYS: readonly { readonly value: number; readonly zh: string; readonly
 ]
 
 const SAFETY_OPTIONS: readonly { readonly value: PermissionTier; readonly zh: string; readonly en: string }[] = [
-  { value: 'plan', zh: 'Plan（只读·推荐）', en: 'Plan (read-only · recommended)' },
+  { value: 'plan', zh: 'Plan', en: 'Plan' },
   { value: 'default', zh: 'Default（需审批）', en: 'Default (ask before edits)' },
   { value: 'accept-edits', zh: 'Accept Edits', en: 'Accept Edits' },
   { value: 'auto', zh: 'Auto', en: 'Auto' },
@@ -146,7 +146,7 @@ function RuleInlineEditor({
   error: string
   onSave: (command: TaskCommand) => Promise<void>
   onCancel: () => void
-  onRunNow?: () => Promise<void>
+  onRunNow?: (mode?: PermissionTier) => Promise<void>
   onTogglePause?: () => Promise<void>
   onArchive?: () => Promise<void>
 }) {
@@ -605,7 +605,7 @@ function RuleInlineEditor({
             </div>
           </Popover>
           {rule.id && onRunNow && (
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow()}>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow(assigneeBotId ? launchSafetyMode : undefined)}>
               <PlayIcon size={12} aria-hidden />
               {l('立即运行一次', 'Run now')}
             </Button>
@@ -832,7 +832,7 @@ export function RecurringOverview({
                 setDraft(undefined)
                 setError('')
               }}
-              onRunNow={() => save({ action: 'runNow', id: rule.id, version: rule.version }, rule.host ?? '')}
+              onRunNow={(mode) => save({ action: 'runNow', id: rule.id, version: rule.version, ...(mode ? { runNowSafetyMode: mode } : {}) }, rule.host ?? '')}
               onTogglePause={() =>
                 save(
                   { action: schedule.paused ? 'resume' : 'pause', id: rule.id, version: rule.version },

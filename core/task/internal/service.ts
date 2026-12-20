@@ -7,6 +7,7 @@ import {
   resourceHost,
   TaskFieldsSchema,
   taskIdPrefix,
+  type PermissionTier,
   type TaskCommand,
   type TaskMergeBatch,
   type TaskMergeCycleFix,
@@ -434,7 +435,8 @@ export function createTaskService(
     spawnAtMs: number,
     today: string,
     missedScheduleAtMs?: number,
-    instanceActor?: TaskCommandActor
+    instanceActor?: TaskCommandActor,
+    runNowSafetyMode?: PermissionTier
   ): TaskRecord {
     const spawned = add(
       candidate,
@@ -456,6 +458,7 @@ export function createTaskService(
     if (rule.assigneeBotId && rule.schedule?.recurrence?.launchSafetyMode) {
       spawned.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
     }
+    if (runNowSafetyMode !== undefined) spawned.launchSafetyMode = runNowSafetyMode
     if (missedScheduleAtMs !== undefined) {
       spawned.missedScheduleAtMs = missedScheduleAtMs
     } else if (rule.assigneeBotId) {
@@ -548,6 +551,7 @@ export function createTaskService(
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
     const actor = normalizeTaskActor(rawActor)
+    if (input.runNowSafetyMode !== undefined && input.action !== 'runNow') throw Error('本次运行模式仅适用于立即运行')
     const note = input.note?.trim() ?? ''
     if (input.action === 'create') {
       if (!input.fields?.title?.trim()) throw Error('请填写任务标题')
@@ -658,14 +662,14 @@ export function createTaskService(
       assertUnarchived(task)
       if (!isRecurringSchedule(task.schedule)) throw Error('只有循环规则支持立即运行一次')
       if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能立即运行循环任务')
-      if (actor.kind === 'remote_device' && requestedTaskSafetyMode(task) === 'bypass') {
+      if (actor.kind === 'remote_device' && (input.runNowSafetyMode ?? requestedTaskSafetyMode(task)) === 'bypass') {
         throw Error('远程设备严禁触发 bypass 权限循环任务')
       }
       const nowMs = now()
       const today = rulePlannedDay(nowMs, task.schedule)
       const manualUid = `rec-${task.id}-manual-${nowMs.toString(36)}-${(++uidSeq).toString(36)}`
       log(task, 'run_now', note, 'user', undefined, nowMs)
-      const spawned = spawnRecurringInstance(candidate, task, manualUid, nowMs, today, undefined, actor)
+      const spawned = spawnRecurringInstance(candidate, task, manualUid, nowMs, today, undefined, actor, input.runNowSafetyMode)
       commitLocal([{ prev: prevSnap, next: task }, { next: spawned }])
       return structuredClone(rows.find((r) => r.id === spawned.id)!)
     }

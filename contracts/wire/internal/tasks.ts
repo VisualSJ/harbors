@@ -300,7 +300,8 @@ export const TaskCommandSchema = z
     at: positiveInt.max(8640000000000000).optional(),
     minutes: positiveInt.max(525600).optional(),
     recurrence: TaskRecurrenceSchema.optional(),
-    keepCurrentInstance: z.boolean().optional()
+    keepCurrentInstance: z.boolean().optional(),
+    runNowSafetyMode: TaskRecurrenceSafetySchema.optional()
   })
   .strict()
 export type TaskCommand = z.input<typeof TaskCommandSchema>

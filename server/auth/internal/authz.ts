@@ -108,7 +108,7 @@ function isBypassRequestedByParams(action: string, params?: Readonly<Record<stri
   if (action === RPC_METHOD.TASK_CHANGE) {
     const fields = params.fields as Record<string, unknown> | undefined
     const recurrence = params.recurrence as Record<string, unknown> | undefined
-    return fields?.launchSafetyMode === 'bypass' || recurrence?.launchSafetyMode === 'bypass'
+    return params.runNowSafetyMode === 'bypass' || fields?.launchSafetyMode === 'bypass' || recurrence?.launchSafetyMode === 'bypass'
   }
   if (action === RPC_METHOD.NODE_CALL) {
     const input = params.input as Record<string, unknown> | undefined
