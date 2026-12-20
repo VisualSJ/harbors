@@ -204,15 +204,18 @@ export function nodeResources({
           resolved.safetyMode ??
           normalizePermissionTier(targetBot.safetyMode, effectiveKind) ??
           'default'
-        const arbitration = arbitrateTaskSafetyMode({
-          requestedMode: input.safetyMode,
-          targetCeilingMode: targetOwnTier,
-          isRemoteOrCrossHost: true
-        })
-        if (!arbitration.ok) {
-          throw Error(arbitration.reason)
+        // Ordinary Bot delegation uses the target Bot's own default. Explicit
+        // task launch modes retain their existing task authorization checks.
+        let effectiveSafetyMode = targetOwnTier
+        if (input.origin.botId === 'harbor-task' || input.safetyMode !== undefined) {
+          const arbitration = arbitrateTaskSafetyMode({
+            requestedMode: input.safetyMode,
+            targetCeilingMode: targetOwnTier,
+            isRemoteOrCrossHost: true
+          })
+          if (!arbitration.ok) throw Error(arbitration.reason)
+          effectiveSafetyMode = arbitration.effectiveMode
         }
-        const effectiveSafetyMode = arbitration.effectiveMode
         const reserved = input.reservedSessionId
         if (reserved) {
           if (starting.has(reserved)) throw Error('委派正在启动')

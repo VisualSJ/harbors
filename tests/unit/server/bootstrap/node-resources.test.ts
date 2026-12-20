@@ -94,3 +94,29 @@ it('forwards explicit safetyMode on remote delegate.start to agentSupervisor.cre
     })
   )
 })
+
+it('uses the target Bot default for ordinary cross-host delegation', async () => {
+  const createStructuredAgent = vi.fn().mockResolvedValue({
+    ok: true, value: { sessionId: 'child', botId: 'B', title: 'test' }
+  })
+  const run = nodeResources({
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'bypass', homePath: '/tmp/b' }) },
+    sessionService: { getSession: () => undefined },
+    agentSupervisor: { createStructuredAgent }
+  } as unknown as Parameters<typeof nodeResources>[0])
+  await run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test',
+    origin: { sessionId: 'parent', botId: 'A' } }, { nodeId: 'host' })
+  expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
+})
+
+it('retains task authorization checks for remote task delegation', async () => {
+  const createStructuredAgent = vi.fn()
+  const run = nodeResources({
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'bypass', homePath: '/tmp/b' }) },
+    sessionService: { getSession: () => undefined },
+    agentSupervisor: { createStructuredAgent }
+  } as unknown as Parameters<typeof nodeResources>[0])
+  await expect(run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test',
+    origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host' })).rejects.toThrow()
+  expect(createStructuredAgent).not.toHaveBeenCalled()
+})
