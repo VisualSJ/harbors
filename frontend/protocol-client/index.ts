@@ -65,5 +65,6 @@ export {
   type RelayValidationErrorCode,
   type RelayValidationOptions
 } from './internal/relay-allowlist.js'
+export { isProtocolVersionMismatchError } from './internal/version-mismatch.js'
 export { clientDiagnostics, clientTrace, notify as notifyListener, recordClientDiagnostic } from './internal/diagnostics.js'
 export { sessionFromReply } from './internal/session-reply.js'

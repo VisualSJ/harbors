@@ -250,8 +250,8 @@ afterEach(async () => {
   }
 })
 
-describe('M5: Hub decouple (default pure relay --no-web)', () => {
-  it('defaults to pure WS blind relay (404 on /, /index.html, /assets/app.js; 200 on /healthz; /ws works)', async () => {
+describe('M5: Hub default single-service web & explicit --no-web blind relay', () => {
+  it('defaults to hosting bundled frontend/dist (200 on /, 200 on /healthz, /ws works)', async () => {
     const out: string[] = []
     const err: string[] = []
     const secret = randomHex(32)
@@ -268,13 +268,13 @@ describe('M5: Hub decouple (default pure relay --no-web)', () => {
 
     expect(code).toBe(0)
     expect(err).toEqual([])
-    expect(out.join('\n')).toContain('(ws-only)')
+    expect(out.join('\n')).toContain('(web:')
     expect(hub).toBeDefined()
     closeables.push(() => hub!.close())
 
-    expect((await fetch(`${hub!.httpUrl}/`)).status).toBe(404)
-    expect((await fetch(`${hub!.httpUrl}/index.html`)).status).toBe(404)
-    expect((await fetch(`${hub!.httpUrl}/assets/app.js`)).status).toBe(404)
+    const indexRes = await fetch(`${hub!.httpUrl}/`)
+    expect(indexRes.status).toBe(200)
+    expect(await indexRes.text()).toContain('meta name="harbor-access" content="hub"')
     const health = await fetch(`${hub!.httpUrl}/healthz`)
     expect(health.status).toBe(200)
     expect(await health.json()).toEqual({ ok: true })
@@ -301,12 +301,12 @@ describe('M5: Hub decouple (default pure relay --no-web)', () => {
     expect(JSON.parse(String(rawWelcome))).toMatchObject({ type: 'hub.welcome', role: 'node', actorId: nodeId })
   })
 
-  it('enables static hosting with explicit --static-dir or --web, and lets --no-web override both', async () => {
+  it('supports --static-dir, and lets --no-web / HARBOR_HUB_NO_WEB=1 override --web and --static-dir', async () => {
     const dir = makeTempDir('hb-m5-cli-')
     const distDir = createMinimalFrontendDist(dir)
     const secret = randomHex(32)
 
-    // 1. --static-dir enables hosting
+    // 1. --static-dir overrides default dist
     let staticHub: HubServerHandle | undefined
     expect(
       await runHubCli(
@@ -320,24 +320,45 @@ describe('M5: Hub decouple (default pure relay --no-web)', () => {
     expect(await staticRes.text()).toContain('meta name="harbor-access" content="hub"')
 
     // 2. --no-web overrides --static-dir AND --web AND HARBOR_HUB_WEB=1
+    const overrideOut: string[] = []
     let overrideHub: HubServerHandle | undefined
     expect(
       await runHubCli(
         ['start', '--host', '127.0.0.1', '--port', '0', '--secret', secret, '--web', '--static-dir', distDir, '--no-web'],
-        { stdout: () => {}, env: { HARBOR_HUB_WEB: '1' }, onServerStarted: (s) => { overrideHub = s } }
+        { stdout: (l) => overrideOut.push(l), env: { HARBOR_HUB_WEB: '1' }, onServerStarted: (s) => { overrideHub = s } }
       )
     ).toBe(0)
     closeables.push(() => overrideHub!.close())
+    expect(overrideOut.join('\n')).toContain('(ws-only)')
     expect((await fetch(`${overrideHub!.httpUrl}/`)).status).toBe(404)
+    expect((await fetch(`${overrideHub!.httpUrl}/index.html`)).status).toBe(404)
+    expect((await fetch(`${overrideHub!.httpUrl}/assets/app.js`)).status).toBe(404)
     expect((await fetch(`${overrideHub!.httpUrl}/healthz`)).status).toBe(200)
 
-    // 3. --help documents default WS-only pure relay trust boundary
+    // 3. HARBOR_HUB_NO_WEB=1 overrides --web AND --static-dir AND HARBOR_HUB_WEB=1
+    let envNoWebHub: HubServerHandle | undefined
+    expect(
+      await runHubCli(
+        ['start', '--host', '127.0.0.1', '--port', '0', '--secret', secret, '--web', '--static-dir', distDir],
+        {
+          stdout: () => {},
+          env: { HARBOR_HUB_WEB: '1', HARBOR_HUB_NO_WEB: '1' },
+          onServerStarted: (s) => { envNoWebHub = s }
+        }
+      )
+    ).toBe(0)
+    closeables.push(() => envNoWebHub!.close())
+    expect((await fetch(`${envNoWebHub!.httpUrl}/`)).status).toBe(404)
+    expect((await fetch(`${envNoWebHub!.httpUrl}/healthz`)).status).toBe(200)
+
+    // 4. --help documents default single-service web UI, trust boundary, and --no-web / HARBOR_HUB_NO_WEB=1
     const helpLines: string[] = []
     expect(await runHubCli(['--help'], { stdout: (l) => helpLines.push(l) })).toBe(0)
     const helpText = helpLines.join('\n')
     expect(helpText).toContain('--web')
     expect(helpText).toContain('--no-web')
-    expect(helpText).toContain('HARBOR_HUB_WEB=1')
+    expect(helpText).toContain('HARBOR_HUB_NO_WEB=1')
+    expect(helpText).toContain('frontend/dist')
     expect(helpText).toContain('Trust Boundary')
   })
 })
@@ -454,10 +475,10 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
     const baseDir = makeTempDir('hb-m5-mode-c-')
     const distDir = createMinimalFrontendDist(baseDir)
 
-    // 1. Start pure-relay Hub using CLI default (NO --web, NO --static-dir -> 404 on HTTP /)
+    // 1. Start pure-relay Hub explicitly with --no-web (404 on HTTP /)
     let relayHub: HubServerHandle | undefined
     expect(
-      await runHubCli(['start', '--public', '--host', '127.0.0.1', '--port', '0'], {
+      await runHubCli(['start', '--public', '--no-web', '--host', '127.0.0.1', '--port', '0'], {
         stdout: () => {},
         env: {},
         onServerStarted: (s) => { relayHub = s }

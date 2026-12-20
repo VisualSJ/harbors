@@ -206,7 +206,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
   const storageInfo = hubMode ? getBrowserIdentityStorageInfo() : null
   const isInsecureLan = hubMode && storageInfo?.storage === 'insecure-lan'
 
-  const [{ access, requesting, failed, ended, stopped }, setPairing] = useState<PairingState>({})
+  const [{ access, requesting, failed, error: pairingError, versionMismatch, ended, stopped }, setPairing] = useState<PairingState>({})
   const [name, setName] = useState(
     () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/i)?.[0] ?? 'Browser'
   )
@@ -500,7 +500,8 @@ function DevicePairing({ children }: { children: ReactNode }) {
           <>
             {failed && (
               <Banner
-                variant="warning"
+                variant={versionMismatch ? 'danger' : 'warning'}
+                data-testid={versionMismatch ? 'lan-version-mismatch-banner' : undefined}
                 action={
                   <div className="hb-pair__host-actions">
                     {canPickSavedHosts ? (
@@ -522,7 +523,19 @@ function DevicePairing({ children }: { children: ReactNode }) {
                   </div>
                 }
               >
-                {t('lan.unavailable')}
+                {versionMismatch ? (
+                  <>
+                    {t('conn.versionMismatch')}
+                    {pairingError && (
+                      <>
+                        {' '}
+                        <small>{t('conn.versionMismatchDetail', { detail: pairingError })}</small>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  t('lan.unavailable')
+                )}
               </Banner>
             )}
             {!access && !failed && <p role="status">{t('lan.checking')}</p>}

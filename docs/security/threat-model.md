@@ -42,11 +42,13 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
   - 传输层与 E2EE 层解耦：即使局域网存在中间人嗅探或伪造证书，未通过 SAS 公钥指纹绑定的通道无法完成会话密钥派生。
   - 关闭 LAN 入口时以 `WS_CLOSE_CODES.LAN_STOPPED`（`4004`）立即断开已连接远程会话，撤销设备时以 `WS_CLOSE_CODES.REVOKED`（`4003`）立即断开。
 
-### 模式 C：公网独立前端 + 默认纯转发 Relay（M5 已落地，Standalone Web + Blind Relay）
+### 模式 C：公网单服务托管 Hub（默认）与可选 `--no-web` 纯转发拆分演进（Standalone Web + Blind Relay）
 
-- **拓扑**：`独立托管前端（scripts/serve-standalone-frontend.mjs 或静态 HTTPS 源，meta[name="harbor-mode"]="standalone-relay"）` ↔ `公网/自托管纯转发 Hub Relay（默认 --no-web，wss://）` ↔ `一台或多台主机 Daemon（出站 WSS）`。
-- **信任边界**：
-  - **纯转发 Relay 视为不可信（Untrusted Transport / Blind Relay）**：`harbor-hub` CLI 默认 `staticDir = null`（非 `/healthz` HTTP 请求返回 `404`），仅需显式传 `--web` / `HARBOR_HUB_WEB=1` / `--static-dir <dir>` 才托管前端，`--no-web` 始终优先。Relay 仅负责挑战验签、配额限流、`paired_only` 隐身目录过滤与 `e2ee.frame` 密文盲转，**绝不持有会话密钥、绝不可解密业务载荷、绝不具备单方面授予设备权限的能力**。
+- **拓扑（默认单服务）**：`浏览器` ↔ `公网/自托管 harbor-hub（默认同时托管内置 frontend/dist 与 WSS E2EE 盲转发，HTTPS 保护传输）` ↔ `一台或多台主机 Daemon（出站 WSS）`。
+- **拓扑（可选拆分演进）**：`独立托管前端（scripts/serve-standalone-frontend.mjs 或静态 HTTPS 源，meta[name="harbor-mode"]="standalone-relay"）` ↔ `harbor-hub --no-web / HARBOR_HUB_NO_WEB=1（纯转发，非 /healthz 返回 404）` ↔ `一台或多台主机 Daemon（出站 WSS）`。
+- **信任边界（诚实声明）**：
+  - **静态资源分发信任边界**：浏览器直接访问某 Hub 托管的网页，即意味着**信任该 Hub 首次静态资源（HTML/JS）分发**（本机/局域网直连为零第三方）；HTTPS 保护传输完整性，业务数据仍全程 E2EE，Hub 无法解密业务载荷或伪造已配对设备签名。未来演进路径为 `--no-web` 纯转发 + 独立签名客户端。
+  - **中继层定位**：`harbor-hub` CLI 默认托管内置 `frontend/dist`（保留 `--web` / `HARBOR_HUB_WEB=1` / `--static-dir <dir>` 向后兼容，单服务扫码零 404）；显式传 `--no-web` 或 `HARBOR_HUB_NO_WEB=1` 时切为纯 WebSocket 盲转发（非 `/healthz` HTTP 请求返回 `404`，优先级始终高于 `--web`/`--static-dir`）。无论何种模式，中继仅负责挑战验签、配额限流、`paired_only` 隐身目录过滤与 `e2ee.frame` 密文盲转，**绝不持有会话密钥、绝不可解密业务载荷、绝不具备单方面授予设备权限的能力**。
   - **授权 Relay 白名单与动态 vs 静态 CSP 边界**：
     - 独立前端模式通过 `frontend/protocol-client/internal/relay-allowlist.ts` 在发起任何 WebSocket 连接前严格校验目标 Relay 是否在当前 Origin `localStorage` 已授权白名单内；公网明文 `ws://` 严格阻断（回环地址仅开发显式放行）。
     - **动态 CSP 托管（`scripts/serve-standalone-frontend.mjs`）**：按已确认 Relay 列表下发精确 `connect-src 'self' wss://<relay>`（禁通配 `*`、禁裸 `wss:`/`ws:`）；遵守 MDN CSP 不可追加放宽规则，新增/移除 Relay 后经受控重载接口（需 Bearer `adminToken`）原子切换并提示页面重载。

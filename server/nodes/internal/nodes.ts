@@ -400,11 +400,6 @@ export function createNodes(options: CreateNodesOptions) {
     return {}
   }
 
-  function pureRelayPairWarning(targetLabel?: string): string {
-    const scope = targetLabel ? `「${targetLabel}」` : ''
-    return `纯转发 Hub${scope}默认不托管网页，直接扫码打开配对链接会返回 404。请配置 HARBOR_FRONTEND_URL（或 pairWebBaseUrl）、给自建 Hub 添加 --web，或改用局域网入口。`
-  }
-
   const connectors = new Map<string, HubConnectorHandle>()
   const hubLinkStates = new Map<string, HubLinkState>()
   const hubLastErrors = new Map<string, string>()
@@ -1444,9 +1439,7 @@ export function createNodes(options: CreateNodesOptions) {
       }
       const officialEndpoints = resolveOfficialEndpoints()
       const pairWeb = resolvePairWebBase()
-      const pairWebWarning = pairWeb.url
-        ? undefined
-        : pairWeb.invalidError ?? pureRelayPairWarning(OFFICIAL_HUB_NAME)
+      const pairWebWarning = pairWeb.url ? undefined : pairWeb.invalidError
       const inviteId = `inv_${randomHex(12)}`
       const oneTimeSecret = randomHex(32)
       const expiresAtMs = time + INVITE_TTL_MS
@@ -1496,9 +1489,7 @@ export function createNodes(options: CreateNodesOptions) {
     if (!norm.ok) return norm
 
     const pairWeb = resolvePairWebBase()
-    const pairWebWarning = pairWeb.url
-      ? undefined
-      : pairWeb.invalidError ?? pureRelayPairWarning(upstream.name)
+    const pairWebWarning = pairWeb.url ? undefined : pairWeb.invalidError
     const inviteId = `inv_${randomHex(12)}`
     const oneTimeSecret = randomHex(32)
     const expiresAtMs = time + INVITE_TTL_MS
@@ -2014,12 +2005,7 @@ export function createNodes(options: CreateNodesOptions) {
     // Redact lanSecret and usable pairing URLs (#pair=... / oneTimeSecret) from routine hub.status!
     // One-time pairing links are returned ONLY via explicit hub.manage { action: 'createInvite' }.
     const pairWeb = resolvePairWebBase()
-    const hasPureRelayEnabled = Boolean(state.allowOfficial || (state.upstreams ?? []).some((u) => u.enabled))
     const pairWebUrlWarning = pairWeb.invalidError
-      ? pairWeb.invalidError
-      : !pairWeb.url && hasPureRelayEnabled
-        ? pureRelayPairWarning()
-        : undefined
     return {
       nodeId: id.nodeId,
       publicKey: id.publicKey,

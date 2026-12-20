@@ -43,6 +43,7 @@ import {
   type TraceContext
 } from '@harbor/contracts'
 import { clientTrace, notify, recordClientDiagnostic, recordDelivery } from './diagnostics.js'
+import { isProtocolVersionMismatchError } from './version-mismatch.js'
 
 export type ConnectionState =
   | 'disconnected'
@@ -85,6 +86,7 @@ export interface ConnectionSnapshot {
   readonly lanStopped?: boolean
   readonly hostOffline?: boolean
   readonly authFailed?: boolean
+  readonly versionMismatch?: boolean
   readonly state: ConnectionState
   readonly wsUrl: string
   readonly error: string | null
@@ -464,14 +466,19 @@ export class HarborProtocolClient {
           if (this.socket !== ws) return
           if (!helloRes.ok) {
             const msg = helloRes.error.message || 'Authentication failed'
+            const versionMismatch = isProtocolVersionMismatchError(msg)
             this.updateSnapshot({
               state: 'error',
               wsUrl: this.config.wsUrl,
               error: msg,
+              ...(versionMismatch ? { versionMismatch: true } : {}),
               serverInfo: null
             })
             settle(err(helloRes.error))
-            ws.close(4001, 'hello failed')
+            ws.close(
+              versionMismatch ? WS_CLOSE_CODES.PROTOCOL_ERROR : 4001,
+              versionMismatch ? msg.slice(0, 120) : 'hello failed'
+            )
             return
           }
           const serverInfo =
@@ -514,15 +521,20 @@ export class HarborProtocolClient {
         const isRevoked = event.code === WS_CLOSE_CODES.REVOKED
         const isLanStopped = event.code === WS_CLOSE_CODES.LAN_STOPPED
         const isHostOffline = event.code === WS_CLOSE_CODES.HOST_OFFLINE
+        const isVersionMismatch =
+          isProtocolVersionMismatchError(reason, event.code) ||
+          Boolean(this.snapshot.versionMismatch)
         const isAuthFailed =
-          event.code === WS_CLOSE_CODES.AUTH_FAILED ||
-          event.code === WS_CLOSE_CODES.UNAUTHORIZED
+          !isVersionMismatch &&
+          (event.code === WS_CLOSE_CODES.AUTH_FAILED ||
+            event.code === WS_CLOSE_CODES.UNAUTHORIZED)
         if (
           this.snapshot.state !== 'error' ||
           isRevoked ||
           isLanStopped ||
           isHostOffline ||
-          isAuthFailed
+          isAuthFailed ||
+          isVersionMismatch
         ) {
           const nextState: ConnectionState = isRevoked
             ? 'revoked'
@@ -530,7 +542,9 @@ export class HarborProtocolClient {
               ? 'host_offline'
               : isAuthFailed
                 ? 'auth_failed'
-                : 'disconnected'
+                : isVersionMismatch
+                  ? 'error'
+                  : 'disconnected'
           this.updateSnapshot({
             state: nextState,
             wsUrl: this.config.wsUrl,
@@ -539,7 +553,8 @@ export class HarborProtocolClient {
             lanStopped: isLanStopped,
             hostOffline: isHostOffline,
             authFailed: isAuthFailed,
-            error: (event as { wasClean?: boolean }).wasClean ? null : reason,
+            ...(isVersionMismatch ? { versionMismatch: true } : {}),
+            error: (event as { wasClean?: boolean }).wasClean && !isVersionMismatch ? null : reason,
             serverInfo: null
           })
         }

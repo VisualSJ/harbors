@@ -38,7 +38,7 @@ afterEach(async () => {
   }
 })
 
-describe('Fix 1: standalone frontend pairing URL & pure-relay 404 warning', () => {
+describe('Fix 1: optional standalone frontend pairing URL override & no false-positive 404 warning', () => {
   it('validates pairWebBaseUrl strictly (https public, loopback/private http allowed)', () => {
     expect(validatePairWebBaseUrl('https://app.example.com/').ok).toBe(true)
     expect(validatePairWebBaseUrl('http://127.0.0.1:4310').ok).toBe(true)
@@ -49,7 +49,7 @@ describe('Fix 1: standalone frontend pairing URL & pure-relay 404 warning', () =
     expect(validatePairWebBaseUrl('ftp://app.example.com').ok).toBe(false)
   })
 
-  it('warns when pure-relay Hub lacks frontend URL and rewrites pair baseUrl when configured', async () => {
+  it('does not emit false-positive 404 warning by default, warns on invalid override, and rewrites pair baseUrl when configured', async () => {
     const dataDir = makeTempDir('hb-pair-web-data-')
     const hub = await createHubServer({
       host: '127.0.0.1',
@@ -91,9 +91,9 @@ describe('Fix 1: standalone frontend pairing URL & pure-relay 404 warning', () =
     }
     expect(online).toBe(true)
 
-    // Without HARBOR_FRONTEND_URL / pairWebBaseUrl -> explicit warning in status & invite
+    // Without HARBOR_FRONTEND_URL / pairWebBaseUrl -> NO false-positive 404 warning
     const statusBefore = nodes.hubStatus()
-    expect(statusBefore.pairWebUrlWarning).toContain('404')
+    expect(statusBefore.pairWebUrlWarning).toBeUndefined()
     const inviteBefore = await nodes.manageHub({
       action: 'createInvite',
       hubId: upstreamId,
@@ -101,7 +101,20 @@ describe('Fix 1: standalone frontend pairing URL & pure-relay 404 warning', () =
     })
     expect(inviteBefore.ok).toBe(true)
     if (!inviteBefore.ok) return
-    expect((inviteBefore.value as HubStatus & { invite?: HubInviteResult }).invite?.pairWebWarning).toContain('404')
+    expect((inviteBefore.value as HubStatus & { invite?: HubInviteResult }).invite?.pairWebWarning).toBeUndefined()
+
+    // Invalid HARBOR_FRONTEND_URL still surfaces explicit configuration warning
+    process.env.HARBOR_FRONTEND_URL = 'http://public-invalid.example.com'
+    expect(nodes.hubStatus().pairWebUrlWarning).toContain('配置无效')
+    const inviteInvalid = await nodes.manageHub({
+      action: 'createInvite',
+      hubId: upstreamId,
+      kind: 'device'
+    })
+    expect(inviteInvalid.ok).toBe(true)
+    if (!inviteInvalid.ok) return
+    expect((inviteInvalid.value as HubStatus & { invite?: HubInviteResult }).invite?.pairWebWarning).toContain('配置无效')
+    delete process.env.HARBOR_FRONTEND_URL
 
     // Reject public plaintext http:// in setPairWebBaseUrl
     const badSet = await nodes.manageHub({

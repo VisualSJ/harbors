@@ -292,19 +292,23 @@ export function ShellBanners({
   const hasSession = Boolean(connectionKey)
 
   const connMessage =
-    conn.state === 'revoked'
-      ? t('conn.revokedHint')
-      : conn.state === 'host_offline'
-        ? t('conn.hostOfflineHint')
-        : conn.state === 'auth_failed'
-          ? t('conn.authFailedHint')
-          : conn.state === 'unknown'
-            ? t('conn.unknownHint')
-            : conn.needsLaunch
-              ? t('conn.launch')
-              : conn.state === 'connecting' || conn.state === 'authenticating'
-                ? t('conn.connecting')
-                : t(remote ? 'lan.reconnecting' : 'conn.retrying')
+    conn.versionMismatch
+      ? conn.error
+        ? `${t('conn.versionMismatch')} (${t('conn.versionMismatchDetail', { detail: conn.error })})`
+        : t('conn.versionMismatch')
+      : conn.state === 'revoked'
+        ? t('conn.revokedHint')
+        : conn.state === 'host_offline'
+          ? t('conn.hostOfflineHint')
+          : conn.state === 'auth_failed'
+            ? t('conn.authFailedHint')
+            : conn.state === 'unknown'
+              ? t('conn.unknownHint')
+              : conn.needsLaunch
+                ? t('conn.launch')
+                : conn.state === 'connecting' || conn.state === 'authenticating'
+                  ? t('conn.connecting')
+                  : t(remote ? 'lan.reconnecting' : 'conn.retrying')
   const connBannerVariant =
     conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
       ? 'danger'

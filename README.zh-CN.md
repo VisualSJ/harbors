@@ -198,7 +198,7 @@ harbors/
 ├── contracts/       L0   @harbor/contracts      零依赖契约层：primitives、events、ports、11 项最小权限授权契约与 wire 编解码
 ├── pty/             L1-A @harbor/pty            无头 PTY 引擎：process-spawn、vt-emulator、flow-control、foreground-probe、session-runtime
 ├── agent-adapters/  L1-B @harbor/agent-adapters 多 Agent 适配：antigravity/codex/claude/acp/generic-pty、显式信任门禁 plugin-loader
-├── hub/             L1-C @harbor/hub            无状态盲转发中继网关（默认纯转发 --no-web，可选静态前端托管）
+├── hub/             L1-C @harbor/hub            无状态 E2EE 中继网关（默认托管内置前端单服务运行，支持 --no-web 纯转发拆分模式）
 ├── core/            L2   @harbor/core           核心领域服务：storage (SQLite)、event-bus、workspace、session、agent-supervisor、worker、bot 及隔离的 task
 ├── server/          L3   @harbor/server         唯一组合根与后台守护进程：E2EE v2、11 项授权裁决、安全审计日志、可选 LAN TLS 与 RPC
 ├── cli/             L4-A @harbor/cli            harbor CLI 客户端（运行时经 Unix Socket 连接 server）
@@ -208,7 +208,7 @@ harbors/
 ```
 
 > 除 `server/` 作为唯一组合根可汇聚下层模块外，其余各层严禁跨层越权或静态互引；详见 [8 层模块边界规范](./docs/architecture/module-boundaries.md)。
-> 安全设计默认采用 **零外连、纯转发 Hub（`--no-web`）、独立可信前端白名单与动态 CSP、应用层 E2EE v2、可选 fail-closed LAN TLS、11 项最小权限模型、结构化安全审计日志（`security-audit.jsonl`）、构建期 SRI + Ed25519 签名清单、插件防降级/吊销与适配器 `trusted-plugins.json` 显式信任门禁**。
+> 安全设计默认采用 **零外连、单服务 Hub（默认托管内置网页且业务数据全程 E2EE；浏览器访问 Hub 网页即信任该 Hub 首次静态分发，本机/局域网直连零第三方；保留 `--no-web` / `HARBOR_HUB_NO_WEB=1` 纯转发 + 独立签名客户端作为未来演进路径）、应用层 E2EE v2、可选 fail-closed LAN TLS、11 项最小权限模型、结构化安全审计日志（`security-audit.jsonl`）、构建期 SRI + Ed25519 签名清单、插件防降级/吊销与适配器 `trusted-plugins.json` 显式信任门禁**。
 
 ### 本地开发与质量门禁
 

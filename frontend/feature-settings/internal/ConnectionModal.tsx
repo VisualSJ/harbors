@@ -94,9 +94,21 @@ export function ConnectionPage({ conn, remote = false }: { conn: ConnectionSnaps
         )}
       </div>
       {!connected && !busy && (
-        <Banner variant={connBadgeVariant === 'danger' ? 'danger' : 'warning'}>
-          {t(connHintKey)}
-        </Banner>
+        conn.versionMismatch ? (
+          <Banner variant="danger" data-testid="connection-version-mismatch-banner">
+            {t('conn.versionMismatch')}
+            {conn.error && (
+              <>
+                {' '}
+                <small>{t('conn.versionMismatchDetail', { detail: conn.error })}</small>
+              </>
+            )}
+          </Banner>
+        ) : (
+          <Banner variant={connBadgeVariant === 'danger' ? 'danger' : 'warning'}>
+            {t(connHintKey)}
+          </Banner>
+        )
       )}
       {connected && (
         <div className="hb-lan-card hb-lan-row" data-autostart-card="true">

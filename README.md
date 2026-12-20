@@ -128,7 +128,7 @@ harbors/
 ├── contracts/       L0   @harbor/contracts      Zero-dependency schemas, events, ports, 11-capability authz & wire codecs (Zod)
 ├── pty/             L1-A @harbor/pty            Headless POSIX PTY engine, VT snapshot (@xterm/headless) & flow control
 ├── agent-adapters/  L1-B @harbor/agent-adapters Adapters for Claude Code, Codex, Antigravity, ACP & trust-gated plugins
-├── hub/             L1-C @harbor/hub            Stateless blind relay & optional static host (default pure-relay --no-web)
+├── hub/             L1-C @harbor/hub            Stateless E2EE relay & built-in static host (optional --no-web blind relay)
 ├── core/            L2   @harbor/core           Domain services: SQLite storage, workspace, session, worker, bot & isolated task
 ├── server/          L3   @harbor/server         Composition root & daemon: E2EE v2, 11-cap authz, audit logs, optional LAN TLS & RPC
 ├── cli/             L4-A @harbor/cli            `harbor` CLI client (connects to server over Unix domain socket)
@@ -139,7 +139,7 @@ harbors/
 
 ### Security Architecture Highlights
 
-- **Default Zero-Egress & Pure-Relay Hub**: Daemon runs loopback-only by default (`allowLan = false`, `allowOfficial = false`). Standalone `harbor-hub` defaults to pure blind relay (`--no-web`), with a standalone trusted frontend enforcing a confirmed Relay allowlist and dynamic exact CSP.
+- **Default Zero-Egress & Single-Service Hub**: Daemon runs loopback-only by default (`allowLan = false`, `allowOfficial = false`). Standalone `harbor-hub` serves the bundled `frontend/dist` alongside the E2EE WebSocket relay by default (single-service, zero 404; browsers trust the Hub for initial static asset delivery while business data remains E2EE; local/LAN direct connections involve zero third parties). Pass `--no-web` (or `HARBOR_HUB_NO_WEB=1`) to run a pure WebSocket blind relay for split deployments or future standalone signed clients.
 - **Application-Layer E2EE v2 & Optional LAN TLS**: Remote browsers and paired hosts authenticate via Ed25519 identity keys, `#pair` zero-knowledge invites, bidirectional 6-digit SAS verification, and X25519 + HKDF-SHA256 + AES-256-GCM transcript-bound encryption. Embedded LAN Hub supports optional fail-closed local TLS (`0o600`, no symlinks, no silent HTTP fallback).
 - **11 Least-Privilege Capabilities & Audit Logging**: Remote devices are scoped by 11 explicit atomic capabilities plus decoupled `taskRead`/`syncTasks`, with tamper-evident JSONL security audit logging (`data/logs/security-audit.jsonl`, `0o600`, symlink-rejected, rotated 10MB×5/90 days).
 - **Release & Plugin Integrity**: Production builds inject SHA-384 Subresource Integrity (SRI) into `frontend/dist/index.html`, accompanied by Ed25519-signed `release-manifest.json` verification, anti-downgrade/revocation checks for business plugins (preserving legitimate rollback), and explicit `trusted-plugins.json` gating for custom Agent adapters.

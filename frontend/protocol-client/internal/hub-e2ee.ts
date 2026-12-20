@@ -1027,7 +1027,11 @@ export async function hubBrowserAccess(
           fail('Target host stopped LAN/Hub access')
           return
         }
-        fail(`Hub connection closed (${ev.code})`)
+        if (ev.code === WS_CLOSE_CODES.PROTOCOL_ERROR) {
+          fail(ev.reason ? `Hub connection closed (4002): ${ev.reason}` : 'Hub connection closed (4002)')
+          return
+        }
+        fail(ev.reason ? `Hub connection closed (${ev.code}): ${ev.reason}` : `Hub connection closed (${ev.code})`)
       }
     }
 
@@ -1100,7 +1104,9 @@ export async function hubBrowserAccess(
 
         if (payload.kind === 'e2ee.resp') {
           if (payload.transcriptVersion !== 2) {
-            fail('Incompatible host E2EE transcript version; please upgrade the host daemon')
+            fail(
+              `Incompatible host E2EE transcript version (got ${String(payload.transcriptVersion)}, expected 2); please upgrade the host daemon`
+            )
             return
           }
           let responderId: string
