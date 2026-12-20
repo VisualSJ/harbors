@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { HubLinkState, PeerLinkState } from '../../events/index.js'
 import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 import {
   TaskCommandSchema,
@@ -274,6 +275,10 @@ export interface NodeStatus {
   publicKey?: string
   pairingVersion: 2 | 3
   enabled: boolean
+  linkState?: HubLinkState
+  lastError?: string
+  securityPersistenceDegraded?: boolean
+  securityPersistenceWarning?: string
   discovery: boolean
   nodeId: string
   port: number
@@ -285,6 +290,8 @@ export interface NodeStatus {
     nodeId: string
     publicKey?: string
     online: boolean
+    linkState?: PeerLinkState
+    lastError?: string
     name?: string
     alias?: string
     paused?: boolean

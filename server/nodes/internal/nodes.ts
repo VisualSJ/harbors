@@ -40,6 +40,7 @@ import {
   type AuthzPort,
   type DeviceCapabilities,
   type HubInviteResult,
+  type HubLinkState,
   type HubManageParams,
   type HubPendingPairing,
   type HubStatus,
@@ -51,6 +52,7 @@ import {
   type NodeInviteResult,
   type NodeStatus,
   type PeerEffectiveGrant,
+  type PeerLinkState,
   type Result,
   type SecurityAuditEventInput,
   type SecurityAuditPort,
@@ -237,6 +239,8 @@ export function createNodes(options: CreateNodesOptions) {
   let identity: NodeIdentity | undefined
   let embeddedLanHub: HubServerHandle | null = null
   let embeddedLanBindHost = '0.0.0.0'
+  let lanLinkState: HubLinkState = 'disabled'
+  let lanLastError: string | undefined
   let restoreError: string | undefined
   let autoLanInvite: InviteTicket | undefined
   let autoOfficialInvite: InviteTicket | undefined
@@ -253,9 +257,13 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   const connectors = new Map<string, HubConnectorHandle>()
+  const hubLinkStates = new Map<string, HubLinkState>()
+  const hubLastErrors = new Map<string, string>()
   const directoriesByHub = new Map<string, readonly { nodeId: string; publicKey: string; name?: string; visibility: HubVisibility }[]>()
   const routesByPeer = new Map<string, Map<string, PeerRouteLink>>()
   const selectedHubByPeer = new Map<string, string>()
+  const lastPeerWorkbench = new Map<string, boolean>()
+  const peerAuthErrors = new Map<string, string>()
   const dialingPeerHub = new Set<string>()
   const invites = new Map<string, InviteTicket>()
   const pendingSas = new Map<string, PendingSasApproval | PendingDeviceSasApproval>()
@@ -341,12 +349,31 @@ export function createNodes(options: CreateNodesOptions) {
   }
 
   function saveState(notifyNode = true): void {
+    if (unavailable) {
+      throw new Error('节点配置不可用，拒绝覆盖损坏的 state.json')
+    }
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const tmp = `${statePath}.tmp`
     writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
     renameSync(tmp, statePath)
     if (notifyNode) options.changed()
     emitHubChanged()
+  }
+
+  function persistenceDegradedMeta(): {
+    readonly securityPersistenceDegraded?: boolean
+    readonly securityPersistenceWarning?: string
+  } {
+    const auditStatus = options.securityAudit?.getStatus()
+    if (!auditStatus?.securityPersistenceDegraded) return {}
+    const warning =
+      auditStatus.lastError
+        ? `安全审计持久化已降级（${auditStatus.failedWriteCount} 次失败）：${auditStatus.lastError}`
+        : `安全审计持久化已降级（${auditStatus.failedWriteCount} 次失败）`
+    return {
+      securityPersistenceDegraded: true,
+      securityPersistenceWarning: warning
+    }
   }
 
   function peerToEffectiveGrant(p?: StoredPeer): PeerEffectiveGrant {
@@ -669,11 +696,14 @@ export function createNodes(options: CreateNodesOptions) {
         previous.close()
       }
       hubMap.set(route.hubId, route)
+      lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
+      peerAuthErrors.delete(route.peerNodeId)
       selectOptimalRoute(route.peerNodeId)
       options.changed(route.peerNodeId)
       emitHubChanged()
     },
     onRouteUpdated(route, topic) {
+      lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
       const peerRecord = findPeer(route.peerNodeId)
       if (peerRecord && route.name && route.name !== peerRecord.name) {
         peerRecord.name = route.name
@@ -957,7 +987,21 @@ export function createNodes(options: CreateNodesOptions) {
         }
       },
       callbacks: {
-        onStatusChange(hubId, online) {
+        onStatusChange(hubId, online, lastErr, nextLinkState) {
+          if (nextLinkState) {
+            hubLinkStates.set(hubId, nextLinkState)
+          } else {
+            hubLinkStates.set(hubId, online ? 'connected' : 'reconnecting')
+          }
+          if (lastErr) {
+            hubLastErrors.set(hubId, lastErr)
+          } else if (online) {
+            hubLastErrors.delete(hubId)
+          }
+          if (hubId === 'lan') {
+            lanLinkState = nextLinkState ?? (online ? 'connected' : embeddedLanHub ? 'reconnecting' : 'disabled')
+            lanLastError = online ? undefined : lastErr ?? lanLastError
+          }
           if (!online) {
             directoriesByHub.delete(hubId)
             peerHandshakes.dropHub(hubId)
@@ -1152,6 +1196,8 @@ export function createNodes(options: CreateNodesOptions) {
   async function startEmbeddedLanHub(preferredHost?: string): Promise<void> {
     if (embeddedLanHub) return
     ensureIdentity()
+    lanLinkState = 'starting'
+    lanLastError = undefined
     if (!state.lanSecret || state.lanSecret.length < 16) {
       state.lanSecret = randomHex(32)
     }
@@ -1173,14 +1219,24 @@ export function createNodes(options: CreateNodesOptions) {
       })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || desiredPort === 0) {
+        lanLinkState = 'failed'
+        lanLastError = error instanceof Error ? error.message : String(error)
+        emitHubChanged()
         throw error
       }
-      hub = await createHubServer({
-        host: bindHost,
-        port: 0,
-        secret: state.lanSecret,
-        staticDir
-      })
+      try {
+        hub = await createHubServer({
+          host: bindHost,
+          port: 0,
+          secret: state.lanSecret,
+          staticDir
+        })
+      } catch (retryError) {
+        lanLinkState = 'failed'
+        lanLastError = retryError instanceof Error ? retryError.message : String(retryError)
+        emitHubChanged()
+        throw retryError
+      }
     }
 
     embeddedLanHub = hub
@@ -1199,8 +1255,23 @@ export function createNodes(options: CreateNodesOptions) {
       visibility: state.discovery ? 'discoverable' : 'paired_only',
       isLan: true
     })
-    await lanConn.waitUntilConnected(3000)
+    const selfConnected = await lanConn.waitUntilConnected(3000)
+    if (!selfConnected) {
+      const failMsg = lanConn.getLastError() || 'Embedded LAN Hub failed self-connect'
+      connectors.delete('lan')
+      lanConn.close()
+      embeddedLanHub = null
+      state.allowLan = false
+      state.enabled = Boolean(state.allowOfficial) || (state.upstreams ?? []).some((u) => u.enabled)
+      lanLinkState = 'failed'
+      lanLastError = failMsg
+      await hub.close(1001).catch(() => {})
+      emitHubChanged()
+      throw new Error(failMsg)
+    }
 
+    lanLinkState = 'connected'
+    lanLastError = undefined
     if (!autoLanInvite || autoLanInvite.expiresAtMs <= now()) {
       issueInviteInternal('lan', preferredHost)
     }
@@ -1212,6 +1283,10 @@ export function createNodes(options: CreateNodesOptions) {
     options.securityAudit?.markSwitchDisabled('allowLan')
     const oldHub = embeddedLanHub
     embeddedLanHub = null
+    lanLinkState = 'disabled'
+    lanLastError = undefined
+    hubLinkStates.delete('lan')
+    hubLastErrors.delete('lan')
     autoLanInvite = undefined
     for (const [id, inv] of [...invites]) {
       if (inv.hubId === 'lan') invites.delete(id)
@@ -1324,8 +1399,56 @@ export function createNodes(options: CreateNodesOptions) {
     return [...seen.values()]
   }
 
+  function resolvePeerLinkState(peerRec: StoredPeer, optimal: PeerRouteLink | undefined): PeerLinkState {
+    if (unavailable) return 'unknown'
+    if (peerRec.paused) return 'paused'
+    for (const req of pendingSas.values()) {
+      if (req.kind === 'node' && req.peerId === peerRec.nodeId) return 'pending_sas'
+    }
+    if (optimal) return 'connected'
+    for (const key of dialingPeerHub) {
+      if (key.endsWith(`:${peerRec.nodeId}`)) return 'handshaking'
+    }
+    if (peerAuthErrors.has(peerRec.nodeId)) return 'auth_failed'
+    return 'offline'
+  }
+
+  function resolveNodeLinkState(): HubLinkState {
+    if (unavailable) return 'unknown'
+    if (embeddedLanHub && lanLinkState === 'connected') return 'connected'
+    const allStates = [...connectors.values()].map((c) => c.getLinkState())
+    if (allStates.includes('connected')) return 'connected'
+    if (lanLinkState === 'failed') return 'failed'
+    if (allStates.includes('config_invalid')) return 'config_invalid'
+    if (allStates.includes('auth_failed')) return 'auth_failed'
+    if (allStates.includes('reconnecting') || lanLinkState === 'reconnecting') return 'reconnecting'
+    if (allStates.includes('authenticating')) return 'authenticating'
+    if (allStates.includes('connecting')) return 'connecting'
+    if (lanLinkState === 'starting') return 'starting'
+    return 'disabled'
+  }
+
   function buildNodeStatus(): NodeStatus {
     const id = ensureIdentity()
+    const persistence = persistenceDegradedMeta()
+    if (unavailable) {
+      return {
+        pairingVersion: 3,
+        name: deviceName(),
+        publicKey: id.publicKey,
+        enabled: false,
+        linkState: 'unknown',
+        lastError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
+        ...persistence,
+        nodeId: id.nodeId,
+        discovery: false,
+        port: 0,
+        hosts: listLanHosts(),
+        nearby: [],
+        discoverable: [],
+        peers: []
+      }
+    }
     const discoverable = buildDiscoverableHosts()
     const hasActiveHub = Boolean(embeddedLanHub) || [...connectors.values()].some((c) => c.isOnline())
     return {
@@ -1334,6 +1457,9 @@ export function createNodes(options: CreateNodesOptions) {
       name: deviceName(),
       publicKey: id.publicKey,
       enabled: state.enabled || hasActiveHub,
+      linkState: resolveNodeLinkState(),
+      ...(lanLastError ? { lastError: lanLastError } : {}),
+      ...persistence,
       nodeId: id.nodeId,
       discovery: state.discovery,
       port: embeddedLanHub?.port ?? state.port,
@@ -1352,6 +1478,8 @@ export function createNodes(options: CreateNodesOptions) {
         const candidates = onlineCandidateRoutes(nodeId)
         const activeConn = optimal ? connectors.get(optimal.hubId) : undefined
         const activeHubName = optimal ? getHubDisplayName(optimal.hubId) : undefined
+        const linkState = resolvePeerLinkState(peerRec, optimal)
+        const peerError = peerAuthErrors.get(nodeId)
         return {
           nodeId,
           ...(publicKey ? { publicKey } : {}),
@@ -1360,7 +1488,9 @@ export function createNodes(options: CreateNodesOptions) {
           paused: Boolean(paused),
           grant: peerRec.grant,
           allowWorkbench: eg.workbench,
-          workbench: optimal?.workbench === true,
+          // Keep workbench authorization config separate from online linkState so
+          // frontend retainedOffline() preserves offline peer context cleanly.
+          workbench: optimal ? optimal.workbench === true : (lastPeerWorkbench.get(nodeId) ?? eg.workbench),
           taskRead: eg.taskRead,
           taskWrite: eg.taskWrite,
           taskExecute: eg.taskExecute,
@@ -1375,6 +1505,8 @@ export function createNodes(options: CreateNodesOptions) {
           ...(clockDrifts.get(nodeId) ? { syncClockDriftMs: clockDrifts.get(nodeId) } : {}),
           supportsControl: optimal ? optimal.supportsControl : true,
           online: Boolean(optimal),
+          linkState,
+          ...(peerError ? { lastError: peerError } : {}),
           ...(optimal ? { activeHubId: optimal.hubId } : {}),
           ...(activeHubName ? { activeHubName } : {}),
           ...(activeConn?.getRttMs() !== undefined ? { rttMs: activeConn.getRttMs() } : {}),
@@ -1395,6 +1527,32 @@ export function createNodes(options: CreateNodesOptions) {
   function buildHubStatus(): HubStatus {
     sweepExpiredTickets()
     const id = ensureIdentity()
+    const persistence = persistenceDegradedMeta()
+    const officialEndpoints = resolveOfficialEndpoints()
+
+    if (unavailable) {
+      return {
+        nodeId: id.nodeId,
+        publicKey: id.publicKey,
+        name: deviceName(),
+        serverTimeMs: now(),
+        allowLan: false,
+        lanLinkState: 'unknown',
+        lanLastError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
+        lanUrls: [],
+        allowOfficial: false,
+        officialUrl: officialEndpoints.wsUrl,
+        officialWebUrl: officialEndpoints.webUrl,
+        officialOnline: false,
+        officialLinkState: 'unknown',
+        restoreError: restoreError || '节点配置不可用，请检查 data/nodes/state.json',
+        ...persistence,
+        upstreams: [],
+        pending: [],
+        devices: options.devices?.listHubDevices() ?? []
+      }
+    }
+
     const lanHosts = listLanHosts()
     const lanPort = embeddedLanHub?.port
     const lanUrls =
@@ -1410,15 +1568,30 @@ export function createNodes(options: CreateNodesOptions) {
       issueInviteInternal('lan', primaryHost)
     }
 
-    const officialEndpoints = resolveOfficialEndpoints()
     const officialConn = connectors.get(OFFICIAL_HUB_ID)
     const officialOnline = Boolean(state.allowOfficial && officialConn?.isOnline())
     if (officialOnline && (!autoOfficialInvite || autoOfficialInvite.expiresAtMs <= time)) {
       issueInviteInternal(OFFICIAL_HUB_ID)
     }
+    const officialLinkState: HubLinkState = !state.allowOfficial
+      ? 'disabled'
+      : officialConn
+        ? officialConn.getLinkState()
+        : (hubLinkStates.get(OFFICIAL_HUB_ID) ?? 'connecting')
+
+    const effectiveLanLinkState: HubLinkState = embeddedLanHub
+      ? (connectors.get('lan')?.getLinkState() ?? lanLinkState)
+      : lanLinkState === 'failed' || lanLinkState === 'starting' || lanLinkState === 'unknown'
+        ? lanLinkState
+        : 'disabled'
 
     const upstreams: HubUpstreamStatus[] = (state.upstreams ?? []).map((u) => {
       const conn = connectors.get(u.hubId)
+      const upstreamLinkState: HubLinkState = !u.enabled
+        ? 'disabled'
+        : conn
+          ? conn.getLinkState()
+          : (hubLinkStates.get(u.hubId) ?? 'connecting')
       return {
         hubId: u.hubId,
         name: u.name,
@@ -1427,6 +1600,7 @@ export function createNodes(options: CreateNodesOptions) {
         enabled: u.enabled,
         visibility: u.secret ? u.visibility : 'paired_only',
         online: Boolean(conn?.isOnline()),
+        linkState: upstreamLinkState,
         ...(conn?.getRttMs() !== undefined ? { rttMs: conn.getRttMs() } : {}),
         ...(conn?.getLastError() ? { lastError: conn.getLastError() } : {})
       }
@@ -1450,6 +1624,8 @@ export function createNodes(options: CreateNodesOptions) {
       name: deviceName(),
       serverTimeMs: now(),
       allowLan: Boolean(embeddedLanHub),
+      lanLinkState: effectiveLanLinkState,
+      ...(lanLastError ? { lanLastError } : {}),
       ...(lanPort ? { lanPort } : {}),
       lanUrls,
       ...(embeddedLanHub && lanPort ? { lanWsUrl: `ws://${primaryHost}:${lanPort}/ws` } : {}),
@@ -1459,6 +1635,7 @@ export function createNodes(options: CreateNodesOptions) {
       officialUrl: officialEndpoints.wsUrl,
       officialWebUrl: officialEndpoints.webUrl,
       officialOnline,
+      officialLinkState,
       ...(officialConn?.getRttMs() !== undefined ? { officialRttMs: officialConn.getRttMs() } : {}),
       ...(state.allowOfficial && officialConn?.getLastError() ? { officialLastError: officialConn.getLastError() } : {}),
       ...(officialOnline && autoOfficialInvite
@@ -1468,6 +1645,7 @@ export function createNodes(options: CreateNodesOptions) {
           }
         : {}),
       ...(restoreError ? { restoreError } : {}),
+      ...persistence,
       upstreams,
       pending,
       devices: options.devices?.listHubDevices() ?? []
@@ -1476,6 +1654,14 @@ export function createNodes(options: CreateNodesOptions) {
 
   async function manageHub(rawParams: unknown): Promise<Result<HubStatus & { readonly invite?: HubInviteResult }>> {
     if (closed) return err(createHarborError('UNAVAILABLE', 'Daemon is stopping'))
+    if (unavailable) {
+      return err(
+        createHarborError(
+          'CONFLICT',
+          restoreError || '节点配置不可用，已拒绝写入以防覆盖损坏的 state.json'
+        )
+      )
+    }
     const parsed = HubManageParamsSchema.safeParse(rawParams)
     if (!parsed.success) {
       return err(createHarborError('INVALID_ARGUMENT', '无效的 hub.manage 参数'))
@@ -1903,6 +2089,7 @@ export function createNodes(options: CreateNodesOptions) {
             if (prevCaps.taskExecute && !nextCaps.taskExecute) {
               options.onDeviceTaskExecuteRevoked?.(input.deviceId)
             }
+            getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, nextCaps)
             emitHubChanged()
             return ok(buildHubStatus())
           }
@@ -1921,6 +2108,7 @@ export function createNodes(options: CreateNodesOptions) {
           if (prevCaps.taskExecute && !nextCaps.taskExecute) {
             options.onDeviceTaskExecuteRevoked?.(input.deviceId)
           }
+          getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, nextCaps)
           emitHubChanged()
           const auditRes = await recordAudit({
             actionClass: 'privilege_reduction',
@@ -1974,6 +2162,10 @@ export function createNodes(options: CreateNodesOptions) {
           }
           if (!updated && !dbError) {
             return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
+          }
+          const latestCaps = options.devices?.capabilities?.(input.deviceId)
+          if (latestCaps) {
+            getBrowserE2ee()?.syncDeviceCapabilities(input.deviceId, { ...latestCaps, multiHost: false })
           }
           emitHubChanged()
           const auditRes = await recordAudit({
@@ -2593,13 +2785,24 @@ export function createNodes(options: CreateNodesOptions) {
       ensureIdentity()
       if (!existsSync(statePath)) return
       unavailable = true
-      const saved = JSON.parse(readFileSync(statePath, 'utf8')) as StoredNodesState
-      if (
-        !Array.isArray(saved.peers) ||
-        typeof saved.enabled !== 'boolean' ||
-        !saved.peers.every((p) => typeof p.nodeId === 'string' && NodeGrant.safeParse(p.grant).success)
-      ) {
-        throw new Error('节点配置损坏')
+      let saved: StoredNodesState
+      try {
+        saved = JSON.parse(readFileSync(statePath, 'utf8')) as StoredNodesState
+        if (
+          !saved ||
+          typeof saved !== 'object' ||
+          !Array.isArray(saved.peers) ||
+          typeof saved.enabled !== 'boolean' ||
+          !saved.peers.every((p) => typeof p.nodeId === 'string' && NodeGrant.safeParse(p.grant).success)
+        ) {
+          throw new Error('节点配置损坏')
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '节点配置损坏'
+        restoreError = `节点配置损坏（拒绝覆盖 state.json）：${msg}`
+        lanLinkState = 'unknown'
+        lanLastError = restoreError
+        throw new Error(restoreError)
       }
       saved.peers = saved.peers.map((rawPeer) => {
         const {
@@ -2753,7 +2956,7 @@ export function createNodes(options: CreateNodesOptions) {
         route.sendPermissions('changed', perms, 'tasks')
       }
     },
-    nodeStatus: () => (unavailable ? undefined : buildNodeStatus()),
+    nodeStatus: () => buildNodeStatus(),
     hubStatus: () => buildHubStatus(),
     manageHub,
 
@@ -2879,7 +3082,10 @@ export function createNodes(options: CreateNodesOptions) {
     },
 
     async request(method: string, p: Record<string, unknown>, conn: BrowserSubscriber) {
-      if (unavailable) throw new Error('节点配置不可用，请检查 data/nodes/state.json')
+      if (unavailable) {
+        if (method === 'node.status') return buildNodeStatus()
+        throw new Error('节点配置不可用，请检查 data/nodes/state.json')
+      }
       if (conn.deviceId && (!conn.multiHost || method === 'node.manage')) {
         throw new Error('仅限本机')
       }

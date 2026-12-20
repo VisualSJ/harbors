@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { AutostartState } from '../../events/index.js'
 import type { HarborError, TraceContext } from '../../primitives/index.js'
 
 export const PROTOCOL_VERSION = 1 as const
@@ -152,6 +153,8 @@ export type DaemonAutostartParams = z.infer<typeof DaemonAutostartParamsSchema>
 export interface DaemonAutostartResult {
   readonly supported: boolean
   readonly enabled: boolean
+  readonly state?: AutostartState
+  readonly lastError?: string
   readonly platform: string
   readonly servicePath?: string
   readonly reason?: string

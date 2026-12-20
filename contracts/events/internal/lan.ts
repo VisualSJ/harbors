@@ -3,6 +3,9 @@ export interface LanAccess {
   readonly code?: string
   readonly expiresAtMs?: number
   readonly reason?: string
+  readonly revoked?: boolean
+  readonly hostOffline?: boolean
+  readonly authFailed?: boolean
 }
 
 export interface LanRequest {

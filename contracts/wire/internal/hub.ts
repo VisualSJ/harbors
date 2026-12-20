@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { HubLinkState } from '../../events/index.js'
 import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 
 export const MAX_HUB_FRAME_BYTES = 4 * 1024 * 1024
@@ -199,6 +200,7 @@ export interface HubUpstreamStatus {
   readonly enabled: boolean
   readonly visibility: HubVisibility
   readonly online: boolean
+  readonly linkState?: HubLinkState
   readonly rttMs?: number
   readonly lastError?: string
 }
@@ -247,6 +249,8 @@ export interface HubStatus {
   readonly name?: string
   readonly serverTimeMs?: number
   readonly allowLan: boolean
+  readonly lanLinkState?: HubLinkState
+  readonly lanLastError?: string
   readonly lanPort?: number
   readonly lanUrls: readonly string[]
   readonly lanWsUrl?: string
@@ -257,11 +261,14 @@ export interface HubStatus {
   readonly officialUrl: string
   readonly officialWebUrl: string
   readonly officialOnline: boolean
+  readonly officialLinkState?: HubLinkState
   readonly officialRttMs?: number
   readonly officialLastError?: string
   readonly officialInviteUrl?: string
   readonly officialInviteExpiresAtMs?: number
   readonly restoreError?: string
+  readonly securityPersistenceDegraded?: boolean
+  readonly securityPersistenceWarning?: string
   readonly auditDegraded?: boolean
   readonly warning?: string
   readonly upstreams: readonly HubUpstreamStatus[]

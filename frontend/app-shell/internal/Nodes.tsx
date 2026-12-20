@@ -24,14 +24,19 @@ import './nodes.css'
 
 type Peer = NodeStatus['peers'][number]
 export function connected(p: Peer) {
-  return p.online && !p.paused && p.supportsControl && p.workbench === true
+  const isOnline = p.linkState ? p.linkState === 'connected' : p.online
+  return isOnline && !p.paused && p.supportsControl && p.workbench === true
 }
 export function isPeerReadOnly(p: Peer) {
   return p.peerGrant === 'read'
 }
 export function connectionLabel(p: Peer, t: TranslatorFn) {
-  if (p.paused) return t('nodes.disconnected')
-  if (!p.online) return t('nodes.offline')
+  if (p.linkState === 'paused' || p.paused) return t('nodes.disconnected')
+  if (p.linkState === 'pending_sas') return t('nodes.pendingSas')
+  if (p.linkState === 'handshaking') return t('nodes.handshaking')
+  if (p.linkState === 'auth_failed') return t('nodes.authFailed')
+  if (p.linkState === 'unknown') return t('nodes.unknown')
+  if (!p.online || p.linkState === 'offline') return t('nodes.offline')
   if (!p.supportsControl) return t('nodes.update')
   if (connected(p)) return t('nodes.connected')
   if (p.allowWorkbench) return t('nodes.incoming')
@@ -97,6 +102,8 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
         }
       } catch (e) {
         if (!disposed) {
+          // Do not keep serving stale "N online" counts when node.status fails.
+          setStatus(undefined)
           setError(message(e))
         }
       } finally {
@@ -122,13 +129,15 @@ export function useNodes(connection: string, reconnectEpoch = 0) {
     }
   }, [connection, refresh, reconnectEpoch])
   return {
-    status: connection ? status : undefined,
+    status: connection && !error ? status : undefined,
     error,
+    linkState: !connection ? ('disabled' as const) : error || status?.linkState === 'unknown' ? ('unknown' as const) : (status?.linkState ?? 'unknown'),
     preferred: status?.enabled
       ? (status.defaultHost ?? localStorage.getItem(defaultKey(status.nodeId)) ?? '')
       : '',
     changed: (next: NodeStatus) => {
       setStatus(next)
+      setError('')
       reload((n) => n + 1)
     }
   }
@@ -327,6 +336,11 @@ export function NodePanel() {
   return (
     <div className="hb-nodes">
       {(error || loadError) && <Banner variant="danger">{error || loadError}</Banner>}
+      {status.securityPersistenceDegraded && (
+        <Banner variant="danger" data-testid="nodes-persistence-degraded-banner">
+          {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+        </Banner>
+      )}
 
       {!device && page === 'home' && (
         <div className="hb-nodes-row">
@@ -418,9 +432,13 @@ export function NodePanel() {
               )}
               <StatusDot
                 tone={
-                  connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
-                    ? 'running'
-                    : 'muted'
+                  p.linkState === 'auth_failed'
+                    ? 'error'
+                    : p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+                      ? 'warning'
+                      : connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
+                        ? 'running'
+                        : 'muted'
                 }
               />
               {connectionLabel(p, t)}

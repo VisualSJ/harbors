@@ -33,6 +33,16 @@ export type {
   ServerEvent
 } from './internal/domain-events.js'
 export type { LanAccess, LanRequest, LanDevice, LanStatus } from './internal/lan.js'
+export {
+  HUB_LINK_STATES,
+  PEER_LINK_STATES,
+  CLIENT_CONNECTION_STATES,
+  AUTOSTART_STATES,
+  type HubLinkState,
+  type PeerLinkState,
+  type ClientConnectionState,
+  type AutostartState
+} from './internal/connection-state.js'
 export type { AgentHistoryQuery, AgentHistoryGap, AgentHistoryPage } from './internal/history.js'
 export * from './internal/defaults.js'
 export * from './internal/worker.js'

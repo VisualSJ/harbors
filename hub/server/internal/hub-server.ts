@@ -5,6 +5,7 @@ import {
   HUB_CLOSE_REASON_INVITE_EXPIRED,
   MAX_HUB_FRAME_BYTES,
   randomHex,
+  WS_CLOSE_CODES,
   type HubServerMessage
 } from '@harbor/contracts'
 import {
@@ -217,7 +218,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       const authDeadline = setTimeout(() => {
         if (!authenticated) {
           limiter.recordAuthFailure(ip)
-          peer.close(4001, 'Authentication timeout')
+          peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Authentication timeout')
         }
       }, authTimeoutMs)
       authDeadline.unref()
@@ -259,7 +260,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
         const parsed = parseAndCheckFrameSize(buffer)
         if (!parsed.ok) {
           if (!authenticated) limiter.recordAuthFailure(ip)
-          peer.close(parsed.error.code === 'BACKPRESSURE' ? 1009 : 4002, parsed.error.message)
+          peer.close(parsed.error.code === 'BACKPRESSURE' ? 1009 : WS_CLOSE_CODES.PROTOCOL_ERROR, parsed.error.message)
           return
         }
 
@@ -270,7 +271,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           const admission = verifyHubAdmission(admissionPolicy, challenge.nonce, msg)
           if (!admission.ok) {
             limiter.recordAuthFailure(ip)
-            peer.close(4001, 'Unauthorized')
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Unauthorized')
             return
           }
 
@@ -310,12 +311,12 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           }
           if (outcome === 'invite_expired') {
             limiter.recordAuthFailure(ip)
-            peer.close(4001, HUB_CLOSE_REASON_INVITE_EXPIRED)
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, HUB_CLOSE_REASON_INVITE_EXPIRED)
             return
           }
           if (outcome !== 'admitted') {
             limiter.recordAuthFailure(ip)
-            peer.close(4001, 'Unauthorized')
+            peer.close(WS_CLOSE_CODES.UNAUTHORIZED, 'Unauthorized')
             return
           }
           authenticated = true
@@ -352,7 +353,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             return
           case 'hub.auth':
           case 'hub.auth_client':
-            peer.close(4002, 'Duplicate authentication frame')
+            peer.close(WS_CLOSE_CODES.PROTOCOL_ERROR, 'Duplicate authentication frame')
             return
         }
       })
@@ -402,11 +403,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
       if (closed) return
       closed = true
       clearInterval(sweepTimer)
-      router.closeAll(closeCode, closeCode === 4004 ? 'Host disabled access' : 'Hub shutting down')
+      router.closeAll(closeCode, closeCode === WS_CLOSE_CODES.LAN_STOPPED ? 'Host disabled access' : 'Hub shutting down')
       for (const client of wss.clients) {
         try {
-          if ((closeCode === 4004 || closeCode === 1008) && client.readyState === WebSocket.OPEN) {
-            client.close(closeCode, closeCode === 4004 ? 'Host disabled access' : 'Quota exceeded')
+          if ((closeCode === WS_CLOSE_CODES.LAN_STOPPED || closeCode === 1008) && client.readyState === WebSocket.OPEN) {
+            client.close(closeCode, closeCode === WS_CLOSE_CODES.LAN_STOPPED ? 'Host disabled access' : 'Quota exceeded')
           } else {
             client.terminate()
           }

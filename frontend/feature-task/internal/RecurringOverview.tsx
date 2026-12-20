@@ -713,9 +713,9 @@ export function RecurringOverview({
 
   return (
     <div className="recurring-overview" data-plugin-busy={busy || undefined}>
-      {hasActiveRule && autostartState && !autostartState.enabled && !autostartBannerDismissed && (
+      {hasActiveRule && autostartState && (autostartState.state === 'error' || autostartState.state === 'unknown' || !autostartState.enabled) && !autostartBannerDismissed && (
         <Banner
-          variant="info"
+          variant={autostartState.state === 'error' ? 'danger' : 'info'}
           action={
             <div className="recurring-banner-actions">
               {onOpenSettings && autostartState.supported && (
@@ -729,15 +729,25 @@ export function RecurringOverview({
             </div>
           }
         >
-          {autostartState.supported
+          {autostartState.state === 'error'
             ? l(
-                '未开启开机后台自启，后台未运行期间到期的任务将在下次启动时按错过策略处理。',
-                'Login autostart is off. Rules due while the daemon is stopped will follow their missed-run policy on next launch.'
+                `开机自启配置异常：${autostartState.lastError || autostartState.reason || '未知错误'}`,
+                `Login autostart error: ${autostartState.lastError || autostartState.reason || 'Unknown error'}`
               )
-            : l(
-                '当前系统暂不支持开机自启，请手动保持 harbor daemon 运行。',
-                'Login autostart is unsupported on this platform; keep harbor daemon running manually.'
-              )}
+            : autostartState.state === 'unknown'
+              ? l(
+                  '当前无法确认开机自启状态，请检查后台连接与系统服务。',
+                  'Unable to verify login autostart status; check daemon connection and system service.'
+                )
+              : autostartState.supported
+                ? l(
+                    '未开启开机后台自启，后台未运行期间到期的任务将在下次启动时按错过策略处理。',
+                    'Login autostart is off. Rules due while the daemon is stopped will follow their missed-run policy on next launch.'
+                  )
+                : l(
+                    '当前系统暂不支持开机自启，请手动保持 harbor daemon 运行。',
+                    'Login autostart is unsupported on this platform; keep harbor daemon running manually.'
+                  )}
         </Banner>
       )}
 

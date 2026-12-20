@@ -14,6 +14,7 @@ import {
   signE2eeTranscript,
   signHubChallenge,
   verifyE2eeTranscript,
+  WS_CLOSE_CODES,
   type E2eeChannel,
   type Ed25519KeyPair,
   type HubServerMessage,
@@ -608,15 +609,24 @@ export async function hubBrowserAccess(
 
     ws.onclose = (ev) => {
       if (!settled) {
-        if (ev.code === 4001 && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
+        if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && ev.reason === HUB_CLOSE_REASON_INVITE_EXPIRED) {
           finish({ state: 'expired', reason: HUB_CLOSE_REASON_INVITE_EXPIRED }, false)
           return
         }
-        if (ev.code === 4001 && action === 'status') {
-          finish({ state: 'unpaired' }, false)
+        if (ev.code === WS_CLOSE_CODES.UNAUTHORIZED && action === 'status') {
+          // NEVER synthesize 4003 revoked from Hub 4001; preserve existing pairing!
+          finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Hub unauthorized (4001)' }, false)
           return
         }
-        if (ev.code === 4004) {
+        if (ev.code === WS_CLOSE_CODES.HOST_OFFLINE) {
+          finish({ state: 'unpaired', hostOffline: true, reason: ev.reason || 'Target host offline (4005)' }, false)
+          return
+        }
+        if (ev.code === WS_CLOSE_CODES.AUTH_FAILED) {
+          finish({ state: 'unpaired', authFailed: true, reason: ev.reason || 'Authentication failed (4006)' }, false)
+          return
+        }
+        if (ev.code === WS_CLOSE_CODES.LAN_STOPPED) {
           fail('Target host stopped LAN/Hub access')
           return
         }
@@ -676,9 +686,9 @@ export async function hubBrowserAccess(
 
       if (msg.type === 'hub.peer_offline') {
         if (!settled) {
-          fail('Target host is currently offline on this Hub')
+          finish({ state: 'unpaired', hostOffline: true, reason: 'Target host is currently offline on this Hub' }, false)
         } else if (pendingStateOverride?.state === 'pending') {
-          pendingStateOverride = { state: 'expired' }
+          pendingStateOverride = { state: 'expired', hostOffline: true }
         }
         return
       }
@@ -816,12 +826,14 @@ export async function hubBrowserAccess(
             return
           }
 
-          if (payload.state === 'revoked') {
+          const hostConfirmedRevoke = payload.state === 'revoked'
+          if (hostConfirmedRevoke) {
             clearConsumedPairTicket()
             removeStoredHubTarget(targetNodeId)
           }
           const nextAccess: LanAccess = {
             state: payload.state === 'revoked' ? 'denied' : payload.state,
+            ...(hostConfirmedRevoke ? { revoked: true } : {}),
             ...(payload.reason ? { reason: payload.reason } : {})
           }
           if (!settled) {
@@ -1036,7 +1048,7 @@ export function createHubE2eeSocket(): SocketLike {
         } catch {
           // Ignore
         }
-        virtualSocket.onclose?.({ code: 1006, reason: 'Target host went offline' })
+        virtualSocket.onclose?.({ code: WS_CLOSE_CODES.HOST_OFFLINE, reason: 'Target host went offline' })
         return
       }
 
@@ -1093,8 +1105,14 @@ export function createHubE2eeSocket(): SocketLike {
       session.closed = true
       stopHeartbeat()
       if (liveAuthorizedSession === session) liveAuthorizedSession = null
-      const code = session.closeCode ?? ev.code ?? 1006
-      if (code === 4003) {
+      // Only treat 4003 as confirmed revocation if it arrived inside a host E2EE close frame.
+      // An untrusted Hub transport closing with 4003/4001 must NOT wipe stored pairing!
+      const hostConfirmedRevoke = session.closeCode === WS_CLOSE_CODES.REVOKED
+      const code = hostConfirmedRevoke
+        ? WS_CLOSE_CODES.REVOKED
+        : session.closeCode ??
+          (ev.code === WS_CLOSE_CODES.REVOKED ? WS_CLOSE_CODES.AUTH_FAILED : (ev.code ?? 1006))
+      if (hostConfirmedRevoke) {
         removeStoredHubTarget(targetNodeId)
       }
       virtualSocket.onclose?.({ code, reason: ev.reason ?? '' })
@@ -1138,14 +1156,27 @@ export function createHubE2eeSocket(): SocketLike {
         return
       }
       readyState = 3
-      const code = status.state === 'denied' || status.state === 'unpaired' ? 4003 : 1006
-      virtualSocket.onclose?.({ code, reason: `Device state: ${status.state}` })
+      // NEVER synthesize 4003 revoked from Hub 4001 / unpaired without host-confirmed revocation!
+      const code = status.revoked
+        ? WS_CLOSE_CODES.REVOKED
+        : status.hostOffline
+          ? WS_CLOSE_CODES.HOST_OFFLINE
+          : status.authFailed || status.state === 'unpaired' || status.state === 'denied'
+            ? WS_CLOSE_CODES.AUTH_FAILED
+            : 1006
+      virtualSocket.onclose?.({ code, reason: status.reason ?? `Device state: ${status.state}` })
     })
     .catch((errObj) => {
       if (readyState !== 0) return
       readyState = 3
       const msg = errObj instanceof Error ? errObj.message : 'E2EE handshake failed'
-      const code = msg.includes('stopped') ? 4004 : 1006
+      const code = msg.includes('stopped')
+        ? WS_CLOSE_CODES.LAN_STOPPED
+        : msg.includes('offline')
+          ? WS_CLOSE_CODES.HOST_OFFLINE
+          : msg.includes('4001') || msg.includes('4006') || msg.toLowerCase().includes('auth')
+            ? WS_CLOSE_CODES.AUTH_FAILED
+            : 1006
       virtualSocket.onerror?.()
       virtualSocket.onclose?.({ code, reason: msg })
     })

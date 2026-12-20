@@ -15,6 +15,7 @@ import {
   PROTOCOL_VERSION,
   RPC_METHOD,
   RPC_POLICIES,
+  WS_CLOSE_CODES,
   createHarborError,
   decodeJsonPayload,
   decodePtyDataPayload,
@@ -48,7 +49,12 @@ export type ConnectionState =
   | 'connecting'
   | 'authenticating'
   | 'connected'
+  | 'reconnecting'
+  | 'host_offline'
+  | 'revoked'
+  | 'auth_failed'
   | 'error'
+  | 'unknown'
 
 export interface ProtocolClientConfig {
   readonly wsUrl: string
@@ -77,6 +83,8 @@ export interface ConnectionSnapshot {
   readonly needsLaunch?: boolean
   readonly revoked?: boolean
   readonly lanStopped?: boolean
+  readonly hostOffline?: boolean
+  readonly authFailed?: boolean
   readonly state: ConnectionState
   readonly wsUrl: string
   readonly error: string | null
@@ -503,13 +511,34 @@ export class HarborProtocolClient {
         const reason =
           event.reason || (this.snapshot.error ?? `Disconnected (code ${event.code})`)
         this.rejectAllPending(createHarborError('UNAVAILABLE', reason))
-        if (this.snapshot.state !== 'error' || event.code === 4003 || event.code === 4004) {
+        const isRevoked = event.code === WS_CLOSE_CODES.REVOKED
+        const isLanStopped = event.code === WS_CLOSE_CODES.LAN_STOPPED
+        const isHostOffline = event.code === WS_CLOSE_CODES.HOST_OFFLINE
+        const isAuthFailed =
+          event.code === WS_CLOSE_CODES.AUTH_FAILED ||
+          event.code === WS_CLOSE_CODES.UNAUTHORIZED
+        if (
+          this.snapshot.state !== 'error' ||
+          isRevoked ||
+          isLanStopped ||
+          isHostOffline ||
+          isAuthFailed
+        ) {
+          const nextState: ConnectionState = isRevoked
+            ? 'revoked'
+            : isHostOffline
+              ? 'host_offline'
+              : isAuthFailed
+                ? 'auth_failed'
+                : 'disconnected'
           this.updateSnapshot({
-            state: 'disconnected',
+            state: nextState,
             wsUrl: this.config.wsUrl,
-            needsLaunch: event.code === 4001 && !!workbenchMeta(),
-            revoked: event.code === 4003,
-            lanStopped: event.code === 4004,
+            needsLaunch: event.code === WS_CLOSE_CODES.UNAUTHORIZED && !!workbenchMeta(),
+            revoked: isRevoked,
+            lanStopped: isLanStopped,
+            hostOffline: isHostOffline,
+            authFailed: isAuthFailed,
             error: (event as { wasClean?: boolean }).wasClean ? null : reason,
             serverInfo: null
           })

@@ -16,8 +16,7 @@ import {
   type AgentKind,
   type PermissionTier
 } from '@harbor/contracts'
-import { createDefaultAuthzPort } from '../../auth/index.js'
-import { endpoint } from './requests.js'
+import { endpoint, recheckAuthorization } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalBoolean,
@@ -667,6 +666,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const reason = asOptionalString(params.reason)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
+      let approveResource: import('@harbor/contracts').AuthzContext['resource'] | undefined
       if (decision === 'allow' && endpoint(conn) === 'device') {
         const sess = sessionService.getSession(sessionId)
         const pending = agentSupervisor.getPendingApproval?.(sessionId, requestId)
@@ -680,24 +680,19 @@ export function createAgentHandlers(ctx: DispatcherContext) {
               })
             : 'unknown'
         const effectiveTier = sess ? resolveEffectiveSessionTier(sess, ctx.deps).tier : undefined
-        const authz = ctx.deps.authz ?? createDefaultAuthzPort()
-        const approveDecision = authz.authorize({
-          subject: {
-            kind: 'remote_device',
-            deviceId: conn.deviceId ?? conn.id,
-            capabilities: conn.deviceCapabilities
-          },
-          action: RPC_METHOD.AGENT_APPROVE,
-          params,
-          resource: {
-            kind: 'session',
-            id: sessionId,
-            approvalRisk: riskLevel,
-            ...(effectiveTier ? { safetyMode: effectiveTier } : {})
-          }
+        approveResource = {
+          kind: 'session',
+          id: sessionId,
+          approvalRisk: riskLevel,
+          ...(effectiveTier ? { safetyMode: effectiveTier } : {})
+        }
+        const preErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
+          authz: ctx.deps.authz,
+          securityAudit: ctx.deps.securityAudit,
+          resource: approveResource
         })
-        if (!approveDecision.allowed) {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', approveDecision.reason))
+        if (preErr) {
+          return rpcErr(id, preErr)
         }
       }
       if (decision === 'allow' && ctx.deps.securityAudit) {
@@ -720,6 +715,16 @@ export function createAgentHandlers(ctx: DispatcherContext) {
             )
           )
         }
+      }
+      // SEC-02: Re-check live caller privileges after async audit persistence and right
+      // before committing the approval side effect.
+      const commitErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
+        authz: ctx.deps.authz,
+        securityAudit: ctx.deps.securityAudit,
+        resource: approveResource
+      })
+      if (commitErr) {
+        return rpcErr(id, commitErr)
       }
       const res = await agentSupervisor.approve(sessionId, requestId, decision, reason)
       if (decision === 'deny' && ctx.deps.securityAudit) {

@@ -56,6 +56,7 @@ export interface TerminalsState {
   detachSession: (sessionId: SessionId, owner?: symbol) => Promise<void>
   isRemote: () => boolean
   applyTerminalControl: (control: TerminalControlState) => void
+  clearAllWritable: () => void
   changeTerminalControl: (sessionId: SessionId, action: 'take' | 'release', owner: symbol) => Promise<void>
   sendInput: (sessionId: SessionId, data: string | Uint8Array, owner?: symbol) => void
   resizeTerminal: (sessionId: SessionId, cols: number, rows: number, owner?: symbol) => Promise<void>
@@ -316,6 +317,24 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     set(state => ({ controlBySession: { ...state.controlBySession, [sessionId]: control } }))
   },
 
+  clearAllWritable: () => {
+    set((state) => {
+      const entries = Object.entries(state.controlBySession)
+      if (entries.length === 0) return state
+      let changed = false
+      const next: Record<SessionId, TerminalControlState> = {}
+      for (const [id, ctrl] of entries) {
+        if (ctrl.writable) {
+          changed = true
+          next[id] = { ...ctrl, writable: false }
+        } else {
+          next[id] = ctrl
+        }
+      }
+      return changed ? { controlBySession: next } : state
+    })
+  },
+
   changeTerminalControl: async (sessionId, action, owner) => {
     const current = attachments.get(sessionId)
     if (!current?.ready || !isCurrent(sessionId, owner)) return
@@ -326,6 +345,7 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
   },
 
   sendInput: (sessionId, data, owner) => {
+    if (sharedProtocolClient.getConnectionSnapshot().state !== 'connected') return
     if (!canWrite(sessionId, owner)) return
     const res = sharedProtocolClient.sendPtyWrite(sessionId, data)
     if (!res.ok) {

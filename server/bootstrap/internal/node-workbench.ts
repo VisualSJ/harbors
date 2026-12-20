@@ -240,6 +240,26 @@ export function openNodeWorkbench(
       }
       if (method === 'agent.models') return { result: await models() }
       if (method.startsWith('pty.')) {
+        const liveCheck = getAuthorize()({
+          subject: {
+            kind: 'peer_node',
+            nodeId,
+            viaPhone: effectiveViaPhone,
+            pairingVersion: liveAuthz.pairingVersion,
+            peerGrant: liveAuthz.peerGrant,
+            delegatedCapabilities: effectiveDelegatedCaps,
+            sourceForwardPolicy: liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
+            targetResourcePolicy: effectiveTargetResourcePolicy,
+            confirmDangerousBypass
+          },
+          action: authzAction,
+          params,
+          viaPhone: effectiveViaPhone,
+          confirmDangerousBypass
+        })
+        if (!liveCheck.allowed) {
+          return { error: createHarborError('UNAUTHORIZED', liveCheck.reason) }
+        }
         const { sessionId, data, action, expectedFgPgid } = params
         if (typeof sessionId !== 'string') throw Error()
         if (method === 'pty.flow' && (action === 'pause' || action === 'resume'))
@@ -256,6 +276,27 @@ export function openNodeWorkbench(
       if (method === 'attachment.upload' || method === 'attachment.read')
         return { result: transfer(method, params) }
       const response = await handler.onRpcRequest(conn, { id: randomUUID(), method, params })
+      // SEC-02: Re-check live peer grant after async RPC completes.
+      const postCheck = getAuthorize()({
+        subject: {
+          kind: 'peer_node',
+          nodeId,
+          viaPhone: effectiveViaPhone,
+          pairingVersion: liveAuthz.pairingVersion,
+          peerGrant: liveAuthz.peerGrant,
+          delegatedCapabilities: effectiveDelegatedCaps,
+          sourceForwardPolicy: liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY,
+          targetResourcePolicy: effectiveTargetResourcePolicy,
+          confirmDangerousBypass
+        },
+        action: authzAction,
+        params,
+        viaPhone: effectiveViaPhone,
+        confirmDangerousBypass
+      })
+      if (!postCheck.allowed) {
+        return { error: createHarborError('UNAUTHORIZED', postCheck.reason) }
+      }
       return response
     }
   }

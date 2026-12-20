@@ -137,6 +137,7 @@ export function createAutostartManager(options: AutostartManagerOptions) {
     return {
       supported: false,
       enabled: false,
+      state: 'disabled',
       platform,
       reason: 'Autostart is supported on macOS (LaunchAgents) and Linux (systemd --user) only.'
     }
@@ -144,74 +145,187 @@ export function createAutostartManager(options: AutostartManagerOptions) {
 
   async function status(): Promise<DaemonAutostartResult> {
     if (!servicePath) return unsupported()
-    return {
-      supported: true,
-      enabled: existsSync(servicePath),
-      platform,
-      servicePath
+    try {
+      const enabled = existsSync(servicePath)
+      return {
+        supported: true,
+        enabled,
+        state: enabled ? 'enabled' : 'disabled',
+        platform,
+        servicePath
+      }
+    } catch (error) {
+      const lastError = error instanceof Error ? error.message : String(error)
+      return {
+        supported: true,
+        enabled: false,
+        state: 'unknown',
+        lastError,
+        reason: lastError,
+        platform,
+        servicePath
+      }
     }
   }
 
   async function enable(): Promise<DaemonAutostartResult> {
     if (!servicePath) return unsupported()
     if (!entryPath) {
+      const reason = 'Daemon entry path is unavailable. Run from a built Harbor installation.'
       return {
         supported: false,
         enabled: false,
+        state: 'error',
+        lastError: reason,
         platform,
-        reason: 'Daemon entry path is unavailable. Run from a built Harbor installation.'
+        reason
       }
     }
-    mkdirSync(dirname(servicePath), { recursive: true })
-    if (platform === 'darwin') {
-      const logDir = join(harborHome, 'data', 'logs')
-      mkdirSync(logDir, { recursive: true })
+    try {
+      mkdirSync(dirname(servicePath), { recursive: true })
+      if (platform === 'darwin') {
+        const logDir = join(harborHome, 'data', 'logs')
+        mkdirSync(logDir, { recursive: true })
+        writeFileSync(
+          servicePath,
+          renderLaunchAgentPlist({ execPath, entryPath, harborHome, logDir }),
+          'utf8'
+        )
+        await runCommand('launchctl', ['unload', '-w', servicePath])
+        const loaded = await runCommand('launchctl', ['load', '-w', servicePath])
+        if (loaded.code !== 0) {
+          const lastError =
+            loaded.stderr.trim() || loaded.stdout.trim() || `launchctl load exited with code ${loaded.code}`
+          return {
+            supported: true,
+            enabled: false,
+            state: 'error',
+            lastError,
+            reason: lastError,
+            platform,
+            servicePath
+          }
+        }
+        return {
+          supported: true,
+          enabled: true,
+          state: 'enabled',
+          platform,
+          servicePath
+        }
+      }
       writeFileSync(
         servicePath,
-        renderLaunchAgentPlist({ execPath, entryPath, harborHome, logDir }),
+        renderSystemdUserUnit({ execPath, entryPath, harborHome }),
         'utf8'
       )
-      await runCommand('launchctl', ['unload', '-w', servicePath])
-      const loaded = await runCommand('launchctl', ['load', '-w', servicePath])
+      const reloaded = await runCommand('systemctl', ['--user', 'daemon-reload'])
+      if (reloaded.code !== 0) {
+        const lastError =
+          reloaded.stderr.trim() ||
+          reloaded.stdout.trim() ||
+          `systemctl daemon-reload exited with code ${reloaded.code}`
+        return {
+          supported: true,
+          enabled: false,
+          state: 'error',
+          lastError,
+          reason: lastError,
+          platform,
+          servicePath
+        }
+      }
+      const enabled = await runCommand('systemctl', ['--user', 'enable', SYSTEMD_UNIT_FILENAME])
+      if (enabled.code !== 0) {
+        const lastError =
+          enabled.stderr.trim() ||
+          enabled.stdout.trim() ||
+          `systemctl enable exited with code ${enabled.code}`
+        return {
+          supported: true,
+          enabled: false,
+          state: 'error',
+          lastError,
+          reason: lastError,
+          platform,
+          servicePath
+        }
+      }
       return {
         supported: true,
         enabled: true,
+        state: 'enabled',
         platform,
-        servicePath,
-        ...(loaded.code !== 0 && loaded.stderr.trim() ? { reason: loaded.stderr.trim() } : {})
+        servicePath
       }
-    }
-    writeFileSync(
-      servicePath,
-      renderSystemdUserUnit({ execPath, entryPath, harborHome }),
-      'utf8'
-    )
-    await runCommand('systemctl', ['--user', 'daemon-reload'])
-    const enabled = await runCommand('systemctl', ['--user', 'enable', SYSTEMD_UNIT_FILENAME])
-    return {
-      supported: true,
-      enabled: true,
-      platform,
-      servicePath,
-      ...(enabled.code !== 0 && enabled.stderr.trim() ? { reason: enabled.stderr.trim() } : {})
+    } catch (error) {
+      const lastError = error instanceof Error ? error.message : String(error)
+      return {
+        supported: true,
+        enabled: false,
+        state: 'error',
+        lastError,
+        reason: lastError,
+        platform,
+        servicePath
+      }
     }
   }
 
   async function disable(): Promise<DaemonAutostartResult> {
     if (!servicePath) return unsupported()
-    if (platform === 'darwin') {
-      if (existsSync(servicePath)) {
-        await runCommand('launchctl', ['unload', '-w', servicePath])
-        rmSync(servicePath, { force: true })
+    try {
+      if (platform === 'darwin') {
+        if (existsSync(servicePath)) {
+          const unloaded = await runCommand('launchctl', ['unload', '-w', servicePath])
+          rmSync(servicePath, { force: true })
+          if (unloaded.code !== 0 && existsSync(servicePath)) {
+            const lastError =
+              unloaded.stderr.trim() || `launchctl unload exited with code ${unloaded.code}`
+            return {
+              supported: true,
+              enabled: true,
+              state: 'error',
+              lastError,
+              reason: lastError,
+              platform,
+              servicePath
+            }
+          }
+        }
+        return { supported: true, enabled: false, state: 'disabled', platform, servicePath }
       }
-      return { supported: true, enabled: false, platform, servicePath }
+      if (existsSync(servicePath)) {
+        const disabled = await runCommand('systemctl', ['--user', 'disable', SYSTEMD_UNIT_FILENAME])
+        rmSync(servicePath, { force: true })
+        await runCommand('systemctl', ['--user', 'daemon-reload'])
+        if (disabled.code !== 0 && existsSync(servicePath)) {
+          const lastError =
+            disabled.stderr.trim() || `systemctl disable exited with code ${disabled.code}`
+          return {
+            supported: true,
+            enabled: true,
+            state: 'error',
+            lastError,
+            reason: lastError,
+            platform,
+            servicePath
+          }
+        }
+      }
+      return { supported: true, enabled: false, state: 'disabled', platform, servicePath }
+    } catch (error) {
+      const lastError = error instanceof Error ? error.message : String(error)
+      return {
+        supported: true,
+        enabled: existsSync(servicePath),
+        state: 'error',
+        lastError,
+        reason: lastError,
+        platform,
+        servicePath
+      }
     }
-    if (existsSync(servicePath)) {
-      await runCommand('systemctl', ['--user', 'disable', SYSTEMD_UNIT_FILENAME])
-      rmSync(servicePath, { force: true })
-      await runCommand('systemctl', ['--user', 'daemon-reload'])
-    }
-    return { supported: true, enabled: false, platform, servicePath }
   }
 
   async function handle(action: DaemonAutostartParams['action']): Promise<DaemonAutostartResult> {

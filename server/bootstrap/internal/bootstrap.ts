@@ -1165,6 +1165,7 @@ export async function startHarborDaemon(
       browserAttachmentUploads.delete(conn.id)
       dispatcher.handler.onDisconnect(conn)
     },
+    onPermissionsChanged: (conn) => dispatcher.handler.onPermissionsChanged?.(conn),
     onRpcRequest: (conn, req) => dispatcher.handler.onRpcRequest(conn, req),
     onPtyWrite: (conn, sid, data) => dispatcher.handler.onPtyWrite(conn, sid, data),
     onPtyFencedWrite: (conn, sid, pgid, data) => dispatcher.handler.onPtyFencedWrite(conn, sid, pgid, data),

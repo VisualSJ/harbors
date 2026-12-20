@@ -1,7 +1,7 @@
 import {
   createHarborError, createTrace, DENY_ALL_DEVICE_CAPABILITIES, RPC_METHOD, RPC_POLICIES, validateRpcParams,
   type AuthzContext, type AuthzPort, type DeviceCapability, type DiagnosticsSnapshot,
-  type RpcMethod, type RpcRequest, type RpcResponse
+  type HarborError, type RpcMethod, type RpcRequest, type RpcResponse, type SecurityAuditPort
 } from '@harbor/contracts'
 import type { RuntimeDiagnostics } from '@harbor/core'
 import { authorizeAction } from '../../auth/index.js'
@@ -17,6 +17,67 @@ export interface Peer {
 export function endpoint(conn: Peer): 'client' | 'device' | 'cli' {
   if (conn.deviceId !== undefined || conn.clientKind === 'remote') return 'device'
   return conn.clientKind === 'cli' ? 'cli' : 'client'
+}
+
+/**
+ * Re-verify the caller's live effective permissions at an async commit point (SEC-02).
+ * Prevents TOCTOU privilege execution if a device/peer is downgraded or revoked while
+ * an async request is awaiting audit persistence or upstream work.
+ */
+export function recheckAuthorization(
+  conn: Peer,
+  action: string,
+  params: unknown,
+  options?: {
+    readonly authz?: AuthzPort
+    readonly securityAudit?: SecurityAuditPort
+    readonly resource?: AuthzContext['resource']
+  }
+): HarborError | undefined {
+  const source = endpoint(conn)
+  if (source === 'device') {
+    const deviceId = conn.deviceId ?? conn.id ?? 'remote'
+    if (options?.securityAudit?.isDeviceRevoked(deviceId)) {
+      return createHarborError('UNAUTHORIZED', 'Device authorization revoked')
+    }
+    const caps = conn.deviceCapabilities ?? DENY_ALL_DEVICE_CAPABILITIES
+    const subject: AuthzContext['subject'] = {
+      kind: 'remote_device',
+      deviceId,
+      capabilities: caps
+    }
+    const authorize = options?.authz ? (ctx: AuthzContext) => options.authz!.authorize(ctx) : authorizeAction
+    const decision = authorize({
+      subject,
+      action,
+      params: asParamsRecord(params),
+      ...(options?.resource ? { resource: options.resource } : {})
+    })
+    if (!decision.allowed) {
+      return createHarborError(
+        'UNAUTHORIZED',
+        decision.code === 'LOCAL_ONLY' ? 'Local access required' : decision.reason
+      )
+    }
+    return undefined
+  }
+  const authorize = options?.authz ? (ctx: AuthzContext) => options.authz!.authorize(ctx) : authorizeAction
+  const decision = authorize({
+    subject: {
+      kind: 'local_admin',
+      clientKind: conn.clientKind === 'cli' || conn.clientKind === 'hook' ? conn.clientKind : 'frontend'
+    },
+    action,
+    params: asParamsRecord(params),
+    ...(options?.resource ? { resource: options.resource } : {})
+  })
+  if (!decision.allowed) {
+    return createHarborError(
+      'UNAUTHORIZED',
+      decision.code === 'LOCAL_ONLY' ? 'Local access required' : decision.reason
+    )
+  }
+  return undefined
 }
 
 function identifier(params: unknown, name: string) {

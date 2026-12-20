@@ -3,6 +3,7 @@ import {
   normalizeDeviceCapabilities,
   type DeviceCapabilities,
   type HubInviteResult,
+  type HubLinkState,
   type HubManageParams,
   type HubStatus,
   type HubVisibility
@@ -317,7 +318,51 @@ export function useHubStatusController(enabled: boolean): HubStatusController {
   }
 }
 
-export function LanManager({ onOpen }: { onOpen?: () => void }) {
+export function describeHubLinkState(
+  linkState: HubLinkState | undefined,
+  options: {
+    readonly loaded: boolean
+    readonly enabled: boolean
+    readonly online: boolean
+    readonly rttMs?: number
+    readonly disabledKey: 'hub.lanOff' | 'hub.paused'
+    readonly t: ReturnType<typeof useT>
+  }
+): { readonly variant: 'neutral' | 'success' | 'warning' | 'danger'; readonly label: string } {
+  const { loaded, enabled, online, rttMs, disabledKey, t } = options
+  if (!loaded || linkState === 'unknown') {
+    return { variant: 'neutral', label: t('hub.unknown') }
+  }
+  const effective: HubLinkState =
+    linkState ?? (!enabled ? 'disabled' : online ? 'connected' : 'reconnecting')
+  switch (effective) {
+    case 'disabled':
+      return { variant: 'neutral', label: t(disabledKey) }
+    case 'connected':
+      return {
+        variant: 'success',
+        label: rttMs !== undefined ? t('hub.onlineRtt', { rtt: rttMs }) : t('hub.online')
+      }
+    case 'starting':
+      return { variant: 'warning', label: t('hub.starting') }
+    case 'connecting':
+      return { variant: 'warning', label: t('hub.connecting') }
+    case 'authenticating':
+      return { variant: 'warning', label: t('hub.authenticating') }
+    case 'reconnecting':
+      return { variant: 'warning', label: t('hub.reconnecting') }
+    case 'disconnected':
+      return { variant: 'neutral', label: t('hub.disconnected') }
+    case 'auth_failed':
+      return { variant: 'danger', label: t('hub.authFailed') }
+    case 'config_invalid':
+      return { variant: 'danger', label: t('hub.configInvalid') }
+    case 'failed':
+      return { variant: 'danger', label: t('hub.failed') }
+  }
+}
+
+export function LanManager({ onOpen, conn }: { onOpen?: () => void; conn?: ConnectionSnapshot }) {
   const t = useT()
   const controller = useHubStatusController(true)
   const status = controller.status
@@ -327,18 +372,41 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
       (status?.allowOfficial && status?.officialOnline) ||
       status?.upstreams.some((u) => u.online)
   )
+  const hasError = Boolean(
+    controller.error ||
+      status?.securityPersistenceDegraded ||
+      status?.lanLinkState === 'failed' ||
+      status?.officialLinkState === 'auth_failed' ||
+      status?.officialLinkState === 'config_invalid' ||
+      status?.officialLinkState === 'failed' ||
+      status?.upstreams.some(
+        (u) => u.enabled && (u.linkState === 'auth_failed' || u.linkState === 'config_invalid' || u.linkState === 'failed')
+      )
+  )
 
   if (onOpen) {
+    const label =
+      t('prefs.devices') +
+      (hasError
+        ? ' · ' + t('hub.failed')
+        : anyOnline
+          ? ' · ' + t('hub.online')
+          : !status
+            ? ' · ' + t('hub.unknown')
+            : '')
     return (
       <Button
         size="sm"
         variant={pendingCount ? 'primary' : 'ghost'}
         className="hb-topbar__icon-btn"
-        aria-label={t('prefs.devices') + (anyOnline ? ' · ' + t('hub.online') : '')}
-        title={t('prefs.devices') + (anyOnline ? ' · ' + t('hub.online') : '')}
+        aria-label={label}
+        title={label}
         onClick={onOpen}
       >
-        <StatusIcon tone={anyOnline ? 'idle' : undefined} title={t('hub.online')}>
+        <StatusIcon
+          tone={hasError ? 'error' : anyOnline ? 'idle' : 'muted'}
+          title={label}
+        >
           <SmartphoneIcon size={15} aria-hidden />
         </StatusIcon>
         <span className="hb-lan-notice" aria-live="polite">
@@ -350,7 +418,14 @@ export function LanManager({ onOpen }: { onOpen?: () => void }) {
 
   return (
     <HubGatewaySection
-      conn={{ state: 'connected', wsUrl: '', error: null, serverInfo: null }}
+      conn={
+        conn ?? {
+          state: controller.error ? 'error' : status ? 'connected' : 'unknown',
+          wsUrl: '',
+          error: controller.error || null,
+          serverInfo: null
+        }
+      }
       remote={false}
       controller={controller}
     />
@@ -544,20 +619,37 @@ export function HubGatewaySection({
       ) : (
         <>
           {error && <Banner variant="danger">{error}</Banner>}
+          {status?.securityPersistenceDegraded && (
+            <Banner variant="danger" data-testid="hub-persistence-degraded-banner">
+              <strong>{t('hub.persistenceDegradedTitle')}</strong>{' '}
+              {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+            </Banner>
+          )}
           {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
 
           <article className="hb-adapter-card" data-testid="hub-lan-card">
             <div className="hb-adapter-card__header">
               <div className="hb-adapter-card__title-group">
                 <span className="hb-adapter-card__name">{t('hub.lanTitle')}</span>
-                <Badge variant={status?.allowLan ? 'success' : 'neutral'}>
-                  {t(status?.allowLan ? 'hub.lanOn' : 'hub.lanOff')}
-                </Badge>
+                {(() => {
+                  const badge = describeHubLinkState(status?.lanLinkState, {
+                    loaded: Boolean(status),
+                    enabled: Boolean(status?.allowLan),
+                    online: Boolean(status?.allowLan),
+                    disabledKey: 'hub.lanOff',
+                    t
+                  })
+                  return (
+                    <Badge variant={badge.variant} data-testid="hub-lan-state-badge">
+                      {badge.label}
+                    </Badge>
+                  )
+                })()}
               </div>
               <Button
                 size="sm"
                 variant={status?.allowLan ? 'secondary' : 'primary'}
-                disabled={busy || !status}
+                disabled={busy || !status || status.lanLinkState === 'unknown'}
                 onClick={() =>
                   void runManage({ action: 'setLan', enabled: !status?.allowLan })
                 }
@@ -566,6 +658,9 @@ export function HubGatewaySection({
               </Button>
             </div>
             <p className="hb-adapter-card__desc">{t('hub.lanDesc')}</p>
+            {status?.lanLastError && !status.allowLan && (
+              <small className="hb-adapter-card__reason">{status.lanLastError}</small>
+            )}
 
             {status?.allowLan && status.lanInviteUrl && (
               <>
@@ -607,23 +702,21 @@ export function HubGatewaySection({
             <div className="hb-adapter-card__header">
               <div className="hb-adapter-card__title-group">
                 <span className="hb-adapter-card__name">{t('hub.officialTitle')}</span>
-                <Badge
-                  variant={
-                    !status?.allowOfficial
-                      ? 'neutral'
-                      : status.officialOnline
-                        ? 'success'
-                        : 'warning'
-                  }
-                >
-                  {!status?.allowOfficial
-                    ? t('hub.lanOff')
-                    : status.officialOnline
-                      ? status.officialRttMs !== undefined
-                        ? t('hub.onlineRtt', { rtt: status.officialRttMs })
-                        : t('hub.online')
-                      : t('hub.reconnecting')}
-                </Badge>
+                {(() => {
+                  const badge = describeHubLinkState(status?.officialLinkState, {
+                    loaded: Boolean(status),
+                    enabled: Boolean(status?.allowOfficial),
+                    online: Boolean(status?.officialOnline),
+                    rttMs: status?.officialRttMs,
+                    disabledKey: 'hub.lanOff',
+                    t
+                  })
+                  return (
+                    <Badge variant={badge.variant} data-testid="hub-official-state-badge">
+                      {badge.label}
+                    </Badge>
+                  )
+                })()}
                 <Badge variant="neutral">{t('hub.publicModeBadge')}</Badge>
               </div>
               <Button
@@ -765,17 +858,21 @@ export function HubGatewaySection({
                     <div className="hb-adapter-card__header">
                       <div className="hb-adapter-card__title-group">
                         <span className="hb-adapter-card__name">{u.name}</span>
-                        <Badge
-                          variant={!u.enabled ? 'neutral' : u.online ? 'success' : 'warning'}
-                        >
-                          {!u.enabled
-                            ? t('hub.paused')
-                            : u.online
-                              ? u.rttMs !== undefined
-                                ? t('hub.onlineRtt', { rtt: u.rttMs })
-                                : t('hub.online')
-                              : t('hub.reconnecting')}
-                        </Badge>
+                        {(() => {
+                          const badge = describeHubLinkState(u.linkState, {
+                            loaded: true,
+                            enabled: u.enabled,
+                            online: u.online,
+                            rttMs: u.rttMs,
+                            disabledKey: 'hub.paused',
+                            t
+                          })
+                          return (
+                            <Badge variant={badge.variant} data-testid={`hub-upstream-state-${u.hubId}`}>
+                              {badge.label}
+                            </Badge>
+                          )
+                        })()}
                         <Badge variant="neutral">
                           {u.isPublic
                             ? t('hub.publicModeBadge')

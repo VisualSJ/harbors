@@ -350,7 +350,14 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await b.send(B, create('offline'))
     a = await boot(join(root, 'a'))
     expect((await a.status()).nodeId).toBe(A)
-    await vi.waitFor(async () => expect((await b.status()).peers[0]?.workbench).toBe(true), { timeout: 8000 })
+    await vi.waitFor(
+      async () => {
+        const peer = (await b.status()).peers[0]
+        expect(peer?.online).toBe(true)
+        expect(peer?.workbench).toBe(true)
+      },
+      { timeout: 8000 }
+    )
     expect((await b.list(A)).tasks.map((t) => t.title)).toEqual(expect.arrayContaining(['A', 'from B']))
     expect((await a.list(B)).tasks).toHaveLength(2)
     expect((await a.status()).name).toBe('Mini')

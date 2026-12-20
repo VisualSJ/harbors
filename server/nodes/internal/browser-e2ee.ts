@@ -99,6 +99,7 @@ export interface RemoteBrowserDispatcherBridge {
   readonly bootId: string
   onConnect(conn: BrowserVirtualConnection): void
   onDisconnect(conn: BrowserVirtualConnection): void
+  onPermissionsChanged?(conn: BrowserVirtualConnection): void
   onRpcRequest(conn: BrowserVirtualConnection, request: RpcRequest): Promise<RpcResponse>
   onPtyWrite(conn: BrowserVirtualConnection, sessionId: string, data: Uint8Array): void
   onPtyFencedWrite(conn: BrowserVirtualConnection, sessionId: string, expectedFgPgid: number, data: Uint8Array): void
@@ -786,13 +787,14 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           approve(multiHost: boolean, capabilities?: Partial<Record<DeviceCapability, boolean>>) {
             awaitingApproval.delete(mapKey)
             recentDenied.delete(hs.deviceId)
-            deps.consumeInvite(boundInviteId)
             const approvedCaps = capabilities !== undefined
               ? normalizeDeviceCapabilities(capabilities)
               : normalizeDeviceCapabilities({
                   ...DEFAULT_DEVICE_CAPABILITIES,
                   multiHost
                 })
+            // Register device in allowedClients BEFORE consuming the one-time invite so
+            // hub/router syncNodePolicy does not evict this client with 4003 during promotion.
             deps.devices.approvePublicKey({
               publicKey: hs.publicKey,
               name: hs.deviceName,
@@ -801,6 +803,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               multiHost: approvedCaps.multiHost,
               capabilities: approvedCaps
             })
+            deps.consumeInvite(boundInviteId)
             deps.onAuthPolicyChanged()
             openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, e2ee)
             deps.sendRelay(hubId, fromId, channelId, {
@@ -890,9 +893,24 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       }
     },
 
+    syncDeviceCapabilities(deviceId: string, nextCaps: DeviceCapabilities): void {
+      const normalized = normalizeDeviceCapabilities(nextCaps)
+      for (const session of [...activeSessions.values()]) {
+        if (session.deviceId !== deviceId || session.closed) continue
+        session.conn.deviceCapabilities = normalized
+        session.conn.multiHost = normalized.multiHost ? true : undefined
+        deps.bridge.onPermissionsChanged?.(session.conn)
+      }
+    },
+
     disconnectDevice(deviceId: string, closeCode = 4003): void {
       for (const [, session] of [...activeSessions]) {
         if (session.deviceId === deviceId) {
+          // Immediately clear in-memory capabilities so any in-flight async RPC
+          // fails closed on recheck before the socket close finishes (SEC-02).
+          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+          session.conn.multiHost = undefined
+          deps.bridge.onPermissionsChanged?.(session.conn)
           session.destroy(true, closeCode, 'Device authorization revoked')
         }
       }

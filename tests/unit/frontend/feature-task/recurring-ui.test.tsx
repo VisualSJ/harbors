@@ -67,6 +67,9 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
   const actions: unknown[] = []
   const openedSettings: string[] = []
 
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
   vi.spyOn(client, 'call').mockImplementation(async (method) => {
     if (method === 'daemon.autostart') {
       return { ok: true, value: { supported: true, enabled: false, platform: 'darwin' } }

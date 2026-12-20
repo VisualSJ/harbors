@@ -51,6 +51,16 @@ export {
   type WsCloseCodeName
 } from './internal/ws-close-codes.js'
 export {
+  HUB_LINK_STATES,
+  PEER_LINK_STATES,
+  CLIENT_CONNECTION_STATES,
+  AUTOSTART_STATES,
+  type HubLinkState,
+  type PeerLinkState,
+  type ClientConnectionState,
+  type AutostartState
+} from '../events/index.js'
+export {
   RPC_POLICIES,
   validateRpcParams,
   validateRpcPolicyCompleteness,

@@ -103,5 +103,15 @@ M0 在 `contracts/wire/` 冻结以下关闭码常量并 100% 兼容既有语义�
 | `WS_CLOSE_CODES.PROTOCOL_ERROR` | `4002` | 帧格式非法、Schema 校验失败或协议版本不匹配 | 保留既有 |
 | `WS_CLOSE_CODES.REVOKED` | `4003` | 设备或节点授权被显式撤销或拒绝 | 保留既有 |
 | `WS_CLOSE_CODES.LAN_STOPPED` | `4004` | 主机关闭 LAN/远程接入入口（与 `frontend/protocol-client` 一致） | 保留既有 |
-| `WS_CLOSE_CODES.HOST_OFFLINE` | `4005` | 目标主机离线或中继不可达 | M0 新增冻结 |
-| `WS_CLOSE_CODES.AUTH_FAILED` | `4006` | 显式握手/密码学认证失败 | M0 新增冻结 |
+| `WS_CLOSE_CODES.HOST_OFFLINE` | `4005` | 目标主机离线或中继不可达（M3 已接入 Hub 路由与前端解析，禁止将 Hub `4001` 合成 `4003`） | M0 冻结 / M3 落地 |
+| `WS_CLOSE_CODES.AUTH_FAILED` | `4006` | 显式握手/密码学认证失败（M3 已接入 `hub-connector` 与前端解析，保留配对状态） | M0 冻结 / M3 落地 |
+
+---
+
+## 7. M3 显式连接状态机与断连 Fail-Closed 语义
+
+- 后端与前端统一导出 `HubLinkState`、`PeerLinkState`、`ClientConnectionState` 与 `AutostartState` 判别枚举（保留旧 boolean 字段向后兼容）。
+- 未知陌生探测仍统一返回 `4001 Unauthorized`（防止在线探测预言机）；已授权/配对通道因目标节点离线中断返回 `4005 HOST_OFFLINE`；仅当收到目标主机明确下发的 `4003 REVOKED` 吊销帧或 `e2ee.state: 'revoked'` 时前端才清空配对状态。
+- `hub/router` 的 `syncNodePolicy` 更新白名单后立即以 `4003` 踢除已被移除的存量客户端连接。
+- 异步受限请求（如 `agent.approve` 与 `node-workbench`）在提交副作用前二次复核调用方实时有效权限（`SEC-02`）；撤销单设备 A 仅移除 A 的审批资格，原会话 pending approval 队列保持完好供其他已授权设备与本机管理员审批（`SEC-11`）。
+- 前端移除断连 1500ms 假绿逻辑，统一以 `canMutateHost = conn.state === 'connected' && (!isRemote || peer.linkState === 'connected')` 执行 fail-closed 写控门禁并即时清空终端 `writable`，同时保留输入草稿、选中会话、滚动位置与本机可编辑性。
