@@ -53,6 +53,7 @@ export interface TaskAssigneeChoice {
   readonly name: string
   readonly agentKind?: string | null
   readonly supportedSafetyModes?: readonly PermissionTier[]
+  readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]
 }
 
 export interface InlineCreateInitial {
@@ -64,6 +65,7 @@ export interface InlineCreateInitial {
   readonly tags?: readonly string[]
   readonly assigneeBotId?: string | null
   readonly launchSafetyMode?: PermissionTier | null
+  readonly nativeLaunchMode?: { readonly agent: string; readonly value: string } | null
   readonly sessionIds?: readonly string[]
   readonly priority?: number
   readonly parent?: string | null
@@ -117,7 +119,7 @@ export function TaskInlineCreateCard({
   const [tags, setTags] = useState<string[]>(() => [...(initial.tags ?? [])])
   const [tagDraft, setTagDraft] = useState('')
   const [assigneeBotId, setAssigneeBotId] = useState<string | null>(initial.assigneeBotId ?? null)
-  const [launchSafetyMode, setLaunchSafetyMode] = useState<PermissionTier | null>(initial.launchSafetyMode ?? null)
+  const [launchSafetyMode, setLaunchSafetyMode] = useState<string | null>(initial.nativeLaunchMode ? `@native:${initial.nativeLaunchMode.value}` : initial.launchSafetyMode ?? null)
   const [sessionIds, setSessionIds] = useState<string[]>(() => [...(initial.sessionIds ?? [])])
   const [priority, setPriority] = useState<number>(initial.priority ?? 2)
   const [recurrence, setRecurrence] = useState<TaskRecurrence | undefined>(undefined)
@@ -138,7 +140,9 @@ export function TaskInlineCreateCard({
       due,
       tags,
       assigneeBotId,
-      ...(assigneeBotId && launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(assigneeBotId && launchSafetyMode?.startsWith('@native:')
+        ? { nativeLaunchMode: { agent: assignees.find(a => a.id === assigneeBotId)?.agentKind ?? '', value: launchSafetyMode.slice(8) } }
+        : assigneeBotId && launchSafetyMode ? { launchSafetyMode: launchSafetyMode as PermissionTier } : {}),
       ...(sessionIds.length ? { sessionIds } : {}),
       priority,
       parent: initial.parent ?? null
@@ -416,7 +420,9 @@ export function TaskInlineCreateCard({
                   aria-label={l('启动权限档位', 'Launch permission')}
                 >
                   <ShieldIcon size={13} />
-                  {launchSafetyMode && <span>{safetyModeShortLabel(launchSafetyMode, locale)}</span>}
+                  {launchSafetyMode && <span>{launchSafetyMode.startsWith('@native:')
+                    ? taskLaunchSafetyOptions(assignees.find(a => a.id === assigneeBotId)).find(option => option.value === launchSafetyMode)?.en ?? launchSafetyMode.slice(8)
+                    : safetyModeShortLabel(launchSafetyMode as PermissionTier, locale)}</span>}
                 </button>
               }
             >
@@ -1045,12 +1051,12 @@ export function TaskInlineEditCard({
                   <button
                     type="button"
                     className="task-attr-chip"
-                    data-active={!!task.launchSafetyMode || undefined}
+                    data-active={!!task.launchSafetyMode || !!task.nativeLaunchMode || undefined}
                     aria-label={l('启动权限档位', 'Launch permission')}
                   >
                     <ShieldIcon size={13} />
-                    {task.launchSafetyMode && (
-                      <span>{safetyModeShortLabel(task.launchSafetyMode, locale)}</span>
+                    {(task.launchSafetyMode || task.nativeLaunchMode) && (
+                      <span>{task.nativeLaunchMode ? taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).find(option => option.value === `@native:${task.nativeLaunchMode!.value}`)?.en ?? task.nativeLaunchMode.value : safetyModeShortLabel(task.launchSafetyMode, locale)}</span>
                     )}
                   </button>
                 }
@@ -1058,7 +1064,7 @@ export function TaskInlineEditCard({
                 <div className="task-popover-presets">
                   {taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).map((opt) => {
                     const val = opt.value === 'inherit' ? null : opt.value
-                    const activeOpt = (task.launchSafetyMode ?? null) === val
+                    const activeOpt = (task.nativeLaunchMode ? `@native:${task.nativeLaunchMode.value}` : task.launchSafetyMode ?? null) === val
                     return (
                       <button
                         type="button"
@@ -1066,7 +1072,10 @@ export function TaskInlineEditCard({
                         className="task-popover-preset"
                         data-active={activeOpt || undefined}
                         onClick={() => {
-                          void saveFieldsWithFlush({ launchSafetyMode: val })
+                          const agent = assignees.find(a => a.id === task.assigneeBotId)?.agentKind
+                          void saveFieldsWithFlush(val?.startsWith('@native:') && agent
+                            ? { launchSafetyMode: null, nativeLaunchMode: { agent, value: val.slice(8) } }
+                            : { launchSafetyMode: val as PermissionTier | null, nativeLaunchMode: null })
                           setSafetyOpen(false)
                         }}
                       >
@@ -1076,11 +1085,11 @@ export function TaskInlineEditCard({
                   })}
                 </div>
               </Popover>
-            ) : task.launchSafetyMode ? (
+            ) : task.launchSafetyMode || task.nativeLaunchMode ? (
               <Tooltip content={l('启动权限档位（已锁定）', 'Launch permission (locked)')}>
                 <span className="task-attr-chip" data-active="true">
                   <ShieldIcon size={13} />
-                  <span>{safetyModeShortLabel(task.launchSafetyMode, locale)}</span>
+                  <span>{task.nativeLaunchMode ? taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).find(option => option.value === `@native:${task.nativeLaunchMode!.value}`)?.en ?? task.nativeLaunchMode.value : safetyModeShortLabel(task.launchSafetyMode, locale)}</span>
                 </span>
               </Tooltip>
             ) : null)}

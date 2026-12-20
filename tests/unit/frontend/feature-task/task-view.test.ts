@@ -77,5 +77,6 @@ it('retains unscheduled todo tasks with preset dependencies or assignee bot in i
 it('offers only modes supported by the selected engine', () => {
   expect(taskLaunchSafetyOptions({ agentKind: 'codex', supportedSafetyModes: ['plan', 'auto'] }).map(option => option.value)).toEqual(['inherit', 'plan', 'auto'])
   expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter' }).map(option => option.value)).toEqual(['inherit'])
+  expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter', nativeLaunchModes: [{ value: 'special', name: 'Special' }, { value: 'disabled', name: 'Unavailable', disabled: true }] }).map(option => option.value)).toEqual(['inherit', '@native:special'])
   expect(taskLaunchSafetyOptions({ agentKind: 'antigravity', supportedSafetyModes: ['bypass'] }).at(-1)?.en).toBe('Turbo')
 })

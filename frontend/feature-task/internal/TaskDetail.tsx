@@ -394,18 +394,21 @@ export function TaskDetail({
               {canEdit && linkedIds.length === 0 ? (
                 <Select
                   ariaLabel={l('启动权限', 'Launch permission')}
-                  value={task.launchSafetyMode ?? 'inherit'}
+                  value={task.nativeLaunchMode ? `@native:${task.nativeLaunchMode.value}` : task.launchSafetyMode ?? 'inherit'}
                   disabled={busy}
                   options={taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).map((opt) => ({
                     value: opt.value,
                     label: l(opt.zh, opt.en)
                   }))}
-                  onValueChange={(v) =>
-                    changeField({ launchSafetyMode: v === 'inherit' ? null : (v as PermissionTier) })
-                  }
+                  onValueChange={(v) => {
+                    const agent = assignees.find(a => a.id === task.assigneeBotId)?.agentKind
+                    changeField(v.startsWith('@native:') && agent
+                      ? { launchSafetyMode: null, nativeLaunchMode: { agent, value: v.slice(8) } }
+                      : { launchSafetyMode: v === 'inherit' ? null : (v as PermissionTier), nativeLaunchMode: null })
+                  }}
                 />
               ) : (
-                <strong>{safetyModeShortLabel(task.launchSafetyMode, locale)}</strong>
+                <strong>{task.nativeLaunchMode ? taskLaunchSafetyOptions(assignees.find(a => a.id === task.assigneeBotId)).find(option => option.value === `@native:${task.nativeLaunchMode!.value}`)?.en ?? task.nativeLaunchMode.value : safetyModeShortLabel(task.launchSafetyMode, locale)}</strong>
               )}
             </div>
           )}

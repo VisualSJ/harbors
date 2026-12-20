@@ -5,6 +5,7 @@ import {
   TaskCommandSchema,
   TaskMutationSchema,
   TaskRecurrenceSafetySchema,
+  NativeLaunchModeSchema,
   TaskRefSchema,
   TaskStatusSchema,
   VersionVectorSchema
@@ -136,6 +137,7 @@ export const NodeOperation = z.discriminatedUnion('op', [
       title: z.string().max(160).optional(),
       prompt: z.string().trim().min(1).max(16000).optional(),
       safetyMode: TaskRecurrenceSafetySchema.optional(),
+      nativeLaunchMode: NativeLaunchModeSchema.optional(),
       origin: z
         .object({
           hostId: id.optional(),

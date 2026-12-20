@@ -96,6 +96,10 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.launchSafetyMode === 'string' && t.launchSafetyMode
       ? (t.launchSafetyMode as TaskRecord['launchSafetyMode'])
       : undefined
+  const nativeMode = t.nativeLaunchMode && typeof t.nativeLaunchMode === 'object'
+    ? (t.nativeLaunchMode as Record<string, unknown>) : undefined
+  const nativeLaunchMode = nativeMode && typeof nativeMode.agent === 'string' && typeof nativeMode.value === 'string'
+    ? { agent: nativeMode.agent, value: nativeMode.value } : undefined
   const launchSessionId =
     typeof t.launchSessionId === 'string' && t.launchSessionId.trim()
       ? t.launchSessionId.trim()
@@ -117,6 +121,7 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(sourceRuleId ? { sourceRuleId } : {}),
     ...(missedScheduleAtMs !== undefined ? { missedScheduleAtMs } : {}),
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
+    ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
     ...(executionGrant ? { executionGrant } : {}),
@@ -273,6 +278,7 @@ const SCALAR_FIELDS = [
   'sourceRuleId',
   'missedScheduleAtMs',
   'launchSafetyMode',
+  'nativeLaunchMode',
   'launchSessionId',
   'dispatchRequestedAtMs',
   'schedule',

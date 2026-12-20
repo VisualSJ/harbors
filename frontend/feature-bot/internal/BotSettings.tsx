@@ -6,12 +6,13 @@ import {
   type BotRecord,
   type PermissionTier
 } from '@harbor/contracts'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import {
   Badge, Banner, Button, Field, Input, ScopeIcon, ScopeIconPicker, Select, Textarea, useHarborLocale, useT
 } from '../../design-system/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
+import { DefaultsContext, useDefaults } from '../../state-settings/index.js'
 import {
   buildDirtyMemorySaveParams,
   getBotMemoryActionLabels,
@@ -47,6 +48,10 @@ export function BotSettings({ bot, initialTab, status }: Props) {
   const catalog = useAgentsStore(s => s.catalog)
   const pluginsByHost = useAgentsStore(s => s.pluginsByHost)
   const host = resourceHost(bot.botId)
+  const localDefaults = useContext(DefaultsContext)
+  const hostDefaults = useDefaults(host || 'local', host)
+  const defaultRows = host ? hostDefaults.data?.rows : (localDefaults?.data?.rows ?? hostDefaults.data?.rows)
+  const nativeDefault = defaultRows?.find(row => row.scope === 'bot' && row.id === bot.botId)?.values.nativeLaunchMode
   const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog
   const supported = adapters.find(item => item.kind === bot.agentKind)?.supportedSafetyModes
   const knownEngine = bot.agentKind === 'codex' || bot.agentKind === 'claude'
@@ -231,6 +236,7 @@ export function BotSettings({ bot, initialTab, status }: Props) {
             options={modes}
           />
         </Field>
+        {nativeDefault && <p>{zh ? `原厂启动模式 ${nativeDefault.value} 已在运行默认设置中配置。` : `Native startup mode ${nativeDefault.value} is configured in Run defaults.`}</p>}
         {safetyMode === 'bypass' && (
           <Banner variant="warning" layout="strip">{t('prefs.safetyBypassWarning')}</Banner>
         )}

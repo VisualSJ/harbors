@@ -270,6 +270,7 @@ export interface EffectiveSessionConfig {
   readonly effort?: string
   readonly safetyMode: PermissionTier
   readonly hasExplicitSafety: boolean
+  readonly nativeMode?: string
 }
 
 export function resolveEffectiveSessionConfig(
@@ -305,11 +306,13 @@ export function resolveEffectiveSessionConfig(
     : session?.launch?.effort ?? (!model || model === resolved.model ? resolved.effort : undefined)
 
   const safety = resolveEffectiveSessionTier(session, deps, fallbackBotId)
+  const nativeMode = session?.launch?.runtimeNativeMode ?? session?.launch?.nativeLaunchMode ?? resolved.nativeLaunchMode
   return {
     ...(agentKind ? { agentKind } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     safetyMode: safety.tier,
-    hasExplicitSafety: safety.hasExplicitPolicy
+    hasExplicitSafety: safety.hasExplicitPolicy,
+    ...(nativeMode ? { nativeMode } : {})
   }
 }

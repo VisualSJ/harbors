@@ -468,6 +468,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         ? 'plan'
         : (defaultSafetyMode as PermissionTier | undefined)
       let fallbackUnsupportedSafetyToDefault = false
+      let effectiveNativeMode: { agent: string; value: string } | undefined
+      let effectiveRuntimeMode: { agent: string; value: string } | undefined
 
       if (createdByBotId) {
         const parentConfig = resolveEffectiveSessionConfig(parent, ctx.deps, createdByBotId)
@@ -523,12 +525,25 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           }
         }
 
-        // Translate the parent session's live permission tier directly across engines.
         effectiveWorkerSafety =
           parentConfig.hasExplicitSafety || parentConfig.safetyMode !== 'default'
             ? parentConfig.safetyMode
             : undefined
-        fallbackUnsupportedSafetyToDefault = false
+        const target = parentConfig.nativeMode || (!sameEngine && effectiveWorkerSafety)
+          ? (await agentSupervisor.catalog()).find(item => item.kind === resolvedKind) : undefined
+        if (parentConfig.nativeMode && sameEngine) {
+          const native = { agent: resolvedKind, value: parentConfig.nativeMode }
+          if (target?.nativeLaunchModes?.some(choice => choice.value === native.value && !choice.disabled)) effectiveNativeMode = native
+          else effectiveRuntimeMode = native
+          effectiveWorkerSafety = undefined
+        } else if (!sameEngine && (effectiveWorkerSafety || parentConfig.nativeMode)) {
+          const targetModes = target?.supportedSafetyModes ??
+            (resolvedKind === 'codex' || resolvedKind === 'claude' ? ['plan', 'default', 'accept-edits', 'auto', 'bypass'] : [])
+          if (parentConfig.nativeMode || !targetModes.includes(effectiveWorkerSafety!)) {
+            effectiveWorkerSafety = undefined
+            fallbackUnsupportedSafetyToDefault = true
+          }
+        }
 
         if (effectiveWorkerSafety !== undefined && (mode === 'pty' || commandOverride || argsOverride)) {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', '指定 Worker 权限需要标准结构化 Agent'))
@@ -623,6 +638,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           createdByBotId,
           sideOfSessionId: sideOfSessionId ?? null,
           defaultSafetyMode: effectiveWorkerSafety,
+          ...(effectiveNativeMode ? { nativeLaunchMode: effectiveNativeMode } : {}),
+          ...(effectiveRuntimeMode ? { runtimeNativeMode: effectiveRuntimeMode } : {}),
           fallbackUnsupportedSafetyToDefault,
           env,
           commandOverride,
@@ -633,6 +650,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         ctx.deps.notifications?.watch(res.value.sessionId, createdBySessionId, 0)
       return fromResult(id, res, (s) => ({
         ...withApprovals(s),
+        ...(fallbackUnsupportedSafetyToDefault ? { safetyModeNotice: `目标引擎没有等价模式，已使用其默认模式 ${s.launch?.safetyMode ?? s.launch?.runtimeNativeMode ?? ''}` } : {}),
         ...(dispatch ? { workerId: s.sessionId, dispatchId: dispatch.dispatchId } : {})
       }))
     },

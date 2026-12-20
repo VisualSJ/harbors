@@ -137,7 +137,7 @@ function makeAdapter(
           name: 'Mode',
           type: 'select',
           currentValue: state.mode!,
-          options: [...supportedModes, ...(kind === 'claude' ? ['native-special'] : [])].map((m) => ({ value: m, name: m }))
+          options: [...supportedModes, ...(kind === 'claude' ? ['native-special', 'runtime-only'] : [])].map((m) => ({ value: m, name: m }))
         }
       ]
       const live: IStructuredAgentSession = {
@@ -454,14 +454,16 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     safetyMode: 'bypass'
   })
 
-  // 3d. An unsupported cross-engine mode returns an error rather than silently changing it.
+  // 3d. An unsupported cross-engine mode uses the observed target default and reports the change.
   const wLimitedRes = await dispatcher.handler.onRpcRequest(cli, {
     id: 'w-lim',
     method: RPC_METHOD.WORKER_START,
     params: { fromBotSession: parentId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'limited mode' }
   })
-  expect(wLimitedRes.error?.code).toBe('CONFLICT')
-  expect(wLimitedRes.error?.message).toContain('不支持')
+  expect(wLimitedRes.error).toBeUndefined()
+  expect(wLimitedRes.result).toMatchObject({ launch: { safetyMode: 'default' } })
+  expect((wLimitedRes.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
+  expect(spawns.at(-1)).toMatchObject({ kind: 'limited', safetyMode: undefined })
 
   // 4. Bot delegation (--bot BotB) rejects --agent/--model/--effort and uses Bot B's own 4-tuple.
   const badDelegation = await dispatcher.handler.onRpcRequest(cli, {
@@ -533,6 +535,30 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     params: { ...oldGlobal, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
   })
   expect(saveNative.error).toBeUndefined()
+  const botRow = storage.defaults.list().find(row => row.scope === 'bot' && row.id === botA.botId)!
+  const saveBotNative = await dispatcher.handler.onRpcRequest(ui, {
+    id: 'bot-native-default', method: RPC_METHOD.SETTINGS_SAVE,
+    params: { ...botRow, values: { agent: 'claude', nativeLaunchMode: { agent: 'claude', value: 'native-special' } } }
+  })
+  expect(saveBotNative.error).toBeUndefined()
+  const botNative = await botService.createSession(botA.botId, 'Native Bot')
+  expect(botNative.ok).toBe(true)
+  if (!botNative.ok) return
+  expect(botNative.value.launch?.nativeLaunchMode).toBe('native-special')
+  expect((await supervisor.sendTurn(botNative.value.sessionId, 'test bot')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  const nativeWorker = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'native-worker', method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'claude', initialPrompt: 'same engine' }
+  })
+  expect(nativeWorker.error).toBeUndefined()
+  expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
+  const crossNativeWorker = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'native-cross-worker', method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: botNative.value.sessionId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'other engine' }
+  })
+  expect(crossNativeWorker.error).toBeUndefined()
+  expect((crossNativeWorker.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
   const native = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-create', method: RPC_METHOD.AGENT_CREATE,
     params: { workspaceId: 'ws-1', agentKind: 'claude', useDefaultAgent: true, lazy: true }
@@ -551,6 +577,14 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
   expect(unavailable.ok).toBe(false)
   if (!unavailable.ok) expect(unavailable.error.message).toContain('未声明支持')
   adapters.set('claude', claude.adapter)
+
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'restore')).ok).toBe(true)
+  expect((await supervisor.setConfigOption(nativeSession.sessionId, 'mode', 'runtime-only')).ok).toBe(true)
+  expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
+  const callsBeforeRuntimeRestore = claude.configCalls.length
+  expect((await supervisor.sendTurn(nativeSession.sessionId, 'restore runtime mode')).ok).toBe(true)
+  expect(spawns.at(-1)?.nativeLaunchMode).toBeUndefined()
+  expect(claude.configCalls.slice(callsBeforeRuntimeRestore)).toContainEqual({ sessionId: nativeSession.sessionId, id: 'mode', value: 'runtime-only' })
 
   const badNative = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-unsupported', method: RPC_METHOD.SETTINGS_SAVE,

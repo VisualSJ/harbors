@@ -241,6 +241,27 @@ describe('M2.4 SEC-03: TaskExecutionGrant invalidation on content/config/schedul
   })
 })
 
+it('persists native recurring modes and protects them with the existing grant hash', () => {
+  const dir = makeTempDir('hb-native-task-')
+  const db = join(dir, 'tasks.db')
+  const native = { agent: 'custom', value: 'native-special' }
+  const first = createTaskService(db, { nodeId: HOST_A })
+  const rule = first.command({ action: 'create', fields: { title: 'Native schedule', assigneeBotId: 'bot-1' },
+    recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'UTC', nativeLaunchMode: native } })
+  expect(rule.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
+  expect(rule.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
+  first.close()
+  const reopened = createTaskService(db, { nodeId: HOST_A })
+  onTestFinished(() => reopened.close())
+  const stored = reopened.list().find(task => task.id === rule.id)!
+  expect(stored.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
+  expect(reopened.verifyExecutionGrant(stored.id).ok).toBe(true)
+  const run = reopened.command({ action: 'runNow', id: stored.id, version: stored.version })
+  expect(run.nativeLaunchMode).toEqual(native)
+  expect(reopened.verifyExecutionGrant(run.id).ok).toBe(true)
+  expect(verifyTaskExecutionGrant({ ...run, nativeLaunchMode: { ...native, value: 'modified' } }).ok).toBe(false)
+})
+
 describe('M2.4 SEC-04: Remote device revocation & persistent automation containment', () => {
   it('invalidates single_run grants, pauses and marks persistent_automation authorization_revoked, and preserves local_admin automation', () => {
     const nowMs = 1_760_000_000_000
@@ -832,6 +853,16 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
       { nodeId: HOST_A }
     )
     expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'plan' }))
+    const nativeRequest = {
+      op: 'delegate' as const, action: 'start' as const,
+      reservedSessionId: 'sess_task_cross_native',
+      origin: { sessionId: 'sess_task_cross_native', botId: 'harbor-task' },
+      botId: 'B', title: 'Native', prompt: 'Inspect',
+      nativeLaunchMode: { agent: 'claude', value: 'native-special' }
+    }
+    await expect(run(nativeRequest, { nodeId: HOST_A })).rejects.toThrow(/完整信任/)
+    await run(nativeRequest, { nodeId: HOST_A, fullTrust: true })
+    expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ nativeLaunchMode: nativeRequest.nativeLaunchMode }))
 
     await expect(
       run(
@@ -893,6 +924,16 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     const inheritedRun = tasks.command({ action: 'runNow', id: currentRule.id, version: currentRule.version, runNowSafetyMode: null })
     expect(inheritedRun.launchSafetyMode).toBeUndefined()
     expect(tasks.verifyExecutionGrant(inheritedRun.id, { targetCeilingMode: 'auto' })).toMatchObject({ ok: true })
+    const nativeRule = tasks.list().find((t) => t.id === recRule.id)!
+    const nativeRun = tasks.command({ action: 'runNow', id: nativeRule.id, version: nativeRule.version,
+      runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' } })
+    expect(nativeRun.nativeLaunchMode).toEqual({ agent: 'custom', value: 'native-special' })
+    expect(nativeRun.launchSafetyMode).toBeUndefined()
+    expect(tasks.verifyExecutionGrant(nativeRun.id)).toMatchObject({ ok: true })
+    expect(verifyTaskExecutionGrant({ ...nativeRun, nativeLaunchMode: { agent: 'custom', value: 'other' } }).ok).toBe(false)
+    const { personalOwner: _nativeMarker, ...restrictedGrant } = nativeRun.executionGrant!
+    expect(verifyTaskExecutionGrant({ ...nativeRun, executionGrant: restrictedGrant }).ok).toBe(false)
+    tasks.command({ action: 'complete', id: nativeRun.id, version: nativeRun.version })
     tasks.command({ action: 'complete', id: inheritedRun.id, version: inheritedRun.version })
     tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
 

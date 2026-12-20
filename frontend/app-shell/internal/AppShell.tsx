@@ -676,7 +676,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const taskAssignees = useMemo(
     () =>
       tools.activePlugins.includes(botPlugin)
-        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapters.find(a => a.kind === b.agentKind)?.supportedSafetyModes } })
+        ? bots.map((b) => { const host = resourceHost(b.botId); const adapters = host ? pluginsByHost[host]?.snapshot?.catalog ?? [] : catalog; const adapter = adapters.find(a => a.kind === b.agentKind); return { id: b.botId, name: b.name, host, agentKind: b.agentKind, supportedSafetyModes: adapter?.supportedSafetyModes, nativeLaunchModes: adapter?.nativeLaunchModes } })
         : [],
     [bots, tools.activePlugins, catalog, pluginsByHost]
   )

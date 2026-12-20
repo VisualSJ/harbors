@@ -243,12 +243,14 @@ export function add(
     launchSafetyMode: null,
     ...fields
   })
-  const { launchSafetyMode, ...restData } = data
+  const { launchSafetyMode, nativeLaunchMode, ...restData } = data
+  if (launchSafetyMode && nativeLaunchMode) throw Error('请选择一种启动模式')
   const linked = normalizeSessionIds(data.sessionIds)
   const nowMs = options?.nowMs ?? Date.now()
   const task: TaskRecord = {
     ...restData,
     ...(launchSafetyMode ? { launchSafetyMode } : {}),
+    ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     sessionIds: linked,
     ...(linked[0] ? { sessionId: linked[0] } : {}),
     ...(data.sessionRefs && Object.keys(data.sessionRefs).length ? { sessionRefs: data.sessionRefs } : {}),

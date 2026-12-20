@@ -106,6 +106,7 @@ const SCALAR_KEYS = [
   'sourceRuleId',
   'missedScheduleAtMs',
   'launchSafetyMode',
+  'nativeLaunchMode',
   'launchSessionId',
   'dispatchRequestedAtMs',
   'schedule',
@@ -436,7 +437,8 @@ export function createTaskService(
     today: string,
     missedScheduleAtMs?: number,
     instanceActor?: TaskCommandActor,
-    runNowSafetyMode?: PermissionTier | null
+    runNowSafetyMode?: PermissionTier | null,
+    runNowNativeLaunchMode?: { readonly agent: string; readonly value: string }
   ): TaskRecord {
     const spawned = add(
       candidate,
@@ -458,8 +460,20 @@ export function createTaskService(
     if (rule.assigneeBotId && rule.schedule?.recurrence?.launchSafetyMode) {
       spawned.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
     }
-    if (runNowSafetyMode === null) delete spawned.launchSafetyMode
-    else if (runNowSafetyMode !== undefined) spawned.launchSafetyMode = runNowSafetyMode
+    if (rule.assigneeBotId && rule.schedule?.recurrence?.nativeLaunchMode) {
+      spawned.nativeLaunchMode = rule.schedule.recurrence.nativeLaunchMode
+    }
+    if (runNowSafetyMode === null) {
+      delete spawned.launchSafetyMode
+      delete spawned.nativeLaunchMode
+    } else if (runNowSafetyMode !== undefined) {
+      spawned.launchSafetyMode = runNowSafetyMode
+      delete spawned.nativeLaunchMode
+    }
+    if (runNowNativeLaunchMode) {
+      spawned.nativeLaunchMode = runNowNativeLaunchMode
+      delete spawned.launchSafetyMode
+    }
     if (missedScheduleAtMs !== undefined) {
       spawned.missedScheduleAtMs = missedScheduleAtMs
     } else if (rule.assigneeBotId) {
@@ -553,6 +567,7 @@ export function createTaskService(
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
     const actor = normalizeTaskActor(rawActor)
     if (input.runNowSafetyMode !== undefined && input.action !== 'runNow') throw Error('本次运行模式仅适用于立即运行')
+    if (input.runNowNativeLaunchMode && (input.action !== 'runNow' || input.runNowSafetyMode !== undefined)) throw Error('请选择一种本次运行模式')
     const note = input.note?.trim() ?? ''
     if (input.action === 'create') {
       if (!input.fields?.title?.trim()) throw Error('请填写任务标题')
@@ -604,6 +619,10 @@ export function createTaskService(
         }
         if (created.assigneeBotId && rule.schedule.recurrence?.launchSafetyMode) {
           created.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
+        }
+        if (created.assigneeBotId && rule.schedule.recurrence?.nativeLaunchMode) {
+          created.nativeLaunchMode = rule.schedule.recurrence.nativeLaunchMode
+          delete created.launchSafetyMode
         }
         validateGraph(candidate)
         if ((created.sessionIds?.length ?? 0) > 0 && !blockers(candidate, created).length) {
@@ -670,7 +689,7 @@ export function createTaskService(
       const today = rulePlannedDay(nowMs, task.schedule)
       const manualUid = `rec-${task.id}-manual-${nowMs.toString(36)}-${(++uidSeq).toString(36)}`
       log(task, 'run_now', note, 'user', undefined, nowMs)
-      const spawned = spawnRecurringInstance(candidate, task, manualUid, nowMs, today, undefined, actor, input.runNowSafetyMode)
+      const spawned = spawnRecurringInstance(candidate, task, manualUid, nowMs, today, undefined, actor, input.runNowSafetyMode, input.runNowNativeLaunchMode)
       commitLocal([{ prev: prevSnap, next: task }, { next: spawned }])
       return structuredClone(rows.find((r) => r.id === spawned.id)!)
     }
@@ -705,6 +724,7 @@ export function createTaskService(
             source: task.source,
             assigneeBotId: task.assigneeBotId ?? null,
             launchSafetyMode: task.launchSafetyMode ?? null,
+            nativeLaunchMode: task.nativeLaunchMode ?? null,
             ...resolvedFields
           })
           if (merged.parent === task.id || merged.depends.includes(task.id)) {
@@ -721,10 +741,13 @@ export function createTaskService(
             resolvedFields.sessionRefs !== undefined
               ? { ...(task.sessionRefs ?? {}), ...resolvedFields.sessionRefs }
               : task.sessionRefs
-          const { launchSafetyMode: nextSafetyMode, ...restMerged } = merged
+          const { launchSafetyMode: nextSafetyMode, nativeLaunchMode: nextNativeMode, ...restMerged } = merged
+          if (nextSafetyMode && nextNativeMode) throw Error('请选择一种启动模式')
           Object.assign(task, restMerged)
           if (nextSafetyMode) task.launchSafetyMode = nextSafetyMode
           else delete task.launchSafetyMode
+          if (nextNativeMode) task.nativeLaunchMode = nextNativeMode
+          else delete task.nativeLaunchMode
           syncSessions(
             task,
             resolvedFields.sessionIds !== undefined ? (merged.sessionIds ?? []) : existingSessions,
@@ -1016,6 +1039,10 @@ export function createTaskService(
             if (task.assigneeBotId && existingRule.schedule.recurrence?.launchSafetyMode) {
               task.launchSafetyMode = existingRule.schedule.recurrence.launchSafetyMode
             }
+            if (task.assigneeBotId && existingRule.schedule.recurrence?.nativeLaunchMode) {
+              task.nativeLaunchMode = existingRule.schedule.recurrence.nativeLaunchMode
+              delete task.launchSafetyMode
+            }
             log(task, 'edit', note, 'user', undefined, nowMs)
             break
           }
@@ -1053,6 +1080,10 @@ export function createTaskService(
           }
           if (task.assigneeBotId && newRule.schedule.recurrence?.launchSafetyMode) {
             task.launchSafetyMode = newRule.schedule.recurrence.launchSafetyMode
+          }
+          if (task.assigneeBotId && newRule.schedule.recurrence?.nativeLaunchMode) {
+            task.nativeLaunchMode = newRule.schedule.recurrence.nativeLaunchMode
+            delete task.launchSafetyMode
           }
           log(task, 'schedule', note, 'user', undefined, nowMs)
           break
@@ -1572,6 +1603,7 @@ export function createTaskService(
                   field === 'sourceRuleId' ||
                   field === 'missedScheduleAtMs' ||
                   field === 'launchSafetyMode' ||
+                  field === 'nativeLaunchMode' ||
                   field === 'launchSessionId' ||
                   field === 'dispatchRequestedAtMs')
               ) {
@@ -1931,6 +1963,7 @@ export function createTaskService(
               field === 'sourceRuleId' ||
               field === 'missedScheduleAtMs' ||
               field === 'launchSafetyMode' ||
+                  field === 'nativeLaunchMode' ||
               field === 'launchSessionId' ||
               field === 'dispatchRequestedAtMs')
           ) {

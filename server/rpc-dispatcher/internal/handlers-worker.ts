@@ -316,8 +316,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
             botId: targetBot.botId,
             createdBySessionId: parent,
             createdByBotId: parentSession.botId,
-            defaultSafetyMode:
-              hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined,
+            ...(defaults.nativeLaunchMode
+              ? { nativeLaunchMode: { agent: effectiveKind, value: defaults.nativeLaunchMode } }
+              : { defaultSafetyMode: hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined }),
             delegatedFrom: {
               botId: parentSession.botId,
               ...(parentBot?.name ? { botName: parentBot.name } : {}),

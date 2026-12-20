@@ -163,9 +163,10 @@ export function normalizeRecurrence(
   }
 
   const timeOfDay = input.timeOfDay ?? DEFAULT_TIME_OF_DAY
+  if (input.nativeLaunchMode && input.launchSafetyMode) throw Error('请选择一种启动模式')
   parseTimeOfDay(timeOfDay)
   const missedPolicy = input.missedPolicy ?? (hasBot ? 'remind_only' : 'catch_up_once')
-  const launchSafetyMode = hasBot ? (input.launchSafetyMode ?? 'plan') : input.launchSafetyMode
+  const launchSafetyMode = input.nativeLaunchMode ? undefined : hasBot ? (input.launchSafetyMode ?? 'plan') : input.launchSafetyMode
 
   if (input.mode === 'after_completion') {
     const afterDays = input.afterDays ?? 1
@@ -178,7 +179,8 @@ export function normalizeRecurrence(
       timeOfDay,
       timeZone: tz,
       missedPolicy,
-      ...(launchSafetyMode ? { launchSafetyMode } : {})
+      ...(launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {})
     }
   }
 
@@ -195,7 +197,8 @@ export function normalizeRecurrence(
       minutes,
       timeZone: tz,
       missedPolicy,
-      ...(launchSafetyMode ? { launchSafetyMode } : {})
+      ...(launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {})
     }
   }
   if (frequency === 'weekly') {
@@ -211,7 +214,8 @@ export function normalizeRecurrence(
       timeOfDay,
       timeZone: tz,
       missedPolicy,
-      ...(launchSafetyMode ? { launchSafetyMode } : {})
+      ...(launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {})
     }
   }
   if (frequency === 'monthly') {
@@ -226,7 +230,8 @@ export function normalizeRecurrence(
       timeOfDay,
       timeZone: tz,
       missedPolicy,
-      ...(launchSafetyMode ? { launchSafetyMode } : {})
+      ...(launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {})
     }
   }
   if (frequency === 'weekdays') {
@@ -236,7 +241,8 @@ export function normalizeRecurrence(
       timeOfDay,
       timeZone: tz,
       missedPolicy,
-      ...(launchSafetyMode ? { launchSafetyMode } : {})
+      ...(launchSafetyMode ? { launchSafetyMode } : {}),
+      ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {})
     }
   }
   const interval = input.interval ?? 1
@@ -250,7 +256,8 @@ export function normalizeRecurrence(
     timeOfDay,
     timeZone: tz,
     missedPolicy,
-    ...(launchSafetyMode ? { launchSafetyMode } : {})
+    ...(launchSafetyMode ? { launchSafetyMode } : {}),
+    ...(input.nativeLaunchMode ? { nativeLaunchMode: input.nativeLaunchMode } : {})
   }
 }
 

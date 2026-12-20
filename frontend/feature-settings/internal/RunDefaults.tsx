@@ -48,6 +48,7 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState(false)
+  const [modeChangeNotice, setModeChangeNotice] = useState(false)
   useEffect(() => status(!!draft, busy), [status, draft, busy])
   if (!data) return error ? <Banner variant="danger" action={<Button onClick={reload}>{t('prefs.retry')}</Button>}>{error}</Banner>
     : <p role="status">{t('workbench.loading')}</p>
@@ -131,11 +132,17 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
     )}
     <Field label={t('prefs.agent')} hint={t('prefs.source') + ' · ' + source(resolved.agentSource) + ' · ' + (agent ?? '—')}>
       <Select value={values.agent ?? inherit} disabled={busy}
-        onValueChange={v => update(v === inherit ? { safetyMode: values.safetyMode } : { agent: v, safetyMode: values.safetyMode })}
+        onValueChange={v => {
+          if (values.nativeLaunchMode && v !== values.nativeLaunchMode.agent) setModeChangeNotice(true)
+          update(v === inherit ? { safetyMode: values.safetyMode } : { agent: v, safetyMode: values.safetyMode })
+        }}
         options={[{ label: scope === 'bot' ? t('prefs.identity') : t('prefs.factory'), value: inherit },
           ...agents.map(a => ({ label: a.displayName, value: a.kind, disabled: !a.installed })),
           ...rejectedOptions]} />
     </Field>
+    {(modeChangeNotice || (values.nativeLaunchMode && values.nativeLaunchMode.agent !== agent)) && (
+      <p role="status">{locale === 'zh' ? '目标引擎没有已确认的等价模式，将使用其默认模式。' : 'No equivalent mode is confirmed for this engine; its default will be used.'}</p>
+    )}
     {agent && option &&
       <Field label={t('prefs.model')} hint={t('prefs.source') + ' · ' + source(effective.modelSource) + ' · ' + (effective.model ?? t('prefs.auto')) +
         (effective.effort ? ' / ' + effective.effort : '')}>

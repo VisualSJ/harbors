@@ -215,6 +215,11 @@ export function nodeResources({
         // Ordinary Bot delegation uses the target Bot's own default. Explicit
         // task launch modes retain their existing task authorization checks.
         let effectiveSafetyMode = targetOwnTier
+        const effectiveNativeMode = input.nativeLaunchMode ??
+          (resolved.nativeLaunchMode && !input.safetyMode ? { agent: effectiveKind, value: resolved.nativeLaunchMode } : undefined)
+        if (input.nativeLaunchMode && (input.origin.botId !== 'harbor-task' || caller?.fullTrust !== true)) {
+          throw Error('该目标不支持此原厂任务模式或尚未确认完整信任')
+        }
         if (input.origin.botId === 'harbor-task' && caller?.fullTrust === true) {
           effectiveSafetyMode = input.safetyMode ?? targetOwnTier
         } else if (input.origin.botId === 'harbor-task') {
@@ -253,7 +258,7 @@ export function nodeResources({
             botId: targetBot.botId,
             createdByBotId: null,
             createdBySessionId: null,
-            defaultSafetyMode: effectiveSafetyMode,
+            ...(effectiveNativeMode ? { nativeLaunchMode: effectiveNativeMode } : { defaultSafetyMode: effectiveSafetyMode }),
             delegatedFrom
           })
           if (!created.ok) throw Error(created.error.message)

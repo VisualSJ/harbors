@@ -13,6 +13,10 @@ export const TaskRefSchema = z.union([
 const title = z.string().trim().min(1).max(160)
 const body = z.string().max(16000)
 const positiveInt = z.number().int().positive().safe()
+export const NativeLaunchModeSchema = z.object({
+  agent: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/),
+  value: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/)
+}).strict()
 
 export const TaskSessionStateSchema = z.enum([
   'running',
@@ -49,6 +53,7 @@ export const TaskFieldsSchema = z
     source: z.string().max(512),
     assigneeBotId: z.string().trim().min(1).max(256).nullable().optional(),
     launchSafetyMode: z.enum(['plan', 'default', 'accept-edits', 'auto', 'bypass']).nullable().optional(),
+    nativeLaunchMode: NativeLaunchModeSchema.nullable().optional(),
     sessionIds: z.array(z.string().trim().min(1).max(256)).max(32).optional(),
     sessionRefs: z.record(z.string(), TaskSessionSnapshotSchema).optional()
   })
@@ -223,7 +228,7 @@ export function extractTargetHostFromRef(ref?: string | null): string {
 
 export function serializeTaskContentForHash(
   task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
-    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'schedule'>> & {
+    Partial<Pick<TaskRecord, 'assigneeBotId' | 'launchSafetyMode' | 'nativeLaunchMode' | 'schedule'>> & {
       readonly targetHost?: string | null
     }
 ): string {
@@ -246,6 +251,7 @@ export function serializeTaskContentForHash(
     targetHost,
     assigneeBotId,
     launchSafetyMode,
+    ...(task.nativeLaunchMode ? { nativeLaunchMode: task.nativeLaunchMode } : {}),
     recurrence
   })
 }
@@ -262,7 +268,8 @@ export const TaskRecurrenceSchema = z
     timeOfDay: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).optional(),
     timeZone: z.string().trim().min(1).max(100).optional(),
     missedPolicy: TaskRecurrenceMissedPolicySchema.optional(),
-    launchSafetyMode: TaskRecurrenceSafetySchema.optional()
+    launchSafetyMode: TaskRecurrenceSafetySchema.optional(),
+    nativeLaunchMode: NativeLaunchModeSchema.optional()
   })
   .strict()
 export type TaskRecurrence = z.infer<typeof TaskRecurrenceSchema>
@@ -301,7 +308,8 @@ export const TaskCommandSchema = z
     minutes: positiveInt.max(525600).optional(),
     recurrence: TaskRecurrenceSchema.optional(),
     keepCurrentInstance: z.boolean().optional(),
-    runNowSafetyMode: TaskRecurrenceSafetySchema.nullable().optional()
+    runNowSafetyMode: TaskRecurrenceSafetySchema.nullable().optional(),
+    runNowNativeLaunchMode: NativeLaunchModeSchema.optional()
   })
   .strict()
 export type TaskCommand = z.input<typeof TaskCommandSchema>
