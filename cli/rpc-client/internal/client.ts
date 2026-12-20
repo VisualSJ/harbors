@@ -3,6 +3,7 @@ import { createConnection, type Socket } from 'node:net'
 import { resolve } from 'node:path'
 import {
   CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
   createHarborError,
   createTrace,
   decodeJsonPayload,
@@ -48,6 +49,7 @@ export interface RpcClientOptions {
   readonly serverEntry?: string
   readonly managedSessionId?: string
   readonly managedAgent?: boolean
+  readonly buildId?: string
 }
 
 export interface RpcCallOptions {
@@ -409,10 +411,12 @@ export async function connectRpcClient(
   const helloRes = await client.call(
     RPC_METHOD.HELLO,
     {
+      compatTag: COMPAT_PROTOCOL_TAG,
       protocolVersion: PROTOCOL_VERSION,
       token,
       clientKind: 'cli',
       capabilities: [...CLIENT_CAPABILITIES],
+      ...(options.buildId ? { buildId: options.buildId } : {}),
       ...(managedSessionId ? { managedSessionId } : {}),
       ...(managedAgent ? { managedAgent: true } : {})
     },

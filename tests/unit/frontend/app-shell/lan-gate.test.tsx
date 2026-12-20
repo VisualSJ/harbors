@@ -4,9 +4,13 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   buildPairUrl,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   randomHex,
   signE2eeTranscript
@@ -277,7 +281,14 @@ it('renders a stable expired-link screen (without unpaired form, unavailable ret
         openedSockets.push(this)
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -360,7 +371,14 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
       constructor() {
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -404,7 +422,10 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
             initiatorKind: 'device',
             channelId,
             inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-            canonicalHubKey
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: [...CLIENT_CAPABILITIES]
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           queueMicrotask(() => {
@@ -422,7 +443,11 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
                   nonce: respNonce,
                   signature,
                   transcriptVersion: 2,
-                  canonicalHubKey
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES]
                 }
               })
             })
@@ -500,7 +525,14 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
       constructor() {
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -544,7 +576,10 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
             initiatorKind: 'device',
             channelId,
             inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-            canonicalHubKey
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: [...CLIENT_CAPABILITIES]
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           queueMicrotask(() => {
@@ -563,7 +598,11 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
                   nonce: respNonce,
                   signature,
                   transcriptVersion: 2,
-                  canonicalHubKey
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES]
                 }
               })
             })

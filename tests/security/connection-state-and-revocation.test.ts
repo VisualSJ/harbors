@@ -6,8 +6,11 @@ import { WebSocketServer } from 'ws'
 import {
   AUTOSTART_STATES,
   CLIENT_CONNECTION_STATES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   DEFAULT_DEVICE_CAPABILITIES,
   FULL_DEVICE_CAPABILITIES,
+  HUB_CAPABILITIES,
   HUB_LINK_STATES,
   PEER_LINK_STATES,
   RPC_METHOD,
@@ -605,7 +608,14 @@ describe('Hub router close codes, syncNodePolicy live kick, and no 4001 -> 4003 
         queueMicrotask(() => {
           this.readyState = 1
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: hexId('3'), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: hexId('3'),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -810,7 +820,16 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
     const serverSockets: import('ws').WebSocket[] = []
     wss.on('connection', (sock) => {
       serverSockets.push(sock)
-      sock.send(JSON.stringify({ type: 'hub.challenge', nonce: hexId('9'), serverTimeMs: Date.now() }))
+      sock.send(
+        JSON.stringify({
+          type: 'hub.challenge',
+          nonce: hexId('9'),
+          serverTimeMs: Date.now(),
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: COMPAT_PROTOCOL_VERSION,
+          capabilities: [...HUB_CAPABILITIES]
+        })
+      )
       sock.on('message', (raw) => {
         const msg = JSON.parse(raw.toString()) as { type: string; ts?: number }
         if (msg.type === 'hub.auth') {

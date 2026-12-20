@@ -1,0 +1,42 @@
+export {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  CAPABILITY_RELAY_REQUIREMENTS,
+  ProtocolVersionSchema,
+  BuildIdSchema,
+  normalizeBuildId,
+  CompatLayerSchema,
+  CompatUpgradeTargetSchema,
+  CompatErrorCodeSchema,
+  ProtocolCompatErrorSchema,
+  createProtocolCompatError,
+  CompatHelloSchema,
+  parseCompatHello,
+  negotiateProtocol,
+  computePathEffectiveCapabilities,
+  type ProtocolVersion,
+  type BuildId,
+  type CompatLayer,
+  type CompatUpgradeTarget,
+  type CompatErrorCode,
+  type ProtocolCompatError,
+  type CompatHello,
+  type CompatResult,
+  type CompatSecurityFloor,
+  type CompatDirection,
+  type NegotiateProtocolInput,
+  type NegotiateProtocolOutcome,
+  type PathCapabilityInput,
+  type PathCapabilityOutcome
+} from './internal/negotiation.js'
+
+export {
+  COMPAT_STEPS,
+  validateCompatChain,
+  checkCompatChainRange,
+  assertCompatChainCovers,
+  runCompatUp,
+  runCompatDown,
+  type CompatStep,
+  type CompatChainCheckResult
+} from './internal/chain.js'

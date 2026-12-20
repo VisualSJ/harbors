@@ -14,6 +14,9 @@ import { runWorkbench } from '../../cli/cmd-daemon/internal/workbench.js'
 import { servePlugins } from '../../cli/cmd-daemon/internal/plugin-assets.js'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import {
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   computeInviteProof,
   createE2eeChannel,
@@ -24,6 +27,7 @@ import {
   FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   parsePairUrl,
   PROTOCOL_VERSION,
@@ -148,7 +152,10 @@ async function openE2eeBrowserClient(input: {
           publicKey: input.identity.publicKey,
           signature: signHubChallenge('client', msg.nonce, clientId, input.targetNodeId, input.identity.secretKey),
           targetNodeId: input.targetNodeId,
-          ...(input.inviteId ? { inviteId: input.inviteId } : {})
+          ...(input.inviteId ? { inviteId: input.inviteId } : {}),
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: COMPAT_PROTOCOL_VERSION,
+          capabilities: [...HUB_CAPABILITIES]
         })
       )
       return
@@ -167,6 +174,9 @@ async function openE2eeBrowserClient(input: {
             ephPublicKey: eph.publicKey,
             nonce,
             transcriptVersion: 2,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: COMPAT_PROTOCOL_VERSION,
+            capabilities: [...CLIENT_CAPABILITIES],
             ...(input.inviteId ? { inviteId: input.inviteId } : {}),
             action: input.action ?? 'request'
           }
@@ -191,7 +201,10 @@ async function openE2eeBrowserClient(input: {
           initiatorKind: 'device',
           channelId,
           inviteId: input.inviteId,
-          canonicalHubKey: p.canonicalHubKey
+          canonicalHubKey: p.canonicalHubKey,
+          compatTag: p.compatTag,
+          wireVersion: p.wireVersion,
+          effectiveCapabilities: p.capabilities
         })
         expect(verifyE2eeTranscript('responder', transcriptHash, p.signature, p.responderPublicKey)).toBe(true)
         const keys = unwrap(deriveE2eeSessionKeys('initiator', eph.secretKey, p.ephPublicKey, transcriptHash))
@@ -870,9 +883,11 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
           wbWs.send(unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, { id, method, params })))
         })
       const wbHello = await sendWbRpc('1', RPC_METHOD.HELLO, {
+        compatTag: COMPAT_PROTOCOL_TAG,
         protocolVersion: PROTOCOL_VERSION,
         token: wbSession,
-        clientKind: 'frontend'
+        clientKind: 'frontend',
+        capabilities: [...CLIENT_CAPABILITIES]
       })
       expect(wbHello.result).toMatchObject({ authenticated: true })
       const wbWorkspaces = await sendWbRpc('2', RPC_METHOD.WORKSPACE_LIST, {})
@@ -915,9 +930,11 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
         )
         expect((await waitAuth).state, entryName).toBe('authorized')
         const hello = await browser.call(RPC_METHOD.HELLO, {
+          compatTag: COMPAT_PROTOCOL_TAG,
           protocolVersion: PROTOCOL_VERSION,
           token: 'e2ee-paired-browser',
-          clientKind: 'frontend'
+          clientKind: 'frontend',
+          capabilities: [...CLIENT_CAPABILITIES]
         })
         expect(hello.result, entryName).toMatchObject({ authenticated: true })
         const list = await browser.call(RPC_METHOD.WORKSPACE_LIST, {})

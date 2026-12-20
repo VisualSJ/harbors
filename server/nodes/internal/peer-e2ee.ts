@@ -1,21 +1,37 @@
 import {
+  canonicalizeE2eeCapabilities,
+  checkCompatChainRange,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
   computeE2eeTranscriptHash,
   computeInviteProof,
+  computePathEffectiveCapabilities,
   createE2eeChannel,
+  createProtocolCompatError,
   DENY_ALL_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
   generateX25519KeyPair,
+  MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
+  NODE_CAPABILITIES,
   nodeIdFromPublicKey,
   NodeOperation,
   normalizeDeviceCapabilities,
+  parseCompatHello,
   PEER_V2_LEGACY_UPGRADE_CAP_CEILING,
   randomHex,
+  runCompatDown,
+  runCompatUp,
   signE2eeTranscript,
   verifyE2eeTranscript,
+  type CompatSecurityFloor,
+  type CompatStep,
   type DeviceCapabilities,
   type E2eeChannel,
   type HubEnvelopePayload,
-  type NodeGrant
+  type NodeGrant,
+  type ProtocolCompatError
 } from '@harbor/contracts'
 import type { NodeIdentity } from './identity.js'
 
@@ -42,11 +58,20 @@ type EncryptedPeerWireMessage =
   | { readonly type: 'stream'; readonly channel: string; readonly data: unknown }
   | { readonly type: 'release'; readonly channel?: string }
 
+export interface PeerRouteNegotiation {
+  readonly localVersion: number
+  readonly remoteVersion: number
+  readonly wireVersion: number
+  readonly effectiveCapabilities: readonly string[]
+  readonly maxFrameBytes: number
+}
+
 export interface PeerRouteLink {
   readonly hubId: string
   readonly channelId: string
   readonly peerNodeId: string
   readonly peerPublicKey: string
+  readonly negotiation?: PeerRouteNegotiation
   name?: string
   pairingVersion: 2 | 3
   grant: NodeGrant
@@ -124,6 +149,16 @@ export interface PeerHandshakeManagerDeps {
   ) => Promise<unknown>
   readonly onStreamPacket: (peerNodeId: string, channel: string, data: unknown) => void
   readonly onReleaseChannel: (peerNodeId: string, channel?: string) => void
+  readonly getRelayNegotiation?: (hubId: string) => {
+    readonly effectiveCapabilities?: readonly string[]
+    readonly maxFrameBytes?: number
+  } | undefined
+  readonly protocolVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly maxFrameBytes?: number
+  readonly securityFloor?: CompatSecurityFloor
+  readonly compatSteps?: readonly CompatStep<any, any>[]
+  readonly onCompatError?: (peerNodeId: string, error: ProtocolCompatError) => void
 }
 
 interface OutboundDial {
@@ -137,6 +172,7 @@ interface OutboundDial {
   readonly inviteId?: string
   readonly oneTimeSecret?: string
   sasCode?: string
+  negotiation?: PeerRouteNegotiation
   state: 'handshaking' | 'pending'
   expiresAtMs?: number
   timer: ReturnType<typeof setTimeout>
@@ -157,6 +193,7 @@ interface InboundPendingHandshake {
   readonly responderEphPublicKey: string
   readonly responderNonce: string
   readonly transcriptHash: string
+  readonly negotiation: PeerRouteNegotiation
   readonly inviteId?: string
   readonly createdAtMs: number
 }
@@ -178,6 +215,25 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
 
   const keyOf = (hubId: string, peerId: string, channelId: string) => `${hubId}:${peerId}:${channelId}`
 
+  const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const localCapabilities = deps.capabilities ?? NODE_CAPABILITIES
+  const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
+  const compatSteps = deps.compatSteps ?? COMPAT_STEPS
+
+  function createCompatError(message: string, compatError: ProtocolCompatError): Error & { compatError: ProtocolCompatError } {
+    return Object.assign(new Error(message), { compatError })
+  }
+
+  function applyOutboundCompat<T>(value: T, neg: PeerRouteNegotiation): T {
+    if (neg.localVersion === neg.wireVersion) return value
+    return runCompatDown<T>(value, neg.localVersion, neg.wireVersion, compatSteps)
+  }
+
+  function applyInboundCompat<T>(value: T, neg: PeerRouteNegotiation): T {
+    if (neg.localVersion === neg.wireVersion) return value
+    return runCompatUp<T>(value, neg.wireVersion, neg.localVersion, compatSteps)
+  }
+
   function sweepInboundHandshakes(nowMs = now()): void {
     for (const [k, hs] of inboundHandshakes) {
       if (nowMs - hs.createdAtMs > handshakeTtlMs) {
@@ -198,6 +254,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
     peerPublicKey: string,
     peerInitialName: string | undefined,
     e2ee: E2eeChannel,
+    negotiation: PeerRouteNegotiation,
     onReadyOnce?: (link: PeerRouteLink) => void
   ): PeerRouteLink {
     const mapKey = keyOf(hubId, peerNodeId, channelId)
@@ -216,7 +273,23 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
 
     function sendEncrypted(msg: EncryptedPeerWireMessage): boolean {
       if (closed) return false
-      const bytes = utf8Encoder.encode(JSON.stringify(msg))
+      let outgoing: EncryptedPeerWireMessage
+      try {
+        outgoing = applyOutboundCompat(msg, negotiation)
+      } catch (error) {
+        const compatError = createProtocolCompatError({
+          code: 'COMPAT_STEP_MISSING',
+          layer: 'peer',
+          localVersion: negotiation.localVersion,
+          remoteVersion: negotiation.remoteVersion,
+          upgradeTarget: 'local',
+          message: error instanceof Error ? error.message : 'Outbound peer compat transform failed'
+        })
+        deps.onCompatError?.(peerNodeId, compatError)
+        destroy(true, 4002, 'compat transform failed', compatError)
+        return false
+      }
+      const bytes = utf8Encoder.encode(JSON.stringify(outgoing))
       const sealed = e2ee.seal(bytes)
       return deps.sendRelay(hubId, peerNodeId, channelId, {
         kind: 'e2ee.frame',
@@ -230,6 +303,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       channelId,
       peerNodeId,
       peerPublicKey,
+      negotiation,
       name: peerInitialName,
       pairingVersion: 2,
       grant: 'none',
@@ -279,7 +353,12 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
     }
 
-    function destroy(notifyRemote: boolean, code = 1000, reason = 'Closed'): void {
+    function destroy(
+      notifyRemote: boolean,
+      code = 1000,
+      reason = 'Closed',
+      compatError?: ProtocolCompatError
+    ): void {
       if (closed) return
       closed = true
       activeChannels.delete(mapKey)
@@ -292,7 +371,8 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         deps.sendRelay(hubId, peerNodeId, channelId, {
           kind: 'e2ee.close',
           code,
-          reason
+          reason,
+          ...(compatError ? { compatError } : {})
         })
       }
       if (ready) {
@@ -398,7 +478,15 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
     }
 
-    activeChannels.set(mapKey, { channel: e2ee, link, handleWire, destroy })
+    activeChannels.set(mapKey, {
+      channel: e2ee,
+      link,
+      handleWire: (rawMsg) => {
+        const msg = applyInboundCompat(rawMsg, negotiation)
+        handleWire(msg)
+      },
+      destroy
+    })
     deps.onRouteEstablished(link)
     link.sendPermissions('hello', deps.getLocalPermissions(peerNodeId))
     return link
@@ -467,7 +555,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           nonce,
           transcriptVersion: 2,
           canonicalHubKey,
-          ...(input.inviteId ? { inviteId: input.inviteId } : {})
+          ...(input.inviteId ? { inviteId: input.inviteId } : {}),
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: localVersion,
+          capabilities: [...localCapabilities]
         })
         if (!sent) {
           clearTimeout(timer)
@@ -534,6 +625,100 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
 
+        const parsedCompat = parseCompatHello(
+          {
+            compatTag: payload.compatTag,
+            protocolVersion: payload.protocolVersion,
+            capabilities: payload.capabilities ?? []
+          },
+          { layer: 'peer', localVersion }
+        )
+        if (!parsedCompat.ok) {
+          deps.onCompatError?.(fromId, parsedCompat.error)
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: parsedCompat.error.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible',
+            compatError: parsedCompat.error
+          })
+          return
+        }
+
+        const neg = negotiateProtocol({
+          layer: 'peer',
+          localVersion,
+          remoteVersion: parsedCompat.value.protocolVersion,
+          localCapabilities,
+          remoteCapabilities: parsedCompat.value.capabilities,
+          securityFloor: deps.securityFloor
+        })
+        if (!neg.ok) {
+          deps.onCompatError?.(fromId, neg.error)
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'protocol incompatible',
+            compatError: neg.error
+          })
+          return
+        }
+
+        const relayNeg = deps.getRelayNegotiation?.(hubId)
+        const pathRes = computePathEffectiveCapabilities({
+          layer: 'peer',
+          localVersion,
+          remoteVersion: parsedCompat.value.protocolVersion,
+          localCapabilities,
+          remoteCapabilities: parsedCompat.value.capabilities,
+          ...(relayNeg?.effectiveCapabilities !== undefined
+            ? { relayCapabilities: relayNeg.effectiveCapabilities }
+            : {}),
+          localMaxFrameBytes,
+          remoteMaxFrameBytes: localMaxFrameBytes,
+          ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
+        })
+        if (!pathRes.ok) {
+          deps.onCompatError?.(fromId, pathRes.error)
+          deps.sendRelay(hubId, fromId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'path incompatible',
+            compatError: pathRes.error
+          })
+          return
+        }
+
+        if (localVersion > neg.value.wireVersion) {
+          const chainCheck = checkCompatChainRange(neg.value.wireVersion, localVersion, compatSteps)
+          if (!chainCheck.ok) {
+            const compatError = createProtocolCompatError({
+              code: 'COMPAT_STEP_MISSING',
+              layer: 'peer',
+              localVersion,
+              remoteVersion: parsedCompat.value.protocolVersion,
+              upgradeTarget: 'local',
+              message: chainCheck.message,
+              reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+            })
+            deps.onCompatError?.(fromId, compatError)
+            deps.sendRelay(hubId, fromId, channelId, {
+              kind: 'e2ee.close',
+              code: 4002,
+              reason: 'compat step missing',
+              compatError
+            })
+            return
+          }
+        }
+
+        const canonicalCaps = canonicalizeE2eeCapabilities(pathRes.value.effectiveCapabilities)
+        const negotiation: PeerRouteNegotiation = {
+          localVersion,
+          remoteVersion: parsedCompat.value.protocolVersion,
+          wireVersion: neg.value.wireVersion,
+          effectiveCapabilities: canonicalCaps,
+          maxFrameBytes: pathRes.value.effectiveMaxFrameBytes ?? localMaxFrameBytes
+        }
         const nowMs = now()
         sweepInboundHandshakes(nowMs)
 
@@ -552,7 +737,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           initiatorKind: 'node',
           channelId,
           inviteId: payload.inviteId,
-          canonicalHubKey: effectiveCanonicalKey
+          canonicalHubKey: effectiveCanonicalKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          wireVersion: negotiation.wireVersion,
+          effectiveCapabilities: negotiation.effectiveCapabilities
         })
         const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
 
@@ -569,6 +757,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           responderEphPublicKey: respEph.publicKey,
           responderNonce: respNonce,
           transcriptHash,
+          negotiation,
           inviteId: payload.inviteId,
           createdAtMs: nowMs
         })
@@ -582,7 +771,11 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           nonce: respNonce,
           signature,
           transcriptVersion: 2,
-          canonicalHubKey: effectiveCanonicalKey
+          canonicalHubKey: effectiveCanonicalKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: localVersion,
+          wireVersion: negotiation.wireVersion,
+          capabilities: [...negotiation.effectiveCapabilities]
         })
         return
       }
@@ -628,6 +821,111 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
 
+        const parsedRespCompat = parseCompatHello(
+          {
+            compatTag: payload.compatTag,
+            protocolVersion: payload.protocolVersion,
+            capabilities: payload.capabilities ?? []
+          },
+          { layer: 'peer', localVersion }
+        )
+        if (!parsedRespCompat.ok) {
+          clearTimeout(dial.timer)
+          outboundDials.delete(mapKey)
+          deps.onCompatError?.(dial.targetNodeId, parsedRespCompat.error)
+          dial.reject(createCompatError(parsedRespCompat.error.message, parsedRespCompat.error))
+          return
+        }
+
+        const respNeg = negotiateProtocol({
+          layer: 'peer',
+          localVersion,
+          remoteVersion: parsedRespCompat.value.protocolVersion,
+          localCapabilities,
+          remoteCapabilities: parsedRespCompat.value.capabilities,
+          securityFloor: deps.securityFloor
+        })
+        if (!respNeg.ok) {
+          clearTimeout(dial.timer)
+          outboundDials.delete(mapKey)
+          deps.onCompatError?.(dial.targetNodeId, respNeg.error)
+          dial.reject(createCompatError(respNeg.error.message, respNeg.error))
+          return
+        }
+
+        const relayNeg = deps.getRelayNegotiation?.(hubId)
+        const pathRes = computePathEffectiveCapabilities({
+          layer: 'peer',
+          localVersion,
+          remoteVersion: parsedRespCompat.value.protocolVersion,
+          localCapabilities,
+          remoteCapabilities: parsedRespCompat.value.capabilities,
+          ...(relayNeg?.effectiveCapabilities !== undefined
+            ? { relayCapabilities: relayNeg.effectiveCapabilities }
+            : {}),
+          localMaxFrameBytes,
+          remoteMaxFrameBytes: localMaxFrameBytes,
+          ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
+        })
+        if (!pathRes.ok) {
+          clearTimeout(dial.timer)
+          outboundDials.delete(mapKey)
+          deps.onCompatError?.(dial.targetNodeId, pathRes.error)
+          dial.reject(createCompatError(pathRes.error.message, pathRes.error))
+          return
+        }
+
+        if (localVersion > respNeg.value.wireVersion) {
+          const chainCheck = checkCompatChainRange(respNeg.value.wireVersion, localVersion, compatSteps)
+          if (!chainCheck.ok) {
+            clearTimeout(dial.timer)
+            outboundDials.delete(mapKey)
+            const compatError = createProtocolCompatError({
+              code: 'COMPAT_STEP_MISSING',
+              layer: 'peer',
+              localVersion,
+              remoteVersion: parsedRespCompat.value.protocolVersion,
+              upgradeTarget: 'local',
+              message: chainCheck.message,
+              reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+            })
+            deps.onCompatError?.(dial.targetNodeId, compatError)
+            deps.sendRelay(hubId, dial.targetNodeId, channelId, {
+              kind: 'e2ee.close',
+              code: 4002,
+              reason: 'compat step missing',
+              compatError
+            })
+            dial.reject(createCompatError(compatError.message, compatError))
+            return
+          }
+        }
+
+        const expectedCaps = canonicalizeE2eeCapabilities(pathRes.value.effectiveCapabilities)
+        const reportedCaps = canonicalizeE2eeCapabilities(payload.capabilities)
+        if (
+          payload.wireVersion !== respNeg.value.wireVersion ||
+          reportedCaps.join(',') !== expectedCaps.join(',')
+        ) {
+          clearTimeout(dial.timer)
+          outboundDials.delete(mapKey)
+          deps.sendRelay(hubId, dial.targetNodeId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'protocol downgrade rejected'
+          })
+          dial.reject(new Error('目标节点协议协商结果被篡改或降级，已拒绝建链'))
+          return
+        }
+
+        const negotiation: PeerRouteNegotiation = {
+          localVersion,
+          remoteVersion: parsedRespCompat.value.protocolVersion,
+          wireVersion: respNeg.value.wireVersion,
+          effectiveCapabilities: expectedCaps,
+          maxFrameBytes: pathRes.value.effectiveMaxFrameBytes ?? localMaxFrameBytes
+        }
+
         const transcriptHash = computeE2eeTranscriptHash({
           version: 2,
           initiatorId: deps.identity.nodeId,
@@ -641,7 +939,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           initiatorKind: 'node',
           channelId,
           inviteId: dial.inviteId,
-          canonicalHubKey: effectiveRespKey
+          canonicalHubKey: effectiveRespKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          wireVersion: negotiation.wireVersion,
+          effectiveCapabilities: negotiation.effectiveCapabilities
         })
         if (!verifyE2eeTranscript('responder', transcriptHash, payload.signature, payload.responderPublicKey)) {
           clearTimeout(dial.timer)
@@ -658,6 +959,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         }
         dial.sasCode = derived.value.sasCode
+        dial.negotiation = negotiation
         deps.onOutgoingPairingChanged?.()
 
         const mySig = signE2eeTranscript('initiator', transcriptHash, deps.identity.secretKey)
@@ -738,7 +1040,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           const known = deps.getKnownPeer(fromId)
           if (known && !known.paused) {
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
-            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee)
+            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee, hs.negotiation)
             return
           }
         }
@@ -776,7 +1078,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             }
             deps.onAutoPairWithInvite(fromId, hs.initiatorPublicKey, hs.initiatorName)
             deps.sendRelay(hubId, fromId, channelId, { kind: 'e2ee.state', state: 'authorized' })
-            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee)
+            activateRoute(hubId, channelId, fromId, hs.initiatorPublicKey, hs.initiatorName, e2ee, hs.negotiation)
             return true
           },
           deny() {
@@ -823,6 +1125,13 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           dial.responderPublicKey,
           dial.responderName,
           dial.e2ee,
+          dial.negotiation ?? {
+            localVersion,
+            remoteVersion: localVersion,
+            wireVersion: localVersion,
+            effectiveCapabilities: canonicalizeE2eeCapabilities(localCapabilities),
+            maxFrameBytes: localMaxFrameBytes
+          },
           (readyLink) => dial.resolve(readyLink)
         )
         return
@@ -854,7 +1163,12 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           clearTimeout(dial.timer)
           outboundDials.delete(mapKey)
           deps.onOutgoingPairingChanged?.()
-          dial.reject(new Error(payload.reason || '对端关闭了握手通道'))
+          if (payload.compatError) {
+            deps.onCompatError?.(fromId, payload.compatError)
+            dial.reject(createCompatError(payload.compatError.message, payload.compatError))
+          } else {
+            dial.reject(new Error(payload.reason || '对端关闭了握手通道'))
+          }
         }
         const active = activeChannels.get(mapKey)
         if (active) {

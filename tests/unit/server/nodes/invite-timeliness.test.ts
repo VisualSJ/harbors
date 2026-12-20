@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   computeInviteProof,
   createE2eeChannel,
@@ -13,7 +16,9 @@ import {
   FRAME_KIND,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   INVITE_TTL_MS,
+  NODE_CAPABILITIES,
   nodeIdFromPublicKey,
   parsePairUrl,
   PROTOCOL_VERSION,
@@ -78,7 +83,10 @@ async function attemptClientAuth(
       publicKey: clientKey.publicKey,
       signature: signHubChallenge('client', ch.nonce, clientId, targetNodeId, clientKey.secretKey),
       targetNodeId,
-      ...(inviteId ? { inviteId } : {})
+      ...(inviteId ? { inviteId } : {}),
+      compatTag: COMPAT_PROTOCOL_TAG,
+      protocolVersion: COMPAT_PROTOCOL_VERSION,
+      capabilities: [...HUB_CAPABILITIES]
     })
   )
   return await new Promise((resolve) => {
@@ -373,6 +381,9 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         ephPublicKey: eph.publicKey,
         nonce,
         transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...CLIENT_CAPABILITIES],
         inviteId: input.inviteId,
         action: 'request'
       })
@@ -391,7 +402,10 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         initiatorKind: 'device',
         channelId,
         inviteId: input.inviteId,
-        canonicalHubKey: resp.payload.canonicalHubKey
+        canonicalHubKey: resp.payload.canonicalHubKey,
+        compatTag: resp.payload.compatTag,
+        wireVersion: resp.payload.wireVersion,
+        effectiveCapabilities: resp.payload.capabilities
       })
       expect(verifyE2eeTranscript('responder', transcriptHash, resp.payload.signature, hostIdentity.publicKey)).toBe(true)
 
@@ -509,6 +523,9 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         ephPublicKey: eph.publicKey,
         nonce,
         transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...NODE_CAPABILITIES],
         inviteId: input.inviteId
       })
       const resp = peerRelays.find((r) => r.payload.kind === 'e2ee.resp')!
@@ -526,7 +543,10 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         initiatorKind: 'node',
         channelId,
         inviteId: input.inviteId,
-        canonicalHubKey: resp.payload.canonicalHubKey
+        canonicalHubKey: resp.payload.canonicalHubKey,
+        compatTag: resp.payload.compatTag,
+        wireVersion: resp.payload.wireVersion,
+        effectiveCapabilities: resp.payload.capabilities
       })
 
       peerRelays.length = 0
@@ -652,6 +672,9 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         ephPublicKey: eph.publicKey,
         nonce,
         transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...CLIENT_CAPABILITIES],
         action: 'status'
       })
       const resp = relays.find((r) => r.payload.kind === 'e2ee.resp')!
@@ -668,7 +691,10 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
         responderNonce: resp.payload.nonce,
         initiatorKind: 'device',
         channelId,
-        canonicalHubKey: resp.payload.canonicalHubKey
+        canonicalHubKey: resp.payload.canonicalHubKey,
+        compatTag: resp.payload.compatTag,
+        wireVersion: resp.payload.wireVersion,
+        effectiveCapabilities: resp.payload.capabilities
       })
       const keys = deriveE2eeSessionKeys('initiator', eph.secretKey, resp.payload.ephPublicKey, transcriptHash)
       if (!keys.ok) throw new Error('key derivation failed')
@@ -686,7 +712,13 @@ describe('Invite timeliness, capacity bounds, and security guarantees', () => {
       const helloFrame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
         id: '1',
         method: RPC_METHOD.HELLO,
-        params: { protocolVersion: PROTOCOL_VERSION, token: 'e2ee-paired-browser', clientKind: 'frontend' }
+        params: {
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: PROTOCOL_VERSION,
+          token: 'e2ee-paired-browser',
+          clientKind: 'frontend',
+          capabilities: [...CLIENT_CAPABILITIES]
+        }
       })
       if (!helloFrame.ok) throw new Error('encode hello failed')
       const sealedHello = clientChannel.seal(helloFrame.value)

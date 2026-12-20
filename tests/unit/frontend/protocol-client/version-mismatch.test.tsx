@@ -4,10 +4,15 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildPairUrl,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  createProtocolCompatError,
   encodeJsonFrame,
   FRAME_KIND,
   FrameDecoder,
   generateEd25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   randomHex,
   WS_CLOSE_CODES,
@@ -70,7 +75,7 @@ describe('isProtocolVersionMismatchError', () => {
 })
 
 describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation', () => {
-  it('sets versionMismatch=true on hello Unsupported protocolVersion error', async () => {
+  it('sets versionMismatch=true only when hello returns structured compatError (ADR-0020)', async () => {
     let instance: FakeWs | undefined
     class FakeWs {
       static OPEN = 1
@@ -94,11 +99,20 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
         const decoded = decoder.push(raw)
         if (!decoded.ok) return
         const req = JSON.parse(new TextDecoder().decode(decoded.value[0]!.payload)) as RpcRequest
+        const compatError = createProtocolCompatError({
+          code: 'SECURITY_FLOOR_REJECTED',
+          layer: 'rpc',
+          localVersion: 1,
+          remoteVersion: 2,
+          upgradeTarget: 'local',
+          message: 'Unsupported protocolVersion 2; expected 1'
+        })
         const reply = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, {
           id: req.id,
           error: {
             code: 'INVALID_ARGUMENT',
-            message: 'Unsupported protocolVersion 2; expected 1'
+            message: 'Unsupported protocolVersion 2; expected 1',
+            details: { compatError }
           }
         })
         if (reply.ok) {
@@ -121,7 +135,7 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
     expect(client.getConnectionSnapshot().error).toContain('Unsupported protocolVersion 2; expected 1')
   })
 
-  it('sets versionMismatch=true on WS close code 4002 even with generic reason', async () => {
+  it('does not infer versionMismatch from bare WS close code 4002 without structured compatError (ADR-0020)', async () => {
     let instance: FakeWs | undefined
     class FakeWs {
       static OPEN = 1
@@ -148,8 +162,9 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
     instance!.onclose?.({ code: WS_CLOSE_CODES.PROTOCOL_ERROR, reason: 'Protocol mismatch' })
     const res = await connecting
     expect(res.ok).toBe(false)
-    expect(client.getConnectionSnapshot().state).toBe('error')
-    expect(client.getConnectionSnapshot().versionMismatch).toBe(true)
+    expect(client.getConnectionSnapshot().state).toBe('disconnected')
+    expect(client.getConnectionSnapshot().versionMismatch).toBeUndefined()
+    expect(client.getConnectionSnapshot().compatError).toBeNull()
     expect(client.getConnectionSnapshot().error).toBe('Protocol mismatch')
   })
 
@@ -186,7 +201,15 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
       onclose: ((ev: { code: number; reason: string }) => void) | null = null
       constructor() {
         queueMicrotask(() => {
-          this.onmessage?.({ data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16) }) })
+          this.onmessage?.({
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
+          })
         })
       }
       send(raw: string) {
@@ -205,6 +228,10 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
                 payload: {
                   kind: 'e2ee.resp',
                   transcriptVersion: 1,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES],
                   responderNodeId: hostId,
                   responderPublicKey: hostKey.publicKey,
                   ephPublicKey: randomHex(32),

@@ -14,6 +14,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   buildPairUrl,
   computeHubAuthHmac,
@@ -28,6 +31,7 @@ import {
   decodeJsonPayload,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   parsePairUrl,
   PROTOCOL_VERSION,
@@ -277,7 +281,7 @@ describe('M5: Hub default single-service web & explicit --no-web blind relay', (
     expect(await indexRes.text()).toContain('meta name="harbor-access" content="hub"')
     const health = await fetch(`${hub!.httpUrl}/healthz`)
     expect(health.status).toBe(200)
-    expect(await health.json()).toEqual({ ok: true })
+    expect(await health.json()).toMatchObject({ ok: true, compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION })
 
     // Verify /ws relay still accepts challenge/auth normally
     const nodeKey = generateEd25519KeyPair()
@@ -294,7 +298,10 @@ describe('M5: Hub default single-service web & explicit --no-web blind relay', (
         publicKey: nodeKey.publicKey,
         signature: signHubChallenge('node', ch.nonce, nodeId, nodeId, nodeKey.secretKey),
         secretHmac: computeHubAuthHmac(secret, ch.nonce, nodeId),
-        visibility: 'paired_only'
+        visibility: 'paired_only',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     const [rawWelcome] = await once(ws, 'message')
@@ -584,7 +591,10 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
                 publicKey: mobileKey.publicKey,
                 signature: signHubChallenge('client', msg.nonce, mobileId, targetNodeId, mobileKey.secretKey),
                 targetNodeId,
-                ...(opts.useInvite ? { inviteId } : {})
+                ...(opts.useInvite ? { inviteId } : {}),
+                compatTag: COMPAT_PROTOCOL_TAG,
+                protocolVersion: COMPAT_PROTOCOL_VERSION,
+                capabilities: [...HUB_CAPABILITIES]
               })
             )
             return
@@ -603,6 +613,9 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
                   ephPublicKey: eph.publicKey,
                   nonce: initNonce,
                   transcriptVersion: 2,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: [...CLIENT_CAPABILITIES],
                   ...(opts.useInvite ? { inviteId } : {}),
                   action: opts.action
                 }
@@ -627,7 +640,10 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
                 initiatorKind: 'device',
                 channelId,
                 inviteId: opts.useInvite ? inviteId : undefined,
-                canonicalHubKey
+                canonicalHubKey,
+                compatTag: p.compatTag,
+                wireVersion: p.wireVersion,
+                effectiveCapabilities: p.capabilities
               })
               expect(verifyE2eeTranscript('responder', th, p.signature, p.responderPublicKey)).toBe(true)
               const keys = deriveE2eeSessionKeys('initiator', eph.secretKey, p.ephPublicKey, th)
@@ -746,6 +762,7 @@ describe('M5: Three deployment modes regression & LAN TLS fail-closed', () => {
     }
 
     const helloRes = await sendEncryptedRpc('rpc-hello-1', RPC_METHOD.HELLO, {
+      compatTag: COMPAT_PROTOCOL_TAG,
       protocolVersion: PROTOCOL_VERSION,
       token: 'e2ee-paired-browser',
       clientKind: 'remote',

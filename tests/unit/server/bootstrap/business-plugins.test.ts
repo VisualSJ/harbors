@@ -371,6 +371,7 @@ it('negotiates local control only, persists switches across boots and rejects st
     expect(
       (
         await exchange(RPC_METHOD.HELLO, {
+          compatTag: 'harbor.compat.v1',
           protocolVersion: PROTOCOL_VERSION,
           token,
           clientKind: 'frontend',

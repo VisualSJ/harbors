@@ -35,6 +35,14 @@ export interface E2eeTranscriptInput {
   readonly channelId?: string
   readonly inviteId?: string
   readonly canonicalHubKey?: string
+  /**
+   * When any v2 security or compat negotiation field is present, the transcript
+   * upgrades to `harbor-e2ee-v2` and binds hub/channel context plus compatTag,
+   * wireVersion, and canonical sorted effectiveCapabilities under Ed25519.
+   */
+  readonly compatTag?: string
+  readonly wireVersion?: number
+  readonly effectiveCapabilities?: readonly string[]
 }
 
 export interface DerivedE2eeKeys {
@@ -170,6 +178,13 @@ export function generateX25519KeyPair(): X25519KeyPair {
   }
 }
 
+export function canonicalizeE2eeCapabilities(
+  capabilities: readonly string[] | undefined
+): string[] {
+  if (!capabilities || capabilities.length === 0) return []
+  return [...new Set(capabilities)].sort((a, b) => a.localeCompare(b))
+}
+
 function normalizeIpv6Host(hostname: string): string {
   const lower = hostname.toLowerCase().replace(/\.+$/, '')
   return lower.includes(':') && !lower.startsWith('[') ? `[${lower}]` : lower
@@ -249,14 +264,20 @@ export function deriveCanonicalHubKey(input: {
 }
 
 export function computeE2eeTranscriptHash(input: E2eeTranscriptInput): string {
+  const bindCompat =
+    input.compatTag !== undefined ||
+    input.wireVersion !== undefined ||
+    input.effectiveCapabilities !== undefined
   const useV2 =
     input.version === 2 ||
     (input.version !== 1 &&
       (input.initiatorKind !== undefined ||
         input.channelId !== undefined ||
         input.inviteId !== undefined ||
-        input.canonicalHubKey !== undefined))
+        input.canonicalHubKey !== undefined ||
+        bindCompat))
   if (useV2) {
+    const canonicalCaps = canonicalizeE2eeCapabilities(input.effectiveCapabilities).join(',')
     const canonical = [
       'harbor-e2ee-v2',
       input.initiatorId,
@@ -270,7 +291,14 @@ export function computeE2eeTranscriptHash(input: E2eeTranscriptInput): string {
       input.initiatorKind ?? '',
       input.channelId ?? '',
       input.inviteId ?? '',
-      input.canonicalHubKey ?? ''
+      input.canonicalHubKey ?? '',
+      ...(bindCompat
+        ? [
+            input.compatTag ?? '',
+            input.wireVersion !== undefined ? String(input.wireVersion) : '',
+            canonicalCaps
+          ]
+        : [])
     ].join('|')
     return sha256Hex(canonical)
   }

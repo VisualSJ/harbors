@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  COMPAT_PROTOCOL_TAG,
+  ProtocolCompatErrorSchema,
+  type ProtocolCompatError
+} from '../../compat/index.js'
 import type { HubLinkState } from '../../events/index.js'
 import { DeviceCapabilitiesSchema, type DeviceCapabilities } from './authz.js'
 
@@ -31,7 +36,10 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
       inviteId: inviteIdSchema.optional(),
       action: z.enum(['status', 'request']).optional(),
       transcriptVersion: z.union([z.literal(1), z.literal(2)]).optional(),
-      canonicalHubKey: z.string().max(256).optional()
+      canonicalHubKey: z.string().max(256).optional(),
+      compatTag: z.literal(COMPAT_PROTOCOL_TAG).optional(),
+      protocolVersion: z.number().int().positive().safe().optional(),
+      capabilities: z.array(z.string().min(1).max(128)).max(256).optional()
     })
     .strict(),
   z
@@ -44,7 +52,11 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
       nonce: hex64,
       signature: hex128,
       transcriptVersion: z.union([z.literal(1), z.literal(2)]).optional(),
-      canonicalHubKey: z.string().max(256).optional()
+      canonicalHubKey: z.string().max(256).optional(),
+      compatTag: z.literal(COMPAT_PROTOCOL_TAG).optional(),
+      protocolVersion: z.number().int().positive().safe().optional(),
+      wireVersion: z.number().int().positive().safe().optional(),
+      capabilities: z.array(z.string().min(1).max(128)).max(256).optional()
     })
     .strict(),
   z
@@ -75,7 +87,8 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('e2ee.close'),
       code: z.number().int().min(1000).max(4999).optional(),
-      reason: z.string().max(256).optional()
+      reason: z.string().max(256).optional(),
+      compatError: ProtocolCompatErrorSchema.optional()
     })
     .strict()
 ])
@@ -94,7 +107,11 @@ export const HubClientMessageSchema = z.discriminatedUnion('type', [
       name: z.string().max(160).optional(),
       visibility: HubVisibilitySchema.default('paired_only'),
       allowedClients: z.array(hex64).max(1024).default([]),
-      activeInvites: z.array(inviteIdSchema).max(128).default([])
+      activeInvites: z.array(inviteIdSchema).max(128).default([]),
+      compatTag: z.string().min(1).max(64).optional(),
+      protocolVersion: z.number().int().positive().safe().optional(),
+      capabilities: z.array(z.string().min(1).max(128)).max(256).optional(),
+      maxFrameBytes: z.number().int().positive().safe().optional()
     })
     .strict(),
   z
@@ -105,7 +122,11 @@ export const HubClientMessageSchema = z.discriminatedUnion('type', [
       signature: hex128,
       targetNodeId: hex64,
       inviteId: inviteIdSchema.optional(),
-      secretHmac: hex64.optional()
+      secretHmac: hex64.optional(),
+      compatTag: z.string().min(1).max(64).optional(),
+      protocolVersion: z.number().int().positive().safe().optional(),
+      capabilities: z.array(z.string().min(1).max(128)).max(256).optional(),
+      maxFrameBytes: z.number().int().positive().safe().optional()
     })
     .strict(),
   z
@@ -153,6 +174,10 @@ export type HubServerMessage =
       readonly type: 'hub.challenge'
       readonly nonce: string
       readonly serverTimeMs: number
+      readonly compatTag?: string
+      readonly protocolVersion?: number
+      readonly maxFrameBytes?: number
+      readonly capabilities?: readonly string[]
     }
   | {
       readonly type: 'hub.welcome'
@@ -160,6 +185,13 @@ export type HubServerMessage =
       readonly actorId: string
       readonly role: 'node' | 'client'
       readonly serverTimeMs: number
+      readonly compatTag?: string
+      readonly protocolVersion?: number
+      readonly wireVersion?: number
+      readonly maxFrameBytes?: number
+      readonly buildId?: string
+      readonly capabilities?: readonly string[]
+      readonly effectiveCapabilities?: readonly string[]
     }
   | {
       readonly type: 'hub.directory'
@@ -186,6 +218,7 @@ export type HubServerMessage =
       readonly type: 'hub.error'
       readonly code: string
       readonly message: string
+      readonly compatError?: ProtocolCompatError
     }
 
 export interface HubUpstreamConfig {

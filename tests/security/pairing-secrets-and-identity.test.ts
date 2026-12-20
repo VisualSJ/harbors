@@ -17,12 +17,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
   buildPairUrl,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   computeInviteProof,
   deriveCanonicalHubKey,
   deriveE2eeSessionKeys,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   HUB_SECRET_MIN_LENGTH,
   isPublicPlaintextWsUrl,
   nodeIdFromPublicKey,
@@ -426,6 +430,9 @@ describe('M4 Pairing security, canonicalHubKey, and E2EE v2 transcript', () => {
       ephPublicKey: devEph.publicKey,
       nonce: devNonce,
       transcriptVersion: 2,
+      compatTag: COMPAT_PROTOCOL_TAG,
+      protocolVersion: COMPAT_PROTOCOL_VERSION,
+      capabilities: [...CLIENT_CAPABILITIES],
       inviteId: 'inv_ok_1234',
       action: 'request'
     })
@@ -445,7 +452,10 @@ describe('M4 Pairing security, canonicalHubKey, and E2EE v2 transcript', () => {
         initiatorKind: 'device',
         channelId: 'ch_ok',
         inviteId: 'inv_ok_1234',
-        canonicalHubKey: 'wss://hub.example.com/ws'
+        canonicalHubKey: 'wss://hub.example.com/ws',
+        compatTag: resp.compatTag,
+        wireVersion: resp.wireVersion,
+        effectiveCapabilities: resp.capabilities
       })
       const derived = deriveE2eeSessionKeys('initiator', devEph.secretKey, resp.ephPublicKey, th)
       expect(derived.ok).toBe(true)
@@ -501,7 +511,10 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
         signature: signHubChallenge('node', ch.nonce, hostId, hostId, hostKey.secretKey),
         visibility: 'paired_only',
         allowedClients: [],
-        activeInvites: []
+        activeInvites: [],
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     await once(hostWs, 'message')
@@ -518,7 +531,10 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
         publicKey: probeKey.publicKey,
         signature: signHubChallenge('client', pCh.nonce, probeId, hostId, probeKey.secretKey),
         targetNodeId: hostId,
-        inviteId: 'inv_probe_oracle_1234'
+        inviteId: 'inv_probe_oracle_1234',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     const [code, reason] = await closedP
@@ -720,7 +736,10 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
           clientId: devId,
           publicKey: key.publicKey,
           signature: signHubChallenge('client', ch.nonce, devId, nodes.nodeId(), key.secretKey),
-          targetNodeId: nodes.nodeId()
+          targetNodeId: nodes.nodeId(),
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: COMPAT_PROTOCOL_VERSION,
+          capabilities: [...HUB_CAPABILITIES]
         })
       )
       const outcome = await result
@@ -754,7 +773,16 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
     await once(wss, 'listening')
     const port = (wss.address() as { port: number }).port
     wss.on('connection', (ws) => {
-      ws.send(JSON.stringify({ type: 'hub.challenge', nonce: randomHex(32), serverTimeMs: Date.now() }))
+      ws.send(
+        JSON.stringify({
+          type: 'hub.challenge',
+          nonce: randomHex(32),
+          serverTimeMs: Date.now(),
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: COMPAT_PROTOCOL_VERSION,
+          capabilities: [...HUB_CAPABILITIES]
+        })
+      )
       ws.once('message', (raw) => {
         const msg = JSON.parse(String(raw)) as { name?: string }
         dirObserved.push(msg.name)

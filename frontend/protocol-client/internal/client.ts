@@ -1,20 +1,32 @@
 import { CHAT_ATTACHMENT_LIMITS, randomUuid, resourceHost } from '@harbor/contracts'
 import { targetHost, hostParams, hostReply, ptyBase64 } from './host.js'
 import {
+  consumeLastHubCompatError,
   createHubE2eeSocket,
+  getLastHubBuildMismatch,
   hubBrowserAccess,
   isHubClient,
   resolveHubEndpointConfig,
+  type HubCompatRuntimeOptions,
   type SocketLike
 } from './hub-e2ee.js'
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
+  checkCompatChainRange,
   CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
+  createProtocolCompatError,
   FRAME_KIND,
   FrameDecoder,
-  PROTOCOL_VERSION,
+  negotiateProtocol,
+  normalizeBuildId,
+  ProtocolCompatErrorSchema,
   RPC_METHOD,
   RPC_POLICIES,
+  runCompatDown,
+  runCompatUp,
   WS_CLOSE_CODES,
   createHarborError,
   decodeJsonPayload,
@@ -28,9 +40,11 @@ import {
   ok,
   type ChatAttachmentMeta,
   type ChatAttachmentRef,
+  type CompatStep,
   type FrameKind,
   type HarborError,
   type LanAccess,
+  type ProtocolCompatError,
   type Result,
   validateRpcParams,
   type RequestParams,
@@ -43,7 +57,6 @@ import {
   type TraceContext
 } from '@harbor/contracts'
 import { clientTrace, notify, recordClientDiagnostic, recordDelivery } from './diagnostics.js'
-import { isProtocolVersionMismatchError } from './version-mismatch.js'
 
 export type ConnectionState =
   | 'disconnected'
@@ -60,6 +73,10 @@ export type ConnectionState =
 export interface ProtocolClientConfig {
   readonly wsUrl: string
   readonly token: string
+  readonly protocolVersion?: number
+  readonly compatSteps?: readonly CompatStep<any, any>[]
+  readonly localBuildId?: string
+  readonly relayCapabilityRequirements?: Readonly<Record<string, readonly string[]>>
 }
 
 export interface HarborHostBridge {
@@ -87,10 +104,48 @@ export interface ConnectionSnapshot {
   readonly hostOffline?: boolean
   readonly authFailed?: boolean
   readonly versionMismatch?: boolean
+  readonly compatError?: ProtocolCompatError | null
+  readonly buildMismatch?: boolean
   readonly state: ConnectionState
   readonly wsUrl: string
   readonly error: string | null
   readonly serverInfo: Readonly<Record<string, unknown>> | null
+}
+
+/**
+ * Extracts only validated structured ProtocolCompatError payloads.
+ * Never infers version mismatch or upgrade targets from bare close code 4002
+ * or error message regexes.
+ */
+export function extractStructuredCompatError(
+  error: Pick<HarborError, 'details'> | null | undefined
+): ProtocolCompatError | null {
+  const candidate = error?.details?.compatError
+  if (!candidate || typeof candidate !== 'object') return null
+  const parsed = ProtocolCompatErrorSchema.safeParse(candidate)
+  return parsed.success ? parsed.data : null
+}
+
+export function readLocalBuildId(): string | undefined {
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="harbor-build-id"]')?.getAttribute('content')
+    const normalized = normalizeBuildId(meta)
+    if (normalized) return normalized
+  }
+  const injected = (globalThis as { __HARBOR_BUILD_ID__?: unknown }).__HARBOR_BUILD_ID__
+  return normalizeBuildId(injected)
+}
+
+export function isSameOriginDeploymentWs(wsUrl: string, hubMode: boolean): boolean {
+  if (hubMode) return false
+  if (workbenchMeta()) return true
+  if (typeof location === 'undefined' || !location.host) return false
+  try {
+    const parsed = new URL(wsUrl)
+    return parsed.host.toLowerCase() === location.host.toLowerCase()
+  } catch {
+    return false
+  }
 }
 
 export interface PtyDataMessage {
@@ -328,6 +383,10 @@ export function saveConnectionConfig(config: ProtocolClientConfig): void {
 export class HarborProtocolClient {
   private config: ProtocolClientConfig
   private socket: SocketLike | null = null
+  private hubModeActive = false
+  private wireVersion: number
+  private readonly localVersion: number
+  private readonly compatSteps: readonly CompatStep<any, any>[]
   private readonly decoder = new FrameDecoder()
   private cancelConnect?: () => void
   private nextRpcId = 1
@@ -339,9 +398,18 @@ export class HarborProtocolClient {
 
   constructor(initialConfig?: Partial<ProtocolClientConfig>) {
     const defaults = readInitialConnectionConfig()
+    this.localVersion = initialConfig?.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+    this.wireVersion = this.localVersion
+    this.compatSteps = initialConfig?.compatSteps ?? COMPAT_STEPS
     this.config = {
       wsUrl: initialConfig?.wsUrl ?? defaults.wsUrl,
-      token: initialConfig?.token ?? defaults.token
+      token: initialConfig?.token ?? defaults.token,
+      ...(initialConfig?.protocolVersion !== undefined ? { protocolVersion: initialConfig.protocolVersion } : {}),
+      ...(initialConfig?.compatSteps !== undefined ? { compatSteps: initialConfig.compatSteps } : {}),
+      ...(initialConfig?.localBuildId !== undefined ? { localBuildId: initialConfig.localBuildId } : {}),
+      ...(initialConfig?.relayCapabilityRequirements !== undefined
+        ? { relayCapabilityRequirements: initialConfig.relayCapabilityRequirements }
+        : {})
     }
     this.snapshot = {
       state: 'disconnected',
@@ -405,9 +473,21 @@ export class HarborProtocolClient {
       return err(createHarborError('UNAUTHORIZED', errorMsg))
     }
 
+    const hubCompatOptions: HubCompatRuntimeOptions = {
+      protocolVersion: this.localVersion,
+      compatSteps: this.compatSteps,
+      ...(this.config.localBuildId !== undefined ? { localBuildId: this.config.localBuildId } : {}),
+      ...(this.config.relayCapabilityRequirements !== undefined
+        ? { relayCapabilityRequirements: this.config.relayCapabilityRequirements }
+        : {})
+    }
+    this.hubModeActive = hubMode
+    this.wireVersion = this.localVersion
     let ws: SocketLike
     try {
-      ws = hubMode ? createHubE2eeSocket() : (new WebSocket(this.config.wsUrl) as unknown as SocketLike)
+      ws = hubMode
+        ? createHubE2eeSocket(hubCompatOptions)
+        : (new WebSocket(this.config.wsUrl) as unknown as SocketLike)
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Failed to open WebSocket'
       this.updateSnapshot({
@@ -452,41 +532,108 @@ export class HarborProtocolClient {
         })
 
         if (this.socket !== ws) return
+        const localBuildId = normalizeBuildId(this.config.localBuildId) ?? readLocalBuildId()
+        const sameOriginDeployment = isSameOriginDeploymentWs(this.config.wsUrl, hubMode)
         void this.sendRpcInternal<Record<string, unknown>>(
           RPC_METHOD.HELLO,
           {
-            protocolVersion: PROTOCOL_VERSION,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: this.localVersion,
             token: this.config.token,
             clientKind: 'frontend',
-            capabilities: [...CLIENT_CAPABILITIES]
+            capabilities: [...CLIENT_CAPABILITIES],
+            ...(localBuildId ? { buildId: localBuildId } : {})
           },
           DEFAULT_RPC_TIMEOUT_MS,
           true
         ).then(async (helloRes) => {
           if (this.socket !== ws) return
           if (!helloRes.ok) {
-            const msg = helloRes.error.message || 'Authentication failed'
-            const versionMismatch = isProtocolVersionMismatchError(msg)
+            const compatError = extractStructuredCompatError(helloRes.error)
+            const msg = compatError?.message ?? (helloRes.error.message || 'Authentication failed')
             this.updateSnapshot({
               state: 'error',
               wsUrl: this.config.wsUrl,
               error: msg,
-              ...(versionMismatch ? { versionMismatch: true } : {}),
+              compatError,
+              buildMismatch: false,
+              ...(compatError ? { versionMismatch: true } : {}),
               serverInfo: null
             })
             settle(err(helloRes.error))
             ws.close(
-              versionMismatch ? WS_CLOSE_CODES.PROTOCOL_ERROR : 4001,
-              versionMismatch ? msg.slice(0, 120) : 'hello failed'
+              compatError ? WS_CLOSE_CODES.PROTOCOL_ERROR : 4001,
+              compatError ? 'protocol incompatible' : 'hello failed'
             )
             return
           }
           const serverInfo =
             helloRes.value && typeof helloRes.value === 'object' ? helloRes.value : null
+          const remoteBuildId = normalizeBuildId(serverInfo?.buildId)
+          const remoteVersion =
+            typeof serverInfo?.protocolVersion === 'number' &&
+            Number.isInteger(serverInfo.protocolVersion) &&
+            serverInfo.protocolVersion > 0
+              ? serverInfo.protocolVersion
+              : this.localVersion
+          const negotiatedWire =
+            typeof serverInfo?.wireVersion === 'number' &&
+            Number.isInteger(serverInfo.wireVersion) &&
+            serverInfo.wireVersion > 0
+              ? serverInfo.wireVersion
+              : Math.min(this.localVersion, remoteVersion)
+          if (!hubMode && this.localVersion > negotiatedWire) {
+            const chainCheck = checkCompatChainRange(negotiatedWire, this.localVersion, this.compatSteps)
+            if (!chainCheck.ok) {
+              const compatError = createProtocolCompatError({
+                code: 'COMPAT_STEP_MISSING',
+                layer: 'rpc',
+                localVersion: this.localVersion,
+                remoteVersion,
+                upgradeTarget: 'frontend',
+                message: chainCheck.message,
+                reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+              })
+              this.updateSnapshot({
+                state: 'error',
+                wsUrl: this.config.wsUrl,
+                error: compatError.message,
+                compatError,
+                buildMismatch: false,
+                serverInfo: null
+              })
+              settle(err(createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })))
+              ws.close(4002, 'compat step missing')
+              return
+            }
+          }
+          this.wireVersion = negotiatedWire
+          let buildMismatch = false
+          if (hubMode) {
+            // In Hub mode, ONLY compare the page buildId against the same-origin Hub
+            // that served the page; remote Host B buildIds never trigger a reload prompt.
+            buildMismatch = getLastHubBuildMismatch()
+          } else if (sameOriginDeployment) {
+            if (serverInfo?.buildIdMismatch === true) {
+              buildMismatch = true
+            } else if (localBuildId && remoteBuildId) {
+              const check = negotiateProtocol({
+                layer: 'rpc',
+                localVersion: this.localVersion,
+                remoteVersion,
+                localBuildId,
+                remoteBuildId,
+                sameOriginDeployment: true
+              })
+              buildMismatch = check.ok && check.value.buildIdMismatch
+            }
+          }
           this.updateSnapshot({
             state: 'connected',
             wsUrl: this.config.wsUrl,
             error: null,
+            compatError: null,
+            buildMismatch,
             serverInfo
           })
           settle(ok(this.snapshot))
@@ -506,6 +653,8 @@ export class HarborProtocolClient {
           state: 'error',
           wsUrl: this.config.wsUrl,
           error: msg,
+          compatError: null,
+          buildMismatch: false,
           serverInfo: null
         })
         settle(err(createHarborError('UNAVAILABLE', msg)))
@@ -515,20 +664,39 @@ export class HarborProtocolClient {
         if (this.socket !== ws) return
         this.socket = null
         this.decoder.reset()
+        // Never infer protocol mismatch from bare close code 4002 or error text regexes.
+        const structuredCompatError = hubMode ? consumeLastHubCompatError() : null
         const reason =
-          event.reason || (this.snapshot.error ?? `Disconnected (code ${event.code})`)
+          structuredCompatError?.message ||
+          event.reason ||
+          (this.snapshot.error ?? `Disconnected (code ${event.code})`)
         this.rejectAllPending(createHarborError('UNAVAILABLE', reason))
         const isRevoked = event.code === WS_CLOSE_CODES.REVOKED
         const isLanStopped = event.code === WS_CLOSE_CODES.LAN_STOPPED
         const isHostOffline = event.code === WS_CLOSE_CODES.HOST_OFFLINE
         const isVersionMismatch =
-          isProtocolVersionMismatchError(reason, event.code) ||
+          Boolean(structuredCompatError) ||
           Boolean(this.snapshot.versionMismatch)
         const isAuthFailed =
           !isVersionMismatch &&
           (event.code === WS_CLOSE_CODES.AUTH_FAILED ||
             event.code === WS_CLOSE_CODES.UNAUTHORIZED)
-        if (
+        const preservedCompatError =
+          structuredCompatError ?? (isVersionMismatch ? (this.snapshot.compatError ?? null) : null)
+        const preservedError = preservedCompatError
+          ? (this.snapshot.error || preservedCompatError.message)
+          : reason
+        if (preservedCompatError) {
+          this.updateSnapshot({
+            state: 'error',
+            wsUrl: this.config.wsUrl,
+            error: preservedError,
+            compatError: preservedCompatError,
+            versionMismatch: true,
+            buildMismatch: false,
+            serverInfo: null
+          })
+        } else if (
           this.snapshot.state !== 'error' ||
           isRevoked ||
           isLanStopped ||
@@ -553,6 +721,8 @@ export class HarborProtocolClient {
             lanStopped: isLanStopped,
             hostOffline: isHostOffline,
             authFailed: isAuthFailed,
+            compatError: null,
+            buildMismatch: false,
             ...(isVersionMismatch ? { versionMismatch: true } : {}),
             error: (event as { wasClean?: boolean }).wasClean && !isVersionMismatch ? null : reason,
             serverInfo: null
@@ -562,7 +732,14 @@ export class HarborProtocolClient {
       }
 
       // Listeners may synchronously cancel or replace this connection.
-      this.updateSnapshot({ state: 'connecting', wsUrl: this.config.wsUrl, error: null, serverInfo: null })
+      this.updateSnapshot({
+        state: 'connecting',
+        wsUrl: this.config.wsUrl,
+        error: null,
+        compatError: null,
+        buildMismatch: false,
+        serverInfo: null
+      })
     })
   }
 
@@ -837,9 +1014,25 @@ export class HarborProtocolClient {
     }
 
     const request: RpcRequest = { id, method, params, trace }
+    let wirePayload: unknown = request
+    if (!allowDuringAuth && !this.hubModeActive && this.localVersion > this.wireVersion) {
+      try {
+        wirePayload = runCompatDown<unknown>(request, this.localVersion, this.wireVersion, this.compatSteps)
+      } catch (error) {
+        const compatError = createProtocolCompatError({
+          code: 'COMPAT_STEP_MISSING',
+          layer: 'rpc',
+          localVersion: this.localVersion,
+          remoteVersion: this.wireVersion,
+          upgradeTarget: 'frontend',
+          message: error instanceof Error ? error.message : 'Outbound RPC compat transform failed'
+        })
+        return reject(createHarborError('INVALID_ARGUMENT', compatError.message, { compatError }))
+      }
+    }
     let encoded
     try {
-      encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, request)
+      encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, wirePayload)
     } catch {
       return reject(createHarborError('INVALID_ARGUMENT', 'RPC request is not serializable'))
     }
@@ -904,20 +1097,73 @@ export class HarborProtocolClient {
       if (this.socket !== source) break
       switch (frame.kind) {
         case FRAME_KIND.CTRL_RPC_RES: {
-          const parsed = decodeJsonPayload<RpcResponse>(frame.payload)
-          if (!parsed.ok || !parsed.value || typeof parsed.value.id !== 'string') continue
-          const pending = this.pending.get(parsed.value.id)
+          const parsed = decodeJsonPayload<unknown>(frame.payload)
+          if (!parsed.ok || !parsed.value) continue
+          let upgraded: unknown = parsed.value
+          if (!this.hubModeActive && this.localVersion > this.wireVersion) {
+            try {
+              upgraded = runCompatUp<unknown>(parsed.value, this.wireVersion, this.localVersion, this.compatSteps)
+            } catch (error) {
+              const compatError = createProtocolCompatError({
+                code: 'COMPAT_STEP_MISSING',
+                layer: 'rpc',
+                localVersion: this.localVersion,
+                remoteVersion: this.wireVersion,
+                upgradeTarget: 'frontend',
+                message: error instanceof Error ? error.message : 'Inbound RPC compat transform failed'
+              })
+              this.closeSocket(false, createHarborError('INVALID_ARGUMENT', compatError.message, { compatError }))
+              this.updateSnapshot({
+                state: 'error',
+                wsUrl: this.config.wsUrl,
+                error: compatError.message,
+                compatError,
+                buildMismatch: false,
+                serverInfo: null
+              })
+              return
+            }
+          }
+          const res = upgraded as RpcResponse
+          if (typeof res.id !== 'string') continue
+          const pending = this.pending.get(res.id)
           if (!pending) continue
-          pending.finish(parsed.value.error ? err(parsed.value.error) : ok(parsed.value.result), false, parsed.value.trace)
+          pending.finish(res.error ? err(res.error) : ok(res.result), false, res.trace)
           break
         }
         case FRAME_KIND.CTRL_EVENT: {
-          const parsed = decodeJsonPayload<ServerEvent>(frame.payload)
+          const parsed = decodeJsonPayload<unknown>(frame.payload)
           if (!parsed.ok) continue
-          recordDelivery(parsed.value)
+          let upgradedEvent: unknown = parsed.value
+          if (!this.hubModeActive && this.localVersion > this.wireVersion) {
+            try {
+              upgradedEvent = runCompatUp<unknown>(parsed.value, this.wireVersion, this.localVersion, this.compatSteps)
+            } catch (error) {
+              const compatError = createProtocolCompatError({
+                code: 'COMPAT_STEP_MISSING',
+                layer: 'rpc',
+                localVersion: this.localVersion,
+                remoteVersion: this.wireVersion,
+                upgradeTarget: 'frontend',
+                message: error instanceof Error ? error.message : 'Inbound event compat transform failed'
+              })
+              this.closeSocket(false, createHarborError('INVALID_ARGUMENT', compatError.message, { compatError }))
+              this.updateSnapshot({
+                state: 'error',
+                wsUrl: this.config.wsUrl,
+                error: compatError.message,
+                compatError,
+                buildMismatch: false,
+                serverInfo: null
+              })
+              return
+            }
+          }
+          const event = upgradedEvent as ServerEvent
+          recordDelivery(event)
           for (const listener of [...this.eventListeners]) {
             if (this.socket !== source) break
-            if (this.eventListeners.has(listener)) notify(listener, parsed.value, 'event.listener', parsed.value?.trace)
+            if (this.eventListeners.has(listener)) notify(listener, event, 'event.listener', event?.trace)
           }
           break
         }

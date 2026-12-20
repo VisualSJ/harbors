@@ -2,8 +2,11 @@ import { once } from 'node:events'
 import { expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
   generateEd25519KeyPair,
+  HUB_CAPABILITIES,
   MAX_HUB_FRAME_BYTES,
   nodeIdFromPublicKey,
   signHubChallenge,
@@ -62,7 +65,15 @@ it('enforces hubSecret HMAC admission, paired_only stealth, 4 MiB frame cap, IP 
 
   try {
     // 1. --no-web serves /healthz 200 and returns 404 on /
-    expect((await fetch(`${hub!.httpUrl}/healthz`)).status).toBe(200)
+    const healthRes = await fetch(`${hub!.httpUrl}/healthz`)
+    expect(healthRes.status).toBe(200)
+    expect(await healthRes.json()).toMatchObject({
+      ok: true,
+      compatTag: 'harbor.compat.v1',
+      protocolVersion: 1,
+      maxFrameBytes: 4 * 1024 * 1024,
+      capabilities: expect.arrayContaining(['e2ee-relay', 'directory-query', 'policy-sync'])
+    })
     expect((await fetch(`${hub!.httpUrl}/`)).status).toBe(404)
 
     // 2. Bad hubSecret is rejected with 4001
@@ -79,7 +90,10 @@ it('enforces hubSecret HMAC admission, paired_only stealth, 4 MiB frame cap, IP 
         publicKey: fakeNode.publicKey,
         signature: signHubChallenge('node', challenge.nonce, fakeNodeId, fakeNodeId, fakeNode.secretKey),
         secretHmac: computeHubAuthHmac('wrong-secret-1234', challenge.nonce, fakeNodeId),
-        visibility: 'paired_only'
+        visibility: 'paired_only',
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     const [badCloseCode] = await once(badWs, 'close')
@@ -97,11 +111,21 @@ it('enforces hubSecret HMAC admission, paired_only stealth, 4 MiB frame cap, IP 
         publicKey: fakeNode.publicKey,
         signature: signHubChallenge('node', ch2.nonce, fakeNodeId, fakeNodeId, fakeNode.secretKey),
         secretHmac: computeHubAuthHmac(hubSecret, ch2.nonce, fakeNodeId),
-        visibility: 'paired_only'
+        visibility: 'paired_only',
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     const [welcomeRaw] = await once(stealthWs, 'message')
-    expect(JSON.parse(String(welcomeRaw))).toMatchObject({ type: 'hub.welcome', role: 'node' })
+    expect(JSON.parse(String(welcomeRaw))).toMatchObject({
+      type: 'hub.welcome',
+      role: 'node',
+      compatTag: 'harbor.compat.v1',
+      protocolVersion: 1,
+      maxFrameBytes: 4 * 1024 * 1024,
+      capabilities: expect.arrayContaining(['e2ee-relay', 'directory-query', 'policy-sync'])
+    })
 
     const scannerKey = generateEd25519KeyPair()
     const scannerId = nodeIdFromPublicKey(scannerKey.publicKey)
@@ -114,7 +138,10 @@ it('enforces hubSecret HMAC admission, paired_only stealth, 4 MiB frame cap, IP 
         clientId: scannerId,
         publicKey: scannerKey.publicKey,
         signature: signHubChallenge('client', chScan.nonce, scannerId, fakeNodeId, scannerKey.secretKey),
-        targetNodeId: fakeNodeId
+        targetNodeId: fakeNodeId,
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     const [scannerClose] = await once(scannerWs, 'close')
@@ -205,7 +232,10 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
         role: 'node',
         nodeId: victimNodeId,
         publicKey: attacker.publicKey,
-        signature: signHubChallenge('node', spoofCh.nonce, victimNodeId, victimNodeId, attacker.secretKey)
+        signature: signHubChallenge('node', spoofCh.nonce, victimNodeId, victimNodeId, attacker.secretKey),
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     expect((await once(spoofWs, 'close'))[0]).toBe(4001)
@@ -226,7 +256,10 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
         publicKey: nodeA.publicKey,
         signature: signHubChallenge('node', chA.nonce, nodeAId, nodeAId, nodeA.secretKey),
         visibility: 'discoverable',
-        activeInvites: ['inv_public_1111', 'inv_public_2222']
+        activeInvites: ['inv_public_1111', 'inv_public_2222'],
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     await vi.waitFor(() => expect(inboxA).toHaveLength(2))
@@ -246,7 +279,10 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
         nodeId: nodeBId,
         publicKey: nodeB.publicKey,
         signature: signHubChallenge('node', chB.nonce, nodeBId, nodeBId, nodeB.secretKey),
-        visibility: 'discoverable'
+        visibility: 'discoverable',
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     await vi.waitFor(() => expect(inboxB).toHaveLength(2))
@@ -266,7 +302,10 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
         publicKey: client1.publicKey,
         signature: signHubChallenge('client', chC1.nonce, client1Id, nodeAId, client1.secretKey),
         targetNodeId: nodeAId,
-        inviteId: 'inv_public_1111'
+        inviteId: 'inv_public_1111',
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     const [welcomeC1Raw] = await once(wsC1, 'message')
@@ -285,7 +324,10 @@ it('enforces --public vs --secret exclusivity, prevents nodeId spoofing, forces 
         publicKey: client2.publicKey,
         signature: signHubChallenge('client', chC2.nonce, client2Id, nodeAId, client2.secretKey),
         targetNodeId: nodeAId,
-        inviteId: 'inv_public_2222'
+        inviteId: 'inv_public_2222',
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     expect((await c2Closed)[0]).toBe(1008)
@@ -362,7 +404,10 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
         signature: signHubChallenge('node', hostCh.nonce, hostId, hostId, hostKey.secretKey),
         visibility: 'paired_only',
         allowedClients: [pairedId],
-        activeInvites: ['inv_valid_active_1']
+        activeInvites: ['inv_valid_active_1'],
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     const [hostWelcome] = await once(hostWs, 'message')
@@ -381,7 +426,10 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
         publicKey: strangerKey.publicKey,
         signature: signHubChallenge('client', expCh.nonce, strangerId, hostId, strangerKey.secretKey),
         targetNodeId: hostId,
-        inviteId: 'inv_expired_0000'
+        inviteId: 'inv_expired_0000',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     const [expCode, expReasonBuf] = await expClosed
@@ -399,7 +447,10 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
         clientId: strangerId,
         publicKey: strangerKey.publicKey,
         signature: signHubChallenge('client', scanCh.nonce, strangerId, hostId, strangerKey.secretKey),
-        targetNodeId: hostId
+        targetNodeId: hostId,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     const [scanCode, scanReasonBuf] = await scanClosed
@@ -417,7 +468,10 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
         publicKey: pairedKey.publicKey,
         signature: signHubChallenge('client', pCh.nonce, pairedId, hostId, pairedKey.secretKey),
         targetNodeId: hostId,
-        inviteId: 'inv_expired_0000'
+        inviteId: 'inv_expired_0000',
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     const [pairedWelcome] = await once(pairedWs, 'message')
@@ -447,7 +501,10 @@ it('returns distinct 4001 invite_expired for stale invites while still admitting
         clientId: pairedId,
         publicKey: pairedKey.publicKey,
         signature: signHubChallenge('client', revCh.nonce, pairedId, hostId, pairedKey.secretKey),
-        targetNodeId: hostId
+        targetNodeId: hostId,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...HUB_CAPABILITIES]
       })
     )
     expect((await revClosed)[0]).toBe(4001)

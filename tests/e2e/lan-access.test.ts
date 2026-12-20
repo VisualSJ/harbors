@@ -77,7 +77,10 @@ async function openE2eeBrowser(input: {
           publicKey: input.identity.publicKey,
           signature: signHubChallenge('client', msg.nonce, clientId, input.targetNodeId, input.identity.secretKey),
           targetNodeId: input.targetNodeId,
-          ...(input.inviteId ? { inviteId: input.inviteId } : {})
+          ...(input.inviteId ? { inviteId: input.inviteId } : {}),
+          compatTag: 'harbor.compat.v1',
+          protocolVersion: 1,
+          capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
         })
       )
       return
@@ -97,7 +100,10 @@ async function openE2eeBrowser(input: {
             nonce,
             transcriptVersion: 2,
             ...(input.inviteId ? { inviteId: input.inviteId } : {}),
-            action: input.action ?? 'request'
+            action: input.action ?? 'request',
+            compatTag: 'harbor.compat.v1',
+            protocolVersion: 1,
+            capabilities: ['binary-frames', 'agent-events-v1', 'fenced-write']
           }
         })
       )
@@ -120,7 +126,10 @@ async function openE2eeBrowser(input: {
           initiatorKind: 'device',
           channelId,
           inviteId: input.inviteId,
-          canonicalHubKey: p.canonicalHubKey
+          canonicalHubKey: p.canonicalHubKey,
+          compatTag: p.compatTag,
+          wireVersion: p.wireVersion,
+          effectiveCapabilities: p.capabilities
         })
         expect(verifyE2eeTranscript('responder', transcriptHash, p.signature, p.responderPublicKey)).toBe(true)
         const keys = unwrap(deriveE2eeSessionKeys('initiator', eph.secretKey, p.ephPublicKey, transcriptHash))
@@ -198,6 +207,7 @@ async function openE2eeBrowser(input: {
 
   async function sendHello() {
     const hello = await call(RPC_METHOD.HELLO, {
+      compatTag: 'harbor.compat.v1',
       protocolVersion: PROTOCOL_VERSION,
       token: 'e2ee-paired-browser',
       clientKind: 'frontend'
@@ -436,7 +446,10 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
         clientId: tablet.clientId,
         publicKey: tabletKey.publicKey,
         signature: signHubChallenge('client', revCh.nonce, tablet.clientId, parsedInvite3.nodeId, tabletKey.secretKey),
-        targetNodeId: parsedInvite3.nodeId
+        targetNodeId: parsedInvite3.nodeId,
+        compatTag: 'harbor.compat.v1',
+        protocolVersion: 1,
+        capabilities: ['e2ee-relay', 'directory-query', 'policy-sync']
       })
     )
     expect((await once(revokedRetry, 'close'))[0]).toBe(4001)

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeEffectiveCapabilities,
   createE2eeChannel,
   DEFAULT_PEER_WRITE_CAP_CEILING,
@@ -10,6 +12,7 @@ import {
   FULL_DEVICE_CAPABILITIES,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  NODE_CAPABILITIES,
   nodeIdFromPublicKey,
   peerGrantToCapabilities,
   READ_ONLY_PEER_CAP_CEILING,
@@ -73,7 +76,10 @@ function establishHandshake(
     initiatorPublicKey: peerIdentity.publicKey,
     ephPublicKey: eph.publicKey,
     nonce,
-    transcriptVersion: 2
+    transcriptVersion: 2,
+    compatTag: COMPAT_PROTOCOL_TAG,
+    protocolVersion: COMPAT_PROTOCOL_VERSION,
+    capabilities: [...NODE_CAPABILITIES]
   })
   const resp = relays.find((r) => r.channelId === channelId && r.payload.kind === 'e2ee.resp')
   if (!resp || resp.payload.kind !== 'e2ee.resp') throw new Error('Expected e2ee.resp')
@@ -90,7 +96,10 @@ function establishHandshake(
     responderNonce: resp.payload.nonce,
     initiatorKind: 'node',
     channelId,
-    canonicalHubKey: resp.payload.canonicalHubKey
+    canonicalHubKey: resp.payload.canonicalHubKey,
+    compatTag: resp.payload.compatTag,
+    wireVersion: resp.payload.wireVersion,
+    effectiveCapabilities: resp.payload.capabilities
   })
   const derived = deriveE2eeSessionKeys('initiator', eph.secretKey, resp.payload.ephPublicKey, transcriptHash)
   if (!derived.ok) throw new Error(derived.error.message)

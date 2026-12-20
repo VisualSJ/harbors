@@ -1,8 +1,14 @@
 import {
-  CLIENT_CAPABILITIES,
+  canonicalizeE2eeCapabilities,
+  checkCompatChainRange,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
   computeE2eeTranscriptHash,
+  computePathEffectiveCapabilities,
   createE2eeChannel,
   createHarborError,
+  createProtocolCompatError,
   decodeJsonPayload,
   decodePtyFencedWritePayload,
   decodePtyFlowPayload,
@@ -17,25 +23,33 @@ import {
   FrameDecoder,
   generateX25519KeyPair,
   HelloParamsSchema,
+  MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
   nodeIdFromPublicKey,
   NON_RPC_AUTHZ_RULES,
   normalizeDeviceCapabilities,
-  PROTOCOL_VERSION,
+  parseCompatHello,
   randomHex,
   resolveCompositeSubAction,
   RPC_METHOD,
   RPC_POLICIES,
   RpcRequestSchema,
+  runCompatDown,
+  runCompatUp,
+  SERVER_CAPABILITIES,
   signE2eeTranscript,
   verifyE2eeTranscript,
   type AuthzContext,
   type AuthzDecision,
   type AuthzPort,
+  type CompatSecurityFloor,
+  type CompatStep,
   type DeviceCapabilities,
   type DeviceCapability,
   type E2eeChannel,
   type HubAuthorizedDevice,
   type HubEnvelopePayload,
+  type ProtocolCompatError,
   type RpcMethod,
   type RpcRequest,
   type RpcResponse,
@@ -128,6 +142,14 @@ export interface PendingDeviceSasApproval {
   deny(): void
 }
 
+export interface E2eeChannelNegotiation {
+  readonly localVersion: number
+  readonly remoteVersion: number
+  readonly wireVersion: number
+  readonly effectiveCapabilities: readonly string[]
+  readonly maxFrameBytes: number
+}
+
 export interface BrowserE2eeManagerDeps {
   readonly identity: NodeIdentity
   readonly devices: HubDeviceStorePort
@@ -151,6 +173,15 @@ export interface BrowserE2eeManagerDeps {
   readonly sendRelay: (hubId: string, toId: string, channelId: string, payload: HubEnvelopePayload) => boolean
   readonly onQueueSasApproval: (pending: PendingDeviceSasApproval) => void
   readonly onAuthPolicyChanged: () => void
+  readonly getRelayNegotiation?: (hubId: string) => {
+    readonly effectiveCapabilities?: readonly string[]
+    readonly maxFrameBytes?: number
+  } | undefined
+  readonly protocolVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly maxFrameBytes?: number
+  readonly securityFloor?: CompatSecurityFloor
+  readonly compatSteps?: readonly CompatStep<any, any>[]
 }
 
 interface PendingBrowserHandshake {
@@ -164,6 +195,7 @@ interface PendingBrowserHandshake {
   readonly initiatorNonce: string
   readonly responderEphSecretKey: string
   readonly transcriptHash: string
+  readonly negotiation: E2eeChannelNegotiation
   readonly inviteId?: string
   readonly action: 'status' | 'request'
   readonly createdAtMs: number
@@ -175,11 +207,12 @@ interface ActiveBrowserSession {
   readonly deviceId: string
   readonly publicKey: string
   readonly e2ee: E2eeChannel
+  readonly negotiation: E2eeChannelNegotiation
   readonly decoder: FrameDecoder
   readonly conn: BrowserVirtualConnection
   helloCompleted: boolean
   closed: boolean
-  destroy(notifyRemote: boolean, code?: number, reason?: string): void
+  destroy(notifyRemote: boolean, code?: number, reason?: string, compatError?: ProtocolCompatError): void
 }
 
 export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
@@ -207,6 +240,21 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
   const activeSessions = new Map<string, ActiveBrowserSession>()
 
   const keyOf = (hubId: string, deviceId: string, channelId: string) => `${hubId}:${deviceId}:${channelId}`
+
+  const localVersion = deps.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+  const localCapabilities = deps.capabilities ?? SERVER_CAPABILITIES
+  const localMaxFrameBytes = Math.min(deps.maxFrameBytes ?? MAX_HUB_FRAME_BYTES, MAX_HUB_FRAME_BYTES)
+  const compatSteps = deps.compatSteps ?? COMPAT_STEPS
+
+  function applyOutboundCompat<T>(value: T, neg: E2eeChannelNegotiation): T {
+    if (neg.localVersion === neg.wireVersion) return value
+    return runCompatDown<T>(value, neg.localVersion, neg.wireVersion, compatSteps)
+  }
+
+  function applyInboundCompat<T>(value: T, neg: E2eeChannelNegotiation): T {
+    if (neg.localVersion === neg.wireVersion) return value
+    return runCompatUp<T>(value, neg.wireVersion, neg.localVersion, compatSteps)
+  }
 
   function sweepHandshakes(nowMs = now()): void {
     for (const [k, hs] of handshakes) {
@@ -324,7 +372,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     deviceId: string,
     publicKey: string,
     initialCaps: DeviceCapabilities,
-    e2ee: E2eeChannel
+    e2ee: E2eeChannel,
+    negotiation: E2eeChannelNegotiation
   ): ActiveBrowserSession {
     const mapKey = keyOf(hubId, deviceId, channelId)
     const prev = activeSessions.get(mapKey)
@@ -349,14 +398,29 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       deviceId,
       ...(initialCaps.multiHost ? { multiHost: true } : {}),
       deviceCapabilities: initialCaps,
-      capabilities: CLIENT_CAPABILITIES,
+      capabilities: negotiation.effectiveCapabilities,
       sendFrame(kind, payload) {
         const encoded = encodeFrame(kind as import('@harbor/contracts').FrameKind, payload)
         if (!encoded.ok) return false
         return sendWireBytes(encoded.value)
       },
       sendEvent(event) {
-        const encoded = encodeJsonFrame(FRAME_KIND.CTRL_EVENT, event)
+        let outgoing: ServerEvent
+        try {
+          outgoing = applyOutboundCompat(event, negotiation)
+        } catch (error) {
+          const compatError = createProtocolCompatError({
+            code: 'COMPAT_STEP_MISSING',
+            layer: 'e2ee',
+            localVersion: negotiation.localVersion,
+            remoteVersion: negotiation.remoteVersion,
+            upgradeTarget: 'node',
+            message: error instanceof Error ? error.message : 'Outbound event compat transform failed'
+          })
+          session.destroy(true, 4002, 'compat transform failed', compatError)
+          return false
+        }
+        const encoded = encodeJsonFrame(FRAME_KIND.CTRL_EVENT, outgoing)
         if (!encoded.ok) return false
         return sendWireBytes(encoded.value)
       },
@@ -377,11 +441,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       deviceId,
       publicKey,
       e2ee,
+      negotiation,
       decoder: new FrameDecoder(),
       conn,
       helloCompleted: false,
       closed: false,
-      destroy(notifyRemote: boolean, code = 1000, reason = 'Closed') {
+      destroy(notifyRemote: boolean, code = 1000, reason = 'Closed', compatError?: ProtocolCompatError) {
         if (session.closed) return
         session.closed = true
         activeSessions.delete(mapKey)
@@ -392,7 +457,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           deps.sendRelay(hubId, deviceId, channelId, {
             kind: 'e2ee.close',
             code,
-            reason
+            reason,
+            ...(compatError ? { compatError } : {})
           })
         }
       }
@@ -406,43 +472,97 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
     session: ActiveBrowserSession,
     decryptedBytes: Uint8Array
   ): Promise<void> {
-    const frames = session.decoder.push(decryptedBytes)
-    if (!frames.ok) {
-      session.destroy(true, 4002, frames.error.message)
-      return
-    }
+    try {
+      const frames = session.decoder.push(decryptedBytes)
+      if (!frames.ok) {
+        session.destroy(true, 4002, frames.error.message)
+        return
+      }
 
-    for (const frame of frames.value) {
-      if (session.closed) return
+      for (const frame of frames.value) {
+        if (session.closed) return
 
-      if (frame.kind === FRAME_KIND.CTRL_RPC_REQ) {
-        const json = decodeJsonPayload(frame.payload)
-        const parsedReq = RpcRequestSchema.safeParse(json.ok ? json.value : null)
-        if (!parsedReq.success) {
-          session.destroy(true, 4002, 'Invalid RPC request frame')
-          return
-        }
-        const req = parsedReq.data
-        const sendReply = (res: RpcResponse) => {
-          const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, res)
-          if (encoded.ok && !session.closed) {
-            const sealed = session.e2ee.seal(encoded.value)
-            deps.sendRelay(session.hubId, session.deviceId, session.channelId, {
-              kind: 'e2ee.frame',
-              seq: sealed.seq,
-              data: sealed.data
-            })
+        if (frame.kind === FRAME_KIND.CTRL_RPC_REQ) {
+          const json = decodeJsonPayload(frame.payload)
+          const decodedReq = json.ok ? applyInboundCompat(json.value, session.negotiation) : null
+          const parsedReq = RpcRequestSchema.safeParse(decodedReq)
+          if (!parsedReq.success) {
+            session.destroy(true, 4002, 'Invalid RPC request frame')
+            return
           }
-        }
+          const req = parsedReq.data
+          const sendReply = (res: RpcResponse) => {
+            if (session.closed) return
+            let outgoing: RpcResponse
+            try {
+              outgoing = applyOutboundCompat(res, session.negotiation)
+            } catch (error) {
+              const compatError = createProtocolCompatError({
+                code: 'COMPAT_STEP_MISSING',
+                layer: 'e2ee',
+                localVersion: session.negotiation.localVersion,
+                remoteVersion: session.negotiation.remoteVersion,
+                upgradeTarget: 'node',
+                message: error instanceof Error ? error.message : 'Outbound RPC compat transform failed'
+              })
+              session.destroy(true, 4002, 'compat transform failed', compatError)
+              return
+            }
+            const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, outgoing)
+            if (encoded.ok && !session.closed) {
+              const sealed = session.e2ee.seal(encoded.value)
+              deps.sendRelay(session.hubId, session.deviceId, session.channelId, {
+                kind: 'e2ee.frame',
+                seq: sealed.seq,
+                data: sealed.data
+              })
+            }
+          }
 
         if (req.method === RPC_METHOD.HELLO) {
           const hello = HelloParamsSchema.safeParse(req.params)
-          if (!hello.success || hello.data.protocolVersion !== PROTOCOL_VERSION) {
+          if (!hello.success) {
             sendReply({
               id: req.id,
-              error: createHarborError('INVALID_ARGUMENT', 'Incompatible protocol version')
+              error: createHarborError('INVALID_ARGUMENT', 'Invalid hello parameters')
             })
-            session.destroy(true, 4002, 'Protocol mismatch')
+            session.destroy(true, 4002, 'invalid hello')
+            return
+          }
+          const compatHello = parseCompatHello(
+            {
+              compatTag: hello.data.compatTag,
+              protocolVersion: hello.data.protocolVersion,
+              capabilities: hello.data.capabilities
+            },
+            { layer: 'rpc', localVersion: session.negotiation.localVersion }
+          )
+          if (!compatHello.ok) {
+            const compatError: ProtocolCompatError = {
+              ...compatHello.error,
+              upgradeTarget: compatHello.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' : compatHello.error.upgradeTarget
+            }
+            sendReply({
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })
+            })
+            session.destroy(true, 4002, compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible', compatError)
+            return
+          }
+          const rpcNeg = negotiateProtocol({
+            layer: 'rpc',
+            localVersion: session.negotiation.localVersion,
+            remoteVersion: compatHello.value.protocolVersion,
+            localCapabilities: session.negotiation.effectiveCapabilities,
+            remoteCapabilities: compatHello.value.capabilities,
+            securityFloor: deps.securityFloor
+          })
+          if (!rpcNeg.ok) {
+            sendReply({
+              id: req.id,
+              error: createHarborError('INVALID_ARGUMENT', rpcNeg.error.message, { compatError: rpcNeg.error })
+            })
+            session.destroy(true, 4002, 'protocol incompatible', rpcNeg.error)
             return
           }
           if (deps.securityAudit?.isDeviceRevoked(session.deviceId)) {
@@ -474,7 +594,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           sendReply({
             id: req.id,
             result: {
-              protocolVersion: PROTOCOL_VERSION,
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: session.negotiation.localVersion,
+              wireVersion: session.negotiation.wireVersion,
+              capabilities: [...session.negotiation.effectiveCapabilities],
+              maxFrameBytes: session.negotiation.maxFrameBytes,
               authenticated: true,
               clientKind: 'remote',
               deviceId: session.deviceId,
@@ -595,6 +719,20 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           deps.bridge.onPtyFlow(session.conn, decoded.value.sessionId, decoded.value.action)
         }
       }
+      }
+    } catch (error) {
+      if (!session.closed) {
+        const message = error instanceof Error && error.message ? error.message : 'Unexpected browser frame error'
+        const compatError = createProtocolCompatError({
+          code: 'COMPAT_STEP_MISSING',
+          layer: 'e2ee',
+          localVersion: session.negotiation.localVersion,
+          remoteVersion: session.negotiation.remoteVersion,
+          upgradeTarget: 'node',
+          message
+        })
+        session.destroy(true, 4002, 'frame handling failed', message.includes('compat step') ? compatError : undefined)
+      }
     }
   }
 
@@ -637,6 +775,111 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         const nowMs = now()
         sweepHandshakes(nowMs)
 
+        const parsedCompat = parseCompatHello(
+          {
+            compatTag: payload.compatTag,
+            protocolVersion: payload.protocolVersion,
+            capabilities: payload.capabilities ?? []
+          },
+          { layer: 'e2ee', localVersion }
+        )
+        if (!parsedCompat.ok) {
+          const compatError: ProtocolCompatError = {
+            ...parsedCompat.error,
+            upgradeTarget: parsedCompat.error.code === 'LEGACY_PRE_BASELINE' ? 'frontend' : parsedCompat.error.upgradeTarget
+          }
+          deps.sendRelay(hubId, deviceId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible',
+            compatError
+          })
+          return true
+        }
+
+        const neg = negotiateProtocol({
+          layer: 'e2ee',
+          localVersion,
+          remoteVersion: parsedCompat.value.protocolVersion,
+          localCapabilities,
+          remoteCapabilities: parsedCompat.value.capabilities,
+          securityFloor: deps.securityFloor
+        })
+        if (!neg.ok) {
+          const compatError: ProtocolCompatError = {
+            ...neg.error,
+            upgradeTarget:
+              neg.error.upgradeTarget === 'remote'
+                ? 'frontend'
+                : neg.error.upgradeTarget === 'local'
+                  ? 'node'
+                  : neg.error.upgradeTarget
+          }
+          deps.sendRelay(hubId, deviceId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'protocol incompatible',
+            compatError
+          })
+          return true
+        }
+
+        const relayNeg = deps.getRelayNegotiation?.(hubId)
+        const pathRes = computePathEffectiveCapabilities({
+          layer: 'e2ee',
+          localVersion,
+          remoteVersion: parsedCompat.value.protocolVersion,
+          localCapabilities,
+          remoteCapabilities: parsedCompat.value.capabilities,
+          ...(relayNeg?.effectiveCapabilities !== undefined
+            ? { relayCapabilities: relayNeg.effectiveCapabilities }
+            : {}),
+          localMaxFrameBytes,
+          remoteMaxFrameBytes: localMaxFrameBytes,
+          ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
+        })
+        if (!pathRes.ok) {
+          deps.sendRelay(hubId, deviceId, channelId, {
+            kind: 'e2ee.close',
+            code: 4002,
+            reason: 'path incompatible',
+            compatError: pathRes.error
+          })
+          return true
+        }
+
+        // Fail fast during handshake if this host is newer than wireVersion and lacks an adjacent step.
+        if (localVersion > neg.value.wireVersion) {
+          const chainCheck = checkCompatChainRange(neg.value.wireVersion, localVersion, compatSteps)
+          if (!chainCheck.ok) {
+            const compatError = createProtocolCompatError({
+              code: 'COMPAT_STEP_MISSING',
+              layer: 'e2ee',
+              localVersion,
+              remoteVersion: parsedCompat.value.protocolVersion,
+              upgradeTarget: 'node',
+              message: chainCheck.message,
+              reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+            })
+            deps.sendRelay(hubId, deviceId, channelId, {
+              kind: 'e2ee.close',
+              code: 4002,
+              reason: 'compat step missing',
+              compatError
+            })
+            return true
+          }
+        }
+
+        const canonicalCaps = canonicalizeE2eeCapabilities(pathRes.value.effectiveCapabilities)
+        const channelNegotiation: E2eeChannelNegotiation = {
+          localVersion,
+          remoteVersion: parsedCompat.value.protocolVersion,
+          wireVersion: neg.value.wireVersion,
+          effectiveCapabilities: canonicalCaps,
+          maxFrameBytes: pathRes.value.effectiveMaxFrameBytes ?? localMaxFrameBytes
+        }
+
         const respEph = generateX25519KeyPair()
         const respNonce = randomHex(32)
         const transcriptHash = computeE2eeTranscriptHash({
@@ -652,7 +895,10 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           initiatorKind: 'device',
           channelId,
           inviteId: payload.inviteId,
-          canonicalHubKey
+          canonicalHubKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          wireVersion: channelNegotiation.wireVersion,
+          effectiveCapabilities: channelNegotiation.effectiveCapabilities
         })
         const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
 
@@ -667,6 +913,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           initiatorNonce: payload.nonce,
           responderEphSecretKey: respEph.secretKey,
           transcriptHash,
+          negotiation: channelNegotiation,
           inviteId: payload.inviteId,
           action: payload.action ?? 'request',
           createdAtMs: nowMs
@@ -681,7 +928,11 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           nonce: respNonce,
           signature,
           transcriptVersion: 2,
-          canonicalHubKey
+          canonicalHubKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          protocolVersion: localVersion,
+          wireVersion: channelNegotiation.wireVersion,
+          capabilities: [...channelNegotiation.effectiveCapabilities]
         })
         return true
       }
@@ -753,7 +1004,15 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             state: 'authorized',
             multiHost: existingCaps.multiHost
           })
-          openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, existingCaps, e2ee)
+          openAuthorizedSession(
+            hubId,
+            channelId,
+            hs.deviceId,
+            hs.publicKey,
+            existingCaps,
+            e2ee,
+            hs.negotiation
+          )
           return true
         }
 
@@ -879,7 +1138,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             })
             deps.consumeInvite(boundInviteId)
             deps.onAuthPolicyChanged()
-            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, e2ee)
+            openAuthorizedSession(hubId, channelId, hs.deviceId, hs.publicKey, approvedCaps, e2ee, hs.negotiation)
             deps.sendRelay(hubId, fromId, channelId, {
               kind: 'e2ee.state',
               state: 'authorized',
@@ -923,7 +1182,15 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           session.destroy(true, 4002, opened.error.message)
           return true
         }
-        void processDecryptedBrowserFrame(session, opened.value)
+        void processDecryptedBrowserFrame(session, opened.value).catch((error) => {
+          if (!session.closed) {
+            session.destroy(
+              true,
+              4002,
+              error instanceof Error && error.message ? 'frame handling failed' : 'internal error'
+            )
+          }
+        })
         return true
       }
 

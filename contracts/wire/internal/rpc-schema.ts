@@ -1,8 +1,10 @@
 import { z } from 'zod'
+import { COMPAT_PROTOCOL_VERSION } from '../../compat/index.js'
 import type { AutostartState } from '../../events/index.js'
 import type { HarborError, TraceContext } from '../../primitives/index.js'
 
-export const PROTOCOL_VERSION = 1 as const
+/** Single source of truth: re-exported from `contracts/compat/`. */
+export const PROTOCOL_VERSION = COMPAT_PROTOCOL_VERSION
 
 export const CLIENT_CAPABILITIES = [
   'binary-frames',
@@ -12,16 +14,66 @@ export const CLIENT_CAPABILITIES = [
 
 export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number]
 
+export const SERVER_CAPABILITIES = [
+  'binary-frames',
+  'agent-events-v1',
+  'fenced-write',
+  'chat-attachments'
+] as const
+
+export type ServerCapability = (typeof SERVER_CAPABILITIES)[number]
+
+export const NODE_CAPABILITIES = [
+  'workbench',
+  'terminal-control',
+  'chat-attachments',
+  'task-sync'
+] as const
+
+export type NodeCapability = (typeof NODE_CAPABILITIES)[number]
+
+export const HUB_CAPABILITIES = [
+  'e2ee-relay',
+  'directory-query',
+  'policy-sync'
+] as const
+
+export type HubCapability = (typeof HUB_CAPABILITIES)[number]
+
 export const HelloParamsSchema = z.object({
-  protocolVersion: z.number().int().positive(),
+  compatTag: z.string().min(1).max(64).optional(),
+  protocolVersion: z.number().int().positive().safe(),
   token: z.string().min(1),
   clientKind: z.enum(['cli', 'frontend', 'hook', 'remote']),
   capabilities: z.array(z.string()).default([]),
+  buildId: z.string().min(1).max(128).optional(),
   managedSessionId: z.string().trim().min(1).max(256).optional(),
   managedAgent: z.boolean().optional()
 })
 
 export type HelloParams = z.infer<typeof HelloParamsSchema>
+
+/**
+ * Explicit schema for `hello` RPC response.
+ * Intentionally non-strict so additive fields within the same generation
+ * remain readable by older clients.
+ */
+export const HelloResultSchema = z.object({
+  compatTag: z.string().min(1).max(64).optional(),
+  protocolVersion: z.number().int().positive().safe(),
+  wireVersion: z.number().int().positive().safe().optional(),
+  capabilities: z.array(z.string()).default([]),
+  authenticated: z.literal(true),
+  clientKind: z.enum(['cli', 'frontend', 'hook', 'remote']),
+  maxFrameBytes: z.number().int().positive().safe().optional(),
+  buildId: z.string().min(1).max(128).optional(),
+  buildIdMismatch: z.boolean().optional(),
+  bootId: z.string().min(1).max(128).optional(),
+  chatAttachments: z.boolean().optional(),
+  canManageLan: z.boolean().optional()
+})
+
+export type HelloResult = z.infer<typeof HelloResultSchema>
 
 const TraceSchema = z.object({
   traceId: z.string().uuid(), spanId: z.string().uuid(), parentSpanId: z.string().uuid().optional()

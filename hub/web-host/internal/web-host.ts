@@ -1,9 +1,19 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, normalize, resolve, sep } from 'node:path'
-import { workbenchAssetType } from '@harbor/contracts'
+import {
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  HUB_CAPABILITIES,
+  MAX_HUB_FRAME_BYTES,
+  workbenchAssetType
+} from '@harbor/contracts'
 
 export interface HubWebHostOptions {
+  readonly buildId?: string
+  readonly protocolVersion?: number
+  readonly maxFrameBytes?: number
+  readonly capabilities?: readonly string[]
   readonly tls?: boolean
   readonly trustProxy?: boolean
 }
@@ -96,11 +106,26 @@ function applySecurityHeaders(
   )
 }
 
-function normalizeIndexHtml(rawHtml: string): string {
-  const withMeta = rawHtml.includes('name="harbor-access"')
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
+function normalizeIndexHtml(rawHtml: string, buildId?: string): string {
+  let html = rawHtml.includes('name="harbor-access"')
     ? rawHtml
     : rawHtml.replace('<head>', '<head><meta name="harbor-access" content="hub">')
-  return withMeta
+  if (buildId && !html.includes('name="harbor-build-id"')) {
+    html = html.replace(
+      '<head>',
+      `<head><meta name="harbor-build-id" content="${escapeHtmlAttr(buildId)}">`
+    )
+  }
+  return html
     .replaceAll('src="./assets/', 'src="/assets/')
     .replaceAll('href="./assets/', 'href="/assets/')
     .replaceAll('src="./theme-init.js"', 'src="/theme-init.js"')
@@ -110,9 +135,17 @@ function normalizeIndexHtml(rawHtml: string): string {
 
 export function createHubWebHost(
   staticDir?: string | null,
-  options?: HubWebHostOptions
+  options: HubWebHostOptions = {}
 ): HubWebHost {
   const root = staticDir ? resolve(staticDir) : null
+  const healthPayload = JSON.stringify({
+    ok: true,
+    compatTag: COMPAT_PROTOCOL_TAG,
+    protocolVersion: options.protocolVersion ?? COMPAT_PROTOCOL_VERSION,
+    maxFrameBytes: options.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
+    capabilities: options.capabilities ?? [...HUB_CAPABILITIES],
+    ...(options.buildId ? { buildId: options.buildId } : {})
+  })
 
   return {
     handleRequest(req: IncomingMessage, res: ServerResponse): void {
@@ -136,7 +169,7 @@ export function createHubWebHost(
       if (pathname === '/healthz') {
         res.setHeader('Cache-Control', 'no-store')
         res.setHeader('Content-Type', 'application/json; charset=utf-8')
-        res.writeHead(200).end(req.method === 'HEAD' ? undefined : JSON.stringify({ ok: true }))
+        res.writeHead(200).end(req.method === 'HEAD' ? undefined : healthPayload)
         return
       }
 
@@ -157,7 +190,7 @@ export function createHubWebHost(
           res.writeHead(404).end()
           return
         }
-        const html = normalizeIndexHtml(readFileSync(indexPath, 'utf8'))
+        const html = normalizeIndexHtml(readFileSync(indexPath, 'utf8'), options.buildId)
         res.setHeader('Cache-Control', 'no-store')
         res.setHeader('Content-Type', 'text/html; charset=utf-8')
         res.writeHead(200).end(req.method === 'HEAD' ? undefined : html)

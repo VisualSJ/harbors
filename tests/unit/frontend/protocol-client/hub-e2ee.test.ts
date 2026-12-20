@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   buildPairUrl,
+  canonicalizeE2eeCapabilities,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   createE2eeChannel,
   decodeJsonPayload,
@@ -10,10 +14,12 @@ import {
   FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   nodeIdFromPublicKey,
   PROTOCOL_VERSION,
   randomHex,
   RPC_METHOD,
+  SERVER_CAPABILITIES,
   signE2eeTranscript,
   type E2eeChannel,
   type RpcRequest
@@ -156,7 +162,14 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
       constructor() {
         queueMicrotask(() => {
           this.onmessage?.({
-            data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+            data: JSON.stringify({
+              type: 'hub.challenge',
+              nonce: randomHex(16),
+              serverTimeMs: Date.now(),
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: COMPAT_PROTOCOL_VERSION,
+              capabilities: [...HUB_CAPABILITIES]
+            })
           })
         })
       }
@@ -186,6 +199,9 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
           const respNonce = randomHex(32)
           const initiatorPublicKey = payload.initiatorPublicKey as string
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const effectiveCaps = canonicalizeE2eeCapabilities(
+            SERVER_CAPABILITIES.filter((c) => CLIENT_CAPABILITIES.includes(c as (typeof CLIENT_CAPABILITIES)[number]))
+          )
           const canonicalHubKey = 'wss://relay.itharbors.com/ws'
           const transcriptHash = computeE2eeTranscriptHash({
             version: 2,
@@ -200,7 +216,10 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
             initiatorKind: 'device',
             channelId,
             inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-            canonicalHubKey
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: effectiveCaps
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           const keys = deriveE2eeSessionKeys(
@@ -232,7 +251,11 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
                   nonce: respNonce,
                   signature,
                   transcriptVersion: 2,
-                  canonicalHubKey
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: effectiveCaps
                 }
               })
             })
@@ -482,7 +505,14 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
       createdSockets.push(this)
       queueMicrotask(() => {
         this.onmessage?.({
-          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+          data: JSON.stringify({
+            type: 'hub.challenge',
+            nonce: randomHex(16),
+            serverTimeMs: Date.now(),
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: COMPAT_PROTOCOL_VERSION,
+            capabilities: [...HUB_CAPABILITIES]
+          })
         })
       })
     }
@@ -509,6 +539,9 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
           const respNonce = randomHex(32)
           const initiatorPublicKey = payload.initiatorPublicKey as string
           const initiatorId = nodeIdFromPublicKey(initiatorPublicKey)
+          const effectiveCaps = canonicalizeE2eeCapabilities(
+            SERVER_CAPABILITIES.filter((c) => CLIENT_CAPABILITIES.includes(c as (typeof CLIENT_CAPABILITIES)[number]))
+          )
           const canonicalHubKey = 'wss://relay.itharbors.com/ws'
           const transcriptHash = computeE2eeTranscriptHash({
             version: 2,
@@ -523,7 +556,10 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
             initiatorKind: 'device',
             channelId: msg.channelId as string,
             inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-            canonicalHubKey
+            canonicalHubKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: COMPAT_PROTOCOL_VERSION,
+            effectiveCapabilities: effectiveCaps
           })
           const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
           const keys = deriveE2eeSessionKeys(
@@ -556,7 +592,11 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
                   nonce: respNonce,
                   signature,
                   transcriptVersion: 2,
-                  canonicalHubKey
+                  canonicalHubKey,
+                  compatTag: COMPAT_PROTOCOL_TAG,
+                  protocolVersion: COMPAT_PROTOCOL_VERSION,
+                  wireVersion: COMPAT_PROTOCOL_VERSION,
+                  capabilities: effectiveCaps
                 }
               })
             })
@@ -691,7 +731,14 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
     constructor() {
       queueMicrotask(() => {
         this.onmessage?.({
-          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+          data: JSON.stringify({
+            type: 'hub.challenge',
+            nonce: randomHex(16),
+            serverTimeMs: Date.now(),
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: COMPAT_PROTOCOL_VERSION,
+            capabilities: [...HUB_CAPABILITIES]
+          })
         })
       })
     }
@@ -731,7 +778,14 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
     constructor() {
       queueMicrotask(() => {
         this.onmessage?.({
-          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+          data: JSON.stringify({
+            type: 'hub.challenge',
+            nonce: randomHex(16),
+            serverTimeMs: Date.now(),
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: COMPAT_PROTOCOL_VERSION,
+            capabilities: [...HUB_CAPABILITIES]
+          })
         })
       })
     }
@@ -775,7 +829,10 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
           initiatorKind: 'device',
           channelId,
           inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-          canonicalHubKey
+          canonicalHubKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          wireVersion: COMPAT_PROTOCOL_VERSION,
+          effectiveCapabilities: [...CLIENT_CAPABILITIES]
         })
         const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
         queueMicrotask(() => {
@@ -793,7 +850,11 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
                 nonce: respNonce,
                 signature,
                 transcriptVersion: 2,
-                canonicalHubKey
+                canonicalHubKey,
+                compatTag: COMPAT_PROTOCOL_TAG,
+                protocolVersion: COMPAT_PROTOCOL_VERSION,
+                wireVersion: COMPAT_PROTOCOL_VERSION,
+                capabilities: [...CLIENT_CAPABILITIES]
               }
             })
           })
@@ -849,7 +910,14 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
     constructor() {
       queueMicrotask(() => {
         this.onmessage?.({
-          data: JSON.stringify({ type: 'hub.challenge', nonce: randomHex(16), serverTimeMs: Date.now() })
+          data: JSON.stringify({
+            type: 'hub.challenge',
+            nonce: randomHex(16),
+            serverTimeMs: Date.now(),
+            compatTag: COMPAT_PROTOCOL_TAG,
+            protocolVersion: COMPAT_PROTOCOL_VERSION,
+            capabilities: [...HUB_CAPABILITIES]
+          })
         })
       })
     }
@@ -894,7 +962,10 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
           initiatorKind: 'device',
           channelId,
           inviteId: typeof payload.inviteId === 'string' ? payload.inviteId : undefined,
-          canonicalHubKey
+          canonicalHubKey,
+          compatTag: COMPAT_PROTOCOL_TAG,
+          wireVersion: COMPAT_PROTOCOL_VERSION,
+          effectiveCapabilities: [...CLIENT_CAPABILITIES]
         })
         const signature = signE2eeTranscript('responder', transcriptHash, hostKey.secretKey)
         queueMicrotask(() => {
@@ -913,7 +984,11 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
                 nonce: respNonce,
                 signature,
                 transcriptVersion: 2,
-                canonicalHubKey
+                canonicalHubKey,
+                compatTag: COMPAT_PROTOCOL_TAG,
+                protocolVersion: COMPAT_PROTOCOL_VERSION,
+                wireVersion: COMPAT_PROTOCOL_VERSION,
+                capabilities: [...CLIENT_CAPABILITIES]
               }
             })
           })

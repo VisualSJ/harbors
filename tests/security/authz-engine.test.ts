@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   COMPOSITE_RPC_METHODS,
   computeE2eeTranscriptHash,
   computeEffectiveCapabilities,
@@ -490,6 +493,9 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       ephPublicKey: clientEph.publicKey,
       nonce: clientNonce,
       transcriptVersion: 2,
+      compatTag: COMPAT_PROTOCOL_TAG,
+      protocolVersion: COMPAT_PROTOCOL_VERSION,
+      capabilities: [...CLIENT_CAPABILITIES],
       action: 'status'
     })
     const resp = relays.find((r) => r.payload.kind === 'e2ee.resp')!.payload
@@ -506,7 +512,10 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       responderNonce: resp.nonce,
       initiatorKind: 'device',
       channelId,
-      canonicalHubKey: resp.canonicalHubKey
+      canonicalHubKey: resp.canonicalHubKey,
+      compatTag: resp.compatTag,
+      wireVersion: resp.wireVersion,
+      effectiveCapabilities: resp.capabilities
     })
     const clientKeys = deriveE2eeSessionKeys('initiator', clientEph.secretKey, resp.ephPublicKey, transcriptHash)
     if (!clientKeys.ok) throw new Error('Key derivation failed')
@@ -534,6 +543,7 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
 
     // Complete HELLO
     sendRpc('h1', RPC_METHOD.HELLO, {
+      compatTag: COMPAT_PROTOCOL_TAG,
       protocolVersion: PROTOCOL_VERSION,
       token: 'unused',
       clientKind: 'remote',

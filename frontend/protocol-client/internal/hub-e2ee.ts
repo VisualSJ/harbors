@@ -1,32 +1,191 @@
 import {
+  canonicalizeE2eeCapabilities,
+  CAPABILITY_RELAY_REQUIREMENTS,
+  checkCompatChainRange,
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
+  COMPAT_STEPS,
   computeE2eeTranscriptHash,
   computeInviteProof,
+  computePathEffectiveCapabilities,
   createE2eeChannel,
+  createProtocolCompatError,
+  decodeJsonPayload,
   deriveCanonicalHubKey,
   deriveE2eeSessionKeys,
+  encodeFrame,
+  encodeJsonFrame,
+  FRAME_KIND,
+  FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
+  HUB_CAPABILITIES,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
   isPrivateOrLoopbackHostname,
   isValidHex64,
+  MAX_HUB_FRAME_BYTES,
+  negotiateProtocol,
   nodeIdFromPublicKey,
+  normalizeBuildId,
+  parseCompatHello,
   parsePairUrl,
   publicKeyFromEd25519Secret,
   randomHex,
+  runCompatDown,
+  runCompatUp,
   signEd25519,
   verifyE2eeTranscript,
   WS_CLOSE_CODES,
+  type CompatStep,
   type E2eeChannel,
   type Ed25519KeyPair,
   type HubServerMessage,
   type LanAccess,
-  type PairLinkPayload
+  type PairLinkPayload,
+  type ProtocolCompatError
 } from '@harbor/contracts'
 import {
   assertRelayAuthorized,
   isStandaloneRelayMode,
   RelayBlockedError
 } from './relay-allowlist.js'
+
+export interface HubCompatRuntimeOptions {
+  readonly protocolVersion?: number
+  readonly capabilities?: readonly string[]
+  readonly compatSteps?: readonly CompatStep<any, any>[]
+  readonly relayCapabilityRequirements?: Readonly<Record<string, readonly string[]>>
+  readonly localBuildId?: string
+}
+
+let lastHubBuildMismatch = false
+export function getLastHubBuildMismatch(): boolean {
+  return lastHubBuildMismatch
+}
+export function setLastHubBuildMismatchForTests(value: boolean): void {
+  lastHubBuildMismatch = value
+}
+
+export function isSameOriginHubWs(hubWsUrl: string): boolean {
+  if (typeof location === 'undefined' || !location.host) return false
+  try {
+    const parsed = new URL(hubWsUrl)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') return false
+    return parsed.host.toLowerCase() === location.host.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+function readBrowserBuildId(override?: string): string | undefined {
+  const fromOverride = normalizeBuildId(override)
+  if (fromOverride) return fromOverride
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="harbor-build-id"]')?.getAttribute('content')
+    const normalized = normalizeBuildId(meta)
+    if (normalized) return normalized
+  }
+  return normalizeBuildId((globalThis as { __HARBOR_BUILD_ID__?: unknown }).__HARBOR_BUILD_ID__)
+}
+
+function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!
+  let total = 0
+  for (const c of chunks) total += c.byteLength
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.byteLength
+  }
+  return merged
+}
+
+/**
+ * Applies `runCompatDown` only to outbound `CTRL_RPC_REQ` control frames when
+ * `localVersion > wireVersion`. Same-generation traffic returns the exact input
+ * reference with zero decoding or copying.
+ */
+function transformOutgoingControlFrames(
+  rawBytes: Uint8Array,
+  localVersion: number,
+  wireVersion: number,
+  steps: readonly CompatStep<any, any>[]
+): Uint8Array {
+  if (localVersion <= wireVersion) return rawBytes
+  const dec = new FrameDecoder()
+  const decoded = dec.push(rawBytes)
+  if (!decoded.ok) throw new Error(decoded.error.message)
+  const out: Uint8Array[] = []
+  for (const frame of decoded.value) {
+    if (frame.kind === FRAME_KIND.CTRL_RPC_REQ) {
+      const json = decodeJsonPayload<unknown>(frame.payload)
+      if (!json.ok) throw new Error(json.error.message)
+      const downgraded = runCompatDown<unknown>(json.value, localVersion, wireVersion, steps)
+      const reencoded = encodeJsonFrame(frame.kind, downgraded)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    } else {
+      const reencoded = encodeFrame(frame.kind, frame.payload)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    }
+  }
+  return concatUint8Arrays(out)
+}
+
+/**
+ * Applies `runCompatUp` only to inbound `CTRL_RPC_RES` and `CTRL_EVENT` control
+ * frames when `localVersion > wireVersion`. Same-generation traffic returns the
+ * exact input reference with zero decoding or copying.
+ */
+function transformIncomingControlFrames(
+  rawBytes: Uint8Array,
+  localVersion: number,
+  wireVersion: number,
+  steps: readonly CompatStep<any, any>[]
+): Uint8Array {
+  if (localVersion <= wireVersion) return rawBytes
+  const dec = new FrameDecoder()
+  const decoded = dec.push(rawBytes)
+  if (!decoded.ok) throw new Error(decoded.error.message)
+  const out: Uint8Array[] = []
+  for (const frame of decoded.value) {
+    if (frame.kind === FRAME_KIND.CTRL_RPC_RES || frame.kind === FRAME_KIND.CTRL_EVENT) {
+      const json = decodeJsonPayload<unknown>(frame.payload)
+      if (!json.ok) throw new Error(json.error.message)
+      const upgraded = runCompatUp<unknown>(json.value, wireVersion, localVersion, steps)
+      const reencoded = encodeJsonFrame(frame.kind, upgraded)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    } else {
+      const reencoded = encodeFrame(frame.kind, frame.payload)
+      if (!reencoded.ok) throw new Error(reencoded.error.message)
+      out.push(reencoded.value)
+    }
+  }
+  return concatUint8Arrays(out)
+}
+
+export class HubCompatFailureError extends Error {
+  readonly compatError: ProtocolCompatError
+  constructor(compatError: ProtocolCompatError) {
+    super(compatError.message)
+    this.name = 'HubCompatFailureError'
+    this.compatError = compatError
+  }
+}
+
+let lastHubCompatError: ProtocolCompatError | null = null
+export function consumeLastHubCompatError(): ProtocolCompatError | null {
+  const err = lastHubCompatError
+  lastHubCompatError = null
+  return err
+}
+export function getLastHubCompatError(): ProtocolCompatError | null {
+  return lastHubCompatError
+}
 
 const DEVICE_IDENTITY_KEY = 'harbor.hub.deviceIdentity.v1'
 const IDENTITY_IDB_NAME = 'harbor-hub-identity-v1'
@@ -85,6 +244,11 @@ interface LiveHubE2eeSession {
   readonly targetNodeId: string
   readonly hubWsUrl: string
   readonly e2ee: E2eeChannel
+  readonly localVersion: number
+  readonly wireVersion: number
+  readonly compatSteps: readonly CompatStep<any, any>[]
+  readonly effectiveCapabilities: readonly string[]
+  readonly relayBuildMismatch: boolean
   adopted: boolean
   closed: boolean
   closeCode?: number
@@ -857,6 +1021,8 @@ export function resetHubClientMemoryForTests(): void {
   inMemoryTargetBindings = []
   inMemorySelectedNodeId = null
   hostPickerRequested = false
+  lastHubCompatError = null
+  lastHubBuildMismatch = false
   transientHostNames.clear()
   dropLiveHubSockets()
 }
@@ -871,7 +1037,8 @@ function clearSessionPairStorageOnly(): void {
 
 export async function hubBrowserAccess(
   action: 'status' | 'request',
-  deviceName?: string
+  deviceName?: string,
+  compatOptions: HubCompatRuntimeOptions = {}
 ): Promise<LanAccess> {
   // If a live pending socket already received a decision from the host, surface it immediately!
   if (action === 'status' && pendingStateOverride) {
@@ -987,7 +1154,7 @@ export async function hubBrowserAccess(
       resolve(result)
     }
 
-    const fail = (message: string) => {
+    const fail = (message: string, compatError?: ProtocolCompatError) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -996,8 +1163,25 @@ export async function hubBrowserAccess(
       } catch {
         // Ignore
       }
-      reject(new Error(message))
+      if (compatError) {
+        lastHubCompatError = compatError
+        reject(new HubCompatFailureError(compatError))
+      } else {
+        reject(new Error(message))
+      }
     }
+
+    const localVersion = compatOptions.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+    const localCapabilities = compatOptions.capabilities ?? CLIENT_CAPABILITIES
+    const compatSteps = compatOptions.compatSteps ?? COMPAT_STEPS
+    const relayCapabilityRequirements =
+      compatOptions.relayCapabilityRequirements ?? CAPABILITY_RELAY_REQUIREMENTS
+    const localBuildId = readBrowserBuildId(compatOptions.localBuildId)
+    let relayCapabilities: readonly string[] | undefined
+    let relayMaxFrameBytes: number | undefined
+    let relayBuildMismatch = false
+    let negotiatedWireVersion = localVersion
+    let negotiatedEffectiveCaps: readonly string[] = canonicalizeE2eeCapabilities(localCapabilities)
 
     ws.onerror = () => {
       if (!settled) fail('Hub WebSocket unavailable')
@@ -1043,7 +1227,50 @@ export async function hubBrowserAccess(
         return
       }
 
+      if (msg.type === 'hub.error') {
+        if (msg.compatError) {
+          lastHubCompatError = msg.compatError
+          if (!settled) {
+            fail(msg.compatError.message, msg.compatError)
+          }
+        }
+        return
+      }
+
       if (msg.type === 'hub.challenge') {
+        const parsedChallenge = parseCompatHello(
+          {
+            compatTag: msg.compatTag,
+            protocolVersion: msg.protocolVersion,
+            capabilities: msg.capabilities ?? [],
+            ...(msg.maxFrameBytes !== undefined ? { maxFrameBytes: msg.maxFrameBytes } : {})
+          },
+          { layer: 'hub', localVersion }
+        )
+        if (!parsedChallenge.ok) {
+          fail(parsedChallenge.error.message, {
+            ...parsedChallenge.error,
+            upgradeTarget: parsedChallenge.error.code === 'LEGACY_PRE_BASELINE' ? 'hub' : parsedChallenge.error.upgradeTarget
+          })
+          return
+        }
+        const hubNeg = negotiateProtocol({
+          layer: 'hub',
+          localVersion,
+          remoteVersion: parsedChallenge.value.protocolVersion,
+          localCapabilities: HUB_CAPABILITIES,
+          remoteCapabilities: parsedChallenge.value.capabilities
+        })
+        if (!hubNeg.ok) {
+          fail(hubNeg.error.message, hubNeg.error)
+          return
+        }
+        relayCapabilities = hubNeg.value.effectiveCapabilities
+        relayMaxFrameBytes = Math.min(
+          MAX_HUB_FRAME_BYTES,
+          parsedChallenge.value.maxFrameBytes ?? MAX_HUB_FRAME_BYTES
+        )
+
         const challengePayload = `harbor-hub-client-v1:${msg.nonce}:${signer.deviceId}:${targetNodeId}`
         void signer
           .sign(challengePayload)
@@ -1057,7 +1284,11 @@ export async function hubBrowserAccess(
                 publicKey: signer.publicKey,
                 signature,
                 targetNodeId,
-                ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {})
+                ...(useInvite && endpoint.inviteId ? { inviteId: endpoint.inviteId } : {}),
+                compatTag: COMPAT_PROTOCOL_TAG,
+                protocolVersion: localVersion,
+                capabilities: [...HUB_CAPABILITIES],
+                maxFrameBytes: MAX_HUB_FRAME_BYTES
               })
             )
           })
@@ -1068,6 +1299,24 @@ export async function hubBrowserAccess(
       }
 
       if (msg.type === 'hub.welcome') {
+        if (msg.effectiveCapabilities) {
+          relayCapabilities = msg.effectiveCapabilities
+        }
+        if (msg.maxFrameBytes !== undefined) {
+          relayMaxFrameBytes = Math.min(MAX_HUB_FRAME_BYTES, msg.maxFrameBytes)
+        }
+        // Only compare buildId when connecting to the exact same-origin Hub serving this page.
+        // External Hubs and remote Host B buildIds MUST NEVER trigger a reload prompt.
+        const remoteHubBuildId = normalizeBuildId(msg.buildId)
+        const sameOriginHub = isSameOriginHubWs(hubWsUrl)
+        relayBuildMismatch =
+          sameOriginHub &&
+          localBuildId !== undefined &&
+          remoteHubBuildId !== undefined &&
+          localBuildId !== remoteHubBuildId
+        if (sameOriginHub) {
+          lastHubBuildMismatch = relayBuildMismatch
+        }
         const initInviteId = useInvite && endpoint.inviteId ? endpoint.inviteId : undefined
         ws.send(
           JSON.stringify({
@@ -1083,7 +1332,10 @@ export async function hubBrowserAccess(
               nonce: initNonce,
               transcriptVersion: 2,
               ...(initInviteId ? { inviteId: initInviteId } : {}),
-              action
+              action,
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: localVersion,
+              capabilities: [...localCapabilities]
             }
           })
         )
@@ -1101,6 +1353,15 @@ export async function hubBrowserAccess(
 
       if (msg.type === 'hub.relay' && msg.fromId === targetNodeId && msg.channelId === channelId) {
         const payload = msg.payload
+
+        if (payload.kind === 'e2ee.close') {
+          if (payload.compatError) {
+            fail(payload.compatError.message, payload.compatError)
+          } else {
+            fail(payload.reason || `Host closed channel (${payload.code ?? 1000})`)
+          }
+          return
+        }
 
         if (payload.kind === 'e2ee.resp') {
           if (payload.transcriptVersion !== 2) {
@@ -1151,6 +1412,93 @@ export async function hubBrowserAccess(
             notifyHubTargetsChanged()
           }
 
+          const parsedRespCompat = parseCompatHello(
+            {
+              compatTag: payload.compatTag,
+              protocolVersion: payload.protocolVersion,
+              capabilities: payload.capabilities ?? []
+            },
+            { layer: 'e2ee', localVersion }
+          )
+          if (!parsedRespCompat.ok) {
+            fail(parsedRespCompat.error.message, {
+              ...parsedRespCompat.error,
+              upgradeTarget: parsedRespCompat.error.code === 'LEGACY_PRE_BASELINE' ? 'node' : parsedRespCompat.error.upgradeTarget
+            })
+            return
+          }
+
+          const e2eeNeg = negotiateProtocol({
+            layer: 'e2ee',
+            localVersion,
+            remoteVersion: parsedRespCompat.value.protocolVersion,
+            localCapabilities,
+            remoteCapabilities: parsedRespCompat.value.capabilities
+          })
+          if (!e2eeNeg.ok) {
+            fail(e2eeNeg.error.message, e2eeNeg.error)
+            return
+          }
+
+          if (localVersion > e2eeNeg.value.wireVersion) {
+            const chainCheck = checkCompatChainRange(e2eeNeg.value.wireVersion, localVersion, compatSteps)
+            if (!chainCheck.ok) {
+              const compatError = createProtocolCompatError({
+                code: 'COMPAT_STEP_MISSING',
+                layer: 'e2ee',
+                localVersion,
+                remoteVersion: parsedRespCompat.value.protocolVersion,
+                upgradeTarget: 'frontend',
+                message: chainCheck.message,
+                reason: `missing=${chainCheck.missingFrom}->${chainCheck.missingTo}`
+              })
+              ws.send(
+                JSON.stringify({
+                  type: 'hub.relay',
+                  toId: targetNodeId,
+                  channelId,
+                  payload: {
+                    kind: 'e2ee.close',
+                    code: 4002,
+                    reason: 'compat step missing',
+                    compatError
+                  }
+                })
+              )
+              fail(compatError.message, compatError)
+              return
+            }
+          }
+
+          const pathRes = computePathEffectiveCapabilities({
+            layer: 'e2ee',
+            localVersion,
+            remoteVersion: parsedRespCompat.value.protocolVersion,
+            localCapabilities,
+            remoteCapabilities: parsedRespCompat.value.capabilities,
+            ...(relayCapabilities !== undefined ? { relayCapabilities } : {}),
+            relayCapabilityRequirements,
+            localMaxFrameBytes: MAX_HUB_FRAME_BYTES,
+            remoteMaxFrameBytes: MAX_HUB_FRAME_BYTES,
+            ...(relayMaxFrameBytes !== undefined ? { relayMaxFrameBytes } : {})
+          })
+          if (!pathRes.ok) {
+            fail(pathRes.error.message, pathRes.error)
+            return
+          }
+
+          const expectedCaps = canonicalizeE2eeCapabilities(pathRes.value.effectiveCapabilities)
+          const reportedCaps = canonicalizeE2eeCapabilities(payload.capabilities)
+          if (
+            payload.wireVersion !== e2eeNeg.value.wireVersion ||
+            reportedCaps.join(',') !== expectedCaps.join(',')
+          ) {
+            fail('MITM/downgrade detected: E2EE negotiated version or capabilities mismatch')
+            return
+          }
+          negotiatedWireVersion = e2eeNeg.value.wireVersion
+          negotiatedEffectiveCaps = expectedCaps
+
           const initInviteId = useInvite && endpoint.inviteId ? endpoint.inviteId : undefined
           const transcriptHash = computeE2eeTranscriptHash({
             version: 2,
@@ -1165,7 +1513,10 @@ export async function hubBrowserAccess(
             initiatorKind: 'device',
             channelId,
             inviteId: initInviteId,
-            canonicalHubKey: respCanonicalKey
+            canonicalHubKey: respCanonicalKey,
+            compatTag: COMPAT_PROTOCOL_TAG,
+            wireVersion: e2eeNeg.value.wireVersion,
+            effectiveCapabilities: expectedCaps
           })
 
           if (!verifyE2eeTranscript('responder', transcriptHash, payload.signature, payload.responderPublicKey)) {
@@ -1249,6 +1600,11 @@ export async function hubBrowserAccess(
               targetNodeId,
               hubWsUrl,
               e2ee: derivedE2ee,
+              localVersion,
+              wireVersion: negotiatedWireVersion,
+              compatSteps,
+              effectiveCapabilities: negotiatedEffectiveCaps,
+              relayBuildMismatch,
               adopted: false,
               closed: false
             }
@@ -1311,7 +1667,7 @@ export async function hubBrowserAccess(
   })
 }
 
-export function createHubE2eeSocket(): SocketLike {
+export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {}): SocketLike {
   let readyState = 0 // CONNECTING
   const virtualSocket: SocketLike = {
     get readyState() {
@@ -1436,7 +1792,27 @@ export function createHubE2eeSocket(): SocketLike {
         throw new Error('E2EE WebSocket is not open')
       }
       const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes)
-      const sealed = e2ee.seal(bytes)
+      let outboundBytes: Uint8Array
+      try {
+        outboundBytes = transformOutgoingControlFrames(
+          bytes,
+          session.localVersion,
+          session.wireVersion,
+          session.compatSteps
+        )
+      } catch (error) {
+        lastHubCompatError = createProtocolCompatError({
+          code: 'COMPAT_STEP_MISSING',
+          layer: 'e2ee',
+          localVersion: session.localVersion,
+          remoteVersion: session.wireVersion,
+          upgradeTarget: 'frontend',
+          message: error instanceof Error ? error.message : 'Outbound E2EE compat transform failed'
+        })
+        virtualSocket.close(4002, 'compat transform failed')
+        throw lastHubCompatError
+      }
+      const sealed = e2ee.seal(outboundBytes)
       ws.send(
         JSON.stringify({
           type: 'hub.relay',
@@ -1511,6 +1887,11 @@ export function createHubE2eeSocket(): SocketLike {
         return
       }
 
+      if (msg.type === 'hub.error' && msg.compatError) {
+        lastHubCompatError = msg.compatError
+        return
+      }
+
       if (msg.type === 'hub.relay' && msg.fromId === targetNodeId && msg.channelId === channelId) {
         resolveProbes(true)
         const payload = msg.payload
@@ -1530,12 +1911,46 @@ export function createHubE2eeSocket(): SocketLike {
             virtualSocket.onclose?.({ code: 4002, reason: opened.error.message })
             return
           }
-          virtualSocket.onmessage?.({ data: opened.value })
+          let inboundBytes: Uint8Array
+          try {
+            inboundBytes = transformIncomingControlFrames(
+              opened.value,
+              session.localVersion,
+              session.wireVersion,
+              session.compatSteps
+            )
+          } catch (error) {
+            const compatError = createProtocolCompatError({
+              code: 'COMPAT_STEP_MISSING',
+              layer: 'e2ee',
+              localVersion: session.localVersion,
+              remoteVersion: session.wireVersion,
+              upgradeTarget: 'frontend',
+              message: error instanceof Error ? error.message : 'Inbound E2EE compat transform failed'
+            })
+            lastHubCompatError = compatError
+            readyState = 3
+            session.closed = true
+            stopHeartbeat()
+            if (liveAuthorizedSession === session) liveAuthorizedSession = null
+            try {
+              ws.close(4002, 'compat transform failed')
+            } catch {
+              // Ignore
+            }
+            virtualSocket.onerror?.()
+            virtualSocket.onclose?.({ code: 4002, reason: 'compat transform failed' })
+            return
+          }
+          virtualSocket.onmessage?.({ data: inboundBytes })
           return
         }
 
         if (payload.kind === 'e2ee.close') {
           const closeCode = payload.code ?? 1000
+          if (payload.compatError) {
+            lastHubCompatError = payload.compatError
+          }
           session.closeCode = closeCode
           readyState = 3
           session.closed = true
@@ -1602,7 +2017,7 @@ export function createHubE2eeSocket(): SocketLike {
   }
 
   // Otherwise establish a fresh Ed25519 + X25519 reconnect session automatically!
-  void hubBrowserAccess('status')
+  void hubBrowserAccess('status', undefined, compatOptions)
     .then((status) => {
       if (readyState !== 0) return
       if (
@@ -1628,6 +2043,12 @@ export function createHubE2eeSocket(): SocketLike {
     .catch((errObj) => {
       if (readyState !== 0) return
       readyState = 3
+      if (errObj instanceof HubCompatFailureError) {
+        lastHubCompatError = errObj.compatError
+        virtualSocket.onerror?.()
+        virtualSocket.onclose?.({ code: 4002, reason: errObj.compatError.code === 'LEGACY_PRE_BASELINE' ? 'legacy pre-baseline' : 'protocol incompatible' })
+        return
+      }
       const msg = errObj instanceof Error ? errObj.message : 'E2EE handshake failed'
       const code = msg.includes('stopped')
         ? WS_CLOSE_CODES.LAN_STOPPED

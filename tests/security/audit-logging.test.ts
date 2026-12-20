@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  CLIENT_CAPABILITIES,
+  COMPAT_PROTOCOL_TAG,
+  COMPAT_PROTOCOL_VERSION,
   computeE2eeTranscriptHash,
   createE2eeChannel,
   DEFAULT_DEVICE_CAPABILITIES,
@@ -343,6 +346,9 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
         ephPublicKey: initEph.publicKey,
         nonce: initNonce,
         transcriptVersion: 2,
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: COMPAT_PROTOCOL_VERSION,
+        capabilities: [...CLIENT_CAPABILITIES],
         action: 'status'
       })
       const resp = relays.find((r) => r.kind === 'e2ee.resp')
@@ -360,7 +366,10 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
           responderNonce: resp.nonce,
           initiatorKind: 'device',
           channelId: 'ch1',
-          canonicalHubKey: resp.canonicalHubKey
+          canonicalHubKey: resp.canonicalHubKey,
+          compatTag: resp.compatTag,
+          wireVersion: resp.wireVersion,
+          effectiveCapabilities: resp.capabilities
         })
         const sig = signE2eeTranscript('initiator', transcriptHash, devKeys.secretKey)
         bMgr.handleRelay('lan', reApproved.deviceId, 'ch1', {

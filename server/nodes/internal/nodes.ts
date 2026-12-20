@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   buildPairUrl,
+  COMPAT_STEPS,
   createHarborError,
   DEFAULT_DEVICE_CAPABILITIES,
   DEFAULT_PEER_WRITE_CAP_CEILING,
@@ -893,6 +894,7 @@ export function createNodes(options: CreateNodesOptions) {
     get identity() {
       return ensureIdentity()
     },
+    compatSteps: COMPAT_STEPS,
     now,
     getCanonicalHubKey: (hubId) => canonicalHubKeyForHub(hubId),
     isCanonicalHubKeyCompatible(hubId, remoteKey, peerNodeId) {
@@ -926,6 +928,7 @@ export function createNodes(options: CreateNodesOptions) {
     sendRelay(hubId, toId, channelId, payload) {
       return connectors.get(hubId)?.sendRelay(toId, channelId, payload) ?? false
     },
+    getRelayNegotiation: (hubId) => connectors.get(hubId)?.getNegotiation(),
     getKnownPeer: (nodeId) => findPeer(nodeId),
     getLocalPermissions: (peerNodeId) => localPermissions(peerNodeId),
     verifyAndConsumeInvite({ inviteId, hubId, peerNodeId, transcriptHash, inviteProof }) {
@@ -1188,6 +1191,8 @@ export function createNodes(options: CreateNodesOptions) {
       securityAudit: options.securityAudit,
       getLocalName: deviceName,
       getHubName: getHubDisplayName,
+      compatSteps: COMPAT_STEPS,
+      getRelayNegotiation: (hubId) => connectors.get(hubId)?.getNegotiation(),
       getCanonicalHubKey: (hubId) => canonicalHubKeyForHub(hubId),
       now,
       verifyAndBindInvite({ inviteId, hubId, deviceId, transcriptHash, inviteProof }) {
