@@ -103,8 +103,9 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 | 环境变量 | CLI 对应参数 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `HARBOR_HOME` | `--home <path>` | `~/.harbor` | 运行时数据、Socket、Token 与 SQLite 根目录 |
+| `HARBOR_WEB_PORT` | — | `4310` | 本机工作台代理端口，局域网 Hub 另见[节点协议](../protocol/nodes.md) |
 | `HARBOR_WS_HOST` | `--host <addr>` | `127.0.0.1` | WebSocket / HTTP 监听地址（支持配置非回环地址如 `0.0.0.0`） |
-| `HARBOR_WS_PORT` | `--port <port>` | `0`（随机可用端口） | WebSocket / HTTP 监听端口（`0..65535`） |
+| `HARBOR_WS_PORT` | `--port <port>` | `4311` | Daemon WebSocket / HTTP 端口，显式传 `0` 选择可用端口 |
 | `HARBOR_ALLOWED_ORIGINS` | `--allowed-origins <origins>` | 空 | 逗号分隔的允许 Origin 白名单（支持精确 Origin 如 `https://workbench.example.com`、`app://harbors`，以及显式传入 `file://` 以放行 Electron `loadFile` 的 `null`/`file://` Origin） |
 
 - **纯后端启动与可选开机用户级自启**：`pnpm start:backend`（`harbor daemon start`）或 `pnpm --filter @harbor/server start`（前台直跑，适合容器/systemd）。用户可通过 `harbor daemon autostart enable`（或任一可信工作台的设置中心「设备与连接」）按需开启登录系统自动拉起守护进程（macOS 写入 `~/Library/LaunchAgents/dev.harbors.daemon.plist`，Linux 写入 `~/.config/systemd/user/harbors-daemon.service`，默认关闭，不强行写入系统目录；`harbor daemon autostart disable` 彻底卸载服务项）。
@@ -118,7 +119,7 @@ CLI 校验前端 HELLO 后替换临时凭据。图片、附件和插件请求也
 
 ## 本机工作台与后端重启
 
-默认工作台端口为 4310（HARBOR_WEB_PORT），后端为 4311（HARBOR_WS_PORT）。`harbor daemon restart` 在旧实例退出后启动后端。快捷工作台在 process-host 存活期间保留 HTTP 监听和当前标签页授权，后端离线时暂停转发。重新通过 daemon.sock 认证后，读取实际 WebSocket 地址并恢复转发。浏览器重新握手、拉取会话和订阅历史，不重发写操作。
+`harbor daemon restart` 在旧实例退出后启动后端。快捷工作台在 process-host 存活期间保留 HTTP 监听和当前标签页授权，后端离线时暂停转发。重新通过 daemon.sock 认证后，读取实际 WebSocket 地址并恢复转发。浏览器重新握手、拉取会话和订阅历史，不重发写操作。
 
 `daemon stop --preserve` 仅停止后端。`daemon stop` 默认完整关闭，兼容 `--all`。后端已退出时，CLI 通过本机认证的 process-host.sock 请求关闭无人控制的托管服务，不能依据残留 PID 发送信号。
 

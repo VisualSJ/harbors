@@ -64,7 +64,7 @@
 
 ## 3. 接入内置工作区工具
 
-参照[内置工作台插件边界](../../architecture/module-boundaries.md#内置工作台插件)和 `frontend/main.tsx` 的 `harbor.diff` 示例。
+参照[内置工作台插件边界](../../architecture/module-boundaries.md#内置工作台插件)和[工作台消息接入](messages-and-diagnostics.md)。
 
 1. 在独立的 `frontend/feature-*/` 模块导出接收绑定资源 ID 的 React 面板。通过对应 `state-*/index.ts` 请求数据。把订阅、请求结果和清理函数放在面板生命周期内。
 2. 在 `frontend/main.tsx` 的清单声明稳定的 `WorkbenchPlugin` 对象。`panels` 中每项声明 `id`、`kind`、`commandId`、`menu` 和按需加载函数 `load`。在加载器中把 `PanelContext.resource`、`visible`、`focused` 等映射为业务组件属性。类型为 `workspace` 的面板绑定项目，`structured` 和 `pty` 面板绑定会话。菜单标签使用双语 key。

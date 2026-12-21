@@ -25,7 +25,7 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
 
 ### 模式 A：本机工作台（Local Workbench，默认）
 
-- **拓扑**：`CLI / 本机浏览器 (127.0.0.1:4310)` ↔ `CLI 反向代理` ↔ `本机 Daemon (daemon.sock / 127.0.0.1:<wsPort>)`。
+- **拓扑**：浏览器经本机工作台代理连接 Daemon。CLI 管理命令使用本地 Socket，见[系统概览](../architecture/system-overview.md)。
 - **信任边界**：
   - 本机 Daemon 仅在用户私有目录 `~/.harbor/run/`（`0o700`）发布 `daemon.sock`、`process-host.sock`、`hook.sock` 与 `daemon.token`（`0o600`）。
   - `harbor start` 通过单次有效（60 秒 TTL）随机路径或系统 6 位数字确认弹窗向同源浏览器签发基于 HMAC-SHA256 派生的浏览器续期密钥；`daemon.token` 仅停留在 CLI 与 Daemon 之间，绝不下发至浏览器。
@@ -34,13 +34,13 @@ Harbors 安全架构按 8 个正交领域组织，并服从仓库 8 层单向 DA
 
 ### 模式 B：局域网内嵌 LAN Hub（Embedded LAN Hub，显式开启）
 
-- **拓扑**：`局域网移动/桌面浏览器` ↔ `Daemon 内嵌 HTTPS/WSS LAN Hub` ↔ `本机 Daemon (BrowserE2eeManager)`。
+- **拓扑**：`局域网移动/桌面浏览器` ↔ `Daemon 内嵌 LAN Hub（TLS 可选）` ↔ `本机 Daemon (BrowserE2eeManager)`。
 - **信任边界**：
-  - 默认关闭（`allowLan = false`）；开启后由 Daemon 在指定私网接口显式传入 `staticDir` 提供静态前端与 Hub 盲交换服务（零回归）。
+  - 默认关闭（`allowLan = false`）；开启后由 Daemon 按[节点配置](../protocol/nodes.md)监听并提供静态前端与 Hub 转发服务。
   - **可选本地 TLS（M5）**：支持 `lanTlsCertPath` / `lanTlsKeyPath`（或 `HARBOR_LAN_TLS_CERT` / `HARBOR_LAN_TLS_KEY`）。加载前强制校验属主 UID、拒绝软链（`lstat` + `O_NOFOLLOW`）、私钥权限严格 `0o600` 与 `createSecureContext` PEM 校验；显式配置 TLS 但文件缺失、无效或权限不安全时严格 **fail-closed 启动失败**，严禁静默降级回明文 HTTP。自连通道通过 pinned `tlsCa` 验证证书，绝不禁用 TLS 校验。
   - 配对必须经由短期邀请（`INVITE_TTL_MS = 120_000`）与 6 位 SAS 校验码确认，授权绑定设备 Ed25519 公钥（零明文密码/Cookie 凭据）。
   - 端到端加密保护通道内容。浏览器还依赖前端分发源可信，明文 HTTP 页面存在被替换风险，需明确提示。
-  - 关闭 LAN 入口时以 `WS_CLOSE_CODES.LAN_STOPPED`（`4004`）立即断开已连接远程会话，撤销设备时以 `WS_CLOSE_CODES.REVOKED`（`4003`）立即断开。
+  - 关闭 LAN 入口时以 `WS_CLOSE_CODES.LAN_STOPPED`（`4004`）关闭该入口的连接，其他路径保留，撤销设备时以 `WS_CLOSE_CODES.REVOKED`（`4003`）立即断开。
 
 ### 模式 C：公网单服务托管 Hub（默认）与可选 `--no-web` 纯转发拆分演进（Standalone Web + Blind Relay）
 
@@ -79,7 +79,7 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
 | **Harbors 核心守护进程** | **严格零外连** | 仅用户显式启用后开放 | 启动时 `allowOfficial = false`、`allowLan = false`、`upstreams = []`；不静默连接官方 Relay（`relay.itharbors.com`）、不静默上报遥测、不自动下载远程插件或更新包。 |
 | **远端 Hub / 多机互联** | 关闭 | 用户主动执行 `hub.manage` / `node.manage` 开启官方 Relay、自托管 Hub 或 LAN 入口 | 连接目标严格限定为用户显式配置的 Hub URL 或已配对局域网节点。 |
 | **用户主动使用的 Agent / 模型 API** | 随用户发起的 Agent 会话 | 用户主动启动 Claude Code / Codex / Antigravity / ACP 或主动调用 `agent.quota` | 第三方 CLI 进程自身访问其配置的 LLM API 端点属于**用户主动触发的业务联网**，不由 Harbors 后台在无操作时静默发起。 |
-| **前端静态资源** | 零第三方 CDN 外链 | 仅连接当前工作台同源或用户显式配对的 Hub WSS | 生产构建内联打包字体与脚本，不加载外部统计脚本或第三方 CDN 资源（M1 将通过 `pnpm test:zero-egress` 实施三层自动化验证）。 |
+| **前端静态资源** | 零第三方 CDN 外链 | 仅连接当前工作台同源或用户显式配对的 Hub WSS | 生产构建内联打包字体与脚本，不加载外部统计脚本或第三方 CDN 资源（通过 `pnpm test:zero-egress` 实施三层自动化验证）。 |
 
 ---
 
@@ -87,7 +87,7 @@ Harbors 通过 `pty/`（`process-host`）与 `agent-adapters/` 托管 Claude Cod
 
 记录配对、撤销、暂停、恢复和异常连接的时间、目标、身份指纹前缀与结果。日志按用户隔离，限制访问、轮转和留存，不记录原始密钥、邀请链接、任务正文或终端内容。
 
-区分日志失败与身份状态写入失败。日志不可用时提示诊断，不阻止原厂模式切换、审批或撤销。新增信任无法可靠保存时不宣告配对成功。撤销应立即拒绝旧连接，持久化失败时明确告警并重试，恢复前不得从旧记录自动恢复已撤销的访问。
+区分日志失败与身份状态写入失败。仅审计日志不可用时应提示诊断，不阻止原厂模式切换、批准、拒绝或撤销。仍须核验身份、权限和请求状态。当前差异见 [SEC-10](verification-matrix.md#个人工作台证据与差异)。新增信任无法可靠保存时不宣告配对成功。撤销应立即拒绝旧连接，持久化失败时明确告警并重试，恢复前不得从旧记录自动恢复已撤销的访问。
 
 ## 6. 冻结的 WebSocket 应用关闭码契约（`WS_CLOSE_CODES`）
 

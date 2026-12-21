@@ -12,13 +12,12 @@
 | 设备申请、批准、撤销 | 局域网管理接口 | 管理事件发送给订阅该目标的可信工作台，配对结果只给对应申请设备 |
 | 查脱敏诊断 | 可信工作台的开发者工具插件 | 当前浏览器与所选主机的守护进程 |
 
-## 在 Chat 中打开 Diff
+## 从 Bot 菜单打开设置
 
-1. 在 `frontend/plugin-api/internal/messages.ts` 声明输入、输出、允许的主题、所有者和运行时校验。内置清单在 `frontend/main.tsx` 装配。插件 ID、面板定义、菜单和命令不得冲突。同名请求只能由一个插件处理。
-2. Chat 清单声明 `requests: ['diff.open']`。组合入口向 Chat 注入回调，调用 `messages.request('diff.open', { workspaceId: resource.workspaceId })`。宿主从实例取得真实身份及项目。禁止透传额外 caller 或改用当前侧栏选中的项目。
-3. Diff 清单声明 handlers、allowedCallers 和 publishes。处理函数 await open 后发布 diff.opened 并返回 instanceId。宿主校验目标实例、归属和工作区。面板按需加载，已存在时直接激活并刷新。只有当前工作台布局变化。打开面板和 Agent 回合结束不会触发文件修改广播。
-4. 面板调用公开的 loadDiff，传入本次 trace 和 AbortSignal。仅当前仍有效的请求更新当前视图，失效后丢弃。feature 不能直接导入其他 feature、workbench、app-shell 或 protocol-client。
-5. 新订阅者清单声明 `subscribes: ['diff.opened']`，在 activate、面板 load 或当前实例中调用 `messages.subscribe('diff.opened', listener)`。返回函数可提前解绑。不要缓存其他实例的接口。停用、关闭或切换主机时清理，异步处理须检查 signal。工作台请求超时 15 秒，超时停止等待并阻止迟到操作，不撤销已打开的视图。
+1. 菜单传入目标主机和 Bot 标识，由组合入口注入打开设置的回调。切换侧栏选中项不能改变这次操作的目标。
+2. 宿主校验贡献、调用来源与资源归属。打开[设置中心](../../design/features/settings.md)并定位该 Bot。关闭设置返回原会话，未保存的修改按设置页规则处理。业务视图不直接导入其他 feature、宿主或协议客户端。
+3. 若使用本地消息，按[插件契约](../../architecture/plugin-boundaries.md)登记请求、处理者、允许调用方和参数校验。每个请求只有一个处理者。请求超时（15 秒）后停止等待，不回滚已打开的视图。
+4. 观察后续变化时只订阅所需事实。通过 `AbortSignal` 忽略迟到结果，关闭视图、停用插件或切换主机时取消订阅。
 
 ## 增加 RPC
 

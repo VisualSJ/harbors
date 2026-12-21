@@ -1,5 +1,7 @@
 # ADR-0006: 在工作台按需装配内置业务插件
 
+> 适用范围　保留插件装配决策。Diff 仅为当时的示例，现行入口见[工作台](../design/workbench.md)。
+
 - **状态** Accepted
 - **日期** 2026-12-12
 - **相关文档** [前端模块边界](../architecture/module-boundaries.md#内置工作台插件)、[会话视图决策](./ADR-0005-multi-bot-memory-and-session-orchestration.md)

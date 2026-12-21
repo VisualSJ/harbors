@@ -1,6 +1,6 @@
 # 极简 Markdown Checkbox 单机制 Bot 记忆自优化
 
-- **状态**：`Approved`（已完成实施与门禁验证）
+- **状态**：`Archived`（阶段验证记录，现行规则见[Bot 长期记忆](../../guides/usage/bot-memory.md)）
 - **日期**：`2026-12-19`
 - **关联需求**：[backlog.md](../backlog.md) 中的 `P-013`
 - **基线提交**：`80dd3239`

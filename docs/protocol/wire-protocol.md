@@ -9,22 +9,14 @@
 | 通道 | 适用客户端 | 端点与权限 | 鉴权方式 |
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
-| **主 WebSocket 通道** | 独立前端 / Electron / 远程工作台 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
-| **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<所选私有 IPv4>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
+| **Daemon WebSocket** | 工作台代理、独立前端或桌面壳 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
+| **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<可达的主机地址>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
 
 ### 1.1 能力协商 (`hello` 握手)
-客户端在连接建立后必须先完成 `hello` 握手，协商协议版本与可选能力集合，确保前后端平滑升级（本机受管 Agent 子进程经 Unix Socket 连接时同步携带 `managedSessionId` 与 `managedAgent: true` 身份溯源，供服务端执行三层控制面防越权护栏）：
-```json
-{
-  "op": "hello",
-  "protocolVersion": 1,
-  "token": "<64-hex-bearer-token>",
-  "clientKind": "frontend",
-  "capabilities": ["binary-frames", "agent-events-v1", "staged-reply"]
-}
-```
 
----
+RPC 客户端在业务请求前完成 `hello` 握手，校验身份、协议代际与能力交集。受管进程携带 `managedSessionId` 与 `managedAgent` 来源信息，服务端结合受管凭据核验。Unix Socket 双方都提供 `buildId` 时，标识不一致会被拒绝。
+
+当前兼容基线为 `harbor.compat.v1`，协议代际为 1。旧 Peer 权限格式、E2EE 握手版本与业务协议代际分别处理。现有协商和相邻转换框架支持模拟升代验证，正式转换链尚无跨代步骤。见 [ADR-0020](../adr/ADR-0020-two-package-protocol-compatibility.md) 和[兼容性验收边界](../security/compatibility-and-migration.md)。
 
 ## 2. 双平面帧格式设计
 
@@ -117,10 +109,9 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `bot.create`：`{ name, purpose?, icon?, agentKind, model? }` → 初始化 `~/.harbor/bots/<botId>/`（`SOUL.md`、`MEMORY.md`、`memory/` 及同步指令文件），保存 bot 范围的默认执行配置与可选专属线框图标标识，不创建会话或启动引擎。
 - `bot.update` 接受 `{ botId, name, purpose, icon?, safetyMode? }`，返回更新后的 BotRecord 并广播 `bot.updated`。名称非空，简介可清空，`icon` 为受控图标注册表键名（或 `null` 回退按名称确定性默认图标）。通过 settings.save 修改新会话的默认引擎、模型与权限档位，用户编写的角色和记忆文件保持原样。本机桌面、已配对手机及已配对的跨机工作台均可直接调用。
 - 执行权限直接透传各引擎原厂模式，例如 `plan` / `default` / `accept-edits` / `auto` / `bypass (Turbo)`，对历史旧库遗留的 `compat` 记录自动平滑兼容映射（Antigravity → `auto`，其余引擎 → `default`），界面不再暴露 `compat`。`safetyMode` 支持设为 `inherit`（回退继承全局默认）或引擎支持的模式；`settings.save`（`scope: 'global' | 'bot'`）同样支持 `values.safetyMode` 并与 `BotRecord.safetyMode` 保持双向同步。
-- **启动配置三界隔离与全端底栏自由切换（无父子天花板封顶锁）**：
-  - **设置基准与单会话底栏隔离**：所有新建项目对话初始四项配置（Agent 工具、模型、思考等级、权限模式）严格取主机「全局默认 Agent 配置」；所有新建或任务中心自动启动的 Bot 对话严格取「该 Bot 自身默认运行配置（未覆盖项继承全局）」。任务显式选择的原厂模式只覆盖本次新会话。任何会话建立后，人在本机桌面、已配对手机或跨机工作台均可通过 `agent.setConfig` 在底栏随时自由切换配置，严格只保存并作用于当前这一条会话自身（含休眠唤醒回放），绝不回写全局默认或 Bot 默认。
-  - **同机项目 Worker 实时继承 + 按需覆盖**：`worker.start` / `harbor worker start` 不提供 `--safety` / `safetyMode` 参数；不传配置参数时，同机项目 Worker 100% 实时继承触发它的父 Bot 会话此刻生效的四件套（Agent 工具、模型、思考等级、权限档位）；同时支持可选 `--agent` / `--model` / `--effort`（仅在用户点名时单次覆盖；跨引擎启动时未指定模型/思考采用目标引擎默认项，仅在语义等价时沿用原厂模式，否则使用目标引擎默认并提示）。向已有 Worker 追加派发（`worker.send`）或唤醒时，完整保留该 Worker 会话自身配置不被父会话覆盖。
-  - **跨 Bot 委派（含跨主机 `op: 'delegate'`）**：始终使用目标子 Bot 自身配置的默认四件套（含 `agentKind`、`model`、`effort`、`safetyMode`），拒绝在 `--bot` 委派时传入 `--agent / --model / --effort` 覆盖参数。
+- `agent.setConfig` 只更新当前对话，唤醒时沿用。可在线修改的字段由引擎决定。见[配置来源](../design/features/settings.md)和[原厂限制](../design/features/agent-chat.md)。
+- `worker.start` 可为同机项目指定 `--agent`、`--model`、`--effort`，不提供 `--safety` 或 `safetyMode` 覆盖。指定目标 Bot 时拒绝传入这三项配置覆盖。`worker.send` 续派不重置子会话。默认值与跨引擎处理见[委派规则](../design/features/worker.md)。
+
 - **三层受管 Agent 控制面防越权护栏**：所有受管 Agent 子进程注入 `HARBOR_SESSION_ID` 与 `HARBOR_MANAGED_AGENT=1`，严禁调用 `agent.approve`、`settings.save`、`bot.update`/`create`/`remove`、`agent.setConfig`、`agent.plugins`（`installLink`/`uninstall`）、`session.promoteSideChat`、`daemon.*`、`hub.*`、`lan.*`、`node.manage`/`node.call` 或销毁主工作区及无关会话；普通项目会话、项目 Worker 与附属侧边对话（`sideOfSessionId` 非空）均属于叶子执行节点，严禁调用 `worker.start` 派发子会话。
 - `bot.createSession`：`{ botId, title?, sideOfSessionId?, agentKind?, model?, effort? }` → 新建独立结构化对话（或携带 `sideOfSessionId` 时创建初始 `plan` 只读的附属侧边对话）并返回 SessionRecord。通过 `session.created` 同步，初始状态为 dormant，agentKind 和 launch 保存创建时选择的引擎和可选 model、effort。首次发送和恢复时应用最新的执行权限。各次会话的 CLI 环境含 HARBOR_BOT_ID 和 HARBOR_BOT_SESSION_ID。
 - Bot 与主会话在 `session.list`、`session.get` 和会话更新事件中提供可选的 `execution`。其中 `status` 表示整体状态，`sessionId` 定位当前需要处理的会话，`pendingApprovalCount` 汇总本会话、在途 Worker 及名下附属旁路会话（`sideOfSessionId`）的未决审批计数，`reason` 区分 Worker、回报、结果未知和失败。旧端缺少该字段时沿用原状态。顶层 `status`、能力和审批计数仍描述本会话进程，用于接收回报、休眠与唤醒。全局审批统计只累加本地计数。`pendingWork` 表示仍有派发或回报在途，`needsVerification` 表示结果不明，`failedWork` 表示存在未结清的失败，用于汇总执行状态与保护会话归档。
@@ -138,10 +129,9 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 ## 5. 统一 Hub 端到端加密浏览接入与断线重连（ADR-0019）
 
-- **替代旧局域网自签 HTTPS 网关**：原 `ADR-0009` 基于独立 `:4310` 自签 `Harbors.crt` 根证书与 Cookie 的局域网接入已统一升级为 `hub/` 前端网关 + 同构应用层端到端加密（E2EE）机制（详见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md) 与 [nodes.md](./nodes.md)）。本人在任一可信工作台通过 `hub.status` 与 `hub.manage` 管理内置局域网共享开关（`allowLan`）、外部公网/局域网 Hub 连接列表、`#pair` 一次性配对码生成、6 位 SAS 短码批准以及已授权浏览设备吊销。拒绝申请设备自批及受管进程管理请求。
-- **`#pair` 零证书配对、E2EE v2 transcript 与公钥签名重连**：新手机或异地浏览器打开 `http(s)://<hub-host>/#pair=<nodeId>.<inviteId>.<oneTimeSecret>`（`#` 锚点参数不经 HTTP 发往 Hub 服务器），本地生成持久 `Ed25519` 设备身份密钥对（安全上下文优先 WebCrypto `extractable: false` + IndexedDB），经 Hub 建立临时 `X25519` 前向保密握手。**E2EE v2** `computeE2eeTranscriptHash` 绑定 `initiatorKind`、`channelId`、`inviteId` 与 `canonicalHubKey`，双方独立派生 **6 位 SAS 验证码**（`e2ee.state` 不再经 Hub 明文传递 SAS）；120 秒内由本人在目标主机或已信任工作台核对批准后绑定设备公钥。后续重连直接凭设备私钥双向验签，无需 Cookie 或安装任何根证书。
-- **按可见会话无损恢复与终端接管控制**：断线或切换 Hub 路径重连后先取 `session.list` 与有效 `pendingApprovalCount`，再按 `afterSeq` 游标补齐缺失记录；只重发读取和订阅，写操作绝不自动盲目重发（工作台按可见会话订阅，避免全局 `all`）。`terminal.attach` 快照附带当前连接的 `control` 状态，远端浏览设备默认只读防滚屏误触，显式调用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管输入或释放控制（本机也可随时取回控制）。应用关闭码 `4003` 表示设备公钥授权已被撤销，`4004` 表示目标主机已关闭该接入通道（收到后清理前端业务状态并停止重连）。
+通过 `hub.status` 和 `hub.manage` 管理目标主机的接入路径。配对、短码和设备身份见[节点协议](nodes.md)，可信设备的管理范围见[操作边界](../security/permission-matrix.md)。E2EE v2 的握手记录绑定 `initiatorKind`、`channelId`、`inviteId` 和 `canonicalHubKey`。双方独立派生短码，`e2ee.state` 不传输明文短码。
 
+重连先取 `session.list` 和 `pendingApprovalCount`，按可见会话与 `afterSeq` 补齐记录。只恢复读取与订阅，写入结果未知时先核实。`terminal.attach` 返回当前连接的 `control` 状态，远端默认只读。用 `terminal.control { sessionId, action: 'take' | 'release' }` 接管或释放输入。`4003` 表示撤销或拒绝，`4004` 表示入口关闭。清理相应通道的状态，不重连已停用的入口。
 
 ## 6. 历史页与实时流
 
@@ -279,7 +269,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
   - **一跳防环护栏**：已处于被委派状态的子 Bot 会话（携带 `delegatedFrom` / `createdByBotId`）只能在其本机启动项目 Worker，服务端与 CLI 均拒绝其再向第三个 Bot 二次转包委派。
   - 跨主机 `worker.start` 先按父会话和 `requestId` 预留派发与会话编号，再发送 `delegate.start`。重复请求返回同一派发。等待输入与最终结果使用不同的通知序号。
   - 跨机续派复用已有子会话，先查询目标会话当前游标，持久化本轮独立派发，再发送 `delegate.send`。重试要沿用原父会话和同一 `requestId`，更换 RPC 编号不产生新派发。若回执丢失，核实本轮的执行进展，禁止把子会话上一轮的完成结果当作本轮回报。
-  - **跨机断线重连核实**：跨主机 Bot 委派经 TLS 节点 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。
+  - **跨机断线重连核实**：跨主机 Bot 委派经 [Hub 节点通道](nodes.md)的 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。
 - **人工直接介入边界**：
   - 当子会话仍有未结项的在途派发（如 `waiting_approval` / `waiting_input` / `running`）时，人工在工作台代批权限或发消息解卡，会继续绑定当前在途 `WorkerDispatch`，该轮结束后仍照常通过 outbox 向父 Bot 会话回报结果；
   - 当子会话无在途派发（空闲态）时，人工在界面直接向子会话发消息作为 1v1 原生对话处理，**不创建新 `WorkerDispatch`，也不入队通知或唤醒父 Bot 会话**。

@@ -71,7 +71,7 @@
 ### 5.2 跨域重授权边界（Cross-Origin Isolation）
 
 - 浏览器同源策略（SOP）决定 `localStorage` 与 `IndexedDB` 严格按 `scheme + host + port` 隔离。以下场景**必须**触发显式重新配对授权，**严禁**通过 URL Query/Hash、跨站 `postMessage` 广播或 Cookie 跨 Origin 搬运私钥或设备令牌：
-  1. 从局域网内嵌 LAN Hub Origin（如 `https://192.168.1.10:4310`）切换到公网独立前端 Origin（如 `https://app.itharbors.com`）；
+  1. 从局域网内嵌 LAN Hub Origin（如 `https://192.168.1.10:8787`）切换到公网独立前端 Origin（如 `https://app.itharbors.com`）；
   2. 本机工作台端口/主机变更导致 Origin 改变；
   3. 独立前端更换托管域名或用户主动清除站点数据。
 - **原则**：每个 Origin 对应一个独立的浏览器设备身份（独立 `deviceId` / 公钥指纹），须分别配对，分别撤销。保持同一网页来源、仅切换中继路径时，继续使用原设备身份。
@@ -89,3 +89,9 @@
    - 自托管推荐 `scripts/serve-standalone-frontend.mjs`（下发精确 `connect-src 'self' wss://<relay>`，配合受控重载更新响应头）；纯静态 CDN/Pages 使用 `scripts/standalone-static-headers.template`（`connect-src 'self' wss:;` + 前端白名单强制确认）。
 3. **可选本地 LAN TLS（Fail-Closed）**：
    - 通过 `lanTlsCertPath` / `lanTlsKeyPath` 或环境变量 `HARBOR_LAN_TLS_CERT` / `HARBOR_LAN_TLS_KEY` 启用；私钥权限非 `0o600`、属主不符、软链或 PEM 无效时立即报错拒绝启动，绝不静默降级回明文 HTTP。
+
+## 兼容性验收边界
+
+[双包决策](../adr/ADR-0020-two-package-protocol-compatibility.md)已接受。`0a7e9d90` 的静态核查确认有独立 Hub 入口、完整工作台、[协商与模拟转换测试](../../tests/unit/contracts/compat.test.ts)及[真实连接上的兼容用例](../../tests/e2e/protocol-compat.test.ts)。这些证据覆盖部分协商、拒绝降级、缺转换与模拟升级重连场景。
+
+签名清单冒烟、源码构建和模拟跨代测试不能证明 A/B 发布包已独立发布。正式新旧产物互通与历史版本矩阵仍需按决策验收。[旧基线审核](../roadmap/archive/2026-12-20-hub-daemon-compatibility-review.md)只说明当时结果。
