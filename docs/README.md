@@ -10,7 +10,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 | --- | --- |
 | 了解产品与模块 | [产品与交互设计](design/README.md) → [对象关系与导航](design/information-architecture.md) → [工作台](design/workbench.md) |
 | 评审界面改动 | [通用交互](design/interaction.md) → [设计系统](design/design-system.md) → [验收清单](design/checklist.md) → [待讨论问题](design/open-questions.md) |
-| 开始开发 | [仓库规则](../AGENTS.md) → [开发流程](guides/contributing/development-workflow.md) → [系统概览](architecture/system-overview.md) → [模块边界](architecture/module-boundaries.md) → [分层决策](adr/ADR-0001-layered-dag-isolation.md) |
+| 开始开发 | [仓库规则](../AGENTS.md) → [开发流程](guides/contributing/development-workflow.md) → [系统概览](architecture/system-overview.md) → [模块职责、状态与测试](architecture/module-responsibilities.md) → [模块边界](architecture/module-boundaries.md) → [分层决策](adr/ADR-0001-layered-dag-isolation.md) |
 | 收集需求或立项 | [需求流转与文档规范](guides/contributing/documentation-rules.md) → [产品与技术需求池](roadmap/backlog.md) → [方案设计模板](roadmap/specs/TEMPLATE.md) |
 
 ## 使用与运维（`guides/usage/`）

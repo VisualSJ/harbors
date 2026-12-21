@@ -4,6 +4,8 @@
 
 ---
 
+逻辑分类、状态归属与测试责任见[模块职责](module-responsibilities.md)。
+
 ## 1. 两条核心铁律
 
 1. **顶层物理隔离**：底层 `pty`、底层 `agent-adapters`、零业务网关 `hub`、核心 `core`、命令行 `cli`、前端 `frontend` 分别位于独立顶层文件夹与独立 Workspace 包中，**严禁互相静态引用**。

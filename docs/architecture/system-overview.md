@@ -1,6 +1,6 @@
 # 系统总体逻辑架构 (System Overview)
 
-本文描述 **Harbors** 的总体目标、四层逻辑架构以及核心运行时序流。层级间的物理目录隔离与静态依赖规则见 [module-boundaries.md](./module-boundaries.md)。
+本文描述 **Harbors** 的总体目标、四层逻辑架构以及核心运行时序流。业务对象与状态归属见[模块职责](module-responsibilities.md)。层级间的物理目录隔离与静态依赖规则见 [module-boundaries.md](./module-boundaries.md)。
 
 ---
 

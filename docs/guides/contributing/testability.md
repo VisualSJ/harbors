@@ -117,7 +117,7 @@
 
 ## 8. 按行为确定测试归属
 
-从产品承诺出发，依据[模块职责与依赖矩阵](../../architecture/module-boundaries.md)和[插件边界](../../architecture/plugin-boundaries.md)选择验证入口。目录便于查找，不能单凭文件路径判断验证范围。
+从产品承诺出发，依据[模块职责与状态归属](../../architecture/module-responsibilities.md)、[依赖矩阵](../../architecture/module-boundaries.md)和[插件边界](../../architecture/plugin-boundaries.md)选择验证入口。目录便于查找，不能单凭文件路径判断验证范围。
 
 | 范围 | 归属判断 | 要观察的结果 |
 | --- | --- | --- |
