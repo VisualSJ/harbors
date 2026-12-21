@@ -2,12 +2,10 @@ import { randomUUID } from 'node:crypto'
 import {
   createHarborError,
   hostKey,
-  normalizePermissionTier,
   onHostId,
-  resolveDefaults,
+  resolveBotDelegation,
   resourceHost,
   RPC_METHOD,
-  type PermissionTier,
   type SessionRecord,
   type WorkerDispatch
 } from '@harbor/contracts'
@@ -67,7 +65,6 @@ function synthesizeRemoteDelegatedSession(d: WorkerDispatch): SessionRecord {
 export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTable): RpcMethodTable {
   const { workers, agentSupervisor, sessionService, botService } = ctx.deps
   const { withApprovals } = ctx
-  const sendingRemote = new Set<string>()
 
   async function handle(call: RpcCallContext) {
     const { params, id, method, conn } = call
@@ -290,35 +287,23 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         } catch (e) {
           return conflict(e instanceof Error ? e.message : 'Cannot dispatch')
         }
-        const defaults = resolveDefaults(ctx.deps.defaults?.list() ?? [], {
-          botId: targetBot.botId,
-          botAgent: targetBot.agentKind,
-          botSafetyMode: targetBot.safetyMode
-        })
-        const effectiveKind = defaults.agent ?? targetBot.agentKind
-        const hasTargetExplicit = Boolean(
-          defaults.safetyMode || (targetBot.safetyMode && targetBot.safetyMode !== 'compat')
-        )
-        const targetOwnTier: PermissionTier =
-          defaults.safetyMode ??
-          normalizePermissionTier(targetBot.safetyMode, effectiveKind) ??
-          'default'
+        const config = resolveBotDelegation(ctx.deps.defaults?.list() ?? [], targetBot)
         try {
           const created = await agentSupervisor.createStructuredAgent({
             reservedSessionId: dispatch.workerSessionId,
             workspaceId: '__harbor_bots__',
             cwd: targetBot.homePath,
-            kind: effectiveKind,
+            kind: config.kind,
             title,
-            model: defaults.model,
-            effort: defaults.effort,
+            model: config.model,
+            effort: config.effort,
             initialPrompt,
             botId: targetBot.botId,
             createdBySessionId: parent,
             createdByBotId: parentSession.botId,
-            ...(defaults.nativeLaunchMode
-              ? { nativeLaunchMode: { agent: effectiveKind, value: defaults.nativeLaunchMode } }
-              : { defaultSafetyMode: hasTargetExplicit || targetOwnTier !== 'default' ? targetOwnTier : undefined }),
+            ...(config.nativeLaunchMode
+              ? { nativeLaunchMode: config.nativeLaunchMode }
+              : { defaultSafetyMode: config.explicitTier ? config.tier : undefined }),
             delegatedFrom: {
               botId: parentSession.botId,
               ...(parentBot?.name ? { botName: parentBot.name } : {}),
@@ -479,59 +464,58 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         }
       }
       const requestId = asNonEmptyString(params.requestId) ?? id
+      const replay = (prior: WorkerDispatch) => prior.workerSessionId === worker
+        ? rpcOk(id, {
+            sessionId: worker,
+            workerId: worker,
+            dispatchId: prior.dispatchId,
+            dispatchStatus: prior.status,
+            beforeSeq: prior.beforeSeq
+          })
+        : conflict('Request already assigned to a different Worker')
       const prior = workers.prior(ownerParent, requestId)
-      if (prior) {
-        return prior.workerSessionId === worker
-          ? rpcOk(id, {
-              sessionId: worker,
-              workerId: worker,
-              dispatchId: prior.dispatchId,
-              dispatchStatus: prior.status,
-              beforeSeq: prior.beforeSeq
-            })
-          : conflict('Request already assigned to a different Worker')
-      }
-      try {
-        workers.checkCapacity(parentSession.botId, ownerParent, worker)
-      } catch (e) {
-        return conflict(e instanceof Error ? e.message : 'Cannot dispatch')
-      }
-      const sendKey = JSON.stringify([ownerParent, requestId])
-      if (sendingRemote.has(sendKey)) return conflict('Dispatch already in progress')
-      sendingRemote.add(sendKey)
-      let remote
-      try {
-        remote = await ctx.deps.delegatePeer(remoteWorkerHost, {
-          action: 'send',
-          sessionId: remoteSessionId,
-          prompt: content,
-          origin
-        })
-      } catch (e) {
-        return conflict(e instanceof Error ? e.message : '远端发送失败')
-      } finally {
-        sendingRemote.delete(sendKey)
-      }
+      if (prior) return replay(prior)
+
+      // A human may have used the child since the last dispatch. Snapshot the
+      // remote cursor before reserving, without sending any user input.
       let dispatch: WorkerDispatch
       try {
+        const snapshot = await ctx.deps.delegatePeer(remoteWorkerHost, {
+          action: 'status', sessionId: remoteSessionId, origin
+        })
+        const concurrent = workers.prior(ownerParent, requestId)
+        if (concurrent) return replay(concurrent)
+        if (snapshot.sessionId !== remoteSessionId || (snapshot.status === 'failed' && !snapshot.summary))
+          return conflict(snapshot.errorMessage ?? 'Remote session unavailable')
+        if (workers.latest(worker)?.dispatchId !== latest.dispatchId) return conflict('Worker changed during dispatch')
         dispatch = workers.start({
           workerSessionId: worker,
           parentSessionId: ownerParent,
           botId: parentSession.botId,
           requestId,
           title: content,
-          beforeSeq: remote.beforeSeq,
+          // Older peers return zero for status without afterSeq.
+          beforeSeq: snapshot.beforeSeq || snapshot.endSeq || latest.endSeq || latest.beforeSeq,
           source: 'bot'
         })
-        dispatch = workers.syncRemote(dispatch.dispatchId, { status: 'running' })!
       } catch (e) {
         return conflict(e instanceof Error ? e.message : 'Cannot dispatch')
       }
+      try {
+        await ctx.deps.delegatePeer(remoteWorkerHost, {
+          action: 'send', sessionId: remoteSessionId, prompt: content, origin
+        })
+      } catch (e) {
+        const message = e instanceof Error ? e.message : '远端发送失败'
+        workers.fail(dispatch.dispatchId, message, true)
+        return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', message))
+      }
+      dispatch = workers.syncRemote(dispatch.dispatchId, { status: 'running' })!
       return rpcOk(id, {
         sessionId: worker,
         workerId: worker,
         sent: true,
-        beforeSeq: remote.beforeSeq,
+        beforeSeq: dispatch.beforeSeq,
         dispatchId: dispatch.dispatchId,
         dispatchStatus: dispatch.status
       })

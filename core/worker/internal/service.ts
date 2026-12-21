@@ -447,6 +447,8 @@ export function createWorkerService(
         )
         .all(...args) as unknown as WorkerDispatch[]
     },
+    hasTurnAfter: (worker: string, seq: number) =>
+      (latestTurn?.(worker)?.seq ?? turns.get(worker)?.seq ?? 0) > seq,
     syncRemote,
     assertIdle() {
       const active = db.prepare(`SELECT 1 FROM worker_dispatches d

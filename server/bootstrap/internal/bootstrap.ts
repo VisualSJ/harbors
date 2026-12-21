@@ -815,6 +815,9 @@ export async function startHarborDaemon(
             sessionId: remoteSessionId,
             afterSeq: d.beforeSeq
           })) as NodeDelegateResult
+          // A running session alone cannot confirm a follow-up whose receipt
+          // was lost. Keep it reconcilable until a result or interaction arrives.
+          if (d.previousDispatchId && d.status === 'uncertain' && res.status === 'running') continue
           const resultSummary = res.summary
             ? JSON.stringify({ ...res.summary, sessionId: d.workerSessionId })
             : undefined

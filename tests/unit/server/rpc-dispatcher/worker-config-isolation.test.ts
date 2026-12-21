@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { expect, it, onTestFinished } from 'vitest'
+import { nodeResources } from '../../../../server/bootstrap/internal/node-resources.js'
 import { RPC_METHOD } from '@harbor/contracts'
 import { createWorkerHarness } from './worker-harness.js'
 
@@ -275,6 +276,32 @@ it('rejects Bot overrides before launch and uses the delegated Bot defaults', as
     effort: 'xhigh',
     safetyMode: 'bypass'
   })
+})
+
+it('launches local and peer delegations with the same target profile', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const parentId = await createLiveParent(h)
+  const bot = await createBotB(h)
+  const before = h.storage.defaults.list()
+  const local = await h.dispatcher.handler.onRpcRequest(h.cli, {
+    id: 'local', method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: parentId, targetBotId: bot.botId, initialPrompt: 'local' }
+  })
+  expect(local.error).toBeUndefined()
+  const peer = nodeResources({
+    ...h, defaults: h.storage.defaults, agentSupervisor: h.supervisor
+  })
+  const remote = await peer({
+    op: 'delegate', action: 'start', botId: bot.botId, prompt: 'remote',
+    origin: { botId: 'peer-bot', sessionId: 'peer-parent' }
+  }, { nodeId: 'a'.repeat(64) }) as { sessionId: string }
+  const expected = { kind: 'codex', model: 'gpt-5-codex', effort: 'xhigh', safetyMode: 'bypass' }
+  expect(h.spawns.slice(1)).toMatchObject([
+    { ...expected, sessionId: (local.result as { sessionId: string }).sessionId },
+    { ...expected, sessionId: remote.sessionId }
+  ])
+  expect(h.storage.defaults.list()).toEqual(before)
 })
 
 it('inherits live settings and resumes with Worker edits on follow-up', async () => {

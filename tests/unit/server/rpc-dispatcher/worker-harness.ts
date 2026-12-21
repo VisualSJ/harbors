@@ -20,9 +20,10 @@ import {
   createEventBus,
   createSessionService,
   createSqliteStorage,
-  createWorkerService
+  createWorkerService,
+  type WorkerService
 } from '@harbor/core'
-import { createRpcDispatcher, type DispatcherConnection } from '../../../../server/rpc-dispatcher/index.js'
+import { createRpcDispatcher, type DispatcherConnection, type RpcDispatcherDeps } from '../../../../server/rpc-dispatcher/index.js'
 
 function createConn(id: string, kind: 'frontend' | 'cli' = 'frontend'): DispatcherConnection {
   return {
@@ -181,7 +182,12 @@ function makeAdapter(
   return { adapter, configCalls }
 }
 
-export function createWorkerHarness() {
+interface BusinessServices {
+  workers: WorkerService
+  eventBus: ReturnType<typeof createEventBus>
+}
+
+export function createWorkerHarness(tasks?: RpcDispatcherDeps['tasks']) {
   // Vitest unwinds these hooks in reverse order, including on partial setup failure.
   const dir = mkdtempSync(join(tmpdir(), 'hb-worker-'))
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
@@ -261,6 +267,7 @@ export function createWorkerHarness() {
   } as unknown as IWorkspaceService
 
   const dispatcher = createRpcDispatcher({
+    tasks,
     eventBus,
     ptyRuntime,
     sessionService,
@@ -286,5 +293,9 @@ export function createWorkerHarness() {
   const cli = createConn('cli', 'cli')
   dispatcher.handler.onConnect(ui)
   dispatcher.handler.onConnect(cli)
-  return { dir, storage, sessionService, supervisor, botService, dispatcher, ui, cli, spawns, turns, claude, adapters }
+  const business: BusinessServices = { workers, eventBus }
+  return {
+    dir, storage, workspaceService, business, sessionService, supervisor, botService, dispatcher,
+    ui, cli, spawns, turns, claude, adapters
+  }
 }
