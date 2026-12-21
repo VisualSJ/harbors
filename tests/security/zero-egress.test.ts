@@ -287,7 +287,7 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
 
     expect(
       existsSync(join(FRONTEND_DIST_DIR, 'index.html')),
-      'frontend/dist/index.html must exist (run pnpm build:frontend first)'
+      'frontend/dist/index.html must exist (run pnpm build:full first)'
     ).toBe(true)
     expect(existsSync(join(FRONTEND_DIST_DIR, 'theme-init.js'))).toBe(true)
 

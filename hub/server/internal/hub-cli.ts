@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HUB_SECRET_MIN_LENGTH, randomHex, workbenchBuilds } from '@harbor/contracts'
+import { HUB_SECRET_MIN_LENGTH, normalizeBuildId, randomHex, workbenchBuilds } from '@harbor/contracts'
 import { createHubServer, type HubServerHandle } from './hub-server.js'
 
 export interface HubCliIo {
@@ -42,7 +42,14 @@ const HUB_HELP = [
   '  --tls-key <pem-path>                     TLS private key path for HTTPS/WSS'
 ].join('\n')
 
-function resolveDefaultStaticDir(): string | null {
+function resolveDefaultStaticDir(env: NodeJS.ProcessEnv): string | null {
+  const configured = env.HARBOR_FRONTEND_DIST?.trim()
+  if (configured) {
+    const dir = resolve(configured)
+    if (existsSync(resolve(dir, 'index.html'))) {
+      return dir
+    }
+  }
   for (const url of workbenchBuilds(import.meta.url)) {
     const dir = fileURLToPath(url)
     if (existsSync(resolve(dir, 'index.html'))) {
@@ -50,6 +57,24 @@ function resolveDefaultStaticDir(): string | null {
     }
   }
   return null
+}
+
+function resolveHubBuildId(env: NodeJS.ProcessEnv): string | undefined {
+  const fromEnv = normalizeBuildId(env.HARBOR_BUILD_ID)
+  if (fromEnv) return fromEnv
+  const moduleDir = dirname(fileURLToPath(import.meta.url))
+  for (const rel of ['../../../../release-meta.json', '../../../release-meta.json']) {
+    const metaPath = resolve(moduleDir, rel)
+    if (!existsSync(metaPath)) continue
+    try {
+      const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as { buildId?: unknown }
+      const fromMeta = normalizeBuildId(parsed.buildId)
+      if (fromMeta) return fromMeta
+    } catch {
+      // Ignore malformed optional release metadata
+    }
+  }
+  return undefined
 }
 
 export async function runHubCli(
@@ -212,7 +237,8 @@ export async function runHubCli(
     ? null
     : staticDir !== undefined
       ? staticDir
-      : resolveDefaultStaticDir()
+      : resolveDefaultStaticDir(env)
+  const buildId = resolveHubBuildId(env)
 
   try {
     const tls = tlsCert && tlsKey ? { cert: readFileSync(tlsCert), key: readFileSync(tlsKey) } : undefined
@@ -224,6 +250,7 @@ export async function runHubCli(
       ...(maxConnsPerIp ? { rateLimit: { maxConcurrentPerIp: maxConnsPerIp } } : {}),
       ...(maxChannelsPerNode ? { maxChannelsPerNode } : {}),
       ...(maxBytesPerSec ? { trafficQuota: { maxBytesPerSec } } : {}),
+      ...(buildId ? { buildId } : {}),
       staticDir: resolvedStaticDir,
       ...(tls ? { tls } : {})
     })

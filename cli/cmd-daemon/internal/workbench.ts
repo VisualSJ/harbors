@@ -144,7 +144,7 @@ export async function runWorkbench(
   const port = Number(configuredPort)
   if (!/^\d+$/.test(configuredPort) || port > 65535) return fail('Invalid HARBOR_WEB_PORT')
   const html = await readFile(new URL('index.html', dist), 'utf8').catch(() => '')
-  if (!html.includes('/assets/')) return fail('Missing frontend build. Run pnpm build:frontend first.')
+  if (!html.includes('/assets/')) return fail('Missing frontend build. Run pnpm build:full first.')
   const client = await connectRpcClient({ harborHome: input.harborHome })
   if (!client.ok) return { exitCode: 1, error: client.error }
   let control = client.value

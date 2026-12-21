@@ -17,7 +17,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 
 - 日常工作见[任务看板](guides/usage/tasks.md)、[Bot 长期记忆与专题笔记](guides/usage/bot-memory.md)。
 - 跨设备使用见[局域网手机访问](guides/usage/lan-access.md)与[多机节点互联与统一工作台](guides/usage/multi-host-nodes.md)（底层传输协议见[节点互联协议](protocol/nodes.md)）。
-- 维护已有环境见[业务插件独立发布与回滚](guides/usage/plugin-releases.md)与[离线精简本机旧任务](guides/usage/compact-tasks.md)。
+- 维护已有环境见[版本发布规范](../RELEASING.md)、[业务插件独立发布与回滚](guides/usage/plugin-releases.md)与[离线精简本机旧任务](guides/usage/compact-tasks.md)。
 
 ## 工程、架构与验证
 

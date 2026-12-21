@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
     "start": "node dist/index.js"
   },
   "exports": {
