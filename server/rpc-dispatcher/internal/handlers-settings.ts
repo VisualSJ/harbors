@@ -1,5 +1,5 @@
 import { createHarborError, RPC_METHOD, type DefaultsRow } from '@harbor/contracts'
-import { endpoint } from './requests.js'
+import { endpoint, recheckAuthorization } from './requests.js'
 import {
   auditSubjectForConn,
   rpcErr,
@@ -52,7 +52,7 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
         }
       }
       if (isEnablingBypass && securityAudit) {
-        const auditRes = await securityAudit.record({
+        await securityAudit.record({
           actionClass: 'privilege_increase',
           category: 'settings',
           action: 'settings.save.bypass',
@@ -61,15 +61,8 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
           target: row.scope === 'global' ? 'settings:global' : `bot:${row.id}`,
           meta: { scope: row.scope, safetyMode: row.values.safetyMode, version: row.version }
         })
-        if (!auditRes.ok) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'UNAVAILABLE',
-              `Security audit write failed; refusing to save bypass setting: ${auditRes.error ?? 'audit write failed'}`
-            )
-          )
-        }
+        const denied = recheckAuthorization(conn, RPC_METHOD.SETTINGS_SAVE, params, deps)
+        if (denied) return rpcErr(id, denied)
       }
       if (!defaults.save(row)) return rpcErr(id, createHarborError('CONFLICT', 'Settings changed on another device'))
       if (targetBot && targetBot.safetyMode !== row.values.safetyMode) {

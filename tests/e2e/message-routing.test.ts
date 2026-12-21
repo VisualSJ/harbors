@@ -12,6 +12,7 @@ import {
   createAgentSupervisor, createEventBus, createSessionService, createSqliteStorage, createWorkspaceService,
   RuntimeDiagnostics
 } from '../../core/index.js'
+import { createSecurityAuditLogger } from '../../server/auth/index.js'
 import { createPtyRuntime } from '../../pty/index.js'
 import {
   createRpcDispatcher, type DispatcherClientKind, type DispatcherConnection
@@ -22,7 +23,7 @@ const workspaceId = 'ws_' + secret
 
 // Simulate the connections after their respective transport handshakes. Share
 // the real dispatcher, services and in-memory SQLite database, without a model.
-function fixture() {
+function fixture(securityAudit?: ReturnType<typeof createSecurityAuditLogger>) {
   const diagnostics = new RuntimeDiagnostics()
   const eventBus = createEventBus({ diagnostics })
   const storage = createSqliteStorage(':memory:')
@@ -62,6 +63,7 @@ function fixture() {
     diagnostics, storage, eventBus, worktreesRoot: '/unused', removalsDir: '/unused'
   })
   const dispatcher = createRpcDispatcher({
+    securityAudit,
     defaults: storage.defaults, modelOptions: async () => [
       { kind: 'codex', input: 'catalog', models: [{ name: 'test', levels: ['high'] }] },
       { kind: 'fixture', input: 'text', models: [] }
@@ -225,6 +227,46 @@ it('claims one approval across desktop, paired phone and CLI, tolerating disconn
     expect(f.resolveApproval).toHaveBeenCalledTimes(2)
   } finally {
     await f.close()
+  }
+})
+
+it('SEC-10: delivers each decision once and persists mode changes with an unwritable audit destination', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'hb-audit-'))
+  const logsDir = join(dir, secret)
+  const warnings: string[] = []
+  const audit = createSecurityAuditLogger({ logsDir, onWarning: message => warnings.push(message) })
+  const f = fixture(audit)
+  try {
+    await writeFile(logsDir, 'not a directory')
+    const desk = f.peer('frontend')
+    const phone = f.peer('remote', 'limited', DEFAULT_DEVICE_CAPABILITIES)
+    const created = await f.agentSupervisor.createStructuredAgent({ workspaceId, cwd: '/unused', kind: 'fixture' })
+    if (!created.ok) throw new Error(created.error.message)
+    const { sessionId } = created.value
+    f.release()
+    for (const decision of ['allow', 'deny'] as const) {
+      const requestId = 'req-' + decision
+      f.emit({ type: 'approval.requested', requestId, title: secret, detail: secret, action: secret })
+      const submit = { sessionId, requestId, decision, reason: secret }
+      expect((await desk.call(RPC_METHOD.AGENT_APPROVE, submit)).result).toMatchObject({ decision })
+      expect((await desk.call(RPC_METHOD.AGENT_APPROVE, submit)).error?.code).toBe('CONFLICT')
+    }
+    expect(f.resolveApproval.mock.calls.map(([id, decision]) => [id, decision]))
+      .toEqual([['req-allow', 'allow'], ['req-deny', 'deny']])
+
+    const row = { scope: 'global', id: '', version: 0, confirmDangerousBypass: true, values: { safetyMode: 'bypass' } }
+    expect((await phone.call(RPC_METHOD.SETTINGS_SAVE, row)).error?.code).toBe('UNAUTHORIZED')
+    expect((await desk.call(RPC_METHOD.SETTINGS_SAVE, row)).result).toMatchObject({ version: 1 })
+    expect(f.storage.defaults.list()[0]?.values.safetyMode).toBe('bypass')
+    expect((await desk.call(RPC_METHOD.SETTINGS_SAVE, row)).error?.code).toBe('CONFLICT')
+    expect((await desk.call(RPC_METHOD.SETTINGS_SAVE, { ...row, version: 1, values: { safetyMode: 'plan' } })).result)
+      .toMatchObject({ version: 2 })
+    expect(f.storage.defaults.list()[0]?.values.safetyMode).toBe('plan')
+    expect(audit.getStatus().securityPersistenceDegraded).toBe(true)
+    expect(warnings.join(' ')).not.toContain(secret)
+  } finally {
+    await f.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

@@ -10,6 +10,7 @@ import {
   rename,
   unlink
 } from 'node:fs/promises'
+import { constants as osConstants } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   escapeLogControlChars,
@@ -139,8 +140,9 @@ function errnoCode(cause: unknown): string | undefined {
 }
 
 function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) return sanitizeLogLine(cause.message || cause.name)
-  return sanitizeLogLine(String(cause))
+  // Filesystem messages may expose private paths in warnings, status and RPC errors.
+  const code = errnoCode(cause)
+  return code && Object.hasOwn(osConstants.errno, code) ? code : 'Audit log write failed'
 }
 
 function backupIndex(fileName: string, baseName: string): number | null {

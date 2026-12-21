@@ -418,13 +418,18 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     }
   })
 
-  it('SEC-01: RPC dispatcher fails closed on approve(allow) and bypass switches while allowing deny and mode downgrade', async () => {
+  it.each(['EACCES', 'ENOSPC'] as const)('SEC-10: keeps native approvals and mode changes effective during %s', async code => {
+    const warnings: string[] = []
     const audit = createSecurityAuditLogger({
       logsDir: join(makeTempDir(), 'logs'),
-      fs: failingFs('EACCES'),
-      onWarning: () => {}
+      fs: {
+        ...failingFs(code),
+        lstat: async () => { throw Object.assign(new Error(code + ': /private/audit-canary/logs'), { code }) }
+      },
+      onWarning: message => warnings.push(message)
     })
 
+    const createSpy = vi.fn(async () => ({ ok: true as const, value: { sessionId: 'new' } }))
     const approveSpy = vi.fn(async () => ({ ok: true as const, value: undefined }))
     const setConfigSpy = vi.fn(async () => ({ ok: true as const, value: [] }))
     const defaultsSaveSpy = vi.fn(() => true)
@@ -433,7 +438,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const ctx = {
       deps: {
         securityAudit: audit,
-        workspaceService: { get: () => undefined, list: () => [] },
+        workspaceService: { get: () => ({ path: '/project' }), list: () => [] },
         sessionService: {
           getSession: () => ({
             sessionId: 'sess_1' as SessionId,
@@ -443,6 +448,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
           listSessions: () => []
         },
         agentSupervisor: {
+          createStructuredAgent: createSpy,
           approve: approveSpy,
           setConfigOption: setConfigSpy,
           catalog: async () => []
@@ -486,7 +492,6 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     const settingsHandlers = createSettingsHandlers(ctx)
     const botHandlers = createBotHandlers(ctx)
 
-    // Privilege increases MUST be denied with zero side effects
     const allowRes = await agentHandlers[RPC_METHOD.AGENT_APPROVE]!({
       id: '1',
       method: RPC_METHOD.AGENT_APPROVE,
@@ -495,8 +500,8 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
     })
-    expect('error' in allowRes && allowRes.error?.code === 'UNAVAILABLE').toBe(true)
-    expect(approveSpy).not.toHaveBeenCalled()
+    expect(allowRes).toMatchObject({ result: { decision: 'allow' } })
+    expect(approveSpy).toHaveBeenCalledWith('sess_1', 'req_1', 'allow', undefined)
 
     const bypassConfigRes = await agentHandlers[RPC_METHOD.AGENT_SET_CONFIG]!({
       id: '2',
@@ -506,8 +511,8 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
     })
-    expect('error' in bypassConfigRes && bypassConfigRes.error?.code === 'UNAVAILABLE').toBe(true)
-    expect(setConfigSpy).not.toHaveBeenCalled()
+    expect(bypassConfigRes).toMatchObject({ result: { sessionId: 'sess_1' } })
+    expect(setConfigSpy).toHaveBeenCalledWith('sess_1', 'mode', 'bypass')
 
     const settingsBypassRes = await settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
       id: '3',
@@ -517,8 +522,8 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
     })
-    expect('error' in settingsBypassRes && settingsBypassRes.error?.code === 'UNAVAILABLE').toBe(true)
-    expect(defaultsSaveSpy).not.toHaveBeenCalled()
+    expect(settingsBypassRes).toMatchObject({ result: { version: 2, values: { safetyMode: 'bypass' } } })
+    expect(defaultsSaveSpy).toHaveBeenCalledWith(expect.objectContaining({ values: { safetyMode: 'bypass' } }))
 
     const botBypassRes = await botHandlers[RPC_METHOD.BOT_UPDATE]!({
       id: '4',
@@ -528,8 +533,16 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
       remote: false
     })
-    expect('error' in botBypassRes && botBypassRes.error?.code === 'UNAVAILABLE').toBe(true)
-    expect(botUpdateSpy).not.toHaveBeenCalled()
+    expect('result' in botBypassRes).toBe(true)
+    expect(botUpdateSpy).toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot_1', safetyMode: 'bypass' }))
+
+    const created = await agentHandlers[RPC_METHOD.AGENT_CREATE]!({
+      id: 'create', method: RPC_METHOD.AGENT_CREATE,
+      params: { workspaceId: 'project', agentKind: 'codex', defaultSafetyMode: 'bypass' },
+      conn, state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never }, remote: false
+    })
+    expect(created).toMatchObject({ result: { sessionId: 'new' } })
+    expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
 
     // Privilege reductions MUST still proceed
     const denyRes = await agentHandlers[RPC_METHOD.AGENT_APPROVE]!({
@@ -554,7 +567,23 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
     expect('result' in downgradeRes).toBe(true)
     expect(setConfigSpy).toHaveBeenCalledWith('sess_1', 'mode', 'plan')
 
-    expect(audit.getStatus().securityPersistenceDegraded).toBe(true)
+    expect(audit.getStatus()).toMatchObject({ securityPersistenceDegraded: true, failedWriteCount: 7 })
+    expect(warnings).toHaveLength(7)
+    expect(warnings[0]).toContain('agent.approve.allow')
+    expect(warnings[0]).toContain(code)
+    expect(JSON.stringify([warnings, audit.getStatus()])).not.toContain('audit-canary')
+
+    // Revoke after the request has entered the asynchronous audit write.
+    const device = { ...conn, deviceId: 'phone', fullTrust: true }
+    const pending = settingsHandlers[RPC_METHOD.SETTINGS_SAVE]!({
+      id: 'revoked', method: RPC_METHOD.SETTINGS_SAVE,
+      params: { scope: 'global', id: '', version: 2, values: { safetyMode: 'bypass' } },
+      conn: device, state: { conn: device, attachedPtySessions: new Set(), agentSubscriptions: {} as never }, remote: true
+    })
+    audit.markDeviceRevoked('phone')
+    expect(await pending).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(warnings).toHaveLength(8)
+    expect(defaultsSaveSpy).toHaveBeenCalledOnce()
   })
 
   it('redacts all sensitive canaries across audit main file, rotated backups, log helpers, and evidence.ts (0 leaks)', async () => {
