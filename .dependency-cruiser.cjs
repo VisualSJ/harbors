@@ -17,12 +17,31 @@ module.exports = {
       to: { circular: true }
     },
 
+    {
+      name: 'production-no-tests',
+      severity: 'error',
+      from: { path: '^(contracts|pty|agent-adapters|hub|core|server|cli|frontend)/' },
+      to: { path: '^tests/' }
+    },
+    {
+      name: 'harness-no-fixtures',
+      severity: 'error',
+      from: { path: '^tests.*[-/]harness[.]tsx?$' },
+      to: { path: '^tests.*[-/]fixture[.]tsx?$' }
+    },
+    {
+      name: 'helpers-no-test-cases',
+      severity: 'error',
+      from: { path: '^tests.*[-/](harness|fixture)[.]tsx?$' },
+      to: { path: '^tests/.*[.]test[.]tsx?$' }
+    },
+
     // 2. 禁止跨模块穿透 internal/ 私有目录
     {
       name: 'no-deep-internal-import',
       severity: 'error',
       comment: 'Modules may only be imported through their public index.ts barrel, never internal/.',
-      from: { path: '^([^/]+/[^/]+)/' },
+      from: { path: '^([^/]+/[^/]+)/', pathNot: '^tests/' },
       to: { path: '^[^/]+/[^/]+/internal/', pathNot: '^$1/' }
     },
 

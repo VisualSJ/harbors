@@ -3,6 +3,7 @@ import { defineConfig } from 'vitest/config'
 export const shared = {
   esbuild: { jsx: 'automatic' as const },
   test: {
+    allowOnly: false,
     testTimeout: 15000,
     hookTimeout: 15000,
     maxWorkers: 3,

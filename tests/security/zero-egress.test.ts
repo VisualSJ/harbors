@@ -311,6 +311,9 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
 
     const driver = `
       import { pathToFileURL } from 'node:url'
+      import { existsSync } from 'node:fs'
+      import { setTimeout as delay } from 'node:timers/promises'
+      import { resolveProcessHostPaths } from ${JSON.stringify(new URL('./process-host/index.js', serverIndexUrl).href)}
       import { startHarborDaemon } from ${JSON.stringify(serverIndexUrl)}
       import { runWorkbench } from ${JSON.stringify(cliWorkbenchUrl)}
       import { connectRpcClient } from ${JSON.stringify(cliRpcUrl)}
@@ -318,6 +321,18 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
 
       const harborHome = ${JSON.stringify(harborHome)}
       const frontendDistDir = ${JSON.stringify(FRONTEND_DIST_DIR)}
+
+      async function shutdown(daemon) {
+        const { pidPath } = resolveProcessHostPaths(daemon.paths.runDir)
+        await daemon.shutdown({ stopProcessHost: true })
+        // Shutdown acknowledges early. The host removes its PID file after closing the listener.
+        // The canonical socket path intentionally remains for atomic replacement.
+        const deadline = Date.now() + 2000
+        while (existsSync(pidPath)) {
+          if (Date.now() >= deadline) throw new Error('Process host did not remove its PID file')
+          await delay(10)
+        }
+      }
 
       // 1. Fresh cold start: Daemon + external Process Host + Workbench + Python PTY bridge
       const daemon1 = await startHarborDaemon({
@@ -411,7 +426,7 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
       }
 
       await rpc1.value.close()
-      await daemon1.shutdown({ stopProcessHost: true })
+      await shutdown(daemon1)
 
       // 2. Restart on existing default config (HARBOR_HOME already populated)
       const daemon2 = await startHarborDaemon({
@@ -435,7 +450,7 @@ describe('SEC-01 Three-Layer Zero-Egress Verification', () => {
         throw new Error('Unexpected default hub config on restart: ' + JSON.stringify(hub2))
       }
       await rpc2.value.close()
-      await daemon2.shutdown({ stopProcessHost: true })
+      await shutdown(daemon2)
       console.log('ZERO_EGRESS_LIFECYCLE_OK')
       process.exit(0)
     `
