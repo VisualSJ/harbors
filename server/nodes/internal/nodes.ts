@@ -2707,6 +2707,25 @@ export function createNodes(options: CreateNodesOptions) {
             )
           )
         }
+        case 'confirmDeviceTrust': {
+          const device = options.devices?.listHubDevices().find(d => d.deviceId === input.deviceId)
+          if (!device || device.fullTrust || device.approvedAtMs !== input.approvedAtMs ||
+              options.securityAudit?.isDeviceRevoked(input.deviceId)) {
+            return err(createHarborError('CONFLICT', '设备授权已改变，请刷新后核对'))
+          }
+          const result = await recordManagedAudit({
+            actionClass: 'privilege_increase', category: 'device', action: 'device.confirmFullTrust',
+            outcome: 'allowed', subject: 'local:admin', target: formatAuditTarget('device', input.deviceId)
+          })
+          if (result && !result.ok) return err(createHarborError('UNAVAILABLE', '审计失败，未扩大设备权限'))
+          if (options.securityAudit?.isDeviceRevoked(input.deviceId) ||
+              !options.devices?.confirmDeviceTrust?.(input.deviceId, input.approvedAtMs)) {
+            return err(createHarborError('CONFLICT', '设备授权已改变，请刷新后核对'))
+          }
+          syncAllHubPolicies()
+          emitHubChanged()
+          return ok(buildHubStatus())
+        }
         case 'setDeviceExpiry': {
           const existing = options.devices?.listHubDevices().find(d => d.deviceId === input.deviceId)
           if (!existing) return err(createHarborError('NOT_FOUND', '未找到已授权浏览设备'))
@@ -3795,7 +3814,7 @@ export function createNodes(options: CreateNodesOptions) {
         throw new Error('节点配置不可用，请检查 data/nodes/state.json')
       }
       if (conn.deviceId && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) {
-        throw new Error('仅限本机')
+        throw new Error('请使用已确认完整信任的个人工作台管理主机')
       }
       if (method === 'node.status') {
         const current = buildNodeStatus()

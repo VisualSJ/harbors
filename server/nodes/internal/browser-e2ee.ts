@@ -87,6 +87,7 @@ export interface HubDeviceStorePort {
   touchActiveDevice?(deviceId: string, throttleMs?: number): boolean
   capabilities?(id: string): DeviceCapabilities
   setDeviceCapabilities?(id: string, caps: Partial<Record<DeviceCapability, boolean>>): boolean
+  confirmDeviceTrust?(id: string, approvedAtMs: number): boolean
   setDeviceExpiry?(id: string, expiresInDays?: number): boolean
   multiHost(id: string): boolean
   setMultiHost(id: string, enabled: boolean): boolean
@@ -108,7 +109,7 @@ export interface BrowserVirtualConnection {
   multiHost?: boolean
   fullTrust?: boolean
   deviceCapabilities?: DeviceCapabilities
-  readonly capabilities: readonly string[]
+  capabilities: readonly string[]
   sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
   sendEvent(event: ServerEvent): boolean
   sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
@@ -604,6 +605,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           const liveCaps = currentAuth.capabilities
             ? normalizeDeviceCapabilities(currentAuth.capabilities)
             : resolveLiveDeviceCapabilities(session.deviceId, currentAuth.multiHost)
+          session.conn.capabilities = rpcNeg.value.effectiveCapabilities
           session.conn.fullTrust = currentAuth.fullTrust === true
           session.conn.deviceCapabilities = liveCaps
           session.conn.multiHost = liveCaps.multiHost ? true : undefined
@@ -617,7 +619,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               compatTag: COMPAT_PROTOCOL_TAG,
               protocolVersion: session.negotiation.localVersion,
               wireVersion: session.negotiation.wireVersion,
-              capabilities: [...session.negotiation.effectiveCapabilities],
+              capabilities: [...session.conn.capabilities],
               maxFrameBytes: session.negotiation.maxFrameBytes,
               authenticated: true,
               clientKind: 'remote',
@@ -703,7 +705,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               'UNAUTHORIZED',
               decision.code === 'POLICY_MISSING'
                 ? '未知或未声明权限策略的请求已被拒绝'
-                : '请在本机电脑执行该管理操作'
+                : '请使用已确认完整信任的个人工作台执行该管理操作'
             )
           })
           continue

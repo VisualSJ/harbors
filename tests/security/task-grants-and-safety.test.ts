@@ -354,7 +354,7 @@ describe('M2.4 SEC-04: Remote device revocation & persistent automation containm
     // Remote device cannot silently resume an authorization_revoked automation
     expect(() =>
       tasks.command({ action: 'resume', id: afterRemoteAuto.id, version: afterRemoteAuto.version }, remoteActor)
-    ).toThrow(/管理员显式接管/)
+    ).toThrow(/已被撤销，需本人重新授权/)
 
     // Local admin automation remains completely active
     expect(afterLocalAuto.executionGrant?.authorizationStatus).toBe('active')

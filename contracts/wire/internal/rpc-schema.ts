@@ -6,7 +6,22 @@ import type { HarborError, TraceContext } from '../../primitives/index.js'
 /** Single source of truth: re-exported from `contracts/compat/`. */
 export const PROTOCOL_VERSION = COMPAT_PROTOCOL_VERSION
 
+export const WORKBENCH_MANAGEMENT = 'workbench-management-v1'
+
+/** Optional V1 operations require agreement on each independent connection. */
+export function needsWorkbenchManagement(method: string, params: unknown): boolean {
+  if (method === 'node.call') {
+    const input = (params as { input?: { op?: string; method?: string; params?: unknown } })?.input
+    if (input?.op !== 'workbench') return false
+    method = input.method ?? ''
+    params = input.params
+  }
+  return method === 'daemon.plugins' ||
+    (method === 'hub.manage' && (params as { action?: string })?.action === 'confirmDeviceTrust')
+}
+
 export const CLIENT_CAPABILITIES = [
+  WORKBENCH_MANAGEMENT,
   'binary-frames',
   'agent-events-v1',
   'fenced-write'
@@ -15,6 +30,7 @@ export const CLIENT_CAPABILITIES = [
 export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number]
 
 export const SERVER_CAPABILITIES = [
+  WORKBENCH_MANAGEMENT,
   'binary-frames',
   'agent-events-v1',
   'fenced-write',
@@ -24,6 +40,7 @@ export const SERVER_CAPABILITIES = [
 export type ServerCapability = (typeof SERVER_CAPABILITIES)[number]
 
 export const NODE_CAPABILITIES = [
+  WORKBENCH_MANAGEMENT,
   'workbench',
   'terminal-control',
   'chat-attachments',

@@ -212,7 +212,7 @@ export function PlannedDatePopover({
             ]}
             onValueChange={(preset) => {
               onSelectRecurrence(
-                preset === 'none' ? undefined : defaultRecurrenceForPreset(preset, hasBot, recurrence?.timeOfDay ?? '09:00', value || today)
+                preset === 'none' ? undefined : defaultRecurrenceForPreset(preset, hasBot, recurrence?.timeOfDay ?? '09:00', value || today, recurrence)
               )
               setOpen(false)
             }}

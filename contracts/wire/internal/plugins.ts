@@ -2,6 +2,14 @@ import { z } from 'zod'
 
 // SDK 1 has a fixed set of host slots. Bundles cannot add RPC methods.
 export const pluginIds = ['task', 'bot', 'chat', 'codex', 'claude', 'antigravity', 'acp'] as const
+// A workbench can manage installed versions without receiving executable assets.
+export const WorkbenchReleaseRequest = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('status'), businessVersion: z.literal(1).optional() }).strict(),
+  z.object({ action: z.literal('restart'), id: z.enum(pluginIds), revision: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('rollback'), id: z.enum(pluginIds), revision: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('setEnabled'), id: z.enum(['bot', 'task']), businessVersion: z.literal(1),
+    enabled: z.boolean(), revision: z.union([z.literal('builtin'), z.string().uuid()]), generation: z.string().uuid() }).strict()
+])
 export type PluginId = typeof pluginIds[number]
 export const pluginProtocol = (id: PluginId) => id === 'task' ? 3 : 1
 export const PluginManifest = z.object({

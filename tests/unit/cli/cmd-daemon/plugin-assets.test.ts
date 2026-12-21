@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import type { HarborRpcClient } from '../../../../cli/rpc-client/index.js'
 import { servePlugins } from '../../../../cli/cmd-daemon/internal/plugin-assets.js'
 
-it('negotiates effective state only for authenticated reads and never proxies business writes', async () => {
+it('negotiates effective state only for authenticated reads and rejects unversioned business writes', async () => {
   const call = vi.fn(async () => ({ ok: true, value: [] }))
   const end = vi.fn()
   const writeHead = vi.fn(() => ({ end }))
@@ -20,7 +20,7 @@ it('negotiates effective state only for authenticated reads and never proxies bu
   expect(call).toHaveBeenCalledExactlyOnceWith('daemon.plugins', { action: 'status', businessVersion: 1 })
 })
 
-it('serves a disabled builtin via loopback HTTP without forwarding a web toggle', async () => {
+it('requires bearer authentication and revision plus generation for business toggles', async () => {
   const { createServer } = await import('node:http')
   const row = { id: 'bot', revision: 'builtin', business: { version: 1, enabled: false, generation: 'g', execution: null } }
   const call = vi.fn(async () => ({ ok: true, value: [row] }))
@@ -40,6 +40,13 @@ it('serves a disabled builtin via loopback HTTP without forwarding a web toggle'
     for (const path of ['', '/setEnabled/bot/builtin', '/enable/bot/builtin'])
       expect((await fetch(url + path, { method: 'POST', headers, body })).status).toBe(404)
     expect(call).toHaveBeenCalledTimes(1)
+    const generation = 'b6f6dccb-ff05-40bb-9bcf-c77f75605ae6'
+    const path = url + '/business/bot/builtin/' + generation + '/enable'
+    expect((await fetch(path, { method: 'POST' })).status).toBe(403)
+    expect((await fetch(path, { method: 'POST', headers })).status).toBe(200)
+    expect(call).toHaveBeenLastCalledWith('daemon.plugins', {
+      action: 'setEnabled', id: 'bot', revision: 'builtin', generation, enabled: true, businessVersion: 1
+    })
   } finally {
     server.closeAllConnections()
     server.close()

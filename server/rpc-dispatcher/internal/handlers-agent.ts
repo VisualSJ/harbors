@@ -252,7 +252,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           id,
           createHarborError(
             'UNAUTHORIZED',
-            '自定义 Agent 适配器本地目录挂载与卸载仅限目标主机本机执行'
+            '请使用已确认完整信任的个人工作台管理适配器目录'
           )
         )
       }

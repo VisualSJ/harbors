@@ -2,6 +2,9 @@ import { expect, it } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
 import {
   checklistCounts,
+  duplicateTaskFields,
+  defaultRecurrenceForPreset,
+  taskReauthMessage,
   parseChecklist,
   serializeChecklist,
   taskMarkdown,
@@ -79,4 +82,24 @@ it('offers only modes supported by the selected engine', () => {
   expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter' }).map(option => option.value)).toEqual(['inherit'])
   expect(taskLaunchSafetyOptions({ agentKind: 'unknown-adapter', nativeLaunchModes: [{ value: 'special', name: 'Special' }, { value: 'disabled', name: 'Unavailable', disabled: true }] }).map(option => option.value)).toEqual(['inherit', '@native:special'])
   expect(taskLaunchSafetyOptions({ agentKind: 'antigravity', supportedSafetyModes: ['bypass'] }).at(-1)?.en).toBe('Turbo')
+})
+
+it('duplicates native mode without copying execution state and preserves explicit presets', () => {
+  const nativeLaunchMode = { agent: 'custom', value: 'fast' }
+  const fields = duplicateTaskFields(makeTask('a', {
+    status: 'done', assigneeBotId: 'bot', sessionIds: ['session'], nativeLaunchMode
+  }))
+  expect(fields).toMatchObject({ assigneeBotId: 'bot', nativeLaunchMode })
+  expect(fields).not.toHaveProperty('sessionIds')
+  expect(fields).not.toHaveProperty('status')
+  for (const preset of ['daily', 'weekdays', 'weekly', 'monthly', 'after_7d']) {
+    const rule = defaultRecurrenceForPreset(preset, true)!
+    expect(rule.launchSafetyMode).toBeUndefined()
+    expect(rule.nativeLaunchMode).toBeUndefined()
+    const change = (previous: typeof rule) => defaultRecurrenceForPreset(preset, true, '10:00', '2026-12-21', previous)
+    expect(change({ ...rule, nativeLaunchMode })?.nativeLaunchMode).toEqual(nativeLaunchMode)
+    expect(change({ ...rule, launchSafetyMode: 'plan' })?.launchSafetyMode).toBe('plan')
+  }
+  const revoked = { authorizationStatus: 'authorization_revoked' } as TaskRecord['executionGrant']
+  expect(taskReauthMessage({ executionGrant: revoked })).toContain('本人重新授权')
 })

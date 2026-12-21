@@ -4,6 +4,8 @@ import {
   createHarborError,
   DENY_ALL_DEVICE_CAPABILITIES,
   NON_RPC_AUTHZ_ACTIONS,
+  WORKBENCH_MANAGEMENT,
+  needsWorkbenchManagement,
   resourceHost,
   TaskCommandSchema,
   TaskUnmergeRequestSchema,
@@ -589,6 +591,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const state = getOrCreateState(conn)
       const remote = conn.deviceId !== undefined || conn.clientKind === 'remote'
 
+      if (conn.transport === 'ws' && needsWorkbenchManagement(method, params) &&
+          !conn.capabilities.includes(WORKBENCH_MANAGEMENT)) {
+        return rpcErr(id, createHarborError('UNAUTHORIZED', '当前连接未协商此工作台管理能力'))
+      }
       const callerSessionId = conn.managedSessionId ?? asNonEmptyString(params.fromBotSession)
       const isManagedCaller = Boolean(conn.managedAgent || callerSessionId)
       if (isManagedCaller) {
@@ -600,6 +606,10 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         )
         const deny = (message: string) => rpcErr(id, createHarborError('UNAUTHORIZED', message))
 
+        if (method === RPC_METHOD.HUB_MANAGE || method === RPC_METHOD.DAEMON_PLUGINS ||
+            method === RPC_METHOD.NODE_MANAGE || method === RPC_METHOD.DAEMON_AUTOSTART) {
+          return deny('受管进程不能管理设备信任、插件或自启')
+        }
         if (method.startsWith('task.')) {
           return deny('受管 Agent 进程无权读取或操作个人任务')
         }
@@ -759,7 +769,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       }
 
       if (method.startsWith('node.') && deps.onNodeRequest) {
-        if ((remote && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '仅限本机'))
+        if ((remote && !conn.fullTrust && (!conn.multiHost || method === 'node.manage')) || conn.clientKind === 'hook') return rpcErr(id, createHarborError('INVALID_ARGUMENT', '请使用已确认完整信任的个人工作台管理主机'))
         try {
           return rpcOk(id, await deps.onNodeRequest(method, params, conn))
         } catch (error) {
@@ -769,14 +779,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
 
       if (method.startsWith('hub.') && deps.onHubRequest) {
         if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '请使用已确认完整信任的个人工作台管理连接与设备授权'))
         }
         return fromResult(id, await deps.onHubRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
       }
 
       if (method.startsWith('lan.') && deps.onLanRequest) {
         if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '请在本机电脑管理连接与设备授权'))
+          return rpcErr(id, createHarborError('UNAUTHORIZED', '请使用已确认完整信任的个人工作台管理连接与设备授权'))
         }
         return fromResult(id, await deps.onLanRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
       }

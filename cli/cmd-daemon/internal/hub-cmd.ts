@@ -83,7 +83,7 @@ function formatHubStatus(status: HubStatus): string {
     }
   }
   if (status.pending.length > 0) {
-    lines.push(`  pending SAS approvals (${status.pending.length}):`)
+    lines.push(`  Verify the SAS before granting full control of this computer, including commands and device approvals. Pending SAS approvals (${status.pending.length}):`)
     for (const p of status.pending) {
       lines.push(`    - ${p.requestId}  [${p.kind}] ${p.name} via ${p.hubName}  SAS: ${p.code}`)
     }
@@ -266,12 +266,12 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
         const requestId = input.positionals[0]?.trim()
         const allow = input.flags.allow === true
         const deny = input.flags.deny === true
-        if (!requestId || allow === deny) {
+        if (!requestId || allow === deny || allow !== (input.flags['full-trust'] === true)) {
           return {
             exitCode: 2,
             error: createHarborError(
               'INVALID_ARGUMENT',
-              'Usage: harbor hub decide <requestId> <--allow|--deny> [--multi-host]'
+              'Usage: harbor hub decide <requestId> <--allow --full-trust|--deny>. Full trust grants control of this computer, commands, settings and new devices. Verify the SAS first.'
             )
           }
         }
@@ -279,7 +279,7 @@ export async function runHubCommand(input: HubCommandInput): Promise<HubCommandR
           action: 'decidePairing',
           requestId,
           allow,
-          ...(input.flags['multi-host'] === true ? { multiHost: true } : {})
+          ...(allow ? { fullTrust: true } : {})
         })
         if (!res.ok) return { exitCode: 1, error: res.error }
         return { exitCode: 0, data: res.value, text: formatHubStatus(res.value) }

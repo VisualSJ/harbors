@@ -26,6 +26,7 @@ const BOOLEAN_FLAGS = new Set([
   'delete-branch',
   'deny',
   'allow',
+  'full-trust',
   'multi-host',
   'public',
   'enter',

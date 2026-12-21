@@ -58,7 +58,7 @@ describe('terminal control per authenticated connection', () => {
     expect(other.events).toHaveLength(0)
     expect(control.change(computer, 'a', 'take').ok).toBe(true)
     expect(control.canWrite(phone, 'a')).toBe(false)
-    expect(control.canWrite(cli, 'a')).toBe(true)
+    expect(control.canWrite(cli, 'a')).toBe(false)
     expect(control.attach(computer, 'a').revision).toBeGreaterThan(initial.revision)
   })
 
@@ -113,4 +113,21 @@ it('denies writes without terminalControl capability and revokes active ownershi
   control.revoke(writer)
   expect(control.canWrite(computer, 's')).toBe(true)
   expect(control.canWrite(writer, 's')).toBe(false)
+})
+
+it('keeps a single writer across local tabs, trusted takeover and disconnection', () => {
+  const control = createTerminalControl()
+  const a = peer()
+  const b = peer()
+  const phone = { ...peer('phone'), fullTrust: true }
+  const writers = () => [a, b, phone].filter(viewer => control.canWrite(viewer, 'term'))
+  for (const viewer of [a, b, phone]) control.attach(viewer, 'term')
+  expect(writers()).toEqual([a])
+  control.change(phone, 'term', 'take')
+  expect(writers()).toEqual([phone])
+  control.change(b, 'term', 'take')
+  expect(writers()).toEqual([b])
+  expect(a.events.at(-1)).toMatchObject({ payload: { writable: false, remoteControlled: false } })
+  control.detach(b, 'term')
+  expect(writers()).toEqual([a])
 })

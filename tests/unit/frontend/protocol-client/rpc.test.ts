@@ -61,6 +61,14 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('does not send optional management requests over an older connection', async () => {
+  const { client, ws } = await connected()
+  expect((await client.call('daemon.plugins', { action: 'status' })).ok).toBe(false)
+  expect((await client.callHost('host', 'hub.manage', { action: 'confirmDeviceTrust' })).ok).toBe(false)
+  expect(ws.requests).toHaveLength(0)
+  client.disconnect()
+})
+
 it('isolates failing listeners, including async ones, and preserves later frames and trace ancestry', async () => {
   const { client, ws } = await connected()
   const failed = () => { throw new Error('private-exception') }

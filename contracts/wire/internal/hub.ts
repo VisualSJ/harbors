@@ -419,6 +419,14 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
     .strict(),
   z
     .object({
+      action: z.literal('confirmDeviceTrust'),
+      deviceId: z.string().regex(/^[a-f0-9]{64}$/),
+      approvedAtMs: z.number().int().nonnegative(),
+      fullTrust: z.literal(true)
+    })
+    .strict(),
+  z
+    .object({
       action: z.literal('setDeviceExpiry'),
       deviceId: z.string().trim().min(1).max(128),
       expiresInDays: z.number().int().min(1).max(3650).optional()

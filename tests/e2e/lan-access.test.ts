@@ -6,6 +6,7 @@ import { expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { connectRpcClient, type HarborRpcClient } from '../../cli/rpc-client/index.js'
 import {
+  CLIENT_CAPABILITIES,
   computeE2eeTranscriptHash,
   computeInviteProof,
   createE2eeChannel,
@@ -103,7 +104,7 @@ async function openE2eeBrowser(input: {
             action: input.action ?? 'request',
             compatTag: 'harbor.compat.v1',
             protocolVersion: 1,
-            capabilities: ['binary-frames', 'agent-events-v1', 'fenced-write']
+            capabilities: [...CLIENT_CAPABILITIES]
           }
         })
       )
@@ -205,11 +206,12 @@ async function openE2eeBrowser(input: {
     return next
   }
 
-  async function sendHello() {
+  async function sendHello(capabilities: readonly string[] = CLIENT_CAPABILITIES) {
     const hello = await call(RPC_METHOD.HELLO, {
       compatTag: 'harbor.compat.v1',
       protocolVersion: PROTOCOL_VERSION,
       token: 'e2ee-paired-browser',
+      capabilities,
       clientKind: 'frontend'
     })
     expect(hello.result).toMatchObject({
@@ -381,6 +383,12 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     expect((await phone.call(RPC_METHOD.HUB_STATUS, {})).result).toBeDefined()
     expect((await phone.call(RPC_METHOD.NODE_STATUS, {})).result).toBeDefined()
     expect((await phone.call(RPC_METHOD.DIAGNOSTICS_READ, {})).result).toBeDefined()
+    expect((await phone.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'status', businessVersion: 1 })).result)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'task' })]))
+    for (const action of ['assets', 'install', 'restart', 'rollback']) {
+      expect((await phone.call(RPC_METHOD.DAEMON_PLUGINS, { action, id: 'bot' })).error?.code)
+        .toBe('INVALID_ARGUMENT')
+    }
     expect((await phone.call(RPC_METHOD.AGENT_HOOK, {})).error?.code).toBe('UNAUTHORIZED')
 
     // 4. Pair a multiHost=true tablet, verify node.status works, then revoke and confirm 4003 disconnect!
@@ -412,7 +420,8 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
       })
     )
     await tabletWait
-    const tabletHello = await tablet.sendHello()
+    const tabletHello = await tablet.sendHello([])
+    expect((await tablet.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'status' })).error?.code).toBe('UNAUTHORIZED')
     expect(tabletHello).toMatchObject({ multiHost: true })
     expect((await tablet.call(RPC_METHOD.NODE_STATUS)).error).toBeUndefined()
 

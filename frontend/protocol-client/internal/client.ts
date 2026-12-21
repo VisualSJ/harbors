@@ -14,6 +14,8 @@ import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
   checkCompatChainRange,
   CLIENT_CAPABILITIES,
+  WORKBENCH_MANAGEMENT,
+  needsWorkbenchManagement,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   COMPAT_STEPS,
@@ -875,6 +877,12 @@ export class HarborProtocolClient {
   ): Promise<Result<TResult>> {
     const host = targetHost(params)
     if (host) return this.callHost<TResult>(host, method, params, timeoutMs, options)
+    if (needsWorkbenchManagement(method, params)) {
+      const caps = this.snapshot.serverInfo?.capabilities
+      if (!Array.isArray(caps) || !caps.includes(WORKBENCH_MANAGEMENT)) {
+        return err(createHarborError('UNAVAILABLE', '当前连接不支持此管理操作，请更新并重新连接主机'))
+      }
+    }
     const socket = this.socket
     const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
     const parent = options?.parent ?? (retry ? clientTrace() : undefined)

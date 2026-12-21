@@ -172,7 +172,7 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
     let nowMs = zonedLocalToUtcMs(2026, 7, 1, 8, 0, TZ)
     const svc = createTaskService(':memory:', { now: () => nowMs })
     try {
-      // 1. Bot rule defaults to remind_only + launchSafetyMode: 'plan'
+      // 1. Bot rule defaults to remind_only and inherits the Bot launch mode
       const remindRule = svc.command({
         action: 'create',
         fields: { title: 'Bot inspection', assigneeBotId: 'bot-1' },
@@ -184,20 +184,20 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
         }
       })
       expect(remindRule.schedule?.recurrence?.missedPolicy).toBe('remind_only')
-      expect(remindRule.schedule?.recurrence?.launchSafetyMode).toBe('plan')
+      expect(remindRule.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
 
       // Missed by > 15m -> spawns card with missedScheduleAtMs, NOT in readyForBot
       nowMs = baseAt + ON_TIME_WINDOW_MS + 60_000
       svc.tick(nowMs)
       const remindRun = svc.list().find((t) => t.sourceRuleId === remindRule.id)!
       expect(remindRun.missedScheduleAtMs).toBe(baseAt)
-      expect(remindRun.launchSafetyMode).toBe('plan')
+      expect(remindRun.launchSafetyMode).toBeUndefined()
       expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(remindRun.id)
 
       // One-click confirmMissedRun clears missedScheduleAtMs and enables Bot dispatch
       const confirmed = svc.command({ action: 'confirmMissedRun', id: remindRun.id })
       expect(confirmed.missedScheduleAtMs).toBeUndefined()
-      expect(svc.readyForBot(nowMs).find((t) => t.id === remindRun.id)?.launchSafetyMode).toBe('plan')
+      expect(svc.readyForBot(nowMs).find((t) => t.id === remindRun.id)?.launchSafetyMode).toBeUndefined()
 
       // 2. Bot rule with explicit catch_up_once: lag > 2h safely degrades to remind-only confirmation
       const catchUpRule = svc.command({
