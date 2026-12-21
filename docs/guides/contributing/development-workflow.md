@@ -28,6 +28,7 @@
   - 目标与改动范围（涉及哪些层/模块）；
   - 关键设计取舍与边界影响；
   - 验证方式（单元测试、架构检查、前后端构建等）。
+- 对行为变更和缺陷修复，按[可测试性规范](testability.md)列出关键行为、失败反例和可观察的完成条件。
 - 与需求方确认方案后，再进入下一步实施。
 
 ---
@@ -65,7 +66,8 @@ harbor worker start --workspace <原项目ID> --cwd <工作区绝对路径> --pr
    # 涉及前端改动时额外验证生产构建
    pnpm build:frontend
    ```
-3. 确认 `git status` 仅包含本次任务相关改动后，在 worktree 分支提交清晰的 commit：
+3. 提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。
+4. 确认 `git status` 仅包含本次任务相关改动后，在 worktree 分支提交清晰的 commit：
    ```bash
    git add -A
    git commit -m "<type>: <concise summary>"

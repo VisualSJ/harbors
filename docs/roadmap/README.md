@@ -13,7 +13,7 @@
 | :--- | :--- | :--- |
 | **[milestones.md](./milestones.md)** | 宏观分阶段交付目标与完成定义（Phase 0 – Phase 3） | [演进路线与里程碑](./milestones.md) |
 | **[backlog.md](./backlog.md)** | 日常收集的**零散产品需求（`P-xxx`）与技术需求（`T-xxx`）**统一入口与分流账本 | [产品与技术需求池](./backlog.md) |
-| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | [T-014 自动化测试与模块可测试性设计规范（草案）](./specs/2026-12-automated-testing.md)（新建请复制 [TEMPLATE.md](./specs/TEMPLATE.md)） |
+| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | [T-014 自动化测试规范与 Worker 配置继承试点](./specs/2026-12-automated-testing.md)（新建请复制 [TEMPLATE.md](./specs/TEMPLATE.md)） |
 | **`archive/`** | 已落地回填至终态文档的历史方案、讨论记录与阶段复查报告 | 见下方归档列表 |
 
 ### 已归档历史记录（`archive/`）

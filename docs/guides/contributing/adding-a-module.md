@@ -26,7 +26,10 @@
 4. **更新边界规则与文档**
    - 若引入新的命名模式或层级 Level，同步更新 `.dependency-cruiser.cjs`；
    - 同步更新 [module-boundaries.md](../../architecture/module-boundaries.md) 中的模块列表。
-5. **运行门禁验证**
+5. **检查[模块可测试性](testability.md)**
+   - 说明规则如何独立验证、服务如何装配依赖、持有资源如何释放。为异步操作说明完成条件及失败观察入口。
+   - 区分测试环境、前置数据和业务断言，确认生产模块不依赖测试设施。
+6. **运行门禁验证**
    - 执行类型检查（`tsc -b`）、依赖边界检查（`dependency-cruiser`）与该模块单元测试。
 
 ---

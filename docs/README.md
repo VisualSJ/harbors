@@ -27,7 +27,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 | 安全基线与门禁 | [威胁模型](security/threat-model.md)、[设备信任与操作边界](security/permission-matrix.md)、[兼容与迁移策略](security/compatibility-and-migration.md)、[验证与可追溯矩阵](security/verification-matrix.md) |
 | Agent 接入 | [动态插件系统](guides/contributing/agent-plugin-system.md)、[事件定义](protocol/agent-event-schema.md)、[双轨运行时决策](adr/ADR-0003-dual-track-agent-runtime.md) |
 | 业务与工作台扩展 | [插件与模块边界](architecture/plugin-boundaries.md)、[业务插件控制协议](protocol/business-plugin-control.md)、[新增模块与适配器](guides/contributing/adding-a-module.md)、[消息与诊断接入](guides/contributing/messages-and-diagnostics.md)、[设置中心](design/features/settings.md) |
-| 质量与知识库规范 | [测试策略与迭代复查](guides/contributing/testing-strategy.md)、[文档编写与需求归档规范](guides/contributing/documentation-rules.md) |
+| 质量与知识库规范 | [模块可测试性与自动化测试规范](guides/contributing/testability.md)、[测试策略与迭代复查](guides/contributing/testing-strategy.md)、[文档编写与需求归档规范](guides/contributing/documentation-rules.md) |
 
 ## 路线图、需求与演进决策
 
