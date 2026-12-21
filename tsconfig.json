@@ -4,6 +4,7 @@
     { "path": "./contracts" },
     { "path": "./pty" },
     { "path": "./agent-adapters" },
+    { "path": "./hub" },
     { "path": "./core" },
     { "path": "./server" },
     { "path": "./cli" },

@@ -27,5 +27,5 @@
 | [ADR-0017](./ADR-0017-business-plugin-boundaries.md) | 隔离任务管理与 Agent 编排 | 部分由 ADR-0021 取代 | 2026-12-16 |
 | [ADR-0018](./ADR-0018-roaming-task-ledger-and-local-merge-reflog.md) | 采用基于 SQLite HLC 的显式对等漫游任务账本与本机独立合并回滚日志 | Accepted | 2026-12-19 |
 | [ADR-0019](./ADR-0019-unified-multi-hub-e2ee-gateway.md) | 采用独立 `hub/` 前端网关层、多 Hub 并发择优路由与全场景应用层端到端加密（合并局域网与公网接入） | 部分由 ADR-0021 取代 | 2026-12-20 |
-| [ADR-0020](./ADR-0020-two-package-protocol-compatibility.md) | 双发布包与永久链式协议兼容机制 | Proposed | 2026-12-20 |
+| [ADR-0020](./ADR-0020-two-package-protocol-compatibility.md) | 双发布包与永久链式协议兼容机制 | Accepted | 2026-12-20 |
 | [ADR-0021](./ADR-0021-personal-workbench.md) | 个人工作台的设备信任与原厂 Agent 配置 | Accepted | 2026-12-21 |
