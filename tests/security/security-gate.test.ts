@@ -71,6 +71,23 @@ describe('SEC-12 security test gate evaluator', () => {
     expect(summary).toContain('Status: PASSED')
   })
 
+  it('exempts only the named platform skip, never a todo or a different case', () => {
+    const options = {
+      expectedFiles: EXPECTED_FILES,
+      rootDir: ROOT_DIR,
+      allowedSkips: [EXPECTED_FILES[0] + ' :: platform case']
+    }
+    const evaluate = (status: string, fullName = 'platform case') => evaluateSecurityTestReport({
+      testResults: [
+        { name: EXPECTED_FILES[0], assertionResults: [{ status, fullName }] },
+        { name: EXPECTED_FILES[1], assertionResults: [{ status: 'passed' }] }
+      ]
+    }, options)
+    expect(evaluate('pending')).toMatchObject({ ok: true, passedTests: 1 })
+    expect(evaluate('pending', 'other')).toMatchObject({ ok: false, skippedTests: 1 })
+    expect(evaluate('todo')).toMatchObject({ ok: false, todoTests: 1 })
+  })
+
   it('fails when 0 test cases were executed', () => {
     const emptyReport: VitestJsonReport = {
       numTotalTestSuites: 2,

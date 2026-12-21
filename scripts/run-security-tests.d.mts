@@ -49,6 +49,8 @@ export interface SecurityGateEvaluation {
 }
 
 export interface EvaluateSecurityReportOptions {
+  readonly label?: string
+  readonly allowedSkips?: readonly string[]
   readonly expectedFiles?: readonly string[]
   readonly rootDir?: string
 }

@@ -1,9 +1,8 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import * as network from '../../server/nodes/index.js'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { startHarborDaemon } from '../../server/index.js'
+import { withTestHosts, type BootHost } from './daemon-harness.js'
 import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
@@ -20,45 +19,20 @@ import {
 
 import { delegationFixturePlugin } from './delegation-fixture.js'
 
-async function bootHost(harborHome: string) {
+async function bootHost(boot: BootHost, harborHome: string) {
   const agentsDir = join(harborHome, 'config', 'agents')
   const projectDir = join(harborHome, 'repo')
   await mkdir(agentsDir, { recursive: true })
   await mkdir(projectDir, { recursive: true })
   await writeTrustedSingleFilePlugin(agentsDir, 'delegation-fixture.mjs', delegationFixturePlugin)
-  const daemon = await startHarborDaemon({
-    harborHome,
-    wsHost: '127.0.0.1',
-    wsPort: 0,
-    nodeLoopbackOnly: true
-  })
-  const clientRes = await connectRpcClient({ harborHome, autoStart: false })
-  if (!clientRes.ok) throw Error(clientRes.error.message)
-  const rpc = clientRes.value
-  async function call<T>(method: string, params?: unknown): Promise<T> {
-    const res = await rpc.call<T>(method, params)
-    if (!res.ok) throw Object.assign(new Error(res.error.message), { code: res.error.code })
-    return res.value
-  }
-  const ws = await call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath: projectDir, name: 'repo' })
-  return {
-    harborHome,
-    projectDir,
-    daemon,
-    rpc,
-    call,
-    workspaceId: ws.workspaceId,
-    async close() {
-      await rpc.close()
-      await daemon.shutdown()
-    }
-  }
+  const host = await boot(harborHome)
+  const ws = await host.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath: projectDir, name: 'repo' })
+  return { ...host, projectDir, workspaceId: ws.workspaceId }
 }
 
 it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-host delegation, and human intervention boundaries', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-phase2-local-'))
-  const host = await bootHost(root)
-  try {
+  await withTestHosts('hb-phase2-local-', async (root, boot) => {
+    const host = await bootHost(boot, root)
     // 1. Project session receives 100% untouched user prompt and zero HARBOR_REVIEW_ROOTS
     const projSession = await host.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
       workspaceId: host.workspaceId,
@@ -249,14 +223,10 @@ it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-h
     expect(logEntries.find((e) => e.sessionId === workerStart.sessionId)?.workerOwner).toBe(alpha.botId)
     expect(logEntries.find((e) => e.sessionId === delegatedBeta.sessionId)?.delegatedBy).toBe(alpha.botId)
     expect(logEntries.find((e) => e.sessionId === delegatedBeta.sessionId)?.workerOwner).toBeUndefined()
-  } finally {
-    await host.close()
-    await rm(root, { recursive: true, force: true })
-  }
+  })
 })
 
 it('delegates 1-hop across paired TLS hosts and reconciles remote offline disconnects without resending', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-phase2-cross-'))
   let dropReply = false
   let disconnecting = false
   let dropRequest = false
@@ -284,9 +254,9 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     return nodes
   })
   onTestFinished(() => spy.mockRestore())
-  const hostA = await bootHost(join(root, 'a'))
-  const hostB = await bootHost(join(root, 'b'))
-  try {
+  await withTestHosts('hb-phase2-cross-', async (root, boot) => {
+    const hostA = await bootHost(boot, join(root, 'a'))
+    const hostB = await bootHost(boot, join(root, 'b'))
     await hostA.call<NodeStatus>('node.manage', { action: 'rename', name: 'Studio' })
     await hostB.call<NodeStatus>('node.manage', { action: 'rename', name: 'ServerB' })
     const nodeA = (await hostA.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
@@ -512,17 +482,12 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     expect(unknown.dispatch.status).toBe('uncertain')
     expect(unknown.summary).toBeUndefined()
     expect((await turns(hostB.harborHome)).some(t => t.userPrompt.includes('not delivered'))).toBe(false)
-  } finally {
-    await hostA.close()
-    await hostB.close()
-    await rm(root, { recursive: true, force: true })
-  }
+  })
 })
 
 it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier managed-agent control-plane guardrails', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-t010-guardrails-'))
-  const host = await bootHost(root)
-  try {
+  await withTestHosts('hb-t010-guardrails-', async (root, boot) => {
+    const host = await bootHost(boot, root)
     // 1. Set global default permission tier to 'bypass' via settings.save -> Turbo Bot inherits 'bypass'
     await host.call(RPC_METHOD.SETTINGS_SAVE, {
       scope: 'global',
@@ -786,8 +751,5 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       safetyMode: 'bypass',
       managedAgent: '1'
     })
-  } finally {
-    await host.close()
-    await rm(root, { recursive: true, force: true })
-  }
+  })
 })

@@ -1,9 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { startHarborDaemon } from '../../server/index.js'
-import { connectRpcClient } from '../../cli/rpc-client/index.js'
+import { withTestHosts, type BootHost } from './daemon-harness.js'
 import {
   RPC_METHOD,
   taskReservedSessionId,
@@ -15,39 +13,22 @@ import {
 import { delegationFixturePlugin } from './delegation-fixture.js'
 import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 
-async function bootNode(harborHome: string, name: string) {
+async function bootNode(boot: BootHost, harborHome: string, name: string) {
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
   await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', delegationFixturePlugin)
-  const daemon = await startHarborDaemon({
-    harborHome,
-    wsHost: '127.0.0.1',
-    wsPort: 0,
-    nodeLoopbackOnly: true
-  })
-  const client = await connectRpcClient({ harborHome, autoStart: false })
-  if (!client.ok) throw Error(client.error.message)
-  const rpc = client.value
-  async function call<T>(method: string, params?: unknown) {
-    const res = await rpc.call<T>(method, params)
-    if (!res.ok) throw Error(res.error.message)
-    return res.value
-  }
+  const { call, close } = await boot(harborHome)
   await call('node.manage', { action: 'rename', name })
   const status = await call<NodeStatus>('node.manage', { action: 'enable' })
   return {
     nodeId: status.nodeId,
-    daemon,
+    close,
     call,
     status: () => call<NodeStatus>('node.status'),
     manage: (action: string, rest = {}) => call<NodeStatus>('node.manage', { action, ...rest }),
     invite: async () => {
       const res = await call<string | { readonly url: string }>('node.manage', { action: 'invite', host: '127.0.0.1' })
       return typeof res === 'string' ? res : res.url
-    },
-    async close() {
-      await rpc.close()
-      await daemon.shutdown()
     }
   }
 }
@@ -118,11 +99,10 @@ async function pairAndAuthorize(
 }
 
 it('relays roaming task ledger across A <-> B <-> C, purges mixed data without tombstones, and deduplicates pure-compute Bot dispatch', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-roam-'))
-  let a = await bootNode(join(root, 'a'), 'DesktopA')
-  const b = await bootNode(join(root, 'b'), 'LaptopB')
-  const c = await bootNode(join(root, 'c'), 'HomeC')
-  try {
+  await withTestHosts('hb-roam-', async (root, boot) => {
+    let a = await bootNode(boot, join(root, 'a'), 'DesktopA')
+    const b = await bootNode(boot, join(root, 'b'), 'LaptopB')
+    const c = await bootNode(boot, join(root, 'c'), 'HomeC')
     await pairAndAuthorize(a, b)
     await pairAndAuthorize(b, c)
 
@@ -189,7 +169,7 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
     expect((await b.status()).peers.find((p) => p.nodeId === a.nodeId)?.syncTasks).toBe(false)
 
     // Reconnect A (syncTasks remains OFF on B) -> A's original task is 100% preserved!
-    a = await bootNode(join(root, 'a'), 'DesktopA')
+    a = await bootNode(boot, join(root, 'a'), 'DesktopA')
     await vi.waitFor(
       async () => {
         expect((await b.status()).peers.find((p) => p.nodeId === a.nodeId)?.online).toBe(true)
@@ -230,10 +210,5 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
     const lines = await readFile(join(root, 'a', 'adapter-log.jsonl'), 'utf8')
     expect(lines.trim().split('\n').map(line => JSON.parse(line)).filter(turn => turn.sessionId === reserved))
       .toMatchObject([{ sessionId: reserved, userPrompt: 'hello' }])
-  } finally {
-    await a.close().catch(() => {})
-    await b.close().catch(() => {})
-    await c.close().catch(() => {})
-    await rm(root, { recursive: true, force: true })
-  }
+  })
 }, 45_000)

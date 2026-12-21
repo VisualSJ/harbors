@@ -1,21 +1,21 @@
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { globSync } from 'node:fs'
+import { runVitestGate } from '../scripts/run-security-tests.mjs'
+import { mainPatterns } from './main-patterns.mjs'
 
 const start = performance.now()
 const limit = 60_000
-const home = mkdtempSync(join(tmpdir(), 'hb-main-'))
 try {
-  const result = spawnSync(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', 'tests/vitest.main.ts'], {
-    stdio: 'inherit',
-    env: { ...process.env, HOME: home, HARBOR_HOME: join(home, '.harbor') },
-    timeout: limit
+  const required = [
+    'tests/unit/server/auth/auth.test.ts',
+    'tests/unit/frontend/app-shell/session-sync.test.ts',
+    'tests/unit/core/worker/recovery.test.ts',
+    'tests/unit/core/task/domain.test.ts'
+  ]
+  process.exitCode = runVitestGate({
+    mode: 'main', args: ['--config', 'tests/vitest.main.ts'], timeout: limit,
+    expectedFiles: [...new Set([...required, ...globSync(mainPatterns)])]
   })
-  if (result.error) throw result.error
-  process.exitCode = result.status ?? 1
 } finally {
-  rmSync(home, { recursive: true, force: true })
   const elapsed = performance.now() - start
   console.log(`Main flow: ${(elapsed / 1000).toFixed(2)}s / 60s`)
   if (elapsed >= limit) process.exitCode = 1
