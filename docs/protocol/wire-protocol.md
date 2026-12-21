@@ -278,6 +278,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
   - `worker.start` 指定 `workspaceId` 时仅限在当前主机启动项目 Worker（拒绝跨主机项目 ID），对项目 Worker 做到 100% 零提示词/零记忆注入；指定 `targetBotId`（及可选 `targetHost`）时向同机或在线配对主机上的目标 Bot 发起 1 跳委派，目标子 Bot 会话记录 `delegatedFrom` 来源（`hostId` / `hostName` / `botId` / `botName` / `sessionId`）。
   - **一跳防环护栏**：已处于被委派状态的子 Bot 会话（携带 `delegatedFrom` / `createdByBotId`）只能在其本机启动项目 Worker，服务端与 CLI 均拒绝其再向第三个 Bot 二次转包委派。
   - 跨主机 `worker.start` 先按父会话和 `requestId` 预留派发与会话编号，再发送 `delegate.start`。重复请求返回同一派发。等待输入与最终结果使用不同的通知序号。
+  - 跨机续派复用已有子会话，先查询目标会话当前游标，持久化本轮独立派发，再发送 `delegate.send`。重试要沿用原父会话和同一 `requestId`，更换 RPC 编号不产生新派发。若回执丢失，核实本轮的执行进展，禁止把子会话上一轮的完成结果当作本轮回报。
   - **跨机断线重连核实**：跨主机 Bot 委派经 TLS 节点 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。
 - **人工直接介入边界**：
   - 当子会话仍有未结项的在途派发（如 `waiting_approval` / `waiting_input` / `running`）时，人工在工作台代批权限或发消息解卡，会继续绑定当前在途 `WorkerDispatch`，该轮结束后仍照常通过 outbox 向父 Bot 会话回报结果；
