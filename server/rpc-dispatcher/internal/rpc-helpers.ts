@@ -267,6 +267,15 @@ export interface EffectiveSessionConfig {
   readonly nativeMode?: string
 }
 
+type ModelSelection = Pick<EffectiveSessionConfig, 'model' | 'effort'>
+
+export function resolveWorkerModel(base: ModelSelection, override: ModelSelection) {
+  const model = override.model ?? base.model
+  // Effort levels belong to a model and may be invalid after a switch.
+  const effort = override.effort ?? (!override.model || override.model === base.model ? base.effort : undefined)
+  return { model, effort }
+}
+
 export function resolveEffectiveSessionConfig(
   session: SessionRecord | undefined,
   deps: Pick<RpcDispatcherDeps, 'agentSupervisor' | 'botService' | 'defaults'>,
