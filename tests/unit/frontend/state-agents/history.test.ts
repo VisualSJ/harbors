@@ -626,3 +626,21 @@ it('prepends a previously unseen turn before non-turn events', () => {
   projection.apply([start], true, false)
   expect(projection.turns.map(turn => turn.turnId)).toEqual(['t'])
 })
+
+it('keeps the last confirmed cursor on unknown live and history events, then recovers commands', async () => {
+  const future = event(2, { type: 'future.event' } as unknown as AgentEvent)
+  const commands = [{ name: 'review', trigger: '/', kind: 'command' }] as const
+  const call = rpc().mockResolvedValueOnce(ok(page([start])))
+    .mockResolvedValueOnce(ok(page([future])))
+    .mockResolvedValueOnce(ok(page([event(2, { type: 'commands.updated', commands })])))
+  state().retainHistory(id, 'live')
+  await flush()
+  state().applyAgentEvent(future)
+  await flush()
+  expect(model().lastSeq).toBe(1)
+  expect(view().error).toBeTruthy()
+  await state().retryHistory(id)
+  expect(call.mock.calls[2]?.[1]).toMatchObject({ afterSeq: 1 })
+  expect(model().lastSeq).toBe(2)
+  expect(model().availableCommands).toEqual(commands)
+})

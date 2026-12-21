@@ -6,7 +6,7 @@ import { createTransportRouter, frameSender, type TransportConnection, type Tran
 
 function peer(handler: Partial<TransportHandler>) {
   const conn: TransportConnection = {
-    id: 'client', transport: 'ws', clientKind: 'remote', capabilities: [],
+    id: 'client', transport: 'ws', clientKind: 'remote', capabilities: ['binary-frames', 'fenced-write'],
     ...frameSender(() => true, vi.fn()), close: vi.fn()
   }
   const router = createTransportRouter(conn, { handler: { onRpcRequest: vi.fn(), ...handler } }, vi.fn())

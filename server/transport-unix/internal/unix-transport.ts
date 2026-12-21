@@ -9,7 +9,7 @@ import {
   decodeJsonPayload,
   FRAME_KIND,
   FrameDecoder,
-  HelloParamsSchema,
+  HelloParamsSchema, parseCompatHello, intersectCapabilities,
   MAX_FRAME_PAYLOAD_BYTES,
   normalizeBuildId,
   ok,
@@ -179,6 +179,13 @@ export async function startUnixTransport(
           return
         }
 
+        const hello = parseCompatHello(parsedHello.data, { layer: 'rpc', localVersion: PROTOCOL_VERSION })
+        if (!hello.ok) {
+          sendRpcResponse(socket, { id: req.id, error: createHarborError(
+            'INVALID_ARGUMENT', hello.error.message, { compatError: hello.error }
+          ) }, true)
+          return
+        }
         if (parsedHello.data.protocolVersion !== PROTOCOL_VERSION) {
           void options.securityAudit?.record({
             actionClass: 'informational',
@@ -302,7 +309,7 @@ export async function startUnixTransport(
           id: `unix_${randomUUID()}`,
           transport: 'unix',
           clientKind: parsedHello.data.clientKind,
-          capabilities: parsedHello.data.capabilities,
+          capabilities: intersectCapabilities(SERVER_CAPABILITIES, hello.value.capabilities),
           ...identityFields,
           ...frameSender(() => canWrite(socket), bytes => socket.write(bytes)),
           close(): void {
@@ -337,7 +344,7 @@ export async function startUnixTransport(
               compatTag: COMPAT_PROTOCOL_TAG,
               protocolVersion: COMPAT_PROTOCOL_VERSION,
               wireVersion: COMPAT_PROTOCOL_VERSION,
-              capabilities: SERVER_CAPABILITIES,
+              capabilities: conn.capabilities,
               maxFrameBytes: MAX_FRAME_PAYLOAD_BYTES,
               ...(localBuildId ? { buildId: localBuildId } : {})
             })

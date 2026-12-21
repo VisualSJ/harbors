@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type {
   AgentEventEnvelope, AgentHistoryGap, AgentHistoryPage, AgentHistoryQuery
 } from '@harbor/contracts'
-import { isAgentEvent } from './event-shape.js'
+import { isSessionAgentEvent } from '@harbor/contracts'
 
 export const MAX_HISTORY_BYTES = 2 * 1024 * 1024
 const MAX_SEQ = Number.MAX_SAFE_INTEGER
@@ -21,7 +21,7 @@ function decode(row: Record<string, unknown>, maxBytes: number): Span {
   if (typeof row.payload !== 'string' || typeof row.timestamp_ms !== 'number' || !row.matches) return invalid
   try {
     const event: unknown = JSON.parse(row.payload)
-    if (!isAgentEvent(event)) return invalid
+    if (!isSessionAgentEvent(event)) return invalid
     const envelope = {
       sessionId: String(row.session_id), workspaceId: String(row.workspace_id),
       seq, timestampMs: row.timestamp_ms, event

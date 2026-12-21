@@ -206,3 +206,17 @@ it('binds session, byte budget and sequence bounds across paged and single-row h
       .toEqual([{ fromSeq: 3, toSeq: 3, reason: 'oversized' }])
   })
 })
+
+it('retains dynamic command choices and reports malformed command records as gaps', () => {
+  withDatabase(storage => {
+    const commands = envelope(1, { type: 'commands.updated', commands: [
+      { name: 'review', trigger: '/', kind: 'command', source: 'protocol' }
+    ] })
+    storage.appendAgentEvent(commands)
+    storage.appendAgentEvent(envelope(2, { type: 'commands.updated', commands: [{}] } as unknown as AgentEvent))
+    expect(storage.latestAgentEvent('test', 'commands.updated', 1)).toEqual(commands)
+    expect(storage.readAgentHistory('test', {})).toMatchObject({
+      events: [commands], gaps: [{ fromSeq: 2, toSeq: 2 }]
+    })
+  })
+})

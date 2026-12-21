@@ -363,6 +363,7 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
     try {
       // Forged HELLO attempting managedAgent: false & fake managedSessionId MUST be ignored
       const helloRes = await sendHelloOverUnix(socketPath, {
+        compatTag: 'harbor.compat.v1',
         protocolVersion: PROTOCOL_VERSION,
         token: issued.token,
         clientKind: 'cli',
@@ -382,6 +383,7 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
       // Revoking token (or daemon restart) immediately invalidates it with UNAUTHORIZED + audit event
       registry.revokeAll()
       const staleRes = await sendHelloOverUnix(socketPath, {
+        compatTag: 'harbor.compat.v1',
         protocolVersion: PROTOCOL_VERSION,
         token: issued.token,
         clientKind: 'cli',
@@ -396,6 +398,7 @@ describe('M2.6 ManagedTokenRegistry, all 4 creation paths, and SEC-09', () => {
 
       // Legacy admin token with explicit managedAgent=true retains downgrade-only compat
       const legacyRes = await sendHelloOverUnix(socketPath, {
+        compatTag: 'harbor.compat.v1',
         protocolVersion: PROTOCOL_VERSION,
         token: adminToken,
         clientKind: 'cli',

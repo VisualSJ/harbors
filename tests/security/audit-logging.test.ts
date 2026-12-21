@@ -901,6 +901,7 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
           id: 'u1',
           method: RPC_METHOD.HELLO,
           params: {
+            compatTag: 'harbor.compat.v1',
             protocolVersion: PROTOCOL_VERSION,
             token: 'wrong_token_value',
             clientKind: 'cli',

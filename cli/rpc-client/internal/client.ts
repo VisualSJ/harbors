@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { createConnection, type Socket } from 'node:net'
 import { resolve } from 'node:path'
 import {
-  CLIENT_CAPABILITIES,
+  CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability,
   COMPAT_PROTOCOL_TAG,
   createHarborError,
   createTrace,
@@ -102,6 +102,7 @@ class UnixRpcClient implements HarborRpcClient {
   private readonly closeListeners = new Set<() => void>()
   private readonly defaultTimeoutMs?: number
   private closed = false
+  capabilities: readonly string[] = []
 
   constructor(socket: Socket, defaultTimeoutMs?: number) {
     this.socket = socket
@@ -166,6 +167,10 @@ class UnixRpcClient implements HarborRpcClient {
     timeoutMs?: number,
     options?: RpcCallOptions
   ): Promise<Result<T>> {
+    const required = requiredRpcCapability(method, params)
+    if (required && !this.capabilities.includes(required)) {
+      return err(createHarborError('UNAVAILABLE', 'RPC capability not negotiated'))
+    }
     const policy = Object.hasOwn(RPC_POLICIES, method) ? RPC_POLICIES[method as RpcMethod] : undefined
     const timeout = timeoutMs ?? this.defaultTimeoutMs ?? policy?.timeoutMs ?? 15_000
     const read = policy?.readonly === true
@@ -224,6 +229,10 @@ class UnixRpcClient implements HarborRpcClient {
   }
 
   private sendPty(kind: FrameKind, payload: () => Uint8Array): Result<void> {
+    if (!this.capabilities.includes('binary-frames') ||
+        (kind === FRAME_KIND.PTY_FENCED_WRITE && !this.capabilities.includes('fenced-write'))) {
+      return err(createHarborError('UNAVAILABLE', 'Terminal capability not negotiated'))
+    }
     if (this.closed || !this.socket.writable) {
       return err(createHarborError('UNAVAILABLE', 'RPC client socket is closed'))
     }
@@ -428,5 +437,11 @@ export async function connectRpcClient(
     return helloRes
   }
 
+  const checked = validateHelloResult(helloRes.value, PROTOCOL_VERSION, CLIENT_CAPABILITIES, true)
+  if (!checked.ok) {
+    await client.close()
+    return err(createHarborError('INVALID_ARGUMENT', checked.error.message, { compatError: checked.error }))
+  }
+  client.capabilities = checked.value.capabilities
   return ok(client)
 }

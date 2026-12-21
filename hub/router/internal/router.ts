@@ -134,6 +134,7 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
 
   function pushDirectoryUpdates(): void {
     for (const observer of nodesById.values()) {
+      if (!observer.negotiation.effectiveCapabilities.includes('directory-query')) continue
       observer.peer.send({
         type: 'hub.directory',
         nodes: buildDirectoryForNode(observer.nodeId)
@@ -167,6 +168,17 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
     channelId: string,
     rawByteLength: number | undefined
   ): boolean {
+    if (!senderNeg.effectiveCapabilities.includes('e2ee-relay') ||
+        !targetNeg.effectiveCapabilities.includes('e2ee-relay')) {
+      senderPeer.send({
+        type: 'hub.error', code: 'CAPABILITY_PATH_UNSUPPORTED', message: 'Relay not negotiated on both connections',
+        compatError: createProtocolCompatError({
+          code: 'CAPABILITY_PATH_UNSUPPORTED', layer: 'hub', localVersion: senderNeg.wireVersion,
+          remoteVersion: targetNeg.wireVersion, upgradeTarget: 'both', message: 'Relay not negotiated on both connections'
+        })
+      })
+      return false
+    }
     if (rawByteLength === undefined) return true
     const pathLimit = Math.min(senderNeg.maxFrameBytes, targetNeg.maxFrameBytes, MAX_HUB_FRAME_BYTES)
     if (rawByteLength <= pathLimit) return true
@@ -291,6 +303,11 @@ export function createHubRouter(options: HubRouterOptions = {}): HubRouter {
 
     relay(fromConnectionId, toId, channelId, payload, rawByteLength): void {
       const senderNode = nodesByConn.get(fromConnectionId)
+      const fromId = senderNode?.nodeId ?? clientsByConn.get(fromConnectionId)?.clientId
+      if (!fromId) return
+      // Forwarding adds fromId. Check both serialized envelopes, including their JSON overhead.
+      const forwarded = JSON.stringify({ type: 'hub.relay', fromId, toId, channelId, payload })
+      rawByteLength = Math.max(rawByteLength ?? 0, Buffer.byteLength(forwarded))
       if (senderNode) {
         const directKey = clientChannelKey(senderNode.nodeId, toId, channelId)
         const targetClientConnId = channelToClientConn.get(directKey)

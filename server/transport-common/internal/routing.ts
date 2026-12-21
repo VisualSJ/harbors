@@ -1,6 +1,6 @@
 import {
-  CLIENT_CAPABILITIES, COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, COMPAT_STEPS, FRAME_KIND,
-  MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema,
+  COMPAT_PROTOCOL_TAG, COMPAT_PROTOCOL_VERSION, COMPAT_STEPS, FRAME_KIND,
+  MAX_FRAME_PAYLOAD_BYTES, RPC_METHOD, RpcRequestSchema, requiredRpcCapability,
   createHarborError, decodeJsonPayload, decodePtyFencedWritePayload, decodePtyFlowPayload,
   decodePtyWritePayload, encodeFrame, encodeJsonFrame, encodePtyDataPayload,
   runCompatDown, runCompatUp,
@@ -103,14 +103,17 @@ export function createTransportRouter(
 
   function hello(id: string) {
     const meta = getHelloMetadata?.()
+    const capabilities = meta?.capabilities ?? conn.capabilities
+    const info = getServerInfo?.()
     send({
       id,
       result: {
-        ...getServerInfo?.(),
+        ...info,
+        ...(capabilities.includes('chat-attachments') ? {} : { chatAttachments: undefined }),
         compatTag: meta?.compatTag ?? COMPAT_PROTOCOL_TAG,
         protocolVersion: meta?.protocolVersion ?? COMPAT_PROTOCOL_VERSION,
-        ...(meta?.wireVersion !== undefined ? { wireVersion: meta.wireVersion } : {}),
-        capabilities: [...(meta?.capabilities ?? CLIENT_CAPABILITIES)],
+        wireVersion: meta?.wireVersion ?? COMPAT_PROTOCOL_VERSION,
+        capabilities: [...capabilities],
         maxFrameBytes: meta?.maxFrameBytes ?? MAX_FRAME_PAYLOAD_BYTES,
         ...(meta?.buildId ? { buildId: meta.buildId } : {}),
         ...(meta?.buildIdMismatch !== undefined ? { buildIdMismatch: meta.buildIdMismatch } : {}),
@@ -125,6 +128,8 @@ export function createTransportRouter(
     const localVersion = meta?.protocolVersion ?? COMPAT_PROTOCOL_VERSION
     const wireVersion = meta?.wireVersion ?? localVersion
     const compatSteps = meta?.compatSteps ?? COMPAT_STEPS
+    if (frame.kind !== FRAME_KIND.CTRL_RPC_REQ && !conn.capabilities.includes('binary-frames')) return
+    if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE && !conn.capabilities.includes('fenced-write')) return
     switch (frame.kind) {
       case FRAME_KIND.CTRL_RPC_REQ: {
         const json = decodeJsonPayload<unknown>(frame.payload)
@@ -141,6 +146,11 @@ export function createTransportRouter(
         }
         const req = parsed.data
         if (req.method === RPC_METHOD.HELLO) return hello(req.id)
+        const required = requiredRpcCapability(req.method, req.params)
+        if (required && !conn.capabilities.includes(required)) {
+          send({ id: req.id, error: createHarborError('UNAVAILABLE', 'RPC capability not negotiated') })
+          return
+        }
         void dispatchRpcRequest(handler, conn, req, (response, observer) => {
           const outgoing =
             localVersion > wireVersion

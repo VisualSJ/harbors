@@ -40,6 +40,7 @@ export function createCodexAdapter(options: CodexAdapterOptions = {}): IAgentAda
   return {
     kind: 'codex',
     supportsStructured: true,
+    safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
     manifest: CODEX_MANIFEST,
     listModels: async () => (await codexConfig(process.env.CODEX_HOME))?.catalog ?? [],
     resolveBinary: (env) => resolveCodexBinary({ env }),

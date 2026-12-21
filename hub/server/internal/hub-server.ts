@@ -221,6 +221,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
         ...options.trafficQuota
       })
       let authenticated = false
+      let capabilities: readonly string[] = []
       let releasedIp = false
       let missedPongs = 0
       let heartbeatTimer: ReturnType<typeof setInterval> | undefined
@@ -357,6 +358,7 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
             return
           }
 
+          capabilities = negotiated.value.effectiveCapabilities
           if (admission.value.role === 'node') {
             authenticated = true
             peer.send({
@@ -429,6 +431,11 @@ export async function createHubServer(options: HubServerOptions): Promise<HubSer
           return
         }
 
+        if ((msg.type === 'hub.sync_policy' && !capabilities.includes('policy-sync')) ||
+            (msg.type === 'hub.query_directory' && !capabilities.includes('directory-query'))) {
+          peer.send({ type: 'hub.error', code: 'CAPABILITY_PATH_UNSUPPORTED', message: 'Hub capability not negotiated' })
+          return
+        }
         switch (msg.type) {
           case 'hub.ping':
             peer.send({

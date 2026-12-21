@@ -12,11 +12,9 @@ import {
   DENY_ALL_DEVICE_CAPABILITIES,
   deriveE2eeSessionKeys,
   generateX25519KeyPair,
-  MAX_HUB_FRAME_BYTES,
+  MAX_HUB_FRAME_BYTES, fitsRelayFrame,
   negotiateProtocol,
-  NODE_CAPABILITIES,
-  WORKBENCH_MANAGEMENT,
-  needsWorkbenchManagement,
+  NODE_CAPABILITIES, requiredRpcCapability, WORKBENCH_MANAGEMENT,
   nodeIdFromPublicKey,
   NodeOperation,
   normalizeDeviceCapabilities,
@@ -275,6 +273,19 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       }
     >()
 
+    function supports(input: NodeOperation): boolean {
+      const caps = negotiation.effectiveCapabilities
+      if (input.op === 'taskSync') return caps.includes('task-sync')
+      if (input.op !== 'workbench') return true
+      if (!caps.includes('workbench')) return false
+      if (requiredRpcCapability(input.method, input.params) === WORKBENCH_MANAGEMENT) return caps.includes(WORKBENCH_MANAGEMENT)
+      if (input.method === 'terminal.control') return caps.includes('terminal-control')
+      if (input.method === 'attachment.upload' || input.method === 'attachment.read') {
+        return caps.includes('chat-attachments')
+      }
+      return true
+    }
+
     function sendEncrypted(msg: EncryptedPeerWireMessage): boolean {
       if (closed) return false
       let outgoing: EncryptedPeerWireMessage
@@ -294,6 +305,16 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         return false
       }
       const bytes = utf8Encoder.encode(JSON.stringify(outgoing))
+      if (!fitsRelayFrame(bytes.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes)) {
+        if (msg.type === 'response' && msg.ok) {
+          return sendEncrypted({ type: 'response', id: msg.id, ok: false, error: 'BACKPRESSURE: 节点响应超过中继帧限制' })
+        }
+        if (msg.type === 'request') {
+          const pending = pendingCalls.get(msg.id)
+          pending?.reject(new Error('BACKPRESSURE: 节点请求超过中继帧限制'))
+        }
+        return false
+      }
       const sealed = e2ee.seal(bytes)
       return deps.sendRelay(hubId, peerNodeId, channelId, {
         kind: 'e2ee.frame',
@@ -302,9 +323,6 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       })
     }
 
-    const supported = (input: NodeOperation) => input.op !== 'workbench' ||
-      !needsWorkbenchManagement(input.method, input.params) ||
-      negotiation.effectiveCapabilities.includes(WORKBENCH_MANAGEMENT)
     const link: PeerRouteLink = {
       hubId,
       channelId,
@@ -337,7 +355,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       },
       call(input: NodeOperation): Promise<unknown> {
         if (closed) return Promise.reject(new Error('节点离线'))
-        if (!supported(input)) return Promise.reject(new Error('请更新并重新连接目标主机以使用此管理操作'))
+        if (!supports(input)) return Promise.reject(new Error('节点未协商此操作所需的能力'))
         const id = nextReqId++
         const timeoutMs =
           input.op === 'delegate' ? 185_000
@@ -397,11 +415,11 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         link.pairingVersion = 3
         link.supportsControl = true
         link.grant = msg.grant === 'write' ? 'write' : msg.grant === 'read' ? 'read' : 'none'
-        link.workbench = msg.workbench === true && link.grant !== 'none'
+        link.workbench = negotiation.effectiveCapabilities.includes('workbench') && msg.workbench === true && link.grant !== 'none'
         link.taskRead = msg.taskRead === true
         link.taskWrite = link.grant === 'write' && msg.taskWrite === true
         link.taskExecute = link.grant === 'write' && msg.taskExecute === true
-        link.syncTasks = link.grant === 'write' && link.workbench && msg.syncTasks === true
+        link.syncTasks = link.grant === 'write' && link.workbench && negotiation.effectiveCapabilities.includes('task-sync') && msg.syncTasks === true
         link.delegatedCapCeiling = normalizeDeviceCapabilities(msg.delegatedCapCeiling)
         return
       }
@@ -409,12 +427,12 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         // Strict v2 conservative compatibility: NEVER widen write/task/execute/terminal/admin privileges.
         link.pairingVersion = 2
         link.supportsControl = true
-        link.workbench = msg.workbench === true
+        link.workbench = negotiation.effectiveCapabilities.includes('workbench') && msg.workbench === true
         link.grant = msg.grant === 'read' ? 'read' : 'none'
         link.taskRead = false
         link.taskWrite = false
         link.taskExecute = false
-        link.syncTasks = link.workbench && msg.syncTasks === true
+        link.syncTasks = link.workbench && negotiation.effectiveCapabilities.includes('task-sync') && msg.syncTasks === true
         link.delegatedCapCeiling =
           link.grant === 'read' && link.workbench
             ? PEER_V2_LEGACY_UPGRADE_CAP_CEILING
@@ -434,6 +452,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
 
     function handleWire(msg: EncryptedPeerWireMessage): void {
       if (closed) return
+      if (!helloReceived && msg.type !== 'hello') {
+        destroy(true, 4002, 'expected peer hello')
+        return
+      }
       switch (msg.type) {
         case 'hello': {
           applyPeerPermissions(msg)
@@ -458,8 +480,12 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           return
         case 'request': {
           const parsed = NodeOperation.safeParse(msg.input)
-          if (!parsed.success || !supported(parsed.data)) {
+          if (!parsed.success) {
             sendEncrypted({ type: 'response', id: msg.id, ok: false, error: '无效的节点请求参数' })
+            return
+          }
+          if (!supports(parsed.data)) {
+            sendEncrypted({ type: 'response', id: msg.id, ok: false, error: '节点未协商此操作所需的能力' })
             return
           }
           void deps
@@ -571,6 +597,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           ...(input.inviteId ? { inviteId: input.inviteId } : {}),
           compatTag: COMPAT_PROTOCOL_TAG,
           protocolVersion: localVersion,
+          maxFrameBytes: Math.min(localMaxFrameBytes, deps.getRelayNegotiation?.(input.hubId)?.maxFrameBytes ?? localMaxFrameBytes),
           capabilities: [...localCapabilities]
         })
         if (!sent) {
@@ -642,7 +669,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           {
             compatTag: payload.compatTag,
             protocolVersion: payload.protocolVersion,
-            capabilities: payload.capabilities ?? []
+            capabilities: payload.capabilities ?? [], maxFrameBytes: payload.maxFrameBytes
           },
           { layer: 'peer', localVersion }
         )
@@ -687,7 +714,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             ? { relayCapabilities: relayNeg.effectiveCapabilities }
             : {}),
           localMaxFrameBytes,
-          remoteMaxFrameBytes: localMaxFrameBytes,
+          remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
           ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
         })
         if (!pathRes.ok) {
@@ -753,6 +780,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           canonicalHubKey: effectiveCanonicalKey,
           compatTag: COMPAT_PROTOCOL_TAG,
           wireVersion: negotiation.wireVersion,
+          maxFrameBytes: negotiation.maxFrameBytes,
           effectiveCapabilities: negotiation.effectiveCapabilities
         })
         const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
@@ -788,6 +816,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           compatTag: COMPAT_PROTOCOL_TAG,
           protocolVersion: localVersion,
           wireVersion: negotiation.wireVersion,
+          maxFrameBytes: negotiation.maxFrameBytes,
           capabilities: [...negotiation.effectiveCapabilities]
         })
         return
@@ -838,7 +867,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           {
             compatTag: payload.compatTag,
             protocolVersion: payload.protocolVersion,
-            capabilities: payload.capabilities ?? []
+            capabilities: payload.capabilities ?? [], maxFrameBytes: payload.maxFrameBytes
           },
           { layer: 'peer', localVersion }
         )
@@ -877,7 +906,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
             ? { relayCapabilities: relayNeg.effectiveCapabilities }
             : {}),
           localMaxFrameBytes,
-          remoteMaxFrameBytes: localMaxFrameBytes,
+          remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
           ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
         })
         if (!pathRes.ok) {
@@ -955,6 +984,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           canonicalHubKey: effectiveRespKey,
           compatTag: COMPAT_PROTOCOL_TAG,
           wireVersion: negotiation.wireVersion,
+          maxFrameBytes: negotiation.maxFrameBytes,
           effectiveCapabilities: negotiation.effectiveCapabilities
         })
         if (!verifyE2eeTranscript('responder', transcriptHash, payload.signature, payload.responderPublicKey)) {
@@ -1106,7 +1136,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         const dial = outboundDials.get(mapKey) as
           | (OutboundDial & { e2ee?: E2eeChannel; responderPublicKey?: string; responderName?: string })
           | undefined
-        if (!dial || !dial.e2ee || !dial.responderPublicKey) return
+        if (!dial || !dial.e2ee || !dial.responderPublicKey || !dial.negotiation) return
         if (payload.state === 'pending') {
           // Wait up to 120s for remote human SAS approval and surface local SAS code!
           clearTimeout(dial.timer)
@@ -1138,13 +1168,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           dial.responderPublicKey,
           dial.responderName,
           dial.e2ee,
-          dial.negotiation ?? {
-            localVersion,
-            remoteVersion: localVersion,
-            wireVersion: localVersion,
-            effectiveCapabilities: canonicalizeE2eeCapabilities(localCapabilities),
-            maxFrameBytes: localMaxFrameBytes
-          },
+          dial.negotiation,
           (readyLink) => dial.resolve(readyLink)
         )
         return

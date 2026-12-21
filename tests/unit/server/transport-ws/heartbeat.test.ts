@@ -149,6 +149,8 @@ describe('Server & Hub WebSocket heartbeats', () => {
           ws.send(
             JSON.stringify({
               type: 'hub.welcome',
+              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
               connectionId: `hc_${connections}`,
               actorId: msg.nodeId ?? 'node',
               role: 'node',

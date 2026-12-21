@@ -108,7 +108,7 @@ const server = createServer((socket) => {
       const req = JSON.parse(payload.toString('utf8'))
       const result =
         req.method === 'hello'
-          ? { authenticated: true, protocolVersion: 1 }
+          ? { authenticated: true, protocolVersion: 1, compatTag: 'harbor.compat.v1', wireVersion: 1, clientKind: 'cli' }
           : req.method === 'daemon.autostart'
             ? { supported: true, enabled: req.params?.action === 'enable', platform: 'darwin', servicePath: '/tmp/dev.harbors.daemon.plist' }
             : {

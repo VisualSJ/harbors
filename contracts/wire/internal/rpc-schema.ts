@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { COMPAT_PROTOCOL_VERSION } from '../../compat/index.js'
+import { COMPAT_PROTOCOL_VERSION, CompatHelloSchema, ProtocolVersionSchema, parseCompatHello, createProtocolCompatError, type CompatResult } from '../../compat/index.js'
 import type { AutostartState } from '../../events/index.js'
 import type { HarborError, TraceContext } from '../../primitives/index.js'
 
@@ -7,35 +7,17 @@ import type { HarborError, TraceContext } from '../../primitives/index.js'
 export const PROTOCOL_VERSION = COMPAT_PROTOCOL_VERSION
 
 export const WORKBENCH_MANAGEMENT = 'workbench-management-v1'
-
-/** Optional V1 operations require agreement on each independent connection. */
-export function needsWorkbenchManagement(method: string, params: unknown): boolean {
-  if (method === 'node.call') {
-    const input = (params as { input?: { op?: string; method?: string; params?: unknown } })?.input
-    if (input?.op !== 'workbench') return false
-    method = input.method ?? ''
-    params = input.params
-  }
-  return method === 'daemon.plugins' ||
-    (method === 'hub.manage' && (params as { action?: string })?.action === 'confirmDeviceTrust')
-}
-
 export const CLIENT_CAPABILITIES = [
-  WORKBENCH_MANAGEMENT,
-  'binary-frames',
-  'agent-events-v1',
-  'fenced-write'
-] as const
-
-export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number]
-
-export const SERVER_CAPABILITIES = [
   WORKBENCH_MANAGEMENT,
   'binary-frames',
   'agent-events-v1',
   'fenced-write',
   'chat-attachments'
 ] as const
+
+export type ClientCapability = (typeof CLIENT_CAPABILITIES)[number]
+
+export const SERVER_CAPABILITIES = CLIENT_CAPABILITIES
 
 export type ServerCapability = (typeof SERVER_CAPABILITIES)[number]
 
@@ -57,13 +39,10 @@ export const HUB_CAPABILITIES = [
 
 export type HubCapability = (typeof HUB_CAPABILITIES)[number]
 
-export const HelloParamsSchema = z.object({
+export const HelloParamsSchema = CompatHelloSchema.extend({
   compatTag: z.string().min(1).max(64).optional(),
-  protocolVersion: z.number().int().positive().safe(),
   token: z.string().min(1),
   clientKind: z.enum(['cli', 'frontend', 'hook', 'remote']),
-  capabilities: z.array(z.string()).default([]),
-  buildId: z.string().min(1).max(128).optional(),
   managedSessionId: z.string().trim().min(1).max(256).optional(),
   managedAgent: z.boolean().optional()
 })
@@ -75,15 +54,10 @@ export type HelloParams = z.infer<typeof HelloParamsSchema>
  * Intentionally non-strict so additive fields within the same generation
  * remain readable by older clients.
  */
-export const HelloResultSchema = z.object({
-  compatTag: z.string().min(1).max(64).optional(),
-  protocolVersion: z.number().int().positive().safe(),
-  wireVersion: z.number().int().positive().safe().optional(),
-  capabilities: z.array(z.string()).default([]),
+export const HelloResultSchema = CompatHelloSchema.extend({
+  wireVersion: ProtocolVersionSchema,
   authenticated: z.literal(true),
   clientKind: z.enum(['cli', 'frontend', 'hook', 'remote']),
-  maxFrameBytes: z.number().int().positive().safe().optional(),
-  buildId: z.string().min(1).max(128).optional(),
   buildIdMismatch: z.boolean().optional(),
   bootId: z.string().min(1).max(128).optional(),
   chatAttachments: z.boolean().optional(),
@@ -91,6 +65,25 @@ export const HelloResultSchema = z.object({
 })
 
 export type HelloResult = z.infer<typeof HelloResultSchema>
+
+export function validateHelloResult(
+  raw: unknown, localVersion: number, offered: readonly string[], samePackage = false
+): CompatResult<HelloResult> {
+  const hello = parseCompatHello(raw, { layer: 'rpc', localVersion })
+  if (!hello.ok) return hello
+  const result = HelloResultSchema.safeParse(raw)
+  const remoteVersion = hello.value.protocolVersion
+  if (!result.success || result.data.wireVersion !== Math.min(localVersion, remoteVersion) ||
+      (samePackage && remoteVersion !== localVersion) ||
+      result.data.capabilities.some(cap => !offered.includes(cap)) ||
+      (result.data.chatAttachments && !result.data.capabilities.includes('chat-attachments'))) {
+    return { ok: false, error: createProtocolCompatError({
+      layer: 'rpc', code: 'INVALID_NEGOTIATION', localVersion, remoteVersion,
+      upgradeTarget: 'remote', message: 'Invalid RPC hello response. Update or restart the endpoint.'
+    }) }
+  }
+  return { ok: true, value: result.data }
+}
 
 const TraceSchema = z.object({
   traceId: z.string().uuid(), spanId: z.string().uuid(), parentSpanId: z.string().uuid().optional()
@@ -120,12 +113,6 @@ export const RPC_METHOD = {
   HUB_STATUS: 'hub.status',
   HUB_MANAGE: 'hub.manage',
   NODE_STATUS: 'node.status', NODE_MANAGE: 'node.manage', NODE_CALL: 'node.call',
-  LAN_STATUS: 'lan.status',
-  LAN_ENABLE: 'lan.enable',
-  LAN_DISABLE: 'lan.disable',
-  LAN_DECIDE: 'lan.decide',
-  LAN_MULTI_HOST: 'lan.multiHost',
-  LAN_REVOKE: 'lan.revoke',
   TERMINAL_CONTROL: 'terminal.control',
   DAEMON_PLUGINS: 'daemon.plugins',
   DAEMON_STATUS: 'daemon.status',
@@ -201,6 +188,24 @@ export const RPC_METHOD = {
 } as const
 
 export type RpcMethod = (typeof RPC_METHOD)[keyof typeof RPC_METHOD]
+
+/** Optional transports are distinct from target availability and user authorization. */
+export function requiredRpcCapability(method: string, params?: unknown): ClientCapability | undefined {
+  if (method === RPC_METHOD.NODE_CALL) {
+    const input = (params as { input?: { op?: string; method?: string; params?: unknown } })?.input
+    if (input?.op !== 'workbench') return undefined
+    method = input.method ?? ''
+    params = input.params
+  }
+  if (method === RPC_METHOD.DAEMON_PLUGINS ||
+      (method === RPC_METHOD.HUB_MANAGE && (params as { action?: string })?.action === 'confirmDeviceTrust')) {
+    return WORKBENCH_MANAGEMENT
+  }
+  if (method === RPC_METHOD.TERMINAL_ATTACH) return 'binary-frames'
+  if (method === RPC_METHOD.AGENT_SUBSCRIBE) return 'agent-events-v1'
+  if (method === 'attachment.upload' || method === 'attachment.read') return 'chat-attachments'
+  return undefined
+}
 
 export const BotSetMemoryParamsSchema = z.object({
   botId: z.string().trim().min(1),

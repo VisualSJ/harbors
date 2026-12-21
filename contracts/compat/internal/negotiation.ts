@@ -221,7 +221,7 @@ export interface NegotiateProtocolOutcome {
   readonly buildIdMismatch: boolean
 }
 
-function intersectCapabilities(
+export function intersectCapabilities(
   left: readonly string[] | undefined,
   right: readonly string[] | undefined
 ): string[] {

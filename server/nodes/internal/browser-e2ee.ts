@@ -23,7 +23,7 @@ import {
   FrameDecoder,
   generateX25519KeyPair,
   HelloParamsSchema,
-  MAX_HUB_FRAME_BYTES,
+  MAX_HUB_FRAME_BYTES, fitsRelayFrame, requiredRpcCapability,
   negotiateProtocol,
   nodeIdFromPublicKey,
   NON_RPC_AUTHZ_RULES,
@@ -97,6 +97,7 @@ export interface HubDeviceStorePort {
     multiHost?: boolean,
     capabilities?: Partial<Record<DeviceCapability, boolean>>
   ): boolean
+  confirmDeviceTrust?(id: string, approvedAtMs: number): boolean
   revoke(id: string): boolean
   sweep(): void
 }
@@ -402,6 +403,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         session.destroy(true, 4003, 'Device trust expired or revoked')
         return false
       }
+      if (!fitsRelayFrame(rawFrame.length, channelId, e2ee.lastSentSeq() + 1, negotiation.maxFrameBytes)) return false
       const sealed = e2ee.seal(rawFrame)
       return deps.sendRelay(hubId, deviceId, channelId, {
         kind: 'e2ee.frame',
@@ -528,7 +530,19 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               session.destroy(true, 4002, 'compat transform failed', compatError)
               return
             }
-            const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, outgoing)
+            let encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, outgoing)
+            if (!encoded.ok || !fitsRelayFrame(encoded.value.length, session.channelId,
+              session.e2ee.lastSentSeq() + 1, session.negotiation.maxFrameBytes)) {
+              const fallback = applyOutboundCompat({
+                id: res.id, error: createHarborError('BACKPRESSURE', 'Response exceeds relay frame limit')
+              }, session.negotiation)
+              encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, fallback)
+              if (!encoded.ok || !fitsRelayFrame(encoded.value.length, session.channelId,
+                session.e2ee.lastSentSeq() + 1, session.negotiation.maxFrameBytes)) {
+                session.destroy(true, 4002, 'relay frame limit too small')
+                return
+              }
+            }
             if (encoded.ok && !session.closed) {
               const sealed = session.e2ee.seal(encoded.value)
               deps.sendRelay(session.hubId, session.deviceId, session.channelId, {
@@ -605,14 +619,17 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           const liveCaps = currentAuth.capabilities
             ? normalizeDeviceCapabilities(currentAuth.capabilities)
             : resolveLiveDeviceCapabilities(session.deviceId, currentAuth.multiHost)
-          session.conn.capabilities = rpcNeg.value.effectiveCapabilities
           session.conn.fullTrust = currentAuth.fullTrust === true
           session.conn.deviceCapabilities = liveCaps
           session.conn.multiHost = liveCaps.multiHost ? true : undefined
-          if (!session.helloCompleted) {
-            session.helloCompleted = true
-            deps.bridge.onConnect(session.conn)
+          if (session.helloCompleted || rpcNeg.value.wireVersion !== session.negotiation.wireVersion) {
+            sendReply({ id: req.id, error: createHarborError('INVALID_ARGUMENT', 'Inconsistent or repeated RPC hello') })
+            session.destroy(true, 4002, 'invalid hello')
+            return
           }
+          session.conn.capabilities = rpcNeg.value.effectiveCapabilities
+          session.helloCompleted = true
+          deps.bridge.onConnect(session.conn)
           sendReply({
             id: req.id,
             result: {
@@ -626,7 +643,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
               deviceId: session.deviceId,
               ...(liveCaps.multiHost ? { multiHost: true } : {}),
               bootId: deps.bridge.bootId,
-              chatAttachments: true,
+              ...(session.conn.capabilities.includes('chat-attachments') ? { chatAttachments: true } : {}),
               serverTimeMs: now()
             }
           })
@@ -662,6 +679,12 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             })
         session.conn.deviceCapabilities = refreshedCaps
         session.conn.multiHost = refreshedCaps.multiHost ? true : undefined
+
+        const required = requiredRpcCapability(req.method, req.params)
+        if (required && !session.conn.capabilities.includes(required)) {
+          sendReply({ id: req.id, error: createHarborError('UNAVAILABLE', 'RPC capability not negotiated') })
+          continue
+        }
 
         // Chunked chat attachment upload/read over E2EE channel (zero plaintext on Hub!)
         if (
@@ -716,7 +739,8 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
         continue
       }
 
-      if (!session.helloCompleted) continue
+      if (!session.helloCompleted || !session.conn.capabilities.includes('binary-frames')) continue
+      if (frame.kind === FRAME_KIND.PTY_FENCED_WRITE && !session.conn.capabilities.includes('fenced-write')) continue
 
       const liveFrameAuth = deps.devices.authorizePublicKey(session.publicKey)
       if (!liveFrameAuth || liveFrameAuth.fullTrust !== true) {
@@ -817,7 +841,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           {
             compatTag: payload.compatTag,
             protocolVersion: payload.protocolVersion,
-            capabilities: payload.capabilities ?? []
+            capabilities: payload.capabilities ?? [], maxFrameBytes: payload.maxFrameBytes
           },
           { layer: 'e2ee', localVersion }
         )
@@ -873,7 +897,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
             ? { relayCapabilities: relayNeg.effectiveCapabilities }
             : {}),
           localMaxFrameBytes,
-          remoteMaxFrameBytes: localMaxFrameBytes,
+          remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
           ...(relayNeg?.maxFrameBytes !== undefined ? { relayMaxFrameBytes: relayNeg.maxFrameBytes } : {})
         })
         if (!pathRes.ok) {
@@ -936,6 +960,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           canonicalHubKey,
           compatTag: COMPAT_PROTOCOL_TAG,
           wireVersion: channelNegotiation.wireVersion,
+          maxFrameBytes: channelNegotiation.maxFrameBytes,
           effectiveCapabilities: channelNegotiation.effectiveCapabilities
         })
         const signature = signE2eeTranscript('responder', transcriptHash, deps.identity.secretKey)
@@ -970,6 +995,7 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
           compatTag: COMPAT_PROTOCOL_TAG,
           protocolVersion: localVersion,
           wireVersion: channelNegotiation.wireVersion,
+          maxFrameBytes: channelNegotiation.maxFrameBytes,
           capabilities: [...channelNegotiation.effectiveCapabilities]
         })
         return true

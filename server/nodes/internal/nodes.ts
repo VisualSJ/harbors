@@ -40,7 +40,6 @@ import {
   PEER_V2_LEGACY_UPGRADE_CAP_CEILING,
   randomHex,
   READ_ONLY_PEER_CAP_CEILING,
-  RPC_METHOD,
   TaskSyncDeltaSchema,
   verifyInviteProof,
   workbenchBuilds,
@@ -54,7 +53,6 @@ import {
   type HubUpstreamConfig,
   type HubUpstreamStatus,
   type HubVisibility,
-  type LanStatus,
   type NodeDiscoverableHost,
   type NodeInviteResult,
   type NodeOutgoingPairing,
@@ -1170,7 +1168,7 @@ export function createNodes(options: CreateNodesOptions) {
         return
       }
       const event = data as ServerEvent
-      if (['hub', 'lan', 'node', 'settings'].includes(event.kind)) {
+      if (['hub', 'node', 'settings'].includes(event.kind)) {
         browser.sendEvent({ kind: 'node', payload: { type: 'node.changed', host: peerNodeId, topic: 'settings' } })
         return
       }
@@ -3369,38 +3367,6 @@ export function createNodes(options: CreateNodesOptions) {
     throw new Error('未知操作')
   }
 
-  function toCompatLanStatus(): LanStatus {
-    const hs = buildHubStatus()
-    return {
-      ...(hs.restoreError ? { restoreError: hs.restoreError } : {}),
-      enabled: hs.allowLan,
-      hosts: listLanHosts(),
-      ...(hs.lanInviteUrl ? { url: hs.lanInviteUrl } : hs.lanUrls[0] ? { url: hs.lanUrls[0] } : {}),
-      fingerprint: hs.nodeId,
-      pending: hs.pending
-        .filter((p) => p.kind === 'device')
-        .map((p) => ({
-          requestId: p.requestId,
-          name: p.name,
-          ip: p.hubName,
-          userAgent: 'E2EE Browser',
-          code: p.code,
-          expiresAtMs: p.expiresAtMs
-        })),
-      devices: hs.devices.map((d) => ({
-        deviceId: d.deviceId,
-        name: d.name,
-        ip: d.hubName,
-        approvedAtMs: d.approvedAtMs,
-        expiresAtMs: d.expiresAtMs,
-        ...(d.maxExpiresAtMs !== undefined ? { maxExpiresAtMs: d.maxExpiresAtMs } : {}),
-        ...(d.graceExpiresAtMs !== undefined ? { graceExpiresAtMs: d.graceExpiresAtMs } : {}),
-        ...(d.capabilities ? { capabilities: d.capabilities } : {}),
-        ...(d.multiHost ? { multiHost: true } : {})
-      }))
-    }
-  }
-
   let managing = false
 
   return {
@@ -3683,59 +3649,6 @@ export function createNodes(options: CreateNodesOptions) {
     nodeStatus: () => buildNodeStatus(),
     hubStatus: () => buildHubStatus(),
     manageHub,
-
-    async lanRequest(method: string, params: Record<string, unknown>, stillAuthorized: () => boolean = () => true): Promise<Result<LanStatus>> {
-      if (!stillAuthorized()) return err(createHarborError('UNAUTHORIZED', 'Device authorization revoked'))
-      if (method === RPC_METHOD.LAN_STATUS) {
-        return ok(toCompatLanStatus())
-      }
-      if (method === RPC_METHOD.LAN_ENABLE) {
-        const host = typeof params.host === 'string' ? params.host : undefined
-        if (host !== undefined && !listLanHosts().includes(host)) {
-          return err(createHarborError('INVALID_ARGUMENT', 'Select a current private network address'))
-        }
-        if (embeddedLanHub) {
-          return err(createHarborError('CONFLICT', 'LAN Hub is already enabled'))
-        }
-        const res = await manageHub({ action: 'setLan', enabled: true, ...(host ? { host } : {}) }, stillAuthorized)
-        return res.ok ? ok(toCompatLanStatus()) : res
-      }
-      if (method === RPC_METHOD.LAN_DISABLE) {
-        const res = await manageHub({ action: 'setLan', enabled: false }, stillAuthorized)
-        return res.ok ? ok(toCompatLanStatus()) : res
-      }
-      if (method === RPC_METHOD.LAN_DECIDE) {
-        if (typeof params.requestId !== 'string' || typeof params.allow !== 'boolean') {
-          return err(createHarborError('INVALID_ARGUMENT', 'Expected requestId and allow'))
-        }
-        const res = await manageHub({
-          action: 'decidePairing',
-          requestId: params.requestId,
-          allow: params.allow,
-          ...(typeof params.multiHost === 'boolean' ? { multiHost: params.multiHost } : {})
-        }, stillAuthorized)
-        return res.ok ? ok(toCompatLanStatus()) : res
-      }
-      if (method === RPC_METHOD.LAN_MULTI_HOST) {
-        if (typeof params.deviceId !== 'string' || typeof params.enabled !== 'boolean') {
-          return err(createHarborError('INVALID_ARGUMENT', 'Expected deviceId and enabled'))
-        }
-        const res = await manageHub({
-          action: 'setDeviceMultiHost',
-          deviceId: params.deviceId,
-          enabled: params.enabled
-        }, stillAuthorized)
-        return res.ok ? ok(toCompatLanStatus()) : res
-      }
-      if (method === RPC_METHOD.LAN_REVOKE) {
-        if (typeof params.deviceId !== 'string') {
-          return err(createHarborError('INVALID_ARGUMENT', 'Expected deviceId'))
-        }
-        const res = await manageHub({ action: 'revokeDevice', deviceId: params.deviceId }, stillAuthorized)
-        return res.ok ? ok(toCompatLanStatus()) : res
-      }
-      return err(createHarborError('NOT_FOUND', `Unknown LAN method: ${method}`))
-    },
 
     disconnectDevice(deviceId: string): void {
       options.securityAudit?.markDeviceRevoked(deviceId)

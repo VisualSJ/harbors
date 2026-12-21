@@ -32,7 +32,9 @@ it('propagates tracing over Unix RPC, isolates listeners and never replays a los
         }
         const firstRead = req.method === RPC_METHOD.WORKSPACE_LIST &&
           requests.filter(r => r.method === req.method).length === 1
-        const response = firstRead ? { error: { code: 'UNAVAILABLE', message: 'temporary' } } : { result: [] }
+        const response = req.method === RPC_METHOD.HELLO
+          ? { result: { authenticated: true, protocolVersion: 1, compatTag: 'harbor.compat.v1', wireVersion: 1, clientKind: 'cli', capabilities: ['binary-frames', 'fenced-write'] } }
+          : firstRead ? { error: { code: 'UNAVAILABLE', message: 'temporary' } } : { result: [] }
         socket.write(unwrap(encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, { id: req.id, ...response })))
       }
     })

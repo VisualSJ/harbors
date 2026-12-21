@@ -375,7 +375,7 @@ it('negotiates local control only, persists switches across boots and rejects st
           protocolVersion: PROTOCOL_VERSION,
           token,
           clientKind: 'frontend',
-          capabilities: []
+          capabilities: ['workbench-management-v1']
         })
       ).result
     ).toMatchObject({ authenticated: true })

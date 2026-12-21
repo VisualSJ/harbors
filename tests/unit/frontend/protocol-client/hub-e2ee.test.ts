@@ -182,6 +182,8 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
             this.onmessage?.({
               data: JSON.stringify({
                 type: 'hub.welcome',
+                compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+                effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
                 connectionId: 'hc_hello',
                 actorId: clientActorId,
                 role: 'client',
@@ -284,6 +286,7 @@ it('completes Hub E2EE hello without /integrity-manifest.json and tolerates lega
             const encoded = encodeJsonFrame(FRAME_KIND.CTRL_RPC_RES, {
               id: req.value.id,
               result: {
+                compatTag: 'harbor.compat.v1', wireVersion: 1, capabilities: ['chat-attachments'],
                 protocolVersion: PROTOCOL_VERSION,
                 authenticated: true,
                 clientKind: 'remote',
@@ -525,6 +528,8 @@ it('preserves an adopted live Hub E2EE session on hubBrowserAccess("status"), pr
           this.onmessage?.({
             data: JSON.stringify({
               type: 'hub.welcome',
+              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
               connectionId: 'hc_1',
               actorId: msg.clientId,
               role: 'client',
@@ -798,6 +803,8 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
           this.onmessage?.({
             data: JSON.stringify({
               type: 'hub.welcome',
+              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
               connectionId: 'hc_deny',
               actorId: this.clientId,
               role: 'client',
@@ -931,6 +938,8 @@ it('treats Hub 4001 invite_expired as explicit expired without degrading to unpa
           this.onmessage?.({
             data: JSON.stringify({
               type: 'hub.welcome',
+              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
               connectionId: 'hc_paired',
               actorId: this.clientId,
               role: 'client',

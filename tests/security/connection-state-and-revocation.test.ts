@@ -354,7 +354,6 @@ describe('SEC-02: in-flight re-authorization and live revocation', () => {
       handler,
       hexId('a'),
       () => {},
-      async () => [],
       { isActive: () => false, read: () => undefined, save: () => undefined } as never,
       false,
       {
@@ -837,6 +836,8 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
           sock.send(
             JSON.stringify({
               type: 'hub.welcome',
+              compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+              effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
               connectionId: 'c1',
               actorId: identity.nodeId,
               role: 'node',

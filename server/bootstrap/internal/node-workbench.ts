@@ -12,8 +12,6 @@ import {
   PEER_TARGET_RESOURCE_POLICY_DIRECT,
   PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
   peerGrantToCapabilities,
-  RPC_METHOD,
-  type AgentModelOptions,
   type AuthzPort,
   type DeviceCapabilities,
   type DeviceCapability,
@@ -111,7 +109,6 @@ export function openNodeWorkbench(
   handler: DispatcherTransportHandler,
   nodeId: string,
   send: (data: unknown) => void,
-  models: () => Promise<AgentModelOptions[]>,
   attachments: ChatAttachmentStore,
   viaPhone: boolean,
   authzOptions?: NodeWorkbenchAuthzOptions
@@ -217,7 +214,6 @@ export function openNodeWorkbench(
         connCapsRef.current = DENY_ALL_DEVICE_CAPABILITIES
       }
       if (conn.fullTrust) connCapsRef.current = FULL_DEVICE_CAPABILITIES
-      const authzAction = method === 'agent.models' ? RPC_METHOD.AGENT_CATALOG : method
       const confirmDangerousBypass = !effectiveViaPhone && params.confirmDangerousBypass === true
       const decision = getAuthorize()({
         subject: {
@@ -232,7 +228,7 @@ export function openNodeWorkbench(
           targetResourcePolicy: effectiveTargetResourcePolicy,
           confirmDangerousBypass
         },
-        action: authzAction,
+        action: method,
         params,
         viaPhone: effectiveViaPhone,
         confirmDangerousBypass
@@ -250,7 +246,6 @@ export function openNodeWorkbench(
           )
         }
       }
-      if (method === 'agent.models') return { result: await models() }
       if (method.startsWith('pty.')) {
         const liveCheck = getAuthorize()({
           subject: {
@@ -265,7 +260,7 @@ export function openNodeWorkbench(
             targetResourcePolicy: effectiveTargetResourcePolicy,
             confirmDangerousBypass
           },
-          action: authzAction,
+          action: method,
           params,
           viaPhone: effectiveViaPhone,
           confirmDangerousBypass
@@ -303,7 +298,7 @@ export function openNodeWorkbench(
           targetResourcePolicy: effectiveTargetResourcePolicy,
           confirmDangerousBypass
         },
-        action: authzAction,
+        action: method,
         params,
         viaPhone: effectiveViaPhone,
         confirmDangerousBypass

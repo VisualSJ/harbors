@@ -255,7 +255,7 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
       onRpcRequest: vi.fn(async (_conn, req) => ({ id: req.id, result: true })),
       onPtyWrite: vi.fn(), onPtyFencedWrite: vi.fn(), onPtyFlow: vi.fn()
     }
-    const wb = openNodeWorkbench(handler, 'peer', () => {}, async () => [],
+    const wb = openNodeWorkbench(handler, 'peer', () => {},
       { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
       true, { authz: createDefaultAuthzPort(), peerGrant: grant, fullTrust: true, pairingVersion: 3 })
     const request = { op: 'workbench' as const, method: 'hub.status' as const, params: {} }
@@ -289,7 +289,6 @@ describe('SEC-05: Peer v2/v3 compatibility and zero version-based privilege esca
       handler,
       'peer-v2-node',
       () => {},
-      async () => [],
       { isActive: () => true, read: () => null, save: () => ({ id: 'a1' }) } as unknown as ChatAttachmentStore,
       false,
       { authz: createDefaultAuthzPort(), peerGrant: writePeerGrant, pairingVersion: 2 }
@@ -428,7 +427,6 @@ describe('SEC-06: Live downgrade & revocation on active open peer connection', (
       handler,
       'peer-sec06',
       () => {},
-      async () => [],
       { isActive: () => true, read: () => null, save: saveMock } as unknown as ChatAttachmentStore,
       true,
       {
