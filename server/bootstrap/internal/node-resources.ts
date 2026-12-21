@@ -279,19 +279,25 @@ export function nodeResources({
         if (delegated.delegatedFrom?.hostId && delegated.delegatedFrom.hostId !== callerHostId) {
           throw Error('无权读取该委派会话')
         }
-        // A status probe without a cursor prepares a follow-up. A later
-        // config/status event alone must never turn the previous reply into its result.
-        const probe = input.origin && input.afterSeq === undefined
-        if (probe || (afterSeq > 0 && workers && !workers.hasTurnAfter(input.sessionId, afterSeq))) {
+        // A status probe without a cursor prepares a follow-up. Report fatal
+        // session states instead of masking them as running.
+        const probe = Boolean(input.origin && input.afterSeq === undefined)
+        if (probe) {
+          const failed = delegated.status === 'error' || delegated.status === 'exited'
           return NodeDelegateResult.parse({
-            sessionId: input.sessionId, botId: delegated.botId, title: delegated.title,
-            beforeSeq: agentSupervisor.lastAgentSeq(input.sessionId), status: 'running'
+            sessionId: input.sessionId,
+            botId: delegated.botId ?? 'unknown',
+            title: delegated.title,
+            beforeSeq: agentSupervisor.lastAgentSeq(input.sessionId),
+            status: failed ? 'failed' : 'running',
+            ...(failed ? { errorMessage: '远端子 Bot 会话异常结束' } : {})
           })
         }
         const exec = workers
           ? workers.execution(delegated, (sid) => agentSupervisor.pendingApprovalCount(sid))
           : undefined
         const latestSummary = agentSupervisor.readLatestSummary(delegated.sessionId)
+        const hasNewTurn = afterSeq === 0 || !workers || workers.hasTurnAfter(delegated.sessionId, afterSeq)
         let status: NodeDelegateResult['status'] = 'running'
         let errorMessage: string | undefined
         let endSeq: number | undefined
@@ -305,7 +311,7 @@ export function nodeResources({
           status = 'waiting_input'
         } else if (delegated.status === 'running' || exec?.pendingWork) {
           status = 'running'
-        } else if (latestSummary.ok && latestSummary.value.lastSeq > afterSeq) {
+        } else if (hasNewTurn && latestSummary.ok && latestSummary.value.lastSeq > afterSeq) {
           summary = {
             sessionId: latestSummary.value.sessionId,
             title: latestSummary.value.title,

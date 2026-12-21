@@ -2739,7 +2739,17 @@ export function createNodes(options: CreateNodesOptions) {
             const result = await audit()
             if (result && !result.ok) return err(createHarborError('UNAVAILABLE', '安全审计写入失败，已拒绝延长设备期限'))
           }
-          if (!options.devices.setDeviceExpiry(input.deviceId, input.expiresInDays)) return err(createHarborError('CONFLICT', '设备已过期或撤销'))
+          if (!options.devices.setDeviceExpiry(input.deviceId, input.expiresInDays)) {
+            getBrowserE2ee()?.disconnectDevice(input.deviceId, 4003)
+            return err(createHarborError('CONFLICT', '设备已过期或撤销'))
+          }
+          if (
+            nextExpiry <= now() ||
+            (existing.publicKey && !options.devices.authorizePublicKey(existing.publicKey))
+          ) {
+            getBrowserE2ee()?.disconnectDevice(input.deviceId, 4003)
+            syncAllHubPolicies()
+          }
           emitHubChanged()
           if (!increase) await audit()
           return ok(buildHubStatus())

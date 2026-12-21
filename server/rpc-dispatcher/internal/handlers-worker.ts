@@ -158,7 +158,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
           }
         }
         const summary = d.resultSummary ? JSON.parse(d.resultSummary) : undefined
-        const ackSeq = d.endSeq ?? summary?.lastSeq ?? (d.status === 'waiting_input' ? d.startSeq : null)
+        const ackSeq = d.finishedAtMs
+          ? Number.MAX_SAFE_INTEGER
+          : (d.endSeq ?? summary?.lastSeq ?? (d.status === 'waiting_input' ? d.startSeq : null))
         if (consume && ackSeq) workers.outbox.consume(d.dispatchId, ackSeq)
         return rpcOk(id, { dispatch: d, ...(summary ? { summary } : {}) })
       }
@@ -475,6 +477,11 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         : conflict('Request already assigned to a different Worker')
       const prior = workers.prior(ownerParent, requestId)
       if (prior) return replay(prior)
+      try {
+        workers.checkCapacity(parentSession.botId, ownerParent, worker)
+      } catch (e) {
+        return conflict(e instanceof Error ? e.message : 'Cannot dispatch')
+      }
 
       // A human may have used the child since the last dispatch. Snapshot the
       // remote cursor before reserving, without sending any user input.
@@ -488,21 +495,24 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         if (snapshot.sessionId !== remoteSessionId || (snapshot.status === 'failed' && !snapshot.summary))
           return conflict(snapshot.errorMessage ?? 'Remote session unavailable')
         if (workers.latest(worker)?.dispatchId !== latest.dispatchId) return conflict('Worker changed during dispatch')
+        const beforeSeq = snapshot.beforeSeq > 0
+          ? snapshot.beforeSeq
+          : Math.max(snapshot.endSeq ?? 0, latest.endSeq ?? 0, latest.beforeSeq)
         dispatch = workers.start({
           workerSessionId: worker,
           parentSessionId: ownerParent,
           botId: parentSession.botId,
           requestId,
           title: content,
-          // Older peers return zero for status without afterSeq.
-          beforeSeq: snapshot.beforeSeq || snapshot.endSeq || latest.endSeq || latest.beforeSeq,
+          beforeSeq,
           source: 'bot'
         })
       } catch (e) {
         return conflict(e instanceof Error ? e.message : 'Cannot dispatch')
       }
+      let sent
       try {
-        await ctx.deps.delegatePeer(remoteWorkerHost, {
+        sent = await ctx.deps.delegatePeer(remoteWorkerHost, {
           action: 'send', sessionId: remoteSessionId, prompt: content, origin
         })
       } catch (e) {
@@ -510,7 +520,12 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         workers.fail(dispatch.dispatchId, message, true)
         return rpcErr(id, createHarborError('OUTCOME_UNKNOWN', message))
       }
-      dispatch = workers.syncRemote(dispatch.dispatchId, { status: 'running' })!
+      dispatch = workers.syncRemote(dispatch.dispatchId, {
+        status: 'running',
+        ...(typeof sent.beforeSeq === 'number' && sent.beforeSeq >= dispatch.beforeSeq
+          ? { beforeSeq: sent.beforeSeq }
+          : {})
+      })!
       return rpcOk(id, {
         sessionId: worker,
         workerId: worker,

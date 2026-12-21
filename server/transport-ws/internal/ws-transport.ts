@@ -14,6 +14,7 @@ import {
   createHarborError,
   createProtocolCompatError,
   decodeJsonPayload,
+  DENY_ALL_DEVICE_CAPABILITIES,
   err,
   FRAME_KIND,
   FrameDecoder,
@@ -594,6 +595,7 @@ export function bindWsConnection(
     readonly id: string
     readonly multiHost?: boolean
     readonly capabilities?: Partial<Record<DeviceCapability, boolean>>
+    readonly liveCapabilities?: () => Partial<Record<DeviceCapability, boolean>> | undefined
     authorized(): boolean
   }
 ): void {
@@ -832,13 +834,33 @@ export function bindWsConnection(
       clearTimeout(authTimer)
 
       const baseSender = frameSender(active, bytes => ws.send(bytes))
+      let liveDeviceCapabilities = device?.capabilities
       const conn: WsTransportConnection = {
         id: `ws_${randomUUID()}`,
         transport: 'ws',
         clientKind: device ? 'remote' : parsedHello.data.clientKind,
         deviceId: device?.id,
         multiHost: device?.multiHost,
-        ...(device?.capabilities ? { deviceCapabilities: device.capabilities } : {}),
+        get deviceCapabilities() {
+          return device ? (device.liveCapabilities?.() ?? liveDeviceCapabilities) : undefined
+        },
+        ...(device
+          ? {
+              recheckAuthorization() {
+                if (ws.readyState !== WebSocket.OPEN) {
+                  return createHarborError('UNAUTHORIZED', 'Device connection closed')
+                }
+                if (!device.authorized()) {
+                  liveDeviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+                  ws.close(4003, 'Device authorization expired or revoked')
+                  return createHarborError('UNAUTHORIZED', 'Device authorization expired or revoked')
+                }
+                const refreshed = device.liveCapabilities?.()
+                if (refreshed) liveDeviceCapabilities = refreshed
+                return undefined
+              }
+            }
+          : {}),
         capabilities: negotiated.value.effectiveCapabilities,
         ...baseSender,
         sendEvent(event) {

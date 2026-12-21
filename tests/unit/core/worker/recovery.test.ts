@@ -243,3 +243,29 @@ it('retains a pending remote follow-up across restart and reports its verified r
   restored.syncRemote(dispatchId, { status: 'completed', endSeq: 17 })
   expect(restored.outbox.due()).toMatchObject([{ dispatchId, seq: 17 }])
 })
+
+it('does not write synthetic endSeq on remote sync without summary and advances beforeSeq cleanly', () => {
+  const workers = createWorkerService(':memory:', createEventBus())
+  onTestFinished(() => workers.close())
+  const workerSessionId = '@' + 'b'.repeat(64) + '/child'
+  const first = workers.start({ ...args, workerSessionId, requestId: 'first', beforeSeq: 0 })
+  const failed = workers.syncRemote(first.dispatchId, {
+    status: 'failed',
+    errorMessage: 'remote error before events'
+  })
+  expect(failed).toMatchObject({ status: 'failed', endSeq: null })
+  // Outbox still receives a monotonic notification seq and can be consumed cleanly.
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: first.dispatchId, seq: 2, outcome: 'failed' }])
+  workers.outbox.consume(first.dispatchId, Number.MAX_SAFE_INTEGER)
+  expect(workers.outbox.due()).toEqual([])
+
+  const second = workers.start({ ...args, workerSessionId, requestId: 'second', beforeSeq: 10 })
+  const advanced = workers.syncRemote(second.dispatchId, { status: 'running', beforeSeq: 13 })
+  expect(advanced).toMatchObject({ status: 'running', beforeSeq: 13 })
+  // Never regress beforeSeq if a smaller value arrives later.
+  const kept = workers.syncRemote(second.dispatchId, { status: 'running', beforeSeq: 9 })
+  expect(kept).toMatchObject({ beforeSeq: 13 })
+  const done = workers.syncRemote(second.dispatchId, { status: 'completed', endSeq: 15 })
+  expect(done).toMatchObject({ status: 'completed', beforeSeq: 13, endSeq: 15 })
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: second.dispatchId, seq: 15, outcome: 'completed' }])
+})

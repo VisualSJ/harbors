@@ -1,6 +1,7 @@
 import { it, expect, vi, onTestFinished } from 'vitest'
 import { createTaskService } from '@harbor/core'
 import { nodeResources } from '../../../../server/bootstrap/internal/node-resources.js'
+import { createUncertainBackoff } from '../../../../server/bootstrap/internal/remote-reconcile.js'
 
 it('forwards native turns with workerContext and mutates remote personal tasks', async () => {
   const tasks = createTaskService(':memory:')
@@ -132,4 +133,101 @@ it('allows an explicitly authorized personal task to use its selected engine mod
   await run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test', safetyMode: 'bypass',
     origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host', fullTrust: true })
   expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
+})
+
+it('reports fatal states on delegate status probes and never masks approval, input or failure before a new turn', async () => {
+  const origin = { sessionId: 'parent', botId: 'A' }
+  const caller = { nodeId: 'host' }
+  let currentSession: Record<string, unknown> = {
+    sessionId: 'child',
+    botId: null,
+    title: 'Child',
+    status: 'error',
+    management: 'active',
+    delegatedFrom: { ...origin, hostId: 'host' }
+  }
+  const run = nodeResources({
+    botService: { list: () => [], get: () => undefined },
+    workspaceService: { list: () => [] },
+    sessionService: { getSession: () => currentSession, listSessions: () => [] },
+    agentSupervisor: {
+      lastAgentSeq: () => 12,
+      pendingApprovalCount: () => 0,
+      readLatestSummary: () => ({
+        ok: true,
+        value: {
+          sessionId: 'child',
+          title: 'Child',
+          agentKind: 'codex',
+          status: 'idle',
+          turnId: 't-old',
+          lastSeq: 12,
+          assistantReply: 'previous reply',
+          toolCount: 0
+        }
+      })
+    },
+    workers: {
+      hasTurnAfter: () => false,
+      execution: (s: { status: string }) => ({ status: s.status, pendingWork: false })
+    }
+  } as unknown as Parameters<typeof nodeResources>[0])
+
+  // Probe on errored session with null botId reports failed instead of running and safely falls back botId.
+  const probeFailed = await run({ op: 'delegate', action: 'status', sessionId: 'child', origin }, caller)
+  expect(probeFailed).toMatchObject({
+    sessionId: 'child',
+    botId: 'unknown',
+    beforeSeq: 12,
+    status: 'failed'
+  })
+
+  // Probe on healthy idle session returns running + live cursor.
+  currentSession = { ...currentSession, botId: 'B', status: 'idle' }
+  const probeHealthy = await run({ op: 'delegate', action: 'status', sessionId: 'child', origin }, caller)
+  expect(probeHealthy).toMatchObject({ sessionId: 'child', botId: 'B', beforeSeq: 12, status: 'running' })
+
+  // With afterSeq > 0 and no new turn yet:
+  // 1) idle session does NOT promote prior turn summary to completed.
+  const idleNoNewTurn = await run({ op: 'delegate', action: 'status', sessionId: 'child', afterSeq: 10 }, caller)
+  expect(idleNoNewTurn).toMatchObject({ status: 'running' })
+  expect((idleNoNewTurn as { summary?: unknown }).summary).toBeUndefined()
+
+  // 2) error / exited / waiting_approval / waiting_input are NOT masked as running.
+  for (const [sessStatus, expected] of [
+    ['error', 'failed'],
+    ['exited', 'failed'],
+    ['waiting_approval', 'waiting_approval'],
+    ['waiting_input', 'waiting_input']
+  ] as const) {
+    currentSession = { ...currentSession, status: sessStatus }
+    const res = await run({ op: 'delegate', action: 'status', sessionId: 'child', afterSeq: 10 }, caller)
+    expect(res).toMatchObject({ status: expected })
+  }
+})
+
+it('applies capped exponential backoff for uncertain follow-up polling and clears per host', () => {
+  let nowMs = 1_000
+  const backoff = createUncertainBackoff(() => nowMs)
+  expect(backoff.shouldSkip('d1')).toBe(false)
+  expect(backoff.recordRunning('d1', 'hostA')).toBe(1_500)
+  expect(backoff.shouldSkip('d1', nowMs + 1_499)).toBe(true)
+  expect(backoff.shouldSkip('d1', nowMs + 1_500)).toBe(false)
+
+  const delays = [
+    backoff.recordRunning('d1', 'hostA'),
+    backoff.recordRunning('d1', 'hostA'),
+    backoff.recordRunning('d1', 'hostA'),
+    backoff.recordRunning('d1', 'hostA'),
+    backoff.recordRunning('d1', 'hostA')
+  ]
+  expect(delays).toEqual([3_000, 6_000, 12_000, 24_000, 30_000])
+
+  backoff.recordRunning('d2', 'hostB')
+  backoff.clear('hostA')
+  expect(backoff.shouldSkip('d1')).toBe(false)
+  expect(backoff.shouldSkip('d2')).toBe(true)
+
+  backoff.prune(new Set())
+  expect(backoff.shouldSkip('d2')).toBe(false)
 })

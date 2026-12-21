@@ -47,6 +47,7 @@ import {
   type DeviceCapabilities,
   type DeviceCapability,
   type E2eeChannel,
+  type HarborError,
   type HubAuthorizedDevice,
   type HubEnvelopePayload,
   type ProtocolCompatError,
@@ -111,6 +112,7 @@ export interface BrowserVirtualConnection {
   fullTrust?: boolean
   deviceCapabilities?: DeviceCapabilities
   capabilities: readonly string[]
+  readonly recheckAuthorization?: () => HarborError | undefined
   sendFrame(kind: import('@harbor/contracts').FrameKind, payload: Uint8Array): boolean
   sendEvent(event: ServerEvent): boolean
   sendPtyData(sessionId: string, seq: number, fgPgid: number, data: Uint8Array): boolean
@@ -421,6 +423,32 @@ export function createBrowserE2eeManager(deps: BrowserE2eeManagerDeps) {
       ...(initialCaps.multiHost ? { multiHost: true } : {}),
       deviceCapabilities: initialCaps,
       capabilities: negotiation.effectiveCapabilities,
+      recheckAuthorization() {
+        if (session.closed) {
+          return createHarborError('UNAUTHORIZED', 'Device session closed')
+        }
+        if (deps.securityAudit?.isDeviceRevoked(deviceId)) {
+          session.conn.fullTrust = false
+          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+          session.conn.multiHost = undefined
+          return createHarborError('UNAUTHORIZED', 'Device authorization revoked')
+        }
+        const live = deps.devices.authorizePublicKey(publicKey)
+        if (!live || live.fullTrust !== true) {
+          session.conn.fullTrust = false
+          session.conn.deviceCapabilities = DENY_ALL_DEVICE_CAPABILITIES
+          session.conn.multiHost = undefined
+          session.destroy(true, 4003, 'Device trust expired or revoked')
+          return createHarborError('UNAUTHORIZED', 'Device trust expired or revoked')
+        }
+        const liveCaps = live.capabilities
+          ? normalizeDeviceCapabilities(live.capabilities)
+          : resolveLiveDeviceCapabilities(deviceId, live.multiHost)
+        session.conn.fullTrust = live.fullTrust === true
+        session.conn.deviceCapabilities = liveCaps
+        session.conn.multiHost = liveCaps.multiHost ? true : undefined
+        return undefined
+      },
       sendFrame(kind, payload) {
         const encoded = encodeFrame(kind as import('@harbor/contracts').FrameKind, payload)
         if (!encoded.ok) return false

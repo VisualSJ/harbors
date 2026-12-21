@@ -13,6 +13,15 @@ export interface Peer {
   readonly multiHost?: boolean
   readonly deviceCapabilities?: Partial<Record<DeviceCapability, boolean>>
   readonly clientKind?: string
+  readonly recheckAuthorization?: (
+    action: string,
+    params: Readonly<Record<string, unknown>> | undefined,
+    options?: {
+      readonly authz?: AuthzPort
+      readonly securityAudit?: SecurityAuditPort
+      readonly resource?: AuthzContext['resource']
+    }
+  ) => HarborError | undefined
 }
 
 export function endpoint(conn: Peer): 'client' | 'device' | 'cli' {
@@ -35,6 +44,11 @@ export function recheckAuthorization(
     readonly resource?: AuthzContext['resource']
   }
 ): HarborError | undefined {
+  const paramsRecord = asParamsRecord(params)
+  if (conn.recheckAuthorization) {
+    const liveDenied = conn.recheckAuthorization(action, paramsRecord, options)
+    if (liveDenied) return liveDenied
+  }
   const source = endpoint(conn)
   if (source === 'device') {
     const deviceId = conn.deviceId ?? conn.id ?? 'remote'
@@ -52,7 +66,7 @@ export function recheckAuthorization(
     const decision = authorize({
       subject,
       action,
-      params: asParamsRecord(params),
+      params: paramsRecord,
       ...(options?.resource ? { resource: options.resource } : {})
     })
     if (!decision.allowed) {
@@ -70,7 +84,7 @@ export function recheckAuthorization(
       clientKind: conn.clientKind === 'cli' || conn.clientKind === 'hook' ? conn.clientKind : 'frontend'
     },
     action,
-    params: asParamsRecord(params),
+    params: paramsRecord,
     ...(options?.resource ? { resource: options.resource } : {})
   })
   if (!decision.allowed) {

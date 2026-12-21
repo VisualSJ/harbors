@@ -653,8 +653,10 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const reason = asOptionalString(params.reason)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
-      let approveResource: import('@harbor/contracts').AuthzContext['resource'] | undefined
-      if (decision === 'allow' && endpoint(conn) === 'device') {
+      const buildApproveResource = (): import('@harbor/contracts').AuthzContext['resource'] | undefined => {
+        if (decision !== 'allow' || (endpoint(conn) !== 'device' && !conn.recheckAuthorization)) {
+          return undefined
+        }
         const sess = sessionService.getSession(sessionId)
         const pending = agentSupervisor.getPendingApproval?.(sessionId, requestId)
         const riskLevel =
@@ -667,16 +669,19 @@ export function createAgentHandlers(ctx: DispatcherContext) {
               })
             : 'unknown'
         const effectiveTier = sess ? resolveEffectiveSessionTier(sess, ctx.deps).tier : undefined
-        approveResource = {
+        return {
           kind: 'session',
           id: sessionId,
           approvalRisk: riskLevel,
           ...(effectiveTier ? { safetyMode: effectiveTier } : {})
         }
+      }
+      const preApproveResource = buildApproveResource()
+      if (preApproveResource) {
         const preErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
           authz: ctx.deps.authz,
           securityAudit: ctx.deps.securityAudit,
-          resource: approveResource
+          resource: preApproveResource
         })
         if (preErr) {
           return rpcErr(id, preErr)
@@ -694,12 +699,12 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           meta: { requestId, decision }
         })
       }
-      // SEC-02: Re-check live caller privileges after async audit persistence and right
-      // before committing the approval side effect.
+      // SEC-02: Re-check live caller privileges and session safety tier after async
+      // audit persistence and right before committing the approval side effect.
       const commitErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
         authz: ctx.deps.authz,
         securityAudit: ctx.deps.securityAudit,
-        resource: approveResource
+        resource: buildApproveResource()
       })
       if (commitErr) {
         return rpcErr(id, commitErr)

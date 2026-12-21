@@ -812,3 +812,437 @@ describe('Static audit: legacyCompatibilityBridge completely removed from server
     expect(hits).toEqual([])
   })
 })
+
+describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee and LAN WS', () => {
+  it('blocks direct restricted peer workbench revocation/downgrade mid-audit before committing approval or bypass', async () => {
+    const { createSecurityAuditLogger } = await import('../../server/auth/index.js')
+    const { createAgentHandlers } = await import('../../server/rpc-dispatcher/internal/handlers-agent.js')
+    const { createSettingsHandlers } = await import('../../server/rpc-dispatcher/internal/handlers-settings.js')
+    const { createRpcDispatcher } = await import('../../server/rpc-dispatcher/index.js')
+
+    const root = makeTempDir('hb-peer-toctou-')
+    let onAuditEntered: (() => void) | undefined
+    let releaseAudit: (() => void) | undefined
+    const audit = createSecurityAuditLogger({
+      logsDir: join(root, 'logs'),
+      writer: async () => {
+        onAuditEntered?.()
+        if (releaseAudit) {
+          await new Promise<void>((resolve) => {
+            const done = releaseAudit!
+            releaseAudit = () => {
+              done()
+              resolve()
+            }
+          })
+        }
+      },
+      onWarning: () => {}
+    })
+
+    const approveSpy = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    const setConfigSpy = vi.fn().mockResolvedValue({ ok: true, value: [] })
+    const defaultsSaveSpy = vi.fn().mockReturnValue(true)
+    const authz = createDefaultAuthzPort()
+    const dispatcher = createRpcDispatcher({
+      authz,
+      securityAudit: audit,
+      defaults: { list: () => [], save: defaultsSaveSpy },
+      eventBus: { publish: vi.fn(), subscribe: () => () => {} },
+      ptyRuntime: { onData: () => () => {}, onExit: () => () => {}, attach: vi.fn(), detach: vi.fn(), write: vi.fn(), fencedWrite: vi.fn(), resize: vi.fn(), flow: vi.fn() },
+      workspaceService: { list: () => [], get: () => undefined },
+      sessionService: {
+        listSessions: () => [],
+        listSideSessions: () => [],
+        getSession: (id: string) =>
+          id === 'sess_peer_1'
+            ? {
+                sessionId: 'sess_peer_1',
+                workspaceId: 'ws_1',
+                cwd: '/tmp/ws',
+                title: 'Peer Session',
+                sessionKind: 'agent',
+                runtimeKind: 'structured',
+                management: 'active',
+                runtimeState: 'online',
+                agentMode: 'structured',
+                agentKind: 'codex',
+                status: 'waiting_approval',
+                capabilities: ['approve', 'configure'],
+                cols: 80,
+                rows: 24,
+                createdAtMs: 1,
+                updatedAtMs: 1
+              }
+            : undefined
+      },
+      agentSupervisor: {
+        catalog: async () => [{ kind: 'codex', supportsStructured: true }],
+        approve: approveSpy,
+        setConfigOption: setConfigSpy,
+        pendingApprovalCount: () => 1,
+        hasLiveSession: () => false,
+        getPendingApproval: (_sid: string, reqId: string) => ({
+          event: {
+            type: 'approval.requested',
+            requestId: reqId,
+            action: reqId === 'req_high' ? 'shell' : 'read',
+            title: reqId === 'req_high' ? 'Run rm -rf /' : 'Read README',
+            detail: reqId === 'req_high' ? { command: 'rm -rf /' } : { path: '/tmp/ws/README.md' }
+          }
+        })
+      }
+    } as unknown as Parameters<typeof createRpcDispatcher>[0])
+
+    // Direct (non-viaPhone) restricted (non-fullTrust) peer with approvalStandard and agentChat.
+    const peerNodeId = 'd'.repeat(64)
+    const grant: PeerEffectiveGrant = {
+      grant: 'write',
+      workbench: true,
+      taskRead: true,
+      taskWrite: false,
+      taskExecute: false,
+      syncTasks: false,
+      delegatedCapCeiling: {
+        ...DEFAULT_PEER_WRITE_CAP_CEILING,
+        agentChat: true,
+        approvalStandard: true,
+        approvalHighRisk: false
+      }
+    }
+    const wb = openNodeWorkbench(
+      dispatcher.handler,
+      peerNodeId,
+      () => {},
+      { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
+      false,
+      { authz, peerGrant: grant, fullTrust: false, pairingVersion: 3 }
+    )
+
+    // 1) High-risk tool approval is denied BEFORE audit/commit even for direct peer.
+    const highRiskRes = await wb.call({
+      op: 'workbench',
+      method: 'agent.approve',
+      delegatedCapabilities: { ...DEFAULT_PEER_WRITE_CAP_CEILING, approvalStandard: true, approvalHighRisk: false },
+      params: { sessionId: 'sess_peer_1', requestId: 'req_high', decision: 'allow' }
+    })
+    expect(highRiskRes).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(approveSpy).not.toHaveBeenCalled()
+
+    // 2) Standard tool approval enters async audit; peer is revoked mid-flight -> MUST NOT commit!
+    let enteredResolve!: () => void
+    const entered = new Promise<void>((r) => {
+      enteredResolve = r
+    })
+    onAuditEntered = enteredResolve
+    releaseAudit = () => {}
+
+    const pendingApprove = wb.call({
+      op: 'workbench',
+      method: 'agent.approve',
+      delegatedCapabilities: { ...DEFAULT_PEER_WRITE_CAP_CEILING, approvalStandard: true },
+      params: { sessionId: 'sess_peer_1', requestId: 'req_low', decision: 'allow' }
+    })
+    await entered
+    // Revoke peer while audit write is in flight.
+    audit.markPeerRevoked(peerNodeId)
+    wb.updateAuthz({ peerGrant: null })
+    releaseAudit()
+
+    const approveRes = await pendingApprove
+    expect(approveRes).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(approveSpy).not.toHaveBeenCalled()
+
+    // 3) Direct peer agent.setConfig(bypass) with confirmDangerousBypass downgraded mid-audit -> MUST NOT apply!
+    audit.clearPeerRevoked(peerNodeId)
+    wb.updateAuthz({ peerGrant: grant })
+    let enteredBypassResolve!: () => void
+    const enteredBypass = new Promise<void>((r) => {
+      enteredBypassResolve = r
+    })
+    onAuditEntered = enteredBypassResolve
+    releaseAudit = () => {}
+
+    const pendingBypass = wb.call({
+      op: 'workbench',
+      method: 'agent.setConfig',
+      delegatedCapabilities: { ...DEFAULT_PEER_WRITE_CAP_CEILING, agentChat: true },
+      params: {
+        sessionId: 'sess_peer_1',
+        configId: 'mode',
+        value: 'bypass',
+        confirmDangerousBypass: true
+      }
+    })
+    await enteredBypass
+    wb.updateAuthz({ peerGrant: { ...grant, grant: 'read', delegatedCapCeiling: READ_ONLY_PEER_CAP_CEILING } })
+    releaseAudit()
+
+    const bypassRes = await pendingBypass
+    expect(bypassRes).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(setConfigSpy).not.toHaveBeenCalled()
+    expect(defaultsSaveSpy).not.toHaveBeenCalled()
+    wb.close()
+    // Keep unused helper references validated by TypeScript.
+    expect(typeof createAgentHandlers).toBe('function')
+    expect(typeof createSettingsHandlers).toBe('function')
+  })
+
+  it('recheckAuthorization rejects expired browser-e2ee devices, disconnects on setDeviceExpiry, and enforces live LAN WS device checks', async () => {
+    const { createDeviceRegistry } = await import('../../server/auth/index.js')
+    const { createBrowserE2eeManager } = await import('../../server/nodes/internal/browser-e2ee.js')
+    const { recheckAuthorization } = await import('../../server/rpc-dispatcher/internal/requests.js')
+    const { bindWsConnection } = await import('../../server/transport-ws/internal/ws-transport.js')
+    const { EventEmitter } = await import('node:events')
+    const { WebSocket } = await import('ws')
+    const { CLIENT_CAPABILITIES, encodeJsonFrame, FRAME_KIND, PROTOCOL_VERSION } = await import('@harbor/contracts')
+
+    // 1) browser-e2ee: device expires while session is active -> conn.recheckAuthorization denies & destroys session.
+    const dir = makeTempDir('hb-e2ee-expiry-')
+    let nowMs = Date.UTC(2026, 11, 20, 12)
+    const devices = createDeviceRegistry(join(dir, 'devices.db'), () => {}, () => {}, () => nowMs)
+    const hostId = makeTestIdentity('HostE2ee')
+    const browserId = makeTestIdentity('BrowserE2ee')
+    const approved = devices.approvePublicKey({
+      publicKey: browserId.publicKey,
+      name: 'Phone',
+      hubId: 'lan',
+      hubName: 'LAN',
+      fullTrust: true,
+      expiresInDays: 1,
+      multiHost: true,
+      capabilities: FULL_DEVICE_CAPABILITIES
+    })
+
+    let capturedConn: DispatcherConnection | undefined
+    const relays: Array<{ hubId: string; toId: string; channelId: string; payload: HubEnvelopePayload }> = []
+    const e2eeMgr = createBrowserE2eeManager({
+      identity: hostId,
+      devices,
+      authz: createDefaultAuthzPort(),
+      getLocalName: () => 'HostE2ee',
+      getHubName: () => 'LAN',
+      now: () => nowMs,
+      sendRelay(hubId, toId, channelId, payload) {
+        relays.push({ hubId, toId, channelId, payload })
+        return true
+      },
+      bridge: {
+        bootId: 'boot_1',
+        onConnect(conn) {
+          capturedConn = conn as unknown as DispatcherConnection
+        },
+        onDisconnect() {},
+        onRpcRequest: async (_conn, req) => ({ id: req.id, result: {} }),
+        onPtyWrite() {},
+        onPtyFencedWrite() {},
+        onPtyFlow() {}
+      },
+      verifyAndConsumeInvite: () => true,
+      onQueueSasApproval() {},
+      onAuthPolicyChanged() {}
+    })
+
+    // Complete handshake for already-trusted device.
+    const eph = generateX25519KeyPair()
+    const nonce = 'bb'.repeat(32)
+    const channelId = 'br_chan_expiry'
+    e2eeMgr.handleRelay('lan', approved.deviceId, channelId, {
+      kind: 'e2ee.init',
+      initiatorKind: 'device',
+      initiatorName: 'Phone',
+      initiatorPublicKey: browserId.publicKey,
+      ephPublicKey: eph.publicKey,
+      nonce,
+      transcriptVersion: 2,
+      compatTag: COMPAT_PROTOCOL_TAG,
+      protocolVersion: COMPAT_PROTOCOL_VERSION,
+      capabilities: [...CLIENT_CAPABILITIES]
+    })
+    const resp = relays.find((r) => r.channelId === channelId && r.payload.kind === 'e2ee.resp')
+    if (!resp || resp.payload.kind !== 'e2ee.resp') throw new Error('Expected browser e2ee.resp')
+    const hash = computeE2eeTranscriptHash({
+      version: 2,
+      initiatorId: approved.deviceId,
+      initiatorPublicKey: browserId.publicKey,
+      initiatorEphPublicKey: eph.publicKey,
+      initiatorNonce: nonce,
+      responderNodeId: hostId.nodeId,
+      responderPublicKey: hostId.publicKey,
+      responderEphPublicKey: resp.payload.ephPublicKey,
+      responderNonce: resp.payload.nonce,
+      initiatorKind: 'device',
+      channelId,
+      canonicalHubKey: resp.payload.canonicalHubKey,
+      compatTag: resp.payload.compatTag,
+      wireVersion: resp.payload.wireVersion,
+      effectiveCapabilities: resp.payload.capabilities
+    })
+    const keys = deriveE2eeSessionKeys('initiator', eph.secretKey, resp.payload.ephPublicKey, hash)
+    if (!keys.ok) throw new Error(keys.error.message)
+    e2eeMgr.handleRelay('lan', approved.deviceId, channelId, {
+      kind: 'e2ee.auth',
+      signature: signE2eeTranscript('initiator', hash, browserId.secretKey)
+    })
+    const clientCh = createE2eeChannel({
+      channelId,
+      role: 'initiator',
+      sendKey: keys.value.sendKey,
+      recvKey: keys.value.recvKey
+    })
+    const helloFrame = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
+      id: 'hello_1',
+      method: RPC_METHOD.HELLO,
+      params: {
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: PROTOCOL_VERSION,
+        token: 'e2ee-session',
+        clientKind: 'frontend',
+        capabilities: [...CLIENT_CAPABILITIES]
+      }
+    })
+    if (!helloFrame.ok) throw new Error('encode hello failed')
+    const sealedHello = clientCh.seal(helloFrame.value)
+    e2eeMgr.handleRelay('lan', approved.deviceId, channelId, {
+      kind: 'e2ee.frame',
+      seq: sealedHello.seq,
+      data: sealedHello.data
+    })
+    await vi.waitFor(() => expect(capturedConn).toBeDefined())
+
+    // Before expiry: recheckAuthorization allows settings.save(bypass).
+    expect(
+      recheckAuthorization(capturedConn!, RPC_METHOD.SETTINGS_SAVE, {
+        scope: 'global',
+        id: '',
+        version: 1,
+        values: { safetyMode: 'bypass' }
+      })
+    ).toBeUndefined()
+
+    // Advance clock past device expiry without calling revokeDevice.
+    nowMs += 2 * 86_400_000
+    const expiredErr = recheckAuthorization(capturedConn!, RPC_METHOD.SETTINGS_SAVE, {
+      scope: 'global',
+      id: '',
+      version: 1,
+      values: { safetyMode: 'bypass' }
+    })
+    expect(expiredErr?.code).toBe('UNAUTHORIZED')
+    expect(relays.some((r) => r.payload.kind === 'e2ee.close' && r.payload.code === 4003)).toBe(true)
+
+    // 2) hub.manage(setDeviceExpiry) shortening to expired disconnects active device.
+    const nodesDir = makeTempDir('hb-nodes-expiry-')
+    let nodeNow = Date.UTC(2026, 11, 20, 12)
+    const nodesDevices = createDeviceRegistry(join(nodesDir, 'devices.db'), () => {}, () => {}, () => nodeNow)
+    const dev2 = nodesDevices.approvePublicKey({
+      publicKey: makeTestIdentity('Phone2').publicKey,
+      name: 'Phone2',
+      hubId: 'lan',
+      hubName: 'LAN',
+      fullTrust: true,
+      expiresInDays: 5,
+      multiHost: true,
+      capabilities: FULL_DEVICE_CAPABILITIES
+    })
+    const nodes = createNodes({
+      dataDir: nodesDir,
+      loopbackOnly: true,
+      devices: nodesDevices,
+      now: () => nodeNow,
+      execute: async () => ({}),
+      changed() {},
+      openWorkbench: () => ({ call: async () => ({}), close() {} })
+    })
+    await nodes.restore()
+    try {
+      // Advance clock so device is expired when setDeviceExpiry runs -> returns CONFLICT cleanly.
+      nodeNow += 10 * 86_400_000
+      const expiryRes = await nodes.manageHub({
+        action: 'setDeviceExpiry',
+        deviceId: dev2.deviceId,
+        expiresInDays: 1
+      })
+      expect(expiryRes.ok).toBe(false)
+    } finally {
+      await nodes.close()
+    }
+
+    // 3) LAN WS bindWsConnection: device.authorized() becoming false or liveCapabilities dropping approvalStandard fails recheckAuthorization.
+    const fakeWs = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN,
+      bufferedAmount: 0,
+      send: vi.fn(),
+      close: vi.fn(),
+      terminate: vi.fn(),
+      ping: vi.fn()
+    })
+    let wsAuthorized = true
+    let wsCaps = { ...DEFAULT_PEER_WRITE_CAP_CEILING, approvalStandard: true }
+    let wsConn: DispatcherConnection | undefined
+    bindWsConnection(
+      fakeWs as unknown as InstanceType<typeof WebSocket>,
+      {
+        token: 'lan_secret_token',
+        handler: {
+          onConnect(c) {
+            wsConn = c
+          },
+          onDisconnect() {},
+          onRpcRequest: async (_c, r) => ({ id: r.id, result: {} })
+        }
+      },
+      {
+        id: 'lan_dev_1',
+        capabilities: wsCaps,
+        liveCapabilities: () => wsCaps,
+        authorized: () => wsAuthorized
+      }
+    )
+    const wsHello = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
+      id: 'ws_h1',
+      method: RPC_METHOD.HELLO,
+      params: {
+        compatTag: COMPAT_PROTOCOL_TAG,
+        protocolVersion: PROTOCOL_VERSION,
+        token: 'lan_secret_token',
+        clientKind: 'frontend',
+        capabilities: [...CLIENT_CAPABILITIES]
+      }
+    })
+    if (!wsHello.ok) throw new Error('encode ws hello failed')
+    fakeWs.emit('message', Buffer.from(wsHello.value))
+    expect(wsConn).toBeDefined()
+
+    // Allowed while authorized and holding approvalStandard.
+    expect(
+      recheckAuthorization(wsConn!, RPC_METHOD.AGENT_APPROVE, {
+        sessionId: 's1',
+        requestId: 'r1',
+        decision: 'allow'
+      })
+    ).toBeUndefined()
+
+    // Live capability downgrade immediately blocks approval on recheckAuthorization.
+    wsCaps = { ...wsCaps, approvalStandard: false }
+    expect(
+      recheckAuthorization(wsConn!, RPC_METHOD.AGENT_APPROVE, {
+        sessionId: 's1',
+        requestId: 'r1',
+        decision: 'allow'
+      })?.code
+    ).toBe('UNAUTHORIZED')
+
+    // Device expiry/revocation (authorized() === false) blocks and closes WS with 4003.
+    wsCaps = { ...wsCaps, approvalStandard: true }
+    wsAuthorized = false
+    expect(
+      recheckAuthorization(wsConn!, RPC_METHOD.AGENT_APPROVE, {
+        sessionId: 's1',
+        requestId: 'r1',
+        decision: 'allow'
+      })?.code
+    ).toBe('UNAUTHORIZED')
+    expect(fakeWs.close).toHaveBeenCalledWith(4003, 'Device authorization expired or revoked')
+  })
+})

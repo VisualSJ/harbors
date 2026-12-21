@@ -962,4 +962,304 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       if (unixRes.ok) await unixRes.value.close()
     }
   })
+
+  it('hardens errorMessage against non-string/prototype codes and emits path-free internal guard codes', async () => {
+    const warnings: string[] = []
+    const root = makeTempDir()
+    const canaryDir = join(root, 'secret-canary-path')
+    mkdirSync(canaryDir, { recursive: true, mode: 0o700 })
+
+    // 1) Non-string codes and prototype keys fall back to generic message.
+    const causes: unknown[] = [
+      Object.assign(new Error('leak /Users/secret-canary'), { code: 12345 }),
+      Object.assign(new Error('leak /Users/secret-canary'), { code: '__proto__' }),
+      Object.assign(new Error('leak /Users/secret-canary'), { code: 'constructor' }),
+      Object.assign(new Error('leak /Users/secret-canary'), { code: { toString: () => 'ENOSPC' } })
+    ]
+    let idx = 0
+    const customAudit = createSecurityAuditLogger({
+      logsDir: canaryDir,
+      writer: async () => {
+        throw causes[idx++]
+      },
+      onWarning: (msg) => warnings.push(msg)
+    })
+    for (let i = 0; i < causes.length; i += 1) {
+      const res = await customAudit.record({
+        actionClass: 'privilege_increase',
+        category: 'test',
+        action: `bad.code.${i}`,
+        outcome: 'allowed',
+        subject: 'local:admin',
+        target: 'test'
+      })
+      expect(res.ok).toBe(false)
+      expect(res.error).toBe('Audit log write failed')
+    }
+    expect(JSON.stringify(warnings)).not.toContain('secret-canary')
+
+    // 2) Forbidden shared dir -> AUDIT_FORBIDDEN_DIR without leaking path.
+    const forbiddenWarnings: string[] = []
+    const forbiddenAudit = createSecurityAuditLogger({
+      logsDir: '/tmp',
+      onWarning: (msg) => forbiddenWarnings.push(msg)
+    })
+    const forbiddenRes = await forbiddenAudit.record({
+      actionClass: 'privilege_increase',
+      category: 'test',
+      action: 'forbidden.dir',
+      outcome: 'allowed',
+      subject: 'local:admin',
+      target: 'test'
+    })
+    expect(forbiddenRes.ok).toBe(false)
+    expect(forbiddenRes.error).toBe('AUDIT_FORBIDDEN_DIR')
+    expect(forbiddenWarnings[0]).toContain('AUDIT_FORBIDDEN_DIR')
+    expect(forbiddenWarnings[0]).not.toContain('/tmp')
+
+    // 3) Symlinked audit target -> AUDIT_SYMLINK_REJECTED without leaking canary path.
+    const victim = join(root, 'victim-secret-canary.txt')
+    writeFileSync(victim, 'KEEP\n', { mode: 0o600 })
+    const symlinkTarget = join(canaryDir, SECURITY_AUDIT_FILENAME)
+    symlinkSync(victim, symlinkTarget)
+    const symlinkWarnings: string[] = []
+    const symlinkAudit = createSecurityAuditLogger({
+      logsDir: canaryDir,
+      onWarning: (msg) => symlinkWarnings.push(msg)
+    })
+    const symlinkRes = await symlinkAudit.record({
+      actionClass: 'privilege_increase',
+      category: 'test',
+      action: 'symlink.target',
+      outcome: 'allowed',
+      subject: 'local:admin',
+      target: 'test'
+    })
+    expect(symlinkRes.ok).toBe(false)
+    expect(symlinkRes.error).toBe('AUDIT_SYMLINK_REJECTED')
+    expect(symlinkWarnings[0]).toContain('AUDIT_SYMLINK_REJECTED')
+    expect(symlinkWarnings[0]).not.toContain('secret-canary')
+
+    // 4) Short write (0 bytes) -> AUDIT_SHORT_WRITE.
+    const shortDir = join(root, 'short-logs')
+    mkdirSync(shortDir, { recursive: true, mode: 0o700 })
+    const fakeStat = statSync(shortDir)
+    const fakeFileStat = {
+      ...fakeStat,
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 0,
+      uid: fakeStat.uid,
+      mode: 0o100600
+    } as unknown as ReturnType<typeof statSync>
+    const shortFs: SecurityAuditFs = {
+      mkdir: async () => undefined,
+      lstat: async (p) =>
+        p === shortDir
+          ? ({ ...fakeStat, isSymbolicLink: () => false, isDirectory: () => true, uid: fakeStat.uid, mode: 0o40700 } as unknown as ReturnType<typeof statSync>)
+          : (() => {
+              const e = new Error('ENOENT') as NodeJS.ErrnoException
+              e.code = 'ENOENT'
+              throw e
+            })(),
+      realpath: async (p) => p,
+      chmod: async () => undefined,
+      open: async () => ({
+        write: async () => ({ bytesWritten: 0 }),
+        stat: async () => fakeFileStat,
+        chmod: async () => undefined,
+        close: async () => undefined
+      }),
+      readdir: async () => [],
+      rename: async () => undefined,
+      unlink: async () => undefined
+    }
+    const shortAudit = createSecurityAuditLogger({
+      logsDir: shortDir,
+      fs: shortFs,
+      onWarning: () => {}
+    })
+    const shortRes = await shortAudit.record({
+      actionClass: 'privilege_increase',
+      category: 'test',
+      action: 'short.write',
+      outcome: 'allowed',
+      subject: 'local:admin',
+      target: 'test'
+    })
+    expect(shortRes.ok).toBe(false)
+    expect(shortRes.error).toBe('AUDIT_SHORT_WRITE')
+  })
+
+  it('recomputes approveResource.safetyMode right before commit recheckAuthorization in agent.approve', async () => {
+    const root = makeTempDir()
+    let releaseAudit!: () => void
+    const auditStarted = new Promise<void>((resolve) => {
+      releaseAudit = resolve
+    })
+    let finishAudit!: () => void
+    const auditGate = new Promise<void>((resolve) => {
+      finishAudit = resolve
+    })
+    const audit = createSecurityAuditLogger({
+      logsDir: join(root, 'logs'),
+      writer: async () => {
+        releaseAudit()
+        await auditGate
+      },
+      onWarning: () => {}
+    })
+
+    let currentSafetyMode: 'default' | 'bypass' = 'default'
+    const approveSpy = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    const conn = {
+      id: 'remote-dev-1',
+      transport: 'ws' as const,
+      clientKind: 'remote' as const,
+      deviceId: 'dev_restricted',
+      fullTrust: false,
+      deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, approvalStandard: true, approvalHighRisk: true },
+      capabilities: CLIENT_CAPABILITIES,
+      sendFrame: () => true,
+      sendEvent: () => true,
+      sendPtyData: () => true,
+      close: () => {}
+    }
+    const ctx = {
+      deps: {
+        securityAudit: audit,
+        sessionService: {
+          getSession: () => ({
+            sessionId: 'sess_1' as SessionId,
+            workspaceId: 'ws_1' as WorkspaceId,
+            cwd: '/tmp/ws',
+            agentMode: 'structured',
+            agentKind: 'codex',
+            management: 'active',
+            status: 'waiting_approval',
+            capabilities: ['approve'],
+            launch: { safetyMode: currentSafetyMode }
+          })
+        },
+        agentSupervisor: {
+          approve: approveSpy,
+          getPendingApproval: () => ({
+            event: {
+              type: 'approval.requested',
+              requestId: 'req_1',
+              action: 'read',
+              title: 'Read file'
+            }
+          }),
+          hasLiveSession: () => false
+        },
+        eventBus: { publish: vi.fn(), subscribe: () => () => {} }
+      },
+      connections: new Map(),
+      control: {},
+      withApprovals: (s: unknown) => s,
+      denied: () => undefined,
+      releaseFlow: () => {},
+      detach: () => ({ ok: true, value: undefined })
+    } as unknown as DispatcherContext
+
+    const agentHandlers = createAgentHandlers(ctx).methods
+    const pending = agentHandlers[RPC_METHOD.AGENT_APPROVE]!({
+      id: 'approve_toctou',
+      method: RPC_METHOD.AGENT_APPROVE,
+      params: { sessionId: 'sess_1', requestId: 'req_1', decision: 'allow' },
+      conn,
+      state: { conn, attachedPtySessions: new Set(), agentSubscriptions: {} as never },
+      remote: true
+    })
+
+    await auditStarted
+    // Session switches to bypass while the async audit write is in flight.
+    currentSafetyMode = 'bypass'
+    finishAudit()
+
+    const res = await pending
+    expect(res).toMatchObject({ error: { code: 'UNAUTHORIZED' } })
+    expect(approveSpy).not.toHaveBeenCalled()
+  })
+
+  it('pushes hub.changed and node.changed when daemon audit persistence first degrades', async () => {
+    const { startHarborDaemon } = await import('../../server/bootstrap/index.js')
+    const { WebSocket } = await import('ws')
+    const { decodeJsonPayload, FrameDecoder } = await import('@harbor/contracts')
+    const harborHome = makeTempDir()
+    const logsDir = join(harborHome, 'data', 'logs')
+    mkdirSync(logsDir, { recursive: true, mode: 0o700 })
+    const victim = join(harborHome, 'victim.log')
+    writeFileSync(victim, 'KEEP\n', { mode: 0o600 })
+
+    const daemon = await startHarborDaemon({
+      harborHome,
+      wsHost: '127.0.0.1',
+      wsPort: 0,
+      processHost: 'inline',
+      nodeLoopbackOnly: true,
+      lanLoopbackOnly: true
+    })
+    const events: Array<{ kind?: string; payload?: { type?: string } }> = []
+    let ws: InstanceType<typeof WebSocket> | undefined
+    try {
+      const token = readFileSync(join(harborHome, 'run', 'daemon.token'), 'utf8').trim()
+      ws = new WebSocket(daemon.metadata.wsUrl)
+      const decoder = new FrameDecoder()
+      await new Promise<void>((resolve, reject) => {
+        ws!.once('open', () => {
+          const hello = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
+            id: 'h1',
+            method: RPC_METHOD.HELLO,
+            params: {
+              compatTag: COMPAT_PROTOCOL_TAG,
+              protocolVersion: PROTOCOL_VERSION,
+              token,
+              clientKind: 'frontend',
+              capabilities: [...CLIENT_CAPABILITIES]
+            }
+          })
+          if (!hello.ok) return reject(new Error('encode hello failed'))
+          ws!.send(hello.value)
+        })
+        ws!.on('message', (raw) => {
+          const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer)
+          const decoded = decoder.push(new Uint8Array(buf))
+          if (!decoded.ok) return
+          for (const frame of decoded.value) {
+            if (frame.kind === FRAME_KIND.CTRL_RPC_RES) {
+              const res = decodeJsonPayload<{ id?: string }>(frame.payload)
+              if (res.ok && res.value.id === 'h1') resolve()
+            } else if (frame.kind === FRAME_KIND.CTRL_EVENT) {
+              const ev = decodeJsonPayload<{ kind?: string; payload?: { type?: string } }>(frame.payload)
+              if (ev.ok) events.push(ev.value)
+            }
+          }
+        })
+        ws!.once('error', reject)
+      })
+      // Now make data/logs/security-audit.jsonl a symlink after the WS client is subscribed,
+      // and trigger an audited RPC so degradation happens live.
+      const auditPath = join(logsDir, SECURITY_AUDIT_FILENAME)
+      await vi.waitFor(() => expect(existsSync(auditPath)).toBe(true), { timeout: 2000 })
+      rmSync(auditPath, { force: true })
+      symlinkSync(victim, auditPath)
+      const saveReq = encodeJsonFrame(FRAME_KIND.CTRL_RPC_REQ, {
+        id: 'save_1',
+        method: RPC_METHOD.SETTINGS_SAVE,
+        params: { scope: 'global', id: '', version: 0, values: { safetyMode: 'bypass' } }
+      })
+      expect(saveReq.ok).toBe(true)
+      if (saveReq.ok) ws.send(saveReq.value)
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.kind === 'hub' && e.payload?.type === 'hub.changed')).toBe(true)
+        expect(events.some((e) => e.kind === 'node' && e.payload?.type === 'node.changed')).toBe(true)
+      }, { timeout: 3000 })
+    } finally {
+      ws?.close()
+      await daemon.shutdown()
+    }
+  })
 })
