@@ -60,7 +60,7 @@
 | `T-014` | 自动化测试与模块可测试性设计规范，明确行为覆盖、环境隔离与异步结果验证 | 研发规范、跨模块测试 | `Done` | [可测试性规范](../guides/contributing/testability.md)与[Worker 配置继承试点](./archive/2026-12-automated-testing.md) |
 | `T-015` | 跨机续派丢回执后核实本轮结果、统一目标 Bot 配置决策并补模块协作验证 | Worker、Session、Bot、Task、工作台 | `Done` | [验收记录](./archive/2026-12-dispatch-recovery.md) |
 | `T-016` | 核心测试防漏跑、测试依赖与隔离、关键场景抽检和变更摘要 | 研发门禁 | `Done` | [验收记录](./archive/2026-12-test-gates.md) |
-| `T-017` | 仅审计日志故障时仍应允许原厂审批和模式切换。修正阻断批准与 bypass 的实现及相反断言，保留身份与信任持久化约束 | D7、SEC-10 | `Inbox` | [已确认设计与待修复差异](../security/verification-matrix.md#个人工作台证据与差异)，本次只记录 |
+| `T-017` | 仅审计日志故障时保留原厂审批和模式切换，诊断脱敏，保留身份与信任持久化约束 | D7、SEC-10 | `Done` | [自动化验收范围](../security/verification-matrix.md#个人工作台证据与差异) |
 | `T-002` | 将 `pty/process-spawn/` 的 Python PTY 桥接替换为独立原生 Rust `pty-host` 二进制，补齐无 Python 环境与 Windows ConPTY 原生强化 | `pty`、`server/process-host` | `Inbox` | 归属 [Phase 3](./milestones.md) |
 | `T-003` | Claude 结构化启动当前依赖 60 ms 早退观察窗口，后续需评估由适配器提供显式协议就绪信号以消除时间窗口假设 | `agent-adapters/claude-adapter` | `Inbox` | 来源：[2026-12 迭代复查遗留风险](./archive/2026-12-iteration-review.md#兼容性和剩余风险) |
 | `T-004` | 基于独立顶层 `hub/` 网关层、多 Hub 并发择优与同构应用层端到端加密（E2EE）的局域网/跨公网统一接入（合并替代局域网自签 HTTPS 与直连裸 TCP 节点传输） | `contracts`、`hub`、`server`、`frontend`、`protocol` | `Done` | 已随 `P-014` 在 `main` 工作区完整落地并通过全量门禁，见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点协议](../protocol/nodes.md)与归档方案 [2026-12-unified-multi-hub-e2ee-gateway.md](./archive/2026-12-unified-multi-hub-e2ee-gateway.md) |
