@@ -15,6 +15,20 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 - 所有单测和夹具放在 `tests/unit/<层>/<模块>/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试和真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
 - 全量回归执行 `pnpm check`，覆盖其余 UI、服务编排和真实进程。macOS 上的 TLS 用例需要 PATH 中优先使用 OpenSSL 3。
 
+### 实例：从产品承诺到独立回归
+
+修改[Worker 配置继承](../../design/features/worker.md)或[派发重试](../../protocol/wire-protocol.md)时，从仓库根目录运行以下定向验证，再执行全量门禁。
+
+```bash
+pnpm exec vitest run worker-config-isolation worker-model live-worker-config --sequence.shuffle.tests --sequence.seed=42
+pnpm exec vitest run worker-config-isolation -t 'executes a repeated local Worker request only once'
+pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resumes with Worker edits on follow-up'
+```
+
+- 配置决策用固定输入和明确期望验证。集成场景再核对模拟 Agent 实际启动参数、会话持久化结果及续派后保留的人工修改。
+- 同机重试保持父会话与 `requestId` 不变，换一个 RPC 编号再次请求。既检查返回原派发，也检查模拟 Agent 实际只收到一次对应指令。只检查派发编号会漏掉重复执行。
+- 用例须能单独运行。上述场景使用真实服务与 SQLite，不能据此推断跨机并发或原厂 CLI 的表现。更名或迁移用例时同步更新命令。
+
 ## 1. 五层精简测试金字塔
 
 | 层级 | 命令 | 覆盖目标（必须拦截什么） | 明确不测什么（防复杂度膨胀） |

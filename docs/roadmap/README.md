@@ -13,13 +13,14 @@
 | :--- | :--- | :--- |
 | **[milestones.md](./milestones.md)** | 宏观分阶段交付目标与完成定义（Phase 0 – Phase 3） | [演进路线与里程碑](./milestones.md) |
 | **[backlog.md](./backlog.md)** | 日常收集的**零散产品需求（`P-xxx`）与技术需求（`T-xxx`）**统一入口与分流账本 | [产品与技术需求池](./backlog.md) |
-| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | [T-014 自动化测试规范与 Worker 配置继承试点](./specs/2026-12-automated-testing.md)（新建请复制 [TEMPLATE.md](./specs/TEMPLATE.md)） |
+| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | 暂无在途方案（新建请复制 [TEMPLATE.md](./specs/TEMPLATE.md)） |
 | **`archive/`** | 已落地回填至终态文档的历史方案、讨论记录与阶段复查报告 | 见下方归档列表 |
 
 ### 已归档历史记录（`archive/`）
 
 以下文档保留各阶段的设计背景、迁移过程与测试证据；核对**当前系统行为**时请查阅各自顶部指向的终态设计页或架构文档：
 
+- [2026-12-21 · 自动化测试规范与 Worker 配置继承试点](./archive/2026-12-automated-testing.md)（现行规则见[模块可测试性与自动化测试规范](../guides/contributing/testability.md)）
 - [2026-12-20 · 内置官方云端中继 `relay.itharbors.com` 与 `@harbor/hub --public` 公共中继模式方案](./archive/2026-12-official-cloud-relay-and-public-hub.md)（现行规则见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点协议](../protocol/nodes.md)、[线协议](../protocol/wire-protocol.md)、[设置中心](../design/features/settings.md)与[多主机节点指南](../guides/usage/multi-host-nodes.md)）
 - [2026-12-20 · 独立 `hub/` 前端网关层、多 Hub 并发择优路由与局域网/公网统一 E2EE 接入方案](./archive/2026-12-unified-multi-hub-e2ee-gateway.md)（现行规则见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点协议](../protocol/nodes.md)、[线协议](../protocol/wire-protocol.md)、[模块边界](../architecture/module-boundaries.md)与[设置中心](../design/features/settings.md)）
 - [2026-12-19 · 自定义 Agent Adapter 文件夹包规范、双向版本兼容门禁与免重启热发现方案](./archive/2026-12-custom-agent-adapters.md)（现行规则见[动态 Agent 插件系统规范](../guides/contributing/agent-plugin-system.md)、[设置中心](../design/features/settings.md)、[Agent 对话](../design/features/agent-chat.md)、[线协议](../protocol/wire-protocol.md)与[运行时布局](../architecture/runtime-layout.md)）
