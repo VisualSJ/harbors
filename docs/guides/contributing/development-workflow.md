@@ -66,7 +66,7 @@ harbor worker start --workspace <原项目ID> --cwd <工作区绝对路径> --pr
    # 涉及前端改动时额外验证生产构建
    pnpm build:frontend
    ```
-3. 提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。
+3. 提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。按[规范保障分工](testability.md#7-谁负责保证规范执行)核对自动检查、评审结论及待人工决策项。
 4. 确认 `git status` 仅包含本次任务相关改动后，在 worktree 分支提交清晰的 commit：
    ```bash
    git add -A
