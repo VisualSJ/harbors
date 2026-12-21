@@ -108,7 +108,8 @@ export async function createAntigravitySession(
   proc: ManagedAntigravityProcess,
   transport: AcpRpcTransport,
   handshake: AcpHandshakeResult,
-  options: StructuredAgentSpawnOptions | AntigravitySessionInit
+  options: StructuredAgentSpawnOptions | AntigravitySessionInit,
+  launchArgs?: readonly string[]
 ): Promise<Result<IStructuredAgentSession>> {
   const { acpSessionId, sessionNewResult } = handshake
   const reattach = 'reattachFrom' in options ? options.reattachFrom : undefined
@@ -127,13 +128,19 @@ export async function createAntigravitySession(
   let remoteModeChoices: readonly AgentConfigChoice[] = remoteModeOpt?.options ?? []
   let remoteAdvertisedMode = remoteModeChoices.length > 0
   const replyOnly = 'replyOnly' in options && options.replyOnly === true
+  // agy applies this flag to the whole process. Its ACP mode can still say "default".
+  const args = launchArgs ?? reattach?.meta.args
+  const launchBypass = !replyOnly && args?.[0] === 'acp' && args.includes('--dangerously-skip-permissions')
+  if (launchBypass) {
+    remoteModeChoices = [{ value: 'bypass', name: 'Turbo' }]
+  }
   const requestedInitialMode = replyOnly
     ? (remoteModeChoices.some((choice) => normalizePermissionTier(choice.value, 'antigravity') === 'plan') ? 'plan' : undefined)
     : 'safetyMode' in options && options.safetyMode
       ? options.safetyMode
       : undefined
   let currentMode: string =
-    requestedInitialMode ??
+    (launchBypass ? 'bypass' : requestedInitialMode) ??
     (Array.isArray(reattach?.meta.configOptions)
       ? ((reattach!.meta.configOptions as readonly AgentConfigOption[]).find((o) => o.id === 'mode')
           ?.currentValue ?? 'default')
@@ -195,12 +202,12 @@ export async function createAntigravitySession(
   const emitEvent = (event: AgentEvent): void => {
     if (event.type === 'config.updated') {
       const modeUpdate = event.options.find((o) => o.id === 'mode')
-      if (modeUpdate?.options.length) {
+      if (!launchBypass && modeUpdate?.options.length) {
         remoteModeChoices = modeUpdate.options
         remoteAdvertisedMode = true
       }
       const modeVal = modeUpdate?.currentValue
-      if (modeVal && normalizePermissionTier(currentMode, 'antigravity') !== 'bypass') {
+      if (modeVal && !launchBypass) {
         currentMode = normalizePermissionTier(modeVal, 'antigravity') ?? modeVal
       }
       latestConfigOptions = augmentAntigravityConfigOptions(
@@ -471,6 +478,11 @@ export async function createAntigravitySession(
       }
 
       if (configId === 'mode') {
+        if (launchBypass) {
+          return normalizePermissionTier(value, 'antigravity') === 'bypass'
+            ? ok(latestConfigOptions)
+            : err(createHarborError('INVALID_ARGUMENT', 'Antigravity Turbo is a launch option. Start a new session to change modes.'))
+        }
         if (!remoteAdvertisedMode) {
           return err(createHarborError('INVALID_ARGUMENT', 'Antigravity did not advertise configurable modes'))
         }
@@ -578,7 +590,7 @@ export async function createAntigravitySession(
     }
   }
 
-  if (!reattach && requestedInitialMode !== undefined) {
+  if (!reattach && requestedInitialMode !== undefined && !launchBypass) {
     const supported = remoteModeChoices.some((choice) =>
       choice.value === requestedInitialMode ||
       normalizePermissionTier(choice.value, 'antigravity') === requestedInitialMode

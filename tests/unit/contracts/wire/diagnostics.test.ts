@@ -67,3 +67,10 @@ it('keeps per-connection stream totals separate even for the same PTY', () => {
   for (const connectionId of ['abc', 'def', 'abc']) buffer.record({ ...pty, connectionId })
   expect(buffer.read().records.map(record => record.count)).toEqual([1, 2])
 })
+
+it('leaves time for ACP startup and configuration on create, import and wake', () => {
+  for (const method of ['bot.createSession', 'agent.create', 'agent.importExternal', 'agent.sendTurn', 'worker.start', 'worker.send'] as const) {
+    expect(RPC_POLICIES[method].timeoutMs).toBeGreaterThan(8_000 + 60_000 + 8_000)
+  }
+  expect(RPC_POLICIES['agent.approve'].timeoutMs).toBe(15_000)
+})

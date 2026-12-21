@@ -94,7 +94,7 @@ export function createAntigravityAdapter(): IAgentAdapter {
         return handshake
       }
 
-      return createAntigravitySession(proc, transport, handshake.value, options)
+      return createAntigravitySession(proc, transport, handshake.value, options, args)
     },
 
     async attachStructured(

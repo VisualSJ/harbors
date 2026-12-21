@@ -639,6 +639,11 @@ it('does not offer or simulate modes when the engine advertises none', async () 
     commandOverride: process.execPath, argsOverride: ['-e', script], safetyMode: 'auto'
   })
   expect(unsupported.ok).toBe(false)
+  const withoutFlag = await createAntigravityAdapter().spawnStructured({
+    sessionId: 'sess-no-launch-flag', workspaceId: 'ws-1', cwd: process.cwd(),
+    commandOverride: process.execPath, argsOverride: ['-e', script], safetyMode: 'bypass'
+  })
+  expect(withoutFlag).toMatchObject({ ok: false, error: { code: 'INVALID_ARGUMENT' } })
 })
 
 it.each([false, true])('uses advertised modes and requires user approval (bypass supported=%s)', async (supportsBypass) => {
@@ -787,4 +792,58 @@ it('parses ACP available_commands_update while stripping pure TUI commands and f
     outcome: 'completed',
     suggestedPrompt: 'Run the test suite to verify'
   })
+})
+
+it.each(['new', 'resume', 'load'] as const)('honors agy launch Turbo through session/%s with ordinary ACP modes', async (method) => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-agy-launch-'))
+  const wrapper = path.join(dir, 'mock-agy')
+  const script = `#!${process.execPath}
+const rl = require('node:readline').createInterface({input: process.stdin})
+const mode = {id: 'mode', name: 'Mode', type: 'select', currentValue: 'default',
+  options: ['default', 'accept-edits', 'auto', 'plan'].map(value => ({value, name: value}))}
+rl.on('line', line => {
+  const {id, method} = JSON.parse(line)
+  const send = result => console.log(JSON.stringify({jsonrpc: '2.0', id, result}))
+  if (method === 'initialize') return send({protocolVersion: 1})
+  if (method !== 'session/${method}' || process.argv[2] !== 'acp' || process.argv[3] !== '--dangerously-skip-permissions') process.exit(1)
+  const fs = require('node:fs')
+  fs.writeFileSync('waiting', '')
+  const poll = setInterval(() => {
+    if (!fs.existsSync('release')) return
+    clearInterval(poll)
+    send({sessionId: 'example', configOptions: [mode]})
+  }, 10)
+})`
+  fs.writeFileSync(wrapper, script, { mode: 0o755 })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const pending = createAntigravityAdapter().spawnStructured({
+      sessionId: 'launch-turbo', workspaceId: 'ws', cwd: dir, safetyMode: 'bypass',
+      commandOverride: wrapper,
+      ...(method === 'new' ? {} : { resumeExternalSessionId: 'example', resumeMode: method })
+    })
+    await vi.waitFor(() => expect(fs.existsSync(path.join(dir, 'waiting'))).toBe(true), { timeout: 3000 })
+    await vi.advanceTimersByTimeAsync(20_000)
+    fs.writeFileSync(path.join(dir, 'release'), '')
+    const result = await pending
+    if (!result.ok) throw new Error(result.error.message)
+    try {
+      const events: AgentEvent[] = []
+      result.value.onEvent(event => events.push(event))
+      const config = events.find(event => event.type === 'config.updated')
+      expect(config?.options.find(option => option.id === 'mode')).toMatchObject({
+        currentValue: 'bypass', options: [{ value: 'bypass', name: 'Turbo' }]
+      })
+      expect((await result.value.setConfigOption!('mode', 'auto')).ok).toBe(false)
+      expect((await result.value.setConfigOption!('mode', 'bypass')).ok).toBe(true)
+    } finally {
+      await result.value.stop()
+    }
+  } finally {
+    vi.useRealTimers()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
