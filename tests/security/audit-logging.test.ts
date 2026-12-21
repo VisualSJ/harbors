@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Stats } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -1052,12 +1052,12 @@ describe('M2.2 / SEC-01 security audit logging, redaction, and failure triage', 
       size: 0,
       uid: fakeStat.uid,
       mode: 0o100600
-    } as unknown as ReturnType<typeof statSync>
+    } as unknown as Stats
     const shortFs: SecurityAuditFs = {
       mkdir: async () => undefined,
       lstat: async (p) =>
         p === shortDir
-          ? ({ ...fakeStat, isSymbolicLink: () => false, isDirectory: () => true, uid: fakeStat.uid, mode: 0o40700 } as unknown as ReturnType<typeof statSync>)
+          ? ({ ...fakeStat, isSymbolicLink: () => false, isDirectory: () => true, uid: fakeStat.uid, mode: 0o40700 } as unknown as Stats)
           : (() => {
               const e = new Error('ENOENT') as NodeJS.ErrnoException
               e.code = 'ENOENT'

@@ -13,7 +13,7 @@
 | `pnpm audit --audit-level=high` | 依赖供应链高危及以上已知漏洞扫描（联网标准 CI 执行，不纳入离线本地 `pnpm check`） | `.github/workflows/ci.yml` | **仅提示** | CI 允许此步骤失败，发现高危依赖不会单独导致作业失败。 |
 | `generate-release-manifest` + `verify-release-integrity` 冒烟 | 构建期 SHA-384 SRI 校验、Ed25519 规范化发布清单生成与全文件 fail-closed 完整性验证（覆盖 `frontend/dist`、`cli/dist`、`server/dist`、`hub/dist`） | `.github/workflows/ci.yml`、`tests/security/release-and-plugins.test.ts` | **已落地（M6）** | SRI 缺失/失配、签名无效、公钥指纹未信任、版本降级、文件缺失/篡改或出现未登记多余文件。 |
 | `pnpm check:tests` | `tests/tsconfig.json`（含 `tests/security/**/*.ts{,x}`）与 `tests/tsconfig.frontend.json` | `pnpm check`、`.github/workflows/ci.yml` | **已落地** | 安全测试目录存在任意 TypeScript 严格模式类型错误。 |
-| `pnpm check:arch` | `.dependency-cruiser.cjs` 8 层单向 DAG | `pnpm check`、`.github/workflows/ci.yml` | **已落地** | 存在跨层越权导入、穿透 `internal/` 或循环依赖。 |
+| `pnpm check:arch` | `.dependency-cruiser.cjs` 8 层单向 DAG 及 `tests/` 边界（`production-no-tests`、`harness-no-fixtures`、`helpers-no-test-cases`） | `pnpm check`、`.github/workflows/ci.yml` | **已落地** | 存在跨层越权导入、生产穿透 `internal/`、生产依赖测试、测试辅助反向依赖或循环依赖。 |
 
 ---
 

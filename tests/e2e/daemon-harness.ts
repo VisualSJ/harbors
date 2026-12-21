@@ -29,11 +29,29 @@ export type BootHost = (home: string) => ReturnType<typeof startHost>
 export async function withTestHosts(prefix: string, run: (root: string, boot: BootHost) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), prefix))
   const cleanup = new Set<() => Promise<void>>()
+  let failed = false
   try {
     await run(root, home => startHost(home, cleanup))
+  } catch (error) {
+    failed = true
+    throw error
   } finally {
     const results = await Promise.allSettled([...cleanup].map(close => close()))
-    await rm(root, { recursive: true, force: true })
-    for (const result of results) if (result.status === 'rejected') throw result.reason
+    const cleanupErrors = results
+      .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      .map(result => result.reason)
+    try {
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    } catch (rmError) {
+      cleanupErrors.push(rmError)
+    }
+    if (cleanupErrors.length > 0) {
+      if (!failed) {
+        throw cleanupErrors.length === 1
+          ? cleanupErrors[0]
+          : new AggregateError(cleanupErrors, 'Failed to clean up test hosts')
+      }
+      console.error('[daemon-harness] Cleanup failed after test error:', cleanupErrors)
+    }
   }
 }

@@ -190,7 +190,7 @@ interface BusinessServices {
 export function createWorkerHarness(tasks?: RpcDispatcherDeps['tasks']) {
   // Vitest unwinds these hooks in reverse order, including on partial setup failure.
   const dir = mkdtempSync(join(tmpdir(), 'hb-worker-'))
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const storage = createSqliteStorage(join(dir, 'state.db'))
   onTestFinished(() => storage.close())
   const eventBus = createEventBus()

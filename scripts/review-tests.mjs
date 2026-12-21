@@ -4,11 +4,25 @@ const git = (...args) => execFileSync('git', ['--literal-pathspecs', ...args], {
   encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
 })
 const args = process.argv.slice(2)
-if (args.length && (args.length !== 2 || args[0] !== '--base')) throw Error('Usage: pnpm review:tests --base <ref>')
-const ref = git('rev-parse', '--verify', '--end-of-options', (args[1] ?? 'main') + '^{commit}').trim()
-const base = git('merge-base', ref, 'HEAD').trim()
+let baseArg = 'main'
+let headArg
+for (let i = 0; i < args.length; i += 2) {
+  const flag = args[i]
+  const value = args[i + 1]
+  if (!value || (flag !== '--base' && flag !== '--head')) {
+    throw Error('Usage: pnpm review:tests [--base <ref>] [--head <ref>]')
+  }
+  if (flag === '--base') baseArg = value
+  else headArg = value
+}
+const ref = git('rev-parse', '--verify', '--end-of-options', baseArg + '^{commit}').trim()
+const head = headArg
+  ? git('rev-parse', '--verify', '--end-of-options', headArg + '^{commit}').trim()
+  : undefined
+const base = git('merge-base', ref, head ?? 'HEAD').trim()
+const range = head ? [base, head] : [base]
 const diff = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames']
-const changes = git(...diff, '--name-status', '-z', base, '--').split('\0')
+const changes = git(...diff, '--name-status', '-z', ...range, '--').split('\0')
 const rules = [
   ['删除或改写用例', /^-\s*(?:it|test|describe|suite)\b/m],
   ['断言', /\b(?:expect|assert)\b|[.]to[A-Z]\w*\s*\(/],
@@ -24,9 +38,9 @@ let count = 0
 for (let i = 0; i < changes.length - 1; i += 2) {
   const status = changes[i]
   const file = changes[i + 1]
-  const gate = /^(vitest[.]config[.]ts|[.]dependency-cruiser[.]cjs|package[.]json|[.]github\/workflows\/|scripts\/.*(test|retry)|tests\/(vitest|main-patterns|run-|tsconfig))/.test(file)
+  const gate = /^(vitest[.]config[.]ts|[.]dependency-cruiser[.]cjs|package[.]json|[.]github\/workflows\/|scripts\/.*(test|retry|zero-egress)|tests\/(vitest|main-patterns|run-|tsconfig))/.test(file)
   if (!gate && !file.startsWith('tests/')) continue
-  const patch = git(...diff, '-U0', base, '--', file)
+  const patch = git(...diff, '-U0', ...range, '--', file)
   const lines = patch.split('\n').filter(line => /^[+-]/.test(line) && !/^(\+\+\+|---)/.test(line)).join('\n')
   const flags = rules.filter(([, pattern]) => pattern.test(lines)).map(([name]) => name)
   if (file === 'tests/vitest.main.ts' && /[.]tsx?['"]/.test(lines) && !flags.includes('覆盖范围')) flags.push('覆盖范围')

@@ -1038,7 +1038,8 @@ describe('SEC-02 live recheckAuthorization across peer workbench, browser-e2ee a
         onPtyFencedWrite() {},
         onPtyFlow() {}
       },
-      verifyAndConsumeInvite: () => true,
+      verifyAndBindInvite: () => true,
+      consumeInvite() {},
       onQueueSasApproval() {},
       onAuthPolicyChanged() {}
     })

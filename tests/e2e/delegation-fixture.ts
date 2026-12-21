@@ -25,6 +25,7 @@ export default {
         let emit
         let seq = 0
         let currentMode = safetyMode || 'default'
+        const polls = new Set()
         const modeOptions = () => ([{
           id: 'mode',
           name: 'Mode',
@@ -45,7 +46,11 @@ export default {
           value: {
             sessionId,
             agentKind: manifest.kind,
-            stop: async () => ({ ok: true }),
+            stop: async () => {
+              for (const poll of polls) clearInterval(poll)
+              polls.clear()
+              return { ok: true }
+            },
             async setConfigOption(id, value) {
               if (id !== 'mode') return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'unsupported' } }
               currentMode = value
@@ -92,6 +97,7 @@ export default {
                 const poll = setInterval(() => {
                   if (!existsSync(releaseFile)) return
                   clearInterval(poll)
+                  polls.delete(poll)
                   const payload = readFileSync(releaseFile, 'utf8').trim()
                   emit({
                     type: 'message.delta',
@@ -103,6 +109,7 @@ export default {
                   emit({ type: 'turn.finished', turnId, outcome: 'completed' })
                   emit({ type: 'session.status', status: 'idle' })
                 }, 40)
+                polls.add(poll)
                 poll.unref()
                 return { ok: true }
               }

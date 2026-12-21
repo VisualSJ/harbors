@@ -8,6 +8,7 @@ import { withTestHosts } from './daemon-harness.js'
 it('releases the first daemon and temporary home when the second host cannot start', async () => {
   let directory = ''
   let port = 0
+  const expectedErrorCode = process.platform === 'win32' ? /^(ENOTDIR|ENOENT|EEXIST)$/ : /^ENOTDIR$/
   await expect(withTestHosts('hb-partial-', async (root, boot) => {
     directory = root
     const first = await boot(join(root, 'first'))
@@ -15,7 +16,7 @@ it('releases the first daemon and temporary home when the second host cannot sta
     const blocked = join(root, 'blocked')
     await writeFile(blocked, 'not a directory')
     await boot(join(blocked, 'second'))
-  })).rejects.toMatchObject({ code: 'ENOTDIR' })
+  })).rejects.toMatchObject({ code: expect.stringMatching(expectedErrorCode) })
   expect(port).toBeGreaterThan(0)
   await expect(access(directory)).rejects.toMatchObject({ code: 'ENOENT' })
   const listener = createServer()

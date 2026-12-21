@@ -218,7 +218,7 @@ frontend/
 | 规则 | 检查范围 |
 | --- | --- |
 | `no-unresolved`、`no-circular` | 无法解析的导入和循环依赖 |
-| `no-deep-internal-import` | 穿透其他模块的私有目录 |
+| `no-deep-internal-import` | 生产模块禁止穿透其他模块的私有目录（`tests/` 豁免，允许测试代码按需直接导入 `internal/`） |
 | `isolated-layers-only-contracts`、`hub-only-contracts` | `pty`、`agent-adapters`、`hub`、`core`、`cli`、`frontend` 之间的违规互引，以及确保 `hub/` 仅依赖 `contracts/`（仅 `server/` 可内嵌引用 `hub/`） |
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |

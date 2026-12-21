@@ -104,4 +104,5 @@ jobs:
       - name: Summarize test changes for review
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: node scripts/review-tests.mjs --base "$BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/review-tests.mjs --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"

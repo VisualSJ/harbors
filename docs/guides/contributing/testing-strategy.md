@@ -45,7 +45,7 @@ CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实�
 修改[Worker 配置继承](../../design/features/worker.md)或[派发重试](../../protocol/wire-protocol.md)时，从仓库根目录运行以下定向验证，再执行全量门禁。
 
 ```bash
-pnpm exec vitest run worker-config-isolation worker-model live-worker-config --sequence.shuffle.tests --sequence.seed=42
+pnpm exec vitest run tests/unit/server/rpc-dispatcher/worker-config-isolation.test.ts tests/unit/server/rpc-dispatcher/worker-model.test.ts tests/unit/core/worker/dispatch.test.ts --sequence.shuffle.tests --sequence.seed=42
 pnpm exec vitest run worker-config-isolation -t 'executes a repeated local Worker request only once'
 pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resumes with Worker edits on follow-up'
 ```

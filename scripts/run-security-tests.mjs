@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,6 +34,10 @@ function toPosixPath(input) {
   return String(input).replaceAll('\\', '/')
 }
 
+function normalizeDriveCase(posixPath) {
+  return /^[A-Za-z]:\//.test(posixPath) ? posixPath[0].toLowerCase() + posixPath.slice(1) : posixPath
+}
+
 function safeRealpath(targetPath) {
   try {
     return realpathSync(targetPath)
@@ -46,18 +50,24 @@ export function normalizeSecurityTestPath(rawPath, rootDir = process.cwd()) {
   const normalizedRaw = toPosixPath(rawPath).trim()
   if (!normalizedRaw) return ''
 
-  const candidates = new Set([toPosixPath(resolve(rootDir)), toPosixPath(safeRealpath(rootDir))])
+  const normalizedRawCmp = normalizeDriveCase(normalizedRaw)
+  const rawRoot = toPosixPath(rootDir).trim().replace(/\/+$/, '')
+  const candidates = new Set([
+    ...(rawRoot ? [rawRoot] : []),
+    toPosixPath(resolve(rootDir)),
+    toPosixPath(safeRealpath(rootDir))
+  ])
   for (const base of candidates) {
-    const prefix = base.endsWith('/') ? base : `${base}/`
-    if (normalizedRaw.startsWith(prefix)) {
+    const baseCmp = normalizeDriveCase(base)
+    const prefix = baseCmp.endsWith('/') ? baseCmp : `${baseCmp}/`
+    if (normalizedRawCmp.startsWith(prefix)) {
       return normalizedRaw.slice(prefix.length)
     }
   }
 
-  const securityMarker = '/tests/security/'
-  const markerIdx = normalizedRaw.lastIndexOf(securityMarker)
-  if (markerIdx !== -1) {
-    return normalizedRaw.slice(markerIdx + 1)
+  const markerMatch = normalizedRaw.match(/.*(\/tests\/(?:unit|e2e|security)\/.*)$/)
+  if (markerMatch) {
+    return markerMatch[1].slice(1)
   }
 
   return normalizedRaw.replace(/^\.\//, '')
@@ -289,28 +299,60 @@ export function runSecurityTests(argv = process.argv.slice(2), rootDir = process
   return runVitestGate({ mode, rootDir, args, expectedFiles })
 }
 
+export function evaluateSingleTestReport(report, options = {}) {
+  const rootDir = options.rootDir ?? process.cwd()
+  const single = options.single
+  if (!single || !report || typeof report !== 'object' || report.success !== true || !Array.isArray(report.testResults)) {
+    return false
+  }
+  const expectedSet = new Set(
+    (options.expectedFiles ?? [])
+      .map(file => normalizeSecurityTestPath(file, rootDir))
+      .filter(Boolean)
+  )
+  const passed = []
+  for (const suite of report.testResults) {
+    const file = normalizeSecurityTestPath(suite?.name ?? '', rootDir)
+    const assertions = Array.isArray(suite?.assertionResults) ? suite.assertionResults : []
+    for (const test of assertions) {
+      if (test?.status === 'passed') {
+        passed.push({ file, fullName: test.fullName })
+      }
+    }
+  }
+  if (passed.length !== 1 || passed[0].fullName !== single) return false
+  if (expectedSet.size > 0 && !expectedSet.has(passed[0].file)) return false
+  return true
+}
+
 export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFiles, timeout, allowedSkips, single }) {
   const tempDir = mkdtempSync(join(tmpdir(), 'hb-test-gate-'))
+  const homeDir = join(tempDir, 'home')
+  mkdirSync(homeDir, { recursive: true })
   const reportFile = join(tempDir, 'vitest-report.json')
 
   try {
     const vitestEntry = join(rootDir, 'node_modules', 'vitest', 'vitest.mjs')
+    const noRetryReporter = fileURLToPath(new URL('./no-retry.mjs', import.meta.url))
+    const hasCustomReporter = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter='))
     const vitestArgs = [
       vitestEntry,
       'run',
       ...args,
       '--allowOnly=false',
-      '--reporter=./scripts/no-retry.mjs',
-      '--reporter=default',
-      '--reporter=json',
-      '--outputFile',
-      reportFile
+      `--reporter=${noRetryReporter}`,
+      ...(mode === 'filtered'
+        ? (hasCustomReporter ? [] : ['--reporter=default'])
+        : ['--reporter=default', '--reporter=json', '--outputFile', reportFile])
     ]
+    const isolatedEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('HARBOR_'))
+    )
     const result = spawnSync(process.execPath, vitestArgs, {
       cwd: rootDir,
       stdio: 'inherit',
       timeout,
-      env: { ...process.env, HOME: tempDir, USERPROFILE: tempDir, HARBOR_HOME: join(tempDir, '.harbor') }
+      env: { ...isolatedEnv, HOME: homeDir, USERPROFILE: homeDir, HARBOR_HOME: join(homeDir, '.harbor') }
     })
 
     if (result.error) {
@@ -331,9 +373,7 @@ export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFil
 
     // Vitest marks the non-selected siblings of a -t sample as skipped.
     if (single) {
-      const cases = report?.testResults?.flatMap(suite => suite.assertionResults) ?? []
-      const passed = cases.filter(test => test.status === 'passed')
-      if (result.status === 0 && report?.success && passed.length === 1 && passed[0].fullName === single) return 0
+      if (result.status === 0 && evaluateSingleTestReport(report, { single, expectedFiles, rootDir })) return 0
       console.error(`Expected exactly one passing case: ${single}`)
       return 1
     }
@@ -349,7 +389,7 @@ export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFil
     console.error(summary)
     return 1
   } finally {
-    rmSync(tempDir, { recursive: true, force: true })
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
 

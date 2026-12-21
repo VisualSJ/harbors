@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   REQUIRED_SECURITY_TEST_FILES,
   evaluateSecurityTestReport,
+  evaluateSingleTestReport,
   formatSecurityGateSummary,
   normalizeSecurityTestPath,
   resolveExpectedSecurityTestFiles,
@@ -254,10 +255,77 @@ describe('SEC-12 security test gate evaluator', () => {
         'C:\\workspace\\harbors'
       )
     ).toBe('tests/security/policy-completeness.test.ts')
+    expect(
+      normalizeSecurityTestPath(
+        'c:\\workspace\\harbors\\tests\\unit\\server\\auth\\auth.test.ts',
+        'C:\\workspace\\harbors'
+      )
+    ).toBe('tests/unit/server/auth/auth.test.ts')
+    expect(
+      normalizeSecurityTestPath(
+        'C:/other/checkout/tests/e2e/bot-delegation.test.ts',
+        'D:/workspace/harbors'
+      )
+    ).toBe('tests/e2e/bot-delegation.test.ts')
 
     const discovered = resolveExpectedSecurityTestFiles(resolve(process.cwd()))
     for (const requiredFile of REQUIRED_SECURITY_TEST_FILES) {
       expect(discovered).toContain(requiredFile)
     }
+  })
+
+  it('validates single-case gate reports safely against missing assertions and expected files', () => {
+    const workerFile = 'tests/unit/server/rpc-dispatcher/worker-config-isolation.test.ts'
+    const single = 'executes a repeated local Worker request only once'
+
+    expect(
+      evaluateSingleTestReport(
+        {
+          success: true,
+          testResults: [
+            {
+              name: `${ROOT_DIR}/${workerFile}`,
+              status: 'passed',
+              assertionResults: [
+                { fullName: single, status: 'passed' },
+                { fullName: 'other sibling', status: 'skipped' }
+              ]
+            }
+          ]
+        },
+        { single, expectedFiles: [workerFile], rootDir: ROOT_DIR }
+      )
+    ).toBe(true)
+
+    expect(
+      evaluateSingleTestReport(
+        {
+          success: true,
+          testResults: [
+            {
+              name: `${ROOT_DIR}/tests/unit/other.test.ts`,
+              status: 'passed',
+              assertionResults: [{ fullName: single, status: 'passed' }]
+            }
+          ]
+        },
+        { single, expectedFiles: [workerFile], rootDir: ROOT_DIR }
+      )
+    ).toBe(false)
+
+    expect(
+      evaluateSingleTestReport(
+        {
+          success: true,
+          testResults: [
+            {
+              name: `${ROOT_DIR}/${workerFile}`,
+              status: 'passed'
+            }
+          ]
+        },
+        { single, expectedFiles: [workerFile], rootDir: ROOT_DIR }
+      )
+    ).toBe(false)
   })
 })

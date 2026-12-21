@@ -26,13 +26,13 @@ module.exports = {
     {
       name: 'harness-no-fixtures',
       severity: 'error',
-      from: { path: '^tests.*[-/]harness[.]tsx?$' },
-      to: { path: '^tests.*[-/]fixture[.]tsx?$' }
+      from: { path: '^tests/.*[-/]harness[.]tsx?$' },
+      to: { path: '^tests/.*[-/]fixture[.]tsx?$' }
     },
     {
       name: 'helpers-no-test-cases',
       severity: 'error',
-      from: { path: '^tests.*[-/](harness|fixture)[.]tsx?$' },
+      from: { path: '^tests/.*[-/](harness|fixture)[.]tsx?$' },
       to: { path: '^tests/.*[.]test[.]tsx?$' }
     },
 

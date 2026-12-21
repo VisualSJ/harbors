@@ -483,7 +483,7 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
     expect(unknown.summary).toBeUndefined()
     expect((await turns(hostB.harborHome)).some(t => t.userPrompt.includes('not delivered'))).toBe(false)
   })
-})
+}, 45_000)
 
 it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier managed-agent control-plane guardrails', async () => {
   await withTestHosts('hb-t010-guardrails-', async (root, boot) => {

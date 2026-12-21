@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { constants as vmConstants, Script } from 'node:vm'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WebSocket } from 'ws'
@@ -24,13 +25,21 @@ function unwrap<T>(result: Result<T>) {
 it('unloads a chat view, finishes in the background and restores the draft separately from the queue', async () => {
   vi.stubGlobal('WebSocket', WebSocket)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  onTestFinished(() => { vi.unstubAllGlobals() })
+  onTestFinished(() => {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  })
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-view-'))
-  onTestFinished(() => rm(harborHome, { recursive: true, force: true }))
+  onTestFinished(() => rm(harborHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   await writeTrustedSingleFilePlugin(join(harborHome, 'config', 'agents'), 'fixture.mjs', delegationFixturePlugin)
-  // Load the Node entry without the DOM environment rewriting import.meta.url.
-  const load = createRequire(join(process.cwd(), 'package.json'))
-  const { startHarborDaemon } = load('./server/dist/index.js') as typeof import('../../../../server/dist/index.js')
+  // Load the built ESM Node entry via Node's default ESM loader so happy-dom does not rewrite import.meta.url.
+  const serverEntry = pathToFileURL(join(process.cwd(), 'server', 'dist', 'index.js')).href
+  const nativeImport = new Script('(specifier) => import(specifier)', {
+    importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER
+  }).runInThisContext() as (
+    specifier: string
+  ) => Promise<typeof import('../../../../server/dist/index.js')>
+  const { startHarborDaemon } = await nativeImport(serverEntry)
   const daemon = await startHarborDaemon({ harborHome, wsHost: '127.0.0.1', wsPort: 0, nodeLoopbackOnly: true })
   onTestFinished(() => daemon.shutdown())
   const cli = unwrap(await connectRpcClient({ harborHome, autoStart: false }))
@@ -78,8 +87,9 @@ it('unloads a chat view, finishes in the background and restores the draft separ
       container.remove()
     }
     onTestFinished(() => { if (container.isConnected) close() })
-    await act(async () => { await queue('list') })
-    expect(container.querySelector('.hb-queue-text')?.textContent).toContain('queued on server')
+    await vi.waitFor(() => {
+      expect(container.querySelector('.hb-queue-text')?.textContent).toContain('queued on server')
+    })
     return { close, input: container.querySelector('textarea')! }
   }
 

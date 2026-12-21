@@ -65,8 +65,29 @@ export declare function evaluateSecurityTestReport(
   report: VitestJsonReport | null | undefined,
   options?: EvaluateSecurityReportOptions
 ): SecurityGateEvaluation
+export interface EvaluateSingleTestReportOptions {
+  readonly single?: string
+  readonly expectedFiles?: readonly string[]
+  readonly rootDir?: string
+}
+
+export interface RunVitestGateOptions {
+  readonly mode: string
+  readonly rootDir?: string
+  readonly args: readonly string[]
+  readonly expectedFiles?: readonly string[]
+  readonly timeout?: number
+  readonly allowedSkips?: readonly string[]
+  readonly single?: string
+}
+
+export declare function evaluateSingleTestReport(
+  report: VitestJsonReport | null | undefined,
+  options?: EvaluateSingleTestReportOptions
+): boolean
 export declare function formatSecurityGateSummary(
   evaluation: SecurityGateEvaluation,
   mode?: 'security' | 'zero-egress'
 ): string
 export declare function runSecurityTests(argv?: readonly string[], rootDir?: string): number
+export declare function runVitestGate(options: RunVitestGateOptions): number
