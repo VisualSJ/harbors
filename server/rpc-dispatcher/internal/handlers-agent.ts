@@ -28,6 +28,7 @@ import {
   fromResult,
   resolveEffectiveSessionConfig,
   resolveEffectiveSessionTier,
+  resolveWorkerModel,
   rpcErr,
   rpcOk,
   type DispatcherContext,
@@ -479,26 +480,12 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           'codex') as AgentKind
         const sameEngine = !parentConfig.agentKind || parentConfig.agentKind === resolvedKind
 
-        if (sameEngine) {
-          effectiveModel = model ?? parentConfig.model
-          effectiveEffort =
-            effort !== undefined
-              ? effort
-              : !model || model === parentConfig.model
-                ? parentConfig.effort
-                : undefined
-        } else {
-          const targetDefaults = resolveDefaults(ctx.deps.defaults?.list() ?? [], {
-            selected: resolvedKind
-          })
-          effectiveModel = model ?? targetDefaults.model
-          effectiveEffort =
-            effort !== undefined
-              ? effort
-              : !model || model === targetDefaults.model
-                ? targetDefaults.effort
-                : undefined
-        }
+        const base = sameEngine
+          ? parentConfig
+          : resolveDefaults(ctx.deps.defaults?.list() ?? [], { selected: resolvedKind })
+        const selection = resolveWorkerModel(base, { model, effort })
+        effectiveModel = selection.model
+        effectiveEffort = selection.effort
 
         if ((model !== undefined || effort !== undefined) && ctx.deps.modelOptions) {
           const spec = (await ctx.deps.modelOptions(resolvedKind)).find((item) => item.kind === resolvedKind)

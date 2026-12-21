@@ -1,300 +1,96 @@
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { expect, it, onTestFinished, vi } from 'vitest'
-import {
-  ok,
-  RPC_METHOD,
-  type AgentConfigOption,
-  type AgentEvent,
-  type AgentModelOptions,
-  type IAgentAdapter,
-  type IAgentRegistry,
-  type IPtyRuntime,
-  type IStructuredAgentSession,
-  type IWorkspaceService,
-  type StructuredAgentSpawnOptions
-} from '@harbor/contracts'
-import {
-  createAgentSupervisor,
-  createBotService,
-  createEventBus,
-  createSessionService,
-  createSqliteStorage,
-  createWorkerService
-} from '@harbor/core'
-import { createRpcDispatcher, type DispatcherConnection } from '../../../../server/rpc-dispatcher/index.js'
+import { existsSync } from 'node:fs'
+import { expect, it, onTestFinished } from 'vitest'
+import { RPC_METHOD } from '@harbor/contracts'
+import { createWorkerHarness } from './worker-harness.js'
 
-function createConn(id: string, kind: 'frontend' | 'cli' = 'frontend'): DispatcherConnection {
-  return {
-    id,
-    clientKind: kind,
-    transport: kind === 'cli' ? 'unix' : 'ws',
-    capabilities: [],
-    sendFrame: () => true,
-    sendEvent: () => true,
-    sendPtyData: () => true,
-    close: () => {}
-  }
-}
+type Harness = ReturnType<typeof createWorkerHarness>
 
-function createPtyStub(): IPtyRuntime {
-  return {
-    create: vi.fn(),
-    write: vi.fn(),
-    fencedWrite: vi.fn(),
-    resize: vi.fn(),
-    kill: vi.fn(),
-    pause: vi.fn(),
-    resume: vi.fn(),
-    attach: vi.fn(),
-    isLive: () => false,
-    listSessionIds: () => [],
-    onData: () => () => {},
-    onExit: () => () => {},
-    dispose: vi.fn()
-  } as unknown as IPtyRuntime
-}
-
-interface SpawnCall {
-  readonly kind: string
-  readonly sessionId: string
-  readonly model?: string
-  readonly effort?: string
-  readonly safetyMode?: string
-  readonly nativeLaunchMode?: string
-  readonly resumeExternalSessionId?: string
-}
-
-function makeAdapter(
-  kind: string,
-  spawns: SpawnCall[],
-  supportedModes: readonly string[] = ['plan', 'default', 'accept-edits', 'auto', 'bypass']
-): { adapter: IAgentAdapter; configCalls: { sessionId: string; id: string; value: string }[] } {
-  const configCalls: { sessionId: string; id: string; value: string }[] = []
-  const adapter: IAgentAdapter = {
-    kind,
-    supportsStructured: true,
-    nativeLaunchModes: kind === 'claude' ? [{ value: 'native-special', name: 'Special' }] : [],
-    manifest: {
-      kind,
-      displayName: kind,
-      description: kind,
-      defaultCommand: kind,
-      supportsStructured: true,
-      supportsPty: false,
-      supportsResume: true,
-      source: 'builtin'
-    },
-    spawnStructured: async (opts: StructuredAgentSpawnOptions) => {
-      spawns.push({
-        kind,
-        sessionId: opts.sessionId,
-        model: opts.model,
-        effort: opts.effort,
-        safetyMode: opts.safetyMode,
-        nativeLaunchMode: opts.nativeLaunchMode,
-        resumeExternalSessionId: opts.resumeExternalSessionId
-      })
-      const listeners = new Set<(event: AgentEvent) => void>()
-      const emit = (event: AgentEvent) => {
-        for (const l of listeners) l(event)
-      }
-      const state: Record<string, string> = {
-        model: opts.model ?? 'cli-default',
-        thought_level: opts.effort ?? 'cli-default',
-        mode: opts.nativeLaunchMode ?? opts.safetyMode ?? 'default'
-      }
-      const currentOptions = (): AgentConfigOption[] => [
-        {
-          id: 'model',
-          name: 'Model',
-          type: 'select',
-          currentValue: state.model!,
-          options: [
-            { value: 'cli-default', name: 'Default' },
-            { value: 'sonnet', name: 'Sonnet' },
-            { value: 'opus', name: 'Opus' },
-            { value: 'haiku', name: 'Haiku' },
-            { value: 'gpt-5-codex', name: 'GPT-5 Codex' }
-          ]
-        },
-        {
-          id: 'thought_level',
-          name: 'Effort',
-          type: 'select',
-          currentValue: state.thought_level!,
-          options: [
-            { value: 'cli-default', name: 'Default' },
-            { value: 'low', name: 'Low' },
-            { value: 'medium', name: 'Medium' },
-            { value: 'high', name: 'High' },
-            { value: 'xhigh', name: 'Extra High' }
-          ]
-        },
-        {
-          id: 'mode',
-          name: 'Mode',
-          type: 'select',
-          currentValue: state.mode!,
-          options: [...supportedModes, ...(kind === 'claude' ? ['native-special', 'runtime-only'] : [])].map((m) => ({ value: m, name: m }))
-        }
-      ]
-      const live: IStructuredAgentSession = {
-        sessionId: opts.sessionId,
-        agentKind: kind,
-        onEvent(listener: (event: AgentEvent) => void) {
-          listeners.add(listener)
-          listener({
-            type: 'agent.session_bound',
-            externalSessionId: `ext_${opts.sessionId}`,
-            resumable: true
-          })
-          listener({ type: 'config.updated', options: currentOptions() })
-          return () => listeners.delete(listener)
-        },
-        async sendTurn(content: string) {
-          emit({ type: 'turn.started', turnId: 't1', userPrompt: content })
-          emit({ type: 'message.delta', turnId: 't1', messageId: 'm1', role: 'assistant', delta: 'ok' })
-          emit({ type: 'turn.finished', turnId: 't1', outcome: 'completed' })
-          emit({ type: 'session.status', status: 'idle' })
-          return ok(undefined)
-        },
-        async resolveApproval() {
-          return ok(undefined)
-        },
-        async setConfigOption(id: string, value: string) {
-          configCalls.push({ sessionId: opts.sessionId, id, value })
-          state[id] = value
-          const updated = currentOptions()
-          emit({ type: 'config.updated', options: updated })
-          return ok(updated)
-        },
-        async stop() {
-          return ok(undefined)
-        }
-      }
-      return ok(live)
-    }
-  }
-  return { adapter, configCalls }
-}
-
-it('enforces three-way launch config isolation across global/Bot defaults, live parent Worker inheritance, overrides and follow-ups', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hb-t013-'))
-  const storage = createSqliteStorage(join(dir, 'state.db'))
-  const eventBus = createEventBus()
-  const ptyRuntime = createPtyStub()
-  const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
-
-  const spawns: SpawnCall[] = []
-  const claude = makeAdapter('claude', spawns)
-  const codex = makeAdapter('codex', spawns)
-  const limited = makeAdapter('limited', spawns, ['plan', 'default'])
-  const adapters = new Map<string, IAgentAdapter>([
-    ['claude', claude.adapter],
-    ['codex', codex.adapter],
-    ['limited', limited.adapter]
-  ])
-  const agentRegistry: IAgentRegistry = {
-    register: () => {},
-    unregister: () => false,
-    getAdapter: (k) => adapters.get(k),
-    listKinds: () => [...adapters.keys()],
-    listManifests: () => [...adapters.values()].map((a) => a.manifest),
-    catalog: async () =>
-      [...adapters.values()].map((a) => ({
-        ...a.manifest,
-        resolvedBinaryPath: `/bin/${a.kind}`,
-        installed: true,
-        ...(a.nativeLaunchModes?.length ? { nativeLaunchModes: a.nativeLaunchModes } : {})
-      })),
-    detector: {} as IAgentRegistry['detector'],
-    hookBridge: {} as IAgentRegistry['hookBridge']
-  }
-
-  const supervisor = createAgentSupervisor({
-    storage,
-    eventBus,
-    sessionService,
-    ptyRuntime,
-    agentRegistry,
-    defaults: storage.defaults
-  })
-  sessionService.registerRuntime({
-    kind: 'structured',
-    isLive: (id) => supervisor.hasLiveSession(id),
-    supportsResume: (k) => supervisor.supportsResume(k),
-    supportsInterrupt: (k) => supervisor.supportsInterrupt(k),
-    supportsConfigure: (id, k) => supervisor.supportsConfigure(id, k),
-    hibernate: (id) => supervisor.hibernate(id),
-    stop: (id) => supervisor.stop(id)
-  })
-  const botService = createBotService({
-    storage,
-    eventBus,
-    sessionService,
-    botsRootDir: join(dir, 'bots')
-  })
-  const workers = createWorkerService(join(dir, 'state.db'), eventBus)
-  const modelOptions: AgentModelOptions[] = [
-    {
-      kind: 'codex',
-      input: 'catalog',
-      models: [{ name: 'gpt-5-codex', levels: ['low', 'medium', 'high', 'xhigh'] }]
-    },
-    { kind: 'claude', input: 'text', models: [] }
-  ]
-  const workspaceService = {
-    get: (id: string) =>
-      id === 'ws-1'
-        ? { workspaceId: 'ws-1', name: 'demo', path: dir, repoPath: dir, branch: 'main', isMainWorktree: true, createdAtMs: 1 }
-        : undefined
-  } as unknown as IWorkspaceService
-
-  const dispatcher = createRpcDispatcher({
-    eventBus,
-    ptyRuntime,
-    sessionService,
-    agentSupervisor: supervisor,
-    botService,
-    workers,
-    workspaceService,
-    defaults: storage.defaults,
-    modelOptions: async (kind) => (kind ? modelOptions.filter((m) => m.kind === kind) : [...modelOptions]),
-    getMetadata: () => ({
-      pid: 1,
-      bootId: 'b',
-      protocolVersion: 1,
-      socketPath: join(dir, 'd.sock'),
-      wsUrl: 'ws://127.0.0.1:0/ws',
-      startedAtMs: 1
-    }),
-    onShutdown: () => {}
-  })
-
-  const ui = createConn('ui', 'frontend')
-  const cli = createConn('cli', 'cli')
-  dispatcher.handler.onConnect(ui)
-  dispatcher.handler.onConnect(cli)
-  onTestFinished(async () => {
-    dispatcher.dispose()
-    workers.close()
-    await supervisor.dispose()
-    sessionService.dispose()
-    storage.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
-
-  // Seed Global default: claude + sonnet + medium + accept-edits
+function seedGlobal({ storage }: Harness) {
   storage.defaults.save({
     scope: 'global',
     id: '',
     version: 0,
     values: { agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'accept-edits' }
   })
+}
 
-  // 1. Project new chats always read Global defaults; switching session #1 footer NEVER pollutes session #2.
+async function createBotA({ botService, storage }: Harness) {
+  const botARes = await botService.create({ name: 'BotA', agentKind: 'claude', model: 'sonnet' })
+  if (!botARes.ok) throw Error(botARes.error.message)
+  const botA = botARes.value
+  const botARow = storage.defaults.list().find((r) => r.scope === 'bot' && r.id === botA.botId)
+  storage.defaults.save({
+    scope: 'bot',
+    id: botA.botId,
+    version: botARow?.version ?? 0,
+    values: { agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'default' }
+  })
+  return botA
+}
+
+async function createBotB({ botService, storage }: Harness) {
+  const botBRes = await botService.create({ name: 'BotB', agentKind: 'codex', model: 'gpt-5-codex' })
+  if (!botBRes.ok) throw Error(botBRes.error.message)
+  const botB = botBRes.value
+  const botBRow = storage.defaults.list().find((r) => r.scope === 'bot' && r.id === botB.botId)
+  storage.defaults.save({
+    scope: 'bot',
+    id: botB.botId,
+    version: botBRow?.version ?? 0,
+    values: { agent: 'codex', modelAgent: 'codex', model: 'gpt-5-codex', effort: 'xhigh', safetyMode: 'bypass' }
+  })
+  return botB
+}
+
+async function createParent(h: Harness) {
+  const botA = await createBotA(h)
+  const parent = await h.botService.createSession(botA.botId, 'Parent')
+  if (!parent.ok) throw Error(parent.error.message)
+  return { botA, parentId: parent.value.sessionId, initialLaunch: parent.value.launch }
+}
+
+async function editParent({ supervisor, dispatcher, ui }: Harness, parentId: string) {
+  const started = await supervisor.sendTurn(parentId, 'hello')
+  if (!started.ok) throw Error(started.error.message)
+  for (const change of [
+    { configId: 'model', value: 'opus' },
+    { configId: 'thought_level', value: 'high' },
+    { configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
+  ]) {
+    const response = await dispatcher.handler.onRpcRequest(ui, {
+      id: 'parent-' + change.configId,
+      method: RPC_METHOD.AGENT_SET_CONFIG,
+      params: { sessionId: parentId, ...change }
+    })
+    if (response.error) throw Error(response.error.message)
+  }
+}
+
+async function createLiveParent(h: Harness) {
+  const { parentId } = await createParent(h)
+  await editParent(h, parentId)
+  return parentId
+}
+
+it('cleans up a failed scenario without closing another instance', () => {
+  const other = createWorkerHarness()
+  let failedDir = ''
+  onTestFinished(() => {
+    expect(existsSync(failedDir)).toBe(false)
+    expect(other.storage.defaults.list()).toEqual([])
+  })
+  expect(() => {
+    failedDir = createWorkerHarness().dir
+    expect(existsSync(failedDir)).toBe(true)
+    throw new Error('scenario failed')
+  }).toThrow('scenario failed')
+})
+
+it('keeps project edits out of global defaults and fresh chats', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, ui, sessionService, storage } = h
+  const before = storage.defaults.list()
   const proj1Res = await dispatcher.handler.onRpcRequest(ui, {
     id: 'p1',
     method: RPC_METHOD.AGENT_CREATE,
@@ -335,75 +131,32 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     effort: 'medium',
     safetyMode: 'accept-edits'
   })
+  expect(storage.defaults.list()).toEqual(before)
+})
 
-  // 2. Create Bot A (default: claude + sonnet + medium + default) and Bot B (default: codex + gpt-5-codex + xhigh + bypass).
-  const botARes = await botService.create({ name: 'BotA', agentKind: 'claude', model: 'sonnet' })
-  if (!botARes.ok) throw Error(botARes.error.message)
-  const botA = botARes.value
-  const botARow = storage.defaults.list().find((r) => r.scope === 'bot' && r.id === botA.botId)
-  storage.defaults.save({
-    scope: 'bot',
-    id: botA.botId,
-    version: botARow?.version ?? 0,
-    values: { agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'default' }
+it('keeps live Bot edits out of saved defaults and fresh chats', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { botService, storage, sessionService } = h
+  const { botA, parentId, initialLaunch } = await createParent(h)
+  const before = storage.defaults.list()
+  expect(initialLaunch).toEqual({ model: 'sonnet', effort: 'medium', safetyMode: 'default' })
+  await editParent(h, parentId)
+  expect(storage.defaults.list()).toEqual(before)
+  expect(sessionService.getSession(parentId)?.launch).toMatchObject({ model: 'opus', effort: 'high', safetyMode: 'bypass' })
+  expect(storage.defaults.list().find(row => row.id === botA.botId)?.values).toEqual({
+    agent: 'claude', modelAgent: 'claude', model: 'sonnet', effort: 'medium', safetyMode: 'default'
   })
-
-  const botBRes = await botService.create({ name: 'BotB', agentKind: 'codex', model: 'gpt-5-codex' })
-  if (!botBRes.ok) throw Error(botBRes.error.message)
-  const botB = botBRes.value
-  const botBRow = storage.defaults.list().find((r) => r.scope === 'bot' && r.id === botB.botId)
-  storage.defaults.save({
-    scope: 'bot',
-    id: botB.botId,
-    version: botBRow?.version ?? 0,
-    values: { agent: 'codex', modelAgent: 'codex', model: 'gpt-5-codex', effort: 'xhigh', safetyMode: 'bypass' }
-  })
-
-  const parentChatRes = await botService.createSession(botA.botId, 'Parent')
-  if (!parentChatRes.ok) throw Error(parentChatRes.error.message)
-  const parentId = parentChatRes.value.sessionId
-  expect(parentChatRes.value.launch).toEqual({ model: 'sonnet', effort: 'medium', safetyMode: 'default' })
-
-  // Start parent chat and switch its live footer to opus + high + bypass.
-  await supervisor.sendTurn(parentId, 'hello')
-  await dispatcher.handler.onRpcRequest(ui, {
-    id: 'par-m',
-    method: RPC_METHOD.AGENT_SET_CONFIG,
-    params: { sessionId: parentId, configId: 'model', value: 'opus' }
-  })
-  await dispatcher.handler.onRpcRequest(ui, {
-    id: 'par-e',
-    method: RPC_METHOD.AGENT_SET_CONFIG,
-    params: { sessionId: parentId, configId: 'thought_level', value: 'high' }
-  })
-  await dispatcher.handler.onRpcRequest(ui, {
-    id: 'par-mode',
-    method: RPC_METHOD.AGENT_SET_CONFIG,
-    params: { sessionId: parentId, configId: 'mode', value: 'bypass', confirmDangerousBypass: true }
-  })
-
-  // Another new Bot A conversation still cleanly uses Bot A's saved defaults (unpolluted).
   const botAChat2 = await botService.createSession(botA.botId, 'Fresh')
   if (!botAChat2.ok) throw Error(botAChat2.error.message)
   expect(botAChat2.value.launch).toEqual({ model: 'sonnet', effort: 'medium', safetyMode: 'default' })
+})
 
-  // 3a. Default same-host project Worker (no --agent/--model/--effort) inherits parent's LIVE 4-tuple (claude + opus + high + bypass).
-  const wDefaultRes = await dispatcher.handler.onRpcRequest(cli, {
-    id: 'w-def',
-    method: RPC_METHOD.WORKER_START,
-    params: { fromBotSession: parentId, workspaceId: 'ws-1', initialPrompt: 'implement feature' }
-  })
-  expect(wDefaultRes.error).toBeUndefined()
-  const wDefault = wDefaultRes.result as { sessionId: string }
-  expect(spawns.at(-1)).toMatchObject({
-    sessionId: wDefault.sessionId,
-    kind: 'claude',
-    model: 'opus',
-    effort: 'high',
-    safetyMode: 'bypass'
-  })
-
-  // 3b. Cross-engine Worker (--agent codex, no --model/--effort) does NOT pass 'opus', uses codex defaults, AND translates bypass directly!
+it('uses target defaults across engines and reports unsupported safety fallback', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, cli, spawns } = h
+  const parentId = await createLiveParent(h)
   const wCrossRes = await dispatcher.handler.onRpcRequest(cli, {
     id: 'w-cross',
     method: RPC_METHOD.WORKER_START,
@@ -419,7 +172,43 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     safetyMode: 'bypass'
   })
 
-  // 3c. Explicit --agent + --model + --effort overrides work cleanly, and invalid catalog effort is rejected.
+  const wLimitedRes = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'w-lim',
+    method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: parentId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'limited mode' }
+  })
+  expect(wLimitedRes.error).toBeUndefined()
+  expect(wLimitedRes.result).toMatchObject({ launch: { safetyMode: 'default' } })
+  expect((wLimitedRes.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
+  expect(spawns.at(-1)).toMatchObject({ kind: 'limited', safetyMode: undefined })
+})
+
+it('uses the target engine global model and effort when available', async () => {
+  const h = createWorkerHarness()
+  h.storage.defaults.save({
+    scope: 'global', id: '', version: 0,
+    values: { agent: 'codex', modelAgent: 'codex', model: 'gpt-5-codex', effort: 'medium' }
+  })
+  const parentId = await createLiveParent(h)
+  const result = await h.dispatcher.handler.onRpcRequest(h.cli, {
+    id: 'codex-defaults',
+    method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: parentId, workspaceId: 'ws-1', agent: 'codex', initialPrompt: 'cross engine' }
+  })
+  expect(result.error).toBeUndefined()
+  expect(h.spawns.at(-1)).toMatchObject({
+    sessionId: (result.result as { sessionId: string }).sessionId,
+    kind: 'codex', model: 'gpt-5-codex', effort: 'medium', safetyMode: 'bypass'
+  })
+})
+
+it('rejects invalid effort before launch and accepts explicit overrides', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, cli, spawns, turns } = h
+  const parentId = await createLiveParent(h)
+  expect(spawns.map(call => call.sessionId)).toEqual([parentId])
+  expect(turns.map(call => call.sessionId)).toEqual([parentId])
   const wBadEffort = await dispatcher.handler.onRpcRequest(cli, {
     id: 'w-bad',
     method: RPC_METHOD.WORKER_START,
@@ -433,6 +222,8 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     }
   })
   expect(wBadEffort.error?.code).toBe('INVALID_ARGUMENT')
+  expect(spawns).toHaveLength(1)
+  expect(turns).toHaveLength(1)
 
   const wExplicitRes = await dispatcher.handler.onRpcRequest(cli, {
     id: 'w-exp',
@@ -453,25 +244,24 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     effort: 'xhigh',
     safetyMode: 'bypass'
   })
+})
 
-  // 3d. An unsupported cross-engine mode uses the observed target default and reports the change.
-  const wLimitedRes = await dispatcher.handler.onRpcRequest(cli, {
-    id: 'w-lim',
-    method: RPC_METHOD.WORKER_START,
-    params: { fromBotSession: parentId, workspaceId: 'ws-1', agent: 'limited', initialPrompt: 'limited mode' }
-  })
-  expect(wLimitedRes.error).toBeUndefined()
-  expect(wLimitedRes.result).toMatchObject({ launch: { safetyMode: 'default' } })
-  expect((wLimitedRes.result as { safetyModeNotice?: string }).safetyModeNotice).toContain('默认模式 default')
-  expect(spawns.at(-1)).toMatchObject({ kind: 'limited', safetyMode: undefined })
-
-  // 4. Bot delegation (--bot BotB) rejects --agent/--model/--effort and uses Bot B's own 4-tuple.
+it('rejects Bot overrides before launch and uses the delegated Bot defaults', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, cli, spawns, turns } = h
+  const parentId = await createLiveParent(h)
+  const botB = await createBotB(h)
+  expect(spawns.map(call => call.sessionId)).toEqual([parentId])
+  expect(turns.map(call => call.sessionId)).toEqual([parentId])
   const badDelegation = await dispatcher.handler.onRpcRequest(cli, {
     id: 'd-bad',
     method: RPC_METHOD.WORKER_START,
     params: { fromBotSession: parentId, targetBotId: botB.botId, model: 'opus', initialPrompt: 'nope' }
   })
   expect(badDelegation.error?.code).toBe('INVALID_ARGUMENT')
+  expect(spawns).toHaveLength(1)
+  expect(turns).toHaveLength(1)
 
   const okDelegation = await dispatcher.handler.onRpcRequest(cli, {
     id: 'd-ok',
@@ -485,8 +275,30 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     effort: 'xhigh',
     safetyMode: 'bypass'
   })
+})
 
-  // 5. Human edits existing Worker footer to haiku + low + plan -> hibernate -> parent sends follow-up -> Worker preserves haiku + low + plan!
+it('inherits live settings and resumes with Worker edits on follow-up', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, cli, ui, spawns, supervisor, claude, sessionService, storage } = h
+  const parentId = await createLiveParent(h)
+  const before = storage.defaults.list()
+  const wDefaultRes = await dispatcher.handler.onRpcRequest(cli, {
+    id: 'w-def',
+    method: RPC_METHOD.WORKER_START,
+    params: { fromBotSession: parentId, workspaceId: 'ws-1', initialPrompt: 'implement feature' }
+  })
+  expect(wDefaultRes.error).toBeUndefined()
+  const wDefault = wDefaultRes.result as { sessionId: string }
+  expect(spawns.at(-1)).toMatchObject({
+    sessionId: wDefault.sessionId,
+    kind: 'claude',
+    model: 'opus',
+    effort: 'high',
+    safetyMode: 'bypass'
+  })
+
+  // Local Worker edits must survive hibernation and a new dispatch from the parent.
   await dispatcher.handler.onRpcRequest(ui, {
     id: 'w-edit-m',
     method: RPC_METHOD.AGENT_SET_CONFIG,
@@ -528,7 +340,45 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
     effort: 'low',
     safetyMode: 'plan'
   })
+  expect(storage.defaults.list()).toEqual(before)
+})
 
+it('executes a repeated local Worker request only once', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { dispatcher, cli, spawns, turns } = h
+  const parentId = await createLiveParent(h)
+  const params = { fromBotSession: parentId, workspaceId: 'ws-1', requestId: 'job', initialPrompt: 'do once' }
+  const first = await dispatcher.handler.onRpcRequest(cli, { id: 'a', method: RPC_METHOD.WORKER_START, params })
+  expect(first.error).toBeUndefined()
+  const { sessionId, dispatchId } = first.result as { sessionId: string; dispatchId: string }
+  expect(dispatchId).toBeTruthy()
+  expect(turns.at(-1)?.sessionId).toBe(sessionId)
+  const retry = await dispatcher.handler.onRpcRequest(cli, { id: 'b', method: RPC_METHOD.WORKER_START, params })
+  expect(retry.error).toBeUndefined()
+  expect(retry.result).toMatchObject({ sessionId, dispatchId })
+  expect(spawns.map(call => call.sessionId)).toEqual([parentId, sessionId])
+  expect(turns.map(call => call.sessionId)).toEqual([parentId, sessionId])
+
+  const send = { fromBotSession: parentId, sessionId, requestId: 'next', content: 'continue once' }
+  const next = await dispatcher.handler.onRpcRequest(cli, { id: 'c', method: RPC_METHOD.WORKER_SEND, params: send })
+  expect(next.error).toBeUndefined()
+  const nextId = (next.result as { dispatchId: string }).dispatchId
+  expect(nextId).toBeTruthy()
+  expect(nextId).not.toBe(dispatchId)
+  expect(turns.at(-1)).toEqual({ sessionId, content: 'continue once' })
+  const repeated = await dispatcher.handler.onRpcRequest(cli, { id: 'd', method: RPC_METHOD.WORKER_SEND, params: send })
+  expect(repeated.error).toBeUndefined()
+  expect(repeated.result).toMatchObject({ sessionId, dispatchId: nextId })
+  expect(turns.map(call => call.sessionId)).toEqual([parentId, sessionId, sessionId])
+  expect(spawns.map(call => call.sessionId)).toEqual([parentId, sessionId])
+})
+
+it('restores native launch modes and checks current adapter support', async () => {
+  const h = createWorkerHarness()
+  seedGlobal(h)
+  const { storage, dispatcher, ui, cli, botService, supervisor, spawns, adapters, claude } = h
+  const botA = await createBotA(h)
   const oldGlobal = storage.defaults.list().find(row => row.scope === 'global')!
   const saveNative = await dispatcher.handler.onRpcRequest(ui, {
     id: 'native-default', method: RPC_METHOD.SETTINGS_SAVE,
@@ -573,8 +423,10 @@ it('enforces three-way launch config isolation across global/Bot defaults, live 
   expect(spawns.at(-1)?.nativeLaunchMode).toBe('native-special')
   expect((await supervisor.hibernate(nativeSession.sessionId)).ok).toBe(true)
   adapters.set('claude', { ...claude.adapter, nativeLaunchModes: [] })
+  const spawnCount = spawns.length
   const unavailable = await supervisor.sendTurn(nativeSession.sessionId, 'resume again')
   expect(unavailable.ok).toBe(false)
+  expect(spawns).toHaveLength(spawnCount)
   if (!unavailable.ok) expect(unavailable.error.message).toContain('未声明支持')
   adapters.set('claude', claude.adapter)
 
