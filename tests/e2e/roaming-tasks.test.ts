@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -12,12 +12,13 @@ import {
   type TaskRecord,
   type TaskUnmergeResult
 } from '../../contracts/index.js'
-import { plugin, writeTrustedSingleFilePlugin } from './task-fixture.js'
+import { delegationFixturePlugin } from './delegation-fixture.js'
+import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 
 async function bootNode(harborHome: string, name: string) {
   const dir = join(harborHome, 'config', 'agents')
   await mkdir(dir, { recursive: true })
-  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', plugin)
+  await writeTrustedSingleFilePlugin(dir, 'fixture.mjs', delegationFixturePlugin)
   const daemon = await startHarborDaemon({
     harborHome,
     wsHost: '127.0.0.1',
@@ -198,7 +199,7 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
     expect((await a.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)).some((t) => t.id === taskA.id)).toBe(true)
 
     // Idempotent reservedSessionId on pure-compute-node Bot delegate start
-    const bot = await a.call<BotRecord>('bot.create', { name: 'Runner', agentKind: 'task-fixture' })
+    const bot = await a.call<BotRecord>('bot.create', { name: 'Runner', agentKind: 'delegation-fixture' })
     const reserved = taskReservedSessionId(taskA.id)
     const firstStart = await b.call<{ sessionId: string }>('node.call', {
       nodeId: a.nodeId,
@@ -226,6 +227,9 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
     })
     expect(firstStart.sessionId).toBe(reserved)
     expect(secondStart.sessionId).toBe(reserved)
+    const lines = await readFile(join(root, 'a', 'adapter-log.jsonl'), 'utf8')
+    expect(lines.trim().split('\n').map(line => JSON.parse(line)).filter(turn => turn.sessionId === reserved))
+      .toMatchObject([{ sessionId: reserved, userPrompt: 'hello' }])
   } finally {
     await a.close().catch(() => {})
     await b.close().catch(() => {})

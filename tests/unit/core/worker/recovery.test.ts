@@ -213,3 +213,33 @@ it('defers failed notifications without losing the attempt count', () => {
   vi.advanceTimersByTime(60000)
   expect(workers.outbox.due()).toMatchObject([{ dispatchId: dispatch.dispatchId, attempts: 1 }])
 })
+
+it('retains a pending remote follow-up across restart and reports its verified result once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-remote-recovery-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'state.db')
+  const db = new DatabaseSync(path)
+  onTestFinished(() => db.close())
+  db.exec('CREATE TABLE agent_events(session_id TEXT,seq INTEGER,timestamp_ms INTEGER,event_json TEXT)')
+  const bus = createEventBus()
+  const workerSessionId = '@' + 'a'.repeat(64) + '/child'
+  const first = createWorkerService(path, bus)
+  const follow = { ...args, workerSessionId, requestId: 'follow', beforeSeq: 12 }
+  let dispatchId: string
+  try {
+    const initial = first.start({ ...args, workerSessionId })
+    first.syncRemote(initial.dispatchId, { status: 'completed', endSeq: 12 })
+    first.outbox.consume(initial.dispatchId, 12)
+    dispatchId = first.start(follow).dispatchId
+  } finally {
+    first.close()
+  }
+  const restored = createWorkerService(path, bus)
+  onTestFinished(() => restored.close())
+  expect(restored.prior('p', 'follow')).toMatchObject({ dispatchId, status: 'uncertain', beforeSeq: 12 })
+  expect(restored.outbox.due()).toEqual([])
+  expect(() => restored.start(follow)).toThrow('unfinished')
+  restored.syncRemote(dispatchId, { status: 'completed', endSeq: 17 })
+  restored.syncRemote(dispatchId, { status: 'completed', endSeq: 17 })
+  expect(restored.outbox.due()).toMatchObject([{ dispatchId, seq: 17 }])
+})
