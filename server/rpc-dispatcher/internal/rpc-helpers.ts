@@ -9,7 +9,6 @@ import {
   type IEventBus,
   type IPtyRuntime,
   type IWorkspaceService,
-  type LanStatus,
   type PermissionTier,
   type Result,
   type RpcResponse,
@@ -76,11 +75,6 @@ export interface RpcDispatcherDeps {
     params: Record<string, unknown>,
     stillAuthorized?: () => boolean
   ) => Promise<Result<unknown>>
-  readonly onLanRequest?: (
-    method: string,
-    params: Record<string, unknown>,
-    stillAuthorized?: () => boolean
-  ) => Promise<Result<LanStatus>>
   readonly ptyRuntime: IPtyRuntime
   readonly workspaceService: IWorkspaceService
   readonly sessionService: ISessionService

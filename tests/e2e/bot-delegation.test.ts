@@ -772,7 +772,7 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
           ok: false,
           error: { code: 'UNAUTHORIZED' }
         })
-        expect(await managed.call(RPC_METHOD.LAN_ENABLE, { host: '127.0.0.1' })).toMatchObject({
+        expect(await managed.call(RPC_METHOD.HUB_MANAGE, { action: 'setLan', enabled: true, host: '127.0.0.1' })).toMatchObject({
           ok: false,
           error: { code: 'UNAUTHORIZED' }
         })

@@ -702,6 +702,7 @@ export function createClaudeAdapter(adapterOptions: ClaudeAdapterOptions = {}): 
   return {
     kind: 'claude',
     supportsStructured: true,
+    safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
     manifest: CLAUDE_MANIFEST,
 
     async spawnStructured(

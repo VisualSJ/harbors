@@ -391,6 +391,8 @@ it('keeps the denied pairing notice mounted without unmounting when the host rej
             this.onmessage?.({
               data: JSON.stringify({
                 type: 'hub.welcome',
+                compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+                effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
                 connectionId: 'hc_gate_deny',
                 actorId: this.clientId,
                 role: 'client',
@@ -545,6 +547,8 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
             this.onmessage?.({
               data: JSON.stringify({
                 type: 'hub.welcome',
+                compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: COMPAT_PROTOCOL_VERSION, wireVersion: 1,
+                effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024,
                 connectionId: 'hc_paired_gate',
                 actorId: this.clientId,
                 role: 'client',

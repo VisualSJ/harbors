@@ -99,7 +99,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
   it('rejects oversized relay frames per path maxFrameBytes without disconnecting other sessions on the same Hub', async () => {
     const secret = 'relay-limit-test-secret-0123456789'
     const hub = await createHubServer({ host: '127.0.0.1', port: 0, secret })
-    async function connectPrivate(maxFrameBytes: number) {
+    async function connectPrivate(maxFrameBytes: number, capabilities = ['e2ee-relay']) {
       const key = generateEd25519KeyPair()
       const nodeId = nodeIdFromPublicKey(key.publicKey)
       const ws = new WebSocket(hub.wsUrl)
@@ -119,6 +119,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
           visibility: 'discoverable',
           compatTag: COMPAT_PROTOCOL_TAG,
           protocolVersion: COMPAT_PROTOCOL_VERSION,
+          capabilities,
           maxFrameBytes
         })
       )
@@ -152,6 +153,16 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
           upgradeTarget: 'remote'
         })
       }
+      // Adding fromId on the outbound hop is enough to exceed the receiver's budget.
+      const edge = JSON.stringify({
+        type: 'hub.relay', toId: smallReceiver.nodeId, channelId: 'ch_edge',
+        payload: { kind: 'e2ee.frame', seq: 1, data: 'A'.repeat(800) }
+      })
+      expect(Buffer.byteLength(edge)).toBeLessThan(1024)
+      sender.ws.send(edge)
+      await vi.waitFor(() => expect(sender.messages.filter(m =>
+        m.type === 'hub.error' && m.code === 'FRAME_LIMIT_EXCEEDED')).toHaveLength(2))
+      expect(smallReceiver.messages.some(m => m.type === 'hub.relay')).toBe(false)
       // Sender and other sessions stay open and healthy!
       expect(sender.ws.readyState).toBe(WebSocket.OPEN)
       expect(smallReceiver.ws.readyState).toBe(WebSocket.OPEN)
@@ -169,6 +180,19 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
         expect(healthyPeer.messages.some((m) => m.type === 'hub.relay' && m.channelId === 'ch_ok')).toBe(true)
       )
 
+      const limited = await connectPrivate(8192, [])
+      limited.ws.send(JSON.stringify({ type: 'hub.query_directory' }))
+      sender.ws.send(JSON.stringify({
+        type: 'hub.relay', toId: limited.nodeId, channelId: 'ch_limited',
+        payload: { kind: 'e2ee.frame', seq: 1, data: 'b2s=' }
+      }))
+      await vi.waitFor(() => {
+        for (const endpoint of [sender, limited]) {
+          expect(endpoint.messages.some(m => m.type === 'hub.error' && m.code === 'CAPABILITY_PATH_UNSUPPORTED')).toBe(true)
+        }
+      })
+      expect(limited.messages.some(m => m.type === 'hub.relay' || m.type === 'hub.directory')).toBe(false)
+      limited.ws.close()
       sender.ws.close()
       smallReceiver.ws.close()
       healthyPeer.ws.close()
@@ -281,7 +305,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
     expect(serverRes.ok).toBe(true)
     if (!serverRes.ok) return
 
-    async function sendUnixHello(buildId?: string) {
+    async function sendUnixHello(buildId?: string, legacy = false) {
       const sock = connect(socketPath)
       await once(sock, 'connect')
       const dec = new FrameDecoder()
@@ -301,8 +325,9 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
         id: 'u-hello',
         method: RPC_METHOD.HELLO,
         params: {
-          compatTag: COMPAT_PROTOCOL_TAG,
+          ...(!legacy && { compatTag: COMPAT_PROTOCOL_TAG }),
           protocolVersion: PROTOCOL_VERSION,
+          capabilities: ['binary-frames', 'unsupported'],
           token,
           clientKind: 'cli',
           ...(buildId ? { buildId } : {})
@@ -315,6 +340,8 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
     }
 
     try {
+      const legacy = await sendUnixHello('daemon-v2', true)
+      expect(legacy.error?.details).toMatchObject({ compatError: { code: 'LEGACY_PRE_BASELINE' } })
       const mismatch = await sendUnixHello('cli-v1')
       expect(mismatch.error?.code).toBe('CONFLICT')
       expect(mismatch.error?.message).toContain('本机 CLI 与 Daemon 构建不一致')
@@ -322,7 +349,7 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
 
       const okMatch = await sendUnixHello('daemon-v2')
       expect(okMatch.error).toBeUndefined()
-      expect(okMatch.result).toMatchObject({ authenticated: true, buildId: 'daemon-v2' })
+      expect(okMatch.result).toMatchObject({ authenticated: true, buildId: 'daemon-v2', capabilities: ['binary-frames'] })
     } finally {
       await serverRes.value.close()
       await rm(dir, { recursive: true, force: true })
@@ -369,7 +396,8 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
         identity: { nodeId: id, publicKey: key.publicKey, secretKey: key.secretKey },
         protocolVersion,
         compatSteps,
-        getRelayNegotiation: () => ({ maxFrameBytes: 4 * 1024 * 1024 }),
+        ...(id === idC ? { capabilities: ['workbench'], maxFrameBytes: 8192 } : {}),
+        getRelayNegotiation: () => ({ maxFrameBytes: id === idA ? 4096 : 4 * 1024 * 1024 }),
         sendRelay(_hubId, toId, channelId, payload) {
           let forwarded: HubEnvelopePayload = payload
           if (tamperNextInit && payload.kind === 'e2ee.init') {
@@ -424,7 +452,12 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
       localName: 'A',
       timeoutMs: 2000
     })
-    expect(sameGenRoute.negotiation?.wireVersion).toBe(2)
+    expect(sameGenRoute.negotiation).toMatchObject({
+      wireVersion: 2, maxFrameBytes: 4096, effectiveCapabilities: ['workbench']
+    })
+    await expect(sameGenRoute.call({ op: 'taskSync', versionVector: {} })).rejects.toThrow(/协商/)
+    await expect(sameGenRoute.call({ op: 'send', sessionId: 's', text: 'x'.repeat(5000) })).rejects.toThrow(/BACKPRESSURE/)
+    await expect(sameGenRoute.call({ op: 'list' })).resolves.toMatchObject({ ok: true })
     expect(v1ToV2Spy.up).not.toHaveBeenCalled()
     expect(v1ToV2Spy.down).not.toHaveBeenCalled()
 
@@ -646,9 +679,15 @@ describe('ADR-0020 stage 2 protocol compatibility acceptance', () => {
       await hubV1.close()
       await vi.waitFor(() => expect(connector.isOnline()).toBe(false))
 
-      hubV2 = await createHubServer({ host: '127.0.0.1', port, publicMode: true, protocolVersion: 2 })
+      expect(connector.getNegotiation()).toBeUndefined()
+      hubV2 = await createHubServer({
+        host: '127.0.0.1', port, publicMode: true, protocolVersion: 2,
+        capabilities: ['e2ee-relay'], maxFrameBytes: 32768
+      })
       await vi.waitFor(() => expect(connector.isOnline()).toBe(true), { timeout: 5000 })
-      expect(connector.getNegotiation()?.wireVersion).toBe(1)
+      expect(connector.getNegotiation()).toMatchObject({
+        wireVersion: 1, effectiveCapabilities: ['e2ee-relay'], maxFrameBytes: 32768
+      })
       expect(statusEvents.filter(Boolean).length).toBeGreaterThanOrEqual(2)
     } finally {
       connector.close()

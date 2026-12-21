@@ -1,5 +1,5 @@
-import { CHAT_ATTACHMENT_LIMITS as limits, CHAT_IMAGE_TYPES, CHAT_TEXT_TYPES } from '@harbor/contracts'
-import type { AgentEvent } from '@harbor/contracts'
+import { CHAT_ATTACHMENT_LIMITS as limits, CHAT_IMAGE_TYPES, CHAT_TEXT_TYPES } from '../../primitives/index.js'
+import type { AgentEvent } from './agent-events.js'
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -16,7 +16,7 @@ function validAttachments(value: unknown) {
   return Array.isArray(value) && value.length <= limits.count && value.every(item => {
     if (!object(item) || Object.keys(item).length !== 5 || typeof item.id !== 'string' ||
         !/^[a-zA-Z0-9_-]{1,128}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() ||
-        Buffer.byteLength(item.name) > 255 || /[\x00-\x1f\x7f/\\]/.test(item.name) ||
+        new TextEncoder().encode(item.name).byteLength > 255 || /[\x00-\x1f\x7f/\\]/.test(item.name) ||
         !id(item.mimeType) || typeof item.size !== 'number' || !Number.isSafeInteger(item.size) ||
         item.size <= 0 || (total += item.size) > limits.total) return false
     return item.kind === 'image' ? item.size <= limits.image && oneOf(item.mimeType, ...CHAT_IMAGE_TYPES)
@@ -26,7 +26,7 @@ function validAttachments(value: unknown) {
 
 // Older SQLite databases contain arbitrary JSON. Validate discriminants and the
 // fields consumed by reducers before letting a row reach the supervisor or UI.
-export function isAgentEvent(event: unknown): event is AgentEvent {
+export function isSessionAgentEvent(event: unknown): event is AgentEvent {
   if (!object(event)) return false
   switch (event.type) {
     case 'agent.detected':
@@ -71,6 +71,13 @@ export function isAgentEvent(event: unknown): event is AgentEvent {
           Number.isFinite(usage.inputTokens) && Number.isFinite(usage.outputTokens) &&
           (usage.cacheReadTokens === undefined || Number.isFinite(usage.cacheReadTokens))))
     }
+    case 'commands.updated':
+      return Array.isArray(event.commands) && event.commands.every(command =>
+        object(command) && id(command.name) && oneOf(command.trigger, '/', '$') &&
+        oneOf(command.kind, 'command', 'skill', 'prompt') &&
+        optionalText(command.description) && optionalText(command.argumentHint) &&
+        optionalText(command.template) &&
+        (command.source === undefined || oneOf(command.source, 'protocol', 'workspace', 'user')))
     case 'config.updated':
       return Array.isArray(event.options) && event.options.every(option =>
         object(option) && id(option.id) && text(option.name) && option.type === 'select' &&

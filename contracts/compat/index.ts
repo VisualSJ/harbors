@@ -13,6 +13,7 @@ export {
   CompatHelloSchema,
   parseCompatHello,
   negotiateProtocol,
+  intersectCapabilities,
   computePathEffectiveCapabilities,
   type ProtocolVersion,
   type BuildId,

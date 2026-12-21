@@ -20,11 +20,11 @@ import {
   FrameDecoder,
   generateEd25519KeyPair,
   generateX25519KeyPair,
-  HUB_CAPABILITIES,
+  HUB_CAPABILITIES, matchesHubWelcome,
   HUB_CLOSE_REASON_INVITE_EXPIRED,
   isPrivateOrLoopbackHostname,
   isValidHex64,
-  MAX_HUB_FRAME_BYTES,
+  MAX_HUB_FRAME_BYTES, fitsRelayFrame,
   negotiateProtocol,
   nodeIdFromPublicKey,
   normalizeBuildId,
@@ -218,6 +218,7 @@ interface StoredIdbIdentityRecord {
 
 export interface SocketLike {
   readyState: number
+  negotiated?: { readonly wireVersion: number; readonly capabilities: readonly string[]; readonly maxFrameBytes: number }
   binaryType?: BinaryType
   onopen: (() => void) | null
   onmessage: ((event: { readonly data: unknown }) => void) | null
@@ -245,6 +246,7 @@ interface LiveHubE2eeSession {
   readonly hubWsUrl: string
   readonly e2ee: E2eeChannel
   readonly localVersion: number
+  readonly maxFrameBytes: number
   readonly wireVersion: number
   readonly compatSteps: readonly CompatStep<any, any>[]
   readonly effectiveCapabilities: readonly string[]
@@ -1177,6 +1179,8 @@ export async function hubBrowserAccess(
     const relayCapabilityRequirements =
       compatOptions.relayCapabilityRequirements ?? CAPABILITY_RELAY_REQUIREMENTS
     const localBuildId = readBrowserBuildId(compatOptions.localBuildId)
+    let challengeVersion: number | undefined
+    let welcomed = false
     let relayCapabilities: readonly string[] | undefined
     let relayMaxFrameBytes: number | undefined
     let relayBuildMismatch = false
@@ -1238,6 +1242,7 @@ export async function hubBrowserAccess(
       }
 
       if (msg.type === 'hub.challenge') {
+        if (challengeVersion !== undefined) return fail('Duplicate Hub challenge')
         const parsedChallenge = parseCompatHello(
           {
             compatTag: msg.compatTag,
@@ -1265,6 +1270,7 @@ export async function hubBrowserAccess(
           fail(hubNeg.error.message, hubNeg.error)
           return
         }
+        challengeVersion = parsedChallenge.value.protocolVersion
         relayCapabilities = hubNeg.value.effectiveCapabilities
         relayMaxFrameBytes = Math.min(
           MAX_HUB_FRAME_BYTES,
@@ -1299,12 +1305,25 @@ export async function hubBrowserAccess(
       }
 
       if (msg.type === 'hub.welcome') {
-        if (msg.effectiveCapabilities) {
-          relayCapabilities = msg.effectiveCapabilities
+        if (welcomed || !challengeVersion || !relayCapabilities || !relayMaxFrameBytes ||
+            !matchesHubWelcome(msg, {
+              effectiveCapabilities: relayCapabilities, maxFrameBytes: relayMaxFrameBytes,
+              wireVersion: Math.min(localVersion, challengeVersion)
+            }, 'client', signer.deviceId, challengeVersion)) {
+          const error = createProtocolCompatError({
+            code: 'INVALID_NEGOTIATION', layer: 'hub', localVersion, upgradeTarget: 'hub',
+            message: 'Hub welcome does not match the negotiated connection'
+          })
+          return fail(error.message, error)
         }
-        if (msg.maxFrameBytes !== undefined) {
-          relayMaxFrameBytes = Math.min(MAX_HUB_FRAME_BYTES, msg.maxFrameBytes)
+        if (!relayCapabilities.includes('e2ee-relay')) {
+          const error = createProtocolCompatError({
+            code: 'CAPABILITY_PATH_UNSUPPORTED', layer: 'hub', localVersion, upgradeTarget: 'hub',
+            message: 'Hub cannot forward encrypted channels'
+          })
+          return fail(error.message, error)
         }
+        welcomed = true
         // Only compare buildId when connecting to the exact same-origin Hub serving this page.
         // External Hubs and remote Host B buildIds MUST NEVER trigger a reload prompt.
         const remoteHubBuildId = normalizeBuildId(msg.buildId)
@@ -1335,6 +1354,7 @@ export async function hubBrowserAccess(
               action,
               compatTag: COMPAT_PROTOCOL_TAG,
               protocolVersion: localVersion,
+              maxFrameBytes: relayMaxFrameBytes,
               capabilities: [...localCapabilities]
             }
           })
@@ -1352,6 +1372,7 @@ export async function hubBrowserAccess(
       }
 
       if (msg.type === 'hub.relay' && msg.fromId === targetNodeId && msg.channelId === channelId) {
+        if (!welcomed) return fail('Expected Hub welcome before relay')
         const payload = msg.payload
 
         if (payload.kind === 'e2ee.close') {
@@ -1416,7 +1437,7 @@ export async function hubBrowserAccess(
             {
               compatTag: payload.compatTag,
               protocolVersion: payload.protocolVersion,
-              capabilities: payload.capabilities ?? []
+              capabilities: payload.capabilities ?? [], maxFrameBytes: payload.maxFrameBytes
             },
             { layer: 'e2ee', localVersion }
           )
@@ -1479,7 +1500,7 @@ export async function hubBrowserAccess(
             ...(relayCapabilities !== undefined ? { relayCapabilities } : {}),
             relayCapabilityRequirements,
             localMaxFrameBytes: MAX_HUB_FRAME_BYTES,
-            remoteMaxFrameBytes: MAX_HUB_FRAME_BYTES,
+            remoteMaxFrameBytes: payload.maxFrameBytes ?? MAX_HUB_FRAME_BYTES,
             ...(relayMaxFrameBytes !== undefined ? { relayMaxFrameBytes } : {})
           })
           if (!pathRes.ok) {
@@ -1496,6 +1517,7 @@ export async function hubBrowserAccess(
             fail('MITM/downgrade detected: E2EE negotiated version or capabilities mismatch')
             return
           }
+          relayMaxFrameBytes = pathRes.value.effectiveMaxFrameBytes ?? MAX_HUB_FRAME_BYTES
           negotiatedWireVersion = e2eeNeg.value.wireVersion
           negotiatedEffectiveCaps = expectedCaps
 
@@ -1516,6 +1538,7 @@ export async function hubBrowserAccess(
             canonicalHubKey: respCanonicalKey,
             compatTag: COMPAT_PROTOCOL_TAG,
             wireVersion: e2eeNeg.value.wireVersion,
+            maxFrameBytes: relayMaxFrameBytes,
             effectiveCapabilities: expectedCaps
           })
 
@@ -1602,6 +1625,7 @@ export async function hubBrowserAccess(
               e2ee: derivedE2ee,
               localVersion,
               wireVersion: negotiatedWireVersion,
+              maxFrameBytes: relayMaxFrameBytes ?? MAX_HUB_FRAME_BYTES,
               compatSteps,
               effectiveCapabilities: negotiatedEffectiveCaps,
               relayBuildMismatch,
@@ -1688,6 +1712,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
   }
 
   function bindToSession(session: LiveHubE2eeSession): void {
+    virtualSocket.negotiated = {
+      wireVersion: session.wireVersion, capabilities: session.effectiveCapabilities, maxFrameBytes: session.maxFrameBytes
+    }
     session.adopted = true
     const { ws, e2ee, targetNodeId, channelId } = session
     let pingSeq = 1
@@ -1811,6 +1838,9 @@ export function createHubE2eeSocket(compatOptions: HubCompatRuntimeOptions = {})
         })
         virtualSocket.close(4002, 'compat transform failed')
         throw lastHubCompatError
+      }
+      if (!fitsRelayFrame(outboundBytes.length, channelId, e2ee.lastSentSeq() + 1, session.maxFrameBytes)) {
+        throw new RangeError('Request exceeds relay frame limit')
       }
       const sealed = e2ee.seal(outboundBytes)
       ws.send(

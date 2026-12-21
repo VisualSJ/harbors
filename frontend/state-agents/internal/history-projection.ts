@@ -1,4 +1,4 @@
-import type { AgentEventEnvelope, AgentHistoryPage, SessionId } from '@harbor/contracts'
+import { isSessionAgentEvent, type AgentEventEnvelope, type AgentHistoryPage, type SessionId } from '@harbor/contracts'
 import { createEmptyAgentSession, reduceAgentEvent } from './agent-reducer.js'
 
 /** A cursor may cross a missing physical sequence only when the server reports a gap. */
@@ -14,7 +14,7 @@ export function pageEvents(page: AgentHistoryPage, id: SessionId, workspace?: st
   }
   const unique = new Map<number, AgentEventEnvelope>()
   for (const event of events) {
-    if (event.sessionId !== id || (workspace && workspace !== event.workspaceId) ||
+    if (!isSessionAgentEvent(event.event) || event.sessionId !== id || (workspace && workspace !== event.workspaceId) ||
         !Number.isSafeInteger(event.seq) || event.seq < fromSeq || event.seq > toSeq) {
       throw new Error('Unexpected agent history event')
     }

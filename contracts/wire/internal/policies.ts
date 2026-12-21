@@ -150,7 +150,7 @@ export interface RequestPolicy {
 }
 const reads = new Set<RpcMethod>([
   'worker.bots','worker.list','worker.get','worker.dispatches',
-  'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'hub.status', 'lan.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
+  'resource.read', 'settings.read', 'hello', 'daemon.status', 'diagnostics.read', 'hub.status', 'node.status', 'workspace.directories', 'workspace.files', 'workspace.list',
   'session.list', 'session.get', 'session.capabilities', 'agent.catalog', 'agent.commands', 'agent.quota', 'agent.listExternal',
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory', 'evolution.status'
@@ -183,12 +183,6 @@ const RPC_AUTHZ_RULES: Readonly<Record<RpcMethod, AuthzActionRule>> = Object.fre
     compositeId: RPC_METHOD.NODE_CALL,
     subActions: COMPOSITE_SUB_ACTION_RULES[RPC_METHOD.NODE_CALL]
   }),
-  [RPC_METHOD.LAN_STATUS]: Object.freeze({ access: 'local_only', isWrite: false, resourceKind: 'system' }),
-  [RPC_METHOD.LAN_ENABLE]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'system' }),
-  [RPC_METHOD.LAN_DISABLE]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'system' }),
-  [RPC_METHOD.LAN_DECIDE]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'system' }),
-  [RPC_METHOD.LAN_MULTI_HOST]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'system' }),
-  [RPC_METHOD.LAN_REVOKE]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'system' }),
   [RPC_METHOD.TERMINAL_CONTROL]: Object.freeze({ access: 'capability', capability: 'terminalControl', isWrite: true, resourceKind: 'terminal' }),
   [RPC_METHOD.DAEMON_PLUGINS]: Object.freeze({ access: 'local_only', isWrite: true, resourceKind: 'plugin' }),
   [RPC_METHOD.DAEMON_STATUS]: Object.freeze({ access: 'local_only', isWrite: false, resourceKind: 'system' }),
@@ -298,7 +292,7 @@ export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.f
     const authzRule = RPC_AUTHZ_RULES[method]
     return [method, Object.freeze({
       route: 'daemon',
-      permission: /^(daemon|hub|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
+      permission: /^(daemon|hub|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
       readonly: reads.has(method),
       timeoutMs: rpcTimeoutMs(method),
       authzRule,

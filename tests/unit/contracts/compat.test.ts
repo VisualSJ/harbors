@@ -364,6 +364,7 @@ describe('contracts/compat adjacent chain', () => {
 describe('contracts/wire HelloResultSchema and capability enums', () => {
   it('validates HelloResultSchema while allowing additive same-generation fields', () => {
     const parsed = HelloResultSchema.safeParse({
+      compatTag: COMPAT_PROTOCOL_TAG, wireVersion: 1,
       protocolVersion: 1,
       capabilities: [...SERVER_CAPABILITIES],
       authenticated: true,

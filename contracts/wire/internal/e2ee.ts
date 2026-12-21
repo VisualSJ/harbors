@@ -1,3 +1,4 @@
+import { MAX_HUB_FRAME_BYTES } from './hub.js'
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
@@ -41,6 +42,7 @@ export interface E2eeTranscriptInput {
    * wireVersion, and canonical sorted effectiveCapabilities under Ed25519.
    */
   readonly compatTag?: string
+  readonly maxFrameBytes?: number
   readonly wireVersion?: number
   readonly effectiveCapabilities?: readonly string[]
 }
@@ -296,7 +298,8 @@ export function computeE2eeTranscriptHash(input: E2eeTranscriptInput): string {
         ? [
             input.compatTag ?? '',
             input.wireVersion !== undefined ? String(input.wireVersion) : '',
-            canonicalCaps
+            canonicalCaps,
+            String(input.maxFrameBytes ?? MAX_HUB_FRAME_BYTES)
           ]
         : [])
     ].join('|')

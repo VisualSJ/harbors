@@ -1,5 +1,5 @@
 import {
-  RPC_METHOD,
+  RPC_METHOD, isSessionAgentEvent,
   type AgentEventEnvelope,
   type AgentHistoryPage,
   type AgentHistoryQuery,
@@ -92,7 +92,7 @@ function approvalSnapshot(page: AgentHistoryPage, model: AgentSessionModel) {
   const pending = (page.pendingApprovals ?? []).filter(envelope =>
     envelope.sessionId === page.sessionId && envelope.workspaceId === model.workspaceId &&
     envelope.seq > 0 && envelope.seq <= page.throughSeq &&
-    envelope.event.type === 'approval.requested')
+    isSessionAgentEvent(envelope.event) && envelope.event.type === 'approval.requested')
   return pending.sort((a, b) => a.seq - b.seq)
     .reduce(reduceAgentEvent, { ...model, lastSeq: 0, approvals: [] } as AgentSessionModel).approvals
 }
@@ -244,6 +244,9 @@ export function createAgentHistory(host: Host) {
         const base = host.current(channel.id) ?? createEmptyAgentSession(channel.id,
           events[0]?.workspaceId ?? snapshot.pendingApprovals?.[0]?.workspaceId ?? '')
         let model = base
+        for (const envelope of events) {
+          if (envelope.event.type === 'commands.updated') model = reduceAgentEvent(model, envelope)
+        }
         if (repairThrough !== undefined) {
           for (const envelope of events) {
             const event = envelope.event
@@ -399,6 +402,14 @@ export function createAgentHistory(host: Host) {
     },
     applyAgentEvent(envelope: AgentEventEnvelope, trace?: TraceContext) {
       const channel = liveChannel(envelope.sessionId)
+      if (!isSessionAgentEvent(envelope.event)) {
+        // An unknown live event cannot certify continuity. Only history can resolve the gap.
+        if (channel && Number.isSafeInteger(envelope.seq) && envelope.seq > channel.cursor) {
+          channel.missed = Math.max(channel.missed, envelope.seq)
+          schedule(channel)
+        }
+        return
+      }
       const delivery = { envelope, trace }
       if (!channel || !Number.isSafeInteger(envelope.seq) || envelope.seq <= channel.cursor ||
           channel.queued.has(envelope.seq)) return observe(delivery, 'dropped')

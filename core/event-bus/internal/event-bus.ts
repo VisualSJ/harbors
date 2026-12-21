@@ -39,7 +39,7 @@ export function createEventBus(options: EventBusOptions = {}): IEventBus {
 
   return {
     publish(event: ServerEvent): void {
-      if (!diagnostics || event.kind === 'lan') return deliver(event)
+      if (!diagnostics) return deliver(event)
       const trace = event.trace ?? createTrace(diagnostics.current())
       diagnostics.run(trace, () => {
         diagnostics.record({

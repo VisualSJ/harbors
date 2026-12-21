@@ -28,14 +28,3 @@ export interface LanDevice {
   readonly maxExpiresAtMs?: number
   readonly graceExpiresAtMs?: number
 }
-
-export interface LanStatus {
-  readonly restoreError?: string
-  readonly enabled: boolean
-  readonly hosts: readonly string[]
-  readonly url?: string
-  readonly fingerprint?: string
-  readonly certificatePath?: string
-  readonly pending: readonly LanRequest[]
-  readonly devices: readonly LanDevice[]
-}

@@ -4,7 +4,7 @@ import {
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   computeHubAuthHmac,
-  HUB_CAPABILITIES,
+  HUB_CAPABILITIES, matchesHubWelcome, createProtocolCompatError,
   MAX_HUB_FRAME_BYTES,
   negotiateProtocol,
   parseCompatHello,
@@ -176,6 +176,7 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
 
   function stopPingAndClearMetrics(): void {
     authenticated = false
+    negotiation = undefined
     rttMs = undefined
     awaitingPong = false
     missedPongs = 0
@@ -229,6 +230,7 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
       return
     }
     ws = socket
+    let challengeVersion: number | undefined
 
     socket.on('open', () => {
       if (ws !== socket || closed) return
@@ -267,8 +269,16 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
         return
       }
 
+      if (!authenticated && !['hub.challenge', 'hub.welcome', 'hub.error'].includes(msg.type)) {
+        socket.close(4002, 'expected hub handshake')
+        return
+      }
       switch (msg.type) {
         case 'hub.challenge': {
+          if (challengeVersion !== undefined) {
+            socket.close(4002, 'duplicate challenge')
+            return
+          }
           emitStatus(false, 'authenticating')
           const parsedChallenge = parseCompatHello(
             {
@@ -299,6 +309,7 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
             try { socket.close(4002, 'protocol incompatible') } catch { socket.terminate() }
             return
           }
+          challengeVersion = parsedChallenge.value.protocolVersion
           const hubLimit = parsedChallenge.value.maxFrameBytes ?? localMaxFrameBytes
           negotiation = {
             wireVersion: neg.value.wireVersion,
@@ -337,17 +348,20 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
           return
         }
         case 'hub.welcome': {
+          if (authenticated || !negotiation || !challengeVersion ||
+              !matchesHubWelcome(msg, negotiation, 'node', options.identity.nodeId, challengeVersion)) {
+            lastCompatError = createProtocolCompatError({
+              code: 'INVALID_NEGOTIATION', layer: 'hub', localVersion, upgradeTarget: 'hub',
+              message: 'Hub welcome does not match the negotiated connection'
+            })
+            lastError = lastCompatError.message
+            socket.close(4002, 'invalid hub welcome')
+            return
+          }
           authenticated = true
           attempt = 0
           lastError = undefined
           lastCompatError = undefined
-          if (msg.wireVersion !== undefined || msg.effectiveCapabilities !== undefined || msg.maxFrameBytes !== undefined) {
-            negotiation = {
-              wireVersion: msg.wireVersion ?? negotiation?.wireVersion ?? localVersion,
-              effectiveCapabilities: msg.effectiveCapabilities ?? negotiation?.effectiveCapabilities ?? [],
-              maxFrameBytes: Math.min(localMaxFrameBytes, msg.maxFrameBytes ?? negotiation?.maxFrameBytes ?? localMaxFrameBytes)
-            }
-          }
           awaitingPong = false
           missedPongs = 0
           emitStatus(true, 'connected')
@@ -411,7 +425,7 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
     getRttMs: () => rttMs,
     getLastError: () => lastError,
     getLastCompatError: () => lastCompatError,
-    getNegotiation: () => negotiation,
+    getNegotiation: () => authenticated ? negotiation : undefined,
     waitUntilConnected(timeoutMs = 5000): Promise<boolean> {
       if (authenticated && ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(true)
       if (closed || linkState === 'config_invalid' || linkState === 'auth_failed') {
@@ -431,7 +445,7 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
       })
     },
     syncPolicy(): void {
-      if (!authenticated) return
+      if (!authenticated || !negotiation?.effectiveCapabilities.includes('policy-sync')) return
       const policy = options.getPolicy()
       sendRaw({
         type: 'hub.sync_policy',
@@ -442,14 +456,14 @@ export function createHubConnector(options: HubConnectorOptions): HubConnectorHa
       })
     },
     queryDirectory(targetNodeIds): void {
-      if (!authenticated) return
+      if (!authenticated || !negotiation?.effectiveCapabilities.includes('directory-query')) return
       sendRaw({
         type: 'hub.query_directory',
         ...(targetNodeIds ? { targetNodeIds: [...targetNodeIds] } : {})
       })
     },
     sendRelay(toId, channelId, payload): boolean {
-      if (!authenticated) return false
+      if (!authenticated || !negotiation?.effectiveCapabilities.includes('e2ee-relay')) return false
       return sendRaw({
         type: 'hub.relay',
         toId,

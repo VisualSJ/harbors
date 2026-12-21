@@ -54,6 +54,7 @@ export function createAntigravityAdapter(): IAgentAdapter {
   return {
     kind: 'antigravity',
     supportsStructured: true,
+    safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
     manifest: ANTIGRAVITY_MANIFEST,
 
     async spawnStructured(

@@ -702,7 +702,6 @@ export async function startHarborDaemon(
 
   const publishHubChanged = () => {
     eventBus.publish({ kind: 'hub', payload: { type: 'hub.changed' } })
-    eventBus.publish({ kind: 'lan', payload: { type: 'lan.changed' } })
   }
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
@@ -771,7 +770,6 @@ export async function startHarborDaemon(
         dispatcher.handler,
         nodeId,
         send,
-        () => readModelOptions(agentRegistry),
         storage.attachments,
         viaPhone,
         {
@@ -1170,7 +1168,6 @@ export async function startHarborDaemon(
       }
       return { ok: false, error: { code: 'NOT_FOUND', message: `Unknown hub method: ${method}` } }
     },
-    onLanRequest: (method, params, stillAuthorized) => nodes.lanRequest(method, params, stillAuthorized),
     ptyRuntime,
     workspaceService,
     sessionService,

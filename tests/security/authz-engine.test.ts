@@ -564,7 +564,7 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       protocolVersion: PROTOCOL_VERSION,
       token: 'unused',
       clientKind: 'remote',
-      capabilities: []
+      capabilities: [...CLIENT_CAPABILITIES]
     })
     await Promise.resolve()
 
@@ -646,7 +646,6 @@ describe('M2.1 entrypoint integration: browser-e2ee, requests, node-workbench', 
       handler,
       'peer-node-1',
       () => {},
-      async () => [],
       { isActive: () => false, read: () => null, save: () => null } as unknown as ChatAttachmentStore,
       false,
       { authz: createDefaultAuthzPort() }

@@ -211,12 +211,12 @@ async function openE2eeBrowser(input: {
       compatTag: 'harbor.compat.v1',
       protocolVersion: PROTOCOL_VERSION,
       token: 'e2ee-paired-browser',
-      capabilities,
-      clientKind: 'frontend'
+      clientKind: 'frontend',
+      capabilities
     })
     expect(hello.result).toMatchObject({
       authenticated: true,
-      chatAttachments: true,
+      ...(capabilities.includes('chat-attachments') ? { chatAttachments: true } : {}),
       clientKind: 'remote',
       deviceId: clientId
     })
@@ -378,6 +378,12 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     const helloInfo = await phone.sendHello()
     expect(helloInfo).not.toHaveProperty('frontendIntegrity')
     const deviceId = phone.clientId
+    expect((await phone.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'status', businessVersion: 1 })).result)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'task' })]))
+    for (const action of ['assets', 'install', 'restart', 'rollback']) {
+      expect((await phone.call(RPC_METHOD.DAEMON_PLUGINS, { action, id: 'bot' })).error?.code)
+        .toBe('INVALID_ARGUMENT')
+    }
 
     // The confirmed browser can manage the host; hook injection remains local-only.
     expect((await phone.call(RPC_METHOD.HUB_STATUS, {})).result).toBeDefined()
@@ -421,7 +427,11 @@ it('pairs zero-certificate browsers via #pair + 6-digit SAS E2EE, enforces local
     )
     await tabletWait
     const tabletHello = await tablet.sendHello([])
-    expect((await tablet.call(RPC_METHOD.DAEMON_PLUGINS, { action: 'status' })).error?.code).toBe('UNAUTHORIZED')
+    expect(tabletHello).toMatchObject({ capabilities: [] })
+    expect(tabletHello).not.toHaveProperty('chatAttachments')
+    for (const method of ['daemon.plugins', 'attachment.upload', 'agent.subscribe', 'terminal.attach']) {
+      expect((await tablet.call(method, { action: 'status' })).error?.code).toBe('UNAVAILABLE')
+    }
     expect(tabletHello).toMatchObject({ multiHost: true })
     expect((await tablet.call(RPC_METHOD.NODE_STATUS)).error).toBeUndefined()
 

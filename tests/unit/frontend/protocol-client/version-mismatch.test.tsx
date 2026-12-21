@@ -216,7 +216,7 @@ describe('HarborProtocolClient & hubBrowserAccess version mismatch propagation',
         const msg = JSON.parse(raw) as { type: string; channelId?: string }
         if (msg.type === 'hub.auth_client') {
           queueMicrotask(() => {
-            this.onmessage?.({ data: JSON.stringify({ type: 'hub.welcome', role: 'client', actorId: 'c1' }) })
+            this.onmessage?.({ data: JSON.stringify({ type: 'hub.welcome', role: 'client', actorId: (msg as { clientId?: string }).clientId, compatTag: COMPAT_PROTOCOL_TAG, protocolVersion: 1, wireVersion: 1, effectiveCapabilities: [...HUB_CAPABILITIES], maxFrameBytes: 4 * 1024 * 1024 }) })
           })
         } else if (msg.type === 'hub.relay') {
           queueMicrotask(() => {

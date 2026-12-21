@@ -13,9 +13,7 @@ import {
 import { workbenchGrantKey, workbenchMeta } from './local-browser.js'
 import {
   checkCompatChainRange,
-  CLIENT_CAPABILITIES,
-  WORKBENCH_MANAGEMENT,
-  needsWorkbenchManagement,
+  CLIENT_CAPABILITIES, validateHelloResult, requiredRpcCapability, intersectCapabilities,
   COMPAT_PROTOCOL_TAG,
   COMPAT_PROTOCOL_VERSION,
   COMPAT_STEPS,
@@ -386,6 +384,7 @@ export class HarborProtocolClient {
   private config: ProtocolClientConfig
   private socket: SocketLike | null = null
   private hubModeActive = false
+  private capabilities: readonly string[] = []
   private wireVersion: number
   private readonly localVersion: number
   private readonly compatSteps: readonly CompatStep<any, any>[]
@@ -401,6 +400,7 @@ export class HarborProtocolClient {
   constructor(initialConfig?: Partial<ProtocolClientConfig>) {
     const defaults = readInitialConnectionConfig()
     this.localVersion = initialConfig?.protocolVersion ?? COMPAT_PROTOCOL_VERSION
+    this.capabilities = []
     this.wireVersion = this.localVersion
     this.compatSteps = initialConfig?.compatSteps ?? COMPAT_STEPS
     this.config = {
@@ -484,6 +484,7 @@ export class HarborProtocolClient {
         : {})
     }
     this.hubModeActive = hubMode
+    this.capabilities = []
     this.wireVersion = this.localVersion
     let ws: SocketLike
     try {
@@ -536,6 +537,9 @@ export class HarborProtocolClient {
         if (this.socket !== ws) return
         const localBuildId = normalizeBuildId(this.config.localBuildId) ?? readLocalBuildId()
         const sameOriginDeployment = isSameOriginDeploymentWs(this.config.wsUrl, hubMode)
+        const offered = ws.negotiated
+          ? intersectCapabilities(CLIENT_CAPABILITIES, ws.negotiated.capabilities)
+          : [...CLIENT_CAPABILITIES]
         void this.sendRpcInternal<Record<string, unknown>>(
           RPC_METHOD.HELLO,
           {
@@ -543,7 +547,7 @@ export class HarborProtocolClient {
             protocolVersion: this.localVersion,
             token: this.config.token,
             clientKind: 'frontend',
-            capabilities: [...CLIENT_CAPABILITIES],
+            capabilities: offered,
             ...(localBuildId ? { buildId: localBuildId } : {})
           },
           DEFAULT_RPC_TIMEOUT_MS,
@@ -569,21 +573,24 @@ export class HarborProtocolClient {
             )
             return
           }
-          const serverInfo =
-            helloRes.value && typeof helloRes.value === 'object' ? helloRes.value : null
-          const remoteBuildId = normalizeBuildId(serverInfo?.buildId)
-          const remoteVersion =
-            typeof serverInfo?.protocolVersion === 'number' &&
-            Number.isInteger(serverInfo.protocolVersion) &&
-            serverInfo.protocolVersion > 0
-              ? serverInfo.protocolVersion
-              : this.localVersion
-          const negotiatedWire =
-            typeof serverInfo?.wireVersion === 'number' &&
-            Number.isInteger(serverInfo.wireVersion) &&
-            serverInfo.wireVersion > 0
-              ? serverInfo.wireVersion
-              : Math.min(this.localVersion, remoteVersion)
+          const checked = validateHelloResult(helloRes.value, this.localVersion, offered)
+          if (!checked.ok || (ws.negotiated && (checked.value.wireVersion !== ws.negotiated.wireVersion ||
+              (checked.value.maxFrameBytes ?? ws.negotiated.maxFrameBytes) > ws.negotiated.maxFrameBytes))) {
+            const compatError = !checked.ok ? checked.error : createProtocolCompatError({
+              code: 'INVALID_NEGOTIATION', layer: 'rpc', localVersion: this.localVersion,
+              upgradeTarget: 'remote', message: 'RPC hello conflicts with the encrypted channel'
+            })
+            this.updateSnapshot({
+              state: 'error', wsUrl: this.config.wsUrl, error: compatError.message, compatError,
+              buildMismatch: false, versionMismatch: true, serverInfo: null
+            })
+            settle(err(createHarborError('INVALID_ARGUMENT', compatError.message, { compatError })))
+            ws.close(4002, 'invalid hello response')
+            return
+          }
+          const serverInfo = helloRes.value
+          const remoteBuildId = normalizeBuildId(checked.value.buildId)
+          const { protocolVersion: remoteVersion, wireVersion: negotiatedWire } = checked.value
           if (!hubMode && this.localVersion > negotiatedWire) {
             const chainCheck = checkCompatChainRange(negotiatedWire, this.localVersion, this.compatSteps)
             if (!chainCheck.ok) {
@@ -609,6 +616,7 @@ export class HarborProtocolClient {
               return
             }
           }
+          this.capabilities = checked.value.capabilities
           this.wireVersion = negotiatedWire
           let buildMismatch = false
           if (hubMode) {
@@ -877,12 +885,6 @@ export class HarborProtocolClient {
   ): Promise<Result<TResult>> {
     const host = targetHost(params)
     if (host) return this.callHost<TResult>(host, method, params, timeoutMs, options)
-    if (needsWorkbenchManagement(method, params)) {
-      const caps = this.snapshot.serverInfo?.capabilities
-      if (!Array.isArray(caps) || !caps.includes(WORKBENCH_MANAGEMENT)) {
-        return err(createHarborError('UNAVAILABLE', '当前连接不支持此管理操作，请更新并重新连接主机'))
-      }
-    }
     const socket = this.socket
     const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
     const parent = options?.parent ?? (retry ? clientTrace() : undefined)
@@ -896,6 +898,10 @@ export class HarborProtocolClient {
   private sendPty(sessionId: SessionId, kind: FrameKind, name: string, payload: () => Uint8Array): Result<void> {
     if (!this.isSocketWritable()) {
       return err(createHarborError('UNAVAILABLE', 'WebSocket is not connected'))
+    }
+    if (!this.capabilities.includes('binary-frames') ||
+        (kind === FRAME_KIND.PTY_FENCED_WRITE && !this.capabilities.includes('fenced-write'))) {
+      return err(createHarborError('UNAVAILABLE', 'Terminal capability not negotiated'))
     }
     let framed
     try {
@@ -980,6 +986,10 @@ export class HarborProtocolClient {
     parent?: TraceContext,
     signal?: AbortSignal
   ): Promise<Result<TResult>> {
+    const required = requiredRpcCapability(method, params)
+    if (required && !this.capabilities.includes(required)) {
+      return Promise.resolve(err(createHarborError('UNAVAILABLE', 'RPC capability not negotiated')))
+    }
     const read = policy(method)?.readonly === true
     const cancel = read ? signal : undefined
     const id = `rpc-${this.nextRpcId++}`
@@ -1071,7 +1081,7 @@ export class HarborProtocolClient {
         record('sent')
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : 'Failed to send RPC frame'
-        finish(err(createHarborError('UNAVAILABLE', message)))
+        finish(err(createHarborError(cause instanceof RangeError ? 'BACKPRESSURE' : 'UNAVAILABLE', message)))
       }
     })
   }

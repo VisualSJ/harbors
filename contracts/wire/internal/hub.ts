@@ -39,6 +39,7 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
       canonicalHubKey: z.string().max(256).optional(),
       compatTag: z.literal(COMPAT_PROTOCOL_TAG).optional(),
       protocolVersion: z.number().int().positive().safe().optional(),
+      maxFrameBytes: z.number().int().positive().safe().optional(),
       capabilities: z.array(z.string().min(1).max(128)).max(256).optional()
     })
     .strict(),
@@ -56,6 +57,7 @@ export const HubEnvelopePayloadSchema = z.discriminatedUnion('kind', [
       compatTag: z.literal(COMPAT_PROTOCOL_TAG).optional(),
       protocolVersion: z.number().int().positive().safe().optional(),
       wireVersion: z.number().int().positive().safe().optional(),
+      maxFrameBytes: z.number().int().positive().safe().optional(),
       capabilities: z.array(z.string().min(1).max(128)).max(256).optional()
     })
     .strict(),
@@ -441,3 +443,28 @@ export const HubManageParamsSchema = z.discriminatedUnion('action', [
 ])
 
 export type HubManageParams = z.infer<typeof HubManageParamsSchema>
+
+/** A welcome confirms the challenge for this socket. It cannot grant extra features. */
+export function matchesHubWelcome(
+  msg: Extract<HubServerMessage, { type: 'hub.welcome' }>,
+  expected: { readonly wireVersion: number; readonly effectiveCapabilities: readonly string[]; readonly maxFrameBytes: number },
+  role: 'node' | 'client', actorId: string, remoteVersion: number
+): boolean {
+  const caps = msg.effectiveCapabilities
+  return msg.compatTag === COMPAT_PROTOCOL_TAG && msg.role === role && msg.actorId === actorId &&
+    msg.protocolVersion === remoteVersion && msg.wireVersion === expected.wireVersion &&
+    Number.isSafeInteger(msg.maxFrameBytes) && msg.maxFrameBytes === expected.maxFrameBytes &&
+    Array.isArray(caps) && caps.length === expected.effectiveCapabilities.length &&
+    expected.effectiveCapabilities.every(cap => caps.includes(cap))
+}
+
+/** Size the forwarded envelope before seal() consumes a sequence number.
+ * IDs are ASCII, both endpoint identities are 64 hex characters. */
+export function fitsRelayFrame(bytes: number, channelId: string, seq: number, limit: number): boolean {
+  const id = '0'.repeat(64)
+  const overhead = JSON.stringify({
+    type: 'hub.relay', fromId: id, toId: id, channelId,
+    payload: { kind: 'e2ee.frame', seq, data: '' }
+  }).length
+  return overhead + 4 * Math.ceil((bytes + 16) / 3) <= limit
+}

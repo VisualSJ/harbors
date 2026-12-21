@@ -171,7 +171,7 @@ describe('harbor end-to-end smoke test (daemon + Unix Socket CLI + WebSocket Fro
         protocolVersion: PROTOCOL_VERSION,
         token: daemon.token,
         clientKind: 'frontend',
-        capabilities: ['binary-frames', 'agent-events-v1']
+        capabilities: ['binary-frames', 'agent-events-v1', 'chat-attachments']
       })
       expect(helloRes.error).toBeUndefined()
       expect(helloRes.result).toMatchObject({ chatAttachments: true })

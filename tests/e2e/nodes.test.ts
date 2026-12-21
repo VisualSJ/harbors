@@ -148,7 +148,8 @@ it('pairs isolated daemons, scopes IDs, grants and events, reconnects and revoke
     await b.manage('confirmFullTrust', { nodeId: A })
     await vi.waitFor(async () => expect((await a.status()).peers[0]?.workbench).toBe(true))
     expect((await a.list(B)).tasks).toMatchObject([{ title: 'B' }])
-    await expect(remote('agent.models')).resolves.toMatchObject({ result: expect.any(Array) })
+    await expect(remote('settings.read')).resolves.toMatchObject({ result: { modelOptions: expect.any(Array) } })
+    await expect(remote('agent.models')).rejects.toThrow()
     for (const method of [
       'node.call',
       'plugin.install',

@@ -575,6 +575,7 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
 
   it('prevents channelToClientConn collision across different clients and cleans authorizedNodePairChannels on disconnect', () => {
     const router = createHubRouter({ publicMode: true })
+    const negotiation = { wireVersion: 1, effectiveCapabilities: ['e2ee-relay', 'directory-query'], maxFrameBytes: 4194304 }
     const nodeA = createFakePeer('conn-node-a')
     const nodeB = createFakePeer('conn-node-b')
     const client1 = createFakePeer('conn-client-1')
@@ -590,6 +591,7 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
     const idC2 = nodeIdFromPublicKey(keyC2.publicKey)
 
     router.registerNode({
+      negotiation,
       peer: nodeA.peer,
       nodeId: idA,
       publicKey: keyA.publicKey,
@@ -598,6 +600,7 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
       activeInvites: ['inv_node_pair_1']
     })
     router.registerNode({
+      negotiation,
       peer: nodeB.peer,
       nodeId: idB,
       publicKey: keyB.publicKey,
@@ -607,6 +610,7 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
     })
     expect(
       router.registerClient({
+        negotiation,
         peer: client1.peer,
         clientId: idC1,
         publicKey: keyC1.publicKey,
@@ -616,6 +620,7 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
     ).toBe('admitted')
     expect(
       router.registerClient({
+        negotiation,
         peer: client2.peer,
         clientId: idC2,
         publicKey: keyC2.publicKey,
@@ -649,6 +654,7 @@ describe('M4 Hub anti-abuse hardening & metadata minimization', () => {
     router.unregister(nodeA.peer.connectionId)
     const nodeA2 = createFakePeer('conn-node-a2')
     router.registerNode({
+      negotiation,
       peer: nodeA2.peer,
       nodeId: idA,
       publicKey: keyA.publicKey,

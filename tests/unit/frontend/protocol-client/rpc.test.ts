@@ -12,6 +12,7 @@ function unwrap<T>(result: Result<T>) {
 
 class Socket {
   static chatAttachments?: boolean
+  static helloOverride?: Record<string, unknown>
   static OPEN = 1
   static CONNECTING = 0
   static active: Socket
@@ -31,7 +32,11 @@ class Socket {
     if (frame.kind !== FRAME_KIND.CTRL_RPC_REQ) return
     const request = unwrap(decodeJsonPayload<RpcRequest>(frame.payload))
     this.requests.push(request)
-    if (request.method === RPC_METHOD.HELLO) queueMicrotask(() => this.reply(request, { authenticated: true, chatAttachments: Socket.chatAttachments }))
+    if (request.method === RPC_METHOD.HELLO) queueMicrotask(() => this.reply(request, {
+      compatTag: 'harbor.compat.v1', protocolVersion: 1, wireVersion: 1, clientKind: 'frontend',
+      capabilities: ['binary-frames', 'fenced-write', 'chat-attachments'], authenticated: true,
+      chatAttachments: Socket.chatAttachments, ...Socket.helloOverride
+    }))
   }
 
   reply(request: RpcRequest, result: unknown) {
@@ -56,6 +61,7 @@ async function connected() {
 
 afterEach(() => {
   Socket.chatAttachments = undefined
+  Socket.helloOverride = undefined
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -240,4 +246,18 @@ it('negotiates attachment support and sends only references with an empty prompt
   expect((await sent).ok).toBe(true)
   client.disconnect()
   expect(client.chatAttachmentsSupported).toBe(false)
+})
+
+it.each([
+  [{ compatTag: undefined }, 'LEGACY_PRE_BASELINE'],
+  [{ wireVersion: 2 }, 'INVALID_NEGOTIATION'],
+  [{ capabilities: ['unoffered'] }, 'INVALID_NEGOTIATION'],
+  [{ capabilities: [], chatAttachments: true }, 'INVALID_NEGOTIATION']
+] as const)('rejects inconsistent hello %j before business traffic', async (override, code) => {
+  Socket.helloOverride = override
+  vi.stubGlobal('WebSocket', Socket)
+  const client = createProtocolClient({ token: 'fixture' })
+  expect(await client.connect()).toMatchObject({ ok: false, error: { details: { compatError: { code } } } })
+  expect(Socket.active.requests.map(request => request.method)).toEqual(['hello'])
+  client.disconnect()
 })

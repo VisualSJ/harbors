@@ -6,9 +6,7 @@ import {
   type BotRecord,
   type WorkspaceInfo,
   type AgentCatalogEntry,
-  RPC_METHOD,
   type DefaultsRow,
-  type LanStatus,
   type RequestResults
 } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
@@ -127,22 +125,9 @@ export const settings = {
     host ? client.callHost<RequestResults['hub.manage']>(host, 'hub.manage', input) : client.request('hub.manage', input),
   onHubChanged: (refresh: () => void, host = '') =>
     client.onServerEvent((event) => {
-      if ((!host && (event.kind === 'hub' || event.kind === 'lan')) || (host && event.kind === 'node' && event.payload.host === host && (!event.payload.topic || event.payload.topic === 'settings'))) refresh()
+      if ((!host && event.kind === 'hub') || (host && event.kind === 'node' && event.payload.host === host && (!event.payload.topic || event.payload.topic === 'settings'))) refresh()
     }),
-  lan: (method: LanMethod, params?: unknown) => client.call<LanStatus>(method, params),
-  onLanChanged: (refresh: () => void) =>
-    client.onServerEvent((event) => {
-      if (event.kind === 'lan' || event.kind === 'hub') refresh()
-    })
 }
-
-export type LanMethod =
-  | typeof RPC_METHOD.LAN_STATUS
-  | typeof RPC_METHOD.LAN_DECIDE
-  | typeof RPC_METHOD.LAN_ENABLE
-  | typeof RPC_METHOD.LAN_DISABLE
-  | typeof RPC_METHOD.LAN_MULTI_HOST
-  | typeof RPC_METHOD.LAN_REVOKE
 
 // Older daemons only return a Codex catalog.
 export function modelOptions(data: Snapshot, kind?: string) {

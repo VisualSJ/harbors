@@ -4,8 +4,6 @@ import {
   createHarborError,
   DENY_ALL_DEVICE_CAPABILITIES,
   NON_RPC_AUTHZ_ACTIONS,
-  WORKBENCH_MANAGEMENT,
-  needsWorkbenchManagement,
   resourceHost,
   TaskCommandSchema,
   TaskUnmergeRequestSchema,
@@ -435,7 +433,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         }
       }
     }
-    if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
+    if (event.kind === 'hub' || event.kind === 'node') {
       if (endpoint(conn) === 'device') {
         if (!(event.kind === 'node' && conn.multiHost && conn.clientKind === 'remote')) {
           return false
@@ -465,7 +463,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
   })
 
   const unsubEventBus = eventBus.subscribe((event) => {
-    if (event.kind === 'hub' || event.kind === 'lan' || event.kind === 'node') {
+    if (event.kind === 'hub' || event.kind === 'node') {
       for (const { conn } of connections.values()) {
         if (canReceiveEvent(conn, event)) delivery.send(conn, event)
       }
@@ -591,10 +589,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       const state = getOrCreateState(conn)
       const remote = conn.deviceId !== undefined || conn.clientKind === 'remote'
 
-      if (conn.transport === 'ws' && needsWorkbenchManagement(method, params) &&
-          !conn.capabilities.includes(WORKBENCH_MANAGEMENT)) {
-        return rpcErr(id, createHarborError('UNAUTHORIZED', '当前连接未协商此工作台管理能力'))
-      }
       const callerSessionId = conn.managedSessionId ?? asNonEmptyString(params.fromBotSession)
       const isManagedCaller = Boolean(conn.managedAgent || callerSessionId)
       if (isManagedCaller) {
@@ -782,13 +776,6 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return rpcErr(id, createHarborError('UNAUTHORIZED', '请使用已确认完整信任的个人工作台管理连接与设备授权'))
         }
         return fromResult(id, await deps.onHubRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
-      }
-
-      if (method.startsWith('lan.') && deps.onLanRequest) {
-        if ((remote && !conn.fullTrust) || conn.clientKind === 'hook') {
-          return rpcErr(id, createHarborError('UNAUTHORIZED', '请使用已确认完整信任的个人工作台管理连接与设备授权'))
-        }
-        return fromResult(id, await deps.onLanRequest(method, params, () => !remote || (conn.fullTrust === true && !deps.securityAudit?.isDeviceRevoked(conn.deviceId ?? conn.id))))
       }
 
       const routeHandler = Object.prototype.hasOwnProperty.call(methods, method)

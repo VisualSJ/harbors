@@ -42,6 +42,8 @@ async function checkResponses(exchange: (request: Uint8Array) => Promise<Uint8Ar
   })
   expect(hello.result).toMatchObject({ clientKind: 'cli', authenticated: true })
   expect(await rpc(RPC_METHOD.HELLO, { clientKind: 'frontend' })).toEqual(hello)
+  expect(await rpc(RPC_METHOD.AGENT_SUBSCRIBE)).toMatchObject({ error: { code: 'UNAVAILABLE' } })
+  expect(await rpc(RPC_METHOD.TERMINAL_ATTACH)).toMatchObject({ error: { code: 'UNAVAILABLE' } })
   expect(await rpc('large')).toMatchObject({ id: 'large', error: { code: 'BACKPRESSURE' } })
   expect(await rpc('ping', {}, { traceId: 'invalid' })).toMatchObject({ id: 'ping', error: { code: 'INVALID_ARGUMENT' } })
   expect(await rpc('unencodable')).toMatchObject({ id: 'unencodable', error: { code: 'OUTCOME_UNKNOWN' } })
