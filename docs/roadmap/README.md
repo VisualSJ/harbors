@@ -20,6 +20,7 @@
 
 以下文档保留各阶段的设计背景、迁移过程与测试证据；核对**当前系统行为**时请查阅各自顶部指向的终态设计页或架构文档：
 
+- [2026-12-21 · 测试完整性与变更评审](./archive/2026-12-test-gates.md)
 - [2026-12-21 · 跨机续派恢复与模块协作验收](./archive/2026-12-dispatch-recovery.md)
 - [2026-12-21 · 自动化测试规范与 Worker 配置继承试点](./archive/2026-12-automated-testing.md)（现行规则见[模块可测试性与自动化测试规范](../guides/contributing/testability.md)）
 - [2026-12-20 · 内置官方云端中继 `relay.itharbors.com` 与 `@harbor/hub --public` 公共中继模式方案](./archive/2026-12-official-cloud-relay-and-public-hub.md)（现行规则见 [ADR-0019](../adr/ADR-0019-unified-multi-hub-e2ee-gateway.md)、[节点协议](../protocol/nodes.md)、[线协议](../protocol/wire-protocol.md)、[设置中心](../design/features/settings.md)与[多主机节点指南](../guides/usage/multi-host-nodes.md)）

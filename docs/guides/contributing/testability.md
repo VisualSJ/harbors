@@ -99,7 +99,7 @@
 
 ## 7. 谁负责保证规范执行
 
-下表的“自动”表示适合用确定性检查阻断。只有[测试策略](testing-strategy.md)、[架构门禁](../../architecture/module-boundaries.md)或[安全验证矩阵](../../security/verification-matrix.md)列明的实际检查范围，才能据运行结果报告通过。未接入的检查由评审逐项核对，注明缺口。本文不新增 CI 命令，也不授权调整现有阈值。
+下表的“自动”表示适合用确定性检查阻断。只有[测试策略](testing-strategy.md)、[架构门禁](../../architecture/module-boundaries.md)或[安全验证矩阵](../../security/verification-matrix.md)列明的实际检查范围，才能据运行结果报告通过。未接入的检查由评审逐项核对，注明缺口。命令与例外以[测试策略](testing-strategy.md)为准。测试变更摘要仅提示待复核的差异。
 
 | 编号 | 检查对象与失败条件 | 保障方式 | 证据与边界 |
 | --- | --- | --- | --- |
