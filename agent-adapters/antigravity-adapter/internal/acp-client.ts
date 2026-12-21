@@ -15,7 +15,7 @@ import { formatExitSuffix, type ManagedAntigravityProcess } from './process.js'
 
 const MAX_STARTUP_STDERR_BYTES = 4096
 const INITIALIZE_TIMEOUT_MS = 8000
-const SESSION_NEW_TIMEOUT_MS = 12000
+const SESSION_START_TIMEOUT_MS = 60_000
 
 export interface AcpRuntimeCallbacks {
   readonly onMessage: (parsed: unknown, ackSeq?: number) => void
@@ -335,7 +335,7 @@ export async function performAcpHandshake(
     2,
     sessionMethod,
     sessionParams,
-    SESSION_NEW_TIMEOUT_MS
+    SESSION_START_TIMEOUT_MS
   )
   if (!sessionNewRes.ok) {
     await proc.terminate()

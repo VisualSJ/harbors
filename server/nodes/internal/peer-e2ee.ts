@@ -23,6 +23,7 @@ import {
   parseCompatHello,
   PEER_V2_LEGACY_UPGRADE_CAP_CEILING,
   randomHex,
+  RPC_POLICIES,
   runCompatDown,
   runCompatUp,
   signE2eeTranscript,
@@ -339,7 +340,10 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         if (!supported(input)) return Promise.reject(new Error('请更新并重新连接目标主机以使用此管理操作'))
         const id = nextReqId++
         const timeoutMs =
-          input.op === 'delegate' ? 185_000 : input.op === 'workbench' ? 65_000 : 15_000
+          input.op === 'delegate' ? 185_000
+            : input.op === 'workbench'
+              ? Math.max(65_000, RPC_POLICIES[input.method as keyof typeof RPC_POLICIES]?.timeoutMs ?? 0)
+              : 15_000
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             if (pendingCalls.delete(id)) {

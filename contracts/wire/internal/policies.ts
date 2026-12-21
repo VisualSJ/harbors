@@ -155,7 +155,17 @@ const reads = new Set<RpcMethod>([
   'agent.readSummary', 'agent.waitTurn', 'agent.history', 'agent.subscribe', 'agent.unsubscribe',
   'task.list', 'task.syncLog', 'task.unmergePreview', 'bot.list', 'bot.getMemory', 'evolution.status'
 ])
-const longer = new Set<RpcMethod>(['worker.start','worker.send','agent.sendTurn', 'agent.create', 'workspace.create', 'bot.create', 'bot.createSession'])
+// Allow for process startup, ACP initialize, a 60s session handshake and configuration.
+const agentStartup = new Set<RpcMethod>([
+  'worker.start', 'worker.send', 'agent.sendTurn', 'agent.create', 'agent.importExternal', 'bot.createSession'
+])
+
+function rpcTimeoutMs(method: RpcMethod): number {
+  if (method === 'agent.waitTurn' || method === 'worker.wait' || method === 'evolution.run') return 185_000
+  if (agentStartup.has(method)) return 90_000
+  if (method === 'workspace.create' || method === 'bot.create') return 60_000
+  return 15_000
+}
 
 const RPC_AUTHZ_RULES: Readonly<Record<RpcMethod, AuthzActionRule>> = Object.freeze({
   [RPC_METHOD.HELLO]: Object.freeze({ access: 'capability', capability: 'workspaceRead', isWrite: false, resourceKind: 'system' }),
@@ -290,7 +300,7 @@ export const RPC_POLICIES: Readonly<Record<RpcMethod, RequestPolicy>> = Object.f
       route: 'daemon',
       permission: /^(daemon|hub|lan|node|diagnostics|memory)\./.test(method) || method === 'workspace.directories' || method === 'agent.hook' ? 'local' : 'authenticated',
       readonly: reads.has(method),
-      timeoutMs: method === 'agent.waitTurn' || method === 'worker.wait' || method === 'evolution.run' ? 185000 : longer.has(method) ? 60000 : 15000,
+      timeoutMs: rpcTimeoutMs(method),
       authzRule,
       ...(isCompositeRpcMethod(method)
         ? { subActionResolver: (params?: Readonly<Record<string, unknown>> | null) => resolveCompositeSubAction(method, params) }

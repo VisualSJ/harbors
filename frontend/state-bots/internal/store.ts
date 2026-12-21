@@ -323,8 +323,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
         ...(options?.agentKind ? { agentKind: options.agentKind } : {}),
         ...(options?.model ? { model: options.model } : {}),
         ...(options?.effort ? { effort: options.effort } : {})
-      },
-      60000
+      }
     )
     if (connection !== sharedProtocolClient.getConnectionSnapshot() || (!resourceHost(botId) && !get().bots.some(b => b.botId === botId))) return null
     if (!result.ok || result.value?.botId !== botId || !result.value.sessionId) {

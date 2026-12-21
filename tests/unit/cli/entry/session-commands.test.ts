@@ -82,7 +82,7 @@ it('routes worker requests by original conversation and dispatch ID without task
         requestId: 'R',
         initialPrompt: 'review'
       }),
-      60000
+      90_000
     )
     expect((await run('worker', 'send', '--id', 'w', '--prompt', 'check')).code).toBe(0)
     expect(call).toHaveBeenLastCalledWith(
@@ -92,7 +92,7 @@ it('routes worker requests by original conversation and dispatch ID without task
         sessionId: 'w',
         content: 'check'
       }),
-      60000
+      90_000
     )
     expect((await run('worker', 'wait', '--dispatch', 'd', '--timeout-ms', '150')).code).toBe(0)
     expect(call).toHaveBeenLastCalledWith(
@@ -129,7 +129,7 @@ it('keeps agent project membership fixed, removes legacy memory CLI, and enforce
     expect(call).toHaveBeenLastCalledWith(
       'worker.start',
       expect.objectContaining({ workspaceId: 'repo', cwd: '/tmp/wt', useDefaultAgent: true }),
-      60000
+      90_000
     )
     expect(
       (
@@ -158,7 +158,7 @@ it('keeps agent project membership fixed, removes legacy memory CLI, and enforce
         effort: 'high',
         initialPrompt: 'audit'
       }),
-      60000
+      90_000
     )
     expect((await run('worker', 'start', '--workspace', 'repo', '--host', 'mini', '--prompt', 'cross-ws')).code).toBe(2)
     expect((await run('worker', 'start', '--bot', 'reviewer', '--model', 'opus', '--prompt', 'audit')).code).toBe(2)
@@ -174,7 +174,7 @@ it('keeps agent project membership fixed, removes legacy memory CLI, and enforce
         targetHost: 'mini',
         initialPrompt: 'audit'
       }),
-      60000
+      90_000
     )
 
     // Delegated child Bot session: allowed to spawn same-host project Workers, forbidden from 2nd-hop Bot delegation

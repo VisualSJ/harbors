@@ -6,6 +6,7 @@ import {
   decodeJsonPayload,
   FRAME_KIND,
   RPC_METHOD,
+  RPC_POLICIES,
   type AgentEventEnvelope,
   type HarborError,
   type ServerEvent,
@@ -312,7 +313,7 @@ export async function runAgentCommand(
             ...(title ? { title } : {}),
             initialPrompt
           },
-          60_000
+          RPC_POLICIES[RPC_METHOD.WORKER_START].timeoutMs
         )
         if (!res.ok) return { exitCode: 1, error: res.error }
         const session = res.value
@@ -415,8 +416,9 @@ export async function runAgentCommand(
 
     try {
       const workspaceId = await resolveWorkspaceTarget(clientRes.value, rawWorkspace)
+      const method = input.worker ? RPC_METHOD.WORKER_START : RPC_METHOD.AGENT_CREATE
       const res = await clientRes.value.call<SessionRecord>(
-        input.worker?RPC_METHOD.WORKER_START:RPC_METHOD.AGENT_CREATE,
+        method,
         {
           workspaceId,
           cwd: stringFlag(input.flags, 'cwd'),
@@ -432,7 +434,7 @@ export async function runAgentCommand(
           ...(createdBySessionId ? { createdBySessionId } : {}),
           ...(createdByBotId ? { createdByBotId } : {})
         },
-        60_000
+        RPC_POLICIES[method].timeoutMs
       )
       if (!res.ok) return { exitCode: 1, error: res.error }
       const session = res.value
@@ -498,13 +500,14 @@ export async function runAgentCommand(
     if (!clientRes.ok) return { exitCode: 1, error: clientRes.error }
 
     try {
+      const method = input.worker ? RPC_METHOD.WORKER_SEND : RPC_METHOD.AGENT_SEND_TURN
       const sendRes = await clientRes.value.call<{
         readonly sessionId: string
         readonly sent: boolean
         readonly beforeSeq?: number
         readonly dispatchId?: string
       }>(
-        input.worker?RPC_METHOD.WORKER_SEND:RPC_METHOD.AGENT_SEND_TURN,
+        method,
         {
           sessionId,
           requestId:stringFlag(input.flags,'request-id'),
@@ -512,7 +515,7 @@ export async function runAgentCommand(
           ...(process.env.HARBOR_BOT_SESSION_ID ? { fromBotSession: process.env.HARBOR_BOT_SESSION_ID } : {}),
           ...(interrupt ? { interrupt: true } : {})
         },
-        60_000
+        RPC_POLICIES[method].timeoutMs
       )
       if (!sendRes.ok) return { exitCode: 1, error: sendRes.error }
 
