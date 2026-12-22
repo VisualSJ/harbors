@@ -459,9 +459,7 @@ function SessionChat({
   const fallbackSafetyTier: PermissionTier =
     normalizePermissionTier(record?.launch?.safetyMode, activeKind) ??
     runDefaults?.safetyMode ??
-    (activeKind === 'antigravity' && (record?.botId || record?.createdByBotId)
-      ? 'auto'
-      : 'default')
+    'default'
 
   const synthesizedModeOption: AgentConfigOption = {
     id: 'mode',
@@ -472,21 +470,8 @@ function SessionChat({
     options: enginePermissionChoices(activeKind)
   }
 
-  const rawLiveConfigOptions = (agentSession?.configOptions ?? []).map((opt) =>
-    opt.id === 'mode'
-      ? {
-          ...opt,
-          options:
-            activeKind === 'antigravity' || activeKind === 'claude' || activeKind === 'codex'
-              ? enginePermissionChoices(activeKind)
-              : opt.options
-        }
-      : opt
-  )
-  const liveConfigOptions =
-    rawLiveConfigOptions.length > 0 && !rawLiveConfigOptions.some((o) => o.id === 'mode')
-      ? [...rawLiveConfigOptions, synthesizedModeOption]
-      : rawLiveConfigOptions
+  // Runtime choices can be narrower than the launch catalog (e.g. Turbo).
+  const liveConfigOptions = agentSession?.configOptions ?? []
 
   const preLaunchOptions: AgentConfigOption[] = []
   if (firstTurn && turns.length === 0 && liveConfigOptions.length === 0) {
@@ -552,14 +537,7 @@ function SessionChat({
       preLaunchOptions.push(synthesizedModeOption)
     }
   }
-  const effectiveConfigOptions =
-    liveConfigOptions.length > 0
-      ? liveConfigOptions
-      : preLaunchOptions.length > 0
-        ? preLaunchOptions
-        : isStructured
-          ? [synthesizedModeOption]
-          : []
+  const effectiveConfigOptions = liveConfigOptions.length > 0 ? liveConfigOptions : preLaunchOptions
 
   return (
     <Panel

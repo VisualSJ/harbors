@@ -142,10 +142,10 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       for (const opt of priorConfigOptions) {
         savedConfigSelections.set(opt.id, opt.currentValue)
       }
-      if (!fresh && session.launch?.model && !savedConfigSelections.has('model')) {
+      if (!fresh && session.launch?.model) {
         savedConfigSelections.set('model', session.launch.model)
       }
-      if (!fresh && session.launch?.effort && !savedConfigSelections.has('thought_level')) {
+      if (!fresh && session.launch?.effort) {
         savedConfigSelections.set('thought_level', session.launch.effort)
       }
 
@@ -162,7 +162,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       const launchSafety =
         nativeLaunchMode || runtimeNativeMode ? undefined : mode ??
         normalizePermissionTier(
-          savedConfigSelections.get('mode') ?? session.launch?.safetyMode,
+          session.launch?.safetyMode ?? savedConfigSelections.get('mode'),
           session.agentKind
         )
 
@@ -228,6 +228,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
       const handle = eventBridge.bindLiveSession(sessionId, liveSession, session.workspaceId, true)
 
       if (mode || nativeLaunchMode) savedConfigSelections.delete('mode')
+      else if (!fresh && session.launch?.safetyMode) savedConfigSelections.set('mode', session.launch.safetyMode)
       if (nativeLaunchMode && !getSavedConfig(sessionId).some(option =>
         option.id === 'mode' && option.currentValue === nativeLaunchMode)) {
         await registry.stopHandle(sessionId, handle)
@@ -249,8 +250,17 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
         }
       }
 
+      const failReplay = async (message: string): Promise<Result<ActiveStructuredHandle>> => {
+        const stopped = await registry.stopHandle(sessionId, handle)
+        if (!stopped.ok) return stopped
+        eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+          type: 'session.status', status: 'dormant', reason: message
+        })
+        return err(createHarborError('CONFLICT', message))
+      }
+
       // Replay saved runtime config selections (model first so dependent options update cleanly)
-      if (savedConfigSelections.size > 0 && liveSession.setConfigOption) {
+      if (savedConfigSelections.size > 0) {
         const orderedEntries = [...savedConfigSelections.entries()].sort(([a], [b]) =>
           a === 'model' ? -1 : b === 'model' ? 1 : 0
         )
@@ -259,26 +269,34 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
           const currentOpt = currentOpts.find((o) => o.id === cfgId)
           const valueStillSupported =
             currentOpt === undefined ||
-            currentOpt.options.some((choice) => choice.value === desiredVal)
-          if (valueStillSupported && currentOpt?.currentValue !== desiredVal) {
-            if (cfgId === 'mode') {
-              const targetMode = normalizePermissionTier(desiredVal, session.agentKind)
-              if (targetMode) {
-                const modeCheck = await applySafety(handle, targetMode, currentOpts)
-                if (!modeCheck.ok) {
-                  const stopped = await registry.stopHandle(sessionId, handle)
-                  if (!stopped.ok) return stopped
-                  eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
-                    type: 'session.status',
-                    status: 'dormant',
-                    reason: modeCheck.error.message
-                  })
-                  return modeCheck
-                }
-                continue
+            currentOpt.options.some((choice) => choice.value === desiredVal && !choice.disabled)
+          const required = (cfgId === 'model' && session.launch?.model) ||
+            (cfgId === 'thought_level' && session.launch?.effort)
+          if (currentOpt?.currentValue === desiredVal) continue
+          if (cfgId === 'mode') {
+            const targetMode = normalizePermissionTier(desiredVal, session.agentKind)
+            if (targetMode) {
+              const modeCheck = await applySafety(handle, targetMode, currentOpts)
+              if (!modeCheck.ok) {
+                const stopped = await registry.stopHandle(sessionId, handle)
+                if (!stopped.ok) return stopped
+                eventBridge.recordAndPublishEvent(sessionId, session.workspaceId, {
+                  type: 'session.status',
+                  status: 'dormant',
+                  reason: modeCheck.error.message
+                })
+                return modeCheck
               }
+              continue
             }
-            await liveSession.setConfigOption(cfgId, desiredVal).catch(() => {})
+          }
+          if (!liveSession.setConfigOption || !valueStillSupported) {
+            if (required) return failReplay(`无法恢复 ${cfgId}=${desiredVal}`)
+            continue
+          }
+          const result = await liveSession.setConfigOption(cfgId, desiredVal).catch(() => undefined)
+          if (required && (!result?.ok || !result.value.some(o => o.id === cfgId && o.currentValue === desiredVal))) {
+            return failReplay(result && !result.ok ? result.error.message : `引擎未确认 ${cfgId}=${desiredVal}`)
           }
         }
       }

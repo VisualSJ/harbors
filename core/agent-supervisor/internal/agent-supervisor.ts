@@ -368,12 +368,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             createdBySessionId: null,
             createdByBotId: null,
             sideOfSessionId: input.sideOfSessionId ?? null,
-            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode) && {
+            ...((effectiveModel || effectiveEffort || persistedSafetyMode || nativeLaunchMode || runtimeNativeMode) && {
               launch: {
                 ...(effectiveModel ? { model: effectiveModel } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
                 ...(persistedSafetyMode ? { safetyMode: persistedSafetyMode } : {}),
-                ...(nativeLaunchMode ? { nativeLaunchMode } : {})
+                ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
+                ...(runtimeNativeMode ? { runtimeNativeMode } : {})
               }
             })
           })
@@ -655,7 +656,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             )
           }
         }
-        if (!registry.activeStructured.has(sessionId)) {
+        // A pending spawn already captured launch. Join it below instead of mutating its snapshot.
+        if (!registry.activeStructured.has(sessionId) && !lifecycle.hasInFlightResume(sessionId)) {
           const current = initialRecord
           const isFreshBlank =
             current &&
@@ -679,6 +681,10 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
               if (!nextAdapter?.supportsStructured) {
                 return err(createHarborError('INVALID_ARGUMENT', `Agent "${value}" does not support structured chat`))
               }
+              const compatibility = checkAdapterSafetyCapabilities(
+                nextAdapter.safetyCapabilities, normalizePermissionTier(current.launch?.safetyMode, value), value
+              )
+              if (!compatibility.ok) return compatibility
               const nextTitle = isGenericDefaultTitle(current.title, current.agentKind)
                 ? `${value} agent`
                 : current.title
@@ -714,6 +720,9 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             return updated.ok ? ok([]) : updated
           }
         }
+        if (configId === 'agent') {
+          return err(createHarborError('CONFLICT', '启动后无法切换引擎，请新建会话'))
+        }
         const handle = await lifecycle.ensureLiveHandle(sessionId)
         if (!handle.ok) return handle
         const { liveSession } = handle.value
@@ -727,15 +736,22 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
         }
         const res = await liveSession.setConfigOption(configId, value)
         if (res.ok) {
+          if (registry.activeStructured.get(sessionId) !== handle.value) {
+            return err(createHarborError('CONFLICT', '配置期间会话已变化，请重试'))
+          }
           const latest = sessionService.getSession(sessionId)
           if (latest && configId === 'mode') {
             const appliedTier = normalizePermissionTier(value, latest.agentKind)
+            const actual = res.value.find(o => o.id === 'mode')?.currentValue
+            if (actual !== value && (!appliedTier || normalizePermissionTier(actual, latest.agentKind) !== appliedTier)) {
+              return err(createHarborError('CONFLICT', '引擎未确认请求的权限模式'))
+            }
             if (appliedTier) {
               handle.value.appliedMode = appliedTier
               sessionService.updateAgentState(sessionId, {
                 launch: { ...latest.launch, safetyMode: appliedTier, nativeLaunchMode: undefined, runtimeNativeMode: undefined }
               })
-            } else if (res.value.some(option => option.id === 'mode' && option.currentValue === value)) {
+            } else {
               sessionService.updateAgentState(sessionId, {
                 launch: { ...latest.launch, safetyMode: undefined, nativeLaunchMode: undefined, runtimeNativeMode: value }
               })

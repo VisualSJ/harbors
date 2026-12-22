@@ -27,8 +27,8 @@ export const CHAT_FILE_EXTENSIONS = [
 ] as const
 
 export function defaultAttachmentCapabilities(kind?: string | null): SessionAttachmentCapabilities {
-  const images = kind === 'codex' || kind === 'claude'
-  return { images, files: images || kind === 'antigravity' || kind === 'acp' }
+  const images = kind === 'codex' || kind === 'claude' || kind === 'antigravity'
+  return { images, files: images || kind === 'acp' }
 }
 
 export const CHAT_TEXT_TYPES = [

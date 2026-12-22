@@ -146,7 +146,7 @@ it('passes per-turn images to lazy exec and resume, keeping attachment prompts p
   await wait(2)
   const calls = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   expect(calls).toEqual([
-    ['exec', '--json', '-i', image.path, '-i', second.path, '-'],
+    ['exec', '--json', '-i', image.path, '-i', second.path, '--', '-'],
     ['exec', 'resume', '--json', '-i', second.path, '--', 'thread-42', '-']
   ])
   const meta = [image, ...attachments].map(({ path, ...rest }) => rest)
