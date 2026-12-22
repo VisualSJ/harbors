@@ -213,6 +213,7 @@ export function sanitizePluginAgentEvent(
         turnId,
         toolCallId: raw.toolCallId,
         toolName: raw.toolName,
+        ...(typeof raw.toolKind === 'string' ? { toolKind: raw.toolKind } : {}),
         input: raw.input ?? raw.inputSummary ?? {}
       }
     }

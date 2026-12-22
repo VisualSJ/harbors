@@ -1,3 +1,4 @@
+import { activityTimeline } from './activity-timeline.js'
 import {
   Badge,
   BotIcon,
@@ -151,9 +152,10 @@ export function TurnView({
   const t = useT()
   const resources = useResources({sessionId,turnId:turn.turnId})
   const thinkingMessages = turn.messages.filter((m) => m.role === 'thinking')
-  const systemMessages = turn.messages.filter((m) => m.role === 'system')
+  const activities = activityTimeline(turn)
   const assistantMessages = turn.messages.filter((m) => m.role === 'assistant')
   const combinedAssistantText = assistantMessages.map((m) => m.text).join('\n\n')
+  const firstReply = activities.find(item => item.kind === 'message' && item.message.role === 'assistant')
   const isTurnRunning = active && turn.status === 'running'
   const isWaitingFirstToken =
     isTurnRunning &&
@@ -250,57 +252,35 @@ export function TurnView({
         </div>
       ) : null}
 
-      {thinkingMessages.length > 0 ? (
-        <div className="hb-chat__activity-stack">
-          {thinkingMessages.map((msg, idx) => {
-            const isLastThinking = idx === thinkingMessages.length - 1
-            const isActiveThinking =
-              isTurnRunning &&
-              isLastThinking &&
-              turn.thinkingDurationMs === undefined &&
-              assistantMessages.length === 0 &&
-              turn.tools.length === 0
-
-            const perMessageDuration =
-              msg.startedAtMs !== undefined
-                ? Math.max(0, msg.updatedAtMs - msg.startedAtMs)
-                : undefined
-            const durationMs =
-              thinkingMessages.length === 1
-                ? (turn.thinkingDurationMs ?? perMessageDuration)
-                : (perMessageDuration ?? turn.thinkingDurationMs)
-
-            return (
-              <ReasoningDisclosure
-                key={`${msg.role}:${msg.messageId}`}
-                text={msg.text}
-                isActive={isActiveThinking}
-                durationMs={durationMs}
-              />
-            )
-          })}
-        </div>
-      ) : null}
-
-      {turn.tools.length > 0 ? (
-        <ToolActivityRun tools={turn.tools} turnRunning={isTurnRunning} />
-      ) : null}
-
-      {systemMessages.map((msg) => (
-        <div key={`${msg.role}:${msg.messageId}`} className="hb-chat__system">
-          {msg.text}
-        </div>
-      ))}
-
-      {assistantMessages.map((msg, idx) => {
-        const isStreaming = isTurnRunning && idx === assistantMessages.length - 1
+      {activities.map((activity, idx) => {
+        const { key } = activity
+        if (activity.kind === 'tools') {
+          return <ToolActivityRun key={key} tools={activity.tools} />
+        }
+        const msg = activity.message
+        const next = activities[idx + 1]
+        const isStreaming = isTurnRunning && !next
+        if (msg.role === 'thinking') {
+          const end = next?.start ?? turn.finishedAtMs ?? msg.updatedAtMs
+          const durationMs = msg.startedAtMs === undefined
+            ? (thinkingMessages.length === 1 ? turn.thinkingDurationMs : undefined)
+            : Math.max(0, end - msg.startedAtMs)
+          return (
+            <div key={key} className="hb-chat__activity-stack">
+              <ReasoningDisclosure text={msg.text} isActive={isStreaming} durationMs={durationMs} />
+            </div>
+          )
+        }
+        if (msg.role === 'system') {
+          return <div key={key} className="hb-chat__system">{msg.text}</div>
+        }
         return (
           <div
-            key={`${msg.role}:${msg.messageId}`}
+            key={key}
             data-message-id={msg.messageId}
             className="hb-chat__prose"
           >
-            {idx === 0 && <span className="hb-chat__author" aria-hidden="true"><BotIcon size={18} /></span>}
+            {activity === firstReply && <span className="hb-chat__author" aria-hidden="true"><BotIcon size={18} /></span>}
             <MarkdownContent
               content={msg.text}
               resources={sessionId ? resources : undefined}
