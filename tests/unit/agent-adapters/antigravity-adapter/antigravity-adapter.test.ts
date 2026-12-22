@@ -377,6 +377,26 @@ describe('antigravity-adapter', () => {
       '});'
     ].join('\n')
 
+    const start = (model: string, effort: string) => adapter.spawnStructured({
+      sessionId: 'sess-agy-launch', workspaceId: 'ws-1', cwd: process.cwd(),
+      commandOverride: process.execPath, argsOverride: ['-e', script], model, effort
+    })
+    // The fixture acknowledges RPCs but always reports Neon. Never silently accept a different model.
+    expect((await start('claude-opus-5-5', 'low')).ok).toBe(false)
+    expect((await start('gemini-4-neon', 'unsupported')).ok).toBe(false)
+    const configured = await start('gemini-4-neon', 'low')
+    expect(configured.ok).toBe(true)
+    if (configured.ok) {
+      const levels: string[] = []
+      configured.value.onEvent(event => {
+        if (event.type === 'config.updated') {
+          for (const option of event.options) if (option.id === 'thought_level') levels.push(option.currentValue)
+        }
+      })
+      expect(levels.at(-1)).toBe('low')
+      await configured.value.stop()
+    }
+
     const spawnRes = await adapter.spawnStructured({
       sessionId: 'sess-agy-cfg',
       workspaceId: 'ws-1',

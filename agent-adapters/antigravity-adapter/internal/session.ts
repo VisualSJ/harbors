@@ -99,6 +99,7 @@ export interface AntigravitySessionInit {
   readonly acpSessionId: string
   readonly sessionNewResult: Record<string, unknown> | null
   readonly model?: string
+  readonly effort?: string
   readonly initialPrompt?: string
   readonly resumeMode?: 'resume' | 'load'
   readonly reattachFrom?: HostedProcessInfo
@@ -502,7 +503,7 @@ export async function createAntigravitySession(
                   (c) => normalizePermissionTier(c.value, 'antigravity') === targetTier
                 )
               : undefined)
-          if (!mappedRemote) return err(createHarborError('INVALID_ARGUMENT', `Unsupported Antigravity mode "${value}"`))
+          if (!mappedRemote || mappedRemote.disabled) return err(createHarborError('INVALID_ARGUMENT', `Unsupported Antigravity mode "${value}"`))
           const wireValue = mappedRemote.value
           rpcIdCounter += 1
           const reqId = rpcIdCounter
@@ -522,9 +523,13 @@ export async function createAntigravitySession(
             const msg = asString(rpcErr.message) ?? 'Failed to update "mode"'
             return err(createHarborError('INVALID_ARGUMENT', msg))
           }
-          currentMode = canonicalValue
           const rawUpdated = normalizeAcpConfigOptions(rpcRes.value.result)
           const updatedMode = rawUpdated.find(o => o.id === 'mode')
+          const reported = updatedMode?.currentValue
+          if (reported && (normalizePermissionTier(reported, 'antigravity') ?? reported) !== canonicalValue) {
+            return err(createHarborError('CONFLICT', 'Antigravity did not confirm the requested mode'))
+          }
+          currentMode = canonicalValue
           if (updatedMode?.options.length) {
             remoteModeChoices = updatedMode.options
             remoteAdvertisedMode = true
@@ -559,6 +564,10 @@ export async function createAntigravitySession(
       }
 
       const updated = normalizeAcpConfigOptions(rpcRes.value.result)
+      if ((configId === 'model' || configId === 'thought_level') &&
+          !updated.some(o => o.id === configId && o.currentValue === value)) {
+        return err(createHarborError('CONFLICT', `Antigravity did not confirm ${configId}`))
+      }
       if (updated.length > 0) {
         const augmented = augmentAntigravityConfigOptions(updated, currentMode, remoteModeChoices)
         emitEvent({ type: 'config.updated', options: augmented })
@@ -608,15 +617,22 @@ export async function createAntigravitySession(
     }
   }
 
-  if (
-    !reattach &&
-    options.model !== undefined &&
-    options.model.trim().length > 0 &&
-    session.setConfigOption !== undefined
-  ) {
-    const modelOpt = initialConfigOptions.find((opt) => opt.id === 'model')
-    if (modelOpt && modelOpt.currentValue !== options.model.trim()) {
-      await session.setConfigOption('model', options.model.trim()).catch(() => {})
+  if (!reattach) {
+    // Model selection can replace the available thinking levels.
+    for (const [id, value] of [['model', options.model], ['thought_level', options.effort]] as const) {
+      const desired = value?.trim()
+      if (!desired || desired === 'cli-default') continue
+      const option = latestConfigOptions.find(o => o.id === id)
+      if (option?.currentValue === desired) continue
+      if (!session.setConfigOption || !option?.options.some(c => c.value === desired && !c.disabled)) {
+        await session.stop()
+        return err(createHarborError('INVALID_ARGUMENT', `Unsupported Antigravity ${id} "${desired}"`))
+      }
+      const changed = await session.setConfigOption(id, desired)
+      if (!changed.ok || !changed.value.some(o => o.id === id && o.currentValue === desired)) {
+        await session.stop()
+        return changed.ok ? err(createHarborError('CONFLICT', `Antigravity did not confirm ${id}`)) : changed
+      }
     }
   }
 

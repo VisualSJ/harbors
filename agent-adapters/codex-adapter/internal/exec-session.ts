@@ -99,7 +99,9 @@ function execArgs(
   if (readOnly) args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"')
   else if (safetyMode) args.push(...codexPermissionArgs(safetyMode))
   for (const path of images) args.push('-i', path)
-  if (thread) args.push('--', thread)
+  // End the variadic image list before positional arguments, including stdin's "-".
+  if (thread || images.length) args.push('--')
+  if (thread) args.push(thread)
   args.push('-')
   return args
 }

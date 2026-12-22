@@ -916,3 +916,60 @@ it('creates lazy blank project conversations without upfront spawning, configure
     sessionService.dispose()
   }
 })
+
+it('does not acknowledge a dormant-only edit after first spawn captured the launch settings', async () => {
+  const { supervisor, sessionService, controls, params, calls } = createRuntimeFixture()
+  const spawning = gate()
+  controls.beforeSpawn = spawning.promise
+  try {
+    const created = await supervisor.createStructuredAgent({ ...params, lazy: true, defaultSafetyMode: 'bypass' })
+    if (!created.ok) throw new Error(created.error.message)
+    const id = created.value.sessionId
+    const send = supervisor.sendTurn(id, 'first turn')
+    await vi.waitFor(() => expect(calls).toContain('spawn'))
+    const edit = supervisor.setConfigOption(id, 'mode', 'auto')
+    spawning.release()
+    expect((await edit).ok).toBe(false)
+    expect((await send).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch?.safetyMode).toBe('bypass')
+    expect(calls.filter(call => call === 'spawn')).toHaveLength(1)
+  } finally {
+    spawning.release()
+    await supervisor.dispose()
+    sessionService.dispose()
+  }
+})
+
+it('persists a runtime native mode for lazy creation', async () => {
+  const { supervisor, sessionService, params } = createRuntimeFixture()
+  try {
+    const created = await supervisor.createStructuredAgent({
+      ...params, lazy: true, runtimeNativeMode: { agent: params.kind, value: 'custom-mode' }
+    })
+    if (!created.ok) throw new Error(created.error.message)
+    expect(sessionService.getSession(created.value.sessionId)?.launch?.runtimeNativeMode).toBe('custom-mode')
+  } finally {
+    await supervisor.dispose()
+    sessionService.dispose()
+  }
+})
+
+it('stops before sending when a resumed engine cannot restore explicit effort over stale history', async () => {
+  const { supervisor, sessionService, start, callbacks, calls } = createRuntimeFixture()
+  try {
+    const id = await start()
+    callbacks[0]!({ type: 'config.updated', options: [{
+      id: 'thought_level', name: 'Thinking', type: 'select', currentValue: 'high',
+      options: [{ value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra high' }]
+    }] })
+    expect(sessionService.updateAgentState(id, { launch: { effort: 'xhigh' } }).ok).toBe(true)
+    expect((await supervisor.hibernate(id)).ok).toBe(true)
+    const result = await supervisor.sendTurn(id, 'resume')
+    expect(result).toMatchObject({ ok: false, error: { code: 'CONFLICT' } })
+    expect(calls).not.toContain('send')
+    expect(sessionService.getSession(id)?.status).toBe('dormant')
+  } finally {
+    await supervisor.dispose()
+    sessionService.dispose()
+  }
+})

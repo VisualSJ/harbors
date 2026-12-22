@@ -88,9 +88,9 @@ export async function applySafety(
 
   let targetValue: string = mode
   const modeOpt = currentOptions?.find((o) => o.id === 'mode')
-  if (modeOpt && modeOpt.options.length > 0 && !modeOpt.options.some((c) => c.value === mode)) {
+  if (modeOpt && modeOpt.options.length > 0 && !modeOpt.options.some((c) => c.value === mode && !c.disabled)) {
     const matched = modeOpt.options.find(
-      (c) => normalizePermissionTier(c.value, live.agentKind) === mode
+      (c) => !c.disabled && normalizePermissionTier(c.value, live.agentKind) === mode
     )
     if (!matched) {
       return failure('底层引擎不支持该权限档位')

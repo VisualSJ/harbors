@@ -234,7 +234,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 
 客户端先检查握手结果 `chatAttachments === true`，再按 `session.get`、`session.list` 或会话更新中的
 `attachmentCapabilities.images` 和 `.files` 分别启用选择器。缺字段时关闭对应入口。
-结构化 Codex、Claude 默认支持两类附件。Codex 自定义启动参数时关闭图片入口。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用，图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
+结构化 Codex、Claude 默认支持两类附件。Codex 自定义启动参数时关闭图片入口。Antigravity 和通用 ACP 通过 `agent.detected.attachmentCapabilities` 上报握手结果，文件始终可用。握手前 Antigravity 允许暂存图片，通用 ACP 默认关闭图片入口。实际向引擎发送图片仅在 `agentCapabilities.promptCapabilities.image === true` 时可用。PTY 均关闭。
 
 - 本机 HTTP 使用 `Authorization: Bearer <token>`（工作台代理层使用会话令牌 `Bearer <session>`），POST 须带匹配的 Origin，GET 沿用同源规则；远程/局域网浏览通道经 E2EE v2 会话鉴权并校验配对状态与会话归属，不使用旧设备 Cookie。
 - `POST /api/sessions/:sessionId/attachments` 每次传一个二进制请求体，文件名用 `encodeURIComponent(name)` 放入 `X-Attachment-Name`。仅接受活跃管理状态的会话。成功返回 201 和 `ChatAttachmentMeta`，字段为 `id, name, mimeType, size, kind`，大小单位为字节。超限返回 413。
