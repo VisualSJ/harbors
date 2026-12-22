@@ -16,7 +16,8 @@ import {
   StatusIcon,
   DropdownMenu,
   EmptyState,
-  FolderIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   FolderMinusIcon,
   PlusIcon,
   TerminalIcon,
@@ -133,23 +134,30 @@ export function projectMenu(
 
 export function ProjectTree(props: ProjectTreeProps) {
   const t = useT()
+  const [collapsed, setCollapsed] = useState(false)
+  const DisclosureIcon = collapsed ? ChevronRightIcon : ChevronDownIcon
   const byWorkspace = useMemo(() => projectSessionsByWorkspace(props.sessions), [props.sessions])
   const [iconPickerWorkspaceId, setIconPickerWorkspaceId] = useState<string | null>(null)
   return (
-    <section className="hb-sidebar__section hb-projects">
+    <section className="hb-sidebar__section hb-projects" data-collapsed={collapsed}>
       <div className="hb-sidebar__header">
-        <span className="hb-sidebar__heading">
-          <FolderIcon size={12} strokeWidth={1.9} />
+        <button
+          type="button"
+          className="hb-sidebar__heading"
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed(value => !value)}
+        >
+          <DisclosureIcon aria-hidden size={12} strokeWidth={1.9} />
           <span>{t('sidebar.projects')}</span>
           <span className="hb-sidebar__count hb-tabular">{props.workspaces.length}</span>
-        </span>
+        </button>
         <Tooltip content={t('sidebar.addProject')}>
           <Button aria-label={t('sidebar.addProject')} size="sm" variant="ghost" onClick={props.onAdd}>
             <PlusIcon size={16} aria-hidden />
           </Button>
         </Tooltip>
       </div>
-      <div className="hb-sidebar__list">
+      <div className="hb-sidebar__list" hidden={collapsed}>
         {props.workspaces.length === 0 && (
           <EmptyState
             compact

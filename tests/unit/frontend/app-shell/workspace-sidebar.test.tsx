@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ProjectTree } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 import { SessionPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
 import { useSidebarOrder } from '../../../../frontend/app-shell/internal/sidebar-order.js'
 import {
@@ -285,4 +286,29 @@ it('scans external CLI sessions only on explicit modal open and hides technical 
   } finally {
     useAgentsStore.setState({ loadExternalSessions: prevLoad, externalWorkspaceId: null, externalSessions: [] })
   }
+})
+
+it('toggles the project list independently of the add action', () => {
+  const onAdd = vi.fn()
+  act(() => root.render(
+    <TooltipProvider>
+      <ProjectTree
+        workspaces={[]} sessions={[]} selectedId={null} sortRows={rows => rows}
+        pinItem={vi.fn()} canCreateAgent={false} canCreateTerminal={false}
+        onTerminal={vi.fn()} onAgent={vi.fn()} onAdd={onAdd} onSelect={vi.fn()} onRemove={vi.fn()}
+      />
+    </TooltipProvider>
+  ))
+  const toggle = document.querySelector<HTMLButtonElement>('.hb-projects button[aria-expanded]')!
+  const list = document.querySelector<HTMLElement>('.hb-projects .hb-sidebar__list')!
+  expect(list.hidden).toBe(false)
+  act(() => toggle.click())
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(list.hidden).toBe(true)
+  expect(onAdd).not.toHaveBeenCalled()
+  act(() => document.querySelector<HTMLButtonElement>('.hb-projects .hb-btn')!.click())
+  expect(onAdd).toHaveBeenCalledOnce()
+  act(() => toggle.click())
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(list.hidden).toBe(false)
 })

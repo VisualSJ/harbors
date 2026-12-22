@@ -174,7 +174,6 @@
   gap: 2px;
   padding: 4px 8px 10px;
   overflow-y: auto;
-  max-height: 176px;
 }
 
 .hb-sidebar__row {
@@ -421,7 +420,7 @@
     z-index: 9;
   }
   .hb-sidebar__section { flex: none; }
-  .hb-sidebar__list { max-height: none; overflow: visible; }
+  .hb-sidebar__list { overflow: visible; }
   .hb-sidebar__item-time { display: none; }
   .hb-sidebar__footer {
     padding: 6px 8px max(6px, env(safe-area-inset-bottom));
@@ -559,21 +558,29 @@
   background: var(--bg-elevated);
   color: var(--text-primary);
 }
-/* The projects header stays reachable while either list scrolls. */
-.hb-sidebar > .hb-sidebar__section:not(.hb-projects) {
-  max-height: 44%;
+button.hb-sidebar__heading {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
 }
+button.hb-sidebar__heading:hover { color: var(--text-primary); }
+.hb-projects > .hb-sidebar__list[hidden] { display: none; }
 
-.hb-sidebar > .hb-sidebar__section > .hb-sidebar__list {
-  overflow-y: auto;
-}
-
-.hb-sidebar .hb-projects {
-  flex: 1;
-}
-.hb-projects > .hb-sidebar__list {
-  max-height: none;
-  flex: 1;
+/* Share space by content height, keeping both headers and a row reachable. */
+@media (min-width: 761px) and (min-height: 521px) {
+  .hb-sidebar__section { min-height: 96px; }
+  .hb-sidebar__header, .hb-sidebar__list > .hb-sidebar__row { flex-shrink: 0; }
+  .hb-projects[data-collapsed='true'] {
+    flex: none;
+    min-height: 0;
+  }
+  .hb-sidebar__divider:has(+ .hb-projects[data-collapsed='true']) { margin-top: auto; }
+  .hb-projects[data-collapsed='true'] + .hb-sidebar__footer { margin-top: 0; }
 }
 .hb-sidebar__footer { margin-top: auto; }
 
@@ -1309,13 +1316,8 @@
   .hb-sidebar {
     overflow-y: auto;
   }
-  .hb-sidebar > .hb-sidebar__section:not(.hb-projects) {
-    max-height: none;
-    flex: none;
-  }
-  .hb-sidebar .hb-projects {
-    flex: none;
-  }
+  .hb-sidebar__section { flex: none; }
+  .hb-sidebar__list { overflow: visible; }
 }
 .hb-worker-details {
   border-block: 1px solid var(--border-subtle);
