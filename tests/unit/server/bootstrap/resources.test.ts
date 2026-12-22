@@ -179,3 +179,27 @@ it('blocks dynamically configured daemon/workbench/LAN-Hub ports and cross-port 
   await expect(reader.load({ sessionId: 's', turnId: 't', path: redirectUrl, offset: 0 })).rejects.toThrow('重定向')
   expect(redirectorHits).toEqual(['/bounce'])
 })
+
+it('uses the same boundaries for localized paths, titles, code and local actions', async () => {
+  const { cwd, set, load, reader } = fixture()
+  const path = join(cwd, 'a.txt')
+  writeFileSync(path, 'abc')
+  for (const file of ['a (1).pdf', 'two words.glb', 'script.sh', 'README']) writeFileSync(join(cwd, file), 'abc')
+  symlinkSync(path, join(cwd, 'linked.txt'))
+  set('文件：' + path + ' [报告](./a (1).pdf "说明") `./two words.glb` ./script.sh ./linked.txt [说明](README)')
+  for (const ref of [path, './a (1).pdf', './two words.glb', 'README']) expect((await load(ref)).size).toBe(3)
+  const query = {sessionId:'s', turnId:'t', path, offset:0}
+  expect(await reader.localFile(query, 'reveal')).toBe(path)
+  expect(await reader.localFile({...query, path:'./two words.glb'}, 'open')).toBe(join(cwd, 'two words.glb'))
+  await expect(reader.localFile({...query, path:'./script.sh'}, 'open')).rejects.toThrow()
+  await expect(reader.localFile({...query, path:'./linked.txt'}, 'reveal')).rejects.toThrow()
+  await expect(reader.localFile({...query, path:'./unmentioned.txt'}, 'reveal')).rejects.toThrow(/引用/)
+})
+
+it('keeps external URLs out of the resource quota and reports directory restrictions', async () => {
+  const {cwd, set, load} = fixture()
+  writeFileSync(join(cwd,'ok.txt'), 'ok')
+  set(Array.from({length: 260}, (_, i) => '[site](https://example.com/' + i + ') ').join('') + './ok.txt /Volumes/ExampleAssets/sample.glb')
+  expect((await load('./ok.txt')).size).toBe(2)
+  await expect(load('/Volumes/ExampleAssets/sample.glb')).rejects.toThrow(/目录未授权/)
+})

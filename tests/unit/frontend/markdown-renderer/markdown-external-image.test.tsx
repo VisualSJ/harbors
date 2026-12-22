@@ -130,3 +130,37 @@ describe('MarkdownContent external image zero-egress blocking', () => {
     }
   })
 })
+
+it('offers local file actions without a transfer, retries preview and hides native actions remotely', async () => {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const localAction = vi.fn(async () => {})
+  const load = vi.fn(async () => { throw Error('missing file') })
+  const render = (forward: boolean) => root.render(
+    <MarkdownContent content="[model](./demo.glb)" resources={{forward, localAction, load}} />
+  )
+  const click = async (label: RegExp) => {
+    const button = Array.from(document.querySelectorAll('button')).find(b => label.test(b.textContent ?? ''))
+    expect(button).toBeTruthy()
+    await act(async () => { button!.click() })
+  }
+  try {
+    await act(async () => render(false))
+    await act(async () => {
+      container.querySelector('button')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }))
+    })
+    await click(/Finder|访达/)
+    expect(localAction).toHaveBeenCalledWith('./demo.glb', 'reveal', undefined)
+    expect(load).not.toHaveBeenCalled()
+    await click(/Preview and download|预览和下载/)
+    await click(/Retry|重试/)
+    expect(load).toHaveBeenCalledTimes(2)
+    await act(async () => render(true))
+    expect(document.body.textContent).not.toMatch(/Finder|访达/)
+    expect(document.body.textContent).toMatch(/Copy path|复制路径/)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})

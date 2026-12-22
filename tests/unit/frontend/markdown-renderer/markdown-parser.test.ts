@@ -270,3 +270,14 @@ describe('markdown-parser', () => {
     ])
   })
 })
+
+it.each([
+  ['链接：https://example.com/a(b)。', 'https://example.com/a(b)'],
+  ['<https://example.com>', 'https://example.com'],
+  ['文件：/Volumes/ExampleAssets/示例/a.glb', '/Volumes/ExampleAssets/示例/a.glb'],
+  ['（./docs/a.md）', './docs/a.md'],
+  ['[报告](./a (1).pdf "预览")', './a (1).pdf'],
+  ['[文件](README)', 'README']
+])('recognizes resource %s', (input, href) => {
+  expect(parseInlineMarkdown(input)).toContainEqual(expect.objectContaining({ type: 'link', href }))
+})

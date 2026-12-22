@@ -29,6 +29,27 @@ describe('ws-transport local image preview endpoint', () => {
     }
   })
 
+  it('requires authenticated loopback POST and known actions before invoking the local handler', async () => {
+    const calls: string[] = []
+    const token = 'local-actions-test-token-123456789'
+    const result = await startWsTransport({
+      host: '127.0.0.1', port: 0, token,
+      localResourceAction: async (query, action) => { calls.push(action + ':' + query.path) },
+      handler: { async onRpcRequest(_conn, req) { return { id: req.id, result: {} } } }
+    })
+    if (!result.ok) throw Error('server failed to start')
+    server = result.value
+    const endpoint = 'http://127.0.0.1:' + server.port + '/api/local-resource'
+    const headers = { Authorization: 'Bearer ' + token }
+    const body = new URLSearchParams({sessionId:'s', turnId:'t', action:'reveal', path:'./模型 (1).glb'})
+    expect((await fetch(endpoint, {headers})).status).toBe(405)
+    expect((await fetch(endpoint, {method:'POST', body})).status).toBe(401)
+    expect((await fetch(endpoint, {method:'POST', body, headers})).status).toBe(204)
+    body.set('action', 'other')
+    expect((await fetch(endpoint, {method:'POST', body, headers})).status).toBe(400)
+    expect(calls).toEqual(['reveal:./模型 (1).glb'])
+  })
+
   it('requires Authorization Bearer header (rejects ?token=), confines reads via realpath, sandboxes SVG, and serves allowed PNG bytes safely', async () => {
     tempDir = mkdtempSync(path.join(tmpdir(), 'harbor-img-test-'))
     const workspaceDir = path.join(tempDir, 'workspace')

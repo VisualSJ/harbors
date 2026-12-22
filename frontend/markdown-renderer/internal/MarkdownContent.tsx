@@ -1,3 +1,4 @@
+import { bareResource, canOpenResource } from '@harbor/contracts'
 import './markdown.css'
 import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button, CopyButton, Modal, useI18n, useOverlayHistory, useT } from '../../design-system/index.js'
@@ -38,7 +39,8 @@ interface LightboxImage {
 
 function useResolvedImageSource(
   rawSrc: string,
-  resolveLocalImageUrl?: (localPath: string) => string | null
+  resolveLocalImageUrl?: (localPath: string) => string | null,
+  attempt = 0
 ): {
   readonly url: string | null
   readonly localPath: string | null
@@ -103,7 +105,7 @@ function useResolvedImageSource(
         objectUrl = null
       }
     }
-  }, [imageLoadingEnabled, localPath, syncUrl, loadLocalImageUrl])
+  }, [imageLoadingEnabled, localPath, syncUrl, loadLocalImageUrl, attempt])
 
   if (!imageLoadingEnabled || localPath === null || syncUrl !== null) {
     return { url: syncUrl, localPath, pathLabel, loading: false, failed: false }
@@ -207,12 +209,14 @@ function ImagePreviewCard({
   readonly onZoom: (item: LightboxImage) => void
 }) {
   const t = useT()
+  const [attempt, setAttempt] = useState(0)
   const [imgError, setImgError] = useState(false)
   const reader = useContext(ResourceContext)
   const enabled = useContext(ImageLoading) || (!!reader && !!extractLocalFilePath(image.src))
   const { url, localPath, pathLabel, loading, failed, reason } = useResolvedImageSource(
     image.src,
-    resolveLocalImageUrl
+    resolveLocalImageUrl,
+    attempt
   )
   useEffect(() => {
     setImgError(false)
@@ -233,6 +237,10 @@ function ImagePreviewCard({
     return (
       <div className="hb-md__img-fallback" role="status">
         {reason || t('chat.imagePreviewError', { path: pathLabel })}
+        {localPath && reader && <>
+          <Button size="sm" onClick={() => { setImgError(false); setAttempt(n => n + 1) }}>{t('workbench.retry')}</Button>
+          <FileActions path={localPath} />
+        </>}
       </div>
     )
   }
@@ -313,8 +321,9 @@ function renderInlines(
         return <Fragment key={key}>{node.value}</Fragment>
       case 'code':
         if (
+          (bareResource(node.value, 0) === node.value && !/^https?:/i.test(node.value)) ||
           isLoopback(node.value) ||
-          /^(?:file:\/\/\/|\/(?:Users|home|tmp|private|var)\/)[^\n]+\.\w{1,10}$/.test(node.value)
+          /^(?:file:\/\/\/|\.{1,2}\/|\/(?:Users|Volumes|home|tmp|private|var|mnt|opt)\/)[^\n]+\.\w{1,10}$/.test(node.value)
         )
           return (
             <ResourceLink key={key} path={extractLocalFilePath(node.value) ?? node.value}>
@@ -607,6 +616,7 @@ function ImageLightboxModal({
       footer={
         lightboxImage ? (
           <>
+            {resolvedUrl && lightboxImage.localPath && <a className="hb-btn hb-btn--md" href={resolvedUrl} download={lightboxImage.localPath.split('/').pop()}>{t('chat.downloadFile')}</a>}
             <Button variant="ghost" onClick={onClose}>
               {t('common.close')}
             </Button>
@@ -624,6 +634,7 @@ function ImageLightboxModal({
         ) : undefined
       }
     >
+      {lightboxImage?.localPath && <FileActions path={lightboxImage.localPath} />}
       {lightboxImage ? (
         loading && !resolvedUrl ? (
           <div className="hb-md__img-fallback" role="status">
@@ -702,6 +713,7 @@ export function MarkdownContent({
 }
 
 interface Reader {
+  localAction?: (path: string, action: 'open' | 'reveal', parent?: string) => Promise<void>
   forward: boolean
   load: (path: string, signal: AbortSignal, parent?: string) => Promise<{ blob: Blob; name: string }>
 }
@@ -718,6 +730,43 @@ export function isLoopback(path: string) {
 const isolation =
   "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data:; base-uri 'none'; form-action 'none'\">"
 
+export function MessageText({ text }: { text: string }) {
+  const parts: ReactNode[] = []
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const url = bareResource(text, i)
+    if (!url || !/^https?:/i.test(url) || isLoopback(url)) continue
+    parts.push(text.slice(start, i), <a key={i} className="hb-md__link" target="_blank" rel="noopener noreferrer" href={url}>{url}</a>)
+    start = i + url.length
+    i = start - 1
+  }
+  return <>{parts}{text.slice(start)}</>
+}
+
+function FileActions({ path }: { path: string }) {
+  const reader = useContext(ResourceContext)
+  const parent = useContext(ParentFile)
+  const { locale } = useI18n()
+  const zh = locale === 'zh'
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const local = !reader?.forward && reader?.localAction
+  async function run(action: 'open' | 'reveal') {
+    if (!local || busy) return
+    setFailed(false)
+    setBusy(true)
+    try { await local(path, action, parent) }
+    catch { setFailed(true) }
+    finally { setBusy(false) }
+  }
+  return <div className="hb-md__actions">
+    <CopyButton text={path} label={zh ? '复制路径' : 'Copy path'} size="sm" />
+    {local && <Button size="sm" disabled={busy} onClick={() => void run('reveal')}>{zh ? '在访达中显示' : 'Show in Finder'}</Button>}
+    {local && canOpenResource(path) && <Button size="sm" disabled={busy} onClick={() => void run('open')}>{zh ? '用默认应用打开' : 'Open with default app'}</Button>}
+    {failed && <small role="alert">{zh ? '无法打开原文件，请检查文件是否存在、磁盘挂载和目录授权。' : 'Check the original file, mounted volume and folder access.'}</small>}
+  </div>
+}
+
 export function ResourceLink({ path, children }: { path: string; children: ReactNode }) {
   const resources = useContext(ResourceContext)
   const parent = useContext(ParentFile)
@@ -726,9 +775,11 @@ export function ResourceLink({ path, children }: { path: string; children: React
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const [file, setFile] = useState<{ url: string; name: string; content?: string; size: number }>()
+  const [actionsOnly, setActionsOnly] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const web = isLoopback(path)
   useEffect(() => {
-    if (!open || !resources) return
+    if (!open || actionsOnly || !resources) return
     const controller = new AbortController()
     const signal = controller.signal
     let url = ''
@@ -750,7 +801,7 @@ export function ResourceLink({ path, children }: { path: string; children: React
       controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [open, resources, path, parent])
+  }, [open, resources, path, parent, attempt, actionsOnly])
   if (web && !resources?.forward)
     return (
       <a href={path} target="_blank" rel="noopener noreferrer" className="hb-md__link">
@@ -765,13 +816,19 @@ export function ResourceLink({ path, children }: { path: string; children: React
     )
   return (
     <>
-      <button type="button" className="hb-md__file-link" title={path} onClick={() => setOpen(true)}>
+      <button type="button" className="hb-md__file-link" title={path}
+        onContextMenu={web ? undefined : event => {
+          event.preventDefault()
+          setActionsOnly(true)
+          setOpen(true)
+        }}
+        onClick={() => { setActionsOnly(false); setOpen(true) }}>
         {children}
       </button>
       {open && (
         <Modal
           open
-          title={web ? l('原设备网页预览', 'Preview on source host') : (file?.name ?? path.split('/').pop())}
+          title={actionsOnly ? l('文件操作', 'File actions') : web ? l('原设备网页预览', 'Preview on source host') : (file?.name ?? path.split('/').pop())}
           subtitle={path}
           size="lg"
           onClose={() => setOpen(false)}
@@ -780,7 +837,7 @@ export function ResourceLink({ path, children }: { path: string; children: React
               <Button variant="ghost" onClick={() => setOpen(false)}>
                 {l('关闭', 'Close')}
               </Button>
-              {file?.url && (
+              {!actionsOnly && file?.url && (
                 <a className="hb-btn hb-btn--md hb-btn--primary" download={file.name} href={file.url}>
                   {l('下载文件', 'Download')}
                 </a>
@@ -788,8 +845,11 @@ export function ResourceLink({ path, children }: { path: string; children: React
             </>
           }
         >
-          {error ? (
-            <p role="alert">{error}</p>
+          {!web && <FileActions path={path} />}
+          {actionsOnly ? (
+            <Button onClick={() => setActionsOnly(false)}>{l('预览和下载', 'Preview and download')}</Button>
+          ) : error ? (
+            <><p role="alert">{error}</p><Button onClick={() => setAttempt(n => n + 1)}>{l('重试', 'Retry')}</Button></>
           ) : !file ? (
             <p role="status">{l('正在从原设备读取…', 'Loading from source…')}</p>
           ) : web ? (
@@ -810,7 +870,7 @@ export function ResourceLink({ path, children }: { path: string; children: React
             </>
           ) : file.content === undefined ? (
             <p>
-              {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB
+              {l('暂不支持内联预览，可下载后查看', 'Download to view this file')} · {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB
             </p>
           ) : /\.(md|markdown)$/i.test(file.name) ? (
             <MarkdownContent content={file.content} parentFile={path} loadImages={false} />

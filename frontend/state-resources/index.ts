@@ -14,6 +14,10 @@ export function useResources({
   return useMemo(
     () => ({
       forward: !!host || isLanClient(),
+      localAction: !host && sessionId && turnId && client.canUseFinder?.()
+        ? (path: string, action: 'reveal' | 'open', parent?: string) =>
+            client.localResource({ sessionId, turnId, path, action, parent: parent ?? '' })
+        : undefined,
       async load(path: string, signal: AbortSignal, parent?: string) {
         if (!sessionId || !turnId) throw Error('Not an available resource')
         const chunks: BlobPart[] = []

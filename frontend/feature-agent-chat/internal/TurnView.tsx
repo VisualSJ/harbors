@@ -8,7 +8,7 @@ import {
   useT
 } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
-import { MarkdownContent } from '../../markdown-renderer/index.js'
+import { MarkdownContent, MessageText } from '../../markdown-renderer/index.js'
 import { useResources } from '../../state-resources/index.js'
 import { TurnAttachment } from './AttachmentView.js'
 import { ReasoningDisclosure } from './ReasoningDisclosure.js'
@@ -211,7 +211,7 @@ export function TurnView({
               </div>
             ) : null}
             {parsedPrompt && parsedPrompt.body ? (
-              <div className="hb-chat__user-body">{parsedPrompt.body}</div>
+              <div className="hb-chat__user-body"><MessageText text={parsedPrompt.body} /></div>
             ) : null}
             {turn.attachments?.length ? (
               <div className="hb-chat__attachments">

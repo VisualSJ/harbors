@@ -28,3 +28,4 @@ export {
   sanitizeLogArg,
   sanitizeLogLine
 } from './internal/redaction.js'
+export { canOpenResource, bareResource, inlineDestination } from './internal/resource-links.js'

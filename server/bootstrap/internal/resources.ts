@@ -1,3 +1,4 @@
+import { canOpenResource, bareResource, inlineDestination } from '@harbor/contracts'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath, stat, mkdir, writeFile, link, unlink, rm } from 'node:fs/promises'
@@ -34,6 +35,7 @@ const images: Record<string, string> = {
 }
 const text =
   /^\.(?:txt|md|markdown|csv|tsv|json|jsonl|jsx?|tsx?|[cm][jt]s|py|go|rs|java|kt|swift|[ch](?:pp)?|css|scss|less|html?|vue|svelte|xml|yml|yaml|toml|sh|sql|diff|patch|map)$/i
+const plainName = /^(README|LICENSE|Dockerfile|Makefile)$/i
 const download =
   /^\.(?:pdf|zip|tgz|gz|tar|7z|glb|gltf|obj|fbx|stl|usdz|blend|mp[34]|webm|mov|m4[av]|wav|ogg|docx?|xlsx?|pptx?)$/i
 const digest = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -60,24 +62,42 @@ function normalize(src: string) {
 }
 export function resourceLinks(source: string) {
   const links = new Set<string>()
-  for (const match of source.matchAll(
-    /\]\(([^)\n]{1,4096})\)|<img\s[^>]*?\bsrc=["']([^"']+)["']|(?:^|[\s<\x60])((?:https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+|file:\/\/\/|\/(?:Users|home|tmp|private|var)\/)[^\s<>\x60"')，。]*)/gim
-  )) {
-    const path = normalize((match[1] ?? match[2] ?? match[3]!).trim())
-    if (path && links.size < 256) links.add(path)
+  function add(value?: string) {
+    if (!value || links.size >= 256) return
+    if (/^https?:\/\//i.test(value) && !/^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:[:/?#]|$)/i.test(value)) return
+    links.add(normalize(value))
+  }
+  for (const match of source.matchAll(/\]\(|<img\s[^>]*?\bsrc=["']([^"']+)["']|\x60([^\x60\n]{1,4096})\x60/gim)) {
+    if (match[2]) {
+      if (/^(?:https?:\/\/|file:\/\/\/|\/|\.{1,2}\/)/i.test(match[2])) add(match[2])
+    } else add(match[1] ?? inlineDestination(source, match.index + 2)?.value)
+  }
+  for (let i = 0; i < source.length && links.size < 256; i++) {
+    const ref = bareResource(source, i)
+    if (ref) {
+      add(ref)
+      i += ref.length - 1
+    }
   }
   return links
 }
 
-async function read(file: string, root: string, offset: number, revision?: string, max = 128 * 1024 * 1024) {
-  if (!inside(root, file) || (await lstat(root)).isSymbolicLink()) return denied()
+async function read(file: string, root: string, offset: number, revision?: string, max = 128 * 1024 * 1024, validateOnly = false) {
+  if (!inside(root, file)) return denied()
+  try {
+    if ((await lstat(root)).isSymbolicLink()) return denied()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && root.startsWith('/Volumes/'))
+      return unavailable('授权目录不可用，请检查来源设备上的磁盘是否已挂载或目录是否已移动')
+    throw error
+  }
   const canonical = await realpath(root)
   if ((await realpath(file)) !== join(canonical, relative(root, file))) return denied()
   const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const meta = await fd.stat()
     if (!meta.isFile() || meta.nlink !== 1 || offset > meta.size) return denied()
-    if (meta.size > max) unavailable('文件过大，请通过其他方式传输')
+    if (!validateOnly && meta.size > max) unavailable('文件过大，请通过其他方式传输')
     const verify = await stat(file)
     if (
       verify.dev !== meta.dev ||
@@ -85,6 +105,7 @@ async function read(file: string, root: string, offset: number, revision?: strin
       (await realpath(file)) !== join(canonical, relative(root, file))
     )
       return denied()
+    if (validateOnly) return { buf: Buffer.alloc(0), revision: '', size: meta.size }
     const key = [meta.dev, meta.ino, meta.size, meta.mtimeMs, meta.ctimeMs].join('-')
     if (offset && key !== revision) unavailable('文件已变化，请重新打开')
     const buf = Buffer.alloc(Math.min(max < 128 * 1024 * 1024 ? max : block, meta.size - offset))
@@ -112,8 +133,9 @@ export function createResources(src: Sources) {
       return denied()
     const file = resolve(cwd, path)
     const ext = extname(file).toLowerCase()
+    if (!(images[ext] || text.test(ext) || download.test(ext) || plainName.test(basename(file))))
+      return unavailable('该文件类型暂不支持读取')
     if (
-      !(images[ext] || text.test(ext) || download.test(ext)) ||
       /(^|[\/_.-])(?:credentials?|secrets?|private[-_]?key|tokens?|auth\.json|id_rsa|mcp_config)([\/_.-]|$)/i.test(
         file
       )
@@ -122,7 +144,7 @@ export function createResources(src: Sources) {
     const root =
       src.roots().find((root) => inside(root, file)) ??
       (/^[0-9a-f-]{36}\//i.test(relative(brain, file)) && inside(brain, file) ? brain : undefined)
-    if (!root) return denied()
+    if (!root) return unavailable('目录未授权，请在来源设备添加对应项目或配置 HARBOR_RESOURCE_ROOTS')
     return { file, root, ext }
   }
 
@@ -177,11 +199,11 @@ export function createResources(src: Sources) {
     return { file: saved, root: dir }
   }
 
-  async function load(q: Query): Promise<Chunk> {
+  async function resolveReference(q: Query) {
     if (!q.sessionId || !q.turnId) return denied()
     const scope = conversation(q.sessionId, q.turnId)
     const parent = q.parent?.startsWith('artifact://') ? undefined : q.parent
-    if (!scope.refs.has(parent ?? q.path)) return denied()
+    if (!scope.refs.has(parent ?? q.path)) return unavailable('当前消息中未找到该资源引用，请检查链接')
     let cwd = scope.cwd
     if (parent) {
       if (!/\.(md|markdown)$/i.test(parent)) return denied()
@@ -190,6 +212,19 @@ export function createResources(src: Sources) {
       if (!resourceLinks(raw.buf.toString()).has(q.path)) return denied()
       cwd = dirname(resolve(cwd, parent))
     }
+    return cwd
+  }
+
+  async function localFile(q: Query, action: 'open' | 'reveal') {
+    const cwd = await resolveReference(q)
+    const { file, root } = locate(q.path, cwd)
+    if (action === 'open' && !canOpenResource(file)) return denied()
+    await read(file, root, 0, undefined, undefined, true)
+    return file
+  }
+
+  async function load(q: Query): Promise<Chunk> {
+    const cwd = await resolveReference(q)
     if (/^https?:\/\//i.test(q.path)) {
       return previewPage(q, src.blockedPorts ? { getBlockedPorts: src.blockedPorts } : undefined)
     }
@@ -209,11 +244,12 @@ export function createResources(src: Sources) {
       size: value.size,
       revision: value.revision,
       name: basename(q.path),
-      mime: images[ext] ?? (text.test(ext) ? 'text/plain' : 'application/octet-stream')
+      mime: images[ext] ?? ((text.test(ext) || plainName.test(basename(q.path))) ? 'text/plain' : 'application/octet-stream')
     }
   }
 
   return {
+    localFile,
     load,
     observe({ sessionId, event: e }: AgentEventEnvelope) {
       if (e.type !== 'message.delta' && e.type !== 'turn.finished') return
