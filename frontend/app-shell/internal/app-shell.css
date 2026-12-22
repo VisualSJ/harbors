@@ -920,6 +920,8 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
 }
 .hb-worker-children { margin-left: 16px; border-inline-start: 1px solid var(--border-default); padding-left: 4px; }
 .hb-worker-children .hb-sidebar__item-sub:last-child { display: none; }
+.hb-worker-completed-header { display: flex; align-items: center; }
+.hb-worker-completed-header > .hb-btn { flex-shrink: 0; }
 .hb-worker-completed-toggle,
 .hb-worker-completed-more {
   display: inline-flex;

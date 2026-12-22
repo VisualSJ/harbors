@@ -312,3 +312,49 @@ it('toggles the project list independently of the add action', () => {
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
   expect(list.hidden).toBe(false)
 })
+
+it('keeps group actions separate from expansion and includes all paged completed children', () => {
+  const run = vi.fn()
+  const completed = Array.from({ length: 12 }, (_, i) => ({
+    sessionId: 'done-' + i, title: 'Done', status: 'exited', createdBySessionId: 'parent'
+  }))
+  act(() => root.render(
+    <SessionPicker
+      bot
+      chats={[{ sessionId: 'parent', title: 'Parent' }, { sessionId: 'older', title: 'Old', updatedAtMs: 1 }]}
+      workers={[...completed, { sessionId: 'waiting', title: 'Pending', status: 'waiting_approval', createdBySessionId: 'parent' }]}
+      archived={[{ sessionId: 'archived', title: 'Archived' }]}
+      render={row => <span>{row.title}</span>}
+      groupAction={(rows, action) => (
+        <button data-group={rows[0]?.sessionId} onClick={() => run(action, rows.map(row => row.sessionId))}>
+          {action}
+        </button>
+      )}
+    />
+  ))
+  const groups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
+  expect(groups.length).toBe(3)
+  act(() => groups.forEach(button => button.click()))
+  expect(run).toHaveBeenCalledWith('archive', ['older'])
+  expect(run).toHaveBeenCalledWith('archive', completed.map(row => row.sessionId))
+  expect(run).toHaveBeenCalledWith('delete', ['archived'])
+  expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
+})
+
+it('requires confirmation and never expands a pending deletion to newly archived sessions', async () => {
+  const { SessionGroupAction } = await import('../../../../frontend/app-shell/internal/SessionGroupAction.js')
+  const run = vi.fn()
+  const render = (ids: string[]) => act(() => root.render(
+    <SessionGroupAction
+      rows={ids.map(sessionId => ({ sessionId, management: 'archived', capabilities: sessionId === 'locked' ? [] : ['delete'] }))}
+      name="Example" action="delete" busy={false} canMutate={id => id !== 'offline'} run={run}
+    />
+  ))
+  render(['first', 'offline', 'locked'])
+  act(() => document.querySelector('button')!.click())
+  expect(run).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Example')
+  render(['first', 'second'])
+  act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] .hb-btn--danger')!.click())
+  expect(run).toHaveBeenCalledExactlyOnceWith(['first'], 'delete')
+})

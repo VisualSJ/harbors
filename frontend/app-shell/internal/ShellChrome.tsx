@@ -438,7 +438,7 @@ export function ShellBanners({
             </Button>
           }
         >
-          {t('session.archiveFailed', { count: bulkFailure })}
+          {t('session.actionFailed', { count: bulkFailure })}
         </Banner>
       )}
     </>

@@ -9,6 +9,7 @@ export interface DisclosureProps {
   readonly defaultOpen?: boolean
   readonly onOpenChange?: (open: boolean) => void
   readonly summary: ReactNode
+  readonly action?: ReactNode
   readonly trailing?: ReactNode
   readonly variant?: DisclosureVariant
   readonly disabled?: boolean
@@ -21,6 +22,7 @@ export function Disclosure({
   defaultOpen = false,
   onOpenChange,
   summary,
+  action,
   trailing,
   variant = 'quiet',
   disabled = false,
@@ -47,6 +49,23 @@ export function Disclosure({
     .filter(Boolean)
     .join(' ')
 
+  const trigger = (
+    <RadixCollapsible.Trigger
+      className={`hb-disclosure__trigger${isOpen ? ' hb-disclosure__trigger--open' : ''}`}
+    >
+      <ChevronRightIcon
+        size={13}
+        strokeWidth={1.8}
+        className={`hb-disclosure__chevron${isOpen ? ' hb-disclosure__chevron--open' : ''}`}
+        aria-hidden="true"
+      />
+      <span className="hb-disclosure__summary">{summary}</span>
+      {trailing !== undefined ? (
+        <span className="hb-disclosure__trailing">{trailing}</span>
+      ) : null}
+    </RadixCollapsible.Trigger>
+  )
+
   return (
     <RadixCollapsible.Root
       open={isOpen}
@@ -54,20 +73,7 @@ export function Disclosure({
       disabled={disabled}
       className={classes}
     >
-      <RadixCollapsible.Trigger
-        className={`hb-disclosure__trigger${isOpen ? ' hb-disclosure__trigger--open' : ''}`}
-      >
-        <ChevronRightIcon
-          size={13}
-          strokeWidth={1.8}
-          className={`hb-disclosure__chevron${isOpen ? ' hb-disclosure__chevron--open' : ''}`}
-          aria-hidden="true"
-        />
-        <span className="hb-disclosure__summary">{summary}</span>
-        {trailing !== undefined ? (
-          <span className="hb-disclosure__trailing">{trailing}</span>
-        ) : null}
-      </RadixCollapsible.Trigger>
+      {action ? <div className="hb-disclosure__header">{trigger}{action}</div> : trigger}
 
       <RadixCollapsible.Content className="hb-disclosure__body">
         {children}

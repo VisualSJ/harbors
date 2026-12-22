@@ -160,6 +160,7 @@ export function SessionPicker<T extends PickerRow>({
   archived = [],
   activeId,
   render,
+  groupAction,
   bot,
   memory,
   localNodeId,
@@ -176,6 +177,7 @@ export function SessionPicker<T extends PickerRow>({
   localNodeId?: string
   pinnedIds?: readonly string[]
   nowMs?: number
+  groupAction?: (rows: readonly T[], action: 'archive' | 'delete') => ReactNode
   render: (session: T) => ReactNode
 }) {
   const t = useT()
@@ -253,27 +255,30 @@ export function SessionPicker<T extends PickerRow>({
             ))}
             {completedChildren.length > 0 && (
               <>
-                <button
-                  type="button"
-                  className="hb-worker-completed-toggle"
-                  aria-expanded={doneExpanded}
-                  onClick={() => {
-                    const nextOpen = !doneExpanded
-                    setExpandedKey(doneKey, nextOpen)
-                    if (!nextOpen) {
-                      setCompletedLimits((prev) => {
-                        if (!(row.sessionId in prev)) return prev
-                        const copy = { ...prev }
-                        delete copy[row.sessionId]
-                        return copy
-                      })
-                    }
-                  }}
-                >
-                  {completedChildren.length === 1
-                    ? t('bot.completedDelegationOne')
-                    : t('bot.completedDelegations', { count: completedChildren.length })}
-                </button>
+                <div className="hb-worker-completed-header">
+                  <button
+                    type="button"
+                    className="hb-worker-completed-toggle"
+                    aria-expanded={doneExpanded}
+                    onClick={() => {
+                      const nextOpen = !doneExpanded
+                      setExpandedKey(doneKey, nextOpen)
+                      if (!nextOpen) {
+                        setCompletedLimits((prev) => {
+                          if (!(row.sessionId in prev)) return prev
+                          const copy = { ...prev }
+                          delete copy[row.sessionId]
+                          return copy
+                        })
+                      }
+                    }}
+                  >
+                    {completedChildren.length === 1
+                      ? t('bot.completedDelegationOne')
+                      : t('bot.completedDelegations', { count: completedChildren.length })}
+                  </button>
+                  {groupAction?.(completedChildren, 'archive')}
+                </div>
                 {doneExpanded && (
                   <div className="hb-worker-completed-list">
                     {visibleCompleted.map((child) => (
@@ -327,6 +332,7 @@ export function SessionPicker<T extends PickerRow>({
     return (
       <Disclosure
         summary={title}
+        action={groupAction?.(rows, key === 'session.archived' ? 'delete' : 'archive')}
         trailing={rows.length}
         open={expanded[key] ?? (initial || current)}
         onOpenChange={(open) => setExpandedKey(key, open)}

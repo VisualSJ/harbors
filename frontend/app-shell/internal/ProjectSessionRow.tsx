@@ -28,6 +28,7 @@ export interface ProjectSessionRowProps {
   readonly onSelect: (sessionId: string) => void
   readonly pinned?: boolean
   readonly pinItem?: DropdownMenuItemSpec
+  readonly onArchive?: () => void
   readonly onInspect: (sessionId: string) => void
 }
 
@@ -44,6 +45,7 @@ export function ProjectSessionRow({
   onSelect,
   pinned,
   pinItem,
+  onArchive,
   onInspect
 }: ProjectSessionRowProps) {
   const { locale, t } = useI18n()
@@ -99,6 +101,9 @@ export function ProjectSessionRow({
   const menuItems: DropdownMenuItemSpec[] = []
   if (!archived && pinItem) {
     menuItems.push(pinItem)
+  }
+  if (!archived && onArchive && session.capabilities?.includes('archive')) {
+    menuItems.push({ id: 'archive', label: t('session.archive'), onSelect: onArchive })
   }
   menuItems.push({
     id: 'details',
