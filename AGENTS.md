@@ -11,6 +11,8 @@
 3. **验证与提交**：开发期间按目标执行 `pnpm build:hub` 或 `pnpm build:full` 及相关测试；提 PR 前统一跑通 `pnpm check`（已包含全量构建、`check:tests`、`check:arch`、`check:compat`、`test`、`test:zero-egress`、`test:security`）。
 4. **推个人 fork 并向 `upstream/main` 提 PR**：将分支推送到个人仓库 `origin/<branch>`，向组织仓库 `upstream`（`itharbors/harbors`）的 `main` 提交 PR。PR 合并后清理临时 worktree 与分支；本地 `main` 仅用于同步 `upstream/main`。
 
+提交 commit 和创建或修改 PR 时，标题统一使用 `type(scope): 摘要` 或 `type: 摘要`，例如 `fix(nodes): 修复重连后工作台误报未授权`。类型、破坏性变更标记和本地校验命令见[开发流程](docs/guides/contributing/development-workflow.md#标题规范)。
+
 ## 2. 架构与质量门禁
 
 - **分层与依赖边界**：严守 8 层物理隔离与单向 DAG，详见 [`docs/architecture/module-boundaries.md`](./docs/architecture/module-boundaries.md)；提交前必须通过 `pnpm check:arch`。

@@ -85,13 +85,25 @@ pnpm install --frozen-lockfile
 | `pnpm test:main` / `pnpm test:sample` | 主流程 100% 覆盖率校验 / 关键用例乱序与独立抽检 |
 | `pnpm review:tests --base <ref>` | 生成测试与门禁变更摘要，供评审核对 |
 
+### 标题规范
+
+Commit 和 PR 标题统一使用 `type(scope): 摘要`，也可省略范围写成 `type: 摘要`。PR 标题应概括整个变更，Squash 合并时默认沿用该标题。
+
+- 类型使用小写的 `feat`、`fix`、`docs`、`style`、`refactor`、`perf`、`test`、`build`、`ci`、`chore` 或 `revert`。
+- 范围标明受影响的模块，括号内不能为空，不能含空白或嵌套括号。破坏性变更可在英文冒号前加 `!`。
+- 英文冒号后加一个空格，再写非空的单行摘要。支持中文和英文。
+
+例如 `feat: 支持批量归档会话`、`fix(nodes): 修复同 Hub 重连后工作台误报未授权`、`refactor(api)!: remove obsolete fields`。
+
+本地可运行 `node scripts/check-pr-title.mjs 'fix(nodes): 修复同 Hub 重连后工作台误报未授权'`。向 `main` 提交 PR 时，GitHub Actions 的 `Conventional PR title` 检查只校验 PR 标题。失败时直接编辑标题即可重新检查，无需追加提交或改写分支历史。
+
 ### 提交前检查
 1. `pnpm check` 全部通过（已内置完整前后端构建，无需重复执行额外前端构建）。
 2. 改动测试、运行配置或门禁时，按[测试策略](testing-strategy.md)查看测试变更摘要，说明受影响的保护和替代证据。提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。按[规范保障分工](testability.md#7-谁负责保证规范执行)核对自动检查、评审结论及待人工决策项。
 3. 确认 `git status` 仅包含本次任务相关改动后提交：
    ```bash
    git add -A
-   git commit -m "<type>(<scope>): <concise summary>"
+   git commit -m "fix(nodes): 修复重连后工作台误报未授权"
    ```
 
 ---
