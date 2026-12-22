@@ -154,7 +154,7 @@ describe('antigravity-adapter', () => {
     ).toBe(true)
     expect(
       events.some(
-        (e) => e.type === 'tool.started' && e.toolCallId === 'tc-1' && e.toolName === 'Run echo'
+        (e) => e.type === 'tool.started' && e.toolCallId === 'tc-1' && e.toolName === 'Run echo' && e.toolKind === 'execute'
       )
     ).toBe(true)
     expect(

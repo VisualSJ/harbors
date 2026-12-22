@@ -53,7 +53,8 @@ export function isSessionAgentEvent(event: unknown): event is AgentEvent {
       return id(event.turnId) && id(event.messageId) && text(event.delta) &&
         oneOf(event.role, 'assistant', 'thinking', 'system')
     case 'tool.started':
-      return id(event.turnId) && id(event.toolCallId) && text(event.toolName) && 'input' in event
+      return id(event.turnId) && id(event.toolCallId) && text(event.toolName) &&
+        (event.toolKind === undefined || text(event.toolKind)) && 'input' in event
     case 'tool.finished':
       return id(event.turnId) && id(event.toolCallId) && typeof event.ok === 'boolean' &&
         text(event.outputSummary) && (event.durationMs === undefined || Number.isFinite(event.durationMs))

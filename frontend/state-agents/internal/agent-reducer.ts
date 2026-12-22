@@ -15,6 +15,7 @@ import type {
 } from '@harbor/contracts'
 
 export interface AgentMessageModel {
+  readonly startSeq?: number
   readonly messageId: string
   readonly role: 'assistant' | 'thinking' | 'system'
   readonly text: string
@@ -23,10 +24,12 @@ export interface AgentMessageModel {
 }
 
 export interface AgentToolCallModel {
+  readonly startSeq?: number
+  readonly toolKind?: string
   readonly toolCallId: string
   readonly toolName: string
   readonly input: unknown
-  readonly status: 'running' | 'completed' | 'failed'
+  readonly status: 'running' | 'completed' | 'failed' | 'interrupted'
   readonly outputSummary?: string
   readonly durationMs?: number
   readonly startedAtMs: number
@@ -57,6 +60,8 @@ export interface AgentTurnModel {
   readonly userPrompt?: string
   readonly workerNotice?: WorkerNotice
   readonly messages: readonly AgentMessageModel[]
+  // Only needed when a logical message resumes after another activity.
+  readonly messageSegments?: readonly AgentMessageModel[]
   readonly tools: readonly AgentToolCallModel[]
   readonly status: 'running' | 'completed' | 'interrupted' | 'failed'
   readonly interruptedByRestart?: boolean
@@ -126,7 +131,8 @@ function finalizeThinking(turn: AgentTurnModel, timestampMs: number): AgentTurnM
 
 function finalizeRunningTools(
   tools: readonly AgentToolCallModel[],
-  timestampMs: number
+  timestampMs: number,
+  status: 'failed' | 'interrupted' = 'interrupted'
 ): readonly AgentToolCallModel[] {
   let changed = false
   const next = tools.map((tool) => {
@@ -134,7 +140,7 @@ function finalizeRunningTools(
     changed = true
     return {
       ...tool,
-      status: 'failed' as const,
+      status,
       finishedAtMs: tool.finishedAtMs ?? timestampMs
     }
   })
@@ -251,35 +257,34 @@ export function reduceAgentEvent(
               }
             : finalizeThinking(turn, envelope.timestampMs)
 
-        const msgIdx = prepared.messages.findIndex(
-          (m) => m.messageId === ev.messageId && m.role === ev.role
-        )
-        if (msgIdx === -1) {
-          return {
-            ...prepared,
-            messages: [
-              ...prepared.messages,
-              {
-                messageId: ev.messageId,
-                role: ev.role,
-                text: ev.delta,
-                startedAtMs: envelope.timestampMs,
-                updatedAtMs: envelope.timestampMs
-              }
-            ]
-          }
+        const part: AgentMessageModel = {
+          startSeq: envelope.seq,
+          messageId: ev.messageId,
+          role: ev.role,
+          text: ev.delta,
+          startedAtMs: envelope.timestampMs,
+          updatedAtMs: envelope.timestampMs
+        }
+        const matches = (m: AgentMessageModel) => m.messageId === ev.messageId && m.role === ev.role
+        const append = (items: readonly AgentMessageModel[], index: number) =>
+          index < 0 ? [...items, part] : items.map((msg, i) => i === index
+            ? { ...msg, text: msg.text + ev.delta, updatedAtMs: envelope.timestampMs }
+            : msg)
+
+        // Keep the original message intact for copying, quoting and history paging.
+        const msgIdx = prepared.messages.findIndex(matches)
+        const messages = append(prepared.messages, msgIdx)
+        const segments = prepared.messageSegments ?? prepared.messages
+        const last = segments.at(-1)
+        const continues = last && matches(last) &&
+          (last.startSeq ?? 0) > (prepared.tools.at(-1)?.startSeq ?? -1)
+        if (!prepared.messageSegments && (msgIdx < 0 || continues)) {
+          return { ...prepared, messages }
         }
         return {
           ...prepared,
-          messages: prepared.messages.map((msg, idx) =>
-            idx === msgIdx
-              ? {
-                  ...msg,
-                  text: msg.text + ev.delta,
-                  updatedAtMs: envelope.timestampMs
-                }
-              : msg
-          )
+          messages,
+          messageSegments: append(segments, continues ? segments.length - 1 : -1)
         }
       })
 
@@ -296,10 +301,12 @@ export function reduceAgentEvent(
         const toolIdx = prepared.tools.findIndex((t) => t.toolCallId === ev.toolCallId)
         const nextTool: AgentToolCallModel = {
           toolCallId: ev.toolCallId,
+          startSeq: prepared.tools[toolIdx]?.startSeq ?? envelope.seq,
+          toolKind: ev.toolKind,
           toolName: ev.toolName,
           input: ev.input,
           status: 'running',
-          startedAtMs: envelope.timestampMs
+          startedAtMs: prepared.tools[toolIdx]?.startedAtMs ?? envelope.timestampMs
         }
         if (toolIdx === -1) {
           return { ...prepared, tools: [...prepared.tools, nextTool] }
@@ -327,6 +334,7 @@ export function reduceAgentEvent(
               ...turn.tools,
               {
                 toolCallId: ev.toolCallId,
+                startSeq: envelope.seq,
                 toolName: 'unknown',
                 input: null,
                 status: ev.ok ? 'completed' : 'failed',
@@ -420,7 +428,7 @@ export function reduceAgentEvent(
         ...finalizeThinking(turn, envelope.timestampMs),
         tools:
           ev.outcome === 'interrupted' || ev.outcome === 'failed'
-            ? finalizeRunningTools(turn.tools, envelope.timestampMs)
+            ? finalizeRunningTools(turn.tools, envelope.timestampMs, ev.outcome)
             : turn.tools,
         status: ev.outcome,
         errorMessage: ev.errorMessage,

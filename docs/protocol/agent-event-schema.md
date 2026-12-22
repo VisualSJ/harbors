@@ -88,6 +88,7 @@ export type AgentEvent =
       turnId: string
       toolCallId: string
       toolName: string
+      toolKind?: string // ACP 原始 kind，旧事件可省略。toolName 仍保留展示标题。
       input: unknown
     }
   | {

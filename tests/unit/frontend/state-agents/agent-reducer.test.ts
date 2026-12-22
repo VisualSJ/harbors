@@ -379,7 +379,7 @@ it('finalizes running tools and marks interruptedByRestart when daemon restarts 
   expect(turn.finishedAtMs).toBe(2000)
   expect(turn.tools[0]).toMatchObject({
     toolCallId: 'tool-1',
-    status: 'failed',
+    status: 'interrupted',
     finishedAtMs: 2000
   })
 })
@@ -413,7 +413,7 @@ it('finalizes running tools when turn.finished reports interrupted or failed', (
   expect(turn.interruptedByRestart).toBeUndefined()
   expect(turn.tools[0]).toMatchObject({
     toolCallId: 'tool-running',
-    status: 'failed',
+    status: 'interrupted',
     finishedAtMs: 1500
   })
 })
@@ -445,4 +445,17 @@ it('preserves session state without returning undefined on unknown future AgentE
   expect(fromEmpty).toBeDefined()
   expect(fromEmpty.lastSeq).toBe(0)
   expect(fromEmpty.turns).toEqual([])
+})
+
+it('splits reused message IDs at tool boundaries even within one millisecond', () => {
+  const delta = { type: 'message.delta', turnId: 't', role: 'assistant', messageId: 'm', delta: 'a' } as const
+  let state = reduceAgentEvent(undefined, env(1, delta, 100))
+  state = reduceAgentEvent(state, env(2, {
+    type: 'tool.started', turnId: 't', toolCallId: 'c', toolName: 'File x', toolKind: 'read', input: {}
+  }, 100))
+  state = reduceAgentEvent(state, env(3, { ...delta, delta: 'b' }, 100))
+  state = reduceAgentEvent(state, env(4, { ...delta, delta: 'c' }, 100))
+  expect(state.turns[0]?.messages).toMatchObject([{ text: 'abc' }])
+  expect(state.turns[0]?.messageSegments).toMatchObject([{ startSeq: 1, text: 'a' }, { startSeq: 3, text: 'bc' }])
+  expect(state.turns[0]?.tools[0]).toMatchObject({ startSeq: 2, toolKind: 'read' })
 })

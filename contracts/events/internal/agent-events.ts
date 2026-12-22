@@ -92,6 +92,7 @@ export type AgentEvent =
       readonly turnId: TurnId
       readonly toolCallId: string
       readonly toolName: string
+      readonly toolKind?: string
       readonly input: unknown
     }
   | {

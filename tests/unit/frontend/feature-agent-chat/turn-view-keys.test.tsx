@@ -30,3 +30,54 @@ describe('TurnView message role separation', () => {
     expect(html).not.toContain('Thinking body')
   })
 })
+
+describe('turn activity timeline', () => {
+  const turn = { turnId: 'turn', startedAtMs: 0, status: 'completed' as const, finishedAtMs: 2500 }
+  const tool = {
+    toolCallId: 'one', toolName: 'File ../../../repo/bench/edit/test.py',
+    input: {}, startedAtMs: 500, finishedAtMs: 1500, status: 'completed' as const
+  }
+  const thought = {
+    messageId: 'a', role: 'thinking' as const, text: 'abc', startedAtMs: 0, updatedAtMs: 0
+  }
+
+  it('orders by sequence even on timestamp ties and times adjacent thoughts as one phase', () => {
+    const html = renderToStaticMarkup(<TurnView active={false} turn={{
+      ...turn,
+      messages: [
+        { ...thought, startSeq: 1 },
+        { ...thought, startSeq: 2, messageId: 'b' },
+        { ...thought, startSeq: 4, role: 'assistant', text: 'progress', startedAtMs: 500 },
+        { ...thought, startSeq: 6, startedAtMs: 1500 }
+      ],
+      tools: [
+        { ...tool, startSeq: 3 },
+        { ...tool, startSeq: 5, toolCallId: 'two', toolName: 'shell', input: { cmd: 'echo check' } }
+      ]
+    }} />)
+    expect(html).toMatch(/Thought for 0.5s.*Used.*…\/edit\/test.py.*progress.*Ran.*echo check.*Thought for 1.0s/s)
+    expect(html).not.toContain('Edited')
+    expect(html).not.toContain('2 steps')
+  })
+
+  it('uses structured kinds, wall time and initially collapses completed groups', () => {
+    const html = renderToStaticMarkup(<TurnView active={false} turn={{
+      ...turn, messages: [], tools: [
+        { ...tool, toolKind: 'read' },
+        { ...tool, toolKind: 'execute', toolName: 'find .', toolCallId: 'two' }
+      ]
+    }} />)
+    expect(html).toContain('2 steps · 1.0s')
+    expect(html).toContain('1 read, 1 command')
+    expect(html).not.toContain('hb-chat-activity__list')
+  })
+
+  it('reactivates thinking after tools and distinguishes interruption from failure', () => {
+    const html = renderToStaticMarkup(<TurnView active turn={{
+      ...turn, status: 'running', finishedAtMs: undefined,
+      messages: [{ ...thought, startedAtMs: 1800 }],
+      tools: [{ ...tool, status: 'interrupted' }]
+    }} />)
+    expect(html).toMatch(/Interrupted.*hb-chat-reasoning__label--active/s)
+  })
+})

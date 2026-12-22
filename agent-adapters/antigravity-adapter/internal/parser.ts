@@ -356,6 +356,7 @@ function handleSessionUpdate(
         turnId: state.turnId,
         toolCallId,
         toolName,
+        ...(asString(update.kind) ? { toolKind: asString(update.kind) } : {}),
         input: update.rawInput ?? update.raw_input ?? update.args ?? update.input ?? {}
       }
 

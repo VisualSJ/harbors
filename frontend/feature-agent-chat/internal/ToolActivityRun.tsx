@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useT, type TranslatorFn } from '../../design-system/index.js'
 import type { AgentToolCallModel } from '../../state-agents/index.js'
 
 export interface ToolActivityRunProps {
   readonly tools: readonly AgentToolCallModel[]
-  readonly turnRunning: boolean
 }
 
 type ToolCategory = 'command' | 'read' | 'edit' | 'search' | 'generic'
@@ -32,11 +31,14 @@ function pickString(record: Record<string, unknown> | null, keys: readonly strin
   return undefined
 }
 
-function compactPath(rawPath: string): string {
+function compactPath(rawPath: string, cwd?: string): string {
   const normalized = rawPath.replace(/\\/g, '/')
+  const root = cwd?.replace(/\\/g, '/').replace(/\/$/, '')
+  if (root && normalized.startsWith(root + '/')) return normalized.slice(root.length + 1)
+  if (!/^(?:\/|[A-Za-z]:\/|\.\.\/)/.test(normalized)) return normalized
   const parts = normalized.split('/').filter(Boolean)
   if (parts.length <= 2) return normalized
-  return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
+  return `…/${parts[parts.length - 2]}/${parts[parts.length - 1]}`
 }
 
 function compactLine(text: string): string {
@@ -64,71 +66,33 @@ function formatDuration(durationMs?: number): string | null {
 }
 
 function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescriptor {
-  const name = tool.toolName.toLowerCase()
   const input = asRecord(tool.input)
-
-  if (
-    name.includes('bash') ||
-    name.includes('shell') ||
-    name.includes('runcommand') ||
-    name.includes('run_command') ||
-    name.includes('exec') ||
-    name.includes('terminal')
-  ) {
-    const cmd =
-      pickString(input, ['command', 'cmd', 'script', 'commandLine', 'command_line']) ??
-      (typeof tool.input === 'string' ? tool.input.trim() : undefined)
+  // Titles can include arbitrary paths and shell text. Match identifiers only.
+  const identifier = (tool.toolKind ?? tool.toolName).trim().toLowerCase()
+  const name = identifier.replace(/^mcp__[a-z0-9_-]+__/, '')
+  const cmd = pickString(input, ['command', 'cmd', 'script', 'commandLine', 'command_line'])
+  const fileTitle = /^File\s+(.+)$/i.exec(tool.toolName)?.[1]
+  const path = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename']) ?? fileTitle
+  const target = path ? compactPath(path, pickString(input, ['cwd', 'workdir'])) : tool.toolName
+  if (/^(bash|bash\.exec|shell|shell_command|run_?command|exec|execute|exec_command|command_execution|terminal)$/.test(name) ||
+      (!tool.toolKind && cmd)) {
+    const commandText = cmd ?? (typeof tool.input === 'string' ? tool.input.trim() : undefined)
     return {
-      category: 'command',
-      verb: t('tool.verbRan'),
-      target: cmd ? compactLine(cmd) : tool.toolName,
-      commandText: cmd
+      category: 'command', verb: t('tool.verbRan'),
+      target: commandText ? compactLine(commandText) : tool.toolName, commandText
     }
   }
-
-  if (
-    name === 'read' ||
-    name.includes('readfile') ||
-    name.includes('read_file') ||
-    name.includes('fs.read') ||
-    name.includes('view_file')
-  ) {
-    const filePath = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename'])
-    return {
-      category: 'read',
-      verb: t('tool.verbRead'),
-      target: filePath ? compactPath(filePath) : tool.toolName
-    }
+  if (/^(read|read_?file|fs\.read|view_file)$/.test(name)) {
+    return { category: 'read', verb: t('tool.verbRead'), target }
   }
-
-  if (
-    name.includes('write') ||
-    name.includes('edit') ||
-    name.includes('replace') ||
-    name.includes('patch')
-  ) {
-    const filePath = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename'])
-    const isWrite = name.includes('write') && !name.includes('edit') && !name.includes('replace')
-    return {
-      category: 'edit',
-      verb: isWrite ? t('tool.verbWrote') : t('tool.verbEdited'),
-      target: filePath ? compactPath(filePath) : tool.toolName
-    }
+  if (/^(write|write_?file|edit|multi_?edit|edit_?file|replace|replace_in_file|patch|apply_patch|file_change)$/.test(name)) {
+    return { category: 'edit', verb: name.startsWith('write') ? t('tool.verbWrote') : t('tool.verbEdited'), target }
   }
-
-  if (
-    name.includes('grep') ||
-    name.includes('search') ||
-    name.includes('glob') ||
-    name.includes('find')
-  ) {
+  if (/^(grep|search|web_?search|glob|find|search_files)$/.test(name)) {
     const query = pickString(input, ['pattern', 'query', 'glob', 'q', 'regex', 'path'])
-    return {
-      category: 'search',
-      verb: t('tool.verbSearched'),
-      target: query ? compactLine(query) : tool.toolName
-    }
+    return { category: 'search', verb: t('tool.verbSearched'), target: query ? compactLine(query) : tool.toolName }
   }
+  if (fileTitle) return { category: 'generic', verb: t('tool.verbUsed'), target: 'File ' + target }
 
   const fallbackTarget = pickString(input, ['path', 'file_path', 'command', 'query', 'url', 'name'])
   return {
@@ -191,18 +155,17 @@ function summarizeRunBreakdown(tools: readonly AgentToolCallModel[], t: Translat
 }
 
 function computeTotalDurationMs(tools: readonly AgentToolCallModel[]): number | undefined {
-  let summed = 0
-  let hasAnyDuration = false
+  let first = Infinity
+  let last = -Infinity
   for (const tool of tools) {
-    if (tool.durationMs !== undefined) {
-      summed += tool.durationMs
-      hasAnyDuration = true
-    } else if (tool.finishedAtMs !== undefined) {
-      summed += Math.max(0, tool.finishedAtMs - tool.startedAtMs)
-      hasAnyDuration = true
-    }
+    if (tool.status === 'running') return undefined
+    first = Math.min(first, tool.startedAtMs)
+    const end = tool.finishedAtMs ??
+      (tool.durationMs === undefined ? undefined : tool.startedAtMs + tool.durationMs)
+    if (end === undefined) return undefined
+    last = Math.max(last, end)
   }
-  return hasAnyDuration ? summed : undefined
+  return Math.max(0, last - first)
 }
 
 function ChevronIcon({ open }: { readonly open: boolean }) {
@@ -320,6 +283,7 @@ function CategoryIcon({ category }: { readonly category: ToolCategory }) {
 
 function StatusGlyph({ status }: { readonly status: AgentToolCallModel['status'] }) {
   const t = useT()
+  if (status === 'interrupted') return <span>{t('tool.statusInterrupted')}</span>
   if (status === 'running') {
     const runningLabel = t('tool.statusRunning')
     return <span className="hb-chat-tool__spinner" title={runningLabel} aria-label={runningLabel} />
@@ -368,6 +332,9 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
       (tool.finishedAtMs !== undefined ? Math.max(0, tool.finishedAtMs - tool.startedAtMs) : undefined)
   )
   const inputLabel = descriptor.commandText ? t('tool.inputCommand') : t('tool.inputLabel')
+  const title = tool.toolName === descriptor.target
+    ? descriptor.target
+    : [tool.toolName, descriptor.target].join(' · ')
   const inputText = descriptor.commandText ?? formatInputPayload(tool.input)
 
   return (
@@ -383,7 +350,7 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
         <ChevronIcon open={open} />
         <CategoryIcon category={descriptor.category} />
         <span className="hb-chat-tool__verb">{descriptor.verb}</span>
-        <span className="hb-chat-tool__target" title={descriptor.target}>
+        <span className="hb-chat-tool__target" title={title}>
           {descriptor.target}
         </span>
         <span className="hb-chat-tool__meta hb-tabular">
@@ -398,6 +365,9 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
 
       {open ? (
         <div className="hb-chat-tool__details">
+          {tool.toolName !== descriptor.target && !descriptor.commandText ? (
+            <pre className="hb-chat-tool__pre">{tool.toolName}</pre>
+          ) : null}
           {inputText ? (
             <div className="hb-chat-tool__section">
               <div className="hb-chat-tool__section-label">{inputLabel}</div>
@@ -416,21 +386,12 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
   )
 }
 
-export function ToolActivityRun({ tools, turnRunning }: ToolActivityRunProps) {
+export function ToolActivityRun({ tools }: ToolActivityRunProps) {
   const t = useT()
   const hasRunningTool = tools.some((tool) => tool.status === 'running')
   const hasFailedTool = tools.some((tool) => tool.status === 'failed')
-  const isActive = turnRunning || hasRunningTool
-
+  const hasInterruptedTool = tools.some((tool) => tool.status === 'interrupted')
   const [manualOpen, setManualOpen] = useState<boolean | null>(null)
-  const prevActiveRef = useRef(isActive)
-
-  useEffect(() => {
-    if (isActive && !prevActiveRef.current) {
-      setManualOpen(null)
-    }
-    prevActiveRef.current = isActive
-  }, [isActive])
 
   if (tools.length === 0) return null
 
@@ -442,7 +403,7 @@ export function ToolActivityRun({ tools, turnRunning }: ToolActivityRunProps) {
     )
   }
 
-  const expanded = manualOpen !== null ? manualOpen : true
+  const expanded = manualOpen ?? (hasRunningTool || hasFailedTool)
   const totalDuration = formatDuration(computeTotalDurationMs(tools))
   const breakdown = summarizeRunBreakdown(tools, t)
 
@@ -465,6 +426,8 @@ export function ToolActivityRun({ tools, turnRunning }: ToolActivityRunProps) {
             <StatusGlyph status="running" />
           ) : hasFailedTool ? (
             <StatusGlyph status="failed" />
+          ) : hasInterruptedTool ? (
+            <StatusGlyph status="interrupted" />
           ) : (
             <StatusGlyph status="completed" />
           )}
