@@ -1,3 +1,4 @@
+import { loadOrCreateNodeIdentity } from '../../server/nodes/internal/identity.js'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -655,6 +656,7 @@ describe('Four-layer intersection monotonicity & state.json restore() semantics'
     const dataDir = makeTempDir('hb-peer-restore-')
     const nodesDir = join(dataDir, 'nodes')
     mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
+    loadOrCreateNodeIdentity(nodesDir)
     const peerReadId = '1'.repeat(64)
     const peerLegacyWriteId = '2'.repeat(64)
 
