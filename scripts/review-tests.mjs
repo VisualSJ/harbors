@@ -38,7 +38,7 @@ let count = 0
 for (let i = 0; i < changes.length - 1; i += 2) {
   const status = changes[i]
   const file = changes[i + 1]
-  const gate = /^(vitest[.]config[.]ts|[.]dependency-cruiser[.]cjs|package[.]json|[.]github\/workflows\/|scripts\/.*(test|retry|zero-egress)|tests\/(vitest|main-patterns|run-|tsconfig))/.test(file)
+  const gate = /^(vitest[.]config[.]ts|[.]dependency-cruiser[.]cjs|package[.]json|[.]github\/workflows\/|scripts\/.*(test|retry|zero-egress|check-compat)|tests\/(vitest|main-patterns|run-|tsconfig))/.test(file)
   if (!gate && !file.startsWith('tests/')) continue
   const patch = git(...diff, '-U0', ...range, '--', file)
   const lines = patch.split('\n').filter(line => /^[+-]/.test(line) && !/^(\+\+\+|---)/.test(line)).join('\n')

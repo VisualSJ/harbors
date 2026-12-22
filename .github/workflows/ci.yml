@@ -41,8 +41,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build backend, CLI & frontend
-        run: pnpm build
+      - name: Build all packages (hub + full)
+        run: pnpm build:full
 
       - name: Smoke-test release manifest signing and verification
         run: |
@@ -69,6 +69,9 @@ jobs:
 
       - name: Verify architecture boundaries (depcruise)
         run: pnpm check:arch
+
+      - name: Verify version alignment & protocol compat chain (ADR-0020)
+        run: pnpm check:compat
 
       - name: Run Vitest suite
         run: pnpm test

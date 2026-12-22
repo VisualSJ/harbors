@@ -24,7 +24,7 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 
 | 入口 | 用途 | 范围 |
 | --- | --- | --- |
-| `pnpm check` | 提交前的构建、类型、架构、回归、零外发与安全检查 | CI 分步执行。涉及前端时仍遵循[开发流程](development-workflow.md) |
+| `pnpm check` | 提交前的全量构建、类型、架构、兼容、回归、零外发与安全检查 | CI 分步执行，已内置完整前后端构建，详见[开发流程](development-workflow.md) |
 | `pnpm test:main` | 逐文件覆盖率和总耗时 | CI 另跑，本地可单独运行，详见下节 |
 | `pnpm test:sample` | 关键用例乱序和独立运行 | CI 抽检。复现时保留种子和首次失败，不用重跑覆盖失败结论 |
 | `pnpm review:tests --base <基线提交>` | 变更摘要 | PR 提示，供评审核对。选用本次变更前的基线，避免合入后与自身比较 |
@@ -79,7 +79,7 @@ pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resu
    - 调用真实代码，最小化 Mock；
    - 用 1～2 条核心不变量替代 10 条重复样例；
    - 单元测试离线秒级完成（目标 `< 5s`）；
-   - 一键全量门禁：`pnpm check && pnpm build:frontend`。
+   - 一键全量门禁：`pnpm check`。
 
 ---
 
@@ -88,7 +88,7 @@ pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resu
 ```text
 1. 需求/修复拆解 → 明确涉及的隔离层级与受影响的不变量
 2. 编码实施      → 同步补齐中英双语 Key 与 1~2 条失败路径/不变量单测
-3. 本地自动门禁  → 运行 `pnpm check && pnpm build:frontend`
+3. 本地自动门禁  → 运行 `pnpm check`
 4. 真机协议校验  → 若改动了 agent-adapters/，运行 `pnpm test:real-cli`
 5. 实机双路径走查 → 在浏览器中依次核验：
                    [ ] 0 控制台报错
@@ -103,7 +103,7 @@ pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resu
 
 在跨模块重构或连续多提交合入后（历史复查样例见[迭代架构与测试复查归档](../../roadmap/archive/2026-12-iteration-review.md)），按以下步骤做一次收敛核查：
 
-1. **全量门禁与兼容回归**：执行 `pnpm check && pnpm build:frontend`，确认测试源码同样通过严格类型检查，并保留旧数据库升级、旧协议协商、可信设备跨端对等与未配对设备拒绝访问的独立断言。
+1. **全量门禁与兼容回归**：执行 `pnpm check`，确认测试源码同样通过严格类型检查，并保留旧数据库升级、旧协议协商、可信设备跨端对等与未配对设备拒绝访问的独立断言。
 2. **剔除伪断言与脆弱计时**：检查测试能否区分真实执行结果与输入回显、追踪标识是否真实非空；合并重复样例，确保静态扫描类测试（如禁止原生下拉框）在空扫描时直接失败。
 3. **跨端与隔离环境走查**：使用临时 SQLite 库与回环端口走查桌面端、窄屏抽屉与 CLI，覆盖草稿保留、启动失败重试、断线重连与并发抢答只落一次。
 4. **热路径工作量度量**：对列表同步、大帧分片解码、外部历史文件扫描等热路径测量实际读写次数或中位数耗时，防止重连全量广播或大文件全量读入退化。

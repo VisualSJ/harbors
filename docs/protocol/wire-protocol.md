@@ -251,7 +251,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 ## 工作台的本机连接
 
-`harbor start` 和 `pnpm start:frontend` 代管本机认证。工作台在 HELLO 校验本次启动授权，失效时用 WebSocket 关闭码 4001 触发浏览器自动续期，网络故障自动重连。CLI 在端口已占用时通过 `POST /api/open` 发送随机数并验证响应，只接受已验证的同一实例。此入口拒绝携带 Origin 的浏览器请求，响应不包含可直接使用的凭据。详见[本机工作台启动与认证](../architecture/runtime-layout.md#本机工作台启动与认证)。
+`harbor start` 和 `pnpm start` 代管本机认证。工作台在 HELLO 校验本次启动授权，失效时用 WebSocket 关闭码 4001 触发浏览器自动续期，网络故障自动重连。CLI 在端口已占用时通过 `POST /api/open` 发送随机数并验证响应，只接受已验证的同一实例。此入口拒绝携带 Origin 的浏览器请求，响应不包含可直接使用的凭据。详见[本机工作台启动与认证](../architecture/runtime-layout.md#本机工作台启动与认证)。
 
 工作台仅转发经过临时凭据校验的会话附件 GET 和 POST。转发目标由本机控制连接决定，客户端只提供文件名、内容类型及请求体。LAN 设备仍使用独立的配对授权。
 

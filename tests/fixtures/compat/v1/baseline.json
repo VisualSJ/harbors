@@ -1,0 +1,69 @@
+{
+  "compatTag": "harbor.compat.v1",
+  "protocolVersion": 1,
+  "compatHello": {
+    "compatTag": "harbor.compat.v1",
+    "protocolVersion": 1,
+    "capabilities": [
+      "e2ee-relay",
+      "directory-query",
+      "policy-sync"
+    ]
+  },
+  "legacyPreBaselineHello": {
+    "protocolVersion": 1,
+    "capabilities": []
+  },
+  "rpcHelloParams": {
+    "compatTag": "harbor.compat.v1",
+    "protocolVersion": 1,
+    "token": "fixture-token-v1",
+    "clientKind": "frontend",
+    "capabilities": [
+      "binary-frames",
+      "agent-events-v1",
+      "fenced-write"
+    ]
+  },
+  "rpcHelloResult": {
+    "compatTag": "harbor.compat.v1",
+    "protocolVersion": 1,
+    "wireVersion": 1,
+    "capabilities": [
+      "binary-frames",
+      "agent-events-v1",
+      "fenced-write"
+    ],
+    "authenticated": true,
+    "clientKind": "frontend"
+  },
+  "hubAuthNode": {
+    "type": "hub.auth",
+    "role": "node",
+    "nodeId": "0000000000000000000000000000000000000000000000000000000000000001",
+    "publicKey": "0000000000000000000000000000000000000000000000000000000000000002",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
+    "visibility": "paired_only",
+    "allowedClients": [],
+    "activeInvites": [],
+    "compatTag": "harbor.compat.v1",
+    "protocolVersion": 1,
+    "capabilities": [
+      "e2ee-relay",
+      "directory-query",
+      "policy-sync"
+    ]
+  },
+  "hubAuthClient": {
+    "type": "hub.auth_client",
+    "clientId": "0000000000000000000000000000000000000000000000000000000000000004",
+    "publicKey": "0000000000000000000000000000000000000000000000000000000000000005",
+    "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006",
+    "targetNodeId": "0000000000000000000000000000000000000000000000000000000000000001",
+    "compatTag": "harbor.compat.v1",
+    "protocolVersion": 1,
+    "capabilities": [
+      "e2ee-relay"
+    ]
+  }
+}

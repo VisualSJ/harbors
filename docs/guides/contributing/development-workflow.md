@@ -1,6 +1,10 @@
-# 标准开发流程（Worktree 隔离协作规范）
+# 标准开发流程（Fork / PR 并行协作规范）
 
-为保证主工作区始终处于干净、可运行、可随时切换的状态，避免多任务或多 Agent 并行开发时互相干扰，本仓库统一采用 **「先讨论 → 独立 worktree 开发 → 测试通过提交 → 主工作区更新」** 的标准研发流程。
+为支持多任务、多 Agent 真并行开发，同时保护组织仓库 `upstream`（`itharbors/harbors`），本仓库统一采用 **「先讨论 → 从 `upstream/main` 切分支（并行用 worktree）→ 验证并提交 → 推个人 `origin` 提 PR 到 `upstream/main`」** 的研发流程。
+
+> [!IMPORTANT]
+> - **严禁直接 push 或修改组织仓库 `upstream`**。
+> - **不在本地 `main` 上直接写代码或合并任务分支**；本地 `main` 仅作为 `upstream/main` 的干净镜像同步使用。
 
 ---
 
@@ -10,90 +14,109 @@
 1. 讨论并确认方案
         │
         ▼
-2. 切出独立 worktree（独立分支，不污染主工作区）
+2. git fetch upstream → 从 upstream/main 切功能分支
+   （并行多任务 / 主工作区忙时，使用独立 git worktree）
         │
         ▼
-3. 在 worktree 内开发、通过全部测试门禁并提交 commit
+3. 开发 → 局部快速验证 → 提 PR 前跑通 pnpm check → 提交 commit
         │
         ▼
-4. 回到主工作区，更新到最新 commit，清理已合入的临时 worktree
+4. push origin/<branch> → 向 upstream/main 提交 PR
+        │
+        ▼
+5. PR 合入后清理分支与临时 worktree；本地 main 仅同步 upstream/main
 ```
 
 ---
 
 ## 1. 先讨论方案
 
-- 动手修改代码前，先完成必要的代码与文档只读调研（只读调研直接在主工作区进行，无需切 worktree）。
+- 动手修改代码前，先完成必要的代码与文档只读调研（只读调研无需切分支或 worktree）。
 - 明确说明：
   - 目标与改动范围（涉及哪些层/模块）；
   - 关键设计取舍与边界影响；
-  - 验证方式（单元测试、架构检查、前后端构建等）。
+  - 验证方式（单元测试、架构检查、兼容检查、前后端构建等）。
 - 对行为变更和缺陷修复，按[可测试性规范](testability.md)列出关键行为、失败反例和可观察的完成条件。
 - 与需求方确认方案后，再进入下一步实施。
 
 ---
 
-## 2. 切出独立 Worktree
-
-方案确认后，从主工作区最新提交切出独立 worktree 与分支，**不在主工作区直接改代码**。
+## 2. 从 `upstream/main` 切分支（并行用独立 Worktree）
 
 ### 分支命名建议
 - 功能开发：`feat/<topic>`
 - 问题修复：`fix/<topic>`
 - 重构优化：`refactor/<topic>`
 - 文档规范：`docs/<topic>`
+- 工程/发版：`chore/<topic>`、`release/vX.Y.Z`
 
-### 创建临时工作区
+### 何时必须切独立 Worktree
+- 同时推进两个及以上并行任务（或多 Agent 并行派发）；
+- 跨模块大改动，不想打断主工作区；
+- 主工作区存在未提交改动或正在运行本地服务。
+
+（单线小改动，或当前会话已处于该任务自己的独立分支中，可直接在分支内工作，无需重复嵌套 worktree。）
 
 ```bash
-# 临时目录由 Git 管理
-git worktree add -b feat/<topic> ../harbors-wt-<topic> main
-
-# 在 Bot 会话中派发时使用原项目 ID 和临时目录的绝对路径
-harbor worker start --workspace <原项目ID> --cwd <工作区绝对路径> --prompt "<任务说明>"
+git fetch upstream
+# 并行场景推荐：独立 worktree（加 --no-track 避免误把 upstream/main 设为 push 目标）
+git worktree add --no-track -b feat/<topic> ../harbors-wt-<topic> upstream/main
+cd ../harbors-wt-<topic>
+pnpm install --frozen-lockfile
 ```
 
-进入新 worktree 后，如依赖未链接或有锁文件变动，先执行 `pnpm install`。
+> 在 Bot 会话中派发时，使用原项目 ID 和临时 worktree 的绝对路径：
+> `harbor worker start --workspace <原项目ID> --cwd <worktree绝对路径> --prompt "<任务说明>"`
 
 ---
 
-## 3. 在 Worktree 内独立开发、测试与提交
+## 3. 原子构建、验证门禁与提交
 
-1. 所有编码、构建和调试均在该 worktree 目录内完成。
-2. 提交前必须通过仓库验证门禁：
-   ```bash
-   pnpm check
-   # 涉及前端改动时额外验证生产构建
-   pnpm build:frontend
-   ```
-3. 改动测试、运行配置或门禁时，按[测试策略](testing-strategy.md)查看测试变更摘要，说明受影响的保护和替代证据。提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。按[规范保障分工](testability.md#7-谁负责保证规范执行)核对自动检查、评审结论及待人工决策项。
-4. 确认 `git status` 仅包含本次任务相关改动后，在 worktree 分支提交清晰的 commit：
+### 常用原子与组合命令
+| 命令 | 用途 |
+| :--- | :--- |
+| `pnpm --filter @harbor/<pkg> build` | 单独构建任意子包（8 个子包均独立具备 `build` / `clean`） |
+| `pnpm build:hub` | 仅构建 A（`harbor-hub`：`contracts` + `hub` + `frontend`） |
+| `pnpm build:full`（或 `pnpm build`） | 构建 B（`harbors` 完整包：全部 8 个子包） |
+| `pnpm pack:hub` / `pnpm pack:full` / `pnpm pack:all` | 组装 `dist-release/*.tar.gz` 与 `SHA256SUMS` |
+| `pnpm release:hub` / `pnpm release:full` / `pnpm release:all` | 一键构建、打包并在隔离目录执行冒烟测试 |
+| `pnpm check:compat` | 校验版本号对齐、`COMPAT_STEPS` 连续性与 V1 样本 |
+| `pnpm check` | 提 PR 前统一门禁（含 `build:full`、`check:tests`、`check:arch`、`check:compat`、`test`、`test:zero-egress`、`test:security`） |
+| `pnpm test:main` / `pnpm test:sample` | 主流程 100% 覆盖率校验 / 关键用例乱序与独立抽检 |
+| `pnpm review:tests --base <ref>` | 生成测试与门禁变更摘要，供评审核对 |
+
+### 提交前检查
+1. `pnpm check` 全部通过（已内置完整前后端构建，无需重复执行额外前端构建）。
+2. 改动测试、运行配置或门禁时，按[测试策略](testing-strategy.md)查看测试变更摘要，说明受影响的保护和替代证据。提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。按[规范保障分工](testability.md#7-谁负责保证规范执行)核对自动检查、评审结论及待人工决策项。
+3. 确认 `git status` 仅包含本次任务相关改动后提交：
    ```bash
    git add -A
-   git commit -m "<type>: <concise summary>"
+   git commit -m "<type>(<scope>): <concise summary>"
    ```
 
 ---
 
-## 4. 回到主工作区更新并清理
+## 4. 推个人 `origin` 并提 PR 到 `upstream/main`
 
-1. 切回主工作区，确认主工作区干净后，将主分支更新到刚验证通过的最新 commit（优先 fast-forward）：
-   ```bash
-   git status -sb
-   git merge --ff-only feat/<topic>
-   ```
-   > 若期间主分支已有新提交，先在 worktree 内 `git rebase main` 并重新执行 `pnpm check`，再回到主工作区 fast-forward 更新。
-2. 更新完成后，清理不再需要的临时 worktree 与分支：
-   ```bash
-   git worktree remove ../harbors-wt-<topic>
-   git branch -d feat/<topic>
-   ```
-   （若通过 `harbor ws create` 创建，可执行 `harbor ws rm <id> --destroy --delete-branch`。）
+```bash
+git push -u origin feat/<topic>
+```
+在 GitHub 向 **`itharbors/harbors:main`** 创建 Pull Request，等待 CI（`.github/workflows/ci.yml`）全绿并审阅合入。
+
+- 多个并行分支互不抢占本地 `main`；若先合入的 PR 造成冲突，只需在自己分支执行 `git fetch upstream && git rebase upstream/main`，重跑 `pnpm check` 后强推个人分支（`git push --force-with-lease origin feat/<topic>`）。
+- PR 合入后清理临时工作区与分支，并同步本地 `main`：
+  ```bash
+  git worktree remove ../harbors-wt-<topic>
+  git branch -d feat/<topic>
+  git fetch upstream && git checkout main && git merge --ff-only upstream/main
+  ```
 
 ---
 
 ## 相关规范
 
 - [仓库 Agent 规则](../../../AGENTS.md)
+- [版本发布规范](../../../RELEASING.md)
+- [模块可测试性与自动化测试规范](./testability.md)
 - [五层测试体系与回归验收](./testing-strategy.md)
 - [知识库维护细则](./documentation-rules.md)
