@@ -507,6 +507,13 @@
   overflow: hidden;
 }
 
+.hb-disclosure__header {
+  display: flex;
+  align-items: center;
+}
+.hb-disclosure__header .hb-disclosure__trigger { min-width: 0; }
+.hb-disclosure__header > .hb-btn { flex-shrink: 0; }
+
 .hb-disclosure__trigger {
   display: flex;
   align-items: center;

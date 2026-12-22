@@ -37,7 +37,7 @@ import {
   sharedProtocolClient,
   type ConnectionSnapshot
 } from '../../protocol-client/index.js'
-import { useAgentsStore } from '../../state-agents/index.js'
+import { removeTextDraft, useAgentsStore } from '../../state-agents/index.js'
 import { QuotaMenu, type QuotaHostOption } from '../../agent-ui/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { dispatchPtyData, useTerminalsStore } from '../../state-terminals/index.js'
@@ -64,6 +64,7 @@ import { AddProjectModal, RemoveProjectModal } from './ProjectModals.js'
 import { useSidebarOrder } from './sidebar-order.js'
 import { delegationOrigin } from './app-shell-helpers.js'
 import { SessionToggle, WorkspaceSidebar } from './WorkspaceSidebar.js'
+import { SessionGroupAction } from './SessionGroupAction.js'
 import { SessionPicker, sessionsForPicker, type PickerState } from './SessionPicker.js'
 import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { ProjectTree, projectMenu, projectSessionsByWorkspace } from './ProjectTree.js'
@@ -267,7 +268,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const [pageRequest, requestPage] = useState<{ id: string; host?: string }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
-  const [archiving, setArchiving] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
 
   // Store selectors
   const localWorkspaces = useWorkspacesStore((s) => s.workspaces)
@@ -1360,6 +1361,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             }}
             pinned={sessionOrder.isPinned(session.sessionId)}
             pinItem={sessionOrder.pinItem(session.sessionId)}
+            onArchive={!batchBusy && canMutateHost(session.sessionId)
+              ? () => void runSessionBatch([session.sessionId], 'archive') : undefined}
             onInspect={setDetailsId}
           />
     )
@@ -1400,22 +1403,38 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       name={[selectedResource.name, resourceLabel?.(id)].filter(Boolean).join(' · ')}
       actions={actions}>
       <SessionPicker key={scope} {...pickerRows} bot={isBot} name={selectedResource.name} memory={pickerMemory.get(scope)}
+        groupAction={(rows, action) => (
+          <SessionGroupAction rows={rows} action={action} name={selectedResource.name}
+            busy={batchBusy} canMutate={canMutateHost} run={runSessionBatch} />
+        )}
         localNodeId={localNodeId} pinnedIds={sessionOrder.pins} activeId={parent} nowMs={nowMs} render={renderRow} />
-      {exited && exited.length > 0 && <Button size="sm" variant="ghost" disabled={archiving}
-        onClick={() => void handleArchiveExited(exited)}>{t('sidebar.archiveExited')} · {exited.length}</Button>}
+      {exited && exited.length > 0 && <Button size="sm" variant="ghost" disabled={batchBusy}
+        onClick={() => void runSessionBatch(exited, 'archive')}>{t('sidebar.archiveExited')} · {exited.length}</Button>}
     </WorkspaceSidebar>
   }
 
-  const handleArchiveExited = async (ids: readonly string[]) => {
-    if (archiving) return
-    setArchiving(true)
+  const runSessionBatch = async (ids: readonly string[], action: 'archive' | 'delete') => {
+    if (batchBusy) return
+    setBatchBusy(true)
     setBulkFailure(0)
     const connection = sharedProtocolClient.getConnectionSnapshot()
-    const results = await Promise.all(ids.map((id) => manageSession(id, { action: 'archive' })))
-    if (connection === sharedProtocolClient.getConnectionSnapshot()) {
-      setBulkFailure(results.filter((res) => !res.ok).length)
+    let failures = 0
+    try {
+      for (const id of new Set(ids)) {
+        if (sharedProtocolClient.getConnectionSnapshot() !== connection) return
+        try {
+          const result = await manageSession(id, action === 'delete' ? { action, confirm: true } : { action })
+          if (sharedProtocolClient.getConnectionSnapshot() !== connection) return
+          if (!result.ok) failures++
+          else if (action === 'delete') removeTextDraft(id)
+        } catch {
+          failures++
+        }
+      }
+      if (sharedProtocolClient.getConnectionSnapshot() === connection) setBulkFailure(failures)
+    } finally {
+      setBatchBusy(false)
     }
-    setArchiving(false)
   }
 
   const handleRequestRemoveWorkspace = (ws: WorkspaceInfo) => {

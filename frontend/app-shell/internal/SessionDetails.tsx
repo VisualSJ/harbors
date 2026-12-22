@@ -193,7 +193,7 @@ export function SessionDetails({ session, workspace, onClose, origin, parentSess
             </form>
           )}
           <Banner>{t(hint)}</Banner>
-          {(archived || session.runtimeKind === 'structured') && <SessionHistory key={sessionId} session={session} />}
+          {archived && <SessionHistory key={sessionId} session={session} />}
         </>
       )}
     </Modal>
