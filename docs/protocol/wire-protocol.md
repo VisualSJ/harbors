@@ -272,7 +272,7 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
   - 跨主机 `worker.start` 先按父会话和 `requestId` 预留派发与会话编号，再发送 `delegate.start`。重复请求返回同一派发。等待输入与最终结果使用不同的通知序号。
   - 跨机续派复用已有子会话，先检查派发容量，再查询目标会话当前游标，持久化本轮独立派发，再发送 `delegate.send`。重试要沿用原父会话和同一 `requestId`，更换 RPC 编号不产生新派发。若回执丢失，核实本轮的执行进展，禁止把子会话上一轮的完成结果当作本轮回报。
   - 本轮以 `beforeSeq` 为起点。`delegate.send` 回执可将起点向前推进，不能使其回退。远端未返回 `endSeq` 时，不用本地通知序号推算结束位置。核实时保留待审批、待输入或失败状态，不能一律标为运行中。
-  - **跨机断线重连核实**：跨主机 Bot 委派经 [Hub 节点通道](nodes.md)的 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。续派结果仍不确定时，按主机对核实请求做有上限的指数退避，退避期间不重发指令。
+  - **跨机断线重连核实**：跨主机 Bot 委派经 [Hub 节点通道](nodes.md)的 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。若续派仍为 `uncertain` 且远端只返回 `running`，按 `dispatchId` 独立延长核实间隔，从 1.5 秒起逐次翻倍，最长 30 秒。
 - **人工直接介入边界**：
   - 当子会话仍有未结项的在途派发（如 `waiting_approval` / `waiting_input` / `running`）时，人工在工作台代批权限或发消息解卡，会继续绑定当前在途 `WorkerDispatch`，该轮结束后仍照常通过 outbox 向父 Bot 会话回报结果；
   - 当子会话无在途派发（空闲态）时，人工在界面直接向子会话发消息作为 1v1 原生对话处理，**不创建新 `WorkerDispatch`，也不入队通知或唤醒父 Bot 会话**。
