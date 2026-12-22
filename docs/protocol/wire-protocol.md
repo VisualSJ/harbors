@@ -147,6 +147,8 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 
 订阅者先暂存早于响应到达的实时事件，按序去重。只有已收到的连续事件和服务端明确确认的缺口能推进连续水位。遇到跳号定向读取缺段，向前翻旧页使用独立游标。跨连接、切换主机、撤销授权或会话删除后丢弃旧请求。查看历史不会触发消息、工具或审批动作。参见 [ADR-0010](../adr/ADR-0010-agent-history.md)。
 
+客户端无法识别的实时或历史事件不算已确认的缺口。例如，已读到序号 1，实时推送和历史补读都无法解析序号 2 时，客户端提示错误并保留 `lastSeq = 1`。重试从 `afterSeq = 1` 开始。若补回的序号 2 是有效的 `commands.updated`，客户端恢复可用命令列表并将游标推进到 2。
+
 ## 7. 消息语义和只读诊断（v1 增量）
 
 RPC 由守护进程按方法路由，响应只发给原连接和原 id。方法表以 `contracts/wire/internal/policies.ts` 为准。workspace.directories、agent.approve、diagnostics.read 共用请求类型和运行时参数校验，其余方法保留 v1 分发器校验。授权以连接实际来源为准，客户端传入的 trace、设备声明或插件 ID 均不能授予权限。
@@ -268,8 +270,9 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
   - `worker.start` 指定 `workspaceId` 时仅限在当前主机启动项目 Worker（拒绝跨主机项目 ID），对项目 Worker 做到 100% 零提示词/零记忆注入；指定 `targetBotId`（及可选 `targetHost`）时向同机或在线配对主机上的目标 Bot 发起 1 跳委派，目标子 Bot 会话记录 `delegatedFrom` 来源（`hostId` / `hostName` / `botId` / `botName` / `sessionId`）。
   - **一跳防环护栏**：已处于被委派状态的子 Bot 会话（携带 `delegatedFrom` / `createdByBotId`）只能在其本机启动项目 Worker，服务端与 CLI 均拒绝其再向第三个 Bot 二次转包委派。
   - 跨主机 `worker.start` 先按父会话和 `requestId` 预留派发与会话编号，再发送 `delegate.start`。重复请求返回同一派发。等待输入与最终结果使用不同的通知序号。
-  - 跨机续派复用已有子会话，先查询目标会话当前游标，持久化本轮独立派发，再发送 `delegate.send`。重试要沿用原父会话和同一 `requestId`，更换 RPC 编号不产生新派发。若回执丢失，核实本轮的执行进展，禁止把子会话上一轮的完成结果当作本轮回报。
-  - **跨机断线重连核实**：跨主机 Bot 委派经 [Hub 节点通道](nodes.md)的 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。
+  - 跨机续派复用已有子会话，先检查派发容量，再查询目标会话当前游标，持久化本轮独立派发，再发送 `delegate.send`。重试要沿用原父会话和同一 `requestId`，更换 RPC 编号不产生新派发。若回执丢失，核实本轮的执行进展，禁止把子会话上一轮的完成结果当作本轮回报。
+  - 本轮以 `beforeSeq` 为起点。`delegate.send` 回执可将起点向前推进，不能使其回退。远端未返回 `endSeq` 时，不用本地通知序号推算结束位置。核实时保留待审批、待输入或失败状态，不能一律标为运行中。
+  - **跨机断线重连核实**：跨主机 Bot 委派经 [Hub 节点通道](nodes.md)的 `op: 'delegate'`（`start` / `send` / `stop` / `status`）执行；远端断线期间父侧将未完结派发标为 `uncertain`（`远端离线待核实`），恢复连接后先查询 `status` 同步最新状态与摘要（`resultSummary`），绝不盲目重复重发。续派结果仍不确定时，按主机对核实请求做有上限的指数退避，退避期间不重发指令。
 - **人工直接介入边界**：
   - 当子会话仍有未结项的在途派发（如 `waiting_approval` / `waiting_input` / `running`）时，人工在工作台代批权限或发消息解卡，会继续绑定当前在途 `WorkerDispatch`，该轮结束后仍照常通过 outbox 向父 Bot 会话回报结果；
   - 当子会话无在途派发（空闲态）时，人工在界面直接向子会话发消息作为 1v1 原生对话处理，**不创建新 `WorkerDispatch`，也不入队通知或唤醒父 Bot 会话**。
