@@ -420,3 +420,4 @@
   font-size: var(--font-size-control);
 }
 .hb-md__file-link { max-width: 100%; overflow-wrap: anywhere; }
+.hb-md__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }

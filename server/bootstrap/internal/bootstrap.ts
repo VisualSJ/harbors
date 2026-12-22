@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createResources } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
@@ -13,7 +15,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   createAgentPluginManager,
@@ -947,7 +949,10 @@ export async function startHarborDaemon(
   }
   const resources = createResources({
     dir: join(paths.dataDir, 'conversation-assets'),
-    roots: () => workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
+    roots: () => [
+      ...workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
+      ...(process.env.HARBOR_RESOURCE_ROOTS ?? '').split(delimiter).filter(isAbsolute)
+    ],
     blockedPorts: () => {
       const ports: Array<number | string> = [4310, 4311, ...nodes.listeningPorts()]
       if (wsServer?.port) ports.push(wsServer.port)
@@ -1323,6 +1328,11 @@ export async function startHarborDaemon(
 
     const wsRes = await startWsTransport({
       attachments: storage.attachments,
+      localResourceAction: async (query, action) => {
+        if (process.platform !== 'darwin') throw Error('Unsupported platform')
+        const file = await resources.localFile({ ...query, offset: 0 }, action)
+        await promisify(execFile)('/usr/bin/open', action === 'reveal' ? ['-R', file] : [file], { timeout: 10000 })
+      },
       getLocalImageRoots: () => [
         ...workspaceService
           .list()

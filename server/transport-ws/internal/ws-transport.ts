@@ -50,6 +50,7 @@ export type WsTransportHandler = TransportHandler
 
 export interface WsTransportOptions {
   readonly attachments?: import('@harbor/core').ChatAttachmentStore
+  readonly localResourceAction?: (query: {sessionId: string; turnId: string; path: string; parent?: string}, action: 'open' | 'reveal') => Promise<void>
   readonly getLocalImageRoots?: () => readonly string[]
   readonly host?: string
   readonly port?: number
@@ -500,6 +501,33 @@ export async function startWsTransport(
 
   const httpServer = createServer((req, res) => {
     if (!isAllowedRequest(req, requireLoopbackHost, allowedOrigins)) return void res.writeHead(403).end()
+    if (req.url === '/api/local-resource') {
+      if (!requireLoopbackHost || !loopback(req.socket.remoteAddress ?? '') || !options.localResourceAction)
+        return void res.writeHead(403).end()
+      for (const [key, value] of Object.entries(buildCorsHeaders(req, true))) res.setHeader(key, value)
+      if (req.method === 'OPTIONS') return void res.writeHead(204).end()
+      if (req.method !== 'POST') return void res.writeHead(405).end()
+      const auth = req.headers.authorization
+      if (!auth?.startsWith('Bearer ') || !verifyBearerToken(auth.slice(7).trim(), options.token))
+        return void res.writeHead(401).end()
+      const run = options.localResourceAction
+      void (async () => {
+        const bytes: Buffer[] = []
+        let size = 0
+        for await (const part of req) {
+          size += part.length
+          if (size > 32768) return void res.writeHead(413).end()
+          bytes.push(part)
+        }
+        const data = new URLSearchParams(Buffer.concat(bytes).toString())
+        const action = data.get('action'), sessionId = data.get('sessionId'), turnId = data.get('turnId'), path = data.get('path')
+        if ((action !== 'open' && action !== 'reveal') || !sessionId || !turnId || !path)
+          return void res.writeHead(400).end()
+        await run({sessionId, turnId, path, parent: data.get('parent') || undefined}, action)
+        res.writeHead(204).end()
+      })().catch(() => res.writeHead(403).end())
+      return
+    }
     if (req.url?.startsWith('/api/sessions/')) {
       for (const [key, value] of Object.entries(buildCorsHeaders(req, true))) res.setHeader(key, value)
       if (req.method === 'OPTIONS') return void res.writeHead(204).end()

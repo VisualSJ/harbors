@@ -1,3 +1,4 @@
+import { bareResource, inlineDestination } from '@harbor/contracts'
 export type MarkdownInline =
   | { readonly type: 'text'; readonly value: string }
   | { readonly type: 'code'; readonly value: string }
@@ -23,7 +24,7 @@ export type MarkdownBlock =
     }
   | { readonly type: 'hr' }
 
-const relativePath = /^(?!(?:[a-z][\w+.-]*:|\/|#))[^<>\\\n]+?\.[a-z0-9]{1,10}(?:[?#].*)?$/i
+const relativePath = /^(?!(?:[a-z][\w+.-]*:|\/|#))(?:[^<>\\\n]+?\.[a-z0-9]{1,10}|(?:[^<>\\\n]+\/)?(?:README|LICENSE|Dockerfile|Makefile))(?:[?#].*)?$/i
 const SAFE_LINK_RE = /^(?:https?:\/\/|mailto:|file:\/\/\/|\/(?!\/))/i
 const EXTERNAL_HTTP_URL_RE = /^https?:\/\//i
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon);base64,/i
@@ -285,10 +286,11 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
     if (ch === '!' && input[i + 1] === '[') {
       const closeBracket = input.indexOf(']', i + 2)
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
-        const closeParen = input.indexOf(')', closeBracket + 2)
-        if (closeParen !== -1) {
+        const destination = inlineDestination(input, closeBracket + 2)
+        if (destination) {
+          const closeParen = destination.end
           const rawAlt = input.slice(i + 2, closeBracket).trim()
-          const rawSrc = input.slice(closeBracket + 2, closeParen).trim()
+          const rawSrc = destination.value
           if (SAFE_IMAGE_SRC_RE.test(rawSrc) || (relativePath.test(rawSrc) && isImageHref(rawSrc))) {
             nodes.push({
               type: 'image',
@@ -306,14 +308,17 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
     if (ch === '[') {
       const closeBracket = input.indexOf(']', i + 1)
       if (closeBracket !== -1 && input[closeBracket + 1] === '(') {
-        const closeParen = input.indexOf(')', closeBracket + 2)
-        if (closeParen !== -1) {
+        const destination = inlineDestination(input, closeBracket + 2)
+        if (destination) {
+          const closeParen = destination.end
           const rawLabel = input.slice(i + 1, closeBracket)
-          const rawHref = input.slice(closeBracket + 2, closeParen).trim()
+          const rawHref = destination.value
           if (rawLabel.length > 0 && (SAFE_LINK_RE.test(rawHref) || relativePath.test(rawHref))) {
             nodes.push({
               type: 'link',
-              label: parseInlineMarkdown(rawLabel),
+              label: bareResource(rawLabel, 0) === rawLabel
+                ? [{ type: 'text', value: rawLabel }]
+                : parseInlineMarkdown(rawLabel),
               href: rawHref
             })
             i = closeParen + 1
@@ -323,8 +328,8 @@ export function parseInlineMarkdown(input: string): readonly MarkdownInline[] {
       }
     }
 
-    if ((i === 0 || /[\s（(：]/.test(input[i-1]!)) && (ch === 'h' || ch === '/' || ch === 'f')) {
-      const ref = /^(?:https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+[^\s<>"')，。]*|(?:file:\/\/\/|\/(?:Users|home|tmp|private|var)\/)[^\s<>"')，。]+\.\w{1,10})(?=$|[\s<>"')，。])/i.exec(input.slice(i))?.[0]
+    {
+      const ref = bareResource(input, i)
       if (ref) {
         nodes.push({type:'link',href:ref,label:[{type:'text',value:ref}]})
         i += ref.length

@@ -1,1 +1,1 @@
-export { MarkdownContent, ResourceLink, ResourceContext, isLoopback } from './internal/MarkdownContent.js'
+export { MessageText, MarkdownContent, ResourceLink, ResourceContext, isLoopback } from './internal/MarkdownContent.js'

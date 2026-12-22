@@ -421,6 +421,16 @@ export class HarborProtocolClient {
     }
   }
 
+  canUseFinder() {
+    if (isLanClient() || typeof navigator === 'undefined' || !/Macintosh/.test(navigator.userAgent)) return false
+    try { return isLoopbackHost(new URL(this.getConfig().wsUrl).hostname) } catch { return false }
+  }
+
+  async localResource(params: Record<string, string>) {
+    if (!this.canUseFinder()) throw Error('Local macOS only')
+    await daemonFetch(this.getConfig(), '/api/local-resource', { method: 'POST', body: new URLSearchParams(params) })
+  }
+
   getConfig(): ProtocolClientConfig {
     return this.config
   }
