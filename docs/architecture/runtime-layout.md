@@ -23,6 +23,7 @@
 │   ├── state.db-wal / state.db-shm    # SQLite WAL/SHM 附属文件 (0o600)
 │   ├── devices.db                     # 已授权浏览设备的公钥指纹、配对来源 Hub 与可选到期时间 (0o600，零明文凭据)
 │   ├── nodes/                         # 节点与多 Hub 互联私有目录 (0o700)，身份与授权留在本机
+│   │   ├── identity-id.json           # 本机节点 ID 校验记录，不能用于恢复密钥
 │   │   ├── identity.json              # 本机持久 Ed25519 身份密钥对 (0o600，禁软链 + O_NOFOLLOW，公钥 SHA-256 即 nodeId)
 │   │   ├── secrets.json               # 独立凭据文件：lanSecret 与 upstreams[].secret (0o600，禁软链 + O_NOFOLLOW + O_EXCL 原子替换)
 │   │   └── state.json                 # allowLan、默认关闭的 allowOfficial 开关、外部 Hub 元数据 (无密钥)、协作主机公钥及 syncTasks 状态 (0o600)

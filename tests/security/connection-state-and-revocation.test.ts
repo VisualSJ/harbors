@@ -687,6 +687,7 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
     const dir = makeTempDir('hb-m3-nodes-')
     const nodesDir = join(dir, 'nodes')
     mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
+    loadOrCreateNodeIdentity(nodesDir)
     const peerId = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
     writeFileSync(
       join(nodesDir, 'state.json'),
@@ -740,6 +741,7 @@ describe('Backend state machine fixes (nodes, hub-connector, autostart, persiste
     const dir = makeTempDir('hb-m3-corrupt-')
     const nodesDir = join(dir, 'nodes')
     mkdirSync(nodesDir, { recursive: true, mode: 0o700 })
+    loadOrCreateNodeIdentity(nodesDir)
     const statePath = join(nodesDir, 'state.json')
     const rawCorrupt = '{not-valid-json'
     writeFileSync(statePath, rawCorrupt)

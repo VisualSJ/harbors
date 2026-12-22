@@ -816,6 +816,7 @@ describe('M4 secrets.json split storage, migration, and credential hygiene', () 
     const dir1 = makeTempDir('hb-sec-mig1-')
     const nodesDir1 = join(dir1, 'nodes')
     mkdirSync(nodesDir1, { recursive: true, mode: 0o700 })
+    loadOrCreateNodeIdentity(nodesDir1)
     const legacyLanSecret = 'L'.repeat(64)
     const legacyUpSecret = 'U'.repeat(40)
     writeFileSync(
@@ -869,6 +870,7 @@ describe('M4 secrets.json split storage, migration, and credential hygiene', () 
     const dir2 = makeTempDir('hb-sec-dual-')
     const nodesDir2 = join(dir2, 'nodes')
     mkdirSync(nodesDir2, { recursive: true, mode: 0o700 })
+    loadOrCreateNodeIdentity(nodesDir2)
     const winningSecret = 'W'.repeat(64)
     writeNodeSecrets(nodesDir2, {
       version: 1,
@@ -909,6 +911,7 @@ describe('M4 secrets.json split storage, migration, and credential hygiene', () 
     const dir3 = makeTempDir('hb-sec-corrupt-')
     const nodesDir3 = join(dir3, 'nodes')
     mkdirSync(nodesDir3, { recursive: true, mode: 0o700 })
+    loadOrCreateNodeIdentity(nodesDir3)
     writeFileSync(
       join(nodesDir3, 'state.json'),
       JSON.stringify({ version: 2, enabled: false, allowLan: false, discovery: false, port: 0, upstreams: [], peers: [] }),
@@ -1134,5 +1137,34 @@ describe('M4 Browser WebCrypto non-extractable identity & same-origin PKCS#8 mig
     expect(signer.storage).toBe('insecure-lan')
     const sig = await signer.sign('lan-msg')
     expect(sig).toMatch(/^[a-f0-9]{128}$/)
+  })
+})
+
+describe('local node identity continuity', () => {
+  it.each(['state.json', 'secrets.json', 'identity.pem', 'identity.json.123.tmp'])(
+    'preserves %s when an older installation lacks its identity', name => {
+      const dir = makeTempDir('hb-old-node-')
+      writeFileSync(join(dir, name), 'original')
+      expect(() => loadOrCreateNodeIdentity(dir)).toThrow(/缺少 identity.json/)
+      expect(existsSync(join(dir, 'identity.json'))).toBe(false)
+      expect(readFileSync(join(dir, name), 'utf8')).toBe('original')
+    }
+  )
+
+  it('rejects missing, damaged, mismatched and replaced keys until the original is restored', () => {
+    const dir = makeTempDir('hb-node-pin-')
+    const file = join(dir, 'identity.json')
+    const original = loadOrCreateNodeIdentity(dir)
+    const other = loadOrCreateNodeIdentity(makeTempDir('hb-other-node-'))
+    rmSync(file)
+    expect(() => loadOrCreateNodeIdentity(dir)).toThrow(/重新配对/)
+    expect(existsSync(file)).toBe(false)
+    for (const content of ['{broken', JSON.stringify({ ...original, publicKey: other.publicKey }), JSON.stringify(other)]) {
+      writeFileSync(file, content, { mode: 0o600 })
+      expect(() => loadOrCreateNodeIdentity(dir)).toThrow(/节点身份异常/)
+      expect(readFileSync(file, 'utf8') === content).toBe(true)
+    }
+    writeFileSync(file, JSON.stringify(original))
+    expect(loadOrCreateNodeIdentity(dir).nodeId).toBe(original.nodeId)
   })
 })

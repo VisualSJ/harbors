@@ -1363,7 +1363,17 @@ export function createNodes(options: CreateNodesOptions) {
           void hubId
         },
         onDirectory(hubId, entries) {
+          // This connector only requests full directories. A restarted peer may
+          // disappear without a channel close, leaving a stale "ready" route
+          // that prevents the designated dialer from reconnecting.
+          const previous = directoriesByHub.get(hubId) ?? []
+          const visible = new Set(entries.map(entry => entry.nodeId))
           directoriesByHub.set(hubId, entries)
+          for (const { nodeId } of previous) {
+            if (!visible.has(nodeId) && routesByPeer.get(nodeId)?.has(hubId)) {
+              peerHandshakes.handlePeerOffline(hubId, nodeId)
+            }
+          }
           tryDialPairedPeersOnHub(hubId)
           options.changed()
           emitHubChanged()

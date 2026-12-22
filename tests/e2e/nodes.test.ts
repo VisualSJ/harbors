@@ -612,7 +612,7 @@ it('requires explicit approval after legacy sharing and keeps pause separate fro
 it('confirms full trust during new pairing and preserves it across restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hb-personal-pair-'))
   let a = await boot(join(root, 'a'))
-  const b = await boot(join(root, 'b'))
+  let b = await boot(join(root, 'b'))
   try {
     const A = (await a.manage('enable')).nodeId
     const B = (await b.manage('enable')).nodeId
@@ -648,10 +648,26 @@ it('confirms full trust during new pairing and preserves it across restart', asy
       const session = await a.call<{ launch?: { safetyMode?: string } }>('session.get', { sessionId: onHostId(A, current!.sessionIds![0]!) })
       expect(session.launch?.safetyMode).toBe('bypass')
     }, { timeout: 8000 })
+    // Simulate the previous on-disk format, which had no local ID pin.
+    const nodeDir = join(a.daemon.paths.dataDir, 'nodes')
     await a.close()
+    await rm(join(nodeDir, 'identity-id.json'))
     a = await boot(join(root, 'a'))
+    expect((await a.status()).nodeId).toBe(A)
+    expect(JSON.parse(await readFile(join(nodeDir, 'identity-id.json'), 'utf8'))).toBe(A)
+    expect((await a.status()).peers).toHaveLength(1)
     expect((await a.status()).peers.find((p) => p.nodeId === B)?.fullTrust).toBe(true)
-    await vi.waitFor(async () => expect((await b.status()).peers.find((p) => p.nodeId === A)?.workbench).toBe(true))
+    await vi.waitFor(async () => expect((await b.status()).peers.find((p) => p.nodeId === A)).toMatchObject({ online: true, workbench: true }), { timeout: 8000 })
+    const peerDir = join(b.daemon.paths.dataDir, 'nodes')
+    await b.close()
+    await vi.waitFor(async () => expect((await a.status()).peers[0]?.online).toBe(false))
+    await rm(join(peerDir, 'identity-id.json'))
+    b = await boot(join(root, 'b'))
+    expect((await b.status()).nodeId).toBe(B)
+    expect((await b.status()).peers).toHaveLength(1)
+    await vi.waitFor(async () => expect((await b.status()).peers[0]?.online).toBe(true), { timeout: 8000 })
+    await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} }))
+      .resolves.toMatchObject({ result: { nodeId: A } })
     await a.manage('revoke', { nodeId: B })
     await expect(b.send(A, { op: 'workbench', method: 'hub.status', params: {} })).rejects.toThrow()
   } finally {

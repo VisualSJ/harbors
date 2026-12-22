@@ -5,6 +5,7 @@ import {
   fchmodSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -95,7 +96,7 @@ export function readPrivateJsonFile<T>(filePath: string): T {
   }
 }
 
-export function writePrivateJsonAtomic(filePath: string, data: unknown): void {
+export function writePrivateJsonAtomic(filePath: string, data: unknown, mode: 'replace' | 'create' = 'replace'): void {
   const dir = dirname(filePath)
   ensureSecurePrivateDir(dir)
   try {
@@ -121,7 +122,9 @@ export function writePrivateJsonAtomic(filePath: string, data: unknown): void {
   )
   let renamed = false
   try {
-    writeSync(fd, payload, undefined, 'utf8')
+    if (writeSync(fd, payload, undefined, 'utf8') !== Buffer.byteLength(payload)) {
+      throw new Error('Incomplete private file write')
+    }
     if (process.platform !== 'win32') {
       fchmodSync(fd, 0o600)
     }
@@ -130,6 +133,11 @@ export function writePrivateJsonAtomic(filePath: string, data: unknown): void {
     closeSync(fd)
   }
   try {
+    // Publish complete identity files without replacing a concurrent creator.
+    if (mode === 'create') {
+      linkSync(tmp, filePath)
+      return
+    }
     renameSync(tmp, filePath)
     renamed = true
     if (process.platform !== 'win32') {
