@@ -1016,10 +1016,12 @@ export function createNodes(options: CreateNodesOptions) {
         routesByPeer.set(route.peerNodeId, hubMap)
       }
       const previous = hubMap.get(route.hubId)
+      // close() synchronously calls onRouteClosed. Publish the replacement first
+      // so the old route cannot remove the peer's last Hub or its workbench channels.
+      hubMap.set(route.hubId, route)
       if (previous && previous !== route) {
         previous.close()
       }
-      hubMap.set(route.hubId, route)
       lastPeerWorkbench.set(route.peerNodeId, route.workbench === true)
       peerAuthErrors.delete(route.peerNodeId)
       selectOptimalRoute(route.peerNodeId)
