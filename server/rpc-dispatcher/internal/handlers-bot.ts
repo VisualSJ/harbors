@@ -6,7 +6,7 @@ import {
   type AgentKind,
   type BotRecord
 } from '@harbor/contracts'
-import { endpoint } from './requests.js'
+import { endpoint, recheckAuthorization } from './requests.js'
 import {
   asNonEmptyString,
   asOptionalString,
@@ -128,7 +128,7 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
         }
       }
       if (safetyMode === 'bypass' && ctx.deps.securityAudit) {
-        const auditRes = await ctx.deps.securityAudit.record({
+        await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
           category: 'bot',
           action: 'bot.update.bypass',
@@ -137,15 +137,8 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
           target: `bot:${botId}`,
           meta: { safetyMode }
         })
-        if (!auditRes.ok) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'UNAVAILABLE',
-              `Security audit write failed; refusing to switch Bot to bypass mode: ${auditRes.error ?? 'audit write failed'}`
-            )
-          )
-        }
+        const denied = recheckAuthorization(conn, RPC_METHOD.BOT_UPDATE, params, ctx.deps)
+        if (denied) return rpcErr(id, denied)
       }
       const res = await botService.update({
         botId,

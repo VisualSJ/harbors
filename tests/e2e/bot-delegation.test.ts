@@ -1,14 +1,15 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
-import { startHarborDaemon } from '../../server/index.js'
+import * as network from '../../server/nodes/index.js'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { withTestHosts, type BootHost } from './daemon-harness.js'
 import { writeTrustedSingleFilePlugin } from './task-fixture.js'
 import { connectRpcClient } from '../../cli/rpc-client/index.js'
 import {
   hostKey,
   RPC_METHOD,
   type BotRecord,
+  type PluginStatus,
   type NodeStatus,
   type RequestResults,
   type SessionRecord,
@@ -16,172 +17,22 @@ import {
   type WorkspaceInfo
 } from '../../contracts/index.js'
 
-const delegationFixturePlugin = `
-import { appendFileSync, existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { delegationFixturePlugin } from './delegation-fixture.js'
 
-const manifest = {
-  kind: 'delegation-fixture',
-  displayName: 'Delegation Fixture',
-  description: 'Verifies zero prompt injection, delegation, and human intervention',
-  defaultCommand: 'node',
-  supportsStructured: true,
-  supportsPty: false,
-  supportsResume: true,
-  supportsConfig: true
-}
-
-export default {
-  apiVersion: 1,
-  manifest,
-  createAdapter() {
-    return {
-      kind: manifest.kind,
-      manifest,
-      supportsStructured: true,
-      async spawnStructured({ sessionId, cwd, env, safetyMode }) {
-        let emit
-        let seq = 0
-        let currentMode = safetyMode || 'default'
-        const modeOptions = () => ([{
-          id: 'mode',
-          name: 'Mode',
-          category: 'mode',
-          type: 'select',
-          currentValue: currentMode,
-          options: [
-            { value: 'plan', name: 'Plan' },
-            { value: 'default', name: 'Default' },
-            { value: 'accept-edits', name: 'Accept Edits' },
-            { value: 'auto', name: 'Auto' },
-            { value: 'bypass', name: 'Turbo' }
-          ]
-        }])
-        const logFile = join((env && env.HARBOR_HOME) || cwd, 'adapter-log.jsonl')
-        return {
-          ok: true,
-          value: {
-            sessionId,
-            agentKind: manifest.kind,
-            stop: async () => ({ ok: true }),
-            async setConfigOption(id, value) {
-              if (id !== 'mode') return { ok: false, error: { code: 'INVALID_ARGUMENT', message: 'unsupported' } }
-              currentMode = value
-              const opts = modeOptions()
-              if (emit) emit({ type: 'config.updated', options: opts })
-              return { ok: true, value: opts }
-            },
-            onEvent(listener) {
-              emit = listener
-              listener({
-                type: 'agent.session_bound',
-                externalSessionId: 'ext_' + sessionId,
-                resumable: true
-              })
-              listener({
-                type: 'config.updated',
-                options: modeOptions()
-              })
-              return () => {}
-            },
-            async sendTurn(userPrompt) {
-              const turnId = 'turn_' + (++seq)
-              appendFileSync(
-                logFile,
-                JSON.stringify({
-                  sessionId,
-                  turnId,
-                  userPrompt,
-                  safetyMode: currentMode,
-                  managedAgent: env && env.HARBOR_MANAGED_AGENT,
-                  hasReviewRoots: Boolean(env && env.HARBOR_REVIEW_ROOTS),
-                  workerOwner: env && env.HARBOR_WORKER_OWNER,
-                  delegatedBy: env && env.HARBOR_DELEGATED_BY,
-                  botId: env && env.HARBOR_BOT_ID
-                }) + '\\n'
-              )
-              emit({ type: 'turn.started', turnId, userPrompt })
-              if (userPrompt.includes('[WAIT_INPUT]')) {
-                emit({ type: 'session.status', status: 'waiting_input', reason: 'Need user confirmation' })
-                return { ok: true }
-              }
-              if (userPrompt.includes('[HOLD_UNTIL_RELEASE]')) {
-                const releaseFile = join((env && env.HARBOR_HOME) || cwd, 'release.flag')
-                const poll = setInterval(() => {
-                  if (!existsSync(releaseFile)) return
-                  clearInterval(poll)
-                  const payload = readFileSync(releaseFile, 'utf8').trim()
-                  emit({
-                    type: 'message.delta',
-                    turnId,
-                    messageId: 'm_' + seq,
-                    role: 'assistant',
-                    delta: 'Remote finished: ' + payload
-                  })
-                  emit({ type: 'turn.finished', turnId, outcome: 'completed' })
-                  emit({ type: 'session.status', status: 'idle' })
-                }, 40)
-                poll.unref()
-                return { ok: true }
-              }
-              emit({
-                type: 'message.delta',
-                turnId,
-                messageId: 'm_' + seq,
-                role: 'assistant',
-                delta: 'Echo[' + userPrompt + ']'
-              })
-              emit({ type: 'turn.finished', turnId, outcome: 'completed' })
-              emit({ type: 'session.status', status: 'idle' })
-              return { ok: true }
-            }
-          }
-        }
-      }
-    }
-  }
-}
-`
-
-async function bootHost(harborHome: string) {
+async function bootHost(boot: BootHost, harborHome: string) {
   const agentsDir = join(harborHome, 'config', 'agents')
   const projectDir = join(harborHome, 'repo')
   await mkdir(agentsDir, { recursive: true })
   await mkdir(projectDir, { recursive: true })
   await writeTrustedSingleFilePlugin(agentsDir, 'delegation-fixture.mjs', delegationFixturePlugin)
-  const daemon = await startHarborDaemon({
-    harborHome,
-    wsHost: '127.0.0.1',
-    wsPort: 0,
-    nodeLoopbackOnly: true
-  })
-  const clientRes = await connectRpcClient({ harborHome, autoStart: false })
-  if (!clientRes.ok) throw Error(clientRes.error.message)
-  const rpc = clientRes.value
-  async function call<T>(method: string, params?: unknown): Promise<T> {
-    const res = await rpc.call<T>(method, params)
-    if (!res.ok) throw Object.assign(new Error(res.error.message), { code: res.error.code })
-    return res.value
-  }
-  const ws = await call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath: projectDir, name: 'repo' })
-  return {
-    harborHome,
-    projectDir,
-    daemon,
-    rpc,
-    call,
-    workspaceId: ws.workspaceId,
-    async close() {
-      await rpc.close()
-      await daemon.shutdown()
-    }
-  }
+  const host = await boot(harborHome)
+  const ws = await host.call<WorkspaceInfo>(RPC_METHOD.WORKSPACE_REGISTER, { repoPath: projectDir, name: 'repo' })
+  return { ...host, projectDir, workspaceId: ws.workspaceId }
 }
 
 it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-host delegation, and human intervention boundaries', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-phase2-local-'))
-  const host = await bootHost(root)
-  try {
+  await withTestHosts('hb-phase2-local-', async (root, boot) => {
+    const host = await bootHost(boot, root)
     // 1. Project session receives 100% untouched user prompt and zero HARBOR_REVIEW_ROOTS
     const projSession = await host.call<SessionRecord>(RPC_METHOD.AGENT_CREATE, {
       workspaceId: host.workspaceId,
@@ -372,17 +223,40 @@ it('enforces zero project prompt injection, Bot-only memory.manage, 1-hop same-h
     expect(logEntries.find((e) => e.sessionId === workerStart.sessionId)?.workerOwner).toBe(alpha.botId)
     expect(logEntries.find((e) => e.sessionId === delegatedBeta.sessionId)?.delegatedBy).toBe(alpha.botId)
     expect(logEntries.find((e) => e.sessionId === delegatedBeta.sessionId)?.workerOwner).toBeUndefined()
-  } finally {
-    await host.close()
-    await rm(root, { recursive: true, force: true })
-  }
+  })
 })
 
 it('delegates 1-hop across paired TLS hosts and reconciles remote offline disconnects without resending', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-phase2-cross-'))
-  const hostA = await bootHost(join(root, 'a'))
-  const hostB = await bootHost(join(root, 'b'))
-  try {
+  let dropReply = false
+  let disconnecting = false
+  let dropRequest = false
+  const create = network.createNodes
+  const spy = vi.spyOn(network, 'createNodes').mockImplementation(options => {
+    const nodes = create(options)
+    const call = nodes.callPeer.bind(nodes)
+    const peer = vi.spyOn(nodes, 'callPeer').mockImplementation(async (host, input, options) => {
+      if (input.op === 'delegate') {
+        if (disconnecting && input.action === 'status') throw Error('link down')
+        if (dropRequest && input.action === 'send') {
+          dropRequest = false
+          throw Error('link lost before delivery')
+        }
+      }
+      const result = await call(host, input, options)
+      if (dropReply && input.op === 'delegate' && input.action === 'send') {
+        dropReply = false
+        disconnecting = true
+        throw Error('lost reply after remote execution')
+      }
+      return result
+    })
+    onTestFinished(() => peer.mockRestore())
+    return nodes
+  })
+  onTestFinished(() => spy.mockRestore())
+  await withTestHosts('hb-phase2-cross-', async (root, boot) => {
+    const hostA = await bootHost(boot, join(root, 'a'))
+    const hostB = await bootHost(boot, join(root, 'b'))
     await hostA.call<NodeStatus>('node.manage', { action: 'rename', name: 'Studio' })
     await hostB.call<NodeStatus>('node.manage', { action: 'rename', name: 'ServerB' })
     const nodeA = (await hostA.call<NodeStatus>('node.manage', { action: 'enable' })).nodeId
@@ -542,17 +416,78 @@ it('delegates 1-hop across paired TLS hosts and reconciles remote offline discon
       .filter((e) => e.delegatedBy === alpha.botId)
     expect(remoteLog).toHaveLength(1)
     expect(remoteLog[0]?.delegatedBy).toBe(alpha.botId)
-  } finally {
-    await hostA.close()
-    await hostB.close()
-    await rm(root, { recursive: true, force: true })
-  }
-})
+
+    const send = (requestId: string, content: string) =>
+      hostA.call<{ dispatchId: string }>(RPC_METHOD.WORKER_SEND, {
+        sessionId: remoteDelegated.sessionId, fromBotSession: alphaChat.sessionId, requestId, content
+      })
+    const turns = async (home: string) =>
+      (await readFile(join(home, 'adapter-log.jsonl'), 'utf8')).trim().split('\n')
+        .map(line => JSON.parse(line) as { sessionId: string; userPrompt: string })
+    const sibling = await hostA.call<SessionRecord>(RPC_METHOD.BOT_CREATE_SESSION, {
+      botId: alpha.botId, title: 'Other conversation'
+    })
+    await hostA.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: sibling.sessionId, content: 'unrelated' })
+    expect((await turns(hostA.harborHome)).some(t => t.sessionId === sibling.sessionId)).toBe(true)
+    const plugins = await hostA.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, { action: 'status', businessVersion: 1 })
+    const task = plugins.find(row => row.id === 'task')!
+    const disabled = await hostA.call<PluginStatus[]>(RPC_METHOD.DAEMON_PLUGINS, {
+      action: 'setEnabled', businessVersion: 1, id: task.id, revision: task.revision,
+      generation: task.business!.generation, enabled: false
+    })
+    expect(disabled.find(row => row.id === 'task')?.business?.enabled).toBe(false)
+    dropReply = true
+    const lost = await send('follow', 'follow once').catch(error => error)
+    expect(dropReply).toBe(false)
+    const followTurns = async () => (await turns(hostB.harborHome))
+      .filter(t => t.sessionId === remoteLocalId && t.userPrompt.includes('follow once'))
+    expect(await followTurns()).toHaveLength(1)
+    const retry = await send('follow', 'follow once')
+    await hostB.call<NodeStatus>('node.manage', { action: 'disable' })
+    expect(await followTurns()).toHaveLength(1)
+    expect(lost).toMatchObject({ code: 'OUTCOME_UNKNOWN' })
+    expect(retry.dispatchId).not.toBe(remoteDelegated.dispatchId)
+    const read = (dispatchId: string) => hostA.call<{
+      dispatch: WorkerDispatch; summary?: { assistantReply: string }
+    }>(RPC_METHOD.WORKER_READ, { dispatchId })
+    expect((await read(retry.dispatchId)).dispatch.status).toBe('uncertain')
+    disconnecting = false
+    await hostB.call<NodeStatus>('node.manage', { action: 'enable' })
+    await vi.waitFor(async () => {
+      const follow = await read(retry.dispatchId)
+      expect(follow.dispatch.status).toBe('completed')
+      expect(follow.summary?.assistantReply).toContain('follow once')
+    }, { timeout: 10000 })
+    const reports = async () => (await turns(hostA.harborHome)).filter(t => t.userPrompt.includes(retry.dispatchId))
+    await vi.waitFor(async () => {
+      expect((await reports()).map(t => t.sessionId)).toEqual([alphaChat.sessionId])
+    }, { timeout: 10000 })
+    const [next, replay] = await Promise.all([send('next', 'another turn'), send('next', 'another turn')])
+    expect(replay.dispatchId).toBe(next.dispatchId)
+    expect(next.dispatchId).not.toBe(retry.dispatchId)
+    await vi.waitFor(async () => {
+      expect((await read(next.dispatchId)).summary?.assistantReply).toContain('another turn')
+    })
+    expect((await turns(hostB.harborHome)).filter(t => t.userPrompt.includes('another turn'))).toHaveLength(1)
+    expect(await followTurns()).toHaveLength(1)
+    expect((await reports()).map(t => t.sessionId)).toEqual([alphaChat.sessionId])
+
+    // A direct chat after the last dispatch is not evidence that a new send arrived.
+    await hostB.call(RPC_METHOD.AGENT_SEND_TURN, { sessionId: remoteLocalId, content: 'private chat' })
+    dropRequest = true
+    await expect(send('lost', 'not delivered')).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' })
+    const pending = await send('lost', 'not delivered')
+    await hostB.call(RPC_METHOD.AGENT_SET_CONFIG, { sessionId: remoteLocalId, configId: 'mode', value: 'plan' })
+    const unknown = await read(pending.dispatchId)
+    expect(unknown.dispatch.status).toBe('uncertain')
+    expect(unknown.summary).toBeUndefined()
+    expect((await turns(hostB.harborHome)).some(t => t.userPrompt.includes('not delivered'))).toBe(false)
+  })
+}, 45_000)
 
 it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier managed-agent control-plane guardrails', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'hb-t010-guardrails-'))
-  const host = await bootHost(root)
-  try {
+  await withTestHosts('hb-t010-guardrails-', async (root, boot) => {
+    const host = await bootHost(boot, root)
     // 1. Set global default permission tier to 'bypass' via settings.save -> Turbo Bot inherits 'bypass'
     await host.call(RPC_METHOD.SETTINGS_SAVE, {
       scope: 'global',
@@ -816,8 +751,5 @@ it('enforces 5-tier permission inheritance, non-escalation ceilings, and 3-tier 
       safetyMode: 'bypass',
       managedAgent: '1'
     })
-  } finally {
-    await host.close()
-    await rm(root, { recursive: true, force: true })
-  }
+  })
 })

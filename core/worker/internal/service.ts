@@ -101,7 +101,7 @@ export function createWorkerService(
         db.prepare(
           "UPDATE worker_dispatches SET status='interrupted',finished_at_ms=?,end_seq=? WHERE dispatch_id=?"
         ).run(Date.now(), a.beforeSeq, existing.dispatchId)
-        outbox.consume(existing.dispatchId, a.beforeSeq)
+        outbox.consume(existing.dispatchId, Math.max(a.beforeSeq, existing.beforeSeq + 1))
       }
       db.prepare(
         `INSERT INTO worker_dispatches
@@ -383,6 +383,7 @@ export function createWorkerService(
     id: string,
     patch: {
       status: DispatchStatus
+      beforeSeq?: number
       endSeq?: number
       errorMessage?: string | null
       resultSummary?: string | null
@@ -390,34 +391,58 @@ export function createWorkerService(
   ) {
     const d = get(id)
     if (!d || d.finishedAtMs !== null) return d
+    const beforeSeq =
+      patch.beforeSeq !== undefined && patch.beforeSeq > d.beforeSeq
+        ? patch.beforeSeq
+        : d.beforeSeq
     // A waiting notice already owns beforeSeq + 1, even after reconnecting.
-    const seq = patch.status === 'waiting_input'
-      ? d.beforeSeq + 1
-      : Math.max(d.beforeSeq + 2, patch.endSeq ?? 0)
+    // Keep synthetic notification seqs out of worker_dispatches.end_seq so
+    // future follow-ups never mistake a synthetic seq for a real remote cursor.
+    const noticeSeq = patch.status === 'waiting_input'
+      ? beforeSeq + 1
+      : Math.max(beforeSeq + 2, patch.endSeq ?? 0)
     const now = Date.now()
     db.exec('BEGIN IMMEDIATE')
     try {
       if (patch.status === 'completed' || patch.status === 'failed' || patch.status === 'interrupted') {
         db.prepare(
           `UPDATE worker_dispatches
-           SET status=?, start_seq=COALESCE(start_seq, ?), started_at_ms=COALESCE(started_at_ms, ?),
+           SET status=?, before_seq=?, start_seq=COALESCE(start_seq, ?), started_at_ms=COALESCE(started_at_ms, ?),
                end_seq=?, finished_at_ms=?, error_message=?, result_summary=COALESCE(?, result_summary)
            WHERE dispatch_id=? AND finished_at_ms IS NULL`
-        ).run(patch.status, d.beforeSeq + 1, now, seq, now, patch.errorMessage ?? null, patch.resultSummary ?? null, id)
+        ).run(
+          patch.status,
+          beforeSeq,
+          beforeSeq + 1,
+          now,
+          patch.endSeq ?? null,
+          now,
+          patch.errorMessage ?? null,
+          patch.resultSummary ?? null,
+          id
+        )
         if (patch.status !== 'interrupted') {
-          outbox.notify(d, seq, patch.status === 'completed' ? 'completed' : 'failed')
+          outbox.notify(d, noticeSeq, patch.status === 'completed' ? 'completed' : 'failed')
         } else {
-          outbox.consume(id, seq)
+          outbox.consume(id, Number.MAX_SAFE_INTEGER)
         }
       } else {
         db.prepare(
           `UPDATE worker_dispatches
-           SET status=?, start_seq=COALESCE(start_seq, ?), started_at_ms=COALESCE(started_at_ms, ?),
+           SET status=?, before_seq=?, start_seq=COALESCE(start_seq, ?), started_at_ms=COALESCE(started_at_ms, ?),
                error_message=?, result_summary=COALESCE(?, result_summary)
            WHERE dispatch_id=? AND finished_at_ms IS NULL`
-        ).run(patch.status, d.beforeSeq + 1, now, patch.errorMessage ?? null, patch.resultSummary ?? null, id)
+        ).run(
+          patch.status,
+          beforeSeq,
+          beforeSeq + 1,
+          now,
+          patch.errorMessage ?? null,
+          patch.resultSummary ?? null,
+          id
+        )
         if (patch.status === 'waiting_input' && d.status !== 'waiting_input') {
-          outbox.notify(d, seq, 'waiting_input')
+          outbox.notify(d, noticeSeq, 'waiting_input')
         }
       }
       db.exec('COMMIT')
@@ -447,6 +472,8 @@ export function createWorkerService(
         )
         .all(...args) as unknown as WorkerDispatch[]
     },
+    hasTurnAfter: (worker: string, seq: number) =>
+      (latestTurn?.(worker)?.seq ?? turns.get(worker)?.seq ?? 0) > seq,
     syncRemote,
     assertIdle() {
       const active = db.prepare(`SELECT 1 FROM worker_dispatches d

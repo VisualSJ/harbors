@@ -34,6 +34,7 @@
 
 ## 4. 验证计划与完成定义 (DoD)
 
+- [ ] 按[可测试性规范](../../guides/contributing/testability.md)说明受影响的行为、可复现的失败反例、实际完成条件、真实与模拟依赖及未覆盖项
 - [ ] 单元测试与失败路径回归用例（`tests/unit/...` 或 `tests/e2e/...`）
 - [ ] `pnpm check`（含 `build:full`、`check:arch`、`check:compat`）通过
 - [ ] 受影响的用户路径按[设计验收清单](../../design/checklist.md)核验（含双语、双主题、窄屏与异常反馈）

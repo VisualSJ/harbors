@@ -16,6 +16,11 @@ it('rejects cross-owner imports in the source graph, including type-only and bar
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, source)
   }
+  fixture('tests/unit/rule.test.ts')
+  fixture('tests/unit/bot-fixture.ts', "import type { RecordId } from './rule.test.js'")
+  fixture('tests/unit/bot-harness.ts', "import type { RecordId } from './bot-fixture.js'; import './rule.test.js'")
+  fixture('tests/unit/allowed.test.ts', "import '../../core/worker/internal/private.js'")
+  fixture('core/bot/internal/test-import.ts', "import type { RecordId } from '../../../tests/unit/rule.test.js'")
   fixture('core/index.ts')
   fixture('core/bot/index.ts')
   fixture('core/task/index.ts')
@@ -35,7 +40,7 @@ it('rejects cross-owner imports in the source graph, including type-only and bar
 
   const run = spawnSync(process.execPath, [
     join(root, 'node_modules/dependency-cruiser/bin/dependency-cruise.mjs'),
-    '--config', join(root, '.dependency-cruiser.cjs'), '--output-type', 'json', 'core', 'frontend'
+    '--config', join(root, '.dependency-cruiser.cjs'), '--output-type', 'json', 'core', 'frontend', 'tests'
   ], { cwd, encoding: 'utf8' })
   expect(run.status, run.stderr).toBe(0)
   const { violations } = JSON.parse(run.stdout).summary as {
@@ -43,6 +48,10 @@ it('rejects cross-owner imports in the source graph, including type-only and bar
   }
   const errors = violations.map(v => [v.from, v.rule.name])
   expect(errors).toEqual(expect.arrayContaining([
+    ['core/bot/internal/test-import.ts', 'production-no-tests'],
+    ['tests/unit/bot-harness.ts', 'harness-no-fixtures'],
+    ['tests/unit/bot-harness.ts', 'helpers-no-test-cases'],
+    ['tests/unit/bot-fixture.ts', 'helpers-no-test-cases'],
     ['core/task/internal/runtime.ts', 'task-no-orchestration-implementation'],
     ['core/session/internal/task.ts', 'core-task-isolated'],
     ['core/task/internal/cross.ts', 'task-no-orchestration-implementation'],
@@ -52,5 +61,6 @@ it('rejects cross-owner imports in the source graph, including type-only and bar
     ['frontend/feature-task/index.ts', 'task-ui-no-orchestration-implementation'],
     ['frontend/feature-bot/index.ts', 'frontend-task-composition-only']
   ]))
+  expect(errors.some(([from]) => from === 'tests/unit/allowed.test.ts')).toBe(false)
   expect(errors.some(([from]) => from === 'core/task/internal/local.ts')).toBe(false)
 })

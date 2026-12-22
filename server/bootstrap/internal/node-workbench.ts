@@ -12,6 +12,7 @@ import {
   PEER_TARGET_RESOURCE_POLICY_DIRECT,
   PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
   peerGrantToCapabilities,
+  type AuthzContext,
   type AuthzPort,
   type DeviceCapabilities,
   type DeviceCapability,
@@ -115,6 +116,8 @@ export function openNodeWorkbench(
 ) {
   let liveAuthz: NodeWorkbenchAuthzOptions = { ...authzOptions }
   let lastRequestDelegatedCaps = authzOptions?.delegatedCapabilities
+  let lastRequestViaPhone = viaPhone
+  let closed = false
   let peerIdentifiedAsDevice = viaPhone || liveAuthz.fullTrust === true
   const connCapsRef: { current: DeviceCapabilities } = {
     current: computeWorkbenchEffectiveCaps(liveAuthz, viaPhone)
@@ -142,6 +145,53 @@ export function openNodeWorkbench(
       return connCapsRef.current
     },
     capabilities: CLIENT_CAPABILITIES,
+    recheckAuthorization(action, params, options) {
+      if (closed) {
+        return createHarborError('UNAUTHORIZED', 'Peer workbench session closed')
+      }
+      if (options?.securityAudit?.isPeerRevoked(nodeId)) {
+        return createHarborError('UNAUTHORIZED', 'Peer authorization revoked')
+      }
+      const effectiveViaPhone = viaPhone || lastRequestViaPhone
+      const effectiveDelegatedCaps =
+        lastRequestDelegatedCaps && liveAuthz.delegatedCapabilities
+          ? intersectDeviceCapabilities(lastRequestDelegatedCaps, liveAuthz.delegatedCapabilities)
+          : (lastRequestDelegatedCaps ?? liveAuthz.delegatedCapabilities)
+      const effectiveSourceForwardPolicy = liveAuthz.sourceForwardPolicy ?? PEER_SOURCE_FORWARD_POLICY
+      const effectiveTargetResourcePolicy =
+        liveAuthz.targetResourcePolicy ??
+        (effectiveViaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
+      const confirmDangerousBypass = !effectiveViaPhone && params?.confirmDangerousBypass === true
+      const authorize = options?.authz
+        ? (ctx: AuthzContext) => options.authz!.authorize(ctx)
+        : getAuthorize()
+      const decision = authorize({
+        subject: {
+          kind: 'peer_node',
+          fullTrust: conn.fullTrust === true,
+          nodeId,
+          viaPhone: effectiveViaPhone,
+          pairingVersion: liveAuthz.pairingVersion,
+          peerGrant: liveAuthz.peerGrant,
+          delegatedCapabilities: effectiveDelegatedCaps,
+          sourceForwardPolicy: effectiveSourceForwardPolicy,
+          targetResourcePolicy: effectiveTargetResourcePolicy,
+          confirmDangerousBypass
+        },
+        action,
+        params,
+        ...(options?.resource ? { resource: options.resource } : {}),
+        viaPhone: effectiveViaPhone,
+        confirmDangerousBypass
+      })
+      if (!decision.allowed) {
+        return createHarborError(
+          'UNAUTHORIZED',
+          decision.code === 'LOCAL_ONLY' ? 'Local access required' : decision.reason
+        )
+      }
+      return undefined
+    },
     sendFrame: () => false,
     sendEvent(event) {
       if (['agent', 'agent.historyGap', 'terminal', 'quota'].includes(event.kind) || (conn.fullTrust && ['hub', 'lan', 'node', 'settings'].includes(event.kind))) send(event)
@@ -152,6 +202,7 @@ export function openNodeWorkbench(
       return true
     },
     close: () => {
+      closed = true
       liveAuthz = { ...liveAuthz, fullTrust: false, peerGrant: null }
       connCapsRef.current = DENY_ALL_DEVICE_CAPABILITIES
       uploads.clear()
@@ -191,6 +242,7 @@ export function openNodeWorkbench(
       delegatedCapabilities: reqDelegatedCaps
     }: Extract<NodeOperation, { op: 'workbench' }>) {
       const effectiveViaPhone = viaPhone || reqViaPhone === true
+      lastRequestViaPhone = effectiveViaPhone
       const effectiveDelegatedCaps =
         reqDelegatedCaps && liveAuthz.delegatedCapabilities
           ? intersectDeviceCapabilities(reqDelegatedCaps, liveAuthz.delegatedCapabilities)

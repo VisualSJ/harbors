@@ -2,7 +2,8 @@
  * Security audit event contract and failure-triage policy (M2.2 / SEC-01).
  *
  * Failure-mode policy when audit persistence fails (e.g. ENOSPC, EACCES, EROFS, symlink):
- * - `privilege_increase`: FAIL-CLOSED. Must return `ok: false`; caller must abort with zero side effects.
+ * - `privilege_increase`: Return `ok: false`. Trust grants fail closed. Native approvals and mode changes
+ *   retain authorization and business checks but do not require audit persistence (SEC-10).
  * - `privilege_reduction`: FAIL-SAFE REVOCATION. Must never block; caller applies in-memory revocation
  *   immediately, marks `securityPersistenceDegraded = true`, and returns `{ ok: true, auditDegraded: true, warning }`.
  * - `informational`: Warn without crashing, mark `securityPersistenceDegraded = true` and `auditDegraded: true`.

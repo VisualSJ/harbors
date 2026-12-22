@@ -28,6 +28,7 @@ import {
   fromResult,
   resolveEffectiveSessionConfig,
   resolveEffectiveSessionTier,
+  resolveWorkerModel,
   rpcErr,
   rpcOk,
   type DispatcherContext,
@@ -441,7 +442,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         }
       }
       if (defaultSafetyMode === 'bypass' && ctx.deps.securityAudit) {
-        const auditRes = await ctx.deps.securityAudit.record({
+        await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
           category: 'agent',
           action: 'agent.create.bypass',
@@ -450,15 +451,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           target: `workspace:${workspaceId}`,
           meta: { defaultSafetyMode, agentKind: explicitKind ?? 'default' }
         })
-        if (!auditRes.ok) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'UNAVAILABLE',
-              `Security audit write failed; refusing to create bypass session: ${auditRes.error ?? 'audit write failed'}`
-            )
-          )
-        }
+        const denied = recheckAuthorization(conn, RPC_METHOD.AGENT_CREATE, params, ctx.deps)
+        if (denied) return rpcErr(id, denied)
       }
 
       let resolvedKind: AgentKind
@@ -479,26 +473,12 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           'codex') as AgentKind
         const sameEngine = !parentConfig.agentKind || parentConfig.agentKind === resolvedKind
 
-        if (sameEngine) {
-          effectiveModel = model ?? parentConfig.model
-          effectiveEffort =
-            effort !== undefined
-              ? effort
-              : !model || model === parentConfig.model
-                ? parentConfig.effort
-                : undefined
-        } else {
-          const targetDefaults = resolveDefaults(ctx.deps.defaults?.list() ?? [], {
-            selected: resolvedKind
-          })
-          effectiveModel = model ?? targetDefaults.model
-          effectiveEffort =
-            effort !== undefined
-              ? effort
-              : !model || model === targetDefaults.model
-                ? targetDefaults.effort
-                : undefined
-        }
+        const base = sameEngine
+          ? parentConfig
+          : resolveDefaults(ctx.deps.defaults?.list() ?? [], { selected: resolvedKind })
+        const selection = resolveWorkerModel(base, { model, effort })
+        effectiveModel = selection.model
+        effectiveEffort = selection.effort
 
         if ((model !== undefined || effort !== undefined) && ctx.deps.modelOptions) {
           const spec = (await ctx.deps.modelOptions(resolvedKind)).find((item) => item.kind === resolvedKind)
@@ -673,8 +653,10 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       const reason = asOptionalString(params.reason)
       const rejected = denied(id, sessionId, 'approve')
       if (rejected) return rejected
-      let approveResource: import('@harbor/contracts').AuthzContext['resource'] | undefined
-      if (decision === 'allow' && endpoint(conn) === 'device') {
+      const buildApproveResource = (): import('@harbor/contracts').AuthzContext['resource'] | undefined => {
+        if (decision !== 'allow' || (endpoint(conn) !== 'device' && !conn.recheckAuthorization)) {
+          return undefined
+        }
         const sess = sessionService.getSession(sessionId)
         const pending = agentSupervisor.getPendingApproval?.(sessionId, requestId)
         const riskLevel =
@@ -687,23 +669,26 @@ export function createAgentHandlers(ctx: DispatcherContext) {
               })
             : 'unknown'
         const effectiveTier = sess ? resolveEffectiveSessionTier(sess, ctx.deps).tier : undefined
-        approveResource = {
+        return {
           kind: 'session',
           id: sessionId,
           approvalRisk: riskLevel,
           ...(effectiveTier ? { safetyMode: effectiveTier } : {})
         }
+      }
+      const preApproveResource = buildApproveResource()
+      if (preApproveResource) {
         const preErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
           authz: ctx.deps.authz,
           securityAudit: ctx.deps.securityAudit,
-          resource: approveResource
+          resource: preApproveResource
         })
         if (preErr) {
           return rpcErr(id, preErr)
         }
       }
       if (decision === 'allow' && ctx.deps.securityAudit) {
-        const auditRes = await ctx.deps.securityAudit.record({
+        await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
           category: 'approval',
           action: 'agent.approve.allow',
@@ -713,22 +698,13 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           ...(reason !== undefined ? { reason } : {}),
           meta: { requestId, decision }
         })
-        if (!auditRes.ok) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'UNAVAILABLE',
-              `Security audit write failed; refusing tool approval: ${auditRes.error ?? 'audit write failed'}`
-            )
-          )
-        }
       }
-      // SEC-02: Re-check live caller privileges after async audit persistence and right
-      // before committing the approval side effect.
+      // SEC-02: Re-check live caller privileges and session safety tier after async
+      // audit persistence and right before committing the approval side effect.
       const commitErr = recheckAuthorization(conn, RPC_METHOD.AGENT_APPROVE, params, {
         authz: ctx.deps.authz,
         securityAudit: ctx.deps.securityAudit,
-        resource: approveResource
+        resource: buildApproveResource()
       })
       if (commitErr) {
         return rpcErr(id, commitErr)
@@ -786,7 +762,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         }
       }
       if (isEnablingBypass && ctx.deps.securityAudit) {
-        const auditRes = await ctx.deps.securityAudit.record({
+        await ctx.deps.securityAudit.record({
           actionClass: 'privilege_increase',
           category: 'agent',
           action: 'agent.setConfig.bypass',
@@ -795,15 +771,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
           target: `session:${sessionId}`,
           meta: { configId, value }
         })
-        if (!auditRes.ok) {
-          return rpcErr(
-            id,
-            createHarborError(
-              'UNAVAILABLE',
-              `Security audit write failed; refusing to switch to bypass mode: ${auditRes.error ?? 'audit write failed'}`
-            )
-          )
-        }
+        const denied = recheckAuthorization(conn, RPC_METHOD.AGENT_SET_CONFIG, params, ctx.deps)
+        if (denied) return rpcErr(id, denied)
       }
       const res = await agentSupervisor.setConfigOption(sessionId, configId, value)
       if (isModeConfig && !isEnablingBypass && ctx.deps.securityAudit) {

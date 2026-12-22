@@ -32,7 +32,11 @@
 ## 1. 先讨论方案
 
 - 动手修改代码前，先完成必要的代码与文档只读调研（只读调研无需切分支或 worktree）。
-- 明确说明：目标与改动范围、关键设计取舍与边界影响、验证方式。
+- 明确说明：
+  - 目标与改动范围（涉及哪些层/模块）；
+  - 关键设计取舍与边界影响；
+  - 验证方式（单元测试、架构检查、兼容检查、前后端构建等）。
+- 对行为变更和缺陷修复，按[可测试性规范](testability.md)列出关键行为、失败反例和可观察的完成条件。
 - 与需求方确认方案后，再进入下一步实施。
 
 ---
@@ -78,10 +82,13 @@ pnpm install --frozen-lockfile
 | `pnpm release:hub` / `pnpm release:full` / `pnpm release:all` | 一键构建、打包并在隔离目录执行冒烟测试 |
 | `pnpm check:compat` | 校验版本号对齐、`COMPAT_STEPS` 连续性与 V1 样本 |
 | `pnpm check` | 提 PR 前统一门禁（含 `build:full`、`check:tests`、`check:arch`、`check:compat`、`test`、`test:zero-egress`、`test:security`） |
+| `pnpm test:main` / `pnpm test:sample` | 主流程 100% 覆盖率校验 / 关键用例乱序与独立抽检 |
+| `pnpm review:tests --base <ref>` | 生成测试与门禁变更摘要，供评审核对 |
 
 ### 提交前检查
 1. `pnpm check` 全部通过（已内置完整前后端构建，无需重复执行额外前端构建）。
-2. 确认 `git status` 仅包含本次任务相关改动后提交：
+2. 改动测试、运行配置或门禁时，按[测试策略](testing-strategy.md)查看测试变更摘要，说明受影响的保护和替代证据。提交前按[变更与评审](testability.md#6-变更与评审)记录行为依据、用例入口、断言与实际验证边界。按[规范保障分工](testability.md#7-谁负责保证规范执行)核对自动检查、评审结论及待人工决策项。
+3. 确认 `git status` 仅包含本次任务相关改动后提交：
    ```bash
    git add -A
    git commit -m "<type>(<scope>): <concise summary>"
@@ -110,5 +117,6 @@ git push -u origin feat/<topic>
 
 - [仓库 Agent 规则](../../../AGENTS.md)
 - [版本发布规范](../../../RELEASING.md)
+- [模块可测试性与自动化测试规范](./testability.md)
 - [五层测试体系与回归验收](./testing-strategy.md)
 - [知识库维护细则](./documentation-rules.md)

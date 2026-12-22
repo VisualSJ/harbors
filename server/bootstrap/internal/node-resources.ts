@@ -3,17 +3,15 @@ import {
   computeEffectiveCapabilities,
   NodeDelegateResult,
   NodeSnapshot,
-  normalizePermissionTier,
   PEER_SOURCE_FORWARD_POLICY,
   PEER_TARGET_RESOURCE_POLICY_DIRECT,
   PEER_TARGET_RESOURCE_POLICY_VIA_PHONE,
   peerGrantToCapabilities,
-  resolveDefaults,
+  resolveBotDelegation,
   TaskSyncDeltaSchema,
   type DeviceCapability,
   type NodeOperation,
   type PeerEffectiveGrant,
-  type PermissionTier,
   type SessionDelegationOrigin
 } from '@harbor/contracts'
 import type { RpcDispatcherDeps } from '../../rpc-dispatcher/index.js'
@@ -202,30 +200,20 @@ export function nodeResources({
           ...(input.origin.botName ? { botName: input.origin.botName } : {}),
           sessionId: input.origin.sessionId
         }
-        const resolved = resolveDefaults(defaults?.list() ?? [], {
-          botId: targetBot.botId,
-          botAgent: targetBot.agentKind,
-          botSafetyMode: targetBot.safetyMode
-        })
-        const effectiveKind = resolved.agent ?? targetBot.agentKind
-        const targetOwnTier: PermissionTier =
-          resolved.safetyMode ??
-          normalizePermissionTier(targetBot.safetyMode, effectiveKind) ??
-          'default'
+        const config = resolveBotDelegation(defaults?.list() ?? [], targetBot)
         // Ordinary Bot delegation uses the target Bot's own default. Explicit
         // task launch modes retain their existing task authorization checks.
-        let effectiveSafetyMode = targetOwnTier
-        const effectiveNativeMode = input.nativeLaunchMode ??
-          (resolved.nativeLaunchMode && !input.safetyMode ? { agent: effectiveKind, value: resolved.nativeLaunchMode } : undefined)
+        let effectiveSafetyMode = config.tier
+        const effectiveNativeMode = input.nativeLaunchMode ?? (input.safetyMode ? undefined : config.nativeLaunchMode)
         if (input.nativeLaunchMode && (input.origin.botId !== 'harbor-task' || caller?.fullTrust !== true)) {
           throw Error('该目标不支持此原厂任务模式或尚未确认完整信任')
         }
         if (input.origin.botId === 'harbor-task' && caller?.fullTrust === true) {
-          effectiveSafetyMode = input.safetyMode ?? targetOwnTier
+          effectiveSafetyMode = input.safetyMode ?? config.tier
         } else if (input.origin.botId === 'harbor-task') {
           const arbitration = arbitrateTaskSafetyMode({
             requestedMode: input.safetyMode,
-            targetCeilingMode: targetOwnTier,
+            targetCeilingMode: config.tier,
             isRemoteOrCrossHost: true
           })
           if (!arbitration.ok) throw Error(arbitration.reason)
@@ -250,10 +238,10 @@ export function nodeResources({
             reservedSessionId: reserved,
             workspaceId: '__harbor_bots__',
             cwd: targetBot.homePath,
-            kind: effectiveKind,
+            kind: config.kind,
             title: input.title,
-            model: resolved.model,
-            effort: resolved.effort,
+            model: config.model,
+            effort: config.effort,
             initialPrompt: input.prompt,
             botId: targetBot.botId,
             createdByBotId: null,
@@ -291,10 +279,25 @@ export function nodeResources({
         if (delegated.delegatedFrom?.hostId && delegated.delegatedFrom.hostId !== callerHostId) {
           throw Error('无权读取该委派会话')
         }
+        // A status probe without a cursor prepares a follow-up. Report fatal
+        // session states instead of masking them as running.
+        const probe = Boolean(input.origin && input.afterSeq === undefined)
+        if (probe) {
+          const failed = delegated.status === 'error' || delegated.status === 'exited'
+          return NodeDelegateResult.parse({
+            sessionId: input.sessionId,
+            botId: delegated.botId ?? 'unknown',
+            title: delegated.title,
+            beforeSeq: agentSupervisor.lastAgentSeq(input.sessionId),
+            status: failed ? 'failed' : 'running',
+            ...(failed ? { errorMessage: '远端子 Bot 会话异常结束' } : {})
+          })
+        }
         const exec = workers
           ? workers.execution(delegated, (sid) => agentSupervisor.pendingApprovalCount(sid))
           : undefined
         const latestSummary = agentSupervisor.readLatestSummary(delegated.sessionId)
+        const hasNewTurn = afterSeq === 0 || !workers || workers.hasTurnAfter(delegated.sessionId, afterSeq)
         let status: NodeDelegateResult['status'] = 'running'
         let errorMessage: string | undefined
         let endSeq: number | undefined
@@ -308,7 +311,7 @@ export function nodeResources({
           status = 'waiting_input'
         } else if (delegated.status === 'running' || exec?.pendingWork) {
           status = 'running'
-        } else if (latestSummary.ok && latestSummary.value.lastSeq > afterSeq) {
+        } else if (hasNewTurn && latestSummary.ok && latestSummary.value.lastSeq > afterSeq) {
           summary = {
             sessionId: latestSummary.value.sessionId,
             title: latestSummary.value.title,

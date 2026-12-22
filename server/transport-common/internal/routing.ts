@@ -4,7 +4,7 @@ import {
   createHarborError, decodeJsonPayload, decodePtyFencedWritePayload, decodePtyFlowPayload,
   decodePtyWritePayload, encodeFrame, encodeJsonFrame, encodePtyDataPayload,
   runCompatDown, runCompatUp,
-  type CompatStep, type DeviceCapability, type FrameKind, type HelloParams, type RpcResponse, type ServerEvent, type SessionId, type WireFrame
+  type AuthzContext, type AuthzPort, type CompatStep, type DeviceCapability, type FrameKind, type HarborError, type HelloParams, type RpcResponse, type SecurityAuditPort, type ServerEvent, type SessionId, type WireFrame
 } from '@harbor/contracts'
 import { dispatchRpcRequest, type RpcDeliveryObserver, type RpcReceiver } from './response.js'
 
@@ -25,6 +25,16 @@ export interface TransportConnection {
   readonly transport: 'unix' | 'ws'
   readonly clientKind: HelloParams['clientKind']
   readonly capabilities: readonly string[]
+  /** Optional live authorization re-check hook for async commit points (SEC-02). */
+  readonly recheckAuthorization?: (
+    action: string,
+    params: Readonly<Record<string, unknown>> | undefined,
+    options?: {
+      readonly authz?: AuthzPort
+      readonly securityAudit?: SecurityAuditPort
+      readonly resource?: AuthzContext['resource']
+    }
+  ) => HarborError | undefined
   sendFrame(kind: FrameKind, payload: Uint8Array): boolean
   sendEvent(event: ServerEvent): boolean
   sendPtyData(sessionId: SessionId, seq: number, fgPgid: number, data: Uint8Array): boolean

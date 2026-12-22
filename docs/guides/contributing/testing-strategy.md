@@ -4,14 +4,55 @@ Harbors 遵循**“高信噪比、低维护成本、拒绝过度测试、严堵�
 
 ---
 
+设计与评审遵循[自动化测试与模块可测试性规范](testability.md)。本页维护执行门禁。下文五层包含工程检查和实机验收，报告时分别列出各类证据。
+
+## 如何维护测试保护
+
+普通回归以自动发现为主。只固定少量一旦漏跑就会损失关键保护的文件。新增一般用例不需要登记。涉及多次执行、越权、数据丢失等高风险场景时，先看现有必跑套件能否承载。安全套件另按[安全验证矩阵](../../security/verification-matrix.md)维护。
+
+- **新增**。确认用例进入对应运行器的实际报告，并用一个能触发错误的反例检查断言。仅创建文件不足以证明它被执行。
+- **移动或合并**。若命中必跑清单，更新路径并核对原行为对应的新断言。不要通过移除清单项修复漏跑报错。
+- **修改保护范围**。对照目标分支基线生成测试变更摘要。逐项检查删除、断言变更、超时、重试、跳过和覆盖率设置。摘要是线索，不能证明某条断言仍有效或已被削弱。按[评审分工](testability.md#7-谁负责保证规范执行)说明替代证据或需确认的取舍。
+
+### 全量与定向运行
+
+- 无筛选的 `pnpm test`、`pnpm test:main` 和 `pnpm test:security` 按各自范围核对必跑文件与实际执行报告。缺失、空套件、跳过、待办、聚焦执行或重试掩盖失败均需处理。仅 Windows 下已有两条 PTY 平台例外，原厂 CLI 探测单列。
+- `pnpm test <测试文件>` 用于定向复现。`pnpm test:sample` 用种子 42 乱序抽检并分开执行两个指定场景。按名称过滤时，报告中的其他用例可能显示为跳过。核对目标用例实际通过，不能用筛选结果替代全量报告。
+- 回归运行器隔离 `HOME`、`HARBOR_HOME` 和 `USERPROFILE`。多主机场景每启动一台就登记清理，下一台失败时也要回收已启动实例。隔离目录不能限制任意绝对路径访问，零外发仍按专项场景报告。
+
+### 本地与 CI 验证入口
+
+| 入口 | 用途 | 范围 |
+| --- | --- | --- |
+| `pnpm check` | 提交前的全量构建、类型、架构、兼容、回归、零外发与安全检查 | CI 分步执行，已内置完整前后端构建，详见[开发流程](development-workflow.md) |
+| `pnpm test:main` | 逐文件覆盖率和总耗时 | CI 另跑，本地可单独运行，详见下节 |
+| `pnpm test:sample` | 关键用例乱序和独立运行 | CI 抽检。复现时保留种子和首次失败，不用重跑覆盖失败结论 |
+| `pnpm review:tests --base <基线提交>` | 变更摘要 | PR 提示，供评审核对。选用本次变更前的基线，避免合入后与自身比较 |
+
+CI 作业失败与远端仓库的合并保护分别核实。原厂 CLI、真实浏览器和真机走查仍需单列。
+
 ## 主流程快速验收
 
 安装依赖后，在仓库根目录执行 `pnpm test:main`。它直接加载工作区源码，无需先构建。运行器为本次测试创建临时 HOME 和 HARBOR_HOME，结束后清理。测试不依赖已启动的 Harbors 或真实模型。
 
 - [主流程配置](../../../tests/vitest.main.ts) 维护完整源码文件清单和用例入口。覆盖鉴权、LAN 连接、多主机路由、项目目录、终端控制、Agent 事件解析、会话同步与交互、历史索引与恢复、Bot 指令同步、Worker 通知、任务依赖和状态记录。
 - Istanbul 对清单内每个文件分别要求行覆盖率和分支覆盖率达到 100%。文件缺失、覆盖率不足、用例失败或运行时间达到 60 秒时命令失败。耗时包含 Vitest 启动、执行、覆盖率统计和清理。报告见 `coverage/coverage-summary.json`。
-- 所有单测和夹具放在 `tests/unit/<层>/<模块>/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试和真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
+- 模块单测和专用夹具放在 `tests/unit/<层>/<模块>/`，保持与源码相同的目录层次。生产代码不引用测试。端到端测试及配套环境、真实 CLI 探测分别放在 `tests/e2e/` 和 `tests/real-cli/`。
 - 全量回归执行 `pnpm check`，覆盖其余 UI、服务编排和真实进程。macOS 上的 TLS 用例需要 PATH 中优先使用 OpenSSL 3。
+
+### 实例：从产品承诺到独立回归
+
+修改[Worker 配置继承](../../design/features/worker.md)或[派发重试](../../protocol/wire-protocol.md)时，从仓库根目录运行以下定向验证，再执行全量门禁。
+
+```bash
+pnpm exec vitest run tests/unit/server/rpc-dispatcher/worker-config-isolation.test.ts tests/unit/server/rpc-dispatcher/worker-model.test.ts tests/unit/core/worker/dispatch.test.ts --sequence.shuffle.tests --sequence.seed=42
+pnpm exec vitest run worker-config-isolation -t 'executes a repeated local Worker request only once'
+pnpm exec vitest run worker-config-isolation -t 'inherits live settings and resumes with Worker edits on follow-up'
+```
+
+- 配置决策用固定输入和明确期望验证。集成场景再核对模拟 Agent 实际启动参数、会话持久化结果及续派后保留的人工修改。
+- 同机重试保持父会话与 `requestId` 不变，换一个 RPC 编号再次请求。既检查返回原派发，也检查模拟 Agent 实际只收到一次对应指令。只检查派发编号会漏掉重复执行。
+- 用例须能单独运行。上述场景使用真实服务与 SQLite，不能据此推断跨机并发或原厂 CLI 的表现。更名或迁移用例时同步更新命令。
 
 ## 1. 五层精简测试金字塔
 

@@ -180,3 +180,20 @@ export function resolveDefaults(rows: readonly { scope: string; id: string; valu
     safetySource
   }
 }
+
+// Ordinary delegation uses the target Bot's profile, independent of the caller.
+export function resolveBotDelegation(
+  rows: readonly DefaultsRow[],
+  bot: { botId: string; agentKind: string; safetyMode?: LegacySafetyMode }
+) {
+  const defaults = resolveDefaults(rows, {
+    botId: bot.botId, botAgent: bot.agentKind, botSafetyMode: bot.safetyMode
+  })
+  const kind = defaults.agent ?? bot.agentKind
+  const tier = defaults.safetyMode ?? normalizePermissionTier(bot.safetyMode, kind) ?? 'default'
+  return {
+    kind, model: defaults.model, effort: defaults.effort, tier,
+    explicitTier: Boolean(defaults.safetyMode || (bot.safetyMode && bot.safetyMode !== 'compat')),
+    nativeLaunchMode: defaults.nativeLaunchMode ? { agent: kind, value: defaults.nativeLaunchMode } : undefined
+  }
+}

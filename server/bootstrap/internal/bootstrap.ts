@@ -1,6 +1,7 @@
 import { createResources } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
+import { createUncertainBackoff } from './remote-reconcile.js'
 import { createNodes, type RemoteBrowserDispatcherBridge } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { createAutostartManager } from './autostart.js'
@@ -488,7 +489,21 @@ export async function startHarborDaemon(
   let shutdownPromise: Promise<void> | null = null
   let stopHostOnShutdown = false
 
-  const securityAudit = createSecurityAuditLogger({ logsDir: paths.logsDir })
+  const publishHubChanged = () => {
+    eventBus.publish({ kind: 'hub', payload: { type: 'hub.changed' } })
+  }
+  let auditDegradedNotified = false
+  const securityAudit = createSecurityAuditLogger({
+    logsDir: paths.logsDir,
+    onWarning(message) {
+      process.stderr.write(`${sanitizeLogLine(message)}\n`)
+      if (!auditDegradedNotified) {
+        auditDegradedNotified = true
+        publishHubChanged()
+        eventBus.publish({ kind: 'node', payload: { type: 'node.changed' } })
+      }
+    }
+  })
   const slots = createPluginSlots(paths.configDir, paths.dbPath, {
     storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
   }, agentRegistry, { securityAudit })
@@ -700,9 +715,6 @@ export async function startHarborDaemon(
     }
   }
 
-  const publishHubChanged = () => {
-    eventBus.publish({ kind: 'hub', payload: { type: 'hub.changed' } })
-  }
   const browserAttachmentUploads = new Map<string, Map<string, AttachmentUploadState>>()
   let browserBridge: RemoteBrowserDispatcherBridge | undefined
   const authz = createDefaultAuthzPort()
@@ -763,6 +775,7 @@ export async function startHarborDaemon(
       if (nid) tasks.setNodeId(nid)
       eventBus.publish({ kind: 'node', payload: { type: 'node.changed', host, topic } })
       if (!topic || topic === 'tasks') scheduleTaskSync(host)
+      clearUncertainBackoff(host)
       void reconcileRemoteDispatches()
     },
     openWorkbench: (nodeId, send, viaPhone, initialAuthz) =>
@@ -782,19 +795,33 @@ export async function startHarborDaemon(
     getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
   })
   let reconcilingRemote = false
-  async function reconcileRemoteDispatches(targetDispatchId?: string) {
+  const uncertainBackoff = createUncertainBackoff()
+  function clearUncertainBackoff(hostId?: string) {
+    uncertainBackoff.clear(hostId)
+  }
+  async function reconcileRemoteDispatches(targetDispatchId?: string, force = false) {
     if (!available('bot')) return
     if (reconcilingRemote && !targetDispatchId) return
     const openDispatches = targetDispatchId
       ? [workers.get(targetDispatchId)].filter((d): d is NonNullable<typeof d> => Boolean(d && !d.finishedAtMs && resourceHost(d.workerSessionId)))
       : workers.openRemote()
-    if (!openDispatches.length) return
+    if (!openDispatches.length) {
+      if (!targetDispatchId) uncertainBackoff.clear()
+      return
+    }
     if (!targetDispatchId) reconcilingRemote = true
     try {
+      const nowMs = Date.now()
+      if (!targetDispatchId) {
+        uncertainBackoff.prune(new Set(openDispatches.map((d) => d.dispatchId)))
+      }
       const currentNodes = nodes.nodeStatus()
       for (const d of openDispatches) {
         // A pending start is still creating the reserved session. Recovery marks interrupted starts uncertain.
         if (d.status === 'pending') continue
+        if (!targetDispatchId && !force && d.previousDispatchId && d.status === 'uncertain') {
+          if (uncertainBackoff.shouldSkip(d.dispatchId, nowMs)) continue
+        }
         const hostId = resourceHost(d.workerSessionId)
         if (!hostId) continue
         const peer = currentNodes?.peers.find((p) => p.nodeId === hostId)
@@ -815,6 +842,14 @@ export async function startHarborDaemon(
             sessionId: remoteSessionId,
             afterSeq: d.beforeSeq
           })) as NodeDelegateResult
+          // A running session alone cannot confirm a follow-up whose receipt
+          // was lost. Keep it reconcilable with exponential backoff until a
+          // result, interaction, or manual resolution arrives.
+          if (d.previousDispatchId && d.status === 'uncertain' && res.status === 'running') {
+            uncertainBackoff.recordRunning(d.dispatchId, hostId)
+            continue
+          }
+          uncertainBackoff.delete(d.dispatchId)
           const resultSummary = res.summary
             ? JSON.stringify({ ...res.summary, sessionId: d.workerSessionId })
             : undefined
@@ -1158,7 +1193,7 @@ export async function startHarborDaemon(
     listPeerBots,
     resolvePeerHost: host => resolvePeer(host).peer.nodeId,
     delegatePeer,
-    reconcileRemote: reconcileRemoteDispatches,
+    reconcileRemote: (targetDispatchId?: string) => reconcileRemoteDispatches(targetDispatchId, true),
     onHubRequest: async (method, params, stillAuthorized) => {
       if (method === 'hub.status') {
         return { ok: true, value: nodes.hubStatus() }

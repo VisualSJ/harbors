@@ -1,5 +1,7 @@
 # ADR-0016 结构化 Worker 的派发与回收
 
+> 适用范围　派发与回报独立于任务看板，旧任务前提已由 [ADR-0021](ADR-0021-personal-workbench.md) 取代。当前规则见[委派](../design/features/worker.md)。
+
 2026-12-15 · Accepted · 延续 ADR-0008、0012（2026-12 演进补充：Worker 空闲回收与唤醒对前端界面彻底无感化，移除界面保活开关与休眠倒计时）
 
 

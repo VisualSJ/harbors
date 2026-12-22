@@ -10,6 +10,7 @@ import {
   rename,
   unlink
 } from 'node:fs/promises'
+import { constants as osConstants } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   escapeLogControlChars,
@@ -134,13 +135,40 @@ function openAppendFlags(): number {
   return base
 }
 
+const AUDIT_INTERNAL_ERROR_CODES = new Set([
+  'AUDIT_FORBIDDEN_DIR',
+  'AUDIT_SYMLINK_REJECTED',
+  'AUDIT_NOT_DIRECTORY',
+  'AUDIT_NOT_REGULAR_FILE',
+  'AUDIT_OWNER_MISMATCH',
+  'AUDIT_MODE_INVALID',
+  'AUDIT_SHORT_WRITE'
+] as const)
+
+type AuditInternalErrorCode = typeof AUDIT_INTERNAL_ERROR_CODES extends Set<infer T> ? T : never
+
+function auditGuardError(code: AuditInternalErrorCode, message: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException
+  error.code = code
+  return error
+}
+
 function errnoCode(cause: unknown): string | undefined {
-  return (cause as NodeJS.ErrnoException | undefined)?.code
+  const code = (cause as { code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' ? code : undefined
 }
 
 function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) return sanitizeLogLine(cause.message || cause.name)
-  return sanitizeLogLine(String(cause))
+  // Filesystem messages may expose private paths in warnings, status and RPC errors.
+  const code = errnoCode(cause)
+  if (
+    code &&
+    (Object.hasOwn(osConstants.errno, code) ||
+      AUDIT_INTERNAL_ERROR_CODES.has(code as AuditInternalErrorCode))
+  ) {
+    return code
+  }
+  return 'Audit log write failed'
 }
 
 function backupIndex(fileName: string, baseName: string): number | null {
@@ -216,23 +244,36 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
 
   async function ensureSecureLogsDir(): Promise<void> {
     if (FORBIDDEN_SHARED_DIRS.has(logsDir)) {
-      throw new Error(`Refusing to write security audit log in shared/root directory: ${logsDir}`)
+      throw auditGuardError(
+        'AUDIT_FORBIDDEN_DIR',
+        `Refusing to write security audit log in shared/root directory: ${logsDir}`
+      )
     }
     await fs.mkdir(logsDir, { recursive: true, mode: 0o700 })
     const dirStat = await fs.lstat(logsDir)
     if (dirStat.isSymbolicLink()) {
-      throw new Error(`Security audit logs directory must not be a symlink: ${logsDir}`)
+      throw auditGuardError(
+        'AUDIT_SYMLINK_REJECTED',
+        `Security audit logs directory must not be a symlink: ${logsDir}`
+      )
     }
     if (!dirStat.isDirectory()) {
-      throw new Error(`Security audit logs path is not a directory: ${logsDir}`)
+      throw auditGuardError(
+        'AUDIT_NOT_DIRECTORY',
+        `Security audit logs path is not a directory: ${logsDir}`
+      )
     }
     const canonical = await fs.realpath(logsDir)
     if (FORBIDDEN_SHARED_DIRS.has(canonical)) {
-      throw new Error(`Refusing to write security audit log in shared/root directory: ${canonical}`)
+      throw auditGuardError(
+        'AUDIT_FORBIDDEN_DIR',
+        `Refusing to write security audit log in shared/root directory: ${canonical}`
+      )
     }
     if (process.platform !== 'win32') {
       if (expectedUid !== undefined && dirStat.uid !== expectedUid) {
-        throw new Error(
+        throw auditGuardError(
+          'AUDIT_OWNER_MISMATCH',
           `Security audit logs directory owned by uid ${dirStat.uid}, expected ${expectedUid}`
         )
       }
@@ -240,7 +281,8 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
       const verified = await fs.lstat(logsDir)
       const mode = verified.mode & 0o777
       if (mode !== 0o700) {
-        throw new Error(
+        throw auditGuardError(
+          'AUDIT_MODE_INVALID',
           `Security audit logs directory has mode 0o${mode.toString(8)}, required 0o700`
         )
       }
@@ -255,12 +297,22 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
       if (errnoCode(cause) === 'ENOENT') return 0
       throw cause
     }
-    if (stats.isSymbolicLink() || !stats.isFile()) {
-      throw new Error(`Security audit log target must be a regular file (no symlinks): ${targetPath}`)
+    if (stats.isSymbolicLink()) {
+      throw auditGuardError(
+        'AUDIT_SYMLINK_REJECTED',
+        `Security audit log target must be a regular file (no symlinks): ${targetPath}`
+      )
+    }
+    if (!stats.isFile()) {
+      throw auditGuardError(
+        'AUDIT_NOT_REGULAR_FILE',
+        `Security audit log target must be a regular file (no symlinks): ${targetPath}`
+      )
     }
     if (process.platform !== 'win32') {
       if (expectedUid !== undefined && stats.uid !== expectedUid) {
-        throw new Error(
+        throw auditGuardError(
+          'AUDIT_OWNER_MISMATCH',
           `Security audit log owned by uid ${stats.uid}, expected ${expectedUid}`
         )
       }
@@ -340,11 +392,15 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
     try {
       const fdStats = await handle.stat()
       if (!fdStats.isFile()) {
-        throw new Error(`Opened security audit target is not a regular file: ${filePath}`)
+        throw auditGuardError(
+          'AUDIT_NOT_REGULAR_FILE',
+          `Opened security audit target is not a regular file: ${filePath}`
+        )
       }
       if (process.platform !== 'win32') {
         if (expectedUid !== undefined && fdStats.uid !== expectedUid) {
-          throw new Error(
+          throw auditGuardError(
+            'AUDIT_OWNER_MISMATCH',
             `Security audit log owned by uid ${fdStats.uid}, expected ${expectedUid}`
           )
         }
@@ -354,7 +410,10 @@ export function createSecurityAuditLogger(options: SecurityAuditLoggerOptions): 
       while (offset < payload.byteLength) {
         const { bytesWritten } = await handle.write(payload, offset, payload.byteLength - offset)
         if (bytesWritten <= 0) {
-          throw new Error('Short write (0 bytes) while persisting security audit record')
+          throw auditGuardError(
+            'AUDIT_SHORT_WRITE',
+            'Short write (0 bytes) while persisting security audit record'
+          )
         }
         offset += bytesWritten
       }

@@ -213,3 +213,59 @@ it('defers failed notifications without losing the attempt count', () => {
   vi.advanceTimersByTime(60000)
   expect(workers.outbox.due()).toMatchObject([{ dispatchId: dispatch.dispatchId, attempts: 1 }])
 })
+
+it('retains a pending remote follow-up across restart and reports its verified result once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hb-remote-recovery-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'state.db')
+  const db = new DatabaseSync(path)
+  onTestFinished(() => db.close())
+  db.exec('CREATE TABLE agent_events(session_id TEXT,seq INTEGER,timestamp_ms INTEGER,event_json TEXT)')
+  const bus = createEventBus()
+  const workerSessionId = '@' + 'a'.repeat(64) + '/child'
+  const first = createWorkerService(path, bus)
+  const follow = { ...args, workerSessionId, requestId: 'follow', beforeSeq: 12 }
+  let dispatchId: string
+  try {
+    const initial = first.start({ ...args, workerSessionId })
+    first.syncRemote(initial.dispatchId, { status: 'completed', endSeq: 12 })
+    first.outbox.consume(initial.dispatchId, 12)
+    dispatchId = first.start(follow).dispatchId
+  } finally {
+    first.close()
+  }
+  const restored = createWorkerService(path, bus)
+  onTestFinished(() => restored.close())
+  expect(restored.prior('p', 'follow')).toMatchObject({ dispatchId, status: 'uncertain', beforeSeq: 12 })
+  expect(restored.outbox.due()).toEqual([])
+  expect(() => restored.start(follow)).toThrow('unfinished')
+  restored.syncRemote(dispatchId, { status: 'completed', endSeq: 17 })
+  restored.syncRemote(dispatchId, { status: 'completed', endSeq: 17 })
+  expect(restored.outbox.due()).toMatchObject([{ dispatchId, seq: 17 }])
+})
+
+it('does not write synthetic endSeq on remote sync without summary and advances beforeSeq cleanly', () => {
+  const workers = createWorkerService(':memory:', createEventBus())
+  onTestFinished(() => workers.close())
+  const workerSessionId = '@' + 'b'.repeat(64) + '/child'
+  const first = workers.start({ ...args, workerSessionId, requestId: 'first', beforeSeq: 0 })
+  const failed = workers.syncRemote(first.dispatchId, {
+    status: 'failed',
+    errorMessage: 'remote error before events'
+  })
+  expect(failed).toMatchObject({ status: 'failed', endSeq: null })
+  // Outbox still receives a monotonic notification seq and can be consumed cleanly.
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: first.dispatchId, seq: 2, outcome: 'failed' }])
+  workers.outbox.consume(first.dispatchId, Number.MAX_SAFE_INTEGER)
+  expect(workers.outbox.due()).toEqual([])
+
+  const second = workers.start({ ...args, workerSessionId, requestId: 'second', beforeSeq: 10 })
+  const advanced = workers.syncRemote(second.dispatchId, { status: 'running', beforeSeq: 13 })
+  expect(advanced).toMatchObject({ status: 'running', beforeSeq: 13 })
+  // Never regress beforeSeq if a smaller value arrives later.
+  const kept = workers.syncRemote(second.dispatchId, { status: 'running', beforeSeq: 9 })
+  expect(kept).toMatchObject({ beforeSeq: 13 })
+  const done = workers.syncRemote(second.dispatchId, { status: 'completed', endSeq: 15 })
+  expect(done).toMatchObject({ status: 'completed', beforeSeq: 13, endSeq: 15 })
+  expect(workers.outbox.due()).toMatchObject([{ dispatchId: second.dispatchId, seq: 15, outcome: 'completed' }])
+})

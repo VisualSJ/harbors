@@ -1,0 +1,46 @@
+import { globSync } from 'node:fs'
+import { resolveExpectedSecurityTestFiles, runVitestGate } from './run-security-tests.mjs'
+
+const worker = 'tests/unit/server/rpc-dispatcher/worker-config-isolation.test.ts'
+const core = [
+  worker,
+  'tests/unit/frontend/workbench/session-reconnect.test.tsx',
+  'tests/unit/server/bootstrap/personal-automation.test.ts',
+  'tests/e2e/bot-delegation.test.ts',
+  'tests/e2e/roaming-tasks.test.ts',
+  'tests/e2e/business-boundaries.test.ts'
+]
+
+function sample() {
+  const files = [worker, 'tests/unit/server/rpc-dispatcher/worker-model.test.ts', 'tests/unit/core/worker/dispatch.test.ts']
+  const shuffled = runVitestGate({
+    mode: 'shuffle', expectedFiles: files, args: [...files, '--sequence.shuffle.tests', '--sequence.seed=42']
+  })
+  if (shuffled) return shuffled
+  for (const single of [
+    'executes a repeated local Worker request only once',
+    'inherits live settings and resumes with Worker edits on follow-up'
+  ]) {
+    const result = runVitestGate({ mode: 'single', expectedFiles: [worker], single, args: [worker, '-t', single] })
+    if (result) return result
+  }
+  return 0
+}
+
+const args = process.argv.slice(2)
+if (args[0] === '--sample') {
+  process.exitCode = sample()
+} else if (args.length) {
+  // Preserve local Vitest filters. CI and pnpm check invoke the full gate without arguments.
+  process.exitCode = runVitestGate({ mode: 'filtered', args })
+} else {
+  const files = globSync(['tests/unit/**/*.test.{ts,tsx}', 'tests/e2e/**/*.test.ts'])
+  const allowedSkips = process.platform === 'win32' ? [
+    'tests/unit/pty/process-spawn/spawner.test.ts :: spawnPtyProcess logs a clear warning and falls back to pipe mode when python3 bridge is unavailable',
+    'tests/unit/pty/session-runtime/session-runtime.test.ts :: PtyRuntime clears an actual PTY and restores ANSI output after reattaching'
+  ] : []
+  process.exitCode = runVitestGate({
+    mode: 'regression', args: [], allowedSkips,
+    expectedFiles: [...new Set([...core, ...files, ...resolveExpectedSecurityTestFiles()])]
+  })
+}

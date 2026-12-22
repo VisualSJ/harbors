@@ -10,7 +10,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 | --- | --- |
 | 了解产品与模块 | [产品与交互设计](design/README.md) → [对象关系与导航](design/information-architecture.md) → [工作台](design/workbench.md) |
 | 评审界面改动 | [通用交互](design/interaction.md) → [设计系统](design/design-system.md) → [验收清单](design/checklist.md) → [待讨论问题](design/open-questions.md) |
-| 开始开发 | [仓库规则](../AGENTS.md) → [开发流程](guides/contributing/development-workflow.md) → [系统概览](architecture/system-overview.md) → [模块边界](architecture/module-boundaries.md) → [分层决策](adr/ADR-0001-layered-dag-isolation.md) |
+| 开始开发 | [仓库规则](../AGENTS.md) → [开发流程](guides/contributing/development-workflow.md) → [系统概览](architecture/system-overview.md) → [模块职责、状态与测试](architecture/module-responsibilities.md) → [模块边界](architecture/module-boundaries.md) → [分层决策](adr/ADR-0001-layered-dag-isolation.md) |
 | 收集需求或立项 | [需求流转与文档规范](guides/contributing/documentation-rules.md) → [产品与技术需求池](roadmap/backlog.md) → [方案设计模板](roadmap/specs/TEMPLATE.md) |
 
 ## 使用与运维（`guides/usage/`）
@@ -27,7 +27,7 @@ Harbors 在本机与已连接的主机上管理项目、终端、持久 Bot 和�
 | 安全基线与门禁 | [威胁模型](security/threat-model.md)、[设备信任与操作边界](security/permission-matrix.md)、[兼容与迁移策略](security/compatibility-and-migration.md)、[验证与可追溯矩阵](security/verification-matrix.md) |
 | Agent 接入 | [动态插件系统](guides/contributing/agent-plugin-system.md)、[事件定义](protocol/agent-event-schema.md)、[双轨运行时决策](adr/ADR-0003-dual-track-agent-runtime.md) |
 | 业务与工作台扩展 | [插件与模块边界](architecture/plugin-boundaries.md)、[业务插件控制协议](protocol/business-plugin-control.md)、[新增模块与适配器](guides/contributing/adding-a-module.md)、[消息与诊断接入](guides/contributing/messages-and-diagnostics.md)、[设置中心](design/features/settings.md) |
-| 质量与知识库规范 | [测试策略与迭代复查](guides/contributing/testing-strategy.md)、[文档编写与需求归档规范](guides/contributing/documentation-rules.md) |
+| 质量与知识库规范 | [模块可测试性与自动化测试规范](guides/contributing/testability.md)、[测试策略与迭代复查](guides/contributing/testing-strategy.md)、[文档编写与需求归档规范](guides/contributing/documentation-rules.md) |
 
 ## 路线图、需求与演进决策
 

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,6 +16,7 @@ export const REQUIRED_SECURITY_TEST_FILES = Object.freeze([
   'tests/security/pairing-secrets-and-identity.test.ts',
   'tests/security/peer-authz-and-compat.test.ts',
   'tests/security/policy-completeness.test.ts',
+  'tests/security/post-m6-live-fixes.test.ts',
   'tests/security/release-and-plugins.test.ts',
   'tests/security/security-gate.test.ts',
   'tests/security/standalone-ui-allowlist.test.tsx',
@@ -33,6 +34,10 @@ function toPosixPath(input) {
   return String(input).replaceAll('\\', '/')
 }
 
+function normalizeDriveCase(posixPath) {
+  return /^[A-Za-z]:\//.test(posixPath) ? posixPath[0].toLowerCase() + posixPath.slice(1) : posixPath
+}
+
 function safeRealpath(targetPath) {
   try {
     return realpathSync(targetPath)
@@ -45,18 +50,24 @@ export function normalizeSecurityTestPath(rawPath, rootDir = process.cwd()) {
   const normalizedRaw = toPosixPath(rawPath).trim()
   if (!normalizedRaw) return ''
 
-  const candidates = new Set([toPosixPath(resolve(rootDir)), toPosixPath(safeRealpath(rootDir))])
+  const normalizedRawCmp = normalizeDriveCase(normalizedRaw)
+  const rawRoot = toPosixPath(rootDir).trim().replace(/\/+$/, '')
+  const candidates = new Set([
+    ...(rawRoot ? [rawRoot] : []),
+    toPosixPath(resolve(rootDir)),
+    toPosixPath(safeRealpath(rootDir))
+  ])
   for (const base of candidates) {
-    const prefix = base.endsWith('/') ? base : `${base}/`
-    if (normalizedRaw.startsWith(prefix)) {
+    const baseCmp = normalizeDriveCase(base)
+    const prefix = baseCmp.endsWith('/') ? baseCmp : `${baseCmp}/`
+    if (normalizedRawCmp.startsWith(prefix)) {
       return normalizedRaw.slice(prefix.length)
     }
   }
 
-  const securityMarker = '/tests/security/'
-  const markerIdx = normalizedRaw.lastIndexOf(securityMarker)
-  if (markerIdx !== -1) {
-    return normalizedRaw.slice(markerIdx + 1)
+  const markerMatch = normalizedRaw.match(/.*(\/tests\/(?:unit|e2e|security)\/.*)$/)
+  if (markerMatch) {
+    return markerMatch[1].slice(1)
   }
 
   return normalizedRaw.replace(/^\.\//, '')
@@ -96,6 +107,9 @@ export function resolveExpectedSecurityTestFiles(
 
 export function evaluateSecurityTestReport(report, options = {}) {
   const rootDir = options.rootDir ?? process.cwd()
+  const label = options.label ?? 'security'
+  const allowedSkips = new Set(options.allowedSkips ?? [])
+  let exempt = 0
   const expectedFiles = [
     ...new Set(
       (options.expectedFiles ?? REQUIRED_SECURITY_TEST_FILES)
@@ -139,6 +153,7 @@ export function evaluateSecurityTestReport(report, options = {}) {
 
     const assertions = Array.isArray(suite?.assertionResults) ? suite.assertionResults : []
     let suiteExecutedCount = 0
+    const priorExempt = exempt
 
     for (const assertion of assertions) {
       const status = assertion?.status
@@ -150,6 +165,10 @@ export function evaluateSecurityTestReport(report, options = {}) {
         assertionFailed += 1
         suiteExecutedCount += 1
       } else if (status === 'skipped' || status === 'pending') {
+        if (allowedSkips.delete(file + ' :: ' + fullName)) {
+          exempt++
+          continue
+        }
         assertionSkipped += 1
         skippedDetails.push({ file, fullName, status })
       } else if (status === 'todo') {
@@ -158,7 +177,7 @@ export function evaluateSecurityTestReport(report, options = {}) {
       }
     }
 
-    if (file && suiteExecutedCount === 0 && suite?.status !== 'failed') {
+    if (file && suiteExecutedCount === 0 && priorExempt === exempt && suite?.status !== 'failed') {
       emptySuites.push(file)
     }
   }
@@ -172,32 +191,32 @@ export function evaluateSecurityTestReport(report, options = {}) {
 
   const passedTests = Math.max(assertionPassed, summaryPassed)
   const failedTests = Math.max(assertionFailed, summaryFailed)
-  const skippedTests = Math.max(assertionSkipped, summaryPending)
+  const skippedTests = Math.max(assertionSkipped, summaryPending - exempt)
   const todoTests = Math.max(assertionTodo, summaryTodo)
   const executedTests = passedTests + failedTests
   const executedFiles = [...executedFileSet].sort()
   const missingFiles = expectedFiles.filter(file => !executedFileSet.has(file))
 
   if (expectedFiles.length === 0) {
-    errors.push('No expected security test files configured or discovered.')
+    errors.push(`No expected ${label} test files configured or discovered.`)
   }
   if (missingFiles.length > 0) {
-    errors.push(`Missing expected security test suites (not collected/executed): ${missingFiles.join(', ')}`)
+    errors.push(`Missing expected ${label} test suites (not collected/executed): ${missingFiles.join(', ')}`)
   }
   if (emptySuites.length > 0) {
-    errors.push(`Security test suites executed 0 test cases: ${emptySuites.join(', ')}`)
+    errors.push(`${label} test suites executed 0 test cases: ${emptySuites.join(', ')}`)
   }
   if (executedTests <= 0 || passedTests <= 0) {
-    errors.push(`Expected > 0 executed and passed security test cases, got executed=${executedTests}, passed=${passedTests}.`)
+    errors.push(`Expected > 0 executed and passed ${label} test cases, got executed=${executedTests}, passed=${passedTests}.`)
   }
   if (skippedTests > 0 || todoTests > 0) {
     const details = skippedDetails.length > 0
       ? ` [${skippedDetails.map(item => `${item.file} :: ${item.fullName} (${item.status})`).join('; ')}]`
       : ''
-    errors.push(`Skipped or todo security test cases are forbidden: skipped=${skippedTests}, todo=${todoTests}${details}.`)
+    errors.push(`Skipped or todo ${label} test cases are forbidden: skipped=${skippedTests}, todo=${todoTests}${details}.`)
   }
   if (failedTests > 0 || failedSuites > 0 || summaryFailedSuites > 0 || report.success === false) {
-    errors.push(`Security test failures detected: failedTests=${failedTests}, failedSuites=${Math.max(failedSuites, summaryFailedSuites)}.`)
+    errors.push(`${label} test failures detected: failedTests=${failedTests}, failedSuites=${Math.max(failedSuites, summaryFailedSuites)}.`)
   }
 
   return {
@@ -276,44 +295,92 @@ export function runSecurityTests(argv = process.argv.slice(2), rootDir = process
     mode === 'zero-egress'
       ? [...REQUIRED_ZERO_EGRESS_TEST_FILES]
       : resolveExpectedSecurityTestFiles(rootDir)
-  const tempDir = mkdtempSync(join(tmpdir(), 'hb-sec-gate-'))
-  const reportFile = join(tempDir, 'vitest-security-report.json')
+  const args = ['--project', 'security', ...(mode === 'zero-egress' ? expectedFiles : [])]
+  return runVitestGate({ mode, rootDir, args, expectedFiles })
+}
+
+export function evaluateSingleTestReport(report, options = {}) {
+  const rootDir = options.rootDir ?? process.cwd()
+  const single = options.single
+  if (!single || !report || typeof report !== 'object' || report.success !== true || !Array.isArray(report.testResults)) {
+    return false
+  }
+  const expectedSet = new Set(
+    (options.expectedFiles ?? [])
+      .map(file => normalizeSecurityTestPath(file, rootDir))
+      .filter(Boolean)
+  )
+  const passed = []
+  for (const suite of report.testResults) {
+    const file = normalizeSecurityTestPath(suite?.name ?? '', rootDir)
+    const assertions = Array.isArray(suite?.assertionResults) ? suite.assertionResults : []
+    for (const test of assertions) {
+      if (test?.status === 'passed') {
+        passed.push({ file, fullName: test.fullName })
+      }
+    }
+  }
+  if (passed.length !== 1 || passed[0].fullName !== single) return false
+  if (expectedSet.size > 0 && !expectedSet.has(passed[0].file)) return false
+  return true
+}
+
+export function runVitestGate({ mode, rootDir = process.cwd(), args, expectedFiles, timeout, allowedSkips, single }) {
+  const tempDir = mkdtempSync(join(tmpdir(), 'hb-test-gate-'))
+  const homeDir = join(tempDir, 'home')
+  mkdirSync(homeDir, { recursive: true })
+  const reportFile = join(tempDir, 'vitest-report.json')
 
   try {
     const vitestEntry = join(rootDir, 'node_modules', 'vitest', 'vitest.mjs')
+    const noRetryReporter = fileURLToPath(new URL('./no-retry.mjs', import.meta.url))
+    const hasCustomReporter = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter='))
     const vitestArgs = [
       vitestEntry,
       'run',
-      '--project',
-      'security',
-      ...(mode === 'zero-egress' ? expectedFiles : []),
-      '--reporter=default',
-      '--reporter=json',
-      '--outputFile',
-      reportFile
+      ...args,
+      '--allowOnly=false',
+      `--reporter=${noRetryReporter}`,
+      ...(mode === 'filtered'
+        ? (hasCustomReporter ? [] : ['--reporter=default'])
+        : ['--reporter=default', '--reporter=json', '--outputFile', reportFile])
     ]
+    const isolatedEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('HARBOR_'))
+    )
     const result = spawnSync(process.execPath, vitestArgs, {
       cwd: rootDir,
       stdio: 'inherit',
-      env: { ...process.env }
+      timeout,
+      env: { ...isolatedEnv, HOME: homeDir, USERPROFILE: homeDir, HARBOR_HOME: join(homeDir, '.harbor') }
     })
 
     if (result.error) {
-      console.error(`[security-gate] Failed to spawn Vitest: ${result.error.message}`)
+      console.error(`[test-gate] Failed to spawn Vitest: ${result.error.message}`)
       return 1
     }
+
+    if (mode === 'filtered') return result.status ?? 1
 
     let report = null
     if (existsSync(reportFile)) {
       try {
         report = JSON.parse(readFileSync(reportFile, 'utf8'))
       } catch (cause) {
-        console.error(`[security-gate] Failed to parse Vitest JSON report: ${cause.message}`)
+        console.error(`[test-gate] Failed to parse Vitest JSON report: ${cause.message}`)
       }
     }
 
-    const evaluation = evaluateSecurityTestReport(report, { expectedFiles, rootDir })
-    const summary = formatSecurityGateSummary(evaluation, mode)
+    // Vitest marks the non-selected siblings of a -t sample as skipped.
+    if (single) {
+      if (result.status === 0 && evaluateSingleTestReport(report, { single, expectedFiles, rootDir })) return 0
+      console.error(`Expected exactly one passing case: ${single}`)
+      return 1
+    }
+    const evaluation = evaluateSecurityTestReport(report, { expectedFiles, rootDir, label: mode, allowedSkips })
+    const summary = mode === 'security' || mode === 'zero-egress'
+      ? formatSecurityGateSummary(evaluation, mode)
+      : [`${mode}: ${evaluation.executedFiles.length}/${expectedFiles.length} files, ${evaluation.passedTests} passed`, ...evaluation.errors].join('\n')
     if (evaluation.ok && (result.status ?? 1) === 0) {
       console.log(summary)
       return 0
@@ -322,7 +389,7 @@ export function runSecurityTests(argv = process.argv.slice(2), rootDir = process
     console.error(summary)
     return 1
   } finally {
-    rmSync(tempDir, { recursive: true, force: true })
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
 

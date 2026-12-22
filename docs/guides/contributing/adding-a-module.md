@@ -7,6 +7,7 @@
 ## 1. 新增任意逻辑模块的标准 Checklist
 
 1. **确定归属层级**
+   - 先按[模块职责与粒度](../../architecture/module-responsibilities.md)说明谁决定变更、谁保存状态、谁验证结果。已有模块能承担时优先在其内部实现。
    - 对照 [module-boundaries.md](../../architecture/module-boundaries.md) 确认该模块属于哪一个顶层隔离目录（`contracts` / `pty` / `agent-adapters` / `hub` / `core` / `server` / `cli` / `frontend`）。
    - 确认该模块只负责**单一逻辑职责**；若横跨两个职责，必须拆成两个独立文件夹。
 2. **按标准骨架创建文件夹**
@@ -26,7 +27,11 @@
 4. **更新边界规则与文档**
    - 若引入新的命名模式或层级 Level，同步更新 `.dependency-cruiser.cjs`；
    - 同步更新 [module-boundaries.md](../../architecture/module-boundaries.md) 中的模块列表。
-5. **运行门禁验证**
+5. **检查[模块可测试性](testability.md)**
+   - 说明规则如何独立验证、服务如何装配依赖、持有资源如何释放。为异步操作说明完成条件及失败观察入口。
+   - 按[行为与测试归属](testability.md#8-按行为确定测试归属)指出状态归属、公开入口、调用方和失败恢复责任，分别选择模块内及跨模块验证。
+   - 区分测试环境、前置数据和业务断言，确认生产模块不依赖测试设施。
+6. **运行门禁验证**
    - 执行类型检查（`tsc -b`）、依赖边界检查（`dependency-cruiser`）与该模块单元测试。
 
 ---
@@ -59,7 +64,7 @@
 
 ## 3. 接入内置工作区工具
 
-参照[内置工作台插件边界](../../architecture/module-boundaries.md#内置工作台插件)和 `frontend/main.tsx` 的 `harbor.diff` 示例。
+参照[内置工作台插件边界](../../architecture/module-boundaries.md#内置工作台插件)和[工作台消息接入](messages-and-diagnostics.md)。
 
 1. 在独立的 `frontend/feature-*/` 模块导出接收绑定资源 ID 的 React 面板。通过对应 `state-*/index.ts` 请求数据。把订阅、请求结果和清理函数放在面板生命周期内。
 2. 在 `frontend/main.tsx` 的清单声明稳定的 `WorkbenchPlugin` 对象。`panels` 中每项声明 `id`、`kind`、`commandId`、`menu` 和按需加载函数 `load`。在加载器中把 `PanelContext.resource`、`visible`、`focused` 等映射为业务组件属性。类型为 `workspace` 的面板绑定项目，`structured` 和 `pty` 面板绑定会话。菜单标签使用双语 key。

@@ -1,5 +1,7 @@
 # ADR-0007: 分离工作台布局、面板实例与插件生命周期
 
+> 适用范围　面板实例与插件的生命周期仍分开。分割树和多标签布局属于历史方案，现行布局见[工作台](../design/workbench.md)。
+
 - **状态** Accepted
 - **日期** 2026-12-12
 - **相关文档** [工作台插件](./ADR-0006-workbench-plugins.md)、[模块边界](../architecture/module-boundaries.md)、[接入指南](../guides/contributing/adding-a-module.md)

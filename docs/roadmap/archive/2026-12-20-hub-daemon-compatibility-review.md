@@ -87,3 +87,23 @@ pnpm exec vitest run \
 - [ ] 每次新增协议代只补相邻转换和该代固定样本，CI 自动回放全部历史样本及双向转换链。
 
 **放行条件**为两种升级顺序都能通过真实业务验证，且缺失转换或能力时用户能收到明确反馈。仅握手成功不足以判定版本兼容。
+
+## 附录 · ADR-0020 的阶段实施对照
+
+从决策正文移入。表中分支、路径和行号仅反映记录时的工作区。
+
+下表以 `upstream/main`（`f7cf8eb6`）为基准记录各缺口的落地状态；本地并行分支（`6f360aab`）的相关差异保留标注供后续汇合参考。
+
+| 缺口项 | 当时路径 / 行号 | 状态与说明 |
+| :--- | :--- | :--- |
+| **`contracts/compat/` 纯数据子域与链式转换引擎** | `contracts/compat/`；`contracts/index.ts`；`.dependency-cruiser.cjs` | **已落地**。含 `COMPAT_PROTOCOL_TAG`、`CompatHelloSchema`、`ProtocolCompatErrorSchema`、`negotiateProtocol`、`computePathEffectiveCapabilities`、`CompatStep` / `runCompatUp` / `runCompatDown` 及 `contracts-compat-isolated` 架构门禁。 |
+| **`HelloResult` schema 与能力枚举** | `contracts/wire/internal/rpc-schema.ts`；`contracts/wire/index.ts` | **已落地**。补齐非 `.strict()` 的 `HelloResultSchema`、`SERVER_CAPABILITIES` / `NODE_CAPABILITIES` / `HUB_CAPABILITIES`。 |
+| **WS / Unix 传输层协商与同包 `buildId` 检测** | `server/transport-ws/internal/ws-transport.ts`；`server/transport-unix/internal/unix-transport.ts`；`server/transport-common/internal/routing.ts`；`cli/rpc-client/internal/client.ts` | **已落地**。WS 改用 `parseCompatHello` + `negotiateProtocol`（预基线先发结构化 `ProtocolCompatError` 再以短原因 `4002` 关闭）；Unix 保留同包语义并支持可选 `buildId` 偏差提示（“本机 CLI 与 Daemon 构建不一致，请完成更新或重启”）。 |
+| **Hub 控制连接全链路协商与路径帧上限** | `contracts/wire/internal/hub.ts`；`hub/auth-gate/`；`hub/router/`；`hub/server/`；`hub/web-host/`；`server/nodes/internal/hub-connector.ts` | **已落地**。`/healthz`、`hub.challenge`、`hub.welcome` 携带基线协商元数据；`hub.auth`/`hub.auth_client` 接入 `negotiateHubAdmission`（缺 `compatTag` 先发 `hub.error` 再 `4002` 短原因关闭）；Router 按连接保存协商结果并校验中继帧 `min(local, remote, relay)`，超限仅拒该帧不断开其他会话。 |
+| **E2EE 握手协商与 `harbor-e2ee-v2` 防降级签名绑定** | `contracts/wire/internal/e2ee.ts`；`server/nodes/internal/browser-e2ee.ts`；`server/nodes/internal/peer-e2ee.ts`；`frontend/protocol-client/internal/hub-e2ee.ts` | **已落地**。协商 `compatTag`、`wireVersion` 与排序去重 `effectiveCapabilities` 纳入 `harbor-e2ee-v2` transcript 签名覆盖；双端独立重算校验，防恶意 Hub 篡改降级；挂载可插拔 `CompatStep` 钩子（同代零跳直通）。 |
+| **`agent-reducer.ts` 缺 `default` 分支** | `frontend/state-agents/internal/agent-reducer.ts` | **已落地**。补充 `default: return current ?? base`，未知事件不再返回 `undefined` 或推进 `lastSeq`。 |
+| **前端结构化错误与同源 `buildId` 检测 UI 状态** | `frontend/protocol-client/internal/client.ts`；`frontend/app-shell/internal/ShellChrome.tsx`；`frontend/design-system/internal/i18n.ts` | **已落地**。绝不凭裸 `4002` 或报错文案正则猜测版本不匹配；仅在 `sameOriginDeployment === true` 时检测 `buildIdMismatch` 并展示刷新条。 |
+| **存量 `.strict()` 分类治理** | `contracts/wire/internal/hub.ts`；`contracts/wire/internal/nodes.ts`；`contracts/wire/internal/policies.ts` | **已分类收口**。见下表：安全/鉴权/指令参数保持 `.strict()`；冻结协商消息 `CompatHelloSchema` 与 `HelloParamsSchema`/`HelloResultSchema` 保持非 `.strict()` 以允许同代可选扩展。 |
+| **并行分支 `6f360aab` 汇合** | `6f360aab` 的 `version-mismatch.ts`、`canonicalHubKey`、`ws-close-codes.ts`、`pairWebBaseUrl` / `HARBOR_FRONTEND_URL` | **待汇合阶段处理**。合并时须用本分支结构化 `ProtocolCompatError` 替换 `version-mismatch.ts` 的正则匹配，并将 `canonicalHubKey` 并入 `harbor-e2ee-v2` transcript（注意安全字段变更按 §3.5 处理）。 |
+| **`server/nodes/` 仍直接依赖并内嵌 `@harbor/hub`** | `server/package.json:19`；`server/nodes/internal/nodes.ts:40-42,945,955` | **按 §3.1 保留**。完整包 B 保留内嵌 LAN Hub 与 `@harbor/hub` 依赖；需在发布打包阶段验收离线安装与资源加载。 |
+| **前端根路径与发布/运维事项** | `frontend/public/manifest.webmanifest:4-8`；`contracts/wire/internal/workbench-assets.ts` | **待发布阶段处理**。包括子路径部署、自定义域名 `pairWebBaseUrl` / CSP、本地 HTTP `/api/*` 清单归档、以及跨历史发布产物的 CI 矩阵。 |

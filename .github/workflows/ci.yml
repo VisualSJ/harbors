@@ -85,9 +85,27 @@ jobs:
       - name: Check main flow coverage and runtime
         run: pnpm test:main
 
+      - name: Check seeded shuffle and isolated Worker cases
+        run: pnpm test:sample
+
       # Pre-existing advisories in zod (<4.6.6), tinypool (<2.1.2), and happy-dom (<=21.0.3)
       # are tracked in a dedicated follow-up dependency upgrade PR. Remove continue-on-error
       # once those advisories are cleared so the audit gate becomes strictly blocking.
       - name: Audit dependencies (high severity and above, advisory)
         continue-on-error: true
         run: pnpm audit --audit-level=high
+
+  test-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Summarize test changes for review
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/review-tests.mjs --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_STEP_SUMMARY"
