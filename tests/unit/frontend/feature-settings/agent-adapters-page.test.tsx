@@ -8,6 +8,7 @@ import { t } from '../../../../frontend/design-system/index.js'
 import { AgentAdaptersPage } from '../../../../frontend/feature-settings/index.js'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
 import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
 import { SettingsResources } from '../../../../frontend/state-settings/index.js'
 
 const SAMPLE_SNAPSHOT: AgentPluginsResult = {
@@ -185,6 +186,55 @@ describe('P-013 Settings AgentAdaptersPage & rejected Select warnings', () => {
       expect(disabledBtns).toHaveLength(2)
       expect(disabledBtns[0]?.textContent).toContain('⚠ Legacy Aider')
       expect(disabledBtns[1]?.textContent).toContain('⚠ NextGen Agent')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('ignores stale directory browse responses and preserves user-typed folderPath while browsing is in flight', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue({ ok: true, value: SAMPLE_SNAPSHOT })
+    let resolveList!: (
+      res: { ok: true; value: { path: string; parent: string | null; directories: string[]; nextOffset: number | null } }
+    ) => void
+    vi.spyOn(useWorkspacesStore.getState(), 'listDirectories').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve
+        })
+    )
+
+    const root = createRoot(document.body.appendChild(document.createElement('div')))
+    try {
+      await act(async () => {
+        root.render(<AgentAdaptersPage target="" close={() => {}} status={() => {}} />)
+      })
+      const addBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes(t('prefs.adaptersAddFolder'))
+      )!
+      await act(async () => addBtn.click())
+
+      const browseBtn = [...document.querySelectorAll<HTMLButtonElement>('.hb-adapters-mount-box button')].find((b) =>
+        b.textContent?.includes(t('projectModal.browse'))
+      )!
+      await act(async () => browseBtn.click())
+
+      // User types a custom path while directory listing is still in flight
+      const input = document.querySelector<HTMLInputElement>('.hb-adapters-mount-box input')!
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, '/custom/my-adapter')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+
+      // Directory browser resolves -> must NOT clobber user-typed folderPath!
+      await act(async () => {
+        resolveList({
+          ok: true,
+          value: { path: '/Users/dev', parent: '/Users', directories: ['Projects'], nextOffset: null }
+        })
+        await Promise.resolve()
+      })
+      expect(input.value).toBe('/custom/my-adapter')
     } finally {
       act(() => root.unmount())
     }

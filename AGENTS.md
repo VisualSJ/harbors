@@ -18,6 +18,10 @@
 - **分层与依赖边界**：严守 8 层物理隔离与单向 DAG，详见 [`docs/architecture/module-boundaries.md`](./docs/architecture/module-boundaries.md)；提交前必须通过 `pnpm check:arch`。
 - **协议兼容与版本对齐**：严守 [ADR-0020](./docs/adr/ADR-0020-two-package-protocol-compatibility.md) 双发布包与永久链式兼容原则；提交前必须通过 `pnpm check:compat`。
 - **设计系统约束**：前端业务模块禁止硬编码颜色值，必须消费 [`frontend/design-system/`](./frontend/design-system/) 中的语义 Token，详见 [`docs/design/design-system.md`](./docs/design/design-system.md)。
+- **前端异步与会话导航约束**（通过 `pnpm check:frontend-async` 守护）：
+  1. **跨 `await` 禁读易变渲染闭包**：`async` 事件处理器在 `await` 之后只读本次入参/局部变量、Zustand `getState()` 或最新 `ref.current`，禁止再读取渲染期 `useMemo` Map/列表或旧导航回调（`sessionsById`、`openTask`、`navigation.open` 等）。
+  2. **可切换目标的异步请求必带版本戳**：依赖 `target`/`host`/`botId` 的异步读写（如设置页）必须校验递增请求序号 `seqRef`、当前目标一致性和 `mountedRef`，防止慢响应覆盖新目标。
+  3. **统一会话打开入口与结构化结果**：打开/创建后打开会话统一走 `useSessionNavigation`（`requestOpenSession` / `openPageNavigation`）并显式处理 `OpenSessionOutcome`（`opened` / `pending` / `inspected` / `unavailable`），禁止在业务层裸调 `tools.openSession` 或把 `inspected`/`pending` 当成错误警告。
 - **文档同步**：涉及跨层边界、协议字段或核心状态机变更时，同步更新 `docs/architecture/`、`docs/protocol/` 或补充 ADR；零散产品/技术需求与跨模块方案归档遵循 [`docs/guides/contributing/documentation-rules.md`](./docs/guides/contributing/documentation-rules.md)。
 
 ## 3. 产品设计与前端交互
