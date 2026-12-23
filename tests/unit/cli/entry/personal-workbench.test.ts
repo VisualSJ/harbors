@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { runTask } from '../../../../cli/entry/internal/task.js'
 import { runHubCommand } from '../../../../cli/cmd-daemon/internal/hub-cmd.js'
 
@@ -9,7 +9,16 @@ vi.mock('../../../../cli/rpc-client/index.js', () => ({
   resolveHarborHome: () => '',
   connectRpcClient: async () => ({ ok: true, value: { call, close: vi.fn() } })
 }))
-afterEach(() => { call.mockClear() })
+beforeEach(() => {
+  for (const key of ['HARBOR_MANAGED_AGENT', 'HARBOR_MANAGED_TOKEN', 'HARBOR_SESSION_ID', 'HARBOR_BOT_SESSION_ID', 'HARBOR_BOT_ID', 'HARBOR_WORKER_OWNER']) {
+    vi.stubEnv(key, '')
+    delete process.env[key]
+  }
+})
+afterEach(() => {
+  vi.unstubAllEnvs()
+  call.mockClear()
+})
 
 it('requires explicit full trust for CLI approvals and keeps denials separate', async () => {
   const decide = (flags: Record<string, boolean>) =>

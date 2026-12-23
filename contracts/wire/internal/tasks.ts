@@ -570,6 +570,35 @@ const operations = new Set([
   'grant_invalidated'
 ])
 
+export const TASK_SESSION_AUTHOR_RE = /^session:([A-Za-z0-9_.:@/-]{1,256})$/
+
+export function isTaskSessionAuthor(author: string): boolean {
+  return TASK_SESSION_AUTHOR_RE.test(author)
+}
+
+export function parseTaskSessionAuthor(author: string): string | undefined {
+  const match = TASK_SESSION_AUTHOR_RE.exec(author)
+  return match ? match[1] : undefined
+}
+
+export function formatTaskSessionAuthor(sessionId: string): string {
+  const clean = sessionId.trim()
+  const formatted = `session:${clean}`
+  if (!TASK_SESSION_AUTHOR_RE.test(formatted)) {
+    throw Error('无效的会话作者标识')
+  }
+  return formatted
+}
+
+export function isValidTaskHistoryAuthor(author: string): boolean {
+  return (
+    author === 'user' ||
+    author === 'system' ||
+    /^schedule (?:#\d+|[A-Za-z0-9_-]+)$/.test(author) ||
+    isTaskSessionAuthor(author)
+  )
+}
+
 // Preserve personal task lifecycle operations and comments, stripping legacy Bot/session payloads.
 export function taskOperation(entry: {
   time: number
@@ -584,12 +613,7 @@ export function taskOperation(entry: {
   const action = accepted ? 'complete' : entry.action === 'criteria' ? 'edit' : entry.action
   if (!operations.has(action)) return
   const note = accepted || entry.action === 'criteria' ? '' : entry.note
-  const author =
-    entry.author === 'user' ||
-    entry.author === 'system' ||
-    /^schedule (?:#\d+|[A-Za-z0-9_-]+)$/.test(entry.author)
-      ? entry.author
-      : 'user'
+  const author = isValidTaskHistoryAuthor(entry.author) ? entry.author : 'user'
   return {
     time: entry.time,
     action,

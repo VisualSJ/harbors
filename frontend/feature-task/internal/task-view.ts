@@ -2,6 +2,7 @@ import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
   enginePermissionChoices,
   isRecurringSchedule,
+  parseTaskSessionAuthor,
   resourceHost,
   type PermissionTier,
   type TaskRecurrence,
@@ -458,6 +459,73 @@ export function formatTaskDate(value: number, locale: 'zh' | 'en'): string {
     minute: '2-digit',
     hour12: false
   })
+}
+
+export interface FormattedTaskAuthor {
+  readonly label: string
+  readonly isSession: boolean
+  readonly sessionId?: string
+}
+
+export function formatTaskHistoryAuthor(
+  author: string,
+  task: Pick<TaskRecord, 'sessionIds' | 'sessionId' | 'sessionRefs' | 'assigneeBotId'>,
+  options: {
+    readonly sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
+    readonly botName?: (botId: string) => string | undefined
+    readonly locale: 'zh' | 'en'
+  }
+): FormattedTaskAuthor {
+  const { sessionsById, botName, locale } = options
+  if (author === 'user') {
+    return { label: locale === 'zh' ? '我' : 'Me', isSession: false }
+  }
+  if (author === 'system') {
+    return { label: locale === 'zh' ? '系统' : 'System', isSession: false }
+  }
+  const sid = parseTaskSessionAuthor(author)
+  if (sid) {
+    let meta = sessionsById?.get(sid)
+    if (!meta && sessionsById) {
+      for (const [key, item] of sessionsById.entries()) {
+        if (key === sid || key.endsWith('/' + sid)) {
+          meta = item
+          break
+        }
+      }
+    }
+    let snap = task.sessionRefs?.[sid]
+    if (!snap && task.sessionRefs) {
+      for (const [key, item] of Object.entries(task.sessionRefs)) {
+        if (key === sid || key.endsWith('/' + sid)) {
+          snap = item
+          break
+        }
+      }
+    }
+    const scope = meta?.scopeName || snap?.scopeName || ''
+    const title = meta?.title || snap?.title || ''
+    const primarySessionId = task.sessionIds?.[0] ?? task.sessionId
+    const fallbackBot =
+      !scope &&
+      !title &&
+      task.assigneeBotId &&
+      primarySessionId &&
+      (primarySessionId === sid || primarySessionId.endsWith('/' + sid))
+        ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId)
+        : ''
+    const displayName =
+      scope && title && scope !== title
+        ? `${scope} · ${title}`
+        : scope || title || fallbackBot
+    const prefix = locale === 'zh' ? '会话' : 'Session'
+    return {
+      label: displayName ? `${prefix} · ${displayName}` : prefix,
+      isSession: true,
+      sessionId: sid
+    }
+  }
+  return { label: author, isSession: false }
 }
 
 export function formatShortDay(dayStr: string, today: string, locale: 'zh' | 'en'): string {

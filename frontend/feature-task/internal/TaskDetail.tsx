@@ -36,6 +36,7 @@ import {
   formatShortDay,
   formatShortDue,
   formatTaskDate,
+  formatTaskHistoryAuthor,
   parseChecklist,
   resolveLinkedSessions,
   safetyModeShortLabel,
@@ -138,7 +139,9 @@ export function TaskDetail({
     resume: l('恢复了周期规则', 'resumed the schedule'),
     run_now: l('手动试跑了一期', 'triggered a manual run'),
     confirm_missed_run: l('确认启动了错过周期的运行', 'confirmed missed run'),
-    cycle_fix: l('自动解除了离线循环依赖', 'resolved offline dependency cycle')
+    cycle_fix: l('自动解除了离线循环依赖', 'resolved offline dependency cycle'),
+    grant_invalidated: l('使原执行授权失效', 'invalidated the execution grant'),
+    grant_revoked: l('撤销了执行授权', 'revoked the execution grant')
   }
 
   const activity = task.history
@@ -147,22 +150,24 @@ export function TaskDetail({
       return h ? [{ h, index }] : []
     })
     .reverse()
-    .map(({ h, index }) => (
-      <div className="task-event" key={index}>
-        <div>
-          <strong>
-            {h.author === 'user'
-              ? l('我', 'Me')
-              : h.author === 'system'
-                ? l('系统', 'System')
-                : h.author}
-          </strong>{' '}
-          {events[h.action] ?? l('更新了任务', 'updated the task')}
+    .map(({ h, index }) => {
+      const authorInfo = formatTaskHistoryAuthor(h.author, task, { sessionsById, botName, locale })
+      return (
+        <div className="task-event" key={index}>
+          <div>
+            <strong
+              className={authorInfo.isSession ? 'task-author-pill' : undefined}
+              data-author-kind={authorInfo.isSession ? 'session' : undefined}
+            >
+              {authorInfo.label}
+            </strong>{' '}
+            {events[h.action] ?? l('更新了任务', 'updated the task')}
+          </div>
+          <small>{formatTaskDate(h.time, locale)}</small>
+          {h.note && <p>{h.note}</p>}
         </div>
-        <small>{formatTaskDate(h.time, locale)}</small>
-        {h.note && <p>{h.note}</p>}
-      </div>
-    ))
+      )
+    })
 
   return (
     <article key={task.id} className="task-detail" inert={readOnly}>

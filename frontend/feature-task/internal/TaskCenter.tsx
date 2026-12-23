@@ -66,6 +66,7 @@ import {
   descendantAttention,
   duplicateTaskFields,
   formatTaskDate,
+  formatTaskHistoryAuthor,
   needsAttention,
   newestTaskFirst,
   recurringRuleId,
@@ -1553,7 +1554,9 @@ export function TaskCenter({
       resume: l('恢复了周期规则', 'resumed the schedule'),
       run_now: l('手动试跑了一期', 'triggered a manual run'),
       confirm_missed_run: l('确认启动了错过周期的运行', 'confirmed missed run'),
-      cycle_fix: l('自动解除了离线循环依赖', 'resolved offline dependency cycle')
+      cycle_fix: l('自动解除了离线循环依赖', 'resolved offline dependency cycle'),
+      grant_invalidated: l('使原执行授权失效', 'invalidated the execution grant'),
+      grant_revoked: l('撤销了执行授权', 'revoked the execution grant')
     }
 
     const parsedHistory = row.history
@@ -1906,17 +1909,25 @@ export function TaskCenter({
 
             {commentEntries.length > 0 && (
               <div className="task-comments-list">
-                {commentEntries.map(({ entry, index }) => (
-                  <div key={index} className="task-comment-card">
-                    <div className="task-comment-card__meta">
-                      <strong>{entry.author === 'user' ? l('我', 'Me') : entry.author}</strong>
-                      <small>{formatTaskDate(entry.time, locale)}</small>
+                {commentEntries.map(({ entry, index }) => {
+                  const authorInfo = formatTaskHistoryAuthor(entry.author, row, { sessionsById, botName, locale })
+                  return (
+                    <div key={index} className="task-comment-card">
+                      <div className="task-comment-card__meta">
+                        <strong
+                          className={authorInfo.isSession ? 'task-author-pill' : undefined}
+                          data-author-kind={authorInfo.isSession ? 'session' : undefined}
+                        >
+                          {authorInfo.label}
+                        </strong>
+                        <small>{formatTaskDate(entry.time, locale)}</small>
+                      </div>
+                      <div className="task-comment-card__body">
+                        <MarkdownContent content={taskMarkdown(entry.note ?? '')} />
+                      </div>
                     </div>
-                    <div className="task-comment-card__body">
-                      <MarkdownContent content={taskMarkdown(entry.note ?? '')} />
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
 
@@ -1926,22 +1937,24 @@ export function TaskCenter({
                 summary={`${l('动态记录', 'Activity log')} · ${parsedHistory.length}`}
               >
                 <div className="task-history__list">
-                  {parsedHistory.map(({ entry, index }) => (
-                    <div className="task-event" key={index}>
-                      <div>
-                        <strong>
-                          {entry.author === 'user'
-                            ? l('我', 'Me')
-                            : entry.author === 'system'
-                              ? l('系统', 'System')
-                              : entry.author}
-                        </strong>{' '}
-                        {eventsMap[entry.action] ?? l('更新了任务', 'updated the task')}
+                  {parsedHistory.map(({ entry, index }) => {
+                    const authorInfo = formatTaskHistoryAuthor(entry.author, row, { sessionsById, botName, locale })
+                    return (
+                      <div className="task-event" key={index}>
+                        <div>
+                          <strong
+                            className={authorInfo.isSession ? 'task-author-pill' : undefined}
+                            data-author-kind={authorInfo.isSession ? 'session' : undefined}
+                          >
+                            {authorInfo.label}
+                          </strong>{' '}
+                          {eventsMap[entry.action] ?? l('更新了任务', 'updated the task')}
+                        </div>
+                        <small>{formatTaskDate(entry.time, locale)}</small>
+                        {entry.note && <p>{entry.note}</p>}
                       </div>
-                      <small>{formatTaskDate(entry.time, locale)}</small>
-                      {entry.note && <p>{entry.note}</p>}
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </Disclosure>
             )}
