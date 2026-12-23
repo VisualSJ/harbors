@@ -82,6 +82,10 @@ export interface TaskBoardProps {
   busy?: boolean
   today?: string
   onPlan?: (row: BoardTask, planned: string | null) => void
+  onPriority?: (row: BoardTask, priority: number) => void
+  onBacklog?: (row: BoardTask) => void
+  onArchive?: (row: BoardTask) => void
+  onCancelTask?: (row: BoardTask) => void
   onDuplicate?: (row: BoardTask) => void
   onAddSubtask?: (row: BoardTask) => void
   canPlan?: (row: BoardTask) => boolean
@@ -111,6 +115,10 @@ export function TaskBoard({
   busy,
   today = localDay(),
   onPlan,
+  onPriority,
+  onBacklog,
+  onArchive,
+  onCancelTask,
   onDuplicate,
   onAddSubtask,
   canPlan,
@@ -199,7 +207,11 @@ export function TaskBoard({
     if (t.status === 'todo') {
       const waiting = relations?.waiting.get(taskKey(t))
       if (waiting?.size) {
-        return { text: l('等待 ', 'Waiting for ') + [...waiting].map((id) => '#' + id).join(', ') }
+        const labels = [...waiting].map((id) => {
+          const dep = relations?.byKey.get(taskKey(t, id))
+          return dep?.title && !/^\d+$/.test(id) ? dep.title : '#' + id
+        })
+        return { text: l('等待 ', 'Waiting for ') + labels.join(', ') }
       }
     }
     return undefined
@@ -419,22 +431,52 @@ export function TaskBoard({
                           <span>{dueInfo.label}</span>
                         </span>
                       )}
-                      {writable && onPlan && (
-                        <PlannedDatePopover value={t.planned} today={today}
-                          onSelect={day => onPlan(t, day)}
-                          trigger={<button type="button" className="task-attr-chip" aria-label={l('排期', 'Schedule') + ' ' + t.title}>
-                            <CalendarIcon size={14} />
-                          </button>} />
-                      )}
-                      {onDuplicate && canPlan?.(t) && (
-                        <DropdownMenu items={[
-                          { id: 'copy', label: l('复制为新任务', 'Duplicate'), onSelect: () => onDuplicate(t) },
-                          ...(writable && onAddSubtask ? [
-                            { id: 'child', label: l('添加子任务', 'Add subtask'), onSelect: () => onAddSubtask(t) }
-                          ] : [])
-                        ]} trigger={<button type="button" className="task-attr-chip" aria-label={l('更多操作', 'More actions') + ' ' + t.title}>
-                          <MoreIcon size={15} />
-                        </button>} />
+                      {((writable && onPlan) || (onDuplicate && (canPlan?.(t) ?? true))) && (
+                        <span className="task-row__quick-actions">
+                          {writable && onPlan && (
+                            <PlannedDatePopover value={t.planned} today={today}
+                              onSelect={day => onPlan(t, day)}
+                              trigger={<button type="button" className="task-attr-chip" aria-label={l('排期', 'Schedule') + ' ' + t.title}>
+                                <CalendarIcon size={14} />
+                              </button>} />
+                          )}
+                          {onDuplicate && (canPlan?.(t) ?? true) && (
+                            <DropdownMenu items={[
+                              ...(canQuickStart && onStart ? [{
+                                id: 'start',
+                                label: willLaunchBot ? l('启动 Bot', 'Launch Bot') : l('开始推进', 'Start working'),
+                                onSelect: () => onStart(t)
+                              }] : []),
+                              ...(writable && t.status === 'in_progress' && onBacklog ? [{
+                                id: 'backlog',
+                                label: l('退回待开始', 'Return to to-do'),
+                                onSelect: () => onBacklog(t)
+                              }] : []),
+                              ...(writable && onPriority ? [{
+                                id: 'priority',
+                                label: t.priority <= 1 ? l('设为普通优先级', 'Normal priority') : l('标为重要 (P1)', 'Mark important (P1)'),
+                                onSelect: () => onPriority(t, t.priority <= 1 ? 2 : 1)
+                              }] : []),
+                              ...(writable && onAddSubtask ? [
+                                { id: 'child', label: l('添加子任务', 'Add subtask'), onSelect: () => onAddSubtask(t) }
+                              ] : []),
+                              { id: 'copy', label: l('复制为新任务', 'Duplicate'), onSelect: () => onDuplicate(t) },
+                              ...(writable && onArchive ? [{
+                                id: 'archive',
+                                label: l('归档', 'Archive'),
+                                onSelect: () => onArchive(t)
+                              }] : []),
+                              ...(writable && !isClosed && onCancelTask ? [{
+                                id: 'cancel',
+                                danger: true,
+                                label: l('取消任务', 'Cancel task'),
+                                onSelect: () => onCancelTask(t)
+                              }] : [])
+                            ]} trigger={<button type="button" className="task-attr-chip" aria-label={l('更多操作', 'More actions') + ' ' + t.title}>
+                              <MoreIcon size={15} />
+                            </button>} />
+                          )}
+                        </span>
                       )}
                     </span>
                   )}

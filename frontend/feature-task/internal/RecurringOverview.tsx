@@ -31,7 +31,9 @@ import {
   RepeatIcon,
   Select,
   TagIcon,
+  TaskIcon,
   TaskListIcon,
+  Tooltip,
   useI18n
 } from '../../design-system/index.js'
 import { tasks } from '../../state-tasks/index.js'
@@ -229,7 +231,7 @@ function RuleInlineEditor({
       fields: {
         title: cleanTitle,
         description,
-        acceptance: serializeChecklist(items),
+        acceptance: serializeChecklist(items.filter((it) => it.text.trim().length > 0)),
         tags,
         assigneeBotId: assigneeBotId || null
       },
@@ -283,8 +285,80 @@ function RuleInlineEditor({
       </div>
 
       <div className="task-inline-card__body">
+        <div className="task-inline-card__bar">
+          {tags.map((tag) => (
+            <span key={tag} className="task-tag-pill">
+              {tag}
+              <button
+                type="button"
+                aria-label={l('移除标签 ', 'Remove tag ') + tag}
+                onClick={() => setTags(tags.filter((t) => t !== tag))}
+              >
+                <CloseIcon size={10} />
+              </button>
+            </span>
+          ))}
+
+          <Popover
+            open={tagOpen}
+            onOpenChange={setTagOpen}
+            className="task-tag-popover"
+            tooltip={l('标签', 'Tags')}
+            trigger={
+              <button
+                type="button"
+                className="task-attr-chip"
+                data-active={tags.length > 0 || undefined}
+                aria-label={l('标签', 'Tags')}
+              >
+                <TagIcon size={13} />
+                <span>{l('+ 标签', '+ Tag')}</span>
+              </button>
+            }
+          >
+            <div className="task-tag-picker">
+              <input
+                className="task-tag-picker__input"
+                aria-label={l('输入新标签', 'New tag')}
+                placeholder={l('输入标签按回车…', 'Type tag and press Enter…')}
+                value={tagDraft}
+                onChange={(e) => setTagDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    addTag(tagDraft)
+                  }
+                }}
+              />
+              {mergedTags.length > 0 && (
+                <div className="task-tag-picker__list">
+                  {mergedTags.map((tag) => {
+                    const activeTag = tags.includes(tag)
+                    return (
+                      <button
+                        type="button"
+                        key={tag}
+                        className="task-tag-pill"
+                        data-active={activeTag || undefined}
+                        onClick={() =>
+                          setTags(activeTag ? tags.filter((t) => t !== tag) : [...tags, tag])
+                        }
+                      >
+                        {activeTag && <CheckIcon size={10} />}
+                        <span>{tag}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </Popover>
+        </div>
+
         <textarea
-          rows={2}
+          rows={Math.max(2, description.split('\n').length)}
           className="task-inline-card__notes"
           aria-label={l('事项说明', 'Description')}
           placeholder={l('事项说明（每期生成时复用）…', 'Description reused on every run…')}
@@ -292,68 +366,91 @@ function RuleInlineEditor({
           onChange={(e) => setDescription(e.target.value)}
         />
 
-        {showChecklist ? (
-          <div className="recurring-checklist-template">
-            <small className="recurring-hint">
-              {l('检查清单母版（每期生成时自动重置为未勾选）', 'Checklist template (items reset unchecked each run)')}
-            </small>
-            {items.map((item, idx) => (
-              <div className="task-checklist__row" key={idx}>
-                <span className="task-checklist__box" aria-hidden />
-                <input
-                  className="task-checklist__input"
-                  placeholder={l('检查项…', 'Checklist item…')}
-                  value={item.text}
-                  onChange={(e) =>
-                    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, text: e.target.value } : it)))
-                  }
-                />
-                <button
-                  type="button"
-                  className="task-attr-chip"
-                  aria-label={l('移除检查项', 'Remove item')}
-                  onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <CloseIcon size={11} />
-                </button>
-              </div>
-            ))}
+        {!showChecklist && items.length === 0 && (
+          <div className="task-progressive-bar">
             <button
               type="button"
-              className="task-checklist__add"
-              onClick={() => setItems((prev) => [...prev, { checked: false, text: '' }])}
+              className="task-progressive-btn"
+              onClick={() => {
+                setShowChecklist(true)
+                setItems([{ checked: false, text: '' }])
+              }}
             >
-              <PlusIcon size={12} />
-              <span>{l('添加检查项', 'Add item')}</span>
+              <TaskIcon size={12} aria-hidden />
+              <span>{l('+ 检查清单母版', '+ Checklist template')}</span>
             </button>
           </div>
-        ) : (
-          <button
-            type="button"
-            className="task-checklist__add"
-            onClick={() => {
-              setShowChecklist(true)
-              if (!items.length) setItems([{ checked: false, text: '' }])
-            }}
-          >
-            <PlusIcon size={12} />
-            <span>{l('添加检查清单母版', 'Add checklist template')}</span>
-          </button>
         )}
 
-        {tags.length > 0 && (
-          <div className="task-inline-card__tags">
-            {tags.map((tag) => (
-              <button
-                type="button"
-                key={tag}
-                className="task-tag-pill task-tag-pill--removable"
-                onClick={() => setTags(tags.filter((t) => t !== tag))}
-              >
-                {tag} <CloseIcon size={10} />
-              </button>
-            ))}
-          </div>
+        {(showChecklist || items.length > 0) && (
+          <section className="task-session-list recurring-checklist-template" aria-label={l('检查清单母版', 'Checklist template')}>
+            <div className="task-session-list__head">
+              <span className="task-session-list__title">
+                <span>{l('检查清单母版', 'Checklist template')}</span>
+                {items.filter((it) => it.text.trim()).length > 0 && (
+                  <b>{items.filter((it) => it.text.trim()).length}</b>
+                )}
+              </span>
+              <div className="task-session-list__actions">
+                <button
+                  type="button"
+                  className="task-session-list__add"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setItems((prev) => [...prev, { checked: false, text: '' }])}
+                >
+                  <PlusIcon size={12} aria-hidden />
+                  <span>{l('添加', 'Add')}</span>
+                </button>
+              </div>
+            </div>
+            <div className="task-session-list__rows">
+              {items.map((item, idx) => (
+                <div className="task-session-item task-checklist__row" key={idx}>
+                  <span className="task-checklist__box" aria-hidden />
+                  <input
+                    className="task-checklist__input"
+                    placeholder={l('输入检查项（每期生成时自动重置为未勾选）…', 'Checklist item (reset unchecked each run)…')}
+                    value={item.text}
+                    onChange={(e) =>
+                      setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, text: e.target.value } : it)))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        e.stopPropagation()
+                        if (!item.text.trim()) {
+                          const next = items.filter((_, i) => i !== idx)
+                          setItems(next)
+                          if (next.length === 0) setShowChecklist(false)
+                        } else {
+                          setItems((prev) => [
+                            ...prev.slice(0, idx + 1),
+                            { checked: false, text: '' },
+                            ...prev.slice(idx + 1)
+                          ])
+                        }
+                      }
+                    }}
+                  />
+                  <Tooltip content={l('移除检查项', 'Remove item')}>
+                    <button
+                      type="button"
+                      className="task-checklist__remove"
+                      aria-label={l('移除检查项', 'Remove item')}
+                      onClick={() => {
+                        const next = items.filter((_, i) => i !== idx)
+                        setItems(next)
+                        if (next.length === 0) setShowChecklist(false)
+                      }}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </Tooltip>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
 
         <div className="recurring-controls-grid">
@@ -546,63 +643,7 @@ function RuleInlineEditor({
           </small>
         )}
 
-        <div className="task-inline-card__bar recurring-card-actions">
-          <Popover
-            open={tagOpen}
-            onOpenChange={setTagOpen}
-            className="task-tag-popover"
-            tooltip={l('标签', 'Tags')}
-            trigger={
-              <button
-                type="button"
-                className="task-attr-chip"
-                data-active={tags.length > 0 || undefined}
-                aria-label={l('标签', 'Tags')}
-              >
-                <TagIcon size={13} />
-                {tags.length > 0 && <span>{tags.length}</span>}
-              </button>
-            }
-          >
-            <div className="task-tag-picker">
-              <input
-                className="task-tag-picker__input"
-                aria-label={l('输入新标签', 'New tag')}
-                placeholder={l('输入标签按回车…', 'Type tag and press Enter…')}
-                value={tagDraft}
-                onChange={(e) => setTagDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    addTag(tagDraft)
-                  }
-                }}
-              />
-              {mergedTags.length > 0 && (
-                <div className="task-tag-picker__list">
-                  {mergedTags.map((tag) => {
-                    const activeTag = tags.includes(tag)
-                    return (
-                      <button
-                        type="button"
-                        key={tag}
-                        className="task-tag-pill"
-                        data-active={activeTag || undefined}
-                        onClick={() =>
-                          setTags(activeTag ? tags.filter((t) => t !== tag) : [...tags, tag])
-                        }
-                      >
-                        {activeTag && <CheckIcon size={10} />}
-                        <span>{tag}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          </Popover>
+        <div className="task-create-footer recurring-card-actions">
           {rule.id && onRunNow && (
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onRunNow(assigneeBotId ? launchSafetyMode === 'inherit' ? null : launchSafetyMode : undefined, assignees.find(a => a.id === assigneeBotId)?.agentKind)}>
               <PlayIcon size={12} aria-hidden />
@@ -1050,7 +1091,10 @@ export function RecurringOverview({
               options={[
                 { value: 'all', label: l('全部记录', 'All items') },
                 { value: 'open', label: l('未完成', 'Open') + ' · ' + openRuns.length },
-                ...rules.map((t) => ({ value: key(t), label: name(t.host) + ' #' + t.id + ' ' + t.title }))
+                ...rules.map((t) => ({
+                  value: key(t),
+                  label: (hosts.length > 0 && t.host ? `${name(t.host)} · ` : '') + t.title
+                }))
               ]}
             />
           </div>

@@ -1,6 +1,7 @@
 import type { BotRecord, WorkspaceInfo } from '@harbor/contracts'
 import type { ReactNode } from 'react'
 import {
+  ChevronRightIcon,
   ScopeIcon,
   SearchIcon,
   SettingsIcon,
@@ -8,6 +9,7 @@ import {
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
+import { HarborMark } from './shell-status.js'
 
 export interface ScopeRailItemStatus {
   readonly pending?: boolean
@@ -60,14 +62,22 @@ export function ScopeRail({
   return (
     <div className="hb-scope-rail" role="navigation" aria-label={t('nav.allScopes')}>
       <div className="hb-scope-rail__top">
-        <Tooltip content={t('layout.expand')} side="right">
+        <Tooltip content={`Harbors · ${t('layout.expand')}`} side="right">
           <button
             type="button"
-            className="hb-rail-btn"
-            aria-label={t('layout.expand')}
+            className="hb-rail-btn hb-rail-brand-btn"
+            aria-label={`Harbors · ${t('layout.expand')}`}
             onClick={onExpandSidebar}
           >
-            <SidebarIcon size={17} strokeWidth={1.75} aria-hidden />
+            <span className="hb-rail-brand-btn__logo" aria-hidden>
+              <HarborMark size={20} />
+            </span>
+            <span className="hb-rail-brand-btn__expand" aria-hidden>
+              <SidebarIcon size={17} strokeWidth={1.75} />
+            </span>
+            <span className="hb-rail-brand-btn__touch-hint" aria-hidden>
+              <ChevronRightIcon size={9} strokeWidth={2.5} />
+            </span>
           </button>
         </Tooltip>
         <Tooltip content={t('tools.search')} side="right">

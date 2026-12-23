@@ -245,8 +245,25 @@ it('excludes tasks with linked sessions from inbox while retaining preselected b
     { sessionsById, locale: 'zh' }
   )
   expect(ordered.map((item) => item.id)).toEqual(['s-appr', 's-run', 's-idle', 's-term'])
+  expect(ordered[2]!.stateText).toBe('空闲')
+  expect(ordered[2]!.tone).toBe('idle')
   expect(ordered[3]!.stateText).toBe('终端')
   expect(ordered[3]!.heat).toBe('cool')
+
+  // Closed/deleted session (missing from live sessionsById & resolveMirror) resolves as Closed & muted so users know not to click it.
+  const withClosed = resolveLinkedSessions(
+    task(15, {
+      sessionIds: ['s-gone', 's-idle'],
+      sessionRefs: { 's-gone': { title: '文生动画', scopeName: 'RD', kind: 'bot', lastState: 'idle' } }
+    }),
+    {
+      sessionsById,
+      resolveMirror: (id) => sessionsById.get(id)?.mirror,
+      locale: 'zh'
+    }
+  )
+  const closedItem = withClosed.find((item) => item.id === 's-gone')!
+  expect(closedItem).toMatchObject({ isClosed: true, stateText: '已关闭', tone: 'muted' })
 
   // All idle/terminal -> cool muted single pill.
   const coolSummary = summarizeTaskSessions(

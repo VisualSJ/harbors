@@ -146,7 +146,7 @@ export type AgentEvent =
 
 Bot 会话的专属目录由 Harbors 创建，通常没有 Git 仓库。仅在此类会话首次执行和续聊时附加 `--skip-git-repo-check`。普通项目会话（包括 Bot 调度的项目会话）保留 CLI 目录检查。此选项不改变沙箱和审批设置。
 
-结构化会话从本机 Codex 的 `models_cache.json` 读取可见模型，通过 `config.updated` 提供模型和所选模型支持的推理档位。缓存不可用或指定自定义参数时，不提供动态菜单。空闲时通过 `agent.setConfig` 选择，下一次执行或续聊时传入 `--model` 和 `-c model_reasoning_effort=…`。选择「CLI 默认」会省略对应参数，切换模型时清除不兼容的档位。清单来自本地缓存，实际可用性由 CLI 和账号决定。
+结构化会话从本机 Codex 的 `models_cache.json` 读取可见模型，通过 `config.updated` 提供模型和所选模型支持的推理档位。缓存不可用或指定自定义参数时，不提供动态菜单。空闲时通过 `agent.setConfig` 选择，下一次执行或续聊时传入 `--model` 和 `--effort`。选择「CLI 默认」会省略对应参数，切换模型时清除不兼容的档位。清单来自本地缓存，实际可用性由 CLI 和账号决定。
 
 结构化 Codex 创建空会话时检查可执行文件，不预先启动等待输入的进程。首次发送使用 `codex exec --json -`，把原始提示词通过标准输入发送一次并结束输入。后续按 `thread.started` 绑定的线程通过 `codex exec resume --json -- <threadId> -` 继续。外部续聊需要本机 CLI 保留相应线程记录。详见 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/)。
 

@@ -10,6 +10,14 @@ function draftKey(id: string) {
 }
 
 const pending = new Map<string, () => void>()
+export function seedTextDraft(id: string, value: string) {
+  const clean = value.trim()
+  if (!id || !clean) return
+  const key = draftKey(id)
+  pending.delete(key)
+  try { localStorage.setItem(key, clean) } catch {}
+}
+
 export function removeTextDraft(id: string) {
   const key = draftKey(id)
   pending.delete(key)

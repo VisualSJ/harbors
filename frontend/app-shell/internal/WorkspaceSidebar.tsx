@@ -79,7 +79,6 @@ export function WorkspaceSidebar({
             <strong title={name}>{name}</strong>
             {headerSlotRef ? <div className="hb-workspace-sidebar__slot" ref={headerSlotRef} /> : null}
             {actions}
-            <SessionToggle open={open} toggle={toggle} />
           </header>
           {children}
         </div>

@@ -1,4 +1,6 @@
 import type { AgentConfigOption } from '@harbor/contracts'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -245,5 +247,17 @@ describe('ComposerDock unified pill layout & keyboard handling', () => {
     expect(html).toContain('hb-chat__compact-mode')
     expect(html).toContain('>Auto</button>')
     expect(html).toContain('aria-hidden="true"')
+  })
+
+  it('keeps composer footer controls on a single elastic row without multi-line wrapping', () => {
+    const css = readFileSync(
+      resolve(process.cwd(), 'frontend/feature-agent-chat/internal/agent-chat.css'),
+      'utf8'
+    )
+    const footerLeftRule = css.match(/\.hb-chat__composer-footer-left\s*\{[^}]*\}/)?.[0] ?? ''
+    const configBarRule = css.match(/\.hb-chat__config-bar\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(footerLeftRule).toContain('flex-wrap: nowrap;')
+    expect(configBarRule).toContain('flex-wrap: nowrap;')
+    expect(css).toMatch(/\.hb-chat__config-bar\s+\.hb-radix-select__trigger\s*\{[^}]*min-width:\s*60px/)
   })
 })

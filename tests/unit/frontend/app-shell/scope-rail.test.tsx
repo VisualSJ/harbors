@@ -106,6 +106,11 @@ describe('ScopeRail and clickable scope row icons', () => {
     expect(onSelectWorkspace).toHaveBeenCalledWith('ws-1', false)
 
     const topButtons = rail.querySelectorAll<HTMLButtonElement>('.hb-scope-rail__top > button')
+    expect(topButtons[0]!.classList.contains('hb-rail-brand-btn')).toBe(true)
+    expect(topButtons[0]!.getAttribute('aria-label')).toContain('Harbors')
+    expect(topButtons[0]!.querySelector('.hb-rail-brand-btn__logo svg')).not.toBeNull()
+    expect(topButtons[0]!.querySelector('.hb-rail-brand-btn__expand svg')).not.toBeNull()
+    expect(topButtons[0]!.querySelector('.hb-rail-brand-btn__touch-hint svg')).not.toBeNull()
     act(() => topButtons[0]!.click())
     act(() => topButtons[1]!.click())
     expect(onExpandSidebar).toHaveBeenCalledTimes(1)
