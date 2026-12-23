@@ -1,3 +1,4 @@
+import { DelegateStartRejected } from '../../nodes/index.js'
 import {
   arbitrateTaskSafetyMode,
   computeEffectiveCapabilities,
@@ -50,10 +51,97 @@ export function nodeResources({
     onTaskSynced?: (peerNodeId: string) => void
   }) {
   const starting = new Set<string>()
-  return async (
+  function statusOf(
+    delegated: ReturnType<typeof sessionService.getSession>,
+    sessionId: string,
+    afterSeq: number,
+    mode: 'followUp' | 'status' | 'reservation'
+  ) {
+    if (!delegated || delegated.management === 'archived') {
+      return NodeDelegateResult.parse({
+        sessionId,
+        botId: delegated?.botId ?? 'unknown',
+        title: delegated?.title ?? sessionId,
+        beforeSeq: afterSeq,
+        status: 'failed',
+        sessionState: delegated ? 'archived' : 'missing',
+        errorMessage: delegated ? '远端子 Bot 会话已归档' : '未找到远端子 Bot 会话'
+      })
+    }
+    // A status probe without a cursor prepares a follow-up. Report fatal
+    // session states instead of masking them as running.
+    if (mode === 'followUp') {
+      const failed = delegated.status === 'error' || delegated.status === 'exited'
+      return NodeDelegateResult.parse({
+        sessionId,
+        sessionState: 'present',
+        botId: delegated.botId ?? 'unknown',
+        title: delegated.title,
+        beforeSeq: agentSupervisor.lastAgentSeq(sessionId),
+        status: failed ? 'failed' : 'running',
+        ...(failed ? { errorMessage: '远端子 Bot 会话异常结束' } : {})
+      })
+    }
+    const exec = workers
+      ? workers.execution(delegated, (sid) => agentSupervisor.pendingApprovalCount(sid))
+      : undefined
+    const latestSummary = agentSupervisor.readLatestSummary(delegated.sessionId)
+    const hasNewTurn = afterSeq === 0 || !workers || workers.hasTurnAfter(delegated.sessionId, afterSeq)
+    let status: NodeDelegateResult['status'] = 'running'
+    let errorMessage: string | undefined
+    let endSeq: number | undefined
+    let summary: NodeDelegateResult['summary']
+    if (exec?.status === 'waiting_approval' || delegated.status === 'waiting_approval') {
+      status = 'waiting_approval'
+    } else if (
+      exec?.status === 'waiting_input' ||
+      delegated.status === 'waiting_input'
+    ) {
+      status = 'waiting_input'
+    } else if (delegated.status === 'running' || exec?.pendingWork) {
+      status = 'running'
+    } else if (hasNewTurn && latestSummary.ok && latestSummary.value.lastSeq > afterSeq) {
+      summary = {
+        sessionId: latestSummary.value.sessionId,
+        title: latestSummary.value.title,
+        agentKind: latestSummary.value.agentKind,
+        status: latestSummary.value.status,
+        turnId: latestSummary.value.turnId,
+        lastSeq: latestSummary.value.lastSeq,
+        ...(latestSummary.value.userPrompt ? { userPrompt: latestSummary.value.userPrompt } : {}),
+        assistantReply: latestSummary.value.assistantReply,
+        toolCount: latestSummary.value.toolCount,
+        ...(latestSummary.value.errorMessage ? { errorMessage: latestSummary.value.errorMessage } : {})
+      }
+      endSeq = latestSummary.value.lastSeq
+      if (delegated.status === 'error' || latestSummary.value.errorMessage) {
+        status = 'failed'
+        errorMessage = latestSummary.value.errorMessage ?? '远端子 Bot 执行失败'
+      } else {
+        status = 'completed'
+      }
+    } else if (delegated.status === 'error' || delegated.status === 'exited') {
+      status = 'failed'
+      errorMessage = '远端子 Bot 会话异常结束'
+    }
+    return NodeDelegateResult.parse({
+      sessionState: 'present',
+      sessionId: delegated.sessionId,
+      botId: delegated.botId ?? 'unknown',
+      title: delegated.title,
+      beforeSeq: afterSeq,
+      ...(endSeq !== undefined ? { endSeq } : {}),
+      status,
+      ...(errorMessage ? { errorMessage } : {}),
+      ...(summary && mode === 'status' ? { summary } : {})
+    })
+  }
+
+  async function execute(
     input: NodeOperation,
-    caller?: NodeResourceCaller
-  ) => {
+    caller: NodeResourceCaller | undefined,
+    markAttempted: () => void
+  ) {
     if (input.op === 'workbench') throw Error('需要独立授权')
 
     // Four-layer intersection enforcement for inbound peer requests.
@@ -221,19 +309,22 @@ export function nodeResources({
         }
         const reserved = input.reservedSessionId
         if (reserved) {
-          if (starting.has(reserved)) throw Error('委派正在启动')
+          if (starting.has(reserved)) {
+            markAttempted()
+            throw Error('委派正在启动')
+          }
           const prior = sessionService.getSession(reserved)
           if (prior) {
+            markAttempted()
             if (prior.botId !== targetBot.botId || prior.delegatedFrom?.hostId !== callerHostId ||
                 prior.delegatedFrom.sessionId !== input.origin.sessionId) throw Error('委派会话编号已占用')
-            return NodeDelegateResult.parse({
-              sessionId: reserved, botId: prior.botId, title: prior.title, beforeSeq: 0, status: 'running'
-            })
+            return statusOf(prior, reserved, 0, 'reservation')
           }
         }
         const release = admit?.('agent.create', { botId: targetBot.botId })
         if (reserved) starting.add(reserved)
         try {
+          markAttempted()
           const created = await agentSupervisor.createStructuredAgent({
             reservedSessionId: reserved,
             workspaceId: '__harbor_bots__',
@@ -249,12 +340,20 @@ export function nodeResources({
             ...(effectiveNativeMode ? { nativeLaunchMode: effectiveNativeMode } : { defaultSafetyMode: effectiveSafetyMode }),
             delegatedFrom
           })
-          if (!created.ok) throw Error(created.error.message)
+          if (!created.ok) {
+            // Creation can also fail after publishing a session or sending the first turn.
+            if (reserved && ['INVALID_ARGUMENT', 'NOT_FOUND', 'CONFLICT', 'UNAVAILABLE'].includes(created.error.code) &&
+                !sessionService.getSession(reserved)) {
+              throw new DelegateStartRejected(created.error.message)
+            }
+            throw Error(created.error.message)
+          }
           return NodeDelegateResult.parse({
             sessionId: created.value.sessionId,
             botId: targetBot.botId,
             title: created.value.title,
             beforeSeq: 0,
+            sessionState: 'present',
             status: 'running'
           })
         } finally {
@@ -266,85 +365,18 @@ export function nodeResources({
       const delegated = sessionService.getSession(input.sessionId)
       if (input.action === 'status') {
         const afterSeq = input.afterSeq ?? 0
-        if (!delegated || delegated.management === 'archived') {
-          return NodeDelegateResult.parse({
-            sessionId: input.sessionId,
-            botId: delegated?.botId ?? 'unknown',
-            title: delegated?.title ?? input.sessionId,
-            beforeSeq: afterSeq,
-            status: 'failed',
-            errorMessage: '远端子 Bot 会话已结束或已归档'
-          })
-        }
-        if (delegated.delegatedFrom?.hostId && delegated.delegatedFrom.hostId !== callerHostId) {
+        if (delegated?.delegatedFrom?.hostId && delegated.delegatedFrom.hostId !== callerHostId) {
           throw Error('无权读取该委派会话')
         }
-        // A status probe without a cursor prepares a follow-up. Report fatal
-        // session states instead of masking them as running.
-        const probe = Boolean(input.origin && input.afterSeq === undefined)
-        if (probe) {
-          const failed = delegated.status === 'error' || delegated.status === 'exited'
-          return NodeDelegateResult.parse({
-            sessionId: input.sessionId,
-            botId: delegated.botId ?? 'unknown',
-            title: delegated.title,
-            beforeSeq: agentSupervisor.lastAgentSeq(input.sessionId),
-            status: failed ? 'failed' : 'running',
-            ...(failed ? { errorMessage: '远端子 Bot 会话异常结束' } : {})
-          })
+        if (delegated && input.origin?.botId === 'harbor-task' &&
+            (delegated.delegatedFrom?.hostId !== callerHostId ||
+             delegated.delegatedFrom.sessionId !== input.origin.sessionId ||
+             (input.botId && delegated.botId !== input.botId))) {
+          throw Error('无权读取该委派会话')
         }
-        const exec = workers
-          ? workers.execution(delegated, (sid) => agentSupervisor.pendingApprovalCount(sid))
-          : undefined
-        const latestSummary = agentSupervisor.readLatestSummary(delegated.sessionId)
-        const hasNewTurn = afterSeq === 0 || !workers || workers.hasTurnAfter(delegated.sessionId, afterSeq)
-        let status: NodeDelegateResult['status'] = 'running'
-        let errorMessage: string | undefined
-        let endSeq: number | undefined
-        let summary: NodeDelegateResult['summary']
-        if (exec?.status === 'waiting_approval' || delegated.status === 'waiting_approval') {
-          status = 'waiting_approval'
-        } else if (
-          exec?.status === 'waiting_input' ||
-          delegated.status === 'waiting_input'
-        ) {
-          status = 'waiting_input'
-        } else if (delegated.status === 'running' || exec?.pendingWork) {
-          status = 'running'
-        } else if (hasNewTurn && latestSummary.ok && latestSummary.value.lastSeq > afterSeq) {
-          summary = {
-            sessionId: latestSummary.value.sessionId,
-            title: latestSummary.value.title,
-            agentKind: latestSummary.value.agentKind,
-            status: latestSummary.value.status,
-            turnId: latestSummary.value.turnId,
-            lastSeq: latestSummary.value.lastSeq,
-            ...(latestSummary.value.userPrompt ? { userPrompt: latestSummary.value.userPrompt } : {}),
-            assistantReply: latestSummary.value.assistantReply,
-            toolCount: latestSummary.value.toolCount,
-            ...(latestSummary.value.errorMessage ? { errorMessage: latestSummary.value.errorMessage } : {})
-          }
-          endSeq = latestSummary.value.lastSeq
-          if (delegated.status === 'error' || latestSummary.value.errorMessage) {
-            status = 'failed'
-            errorMessage = latestSummary.value.errorMessage ?? '远端子 Bot 执行失败'
-          } else {
-            status = 'completed'
-          }
-        } else if (delegated.status === 'error' || delegated.status === 'exited') {
-          status = 'failed'
-          errorMessage = '远端子 Bot 会话异常结束'
-        }
-        return NodeDelegateResult.parse({
-          sessionId: delegated.sessionId,
-          botId: delegated.botId ?? 'unknown',
-          title: delegated.title,
-          beforeSeq: afterSeq,
-          ...(endSeq !== undefined ? { endSeq } : {}),
-          status,
-          ...(errorMessage ? { errorMessage } : {}),
-          ...(summary ? { summary } : {})
-        })
+        const mode = input.origin?.botId === 'harbor-task' ? 'reservation'
+          : input.origin && input.afterSeq === undefined ? 'followUp' : 'status'
+        return statusOf(delegated, input.sessionId, afterSeq, mode)
       }
       if (
         !delegated ||
@@ -416,5 +448,16 @@ export function nodeResources({
       if (!sent.ok) throw Error(sent.error.message)
     } finally { release?.() }
     return true
+  }
+  return async (input: NodeOperation, caller?: NodeResourceCaller) => {
+    let attempted = false
+    try {
+      return await execute(input, caller, () => { attempted = true })
+    } catch (error) {
+      if (input.op === 'delegate' && input.action === 'start' && !attempted && error instanceof Error) {
+        throw new DelegateStartRejected(error.message)
+      }
+      throw error
+    }
   }
 }

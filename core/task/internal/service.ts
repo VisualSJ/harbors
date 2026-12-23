@@ -1438,7 +1438,8 @@ export function createTaskService(
     _expectedVersion: number,
     sessionId: string,
     snapshot?: TaskSessionSnapshot,
-    expectedBotId?: string
+    expectedBotId?: string,
+    expectedGrantId?: string
   ): TaskRecord | undefined {
     const current = resolveTaskRef(rows, id)
     if (!current || !canDispatch(current)) {
@@ -1447,6 +1448,7 @@ export function createTaskService(
     if (!verifyTaskExecutionGrant(current, { isDeviceAllowed }).ok) {
       return undefined
     }
+    if (expectedGrantId && current.executionGrant?.grantId !== expectedGrantId) return undefined
     if (expectedBotId !== undefined && current.assigneeBotId !== expectedBotId) {
       return undefined
     }
@@ -2145,11 +2147,22 @@ export function createTaskService(
     command,
     tick,
     readyForBot,
+    // Local dispatch journal. Never replicate a source node's transport state.
+    remoteLaunchPending(id: string, grantId: string, botId: string, sessionId: string) {
+      return repo.metaGet('remote-launch:' + id) === JSON.stringify([grantId, botId, sessionId])
+    },
+    reserveRemoteLaunch(id: string, grantId: string, botId: string, sessionId: string) {
+      repo.metaSet('remote-launch:' + id, JSON.stringify([grantId, botId, sessionId]))
+    },
+    clearRemoteLaunch(id: string) {
+      db.prepare('DELETE FROM task_meta WHERE key = ?').run('remote-launch:' + id)
+    },
     linkSession,
     verifyExecutionGrant,
     revokeTaskGrantsForDevice,
-    launchFailed(id: string | number, sessionId: string, message: string) {
+    launchFailed(id: string | number, sessionId: string, message: string, expectedGrantId?: string) {
       const current = resolveTaskRef(rows, id)
+      if (expectedGrantId && current?.executionGrant?.grantId !== expectedGrantId) return
       if (!current || current.status !== 'in_progress') return
       const currentIds = normalizeSessionIds(current.sessionIds, current.sessionId)
       if (current.launchSessionId && current.launchSessionId !== sessionId) return

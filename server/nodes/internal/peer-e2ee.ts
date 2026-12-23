@@ -55,7 +55,7 @@ type EncryptedPeerWireMessage =
   | ({ readonly type: 'hello' } & PeerPermissionsPayload)
   | ({ readonly type: 'changed'; readonly topic?: 'tasks' | 'settings' | 'catalog' } & PeerPermissionsPayload)
   | { readonly type: 'request'; readonly id: number; readonly input: unknown }
-  | { readonly type: 'response'; readonly id: number; readonly ok: boolean; readonly result?: unknown; readonly error?: string }
+  | { readonly type: 'response'; readonly id: number; readonly ok: boolean; readonly result?: unknown; readonly error?: string; readonly rejectedBeforeStart?: boolean }
   | { readonly type: 'stream'; readonly channel: string; readonly data: unknown }
   | { readonly type: 'release'; readonly channel?: string }
 
@@ -355,7 +355,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
       },
       call(input: NodeOperation): Promise<unknown> {
         if (closed) return Promise.reject(new Error('节点离线'))
-        if (!supports(input)) return Promise.reject(new Error('节点未协商此操作所需的能力'))
+        if (!supports(input)) return Promise.reject(new DelegateStartRejected('节点未协商此操作所需的能力'))
         const id = nextReqId++
         const timeoutMs =
           input.op === 'delegate' ? 185_000
@@ -481,11 +481,11 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
         case 'request': {
           const parsed = NodeOperation.safeParse(msg.input)
           if (!parsed.success) {
-            sendEncrypted({ type: 'response', id: msg.id, ok: false, error: '无效的节点请求参数' })
+            sendEncrypted({ type: 'response', id: msg.id, ok: false, rejectedBeforeStart: true, error: '无效的节点请求参数' })
             return
           }
           if (!supports(parsed.data)) {
-            sendEncrypted({ type: 'response', id: msg.id, ok: false, error: '节点未协商此操作所需的能力' })
+            sendEncrypted({ type: 'response', id: msg.id, ok: false, rejectedBeforeStart: true, error: '节点未协商此操作所需的能力' })
             return
           }
           void deps
@@ -498,6 +498,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
                 type: 'response',
                 id: msg.id,
                 ok: false,
+                ...(error instanceof DelegateStartRejected ? { rejectedBeforeStart: true } : {}),
                 error: error instanceof Error && error.message ? error.message : '操作未允许'
               })
             })
@@ -509,6 +510,7 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
           clearTimeout(pending.timer)
           pendingCalls.delete(msg.id)
           if (msg.ok) pending.resolve(msg.result)
+          else if (msg.rejectedBeforeStart === true) pending.reject(new DelegateStartRejected(msg.error))
           else pending.reject(new Error(msg.error || '远程节点拒绝请求'))
           return
         }
@@ -1300,3 +1302,5 @@ export function createPeerHandshakeManager(deps: PeerHandshakeManagerDeps) {
     }
   }
 }
+
+export class DelegateStartRejected extends Error {}

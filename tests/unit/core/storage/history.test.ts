@@ -220,3 +220,24 @@ it('retains dynamic command choices and reports malformed command records as gap
     })
   })
 })
+
+it('recovers commands and config around legacy events and unknown or transient rows', () => {
+  withDatabase((storage, raw) => {
+    const insert = raw.prepare("INSERT INTO agent_events VALUES ('test', ?, 1234, 'ws', ?)")
+    const rows = [
+      { type: 'turn.started', turnId: 'legacy' },
+      { type: 'approval.requested', requestId: 'r', action: 'read', title: 'Read', detail: {} },
+      { type: 'commands.updated', commands: [{ name: 'help', trigger: '/', kind: 'command' }] },
+      { type: 'future.event' },
+      { type: 'config.updated', options: [{ id: 'm', name: 'Model', type: 'select', currentValue: 'a', options: [] }] },
+      { type: 'quota.updated', snapshot: {} }
+    ]
+    rows.forEach((row, i) => insert.run(i + 1, JSON.stringify(row)))
+    expect(storage.latestAgentEvent('test', 'commands.updated')?.event).toEqual(rows[2])
+    expect(storage.latestAgentEvent('test', 'config.updated')?.event).toEqual(rows[4])
+    expect(storage.latestAgentEvent('test', 'config.updated', 4)).toBeUndefined()
+    const page = storage.readAgentHistory('test', { limit: 10 })
+    expect(page.events.map(item => item.seq)).toEqual([1, 2, 3, 5])
+    expect(page.gaps).toHaveLength(2)
+  })
+})

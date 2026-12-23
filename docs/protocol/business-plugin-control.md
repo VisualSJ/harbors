@@ -17,6 +17,8 @@
 
 ## 2. `daemon.plugins` 目标主机契约
 
+远程工作台先协商 `workbench-management-v1` 通道能力，再以 `businessVersion: 1` 选择业务请求格式。写入时同时校验包版本 `revision` 与启停选择 `generation`。通道能力不授予管理权限，冲突后重新读取目标状态。
+
 | 方法与操作 | 输入 | 返回与冲突 |
 | --- | --- | --- |
 | `daemon.plugins` / `status` | 不带 `businessVersion` | 原有 `PluginStatus[]` 原样返回，旧包与旧工具无需更新 |
@@ -58,12 +60,19 @@
 
 ## 4. 内部能力隔离与独立作业边界
 
-- [业务插件组合器](../../server/bootstrap/internal/business-plugins.ts) 将 `task` 与 `bot` 作为两个完全无耦合的业务能力装配：
+- [业务插件组合器](../../server/bootstrap/internal/business-plugins.ts) 将 `task` 与 `bot` 作为源码与生命周期分别隔离的业务能力装配。自动开聊取决于执行主机的能力。
   - `task` 提供 `task.manage` 能力，维护本机个人漫游任务账本、HLC 增量合并及个人定时/循环待办 `scheduler` 作业；即使停用 `bot`，个人任务创建、流转、备注、归档、跨主力机账本同步与回滚以及循环生成个人待办仍完整可用。
   - `bot` 提供 `bot.execute` 能力并独占 Worker 结果通知 `reports` 作业；即使远端纯计算服务器停用了 `task` 插件，其 Bot 对话、同机项目 Worker、一跳 Bot 委派与持久终端仍完整可用，且依然支持被主控台上的任务卡跨机绑定为活书签或通过确定性 `reservedSessionId` 跨机指派启动普通原生对话。
 - Worker 回报按父会话、`dispatchId` 和 `seq` 独立核对去重，与 `task` 插件状态无关。
 
 ---
+
+| 运行条件 | 验收结果 |
+| --- | --- |
+| 本机仅启用 task | 编辑、账本同步和循环生成继续，本机 Bot 自动开聊等待 |
+| 本机仅启用 bot | Worker 回报和普通委派可用，任务管理不可用 |
+| 来源启用 task，目标仅启用 bot，未共享账本 | 来源预留会话号委派，目标无需任务执行器，响应丢失只查状态 |
+| 双方共享账本 | 来源跳过远程启动，目标提交合并后由本机调度器检查授权和 Bot 可用性。账本同步不复制执行授权，缺少有效本机授权时不启动 |
 
 ## 5. 验证基线
 

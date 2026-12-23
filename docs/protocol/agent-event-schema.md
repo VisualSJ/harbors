@@ -20,116 +20,28 @@
 
 ## 2. 标准 `AgentEvent` 契约定义
 
-所有服务端推送的 `AgentEvent` 均携带公共信封字段：
+已持久化的会话事件使用 `AgentEventEnvelope`，包含会话内递增的 `seq`、Unix 毫秒时间 `timestampMs`、`sessionId`、`workspaceId` 和 `event`。下表由[联合类型](../../contracts/events/internal/agent-events.ts)生成，运行 `node scripts/agent-event-table.mjs --write` 更新。`?` 表示旧记录可以缺少该字段。
 
-```ts
-export interface AgentEventEnvelope {
-  seq: number            // 会话内严格单调递增序号，用于断线增量重放
-  timestampMs: number    // 服务端事件生成时间戳 (Unix ms)
-  sessionId: string      // 归属会话 ID
-  workspaceId: string    // 归属工作区 ID
-  event: AgentEvent
-}
-```
+<!-- AgentEvent -->
+| 事件 | 字段 |
+| --- | --- |
+| `agent.detected` | `attachmentCapabilities?: SessionAttachmentCapabilities`、`agentKind: AgentKind`、`mode: 'structured' \| 'pty'`、`confidence: number`、`detectedBy: 'adapter' \| 'process' \| 'hook'` |
+| `agent.exited` | `agentKind: AgentKind`、`exitCode: number \| null`、`confirmed: boolean` |
+| `session.status` | `status: AgentStatus`、`reason?: string` |
+| `turn.started` | `attachments?: readonly ChatAttachmentMeta[]`、`turnId: TurnId`、`userPrompt?: string`、`workerNotice?: WorkerNotice`、`decisionMessage?: string`、`decisionScope?: readonly string[]` |
+| `message.delta` | `turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
+| `tool.started` | `turnId: TurnId`、`toolCallId: string`、`toolName: string`、`toolKind?: string`、`input: unknown` |
+| `tool.finished` | `turnId: TurnId`、`toolCallId: string`、`ok: boolean`、`outputSummary: string`、`durationMs?: number` |
+| `approval.requested` | `requestId: RequestId`、`turnId?: TurnId`、`action: string`、`title: string`、`detail: unknown`、`riskLevel?: ApprovalRiskLevel` |
+| `approval.resolved` | `requestId: RequestId`、`decision: 'allow' \| 'deny'`、`resolvedBy: 'user' \| 'policy' \| 'timeout'` |
+| `turn.finished` | `turnId: TurnId`、`outcome: 'completed' \| 'interrupted' \| 'failed'`、`errorMessage?: string`、`suggestedPrompt?: string`、`usage?: { readonly inputTokens: number, readonly outputTokens: number, readonly cacheReadTokens?: number }` |
+| `config.updated` | `options: readonly AgentConfigOption[]` |
+| `commands.updated` | `commands: readonly AgentComposerCommand[]` |
+| `agent.session_bound` | `externalSessionId: string`、`resumable: boolean`、`title?: string` |
+| `quota.updated` | `snapshot: AgentQuotaSnapshot`、`mergeWindows?: boolean` |
+<!-- /AgentEvent -->
 
-### 2.1 事件联合类型定义
-
-```ts
-export type AgentStatus =
-  | 'idle'
-  | 'dormant'          // 休眠可续聊：无常驻子进程占用内存，持有有效 externalSessionId，发送即按需唤醒
-  | 'running'
-  | 'waiting_approval'
-  | 'waiting_input'
-  | 'error'
-  | 'exited'
-
-export type AgentEvent =
-  | {
-      type: 'agent.detected'
-      attachmentCapabilities?: { images: boolean; files: boolean }
-      agentKind: string          // 如 'antigravity' | 'codex' | 'claude' | 'acp' | 'generic'
-      mode: 'structured' | 'pty'
-      confidence: number         // 0.0 ~ 1.0
-      detectedBy: 'adapter' | 'process' | 'hook'
-    }
-  | {
-      type: 'agent.session_bound'
-      externalSessionId: string  // CLI 侧持久对话线程 ID（如 agy sessionId / codex thread_id / claude session_id）
-      resumable: boolean
-      title?: string             // 可选语义会话标题（如 ACP session_info_update 推送）
-    }
-  | {
-      type: 'agent.exited'
-      agentKind: string
-      exitCode: number | null
-      confirmed: boolean         // true 表示进程已明确退出；false 表示失联/不可验证
-    }
-  | {
-      type: 'session.status'
-      status: AgentStatus
-      reason?: string
-    }
-  | {
-      type: 'turn.started'
-      attachments?: readonly ChatAttachmentMeta[]
-      turnId: string
-      userPrompt?: string
-    }
-  | {
-      type: 'message.delta'
-      turnId: string
-      messageId: string
-      role: 'assistant' | 'thinking' | 'system'
-      delta: string
-    }
-  | {
-      type: 'tool.started'
-      turnId: string
-      toolCallId: string
-      toolName: string
-      toolKind?: string // ACP 原始 kind，旧事件可省略。toolName 仍保留展示标题。
-      input: unknown
-    }
-  | {
-      type: 'tool.finished'
-      turnId: string
-      toolCallId: string
-      ok: boolean
-      outputSummary: string
-      durationMs?: number
-    }
-  | {
-      type: 'approval.requested'
-      requestId: string
-      turnId?: string
-      action: string             // 如 'bash.exec' | 'fs.write' | 'network.fetch'
-      title: string
-      detail: unknown
-    }
-  | {
-      type: 'approval.resolved'
-      requestId: string
-      decision: 'allow' | 'deny'
-      resolvedBy: 'user' | 'policy' | 'timeout'
-    }
-  | {
-      type: 'turn.finished'
-      turnId: string
-      outcome: 'completed' | 'interrupted' | 'failed'
-      errorMessage?: string
-      usage?: {
-        inputTokens: number
-        outputTokens: number
-        cacheReadTokens?: number
-      }
-    }
-  | {
-      type: 'quota.updated'          // 瞬态主机级订阅余量快照：由 event-bridge 落库前拦截，不写入 agent_events
-      snapshot: AgentQuotaSnapshot
-      mergeWindows?: boolean         // true 时按 window.id 与同 agentKind 既有窗口增量合并
-    }
-```
+`quota.updated` 是主机级瞬态快照，在入库前拦截，不进入 `agent_events` 或会话回放。`mergeWindows: true` 按窗口 ID 增量合并。恢复配置和命令时，在同一序号上限内分别取最近有效的 `config.updated` 和 `commands.updated`，无记录时使用空列表。历史校验器拒绝未知类型和损坏记录，客户端按分页游标继续读取并标示缺口，不能据此补发操作。
 
 ---
 

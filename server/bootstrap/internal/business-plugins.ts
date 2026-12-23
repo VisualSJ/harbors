@@ -1,3 +1,5 @@
+import { DelegateStartRejected } from '../../nodes/index.js'
+import { createUncertainBackoff } from './remote-reconcile.js'
 import {
   hostKey,
   onHostId,
@@ -5,6 +7,7 @@ import {
   sanitizeLogArg,
   taskReservedSessionId,
   type IEventBus,
+  type NodeDelegateResult,
   type PermissionTier,
   type Result,
   type TaskSessionSnapshot
@@ -18,7 +21,29 @@ import {
 import { createBusinessRuntime, type BusinessId } from './business-runtime.js'
 import { createWorkerNotifications } from './worker-notifications.js'
 
+export function remoteTaskLaunch(result: NodeDelegateResult, reserved: string, botId: string): RemoteLaunch {
+  if (result.sessionId !== reserved || result.botId !== botId || result.sessionState === 'missing' ||
+      (!result.sessionState && result.status === 'failed')) {
+    throw Error('远端任务会话尚未核实')
+  }
+  const states = {
+    running: 'running', waiting_input: 'waiting_input', waiting_approval: 'waiting_approval',
+    completed: 'idle', interrupted: 'exited', failed: 'error'
+  } as const
+  return {
+    sessionId: reserved,
+    lastState: result.sessionState === 'archived' ? 'exited' : states[result.status]
+  }
+}
+
+interface RemoteLaunch {
+  readonly sessionId: string
+  readonly hostName?: string
+  readonly lastState?: TaskSessionSnapshot['lastState']
+}
+
 export interface TaskBotLauncher {
+  probeRemoteConversation?(hostId: string, botId: string, reservedSessionId: string): Promise<RemoteLaunch | null>
   readonly maxRunning?: number
   localNodeId?(): string
   isLedgerPeer?(hostId: string): boolean
@@ -42,7 +67,7 @@ export interface TaskBotLauncher {
     title: string,
     prompt: string,
     options?: { readonly safetyMode?: PermissionTier; readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }; readonly personalOwner?: boolean }
-  ): Promise<{ readonly sessionId: string; readonly hostName?: string } | null>
+  ): Promise<RemoteLaunch | null>
 }
 
 interface Services {
@@ -64,6 +89,7 @@ export function createBusinessPlugins(
 ) {
   let notifications: ReturnType<typeof createWorkerNotifications> | undefined
   let claimed = !recoverWorkers
+  const backoff = createUncertainBackoff()
   const launchingTasks = new Set<string>()
 
   async function sendInitialPrompt(id: string, sessionId: string, send: () => Promise<Result<void>>) {
@@ -97,7 +123,9 @@ export function createBusinessPlugins(
 
     const localId = taskLauncher.localNodeId?.() ?? ''
     const allTasks = tasks.list()
-    for (const ready of tasks.readyForBot()) {
+    const readyTasks = tasks.readyForBot()
+    backoff.prune(new Set(readyTasks.map(t => t.id)))
+    for (const ready of readyTasks) {
       if (activeRunning >= maxRunning) break
       if (launchingTasks.has(ready.id) || !ready.assigneeBotId) continue
       const targetHost = resourceHost(ready.assigneeBotId)
@@ -109,16 +137,23 @@ export function createBusinessPlugins(
         { isCrossHost: isRemote, shareSessionPreviews: !isRemote }
       )
       if (isRemote) {
-        // Ledger peers strictly trigger their own Bots locally to avoid duplicate conversations.
-        if (taskLauncher.isLedgerPeer?.(targetHost)) continue
-        if (!taskLauncher.startRemoteConversation || !taskLauncher.isPeerOnline?.(targetHost)) continue
+        if (!taskLauncher.isPeerOnline?.(targetHost)) continue
         const remoteGrantCheck = tasks.verifyExecutionGrant(ready.id, {
           isCrossHost: true,
           requestedSafetyMode: ready.launchSafetyMode ?? undefined
         })
         const reserved = taskReservedSessionId(ready.id)
         const qualifiedReserved = hostKey(targetHost, reserved)
+        const botId = ready.assigneeBotId
+        const grantId = ready.executionGrant?.grantId
+        if (!grantId) continue
+        const pending = tasks.remoteLaunchPending(ready.id, grantId, botId, qualifiedReserved)
+        // A new ledger relationship must not turn an existing reservation into another start.
+        if (pending) {
+          if (!taskLauncher.probeRemoteConversation || backoff.shouldSkip(ready.id)) continue
+        } else if (taskLauncher.isLedgerPeer?.(targetHost) || !taskLauncher.startRemoteConversation) continue
         if (!remoteGrantCheck.ok) {
+          if (pending) continue
           tasks.launchFailed(ready.id, qualifiedReserved, remoteGrantCheck.reason)
           continue
         }
@@ -139,32 +174,40 @@ export function createBusinessPlugins(
           try {
             if (!claimed || !runtime.available('task')) return
             releaseTask = runtime.acquire('task.manage', 1)
-            const started = await taskLauncher.startRemoteConversation!(
-              targetHost,
-              rawBotId,
-              reserved,
-              title,
-              prompt,
-              launchOptions
-            )
-            if (!started) return
-            const qualifiedSid = hostKey(targetHost, started.sessionId)
+            // Commit before crossing the network, including the crash window before the reply.
+            if (!pending) tasks.reserveRemoteLaunch(ready.id, grantId, botId, qualifiedReserved)
+            const started = pending
+              ? await taskLauncher.probeRemoteConversation!(targetHost, rawBotId, reserved)
+              : await taskLauncher.startRemoteConversation!(
+                  targetHost, rawBotId, reserved, title, prompt, launchOptions
+                )
+            if (!started) {
+              // Only the local pre-send offline check can return null from start.
+              if (!pending) tasks.clearRemoteLaunch(ready.id)
+              else backoff.recordRunning(ready.id, targetHost)
+              return
+            }
             const snapshot: TaskSessionSnapshot = {
               hostId: targetHost,
               hostName: started.hostName ?? taskLauncher.peerName?.(targetHost),
               title,
               kind: 'bot',
-              lastState: 'running'
+              lastState: started.lastState ?? 'running'
             }
-            tasks.linkSession(ready.id, ready.version, qualifiedSid, snapshot, ready.assigneeBotId ?? undefined)
+            const linked = tasks.linkSession(ready.id, ready.version, hostKey(targetHost, started.sessionId),
+              snapshot, botId, grantId)
+            if (linked) {
+              tasks.clearRemoteLaunch(ready.id)
+              backoff.delete(ready.id)
+            }
           } catch (error) {
-            console.error(
-              'Remote task Bot conversation launch failed',
-              sanitizeLogArg(ready.id),
-              sanitizeLogArg(error)
-            )
-            const msg = error instanceof Error ? error.message : String(error)
-            tasks.launchFailed(ready.id, qualifiedReserved, '跨机任务启动失败：' + msg)
+            if (!pending && error instanceof DelegateStartRejected) {
+              tasks.launchFailed(ready.id, qualifiedReserved, '跨机任务启动失败：' + error.message, grantId)
+              tasks.clearRemoteLaunch(ready.id)
+            } else {
+              backoff.recordRunning(ready.id, targetHost)
+              console.error('Remote task launch pending verification', sanitizeLogArg(ready.id), sanitizeLogArg(error))
+            }
           } finally {
             releaseTask?.()
             launchingTasks.delete(ready.id)

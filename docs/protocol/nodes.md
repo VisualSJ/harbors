@@ -59,11 +59,33 @@
 | `hub.manage` | 本人经任一可信工作台调用：`action` 支持 `setLan`（`enabled: boolean`，一键开关本机局域网共享 Hub）、`setOfficial`（`enabled: boolean`，一键开关官方云端中继 `relay.itharbors.com`）、`addUpstream`（`{ name, url, secret?, visibility? }`，`secret` 留空或省略表示连接 `--public` 公共 Hub）、`updateUpstream`（`{ hubId, name?, url?, secret?, enabled?, visibility? }`）、`removeUpstream`（`{ hubId }`）、`createInvite`（`{ hubId?: 'local' \| 'official' \| string }`，生成 120 秒单次有效 `#pair` 零知识网页链接与二维码数据）、`decidePairing`（`{ requestId, allow: boolean, fullTrust?: true, expiresInDays?: number }`，核对 6 位 SAS 后批准或拒绝，批准完整信任需显式确认）、`confirmDeviceTrust`（`{ deviceId, approvedAtMs, fullTrust: true }`，仅升级仍有效的同一条浏览器授权，核对原批准时间，审计后复查调用者权限并保留有效期）、`revokeDevice`（`{ deviceId }`，立即吊销公钥并以 `4003` 断开该浏览设备全部 E2EE 连接）。所有变更触发本机 `hub.changed` 事件 |
 | `node.status` | 返回按 `nodeId` 全局唯一归并后的协作主机状态 `NodeStatus`：含本机身份、已配对协作主机列表（`online`、`activeHubId`、`activeHubName`、`rttMs`、`candidateHubCount`、`syncTasks` / `peerSyncTasks` 是否已双向开启「共享个人任务账本」）以及同 Hub 可发现的未配对候选主机 |
 | `node.manage` | 本人经任一可信工作台调用：`action` 为 `requestPeer`（向同 Hub 可发现主机或凭 `#pair` 邀请发起主机间 E2EE 协同申请）、`syncTasks`（`nodeId` 与 `enabled: boolean`，显式开关与该节点的个人任务账本对等同步）、`rename`（本机 `name`）、`defaultHost`（`nodeId`，空串表示当前电脑）、`pause`（`nodeId` 和 `paused`）、`revoke`（`nodeId`） |
-| `node.call` | `nodeId` 指定唯一归属主机（底层自动走当前最优 RTT 的活跃 Hub E2EE 通道），`input` 允许 `list`、`progress`、`send`、`delegate`（跨机 1 跳 Bot 委派及跨机任务单点幂等开聊 `reservedSessionId = "sess_task_" + taskUid`）、`taskSync`（仅双方双向开启 `syncTasks` 时交换 `{ versionVector, mutations }` HLC 增量任务日志，接收方须在单 SQLite 事务内完整重放并写入本机 `task_merge_batches` 前像回滚日志后再唤醒本地调度器）、`workbench`。资源 ID 在该节点内解释，禁止会话与控制面嵌套路由 |
+| `node.call` | 按目标 `nodeId` 路由，资源 ID 在目标主机解释。入口、返回值和重试条件见下表。 |
 | `node.changed` | 本机和已配对的浏览设备接收变更通知。`host` 指明来源，`topic` 为 `tasks`、`settings` 或 `catalog`。无 `topic` 时重读连接状态和资源。事件不含原始内容或凭据 |
+
+### 外部 RPC 入口
+
+| 调用者与目标 | 允许范围与拒绝条件 | 返回与断线处理 |
+| --- | --- | --- |
+| 已授权浏览设备 → 远端 | 须完整信任或具备多主机能力。仅 `workbench`，拒绝本机、`device.rename` 和白名单外方法（含嵌套 `node.call`） | 保留目标 RPC 的 `result` 或 `error`。重连恢复查询与订阅，写入先核实 |
+| 本机认证的非受管客户端 → 本机或远端 | 本机直接执行资源操作，`workbench` 需要远端独立通道。远端须在线且授权工作台。两种目标都拒绝 `taskSync` | 查询与委派按下表返回，`task` 和 `send` 成功为 `true`。本机 RPC `task.change` 单独返回 `TaskRecord` |
+| 受管 Agent → 任意目标 | 禁止 `node.call` | 拒绝，不重试 |
+
+嵌套方法以 [NodeOperation 的 workbench.method 枚举](../../contracts/wire/internal/nodes.ts) 为完整白名单。通道能力和目标权限另行检查，不能凭方法入表提升权限。操作完成后复核路由与工作台授权。
+
+### 内部节点操作
+
+| 操作 | 调用者、目标与授权 | 成功返回与重试 |
+| --- | --- | --- |
+| `list`、`progress` | 来源节点 → 资源主机，需工作区读权限，任务列表另验任务读权限 | `NodeSnapshot`、`NodeProgress`，可重查 |
+| `send` | 来源节点 → 可写会话，写授权及 `agentChat` | `true`，不盲重发 |
+| `delegate` | 来源节点 → Bot 主机，写授权及 `taskExecute`，状态查询也可凭写授权与 `workspaceRead` | `NodeDelegateResult`，只重试查询 |
+| `task` | 来源节点 → 任务主机，写授权及 `taskWrite`，另传执行能力给领域层 | 单项命令成功为 `true`，结果未知先查 |
+| `taskSync` | 仅内部 `callPeer`，双方写授权和双向共享账本。传 `versionVector` 及可选 `mutations`，每批最多 500 条 | `TaskSyncDelta` 含版本向量、增量、可选 `hasMore` 和 `clockDriftMs`。按向量续传，接收方事务提交 HLC 变更和回滚前像后触发调度 |
+| `workbench` | 来源节点 → 目标独立授权通道，逐方法校验 | 转发 RPC 响应，读可恢复，写先核实 |
 
 ### 跨主机委派启动
 
 - **普通委派**。验证来源、父会话和目标 Bot，按目标 Bot 默认配置新建，未覆盖项继承目标主机全局配置。调用方不指定模式，父会话的模式不限制子 Bot。最多跨 Bot 一跳。
 - **任务启动**。用户显式启动或规则触发时，由任务扩展按需传入用户选定的原厂 `safetyMode`。未选则用目标 Bot 默认，选项不可用时提示重选。纯计算节点与账本节点遵循同一规则，目标无需启用任务扩展。
-- **去重与核实**。任务扩展预留 `reservedSessionId = sess_task_<taskUid>`。接收方按预留编号去重，不重复发送首条消息。断线或结果未知时先查询该编号，不能盲目重发。
+- **去重与核实**。任务扩展预留 `reservedSessionId = sess_task_<taskUid>`。接收方按预留编号去重，不重复发送首条消息。来源端在发往纯计算节点前将执行授权 ID、目标 Bot 和带主机前缀的预留号持久写入本机 `task_meta`。响应丢失或重启后，同一意图只用 `delegate.status` 退避核实。明确的启动前拒绝（错误响应可选 `rejectedBeforeStart: true`）才记为派发失败。旧端无标记的错误按未知处理。
+- **状态兼容**。保留原 `status`，可选 `sessionState` 区分 `missing`（继续核实）、`archived`（关联已关闭会话）、`present`（按执行状态关联）。旧端单独返回 `failed` 不足以判断是否创建。预留号复用核对来源、父会话和 Bot，复用与带游标查询使用相同状态判定。
