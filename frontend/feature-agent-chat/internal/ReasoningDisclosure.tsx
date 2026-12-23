@@ -1,10 +1,32 @@
 import { useState } from 'react'
 import { t, useI18n, type HarborLocale } from '../../design-system/index.js'
+import { formatLiveWholeSeconds, useLiveElapsedMs } from './live-elapsed.js'
 
 export interface ReasoningDisclosureProps {
   readonly text: string
   readonly isActive: boolean
+  readonly startedAtMs?: number
   readonly durationMs?: number
+  readonly inWorkBlock?: boolean
+  readonly showExcerpt?: boolean
+  readonly open?: boolean
+  readonly onToggle?: () => void
+}
+
+export function extractLatestThinkingLine(text: string): string {
+  if (!text) return ''
+  const lines = text.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const raw = lines[i]!.trim()
+    if (!raw || /^(?:```.*|---+|___+|\*\*\*+)$/.test(raw)) continue
+    const cleaned = raw
+      .replace(/^(?:#{1,6}|[-*+]|>|\d+\.)\s+/, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned) return cleaned
+  }
+  return ''
 }
 
 export function formatReasoningDuration(durationMs?: number, locale: HarborLocale = 'en'): string {
@@ -44,27 +66,80 @@ function ChevronIcon({ open }: { readonly open: boolean }) {
   )
 }
 
-export function ReasoningDisclosure({ text, isActive, durationMs }: ReasoningDisclosureProps) {
+function ThinkingIcon({ active }: { readonly active: boolean }) {
+  return (
+    <svg
+      className={`hb-chat-reasoning__icon${active ? ' hb-chat-reasoning__icon--active' : ''}`}
+      width="13"
+      height="13"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4.5 11.5c-1.4-.8-2.2-2.2-2.2-3.8C2.3 4.8 4.9 2.6 8 2.6s5.7 2.2 5.7 5.1-2.6 5.1-5.7 5.1c-.8 0-1.6-.15-2.3-.42L3 13.4l1.5-1.9Z" />
+    </svg>
+  )
+}
+
+export function ReasoningDisclosure({
+  text,
+  isActive,
+  startedAtMs,
+  durationMs,
+  inWorkBlock = false,
+  showExcerpt = false,
+  open: controlledOpen,
+  onToggle
+}: ReasoningDisclosureProps) {
   const { locale, t: translate } = useI18n()
-  const [open, setOpen] = useState(false)
-  const label = isActive ? translate('chat.thinking') : formatReasoningDuration(durationMs, locale)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const liveElapsedMs = useLiveElapsedMs(isActive, startedAtMs)
+
+  const open = controlledOpen ?? uncontrolledOpen
+  const handleToggle = () => {
+    if (onToggle) {
+      onToggle()
+      return
+    }
+    setUncontrolledOpen((prev) => !prev)
+  }
+
+  const effectiveDurationMs =
+    durationMs ?? (!isActive && liveElapsedMs > 0 ? liveElapsedMs : undefined)
+  const label = isActive
+    ? liveElapsedMs >= 1000
+      ? translate('reasoning.thinkingDuration', { duration: formatLiveWholeSeconds(liveElapsedMs) })
+      : translate('chat.thinking')
+    : formatReasoningDuration(effectiveDurationMs, locale)
+
+  const excerpt = showExcerpt ? extractLatestThinkingLine(text) : ''
 
   return (
-    <div className="hb-chat-reasoning">
+    <div className={`hb-chat-reasoning${inWorkBlock ? ' hb-chat-reasoning--in-workblock' : ''}`}>
       <button
         type="button"
         className={`hb-chat-row hb-chat-reasoning__trigger${open ? ' hb-chat-row--open' : ''}`}
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={handleToggle}
       >
         <ChevronIcon open={open} />
+        {inWorkBlock ? <ThinkingIcon active={isActive} /> : null}
         <span
-          className={`hb-chat-reasoning__label${
+          className={`hb-chat-reasoning__label hb-tabular${
             isActive ? ' hb-chat-reasoning__label--active' : ''
           }`}
         >
           {label}
         </span>
+        {excerpt ? (
+          <span className="hb-chat-reasoning__excerpt" title={excerpt}>
+            {excerpt}
+          </span>
+        ) : null}
       </button>
 
       {open ? (

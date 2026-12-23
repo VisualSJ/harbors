@@ -1151,6 +1151,15 @@ export const EN_MESSAGES = {
   'reasoning.thoughtSeconds': 'Thought for {seconds}s',
   'reasoning.thoughtMinutesSeconds': 'Thought for {mins}m {secs}s',
   'reasoning.thoughtMinutes': 'Thought for {mins}m',
+  'reasoning.thinkingDuration': 'Thinking {duration}',
+
+  // Borderless Workblock Window
+  'chat.workblockRunningWithDuration': 'Running · {count} steps · {duration}',
+  'chat.workblockRunningStepsOnly': 'Running · {count} steps',
+  'chat.workblockSettledWithDuration': 'Worked for {duration} · {count} steps',
+  'chat.workblockSettledStepsOnly': '{count} steps',
+  'chat.workblockExpandAll': 'Expand all',
+  'chat.workblockCollapse': 'Collapse',
 
   // Tool Activity Run
   'tool.verbRan': 'Ran',
@@ -1174,6 +1183,7 @@ export const EN_MESSAGES = {
   'tool.statusInterrupted': 'Interrupted',
   'tool.statusCompleted': 'Completed',
   'tool.runningEllipsis': 'Running…',
+  'tool.runningDuration': 'Running {duration}',
   'tool.inputCommand': 'Command',
   'tool.inputLabel': 'Input',
   'tool.outputLabel': 'Output',
@@ -2352,6 +2362,15 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'reasoning.thoughtSeconds': '思考了 {seconds}s',
   'reasoning.thoughtMinutesSeconds': '思考了 {mins}m {secs}s',
   'reasoning.thoughtMinutes': '思考了 {mins}m',
+  'reasoning.thinkingDuration': '思考中 {duration}',
+
+  // Borderless Workblock Window
+  'chat.workblockRunningWithDuration': '正在执行 · {count} 个步骤 · {duration}',
+  'chat.workblockRunningStepsOnly': '正在执行 · {count} 个步骤',
+  'chat.workblockSettledWithDuration': '用时 {duration} · {count} 个步骤',
+  'chat.workblockSettledStepsOnly': '{count} 个步骤',
+  'chat.workblockExpandAll': '展开全部',
+  'chat.workblockCollapse': '收起',
 
   // Tool Activity Run
   'tool.verbRan': '执行',
@@ -2375,6 +2394,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'tool.statusInterrupted': '已中断',
   'tool.statusCompleted': '已完成',
   'tool.runningEllipsis': '运行中…',
+  'tool.runningDuration': '运行中 {duration}',
   'tool.inputCommand': '命令',
   'tool.inputLabel': '输入',
   'tool.outputLabel': '输出',

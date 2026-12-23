@@ -127,6 +127,9 @@
   --chat-composer-shadow: 0 10px 28px rgba(4, 7, 12, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(153, 167, 189, 0.24);
+  --chat-workblock-guide: rgba(255, 255, 255, 0.11);
+  --chat-workblock-spinner-track: rgba(56, 189, 248, 0.24);
+  --chat-workblock-fade-mask: linear-gradient(to bottom, rgba(0, 0, 0, 0.36) 0px, #000000 18px);
 
   /* Peeking Worker Mascot semantic tokens (Harbor Dark) */
   --mascot-idle-head: rgba(44, 44, 52, 0.88);
@@ -279,6 +282,9 @@
   --chat-composer-shadow: 0 8px 24px rgba(31, 27, 22, 0.08), 0 1px 2px rgba(31, 27, 22, 0.05);
   --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(87, 79, 69, 0.22);
+  --chat-workblock-guide: rgba(25, 25, 29, 0.13);
+  --chat-workblock-spinner-track: rgba(31, 111, 139, 0.22);
+  --chat-workblock-fade-mask: linear-gradient(to bottom, rgba(0, 0, 0, 0.36) 0px, #000000 18px);
 
   /* Peeking Worker Mascot semantic tokens (Harbor Warm / Pearl) */
   --mascot-idle-head: rgba(242, 244, 248, 0.92);
