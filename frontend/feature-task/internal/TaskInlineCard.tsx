@@ -528,8 +528,16 @@ export function TaskInlineCreateCard({
   )
 }
 
+export interface EditDraft {
+  title?: string
+  description?: string
+  items?: ChecklistItem[]
+  tagDraft?: string
+}
+
 export function TaskInlineEditCard({
   task,
+  drafts,
   today,
   assignees = [],
   sessions = [],
@@ -554,6 +562,7 @@ export function TaskInlineEditCard({
   onCollapse
 }: {
   task: TaskRecord & { host?: string }
+  drafts?: Map<string, EditDraft>
   today: string
   assignees?: readonly TaskAssigneeChoice[]
   sessions?: readonly TaskLinkedSessionOption[]
@@ -579,50 +588,58 @@ export function TaskInlineEditCard({
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
-  const cardRef = useRef<HTMLDivElement>(null)
   const editable = !readOnly && canEditTask(task)
-  const [title, setTitle] = useState(task.title)
-  const [description, setDescription] = useState(task.description)
-  const [items, setItems] = useState<ChecklistItem[]>(() => parseChecklist(task.acceptance))
-  const [showChecklist, setShowChecklist] = useState(() => parseChecklist(task.acceptance).length > 0)
-  const [tagDraft, setTagDraft] = useState('')
+  const key = (task.host ?? '') + ':' + task.id
+  const [draft, setDraft] = useState<EditDraft>(() => drafts?.get(key) ?? {})
+  function update(fields: EditDraft) {
+    const next = { ...draft, ...fields }
+    drafts?.set(key, next)
+    setDraft(next)
+  }
+  const title = draft.title ?? task.title
+  const description = draft.description ?? task.description
+  const items = draft.items ?? parseChecklist(task.acceptance)
+  const tagDraft = draft.tagDraft ?? ''
+  const setTagDraft = (value: string) => update({ tagDraft: value })
+  const setItems = (value: ChecklistItem[]) => update({ items: value })
+  const [showChecklist, setShowChecklist] = useState(() => items.length > 0)
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
   const [safetyOpen, setSafetyOpen] = useState(false)
 
+  // A refresh can acknowledge one field while the next one is already being typed.
   useEffect(() => {
-    setTitle(task.title)
-  }, [task.title, task.version])
-
-  useEffect(() => {
-    setDescription(task.description)
-  }, [task.description, task.version])
-
-  useEffect(() => {
-    const parsed = parseChecklist(task.acceptance)
-    setItems(parsed)
-    if (parsed.length > 0) setShowChecklist(true)
-  }, [task.acceptance, task.version])
+    const next = { ...draft }
+    if (draft.title === task.title) delete next.title
+    if (draft.description === task.description) delete next.description
+    if (draft.items && draft.items.every(item => item.text.trim()) &&
+      serializeChecklist(draft.items) === task.acceptance) delete next.items
+    if (Object.keys(next).length !== Object.keys(draft).length) {
+      drafts?.set(key, next)
+      setDraft(next)
+    }
+  }, [task, draft, drafts, key])
 
   function getDirtyTextFields(): NonNullable<TaskCommand['fields']> | undefined {
     if (!editable) return undefined
-    const nextTitle = title.trim() || task.title
-    const nextDesc = description
-    const nextAcc = serializeChecklist(items)
-    if (nextTitle !== task.title || nextDesc !== task.description || nextAcc !== task.acceptance) {
-      return {
-        title: nextTitle,
-        description: nextDesc,
-        acceptance: nextAcc
-      }
+    const acceptance = draft.items ? serializeChecklist(items) : task.acceptance
+    const fields = {
+      ...(draft.title !== undefined && title.trim() && title.trim() !== task.title ? { title: title.trim() } : {}),
+      ...(description !== task.description ? { description } : {}),
+      ...(acceptance !== task.acceptance ? { acceptance } : {})
     }
-    return undefined
+    return Object.keys(fields).length ? fields : undefined
   }
 
-  async function flushTextIfChanged(): Promise<boolean> {
+  // Blur and the ensuing button click can request the same save before React
+  // receives the updated record. Share that result before running the action.
+  const saving = useRef<Promise<boolean> | null>(null)
+  function flushTextIfChanged(): Promise<boolean> {
+    if (saving.current) return saving.current
     const dirty = getDirtyTextFields()
-    if (!dirty) return true
-    return onSaveFields(dirty)
+    if (!dirty) return Promise.resolve(true)
+    saving.current = onSaveFields(dirty).finally(() => { saving.current = null })
+    return saving.current
   }
 
   async function saveFieldsWithFlush(extra: NonNullable<TaskCommand['fields']>): Promise<boolean> {
@@ -642,20 +659,6 @@ export function TaskInlineEditCard({
     if (!saved) return
     await onSendToSession(sessionId)
   }
-
-  useEffect(() => {
-    function handleOutside(event: MouseEvent) {
-      const target = event.target as HTMLElement | null
-      if (!target || !cardRef.current) return
-      if (cardRef.current.contains(target)) return
-      if (target.closest('[data-radix-popper-content-wrapper], .hb-popover__content, .hb-menu__content, .hb-modal')) {
-        return
-      }
-      void flushTextIfChanged().finally(onCollapse)
-    }
-    document.addEventListener('mousedown', handleOutside)
-    return () => document.removeEventListener('mousedown', handleOutside)
-  })
 
   const isDone = task.status === 'done' || task.status === 'cancelled'
   const isRule = isRecurringSchedule(task.schedule)
@@ -715,7 +718,7 @@ export function TaskInlineEditCard({
   }
   moreItems.push({
     id: 'activity',
-    label: l('查看详情与动态…', 'Activity & dependencies…'),
+    label: l('动态与依赖…', 'Activity & dependencies…'),
     onSelect: onOpenActivity
   })
   if (!readOnly) {
@@ -749,7 +752,6 @@ export function TaskInlineEditCard({
 
   return (
     <div
-      ref={cardRef}
       className="task-inline-card task-inline-card--expanded"
       data-task-expanded={(task.host ?? '') + ':' + task.id}
       inert={readOnly}
@@ -758,7 +760,7 @@ export function TaskInlineEditCard({
         if (!e.currentTarget.contains(e.target as Node)) return
         if (e.key === 'Escape') {
           e.stopPropagation()
-          void flushTextIfChanged().finally(onCollapse)
+          void flushTextIfChanged().then(ok => { if (ok) onCollapse() })
         }
       }}
     >
@@ -802,25 +804,25 @@ export function TaskInlineEditCard({
               data-blocked={(!isDone && blocked) || undefined}
               disabled={!editable || (!isDone && blocked)}
               aria-label={(isDone ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + task.title}
-              onClick={onToggleComplete}
+              onClick={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })}
             >
               {isDone && <CheckIcon size={11} strokeWidth={3} />}
             </button>
           </Tooltip>
         )}
-        <input
+        <textarea rows={1}
           className="task-inline-card__title"
           aria-label={l('任务标题', 'Task title')}
           readOnly={!editable}
           maxLength={160}
           value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          onChange={(e) => update({ title: e.target.value.replace(/[\r\n]+/g, ' ') })}
           onBlur={() => void flushTextIfChanged()}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
-              void flushTextIfChanged().finally(onCollapse)
+              void flushTextIfChanged().then(ok => { if (ok) onCollapse() })
             }
           }}
         />
@@ -834,11 +836,11 @@ export function TaskInlineEditCard({
           readOnly={!editable}
           placeholder={l('添加备注…', 'Notes')}
           value={description}
-          onChange={(e) => setDescription(e.target.value)}
+          onChange={(e) => update({ description: e.target.value })}
           onBlur={() => void flushTextIfChanged()}
         />
 
-        {showChecklist && (
+        {(showChecklist || items.length > 0) && (
           <ChecklistEditor
             items={items}
             readOnly={!editable}
@@ -1118,13 +1120,20 @@ export function TaskInlineEditCard({
             </Tooltip>
           )}
 
-          <Tooltip content={l('详情与动态', 'Activity & details')}>
+          {editable && (
+            <button type="button" className="task-attr-chip" disabled={busy}
+              aria-label={l('优先级', 'Priority')} data-active={task.priority <= 1 || undefined}
+              onClick={() => void saveFieldsWithFlush({ priority: task.priority <= 1 ? 2 : 1 })}>
+              P{task.priority}
+            </button>
+          )}
+          <Tooltip content={l('动态与依赖', 'Activity & dependencies')}>
             <button
               type="button"
               className="task-attr-chip"
-              aria-label={l('详情与动态', 'Activity & details')}
+              aria-label={l('动态与依赖', 'Activity & dependencies')}
               onClick={() => {
-                void flushTextIfChanged().finally(onOpenActivity)
+                void flushTextIfChanged().then(saved => { if (saved) onOpenActivity() })
               }}
             >
               <ClockIcon size={13} />
@@ -1146,6 +1155,12 @@ export function TaskInlineEditCard({
             }
           />
 
+          {busy && <small role="status">{l('正在保存…', 'Saving…')}</small>}
+          {!busy && getDirtyTextFields() && (
+            <Button size="sm" variant="secondary" onClick={() => void flushTextIfChanged()}>
+              {l('保存修改', 'Save changes')}
+            </Button>
+          )}
           {editable && !isRule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
             <div className="task-inline-card__start">
               <Tooltip

@@ -1,3 +1,4 @@
+import { usePageHistory } from './page-history.js'
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
@@ -265,6 +266,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return true
   })
   useLayoutEffect(() => setPageAttention(undefined), [activePage, connectionKey])
+  const pageHistory = usePageHistory(connectionKey, activePage)
+  const pageSession = pageHistory.frame?.selection.sessionId
+  const [sessionLeading, setSessionLeading] = useState<HTMLDivElement | null>(null)
   const [pageRequest, requestPage] = useState<{ id: string; host?: string }>()
   const [detailsId, setDetailsId] = useState<string | null>(null)
   const [bulkFailure, setBulkFailure] = useState(0)
@@ -623,17 +627,24 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       <SidebarIcon size={16} aria-hidden />
     </Button>
   )
+  const pageTarget = pageSession ? sessionsById.get(pageSession) : undefined
+  const presenting = !!pageTarget && pageTarget.management !== 'archived' &&
+    pageTarget.dispatchStatus !== 'uncertain' && resources.some(r => r.sessionId === pageSession)
   const tools = useWorkbench(configuredPlugins, {
-    hidden: !!activePage,
+    hidden: !!activePage && !presenting,
     onOpenView: () => setActivePage(null),
     trustedLocal: !remote && canManageLan,
     diagnostics: clientDiagnostics,
     resources,
     tabScope: activeBotId ? botScope(activeBotId) : activeWorkspace ? projectScope(activeWorkspace.workspaceId) : undefined,
-    tabLeading: overlaySessions
+    tabLeading: presenting ? <>
+      {overlaySessions ? mobileNavTrigger : desktopNavTrigger}
+      <div ref={setSessionLeading} />
+    </> : overlaySessions
       ? (connectionKey && (activeBotId || activeWorkspace) ? mobileNavTrigger : null)
       : (connectionKey ? desktopNavTrigger : null),
     tabSubtitle: resource => {
+      if (presenting) return resource.scopeLabel
       if (activeBotId) {
         const bot = botsById.get(activeBotId)
         if (!bot) return undefined
@@ -773,7 +784,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
 
   const pages = configuredPlugins.filter((plugin): plugin is PagePlugin => !!plugin.page && tools.activePlugins.includes(plugin))
   useLayoutEffect(() => {
-    if (activePage && !tools.activePlugins.includes(activePage)) setActivePage(null)
+    pageHistory.retireMissing(pages)
+    if (activePage && !pages.includes(activePage)) {
+      requestPage(undefined)
+      setActivePage(null)
+    }
   }, [activePage, tools.activePlugins])
 
   useLayoutEffect(() => {
@@ -824,16 +839,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }, [connectionKey, waiting, saved, restored, pages, botsById, workspacesById, sessionsById, setActiveBot, setActiveWorkspace])
 
   const currentRoute: WorkbenchRoute | null = useMemo(() => {
-    if (activePage) return { kind: 'plugin', pluginId: activePage.id }
+    if (activePage) return { kind: 'plugin', pluginId: activePage.id, view: pageHistory.frame?.view }
     const focusedId = tools.focusedResource?.sessionId
     if (activeBotId) return { kind: 'bot', botId: activeBotId, ...(focusedId ? { sessionId: focusedId } : {}) }
     if (activeWorkspaceId) {
       return { kind: 'project', workspaceId: activeWorkspaceId, ...(focusedId ? { sessionId: focusedId } : {}) }
     }
     return null
-  }, [activePage, activeBotId, activeWorkspaceId, tools.focusedResource?.sessionId])
+  }, [activePage, pageHistory.frame?.view, activeBotId, activeWorkspaceId, tools.focusedResource?.sessionId])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof window === 'undefined' || !connectionKey || restored !== connectionKey || !currentRoute) return
     const nextHash = formatRouteHash(currentRoute)
     if (!nextHash) return
@@ -870,7 +885,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         const page = pages.find(p => p.id === target.pluginId)
         if (page) {
           setFocusMode(false)
-          switchPage(() => setActivePage(page))
+          requestPage(undefined)
+          pageHistory.restore(page, target.view, openPageSession)
+          setActivePage(page)
         }
         return
       }
@@ -1005,6 +1022,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     setNarrowFullSidebar(false)
     setFocusMode(false)
     switchPage(() => {
+      if (plugin !== activePage) pageHistory.reset()
       setActivePage(plugin)
       requestPage(id === undefined ? undefined : { id, host })
     })
@@ -1159,18 +1177,40 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     () => selectedResource && sessionsForPicker(sessions, selectedResource, localNodeId),
     [sessions, selectedResource, localNodeId]
   )
-  const pageShellSlots = useMemo<PageShellSlots>(
-    () => ({
-      active: Boolean(activePage),
-      overlay: overlaySessions,
-      sidebarHeader: pageSidebarHeader,
-      sidebarBody: pageSidebarBody,
-      topbarTitle: pageTopbarTitle,
-      topbarActions: pageTopbarActions,
-      onNavigate: overlaySessions ? () => setSessionsOpen(false) : undefined
-    }),
-    [activePage, overlaySessions, pageSidebarHeader, pageSidebarBody, pageTopbarTitle, pageTopbarActions]
-  )
+  function openPageSession(id: string) {
+    const target = sessionsById.get(id)
+    if (!target) return false
+    if (target.management === 'archived' || target.dispatchStatus === 'uncertain') {
+      setDetailsId(id)
+      return false
+    }
+    return Boolean(tools.openSession(id))
+  }
+
+  const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
+  const pageShellSlots: PageShellSlots = {
+    active: Boolean(activePage),
+    overlay: overlaySessions,
+    sidebarHeader: pageSidebarHeader,
+    sidebarBody: pageSidebarBody,
+    topbarTitle: showingSession ? sessionLeading : pageTopbarTitle,
+    topbarActions: showingSession ? null : pageTopbarActions,
+    onNavigate: overlaySessions ? () => setSessionsOpen(false) : undefined,
+    navigation: {
+      selection: pageHistory.frame?.selection,
+      depth: pageHistory.frame?.depth ?? 0,
+      open(target) {
+        const opened = pageHistory.open(target, openPageSession)
+        if (opened) markPushNavigation()
+        if (overlaySessions) setSessionsOpen(false)
+        return opened
+      },
+      back(steps) {
+        pageHistory.back(steps)
+        if (overlaySessions) setSessionsOpen(false)
+      }
+    }
+  }
 
   const sections = availableSettings(tools.settings, {
     remote, multiHost, canManageLan,
@@ -1841,7 +1881,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               <SessionPresentation.Provider value={presentation}>
                 <div className="hb-session-area">
                   {renderSessions()}
-                  <div className="hb-page-frame" hidden={!activePage}>
+                  <div className="hb-page-frame" hidden={!activePage || showingSession}>
                     <div className="hb-dock-bar hb-page-topbar" data-focused="true">
                       <div className="hb-dock-bar__leading">
                         {overlaySessions ? mobileNavTrigger : desktopNavTrigger}
@@ -1862,7 +1902,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                         request={activePage === plugin ? pageRequest : undefined} />)}
                     </div>
                   </div>
-                  <div className="hb-session-canvas" hidden={!!activePage}>
+                  <div className="hb-session-canvas" hidden={!!activePage && !showingSession}>
                     {tools.panel}
                     {!activePage && !tools.hasSelection && <>
                 <div className="hb-session-area__empty">

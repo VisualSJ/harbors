@@ -184,6 +184,8 @@ export interface TaskSessionSummary {
   readonly tone: 'running' | 'warning' | 'waiting' | 'error' | 'muted' | 'idle'
   readonly pulse: boolean
   readonly directSessionId?: string
+  readonly choices?: ResolvedLinkedSession[]
+  readonly pending?: number
   readonly preview?: string
 }
 
@@ -220,7 +222,8 @@ export function resolveLinkedSessions(
   }
 ): ResolvedLinkedSession[] {
   const { sessionsById, resolveMirror, botName, locale } = options
-  const ids = taskSessionIds(task)
+  // Remote ids already include the host prefix. Keep the original association list intact.
+  const ids = [...new Set(taskSessionIds(task))]
   const fallbackBot = task.assigneeBotId ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : ''
   const resolved = ids.map((id, index): ResolvedLinkedSession => {
     const meta = sessionsById?.get(id)
@@ -276,6 +279,9 @@ export function resolveLinkedSessions(
       pulse = true
     }
 
+    if (!isLaunchFailed && !isRemoteOffline && !liveMirror && !serverMirror && !snap?.lastState) {
+      stateText = locale === 'zh' ? '状态未知' : 'Unknown'
+    }
     const scopeName = meta?.scopeName || snap?.scopeName || (index === 0 ? fallbackBot : '')
     const title = meta?.title || snap?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
     return {
@@ -357,64 +363,21 @@ export function summarizeTaskSessions(
   const n = linked.length
   const sessionsWord = locale === 'zh' ? `${n} 个会话` : `${n} sessions`
   const top = linked[0]!
-  if (top.isLaunchFailed) {
-    return {
-      count: n,
-      label: `${locale === 'zh' ? '派发异常' : 'Launch error'} · ${sessionsWord}`,
-      heat: 'danger',
-      tone: 'error',
-      pulse: false,
-      preview: top.mirror.preview
-    }
-  }
-  if (top.mirror.state === 'waiting_approval') {
-    return {
-      count: n,
-      label: `${locale === 'zh' ? '待授权' : 'Needs approval'} · ${sessionsWord}`,
-      heat: 'warning',
-      tone: 'warning',
-      pulse: true,
-      preview: top.mirror.preview
-    }
-  }
-  if (top.mirror.state === 'error') {
-    return {
-      count: n,
-      label: `${locale === 'zh' ? '对话异常' : 'Chat error'} · ${sessionsWord}`,
-      heat: 'danger',
-      tone: 'error',
-      pulse: false,
-      preview: top.mirror.preview
-    }
-  }
-  if (top.mirror.state === 'waiting_input') {
-    return {
-      count: n,
-      label: `${locale === 'zh' ? '待回复' : 'Waiting input'} · ${sessionsWord}`,
-      heat: 'warm',
-      tone: 'waiting',
-      pulse: false,
-      preview: top.mirror.preview
-    }
-  }
-  const runningCount = linked.filter((item) => item.heat === 'running').length
-  if (runningCount > 0) {
-    return {
-      count: n,
-      label: `${locale === 'zh' ? '运行中' : 'Running'} (${runningCount}/${n})`,
-      heat: 'running',
-      tone: 'running',
-      pulse: true,
-      preview: top.mirror.preview
-    }
-  }
+  const choices = linked.filter(item => item.attentionRank === top.attentionRank)
+  const pending = linked.filter(item => item.attentionRank < 3).length
+  const label = pending
+    ? top.stateText + ' · ' + sessionsWord
+    : top.heat === 'running'
+      ? top.stateText + ` (${choices.length}/${n})`
+      : sessionsWord
   return {
-    count: n,
-    label: sessionsWord,
-    heat: 'cool',
-    tone: 'muted',
-    pulse: false,
-    preview: linked.find((item) => item.mirror.preview)?.mirror.preview
+    count: n, pending, label,
+    directSessionId: choices.length === 1 ? top.id : undefined,
+    choices,
+    heat: top.heat,
+    tone: top.heat === 'cool' ? 'muted' : top.tone,
+    pulse: top.pulse,
+    preview: top.mirror.preview
   }
 }
 

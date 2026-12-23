@@ -8,6 +8,7 @@ export {
   PageShellSlotsContext,
   PageSlotPortal,
   usePageShellSlots,
+  type PageSelection,
   type PageShellSlots
 } from './internal/page-slots.js'
 

@@ -223,6 +223,7 @@ export function TaskLinkedSessionsList({
               <button
                 type="button"
                 className="task-session-item__main"
+                data-task-target={'session:' + item.id}
                 disabled={!onOpenSession}
                 onClick={() => onOpenSession?.(item.id)}
               >

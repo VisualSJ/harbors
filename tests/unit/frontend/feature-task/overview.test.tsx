@@ -6,7 +6,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 
-it('hides zero counts in the 7 lists, shows Today urgent red badge, and opens secondary drawer for recurring runs', async () => {
+it('hides zero counts in the 7 lists, shows Today urgent red badge, and opens recurring instances in the editor and retains the expanded result count', async () => {
   const now = Date.now()
   const today = localDay()
   const task = (id: number) => ({
@@ -76,11 +76,14 @@ it('hides zero counts in the 7 lists, shows Today urgent red badge, and opens se
   const more = [...el.querySelectorAll('button')].find((b) => /Load more|加载更多/.test(b.textContent || ''))
   await act(async () => more!.click())
   await click('[data-task-id=":45"]')
+  expect(el.querySelector('.task-editor')?.textContent).toContain('Old note')
+  await click('.task-editor [aria-label="动态与依赖"], .task-editor [aria-label="Activity & dependencies"]')
   expect(el.querySelector('.task-drawer')).not.toBeNull()
   await click('.task-history .hb-disclosure__trigger')
   expect(el.querySelector('.task-history')?.textContent).toContain('Old note')
   await click('.task-detail__header button[aria-label]')
   expect(el.querySelector('.task-drawer')).toBeNull()
+  await click('.task-path button')
   expect(el.querySelectorAll('[data-task-id]')).toHaveLength(45)
 })
 
@@ -148,16 +151,16 @@ it('operates on the single local roaming ledger without polling remote compute n
   // Pure compute nodes are NEVER polled for personal task.list!
   expect(polledHosts.every((h) => h === '')).toBe(true)
 
-  // Switch to Anytime, expand `:local-8` inline, edit its title, and confirm no host selector exists
+  // Switch to Anytime, open `:local-8`, edit its title, and confirm no host selector exists
   await click('.task-lists [data-list-key=anytime]')
   await click('[data-task-id=":local-8"]')
-  const expandedTitle = el.querySelector<HTMLInputElement>('[data-task-expanded=":local-8"] .task-inline-card__title')!
-  expect(expandedTitle.value).toBe('Roaming Task')
+  const editorTitle = el.querySelector<HTMLTextAreaElement>('[data-task-expanded=":local-8"] .task-inline-card__title')!
+  expect(editorTitle.value).toBe('Roaming Task')
   expect(el.textContent).toMatch(/Mini（离线）|Mini \(offline\)/)
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(expandedTitle, 'Updated locally')
-    expandedTitle.dispatchEvent(new Event('input', { bubbles: true }))
-    expandedTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editorTitle, 'Updated locally')
+    editorTitle.dispatchEvent(new Event('input', { bubbles: true }))
+    editorTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
   expect(changes[0]).toEqual([
     '',
@@ -198,4 +201,125 @@ it('operates on the single local roaming ledger without polling remote compute n
   ])
   expect(el.querySelector('.task-inline-card--create')).toBeNull()
   expect(el.querySelector('.task-lists [aria-current=page]')?.getAttribute('data-list-key')).toBe('today')
+})
+
+it.each(['list', 'tree', 'board'])('opens the editor once in %s and isolates row actions', async layout => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    sessionStorage.removeItem('task-test')
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+  const row = {
+    id: 'one', title: 'One', planned: localDay(), status: 'todo', description: '', priority: 2,
+    tags: [], depends: [], acceptance: 'free text', version: 1, history: [], created: 1,
+    sessionIds: ['local', '@peer/local', 'local']
+  }
+  const conn = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(conn)
+  vi.spyOn(client, 'onConnectionState').mockImplementation(cb => { cb(conn); return () => {} })
+  const calls = vi.spyOn(client, 'callHost').mockImplementation(async (_, method) =>
+    method === 'task.list' ? { ok: true, value: [row] } : { ok: false, error: { code: 'UNAVAILABLE', message: 'Try later' } })
+  const open = vi.fn()
+  const sessions = ['local', '@peer/local'].map((id, i) => ({
+    id, host: i ? 'peer' : '', title: 'Same title', scopeName: 'Scope', kind: 'project' as const,
+    updatedAtMs: 1, mirror: { state: 'waiting_input' as const }
+  }))
+  sessionStorage.setItem('task-test', JSON.stringify({ layout }))
+  await act(async () => root.render(<TaskCenter active storageKey="task-test" hosts={[{ id: 'peer', name: 'Remote' }]}
+    localName="Home" sessions={sessions} onOpenSession={open} />))
+  const click = (selector: string) => act(async () => el.querySelector<HTMLElement>(selector)!.click())
+  expect(el.querySelector('.task-board')?.getAttribute('data-list')).toBe(String(layout !== 'board'))
+  expect(!!el.querySelector('.task-branch')).toBe(layout === 'tree')
+  const menu = (selector: string) => act(async () => {
+    el.querySelector(selector)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  await click('.task-row .task-attr-chip')
+  expect(document.querySelector('.task-date-popover')).toBeTruthy()
+  await act(async () => {
+    document.querySelector('.task-date-popover')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  await menu('.task-bot-pill')
+  const choices = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+  expect(choices.map(item => item.textContent)).toEqual([expect.stringContaining('Home'), expect.stringContaining('Remote')])
+  await act(async () => choices[1]!.click())
+  expect(open).toHaveBeenCalledWith('@peer/local')
+  await menu('.task-row .task-attr-chip:last-child')
+  expect(document.querySelector('[role=menuitem]')).toBeTruthy()
+  await act(async () => {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+  expect(el.querySelector('.task-editor')).toBeNull()
+  await click('.task-row')
+  expect(el.querySelector('.task-editor .task-inline-card__title')).toBeTruthy()
+  expect(el.querySelector('.task-board .task-inline-card')).toBeNull()
+  expect(el.querySelector('.task-tree')).toBeTruthy()
+  await click('.task-tree__line button[aria-expanded]')
+  expect(el.querySelector('.task-tree__session')).toBeNull()
+  await click('.task-path button')
+  expect(document.activeElement).toBe(el.querySelector('.task-card'))
+  await click('.task-row__title')
+  await act(async () => {
+    el.querySelector('.task-inline-card__title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  expect(el.querySelector('.task-editor')).toBeNull()
+  expect(calls.mock.calls.every(([, method]) => method === 'task.list')).toBe(true)
+  await click('.task-checkbox')
+  expect(el.querySelector('.task-editor')).toBeNull()
+  expect(calls.mock.calls.at(-1)?.[2]).toMatchObject({ action: 'complete' })
+})
+
+it('retains failed edits across navigation and restores the nearest filtered row when the source moves', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+  const rows = ['a', 'b', 'c'].map((id, i) => ({
+    id, title: 'Task ' + id, planned: localDay(), status: 'todo', description: '', priority: 1,
+    tags: [], depends: [], acceptance: '', version: 1, history: [], created: 3 - i
+  }))
+  const conn = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(conn)
+  vi.spyOn(client, 'onConnectionState').mockImplementation(cb => { cb(conn); return () => {} })
+  vi.spyOn(client, 'callHost').mockImplementation(async (_, method) => method === 'task.list'
+    ? { ok: true, value: structuredClone(rows) }
+    : { ok: false, error: { code: 'UNAVAILABLE', message: 'Save failed' } })
+  await act(async () => root.render(<TaskCenter active />))
+  const click = (selector: string) => act(async () => el.querySelector<HTMLElement>(selector)!.click())
+  async function type(selector: string, value: string) {
+    const field = el.querySelector<HTMLElement>(selector)!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  await click('.task-subfilter-pill:nth-child(2)')
+  await click('.task-bottom-bar button:last-child')
+  await type('.task-search input', 'Task')
+  await click('[data-task-id=":b"]')
+  await type('.task-editor .task-inline-card__title', 'Retry later')
+  await act(async () => {
+    el.querySelector('.task-editor .task-inline-card__title')!.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
+  })
+  expect(el.querySelector('.task-editor')?.textContent).toContain('Save failed')
+  await click('.task-path button')
+  rows[1]!.status = 'done'
+  await click('[data-task-id=":b"]')
+  expect(el.querySelector<HTMLTextAreaElement>('.task-editor .task-inline-card__title')?.value).toBe('Retry later')
+  await click('.task-tree button')
+  expect(el.querySelector('.task-moved')?.textContent).toMatch(/日志|Logbook/)
+  expect(el.querySelector<HTMLInputElement>('.task-search input')?.value).toBe('Task')
+  expect(el.querySelector('.task-subfilter-pill:nth-child(2)')?.getAttribute('aria-selected')).toBe('true')
+  expect(document.activeElement).toBe(el.querySelector('[data-task-id=":c"]'))
 })

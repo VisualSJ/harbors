@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-it('runs the 1-second inline create, inline expand checklist, drawer comment, and undo-complete workflow', async () => {
+it('runs the 1-second inline create, detail checklist, drawer comment, and undo-complete workflow', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'manual-ui-'))
   const db = createTaskService(join(dir, 'tasks.db'))
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -92,7 +92,7 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
   expect(lists.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('today')
   expect(lists.querySelector('[data-list-key=today] small')?.textContent).toBe('1')
 
-  // Click row to expand inline in 0ms, then add a checklist item
+  // Open the editor from a row, then add a checklist item
   const createdUid = db.list()[0]!.id
   const taskAttr = `:${createdUid}`
   await act(async () => {
@@ -115,7 +115,7 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
   })
   expect(document.querySelector('.hb-popover__content.task-date-popover')).not.toBeNull()
   expect(document.querySelector('.hb-tooltip__content')).toBeNull()
-  // Close due popover via Escape so card remains expanded
+  // Close due popover via Escape to stay in the editor
   await act(async () => {
     document
       .querySelector('.hb-popover__content.task-date-popover')!
@@ -132,8 +132,8 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
   })
   expect(db.list()[0]?.acceptance).toBe('- [x] Verify tokens')
 
-  // Open secondary drawer from the expanded card to start working & record a personal comment
-  await click(/详情与动态|Activity & details/)
+  // Open secondary drawer from the editor to start working & record a personal comment
+  await click(/动态与依赖|Activity & dependencies/)
   expect(document.querySelector('.task-drawer')).not.toBeNull()
   await click(/开始推进|^Start$/)
   expect(db.list()[0]?.status).toBe('in_progress')
@@ -145,6 +145,9 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
 
   await click(/关闭详情|Close details/)
   expect(document.querySelector('.task-drawer')).toBeNull()
+
+  await act(async () => document.querySelector<HTMLButtonElement>('.task-path button')!.click())
+  expect(document.querySelector('.task-editor')).toBeNull()
 
   // Complete directly via row checkbox -> shows Undo toast -> click Undo reopens task
   await act(async () => {
@@ -159,6 +162,19 @@ it('runs the 1-second inline create, inline expand checklist, drawer comment, an
   })
   expect(db.list()[0]?.status).toBe('todo')
   expect(actions).toEqual(['create', 'edit', 'start', 'comment', 'complete', 'reopen'])
+
+  await click(/新建任务|New task/)
+  const draft = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
+  await type('.task-inline-card--create .task-inline-card__title', 'First')
+  await act(async () => {
+    draft.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
+  })
+  expect(draft.value).toBe('')
+  expect(db.list().some(row => row.title === 'First')).toBe(true)
+  await type('.task-inline-card--create .task-inline-card__title', 'Next draft')
+  await act(async () => document.querySelector<HTMLButtonElement>(`[data-task-id="${taskAttr}"]`)!.click())
+  await act(async () => document.querySelector<HTMLButtonElement>('.task-path button')!.click())
+  expect(document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')?.value).toBe('Next draft')
 })
 
 it('flushes dirty inline description before explicit Launch Bot and sends full prompt on explicit Send to Session', async () => {

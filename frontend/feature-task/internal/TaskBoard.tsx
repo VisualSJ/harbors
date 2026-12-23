@@ -2,6 +2,9 @@ import { useState, type ReactNode } from 'react'
 import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type TaskStatus } from '@harbor/contracts'
 import {
   Button,
+  CalendarIcon,
+  DropdownMenu,
+  MoreIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -15,6 +18,7 @@ import {
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
+import { PlannedDatePopover } from './TaskDatePopover.js'
 import { localDay, taskKey, taskTree, type taskRelations } from './task-planning.js'
 import {
   canEditTask,
@@ -75,8 +79,9 @@ type BoardTask = import('../../state-tasks/index.js').HostedTask
 export interface TaskBoardProps {
   busy?: boolean
   today?: string
-  expandedKey?: string
-  renderExpanded?: (row: BoardTask) => ReactNode
+  onPlan?: (row: BoardTask, planned: string | null) => void
+  onDuplicate?: (row: BoardTask) => void
+  onAddSubtask?: (row: BoardTask) => void
   canPlan?: (row: BoardTask) => boolean
   visible: BoardTask[]
   tree?: boolean
@@ -90,7 +95,7 @@ export interface TaskBoardProps {
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   resolveMirror?: (row: BoardTask) => TaskSessionMirror | undefined
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
-  onOpenSession?: (sessionId: string) => void
+  onOpenSession?: (sessionId: string, row: BoardTask) => void
   onStart?: (row: BoardTask) => void
   onComplete?: (row: BoardTask) => void
   onReopen?: (row: BoardTask) => void
@@ -102,8 +107,9 @@ export function TaskBoard({
   visible,
   busy,
   today = localDay(),
-  expandedKey,
-  renderExpanded,
+  onPlan,
+  onDuplicate,
+  onAddSubtask,
   canPlan,
   tree,
   relations,
@@ -208,18 +214,6 @@ export function TaskBoard({
             {!items.length && <div className="task-blank">{l('暂无任务', 'No tasks')}</div>}
             {entries.map(({ row: t, depth, expandable }) => {
               const key = taskKey(t)
-              if (!board && expandedKey === key && renderExpanded) {
-                const expandedNode = renderExpanded(t)
-                return tree ? (
-                  <div key={key} className="task-branch" style={{ paddingInlineStart: Math.min(depth, 5) * 16 }}>
-                    <span />
-                    {expandedNode}
-                  </div>
-                ) : (
-                  <div key={key}>{expandedNode}</div>
-                )
-              }
-
               const count = t.host ? progressByHost?.get(t.host)?.get(t.id) : progress.get(t.id)
               const checklist = checklistCounts(t.acceptance)
               const hint = cardHint(t)
@@ -229,6 +223,9 @@ export function TaskBoard({
                 botName,
                 locale
               })
+              const pillLabel = summary?.pending
+                ? summary.label + ' · ' + summary.pending + l(' 待处理', ' pending')
+                : summary?.label
               const isBlocked = Boolean(relations?.waiting.get(key)?.size)
               const isClosed = t.status === 'done' || t.status === 'cancelled'
               const writable = (canPlan?.(t) ?? true) && canEditTask(t) && !isRecurringSchedule(t.schedule)
@@ -249,6 +246,10 @@ export function TaskBoard({
                 <div
                   key={key}
                   className="task-row"
+                  onClick={(event) => {
+                    const target = event.target as HTMLElement
+                    if (event.currentTarget.contains(target) && !target.closest('button')) onSelect(t.id, t.host ?? '')
+                  }}
                   data-status={t.status}
                   data-blocked={(!isClosed && isBlocked) || undefined}
                 >
@@ -320,7 +321,7 @@ export function TaskBoard({
                     </span>
                   </button>
 
-                  {(count || summary || dueInfo || canQuickStart || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
+                  {(onPlan || count || summary || dueInfo || canQuickStart || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
                     <span className="task-row__trail">
                       {canQuickStart && onStart && (
                         <Tooltip
@@ -374,36 +375,35 @@ export function TaskBoard({
                               type="button"
                               className="task-bot-pill"
                               data-heat={summary.heat}
-                              aria-label={l('跳转到关联对话', 'Open conversation') + ' · ' + summary.label}
+                              aria-label={l('跳转到关联对话', 'Open conversation') + ' · ' + pillLabel}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                onOpenSession(summary.directSessionId!)
+                                onOpenSession(summary.directSessionId!, t)
                               }}
                             >
                               <StatusDot tone={summary.tone} pulse={summary.pulse} />
-                              <span>{summary.label}</span>
+                              <span>{pillLabel}</span>
                             </button>
                           </Tooltip>
-                        ) : summary.count >= 2 ? (
-                          <Tooltip content={summary.preview ?? l('展开查看全部关联会话', 'Expand to view linked sessions')}>
-                            <button
-                              type="button"
-                              className="task-bot-pill"
-                              data-heat={summary.heat}
-                              aria-label={l('展开查看全部关联会话', 'Expand to view linked sessions') + ' · ' + summary.label}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onSelect(t.id, t.host ?? '')
-                              }}
-                            >
-                              <StatusDot tone={summary.tone} pulse={summary.pulse} />
-                              <span>{summary.label}</span>
-                            </button>
-                          </Tooltip>
+                        ) : summary.choices && onOpenSession ? (
+                          <DropdownMenu
+                            items={summary.choices.map(item => ({
+                              id: item.id,
+                              label: [item.scopeName, item.title, item.stateText].filter(Boolean).join(' · '),
+                              onSelect: () => onOpenSession(item.id, t)
+                            }))}
+                            trigger={
+                              <button type="button" className="task-bot-pill" data-heat={summary.heat}
+                                aria-label={l('选择会话', 'Choose session') + ' · ' + pillLabel}>
+                                <StatusDot tone={summary.tone} pulse={summary.pulse} />
+                                <span>{pillLabel}</span>
+                              </button>
+                            }
+                          />
                         ) : (
                           <span className="task-bot-pill" data-heat={summary.heat}>
                             <StatusDot tone={summary.tone} pulse={summary.pulse} />
-                            <span>{summary.label}</span>
+                            <span>{pillLabel}</span>
                           </span>
                         ))}
                       {dueInfo && !isClosed && (
@@ -411,6 +411,23 @@ export function TaskBoard({
                           <FlagIcon size={12} fill={dueInfo.urgent ? 'currentColor' : 'none'} aria-hidden />
                           <span>{dueInfo.label}</span>
                         </span>
+                      )}
+                      {writable && onPlan && (
+                        <PlannedDatePopover value={t.planned} today={today}
+                          onSelect={day => onPlan(t, day)}
+                          trigger={<button type="button" className="task-attr-chip" aria-label={l('排期', 'Schedule') + ' ' + t.title}>
+                            <CalendarIcon size={14} />
+                          </button>} />
+                      )}
+                      {onDuplicate && canPlan?.(t) && (
+                        <DropdownMenu items={[
+                          { id: 'copy', label: l('复制为新任务', 'Duplicate'), onSelect: () => onDuplicate(t) },
+                          ...(writable && onAddSubtask ? [
+                            { id: 'child', label: l('添加子任务', 'Add subtask'), onSelect: () => onAddSubtask(t) }
+                          ] : [])
+                        ]} trigger={<button type="button" className="task-attr-chip" aria-label={l('更多操作', 'More actions') + ' ' + t.title}>
+                          <MoreIcon size={15} />
+                        </button>} />
                       )}
                     </span>
                   )}
