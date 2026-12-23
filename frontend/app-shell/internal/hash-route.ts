@@ -1,5 +1,5 @@
 export type WorkbenchRoute =
-  | { readonly kind: 'plugin'; readonly pluginId: string }
+  | { readonly kind: 'plugin'; readonly pluginId: string; readonly view?: string }
   | { readonly kind: 'bot'; readonly botId: string; readonly sessionId?: string }
   | { readonly kind: 'project'; readonly workspaceId: string; readonly sessionId?: string }
 
@@ -16,7 +16,8 @@ function decodeSegment(raw: string | undefined): string | null {
 export function formatRouteHash(route: WorkbenchRoute | null | undefined): string {
   if (!route) return ''
   if (route.kind === 'plugin') {
-    return `#/plugin/${encodeURIComponent(route.pluginId)}`
+    const base = `#/plugin/${encodeURIComponent(route.pluginId)}`
+    return route.view ? base + '/view/' + encodeURIComponent(route.view) : base
   }
   if (route.kind === 'bot') {
     const base = `#/bot/${encodeURIComponent(route.botId)}`
@@ -30,8 +31,12 @@ export function parseRouteHash(rawHash: string): WorkbenchRoute | null {
   const trimmed = rawHash.trim()
   if (!trimmed.startsWith('#/')) return null
   const parts = trimmed.slice(2).split('/')
-  if (parts[0] === 'plugin' && parts.length === 2) {
+  if (parts[0] === 'plugin' && (parts.length === 2 || (parts.length === 4 && parts[2] === 'view'))) {
     const pluginId = decodeSegment(parts[1])
+    if (parts.length === 4) {
+      const view = decodeSegment(parts[3])
+      return pluginId && view ? { kind: 'plugin', pluginId, view } : null
+    }
     return pluginId ? { kind: 'plugin', pluginId } : null
   }
   if (parts[0] === 'bot' && (parts.length === 2 || (parts.length === 4 && parts[2] === 'session'))) {

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { taskPlugin } from '../../../../frontend/feature-task/index.js'
 import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -303,4 +304,120 @@ describe('AppShell seamless reconnect', () => {
       remoteSessionId
     ])
   })
+})
+
+it('keeps the task sidebar with native panels, follows the entry path and retires page history on disable', async () => {
+  const remote = hostKey('a'.repeat(64), LOCAL_SESSION.sessionId)
+  const { emitSnapshot } = setupShellFixture()
+  const sessions: SessionRecord[] = [LOCAL_SESSION, {
+    ...LOCAL_SESSION, sessionId: remote, runtimeKind: 'pty', sessionKind: 'terminal'
+  }]
+  const panelPlugin: ShellPlugin = {
+    id: 'test.panels', label: 'nav.workspaceViews',
+    panels: (['structured', 'pty'] as const).map(kind => ({
+      id: kind, kind, commandId: kind + '.open', menu: { id: kind + '.menu', label: 'nav.workspaceViews' },
+      async load() {
+        return ({ resource }) => <input data-session={resource.sessionId} />
+      }
+    }))
+  }
+  const base = {
+    id: 'root', title: 'Root', planned: '2020-01-01', status: 'todo', description: '', priority: 2,
+    tags: [], depends: [], acceptance: 'Plain text', version: 1, history: [], created: 1,
+    sessionIds: [LOCAL_SESSION.sessionId]
+  }
+  const calls = vi.spyOn(sharedProtocolClient, 'callHost').mockImplementation(async (_, method) =>
+    ok(method === 'task.list' ? [base, {
+      ...base, id: 'child', parent: 'root', title: 'Child', sessionIds: [remote]
+    }] : []))
+  const send = vi.spyOn(sharedProtocolClient, 'sendAgentTurn')
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const find = (selector: string) => container.querySelector<HTMLElement>(selector)!
+  const click = async (selector: string) => act(async () => find(selector).click())
+  const current = () => find('.hb-dock-panel:not([inert]) input') as HTMLInputElement
+  const pop = async (hash: string) => act(async () => {
+    window.history.replaceState({}, '', hash)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  const go = vi.spyOn(window.history, 'go').mockImplementation(() => {})
+  try {
+    await import('../../../../frontend/feature-task/internal/TaskCenter.js')
+    await act(async () => root.render(<AppShell plugins={[taskPlugin, panelPlugin]} />))
+    await act(async () => emitSnapshot({
+      state: 'connected', wsUrl: 'ws://127.0.0.1:4311/ws', error: null,
+      serverInfo: { authenticated: true, bootId: BOOT_1 }
+    }))
+    act(() => useTerminalsStore.setState({ sessions }))
+    await click('.task-entry')
+    const list = location.hash
+    expect(list).toBe('#/plugin/harbor.tasks')
+    await click('.task-row .task-bot-pill')
+    expect(current().dataset.session).toBe(LOCAL_SESSION.sessionId)
+    current().value = 'chat draft'
+    expect(find('.task-tree__session[aria-current]')).toBeTruthy()
+    await click('.hb-session-canvas .task-path button')
+    expect(go).toHaveBeenLastCalledWith(-1)
+    await pop(list)
+    expect(find('.task-lists [aria-current]').dataset.listKey).toBe('today')
+    // A descendant needs input while the parent's own conversation remains idle.
+    act(() => useTerminalsStore.setState({ sessions: [LOCAL_SESSION, {
+      ...sessions[1]!, status: 'waiting_input'
+    }] }))
+    const parentPill = '[data-task-id=":root"] ~ .task-row__trail .task-bot-pill'
+    expect(find(parentPill).textContent).toMatch(/待回复|Waiting input/)
+    const push = vi.spyOn(window.history, 'pushState')
+    await click(parentPill)
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(current().dataset.session).toBe(remote)
+    expect(find('.task-tree__children .task-tree__session[aria-current]')).toBeTruthy()
+    await click('.hb-session-canvas .task-path button')
+    expect(go).toHaveBeenLastCalledWith(-1)
+    await pop(list)
+    expect(document.activeElement).toBe(find(parentPill))
+    await click('[data-task-id=":root"]')
+    const parent = location.hash
+    expect(find('.task-attention button').textContent).toContain('Child')
+    await click('.task-attention button')
+    expect(current().dataset.session).toBe(remote)
+    expect(find('.task-tree__children .task-tree__session[aria-current]')).toBeTruthy()
+    await pop(parent)
+    const textarea = find('.task-editor .task-inline-card__notes')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'unsaved')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click('.task-tree__line .task-tree__name')
+    const child = location.hash
+    expect(child).not.toBe(parent)
+    const sessionLink = '.task-editor .task-session-item__main'
+    act(() => find(sessionLink).focus())
+    await click(sessionLink)
+    expect(current().dataset.session).toBe(remote)
+    const terminal = location.hash
+    expect(terminal).not.toBe(child)
+    current().value = 'terminal draft'
+    await click('.task-tree__session')
+    expect(current().value).toBe('chat draft')
+    await pop(terminal)
+    expect(current().value).toBe('terminal draft')
+    await pop(child)
+    expect(document.activeElement).toBe(find(sessionLink))
+    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Child')
+    await pop(parent)
+    expect((find('.task-editor .task-inline-card__notes') as HTMLTextAreaElement).value).toBe('unsaved')
+    await pop(list)
+    expect(document.activeElement).toBe(find('[data-task-id=":root"]'))
+    await pop(terminal)
+    await act(async () => emitSnapshot({ state: 'disconnected', error: null, wsUrl: '', serverInfo: null }))
+    expect(current().value).toBe('terminal draft')
+    expect(calls.mock.calls.filter(([, method]) => method.startsWith('task.') && method !== 'task.list')).toEqual([])
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => root.render(<AppShell plugins={[panelPlugin]} />))
+    expect(find('.task-tree')).toBeNull()
+    expect(find('.task-entry')).toBeNull()
+    expect(current().value).toBe('terminal draft')
+  } finally {
+    act(() => root.unmount())
+  }
 })

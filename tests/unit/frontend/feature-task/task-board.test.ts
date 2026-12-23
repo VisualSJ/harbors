@@ -3,6 +3,7 @@ import { it, expect } from 'vitest'
 import type { TaskRecord } from '@harbor/contracts'
 import {
   canEditTask,
+  descendantAttention,
   lanes,
   recurringRuleId,
   resolveLinkedSessions,
@@ -274,4 +275,27 @@ it('excludes tasks with linked sessions from inbox while retaining preselected b
     { sessionsById, locale: 'zh' }
   )
   expect(errSummary).toMatchObject({ count: 2, label: '派发异常 · 2 个会话', heat: 'danger' })
+})
+
+it('propagates pending targets through hidden descendants once, even with a cyclic parent chain', () => {
+  const root = task('root', { parent: 'leaf', sessionIds: ['idle'] })
+  const child = task('child', { parent: 'root', sessionIds: ['busy', 'unknown'] })
+  const leaf = task('leaf', { parent: 'child', sessionIds: ['input', 'input'] })
+  const rows = [root, child, leaf, { ...leaf, host: 'another', sessionIds: ['other'] }]
+  const options = {
+    locale: 'en' as const,
+    resolveMirror: (id: string) => {
+      if (id === 'unknown') return undefined
+      if (id === 'idle') return { state: 'idle' as const }
+      if (id === 'busy') return { state: 'running' as const }
+      return { state: 'waiting_input' as const }
+    }
+  }
+  const { relations } = taskView(rows, 'missing', 'today')
+  const index = descendantAttention(relations.byKey, options)
+  expect(index.get(':root')?.map(item => item.id)).toEqual(['input'])
+  expect(index.has(':leaf')).toBe(false)
+  expect(summarizeTaskSessions(root, options, index.get(':root'))).toMatchObject({
+    count: 2, pending: 1, directSessionId: 'input', directOwner: leaf
+  })
 })

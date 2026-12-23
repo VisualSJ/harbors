@@ -1,7 +1,19 @@
 import { createContext, useContext, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
+export interface PageSelection {
+  readonly id: string
+  readonly host: string
+  readonly sessionId?: string
+}
+
 export interface PageShellSlots {
+  readonly navigation?: {
+    readonly selection?: PageSelection
+    readonly depth: number
+    readonly open: (target: PageSelection) => boolean
+    readonly back: (steps?: number) => void
+  }
   readonly active: boolean
   readonly overlay: boolean
   readonly sidebarHeader: HTMLElement | null
