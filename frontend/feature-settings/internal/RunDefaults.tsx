@@ -1,5 +1,5 @@
 import { useModelCatalog } from '../../state-settings/index.js'
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import {
   enginePermissionChoices,
   isPermissionTier,
@@ -50,6 +50,20 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const [failure, setFailure] = useState('')
   const [saved, setSaved] = useState(false)
   const [modeChangeNotice, setModeChangeNotice] = useState(false)
+  const mountedRef = useRef(true)
+  const keyRef = useRef(key)
+  keyRef.current = key
+  const saveSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useEffect(() => {
+    saveSeqRef.current += 1
+    setBusy(false)
+  }, [key])
   useEffect(() => status(!!draft, busy), [status, draft, busy])
   const current = draft ?? data?.rows.find(row => row.scope === scope && row.id === rowTarget)
   const currentAgent = current?.values.agent ?? bot?.agentKind ?? data?.rows.find(row => row.scope === 'global')?.values.agent ?? pickDefaultCatalogEntry(agents)?.kind
@@ -106,15 +120,22 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   }
   async function save() {
     if (!draft || busy || conflict) return
+    const seq = ++saveSeqRef.current
+    const activeKey = key
+    const activeHost = host
+    const activeDraft = draft
     setBusy(true)
-    const result = await settings.save(draft, host)
+    const result = await settings.save(activeDraft, activeHost)
+    if (!mountedRef.current || seq !== saveSeqRef.current || keyRef.current !== activeKey) return
     setBusy(false)
     if (!result.ok) {
       setFailure(result.error.code === 'CONFLICT' ? t('prefs.conflict') : result.error.message)
       reload()
       return
     }
-    cancel()
+    drafts?.delete(activeKey)
+    setDraft(undefined)
+    setFailure('')
     setSaved(true)
     reload()
   }

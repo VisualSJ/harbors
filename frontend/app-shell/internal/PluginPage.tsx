@@ -1,7 +1,7 @@
 import { type ComponentType, Suspense, useEffect, useState } from 'react'
-import type { TaskSessionMirror } from '@harbor/contracts'
+import type { Result, SessionRecord, TaskSessionMirror } from '@harbor/contracts'
 import { EmptyState, PluginBoundary, useT } from '../../design-system/index.js'
-import type { PeerHost } from '../../plugin-api/index.js'
+import type { OpenSessionOutcome, PeerHost } from '../../plugin-api/index.js'
 import type { WorkbenchPlugin } from '../../workbench/index.js'
 
 export interface PageAssigneeOption {
@@ -44,8 +44,8 @@ interface PageProps {
   assignees?: readonly PageAssigneeOption[]
   workspaces?: readonly PageWorkspaceOption[]
   sessions?: readonly PageSessionOption[]
-  onOpenSession?: (sessionId: string) => void
-  onCreateSession?: (request: PageCreateSessionRequest) => Promise<string | null>
+  onOpenSession?: (sessionId: string) => OpenSessionOutcome | void
+  onCreateSession?: (request: PageCreateSessionRequest) => Promise<Result<SessionRecord>>
   onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }

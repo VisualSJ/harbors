@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   countPendingMemoryEntries,
   hostKey,
@@ -40,19 +40,48 @@ export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?
   const [scanning, setScanning] = useState(false)
   const [saved, setSaved] = useState(false)
   const [confirm, setConfirm] = useState(false)
+  const mountedRef = useRef(true)
+  const targetRef = useRef(target)
+  targetRef.current = target
+  const noteNameRef = useRef(note?.name)
+  noteNameRef.current = note?.name
+  const memorySeqRef = useRef(0)
+  const evoSeqRef = useRef(0)
+  const scanSeqRef = useRef(0)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useEffect(() => {
+    memorySeqRef.current += 1
+    evoSeqRef.current += 1
+    scanSeqRef.current += 1
+    setBusy(false)
+    setScanning(false)
+    setError('')
+    setNotice('')
+  }, [target])
   const dirty = !!note && draft !== note.text
   useEffect(() => status(dirty, busy || scanning), [status, dirty, busy, scanning])
 
   const loadEvolutionStatus = useCallback(async () => {
-    const res = await settings.evolutionStatus(target)
+    const seq = ++evoSeqRef.current
+    const activeTarget = target
+    const res = await settings.evolutionStatus(activeTarget)
+    if (!mountedRef.current || seq !== evoSeqRef.current || targetRef.current !== activeTarget) return
     if (res.ok) setEvoStatus(res.value)
   }, [target])
 
   const request = useCallback(async (input: Omit<RequestParams<'memory.manage'>, 'bot'>) => {
+    const seq = ++memorySeqRef.current
+    const activeTarget = target
     setBusy(true)
     setConfirm(false)
     setSaved(false)
-    const result = await settings.memory({ ...input, bot: target })
+    const result = await settings.memory({ ...input, bot: activeTarget })
+    if (!mountedRef.current || seq !== memorySeqRef.current || targetRef.current !== activeTarget) return null
     setBusy(false)
     setError(result.ok ? '' : result.error.message)
     if (!result.ok) return null
@@ -78,6 +107,7 @@ export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?
 
   const handleToggleEntry = useCallback(async (entry: MemoryEntry) => {
     if (!note || busy) return
+    const activeTarget = target
     const nextText = toggleMemoryCheckbox(draft, entry.lineIndex)
     if (nextText === draft) return
     setDraft(nextText)
@@ -88,13 +118,14 @@ export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?
       name: note.name,
       text: nextText
     })
-    if (savedNote) {
+    if (savedNote && mountedRef.current && targetRef.current === activeTarget) {
       void loadEvolutionStatus()
     }
-  }, [note, busy, draft, request, loadEvolutionStatus])
+  }, [note, busy, draft, request, loadEvolutionStatus, target])
 
   const handleDismissEntry = useCallback(async (entry: MemoryEntry) => {
     if (!note || busy) return
+    const activeTarget = target
     const nextText = removeMemoryEntry(draft, entry.lineIndex)
     setDraft(nextText)
     setNotice('')
@@ -104,11 +135,13 @@ export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?
       name: note.name,
       text: nextText
     })
-    if (savedNote) {
+    if (savedNote && mountedRef.current && targetRef.current === activeTarget) {
+      const seq = ++evoSeqRef.current
       const dismissed = await settings.evolutionDismiss({
-        bot: target,
+        bot: activeTarget,
         text: entry.text
       })
+      if (!mountedRef.current || seq !== evoSeqRef.current || targetRef.current !== activeTarget) return
       if (dismissed.ok) {
         setEvoStatus(dismissed.value)
       }
@@ -119,16 +152,27 @@ export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?
     if (!resources?.openSession) return
     const botHost = resourceHost(target)
     const qualified = botHost && !resourceHost(sessionId) ? hostKey(botHost, sessionId) : sessionId
+    const outcome = resources.openSession(qualified)
+    if (outcome?.status === 'unavailable') {
+      setError(
+        outcome.reason === 'offline'
+          ? t('memory.evidenceSessionOffline')
+          : t('memory.evidenceSessionUnavailable')
+      )
+      return
+    }
     close()
-    resources.openSession(qualified)
-  }, [resources, target, close])
+  }, [resources, target, close, t])
 
   const handleScanNow = useCallback(async (resume = false) => {
     if (scanning || busy) return
+    const seq = ++scanSeqRef.current
+    const activeTarget = target
     setScanning(true)
     setError('')
     setNotice('')
-    const res = await settings.evolutionRun({ bot: target, resume, force: true })
+    const res = await settings.evolutionRun({ bot: activeTarget, resume, force: true })
+    if (!mountedRef.current || seq !== scanSeqRef.current || targetRef.current !== activeTarget) return
     setScanning(false)
     if (!res.ok) {
       setError(res.error.message)
@@ -136,14 +180,15 @@ export function MemoryPage({ target, close, status }: SettingsPageProps & { bot?
     }
     if (res.value.addedCount > 0) {
       setNotice(t('memory.evolutionExtracted', { count: res.value.addedCount }))
-      await request({ action: 'read', name: note?.name })
+      await request({ action: 'read', name: noteNameRef.current })
+      if (!mountedRef.current || seq !== scanSeqRef.current || targetRef.current !== activeTarget) return
     } else if (res.value.status === 'failed' || res.value.status === 'paused') {
       setError(res.value.reason ?? t('memory.evolutionNoSignal'))
     } else {
       setNotice(t('memory.evolutionNoSignal'))
     }
     await loadEvolutionStatus()
-  }, [scanning, busy, target, t, request, note?.name, loadEvolutionStatus])
+  }, [scanning, busy, target, t, request, loadEvolutionStatus])
 
   const locked = busy || scanning || dirty
 

@@ -1,15 +1,21 @@
 import { lastProjectLaunch, rememberProjectLaunch } from './project-launch.js'
 import { usePageHistory } from './page-history.js'
+import { useSessionNavigation } from './session-navigation.js'
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
 import { NodePanel, TargetNodesPanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
-import { hostKey, resourceHost, resolveDefaults } from '@harbor/contracts'
-import type { AgentCatalogEntry, BotRecord, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
+import { createHarborError, err, hostKey, ok, resourceHost, resolveDefaults } from '@harbor/contracts'
+import type { AgentCatalogEntry, BotRecord, Result, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
 import { createContext, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
-import { PageShellSlotsContext, type PageShellSlots } from '../../plugin-api/index.js'
+import {
+  PageShellSlotsContext,
+  type OpenSessionOutcome,
+  type OpenSessionUnavailableReason,
+  type PageShellSlots
+} from '../../plugin-api/index.js'
 import {
   Banner, Button, Panel, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
   PlusIcon, SettingsIcon,
@@ -161,7 +167,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const hasConfiguredPeers = network.peerHosts.length > 0
   const resourceLabel = hasConfiguredPeers ? hostLabel : undefined
   const [syncFailed, setSyncFailed] = useState(false)
-  const [pendingSession, setPendingSession] = useState<string | null>(null)
+  const cancelPendingSessionRef = useRef<
+    (matchSessionId?: string, notifyReason?: OpenSessionUnavailableReason) => void
+  >(() => {})
   const [desktop, setDesktop] = useState(() => window.innerWidth > 760)
   const [collapsed, setCollapsed] = useState(
     () => window.innerWidth <= 760 || localStorage.getItem('harbor.sidebar.left') !== 'open'
@@ -318,7 +326,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     let disposed = false
     const clearTransientShellUi = () => {
       setSyncFailed(false)
-      setPendingSession(null)
+      cancelPendingSessionRef.current(undefined, 'host_not_ready')
       setSearching(false)
       setFocusMode(false)
       requestPage(undefined)
@@ -402,11 +410,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             setDetailsId((previous) => (previous === session.sessionId ? null : previous))
           }
           if (session.management === 'archived') {
-            setPendingSession((previous) => (previous === session.sessionId ? null : previous))
+            cancelPendingSessionRef.current(session.sessionId)
           }
         } else if (event.payload.type === 'session.removed') {
           const { sessionId } = event.payload
-          setPendingSession((previous) => (previous === sessionId ? null : previous))
+          cancelPendingSessionRef.current(sessionId, 'not_found')
           setDetailsId((previous) => (previous === sessionId ? null : previous))
         }
       } else if (event.kind === 'agent.historyGap') {
@@ -708,28 +716,59 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       readonly targetId: string
       readonly title: string
       readonly prefillPrompt?: string
-    }): Promise<string | null> => {
-      if (!connectionKey || isHostOffline(req.targetId)) return null
+    }): Promise<Result<SessionRecord>> => {
+      const fail = (
+        code: 'UNAVAILABLE' | 'NOT_FOUND' | 'INTERNAL',
+        message: string
+      ): Result<SessionRecord> => err(createHarborError(code, message))
+      if (!connectionKey) {
+        return fail('UNAVAILABLE', locale === 'zh' ? '当前未连接到主机' : 'Not connected to host')
+      }
+      if (isHostOffline(req.targetId)) {
+        return fail('UNAVAILABLE', locale === 'zh' ? '目标主机离线，无法新建会话' : 'Target host is offline')
+      }
       const cleanTitle = req.title.trim()
       if (req.targetType === 'bot') {
-        if (!botsById.has(req.targetId) || !tools.supports('structured')) return null
+        if (!botsById.has(req.targetId)) {
+          return fail('NOT_FOUND', locale === 'zh' ? '目标 Bot 不存在或不可用' : 'Target Bot is unavailable')
+        }
+        if (!tools.supports('structured')) {
+          return fail('UNAVAILABLE', locale === 'zh' ? '当前环境不支持新建对话' : 'Structured chat is unavailable')
+        }
         clearBotError()
         const created = await useBotsStore.getState().createConversation(req.targetId, cleanTitle)
-        if (!created) return null
+        if (!created) {
+          return fail(
+            'INTERNAL',
+            useBotsStore.getState().error || (locale === 'zh' ? '创建 Bot 会话失败' : 'Failed to create Bot session')
+          )
+        }
         if (req.prefillPrompt) seedTextDraft(created.sessionId, req.prefillPrompt)
         useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session: created })
-        return created.sessionId
+        return ok(created)
       }
-      if (!workspacesById.has(req.targetId)) return null
+      if (!workspacesById.has(req.targetId)) {
+        return fail('NOT_FOUND', locale === 'zh' ? '目标项目不存在或不可用' : 'Target project is unavailable')
+      }
       if (req.targetType === 'terminal') {
-        if (!tools.supports('pty')) return null
+        if (!tools.supports('pty')) {
+          return fail('UNAVAILABLE', locale === 'zh' ? '当前环境不支持新建终端' : 'Terminal is unavailable')
+        }
         const created = await createTerminal({
           workspaceId: req.targetId,
           ...(cleanTitle ? { title: cleanTitle } : {})
         })
-        return created?.sessionId ?? null
+        if (!created) {
+          return fail(
+            'INTERNAL',
+            useTerminalsStore.getState().error || (locale === 'zh' ? '创建终端失败' : 'Failed to create terminal')
+          )
+        }
+        return ok(created)
       }
-      if (!tools.supports('structured')) return null
+      if (!tools.supports('structured')) {
+        return fail('UNAVAILABLE', locale === 'zh' ? '当前环境不支持新建对话' : 'Structured chat is unavailable')
+      }
       useAgentsStore.getState().clearError()
       const targetHost = resourceHost(req.targetId)
       const hasTargetDefaults = !targetHost || targetHost === settingsHost
@@ -749,13 +788,20 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         ...(cleanTitle ? { title: cleanTitle } : {}),
         lazy: true
       })
-      if (!created) return null
+      if (!created) {
+        return fail(
+          'INTERNAL',
+          useAgentsStore.getState().error || (locale === 'zh' ? '创建项目会话失败' : 'Failed to create project session')
+        )
+      }
       if (req.prefillPrompt) seedTextDraft(created.sessionId, req.prefillPrompt)
       useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session: created })
-      return created.sessionId
+      return ok(created)
     },
     [
       connectionKey,
+      locale,
+      isHostOffline,
       botsById,
       workspacesById,
       tools,
@@ -764,8 +810,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       settingsHost,
       remoteDefaults,
       catalog,
-      rows,
-      network.peerHosts
+      rows
     ]
   )
   const resolveTaskSessionMirror = useCallback(
@@ -946,6 +991,43 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [connectionKey, restored, currentRoute])
 
+  const overlaySessionsRef = useRef(overlaySessions)
+  overlaySessionsRef.current = overlaySessions
+
+  const sessionNav = useSessionNavigation({
+    connectionKey,
+    waiting: Boolean(waiting),
+    resources,
+    sessionsById,
+    botsBySession,
+    activeBotId,
+    localNodeId,
+    isHostOffline,
+    openWorkbenchSession: tools.openSessionOutcome,
+    pageHistoryOpen: pageHistory.open,
+    onMarkPushNavigation: markPushNavigation,
+    onSetActivePageNull: () => setActivePage(null),
+    onSetActiveBot: setActiveBot,
+    onSetActiveWorkspace: setActiveWorkspace,
+    onInspectSession: setDetailsId,
+    onSessionOpenedInWorkspace: (fromPending) => {
+      if (fromPending && window.innerWidth <= 960) setSessionsOpen(false)
+      if (window.innerWidth <= 760) setCollapsed(true)
+    },
+    onPageNavigated: (replace) => {
+      if (!replace) markPushNavigation()
+      if (overlaySessionsRef.current && !replace) setSessionsOpen(false)
+    }
+  })
+  const {
+    pendingSessionId: pendingSession,
+    openPageSession,
+    openPageNavigation,
+    requestOpenSession,
+    cancelPendingSession
+  } = sessionNav
+  cancelPendingSessionRef.current = cancelPendingSession
+
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onPopState = () => {
@@ -969,7 +1051,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setActivePage(null)
         setActiveBot(target.botId)
         if (target.sessionId && sessionsById.get(target.sessionId)?.management !== 'archived') {
-          tools.openSession(target.sessionId)
+          if (tools.openSessionOutcome(target.sessionId).status !== 'opened') {
+            navigate({ scope: botScope(target.botId) })
+          }
         } else {
           navigate({ scope: botScope(target.botId) })
         }
@@ -980,7 +1064,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         setActiveBot(null)
         setActiveWorkspace(target.workspaceId)
         if (target.sessionId && sessionsById.get(target.sessionId)?.management !== 'archived') {
-          tools.openSession(target.sessionId)
+          if (tools.openSessionOutcome(target.sessionId).status !== 'opened') {
+            navigate({ scope: projectScope(target.workspaceId) })
+          }
         } else {
           navigate({ scope: projectScope(target.workspaceId) })
         }
@@ -988,7 +1074,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
-  }, [connectionKey, restored, pages, botsById, workspacesById, sessionsById, setActiveBot, setActiveWorkspace, tools.openSession])
+  }, [connectionKey, restored, pages, botsById, workspacesById, sessionsById, setActiveBot, setActiveWorkspace, tools.openSessionOutcome, pageHistory, openPageSession])
 
   const hasUploadingAttachments = useAgentsStore((s) =>
     Object.values(s.draftsBySession).some((list) => list.some((item) => item.status === 'uploading'))
@@ -1059,22 +1145,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }, [connectionKey, restored, focusedScope, destination, pendingSession, setActiveBot, setActiveWorkspace])
 
-  // A create RPC and its session.created notification may be delivered in either order.
-  useEffect(() => {
-    if (!pendingSession || !connectionKey) return
-    if (sessionsById.get(pendingSession)?.management === 'archived') {
-      setPendingSession(null)
-      return
-    }
-    if (!resources.some((r) => r.sessionId === pendingSession)) return
-    markPushNavigation()
-    setActivePage(null)
-    tools.openSession(pendingSession)
-    if (window.innerWidth <= 960) setSessionsOpen(false)
-    if (window.innerWidth <= 760) setCollapsed(true)
-    setPendingSession(null)
-  }, [pendingSession, connectionKey, resources, sessionsById, tools.openSession])
-
   const agentTarget = agentTargetId ? workspacesById.get(agentTargetId) : undefined
 
   const handleOpenProjectModal = () => {
@@ -1092,6 +1162,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   const showPage = (plugin: PagePlugin, id?: string, host?: string, keepDrawer = false) => {
+    cancelPendingSession()
     markPushNavigation()
     setNarrowFullSidebar(false)
     setFocusMode(false)
@@ -1110,6 +1181,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   const handleSelectBot = (botId: string) => {
+    cancelPendingSession()
     markPushNavigation()
     setNarrowFullSidebar(false)
     setActivePage(null)
@@ -1139,6 +1211,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   }
 
   const handleSelectWorkspace = (workspaceId: string) => {
+    cancelPendingSession()
     markPushNavigation()
     setNarrowFullSidebar(false)
     setActivePage(null)
@@ -1186,7 +1259,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session: created })
       setActiveBot(null)
       setActiveWorkspace(created.workspaceId)
-      setPendingSession(created.sessionId)
+      requestOpenSession(created.sessionId, { mode: 'workspace', waitIfPending: true })
     }
   }
 
@@ -1197,7 +1270,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     if (created) {
       useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session: created })
       setActiveBot(botId)
-      setPendingSession(created.sessionId)
+      requestOpenSession(created.sessionId, { mode: 'workspace', waitIfPending: true })
     }
   }
 
@@ -1210,7 +1283,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       title: entry.displayName
     })
     if (created) {
-      setPendingSession(created.sessionId)
+      requestOpenSession(created.sessionId, { mode: 'workspace', waitIfPending: true })
     }
   }
 
@@ -1218,30 +1291,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session })
     setActiveBot(null)
     setActiveWorkspace(session.workspaceId)
-    setPendingSession(session.sessionId)
+    requestOpenSession(session.sessionId, { mode: 'workspace', waitIfPending: true })
     setShowAgentModal(false)
     setAgentTargetId(null)
   }
 
-  const handleSelectSession = (sessionId: string) => {
-    const session = sessionsById.get(sessionId)
-    if (!session) return
-    if (session.management === 'archived' || session?.dispatchStatus === 'uncertain') {
-      setDetailsId(sessionId)
-      return
-    }
-    markPushNavigation()
-    setActivePage(null)
-    const orig = delegationOrigin(session, localNodeId)
-    const fromBot = activeBotId && orig?.parentBotId === activeBotId
-    if (!fromBot) setActiveBot(botsBySession.get(sessionId)?.botId ?? null)
-    tools.openSession(sessionId)
-    if (window.innerWidth <= 760) setCollapsed(true)
-    const found = projectSessions.find((s) => s.sessionId === sessionId)
-    if (found && !fromBot) {
-      setActiveWorkspace(found.workspaceId)
-    }
-  }
+  const handleSelectSession = useCallback(
+    (sessionId: string): OpenSessionOutcome =>
+      requestOpenSession(sessionId, { mode: 'workspace', waitIfPending: false }),
+    [requestOpenSession]
+  )
 
   const activeBot = activeBotId ? botsById.get(activeBotId) : undefined
   const selectedResource = activeBotId ? activeBot : activeWorkspace
@@ -1252,15 +1311,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     () => selectedResource && sessionsForPicker(sessions, selectedResource, localNodeId),
     [sessions, selectedResource, localNodeId]
   )
-  function openPageSession(id: string) {
-    const target = sessionsById.get(id)
-    if (!target) return false
-    if (target.management === 'archived' || target.dispatchStatus === 'uncertain') {
-      setDetailsId(id)
-      return false
-    }
-    return Boolean(tools.openSession(id))
-  }
 
   const showingSession = presenting && tools.focusedResource?.sessionId === pageSession
   const pageShellSlots: PageShellSlots = {
@@ -1274,19 +1324,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     navigation: {
       selection: pageHistory.frame?.selection,
       depth: pageHistory.frame?.depth ?? 0,
-      open(target, options) {
-        const opened = pageHistory.open(target, openPageSession, options?.replace)
-        if (opened && !options?.replace) markPushNavigation()
-        if (overlaySessions && !options?.replace) setSessionsOpen(false)
-        return opened
-      },
+      open: openPageNavigation,
       clear(options) {
+        cancelPendingSession()
         pageHistory.reset()
         if (options?.push) markPushNavigation()
       },
       back(steps) {
+        cancelPendingSession()
         pageHistory.back(steps)
-        if (overlaySessions) setSessionsOpen(false)
+        if (overlaySessionsRef.current) setSessionsOpen(false)
       }
     }
   }
@@ -1585,7 +1632,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     handleSelectWorkspace(target)
     const created = await createTerminal({ workspaceId: target })
     if (created) {
-      setPendingSession(created.sessionId)
+      requestOpenSession(created.sessionId, { mode: 'workspace', waitIfPending: true })
     }
   }
 
@@ -1708,7 +1755,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               const promoted = await useAgentsStore.getState().promoteSideChat(sideSessionId)
               if (promoted) {
                 useTerminalsStore.getState().applySessionEvent({ type: 'session.updated', session: promoted })
-                handleSelectSession(promoted.sessionId)
+                requestOpenSession(promoted.sessionId, { mode: 'workspace', waitIfPending: true })
               }
             },
             onDeleteSideChat: async (sideSessionId) => {
@@ -2127,7 +2174,14 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           )
         })()}
 
-        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, hosts: writableHosts.length > 0 ? [{ id: '', name: localName }, ...writableHosts] : undefined, openSession: (sessionId) => { clearBotError(); setSettingsDirty(false); openSettings(null); handleSelectSession(sessionId) }}}><DefaultsContext.Provider value={defaults}>
+        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, hosts: writableHosts.length > 0 ? [{ id: '', name: localName }, ...writableHosts] : undefined, openSession: (sessionId) => {
+          const outcome = handleSelectSession(sessionId)
+          if (outcome.status === 'unavailable') return outcome
+          clearBotError()
+          setSettingsDirty(false)
+          openSettings(null)
+          return outcome
+        }}}><DefaultsContext.Provider value={defaults}>
           <settingsPlugin.Center initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
             pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
             conn={conn} remote={remote} canManageLan={canManageLan}
@@ -2208,10 +2262,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             bot={{...conversationTargetBot,name:conversationTargetBot.name+' · '+hostLabel(conversationTargetBot.botId)}}
             error={botError}
             onClose={() => setConversationBot(undefined)}
-            onCreated={(botId, sessionId) => {
+            onCreated={(botId, sessionId, session) => {
+              useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session })
               setConversationBot(undefined)
               setActiveBot(botId)
-              setPendingSession(sessionId)
+              requestOpenSession(sessionId, { mode: 'workspace', waitIfPending: true })
             }}
           />
         )}

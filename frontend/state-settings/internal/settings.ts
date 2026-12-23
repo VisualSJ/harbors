@@ -11,13 +11,19 @@ import {
 } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
+export type SettingsOpenSessionOutcome =
+  | { readonly status: 'opened' }
+  | { readonly status: 'pending' }
+  | { readonly status: 'inspected' }
+  | { readonly status: 'unavailable'; readonly reason: 'not_found' | 'offline' | 'permission' | 'host_not_ready' }
+
 type Snapshot = RequestResults['settings.read']
 export const SettingsResources = createContext<{
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
   hostLabel: (id: string) => string
   hosts?: readonly { readonly id: string; readonly name: string }[]
-  openSession?: (sessionId: string) => void
+  openSession?: (sessionId: string) => SettingsOpenSessionOutcome | void
 } | null>(null)
 
 export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {

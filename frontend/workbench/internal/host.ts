@@ -1,4 +1,4 @@
-import { settingsRoute, type SettingSection } from '../../plugin-api/index.js'
+import { settingsRoute, type OpenSessionOutcome, type SettingSection } from '../../plugin-api/index.js'
 import { randomUuid, type DiagnosticBuffer, type DiagnosticInput, type TraceContext } from '@harbor/contracts'
 import type { ComponentType, ReactNode } from 'react'
 import type { I18nKey, StatusDotTone } from '../../design-system/index.js'
@@ -523,6 +523,8 @@ export class WorkbenchHost {
     return id
   }
 
+  isOnline = () => this.online
+
   openSession = (sessionId: string) => {
     const resource = this.resources.find(r => r.sessionId === sessionId)
     if (!resource) return
@@ -530,6 +532,21 @@ export class WorkbenchHost {
       const panel = owner.plugin.panels.find(p => p.kind === resource.kind)
       if (panel) return this.execute(owner, panel.commandId, resource)
     }
+  }
+
+  openSessionOutcome = (sessionId: string): OpenSessionOutcome => {
+    if (!this.online) return { status: 'unavailable', reason: 'host_not_ready' }
+    const resource = this.resources.find(r => r.sessionId === sessionId)
+    if (!resource) return { status: 'unavailable', reason: 'not_found' }
+    for (const owner of this.snapshot.owners) {
+      const panel = owner.plugin.panels.find(p => p.kind === resource.kind)
+      if (!panel) continue
+      if (this.stopping.has(owner)) return { status: 'unavailable', reason: 'host_not_ready' }
+      return this.execute(owner, panel.commandId, resource)
+        ? { status: 'opened' }
+        : { status: 'unavailable', reason: 'host_not_ready' }
+    }
+    return { status: 'unavailable', reason: 'host_not_ready' }
   }
 
   selectScope = (scope: string, preferred?: string) => {
