@@ -96,6 +96,45 @@ export const TaskRecurrenceSafetySchema = z.enum([
   'bypass'
 ])
 
+export const TaskRunStatusSchema = z.enum([
+  'todo',
+  'running',
+  'done',
+  'failed',
+  'cancelled',
+  'skipped'
+])
+export type TaskRunStatus = z.infer<typeof TaskRunStatusSchema>
+
+export const TaskRunRecordSchema = z
+  .object({
+    runId: z.string().trim().min(1).max(160),
+    scheduledAtMs: z.number().int().nonnegative().safe().optional(),
+    triggeredAtMs: z.number().int().nonnegative().safe(),
+    finishedAtMs: z.number().int().nonnegative().safe().optional(),
+    status: TaskRunStatusSchema,
+    sessionId: z.string().trim().min(1).max(256).optional(),
+    error: z.string().max(4000).optional()
+  })
+  .strict()
+export type TaskRunRecord = z.infer<typeof TaskRunRecordSchema>
+
+export interface TaskCycleUndoSnapshot {
+  readonly runId: string
+  readonly prevStatus: TaskStatus
+  readonly prevAcceptance: string
+  readonly prevScheduleAt: number
+  readonly prevPlanned: string | null
+  readonly prevSessionId?: string
+  readonly completedAtMs: number
+}
+
+export type TaskPendingLaunchOverride =
+  | { readonly mode: 'inherit' }
+  | { readonly safetyMode: PermissionTier }
+  | { readonly nativeLaunchMode: { readonly agent: string; readonly value: string } }
+
+/** @deprecated Kept for backwards wire/storage tolerance only. */
 export const TaskExecutionGrantScopeSchema = z.enum(['single_run', 'persistent_automation'])
 export type TaskExecutionGrantScope = z.infer<typeof TaskExecutionGrantScopeSchema>
 
@@ -307,7 +346,9 @@ export const TaskCommandSchema = z
     at: positiveInt.max(8640000000000000).optional(),
     minutes: positiveInt.max(525600).optional(),
     recurrence: TaskRecurrenceSchema.optional(),
+    /** @deprecated Ignored in the unified single-task schedule model; retained for backwards compatibility. */
     keepCurrentInstance: z.boolean().optional(),
+    endRecurrence: z.boolean().optional(),
     runNowSafetyMode: TaskRecurrenceSafetySchema.nullable().optional(),
     runNowNativeLaunchMode: NativeLaunchModeSchema.optional()
   })
@@ -337,11 +378,18 @@ export interface TaskRecord extends TaskFields {
   legacyLocalId?: number
   originNodeId?: string
   deletedHlc?: string | null
+  /** @deprecated Legacy field retained read-only for historical derived tasks. */
   sourceRuleId?: TaskUid
   missedScheduleAtMs?: number
   launchSafetyMode?: PermissionTier | null
   launchSessionId?: string
   dispatchRequestedAtMs?: number
+  activeCycleRunId?: string
+  activeLaunchId?: string
+  pendingLaunchOverride?: TaskPendingLaunchOverride
+  lastCompletedCycle?: TaskCycleUndoSnapshot
+  runs?: TaskRunRecord[]
+  /** @deprecated Removed in ADR-0021 unified personal workbench; ignored by runtime. */
   executionGrant?: TaskExecutionGrant
   version: number
   status: TaskStatus
@@ -431,8 +479,9 @@ export function taskIdPrefix(nodeId: string): string {
   return nodeId.replace(/[^a-fA-F0-9]/g, '').toLowerCase().slice(0, 8).padEnd(8, '0')
 }
 
-export function taskReservedSessionId(taskUid: string): string {
-  const safe = taskUid.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120)
+export function taskReservedSessionId(taskUid: string, runId?: string): string {
+  const base = runId ? `${taskUid}_${runId}` : taskUid
+  const safe = base.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120)
   return `sess_task_${safe}`
 }
 

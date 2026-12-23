@@ -258,7 +258,8 @@ export function createBotService(options: BotServiceOptions): IBotService {
               ...(effectiveModel ? { model: effectiveModel } : {}),
               ...(effectiveEffort ? { effort: effectiveEffort } : {}),
               ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),
-              ...(nativeLaunchMode ? { nativeLaunchMode } : {})
+              ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
+              ...(options?.automated ? { automated: true } : {})
             }
           })
         )

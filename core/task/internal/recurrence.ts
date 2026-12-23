@@ -101,14 +101,31 @@ export function zonedLocalToUtcMs(
 ): number {
   const targetAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0, 0)
   let guess = targetAsUtc
-  for (let i = 0; i < 3; i++) {
+  const seen = new Set<number>()
+  for (let i = 0; i < 6; i++) {
     const p = getZonedParts(guess, timeZone)
     const guessAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second, 0)
     const diff = targetAsUtc - guessAsUtc
-    if (diff === 0) break
-    guess += diff
+    if (diff === 0) return guess
+    seen.add(guess)
+    const next = guess + diff
+    // Spring-forward DST gap (non-existent wall time): deterministically advance to the post-gap instant.
+    if (seen.has(next)) {
+      return Math.max(guess, next)
+    }
+    guess = next
   }
   return guess
+}
+
+export function formatScheduledRunLabel(ms: number, timeZone?: string): string {
+  const tz = timeZone && isValidTimeZone(timeZone) ? timeZone : localTimeZone()
+  const p = getZonedParts(ms, tz)
+  const mm = String(p.month).padStart(2, '0')
+  const dd = String(p.day).padStart(2, '0')
+  const hh = String(p.hour).padStart(2, '0')
+  const min = String(p.minute).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${min}`
 }
 
 export function daysInMonth(year: number, month: number): number {

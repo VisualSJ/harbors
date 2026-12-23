@@ -3,6 +3,7 @@ import { isRecurringSchedule, type TaskRecord, type TaskSessionMirror, type Task
 import {
   Button,
   CalendarIcon,
+  ClockIcon,
   DropdownMenu,
   MoreIcon,
   CheckIcon,
@@ -11,7 +12,9 @@ import {
   FileTextIcon,
   FlagIcon,
   HostLabel,
+  PauseIcon,
   PlayIcon,
+  RepeatIcon,
   StarIcon,
   StatusDot,
   TaskIcon,
@@ -26,6 +29,7 @@ import {
   descendantAttention,
   targetLabel,
   formatMissedTime,
+  formatScheduleCompactBadge,
   formatShortDay,
   formatShortDue,
   lanes,
@@ -247,7 +251,8 @@ export function TaskBoard({
                 : summary?.label
               const isBlocked = Boolean(relations?.waiting.get(key)?.size)
               const isClosed = t.status === 'done' || t.status === 'cancelled'
-              const writable = (canPlan?.(t) ?? true) && canEditTask(t) && !isRecurringSchedule(t.schedule)
+              const isRecurring = isRecurringSchedule(t.schedule)
+              const writable = (canPlan?.(t) ?? true) && canEditTask(t)
               const canToggleCheck = isClosed ? Boolean(onReopen && writable) : Boolean(onComplete && writable && !isBlocked)
               const canQuickStart = Boolean(
                 onStart &&
@@ -259,6 +264,8 @@ export function TaskBoard({
               )
               const willLaunchBot = Boolean(t.assigneeBotId && taskSessionIds(t).length === 0)
               const dueInfo = t.due != null ? formatShortDue(t.due, today, locale) : undefined
+              const scheduleBadge =
+                !isClosed && t.schedule ? formatScheduleCompactBadge(t.schedule, today, locale) : undefined
               const showTodayStar = filter !== 'today' && t.planned === today && !isClosed
 
               const rowNode = (
@@ -278,7 +285,9 @@ export function TaskBoard({
                         ? hint?.text ?? l('等待前置任务完成', 'Waiting on prerequisites')
                         : isClosed
                           ? l('重新打开', 'Reopen')
-                          : l('标记完成', 'Mark done')
+                          : isRecurring
+                            ? l('完成本期', 'Complete this cycle')
+                            : l('标记完成', 'Mark done')
                     }
                   >
                     <button
@@ -287,7 +296,15 @@ export function TaskBoard({
                       data-checked={isClosed || undefined}
                       data-blocked={(!isClosed && isBlocked) || undefined}
                       disabled={!!busy || !canToggleCheck}
-                      aria-label={(isClosed ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + t.title}
+                      aria-label={
+                        (isClosed
+                          ? l('重新打开', 'Reopen')
+                          : isRecurring
+                            ? l('完成本期', 'Complete this cycle')
+                            : l('标记完成', 'Mark done')) +
+                        ' ' +
+                        t.title
+                      }
                       onClick={(e) => {
                         e.stopPropagation()
                         if (isClosed) onReopen?.(t)
@@ -340,8 +357,24 @@ export function TaskBoard({
                     </span>
                   </button>
 
-                  {(onPlan || count || summary || dueInfo || canQuickStart || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
+                  {(onPlan || count || summary || dueInfo || scheduleBadge || canQuickStart || (t.missedScheduleAtMs !== undefined && !isClosed && onConfirmMissedRun)) && (
                     <span className="task-row__trail">
+                      {scheduleBadge && (
+                        <span
+                          className="task-tree__sched"
+                          data-paused={t.schedule?.paused || undefined}
+                          data-recurring={isRecurring || undefined}
+                        >
+                          {t.schedule?.paused ? (
+                            <PauseIcon size={10} aria-hidden />
+                          ) : isRecurring ? (
+                            <RepeatIcon size={10} aria-hidden />
+                          ) : (
+                            <ClockIcon size={10} aria-hidden />
+                          )}
+                          <span>{t.schedule?.paused ? l('已暂停', 'Paused') : scheduleBadge}</span>
+                        </span>
+                      )}
                       {canQuickStart && onStart && (
                         <Tooltip
                           content={
@@ -368,17 +401,25 @@ export function TaskBoard({
                         </Tooltip>
                       )}
                       {t.missedScheduleAtMs !== undefined && !isClosed && writable && onConfirmMissedRun && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={busy}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            onConfirmMissedRun(t)
-                          }}
+                        <Tooltip
+                          content={
+                            isBlocked
+                              ? hint?.text ?? l('等待前置依赖完成后可运行', 'Waiting on prerequisites')
+                              : l('立即补跑该期定时任务', 'Run missed schedule now')
+                          }
                         >
-                          {l('立即运行', 'Run now')}
-                        </Button>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={busy || isBlocked}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onConfirmMissedRun(t)
+                            }}
+                          >
+                            {l('立即运行', 'Run now')}
+                          </Button>
+                        </Tooltip>
                       )}
                       {count && (
                         <SubtaskPieRing
@@ -457,7 +498,7 @@ export function TaskBoard({
                                 label: t.priority <= 1 ? l('设为普通优先级', 'Normal priority') : l('标为重要 (P1)', 'Mark important (P1)'),
                                 onSelect: () => onPriority(t, t.priority <= 1 ? 2 : 1)
                               }] : []),
-                              ...(writable && onAddSubtask ? [
+                              ...(writable && !isRecurring && onAddSubtask ? [
                                 { id: 'child', label: l('添加子任务', 'Add subtask'), onSelect: () => onAddSubtask(t) }
                               ] : []),
                               { id: 'copy', label: l('复制为新任务', 'Duplicate'), onSelect: () => onDuplicate(t) },

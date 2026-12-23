@@ -64,13 +64,33 @@ describe('CLI personal task list filtering and status formatting', () => {
         makeTask('12', { priority: 1, status: 'in_progress', title: 'Redesign board' })
       )
     ).toBe('#12  P1  in_progress  Redesign board')
+
+    expect(
+      formatTaskListLine(
+        makeTask('13', {
+          priority: 2,
+          status: 'todo',
+          title: 'Daily digest',
+          schedule: {
+            at: Date.UTC(2026, 6, 1, 1, 0, 0),
+            paused: true,
+            recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'Asia/Shanghai' }
+          },
+          missedScheduleAtMs: Date.UTC(2026, 5, 30, 1, 0, 0),
+          activeCycleRunId: 'slot-2026-06-30T09-00'
+        })
+      )
+    ).toBe('#13  P2  todo  Daily digest  [daily 09:00 Asia/Shanghai] [paused] [missed] [active]')
   })
 
-  it('filters tasks by --status and --all', () => {
+  it('filters tasks by --status, --all, --scheduled, and --recurring', () => {
     const rows = [
       makeTask('1', { status: 'todo' }),
-      makeTask('2', { status: 'in_progress' }),
-      makeTask('3', { status: 'done' }),
+      makeTask('2', { status: 'in_progress', schedule: { at: 1_000 } }),
+      makeTask('3', {
+        status: 'todo',
+        schedule: { at: 2_000, recurrence: { mode: 'calendar', frequency: 'daily' } }
+      }),
       makeTask('4', { status: 'cancelled' }),
       makeTask('5', { status: 'done', archived: true })
     ]
@@ -78,8 +98,10 @@ describe('CLI personal task list filtering and status formatting', () => {
     expect(filterTaskList(rows, {}).map((t) => t.id)).toEqual(['1', '2', '3', '4'])
     expect(filterTaskList(rows, { all: true }).map((t) => t.id)).toEqual(['1', '2', '3', '4', '5'])
     expect(filterTaskList(rows, { status: 'in_progress' }).map((t) => t.id)).toEqual(['2'])
-    expect(filterTaskList(rows, { status: 'done', all: true }).map((t) => t.id)).toEqual(['3', '5'])
-    expect(filterTaskList(rows, { status: 'todo' }).map((t) => t.id)).toEqual(['1'])
+    expect(filterTaskList(rows, { status: 'done', all: true }).map((t) => t.id)).toEqual(['5'])
+    expect(filterTaskList(rows, { status: 'todo' }).map((t) => t.id)).toEqual(['1', '3'])
+    expect(filterTaskList(rows, { scheduled: true }).map((t) => t.id)).toEqual(['2', '3'])
+    expect(filterTaskList(rows, { recurring: true }).map((t) => t.id)).toEqual(['3'])
   })
 
   it('rejects invalid --status, missing --confirm on delete, and Bot/Worker callers before opening RPC', async () => {
@@ -181,5 +203,21 @@ describe('CLI personal task list filtering and status formatting', () => {
     })
     expect(badEditSafety.exitCode).toBe(2)
     expect('error' in badEditSafety ? badEditSafety.error?.message : '').toContain('--safety')
+
+    const badTz = await runTask({
+      subcommand: 'schedule',
+      positionals: ['rule-1'],
+      flags: { every: 'daily', timezone: 'Mars/Olympus_Mons' }
+    })
+    expect(badTz.exitCode).toBe(2)
+    expect('error' in badTz ? badTz.error?.message : '').toContain('--timezone')
+
+    const tzWithoutEvery = await runTask({
+      subcommand: 'schedule',
+      positionals: ['rule-1'],
+      flags: { timezone: 'Asia/Shanghai' }
+    })
+    expect(tzWithoutEvery.exitCode).toBe(2)
+    expect('error' in tzWithoutEvery ? tzWithoutEvery.error?.message : '').toContain('--every')
   })
 })

@@ -10,7 +10,6 @@ import { createHubServer } from '../../hub/index.js'
 import { createManagedTokenRegistry, DEFAULT_MANAGED_TOKEN_TTL_MS } from '../../server/auth/index.js'
 import { createNodes, validatePairWebBaseUrl } from '../../server/nodes/internal/nodes.js'
 import { startHarborDaemon, type HarborDaemonHandle } from '../../server/index.js'
-import { taskNeedsReauthorization, taskReauthMessage } from '../../frontend/feature-task/internal/task-view.js'
 
 const tempDirs: string[] = []
 const closeables: Array<() => Promise<unknown> | unknown> = []
@@ -310,8 +309,8 @@ describe('Fix 3: managed token in-place & sliding renewal beyond 24h', () => {
   })
 })
 
-describe('Fix 4: missing executionGrant pauses & logs once, UI helper flags re-auth, resume re-signs', () => {
-  it('pauses and logs once for recurring & one-shot tasks lacking executionGrant, then resumes after re-auth', () => {
+describe('Fix 4: ADR-0021 personal workbench runs legacy scheduled tasks without executionGrant lock', () => {
+  it('loads legacy scheduled rows with or without executionGrant and triggers them in-place without spurious pauses', () => {
     const dir = makeTempDir('hb-task-grant-missing-')
     const dbPath = join(dir, 'tasks.db')
     let nowMs = 1_700_000_000_000
@@ -324,7 +323,8 @@ describe('Fix 4: missing executionGrant pauses & logs once, UI helper flags re-a
       {
         action: 'create',
         fields: { title: 'Daily Audit', assigneeBotId: 'bot-1' },
-        recurrence: { mode: 'calendar', frequency: 'custom_minutes', minutes: 60 }
+        at: nowMs + 60_000,
+        minutes: 60
       },
       { kind: 'local_admin' }
     )
@@ -338,53 +338,38 @@ describe('Fix 4: missing executionGrant pauses & logs once, UI helper flags re-a
     )
     service.close()
 
-    // Strip executionGrant in storage to simulate pre-grant legacy tasks
+    // Inject a legacy executionGrant blob on one row and omit it on the other to verify silent tolerance
     const db = new DatabaseSync(dbPath)
     const allRows = db.prepare('SELECT uid, data FROM tasks').all() as { uid: string; data: string }[]
     for (const row of allRows) {
       const parsed = JSON.parse(row.data) as Record<string, unknown>
-      if (parsed.id === rec.id || parsed.id === once.id) {
+      if (parsed.id === rec.id) {
+        parsed.executionGrant = { grantId: 'legacy_grant', authorizationStatus: 'invalidated' }
+        db.prepare('UPDATE tasks SET data = ? WHERE uid = ?').run(JSON.stringify(parsed), row.uid)
+      } else if (parsed.id === once.id) {
         delete parsed.executionGrant
         db.prepare('UPDATE tasks SET data = ? WHERE uid = ?').run(JSON.stringify(parsed), row.uid)
       }
     }
     db.close()
 
-    // Reopen service so in-memory cache loads the stripped rows
     const reloaded = createTaskService(dbPath, { now: () => nowMs })
     closeables.push(() => reloaded.close())
 
     const beforeTick = reloaded.list().find((t) => t.id === rec.id)!
-    expect(taskNeedsReauthorization(beforeTick)).toBe(true)
-    expect(taskReauthMessage(beforeTick, 'zh')).toContain('重新授权')
+    expect(beforeTick.executionGrant).toBeUndefined()
 
-    // Advance past due time and tick TWICE -> must pause and log EXACTLY ONCE per task
-    nowMs += 120 * 60 * 1000
+    // Advance on time for both tasks -> both trigger cleanly in-place without pausing
+    nowMs += 60_000
     reloaded.tick(nowMs)
-    reloaded.tick(nowMs + 5000)
 
     const recAfter = reloaded.list().find((t) => t.id === rec.id)!
-    expect(recAfter.schedule?.paused).toBe(true)
-    const recGrantLogs = recAfter.history.filter((h) => h.action === 'grant_invalidated')
-    expect(recGrantLogs).toHaveLength(1)
-    expect(recGrantLogs[0]!.note).toContain('TaskExecutionGrant')
+    expect(recAfter.schedule?.paused).toBeFalsy()
+    expect(recAfter.status).toBe('in_progress')
+    expect(recAfter.runs).toHaveLength(1)
 
     const onceAfter = reloaded.list().find((t) => t.id === once.id)!
-    expect(onceAfter.schedule?.paused).toBe(true)
-    const onceGrantLogs = onceAfter.history.filter((h) => h.action === 'grant_invalidated')
-    expect(onceGrantLogs).toHaveLength(1)
-
-    // Re-authorize via resume -> issues active grant, unpauses, and next tick runs cleanly
-    const resumedRec = reloaded.command(
-      { action: 'resume', id: rec.id, version: recAfter.version },
-      { kind: 'local_admin' }
-    )
-    expect(resumedRec.executionGrant?.authorizationStatus).toBe('active')
-    expect(resumedRec.schedule?.paused).toBeFalsy()
-    expect(taskNeedsReauthorization(resumedRec)).toBe(false)
-
-    reloaded.tick(nowMs + 10_000)
-    const spawned = reloaded.list().filter((t) => t.sourceRuleId === rec.id)
-    expect(spawned).toHaveLength(1)
+    expect(onceAfter.status).toBe('in_progress')
+    expect(onceAfter.schedule).toBeUndefined()
   })
 })

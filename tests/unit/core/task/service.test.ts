@@ -68,16 +68,19 @@ it('manages the personal task lifecycle, blockers, comments, archive and guarded
   }
 })
 
-it('runs personal recurring rules and one-time scheduled reminders without Bot execution', () => {
-  const tasks = createTaskService(':memory:')
+it('runs personal recurring tasks and one-time scheduled reminders in-place without Bot execution', () => {
+  let clock = 500
+  const tasks = createTaskService(':memory:', { now: () => clock })
   try {
     const rule = tasks.command({
       action: 'create',
-      fields: { title: 'Weekly review', tags: ['habit'], priority: 1 },
+      fields: { title: 'Weekly review', tags: ['habit'], priority: 1, due: 9_999 },
       at: 1_000,
       minutes: 60
     })
-    expect(() => tasks.command({ action: 'start', id: rule.id })).toThrow('循环规则本身仅支持')
+    // Recurring tasks auto-clear fixed due date
+    expect(rule.due).toBeNull()
+    // Bidirectional ban on parent/depends involving recurring tasks
     expect(() =>
       tasks.command({
         action: 'create',
@@ -85,7 +88,13 @@ it('runs personal recurring rules and one-time scheduled reminders without Bot e
         at: 1_000,
         minutes: 30
       })
-    ).toThrow('循环规则不能包含父任务或前置依赖')
+    ).toThrow('循环任务不能包含父任务或前置依赖')
+    expect(() =>
+      tasks.command({
+        action: 'create',
+        fields: { title: 'Child of recurring', parent: rule.id }
+      })
+    ).toThrow('不能将循环任务设为父任务或前置依赖')
 
     const reminder = tasks.command({
       action: 'create',
@@ -94,22 +103,29 @@ it('runs personal recurring rules and one-time scheduled reminders without Bot e
     tasks.command({ action: 'schedule', id: reminder.id, at: 2_000 })
 
     tasks.command({ action: 'pause', id: rule.id })
-    tasks.tick(5_000)
+    clock = 5_000
+    tasks.tick(clock)
     expect(tasks.list()).toHaveLength(2)
     expect(tasks.list().find((t) => t.id === reminder.id)?.status).toBe('in_progress')
 
-    tasks.command({ action: 'resume', id: rule.id })
-    tasks.tick(1_000 + 60 * 60_000)
+    // Resume advances expired recurring schedule.at to next future cycle instead of misfiring immediately
+    const resumed = tasks.command({ action: 'resume', id: rule.id })
+    expect(resumed.schedule?.at).toBe(1_000 + 60 * 60_000)
+
+    clock = 1_000 + 60 * 60_000
+    tasks.tick(clock)
     const all = tasks.list()
-    expect(all).toHaveLength(3)
-    const spawned = all.find((t) => t.id !== rule.id && t.id !== reminder.id)!
-    expect(spawned).toMatchObject({
+    expect(all).toHaveLength(2)
+    const triggered = all.find((t) => t.id === rule.id)!
+    expect(triggered).toMatchObject({
       title: 'Weekly review',
       status: 'todo',
-      author: `schedule ${rule.id}`,
       tags: ['habit']
     })
-    expect(all.find((t) => t.id === rule.id)?.schedule?.at).toBe(1_000 + 120 * 60_000)
+    expect(triggered.activeCycleRunId).toBeDefined()
+    expect(triggered.runs).toHaveLength(1)
+    expect(triggered.runs?.[0]?.status).toBe('todo')
+    expect(triggered.schedule?.at).toBe(1_000 + 120 * 60_000)
 
     const unscheduled = tasks.command({ action: 'unschedule', id: rule.id })
     expect(unscheduled.schedule).toBeUndefined()
@@ -402,9 +418,9 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
       fields: { title: 'Initial Title', assigneeBotId: 'bot_1' },
       at: Date.now() + 60_000
     })
-    expect(created.executionGrant?.authorizationStatus).toBe('active')
+    expect(created.executionGrant).toBeUndefined()
 
-    // Managed session can append comment without invalidating grant
+    // Managed session can append comment
     const commented = tasks.command(
       { action: 'comment', id: created.id, note: 'Session note summary' },
       { kind: 'managed_session', sessionId: 'sess_abc' }
@@ -414,9 +430,8 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
       author: 'session:sess_abc',
       note: 'Session note summary'
     })
-    expect(commented.executionGrant?.authorizationStatus).toBe('active')
 
-    // Managed session rename records old -> new trail, preserves session author, and invalidates active grant
+    // Managed session rename records old -> new trail and preserves session author
     const renamed = tasks.command(
       { action: 'edit', id: created.id, fields: { title: 'Refined Title' }, note: '按用户要求重命名' },
       { kind: 'managed_session', sessionId: 'sess_abc' }
@@ -427,7 +442,6 @@ it('preserves session:<id> history authors, logs old -> new rename trails, and g
       author: 'session:sess_abc',
       note: '标题：Initial Title → Refined Title\n按用户要求重命名'
     })
-    expect(renamed.executionGrant?.authorizationStatus).toBe('invalidated')
 
     // Managed session is blocked from editing non-title fields or changing status
     expect(() =>

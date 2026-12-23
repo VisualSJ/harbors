@@ -2,6 +2,7 @@ import { DelegateStartRejected } from '../../nodes/index.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
 import {
   hostKey,
+  isRecurringSchedule,
   onHostId,
   resourceHost,
   sanitizeLogArg,
@@ -10,10 +11,12 @@ import {
   type NodeDelegateResult,
   type PermissionTier,
   type Result,
+  type TaskRecord,
   type TaskSessionSnapshot
 } from '@harbor/contracts'
 import {
   buildTaskPromptContext,
+  formatScheduledRunLabel,
   formatTaskPrompt,
   type createTaskService,
   type WorkerService
@@ -50,15 +53,20 @@ export interface TaskBotLauncher {
   isPeerOnline?(hostId: string): boolean
   peerName?(hostId: string): string | undefined
   hasBot(botId: string): boolean
-  resolveBotSafetyCeiling?(botId: string): PermissionTier
   isSessionRunning(sessionId: string): boolean
+  isSessionIdleAfterTurn?(sessionId: string): boolean
+  hibernateSession?(sessionId: string): Promise<void> | void
   readSessionPreview?(sessionId: string): string | undefined
   cleanupSession?(sessionId: string): Promise<void> | void
   startConversation(
     botId: string,
     title: string,
     prompt: string,
-    options?: { readonly safetyMode?: PermissionTier; readonly nativeLaunchMode?: { readonly agent: string; readonly value: string } }
+    options?: {
+      readonly safetyMode?: PermissionTier
+      readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
+      readonly automated?: boolean
+    }
   ): Promise<{ readonly sessionId: string; kickoff(): Promise<Result<void>> } | null>
   startRemoteConversation?(
     hostId: string,
@@ -66,8 +74,43 @@ export interface TaskBotLauncher {
     reservedSessionId: string,
     title: string,
     prompt: string,
-    options?: { readonly safetyMode?: PermissionTier; readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }; readonly personalOwner?: boolean }
+    options?: {
+      readonly safetyMode?: PermissionTier
+      readonly nativeLaunchMode?: { readonly agent: string; readonly value: string }
+      readonly personalOwner?: boolean
+    }
   ): Promise<RemoteLaunch | null>
+}
+
+function resolveTaskLaunchModes(task: TaskRecord): {
+  safetyMode?: PermissionTier
+  nativeLaunchMode?: { readonly agent: string; readonly value: string }
+} {
+  const ov = task.pendingLaunchOverride
+  if (ov) {
+    if ('mode' in ov && ov.mode === 'inherit') return {}
+    if ('nativeLaunchMode' in ov && ov.nativeLaunchMode) {
+      return { nativeLaunchMode: ov.nativeLaunchMode }
+    }
+    if ('safetyMode' in ov && ov.safetyMode) {
+      return { safetyMode: ov.safetyMode }
+    }
+    return {}
+  }
+  const nativeLaunchMode = task.nativeLaunchMode ?? task.schedule?.recurrence?.nativeLaunchMode
+  if (nativeLaunchMode) return { nativeLaunchMode }
+  const safetyMode = task.launchSafetyMode ?? task.schedule?.recurrence?.launchSafetyMode
+  return safetyMode ? { safetyMode } : {}
+}
+
+function buildTaskSessionTitle(task: TaskRecord): string {
+  if (!task.activeCycleRunId) return task.title.slice(0, 120)
+  const run = task.runs?.find((r) => r.runId === task.activeCycleRunId)
+  const ts = run?.triggeredAtMs ?? run?.scheduledAtMs ?? Date.now()
+  const label = formatScheduledRunLabel(ts, task.schedule?.recurrence?.timeZone)
+  const suffix = ` · ${label}`
+  const maxBase = Math.max(1, 120 - suffix.length)
+  return `${task.title.slice(0, maxBase)}${suffix}`
 }
 
 interface Services {
@@ -91,6 +134,42 @@ export function createBusinessPlugins(
   let claimed = !recoverWorkers
   const backoff = createUncertainBackoff()
   const launchingTasks = new Set<string>()
+  const initialTurnDone = new Set<string>()
+
+  function reconcileCalendarBotRuns() {
+    if (!claimed || !tasks || !taskLauncher || !runtime.available('task')) return
+    for (const t of tasks.list()) {
+      if (
+        t.archived ||
+        t.status !== 'in_progress' ||
+        !isRecurringSchedule(t.schedule) ||
+        t.schedule?.recurrence?.mode === 'after_completion' ||
+        !t.activeCycleRunId ||
+        t.activeLaunchId !== undefined ||
+        t.launchError ||
+        !t.launchSessionId ||
+        launchingTasks.has(t.id)
+      ) {
+        continue
+      }
+      const sid = t.launchSessionId
+      if (resourceHost(sid)) {
+        if (t.sessionRefs?.[sid]?.lastState === 'idle') {
+          tasks.completeCalendarRun(t.id, t.activeCycleRunId, sid)
+        }
+        continue
+      }
+      const finished = taskLauncher.isSessionIdleAfterTurn
+        ? taskLauncher.isSessionIdleAfterTurn(sid)
+        : initialTurnDone.has(sid) && !taskLauncher.isSessionRunning(sid)
+      if (!finished) continue
+      const done = tasks.completeCalendarRun(t.id, t.activeCycleRunId, sid)
+      if (done) {
+        initialTurnDone.delete(sid)
+        void Promise.resolve(taskLauncher.hibernateSession?.(sid)).catch(() => {})
+      }
+    }
+  }
 
   async function sendInitialPrompt(id: string, sessionId: string, send: () => Promise<Result<void>>) {
     let sent: Result<void>
@@ -104,7 +183,10 @@ export function createBusinessPlugins(
       const unknown = ['TIMEOUT', 'OUTCOME_UNKNOWN'].includes(sent.error.code)
       tasks?.launchFailed(id, sessionId,
         (unknown ? '首条消息发送结果未知，请核对原对话。' : '首条消息发送失败。') + sent.error.message)
+      return
     }
+    initialTurnDone.add(sessionId)
+    reconcileCalendarBotRuns()
   }
 
   function dispatchReadyBotTasks() {
@@ -136,46 +218,37 @@ export function createBusinessPlugins(
         isRemote ? undefined : taskLauncher.readSessionPreview,
         { isCrossHost: isRemote, shareSessionPreviews: !isRemote }
       )
+      const resolvedModes = resolveTaskLaunchModes(ready)
+      const title = buildTaskSessionTitle(ready)
+      const launchId = ready.activeLaunchId ?? ready.id
+
       if (isRemote) {
         if (!taskLauncher.isPeerOnline?.(targetHost)) continue
-        const remoteGrantCheck = tasks.verifyExecutionGrant(ready.id, {
-          isCrossHost: true,
-          requestedSafetyMode: ready.launchSafetyMode ?? undefined
-        })
-        const reserved = taskReservedSessionId(ready.id)
+        const reserved = taskReservedSessionId(ready.id, ready.activeCycleRunId)
         const qualifiedReserved = hostKey(targetHost, reserved)
         const botId = ready.assigneeBotId
-        const grantId = ready.executionGrant?.grantId
-        if (!grantId) continue
-        const pending = tasks.remoteLaunchPending(ready.id, grantId, botId, qualifiedReserved)
+        const pending = tasks.remoteLaunchPending(ready.id, launchId, botId, qualifiedReserved)
         // A new ledger relationship must not turn an existing reservation into another start.
         if (pending) {
           if (!taskLauncher.probeRemoteConversation || backoff.shouldSkip(ready.id)) continue
         } else if (taskLauncher.isLedgerPeer?.(targetHost) || !taskLauncher.startRemoteConversation) continue
-        if (!remoteGrantCheck.ok) {
-          if (pending) continue
-          tasks.launchFailed(ready.id, qualifiedReserved, remoteGrantCheck.reason)
-          continue
-        }
         launchingTasks.add(ready.id)
         activeRunning++
         const prompt = formatTaskPrompt(ready, promptContext, { isCrossHost: true })
         const rawBotId = onHostId(targetHost, ready.assigneeBotId)
-        const title = ready.title.slice(0, 120)
-        const effectiveSafety =
-          remoteGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
         const launchOptions = {
-          ...(effectiveSafety ? { safetyMode: effectiveSafety } : {}),
-          ...(ready.nativeLaunchMode ? { nativeLaunchMode: ready.nativeLaunchMode } : {}),
-          personalOwner: remoteGrantCheck.grant.personalOwner === true && remoteGrantCheck.grant.grantedBy.kind === 'local_admin'
+          ...(resolvedModes.safetyMode ? { safetyMode: resolvedModes.safetyMode } : {}),
+          ...(resolvedModes.nativeLaunchMode ? { nativeLaunchMode: resolvedModes.nativeLaunchMode } : {}),
+          personalOwner: true
         }
         void (async () => {
           let releaseTask: (() => void) | undefined
+          let shouldReconcile = false
           try {
             if (!claimed || !runtime.available('task')) return
             releaseTask = runtime.acquire('task.manage', 1)
             // Commit before crossing the network, including the crash window before the reply.
-            if (!pending) tasks.reserveRemoteLaunch(ready.id, grantId, botId, qualifiedReserved)
+            if (!pending) tasks.reserveRemoteLaunch(ready.id, launchId, botId, qualifiedReserved)
             const started = pending
               ? await taskLauncher.probeRemoteConversation!(targetHost, rawBotId, reserved)
               : await taskLauncher.startRemoteConversation!(
@@ -194,15 +267,27 @@ export function createBusinessPlugins(
               kind: 'bot',
               lastState: started.lastState ?? 'running'
             }
-            const linked = tasks.linkSession(ready.id, ready.version, hostKey(targetHost, started.sessionId),
-              snapshot, botId, grantId)
+            const linked = tasks.linkSession(
+              ready.id,
+              ready.version,
+              hostKey(targetHost, started.sessionId),
+              snapshot,
+              botId,
+              ready.activeLaunchId
+            )
             if (linked) {
               tasks.clearRemoteLaunch(ready.id)
               backoff.delete(ready.id)
+              shouldReconcile = started.lastState === 'idle'
             }
           } catch (error) {
             if (!pending && error instanceof DelegateStartRejected) {
-              tasks.launchFailed(ready.id, qualifiedReserved, '跨机任务启动失败：' + error.message, grantId)
+              tasks.launchFailed(
+                ready.id,
+                qualifiedReserved,
+                '跨机任务启动失败：' + error.message,
+                ready.activeLaunchId
+              )
               tasks.clearRemoteLaunch(ready.id)
             } else {
               backoff.recordRunning(ready.id, targetHost)
@@ -211,6 +296,7 @@ export function createBusinessPlugins(
           } finally {
             releaseTask?.()
             launchingTasks.delete(ready.id)
+            if (shouldReconcile) reconcileCalendarBotRuns()
           }
         })()
         continue
@@ -219,40 +305,24 @@ export function createBusinessPlugins(
       if (!runtime.available('bot')) continue
       const rawBotId = targetHost ? onHostId(targetHost, ready.assigneeBotId) : ready.assigneeBotId
       if (!taskLauncher.hasBot(rawBotId)) continue
-      const localCeiling = taskLauncher.resolveBotSafetyCeiling?.(rawBotId)
-      const localGrantCheck = tasks.verifyExecutionGrant(ready.id, {
-        isCrossHost: false,
-        requestedSafetyMode: ready.launchSafetyMode ?? undefined,
-        ...(localCeiling ? { targetCeilingMode: localCeiling } : {})
-      })
-      if (!localGrantCheck.ok) {
-        tasks.launchFailed(ready.id, taskReservedSessionId(ready.id), localGrantCheck.reason)
-        continue
-      }
       launchingTasks.add(ready.id)
       activeRunning++
       const prompt = formatTaskPrompt(ready, promptContext)
-      const title = ready.title.slice(0, 120)
-      const effectiveLocalSafety =
-        localGrantCheck.effectiveSafetyMode ?? ready.launchSafetyMode ?? undefined
-      const launchOptions = effectiveLocalSafety || ready.nativeLaunchMode ? {
-        ...(effectiveLocalSafety ? { safetyMode: effectiveLocalSafety } : {}),
-        ...(ready.nativeLaunchMode ? { nativeLaunchMode: ready.nativeLaunchMode } : {})
-      } : undefined
+      const isAutomatedCalendarRun =
+        isRecurringSchedule(ready.schedule) && ready.schedule?.recurrence?.mode !== 'after_completion'
+      const launchOptions =
+        resolvedModes.safetyMode || resolvedModes.nativeLaunchMode || isAutomatedCalendarRun
+          ? {
+              ...(resolvedModes.safetyMode ? { safetyMode: resolvedModes.safetyMode } : {}),
+              ...(resolvedModes.nativeLaunchMode ? { nativeLaunchMode: resolvedModes.nativeLaunchMode } : {}),
+              ...(isAutomatedCalendarRun ? { automated: true } : {})
+            }
+          : undefined
       void (async () => {
         let releaseTask: (() => void) | undefined
         let releaseBot: (() => void) | undefined
         try {
           if (!claimed || !runtime.available('task') || !runtime.available('bot')) return
-          const recheck = tasks.verifyExecutionGrant(ready.id, {
-            isCrossHost: false,
-            requestedSafetyMode: ready.launchSafetyMode ?? undefined,
-            ...(localCeiling ? { targetCeilingMode: localCeiling } : {})
-          })
-          if (!recheck.ok) {
-            tasks.launchFailed(ready.id, taskReservedSessionId(ready.id), recheck.reason)
-            return
-          }
           releaseTask = runtime.acquire('task.manage', 1)
           releaseBot = runtime.acquire('bot.execute', 1)
           const started = await taskLauncher.startConversation(
@@ -267,7 +337,8 @@ export function createBusinessPlugins(
             ready.version,
             started.sessionId,
             undefined,
-            ready.assigneeBotId ?? undefined
+            ready.assigneeBotId ?? undefined,
+            ready.activeLaunchId
           )
           if (!linked) {
             await Promise.resolve(taskLauncher.cleanupSession?.(started.sessionId)).catch(() => {})
@@ -288,7 +359,12 @@ export function createBusinessPlugins(
             sanitizeLogArg(error)
           )
           const msg = error instanceof Error ? error.message : String(error)
-          tasks.launchFailed(ready.id, taskReservedSessionId(ready.id), '任务启动失败：' + msg)
+          tasks.launchFailed(
+            ready.id,
+            taskReservedSessionId(ready.id, ready.activeCycleRunId),
+            '任务启动失败：' + msg,
+            ready.activeLaunchId
+          )
         } finally {
           releaseBot?.()
           releaseTask?.()
@@ -309,6 +385,7 @@ export function createBusinessPlugins(
           tasks.handoff()
         })
         scope.job('scheduler', () => {
+          reconcileCalendarBotRuns()
           tasks.tick()
           dispatchReadyBotTasks()
         })

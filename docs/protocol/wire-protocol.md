@@ -188,21 +188,21 @@ RPC 请求、响应和服务端事件可含顶层 trace，包含 UUID 格式 tra
 
 v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 `task.manage` 业务插件开关控制（停用时返回 `UNAVAILABLE`）。任务采用全局唯一紧凑 `TaskUid`（兼容解析本机旧整数别名 `legacyLocalId` 与唯一短前缀）。完整字段及约束见 [TaskCommandSchema 和 TaskRecord](../../contracts/wire/internal/tasks.ts)。
 
-- `task.list`：`{ compact?: boolean, selected?: string | number }` → 返回当前接入主机漫游账本中的 `TaskRecord[]`（含归档项；`compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionRefs`、`sessionMirrors`、`sourceRuleId`、`missedScheduleAtMs`、`launchSafetyMode` 与 `schedule` 以支撑原地瞬开和多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。纯计算节点不被前端轮询 `task.list`。
-- `task.change`：接收 `action`、任务引用 `id`（`create` 除外）、可选乐观锁 `version`、`fields`、`sessionId` / `sessionSnapshot`（`link` / `unlink`）、`note`、`at`、`minutes`、结构化 `recurrence` 与可选 `keepCurrentInstance`（从普通任务排期浮层设重复时保留当前待办实例并原子创建/关联循环母版），返回变更后的 `TaskRecord`（`runNow` 返回新派生的待办实例，`delete` 返回被删记录）。写入结果未知时先查询，禁止自动重发。
-- 任务状态统一收敛为四态：`todo | in_progress | done | cancelled`，无交付验收子状态与会话锁；单向跨机活书签列表 `sessionIds: string[]`（向后兼容首项 `sessionId`，远端引用格式 `@<nodeId>/<sessionId>` 并附 `sessionRefs` 离线显示快照）仅保存在任务插件侧，核心会话与 Bot 零感知。
-- `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选本机或跨主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；已取消子任务不阻塞父任务。
+- `task.list`：`{ compact?: boolean, selected?: string | number }` → 返回当前接入主机漫游账本中的 `TaskRecord[]`（含归档项；`compact: true` 时保留 `description`、`acceptance`、`sessionIds`、`sessionRefs`、`sessionMirrors`、`runs`、`activeCycleRunId`、`activeLaunchId`、`missedScheduleAtMs`、`launchSafetyMode`、`nativeLaunchMode` 与 `schedule` 以支撑原地瞬开、历次运行历史与多会话状态聚合，仅对非 `selected` 项裁剪 `history: []`）。纯计算节点不被前端轮询 `task.list`。
+- `task.change`：接收 `action`、任务引用 `id`（`create` 除外）、可选乐观锁 `version`、`fields`、`sessionId` / `sessionSnapshot`（`link` / `unlink`）、`note`、`at`、`minutes`、结构化 `recurrence` 与可选 `endRecurrence`（对循环任务彻底结束循环并置 `done`），返回变更后的 `TaskRecord`（`delete` 返回被删记录；旧协议字段 `keepCurrentInstance` / `sourceRuleId` / `executionGrant` 静默兼容解析，不再签发或派生子卡）。写入结果未知时先查询，禁止自动重发。
+- 任务状态统一收敛为四态：`todo | in_progress | done | cancelled`，无交付验收子状态与会话锁；单向跨机活书签列表 `sessionIds: string[]`（保留手动参考会话与当前最新一期活跃会话，旧期次自动化会话归档入 `runs[]`，向后兼容首项 `sessionId`）仅保存在任务插件侧，核心会话与 Bot 零感知。
+- `fields` 包含 `title`、`description`、`acceptance`、`priority`（`0`–`3`，默认 `2`）、`tags`、`parent`、`depends`、`planned`（`YYYY-MM-DD | null`）、`due`（Unix 毫秒 `| null`）、`source`、可选本机或跨主机指派 `assigneeBotId` 与可选初始关联会话 `sessionIds`。服务端合并校验父子关系与前置依赖 DAG 无环；双向禁止循环任务与普通任务建立 `parent` / `depends` 关系，开启循环时自动清空固定 `due`；已取消子任务不阻塞父任务。
 - 状态与备注动作：
-  - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发。`launchSafetyMode` 可选，缺省使用目标 Bot 默认，显式模式仅覆盖本次新会话，目标不支持时提示重选。
+  - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发；`edit` 仅在定时/周期配置实际变化时重算 `schedule.at`。`launchSafetyMode` / `nativeLaunchMode` 可选，缺省使用目标 Bot 默认，显式模式仅覆盖本次新会话，目标不支持时提示重选。
   - `link` / `unlink`：手动单向关联或解绑已有会话书签（支持本机与跨机项目对话、Bot 对话、Worker 与持久终端）；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
-  - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。已绑定会话不自动投递，目标离线等待。纯计算节点启动结果未知时保持 `in_progress`，重启后仅按预留号查询。见[节点入口和核实语义](nodes.md#跨主机委派启动)。
-  - `backlog` / `reopen`：`backlog` 退回 `todo` 并清空会话关联；正常已完成任务的 `reopen`（含撤销勾选）完整保留全部 `sessionIds` 并在有关联会话且无阻塞时恢复为 `in_progress`；存在 `launchError` 时的 `reopen` 仅清除失败的首条自动派发会话并保留手动追加的其余书签。
-  - `complete` / `cancel`：将任务直接标记为 `done` 或 `cancelled`（若该任务由 `after_completion` 循环母版派生，同时按母版 `afterDays` 与 `timeZone` 排定母版下一周期）。
+  - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。普通任务已绑定会话不自动投递，目标离线等待；跨机纯计算节点启动通过每次启动令牌 `activeLaunchId` 与确定性 `reservedSessionId = sess_task_<taskUid>`（定时/循环期次为 `sess_task_<taskUid>_<runId>`）幂等核实，见[节点入口和核实语义](nodes.md#跨主机委派启动)。
+  - `backlog` / `reopen`：`backlog` 对普通任务退回 `todo` 并清空会话关联，对循环任务取消当期活跃运行回到等待下一期；普通已完成任务的 `reopen` 完整保留全部 `sessionIds`；循环任务刚完成本期后的 `reopen` 依据 `lastCompletedCycle` 快照无损还原刚完成的 `run`、Checklist 勾选、`planned` 与原 `schedule.at`；存在 `launchError` 时的 `reopen` 仅清除失败的自动派发会话并保留手动参考书签。
+  - `complete` / `cancel`：普通任务直接标记 `done` 或 `cancelled`；循环任务默认 `complete` 完成当期（记 `run.status = 'done'`、`after_completion` 按完成时刻重算 `schedule.at` 并回到 `todo` 等待下期），传 `endRecurrence: true` 则清除 `schedule` 并永久置 `done`。
   - `comment`：追加个人备注到 `history`，不触发任何会话消息。
-  - `archive` / `restore` / `delete`：控制归档可见性；永久删除要求已归档且无其他子任务或前置依赖引用。
-- 定时、日历循环规则与停机错过补跑护栏：
-  - `schedule` / `unschedule` / `pause` / `resume` / `runNow` / `confirmMissedRun` 管理一次性提醒或循环母版（`recurrence.mode: 'calendar'` 支持 `daily | weekdays | weekly | monthly | custom_minutes` 绑定 IANA `timeZone` 与 `timeOfDay`；`mode: 'after_completion'` 支持完成后隔 `afterDays` 天；向后兼容旧 `{ at, minutes }`）。循环母版不能包含父任务或前置依赖。
-  - 派生实例使用确定性 ID（日历槽 `rec-<ruleUid>-<slotKey>`、完成后间隔 `rec-<ruleUid>-after-<doneUid>`），自动重置 Checklist 勾选项为未勾选（`- [ ]`）并携带 `sourceRuleId`。调度器强制执行双层硬护栏：① 同一母版存在未完结（`todo / in_progress`）未归档实例时严格 `Forbid` 不叠生新卡、不重跑 Bot；② 停机错过多个周期再启动时合并至多评估最近 1 期（超 7 天陈旧停机截止）。按 `missedPolicy`（`catch_up_once | remind_only | skip`）处理滞后窗口：需人工确认时写入 `missedScheduleAtMs` 暂停自动跑 Bot，待调用 `confirmMissedRun` 后再按 `launchSafetyMode`（本机、同步账本主机与纯计算节点一致）拉起原生 Bot 对话。
+  - `archive` / `restore` / `delete`：控制归档可见性；`restore` 与 `resume` 自动将过期的循环 `schedule.at` 推进到下一未来周期；永久删除要求已归档且无其他子任务或前置依赖引用。
+- 统一三档定时模型、原地反复触发与 `runs[]` OR-Set：
+  - `schedule` / `unschedule` / `pause` / `resume` / `runNow` / `confirmMissedRun` 直接作用于任务本身（无定时 / 单次定时 `{ at }` / 循环定时 `{ at, recurrence }`，其中 `recurrence.mode: 'calendar'` 支持 `daily | weekdays | weekly | monthly | custom_minutes` 绑定 IANA `timeZone` 与 `timeOfDay`，`mode: 'after_completion'` 支持完成后隔 `afterDays` 天，兼容旧 `{ at, minutes }`）。
+  - 每次定时触发或 `runNow` 原地重置 Checklist（`- [ ]`），并以确定性 `runId`（日历槽 `slot-<YYYY-MM-DDTHH-mm>`、完成后间隔 `after-<at>`、单次 `oneshot-<at>`、手动 `manual-<ts>-<seq>`）写入 SQLite `task_set_elements`（`set_name = 'runs'`）实现多机离线触发天然幂等。调度器按 Bot 归属主机单点评估（对等账本主机跳过非本机 Bot 定时任务），强制执行不叠跑护栏、7 天截止与最近 1 期合并，并按 `missedPolicy`（`catch_up_once | remind_only | skip`）及单次 Bot `> 15m` 规则决定自动拉起或写入 `missedScheduleAtMs` 等待 `confirmMissedRun`。日历循环 Bot 会话正常跑完回到 `idle` 后自动收尾该期 `run` 为 `done` 并休眠标记 `launch.automated = true`。
 - 本机合并审计与无痕物理剥离回滚：
   - `task.syncLog`：读取当前设备私有的远端合并批次记录 `batches`（含离线依赖成环自动破环记录 `cycleFixes`）、节点同步开关水位 `peers` 与异常时钟漂移告警 `clockDrifts`。
   - `task.unmergePreview` / `task.unmerge`：按 `batchId` 或 `fromNodeId` 预览并执行「先自动关闭与目标节点的 `syncTasks` 共享 + 本机 `Before-Image` 逆向还原与物理抹除（Purge 零墓碑残留，绝不向对端广播删除指令）」，可选 `keepDirty` 保留本机后续手改条目、`stopSessions` 停止受影响本机会话。

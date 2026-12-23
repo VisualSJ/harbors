@@ -7,14 +7,15 @@ import {
   nextHlc,
   resourceHost,
   TaskFieldsSchema,
+  TaskRunRecordSchema,
   taskIdPrefix,
-  type PermissionTier,
   type TaskCommand,
   type TaskMergeBatch,
   type TaskMergeCycleFix,
   type TaskMutation,
   type TaskRecurrence,
   type TaskRecord,
+  type TaskRunRecord,
   type TaskSchedule,
   type TaskSessionSnapshot,
   type TaskUnmergePreview,
@@ -32,17 +33,6 @@ import {
   resolveTaskRef,
   validateGraph
 } from './domain.js'
-import {
-  canActorExecuteTask,
-  computeTaskContentHash,
-  issueTaskExecutionGrant,
-  normalizeTaskActor,
-  requestedTaskSafetyMode,
-  verifyTaskExecutionGrant,
-  type TaskCommandActor,
-  type TaskGrantVerificationResult,
-  type VerifyTaskGrantOptions
-} from './grant.js'
 import {
   BOT_CATCH_UP_MAX_LAG_MS,
   ON_TIME_WINDOW_MS,
@@ -64,6 +54,11 @@ import {
   type StoredUndoEntry
 } from './record.js'
 
+export type TaskCommandActor =
+  | { readonly kind: 'user' }
+  | { readonly kind: 'local_admin' }
+  | { readonly kind: 'managed_session'; readonly sessionId: string }
+
 export interface TaskSyncApplyResult {
   readonly batchId?: string
   readonly insertedCount: number
@@ -73,19 +68,16 @@ export interface TaskSyncApplyResult {
   readonly applied: boolean
 }
 
-export interface RevokeDeviceGrantsResult {
-  readonly invalidatedCount: number
-  readonly revokedCount: number
-  readonly affectedTaskIds: readonly string[]
-}
-
 export interface TaskServiceOptions {
   readonly nodeId?: string
   readonly now?: () => number
   readonly onSynced?: (result: TaskSyncApplyResult) => void
   readonly onLocalMutation?: () => void
-  readonly isDeviceTaskExecuteAllowed?: (deviceId: string) => boolean
+  readonly isLedgerPeer?: (hostId: string) => boolean
+  readonly isPeerOnline?: (hostId: string) => boolean
 }
+
+const MAX_STORED_RUNS = 200
 
 function localDay(date = new Date()) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
@@ -110,11 +102,30 @@ const SCALAR_KEYS = [
   'nativeLaunchMode',
   'launchSessionId',
   'dispatchRequestedAtMs',
+  'activeCycleRunId',
+  'activeLaunchId',
+  'pendingLaunchOverride',
+  'lastCompletedCycle',
   'schedule',
   'created',
   'author',
   'version'
 ] as const
+
+const NULLABLE_DELETE_SCALARS = new Set<ScalarKey>([
+  'launchError',
+  'schedule',
+  'sourceRuleId',
+  'missedScheduleAtMs',
+  'launchSafetyMode',
+  'nativeLaunchMode',
+  'launchSessionId',
+  'dispatchRequestedAtMs',
+  'activeCycleRunId',
+  'activeLaunchId',
+  'pendingLaunchOverride',
+  'lastCompletedCycle'
+])
 
 type ScalarKey = (typeof SCALAR_KEYS)[number]
 
@@ -161,7 +172,44 @@ function mutatePayloadForExport(m: TaskMutation, originNodeId: string): TaskMuta
       }
     }
   }
+  if (m.opKind === 'elem_add' && m.fieldOrSet === 'runs') {
+    const parsed = JSON.parse(m.payloadJson) as { key: string; run?: TaskRunRecord }
+    if (parsed.run?.sessionId && !resourceHost(parsed.run.sessionId)) {
+      return {
+        ...m,
+        payloadJson: JSON.stringify({
+          ...parsed,
+          run: {
+            ...parsed.run,
+            sessionId: qualifyRefForExport(parsed.run.sessionId, originNodeId)
+          }
+        })
+      }
+    }
+  }
   return m
+}
+
+function sortRunsDesc(runs: readonly TaskRunRecord[]): TaskRunRecord[] {
+  return [...runs]
+    .sort((a, b) => b.triggeredAtMs - a.triggeredAtMs || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0))
+    .slice(0, MAX_STORED_RUNS)
+}
+
+function upsertTaskRun(task: TaskRecord, run: TaskRunRecord): TaskRunRecord {
+  const existing = task.runs ?? []
+  const idx = existing.findIndex((r) => r.runId === run.runId)
+  const next = idx >= 0 ? existing.map((r, i) => (i === idx ? run : r)) : [run, ...existing]
+  task.runs = sortRunsDesc(next)
+  return run
+}
+
+function scheduleConfigSignature(schedule?: TaskSchedule): string {
+  if (!schedule) return ''
+  return JSON.stringify({
+    minutes: schedule.minutes ?? null,
+    recurrence: schedule.recurrence ?? null
+  })
 }
 
 export function createTaskService(
@@ -177,9 +225,8 @@ export function createTaskService(
       : (maybeOptions ?? {})
 
   const now = options.now ?? (() => Date.now())
-  let devicePermissionChecker = options.isDeviceTaskExecuteAllowed
-  const isDeviceAllowed = (deviceId: string) =>
-    devicePermissionChecker ? devicePermissionChecker(deviceId) : true
+  let isLedgerPeerFn = options.isLedgerPeer
+  let isPeerOnlineFn = options.isPeerOnline
   const db = new DatabaseSync(dbPath)
   const repo = repositoryFactory(db, options.nodeId)
   let localNodeId = options.nodeId?.trim() || repo.getOrCreateLocalNodeId()
@@ -198,6 +245,10 @@ export function createTaskService(
     const seqPart = (++uidSeq).toString(36)
     const ctr = uidCounter.toString(36)
     return `${prefix}-${ts}${seqPart}${ctr}`
+  }
+
+  function mintLaunchId(prefix = 'launch'): string {
+    return `${prefix}-${now().toString(36)}-${(++uidSeq).toString(36)}`
   }
 
   function nextLocalHlc(): string {
@@ -270,6 +321,45 @@ export function createTaskService(
     }
   }
 
+  function recordRunsDelta(
+    taskUid: string,
+    prevRuns: readonly TaskRunRecord[],
+    nextRuns: readonly TaskRunRecord[]
+  ) {
+    const prevById = new Map(prevRuns.map((r) => [r.runId, r]))
+    const nextById = new Map(nextRuns.map((r) => [r.runId, r]))
+    for (const run of nextRuns) {
+      const prevRun = prevById.get(run.runId)
+      if (!prevRun || JSON.stringify(prevRun) !== JSON.stringify(run)) {
+        const hlc = nextLocalHlc()
+        repo.upsertSetElement({
+          taskUid,
+          setName: 'runs',
+          elemKey: run.runId,
+          addedHlc: hlc,
+          removedHlc: null,
+          payloadJson: JSON.stringify(run)
+        })
+        recordMutation(taskUid, 'elem_add', 'runs', { key: run.runId, run }, hlc)
+      }
+    }
+    for (const prevRun of prevRuns) {
+      if (!nextById.has(prevRun.runId)) {
+        const hlc = nextLocalHlc()
+        const existing = repo.getSetElement(taskUid, 'runs', prevRun.runId)
+        repo.upsertSetElement({
+          taskUid,
+          setName: 'runs',
+          elemKey: prevRun.runId,
+          addedHlc: existing?.addedHlc ?? '',
+          removedHlc: hlc,
+          payloadJson: existing?.payloadJson ?? null
+        })
+        recordMutation(taskUid, 'elem_remove', 'runs', { key: prevRun.runId }, hlc)
+      }
+    }
+  }
+
   function recordTaskDiff(prev: TaskRecord | undefined, next: TaskRecord, opts?: { commentOnly?: boolean }) {
     if (!prev) {
       for (const key of SCALAR_KEYS) {
@@ -281,6 +371,7 @@ export function createTaskService(
       recordSetDelta(next.id, 'tags', [], next.tags)
       recordSetDelta(next.id, 'depends', [], next.depends)
       recordSetDelta(next.id, 'sessionIds', [], next.sessionIds ?? [], next.sessionRefs)
+      recordRunsDelta(next.id, [], next.runs ?? [])
       return
     }
     if (!opts?.commentOnly) {
@@ -295,6 +386,7 @@ export function createTaskService(
       recordSetDelta(next.id, 'tags', prev.tags, next.tags)
       recordSetDelta(next.id, 'depends', prev.depends, next.depends)
       recordSetDelta(next.id, 'sessionIds', prev.sessionIds ?? [], next.sessionIds ?? [], next.sessionRefs)
+      recordRunsDelta(next.id, prev.runs ?? [], next.runs ?? [])
     }
     const prevLen = prev.history.length
     for (let i = prevLen; i < next.history.length; i++) {
@@ -347,17 +439,35 @@ export function createTaskService(
     if (task.archived) throw Error('已归档任务不可直接修改，请先恢复')
   }
 
-  function assertNotRecurringRule(task: TaskRecord) {
-    if (isRecurringSchedule(task.schedule)) throw Error('循环规则本身仅支持编辑、暂停、恢复或归档')
-  }
-
-  function hasActiveDerivedInstance(list: readonly TaskRecord[], ruleId: string): boolean {
-    return list.some(
-      (t) =>
-        !t.archived &&
-        (t.status === 'todo' || t.status === 'in_progress') &&
-        (t.sourceRuleId === ruleId || (!t.sourceRuleId && t.author === `schedule ${ruleId}`))
-    )
+  function assertRecurringGraphConstraints(list: readonly TaskRecord[], task: TaskRecord) {
+    if (isRecurringSchedule(task.schedule)) {
+      if (task.parent || task.depends.length > 0) {
+        throw Error('循环任务不能包含父任务或前置依赖')
+      }
+      if (
+        list.some(
+          (other) =>
+            other.id !== task.id &&
+            !other.archived &&
+            (other.parent === task.id || other.depends.includes(task.id))
+        )
+      ) {
+        throw Error('已有子任务或下游依赖指向该任务，无法设为循环任务')
+      }
+      return
+    }
+    if (task.parent) {
+      const parentTask = list.find((other) => other.id === task.parent)
+      if (parentTask && isRecurringSchedule(parentTask.schedule)) {
+        throw Error('不能将循环任务设为父任务或前置依赖')
+      }
+    }
+    for (const depId of task.depends) {
+      const depTask = list.find((other) => other.id === depId)
+      if (depTask && isRecurringSchedule(depTask.schedule)) {
+        throw Error('不能将循环任务设为父任务或前置依赖')
+      }
+    }
   }
 
   function rulePlannedDay(atMs: number, schedule?: TaskSchedule): string {
@@ -367,25 +477,22 @@ export function createTaskService(
     return localDay(new Date(atMs))
   }
 
-  function buildNextCycleSchedule(
-    recurrenceInput: TaskRecurrence,
-    hasBot: boolean,
-    nowMs: number,
-    existing?: TaskSchedule
-  ): TaskSchedule {
-    const anchor = existing?.anchor ?? nowMs
-    const norm = normalizeRecurrence(recurrenceInput, undefined, hasBot, anchor)
-    const at =
-      norm.mode === 'after_completion'
-        ? computeAfterCompletionAt(nowMs, norm)
-        : nextCalendarOccurrenceAfter(nowMs, norm, anchor)
-    return {
-      at,
-      anchor,
-      ...(norm.frequency === 'custom_minutes' && norm.minutes ? { minutes: norm.minutes } : {}),
-      recurrence: norm,
-      ...(existing?.paused ? { paused: true } : {})
+  function advanceRecurringToFuture(sched: TaskSchedule, hasBot: boolean, nowMs: number): TaskSchedule {
+    if (!isRecurringSchedule(sched) || sched.at > nowMs) return sched
+    const rec = sched.recurrence
+    if (rec?.mode === 'after_completion') {
+      const norm = normalizeRecurrence(rec, undefined, hasBot, nowMs)
+      return { ...sched, recurrence: norm, at: computeAfterCompletionAt(nowMs, norm) }
     }
+    const effectiveRec: TaskRecurrence =
+      rec ?? {
+        mode: 'calendar',
+        frequency: 'custom_minutes',
+        minutes: sched.minutes!
+      }
+    const anchor = sched.anchor ?? sched.at
+    const nextAt = nextCalendarOccurrenceAfter(nowMs, effectiveRec, anchor)
+    return { ...sched, anchor, at: nextAt }
   }
 
   function buildSchedule(
@@ -431,93 +538,32 @@ export function createTaskService(
     }
   }
 
-  function spawnRecurringInstance(
-    candidate: TaskRecord[],
-    rule: TaskRecord,
-    deterministicUid: string,
-    spawnAtMs: number,
-    today: string,
-    missedScheduleAtMs?: number,
-    instanceActor?: TaskCommandActor,
-    runNowSafetyMode?: PermissionTier | null,
-    runNowNativeLaunchMode?: { readonly agent: string; readonly value: string }
-  ): TaskRecord {
-    const spawned = add(
-      candidate,
-      deterministicUid,
-      {
-        title: rule.title,
-        description: rule.description,
-        acceptance: resetChecklistChecks(rule.acceptance),
-        priority: rule.priority,
-        tags: rule.tags,
-        planned: today,
-        source: rule.source,
-        assigneeBotId: rule.assigneeBotId ?? null
-      },
-      `schedule ${rule.id}`,
-      { nowMs: spawnAtMs, originNodeId: localNodeId }
-    )
-    spawned.sourceRuleId = rule.id
-    if (rule.assigneeBotId && rule.schedule?.recurrence?.launchSafetyMode) {
-      spawned.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
+  function syncLaunchModesFromSchedule(task: TaskRecord) {
+    const rec = task.schedule?.recurrence
+    if (!rec) return
+    if (rec.nativeLaunchMode) {
+      task.nativeLaunchMode = rec.nativeLaunchMode
+      delete task.launchSafetyMode
+    } else if (rec.launchSafetyMode) {
+      task.launchSafetyMode = rec.launchSafetyMode
+      delete task.nativeLaunchMode
     }
-    if (rule.assigneeBotId && rule.schedule?.recurrence?.nativeLaunchMode) {
-      spawned.nativeLaunchMode = rule.schedule.recurrence.nativeLaunchMode
-    }
-    if (runNowSafetyMode === null) {
-      delete spawned.launchSafetyMode
-      delete spawned.nativeLaunchMode
-    } else if (runNowSafetyMode !== undefined) {
-      spawned.launchSafetyMode = runNowSafetyMode
-      delete spawned.nativeLaunchMode
-    }
-    if (runNowNativeLaunchMode) {
-      spawned.nativeLaunchMode = runNowNativeLaunchMode
-      delete spawned.launchSafetyMode
-    }
-    if (missedScheduleAtMs !== undefined) {
-      spawned.missedScheduleAtMs = missedScheduleAtMs
-    } else if (rule.assigneeBotId) {
-      spawned.status = 'in_progress'
-    }
-    if (instanceActor) {
-      spawned.executionGrant = issueTaskExecutionGrant(spawned, {
-        actor: instanceActor,
-        scope: 'single_run',
-        allowSchedule: false,
-        allowMissedCatchUp: false,
-        nowMs: spawnAtMs
-      })
-    } else if (rule.executionGrant && rule.executionGrant.authorizationStatus === 'active') {
-      spawned.executionGrant = issueTaskExecutionGrant(spawned, {
-        actor: { kind: 'local_admin' },
-        overrideGrantedBy: rule.executionGrant.grantedBy,
-        overridePersonalOwner: rule.executionGrant.personalOwner === true,
-        overrideMaxSafetyMode: rule.executionGrant.maxSafetyMode,
-        scope: 'single_run',
-        allowSchedule: false,
-        allowMissedCatchUp: false,
-        nowMs: spawnAtMs
-      })
-    }
-    return spawned
   }
 
-  function rescheduleAfterCompletionRule(
-    candidate: TaskRecord[],
-    derivedTask: TaskRecord,
-    doneAtMs: number,
-    mutated: { prev?: TaskRecord; next: TaskRecord }[]
-  ) {
-    if (!derivedTask.sourceRuleId) return
-    const rule = candidate.find((t) => t.id === derivedTask.sourceRuleId)
-    if (!rule || rule.archived || rule.schedule?.recurrence?.mode !== 'after_completion') return
-    const prevRule = structuredClone(rule)
-    const nextAt = computeAfterCompletionAt(doneAtMs, rule.schedule.recurrence)
-    rule.schedule = { ...rule.schedule, at: nextAt }
-    log(rule, 'schedule', '', 'system', undefined, doneAtMs)
-    mutated.push({ prev: prevRule, next: rule })
+  function syncScheduleLaunchModesFromTask(task: TaskRecord) {
+    if (!task.schedule?.recurrence) return
+    const nextRec = { ...task.schedule.recurrence }
+    if (task.nativeLaunchMode) {
+      nextRec.nativeLaunchMode = task.nativeLaunchMode
+      delete nextRec.launchSafetyMode
+    } else if (task.launchSafetyMode) {
+      nextRec.launchSafetyMode = task.launchSafetyMode
+      delete nextRec.nativeLaunchMode
+    } else {
+      delete nextRec.launchSafetyMode
+      delete nextRec.nativeLaunchMode
+    }
+    task.schedule = { ...task.schedule, recurrence: nextRec }
   }
 
   function checkVersion(task: TaskRecord, version?: number) {
@@ -531,17 +577,15 @@ export function createTaskService(
     task.sessionIds = next
     if (next[0]) task.sessionId = next[0]
     else delete task.sessionId
-    if (snapshotMap) {
+    const retainIds = new Set<string>(next)
+    for (const run of task.runs ?? []) {
+      if (run.sessionId) retainIds.add(run.sessionId)
+    }
+    const sourceMap = snapshotMap ? { ...(task.sessionRefs ?? {}), ...snapshotMap } : task.sessionRefs
+    if (sourceMap) {
       const kept: Record<string, TaskSessionSnapshot> = {}
-      for (const sid of next) {
-        if (snapshotMap[sid]) kept[sid] = snapshotMap[sid]!
-      }
-      if (Object.keys(kept).length) task.sessionRefs = kept
-      else delete task.sessionRefs
-    } else if (task.sessionRefs) {
-      const kept: Record<string, TaskSessionSnapshot> = {}
-      for (const sid of next) {
-        if (task.sessionRefs[sid]) kept[sid] = task.sessionRefs[sid]!
+      for (const sid of retainIds) {
+        if (sourceMap[sid]) kept[sid] = sourceMap[sid]!
       }
       if (Object.keys(kept).length) task.sessionRefs = kept
       else delete task.sessionRefs
@@ -567,7 +611,7 @@ export function createTaskService(
   }
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
-    const actor = normalizeTaskActor(rawActor)
+    const actor: TaskCommandActor = rawActor ?? { kind: 'user' }
     const historyAuthor =
       actor.kind === 'managed_session' ? formatTaskSessionAuthor(actor.sessionId) : 'user'
     if (actor.kind === 'managed_session') {
@@ -599,12 +643,6 @@ export function createTaskService(
     const note = input.note?.trim() ?? ''
     if (input.action === 'create') {
       if (!input.fields?.title?.trim()) throw Error('请填写任务标题')
-      if (
-        actor.kind === 'remote_device' &&
-        (input.fields.launchSafetyMode === 'bypass' || input.recurrence?.launchSafetyMode === 'bypass')
-      ) {
-        throw Error('远程设备严禁创建 bypass 权限任务')
-      }
       const resolvedFields = resolveFieldRefs(input.fields)!
       const candidate = [...rows]
       const nowMs = now()
@@ -612,71 +650,19 @@ export function createTaskService(
         nowMs,
         originNodeId: localNodeId
       })
-      if (input.keepCurrentInstance && input.recurrence !== undefined) {
-        if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能设置循环排期')
-        const rule = add(
-          candidate,
-          mintUid(),
-          {
-            title: created.title,
-            description: created.description,
-            acceptance: resetChecklistChecks(created.acceptance),
-            priority: created.priority,
-            tags: created.tags,
-            planned: null,
-            due: null,
-            source: created.source,
-            assigneeBotId: created.assigneeBotId ?? null
-          },
-          'user',
-          { nowMs, originNodeId: localNodeId }
-        )
-        rule.schedule = buildNextCycleSchedule(input.recurrence, Boolean(rule.assigneeBotId), nowMs)
-        rule.executionGrant = issueTaskExecutionGrant(rule, {
-          actor,
-          scope: 'persistent_automation',
-          allowSchedule: true,
-          allowMissedCatchUp:
-            effectiveMissedPolicy(rule.schedule.recurrence, Boolean(rule.assigneeBotId)) === 'catch_up_once',
-          nowMs
-        })
-        log(rule, 'schedule', note, 'user', undefined, nowMs)
-        created.sourceRuleId = rule.id
-        if (!created.planned) {
-          created.planned = rulePlannedDay(nowMs, rule.schedule)
-        }
-        if (created.assigneeBotId && rule.schedule.recurrence?.launchSafetyMode) {
-          created.launchSafetyMode = rule.schedule.recurrence.launchSafetyMode
-        }
-        if (created.assigneeBotId && rule.schedule.recurrence?.nativeLaunchMode) {
-          created.nativeLaunchMode = rule.schedule.recurrence.nativeLaunchMode
-          delete created.launchSafetyMode
-        }
-        validateGraph(candidate)
-        if ((created.sessionIds?.length ?? 0) > 0 && !blockers(candidate, created).length) {
-          created.status = 'in_progress'
-        }
-        commitLocal([{ next: rule }, { next: created }])
-        return structuredClone(rows.find((r) => r.id === created.id)!)
-      }
       if (input.at !== undefined || input.recurrence !== undefined || input.minutes !== undefined) {
-        if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能设置定时或循环排期')
         const isRec = input.recurrence !== undefined || input.minutes !== undefined
-        if (isRec && (created.parent || created.depends.length)) {
-          throw Error('循环规则不能包含父任务或前置依赖')
-        }
         created.schedule = buildSchedule(input, Boolean(created.assigneeBotId), nowMs)
-        created.executionGrant = issueTaskExecutionGrant(created, {
-          actor,
-          scope: isRec ? 'persistent_automation' : 'single_run',
-          allowSchedule: true,
-          allowMissedCatchUp:
-            isRec &&
-            effectiveMissedPolicy(created.schedule.recurrence, Boolean(created.assigneeBotId)) === 'catch_up_once',
-          nowMs
-        })
+        if (isRec) {
+          created.due = null
+          syncLaunchModesFromSchedule(created)
+          if (created.assigneeBotId && (created.launchSafetyMode || created.nativeLaunchMode)) {
+            syncScheduleLaunchModesFromTask(created)
+          }
+        }
         log(created, 'schedule', note, 'user', undefined, nowMs)
       }
+      assertRecurringGraphConstraints(candidate, created)
       validateGraph(candidate)
       if (
         (created.sessionIds?.length ?? 0) > 0 &&
@@ -708,35 +694,71 @@ export function createTaskService(
 
     if (input.action === 'runNow') {
       assertUnarchived(task)
-      if (!isRecurringSchedule(task.schedule)) throw Error('只有循环规则支持立即运行一次')
-      if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能立即运行循环任务')
-      if (actor.kind === 'remote_device' && (input.runNowSafetyMode ?? requestedTaskSafetyMode(task)) === 'bypass') {
-        throw Error('远程设备严禁触发 bypass 权限循环任务')
-      }
+      if (!task.schedule) throw Error('只有定时或循环任务支持立即运行一次')
       const nowMs = now()
       const today = rulePlannedDay(nowMs, task.schedule)
-      const manualUid = `rec-${task.id}-manual-${nowMs.toString(36)}-${(++uidSeq).toString(36)}`
+      const manualRunId = `manual-${nowMs.toString(36)}-${(++uidSeq).toString(36)}`
+      task.acceptance = resetChecklistChecks(task.acceptance)
+      task.planned = today
+      delete task.missedScheduleAtMs
+      delete task.launchError
+      delete task.lastCompletedCycle
+      delete task.dispatchRequestedAtMs
+      delete task.pendingLaunchOverride
+      if (input.runNowNativeLaunchMode) {
+        task.pendingLaunchOverride = { nativeLaunchMode: input.runNowNativeLaunchMode }
+      } else if (input.runNowSafetyMode === null) {
+        task.pendingLaunchOverride = { mode: 'inherit' }
+      } else if (input.runNowSafetyMode !== undefined) {
+        task.pendingLaunchOverride = { safetyMode: input.runNowSafetyMode }
+      }
+      if (!isRecurringSchedule(task.schedule)) {
+        delete task.schedule
+      }
+      task.activeCycleRunId = manualRunId
+      if (task.assigneeBotId) {
+        task.status = 'in_progress'
+        task.activeLaunchId = manualRunId
+        upsertTaskRun(task, {
+          runId: manualRunId,
+          triggeredAtMs: nowMs,
+          status: 'running'
+        })
+      } else {
+        task.status = 'todo'
+        delete task.activeLaunchId
+        upsertTaskRun(task, {
+          runId: manualRunId,
+          triggeredAtMs: nowMs,
+          status: 'todo'
+        })
+      }
       log(task, 'run_now', note, 'user', undefined, nowMs)
-      const spawned = spawnRecurringInstance(candidate, task, manualUid, nowMs, today, undefined, actor, input.runNowSafetyMode, input.runNowNativeLaunchMode)
-      commitLocal([{ prev: prevSnap, next: task }, { next: spawned }])
-      return structuredClone(rows.find((r) => r.id === spawned.id)!)
+      commitLocal([{ prev: prevSnap, next: task }])
+      return structuredClone(rows.find((r) => r.id === task.id)!)
     }
 
     switch (input.action) {
       case 'archive': {
         if (task.archived) return structuredClone(task)
         task.archived = true
+        delete task.lastCompletedCycle
         log(task, 'archive', note, 'user', undefined, now())
         break
       }
       case 'restore': {
         if (!task.archived) return structuredClone(task)
+        const nowMs = now()
         task.archived = false
-        log(task, 'restore', note, 'user', undefined, now())
+        if (task.schedule && !task.schedule.paused && isRecurringSchedule(task.schedule) && task.schedule.at <= nowMs) {
+          task.schedule = advanceRecurringToFuture(task.schedule, Boolean(task.assigneeBotId), nowMs)
+        }
+        log(task, 'restore', note, 'user', undefined, nowMs)
         break
       }
       case 'edit': {
         assertUnarchived(task)
+        const nowMs = now()
         if (input.fields) {
           const resolvedFields = resolveFieldRefs(input.fields)!
           const merged = TaskFieldsSchema.parse({
@@ -758,11 +780,14 @@ export function createTaskService(
           if (merged.parent === task.id || merged.depends.includes(task.id)) {
             throw Error('任务层级或依赖存在循环')
           }
-          if ((isRecurringSchedule(task.schedule) || input.minutes || input.recurrence) && (merged.parent || merged.depends.length)) {
-            throw Error('循环规则不能包含父任务或前置依赖')
-          }
           const existingSessions = normalizeSessionIds(task.sessionIds, task.sessionId)
-          if (existingSessions.length > 0 && (merged.assigneeBotId ?? null) !== (task.assigneeBotId ?? null)) {
+          const canReassignWaitingRecurring =
+            isRecurringSchedule(task.schedule) && task.status === 'todo' && !task.activeCycleRunId
+          if (
+            existingSessions.length > 0 &&
+            !canReassignWaitingRecurring &&
+            (merged.assigneeBotId ?? null) !== (task.assigneeBotId ?? null)
+          ) {
             throw Error('已关联会话，无法直接改派')
           }
           const mergedRefs =
@@ -781,30 +806,38 @@ export function createTaskService(
             resolvedFields.sessionIds !== undefined ? (merged.sessionIds ?? []) : existingSessions,
             mergedRefs
           )
+          if (
+            resolvedFields.launchSafetyMode !== undefined ||
+            resolvedFields.nativeLaunchMode !== undefined ||
+            resolvedFields.assigneeBotId !== undefined
+          ) {
+            syncScheduleLaunchModesFromTask(task)
+          }
         }
         if (input.at !== undefined || input.minutes !== undefined || input.recurrence !== undefined) {
-          if ((input.minutes !== undefined || input.recurrence !== undefined) && (task.parent || task.depends.length)) {
-            throw Error('循环规则不能包含父任务或前置依赖')
+          const candidateSched = buildSchedule(input, Boolean(task.assigneeBotId), nowMs, task.schedule)
+          const sameConfig =
+            input.at === undefined &&
+            prevSnap.schedule !== undefined &&
+            scheduleConfigSignature(prevSnap.schedule) === scheduleConfigSignature(candidateSched)
+          task.schedule = sameConfig
+            ? {
+                ...candidateSched,
+                at: prevSnap.schedule!.at,
+                ...(prevSnap.schedule!.anchor !== undefined ? { anchor: prevSnap.schedule!.anchor } : {})
+              }
+            : candidateSched
+          if (isRecurringSchedule(task.schedule)) {
+            task.due = null
+            syncLaunchModesFromSchedule(task)
           }
-          task.schedule = buildSchedule(input, Boolean(task.assigneeBotId), now(), task.schedule)
         }
+        if (isRecurringSchedule(task.schedule)) {
+          task.due = null
+        }
+        assertRecurringGraphConstraints(candidate, task)
         validateGraph(candidate)
-        const nowMs = now()
-        const prevHash = computeTaskContentHash(prevSnap)
-        const nextHash = computeTaskContentHash(task)
-        const scheduleChanged = JSON.stringify(prevSnap.schedule ?? null) !== JSON.stringify(task.schedule ?? null)
-        if (
-          task.executionGrant &&
-          task.executionGrant.authorizationStatus === 'active' &&
-          (prevHash !== nextHash || scheduleChanged)
-        ) {
-          task.executionGrant = {
-            ...task.executionGrant,
-            authorizationStatus: 'invalidated',
-            revokedAtMs: nowMs
-          }
-          log(task, 'grant_invalidated', '任务内容或排期已变更，原执行授权已失效，需重新批准', 'system', undefined, nowMs)
-        }
+        delete task.lastCompletedCycle
         const renameNote =
           task.title !== prevSnap.title ? `标题：${prevSnap.title} → ${task.title}` : ''
         const editNote = renameNote && note ? `${renameNote}\n${note}` : renameNote || note
@@ -814,60 +847,89 @@ export function createTaskService(
       case 'start':
       case 'take': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
         if (task.status !== 'todo') throw Error('只有待开始事项可以开始推进')
         if (blockers(candidate, task).length) throw Error('请先完成子任务或前置依赖任务')
         const nowMs = now()
-        if (input.action === 'start' && !canActorExecuteTask(actor)) {
-          throw Error('需要 taskExecute 权限才能启动任务')
-        }
-        if (canActorExecuteTask(actor)) {
-          if (actor.kind === 'remote_device' && requestedTaskSafetyMode(task) === 'bypass') {
-            throw Error('远程设备严禁启动 bypass 权限任务')
-          }
-          task.executionGrant = issueTaskExecutionGrant(task, {
-            actor,
-            scope: 'single_run',
-            allowSchedule: false,
-            allowMissedCatchUp: false,
-            nowMs
-          })
-        } else if (task.executionGrant?.authorizationStatus === 'active') {
-          task.executionGrant = {
-            ...task.executionGrant,
-            authorizationStatus: 'invalidated',
-            revokedAtMs: nowMs
-          }
-        }
-        if (task.schedule && !isRecurringSchedule(task.schedule)) {
+        const isRec = isRecurringSchedule(task.schedule)
+        if (task.schedule && !isRec) {
           delete task.schedule
         }
+        const linked = normalizeSessionIds(task.sessionIds, task.sessionId)
         task.status = 'in_progress'
         delete task.launchError
         delete task.missedScheduleAtMs
         delete task.dispatchRequestedAtMs
+        delete task.lastCompletedCycle
+        if (isRec) {
+          const runId = task.activeCycleRunId ?? mintLaunchId('manual')
+          task.activeCycleRunId = runId
+          if (task.assigneeBotId) {
+            task.activeLaunchId = runId
+          }
+          upsertTaskRun(task, {
+            runId,
+            triggeredAtMs: nowMs,
+            status: 'running'
+          })
+        } else if (task.assigneeBotId && linked.length === 0) {
+          task.activeLaunchId = mintLaunchId('launch')
+        }
         log(task, input.action, note, 'user', undefined, nowMs)
         break
       }
       case 'backlog':
       case 'reopen': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
+        const isRec = isRecurringSchedule(task.schedule)
+        const nowMs = now()
+        // Special case: Undo just-completed recurring cycle via `reopen`
+        if (input.action === 'reopen' && isRec && task.lastCompletedCycle && !task.launchError) {
+          const snap = task.lastCompletedCycle
+          const existingRun = (task.runs ?? []).find((r) => r.runId === snap.runId)
+          if (existingRun) {
+            const { finishedAtMs: _f, ...restRun } = existingRun
+            upsertTaskRun(task, {
+              ...restRun,
+              status: snap.prevStatus === 'in_progress' ? 'running' : 'todo'
+            })
+          }
+          task.status = snap.prevStatus
+          task.activeCycleRunId = snap.runId
+          task.acceptance = snap.prevAcceptance
+          task.planned = snap.prevPlanned
+          if (task.schedule) {
+            task.schedule = { ...task.schedule, at: snap.prevScheduleAt }
+          }
+          delete task.lastCompletedCycle
+          log(task, 'reopen', note, 'user', undefined, nowMs)
+          break
+        }
+
         if (task.status === 'todo' && !task.launchError) throw Error('任务已处于待开始状态')
         const hadLaunchError = Boolean(task.launchError)
-        const nowMs = now()
         delete task.launchError
+        delete task.lastCompletedCycle
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
         if (input.action === 'backlog') {
-          syncSessions(task, [])
-          delete task.launchSessionId
-          delete task.dispatchRequestedAtMs
-          if (task.executionGrant?.authorizationStatus === 'active') {
-            task.executionGrant = {
-              ...task.executionGrant,
-              authorizationStatus: 'invalidated',
-              revokedAtMs: nowMs
+          if (isRec) {
+            if (task.activeCycleRunId) {
+              const curRun = (task.runs ?? []).find((r) => r.runId === task.activeCycleRunId)
+              if (curRun && (curRun.status === 'running' || curRun.status === 'todo')) {
+                upsertTaskRun(task, { ...curRun, status: 'cancelled', finishedAtMs: nowMs })
+              }
             }
+            delete task.activeCycleRunId
+            delete task.activeLaunchId
+            delete task.pendingLaunchOverride
+            delete task.dispatchRequestedAtMs
+            delete task.launchSessionId
+          } else {
+            syncSessions(task, [])
+            delete task.launchSessionId
+            delete task.activeLaunchId
+            delete task.activeCycleRunId
+            delete task.pendingLaunchOverride
+            delete task.dispatchRequestedAtMs
           }
           task.status = 'todo'
         } else if (hadLaunchError) {
@@ -876,33 +938,26 @@ export function createTaskService(
           const remainingIds = failedSid ? currentIds.filter((s) => s !== failedSid) : currentIds
           syncSessions(task, remainingIds)
           if (!blockers(candidate, task).length) {
+            task.status = 'in_progress'
             if (task.assigneeBotId) {
-              if (canActorExecuteTask(actor)) {
-                if (actor.kind === 'remote_device' && requestedTaskSafetyMode(task) === 'bypass') {
-                  throw Error('远程设备严禁重新派发 bypass 权限任务')
+              const retryId = task.activeCycleRunId ?? mintLaunchId(isRec ? 'manual' : 'retry')
+              task.activeLaunchId = retryId
+              task.dispatchRequestedAtMs = nowMs
+              if (isRec) {
+                task.activeCycleRunId = retryId
+                const curRun = (task.runs ?? []).find((r) => r.runId === retryId)
+                if (curRun) {
+                  const { error: _e, finishedAtMs: _f, ...restRun } = curRun
+                  upsertTaskRun(task, { ...restRun, status: 'running' })
+                } else {
+                  upsertTaskRun(task, {
+                    runId: retryId,
+                    triggeredAtMs: nowMs,
+                    status: 'running'
+                  })
                 }
-                task.executionGrant = issueTaskExecutionGrant(task, {
-                  actor,
-                  scope: 'single_run',
-                  allowSchedule: false,
-                  allowMissedCatchUp: false,
-                  nowMs
-                })
-                task.status = 'in_progress'
-                task.dispatchRequestedAtMs = nowMs
-              } else {
-                if (task.executionGrant?.authorizationStatus === 'active') {
-                  task.executionGrant = {
-                    ...task.executionGrant,
-                    authorizationStatus: 'invalidated',
-                    revokedAtMs: nowMs
-                  }
-                }
-                task.status = 'todo'
-                delete task.dispatchRequestedAtMs
               }
             } else {
-              task.status = 'in_progress'
               delete task.dispatchRequestedAtMs
             }
           } else {
@@ -919,7 +974,6 @@ export function createTaskService(
       }
       case 'link': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
         const sid = input.sessionId?.trim()
         if (!sid) throw Error('请指定要关联的会话')
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
@@ -937,7 +991,12 @@ export function createTaskService(
           ? { ...(task.sessionRefs ?? {}), [sid]: input.sessionSnapshot }
           : task.sessionRefs
         syncSessions(task, [...currentIds, sid], nextRefs)
-        if (task.status === 'todo' && !task.launchError && !blockers(candidate, task).length) {
+        if (
+          task.status === 'todo' &&
+          !task.launchError &&
+          !isRecurringSchedule(task.schedule) &&
+          !blockers(candidate, task).length
+        ) {
           task.status = 'in_progress'
         }
         log(task, 'link', sid, 'user', undefined, now())
@@ -945,7 +1004,6 @@ export function createTaskService(
       }
       case 'unlink': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
         const sid = input.sessionId?.trim()
         if (!sid) throw Error('请指定要解绑的会话')
         const currentIds = normalizeSessionIds(task.sessionIds, task.sessionId)
@@ -967,55 +1025,113 @@ export function createTaskService(
       }
       case 'complete': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
+        const doneAt = now()
+        if (isRecurringSchedule(task.schedule) && !input.endRecurrence) {
+          if (blockers(candidate, task).length) throw Error('请先完成未结束的子任务或前置依赖')
+          const openRun =
+            (task.activeCycleRunId
+              ? (task.runs ?? []).find((r) => r.runId === task.activeCycleRunId)
+              : undefined) ?? (task.runs ?? []).find((r) => r.status === 'running' || r.status === 'todo')
+          const runId = openRun?.runId ?? `manual-${doneAt.toString(36)}-${(++uidSeq).toString(36)}`
+          task.lastCompletedCycle = {
+            runId,
+            prevStatus: prevSnap.status,
+            prevAcceptance: prevSnap.acceptance,
+            prevScheduleAt: prevSnap.schedule!.at,
+            prevPlanned: prevSnap.planned ?? null,
+            ...(prevSnap.launchSessionId ? { prevSessionId: prevSnap.launchSessionId } : {}),
+            completedAtMs: doneAt
+          }
+          upsertTaskRun(task, {
+            ...(openRun ?? { runId, triggeredAtMs: doneAt }),
+            runId,
+            status: 'done',
+            finishedAtMs: doneAt
+          })
+          task.status = 'todo'
+          task.acceptance = resetChecklistChecks(task.acceptance)
+          task.planned = null
+          delete task.activeCycleRunId
+          delete task.activeLaunchId
+          delete task.missedScheduleAtMs
+          delete task.launchError
+          delete task.dispatchRequestedAtMs
+          delete task.pendingLaunchOverride
+          if (task.schedule?.recurrence?.mode === 'after_completion') {
+            task.schedule = {
+              ...task.schedule,
+              at: computeAfterCompletionAt(doneAt, task.schedule.recurrence)
+            }
+          }
+          log(task, 'complete', note, 'user', undefined, doneAt)
+          break
+        }
         if (task.status === 'done') return structuredClone(task)
         if (task.status === 'cancelled') throw Error('已取消任务请先重新打开')
         if (blockers(candidate, task).length) throw Error('请先完成未结束的子任务或前置依赖')
+        if (task.activeCycleRunId) {
+          const curRun = (task.runs ?? []).find((r) => r.runId === task.activeCycleRunId)
+          if (curRun && (curRun.status === 'running' || curRun.status === 'todo')) {
+            upsertTaskRun(task, { ...curRun, status: 'done', finishedAtMs: doneAt })
+          }
+        }
         task.status = 'done'
         delete task.schedule
         delete task.missedScheduleAtMs
         delete task.dispatchRequestedAtMs
-        const doneAt = now()
+        delete task.activeCycleRunId
+        delete task.activeLaunchId
+        delete task.pendingLaunchOverride
+        delete task.lastCompletedCycle
         log(task, 'complete', note, 'user', undefined, doneAt)
-        rescheduleAfterCompletionRule(candidate, task, doneAt, extraMutated)
         break
       }
       case 'cancel': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
         if (task.status === 'done' || task.status === 'cancelled') {
           throw Error('已结束任务无需取消')
+        }
+        const cancelledAt = now()
+        if (task.activeCycleRunId) {
+          const curRun = (task.runs ?? []).find((r) => r.runId === task.activeCycleRunId)
+          if (curRun && (curRun.status === 'running' || curRun.status === 'todo')) {
+            upsertTaskRun(task, { ...curRun, status: 'cancelled', finishedAtMs: cancelledAt })
+          }
         }
         task.status = 'cancelled'
         delete task.schedule
         delete task.missedScheduleAtMs
         delete task.dispatchRequestedAtMs
-        const cancelledAt = now()
+        delete task.activeCycleRunId
+        delete task.activeLaunchId
+        delete task.pendingLaunchOverride
+        delete task.lastCompletedCycle
         log(task, 'cancel', note, 'user', undefined, cancelledAt)
-        rescheduleAfterCompletionRule(candidate, task, cancelledAt, extraMutated)
         break
       }
       case 'confirmMissedRun': {
         assertUnarchived(task)
-        assertNotRecurringRule(task)
         if (task.status !== 'todo' || task.missedScheduleAtMs === undefined) {
           throw Error('该任务无需确认补跑')
         }
-        if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能确认补跑任务')
-        if (actor.kind === 'remote_device' && requestedTaskSafetyMode(task) === 'bypass') {
-          throw Error('远程设备严禁确认补跑 bypass 权限任务')
-        }
         const nowMs = now()
-        task.executionGrant = issueTaskExecutionGrant(task, {
-          actor,
-          scope: 'single_run',
-          allowSchedule: false,
-          allowMissedCatchUp: false,
-          nowMs
-        })
+        const scheduledAt = task.missedScheduleAtMs
         delete task.missedScheduleAtMs
+        delete task.launchError
+        delete task.lastCompletedCycle
         if (!blockers(candidate, task).length) {
           task.status = 'in_progress'
+          const runId = task.activeCycleRunId ?? `missed-${scheduledAt}`
+          task.activeCycleRunId = runId
+          if (task.assigneeBotId) {
+            task.activeLaunchId = runId
+          }
+          const existingRun = (task.runs ?? []).find((r) => r.runId === runId)
+          upsertTaskRun(task, {
+            ...(existingRun ?? { runId, scheduledAtMs: scheduledAt, triggeredAtMs: nowMs }),
+            runId,
+            status: 'running'
+          })
         }
         log(task, 'confirm_missed_run', note, 'user', undefined, nowMs)
         break
@@ -1031,137 +1147,31 @@ export function createTaskService(
         if (input.at === undefined && input.recurrence === undefined) {
           throw Error('请指定有效的计划触发时间')
         }
-        if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能设置任务排期')
-        if (
-          task.executionGrant?.authorizationStatus === 'authorization_revoked' &&
-          actor.kind === 'remote_device'
-        ) {
-          throw Error('该任务授权已被撤销，需本人重新授权')
-        }
         const nowMs = now()
-        if (input.keepCurrentInstance && input.recurrence !== undefined && !isRecurringSchedule(task.schedule)) {
-          const existingRule = task.sourceRuleId
-            ? candidate.find((t) => t.id === task.sourceRuleId && !t.archived && isRecurringSchedule(t.schedule))
-            : undefined
-          if (existingRule) {
-            if (
-              existingRule.executionGrant?.authorizationStatus === 'authorization_revoked' &&
-              actor.kind === 'remote_device'
-            ) {
-              throw Error('该循环规则授权已被撤销，需本人重新授权')
-            }
-            const prevRule = structuredClone(existingRule)
-            existingRule.schedule = buildNextCycleSchedule(
-              input.recurrence,
-              Boolean(existingRule.assigneeBotId),
-              nowMs,
-              existingRule.schedule
-            )
-            existingRule.executionGrant = issueTaskExecutionGrant(existingRule, {
-              actor,
-              scope: 'persistent_automation',
-              allowSchedule: true,
-              allowMissedCatchUp:
-                effectiveMissedPolicy(existingRule.schedule.recurrence, Boolean(existingRule.assigneeBotId)) === 'catch_up_once',
-              nowMs
-            })
-            log(existingRule, 'schedule', note, 'user', undefined, nowMs)
-            extraMutated.push({ prev: prevRule, next: existingRule })
-            if (task.assigneeBotId && existingRule.schedule.recurrence?.launchSafetyMode) {
-              task.launchSafetyMode = existingRule.schedule.recurrence.launchSafetyMode
-            }
-            if (task.assigneeBotId && existingRule.schedule.recurrence?.nativeLaunchMode) {
-              task.nativeLaunchMode = existingRule.schedule.recurrence.nativeLaunchMode
-              delete task.launchSafetyMode
-            }
-            log(task, 'edit', note, 'user', undefined, nowMs)
-            break
+        const nextSched = buildSchedule(input, Boolean(task.assigneeBotId), nowMs, task.schedule)
+        task.schedule = nextSched
+        if (isRecurringSchedule(task.schedule)) {
+          task.due = null
+          syncLaunchModesFromSchedule(task)
+          if (task.assigneeBotId && (task.launchSafetyMode || task.nativeLaunchMode)) {
+            syncScheduleLaunchModesFromTask(task)
           }
-          const newRule = add(
-            candidate,
-            mintUid(),
-            {
-              title: task.title,
-              description: task.description,
-              acceptance: resetChecklistChecks(task.acceptance),
-              priority: task.priority,
-              tags: task.tags,
-              planned: null,
-              due: null,
-              source: task.source,
-              assigneeBotId: task.assigneeBotId ?? null
-            },
-            'user',
-            { nowMs, originNodeId: localNodeId }
-          )
-          newRule.schedule = buildNextCycleSchedule(input.recurrence, Boolean(newRule.assigneeBotId), nowMs)
-          newRule.executionGrant = issueTaskExecutionGrant(newRule, {
-            actor,
-            scope: 'persistent_automation',
-            allowSchedule: true,
-            allowMissedCatchUp:
-              effectiveMissedPolicy(newRule.schedule.recurrence, Boolean(newRule.assigneeBotId)) === 'catch_up_once',
-            nowMs
-          })
-          log(newRule, 'schedule', note, 'user', undefined, nowMs)
-          extraMutated.push({ next: newRule })
-          task.sourceRuleId = newRule.id
-          if (!task.planned) {
-            task.planned = rulePlannedDay(nowMs, newRule.schedule)
-          }
-          if (task.assigneeBotId && newRule.schedule.recurrence?.launchSafetyMode) {
-            task.launchSafetyMode = newRule.schedule.recurrence.launchSafetyMode
-          }
-          if (task.assigneeBotId && newRule.schedule.recurrence?.nativeLaunchMode) {
-            task.nativeLaunchMode = newRule.schedule.recurrence.nativeLaunchMode
-            delete task.launchSafetyMode
-          }
-          log(task, 'schedule', note, 'user', undefined, nowMs)
-          break
         }
-        if ((input.minutes !== undefined || input.recurrence !== undefined) && (task.parent || task.depends.length)) {
-          throw Error('循环规则不能包含父任务或前置依赖')
-        }
-        const isRec = input.recurrence !== undefined || input.minutes !== undefined
-        task.schedule = buildSchedule(input, Boolean(task.assigneeBotId), nowMs)
-        task.executionGrant = issueTaskExecutionGrant(task, {
-          actor,
-          scope: isRec ? 'persistent_automation' : 'single_run',
-          allowSchedule: true,
-          allowMissedCatchUp:
-            isRec &&
-            effectiveMissedPolicy(task.schedule.recurrence, Boolean(task.assigneeBotId)) === 'catch_up_once',
-          nowMs
-        })
+        assertRecurringGraphConstraints(candidate, task)
+        validateGraph(candidate)
+        delete task.lastCompletedCycle
         log(task, 'schedule', note, 'user', undefined, nowMs)
         break
       }
       case 'unschedule': {
         assertUnarchived(task)
-        if (!task.schedule) {
-          if (input.keepCurrentInstance && task.sourceRuleId) {
-            const linkedRule = candidate.find(
-              (t) => t.id === task.sourceRuleId && !t.archived && isRecurringSchedule(t.schedule)
-            )
-            if (linkedRule) {
-              const prevRule = structuredClone(linkedRule)
-              linkedRule.archived = true
-              log(linkedRule, 'archive', note, 'user', undefined, now())
-              extraMutated.push({ prev: prevRule, next: linkedRule })
-            }
-            delete task.sourceRuleId
-            log(task, 'unschedule', note, 'user', undefined, now())
-            break
-          }
-          return structuredClone(task)
-        }
+        if (!task.schedule) return structuredClone(task)
         delete task.schedule
-        if (task.executionGrant?.authorizationStatus === 'active' && task.executionGrant.allowSchedule) {
-          task.executionGrant = {
-            ...task.executionGrant,
-            authorizationStatus: 'invalidated',
-            revokedAtMs: now()
-          }
+        delete task.missedScheduleAtMs
+        delete task.lastCompletedCycle
+        if (task.status === 'todo') {
+          delete task.activeCycleRunId
+          delete task.activeLaunchId
         }
         log(task, 'unschedule', note, 'user', undefined, now())
         break
@@ -1176,29 +1186,12 @@ export function createTaskService(
       case 'resume': {
         assertUnarchived(task)
         if (!task.schedule) throw Error('该任务未设置定时或循环规则')
-        if (!canActorExecuteTask(actor)) throw Error('需要 taskExecute 权限才能恢复定时或循环任务')
-        if (
-          task.executionGrant?.authorizationStatus === 'authorization_revoked' &&
-          actor.kind === 'remote_device'
-        ) {
-          throw Error('该自动化任务授权已被撤销，需本人重新授权后方可恢复')
-        }
-        if (actor.kind === 'remote_device' && requestedTaskSafetyMode(task) === 'bypass') {
-          throw Error('远程设备严禁恢复 bypass 权限自动化任务')
-        }
         const nowMs = now()
-        const isRec = isRecurringSchedule(task.schedule)
-        task.executionGrant = issueTaskExecutionGrant(task, {
-          actor,
-          scope: isRec ? 'persistent_automation' : 'single_run',
-          allowSchedule: true,
-          allowMissedCatchUp:
-            isRec &&
-            effectiveMissedPolicy(task.schedule.recurrence, Boolean(task.assigneeBotId)) === 'catch_up_once',
-          nowMs
-        })
         const { paused: _paused, ...rest } = task.schedule
-        task.schedule = rest
+        task.schedule =
+          isRecurringSchedule(rest) && rest.at <= nowMs
+            ? advanceRecurringToFuture(rest, Boolean(task.assigneeBotId), nowMs)
+            : rest
         log(task, 'resume', note, 'user', undefined, nowMs)
         break
       }
@@ -1210,109 +1203,107 @@ export function createTaskService(
 
   function tick(tickNow = now()) {
     const mutated: { prev?: TaskRecord; next: TaskRecord }[] = []
-    const allWithDeleted = repo.listAllRows()
-    const existingUids = new Set(allWithDeleted.map((r) => r.uid))
     const candidate = rows.map((t) => structuredClone(t))
 
-    for (const rule of [...candidate]) {
-      const sched = rule.schedule
-      if (rule.archived || !sched || sched.paused || sched.at > tickNow) continue
-      const prevRule = structuredClone(rule)
-      if (isRecurringSchedule(sched)) {
-        const hasBot = Boolean(rule.assigneeBotId)
-        if (hasBot) {
-          const ruleCheck = verifyTaskExecutionGrant(rule, {
-            requireSchedule: true,
-            isDeviceAllowed
-          })
-          if (!ruleCheck.ok) {
-            if (ruleCheck.code === 'DEVICE_REVOKED' && rule.executionGrant?.authorizationStatus === 'active') {
-              rule.executionGrant = {
-                ...rule.executionGrant,
-                authorizationStatus: 'authorization_revoked',
-                revokedAtMs: tickNow
-              }
-              rule.schedule = { ...sched, paused: true }
-              log(rule, 'grant_revoked', ruleCheck.reason, 'system', undefined, tickNow)
-              mutated.push({ prev: prevRule, next: rule })
-            } else if (
-              ruleCheck.code === 'CONTENT_HASH_MISMATCH' &&
-              rule.executionGrant?.authorizationStatus === 'active'
-            ) {
-              rule.executionGrant = {
-                ...rule.executionGrant,
-                authorizationStatus: 'invalidated',
-                revokedAtMs: tickNow
-              }
-              rule.schedule = { ...sched, paused: true }
-              log(rule, 'grant_invalidated', ruleCheck.reason, 'system', undefined, tickNow)
-              mutated.push({ prev: prevRule, next: rule })
-            } else {
-              // Pause and log once so missing/invalidated/revoked grants never skip silently every tick.
-              rule.schedule = { ...sched, paused: true }
-              log(
-                rule,
-                ruleCheck.code === 'GRANT_REVOKED' ? 'grant_revoked' : 'grant_invalidated',
-                ruleCheck.reason,
-                'system',
-                undefined,
-                tickNow
-              )
-              mutated.push({ prev: prevRule, next: rule })
-            }
-            continue
-          }
+    for (const task of candidate) {
+      const sched = task.schedule
+      if (task.archived || !sched || sched.paused || sched.at > tickNow) continue
+
+      const hasBot = Boolean(task.assigneeBotId)
+      if (hasBot) {
+        const targetHost = resourceHost(task.assigneeBotId!)
+        if (targetHost && targetHost !== localNodeId) {
+          // Ledger peer owns its own Bot's scheduling locally — never advance, trigger, or mutate it here.
+          if (isLedgerPeerFn?.(targetHost)) continue
+          // Pure compute node offline — wait until online before evaluating schedule.
+          if (isPeerOnlineFn && !isPeerOnlineFn(targetHost)) continue
         }
+      }
+
+      const prevTask = structuredClone(task)
+      const existingRunIds = new Set((task.runs ?? []).map((r) => r.runId))
+
+      if (isRecurringSchedule(sched)) {
+        const hasOpenCycle =
+          task.status === 'in_progress' ||
+          Boolean(task.activeCycleRunId) ||
+          task.missedScheduleAtMs !== undefined
         const rec = sched.recurrence
+
         if (rec?.mode === 'after_completion') {
-          // Hard guardrail 1: Forbid overlap — wait while the latest derived instance is still open.
-          if (hasActiveDerivedInstance(candidate, rule.id)) continue
+          if (hasOpenCycle) continue
           const lagMs = tickNow - sched.at
           const policy = effectiveMissedPolicy(rec, hasBot)
-          if (policy === 'skip' && lagMs > ON_TIME_WINDOW_MS) {
-            rule.schedule = { ...sched, at: computeAfterCompletionAt(tickNow, rec) }
-            log(rule, 'trigger', 'missed_skipped', 'system', undefined, tickNow)
-            mutated.push({ prev: prevRule, next: rule })
+          const runId = `after-${sched.at}`
+          const nextAt = computeAfterCompletionAt(tickNow, rec)
+          if (existingRunIds.has(runId)) {
+            task.schedule = { ...sched, at: nextAt }
+            task.version++
+            mutated.push({ prev: prevTask, next: task })
             continue
           }
-          const latestDone = candidate
-            .filter(
-              (t) =>
-                (t.sourceRuleId === rule.id || (!t.sourceRuleId && t.author === `schedule ${rule.id}`)) &&
-                (t.status === 'done' || t.status === 'cancelled')
-            )
-            .sort((a, b) => b.created - a.created || (a.id < b.id ? 1 : -1))[0]
-          const deterministicUid = latestDone
-            ? `rec-${rule.id}-after-${latestDone.id}`
-            : `rec-${rule.id}-after-initial`
-          if (existingUids.has(deterministicUid)) {
-            rule.schedule = { ...sched, at: computeAfterCompletionAt(tickNow, rec) }
-            mutated.push({ prev: prevRule, next: rule })
+          if (
+            (policy === 'skip' && lagMs > ON_TIME_WINDOW_MS) ||
+            (lagMs > STALE_CUTOFF_MS && !(!hasBot && policy === 'catch_up_once'))
+          ) {
+            task.schedule = { ...sched, at: nextAt }
+            upsertTaskRun(task, {
+              runId,
+              scheduledAtMs: sched.at,
+              triggeredAtMs: tickNow,
+              finishedAtMs: tickNow,
+              status: 'skipped'
+            })
+            log(task, 'trigger', 'missed_skipped', 'system', undefined, tickNow)
+            mutated.push({ prev: prevTask, next: task })
             continue
           }
-          existingUids.add(deterministicUid)
           const needsConfirm =
             lagMs <= STALE_CUTOFF_MS &&
             hasBot &&
             ((policy === 'remind_only' && lagMs > ON_TIME_WINDOW_MS) ||
               (policy === 'catch_up_once' && lagMs > BOT_CATCH_UP_MAX_LAG_MS))
-          const skipStale = lagMs > STALE_CUTOFF_MS && !(!hasBot && policy === 'catch_up_once')
-          log(rule, 'trigger', '', 'system', undefined, tickNow)
-          if (skipStale) {
-            rule.schedule = { ...sched, at: computeAfterCompletionAt(tickNow, rec) }
-            mutated.push({ prev: prevRule, next: rule })
+          const scheduledAt = sched.at
+          task.schedule = { ...sched, at: nextAt }
+          task.acceptance = resetChecklistChecks(task.acceptance)
+          task.planned = rulePlannedDay(tickNow, sched)
+          delete task.launchError
+          delete task.lastCompletedCycle
+          delete task.pendingLaunchOverride
+          delete task.missedScheduleAtMs
+          delete task.dispatchRequestedAtMs
+          task.activeCycleRunId = runId
+          if (needsConfirm) {
+            task.status = 'todo'
+            task.missedScheduleAtMs = scheduledAt
+            delete task.activeLaunchId
+            upsertTaskRun(task, {
+              runId,
+              scheduledAtMs: scheduledAt,
+              triggeredAtMs: tickNow,
+              status: 'todo'
+            })
+          } else if (hasBot) {
+            task.status = 'in_progress'
+            task.activeLaunchId = runId
+            upsertTaskRun(task, {
+              runId,
+              scheduledAtMs: scheduledAt,
+              triggeredAtMs: tickNow,
+              status: 'running'
+            })
           } else {
-            mutated.push({ prev: prevRule, next: rule })
-            const spawned = spawnRecurringInstance(
-              candidate,
-              rule,
-              deterministicUid,
-              tickNow,
-              rulePlannedDay(tickNow, sched),
-              needsConfirm ? sched.at : undefined
-            )
-            mutated.push({ next: spawned })
+            task.status = 'todo'
+            delete task.activeLaunchId
+            upsertTaskRun(task, {
+              runId,
+              scheduledAtMs: scheduledAt,
+              triggeredAtMs: tickNow,
+              status: 'todo'
+            })
           }
+          log(task, 'trigger', '', 'system', undefined, tickNow)
+          mutated.push({ prev: prevTask, next: task })
           continue
         }
 
@@ -1329,104 +1320,135 @@ export function createTaskService(
           effectiveRec,
           anchor
         )
-        const deterministicUid = `rec-${rule.id}-${slotKey}`
+        const runId = `slot-${slotKey}`
 
-        // Hard guardrail 1: Forbid overlap — never spawn a 2nd card or launch a 2nd Bot while active.
-        if (hasActiveDerivedInstance(candidate, rule.id)) {
+        // Hard guardrail 1: Forbid overlap — never start a 2nd cycle while active.
+        if (hasOpenCycle) {
           if (nextAtMs > sched.at) {
-            rule.schedule = { ...sched, anchor, at: nextAtMs }
-            mutated.push({ prev: prevRule, next: rule })
+            task.schedule = { ...sched, anchor, at: nextAtMs }
+            task.version++
+            mutated.push({ prev: prevTask, next: task })
           }
           continue
         }
 
         // Hard guardrail 2: Coalesce missed runs to at most 1 latest occurrence + 7-day stale cutoff.
-        rule.schedule = { ...sched, anchor, at: nextAtMs }
-        log(rule, 'trigger', '', 'system', undefined, tickNow)
-        mutated.push({ prev: prevRule, next: rule })
+        task.schedule = { ...sched, anchor, at: nextAtMs }
+        if (existingRunIds.has(runId)) {
+          task.version++
+          mutated.push({ prev: prevTask, next: task })
+          continue
+        }
 
         const lagMs = tickNow - occMs
         const policy = effectiveMissedPolicy(rec, hasBot)
-        let shouldSpawn = true
+        let shouldActivate = true
         let missedScheduleAtMs: number | undefined
         if (lagMs > STALE_CUTOFF_MS) {
-          shouldSpawn = !hasBot && policy === 'catch_up_once'
+          shouldActivate = !hasBot && policy === 'catch_up_once'
         } else if (policy === 'skip' && lagMs > ON_TIME_WINDOW_MS) {
-          shouldSpawn = false
+          shouldActivate = false
         } else if (policy === 'remind_only' && hasBot && lagMs > ON_TIME_WINDOW_MS) {
           missedScheduleAtMs = occMs
         } else if (policy === 'catch_up_once' && hasBot && lagMs > BOT_CATCH_UP_MAX_LAG_MS) {
           missedScheduleAtMs = occMs
-        } else if (policy === 'catch_up_once' && hasBot && lagMs > ON_TIME_WINDOW_MS) {
-          const catchUpCheck = verifyTaskExecutionGrant(rule, {
-            requireSchedule: true,
-            requireMissedCatchUp: true,
-            isDeviceAllowed
-          })
-          if (!catchUpCheck.ok) {
-            missedScheduleAtMs = occMs
-          }
         }
 
-        if (shouldSpawn && !existingUids.has(deterministicUid)) {
-          existingUids.add(deterministicUid)
-          const spawned = spawnRecurringInstance(
-            candidate,
-            rule,
-            deterministicUid,
-            tickNow,
-            rulePlannedDay(tickNow, sched),
-            missedScheduleAtMs
-          )
-          mutated.push({ next: spawned })
-        }
-      } else if (rule.status === 'todo' && !blockers(candidate, rule).length) {
-        if (rule.assigneeBotId) {
-          const schedCheck = verifyTaskExecutionGrant(rule, {
-            requireSchedule: true,
-            isDeviceAllowed
+        if (!shouldActivate) {
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: occMs,
+            triggeredAtMs: tickNow,
+            finishedAtMs: tickNow,
+            status: 'skipped'
           })
-          if (!schedCheck.ok) {
-            if (schedCheck.code === 'DEVICE_REVOKED' && rule.executionGrant?.authorizationStatus === 'active') {
-              rule.executionGrant = {
-                ...rule.executionGrant,
-                authorizationStatus: 'authorization_revoked',
-                revokedAtMs: tickNow
-              }
-              rule.schedule = { ...sched, paused: true }
-              log(rule, 'grant_revoked', schedCheck.reason, 'system', undefined, tickNow)
-              mutated.push({ prev: prevRule, next: rule })
-            } else if (
-              schedCheck.code === 'CONTENT_HASH_MISMATCH' &&
-              rule.executionGrant?.authorizationStatus === 'active'
-            ) {
-              rule.executionGrant = {
-                ...rule.executionGrant,
-                authorizationStatus: 'invalidated',
-                revokedAtMs: tickNow
-              }
-              rule.schedule = { ...sched, paused: true }
-              log(rule, 'grant_invalidated', schedCheck.reason, 'system', undefined, tickNow)
-              mutated.push({ prev: prevRule, next: rule })
-            } else {
-              rule.schedule = { ...sched, paused: true }
-              log(
-                rule,
-                schedCheck.code === 'GRANT_REVOKED' ? 'grant_revoked' : 'grant_invalidated',
-                schedCheck.reason,
-                'system',
-                undefined,
-                tickNow
-              )
-              mutated.push({ prev: prevRule, next: rule })
-            }
-            continue
-          }
+          log(task, 'trigger', 'missed_skipped', 'system', undefined, tickNow)
+          mutated.push({ prev: prevTask, next: task })
+          continue
         }
-        delete rule.schedule
-        rule.status = 'in_progress'
-        log(rule, 'trigger', '', 'system', undefined, tickNow)
-        mutated.push({ prev: prevRule, next: rule })
+
+        task.acceptance = resetChecklistChecks(task.acceptance)
+        task.planned = rulePlannedDay(tickNow, sched)
+        delete task.launchError
+        delete task.lastCompletedCycle
+        delete task.pendingLaunchOverride
+        delete task.missedScheduleAtMs
+        delete task.dispatchRequestedAtMs
+        task.activeCycleRunId = runId
+
+        if (missedScheduleAtMs !== undefined) {
+          task.status = 'todo'
+          task.missedScheduleAtMs = missedScheduleAtMs
+          delete task.activeLaunchId
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: occMs,
+            triggeredAtMs: tickNow,
+            status: 'todo'
+          })
+        } else if (hasBot) {
+          task.status = 'in_progress'
+          task.activeLaunchId = runId
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: occMs,
+            triggeredAtMs: tickNow,
+            status: 'running'
+          })
+        } else {
+          task.status = 'todo'
+          delete task.activeLaunchId
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: occMs,
+            triggeredAtMs: tickNow,
+            status: 'todo'
+          })
+        }
+        log(task, 'trigger', '', 'system', undefined, tickNow)
+        mutated.push({ prev: prevTask, next: task })
+      } else if (task.status === 'todo' && !blockers(candidate, task).length) {
+        const scheduledAt = sched.at
+        const lagMs = tickNow - scheduledAt
+        const runId = `oneshot-${scheduledAt}`
+        delete task.schedule
+        delete task.launchError
+        delete task.lastCompletedCycle
+        delete task.pendingLaunchOverride
+        delete task.dispatchRequestedAtMs
+        task.activeCycleRunId = runId
+        if (hasBot && lagMs > ON_TIME_WINDOW_MS) {
+          task.status = 'todo'
+          task.missedScheduleAtMs = scheduledAt
+          delete task.activeLaunchId
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: scheduledAt,
+            triggeredAtMs: tickNow,
+            status: 'todo'
+          })
+        } else if (hasBot) {
+          task.status = 'in_progress'
+          task.activeLaunchId = runId
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: scheduledAt,
+            triggeredAtMs: tickNow,
+            status: 'running'
+          })
+        } else {
+          task.status = 'in_progress'
+          if (!task.planned) task.planned = rulePlannedDay(tickNow)
+          delete task.activeLaunchId
+          upsertTaskRun(task, {
+            runId,
+            scheduledAtMs: scheduledAt,
+            triggeredAtMs: tickNow,
+            status: 'running'
+          })
+        }
+        log(task, 'trigger', '', 'system', undefined, tickNow)
+        mutated.push({ prev: prevTask, next: task })
       }
     }
     if (mutated.length) {
@@ -1441,20 +1463,16 @@ export function createTaskService(
       t.status === 'in_progress' &&
       !!t.assigneeBotId &&
       !t.launchError &&
-      !t.schedule &&
       t.missedScheduleAtMs === undefined &&
       !blockers(rows, t).length &&
-      (linked.length === 0 || t.dispatchRequestedAtMs !== undefined)
+      (t.activeLaunchId !== undefined ||
+        (!t.schedule && (linked.length === 0 || t.dispatchRequestedAtMs !== undefined)))
     )
   }
 
   function readyForBot(_atMs = now()): TaskRecord[] {
     return rows
-      .filter(
-        (t) =>
-          canDispatch(t) &&
-          verifyTaskExecutionGrant(t, { isDeviceAllowed }).ok
-      )
+      .filter((t) => canDispatch(t))
       .sort(
         (a, b) =>
           a.priority - b.priority ||
@@ -1470,16 +1488,13 @@ export function createTaskService(
     sessionId: string,
     snapshot?: TaskSessionSnapshot,
     expectedBotId?: string,
-    expectedGrantId?: string
+    expectedLaunchId?: string
   ): TaskRecord | undefined {
     const current = resolveTaskRef(rows, id)
     if (!current || !canDispatch(current)) {
       return undefined
     }
-    if (!verifyTaskExecutionGrant(current, { isDeviceAllowed }).ok) {
-      return undefined
-    }
-    if (expectedGrantId && current.executionGrant?.grantId !== expectedGrantId) return undefined
+    if (expectedLaunchId && current.activeLaunchId !== expectedLaunchId) return undefined
     if (expectedBotId !== undefined && current.assigneeBotId !== expectedBotId) {
       return undefined
     }
@@ -1487,19 +1502,108 @@ export function createTaskService(
     const next = structuredClone(current)
     next.status = 'in_progress'
     const existingIds = normalizeSessionIds(current.sessionIds, current.sessionId)
+    let keptIds = existingIds
+    if (isRecurringSchedule(current.schedule) || current.activeCycleRunId) {
+      const priorAutoSids = new Set<string>()
+      for (const r of current.runs ?? []) {
+        if (r.sessionId && r.runId !== current.activeCycleRunId) {
+          priorAutoSids.add(r.sessionId)
+        }
+      }
+      if (current.launchSessionId && current.launchSessionId !== sessionId && isRecurringSchedule(current.schedule)) {
+        priorAutoSids.add(current.launchSessionId)
+      }
+      keptIds = existingIds.filter((sid) => !priorAutoSids.has(sid))
+    }
+    if (next.activeCycleRunId) {
+      const curRun = (next.runs ?? []).find((r) => r.runId === next.activeCycleRunId)
+      if (curRun) {
+        upsertTaskRun(next, { ...curRun, sessionId, status: 'running' })
+      } else {
+        upsertTaskRun(next, {
+          runId: next.activeCycleRunId,
+          triggeredAtMs: now(),
+          status: 'running',
+          sessionId
+        })
+      }
+    }
     const nextRefs = snapshot ? { ...(next.sessionRefs ?? {}), [sessionId]: snapshot } : next.sessionRefs
-    syncSessions(next, [sessionId, ...existingIds], nextRefs)
+    syncSessions(next, [sessionId, ...keptIds], nextRefs)
     next.launchSessionId = sessionId
+    delete next.activeLaunchId
+    delete next.pendingLaunchOverride
     delete next.dispatchRequestedAtMs
     delete next.launchError
-    delete next.schedule
+    if (next.schedule && !isRecurringSchedule(next.schedule)) {
+      delete next.schedule
+    }
     log(next, 'start', '', 'system', undefined, now())
     commitLocal([{ prev: prevSnap, next }])
     return structuredClone(rows.find((r) => r.id === next.id)!)
   }
 
-  function materializeSet(uid: string, setName: 'tags' | 'depends' | 'sessionIds') {
+  function completeCalendarRun(
+    id: string | number,
+    runId: string,
+    sessionId: string
+  ): TaskRecord | undefined {
+    const current = resolveTaskRef(rows, id)
+    if (
+      !current ||
+      current.archived ||
+      current.status !== 'in_progress' ||
+      !isRecurringSchedule(current.schedule) ||
+      current.schedule?.recurrence?.mode === 'after_completion' ||
+      current.activeCycleRunId !== runId ||
+      current.activeLaunchId !== undefined ||
+      current.launchError ||
+      current.launchSessionId !== sessionId
+    ) {
+      return undefined
+    }
+    const prevSnap = structuredClone(current)
+    const next = structuredClone(current)
+    const doneAt = now()
+    const curRun = (next.runs ?? []).find((r) => r.runId === runId)
+    upsertTaskRun(next, {
+      ...(curRun ?? { runId, triggeredAtMs: doneAt }),
+      runId,
+      sessionId,
+      status: 'done',
+      finishedAtMs: doneAt
+    })
+    next.status = 'todo'
+    next.planned = null
+    delete next.activeCycleRunId
+    delete next.activeLaunchId
+    delete next.pendingLaunchOverride
+    delete next.dispatchRequestedAtMs
+    log(next, 'complete', '自动化周期运行已完成', 'system', undefined, doneAt)
+    commitLocal([{ prev: prevSnap, next }])
+    return structuredClone(rows.find((r) => r.id === next.id)!)
+  }
+
+  function materializeSet(uid: string, setName: 'tags' | 'depends' | 'sessionIds' | 'runs') {
     const els = repo.listSetElements(uid, setName)
+    if (setName === 'runs') {
+      const runs: TaskRunRecord[] = []
+      for (const el of els) {
+        if (el.addedHlc > (el.removedHlc ?? '') && el.payloadJson) {
+          try {
+            const raw = JSON.parse(el.payloadJson) as TaskRunRecord
+            const localized: TaskRunRecord = raw.sessionId
+              ? { ...raw, sessionId: localizeRefOnImport(raw.sessionId, localNodeId) ?? raw.sessionId }
+              : raw
+            const parsed = TaskRunRecordSchema.safeParse(localized)
+            if (parsed.success) runs.push(parsed.data)
+          } catch {
+            // ignore malformed run payload
+          }
+        }
+      }
+      return { active: [] as string[], refs: {} as Record<string, TaskSessionSnapshot>, runs: sortRunsDesc(runs) }
+    }
     const active: string[] = []
     const refs: Record<string, TaskSessionSnapshot> = {}
     for (const el of els) {
@@ -1516,7 +1620,7 @@ export function createTaskService(
       }
     }
     if (setName === 'tags' || setName === 'depends') active.sort()
-    return { active, refs }
+    return { active, refs, runs: [] as TaskRunRecord[] }
   }
 
   function applySyncBatch(
@@ -1629,17 +1733,7 @@ export function createTaskService(
               if ((field === 'assigneeBotId' || field === 'launchSessionId') && typeof val === 'string') {
                 val = localizeRefOnImport(val, localNodeId)
               }
-              if (
-                val === null &&
-                (field === 'launchError' ||
-                  field === 'schedule' ||
-                  field === 'sourceRuleId' ||
-                  field === 'missedScheduleAtMs' ||
-                  field === 'launchSafetyMode' ||
-                  field === 'nativeLaunchMode' ||
-                  field === 'launchSessionId' ||
-                  field === 'dispatchRequestedAtMs')
-              ) {
+              if (val === null && NULLABLE_DELETE_SCALARS.has(field)) {
                 delete task[field]
               } else {
                 ;(task as unknown as Record<string, unknown>)[field] = val
@@ -1648,9 +1742,13 @@ export function createTaskService(
             }
           }
         } else if (mut.opKind === 'elem_add' || mut.opKind === 'elem_remove') {
-          const setName = mut.fieldOrSet as 'tags' | 'depends' | 'sessionIds'
-          if (setName === 'tags' || setName === 'depends' || setName === 'sessionIds') {
-            const payload = JSON.parse(mut.payloadJson) as { key: string; snapshot?: TaskSessionSnapshot }
+          const setName = mut.fieldOrSet as 'tags' | 'depends' | 'sessionIds' | 'runs'
+          if (setName === 'tags' || setName === 'depends' || setName === 'sessionIds' || setName === 'runs') {
+            const payload = JSON.parse(mut.payloadJson) as {
+              key: string
+              snapshot?: TaskSessionSnapshot
+              run?: TaskRunRecord
+            }
             const elemKey = payload.key
             const prevEl = repo.getSetElement(mut.taskUid, setName, elemKey)
             repo.insertUndoEntry({
@@ -1665,15 +1763,29 @@ export function createTaskService(
               appliedMutationKey: mutKey
             })
             if (mut.opKind === 'elem_add') {
-              const nextAdded = !prevEl || mut.hlc > prevEl.addedHlc ? mut.hlc : prevEl.addedHlc
-              const nextSnap = payload.snapshot ? JSON.stringify(payload.snapshot) : (prevEl?.payloadJson ?? null)
+              const wins = !prevEl || mut.hlc > prevEl.addedHlc
+              const nextAdded = wins ? mut.hlc : prevEl.addedHlc
+              let nextPayload: string | null = prevEl?.payloadJson ?? null
+              if (setName === 'runs') {
+                if (wins && payload.run) {
+                  const localizedRun: TaskRunRecord = payload.run.sessionId
+                    ? {
+                        ...payload.run,
+                        sessionId: localizeRefOnImport(payload.run.sessionId, localNodeId) ?? payload.run.sessionId
+                      }
+                    : payload.run
+                  nextPayload = JSON.stringify(localizedRun)
+                }
+              } else if (payload.snapshot) {
+                nextPayload = JSON.stringify(payload.snapshot)
+              }
               repo.upsertSetElement({
                 taskUid: mut.taskUid,
                 setName,
                 elemKey,
                 addedHlc: nextAdded,
                 removedHlc: prevEl?.removedHlc ?? null,
-                payloadJson: nextSnap
+                payloadJson: nextPayload
               })
             } else {
               const nextRemoved =
@@ -1690,7 +1802,10 @@ export function createTaskService(
             const materialized = materializeSet(mut.taskUid, setName)
             if (setName === 'tags') task.tags = materialized.active
             else if (setName === 'depends') task.depends = materialized.active
-            else {
+            else if (setName === 'runs') {
+              if (materialized.runs.length > 0) task.runs = materialized.runs
+              else delete task.runs
+            } else {
               syncSessions(task, materialized.active, materialized.refs)
             }
           }
@@ -1744,17 +1859,6 @@ export function createTaskService(
         }
 
         repo.insertMutation(mut)
-        if (
-          task.executionGrant &&
-          task.executionGrant.authorizationStatus === 'active' &&
-          task.executionGrant.taskContentHash !== computeTaskContentHash(task)
-        ) {
-          task.executionGrant = {
-            ...task.executionGrant,
-            authorizationStatus: 'invalidated',
-            revokedAtMs: currentNow
-          }
-        }
         repo.save(task, { deletedHlc, restoreHlc })
       }
 
@@ -1989,17 +2093,7 @@ export function createTaskService(
         if (entry.entryKind === 'scalar_prev' && entry.prevStateJson) {
           const prev = JSON.parse(entry.prevStateJson) as { value: unknown; hlc: string | null }
           const field = entry.fieldOrSet as ScalarKey
-          if (
-            prev.value === null &&
-            (field === 'launchError' ||
-              field === 'schedule' ||
-              field === 'sourceRuleId' ||
-              field === 'missedScheduleAtMs' ||
-              field === 'launchSafetyMode' ||
-                  field === 'nativeLaunchMode' ||
-              field === 'launchSessionId' ||
-              field === 'dispatchRequestedAtMs')
-          ) {
+          if (prev.value === null && NULLABLE_DELETE_SCALARS.has(field)) {
             delete task[field]
           } else {
             ;(task as unknown as Record<string, unknown>)[field] = prev.value
@@ -2008,7 +2102,7 @@ export function createTaskService(
           else repo.deleteFieldClock(uid, field)
           restoredSet.add(uid)
         } else if (entry.entryKind === 'elem_prev' && entry.elemKey) {
-          const setName = entry.fieldOrSet as 'tags' | 'depends' | 'sessionIds'
+          const setName = entry.fieldOrSet as 'tags' | 'depends' | 'sessionIds' | 'runs'
           const prevEl = entry.prevStateJson
             ? (JSON.parse(entry.prevStateJson) as StoredSetElement | null)
             : null
@@ -2017,7 +2111,10 @@ export function createTaskService(
           const mat = materializeSet(uid, setName)
           if (setName === 'tags') task.tags = mat.active
           else if (setName === 'depends') task.depends = mat.active
-          else syncSessions(task, mat.active, mat.refs)
+          else if (setName === 'runs') {
+            if (mat.runs.length > 0) task.runs = mat.runs
+            else delete task.runs
+          } else syncSessions(task, mat.active, mat.refs)
           restoredSet.add(uid)
         } else if (entry.entryKind === 'tombstone_prev' && entry.prevStateJson) {
           const prev = JSON.parse(entry.prevStateJson) as {
@@ -2081,90 +2178,13 @@ export function createTaskService(
     }
   }
 
-  function verifyExecutionGrant(
-    id: string | number,
-    opts?: VerifyTaskGrantOptions
-  ): TaskGrantVerificationResult {
-    const current = resolveTaskRef(rows, id)
-    if (!current) {
-      return { ok: false, code: 'GRANT_MISSING', reason: '任务不存在' }
-    }
-    return verifyTaskExecutionGrant(current, {
-      ...opts,
-      isDeviceAllowed: opts?.isDeviceAllowed ?? isDeviceAllowed
-    })
-  }
-
-  function revokeTaskGrantsForDevice(deviceId: string): RevokeDeviceGrantsResult {
-    const cleanId = deviceId.trim()
-    if (!cleanId) {
-      return { invalidatedCount: 0, revokedCount: 0, affectedTaskIds: [] }
-    }
-    const nowMs = now()
-    const mutated: { prev?: TaskRecord; next: TaskRecord }[] = []
-    const affectedTaskIds: string[] = []
-    let invalidatedCount = 0
-    let revokedCount = 0
-
-    for (const current of rows) {
-      const grant = current.executionGrant
-      if (
-        !grant ||
-        grant.authorizationStatus !== 'active' ||
-        grant.grantedBy.kind !== 'remote_device' ||
-        grant.grantedBy.deviceId !== cleanId
-      ) {
-        continue
-      }
-      const prev = structuredClone(current)
-      const next = structuredClone(current)
-      if (grant.grantScope === 'persistent_automation') {
-        next.executionGrant = {
-          ...grant,
-          authorizationStatus: 'authorization_revoked',
-          revokedAtMs: nowMs
-        }
-        if (next.schedule) {
-          next.schedule = { ...next.schedule, paused: true }
-        }
-        log(
-          next,
-          'grant_revoked',
-          `授权设备 (${cleanId.slice(0, 12)}) 已被撤销或降权，自动化任务已自动暂停并标记 authorization_revoked`,
-          'system',
-          undefined,
-          nowMs
-        )
-        revokedCount++
-      } else {
-        next.executionGrant = {
-          ...grant,
-          authorizationStatus: 'invalidated',
-          revokedAtMs: nowMs
-        }
-        log(
-          next,
-          'grant_invalidated',
-          `授权设备 (${cleanId.slice(0, 12)}) 已被撤销或降权，单次执行授权已失效`,
-          'system',
-          undefined,
-          nowMs
-        )
-        invalidatedCount++
-      }
-      mutated.push({ prev, next })
-      affectedTaskIds.push(next.id)
-    }
-
-    if (mutated.length > 0) {
-      commitLocal(mutated)
-    }
-    return { invalidatedCount, revokedCount, affectedTaskIds }
-  }
-
   return {
-    setDevicePermissionChecker(checker: (deviceId: string) => boolean) {
-      devicePermissionChecker = checker
+    setPeerChecks(checks: {
+      readonly isLedgerPeer?: (hostId: string) => boolean
+      readonly isPeerOnline?: (hostId: string) => boolean
+    }) {
+      isLedgerPeerFn = checks.isLedgerPeer
+      isPeerOnlineFn = checks.isPeerOnline
     },
     getNodeId: () => localNodeId,
     setNodeId(nextNodeId: string) {
@@ -2179,26 +2199,26 @@ export function createTaskService(
     tick,
     readyForBot,
     // Local dispatch journal. Never replicate a source node's transport state.
-    remoteLaunchPending(id: string, grantId: string, botId: string, sessionId: string) {
-      return repo.metaGet('remote-launch:' + id) === JSON.stringify([grantId, botId, sessionId])
+    remoteLaunchPending(id: string, launchId: string, botId: string, sessionId: string) {
+      return repo.metaGet('remote-launch:' + id) === JSON.stringify([launchId, botId, sessionId])
     },
-    reserveRemoteLaunch(id: string, grantId: string, botId: string, sessionId: string) {
-      repo.metaSet('remote-launch:' + id, JSON.stringify([grantId, botId, sessionId]))
+    reserveRemoteLaunch(id: string, launchId: string, botId: string, sessionId: string) {
+      repo.metaSet('remote-launch:' + id, JSON.stringify([launchId, botId, sessionId]))
     },
     clearRemoteLaunch(id: string) {
       db.prepare('DELETE FROM task_meta WHERE key = ?').run('remote-launch:' + id)
     },
     linkSession,
-    verifyExecutionGrant,
-    revokeTaskGrantsForDevice,
-    launchFailed(id: string | number, sessionId: string, message: string, expectedGrantId?: string) {
+    completeCalendarRun,
+    launchFailed(id: string | number, sessionId: string, message: string, expectedLaunchId?: string) {
       const current = resolveTaskRef(rows, id)
-      if (expectedGrantId && current?.executionGrant?.grantId !== expectedGrantId) return
+      if (expectedLaunchId && current?.activeLaunchId !== expectedLaunchId) return
       if (!current || current.status !== 'in_progress') return
       const currentIds = normalizeSessionIds(current.sessionIds, current.sessionId)
-      if (current.launchSessionId && current.launchSessionId !== sessionId) return
+      if (current.launchSessionId && current.launchSessionId !== sessionId && !current.activeLaunchId) return
       if (
         !current.launchSessionId &&
+        !current.activeLaunchId &&
         currentIds.length > 0 &&
         !currentIds.includes(sessionId) &&
         current.dispatchRequestedAtMs === undefined
@@ -2207,11 +2227,27 @@ export function createTaskService(
       }
       const prev = structuredClone(current)
       const next = structuredClone(current)
+      const nowMs = now()
       next.status = 'todo'
       next.launchError = message
       next.launchSessionId = sessionId
+      delete next.activeLaunchId
+      delete next.pendingLaunchOverride
       delete next.dispatchRequestedAtMs
-      log(next, 'comment', message, 'system', undefined, now())
+      if (next.activeCycleRunId) {
+        const curRun = (next.runs ?? []).find((r) => r.runId === next.activeCycleRunId)
+        if (curRun) {
+          upsertTaskRun(next, {
+            ...curRun,
+            status: 'failed',
+            finishedAtMs: nowMs,
+            error: message,
+            ...(sessionId ? { sessionId } : {})
+          })
+        }
+        delete next.activeCycleRunId
+      }
+      log(next, 'comment', message, 'system', undefined, nowMs)
       commitLocal([{ prev, next }])
     },
     getVersionVector: () => repo.computeVersionVector(),

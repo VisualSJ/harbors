@@ -10,10 +10,8 @@ import {
   DEFAULT_DEVICE_CAPABILITIES,
   err,
   formatTaskPrompt,
-  hostKey,
   ok,
   RPC_METHOD,
-  TaskExecutionGrantSchema,
   type AgentEvent,
   type BotRecord,
   type DeviceCapabilities,
@@ -26,14 +24,12 @@ import {
 } from '@harbor/contracts'
 import {
   builtInSessionTypes,
-  computeTaskContentHash,
   createAgentSupervisor,
   createEventBus,
   createSessionService,
   createSqliteStorage,
   createTaskService,
-  createWorkerService,
-  verifyTaskExecutionGrant
+  createWorkerService
 } from '@harbor/core'
 import { safetyMode } from '../../core/agent-supervisor/internal/safety.js'
 import { createBusinessPlugins } from '../../server/bootstrap/internal/business-plugins.js'
@@ -101,93 +97,11 @@ function makeFakeConn(
   return { conn, sentEvents }
 }
 
-describe('M2.4 SEC-03: TaskExecutionGrant invalidation on content/config/schedule mutation', () => {
-  it('invalidates active grant immediately when title, description, acceptance, targetHost, assigneeBotId, launchSafetyMode, or recurrence changes', () => {
-    let clock = 1_760_000_000_000
-    const tasks = createTaskService(':memory:', { nodeId: HOST_A, now: () => clock })
-    onTestFinished(() => tasks.close())
-
-    const mutations: readonly { label: string; patch: Parameters<typeof tasks.command>[0] }[] = [
-      { label: 'title', patch: { action: 'edit', fields: { title: 'Tampered title' } } },
-      { label: 'description', patch: { action: 'edit', fields: { description: 'Tampered description' } } },
-      { label: 'acceptance', patch: { action: 'edit', fields: { acceptance: '- [ ] New criteria' } } },
-      { label: 'targetHost', patch: { action: 'edit', fields: { assigneeBotId: hostKey(HOST_B, 'bot-1') } } },
-      { label: 'assigneeBotId', patch: { action: 'edit', fields: { assigneeBotId: 'bot-2' } } },
-      { label: 'launchSafetyMode', patch: { action: 'edit', fields: { launchSafetyMode: 'auto' } } },
-      {
-        label: 'schedule-at',
-        patch: {
-          action: 'edit',
-          at: clock + 120_000
-        }
-      }
-    ]
-
-    for (const m of mutations) {
-      clock += 1000
-      const created = tasks.command({
-        action: 'create',
-        fields: {
-          title: `Original ${m.label}`,
-          description: 'Safe desc',
-          acceptance: '- [ ] Check',
-          assigneeBotId: 'bot-1',
-          launchSafetyMode: 'plan'
-        }
-      })
-      const started = tasks.command({ action: 'start', id: created.id, version: created.version })
-      expect(TaskExecutionGrantSchema.safeParse(started.executionGrant).success).toBe(true)
-      expect(started.executionGrant?.authorizationStatus).toBe('active')
-      expect(tasks.readyForBot().some((t) => t.id === started.id)).toBe(true)
-
-      const edited = tasks.command({ ...m.patch, id: started.id, version: started.version })
-      expect(edited.executionGrant?.authorizationStatus, `mutation ${m.label} must invalidate grant`).toBe(
-        'invalidated'
-      )
-      expect(
-        tasks.readyForBot().some((t) => t.id === edited.id),
-        `mutation ${m.label} must block dispatch`
-      ).toBe(false)
-      expect(tasks.verifyExecutionGrant(edited.id).ok).toBe(false)
-    }
-
-    // Recurring rule recurrence edit must also invalidate grant
-    const rule = tasks.command({
-      action: 'create',
-      fields: { title: 'Daily Audit', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' },
-      recurrence: {
-        mode: 'calendar',
-        frequency: 'daily',
-        interval: 1,
-        timeOfDay: '09:00',
-        timeZone: 'UTC',
-        launchSafetyMode: 'plan'
-      }
-    })
-    expect(rule.executionGrant?.grantScope).toBe('persistent_automation')
-    expect(rule.executionGrant?.authorizationStatus).toBe('active')
-
-    const editedRule = tasks.command({
-      action: 'edit',
-      id: rule.id,
-      version: rule.version,
-      recurrence: {
-        mode: 'calendar',
-        frequency: 'daily',
-        interval: 1,
-        timeOfDay: '10:00',
-        timeZone: 'UTC',
-        launchSafetyMode: 'auto'
-      }
-    })
-    expect(editedRule.executionGrant?.authorizationStatus).toBe('invalidated')
-  })
-
-  it('persists executionGrant idempotently across SQLite reopen without losing legacy tasks/history', () => {
+describe('ADR-0021 personal workbench task persistence & legacy compatibility', () => {
+  it('loads legacy SQLite rows (with or without old executionGrant) cleanly and preserves tasks/history', () => {
     const dir = makeTempDir('hb-m24-persist-')
     const dbPath = join(dir, 'tasks.db')
 
-    // Seed a legacy task row without executionGrant
     const raw = new DatabaseSync(dbPath)
     raw.exec(`
       CREATE TABLE tasks (
@@ -212,6 +126,10 @@ describe('M2.4 SEC-03: TaskExecutionGrant invalidation on content/config/schedul
         created: 1_700_000_000_000,
         author: 'user',
         version: 1,
+        executionGrant: {
+          grantId: 'old-grant',
+          authorizationStatus: 'invalidated'
+        },
         history: [{ time: 1_700_000_000_000, action: 'create', note: '', author: 'user' }]
       })
     )
@@ -226,150 +144,53 @@ describe('M2.4 SEC-03: TaskExecutionGrant invalidation on content/config/schedul
 
     const created = svc1.command({
       action: 'create',
-      fields: { title: 'Granted task', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' }
+      fields: { title: 'Personal task', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' }
     })
     const started = svc1.command({ action: 'start', id: created.id, version: created.version })
-    const savedGrantId = started.executionGrant?.grantId
+    expect(started.activeLaunchId).toBeDefined()
     svc1.close()
 
     const svc2 = createTaskService(dbPath, { nodeId: HOST_A })
     onTestFinished(() => svc2.close())
     const reloaded = svc2.list().find((t) => t.id === started.id)
-    expect(reloaded?.executionGrant?.grantId).toBe(savedGrantId)
-    expect(reloaded?.executionGrant?.authorizationStatus).toBe('active')
-    expect(reloaded?.executionGrant?.taskContentHash).toBe(computeTaskContentHash(reloaded!))
+    expect(reloaded?.activeLaunchId).toBe(started.activeLaunchId)
+    expect(reloaded?.launchSafetyMode).toBe('plan')
+    expect(svc2.readyForBot().some((t) => t.id === started.id)).toBe(true)
   })
 })
 
-it('persists native recurring modes and protects them with the existing grant hash', () => {
+it('persists native recurring modes and honors per-run launch overrides cleanly', () => {
   const dir = makeTempDir('hb-native-task-')
   const db = join(dir, 'tasks.db')
   const native = { agent: 'custom', value: 'native-special' }
   const first = createTaskService(db, { nodeId: HOST_A })
-  const rule = first.command({ action: 'create', fields: { title: 'Native schedule', assigneeBotId: 'bot-1' },
-    recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'UTC', nativeLaunchMode: native } })
-  expect(rule.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
-  expect(rule.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
+  const task = first.command({
+    action: 'create',
+    fields: { title: 'Native schedule', assigneeBotId: 'bot-1' },
+    recurrence: {
+      mode: 'calendar',
+      frequency: 'daily',
+      timeOfDay: '09:00',
+      timeZone: 'UTC',
+      nativeLaunchMode: native
+    }
+  })
+  expect(task.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
+  expect(task.nativeLaunchMode).toEqual(native)
+  expect(task.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
   first.close()
+
   const reopened = createTaskService(db, { nodeId: HOST_A })
   onTestFinished(() => reopened.close())
-  const stored = reopened.list().find(task => task.id === rule.id)!
+  const stored = reopened.list().find((t) => t.id === task.id)!
   expect(stored.schedule?.recurrence?.nativeLaunchMode).toEqual(native)
-  expect(reopened.verifyExecutionGrant(stored.id).ok).toBe(true)
   const run = reopened.command({ action: 'runNow', id: stored.id, version: stored.version })
+  expect(run.id).toBe(stored.id)
   expect(run.nativeLaunchMode).toEqual(native)
-  expect(reopened.verifyExecutionGrant(run.id).ok).toBe(true)
-  expect(verifyTaskExecutionGrant({ ...run, nativeLaunchMode: { ...native, value: 'modified' } }).ok).toBe(false)
+  expect(reopened.readyForBot().some((t) => t.id === run.id)).toBe(true)
 })
 
-describe('M2.4 SEC-04: Remote device revocation & persistent automation containment', () => {
-  it('invalidates single_run grants, pauses and marks persistent_automation authorization_revoked, and preserves local_admin automation', () => {
-    const nowMs = 1_760_000_000_000
-    const deviceAllowed = new Set<string>([DEVICE_1])
-    const tasks = createTaskService(':memory:', {
-      nodeId: HOST_A,
-      now: () => nowMs,
-      isDeviceTaskExecuteAllowed: (id) => deviceAllowed.has(id)
-    })
-    onTestFinished(() => tasks.close())
-
-    const remoteActor = {
-      kind: 'remote_device' as const,
-      deviceId: DEVICE_1,
-      hostId: HOST_A,
-      canExecute: true
-    }
-
-    // Remote device cannot request bypass
-    expect(() =>
-      tasks.command(
-        {
-          action: 'create',
-          fields: { title: 'Remote bypass', assigneeBotId: 'bot-1', launchSafetyMode: 'bypass' }
-        },
-        remoteActor
-      )
-    ).toThrow(/bypass/)
-
-    // 1. Remote single_run
-    const rSingle = tasks.command(
-      { action: 'create', fields: { title: 'Remote single', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' } },
-      remoteActor
-    )
-    const rStarted = tasks.command({ action: 'start', id: rSingle.id, version: rSingle.version }, remoteActor)
-    expect(rStarted.executionGrant?.grantedBy).toMatchObject({ kind: 'remote_device', deviceId: DEVICE_1 })
-    expect(rStarted.executionGrant?.grantScope).toBe('single_run')
-
-    // 2. Remote persistent_automation
-    const rAuto = tasks.command(
-      {
-        action: 'create',
-        fields: { title: 'Remote auto rule', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' },
-        recurrence: {
-          mode: 'calendar',
-          frequency: 'daily',
-          interval: 1,
-          timeOfDay: '09:00',
-          timeZone: 'UTC',
-          missedPolicy: 'catch_up_once',
-          launchSafetyMode: 'plan'
-        }
-      },
-      remoteActor
-    )
-    expect(rAuto.executionGrant?.grantScope).toBe('persistent_automation')
-
-    // 3. Local admin persistent_automation (must stay untouched!)
-    const localAuto = tasks.command({
-      action: 'create',
-      fields: { title: 'Local admin auto rule', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' },
-      recurrence: {
-        mode: 'calendar',
-        frequency: 'daily',
-        interval: 1,
-        timeOfDay: '09:00',
-        timeZone: 'UTC',
-        missedPolicy: 'catch_up_once',
-        launchSafetyMode: 'plan'
-      }
-    })
-    expect(localAuto.executionGrant?.grantedBy).toEqual({ kind: 'local_admin' })
-
-    // Revoke DEVICE_1
-    deviceAllowed.delete(DEVICE_1)
-    const revoked = tasks.revokeTaskGrantsForDevice(DEVICE_1)
-    expect(revoked.invalidatedCount).toBe(1)
-    expect(revoked.revokedCount).toBe(1)
-
-    const afterSingle = tasks.list().find((t) => t.id === rStarted.id)!
-    const afterRemoteAuto = tasks.list().find((t) => t.id === rAuto.id)!
-    const afterLocalAuto = tasks.list().find((t) => t.id === localAuto.id)!
-
-    expect(afterSingle.executionGrant?.authorizationStatus).toBe('invalidated')
-    expect(tasks.readyForBot().some((t) => t.id === afterSingle.id)).toBe(false)
-
-    expect(afterRemoteAuto.executionGrant?.authorizationStatus).toBe('authorization_revoked')
-    expect(afterRemoteAuto.schedule?.paused).toBe(true)
-
-    // Remote device cannot silently resume an authorization_revoked automation
-    expect(() =>
-      tasks.command({ action: 'resume', id: afterRemoteAuto.id, version: afterRemoteAuto.version }, remoteActor)
-    ).toThrow(/已被撤销，需本人重新授权/)
-
-    // Local admin automation remains completely active
-    expect(afterLocalAuto.executionGrant?.authorizationStatus).toBe('active')
-    expect(afterLocalAuto.schedule?.paused).toBeFalsy()
-
-    // Explicit local_admin takeover re-signs and resumes
-    const resumed = tasks.command({
-      action: 'resume',
-      id: afterRemoteAuto.id,
-      version: afterRemoteAuto.version
-    })
-    expect(resumed.schedule?.paused).toBeFalsy()
-    expect(resumed.executionGrant?.authorizationStatus).toBe('active')
-    expect(resumed.executionGrant?.grantedBy).toEqual({ kind: 'local_admin' })
-  })
+describe('Device revocation lifecycle hooks in createNodes', () => {
 
   it('wires device revocation callback in createNodes to revoke grants on revokeDevice and taskExecute downgrade', async () => {
     const dir = makeTempDir('hb-m24-nodes-revoke-')
@@ -589,7 +410,7 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
     expect(noTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'catalog')).toBe(true)
     expect(withTaskEvents.some((e) => e.kind === 'node' && e.payload.topic === 'tasks')).toBe(true)
 
-    // A confirmed device issues personal automation independent of device lifetime.
+    // A confirmed device creates personal automation without legacy executionGrant coupling
     const { conn: trusted } = makeFakeConn('trusted', {
       clientKind: 'remote', deviceId: DEVICE_1, fullTrust: true,
       deviceCapabilities: { ...DEFAULT_DEVICE_CAPABILITIES, taskExecute: true }
@@ -600,13 +421,8 @@ describe('M2.4 SEC-07: 4D task permission isolation & cross-host prompt redactio
     })
     expect(created.error).toBeUndefined()
     const personal = tasks.list().find((t) => t.title === 'Personal automation')!
-    expect(personal.executionGrant).toMatchObject({ grantedBy: { kind: 'local_admin' }, personalOwner: true })
-    tasks.revokeTaskGrantsForDevice(DEVICE_1)
-    expect(tasks.list().find((t) => t.id === personal.id)?.executionGrant?.authorizationStatus).toBe('active')
-    expect(tasks.verifyExecutionGrant(personal.id, { targetCeilingMode: 'plan', isCrossHost: true })).toMatchObject({ ok: true, effectiveSafetyMode: 'bypass' })
-    const { personalOwner: _marker, ...legacyGrant } = personal.executionGrant!
-    expect(verifyTaskExecutionGrant({ ...personal, executionGrant: legacyGrant }, { targetCeilingMode: 'plan', isCrossHost: true }).ok).toBe(false)
-    expect(verifyTaskExecutionGrant({ ...personal, title: 'Changed without approval' }).ok).toBe(false)
+    expect(personal.executionGrant).toBeUndefined()
+    expect(personal.launchSafetyMode).toBe('bypass')
 
     // syncTasks=false independently blocks op: 'taskSync'
     await expect(
@@ -860,27 +676,14 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
       botId: 'B', title: 'Native', prompt: 'Inspect',
       nativeLaunchMode: { agent: 'claude', value: 'native-special' }
     }
-    await expect(run(nativeRequest, { nodeId: HOST_A })).rejects.toThrow(/完整信任/)
+    // Non-task Bot delegation cannot inject nativeLaunchMode
+    await expect(
+      run({ ...nativeRequest, origin: { sessionId: 'parent', botId: 'A' } }, { nodeId: HOST_A })
+    ).rejects.toThrow(/仅任务委派/)
     await run(nativeRequest, { nodeId: HOST_A, fullTrust: true })
     expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ nativeLaunchMode: nativeRequest.nativeLaunchMode }))
 
-    await expect(
-      run(
-        {
-          op: 'delegate',
-          action: 'start',
-          reservedSessionId: 'sess_task_cross_2',
-          origin: { sessionId: 'sess_task_cross_2', botId: 'harbor-task' },
-          botId: 'B',
-          title: 'Danger',
-          prompt: 'Inspect',
-          safetyMode: 'bypass'
-        },
-        { nodeId: HOST_A }
-      )
-    ).rejects.toThrow(/bypass/)
-
-    // Full task lifecycle dispatch + onTaskSynced + catch_up_once + business-plugins launchError
+    // Full task lifecycle dispatch + runNow launch overrides + catch_up_once + business-plugins
     let clock = Date.UTC(2026, 11, 20, 9, 0, 0)
     const tasks = createTaskService(':memory:', { nodeId: HOST_A, now: () => clock })
     onTestFinished(() => tasks.close())
@@ -891,18 +694,18 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
       fields: { title: 'Take task', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' }
     })
     const taken = tasks.command({ action: 'take', id: tTake.id, version: tTake.version })
-    expect(taken.executionGrant?.authorizationStatus).toBe('active')
+    expect(taken.activeLaunchId).toBeDefined()
     expect(tasks.readyForBot().some((t) => t.id === taken.id)).toBe(true)
 
     // 2. failed reopen re-dispatch
     tasks.launchFailed(taken.id, 'sess-fail-1' as SessionId, 'adapter error')
     const afterFail = tasks.list().find((t) => t.id === taken.id)!
     const reopened = tasks.command({ action: 'reopen', id: afterFail.id, version: afterFail.version })
-    expect(reopened.executionGrant?.authorizationStatus).toBe('active')
+    expect(reopened.activeLaunchId).toBeDefined()
     expect(reopened.dispatchRequestedAtMs).toBeDefined()
 
-    // 3. runNow + recurring auto-tick + catch_up_once + confirmMissedRun
-    const recRule = tasks.command({
+    // 3. runNow (in-place pendingLaunchOverride) + recurring auto-tick + catch_up_once + confirmMissedRun
+    const recTask = tasks.command({
       action: 'create',
       fields: { title: 'Auto audit', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' },
       recurrence: {
@@ -915,52 +718,32 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
         launchSafetyMode: 'plan'
       }
     })
-    const manualRun = tasks.command({ action: 'runNow', id: recRule.id, version: recRule.version, runNowSafetyMode: 'bypass' })
-    expect(manualRun.executionGrant?.grantScope).toBe('single_run')
-    expect(manualRun.launchSafetyMode).toBe('bypass')
-    expect(tasks.list().find((t) => t.id === recRule.id)?.schedule?.recurrence?.launchSafetyMode).toBe('plan')
-    expect(tasks.verifyExecutionGrant(manualRun.id, { targetCeilingMode: 'plan' })).toMatchObject({ ok: true, effectiveSafetyMode: 'bypass' })
-    const currentRule = tasks.list().find((t) => t.id === recRule.id)!
-    const inheritedRun = tasks.command({ action: 'runNow', id: currentRule.id, version: currentRule.version, runNowSafetyMode: null })
-    expect(inheritedRun.launchSafetyMode).toBeUndefined()
-    expect(tasks.verifyExecutionGrant(inheritedRun.id, { targetCeilingMode: 'auto' })).toMatchObject({ ok: true })
-    const nativeRule = tasks.list().find((t) => t.id === recRule.id)!
-    const nativeRun = tasks.command({ action: 'runNow', id: nativeRule.id, version: nativeRule.version,
-      runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' } })
-    expect(nativeRun.nativeLaunchMode).toEqual({ agent: 'custom', value: 'native-special' })
-    expect(nativeRun.launchSafetyMode).toBeUndefined()
-    expect(tasks.verifyExecutionGrant(nativeRun.id)).toMatchObject({ ok: true })
-    expect(verifyTaskExecutionGrant({ ...nativeRun, nativeLaunchMode: { agent: 'custom', value: 'other' } }).ok).toBe(false)
-    const { personalOwner: _nativeMarker, ...restrictedGrant } = nativeRun.executionGrant!
-    expect(verifyTaskExecutionGrant({ ...nativeRun, executionGrant: restrictedGrant }).ok).toBe(false)
+    const manualRun = tasks.command({ action: 'runNow', id: recTask.id, version: recTask.version, runNowSafetyMode: 'bypass' })
+    expect(manualRun.id).toBe(recTask.id)
+    expect(manualRun.pendingLaunchOverride).toEqual({ safetyMode: 'bypass' })
+    expect(manualRun.schedule?.recurrence?.launchSafetyMode).toBe('plan')
+    const inheritedRun = tasks.command({ action: 'runNow', id: manualRun.id, version: manualRun.version, runNowSafetyMode: null })
+    expect(inheritedRun.pendingLaunchOverride).toEqual({ mode: 'inherit' })
+    const nativeRun = tasks.command({
+      action: 'runNow',
+      id: inheritedRun.id,
+      version: inheritedRun.version,
+      runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' }
+    })
+    expect(nativeRun.pendingLaunchOverride).toEqual({ nativeLaunchMode: { agent: 'custom', value: 'native-special' } })
     tasks.command({ action: 'complete', id: nativeRun.id, version: nativeRun.version })
-    tasks.command({ action: 'complete', id: inheritedRun.id, version: inheritedRun.version })
-    tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
 
     // Advance 3 hours past next 09:00 -> BOT_CATCH_UP_MAX_LAG_MS (2h) turns into remind_only
     clock = Date.UTC(2026, 11, 21, 12, 0, 0)
     tasks.tick(clock)
-    const missed = tasks.list().find((t) => t.sourceRuleId === recRule.id && t.status === 'todo')!
+    const missed = tasks.list().find((t) => t.id === recTask.id)!
+    expect(missed.status).toBe('todo')
     expect(missed.missedScheduleAtMs).toBeDefined()
     const confirmed = tasks.command({ action: 'confirmMissedRun', id: missed.id, version: missed.version })
-    expect(confirmed.executionGrant?.authorizationStatus).toBe('active')
+    expect(confirmed.missedScheduleAtMs).toBeUndefined()
     expect(confirmed.status).toBe('in_progress')
 
-    // 4. onTaskSynced: synced task without local executionGrant must NOT auto-dispatch
-    const peerTasks = createTaskService(':memory:', { nodeId: HOST_B, now: () => clock })
-    onTestFinished(() => peerTasks.close())
-    const pt = peerTasks.command({
-      action: 'create',
-      fields: { title: 'Synced remote task', assigneeBotId: 'bot-1', launchSafetyMode: 'plan' }
-    })
-    peerTasks.command({ action: 'start', id: pt.id, version: pt.version })
-    const delta = peerTasks.exportSyncDelta({})
-    tasks.applySyncBatch(HOST_B, 'Peer B', delta.mutations)
-    const syncedOnA = tasks.list().find((t) => t.id === pt.id)!
-    expect(syncedOnA.executionGrant).toBeUndefined()
-    expect(tasks.readyForBot().some((t) => t.id === pt.id)).toBe(false)
-
-    // 5. A personal task uses its explicitly selected mode for this launch.
+    // 4. A personal task uses its explicitly selected mode for this launch.
     const tLoose = tasks.command({
       action: 'create',
       fields: { title: 'Too loose task', assigneeBotId: 'bot-strict', launchSafetyMode: 'auto' }
@@ -975,7 +758,6 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
       hasLiveExecution: () => false,
       taskLauncher: {
         hasBot: (id) => id === 'bot-strict',
-        resolveBotSafetyCeiling: () => 'default',
         isSessionRunning: () => false,
         startConversation
       },

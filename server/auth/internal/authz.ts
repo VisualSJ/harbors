@@ -237,6 +237,7 @@ function isManagedAgentAllowedTaskChange(params?: Readonly<Record<string, unknow
     params.minutes !== undefined ||
     params.recurrence !== undefined ||
     params.keepCurrentInstance !== undefined ||
+    params.endRecurrence !== undefined ||
     params.runNowSafetyMode !== undefined ||
     params.runNowNativeLaunchMode !== undefined
   ) {

@@ -98,6 +98,7 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   })
   expect(taskDocument({ ...base, author: 'system' }).author).toBe('system')
   expect(taskDocument({ ...base, author: 'schedule #2' }).author).toBe('schedule #2')
+  // Legacy executionGrant fields in old SQLite rows are silently dropped without crashing
   expect(
     taskDocument({
       ...base,
@@ -114,8 +115,8 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
         grantedAtMs: 1000,
         authorizationStatus: 'active'
       }
-    }).executionGrant?.grantId
-  ).toBe('grant_1')
+    }).executionGrant
+  ).toBeUndefined()
   expect(
     taskDocument({
       ...base,

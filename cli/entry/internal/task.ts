@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import {
   createHarborError,
+  isRecurringSchedule,
   RPC_METHOD,
   TaskCommandSchema,
   TaskRecurrenceSafetySchema,
@@ -10,6 +11,7 @@ import {
   TaskUnmergeRequestSchema,
   type TaskRecurrence,
   type TaskRecord,
+  type TaskSchedule,
   type TaskSyncLogResponse,
   type TaskUnmergePreview,
   type TaskUnmergeResult
@@ -26,12 +28,16 @@ export function filterTaskList(
   options: {
     all?: boolean
     status?: string
+    scheduled?: boolean
+    recurring?: boolean
   }
 ): TaskRecord[] {
   return rows.filter(
     (t) =>
       (!t.archived || Boolean(options.all)) &&
-      (!options.status || options.status === t.status)
+      (!options.status || options.status === t.status) &&
+      (!options.scheduled || Boolean(t.schedule)) &&
+      (!options.recurring || isRecurringSchedule(t.schedule))
   )
 }
 
@@ -58,17 +64,71 @@ export function isManagedTaskEnv(env: NodeJS.ProcessEnv = process.env): boolean 
   )
 }
 
-export function formatTaskListLine(t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'title'>): string {
-  return '#' + t.id + '  P' + t.priority + '  ' + formatTaskStatus(t) + '  ' + t.title
+function formatScheduleBadge(schedule: TaskSchedule): string {
+  const rec = schedule.recurrence
+  if (rec) {
+    const time = rec.timeOfDay ? ` ${rec.timeOfDay}` : ''
+    const tz = rec.timeZone ? ` ${rec.timeZone}` : ''
+    if (rec.mode === 'after_completion') return `after:${rec.afterDays ?? 1}d${time}${tz}`
+    if (rec.frequency === 'daily') {
+      const iv = rec.interval && rec.interval > 1 ? `:${rec.interval}` : ''
+      return `daily${iv}${time}${tz}`
+    }
+    if (rec.frequency === 'weekdays') return `weekdays${time}${tz}`
+    if (rec.frequency === 'weekly') {
+      const days = rec.daysOfWeek?.length ? ` ${rec.daysOfWeek.join(',')}` : ''
+      return `weekly${days}${time}${tz}`
+    }
+    if (rec.frequency === 'monthly') {
+      const dom = rec.dayOfMonth !== undefined ? ` ${rec.dayOfMonth}` : ''
+      return `monthly${dom}${time}${tz}`
+    }
+  }
+  if (schedule.minutes !== undefined) return `every:${schedule.minutes}m`
+  return `once ${new Date(schedule.at).toISOString().slice(0, 16)}`
+}
+
+export function formatTaskListLine(
+  t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'title' | 'schedule' | 'missedScheduleAtMs' | 'activeCycleRunId'>
+): string {
+  const tags: string[] = []
+  if (t.schedule) {
+    tags.push(`[${formatScheduleBadge(t.schedule)}]`)
+    if (t.schedule.paused) tags.push('[paused]')
+  }
+  if (t.missedScheduleAtMs !== undefined) tags.push('[missed]')
+  if (isRecurringSchedule(t.schedule) && t.status === 'todo' && t.activeCycleRunId) {
+    tags.push('[active]')
+  }
+  const suffix = tags.length ? '  ' + tags.join(' ') : ''
+  return '#' + t.id + '  P' + t.priority + '  ' + formatTaskStatus(t) + '  ' + t.title + suffix
 }
 
 export function formatTaskDetail(t: TaskRecord): string {
   const lines: string[] = [formatTaskListLine(t)]
+  if (t.schedule) {
+    lines.push(
+      '',
+      `Schedule: ${formatScheduleBadge(t.schedule)}${t.schedule.paused ? ' (paused)' : ''}, next: ${new Date(t.schedule.at).toISOString()}`
+    )
+    if (t.missedScheduleAtMs !== undefined) {
+      lines.push(`Missed: ${new Date(t.missedScheduleAtMs).toISOString()} (confirm with: harbor task confirm-missed ${t.id})`)
+    }
+  }
   if (t.description.trim()) {
     lines.push('', 'Description:', t.description.trim())
   }
   if (t.acceptance.trim()) {
     lines.push('', 'Checklist:', t.acceptance.trim())
+  }
+  if (t.runs && t.runs.length > 0) {
+    lines.push('', 'Recent runs:')
+    for (const run of t.runs.slice(0, 5)) {
+      const ts = new Date(run.triggeredAtMs).toISOString()
+      const sid = run.sessionId ? ` session=${run.sessionId}` : ''
+      const err = run.error ? ` — ${run.error}` : ''
+      lines.push(`- [${ts}] ${run.runId} [${run.status}]${sid}${err}`)
+    }
   }
   const linked = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
   if (linked.length > 0) {
@@ -117,15 +177,23 @@ function parseCliRecurrence(
   | { readonly ok: false; readonly message: string } {
   const every = flag('every')?.trim()
   const time = flag('time')?.trim()
+  const timeZone = flag('timezone')?.trim() || flag('tz')?.trim()
   const daysRaw = flag('days')?.trim()
   const domRaw = flag('day-of-month')?.trim()
   const onMissRaw = flag('on-miss')?.trim()
   const safety = flag('safety')?.trim()
-  if (!every && !time && !daysRaw && !domRaw && !onMissRaw && (allowStandaloneSafety || !safety)) {
+  if (!every && !time && !timeZone && !daysRaw && !domRaw && !onMissRaw && (allowStandaloneSafety || !safety)) {
     return { ok: true }
   }
   if (!every) {
     return { ok: false, message: 'Use --every <daily|weekdays|weekly|monthly|after:Nd> with recurrence flags' }
+  }
+  if (timeZone) {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone })
+    } catch {
+      return { ok: false, message: 'Invalid --timezone. Expected IANA time zone (e.g. Asia/Shanghai, America/New_York)' }
+    }
   }
   let missedPolicy: TaskRecurrence['missedPolicy']
   if (onMissRaw) {
@@ -178,6 +246,7 @@ function parseCliRecurrence(
   const parsed = TaskRecurrenceSchema.safeParse({
     ...base,
     ...(time ? { timeOfDay: time } : {}),
+    ...(timeZone ? { timeZone } : {}),
     ...(missedPolicy ? { missedPolicy } : {}),
     ...(nativeLaunchMode ? { nativeLaunchMode } : safety ? { launchSafetyMode: safety } : {})
   })
@@ -407,6 +476,7 @@ export async function runTask(
   const baseCommandPayload = {
     action,
     ...(explicitTargetRef && sub !== 'import' ? { id: explicitTargetRef } : {}),
+    ...(sub === 'complete' && input.flags['end-recurrence'] ? { endRecurrence: true } : {}),
     ...(sub === 'run-now' && native ? { runNowNativeLaunchMode: native } : {}),
     ...(sub === 'run-now' && flag('safety') !== undefined ? { runNowSafetyMode: flag('safety') || null } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
@@ -494,7 +564,9 @@ export async function runTask(
       }
       const data = filterTaskList(result.value, {
         all: Boolean(input.flags.all),
-        status: flag('status')
+        status: flag('status'),
+        scheduled: Boolean(input.flags.scheduled),
+        recurring: Boolean(input.flags.recurring)
       })
       return {
         exitCode: 0,

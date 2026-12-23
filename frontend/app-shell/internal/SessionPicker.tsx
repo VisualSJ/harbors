@@ -58,6 +58,7 @@ type PickerRow = {
   dispatchStatus?: string
   keepAlive?: boolean
   pendingApprovalCount?: number
+  launch?: SessionRecord['launch']
 }
 
 function isTerminalRow(row: PickerRow): boolean {
@@ -145,6 +146,13 @@ export function pickerGroups<T extends PickerRow>(
       } else {
         groups['tools.completedDelegations'].push(row)
       }
+    } else if (
+      row.launch?.automated === true &&
+      !pinnedSet.has(row.sessionId) &&
+      !activeParentIds?.has(row.sessionId) &&
+      state !== 'running'
+    ) {
+      groups['tools.older'].push(row)
     } else {
       const keepRecent =
         pinnedSet.has(row.sessionId) ||

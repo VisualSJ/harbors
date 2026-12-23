@@ -5,6 +5,7 @@ import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
+  type DaemonAutostartResult,
   type Result,
   type SessionRecord,
   type TaskCommand,
@@ -24,6 +25,7 @@ import {
   ArchiveIcon,
   Banner,
   BoardIcon,
+  BotIcon,
   Button,
   CheckIcon,
   CloseIcon,
@@ -34,7 +36,6 @@ import {
   LayersIcon,
   MoreIcon,
   PlusIcon,
-  RepeatIcon,
   RotateCcwIcon,
   SearchIcon,
   SortIcon,
@@ -48,7 +49,6 @@ import {
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
-import { RecurringOverview } from './RecurringOverview.js'
 import { localDay, taskKey } from './task-planning.js'
 import { TaskTree, sortOpenRootTasks, taskPath, type TaskSortMode } from './TaskTree.js'
 import { TaskBoard } from './TaskBoard.js'
@@ -69,13 +69,12 @@ import {
   formatTaskHistoryAuthor,
   needsAttention,
   newestTaskFirst,
-  recurringRuleId,
+  runStatusLabel,
+  runStatusTone,
   sessionTargets,
   summarizeTaskSessions,
   targetLabel,
   taskMarkdown,
-  taskNeedsReauthorization,
-  taskReauthMessage,
   taskSessionIds,
   taskView,
   type TaskLinkedSessionOption
@@ -96,7 +95,6 @@ function readSelection(key?: string) {
             : undefined,
       host: id(saved.selectedHost),
       layout: saved.layout === 'board' ? 'board' : 'list',
-      recurring: saved.showRecurring === true,
       sort: (
         saved.sort === 'priority' || saved.sort === 'due' || saved.sort === 'created'
           ? saved.sort
@@ -224,10 +222,9 @@ export function TaskCenter({
   const pendingAddSubtaskKeyRef = useRef<string | null>(null)
   const notes = useRef(new Map<string, string>())
 
-  const [runFilter, setRunFilter] = useReleaseState('runFilter', 'all')
-  const [limit, setLimit] = useReleaseState('runLimit', 30)
-  const [ruleDraft, setRuleDraft] = useState<Partial<HostedTask>>()
   const [syncLogOpen, setSyncLogOpen] = useState(false)
+  const [autostartState, setAutostartState] = useState<DaemonAutostartResult | null>(null)
+  const [runsExpandedIds, setRunsExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
 
   const [trail, setTrail] = useState<PageSelection[]>(() =>
     saved?.selected ? [{ id: saved.selected, host: saved.host }] : []
@@ -249,7 +246,6 @@ export function TaskCenter({
   const [searchOpen, setSearchOpen] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [layout, setLayout] = useReleaseState('layout', saved?.layout ?? 'list')
-  const [showRecurring, setRecurring] = useReleaseState('recurring', saved?.recurring ?? false)
   const [sortMode, setSortMode] = useReleaseState<TaskSortMode>('sort', saved?.sort ?? 'smart')
   const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
 
@@ -272,7 +268,12 @@ export function TaskCenter({
     action: TaskCommand['action']
     extra: Partial<TaskCommand>
   }>()
-  const [undoToast, setUndoToast] = useState<{ host: string; id: string; title: string } | null>(null)
+  const [undoToast, setUndoToast] = useState<{
+    host: string
+    id: string
+    title: string
+    recurringCycle?: boolean
+  } | null>(null)
   const [sendToast, setSendToast] = useState<string | null>(null)
   const undoTimerRef = useRef<number | undefined>(undefined)
   const sendTimerRef = useRef<number | undefined>(undefined)
@@ -447,21 +448,30 @@ export function TaskCenter({
           selected: selection?.id,
           selectedHost: selection?.host ?? '',
           layout,
-          showRecurring,
           sort: sortMode
         })
       )
     } catch {
       /* Ignore restricted sessionStorage */
     }
-  }, [active, storageKey, selection?.id, selection?.host, layout, showRecurring, sortMode])
+  }, [active, storageKey, selection?.id, selection?.host, layout, sortMode])
 
-  const workingCount = allRows.filter(
-    (row) => !row.archived && !isRecurringSchedule(row.schedule) && row.status === 'in_progress'
-  ).length
+  const workingCount = allRows.filter((row) => !row.archived && row.status === 'in_progress').length
   useEffect(() => {
     if (active && loaded) onAttentionChange?.(workingCount)
   }, [active, loaded, workingCount, onAttentionChange])
+
+  const hasActiveScheduledTask = allRows.some((r) => !r.archived && r.schedule && !r.schedule.paused)
+  useEffect(() => {
+    if (!active || (!hasActiveScheduledTask && !viewingCreate)) return
+    let cancelled = false
+    void taskApi.autostartStatus().then((res) => {
+      if (!cancelled && res.ok) setAutostartState(res.value)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [active, hasActiveScheduledTask, viewingCreate])
 
   const disabledText = l('任务管理已停用', 'Task management is disabled')
   const creationHint = disabled('')
@@ -470,22 +480,24 @@ export function TaskCenter({
       ? l('设备未连接', 'Device offline')
       : ''
 
-  const { views, matches, progress, progressByHost, relations } = taskView(allRows, query, 'anytime', today)
-  const recurringRows = matches.filter((t) => recurringRuleId(t))
-  const rules = recurringRows.filter((t) => isRecurringSchedule(t.schedule) && !t.archived).sort(newestTaskFirst)
+  const { views, progress, progressByHost, relations } = taskView(allRows, query, 'anytime', today)
 
   const mirrorOptions = { sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
 
-  // Build unified root sections from `views` (all matched tasks, zero hidden categories!)
+  // Build unified three-section open roots (In progress -> Scheduled -> To do)
   const openKeys = new Set(views.anytime.map((t) => taskKey(t)))
   const openRootsRaw = views.anytime.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
-  const { inProgress: inProgressRoots, todo: todoRoots } = sortOpenRootTasks(openRootsRaw, today, {
+  const {
+    inProgress: inProgressRoots,
+    upcoming: upcomingRoots,
+    todo: todoRoots
+  } = sortOpenRootTasks(openRootsRaw, today, {
     ...mirrorOptions,
     attention,
     sortMode
   })
-  const orderedOpenRoots = [...inProgressRoots, ...todoRoots]
+  const orderedOpenRoots = [...inProgressRoots, ...upcomingRoots, ...todoRoots]
 
   const closedKeys = new Set(views.logbook.map((t) => taskKey(t)))
   const closedRoots = views.logbook
@@ -511,15 +523,11 @@ export function TaskCenter({
     selection && allRows.find((row) => row.id === selection.id && (row.host ?? '') === selection.host)
   const isCreateCanvas = Boolean(viewingCreate && creating)
   const selected = !isCreateCanvas
-    ? showRecurring
-      ? explicitSelected && !isRecurringSchedule(explicitSelected.schedule)
-        ? explicitSelected
-        : undefined
-      : explicitSelected ?? orderedOpenRoots[0] ?? closedRoots[0] ?? archivedRoots[0]
+    ? explicitSelected ?? orderedOpenRoots[0] ?? closedRoots[0] ?? archivedRoots[0]
     : undefined
 
   const effectiveSelection: PageSelection | undefined =
-    isCreateCanvas || layout === 'board' || (showRecurring && !selected)
+    isCreateCanvas || layout === 'board'
       ? undefined
       : selection ?? (selected ? { id: selected.id, host: selected.host ?? '' } : undefined)
 
@@ -581,14 +589,11 @@ export function TaskCenter({
   function openTask(
     row: HostedTask,
     sessionId?: string,
-    options?: { replace?: boolean; preserveRecurring?: boolean; waitIfPending?: boolean }
+    options?: { replace?: boolean; waitIfPending?: boolean }
   ) {
     setNavigationError('')
     setViewingCreate(false)
     if (!row.archived) setShowArchived(false)
-    if (!options?.preserveRecurring) {
-      setRecurring(false)
-    }
     if (!draftTitlePreview.trim()) {
       setCreating(null)
     }
@@ -628,12 +633,7 @@ export function TaskCenter({
     if (!active || !loaded || !request || request === lastRequest) return
     rememberRequest(request)
     const target = allRows.find((r) => (r.host ?? '') === (request.host ?? '') && r.id === request.id)
-    if (isRecurringSchedule(target?.schedule)) {
-      setRecurring(true)
-      setViewingCreate(false)
-      clearSelection()
-      if (target) setRuleDraft(target)
-    } else if (target) {
+    if (target) {
       openTask(target)
     }
   }, [request, allRows, active, loaded])
@@ -656,30 +656,6 @@ export function TaskCenter({
 
   const knownTags = Array.from(new Set(allRows.flatMap((r) => r.tags))).slice(0, 24)
 
-  function openNewRuleDraft() {
-    if (creationHint) {
-      setError(creationHint, '')
-      return
-    }
-    if (selection?.sessionId) clearSelection(true)
-    else clearSelection()
-    setViewingCreate(false)
-    setLayout('list')
-    setRecurring(true)
-    setRuleDraft({
-      host: '',
-      schedule: {
-        at: Date.now() + 86_400_000,
-        recurrence: {
-          mode: 'calendar',
-          frequency: 'weekdays',
-          timeOfDay: '09:00',
-          missedPolicy: 'catch_up_once'
-        }
-      }
-    })
-  }
-
   function startDraft(initial: InlineCreateInitial) {
     if (creationHint) {
       setError(creationHint, '')
@@ -688,7 +664,6 @@ export function TaskCenter({
     setError('', ':create')
     if (selection?.sessionId) clearSelection(true)
     if (layout === 'board') setLayout('list')
-    setRecurring(false)
     setCreating(initial)
     setCreateSeq((n) => n + 1)
     setDraftTitlePreview(initial.title ?? '')
@@ -703,10 +678,6 @@ export function TaskCenter({
     }
     setError('', ':create')
     if (selection?.sessionId) clearSelection(true)
-    if (showRecurring) {
-      openNewRuleDraft()
-      return
-    }
     if (layout === 'board') setLayout('list')
     if (creating) {
       setViewingCreate(true)
@@ -837,7 +808,11 @@ export function TaskCenter({
         applyTask(targetHost, res.value)
 
         const isRoot = !updated.parent
-        if (isRoot && (enrichedCommand.action === 'complete' || enrichedCommand.action === 'cancel')) {
+        if (
+          isRoot &&
+          (enrichedCommand.action === 'complete' || enrichedCommand.action === 'cancel') &&
+          (updated.status === 'done' || updated.status === 'cancelled')
+        ) {
           advanceFromBucket('open', updated.id, targetHost)
         } else if (enrichedCommand.action === 'archive') {
           const sourceBucket =
@@ -947,6 +922,7 @@ export function TaskCenter({
 
   async function handleCompleteWithUndo(row: HostedTask) {
     const host = row.host ?? ''
+    const wasRecurring = isRecurringSchedule(row.schedule)
     const ok = await mutateTask(host, {
       action: 'complete',
       id: row.id,
@@ -954,7 +930,7 @@ export function TaskCenter({
     })
     if (!ok || !mounted.current) return
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
-    setUndoToast({ host, id: row.id, title: row.title })
+    setUndoToast({ host, id: row.id, title: row.title, recurringCycle: wasRecurring })
     undoTimerRef.current = window.setTimeout(() => {
       setUndoToast(null)
     }, 5500)
@@ -1042,36 +1018,23 @@ export function TaskCenter({
     {
       id: 'layout-detail',
       label:
-        !showRecurring && layout !== 'board'
+        layout !== 'board'
           ? '✓ ' + l('任务与详情视图', 'Tasks & detail')
           : l('任务与详情视图', 'Tasks & detail'),
       onSelect: () => {
-        setRecurring(false)
         setLayout('list')
       }
     },
     {
       id: 'layout-board',
       label:
-        !showRecurring && layout === 'board'
+        layout === 'board'
           ? '✓ ' + l('三泳道看板', 'Kanban board')
           : l('三泳道看板', 'Kanban board'),
       onSelect: () => {
         if (selection?.sessionId) clearSelection(true)
         setViewingCreate(false)
-        setRecurring(false)
         setLayout('board')
-      }
-    },
-    {
-      id: 'recurring',
-      label: showRecurring ? '✓ ' + l('循环任务管理', 'Recurring rules') : l('循环任务管理…', 'Recurring rules…'),
-      onSelect: () => {
-        if (selection?.sessionId) clearSelection(true)
-        else clearSelection()
-        setViewingCreate(false)
-        setLayout('list')
-        setRecurring(!showRecurring)
       }
     },
     ...(archivedRoots.length > 0 || showArchived
@@ -1093,8 +1056,59 @@ export function TaskCenter({
           }
         ]
       : []),
-    ...(selected && !isCreateCanvas && layout !== 'board' && !showRecurring && !stale(selected.host ?? '')
+    ...(selected && !isCreateCanvas && layout !== 'board' && !stale(selected.host ?? '')
       ? [
+          ...(!selected.archived && selected.schedule
+            ? [
+                {
+                  id: 'task-run-now',
+                  label: l('立即运行一次', 'Run once now'),
+                  onSelect: () =>
+                    void mutateTask(selected.host ?? '', {
+                      action: 'runNow',
+                      id: selected.id,
+                      version: selected.version
+                    })
+                },
+                {
+                  id: 'task-toggle-pause',
+                  label: selected.schedule.paused
+                    ? l('恢复定时', 'Resume schedule')
+                    : l('暂停定时', 'Pause schedule'),
+                  onSelect: () =>
+                    void mutateTask(selected.host ?? '', {
+                      action: selected.schedule?.paused ? 'resume' : 'pause',
+                      id: selected.id,
+                      version: selected.version
+                    })
+                },
+                {
+                  id: 'task-unschedule',
+                  label: l('取消定时', 'Clear schedule'),
+                  onSelect: () =>
+                    void mutateTask(selected.host ?? '', {
+                      action: 'unschedule',
+                      id: selected.id,
+                      version: selected.version
+                    })
+                },
+                ...(isRecurringSchedule(selected.schedule)
+                  ? [
+                      {
+                        id: 'task-end-recurrence',
+                        label: l('结束循环并完成', 'End recurrence & complete'),
+                        onSelect: () =>
+                          void mutateTask(selected.host ?? '', {
+                            action: 'complete',
+                            id: selected.id,
+                            version: selected.version,
+                            endRecurrence: true
+                          })
+                      }
+                    ]
+                  : [])
+              ]
+            : []),
           {
             id: 'task-duplicate',
             label: l('复制当前任务', 'Duplicate task'),
@@ -1200,17 +1214,16 @@ export function TaskCenter({
           <SearchIcon size={15} aria-hidden />
         </Button>
       </Tooltip>
-      <Tooltip content={layout === 'board' && !showRecurring ? l('返回任务详情', 'Back to task detail') : l('看板总览', 'Board overview')}>
+      <Tooltip content={layout === 'board' ? l('返回任务详情', 'Back to task detail') : l('看板总览', 'Board overview')}>
         <Button
           size="sm"
           variant="ghost"
-          data-active={(layout === 'board' && !showRecurring) || undefined}
+          data-active={layout === 'board' || undefined}
           aria-label={l('看板视图', 'Board view')}
           onClick={() => {
-            const next = layout === 'board' && !showRecurring ? 'list' : 'board'
+            const next = layout === 'board' ? 'list' : 'board'
             if (next === 'board' && selection?.sessionId) clearSelection(true)
             setViewingCreate(false)
-            setRecurring(false)
             setLayout(next)
             shellSlots?.onNavigate?.()
           }}
@@ -1218,12 +1231,12 @@ export function TaskCenter({
           <BoardIcon size={15} aria-hidden />
         </Button>
       </Tooltip>
-      <Tooltip content={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务 (N)', 'New task (N)')}>
+      <Tooltip content={l('新建任务 (N)', 'New task (N)')}>
         <Button
           size="sm"
           variant="ghost"
-          disabled={!!creationHint || (showRecurring && !!ruleDraft && !ruleDraft.id)}
-          aria-label={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
+          disabled={!!creationHint}
+          aria-label={l('新建任务', 'New task')}
           onClick={() => {
             openCreateCard()
             shellSlots?.onNavigate?.()
@@ -1256,8 +1269,6 @@ export function TaskCenter({
               value={query}
               onChange={(e) => {
                 search(e.target.value)
-                setRunFilter('all')
-                setLimit(30)
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
@@ -1284,17 +1295,14 @@ export function TaskCenter({
       <TaskTree
         allRows={allRows}
         inProgressRoots={inProgressRoots}
+        upcomingRoots={upcomingRoots}
         todoRoots={todoRoots}
         closedRoots={closedRoots}
         archivedRoots={archivedRoots}
-        rules={rules}
         today={today}
         searching={hasCriteria}
-        showRecurring={showRecurring}
         showArchived={showArchived}
-        activeRuleId={ruleDraft?.id}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}
-        creatingRule={Boolean(showRecurring && ruleDraft && !ruleDraft.id)}
         busy={pendingKeys.size > 0}
         relations={relations}
         progress={progress}
@@ -1315,28 +1323,6 @@ export function TaskCenter({
         onReopen={(row) => {
           void mutateTask(row.host ?? '', { action: 'reopen', id: row.id, version: row.version })
         }}
-        onOpenRecurring={() => {
-          if (selection?.sessionId) clearSelection(true)
-          else clearSelection()
-          setViewingCreate(false)
-          setLayout('list')
-          setRecurring(true)
-          setRuleDraft(undefined)
-          shellSlots?.onNavigate?.()
-        }}
-        onSelectRule={(rule) => {
-          if (selection?.sessionId) clearSelection(true)
-          else clearSelection()
-          setViewingCreate(false)
-          setLayout('list')
-          setRecurring(true)
-          setRuleDraft(rule)
-          shellSlots?.onNavigate?.()
-        }}
-        onCreateRule={() => {
-          openNewRuleDraft()
-          shellSlots?.onNavigate?.()
-        }}
       />
     </div>
   )
@@ -1344,7 +1330,7 @@ export function TaskCenter({
   const headerOverflowMenu = (
     <DropdownMenu
       items={overflowMenuItems}
-      tooltip={l('视图、循环与同步', 'View, recurring & sync')}
+      tooltip={l('更多操作与视图', 'More actions & views')}
       trigger={
         <Button size="sm" variant="ghost" aria-label={l('视图与搜索', 'View & search')}>
           <MoreIcon size={17} />
@@ -1376,26 +1362,11 @@ export function TaskCenter({
       <PlusIcon size={15} aria-hidden />
       <span>{creating?.parent ? l('新建子任务', 'New subtask') : l('新建任务', 'New task')}</span>
     </span>
-  ) : showRecurring && !selected ? (
-    <span className="task-topbar-title" data-list-key="recurring">
-      <RepeatIcon size={15} aria-hidden />
-      <span>{l('循环任务', 'Recurring')}</span>
-    </span>
   ) : layout === 'board' ? (
     <span className="task-topbar-title">
       <BoardIcon size={15} aria-hidden />
       <span>{l('看板总览', 'Board overview')}</span>
     </span>
-  ) : showRecurring && selected ? (
-    <div className="task-path">
-      <span className="task-path__crumb">
-        <button type="button" onClick={() => clearSelection()}>
-          {l('循环任务', 'Recurring')}
-        </button>
-        <span className="task-path__sep" aria-hidden>›</span>
-      </span>
-      <span className="task-path__current">{selected.title}</span>
-    </div>
   ) : selected && path.length > 1 ? (
     <div className="task-path">
       {path.slice(0, -1).map((ancestor) => (
@@ -1431,16 +1402,6 @@ export function TaskCenter({
     <div className="task-topbar-actions">
       {isCreateCanvas ? (
         <small className="task-topbar-hint">{l('Enter 创建 · ⌘Enter 连建 · Esc 取消', 'Enter add · ⌘Enter next · Esc cancel')}</small>
-      ) : showRecurring && !selected ? (
-        <>
-          <Button size="sm" variant="secondary" onClick={() => openNewRuleDraft()}>
-            <PlusIcon size={13} aria-hidden />
-            {l('新建循环规则', 'New rule')}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setRecurring(false)}>
-            {l('返回任务详情', 'Back to tasks')}
-          </Button>
-        </>
       ) : layout === 'board' ? (
         <Button size="sm" variant="secondary" onClick={() => setLayout('list')}>
           {l('返回详情视图', 'Detail view')}
@@ -1526,12 +1487,12 @@ export function TaskCenter({
     const rowRows = allRows.filter((r) => (r.host ?? '') === host)
     const blockers = dependenciesOf(rowRows, row)
     const isBlocked = blockers.length > 0
-    const linkedRule = row.sourceRuleId
-      ? allRows.find((r) => r.id === row.sourceRuleId && !r.archived && isRecurringSchedule(r.schedule))
-      : undefined
     const editable = !stale(host) && canEditTask(row)
     const isRule = isRecurringSchedule(row.schedule)
     const busy = pendingKeys.has(taskKey(row))
+    const sortedRuns = [...(row.runs ?? [])].sort((a, b) => b.triggeredAtMs - a.triggeredAtMs)
+    const showAllRuns = runsExpandedIds.has(taskKey(row))
+    const visibleRuns = showAllRuns ? sortedRuns : sortedRuns.slice(0, 5)
 
     const eventsMap: Record<string, string> = {
       backlog: l('退回待开始', 'returned to to-do'),
@@ -1581,23 +1542,6 @@ export function TaskCenter({
 
     return (
       <div className="task-editor" ref={detail} tabIndex={-1}>
-        {row.schedule && taskNeedsReauthorization(row) && (
-          <Banner variant="warning" data-testid="task-reauth-banner">
-            {taskReauthMessage(row, locale)}{' '}
-            {editable && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy}
-                data-testid="task-reauth-btn"
-                onClick={() => void mutateTask(host, { action: 'resume', id: row.id, version: row.version })}
-              >
-                {l('重新授权', 'Re-authorize')}
-              </Button>
-            )}
-          </Banner>
-        )}
-
         <TaskInlineEditCard
           key={taskKey(row)}
           task={row}
@@ -1611,7 +1555,8 @@ export function TaskCenter({
           hasSubtasksSection={hasSubtasksSection}
           hasNotesSection={hasNotesSection}
           knownTags={knownTags}
-          sourceRuleRecurrence={linkedRule?.schedule?.recurrence}
+          autostartState={autostartState}
+          onOpenSettings={onOpenSettings}
           botName={botName}
           resolveSessionMirror={resolveSessionMirror}
           blocked={isBlocked}
@@ -1828,6 +1773,71 @@ export function TaskCenter({
           </section>
         )}
 
+        {sortedRuns.length > 0 && (
+          <section className="task-runs-section" aria-label={l('历次运行', 'Run history')}>
+            <Disclosure
+              defaultOpen
+              className="task-runs-disclosure"
+              summary={`${l('历次运行', 'Run history')} (${sortedRuns.length})`}
+            >
+              <div className="task-runs-list">
+                {visibleRuns.map((run) => {
+                  const tone = runStatusTone(run.status)
+                  const runTime = formatTaskDate(run.triggeredAtMs, locale)
+                  const sessionMeta = run.sessionId ? sessionsById.get(run.sessionId) : undefined
+                  const sessionLabel =
+                    sessionMeta?.title ??
+                    (run.sessionId ? row.sessionRefs?.[run.sessionId]?.title : undefined) ??
+                    l('查看会话', 'Open session')
+                  return (
+                    <div key={run.runId} className="task-run-row" data-run-status={run.status}>
+                      <StatusDot tone={tone} pulse={run.status === 'running'} />
+                      <span className="task-run-row__time">{runTime}</span>
+                      <span className="task-run-row__status" data-run-status={run.status}>
+                        {runStatusLabel(run.status, locale)}
+                      </span>
+                      {run.error && (
+                        <span className="task-run-row__error" title={run.error}>
+                          {run.error}
+                        </span>
+                      )}
+                      {run.sessionId && (
+                        <button
+                          type="button"
+                          className="task-run-row__session"
+                          onClick={() => openTask(row, run.sessionId)}
+                        >
+                          <BotIcon size={12} aria-hidden />
+                          <span>{sessionLabel}</span>
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+                {sortedRuns.length > 5 && (
+                  <button
+                    type="button"
+                    className="task-runs-more"
+                    onClick={() => {
+                      const k = taskKey(row)
+                      setRunsExpandedIds((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(k)) next.delete(k)
+                        else next.add(k)
+                        return next
+                      })
+                    }}
+                  >
+                    {showAllRuns
+                      ? l('收起历史记录', 'Show fewer runs')
+                      : l(`展开其余 ${sortedRuns.length - 5} 条`, `Show ${sortedRuns.length - 5} more runs`)}
+                  </button>
+                )}
+              </div>
+            </Disclosure>
+          </section>
+        )}
+
         {(hasNotesSection || parsedHistory.length > 0) && (
           <section className="task-notes-section" aria-label={l('备注与动态', 'Notes & activity')}>
             {hasNotesSection && (
@@ -1970,7 +1980,7 @@ export function TaskCenter({
         data-plugin-busy={pendingKeys.size > 0 || undefined}
         data-in-shell={shellSlots ? 'true' : undefined}
         hidden={!active}
-        aria-label={showRecurring ? l('循环任务', 'Recurring tasks') : l('任务中心', 'Tasks')}
+        aria-label={l('任务中心', 'Tasks')}
         className="hb-tasks task-page"
       >
         {shellSlots && active ? (
@@ -2012,6 +2022,8 @@ export function TaskCenter({
                   sessionsById={sessionsById}
                   candidateBlockers={createCandidateBlockers}
                   knownTags={knownTags}
+                  autostartState={autostartState}
+                  onOpenSettings={onOpenSettings}
                   busy={pendingKeys.has(':create')}
                   error={errors.get(':create') ?? ''}
                   onTitleChange={setDraftTitlePreview}
@@ -2021,7 +2033,7 @@ export function TaskCenter({
                     setDraftTitlePreview('')
                     setError('', ':create')
                   }}
-                  onCreate={async (fields, keepOpen, recurrence) => {
+                  onCreate={async (fields, keepOpen, schedule) => {
                     const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
                     for (const sid of fields.sessionIds ?? []) {
                       const snap = buildSessionSnapshot(sid)
@@ -2030,7 +2042,8 @@ export function TaskCenter({
                     const created = await mutateTaskRecord('', {
                       action: 'create',
                       fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields,
-                      ...(recurrence ? { recurrence, keepCurrentInstance: true } : {})
+                      ...(schedule?.at !== undefined ? { at: schedule.at } : {}),
+                      ...(schedule?.recurrence ? { recurrence: schedule.recurrence } : {})
                     })
                     if (!created) return false
                     if (!keepOpen) {
@@ -2043,7 +2056,7 @@ export function TaskCenter({
                     }
                     return true
                   }}
-                  onCreateAndStart={async (fields, recurrence) => {
+                  onCreateAndStart={async (fields, schedule) => {
                     const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
                     for (const sid of fields.sessionIds ?? []) {
                       const snap = buildSessionSnapshot(sid)
@@ -2052,7 +2065,8 @@ export function TaskCenter({
                     const created = await mutateTaskRecord('', {
                       action: 'create',
                       fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields,
-                      ...(recurrence ? { recurrence, keepCurrentInstance: true } : {})
+                      ...(schedule?.at !== undefined ? { at: schedule.at } : {}),
+                      ...(schedule?.recurrence ? { recurrence: schedule.recurrence } : {})
                     })
                     if (!created) return false
                     setCreating(null)
@@ -2072,7 +2086,7 @@ export function TaskCenter({
                   }}
                   onCreateAndOpenSession={
                     onCreateSession
-                      ? async (fields, newSession, recurrence) => {
+                      ? async (fields, newSession, schedule) => {
                           const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
                           for (const sid of fields.sessionIds ?? []) {
                             const snap = buildSessionSnapshot(sid)
@@ -2081,7 +2095,8 @@ export function TaskCenter({
                           const created = await mutateTaskRecord('', {
                             action: 'create',
                             fields: Object.keys(sessionRefs).length ? { ...fields, sessionRefs } : fields,
-                            ...(recurrence ? { recurrence, keepCurrentInstance: true } : {})
+                            ...(schedule?.at !== undefined ? { at: schedule.at } : {}),
+                            ...(schedule?.recurrence ? { recurrence: schedule.recurrence } : {})
                           })
                           if (!created) return false
                           setCreating(null)
@@ -2102,41 +2117,7 @@ export function TaskCenter({
 
             {isCreateCanvas ? null : !loaded ? (
               !loadError && <p role="status">{l('正在加载任务…', 'Loading tasks…')}</p>
-            ) : showRecurring && !selected ? (
-              <RecurringOverview
-                rows={recurringRows}
-                rules={rules}
-                filter={runFilter}
-                setFilter={setRunFilter}
-                limit={limit}
-                setLimit={setLimit}
-                draft={ruleDraft}
-                setDraft={setRuleDraft}
-                stale={stale}
-                filtered={hasCriteria}
-                reset={() => {
-                  search('')
-                }}
-                hosts={hosts}
-                localName={hostName('')}
-                assignees={displayAssignees}
-                knownTags={knownTags}
-                archivedRules={matches.filter((t) => isRecurringSchedule(t.schedule) && t.archived).sort(newestTaskFirst)}
-                botName={botName}
-                loaded={loaded}
-                active={active && !selected}
-                refresh={refresh}
-                view={(id, host) => {
-                  const row = relations.byKey.get(host + ':' + id)
-                  if (row && !isRecurringSchedule(row.schedule)) {
-                    openTask(row, undefined, { preserveRecurring: true })
-                  } else if (row) {
-                    setRuleDraft(row)
-                  }
-                }}
-                onOpenSettings={onOpenSettings}
-              />
-            ) : layout === 'board' && !showRecurring ? (
+            ) : layout === 'board' ? (
               <TaskBoard
                 key="unified-board"
                 visible={boardVisible}
@@ -2236,7 +2217,7 @@ export function TaskCenter({
                 icon={<LayersIcon size={28} />}
                 title={emptyTitle}
                 description={
-                  !showRecurring && !hasCriteria
+                  !hasCriteria
                     ? l(
                         '按 N 或点击左栏右上角「＋」新建任务，回车 1 秒创建。',
                         'Press N or click "+" in the sidebar to capture a task in 1 second.'
@@ -2267,7 +2248,10 @@ export function TaskCenter({
           {undoToast && (
             <div className="task-undo-toast" role="status" aria-live="polite">
               <span>
-                {l('已完成', 'Completed')} · <strong>{undoToast.title}</strong>
+                {undoToast.recurringCycle
+                  ? l('已完成本期', 'Completed this cycle')
+                  : l('已完成', 'Completed')}{' '}
+                · <strong>{undoToast.title}</strong>
               </span>
               <button type="button" onClick={() => void handleUndoComplete()}>
                 {l('撤销', 'Undo')}
@@ -2281,15 +2265,12 @@ export function TaskCenter({
           )}
 
           {!isCreateCanvas && !selection?.sessionId && (
-            <Tooltip
-              content={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
-              side="left"
-            >
+            <Tooltip content={l('新建任务', 'New task')} side="left">
               <button
                 type="button"
                 className="task-fab"
-                disabled={!!creationHint || (showRecurring && !!ruleDraft && !ruleDraft.id)}
-                aria-label={showRecurring ? l('新建循环规则', 'New recurring rule') : l('新建任务', 'New task')}
+                disabled={!!creationHint}
+                aria-label={l('新建任务', 'New task')}
                 onClick={() => openCreateCard()}
               >
                 <PlusIcon size={22} strokeWidth={2.4} aria-hidden />

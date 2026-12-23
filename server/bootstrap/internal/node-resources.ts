@@ -1,6 +1,5 @@
 import { DelegateStartRejected } from '../../nodes/index.js'
 import {
-  arbitrateTaskSafetyMode,
   computeEffectiveCapabilities,
   NodeDelegateResult,
   NodeSnapshot,
@@ -146,7 +145,6 @@ export function nodeResources({
 
     // Four-layer intersection enforcement for inbound peer requests.
     let canReadTasksByAuthz = caller?.taskRead !== false
-    let canExecuteTasks = false
     if (caller && !caller.isLocalSelf && caller.peerGrant !== undefined) {
       const peerGrant = caller.peerGrant
       const viaPhone = caller.viaPhone === true || (input.op !== 'taskSync' && input.viaPhone === true)
@@ -179,7 +177,6 @@ export function nodeResources({
               caller.targetResourcePolicy ??
               (viaPhone ? PEER_TARGET_RESOURCE_POLICY_VIA_PHONE : PEER_TARGET_RESOURCE_POLICY_DIRECT)
           })
-          canExecuteTasks = effectiveCaps.taskExecute === true
           if (input.op === 'list' || input.op === 'progress') {
             if (!effectiveCaps.workspaceRead) throw Error('未授权访问工作区')
             canReadTasksByAuthz = canReadTasksByAuthz && effectiveCaps.taskRead === true
@@ -264,10 +261,7 @@ export function nodeResources({
       if (command.action === 'create' ? command.id !== undefined : !command.id) throw Error('任务编号无效')
       const release = admit?.('task.change', command)
       try {
-        const actor = caller && !caller.isLocalSelf && !caller.fullTrust
-          ? { kind: 'remote_device' as const, deviceId: `peer:${caller.nodeId}`, canExecute: canExecuteTasks }
-          : { kind: 'local_admin' as const }
-        tasks.command(command, actor)
+        tasks.command(command, { kind: 'user' })
       } finally { release?.() }
       return true
     }
@@ -289,24 +283,17 @@ export function nodeResources({
           sessionId: input.origin.sessionId
         }
         const config = resolveBotDelegation(defaults?.list() ?? [], targetBot)
-        // Ordinary Bot delegation uses the target Bot's own default. Explicit
-        // task launch modes retain their existing task authorization checks.
-        let effectiveSafetyMode = config.tier
-        const effectiveNativeMode = input.nativeLaunchMode ?? (input.safetyMode ? undefined : config.nativeLaunchMode)
-        if (input.nativeLaunchMode && (input.origin.botId !== 'harbor-task' || caller?.fullTrust !== true)) {
-          throw Error('该目标不支持此原厂任务模式或尚未确认完整信任')
+        // Ordinary Bot delegation uses the target Bot's own default. Paired task
+        // launches honor the task's configured safety or native launch mode.
+        if (input.nativeLaunchMode && input.origin.botId !== 'harbor-task') {
+          throw Error('仅任务委派支持指定原厂启动模式')
         }
-        if (input.origin.botId === 'harbor-task' && caller?.fullTrust === true) {
-          effectiveSafetyMode = input.safetyMode ?? config.tier
-        } else if (input.origin.botId === 'harbor-task') {
-          const arbitration = arbitrateTaskSafetyMode({
-            requestedMode: input.safetyMode,
-            targetCeilingMode: config.tier,
-            isRemoteOrCrossHost: true
-          })
-          if (!arbitration.ok) throw Error(arbitration.reason)
-          effectiveSafetyMode = arbitration.effectiveMode
-        }
+        const effectiveSafetyMode =
+          input.origin.botId === 'harbor-task' ? (input.safetyMode ?? config.tier) : config.tier
+        const effectiveNativeMode =
+          input.origin.botId === 'harbor-task'
+            ? (input.nativeLaunchMode ?? (input.safetyMode ? undefined : config.nativeLaunchMode))
+            : config.nativeLaunchMode
         const reserved = input.reservedSessionId
         if (reserved) {
           if (starting.has(reserved)) {

@@ -105,6 +105,7 @@ export interface SessionRecord {
     safetyMode?: PermissionTier
     nativeLaunchMode?: string
     runtimeNativeMode?: string
+    automated?: boolean
     delegatedFrom?: SessionDelegationOrigin
   }
   readonly delegatedFrom?: SessionDelegationOrigin

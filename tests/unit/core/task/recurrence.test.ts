@@ -115,14 +115,71 @@ describe('calendar recurrence math', () => {
     expect(coalesced.slotKey).toBe('2026-03-10T09-00')
     expect(getZonedParts(coalesced.nextAtMs, TZ)).toMatchObject({ year: 2026, month: 3, day: 11, hour: 9 })
   })
+
+  it('handles non-UTC (Asia/Shanghai) and DST transitions (America/New_York spring-forward & fall-back) deterministically', () => {
+    // Asia/Shanghai (+08:00): 2026-06-01 09:00 CST === 2026-06-01T01:00:00Z
+    const sh = zonedLocalToUtcMs(2026, 6, 1, 9, 0, 'Asia/Shanghai')
+    expect(new Date(sh).toISOString()).toBe('2026-06-01T01:00:00.000Z')
+    expect(getZonedParts(sh, 'Asia/Shanghai')).toMatchObject({
+      year: 2026,
+      month: 6,
+      day: 1,
+      hour: 9,
+      minute: 0
+    })
+
+    // America/New_York spring-forward gap on 2026-03-08 (02:00 jumps to 03:00 EDT)
+    const gapResolved = zonedLocalToUtcMs(2026, 3, 8, 2, 30, 'America/New_York')
+    const gapParts = getZonedParts(gapResolved, 'America/New_York')
+    expect(gapParts.year).toBe(2026)
+    expect(gapParts.month).toBe(3)
+    expect(gapParts.day).toBe(8)
+    expect(gapParts.hour).toBeGreaterThanOrEqual(3)
+
+    // Daily 09:00 across America/New_York spring-forward stays at local 09:00 (23h UTC delta)
+    const beforeDst = zonedLocalToUtcMs(2026, 3, 7, 9, 0, 'America/New_York')
+    const afterDst = nextCalendarOccurrenceAtOrAfter(beforeDst + 1_000, {
+      mode: 'calendar',
+      frequency: 'daily',
+      interval: 1,
+      timeOfDay: '09:00',
+      timeZone: 'America/New_York'
+    })
+    expect(getZonedParts(afterDst, 'America/New_York')).toMatchObject({
+      year: 2026,
+      month: 3,
+      day: 8,
+      hour: 9,
+      minute: 0
+    })
+    expect((afterDst - beforeDst) / 3_600_000).toBe(23)
+
+    // Daily 09:00 across America/New_York fall-back (2026-11-01) stays at local 09:00 (25h UTC delta)
+    const beforeFall = zonedLocalToUtcMs(2026, 10, 31, 9, 0, 'America/New_York')
+    const afterFall = nextCalendarOccurrenceAtOrAfter(beforeFall + 1_000, {
+      mode: 'calendar',
+      frequency: 'daily',
+      interval: 1,
+      timeOfDay: '09:00',
+      timeZone: 'America/New_York'
+    })
+    expect(getZonedParts(afterFall, 'America/New_York')).toMatchObject({
+      year: 2026,
+      month: 11,
+      day: 1,
+      hour: 9,
+      minute: 0
+    })
+    expect((afterFall - beforeFall) / 3_600_000).toBe(25)
+  })
 })
 
-describe('recurring dual guardrails, missed policies, runNow, and confirmMissedRun', () => {
-  it('coalesces 10 missed periods into 1 card, enforces overlap Forbid, and resets checklist checkboxes', () => {
+describe('unified in-place recurring schedule, missed policies, runNow, undo, and confirmMissedRun', () => {
+  it('coalesces missed periods in-place, enforces overlap forbid while advancing schedule.at, and resets checklist', () => {
     let nowMs = zonedLocalToUtcMs(2026, 6, 1, 8, 0, TZ)
     const svc = createTaskService(':memory:', { now: () => nowMs })
     try {
-      const rule = svc.command({
+      const task = svc.command({
         action: 'create',
         fields: {
           title: 'Daily hygiene',
@@ -138,42 +195,59 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
         }
       })
 
-      // Downtime of 4 days (within 7-day cutoff) -> coalesces to ONLY 1 latest card
+      // Downtime of 4 days -> coalesces to ONLY 1 in-place active cycle run (no child card spawned)
       nowMs = zonedLocalToUtcMs(2026, 6, 5, 11, 0, TZ)
       svc.tick(nowMs)
-      const spawnedList = svc.list().filter((t) => t.sourceRuleId === rule.id)
-      expect(spawnedList).toHaveLength(1)
-      const firstRun = spawnedList[0]!
-      expect(firstRun.id).toBe(`rec-${rule.id}-2026-06-05T09-00`)
-      expect(firstRun.acceptance).toBe('- [ ] Check logs\n- [ ] Review alerts\n- [ ] Write summary')
+      expect(svc.list()).toHaveLength(1)
+      const active = svc.list()[0]!
+      expect(active.id).toBe(task.id)
+      expect(active.status).toBe('todo')
+      expect(active.activeCycleRunId).toBe('slot-2026-06-05T09-00')
+      expect(active.runs).toHaveLength(1)
+      expect(active.runs?.[0]).toMatchObject({ runId: 'slot-2026-06-05T09-00', status: 'todo' })
+      expect(active.acceptance).toBe('- [ ] Check logs\n- [ ] Review alerts\n- [ ] Write summary')
+      const versionBeforeSkip = active.version
 
-      // Advance 2 more days while firstRun is STILL todo -> Hard guardrail 1 forbids 2nd card
+      // Advance 2 more days while cycle is STILL uncompleted -> forbids overlapping run, advances schedule.at & bumps version
       nowMs = zonedLocalToUtcMs(2026, 6, 7, 10, 0, TZ)
       svc.tick(nowMs)
-      expect(svc.list().filter((t) => t.sourceRuleId === rule.id)).toHaveLength(1)
+      const stillOpen = svc.list()[0]!
+      expect(stillOpen.runs).toHaveLength(1)
+      expect(stillOpen.activeCycleRunId).toBe('slot-2026-06-05T09-00')
+      expect(stillOpen.version).toBeGreaterThan(versionBeforeSkip)
+      expect(getZonedParts(stillOpen.schedule!.at, TZ)).toMatchObject({ year: 2026, month: 6, day: 8, hour: 9 })
 
-      // Complete firstRun -> next day spawns normally
-      svc.command({ action: 'complete', id: firstRun.id })
+      // Complete current cycle -> returns to waiting todo, saves undo snapshot
+      svc.command({ action: 'complete', id: task.id })
+      const waiting = svc.list()[0]!
+      expect(waiting.status).toBe('todo')
+      expect(waiting.activeCycleRunId).toBeUndefined()
+      expect(waiting.runs?.[0]?.status).toBe('done')
+
+      // Next day triggers cleanly in-place
       nowMs = zonedLocalToUtcMs(2026, 6, 8, 9, 5, TZ)
       svc.tick(nowMs)
-      expect(svc.list().filter((t) => t.sourceRuleId === rule.id)).toHaveLength(2)
+      const nextActive = svc.list()[0]!
+      expect(nextActive.activeCycleRunId).toBe('slot-2026-06-08T09-00')
+      expect(nextActive.runs).toHaveLength(2)
 
-      // Run-now trial spawns immediately with reset checklist
-      const trial = svc.command({ action: 'runNow', id: rule.id })
-      expect(trial.sourceRuleId).toBe(rule.id)
+      // Run-now trial triggers in-place with reset checklist
+      const trial = svc.command({ action: 'runNow', id: task.id })
+      expect(trial.id).toBe(task.id)
+      expect(trial.activeCycleRunId).toMatch(/^manual-/)
       expect(trial.acceptance).toBe('- [ ] Check logs\n- [ ] Review alerts\n- [ ] Write summary')
     } finally {
       svc.close()
     }
   })
 
-  it('enforces 7-day stale cutoff and Bot missed policies (remind_only >15m, catch_up_once >2h downgrade, skip)', () => {
+  it('enforces 7-day stale cutoff, Bot missed policies, and one-shot Bot >15m confirmation', () => {
     const baseAt = zonedLocalToUtcMs(2026, 7, 1, 9, 0, TZ)
     let nowMs = zonedLocalToUtcMs(2026, 7, 1, 8, 0, TZ)
     const svc = createTaskService(':memory:', { now: () => nowMs })
     try {
-      // 1. Bot rule defaults to remind_only and inherits the Bot launch mode
-      const remindRule = svc.command({
+      // 1. Bot recurring task defaults to remind_only and inherits Bot launch mode
+      const remindTask = svc.command({
         action: 'create',
         fields: { title: 'Bot inspection', assigneeBotId: 'bot-1' },
         recurrence: {
@@ -183,24 +257,25 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
           timeZone: TZ
         }
       })
-      expect(remindRule.schedule?.recurrence?.missedPolicy).toBe('remind_only')
-      expect(remindRule.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
+      expect(remindTask.schedule?.recurrence?.missedPolicy).toBe('remind_only')
+      expect(remindTask.schedule?.recurrence?.launchSafetyMode).toBeUndefined()
 
-      // Missed by > 15m -> spawns card with missedScheduleAtMs, NOT in readyForBot
+      // Missed by > 15m -> sets missedScheduleAtMs on task itself, NOT in readyForBot
       nowMs = baseAt + ON_TIME_WINDOW_MS + 60_000
       svc.tick(nowMs)
-      const remindRun = svc.list().find((t) => t.sourceRuleId === remindRule.id)!
-      expect(remindRun.missedScheduleAtMs).toBe(baseAt)
-      expect(remindRun.launchSafetyMode).toBeUndefined()
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(remindRun.id)
+      const missedTask = svc.list().find((t) => t.id === remindTask.id)!
+      expect(missedTask.status).toBe('todo')
+      expect(missedTask.missedScheduleAtMs).toBe(baseAt)
+      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(remindTask.id)
 
-      // One-click confirmMissedRun clears missedScheduleAtMs and enables Bot dispatch
-      const confirmed = svc.command({ action: 'confirmMissedRun', id: remindRun.id })
+      // One-click confirmMissedRun clears missedScheduleAtMs and readies Bot dispatch
+      const confirmed = svc.command({ action: 'confirmMissedRun', id: remindTask.id })
       expect(confirmed.missedScheduleAtMs).toBeUndefined()
-      expect(svc.readyForBot(nowMs).find((t) => t.id === remindRun.id)?.launchSafetyMode).toBeUndefined()
+      expect(confirmed.status).toBe('in_progress')
+      expect(svc.readyForBot(nowMs).map((t) => t.id)).toContain(remindTask.id)
 
-      // 2. Bot rule with explicit catch_up_once: lag > 2h safely degrades to remind-only confirmation
-      const catchUpRule = svc.command({
+      // 2. Bot recurring with catch_up_once: lag > 2h safely degrades to remind-only confirmation
+      const catchUpTask = svc.command({
         action: 'create',
         fields: { title: 'Catch up Bot', assigneeBotId: 'bot-2' },
         at: baseAt,
@@ -215,13 +290,13 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
       })
       nowMs = baseAt + BOT_CATCH_UP_MAX_LAG_MS + 60_000
       svc.tick(nowMs)
-      const downgraded = svc.list().find((t) => t.sourceRuleId === catchUpRule.id)!
+      const downgraded = svc.list().find((t) => t.id === catchUpTask.id)!
       expect(downgraded.missedScheduleAtMs).toBe(baseAt)
       expect(downgraded.launchSafetyMode).toBe('auto')
-      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(downgraded.id)
+      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(catchUpTask.id)
 
-      // 3. Skip policy > 15m creates zero card
-      const skipRule = svc.command({
+      // 3. Skip policy > 15m records skipped run and does not launch
+      const skipTask = svc.command({
         action: 'create',
         fields: { title: 'Strict window', assigneeBotId: 'bot-3' },
         at: baseAt,
@@ -234,9 +309,28 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
         }
       })
       svc.tick(nowMs)
-      expect(svc.list().filter((t) => t.sourceRuleId === skipRule.id)).toHaveLength(0)
+      const skipped = svc.list().find((t) => t.id === skipTask.id)!
+      expect(skipped.status).toBe('todo')
+      expect(skipped.activeCycleRunId).toBeUndefined()
+      expect(skipped.runs?.[0]?.status).toBe('skipped')
 
-      // 4. Stale > 7 days: Bot rule skips, personal catch_up_once creates 1 reminder
+      // 4. One-shot Bot task missed by > 15m enters missedScheduleAtMs confirmation instead of blind launch
+      const oneShotBot = svc.command({
+        action: 'create',
+        fields: { title: 'One-shot deploy', assigneeBotId: 'bot-once' },
+        at: baseAt
+      })
+      svc.tick(nowMs)
+      const missedOneShot = svc.list().find((t) => t.id === oneShotBot.id)!
+      expect(missedOneShot.status).toBe('todo')
+      expect(missedOneShot.missedScheduleAtMs).toBe(baseAt)
+      expect(missedOneShot.schedule).toBeUndefined()
+      expect(svc.readyForBot(nowMs).map((t) => t.id)).not.toContain(oneShotBot.id)
+      const confirmedOneShot = svc.command({ action: 'confirmMissedRun', id: oneShotBot.id })
+      expect(confirmedOneShot.status).toBe('in_progress')
+      expect(svc.readyForBot(nowMs).map((t) => t.id)).toContain(oneShotBot.id)
+
+      // 5. Stale > 7 days: Bot skips, personal catch_up_once activates 1 reminder
       const staleBase = zonedLocalToUtcMs(2026, 7, 1, 9, 0, TZ)
       const stalePersonal = svc.command({
         action: 'create',
@@ -266,21 +360,25 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
       })
       nowMs = staleBase + STALE_CUTOFF_MS + 3_600_000
       svc.tick(nowMs)
-      expect(svc.list().filter((t) => t.sourceRuleId === stalePersonal.id)).toHaveLength(1)
-      expect(svc.list().filter((t) => t.sourceRuleId === staleBot.id)).toHaveLength(0)
+      expect(svc.list().find((t) => t.id === stalePersonal.id)?.activeCycleRunId).toBeDefined()
+      expect(svc.list().find((t) => t.id === staleBot.id)?.activeCycleRunId).toBeUndefined()
     } finally {
       svc.close()
     }
   })
 
-  it('schedules after_completion rules only after latest instance reaches done or cancelled and syncs metadata', () => {
+  it('supports after_completion in-place, lossless cycle undo via reopen, endRecurrence, and syncs runs[]', () => {
     let nowMs = zonedLocalToUtcMs(2026, 8, 1, 9, 0, TZ)
     const a = createTaskService(':memory:', { nodeId: 'a'.repeat(64), now: () => nowMs })
     const b = createTaskService(':memory:', { nodeId: 'b'.repeat(64), now: () => nowMs })
     try {
-      const rule = a.command({
+      const task = a.command({
         action: 'create',
-        fields: { title: 'Replace water filter', assigneeBotId: 'bot-1' },
+        fields: {
+          title: 'Replace water filter',
+          acceptance: '- [ ] Buy cartridge\n- [ ] Flush 5 min',
+          assigneeBotId: 'bot-1'
+        },
         at: nowMs,
         recurrence: {
           mode: 'after_completion',
@@ -292,59 +390,85 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
         }
       })
 
-      // First tick spawns initial instance on time
+      // First tick activates in-place on time
       a.tick(nowMs)
-      const first = a.list().find((t) => t.sourceRuleId === rule.id)!
-      expect(first.id).toBe(`rec-${rule.id}-after-initial`)
-      expect(first.launchSafetyMode).toBe('plan')
+      const running = a.list().find((t) => t.id === task.id)!
+      expect(running.status).toBe('in_progress')
+      expect(running.activeCycleRunId).toBe(`after-${nowMs}`)
+      expect(running.launchSafetyMode).toBe('plan')
 
-      // Advance 20 days without finishing first -> still blocked by Forbid guardrail
+      // Link manual reference session + Bot run session: manual bookmark stays, Bot run session rotates cleanly next cycle
+      a.linkSession(task.id, running.version, 'bot-run-1', undefined, 'bot-1', running.activeLaunchId)
+      a.command({ action: 'link', id: task.id, sessionId: 'manual-ref' })
+      a.command({
+        action: 'edit',
+        id: task.id,
+        fields: { acceptance: '- [x] Buy cartridge\n- [x] Flush 5 min' }
+      })
+
+      // Advance 20 days without finishing -> stays open, no overlapping run
       nowMs = zonedLocalToUtcMs(2026, 8, 21, 9, 0, TZ)
       a.tick(nowMs)
-      expect(a.list().filter((t) => t.sourceRuleId === rule.id)).toHaveLength(1)
+      expect(a.list().find((t) => t.id === task.id)?.runs).toHaveLength(1)
 
-      // Complete first on Aug 21 -> rule.schedule.at moves to Aug 31 09:00
-      a.command({ action: 'complete', id: first.id })
-      const updatedRule = a.list().find((t) => t.id === rule.id)!
-      expect(getZonedParts(updatedRule.schedule!.at, TZ)).toMatchObject({
+      // Complete on Aug 21 -> schedule.at moves to Aug 31 09:00, status back to waiting todo
+      const completed = a.command({ action: 'complete', id: task.id })
+      expect(completed.status).toBe('todo')
+      expect(completed.activeCycleRunId).toBeUndefined()
+      expect(completed.runs?.[0]).toMatchObject({ status: 'done', sessionId: 'bot-run-1' })
+      expect(getZonedParts(completed.schedule!.at, TZ)).toMatchObject({
         year: 2026,
         month: 8,
         day: 31,
         hour: 9
       })
 
-      // Sync to B and confirm sourceRuleId + launchSafetyMode roundtrip cleanly
+      // Undo via immediate reopen -> losslessly restores in_progress, activeCycleRunId, checklist checks, and previous schedule.at!
+      const undone = a.command({ action: 'reopen', id: task.id })
+      expect(undone.status).toBe('in_progress')
+      expect(undone.activeCycleRunId).toBe(running.activeCycleRunId)
+      expect(undone.acceptance).toBe('- [x] Buy cartridge\n- [x] Flush 5 min')
+      expect(undone.runs?.[0]?.status).toBe('running')
+
+      // Complete again on Aug 21, then sync to B and verify runs[] roundtrips cleanly
+      a.command({ action: 'complete', id: task.id })
       const delta = a.exportSyncDelta({})
       b.applySyncBatch(a.getNodeId(), 'A', delta.mutations)
-      const bFirst = b.list().find((t) => t.id === first.id)!
-      expect(bFirst.sourceRuleId).toBe(rule.id)
-      expect(bFirst.launchSafetyMode).toBe('plan')
+      const bTask = b.list().find((t) => t.id === task.id)!
+      expect(bTask.runs).toHaveLength(1)
+      expect(bTask.runs?.[0]?.status).toBe('done')
+      expect(bTask.launchSafetyMode).toBe('plan')
 
-      // Advance to Aug 31 09:00 -> spawns deterministic rec-<rule>-after-<first.id>
+      // Advance to Aug 31 09:00 -> triggers 2nd cycle; manual bookmark does NOT block Bot dispatch, and bot-run-1 rotates out of sessionIds!
       nowMs = zonedLocalToUtcMs(2026, 8, 31, 9, 0, TZ)
       a.tick(nowMs)
-      const second = a.list().find((t) => t.id === `rec-${rule.id}-after-${first.id}`)!
-      expect(second).toBeDefined()
+      const second = a.list().find((t) => t.id === task.id)!
+      expect(second.status).toBe('in_progress')
+      expect(second.runs).toHaveLength(2)
+      expect(a.readyForBot().map((t) => t.id)).toContain(task.id)
+      const linked2 = a.linkSession(task.id, second.version, 'bot-run-2', undefined, 'bot-1', second.activeLaunchId)!
+      expect(linked2.sessionIds).toEqual(['bot-run-2', 'manual-ref'])
+      expect(linked2.runs?.map((r) => r.sessionId)).toContain('bot-run-1')
+
+      // End recurrence permanently -> clears schedule and marks done
+      const ended = a.command({ action: 'complete', id: task.id, endRecurrence: true })
+      expect(ended.status).toBe('done')
+      expect(ended.schedule).toBeUndefined()
+      expect(ended.activeCycleRunId).toBeUndefined()
     } finally {
       a.close()
       b.close()
     }
   })
 
-  it('preserves current checkable task via keepCurrentInstance and formats planned day in rule timeZone', () => {
+  it('preserves schedule.at on non-schedule edits and formats planned day in rule timeZone', () => {
     // 2026-06-02T01:30:00Z is still 2026-06-01 (21:30 EDT) in America/New_York
     let nowMs = Date.UTC(2026, 5, 2, 1, 30, 0)
     const svc = createTaskService(':memory:', { now: () => nowMs })
     try {
-      // 1. Existing normal task with linked session converted from date popover
-      const existing = svc.command({
+      const task = svc.command({
         action: 'create',
-        fields: { title: 'Evening wrap-up', sessionIds: ['sess-keep'] }
-      })
-      const kept = svc.command({
-        action: 'schedule',
-        id: existing.id,
-        keepCurrentInstance: true,
+        fields: { title: 'Evening wrap-up', sessionIds: ['sess-keep'] },
         recurrence: {
           mode: 'calendar',
           frequency: 'daily',
@@ -352,43 +476,35 @@ describe('recurring dual guardrails, missed policies, runNow, and confirmMissedR
           timeZone: 'America/New_York'
         }
       })
-      // Current task remains a normal task (no schedule on itself), keeps sessionIds, gets NY local day 2026-06-01, and can be completed!
-      expect(kept.schedule).toBeUndefined()
-      expect(kept.sessionIds).toEqual(['sess-keep'])
-      expect(kept.planned).toBe('2026-06-01')
-      expect(kept.sourceRuleId).toBeTruthy()
-
-      const createdRule = svc.list().find((t) => t.id === kept.sourceRuleId)!
-      expect(createdRule.schedule?.recurrence?.frequency).toBe('daily')
-
-      // Completing the current task works without "循环规则本身仅支持..." error
-      const completed = svc.command({ action: 'complete', id: kept.id })
-      expect(completed.status).toBe('done')
-
-      // 2. Brand-new inline task created with recurrence + keepCurrentInstance
-      const inlineCreated = svc.command({
-        action: 'create',
-        fields: { title: 'Morning standup' },
-        keepCurrentInstance: true,
+      const initialAt = task.schedule!.at
+      // Advance clock 2 hours and edit title + identical recurrence -> schedule.at is preserved!
+      nowMs += 2 * 3_600_000
+      const edited = svc.command({
+        action: 'edit',
+        id: task.id,
+        fields: { title: 'Evening wrap-up v2' },
         recurrence: {
           mode: 'calendar',
-          frequency: 'weekdays',
-          timeOfDay: '09:00',
+          frequency: 'daily',
+          timeOfDay: '21:00',
           timeZone: 'America/New_York'
         }
       })
-      expect(inlineCreated.schedule).toBeUndefined()
-      expect(inlineCreated.planned).toBe('2026-06-01')
-      expect(inlineCreated.sourceRuleId).toBeTruthy()
+      expect(edited.schedule!.at).toBe(initialAt)
+      expect(edited.sessionIds).toEqual(['sess-keep'])
 
-      // Selecting "Never" (unschedule with keepCurrentInstance) archives the linked rule and detaches cleanly
-      const detached = svc.command({
-        action: 'unschedule',
-        id: inlineCreated.id,
-        keepCurrentInstance: true
-      })
-      expect(detached.sourceRuleId).toBeUndefined()
-      expect(svc.list().find((t) => t.id === inlineCreated.sourceRuleId)?.archived).toBe(true)
+      // Trigger at next cycle -> planned day uses America/New_York local date
+      nowMs = initialAt + 1_000
+      svc.tick(nowMs)
+      const triggered = svc.list().find((t) => t.id === task.id)!
+      expect(triggered.planned).toBe('2026-06-02')
+
+      // Archive + restore after past-due advances schedule.at to future
+      svc.command({ action: 'archive', id: task.id })
+      nowMs = initialAt + 48 * 3_600_000
+      const restored = svc.command({ action: 'restore', id: task.id })
+      expect(restored.archived).toBe(false)
+      expect(restored.schedule!.at).toBeGreaterThan(nowMs)
     } finally {
       svc.close()
     }

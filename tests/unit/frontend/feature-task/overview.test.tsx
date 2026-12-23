@@ -6,7 +6,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 
-it('groups open tasks into In Progress and To Do without a category dropdown, folds Recurring & Completed at bottom with pagination, and opens recurring instances in the editor', async () => {
+it('groups open tasks into In Progress, Scheduled, and To Do with collapsible headers and bottom Completed fold with pagination', async () => {
   const now = Date.now()
   const today = localDay()
   const task = (id: number) => ({
@@ -32,11 +32,10 @@ it('groups open tasks into In Progress and To Do without a category dropdown, fo
     { ...task(1), status: 'todo' as const, schedule: { minutes: 20, at: now + 60000 } },
     { ...task(2), status: 'in_progress' as const, planned: today, due: now - 1000 },
     { ...task(99), status: 'todo' as const, planned: null },
-    ...Array.from({ length: 45 }, (_, i) => ({
+    ...Array.from({ length: 25 }, (_, i) => ({
       ...task(i + 3),
-      author: 'schedule #1',
       ...(i === 0 && { status: 'in_progress' as const }),
-      ...(i === 42 && {
+      ...(i === 2 && {
         history: Array.from({ length: 7 }, (__, h) => ({
           time: now + h,
           author: 'user',
@@ -63,15 +62,22 @@ it('groups open tasks into In Progress and To Do without a category dropdown, fo
   const click = async (selector: string) =>
     act(async () => el.querySelector<HTMLButtonElement>(selector)!.click())
 
-  // Zero category dropdown switcher: open tasks appear directly under In Progress (2) and To Do (1)
+  // Three top collapsible sections: In Progress (2), Scheduled (1), To Do (1) — no legacy Recurring fold!
   expect(el.querySelector('.task-list-switcher')).toBeNull()
-  expect(el.querySelector('[data-group="in_progress"] .task-tree__group-title small')?.textContent).toBe('2')
-  expect(el.querySelector('[data-group="todo"] .task-tree__group-title small')?.textContent).toBe('1')
+  expect(el.querySelector('[data-group="in_progress"] .task-tree__group-toggle small')?.textContent).toBe('2')
+  expect(el.querySelector('[data-group="upcoming"] .task-tree__group-toggle small')?.textContent).toBe('1')
+  expect(el.querySelector('[data-group="todo"] .task-tree__group-toggle small')?.textContent).toBe('1')
+  expect(el.querySelector('[data-fold="recurring"]')).toBeNull()
   // Urgent overdue task shows urgent flag icon
   expect(el.querySelector('[data-group="in_progress"] .task-icon--urgent')).not.toBeNull()
 
-  // Bottom collapsible folds: Recurring (1) and subdued Completed (zero count badge!), Archived omitted from sidebar
-  expect(el.querySelector('[data-fold="recurring"] .task-tree__fold-toggle small')?.textContent).toBe('1')
+  // Clicking top group header collapses/expands the section
+  await click('[data-group="upcoming"] .task-tree__group-toggle')
+  expect(el.querySelectorAll('[data-group="upcoming"] .task-tree__node')).toHaveLength(0)
+  await click('[data-group="upcoming"] .task-tree__group-toggle')
+  expect(el.querySelectorAll('[data-group="upcoming"] .task-tree__node')).toHaveLength(1)
+
+  // Bottom collapsible fold: Completed (subdued, zero count badge), Archived omitted from sidebar
   expect(el.querySelector('[data-fold="completed"]')).not.toBeNull()
   expect(el.querySelector('[data-fold="completed"] .task-tree__fold-toggle small')).toBeNull()
   expect(el.querySelector('[data-fold="archived"]')).toBeNull()
@@ -82,25 +88,11 @@ it('groups open tasks into In Progress and To Do without a category dropdown, fo
   await click('[data-fold="completed"] .task-tree__more-btn')
   expect(el.querySelectorAll('[data-fold="completed"] .task-tree__node')).toHaveLength(20)
 
-  // Expanding Recurring fold and clicking rule opens RecurringOverview; close rule inline draft to inspect 30 -> 45 run instances
-  await click('[data-fold="recurring"] .task-tree__fold-toggle')
-  await click('[data-fold="recurring"] .task-tree__rule')
-  const cancelRuleBtn = [...el.querySelectorAll<HTMLButtonElement>('.recurring-inline-card button')].find((b) =>
-    /取消|Cancel/.test(b.textContent || '')
-  )
-  if (cancelRuleBtn) await act(async () => cancelRuleBtn.click())
-
-  expect(el.querySelectorAll('.recurring-overview [data-task-id]')).toHaveLength(30)
-  const more = [...el.querySelectorAll('button')].find((b) => /Load more|加载更多/.test(b.textContent || ''))
-  await act(async () => more!.click())
-  expect(el.querySelectorAll('.recurring-overview [data-task-id]')).toHaveLength(45)
-
-  await click('.recurring-overview [data-task-id=":45"]')
+  // Clicking a completed item opens it in the editor with history & notes intact
+  await click('[data-fold="completed"] [data-task-id=":5"]')
   expect(el.querySelector('.task-editor')?.textContent).toContain('Old note')
   await click('.task-editor .task-history .hb-disclosure__trigger')
   expect(el.querySelector('.task-editor .task-history')?.textContent).toContain('Old note')
-  await click('.task-path button')
-  expect(el.querySelectorAll('.recurring-overview [data-task-id]')).toHaveLength(45)
 })
 
 it('operates on the single local roaming ledger without polling remote compute nodes, shows offline snapshots, and renders wide right-pane create draft', async () => {
