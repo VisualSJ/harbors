@@ -8,6 +8,9 @@ export {
   PageShellSlotsContext,
   PageSlotPortal,
   usePageShellSlots,
+  type OpenSessionOutcome,
+  type OpenSessionUnavailableReason,
+  type PageNavigationOpenOptions,
   type PageSelection,
   type PageShellSlots
 } from './internal/page-slots.js'

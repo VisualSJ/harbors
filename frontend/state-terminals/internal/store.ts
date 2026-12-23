@@ -158,6 +158,23 @@ function extractSnapshot(raw: unknown): TerminalSnapshot | null {
   return null
 }
 
+export type RemoteSessionOverlayEvent =
+  | { readonly type: 'upsert'; readonly session: SessionRecord }
+  | { readonly type: 'remove'; readonly sessionId: SessionId }
+
+const remoteSessionListeners = new Set<(event: RemoteSessionOverlayEvent) => void>()
+
+export function subscribeRemoteSessionEvent(listener: (event: RemoteSessionOverlayEvent) => void): () => void {
+  remoteSessionListeners.add(listener)
+  return () => {
+    remoteSessionListeners.delete(listener)
+  }
+}
+
+function notifyRemoteSessionEvent(event: RemoteSessionOverlayEvent) {
+  for (const listener of remoteSessionListeners) listener(event)
+}
+
 function upsertSession(
   list: readonly SessionRecord[],
   record: SessionRecord
@@ -238,6 +255,9 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     if (existing) return existing.management === 'archived' ? null : existing
     pendingList?.set(record.sessionId, record)
     set(state => ({ sessions: [...state.sessions, record] }))
+    if (resourceHost(record.sessionId)) {
+      notifyRemoteSessionEvent({ type: 'upsert', session: record })
+    }
     // Only attach owns replay. A late create reply cannot rewind live output.
     return record
   },
@@ -409,6 +429,9 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
           (event.type === 'session.updated' && archived !== (current.management === 'archived')))) return
       pendingList?.set(sessionId, session)
       set(state => ({ sessions: upsertSession(state.sessions, session) }))
+      if (resourceHost(sessionId)) {
+        notifyRemoteSessionEvent({ type: 'upsert', session })
+      }
       return session
     }
     if (event.type === 'session.exited') {
@@ -423,6 +446,9 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
       if (!current) return
       const exited = { ...current, status: 'exited' as const, updatedAtMs: Date.now() }
       set(state => ({ sessions: upsertSession(state.sessions, exited) }))
+      if (resourceHost(exited.sessionId)) {
+        notifyRemoteSessionEvent({ type: 'upsert', session: exited })
+      }
       return exited
     }
     if (event.type === 'session.removed') {
@@ -439,6 +465,9 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
           fgPgidBySession
         }
       })
+      if (resourceHost(event.sessionId)) {
+        notifyRemoteSessionEvent({ type: 'remove', sessionId: event.sessionId })
+      }
     }
   },
 

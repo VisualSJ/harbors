@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState, type FormEvent } from 'react'
+import { useContext, useEffect, useRef, useState, type FormEvent } from 'react'
 import type {
   AgentCatalogEntry,
   AgentPluginDiagnostic,
@@ -75,6 +75,27 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
     readonly directories: readonly string[]
   } | null>(null)
   const [browseLoading, setBrowseLoading] = useState(false)
+  const mountedRef = useRef(true)
+  const hostRef = useRef(host)
+  hostRef.current = host
+  const folderPathRef = useRef(folderPath)
+  folderPathRef.current = folderPath
+  const browseSeqRef = useRef(0)
+  const actionSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    browseSeqRef.current += 1
+    actionSeqRef.current += 1
+    setBrowseLoading(false)
+    setBrowseDir(null)
+  }, [host])
 
   useEffect(() => {
     status(false, actionBusy)
@@ -92,8 +113,11 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
   const rejected: readonly AgentPluginDiagnostic[] = snapshot?.rejected ?? []
 
   const openDirectoryBrowser = async (targetPath?: string) => {
+    const seq = ++browseSeqRef.current
+    const activeHost = host
     setBrowseLoading(true)
-    const res = await listDirectories(targetPath, undefined, undefined, host)
+    const res = await listDirectories(targetPath, undefined, undefined, activeHost)
+    if (!mountedRef.current || seq !== browseSeqRef.current || hostRef.current !== activeHost) return
     setBrowseLoading(false)
     if (res.ok) {
       setBrowsing(true)
@@ -102,7 +126,7 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
         parent: res.value.parent,
         directories: res.value.directories
       })
-      if (!folderPath.trim()) {
+      if (!folderPathRef.current.trim()) {
         setFolderPath(res.value.path)
       }
     } else {
@@ -114,9 +138,12 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
     event.preventDefault()
     const trimmed = folderPath.trim()
     if (!trimmed || actionBusy) return
+    const seq = ++actionSeqRef.current
+    const activeHost = host
     setActionError('')
     setActionBusy(true)
-    const res = await installPluginLink(trimmed, host)
+    const res = await installPluginLink(trimmed, activeHost)
+    if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) return
     setActionBusy(false)
     if (!res.ok) {
       setActionError(res.error.message)
@@ -129,9 +156,12 @@ export function AgentAdaptersPage({ status }: SettingsPageProps) {
 
   const handleRemovePlugin = async (idOrPath: string) => {
     if (!idOrPath || actionBusy) return
+    const seq = ++actionSeqRef.current
+    const activeHost = host
     setActionError('')
     setActionBusy(true)
-    const res = await uninstallPlugin(idOrPath, host)
+    const res = await uninstallPlugin(idOrPath, activeHost)
+    if (!mountedRef.current || seq !== actionSeqRef.current || hostRef.current !== activeHost) return
     setActionBusy(false)
     if (!res.ok) {
       setActionError(res.error.message)

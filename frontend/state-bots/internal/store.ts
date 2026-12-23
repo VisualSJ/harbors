@@ -356,7 +356,11 @@ export const useBotsStore = create<BotsState>((set, get) => ({
       return null
     }
     const created = extractBotRecord(res.value)
-    if (created && input.host) {set({creatingBot:false});return created}
+    if (created && input.host) {
+      set({ creatingBot: false })
+      for (const listener of remoteBotListeners) listener(created)
+      return created
+    }
     if (created) {
       pendingList?.set(created.botId, created)
       set((state) => ({

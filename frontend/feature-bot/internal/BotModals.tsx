@@ -269,7 +269,7 @@ export interface NewBotConversationModalProps {
   readonly bot: BotRecord
   readonly error: string | null
   readonly onClose: () => void
-  readonly onCreated: (botId: string, sessionId: string) => void
+  readonly onCreated: (botId: string, sessionId: string, session: SessionRecord) => void
 }
 
 export function NewBotConversationModal({ bot, error, onClose, onCreated }: NewBotConversationModalProps) {
@@ -284,7 +284,7 @@ export function NewBotConversationModal({ bot, error, onClose, onCreated }: NewB
     try {
       const created = await useBotsStore.getState().createConversation(bot.botId, conversationTitle.trim())
       if (!created) return
-      onCreated(bot.botId, created.sessionId)
+      onCreated(bot.botId, created.sessionId, created)
     } finally {
       setAddingConversation(false)
     }

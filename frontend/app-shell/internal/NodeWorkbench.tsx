@@ -8,7 +8,7 @@ import {
   type WorkspaceInfo
 } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
-import { useTerminalsStore } from '../../state-terminals/index.js'
+import { subscribeRemoteSessionEvent, useTerminalsStore } from '../../state-terminals/index.js'
 import { useAgentsStore } from '../../state-agents/index.js'
 import { subscribeRemoteBotUpdated } from '../../state-bots/index.js'
 import { subscribeRemoteWorkspaceUpdated } from '../../state-workspaces/index.js'
@@ -62,9 +62,50 @@ async function readCatalog(peer: Peer): Promise<Catalog> {
   }
 }
 
+interface CatalogOverlay {
+  readonly bots: Map<string, BotRecord>
+  readonly workspaces: Map<string, WorkspaceInfo>
+  readonly sessions: Map<string, SessionRecord | null>
+}
+
+function upsertById<T>(list: readonly T[], item: T, getId: (value: T) => string): T[] {
+  const id = getId(item)
+  const index = list.findIndex((existing) => getId(existing) === id)
+  if (index === -1) return [...list, item]
+  return list.map((existing, idx) => (idx === index ? item : existing))
+}
+
+export function mergeCatalogWithOverlay(catalog: Catalog, overlay: CatalogOverlay): Catalog {
+  let bots = [...catalog.bots]
+  for (const bot of overlay.bots.values()) {
+    bots = upsertById(bots, bot, (item) => item.botId)
+  }
+  let workspaces = [...catalog.workspaces]
+  for (const workspace of overlay.workspaces.values()) {
+    workspaces = upsertById(workspaces, workspace, (item) => item.workspaceId)
+  }
+  let sessions = [...catalog.sessions]
+  for (const [sessionId, session] of overlay.sessions) {
+    if (session === null) {
+      sessions = sessions.filter((item) => item.sessionId !== sessionId)
+    } else {
+      sessions = upsertById(sessions, session, (item) => item.sessionId)
+    }
+  }
+  return { bots, workspaces, sessions }
+}
+
 export function useNodeCatalog(status: NodeStatus | undefined, connection: string, reconnectEpoch = 0) {
   const [items, setItems] = useState<Record<string, Entry>>({})
-  const requests = useRef(new Map<string, { dirty: boolean }>())
+  const requests = useRef(
+    new Map<
+      string,
+      {
+        dirty: boolean
+        overlay: CatalogOverlay
+      }
+    >()
+  )
   useEffect(() => {
     setItems({})
     requests.current.clear()
@@ -74,16 +115,18 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     const unsubBot = subscribeRemoteBotUpdated((bot) => {
       const host = resourceHost(bot.botId)
       if (!host) return
+      const inFlight = requests.current.get(host)
+      if (inFlight) inFlight.overlay.bots.set(bot.botId, bot)
       setItems((old) => {
         const entry = old[host]
-        if (!entry?.catalog) return old
+        const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
         return {
           ...old,
           [host]: {
             ...entry,
             catalog: {
-              ...entry.catalog,
-              bots: entry.catalog.bots.map((item) => (item.botId === bot.botId ? bot : item))
+              ...base,
+              bots: upsertById(base.bots, bot, (item) => item.botId)
             }
           }
         }
@@ -92,18 +135,46 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     const unsubWs = subscribeRemoteWorkspaceUpdated((workspace) => {
       const host = resourceHost(workspace.workspaceId)
       if (!host) return
+      const inFlight = requests.current.get(host)
+      if (inFlight) inFlight.overlay.workspaces.set(workspace.workspaceId, workspace)
       setItems((old) => {
         const entry = old[host]
-        if (!entry?.catalog) return old
+        const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
         return {
           ...old,
           [host]: {
             ...entry,
             catalog: {
-              ...entry.catalog,
-              workspaces: entry.catalog.workspaces.map((item) =>
-                item.workspaceId === workspace.workspaceId ? workspace : item
-              )
+              ...base,
+              workspaces: upsertById(base.workspaces, workspace, (item) => item.workspaceId)
+            }
+          }
+        }
+      })
+    })
+    const unsubSession = subscribeRemoteSessionEvent((event) => {
+      const sessionId = event.type === 'upsert' ? event.session.sessionId : event.sessionId
+      const host = resourceHost(sessionId)
+      if (!host) return
+      const inFlight = requests.current.get(host)
+      if (inFlight) {
+        inFlight.overlay.sessions.set(sessionId, event.type === 'upsert' ? event.session : null)
+      }
+      setItems((old) => {
+        const entry = old[host]
+        if (!entry?.catalog && event.type === 'remove') return old
+        const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
+        const nextSessions =
+          event.type === 'remove'
+            ? base.sessions.filter((item) => item.sessionId !== sessionId)
+            : upsertById(base.sessions, event.session, (item) => item.sessionId)
+        return {
+          ...old,
+          [host]: {
+            ...entry,
+            catalog: {
+              ...base,
+              sessions: nextSessions
             }
           }
         }
@@ -112,6 +183,7 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
     return () => {
       unsubBot()
       unsubWs()
+      unsubSession()
     }
   }, [])
   useEffect(() => {
@@ -138,14 +210,19 @@ export function useNodeCatalog(status: NodeStatus | undefined, connection: strin
         prev.dirty = true
         continue
       }
-      const r = { dirty: false }
+      const r: { dirty: boolean; overlay: CatalogOverlay } = {
+        dirty: false,
+        overlay: { bots: new Map(), workspaces: new Map(), sessions: new Map() }
+      }
       current.set(id, r)
       async function update() {
         do {
           r.dirty = false
+          r.overlay = { bots: new Map(), workspaces: new Map(), sessions: new Map() }
           let entry: Entry
           try {
-            entry = { catalog: await readCatalog(p) }
+            const fetched = await readCatalog(p)
+            entry = { catalog: mergeCatalogWithOverlay(fetched, r.overlay) }
           } catch (e) {
             entry = { error: message(e) }
           }

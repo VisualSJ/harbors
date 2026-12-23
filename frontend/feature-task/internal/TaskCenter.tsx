@@ -3,12 +3,23 @@ import {
   buildTaskPromptContext,
   formatTaskPrompt,
   isRecurringSchedule,
+  resourceHost,
   taskOperation,
+  type Result,
+  type SessionRecord,
   type TaskCommand,
   type TaskRecord,
   type TaskSessionMirror
 } from '@harbor/contracts'
-import { PageSlotPortal, type PageSelection, type PeerHost, usePageShellSlots, useReleaseState } from '../../plugin-api/index.js'
+import {
+  PageSlotPortal,
+  type OpenSessionOutcome,
+  type OpenSessionUnavailableReason,
+  type PageSelection,
+  type PeerHost,
+  usePageShellSlots,
+  useReleaseState
+} from '../../plugin-api/index.js'
 import {
   ArchiveIcon,
   Banner,
@@ -172,13 +183,13 @@ export interface Props {
     readonly host: string
   }[]
   sessions?: readonly TaskLinkedSessionOption[]
-  onOpenSession?: (sessionId: string) => void
+  onOpenSession?: (sessionId: string) => OpenSessionOutcome | void
   onCreateSession?: (request: {
     readonly targetType: 'bot' | 'project' | 'terminal'
     readonly targetId: string
     readonly title: string
     readonly prefillPrompt?: string
-  }) => Promise<string | null>
+  }) => Promise<Result<SessionRecord>>
   onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
@@ -348,17 +359,81 @@ export function TaskCenter({
   }, [sessions, hasPeers, hosts, localName])
   const botName = (botId: string) => displayAssignees.find((a) => a.id === botId)?.name
   const sessionsById = useMemo(() => new Map(displaySessions.map((s) => [s.id, s])), [displaySessions])
+  const sessionsRef = useRef(sessions)
+  sessionsRef.current = sessions
+  const assigneesRef = useRef(assignees)
+  assigneesRef.current = assignees
+  const workspacesRef = useRef(workspaces)
+  workspacesRef.current = workspaces
+  const hostsRef = useRef(hosts)
+  hostsRef.current = hosts
+  const localNameRef = useRef(localName)
+  localNameRef.current = localName
+  const navigationRef = useRef(navigation)
+  navigationRef.current = navigation
+  const onOpenSessionRef = useRef(onOpenSession)
+  onOpenSessionRef.current = onOpenSession
 
-  const buildSessionSnapshot = (sid: string) => {
-    const meta = sessions.find((s) => s.id === sid)
-    if (!meta) return undefined
+  const buildSessionSnapshot = (sid: string, record?: SessionRecord) => {
+    const meta = sessionsRef.current.find((s) => s.id === sid)
+    if (meta) {
+      return {
+        hostId: meta.host || undefined,
+        hostName: meta.host
+          ? (hostsRef.current.find((h) => h.id === meta.host)?.name ?? l('离线', 'Offline'))
+          : (localNameRef.current ?? undefined),
+        scopeName: meta.scopeName || undefined,
+        title: meta.title || undefined,
+        kind: meta.kind,
+        lastState: meta.mirror.state
+      }
+    }
+    if (!record) return undefined
+    const hostId = resourceHost(record.sessionId) || undefined
+    const kind: 'project' | 'bot' | 'worker' | 'terminal' =
+      record.sessionKind === 'terminal'
+        ? 'terminal'
+        : record.createdByBotId || record.createdBySessionId || record.delegatedFrom
+          ? 'worker'
+          : record.botId
+            ? 'bot'
+            : 'project'
+    const botScopeName =
+      (record.botId ? assigneesRef.current.find((a) => a.id === record.botId)?.name : undefined) ??
+      (record.createdByBotId ? assigneesRef.current.find((a) => a.id === record.createdByBotId)?.name : undefined)
+    const wsScopeName =
+      record.workspaceId && record.workspaceId !== '__harbor_bots__'
+        ? workspacesRef.current.find((w) => w.id === record.workspaceId)?.name
+        : undefined
+    const scopeName =
+      kind === 'bot'
+        ? (botScopeName ?? record.botId)
+        : kind === 'worker'
+          ? (wsScopeName ?? botScopeName)
+          : wsScopeName
+    const rawStatus = record.execution?.status ?? record.status ?? 'idle'
+    const lastState: TaskSessionMirror['state'] =
+      (record.execution?.pendingApprovalCount ?? record.pendingApprovalCount ?? 0) > 0 ||
+      rawStatus === 'waiting_approval'
+        ? 'waiting_approval'
+        : rawStatus === 'waiting_input'
+          ? 'waiting_input'
+          : rawStatus === 'running'
+            ? 'running'
+            : rawStatus === 'error'
+              ? 'error'
+              : rawStatus === 'exited' || record.management === 'archived'
+                ? 'exited'
+                : 'idle'
     return {
-      hostId: meta.host || undefined,
-      hostName: meta.host ? hostName(meta.host) : (localName ?? undefined),
-      scopeName: meta.scopeName || undefined,
-      title: meta.title || undefined,
-      kind: meta.kind,
-      lastState: meta.mirror.state
+      hostId,
+      hostName: hostId
+        ? (hostsRef.current.find((h) => h.id === hostId)?.name ?? l('离线', 'Offline'))
+        : (localNameRef.current ?? undefined),
+      scopeName: scopeName || undefined,
+      title: record.title?.trim() || (kind === 'terminal' ? 'Terminal' : scopeName || record.sessionId),
+      kind,
+      lastState
     }
   }
 
@@ -421,6 +496,13 @@ export function TaskCenter({
     .filter((t) => !t.parent || !archivedKeys.has(taskKey(t, t.parent)))
     .sort(newestTaskFirst)
 
+  const openRootsRef = useRef(orderedOpenRoots)
+  openRootsRef.current = orderedOpenRoots
+  const closedRootsRef = useRef(closedRoots)
+  closedRootsRef.current = closedRoots
+  const archivedRootsRef = useRef(archivedRoots)
+  archivedRootsRef.current = archivedRoots
+
   const boardVisible = [...views.anytime, ...views.logbook.slice(0, 30)]
 
   // Resolve effective selected task in Master-Detail mode:
@@ -468,17 +550,38 @@ export function TaskCenter({
   const count =
     selected && (selected.host ? progressByHost.get(selected.host)?.get(selected.id) : progress.get(selected.id))
 
+  function unavailableSessionMessage(reason: OpenSessionUnavailableReason) {
+    if (reason === 'offline') {
+      return l('会话所在主机离线，无法打开会话', 'The session host is offline and cannot be opened.')
+    }
+    if (reason === 'permission') {
+      return l('没有权限访问该会话，请检查访问权限', 'Permission denied for this session. Check access permissions.')
+    }
+    if (reason === 'host_not_ready') {
+      return l('会话尚未就绪，请稍后重试或检查主机连接', 'Session is not ready yet. Retry shortly or check host connection.')
+    }
+    return l('会话不可用，请检查主机连接或访问权限', 'Session unavailable. Check the host connection or permissions.')
+  }
+
   function clearSelection(push = false) {
-    if (navigation?.clear) {
-      navigation.clear({ push: push && Boolean(selection?.sessionId) })
-    } else if (navigation && selection) {
-      navigation.back(navigation.depth || 1)
+    const nav = navigationRef.current
+    const liveSelection = currentSelection.current
+    if (nav?.clear) {
+      nav.clear({ push: push && Boolean(liveSelection?.sessionId) })
+    } else if (nav && liveSelection) {
+      nav.back(nav.depth || 1)
     } else {
       setTrail([])
     }
   }
+  const clearSelectionRef = useRef(clearSelection)
+  clearSelectionRef.current = clearSelection
 
-  function openTask(row: HostedTask, sessionId?: string, options?: { replace?: boolean; preserveRecurring?: boolean }) {
+  function openTask(
+    row: HostedTask,
+    sessionId?: string,
+    options?: { replace?: boolean; preserveRecurring?: boolean; waitIfPending?: boolean }
+  ) {
     setNavigationError('')
     setViewingCreate(false)
     if (!row.archived) setShowArchived(false)
@@ -492,17 +595,33 @@ export function TaskCenter({
       setLayout('list')
     }
     const target: PageSelection = { id: row.id, host: row.host ?? '', sessionId }
-    if (navigation) {
-      if (!navigation.open(target, options)) {
-        setNavigationError(
-          l('会话不可用，请检查主机连接或访问权限', 'Session unavailable. Check the host connection or permissions.')
-        )
+    const nav = navigationRef.current
+    if (nav) {
+      const outcome = nav.open(target, {
+        replace: options?.replace,
+        waitIfPending: options?.waitIfPending,
+        onSettled: (settled) => {
+          if (!mounted.current) return
+          if (settled.status === 'unavailable') {
+            setNavigationError(unavailableSessionMessage(settled.reason))
+          }
+        }
+      })
+      if (outcome.status === 'unavailable') {
+        setNavigationError(unavailableSessionMessage(outcome.reason))
       }
     } else {
-      if (sessionId) onOpenSession?.(sessionId)
+      const outcome = sessionId ? onOpenSessionRef.current?.(sessionId) : undefined
+      if (outcome?.status === 'unavailable') {
+        setNavigationError(unavailableSessionMessage(outcome.reason))
+        return
+      }
+      if (outcome?.status === 'inspected') return
       setTrail((previous) => (options?.replace ? [...previous.slice(0, -1), target] : [...previous, target]))
     }
   }
+  const openTaskRef = useRef(openTask)
+  openTaskRef.current = openTask
 
   useEffect(() => {
     if (!active || !loaded || !request || request === lastRequest) return
@@ -634,15 +753,22 @@ export function TaskCenter({
     return () => window.removeEventListener('keydown', onKeyDown)
   })
 
-  function advanceFromBucket(bucket: readonly HostedTask[], targetId: string, host = '') {
-    if (selection?.id !== targetId || (selection?.host ?? '') !== host) return
+  function advanceFromBucket(bucketKind: 'open' | 'closed' | 'archived', targetId: string, host = '') {
+    const liveSelection = currentSelection.current
+    if (liveSelection?.id !== targetId || (liveSelection?.host ?? '') !== host) return
+    const bucket =
+      bucketKind === 'archived'
+        ? archivedRootsRef.current
+        : bucketKind === 'closed'
+          ? closedRootsRef.current
+          : openRootsRef.current
     const idx = bucket.findIndex((r) => r.id === targetId && (r.host ?? '') === host)
     const neighbor =
       idx >= 0
         ? bucket[idx + 1] ?? bucket[idx - 1]
-        : orderedOpenRoots.find((r) => !(r.id === targetId && (r.host ?? '') === host))
-    if (neighbor) openTask(neighbor, undefined, { replace: true })
-    else clearSelection()
+        : openRootsRef.current.find((r) => !(r.id === targetId && (r.host ?? '') === host))
+    if (neighbor) openTaskRef.current(neighbor, undefined, { replace: true })
+    else clearSelectionRef.current()
   }
 
   async function mutateTaskRecord(
@@ -699,7 +825,7 @@ export function TaskCenter({
         const deletedId = String(enrichedCommand.id)
         allRowsRef.current = allRowsRef.current.filter((r) => String(r.id) !== deletedId)
         removeTask(targetHost, enrichedCommand.id)
-        advanceFromBucket(archivedRoots, deletedId, targetHost)
+        advanceFromBucket('archived', deletedId, targetHost)
       } else {
         const updated = { ...res.value, id: String(res.value.id) }
         const idx = allRowsRef.current.findIndex((r) => String(r.id) === updated.id)
@@ -711,15 +837,15 @@ export function TaskCenter({
 
         const isRoot = !updated.parent
         if (isRoot && (enrichedCommand.action === 'complete' || enrichedCommand.action === 'cancel')) {
-          advanceFromBucket(orderedOpenRoots, updated.id, targetHost)
+          advanceFromBucket('open', updated.id, targetHost)
         } else if (enrichedCommand.action === 'archive') {
           const sourceBucket =
             latestForId && (latestForId.status === 'done' || latestForId.status === 'cancelled')
-              ? closedRoots
-              : orderedOpenRoots
+              ? 'closed'
+              : 'open'
           advanceFromBucket(sourceBucket, updated.id, targetHost)
         } else if (enrichedCommand.action === 'restore') {
-          advanceFromBucket(archivedRoots, updated.id, targetHost)
+          advanceFromBucket('archived', updated.id, targetHost)
         }
       }
       if (currentSelection.current === selection) void refresh(targetHost)
@@ -753,20 +879,28 @@ export function TaskCenter({
     })
     const prefillPrompt = targetType !== 'terminal' ? formatTaskPrompt(latest, ctx) : undefined
     setError('', String(taskId))
-    const newSessionId = await onCreateSession({
+    const createdResult = await onCreateSession({
       targetType,
       targetId,
       title: latest.title,
       prefillPrompt
     })
-    if (!mounted.current || !newSessionId) return
+    if (!mounted.current) return
+    if (!createdResult.ok) {
+      setError(createdResult.error.message, String(taskId))
+      return
+    }
+    const createdSession = createdResult.value
+    const newSessionId = createdSession.sessionId
+    const sessionSnapshot = buildSessionSnapshot(newSessionId, createdSession)
 
     const host = latest.host ?? ''
     const linked = await mutateTaskRecord(host, {
       action: 'link',
       id: latest.id,
       version: latest.version,
-      sessionId: newSessionId
+      sessionId: newSessionId,
+      ...(sessionSnapshot ? { sessionSnapshot } : {})
     })
     let finalTask = linked ?? latest
     const blockers = dependenciesOf(
@@ -782,7 +916,9 @@ export function TaskCenter({
       if (started) finalTask = started
     }
     if (mounted.current) {
-      openTask({ ...finalTask, id: String(finalTask.id), host }, newSessionId)
+      openTaskRef.current({ ...finalTask, id: String(finalTask.id), host }, newSessionId, {
+        waitIfPending: true
+      })
     }
   }
 
@@ -828,14 +964,14 @@ export function TaskCenter({
     const { host, id } = undoToast
     setUndoToast(null)
     if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current)
-    const latest = allRows.find((r) => (r.host ?? '') === host && r.id === id)
+    const latest = allRowsRef.current.find((r) => (r.host ?? '') === host && r.id === id)
     const reopened = await mutateTaskRecord(host, {
       action: 'reopen',
       id,
       ...(latest ? { version: latest.version } : {})
     })
     if (reopened && mounted.current) {
-      openTask({ ...reopened, id: String(reopened.id), host }, undefined, { replace: true })
+      openTaskRef.current({ ...reopened, id: String(reopened.id), host }, undefined, { replace: true })
     }
   }
 
@@ -1888,7 +2024,7 @@ export function TaskCenter({
                       setCreating(null)
                       setViewingCreate(false)
                       setDraftTitlePreview('')
-                      openTask({ ...created, id: String(created.id), host: '' })
+                      openTaskRef.current({ ...created, id: String(created.id), host: '' })
                     } else {
                       setDraftTitlePreview('')
                     }
@@ -1916,7 +2052,9 @@ export function TaskCenter({
                     })
                     const finalRecord = started ?? created
                     const firstSession = taskSessionIds(finalRecord)[0]
-                    openTask({ ...finalRecord, id: String(finalRecord.id), host: '' }, firstSession)
+                    openTaskRef.current({ ...finalRecord, id: String(finalRecord.id), host: '' }, firstSession, {
+                      waitIfPending: Boolean(firstSession)
+                    })
                     return true
                   }}
                   onCreateAndOpenSession={

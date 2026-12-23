@@ -2,6 +2,7 @@
 import { act, Suspense, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { it, expect, vi, onTestFinished } from 'vitest'
+import { ok, type SessionRecord } from '@harbor/contracts'
 import { taskPlugin } from '../../../../frontend/feature-task/index.js'
 import { sharedProtocolClient as client } from '../../../../frontend/protocol-client/index.js'
 import { createTaskService } from '../../../../core/dist/index.js'
@@ -324,10 +325,28 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
           active
           assignees={[{ id: 'bot_agy', name: 'RD-AGY', host: '' }]}
           workspaces={[{ id: 'ws_harbors', name: 'harbors', host: '' }]}
-          onOpenSession={(sid) => openedSessions.push(sid)}
+          onOpenSession={(sid) => {
+            openedSessions.push(sid)
+          }}
           onCreateSession={async (req) => {
             createSessionRequests.push(req)
-            return 'sess_new_proj_1'
+            const session: SessionRecord = {
+              sessionId: 'sess_new_proj_1',
+              workspaceId: req.targetType === 'bot' ? '__harbor_bots__' : req.targetId,
+              ...(req.targetType === 'bot' ? { botId: req.targetId } : {}),
+              cwd: '/tmp/harbors',
+              title: req.title,
+              agentKind: 'codex',
+              agentMode: req.targetType === 'terminal' ? 'pty' : 'structured',
+              runtimeKind: req.targetType === 'terminal' ? 'pty' : 'structured',
+              sessionKind: req.targetType === 'terminal' ? 'terminal' : 'agent',
+              status: 'idle',
+              cols: 80,
+              rows: 24,
+              createdAtMs: Date.now(),
+              updatedAtMs: Date.now()
+            }
+            return ok(session)
           }}
         />
       </Suspense>

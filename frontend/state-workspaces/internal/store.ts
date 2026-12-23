@@ -154,7 +154,11 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
       return null
     }
     const created = extractWorkspaceInfo(res.value)
-    if (created && input.host) {set({activeWorkspaceId:created.workspaceId});return created}
+    if (created && input.host) {
+      set({ activeWorkspaceId: created.workspaceId })
+      for (const listener of remoteWorkspaceListeners) listener(created)
+      return created
+    }
     if (created) {
       pendingList?.set(created.workspaceId, created)
       set((state) => ({
@@ -180,7 +184,11 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => ({
       return null
     }
     const created = extractWorkspaceInfo(res.value)
-    if (created && input.host) {set({activeWorkspaceId:created.workspaceId});return created}
+    if (created && input.host) {
+      set({ activeWorkspaceId: created.workspaceId })
+      for (const listener of remoteWorkspaceListeners) listener(created)
+      return created
+    }
     if (created) {
       pendingList?.set(created.workspaceId, created)
       set((state) => ({
