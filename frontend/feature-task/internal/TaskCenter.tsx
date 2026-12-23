@@ -45,9 +45,13 @@ import {
 import {
   canEditTask,
   dependenciesOf,
+  descendantAttention,
   duplicateTaskFields,
+  needsAttention,
   newestTaskFirst,
   recurringRuleId,
+  sessionTargets,
+  targetLabel,
   taskSessionIds,
   taskView,
   type TaskLinkedSessionOption
@@ -331,6 +335,11 @@ export function TaskCenter({
   const selected = selection && allRows.find(row => row.id === selection.id && (row.host ?? '') === selection.host)
   const path = selected ? taskPath(allRows, selected) : []
   const children = selected ? allRows.filter(row => row.parent === selected.id && row.host === selected.host) : []
+  const mirrorOptions = { sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
+  const attention = descendantAttention(relations.byKey, mirrorOptions)
+  const pendingSessions = selected && children.length
+    ? sessionTargets(selected, mirrorOptions, attention.get(taskKey(selected))).filter(needsAttention)
+    : []
   const count = selected && progress.get(selected.id)
   const comments = selected?.history.flatMap(event => {
     const entry = taskOperation(event)
@@ -342,7 +351,7 @@ export function TaskCenter({
     else setTrail(previous => previous.slice(0, -steps))
   }
 
-  function openTask(row: HostedTask, sessionId?: string) {
+  function openTask(row: HostedTask, sessionId?: string, source = row) {
     setNavigationError('')
     const target = { id: row.id, host: row.host ?? '', sessionId }
     if (selection && !selection.sessionId && body.current) {
@@ -354,9 +363,9 @@ export function TaskCenter({
     }
     if (!selection && body.current) {
       const cards = [...body.current.querySelectorAll<HTMLElement>('[data-task-id]')]
-      const index = cards.findIndex(card => card.dataset.taskId === taskKey(row))
+      const index = cards.findIndex(card => card.dataset.taskId === taskKey(source))
       if (index >= 0) anchor.current = {
-        key: taskKey(row), index, top: body.current.scrollTop,
+        key: taskKey(source), index, top: body.current.scrollTop,
         focus: sessionId ? cards[index]?.closest('.task-row')?.querySelector('.task-bot-pill') ?? null : null
       }
     }
@@ -1024,6 +1033,15 @@ export function TaskCenter({
             <div className="task-editor" ref={detail} tabIndex={-1}>
               {selected ? <>
                 {renderEditor(selected)}
+                {pendingSessions.length > 0 && <section className="task-attention">
+                  <h3>{l('待处理会话', 'Sessions needing attention')} · {pendingSessions.length}</h3>
+                  {pendingSessions.map(item => (
+                    <button type="button" key={item.id} data-task-target={'attention:' + item.id}
+                      onClick={() => openTask(item.owner, item.id)}>
+                      {targetLabel(item)}
+                    </button>
+                  ))}
+                </section>}
                 {children.length > 0 && <section>
                   <h3>{l('子任务', 'Subtasks')} {count && `${count.done}/${count.total}`}</h3>
                   {children.map(child => <button type="button" key={child.id} data-task-target={'child:' + child.id}
@@ -1135,9 +1153,10 @@ export function TaskCenter({
               botName={botName}
               sessionsById={sessionsById}
               resolveSessionMirror={resolveSessionMirror}
-              onOpenSession={(id, row) => openTask(row, id)}
+              onOpenSession={(id, owner, source) => openTask(owner, id, source)}
               tree={layout === 'tree'}
               relations={relations}
+              attention={attention}
               board={layout === 'board'}
               filter={filter}
               progress={progress}

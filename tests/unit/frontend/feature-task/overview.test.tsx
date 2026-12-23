@@ -323,3 +323,55 @@ it('retains failed edits across navigation and restores the nearest filtered row
   expect(el.querySelector('.task-subfilter-pill:nth-child(2)')?.getAttribute('aria-selected')).toBe('true')
   expect(document.activeElement).toBe(el.querySelector('[data-task-id=":c"]'))
 })
+
+it('offers tied child sessions by host and owner, without adding parent send or unlink controls', async () => {
+  const el = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(el)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    el.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+  const peer = 'a'.repeat(64)
+  const remote = '@' + peer + '/same'
+  const parent = {
+    id: 'p', title: 'Parent', planned: localDay(), status: 'todo', description: '', priority: 2,
+    tags: [], depends: [], acceptance: '', version: 1, history: [], created: 1, sessionIds: ['idle']
+  }
+  const rows = [parent, ...['same', remote, remote].map((id, i) => ({
+    ...parent, parent: 'p', id: 'c' + i, title: 'Child ' + i, planned: null, sessionIds: [id]
+  }))]
+  const conn = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(conn)
+  vi.spyOn(client, 'onConnectionState').mockImplementation(cb => { cb(conn); return () => {} })
+  const calls = vi.spyOn(client, 'callHost').mockResolvedValue({ ok: true, value: rows })
+  const sessions = ['idle', 'same', remote].map(id => ({
+    id, host: id === remote ? peer : '', title: id === 'idle' ? 'Direct' : 'Review',
+    scopeName: 'API', kind: 'project' as const, updatedAtMs: 1,
+    mirror: { state: id === 'idle' ? 'idle' as const : 'waiting_input' as const }
+  }))
+  const open = vi.fn()
+  await act(async () => root.render(<TaskCenter active localName="Home" hosts={[{ id: peer, name: 'Mini' }]}
+    sessions={sessions} onOpenSession={open} />))
+  const pill = el.querySelector('.task-bot-pill')!
+  expect(pill.textContent).toMatch(/3 个会话.*2 待处理|3 sessions.*2 pending/)
+  await act(async () => {
+    pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  const choices = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+  expect(choices.map(item => item.textContent)).toEqual([
+    expect.stringMatching(/Child 0.*API.*Home.*Review/), expect.stringMatching(/Child 1.*API.*Mini.*Review/)
+  ])
+  await act(async () => choices[1]!.click())
+  expect(open).toHaveBeenCalledWith(remote)
+  await act(async () => el.querySelector<HTMLButtonElement>('.task-card')!.click())
+  const detail = el.querySelector('.task-editor')!
+  expect(detail.querySelectorAll('.task-attention button')).toHaveLength(2)
+  expect(detail.querySelector('.task-attention')?.textContent).toMatch(/Child 1.*Mini.*Review/)
+  expect(detail.querySelectorAll('.task-session-item__send')).toHaveLength(1)
+  expect(detail.querySelectorAll('.task-session-item__unlink')).toHaveLength(1)
+  expect(detail.querySelector('.task-session-list')?.textContent).not.toContain('Review')
+  expect(calls.mock.calls.every(([, method]) => method === 'task.list')).toBe(true)
+})

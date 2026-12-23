@@ -23,6 +23,8 @@ import { localDay, taskKey, taskTree, type taskRelations } from './task-planning
 import {
   canEditTask,
   checklistCounts,
+  descendantAttention,
+  targetLabel,
   formatMissedTime,
   formatShortDay,
   formatShortDue,
@@ -86,6 +88,7 @@ export interface TaskBoardProps {
   visible: BoardTask[]
   tree?: boolean
   relations?: ReturnType<typeof taskRelations>
+  attention?: ReturnType<typeof descendantAttention>
   board: boolean
   filter: string
   progress: Map<string, { done: number; total: number }>
@@ -95,7 +98,7 @@ export interface TaskBoardProps {
   sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
   resolveMirror?: (row: BoardTask) => TaskSessionMirror | undefined
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
-  onOpenSession?: (sessionId: string, row: BoardTask) => void
+  onOpenSession?: (sessionId: string, owner: BoardTask, source: BoardTask) => void
   onStart?: (row: BoardTask) => void
   onComplete?: (row: BoardTask) => void
   onReopen?: (row: BoardTask) => void
@@ -113,6 +116,7 @@ export function TaskBoard({
   canPlan,
   tree,
   relations,
+  attention: inherited,
   board,
   filter,
   progress,
@@ -139,6 +143,9 @@ export function TaskBoard({
     setCollapsed(next)
   }
 
+  const attention = inherited ?? descendantAttention(relations?.byKey ?? new Map(visible.map(row => [taskKey(row), row])), {
+    sessionsById, resolveMirror: resolveSessionMirror, botName, locale
+  })
   const lane = (states: TaskStatus[]) => visible.filter((t) => states.includes(t.status))
   type Group = [string, string, BoardTask[]]
 
@@ -222,7 +229,7 @@ export function TaskBoard({
                 resolveMirror: resolveSessionMirror ?? (resolveMirror ? () => resolveMirror(t) : undefined),
                 botName,
                 locale
-              })
+              }, attention.get(key))
               const pillLabel = summary?.pending
                 ? summary.label + ' · ' + summary.pending + l(' 待处理', ' pending')
                 : summary?.label
@@ -378,7 +385,7 @@ export function TaskBoard({
                               aria-label={l('跳转到关联对话', 'Open conversation') + ' · ' + pillLabel}
                               onClick={(e) => {
                                 e.stopPropagation()
-                                onOpenSession(summary.directSessionId!, t)
+                                onOpenSession(summary.directSessionId!, summary.directOwner ?? t, t)
                               }}
                             >
                               <StatusDot tone={summary.tone} pulse={summary.pulse} />
@@ -389,8 +396,8 @@ export function TaskBoard({
                           <DropdownMenu
                             items={summary.choices.map(item => ({
                               id: item.id,
-                              label: [item.scopeName, item.title, item.stateText].filter(Boolean).join(' · '),
-                              onSelect: () => onOpenSession(item.id, t)
+                              label: targetLabel(item),
+                              onSelect: () => onOpenSession(item.id, item.owner, t)
                             }))}
                             trigger={
                               <button type="button" className="task-bot-pill" data-heat={summary.heat}

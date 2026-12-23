@@ -184,7 +184,8 @@ export interface TaskSessionSummary {
   readonly tone: 'running' | 'warning' | 'waiting' | 'error' | 'muted' | 'idle'
   readonly pulse: boolean
   readonly directSessionId?: string
-  readonly choices?: ResolvedLinkedSession[]
+  readonly directOwner?: SessionOwner
+  readonly choices?: SessionTarget[]
   readonly pending?: number
   readonly preview?: string
 }
@@ -306,17 +307,62 @@ export function resolveLinkedSessions(
     .map((entry) => entry.item)
 }
 
-export function summarizeTaskSessions(
-  task: Pick<TaskRecord, 'status' | 'sessionIds' | 'sessionId' | 'sessionRefs' | 'sessionMirrors' | 'sessionMirror' | 'assigneeBotId' | 'launchError' | 'launchSessionId' | 'waitingForHost'>,
-  options: {
-    sessionsById?: ReadonlyMap<string, TaskLinkedSessionOption>
-    resolveMirror?: (sessionId: string) => TaskSessionMirror | undefined
-    botName?: (botId: string) => string | undefined
-    locale: 'zh' | 'en'
+type SessionOwner = TaskRecord & { host?: string }
+type SessionTarget = ResolvedLinkedSession & { owner: SessionOwner }
+type MirrorOptions = Parameters<typeof resolveLinkedSessions>[1]
+
+export function needsAttention(item: ResolvedLinkedSession) {
+  return item.attentionRank < 3
+}
+
+// Only navigation consumes this index. Never use inherited targets for link or send commands.
+export function descendantAttention(byKey: ReadonlyMap<string, SessionOwner>, options: MirrorOptions) {
+  const index = new Map<string, SessionTarget[]>()
+  for (const owner of byKey.values()) {
+    if (!owner.parent || !taskSessionIds(owner).length) continue
+    const pending = resolveLinkedSessions(owner, options)
+      .filter(needsAttention)
+      .map(item => ({ ...item, owner }))
+    if (!pending.length) continue
+    const seen = new Set([taskKey(owner)])
+    let parent = byKey.get(taskKey(owner, owner.parent))
+    while (parent && !seen.has(taskKey(parent))) {
+      const key = taskKey(parent)
+      seen.add(key)
+      const targets = index.get(key) ?? []
+      targets.push(...pending)
+      index.set(key, targets)
+      parent = parent.parent ? byKey.get(taskKey(parent, parent.parent)) : undefined
+    }
   }
+  return index
+}
+
+export function sessionTargets(task: SessionOwner, options: MirrorOptions, inherited: readonly SessionTarget[] = []) {
+  const targets = new Map<string, SessionTarget>()
+  for (const item of resolveLinkedSessions(task, options)) targets.set(item.id, { ...item, owner: task })
+  // IDs include the host. Prefer direct ownership on a tie and retain the strongest known signal.
+  for (const item of inherited) {
+    const previous = targets.get(item.id)
+    if (!previous || item.attentionRank < previous.attentionRank) targets.set(item.id, item)
+  }
+  return [...targets.values()].sort((a, b) => a.attentionRank - b.attentionRank)
+}
+
+export function targetLabel(item: SessionTarget) {
+  const snapshot = item.owner.sessionRefs?.[item.id]
+  const host = snapshot?.hostName ?? snapshot?.hostId
+  return [item.owner.title, host && !item.scopeName.includes(host) ? host : '', item.scopeName, item.title, item.stateText]
+    .filter(Boolean).join(' · ')
+}
+
+export function summarizeTaskSessions(
+  task: SessionOwner,
+  options: MirrorOptions,
+  inherited?: readonly SessionTarget[]
 ): TaskSessionSummary | undefined {
   const { botName, locale } = options
-  const linked = resolveLinkedSessions(task, options)
+  const linked = sessionTargets(task, options, inherited)
   if (linked.length === 0) {
     if (!task.assigneeBotId) return undefined
     if (task.waitingForHost) {
@@ -352,11 +398,12 @@ export function summarizeTaskSessions(
     const head = only.scopeName || only.title
     return {
       count: 1,
-      label: [head, only.stateText].filter(Boolean).join(' · '),
+      label: [only.owner !== task && only.owner.title, head, only.stateText].filter(Boolean).join(' · '),
       heat: only.heat,
       tone: only.tone,
       pulse: only.pulse,
       directSessionId: only.id,
+      directOwner: only.owner,
       preview: only.mirror.preview
     }
   }
@@ -364,14 +411,16 @@ export function summarizeTaskSessions(
   const sessionsWord = locale === 'zh' ? `${n} 个会话` : `${n} sessions`
   const top = linked[0]!
   const choices = linked.filter(item => item.attentionRank === top.attentionRank)
-  const pending = linked.filter(item => item.attentionRank < 3).length
+  const pending = linked.filter(needsAttention).length
+  const owner = choices.length === 1 && top.owner !== task ? top.owner.title + ' · ' : ''
   const label = pending
-    ? top.stateText + ' · ' + sessionsWord
+    ? owner + top.stateText + ' · ' + sessionsWord
     : top.heat === 'running'
       ? top.stateText + ` (${choices.length}/${n})`
       : sessionsWord
   return {
     count: n, pending, label,
+    directOwner: choices.length === 1 ? top.owner : undefined,
     directSessionId: choices.length === 1 ? top.id : undefined,
     choices,
     heat: top.heat,

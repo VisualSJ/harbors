@@ -360,8 +360,28 @@ it('keeps the task sidebar with native panels, follows the entry path and retire
     expect(go).toHaveBeenLastCalledWith(-1)
     await pop(list)
     expect(find('.task-lists [aria-current]').dataset.listKey).toBe('today')
+    // A descendant needs input while the parent's own conversation remains idle.
+    act(() => useTerminalsStore.setState({ sessions: [LOCAL_SESSION, {
+      ...sessions[1]!, status: 'waiting_input'
+    }] }))
+    const parentPill = '[data-task-id=":root"] ~ .task-row__trail .task-bot-pill'
+    expect(find(parentPill).textContent).toMatch(/待回复|Waiting input/)
+    const push = vi.spyOn(window.history, 'pushState')
+    await click(parentPill)
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(current().dataset.session).toBe(remote)
+    expect(find('.task-tree__children .task-tree__session[aria-current]')).toBeTruthy()
+    await click('.hb-session-canvas .task-path button')
+    expect(go).toHaveBeenLastCalledWith(-1)
+    await pop(list)
+    expect(document.activeElement).toBe(find(parentPill))
     await click('[data-task-id=":root"]')
     const parent = location.hash
+    expect(find('.task-attention button').textContent).toContain('Child')
+    await click('.task-attention button')
+    expect(current().dataset.session).toBe(remote)
+    expect(find('.task-tree__children .task-tree__session[aria-current]')).toBeTruthy()
+    await pop(parent)
     const textarea = find('.task-editor .task-inline-card__notes')
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'unsaved')
