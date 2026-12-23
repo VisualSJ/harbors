@@ -329,7 +329,7 @@ export function SessionPicker<T extends PickerRow>({
         (nestedCompleted.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false)
     )
     const headerAction =
-      key === 'tools.older'
+      key === 'tools.older' || key === 'tools.completedDelegations'
         ? groupAction?.(rows, 'archive')
         : key === 'session.archived'
           ? groupAction?.(rows, 'delete')

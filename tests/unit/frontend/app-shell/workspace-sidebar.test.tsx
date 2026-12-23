@@ -313,7 +313,7 @@ it('toggles the project list independently of the add action', () => {
   expect(list.hidden).toBe(false)
 })
 
-it('renders group actions strictly on Older and Archived (never on delegations) without expanding folds', () => {
+it('renders group actions on Older, standalone Completed Delegations, and Archived (never on nested Bot delegations) without expanding folds', () => {
   const run = vi.fn()
   const completed = Array.from({ length: 12 }, (_, i) => ({
     sessionId: 'done-' + i, title: 'Done', status: 'exited', createdBySessionId: 'parent'
@@ -335,12 +335,52 @@ it('renders group actions strictly on Older and Archived (never on delegations) 
       )}
     />
   ))
+  expect(document.querySelector('.hb-worker-completed-header button[data-group]')).toBeNull()
   const groups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
-  expect(groups.length).toBe(2)
+  expect(groups.length).toBe(3)
   act(() => groups.forEach(button => button.click()))
-  expect(run).toHaveBeenCalledTimes(2)
+  expect(run).toHaveBeenCalledTimes(3)
   expect(run).toHaveBeenCalledWith('archive', ['older'])
+  expect(run).toHaveBeenCalledWith('archive', ['orphan-done'])
   expect(run).toHaveBeenCalledWith('delete', ['archived'])
+  expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
+})
+
+it('archives eligible standalone completed delegations immediately in project view with eligible count label', async () => {
+  const { SessionGroupAction } = await import('../../../../frontend/app-shell/internal/SessionGroupAction.js')
+  const run = vi.fn()
+  const workers = [
+    { sessionId: 'done-1', title: 'Done 1', status: 'exited', createdByBotId: 'bot-1', management: 'active' as const, capabilities: ['archive' as const] },
+    { sessionId: 'done-2', title: 'Done 2', status: 'dormant', createdByBotId: 'bot-1', management: 'active' as const, capabilities: ['archive' as const] },
+    { sessionId: 'done-offline', title: 'Offline', status: 'exited', createdByBotId: 'bot-1', management: 'active' as const, capabilities: ['archive' as const] },
+    { sessionId: 'done-blocked', title: 'Blocked', status: 'exited', createdByBotId: 'bot-1', management: 'active' as const, capabilities: [] }
+  ]
+  act(() => root.render(
+    <TooltipProvider>
+      <SessionPicker
+        chats={[]}
+        workers={workers}
+        render={row => <span>{row.title}</span>}
+        groupAction={(rows, action) => (
+          <SessionGroupAction
+            rows={rows}
+            action={action}
+            name="Project Alpha"
+            busy={false}
+            canMutate={id => id !== 'done-offline'}
+            run={run}
+          />
+        )}
+      />
+    </TooltipProvider>
+  ))
+  const actionBtn = document.querySelector<HTMLButtonElement>('.hb-session-group-action')!
+  expect(actionBtn).not.toBeNull()
+  expect(actionBtn.textContent).toBe('')
+  expect(actionBtn.getAttribute('aria-label')).toMatch(/Archive all \(2\)|一键归档（2）/)
+  act(() => actionBtn.click())
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(run).toHaveBeenCalledExactlyOnceWith(['done-1', 'done-2'], 'archive')
   expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
 })
 
@@ -356,7 +396,7 @@ it('renders icon-only bulk action button, requires confirmation on delete, and n
   render(['first', 'offline', 'locked'])
   const triggerBtn = document.querySelector('button')!
   expect(triggerBtn.textContent).toBe('')
-  expect(triggerBtn.getAttribute('aria-label')).toMatch(/Delete all|一键删除/)
+  expect(triggerBtn.getAttribute('aria-label')).toMatch(/Delete all \(1\)|一键删除（1）/)
   expect(triggerBtn.querySelector('svg')).not.toBeNull()
   act(() => triggerBtn.click())
   expect(run).not.toHaveBeenCalled()
