@@ -313,16 +313,19 @@ it('toggles the project list independently of the add action', () => {
   expect(list.hidden).toBe(false)
 })
 
-it('keeps group actions separate from expansion and includes all paged completed children', () => {
+it('renders group actions strictly on Older and Archived (never on delegations) without expanding folds', () => {
   const run = vi.fn()
   const completed = Array.from({ length: 12 }, (_, i) => ({
     sessionId: 'done-' + i, title: 'Done', status: 'exited', createdBySessionId: 'parent'
   }))
+  const orphanDelegation = {
+    sessionId: 'orphan-done', title: 'Orphan Done', status: 'exited', createdByBotId: 'bot-1'
+  }
   act(() => root.render(
     <SessionPicker
       bot
       chats={[{ sessionId: 'parent', title: 'Parent' }, { sessionId: 'older', title: 'Old', updatedAtMs: 1 }]}
-      workers={[...completed, { sessionId: 'waiting', title: 'Pending', status: 'waiting_approval', createdBySessionId: 'parent' }]}
+      workers={[...completed, orphanDelegation, { sessionId: 'waiting', title: 'Pending', status: 'waiting_approval', createdBySessionId: 'parent' }]}
       archived={[{ sessionId: 'archived', title: 'Archived' }]}
       render={row => <span>{row.title}</span>}
       groupAction={(rows, action) => (
@@ -333,15 +336,15 @@ it('keeps group actions separate from expansion and includes all paged completed
     />
   ))
   const groups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
-  expect(groups.length).toBe(3)
+  expect(groups.length).toBe(2)
   act(() => groups.forEach(button => button.click()))
+  expect(run).toHaveBeenCalledTimes(2)
   expect(run).toHaveBeenCalledWith('archive', ['older'])
-  expect(run).toHaveBeenCalledWith('archive', completed.map(row => row.sessionId))
   expect(run).toHaveBeenCalledWith('delete', ['archived'])
   expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
 })
 
-it('requires confirmation and never expands a pending deletion to newly archived sessions', async () => {
+it('renders icon-only bulk action button, requires confirmation on delete, and never expands a pending deletion to newly archived sessions', async () => {
   const { SessionGroupAction } = await import('../../../../frontend/app-shell/internal/SessionGroupAction.js')
   const run = vi.fn()
   const render = (ids: string[]) => act(() => root.render(
@@ -351,10 +354,39 @@ it('requires confirmation and never expands a pending deletion to newly archived
     />
   ))
   render(['first', 'offline', 'locked'])
-  act(() => document.querySelector('button')!.click())
+  const triggerBtn = document.querySelector('button')!
+  expect(triggerBtn.textContent).toBe('')
+  expect(triggerBtn.getAttribute('aria-label')).toMatch(/Delete all|一键删除/)
+  expect(triggerBtn.querySelector('svg')).not.toBeNull()
+  act(() => triggerBtn.click())
   expect(run).not.toHaveBeenCalled()
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Example')
   render(['first', 'second'])
   act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] .hb-btn--danger')!.click())
   expect(run).toHaveBeenCalledExactlyOnceWith(['first'], 'delete')
+})
+
+it('omits duplicate list-collapse toggle from desktop WorkspaceSidebar header while keeping close button in mobile overlay drawer', async () => {
+  const { WorkspaceSidebar } = await import('../../../../frontend/app-shell/internal/WorkspaceSidebar.js')
+  const toggle = vi.fn()
+  act(() =>
+    root.render(
+      <WorkspaceSidebar open toggle={toggle} name="任务中心">
+        <div>list</div>
+      </WorkspaceSidebar>
+    )
+  )
+  expect(document.querySelector('.hb-workspace-sidebar__header button')).toBeNull()
+
+  act(() =>
+    root.render(
+      <WorkspaceSidebar open overlay toggle={toggle} name="任务中心">
+        <div>list</div>
+      </WorkspaceSidebar>
+    )
+  )
+  const closeBtn = document.querySelector<HTMLButtonElement>('.hb-workspace-sidebar__header button')!
+  expect(closeBtn).not.toBeNull()
+  act(() => closeBtn.click())
+  expect(toggle).toHaveBeenCalledTimes(1)
 })

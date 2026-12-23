@@ -11,6 +11,7 @@ import {
   createQuoteItem,
   extractSelectionQuote,
   formatPromptWithQuotes,
+  formatQuoteChipPreview,
   parseSideChatCommand,
   parseUserPromptDisplay
 } from '../../../../frontend/feature-agent-chat/internal/quote-helpers.js'
@@ -59,6 +60,13 @@ it('formats and parses multi-excerpt quotes with code fence language preservatio
     lang: 'ts'
   })
   expect(parsed.body).toBe('Please explain both snippets.')
+
+  expect(formatQuoteChipPreview({ text: '**可以支持。 ** Agent Plan `CLI` 说明' })).toBe(
+    '可以支持。 Agent Plan CLI 说明'
+  )
+  expect(formatQuoteChipPreview({ text: 'const **raw** = `ok`', lang: 'ts' })).toBe(
+    'const **raw** = `ok`'
+  )
 })
 
 it('extracts code block language from DOM selections and ignores selections inside buttons/inputs', () => {

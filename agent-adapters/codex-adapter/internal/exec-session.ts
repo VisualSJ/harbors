@@ -69,13 +69,16 @@ function execArgs(
   readOnly = false,
   safetyMode?: PermissionTier
 ) {
-  const { argsOverride, isBotHome, model, replyOnly } = init
+  const { argsOverride, effort, isBotHome, model, replyOnly } = init
   if (argsOverride) return argsOverride
   const configArgs = init.config?.args()
   if (replyOnly) {
     const args = ['exec', '--ephemeral', '--json', '--skip-git-repo-check']
     if (configArgs) args.push(...configArgs)
-    else if (model) args.push('--model', model)
+    else {
+      if (model) args.push('--model', model)
+      if (effort) args.push('--effort', effort)
+    }
     args.push(
       '-c',
       'sandbox_mode="read-only"',
@@ -95,7 +98,10 @@ function execArgs(
   // Harbors creates bot homes for memory and instructions outside Git.
   if (isBotHome) args.push('--skip-git-repo-check')
   if (configArgs) args.push(...configArgs)
-  else if (model) args.push('--model', model)
+  else {
+    if (model) args.push('--model', model)
+    if (effort) args.push('--effort', effort)
+  }
   if (readOnly) args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"')
   else if (safetyMode) args.push(...codexPermissionArgs(safetyMode))
   for (const path of images) args.push('-i', path)
@@ -138,6 +144,7 @@ interface CodexControllerInit {
   readonly isBotHome?: boolean
   readonly replyOnly?: boolean
   readonly model?: string
+  readonly effort?: string
   readonly initialSafetyMode?: PermissionTier
   readonly argsOverride?: readonly string[]
   readonly initialThread?: string
@@ -452,6 +459,7 @@ export async function createExecSession(
     isBotHome: options.isBotHome,
     replyOnly: options.replyOnly,
     model: options.model,
+    effort: options.effort,
     initialSafetyMode: options.replyOnly ? 'plan' : options.safetyMode,
     argsOverride: options.argsOverride,
     initialThread: options.replyOnly ? undefined : thread

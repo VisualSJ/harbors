@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-it('runs the 1-second inline create, detail checklist, drawer comment, and undo-complete workflow', async () => {
+it('runs right-pane quick create, detail checklist, inline subtask & comment, and undo-complete workflow', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'manual-ui-'))
   const db = createTaskService(join(dir, 'tasks.db'))
   const root = createRoot(document.body.appendChild(document.createElement('div')))
@@ -24,7 +24,10 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
   const actions: string[] = []
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
-  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connectedSnap)
+    return () => {}
+  })
   vi.spyOn(client, 'callHost').mockImplementation(async (host, method, p: any) => {
     expect(host).toBe('')
     if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
@@ -70,16 +73,15 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
     await import('../../../../frontend/feature-task/internal/TaskCenter.js')
   })
 
-  // Option B opens on Today with 7 lists and hides 0 counts
-  const lists = document.querySelector('.task-lists')!
-  expect(lists.querySelectorAll('[data-list-key]')).toHaveLength(7)
-  expect(lists.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('today')
-  expect(lists.querySelector('[data-list-key=today] small')).toBeNull()
+  // Zero category dropdown switcher or top subfilter bar
+  expect(document.querySelector('.task-list-switcher')).toBeNull()
+  expect(document.querySelector('.task-subfilters')).toBeNull()
 
-  // 1-second inline create card inherits Today planned date and stays on Today after Enter
+  // 1-second create card defaults to Today planned date and selects newly created task on Enter
   await click(/新建任务|New task/)
   const titleInput = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
   await type('.task-inline-card--create .task-inline-card__title', 'Synthetic')
+  expect(document.querySelector('.task-tree__draft-title')?.textContent).toBe('Synthetic')
   await act(async () => {
     titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
@@ -89,16 +91,12 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
     status: 'todo',
     due: null
   })
-  expect(lists.querySelector('[aria-current=page]')?.getAttribute('data-list-key')).toBe('today')
-  expect(lists.querySelector('[data-list-key=today] small')?.textContent).toBe('1')
+  expect(document.querySelector('[data-group="todo"] .task-tree__group-title small')?.textContent).toBe('1')
 
-  // Open the editor from a row, then add a checklist item
   const createdUid = db.list()[0]!.id
   const taskAttr = `:${createdUid}`
-  await act(async () => {
-    document.querySelector<HTMLButtonElement>(`[data-task-id="${taskAttr}"]`)!.click()
-  })
   expect(document.querySelector(`[data-task-expanded="${taskAttr}"]`)).not.toBeNull()
+
   // Verify instant design-system Tooltip renders on attribute bar icon focus and auto-hides when Popover opens
   const deadlineBtn = document.querySelector<HTMLButtonElement>(
     `[data-task-expanded="${taskAttr}"] button[aria-label="截止日期"], [data-task-expanded="${taskAttr}"] button[aria-label="Deadline"]`
@@ -115,7 +113,6 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
   })
   expect(document.querySelector('.hb-popover__content.task-date-popover')).not.toBeNull()
   expect(document.querySelector('.hb-tooltip__content')).toBeNull()
-  // Close due popover via Escape to stay in the editor
   await act(async () => {
     document
       .querySelector('.hb-popover__content.task-date-popover')!
@@ -132,28 +129,31 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
   })
   expect(db.list()[0]?.acceptance).toBe('- [x] Verify tokens')
 
-  // Open secondary drawer from the editor to start working & record a personal comment
-  await click(/动态与依赖|Activity & dependencies/)
-  expect(document.querySelector('.task-drawer')).not.toBeNull()
+  // Start working directly from the unified detail card & post an inline note via progressive "+ 备注" disclosure
   await click(/开始推进|^Start$/)
   expect(db.list()[0]?.status).toBe('in_progress')
   expect(document.querySelector('.task-entry[aria-current=page] .hb-badge')?.textContent).toBe('1')
 
-  await type('.task-comment textarea', 'progress note')
+  // Empty Subtasks and Notes inputs do not clutter the page until clicked in the progressive add bar
+  expect(document.querySelector('.task-subtasks-section')).toBeNull()
+  expect(document.querySelector('.task-comment-inline')).toBeNull()
+
   await click(/添加备注|Add note/)
-  expect(document.body.textContent).toContain('progress note')
-
-  await click(/关闭详情|Close details/)
-  expect(document.querySelector('.task-drawer')).toBeNull()
-
-  await act(async () => document.querySelector<HTMLButtonElement>('.task-path button')!.click())
-  expect(document.querySelector('.task-editor')).toBeNull()
-
-  // Complete directly via row checkbox -> shows Undo toast -> click Undo reopens task
+  await type('.task-comment-inline textarea', 'progress note')
   await act(async () => {
-    document.querySelector<HTMLButtonElement>('.task-row .task-checkbox')!.click()
+    document.querySelector<HTMLFormElement>('.task-comment-inline')!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true })
+    )
+  })
+  expect(document.querySelector('.task-comment-inline')).toBeNull()
+  expect(document.querySelector('.task-notes-section')?.textContent).toContain('progress note')
+
+  // Complete directly via left-tree checkbox -> moves into bottom Completed fold & shows Undo toast -> click Undo reopens task
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.task-tree .task-checkbox')!.click()
   })
   expect(db.list()[0]?.status).toBe('done')
+  expect(document.querySelector('[data-fold="completed"]')).not.toBeNull()
   expect(document.querySelector('.task-entry .hb-badge')).toBeNull()
   expect(document.querySelector('.task-undo-toast')).not.toBeNull()
 
@@ -163,6 +163,7 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
   expect(db.list()[0]?.status).toBe('todo')
   expect(actions).toEqual(['create', 'edit', 'start', 'comment', 'complete', 'reopen'])
 
+  // Continuous create (Ctrl+Enter) and draft preservation when clicking an existing task in the left tree
   await click(/新建任务|New task/)
   const draft = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
   await type('.task-inline-card--create .task-inline-card__title', 'First')
@@ -170,10 +171,12 @@ it('runs the 1-second inline create, detail checklist, drawer comment, and undo-
     draft.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
   })
   expect(draft.value).toBe('')
-  expect(db.list().some(row => row.title === 'First')).toBe(true)
+  expect(db.list().some((row) => row.title === 'First')).toBe(true)
+
   await type('.task-inline-card--create .task-inline-card__title', 'Next draft')
-  await act(async () => document.querySelector<HTMLButtonElement>(`[data-task-id="${taskAttr}"]`)!.click())
-  await act(async () => document.querySelector<HTMLButtonElement>('.task-path button')!.click())
+  await act(async () => document.querySelector<HTMLButtonElement>(`.task-tree [data-task-id="${taskAttr}"]`)!.click())
+  expect(document.querySelector(`[data-task-expanded="${taskAttr}"]`)).not.toBeNull()
+  await click(/新建任务|New task/)
   expect(document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')?.value).toBe('Next draft')
 })
 
@@ -192,7 +195,10 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   const calls: { action: string; fields?: Record<string, unknown> }[] = []
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
-  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connectedSnap)
+    return () => {}
+  })
   vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) => {
     if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
     calls.push({ action: p.action, ...(p.fields ? { fields: p.fields } : {}) })
@@ -214,7 +220,6 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
     }
   ]
 
-  // Seed a todo Bot-assigned task BEFORE rendering so initial task.list loads it immediately
   const created = db.command({
     action: 'create',
     fields: {
@@ -236,7 +241,6 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
     document.querySelector<HTMLButtonElement>(`[data-task-id=":${created.id}"]`)!.click()
   })
 
-  // Type description WITHOUT firing blur, then immediately click Launch Bot
   const notes = document.querySelector<HTMLTextAreaElement>('.task-inline-card--expanded .task-inline-card__notes')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(notes), 'value')!.set!.call(notes, 'Verify JWT scopes')
@@ -247,14 +251,12 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
     startBtn.click()
   })
 
-  // Verify description was flushed via edit BEFORE start, with zero stale-version failure!
   expect(calls.map((c) => c.action)).toEqual(['edit', 'start'])
   expect(db.list()[0]).toMatchObject({
     description: 'Verify JWT scopes',
     status: 'in_progress'
   })
 
-  // Link an existing project session via UI popover (must NOT auto-send), then click explicit Send button
   const linkTrigger = document.querySelector<HTMLButtonElement>(
     '.task-inline-card--expanded button[aria-label="关联会话"], .task-inline-card--expanded button[aria-label="Link session"]'
   )!
@@ -276,4 +278,216 @@ it('flushes dirty inline description before explicit Launch Bot and sends full p
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('# Audit auth')
   expect(sendTurnSpy.mock.calls[0]![1]).toContain('Verify JWT scopes')
   expect(sendTurnSpy.mock.calls[0]![1]).not.toContain(created.id)
+})
+
+it('starts a new Bot or Project session from Task Detail with task prompt pre-filled, links & marks in_progress, and renders clickable URL chips', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'manual-new-sess-ui-'))
+  const db = createTaskService(join(dir, 'tasks.db'))
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  onTestFinished(() => {
+    act(() => root.unmount())
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
+  vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connectedSnap)
+    return () => {}
+  })
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, p: any) => {
+    if (method === 'task.list') return { ok: true, value: structuredClone(db.list()) }
+    return { ok: true, value: structuredClone(db.command(p)) }
+  })
+  const sendTurnSpy = vi.spyOn(client, 'sendAgentTurn').mockResolvedValue({ ok: true, value: {} })
+
+  const created = db.command({
+    action: 'create',
+    fields: {
+      title: 'Extract AGame motion clips',
+      description: 'Eval base: https://bytedance.my.larkoffice.com/base/VIjIbkKx8aVUHcs1',
+      planned: new Date().toLocaleDateString('sv-SE')
+    }
+  })
+
+  const createSessionRequests: any[] = []
+  const openedSessions: string[] = []
+  const { View } = taskPlugin.page
+  await act(async () => {
+    await import('../../../../frontend/feature-task/internal/TaskCenter.js')
+    root.render(
+      <Suspense>
+        <View
+          active
+          assignees={[{ id: 'bot_agy', name: 'RD-AGY', host: '' }]}
+          workspaces={[{ id: 'ws_harbors', name: 'harbors', host: '' }]}
+          onOpenSession={(sid) => openedSessions.push(sid)}
+          onCreateSession={async (req) => {
+            createSessionRequests.push(req)
+            return 'sess_new_proj_1'
+          }}
+        />
+      </Suspense>
+    )
+  })
+
+  // Clickable link chip rendered right below description
+  const linkChip = document.querySelector<HTMLAnchorElement>('.task-notes-link-chip')!
+  expect(linkChip).not.toBeNull()
+  expect(linkChip.href).toContain('https://bytedance.my.larkoffice.com/base/VIjIbkKx8aVUHcs1')
+
+  // Click "+ New session" -> choose project "harbors"
+  const newSessionTrigger = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="新建会话"], button[aria-label="New session"]'
+  )!
+  await act(async () => {
+    newSessionTrigger.click()
+  })
+  const projectOption = [...document.querySelectorAll<HTMLButtonElement>('.task-new-session__item')].find((b) =>
+    b.textContent?.includes('harbors')
+  )!
+  await act(async () => {
+    projectOption.click()
+  })
+
+  // Pre-fills prompt into new session draft without auto-sending a turn, links session, moves todo -> in_progress, and opens session
+  expect(sendTurnSpy).not.toHaveBeenCalled()
+  expect(createSessionRequests).toHaveLength(1)
+  expect(createSessionRequests[0]).toMatchObject({
+    targetType: 'project',
+    targetId: 'ws_harbors',
+    title: 'Extract AGame motion clips',
+    prefillPrompt: expect.stringContaining('# Extract AGame motion clips')
+  })
+  expect(createSessionRequests[0].prefillPrompt).toContain('https://bytedance.my.larkoffice.com/base/VIjIbkKx8aVUHcs1')
+  expect(db.list()[0]).toMatchObject({
+    id: created.id,
+    status: 'in_progress',
+    sessionIds: ['sess_new_proj_1']
+  })
+  expect(openedSessions).toEqual(['sess_new_proj_1'])
+
+  // Plain unassigned tasks do not show a competing "Assign Bot" button or legacy secondary right drawer
+  expect(document.querySelector('button[aria-label="指派 Bot"], button[aria-label="Assign Bot"]')).toBeNull()
+  expect(document.querySelector('.task-drawer')).toBeNull()
+
+  // New Task canvas aligns with Task Detail: hides competing Assign Bot, supports inline Prerequisites + "+ New session"
+  const newTaskBtn = document.querySelector<HTMLButtonElement>('button[aria-label="新建任务"], button[aria-label="New task"]')!
+  await act(async () => {
+    newTaskBtn.click()
+  })
+  expect(
+    document.querySelector('.task-inline-card--create button[aria-label="指派 Bot"], .task-inline-card--create button[aria-label="Assign Bot"]')
+  ).toBeNull()
+
+  // Select prerequisite blocker via progressive "+ 前置依赖" pill -> renders unified Prerequisites section with unlink ×
+  const depBtn = document.querySelector<HTMLButtonElement>(
+    '.task-inline-card--create button[aria-label="前置依赖"], .task-inline-card--create button[aria-label="Dependencies"]'
+  )!
+  await act(async () => {
+    depBtn.click()
+  })
+  const depOpt = document.querySelector<HTMLButtonElement>('.task-session-picker__item[role="option"]')!
+  await act(async () => {
+    depOpt.click()
+  })
+  expect(document.querySelector('.task-inline-card--create .task-deps-section')).not.toBeNull()
+  // Unlink prerequisite directly from the unified Prerequisites section row so the new session task can immediately enter in_progress
+  await act(async () => {
+    document
+      .querySelector<HTMLButtonElement>('.task-inline-card--create .task-deps-section .task-dep-item__remove')!
+      .click()
+  })
+  expect(document.querySelector('.task-inline-card--create .task-deps-section')).toBeNull()
+
+  // Fill title + notes in Create view and click "+ New session" -> creates task, pre-fills prompt, links & opens Bot chat!
+  const createTitle = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
+  const createNotes = document.querySelector<HTMLTextAreaElement>('.task-inline-card--create .task-inline-card__notes')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(createTitle), 'value')!.set!.call(createTitle, 'Draft 1.0 promo script')
+    createTitle.dispatchEvent(new Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(createNotes), 'value')!.set!.call(createNotes, 'Highlight multi-host sync')
+    createNotes.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const createNewSessBtn = document.querySelector<HTMLButtonElement>(
+    '.task-inline-card--create button[aria-label="新建会话"], .task-inline-card--create button[aria-label="New session"]'
+  )!
+  await act(async () => {
+    createNewSessBtn.click()
+  })
+  const botOption = [...document.querySelectorAll<HTMLButtonElement>('.task-new-session__item')].find((b) =>
+    b.textContent?.includes('RD-AGY')
+  )!
+  await act(async () => {
+    botOption.click()
+  })
+
+  expect(createSessionRequests).toHaveLength(2)
+  expect(createSessionRequests[1]).toMatchObject({
+    targetType: 'bot',
+    targetId: 'bot_agy',
+    title: 'Draft 1.0 promo script',
+    prefillPrompt: expect.stringContaining('Highlight multi-host sync')
+  })
+  const createdPromo = db.list().find((t) => t.title === 'Draft 1.0 promo script')
+  expect(createdPromo).toMatchObject({
+    status: 'in_progress',
+    sessionIds: ['sess_new_proj_1']
+  })
+
+  // Stash an unsaved create draft, navigate to an existing task, and duplicate it -> fresh create card mounts with duplicated title
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="新建任务"], button[aria-label="New task"]')!.click()
+  })
+  const stashedInput = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(stashedInput), 'value')!.set!.call(stashedInput, 'Half-typed draft')
+    stashedInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(`[data-task-id=":${created.id}"]`)!.click()
+  })
+  const menuTrigger = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="视图与搜索"], button[aria-label="View & search"]'
+  )!
+  await act(async () => {
+    menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    menuTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  const dupItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+    /复制当前任务|Duplicate task/.test(el.textContent ?? '')
+  )!
+  await act(async () => {
+    dupItem.click()
+  })
+  const duplicatedInput = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
+  expect(duplicatedInput.value).toBe('Extract AGame motion clips')
+
+  // Cancel duplicate draft, switch to Board view, and trigger "Add subtask" on a non-selected card -> opens detail with subtask input mounted!
+  await act(async () => {
+    duplicatedInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="看板视图"], button[aria-label="Board view"]')!.click()
+  })
+  const targetBoardRow = [...document.querySelectorAll<HTMLElement>('.task-row')].find((el) =>
+    el.textContent?.includes('Draft 1.0 promo script')
+  )!
+  const rowMenuBtn = targetBoardRow.querySelector<HTMLButtonElement>(
+    'button[aria-label^="更多操作"], button[aria-label^="More actions"]'
+  )!
+  await act(async () => {
+    rowMenuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+    rowMenuBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  const addSubItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+    /添加子任务|Add subtask/.test(el.textContent ?? '')
+  )!
+  await act(async () => {
+    addSubItem.click()
+  })
+  expect(document.querySelector('.task-subtask-add--active input')).not.toBeNull()
 })

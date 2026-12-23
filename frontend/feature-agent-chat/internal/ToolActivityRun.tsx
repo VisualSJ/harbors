@@ -4,6 +4,7 @@ import type { AgentToolCallModel } from '../../state-agents/index.js'
 
 export interface ToolActivityRunProps {
   readonly tools: readonly AgentToolCallModel[]
+  readonly autoExpandFailed?: boolean
 }
 
 type ToolCategory = 'command' | 'read' | 'edit' | 'search' | 'generic'
@@ -55,7 +56,7 @@ function formatInputPayload(value: unknown): string {
   }
 }
 
-function formatDuration(durationMs?: number): string | null {
+export function formatDuration(durationMs?: number): string | null {
   if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return null
   if (durationMs < 1000) return `${Math.round(durationMs)}ms`
   const secs = durationMs / 1000
@@ -65,21 +66,35 @@ function formatDuration(durationMs?: number): string | null {
   return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`
 }
 
+function isUnknownToolIdentifier(raw: string): boolean {
+  const clean = raw.trim()
+  return !clean || /^(unknown|undefined|null)$/i.test(clean)
+}
+
+function truncateTarget(text: string, max = 80): string {
+  const clean = compactLine(text)
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1).trimEnd()}…`
+}
+
 function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescriptor {
   const input = asRecord(tool.input)
+  const rawToolName = tool.toolName.trim()
+  const unknownName = isUnknownToolIdentifier(rawToolName)
+  const fallbackToolLabel = t('tool.verbUsed') === '调用' ? '工具任务' : 'tool task'
+  const displayToolName = unknownName ? fallbackToolLabel : rawToolName
   // Titles can include arbitrary paths and shell text. Match identifiers only.
-  const identifier = (tool.toolKind ?? tool.toolName).trim().toLowerCase()
+  const identifier = (tool.toolKind ?? rawToolName).trim().toLowerCase()
   const name = identifier.replace(/^mcp__[a-z0-9_-]+__/, '')
   const cmd = pickString(input, ['command', 'cmd', 'script', 'commandLine', 'command_line'])
-  const fileTitle = /^File\s+(.+)$/i.exec(tool.toolName)?.[1]
+  const fileTitle = !unknownName ? /^File\s+(.+)$/i.exec(rawToolName)?.[1] : undefined
   const path = pickString(input, ['path', 'file_path', 'filePath', 'target', 'filename']) ?? fileTitle
-  const target = path ? compactPath(path, pickString(input, ['cwd', 'workdir'])) : tool.toolName
+  const target = path ? compactPath(path, pickString(input, ['cwd', 'workdir'])) : displayToolName
   if (/^(bash|bash\.exec|shell|shell_command|run_?command|exec|execute|exec_command|command_execution|terminal)$/.test(name) ||
       (!tool.toolKind && cmd)) {
     const commandText = cmd ?? (typeof tool.input === 'string' ? tool.input.trim() : undefined)
     return {
       category: 'command', verb: t('tool.verbRan'),
-      target: commandText ? compactLine(commandText) : tool.toolName, commandText
+      target: commandText ? compactLine(commandText) : displayToolName, commandText
     }
   }
   if (/^(read|read_?file|fs\.read|view_file)$/.test(name)) {
@@ -90,15 +105,37 @@ function describeToolCall(tool: AgentToolCallModel, t: TranslatorFn): ToolDescri
   }
   if (/^(grep|search|web_?search|glob|find|search_files)$/.test(name)) {
     const query = pickString(input, ['pattern', 'query', 'glob', 'q', 'regex', 'path'])
-    return { category: 'search', verb: t('tool.verbSearched'), target: query ? compactLine(query) : tool.toolName }
+    return { category: 'search', verb: t('tool.verbSearched'), target: query ? compactLine(query) : displayToolName }
   }
   if (fileTitle) return { category: 'generic', verb: t('tool.verbUsed'), target: 'File ' + target }
 
-  const fallbackTarget = pickString(input, ['path', 'file_path', 'command', 'query', 'url', 'name'])
+  const fallbackTarget = pickString(input, [
+    'toolSummary',
+    'description',
+    'Role',
+    'role',
+    'TypeName',
+    'subagent_type',
+    'ToolName',
+    'tool_name',
+    'title',
+    'task',
+    'action',
+    'path',
+    'file_path',
+    'command',
+    'query',
+    'url',
+    'name'
+  ])
   return {
     category: 'generic',
     verb: t('tool.verbUsed'),
-    target: fallbackTarget ? `${tool.toolName} · ${compactLine(fallbackTarget)}` : tool.toolName
+    target: fallbackTarget
+      ? unknownName
+        ? truncateTarget(fallbackTarget)
+        : `${displayToolName} · ${truncateTarget(fallbackTarget)}`
+      : displayToolName
   }
 }
 
@@ -365,7 +402,7 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
 
       {open ? (
         <div className="hb-chat-tool__details">
-          {tool.toolName !== descriptor.target && !descriptor.commandText ? (
+          {!isUnknownToolIdentifier(tool.toolName) && tool.toolName !== descriptor.target && !descriptor.commandText ? (
             <pre className="hb-chat-tool__pre">{tool.toolName}</pre>
           ) : null}
           {inputText ? (
@@ -386,7 +423,7 @@ function ToolRow({ tool }: { readonly tool: AgentToolCallModel }) {
   )
 }
 
-export function ToolActivityRun({ tools }: ToolActivityRunProps) {
+export function ToolActivityRun({ tools, autoExpandFailed = true }: ToolActivityRunProps) {
   const t = useT()
   const hasRunningTool = tools.some((tool) => tool.status === 'running')
   const hasFailedTool = tools.some((tool) => tool.status === 'failed')
@@ -403,7 +440,7 @@ export function ToolActivityRun({ tools }: ToolActivityRunProps) {
     )
   }
 
-  const expanded = manualOpen ?? (hasRunningTool || hasFailedTool)
+  const expanded = manualOpen ?? (hasRunningTool || (autoExpandFailed && hasFailedTool))
   const totalDuration = formatDuration(computeTotalDurationMs(tools))
   const breakdown = summarizeRunBreakdown(tools, t)
 

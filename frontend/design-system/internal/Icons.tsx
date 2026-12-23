@@ -3,6 +3,7 @@ export {
   Archive as ArchiveIcon,
   ArrowDown as ArrowDownIcon,
   ArrowUp as ArrowUpIcon,
+  ArrowUpDown as SortIcon,
   ArrowUpRight as ArrowUpRightIcon,
   BookOpen as BookOpenIcon,
   Bot as BotIcon,

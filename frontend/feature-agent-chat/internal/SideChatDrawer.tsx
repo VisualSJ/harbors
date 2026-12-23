@@ -14,6 +14,8 @@ import {
   HistoryPager,
   PastApprovals,
   StatusDot,
+  Tooltip,
+  TrashIcon,
   useT
 } from '../../design-system/index.js'
 import {
@@ -184,16 +186,17 @@ export function SideChatDrawer({
 
           <div className="hb-side-drawer__actions">
             {activeSideId && onClear && !isRunning ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                title={t('chat.sideChatArchive')}
-                aria-label={t('chat.sideChatClear')}
-                disabled={creating || hostOffline}
-                onClick={() => void onClear(activeSideId)}
-              >
-                <span>{t('chat.sideChatClear')}</span>
-              </Button>
+              <Tooltip content={t('chat.sideChatArchive')}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={t('chat.sideChatClear')}
+                  disabled={creating || hostOffline}
+                  onClick={() => void onClear(activeSideId)}
+                >
+                  <TrashIcon size={14} aria-hidden />
+                </Button>
+              </Tooltip>
             ) : null}
             {activeSideId ? (
               <Button

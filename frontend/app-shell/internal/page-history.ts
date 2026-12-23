@@ -40,14 +40,15 @@ export function usePageHistory(connection: string, active: PagePlugin | null) {
     } else select(item)
   }
 
-  function open(selection: PageSelection, openSession: (id: string) => boolean) {
+  function open(selection: PageSelection, openSession: (id: string) => boolean, replace = false) {
     if (!active || !connection) return false
     const previous = frame?.selection
     if (previous && previous.id === selection.id && previous.host === selection.host &&
         previous.sessionId === selection.sessionId) return true
     if (selection.sessionId && !openSession(selection.sessionId)) return false
     const view = randomUuid()
-    const next = { page: active, key: connection, view, selection, depth: (frame?.depth ?? 0) + 1 }
+    const depth = replace ? (frame?.depth ?? 0) : (frame?.depth ?? 0) + 1
+    const next = { page: active, key: connection, view, selection, depth }
     frames.current.set(view, next)
     select(next)
     return true

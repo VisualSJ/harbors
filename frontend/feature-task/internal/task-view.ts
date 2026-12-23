@@ -2,6 +2,7 @@ import { localDay, taskKey, taskRelations } from './task-planning.js'
 import {
   enginePermissionChoices,
   isRecurringSchedule,
+  resourceHost,
   type PermissionTier,
   type TaskRecurrence,
   type TaskRecord,
@@ -168,6 +169,7 @@ export interface ResolvedLinkedSession {
   readonly scopeName: string
   readonly kind: 'project' | 'bot' | 'worker' | 'terminal'
   readonly mirror: TaskSessionMirror
+  readonly isClosed: boolean
   readonly isLaunchFailed: boolean
   readonly isRemoteOffline: boolean
   readonly attentionRank: number
@@ -206,7 +208,7 @@ export function mirrorStateLabel(state: TaskSessionMirror['state'], locale: 'zh'
     case 'error':
       return locale === 'zh' ? '对话异常' : 'Chat error'
     case 'exited':
-      return locale === 'zh' ? '对话已结束' : 'Chat ended'
+      return locale === 'zh' ? '已结束' : 'Ended'
     case 'idle':
     default:
       return locale === 'zh' ? '空闲' : 'Idle'
@@ -229,31 +231,45 @@ export function resolveLinkedSessions(
   const resolved = ids.map((id, index): ResolvedLinkedSession => {
     const meta = sessionsById?.get(id)
     const snap = task.sessionRefs?.[id]
+    const remoteHost = resourceHost(id) || snap?.hostId || ''
+    const directLive = resolveMirror?.(id)
     const serverMirror = task.sessionMirrors?.[id] ?? (index === 0 ? task.sessionMirror : undefined)
-    const liveMirror = resolveMirror?.(id) ?? meta?.mirror
-    const mirror: TaskSessionMirror = liveMirror
-      ? { state: liveMirror.state, preview: liveMirror.preview ?? serverMirror?.preview }
-      : serverMirror ?? { state: snap?.lastState ?? 'idle' }
-    const isRemoteOffline = Boolean(!meta && snap?.hostId)
+    const liveMirror = directLive ?? meta?.mirror
+    const isRemoteOffline = Boolean(remoteHost && !meta && !directLive)
+    const isDeletedOnHost = Boolean(!isRemoteOffline && resolveMirror && !directLive && !meta)
+    const isArchivedOnHost = Boolean(
+      !isRemoteOffline && resolveMirror && directLive?.state === 'exited' && sessionsById && !meta
+    )
+    const isClosed = isDeletedOnHost || isArchivedOnHost
+    const mirror: TaskSessionMirror = isClosed
+      ? { state: 'exited', preview: liveMirror?.preview ?? serverMirror?.preview }
+      : liveMirror
+        ? { state: liveMirror.state, preview: liveMirror.preview ?? serverMirror?.preview }
+        : serverMirror ?? { state: snap?.lastState ?? 'idle' }
     const kind = meta?.kind ?? snap?.kind ?? (task.assigneeBotId && index === 0 ? 'bot' : 'project')
     const isLaunchFailed = Boolean(
       task.launchError && (task.launchSessionId ? task.launchSessionId === id : index === 0)
     )
-    const isLiveTerminal = kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
+    const isLiveTerminal = !isClosed && kind === 'terminal' && (mirror.state === 'running' || mirror.state === 'idle')
 
     let attentionRank = 4
     let heat: SessionPillHeat = 'cool'
-    let tone: ResolvedLinkedSession['tone'] = mirror.state === 'exited' || isLiveTerminal || isRemoteOffline ? 'muted' : 'idle'
+    let tone: ResolvedLinkedSession['tone'] =
+      isClosed || mirror.state === 'exited' || isRemoteOffline ? 'muted' : 'idle'
     let pulse = false
     let stateText = isRemoteOffline
       ? locale === 'zh'
         ? `${snap?.hostName || '远程'}（离线）`
         : `${snap?.hostName || 'Remote'} (offline)`
-      : isLiveTerminal
+      : isClosed
         ? locale === 'zh'
-          ? '终端'
-          : 'Terminal'
-        : mirrorStateLabel(mirror.state, locale)
+          ? '已关闭'
+          : 'Closed'
+        : isLiveTerminal
+          ? locale === 'zh'
+            ? '终端'
+            : 'Terminal'
+          : mirrorStateLabel(mirror.state, locale)
 
     if (isLaunchFailed) {
       attentionRank = 0
@@ -280,8 +296,9 @@ export function resolveLinkedSessions(
       pulse = true
     }
 
-    if (!isLaunchFailed && !isRemoteOffline && !liveMirror && !serverMirror && !snap?.lastState) {
-      stateText = locale === 'zh' ? '状态未知' : 'Unknown'
+    if (!isLaunchFailed && !isRemoteOffline && !isClosed && !liveMirror && !serverMirror && !snap?.lastState) {
+      stateText = locale === 'zh' ? '已关闭' : 'Closed'
+      tone = 'muted'
     }
     const scopeName = meta?.scopeName || snap?.scopeName || (index === 0 ? fallbackBot : '')
     const title = meta?.title || snap?.title || (scopeName ? (locale === 'zh' ? '已关联会话' : 'Linked session') : id)
@@ -291,6 +308,7 @@ export function resolveLinkedSessions(
       scopeName,
       kind,
       mirror,
+      isClosed,
       isLaunchFailed,
       isRemoteOffline,
       attentionRank,

@@ -277,7 +277,6 @@ export function SessionPicker<T extends PickerRow>({
                       ? t('bot.completedDelegationOne')
                       : t('bot.completedDelegations', { count: completedChildren.length })}
                   </button>
-                  {groupAction?.(completedChildren, 'archive')}
                 </div>
                 {doneExpanded && (
                   <div className="hb-worker-completed-list">
@@ -329,10 +328,16 @@ export function SessionPicker<T extends PickerRow>({
         (nestedActive.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false) ||
         (nestedCompleted.get(row.sessionId)?.some((c) => c.sessionId === activeId) ?? false)
     )
+    const headerAction =
+      key === 'tools.older'
+        ? groupAction?.(rows, 'archive')
+        : key === 'session.archived'
+          ? groupAction?.(rows, 'delete')
+          : undefined
     return (
       <Disclosure
         summary={title}
-        action={groupAction?.(rows, key === 'session.archived' ? 'delete' : 'archive')}
+        action={headerAction}
         trailing={rows.length}
         open={expanded[key] ?? (initial || current)}
         onOpenChange={(open) => setExpandedKey(key, open)}

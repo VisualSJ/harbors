@@ -10,6 +10,19 @@ export interface PageAssigneeOption {
   readonly host: string
 }
 
+export interface PageWorkspaceOption {
+  readonly id: string
+  readonly name: string
+  readonly host: string
+}
+
+export interface PageCreateSessionRequest {
+  readonly targetType: 'bot' | 'project' | 'terminal'
+  readonly targetId: string
+  readonly title: string
+  readonly prefillPrompt?: string
+}
+
 export interface PageSessionOption {
   readonly id: string
   readonly host: string
@@ -29,8 +42,10 @@ interface PageProps {
   localName?: string
   defaultHost?: string
   assignees?: readonly PageAssigneeOption[]
+  workspaces?: readonly PageWorkspaceOption[]
   sessions?: readonly PageSessionOption[]
   onOpenSession?: (sessionId: string) => void
+  onCreateSession?: (request: PageCreateSessionRequest) => Promise<string | null>
   onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }

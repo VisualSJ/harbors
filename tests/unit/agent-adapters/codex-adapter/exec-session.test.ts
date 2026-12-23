@@ -98,7 +98,7 @@ it('applies catalog choices on exec and resume, resetting incompatible effort on
   await session.sendTurn('three')
   await wait(3)
   const calls = readFileSync(join(dir, 'started'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  const flags = ['--model', 'first', '-c', 'model_reasoning_effort="high"']
+  const flags = ['--model', 'first', '--effort', 'high']
   expect(calls).toEqual([
     ['exec', '--json', ...flags, '-'],
     ['exec', 'resume', '--json', ...flags, '--', 'thread-42', '-'],
@@ -125,7 +125,7 @@ it('applies the configured model and reasoning level before the first prompt', a
   ], false, { model: 'chosen', effort: 'high' })
   await wait(1)
   expect(JSON.parse(readFileSync(join(dir, 'started'), 'utf8'))).toEqual([
-    'exec', '--json', '--model', 'chosen', '-c', 'model_reasoning_effort="high"', '-'
+    'exec', '--json', '--model', 'chosen', '--effort', 'high', '-'
   ])
 })
 
@@ -201,21 +201,32 @@ it('maps all 5 permission tiers to native Codex CLI sandbox and approval flags v
     .split('\n')
     .map((line) => JSON.parse(line) as string[])
   expect(commands).toEqual([
-    ['exec', '--json', '--sandbox', 'read-only', '-'],
-    ['exec', 'resume', '--json', '-c', 'approval_policy="untrusted"', '--', 'thread-42', '-'],
+    ['exec', '--json', '-c', 'sandbox_mode="read-only"', '-'],
+    ['exec', 'resume', '--json', '-c', 'approval_policy="on-request"', '--', 'thread-42', '-'],
     [
       'exec',
       'resume',
       '--json',
-      '--sandbox',
-      'workspace-write',
+      '-c',
+      'sandbox_mode="workspace-write"',
       '-c',
       'approval_policy="on-request"',
       '--',
       'thread-42',
       '-'
     ],
-    ['exec', 'resume', '--json', '--full-auto', '--', 'thread-42', '-'],
+    [
+      'exec',
+      'resume',
+      '--json',
+      '-c',
+      'sandbox_mode="workspace-write"',
+      '-c',
+      'approval_policy="never"',
+      '--',
+      'thread-42',
+      '-'
+    ],
     [
       'exec',
       'resume',

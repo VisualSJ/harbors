@@ -11,7 +11,8 @@ export interface PageShellSlots {
   readonly navigation?: {
     readonly selection?: PageSelection
     readonly depth: number
-    readonly open: (target: PageSelection) => boolean
+    readonly open: (target: PageSelection, options?: { readonly replace?: boolean }) => boolean
+    readonly clear?: (options?: { readonly push?: boolean }) => void
     readonly back: (steps?: number) => void
   }
   readonly active: boolean

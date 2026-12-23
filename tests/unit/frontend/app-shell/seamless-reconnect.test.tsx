@@ -306,7 +306,7 @@ describe('AppShell seamless reconnect', () => {
   })
 })
 
-it('keeps the task sidebar with native panels, follows the entry path and retires page history on disable', async () => {
+it('keeps the unified task-and-session sidebar with native panels, preserves drafts across switches and back navigation, and retires page history on disable', async () => {
   const remote = hostKey('a'.repeat(64), LOCAL_SESSION.sessionId)
   const { emitSnapshot } = setupShellFixture()
   const sessions: SessionRecord[] = [LOCAL_SESSION, {
@@ -340,7 +340,6 @@ it('keeps the task sidebar with native panels, follows the entry path and retire
     window.history.replaceState({}, '', hash)
     window.dispatchEvent(new PopStateEvent('popstate'))
   })
-  const go = vi.spyOn(window.history, 'go').mockImplementation(() => {})
   try {
     await import('../../../../frontend/feature-task/internal/TaskCenter.js')
     await act(async () => root.render(<AppShell plugins={[taskPlugin, panelPlugin]} />))
@@ -350,65 +349,63 @@ it('keeps the task sidebar with native panels, follows the entry path and retire
     }))
     act(() => useTerminalsStore.setState({ sessions }))
     await click('.task-entry')
-    const list = location.hash
-    expect(list).toBe('#/plugin/harbor.tasks')
-    await click('.task-row .task-bot-pill')
+    const initialHash = location.hash
+    expect(initialHash).toBe('#/plugin/harbor.tasks')
+
+    // Left sidebar shows unified task-and-session tree (no category dropdown, no per-task fold) with Root & Child sessions directly visible
+    expect(container.querySelector('.task-list-switcher')).toBeNull()
+    expect(find('[data-group="todo"]')).toBeTruthy()
+    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Root')
+    expect(container.querySelectorAll('.task-tree__session')).toHaveLength(2)
+
+    // Click Root's session directly in the left tree -> opens native structured panel while keeping the left tree
+    await click('.task-tree__session')
+    const chatHash = location.hash
+    expect(chatHash).not.toBe(initialHash)
     expect(current().dataset.session).toBe(LOCAL_SESSION.sessionId)
     current().value = 'chat draft'
-    expect(find('.task-tree__session[aria-current]')).toBeTruthy()
-    await click('.hb-session-canvas .task-path button')
-    expect(go).toHaveBeenLastCalledWith(-1)
-    await pop(list)
-    expect(find('.task-lists [aria-current]').dataset.listKey).toBe('today')
-    // A descendant needs input while the parent's own conversation remains idle.
+    expect(find('.task-tree__session[aria-current="page"]')).toBeTruthy()
+
+    // Click task pill in native session topbar -> switches right pane back to Root detail
+    await click('.hb-session-canvas .task-path__back')
+    const rootHash = location.hash
+    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Root')
+
+    // A descendant session needs input while parent's own session remains idle
     act(() => useTerminalsStore.setState({ sessions: [LOCAL_SESSION, {
       ...sessions[1]!, status: 'waiting_input'
     }] }))
-    const parentPill = '[data-task-id=":root"] ~ .task-row__trail .task-bot-pill'
-    expect(find(parentPill).textContent).toMatch(/待回复|Waiting input/)
-    const push = vi.spyOn(window.history, 'pushState')
-    await click(parentPill)
-    expect(push).toHaveBeenCalledTimes(1)
+    expect(find('.task-attention__item').textContent).toContain('Child')
+    await click('.task-attention__item')
+    const terminalHash = location.hash
     expect(current().dataset.session).toBe(remote)
-    expect(find('.task-tree__children .task-tree__session[aria-current]')).toBeTruthy()
-    await click('.hb-session-canvas .task-path button')
-    expect(go).toHaveBeenLastCalledWith(-1)
-    await pop(list)
-    expect(document.activeElement).toBe(find(parentPill))
-    await click('[data-task-id=":root"]')
-    const parent = location.hash
-    expect(find('.task-attention button').textContent).toContain('Child')
-    await click('.task-attention button')
-    expect(current().dataset.session).toBe(remote)
-    expect(find('.task-tree__children .task-tree__session[aria-current]')).toBeTruthy()
-    await pop(parent)
-    const textarea = find('.task-editor .task-inline-card__notes')
+    expect(find('.task-tree__children .task-tree__session[aria-current="page"]')).toBeTruthy()
+    current().value = 'terminal draft'
+
+    // Select Child task in left tree and type an unsaved note draft
+    await click('.task-tree [data-task-id=":child"]')
+    const childHash = location.hash
+    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Child')
+    const textarea = find('.task-editor .task-inline-card__notes') as HTMLTextAreaElement
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'unsaved')
       textarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await click('.task-tree__line .task-tree__name')
-    const child = location.hash
-    expect(child).not.toBe(parent)
-    const sessionLink = '.task-editor .task-session-item__main'
-    act(() => find(sessionLink).focus())
-    await click(sessionLink)
-    expect(current().dataset.session).toBe(remote)
-    const terminal = location.hash
-    expect(terminal).not.toBe(child)
-    current().value = 'terminal draft'
+
+    // Switch back to Root's chat session in the left tree -> chat draft preserved!
     await click('.task-tree__session')
     expect(current().value).toBe('chat draft')
-    await pop(terminal)
-    expect(current().value).toBe('terminal draft')
-    await pop(child)
-    expect(document.activeElement).toBe(find(sessionLink))
-    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Child')
-    await pop(parent)
+
+    // Browser Back/Forward restores Child unsaved note draft and Terminal draft cleanly
+    await pop(childHash)
     expect((find('.task-editor .task-inline-card__notes') as HTMLTextAreaElement).value).toBe('unsaved')
-    await pop(list)
-    expect(document.activeElement).toBe(find('[data-task-id=":root"]'))
-    await pop(terminal)
+    await pop(terminalHash)
+    expect(current().value).toBe('terminal draft')
+    await pop(rootHash)
+    expect((find('.task-editor .task-inline-card__title') as HTMLTextAreaElement).value).toBe('Root')
+    await pop(terminalHash)
+
+    // Disconnecting makes zero task write calls and preserves terminal draft; disabling taskPlugin cleans up task UI
     await act(async () => emitSnapshot({ state: 'disconnected', error: null, wsUrl: '', serverInfo: null }))
     expect(current().value).toBe('terminal draft')
     expect(calls.mock.calls.filter(([, method]) => method.startsWith('task.') && method !== 'task.list')).toEqual([])

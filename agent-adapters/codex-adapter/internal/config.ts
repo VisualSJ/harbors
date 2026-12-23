@@ -15,13 +15,13 @@ const CODEX_MODE_CHOICES = enginePermissionChoices('codex')
 export function codexPermissionArgs(mode?: PermissionTier): readonly string[] {
   switch (mode) {
     case 'plan':
-      return ['--sandbox', 'read-only']
+      return ['-c', 'sandbox_mode="read-only"']
     case 'default':
-      return ['-c', 'approval_policy="untrusted"']
+      return ['-c', 'approval_policy="on-request"']
     case 'accept-edits':
-      return ['--sandbox', 'workspace-write', '-c', 'approval_policy="on-request"']
+      return ['-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="on-request"']
     case 'auto':
-      return ['--full-auto']
+      return ['-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"']
     case 'bypass':
       return ['--dangerously-bypass-approvals-and-sandbox']
     case undefined:
@@ -97,7 +97,7 @@ export async function codexConfig(home: string | undefined, initial?: string) {
     args() {
       const args: string[] = []
       if (model !== fallback) args.push('--model', model)
-      if (effort !== fallback) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+      if (effort !== fallback) args.push('--effort', effort)
       return args
     }
   }

@@ -7,8 +7,9 @@ import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { TaskBoard } from '../../../../frontend/feature-task/internal/TaskBoard.js'
 import { TaskDetail } from '../../../../frontend/feature-task/internal/TaskDetail.js'
 import { TaskInlineEditCard } from '../../../../frontend/feature-task/internal/TaskInlineCard.js'
+import { sortOpenRootTasks } from '../../../../frontend/feature-task/internal/TaskTree.js'
 import { taskRelations } from '../../../../frontend/feature-task/internal/task-planning.js'
-import type { TaskLinkedSessionOption } from '../../../../frontend/feature-task/internal/task-view.js'
+import { descendantAttention, type TaskLinkedSessionOption } from '../../../../frontend/feature-task/internal/task-view.js'
 
 const makeTask = (id: string | number, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
   id: String(id),
@@ -208,9 +209,14 @@ describe('TaskDetail secondary activity & relations sheet', () => {
       resolve(process.cwd(), 'frontend/feature-task/internal/TaskCenter.tsx'),
       'utf8'
     )
+    const sessionLinksSource = readFileSync(
+      resolve(process.cwd(), 'frontend/feature-task/internal/TaskSessionLinks.tsx'),
+      'utf8'
+    )
     expect(taskCenterSource).not.toContain('task-bot-digest')
-    expect(taskCenterSource).toContain('关联会话')
-    expect(taskCenterSource).toContain('Linked sessions')
+    expect(taskCenterSource).not.toContain('task-list-switcher')
+    expect(sessionLinksSource).toContain('关联会话')
+    expect(sessionLinksSource).toContain('Linked sessions')
 
     const sessions: TaskLinkedSessionOption[] = [
       {
@@ -273,6 +279,28 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     expect(boardHtml).toContain('data-heat="cool"')
     expect(boardHtml).toMatch(/待授权 · 3 个会话|Needs approval · 3 sessions/)
     expect(boardHtml).toMatch(/2 个会话|2 sessions/)
+
+    // Right-hand TaskCenter canvas no longer mounts a duplicate secondary TaskDetail drawer
+    expect(taskCenterSource).not.toContain('task-drawer')
+
+    // Plain unassigned tasks hide the competing "Assign Bot" pill even when Bots exist, and surface inline "+ Dependency"
+    const plainUnassigned = makeTask(22, { status: 'todo', assigneeBotId: null, sessionIds: [] })
+    const plainHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskInlineEditCard
+          task={plainUnassigned}
+          today="2026-12-19"
+          assignees={[{ id: 'bot-steward', name: 'Repo Steward' }]}
+          candidateBlockers={[{ id: 'dep-1', title: 'Setup DB', status: 'todo' }]}
+          onToggleComplete={vi.fn()}
+          onSaveFields={vi.fn(async () => true)}
+          onCommand={vi.fn()}
+          onCollapse={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    expect(plainHtml).not.toMatch(/aria-label="(指派 Bot|Assign Bot)"/)
+    expect(plainHtml).toMatch(/aria-label="(前置依赖|Dependencies)"/)
 
     // Expanded card works cleanly with `assignees={[]}` (Bot plugin disabled): hides Assign Bot, keeps Link Session + sorted list + unlink buttons.
     const expandedHtml = renderToStaticMarkup(
@@ -415,5 +443,67 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     )
     // Only 1 send button (for project session, NOT terminal)
     expect(linkedHtml.match(/class="task-session-item__send"/g)).toHaveLength(1)
+
+    // Archived / read-only important tasks still display the "! 重要 / ! Important" priority badge
+    const archivedImportant = makeTask(32, { archived: true, priority: 1 })
+    const archivedHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskInlineEditCard
+          task={archivedImportant}
+          today="2026-12-20"
+          onToggleComplete={vi.fn()}
+          onSaveFields={vi.fn(async () => true)}
+          onCommand={vi.fn()}
+          onCollapse={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    expect(archivedHtml).toMatch(/! 重要|! Important/)
+  })
+
+  it('sorts open root tasks across smart, priority, due, and created modes without hiding tasks', () => {
+    const today = '2026-12-23'
+    const roots = [
+      makeTask('old-today', { status: 'todo', priority: 2, planned: '2026-12-23', due: null, created: 100 }),
+      makeTask('new-high', { status: 'todo', priority: 0, planned: null, due: null, created: 300 }),
+      makeTask('mid-due-tomorrow', { status: 'todo', priority: 1, planned: '2026-12-24', due: null, created: 200 }),
+      makeTask('undated-newest', { status: 'todo', priority: 3, planned: null, due: null, created: 400 })
+    ]
+    const relations = taskRelations(roots)
+    const sessionsById = new Map<string, TaskLinkedSessionOption>()
+    const attention = descendantAttention(relations.byKey, { sessionsById, locale: 'zh' })
+    const baseOpts = { sessionsById, locale: 'zh' as const, attention }
+
+    // Smart: planned today -> urgent priority (<=1) -> upcoming planned -> undated
+    expect(sortOpenRootTasks(roots, today, { ...baseOpts, sortMode: 'smart' }).todo.map((t) => t.id)).toEqual([
+      'old-today',
+      'new-high',
+      'mid-due-tomorrow',
+      'undated-newest'
+    ])
+
+    // Priority: 0 -> 1 -> 2 -> 3
+    expect(sortOpenRootTasks(roots, today, { ...baseOpts, sortMode: 'priority' }).todo.map((t) => t.id)).toEqual([
+      'new-high',
+      'mid-due-tomorrow',
+      'old-today',
+      'undated-newest'
+    ])
+
+    // Due / planned: 2026-12-23 -> 2026-12-24 -> undated (broken by priority)
+    expect(sortOpenRootTasks(roots, today, { ...baseOpts, sortMode: 'due' }).todo.map((t) => t.id)).toEqual([
+      'old-today',
+      'mid-due-tomorrow',
+      'new-high',
+      'undated-newest'
+    ])
+
+    // Created: newest first (400 -> 300 -> 200 -> 100)
+    expect(sortOpenRootTasks(roots, today, { ...baseOpts, sortMode: 'created' }).todo.map((t) => t.id)).toEqual([
+      'undated-newest',
+      'new-high',
+      'mid-due-tomorrow',
+      'old-today'
+    ])
   })
 })

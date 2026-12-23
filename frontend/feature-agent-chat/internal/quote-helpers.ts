@@ -251,8 +251,18 @@ export function buildBuiltinSideChatCommands(t: TranslatorFn): readonly AgentCom
   ]
 }
 
+function stripQuotePreviewMarkdown(raw: string): string {
+  return raw
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(^|\s)[#>-]+\s+/g, '$1')
+}
+
 export function formatQuoteChipPreview(quote: Pick<ChatQuoteItem, 'text' | 'lang'>): string {
-  const singleLine = quote.text.replace(/\s+/g, ' ').trim()
+  const source = quote.lang ? quote.text : stripQuotePreviewMarkdown(quote.text)
+  const singleLine = source.replace(/\s+/g, ' ').trim()
   if (singleLine.length <= 72) return singleLine
   return `${singleLine.slice(0, 71).trimEnd()}…`
 }

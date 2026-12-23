@@ -1,5 +1,8 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { TurnView } from '../../../../frontend/feature-agent-chat/internal/TurnView.js'
 
 describe('TurnView message role separation', () => {
@@ -41,23 +44,137 @@ describe('turn activity timeline', () => {
     messageId: 'a', role: 'thinking' as const, text: 'abc', startedAtMs: 0, updatedAtMs: 0
   }
 
-  it('orders by sequence even on timestamp ties and times adjacent thoughts as one phase', () => {
-    const html = renderToStaticMarkup(<TurnView active={false} turn={{
-      ...turn,
-      messages: [
-        { ...thought, startSeq: 1 },
-        { ...thought, startSeq: 2, messageId: 'b' },
-        { ...thought, startSeq: 4, role: 'assistant', text: 'progress', startedAtMs: 500 },
-        { ...thought, startSeq: 6, startedAtMs: 1500 }
-      ],
-      tools: [
-        { ...tool, startSeq: 3 },
-        { ...tool, startSeq: 5, toolCallId: 'two', toolName: 'shell', input: { cmd: 'echo check' } }
-      ]
-    }} />)
-    expect(html).toMatch(/Thought for 0.5s.*Used.*…\/edit\/test.py.*progress.*Ran.*echo check.*Thought for 1.0s/s)
-    expect(html).not.toContain('Edited')
-    expect(html).not.toContain('2 steps')
+  it('collapses completed multi-entry workblocks into a single Worked-for summary and expands ordered timeline on click', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(
+          <TurnView
+            active={false}
+            turn={{
+              ...turn,
+              messages: [
+                { ...thought, startSeq: 1 },
+                { ...thought, startSeq: 2, messageId: 'b' },
+                { ...thought, startSeq: 4, role: 'assistant', text: 'progress', startedAtMs: 500 },
+                { ...thought, startSeq: 6, startedAtMs: 1500 }
+              ],
+              tools: [
+                { ...tool, startSeq: 3 },
+                { ...tool, startSeq: 5, toolCallId: 'two', toolName: 'shell', input: { cmd: 'echo check' } }
+              ]
+            }}
+          />
+        )
+      })
+      const triggers = host.querySelectorAll<HTMLButtonElement>('.hb-chat-workblock__trigger')
+      expect(triggers).toHaveLength(2)
+      expect(triggers[0]?.textContent).toMatch(/Worked for 1\.5s · 1 step|用时 1\.5 秒 · 1 个步骤/)
+      expect(triggers[1]?.textContent).toMatch(/Worked for 2\.0s · 1 step|用时 2\.0 秒 · 1 个步骤/)
+      expect(host.querySelector('.hb-chat-workblock__body')).toBeNull()
+
+      // Expand both workblocks to verify exact sequence order and merged thinking duration
+      act(() => {
+        triggers[0]!.click()
+        triggers[1]!.click()
+      })
+      expect(host.innerHTML).toMatch(/Thought for 0\.5s.*Used.*…\/edit\/test\.py.*progress.*Ran.*echo check.*Thought for 1\.0s/s)
+      expect(host.innerHTML).not.toContain('Edited')
+      expect(host.innerHTML).not.toContain('2 steps')
+    } finally {
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('folds earlier completed groups while running so only the latest active group stays expanded, and replaces unknown tool names', () => {
+    const runningHtml = renderToStaticMarkup(
+      <TurnView
+        active
+        turn={{
+          turnId: 't-live',
+          startedAtMs: 0,
+          status: 'running',
+          messages: [
+            { messageId: 'th-1', role: 'thinking', text: 'plan 1', startedAtMs: 0, updatedAtMs: 400, startSeq: 1 },
+            { messageId: 'th-2', role: 'thinking', text: 'plan 2', startedAtMs: 2000, updatedAtMs: 2500, startSeq: 4 }
+          ],
+          tools: [
+            {
+              toolCallId: 'u1',
+              toolName: 'unknown',
+              input: { description: 'Subagent check' },
+              startedAtMs: 400,
+              finishedAtMs: 1200,
+              status: 'completed',
+              startSeq: 2
+            },
+            {
+              toolCallId: 'f1',
+              toolName: 'bash',
+              input: { cmd: 'python3 broken.py' },
+              startedAtMs: 1200,
+              finishedAtMs: 1800,
+              status: 'failed',
+              startSeq: 3
+            },
+            {
+              toolCallId: 'live-1',
+              toolName: 'read_file',
+              input: { path: '/repo/final.ts' },
+              startedAtMs: 2500,
+              status: 'running',
+              startSeq: 5
+            }
+          ]
+        }}
+      />
+    )
+    expect(runningHtml).toMatch(/Completed 2 earlier steps|已完成前 2 个步骤/)
+    expect(runningHtml).not.toContain('python3 broken.py')
+    expect(runningHtml).toContain('final.ts')
+
+    // Once completed with an assistant reply, even self-healed failed intermediate steps collapse cleanly and unknown tool uses fallback
+    const finishedHtml = renderToStaticMarkup(
+      <TurnView
+        active={false}
+        turn={{
+          turnId: 't-done',
+          startedAtMs: 0,
+          finishedAtMs: 22_000,
+          status: 'completed',
+          messages: [
+            { messageId: 'th-1', role: 'thinking', text: 'plan', startedAtMs: 0, updatedAtMs: 1000, startSeq: 1 },
+            { messageId: 'ans', role: 'assistant', text: 'Fixed it.', startedAtMs: 21_500, updatedAtMs: 22_000, startSeq: 4 }
+          ],
+          tools: [
+            {
+              toolCallId: 'u1',
+              toolName: 'unknown',
+              input: {},
+              startedAtMs: 1000,
+              finishedAtMs: 10_000,
+              status: 'completed',
+              startSeq: 2
+            },
+            {
+              toolCallId: 'f1',
+              toolName: 'bash',
+              input: { cmd: 'exit 1' },
+              startedAtMs: 10_000,
+              finishedAtMs: 21_000,
+              status: 'failed',
+              startSeq: 3
+            }
+          ]
+        }}
+      />
+    )
+    expect(finishedHtml).toMatch(/Worked for 21s · 2 steps|用时 21 秒 · 2 个步骤/)
+    expect(finishedHtml).not.toContain('exit 1')
+    expect(finishedHtml).not.toContain('unknown')
   })
 
   it('uses structured kinds, wall time and initially collapses completed groups', () => {

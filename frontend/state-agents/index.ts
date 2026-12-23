@@ -25,4 +25,4 @@ export {
 
 export type { AgentHistoryState } from './internal/history.js'
 
-export { useTextDraft, useSessionQueue, removeTextDraft } from './internal/composer.js'
+export { useTextDraft, useSessionQueue, removeTextDraft, seedTextDraft } from './internal/composer.js'

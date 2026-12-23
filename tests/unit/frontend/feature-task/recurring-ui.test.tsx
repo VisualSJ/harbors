@@ -7,6 +7,12 @@ import { sharedProtocolClient as client } from '../../../../frontend/protocol-cl
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 import { localDay } from '../../../../frontend/feature-task/internal/task-planning.js'
 
+async function openRecurringOverview(el: HTMLElement) {
+  await act(async () => {
+    el.querySelector<HTMLButtonElement>('[data-fold="recurring"] .task-tree__fold-toggle')!.click()
+  })
+}
+
 it('renders inline calendar recurring rules, autostart reminder banner, run-now, and missed-run confirm button', async () => {
   const now = Date.now()
   const today = localDay()
@@ -82,7 +88,10 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
 
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
-  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connectedSnap)
+    return () => {}
+  })
   vi.spyOn(client, 'call').mockImplementation(async (method) => {
     if (method === 'daemon.autostart') {
       return { ok: true, value: { supported: true, enabled: false, platform: 'darwin' } }
@@ -117,7 +126,7 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
     )
   )
 
-  // In Today list, missed instance displays missed time + one-click Run now button calling confirmMissedRun
+  // In Today list, auto-selected missed instance displays missed time + one-click Run now button calling confirmMissedRun
   expect(el.textContent).toMatch(/错过 .* 预定运行|Missed .* run/)
   const confirmBtn = [...el.querySelectorAll('button')].find((b) =>
     /立即运行|Run now/.test(b.textContent || '')
@@ -125,12 +134,11 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
   await act(async () => confirmBtn.click())
   expect(actions[0]).toMatchObject({ action: 'confirmMissedRun', id: missedInstance.id })
 
-  // Switch to Recurring list
-  await act(async () =>
-    el.querySelector<HTMLButtonElement>('.task-lists [data-list-key=recurring]')!.click()
-  )
+  // Expand bottom Recurring fold and open Recurring overview
+  await openRecurringOverview(el)
   await act(async () => {})
 
+  expect(el.querySelector('.task-tree__rule')?.textContent).toContain('Weekday briefing')
   expect(el.textContent).toMatch(/每个工作日 09:00|Weekdays 09:00/)
   expect(el.textContent).toMatch(/等待当前一期完成后继续|Waiting for current run to finish/)
   expect(el.textContent).toContain('RD Bot · plan')
@@ -149,10 +157,8 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
   await act(async () => runNowRuleBtn.click())
   expect(actions[1]).toMatchObject({ action: 'runNow', id: rule.id })
 
-  // Clicking rule row opens inline editor (no modal!)
-  await act(async () =>
-    el.querySelector<HTMLButtonElement>('.recurring-rule .task-card')!.click()
-  )
+  // Clicking rule in left tree bottom fold directly opens inline rule editor (no modal!)
+  await act(async () => el.querySelector<HTMLButtonElement>('[data-fold="recurring"] .task-tree__rule')!.click())
   expect(el.querySelector('.recurring-inline-card')).not.toBeNull()
   expect(el.querySelector('.hb-modal.task-schedule')).toBeNull()
 })
@@ -194,7 +200,10 @@ it('shows re-authorization badge and triggers resume when a Bot recurring rule l
   const actions: unknown[] = []
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
-  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => { cb(connectedSnap); return () => {} })
+  vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
+    cb(connectedSnap)
+    return () => {}
+  })
   vi.spyOn(client, 'call').mockResolvedValue({ ok: true, value: { supported: true, enabled: true, platform: 'darwin' } })
   vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args) => {
     if (method === 'task.list') return { ok: true, value: [structuredClone(rule)] }
@@ -215,9 +224,7 @@ it('shows re-authorization badge and triggers resume when a Bot recurring rule l
   await act(async () =>
     root.render(<TaskCenter active assignees={[{ id: 'bot-rd', name: 'RD Bot', host: '' }]} />)
   )
-  await act(async () =>
-    el.querySelector<HTMLButtonElement>('.task-lists [data-list-key=recurring]')!.click()
-  )
+  await openRecurringOverview(el)
   await act(async () => {})
 
   expect(el.querySelector('[data-testid="recurring-reauth-badge"]')).not.toBeNull()

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { SessionRecord } from '@harbor/contracts'
-import { Banner, Button, Modal, useT } from '../../design-system/index.js'
+import { ArchiveIcon, Banner, Button, Modal, Tooltip, TrashIcon, useT } from '../../design-system/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../protocol-client/index.js'
 
 interface Props {
@@ -24,14 +24,25 @@ export function SessionGroupAction({ rows, action, name, busy, canMutate, run }:
   const eligible = new Set(ids)
   const current = sharedProtocolClient.getConnectionSnapshot()
   const cancel = () => setPending(null)
+  const label = t(action === 'archive' ? 'session.archiveAll' : 'session.deleteAll')
+  const Icon = action === 'archive' ? ArchiveIcon : TrashIcon
   return (
     <>
-      <Button size="sm" variant="ghost" disabled={busy || !ids.length} onClick={() => {
-        if (action === 'archive') run(ids, action)
-        else setPending({ ids, connection: current })
-      }}>
-        {t(action === 'archive' ? 'session.archiveAll' : 'session.deleteAll')}
-      </Button>
+      <Tooltip content={label}>
+        <Button
+          size="sm"
+          variant="ghost"
+          className={`hb-session-group-action${action === 'delete' ? ' hb-session-group-action--danger' : ''}`}
+          aria-label={label}
+          disabled={busy || !ids.length}
+          onClick={() => {
+            if (action === 'archive') run(ids, action)
+            else setPending({ ids, connection: current })
+          }}
+        >
+          <Icon size={13.5} aria-hidden />
+        </Button>
+      </Tooltip>
       {pending && (
         <Modal open title={t('session.deleteAll')} onClose={cancel}
           footer={<>
