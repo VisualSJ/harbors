@@ -79,6 +79,7 @@ import { createHubConnector, type HubConnectorHandle } from './hub-connector.js'
 import { loadOrCreateNodeIdentity, type NodeIdentity } from './identity.js'
 import {
   createPeerHandshakeManager,
+  DelegateStartRejected,
   type PeerPermissionsPayload,
   type PeerRouteLink,
   type PendingSasApproval
@@ -1065,6 +1066,9 @@ export function createNodes(options: CreateNodesOptions) {
       const active = selectOptimalRoute(peerNodeId)
       const peerGrant = peerToEffectiveGrant(peerRecord)
       if (!peerRecord || peerRecord.paused || !active?.supportsControl || peerGrant.grant === 'none') {
+        if (input.op === 'delegate' && input.action === 'start') {
+          throw new DelegateStartRejected('未授权工作台控制')
+        }
         throw new Error('未授权工作台控制')
       }
       const pairingVersion = routeMeta?.pairingVersion ?? active.pairingVersion
@@ -3689,7 +3693,14 @@ export function createNodes(options: CreateNodesOptions) {
 
     async callPeer(nodeId: string, rawInput: NodeOperation, callOptions?: { readonly personalTask?: boolean }) {
       if (unavailable) throw new Error('节点不可用')
-      const input = NodeOperation.parse(rawInput)
+      const parsed = NodeOperation.safeParse(rawInput)
+      if (!parsed.success) {
+        if (rawInput.op === 'delegate' && rawInput.action === 'start') {
+          throw new DelegateStartRejected('无效的委派启动参数')
+        }
+        throw parsed.error
+      }
+      const input = parsed.data
       const myId = ensureIdentity().nodeId
       if (nodeId === myId) {
         return options.execute(input, { nodeId, name: state.name, isLocalSelf: true })
@@ -3802,6 +3813,7 @@ export function createNodes(options: CreateNodesOptions) {
         throw new Error('节点不可用')
       }
       const input = NodeOperation.parse(p.input)
+      if (input.op === 'taskSync') throw new Error('任务账本同步仅限内部节点通道')
       const myId = ensureIdentity().nodeId
       if (
         conn.deviceId &&
@@ -3828,15 +3840,7 @@ export function createNodes(options: CreateNodesOptions) {
         if (!after || !after.workbench) throw new Error('访问权限已变化')
         return result
       }
-      const outboundInput: NodeOperation =
-        input.op === 'taskSync'
-          ? input
-          : {
-              ...input,
-              viaPhone: conn.deviceId ? true : undefined,
-              delegatedCapabilities
-            }
-      const result = await active.call(outboundInput)
+      const result = await active.call({ ...input, viaPhone: conn.deviceId ? true : undefined, delegatedCapabilities })
       const after = selectOptimalRoute(p.nodeId)
       if (!after || !after.workbench) throw new Error('访问权限已变化')
       if (input.op === 'list') return NodeSnapshot.parse(result)

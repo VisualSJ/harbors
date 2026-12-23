@@ -9,8 +9,10 @@
 | 通道 | 适用客户端 | 端点与权限 | 鉴权方式 |
 | :--- | :--- | :--- | :--- |
 | **Local Unix Socket / Named Pipe** | `harbor` CLI、本地脚本 | `~/.harbor/run/daemon.sock` (`0o600`, 父目录 `0o700`) / Windows Owner-SID Named Pipe | 连接建立后首帧发送 `hello` + 常量时间校验 `daemon.token` |
-| **Daemon WebSocket** | 工作台代理、独立前端或桌面壳 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
+| **Daemon WebSocket** | 工作台代理或持有本机凭据的可信原生客户端 | `ws://<host>:<port>/ws` 或经 TLS 终止后的 `wss://.../ws`（默认绑定 `127.0.0.1`） | 校验 `Host` 与 `Origin` 白名单（无 `Origin` 与回环默认允许；远程/桌面 Origin 需配置在 `allowedOrigins` 中），`hello` 握手帧携带 `token` |
 | **局域网内置 Hub WSS/WS** | 已授权浏览器 | `ws(s)://<可达的主机地址>:<port>/ws`（默认关闭，`allowLan = true` 显式启用；支持可选 fail-closed 本地 TLS） | 无 Cookie，经应用层 **E2EE v2**（Ed25519 身份密钥 + X25519 前向保密 + transcript 绑定 AES-256-GCM + 6 位 SAS 核验）接入 |
+
+本机浏览器仅向同源工作台代理提交临时会话。代理核验后替换 HELLO 凭据，浏览器不读 `daemon.token`。直接接入的原生程序须满足[本机凭据与目录条件](../architecture/runtime-layout.md)。
 
 ### 1.1 能力协商 (`hello` 握手)
 
@@ -31,7 +33,7 @@ RPC 客户端在业务请求前完成 `hello` 握手，校验身份、协议代�
 | :--- | :--- | :--- | :--- |
 | `0x01` | `CTRL_RPC_REQ` | Client → Server | UTF-8 JSON-RPC 2.0 请求帧 `{ id, method, params }` |
 | `0x02` | `CTRL_RPC_RES` | Server → Client | UTF-8 JSON-RPC 2.0 响应帧 `{ id, result | error }` |
-| `0x03` | `CTRL_EVENT` | Server → Client | UTF-8 JSON 服务端主动推送事件（`AgentEvent`, `WorkspaceEvent`, `SessionEvent`, `BotEvent`、本机 `lan.changed`、定向 `terminal.control`） |
+| `0x03` | `CTRL_EVENT` | Server → Client | UTF-8 JSON 服务端主动推送事件（`AgentEvent`, `WorkspaceEvent`, `SessionEvent`, `BotEvent`、本机 `hub.changed`、定向 `terminal.control`） |
 | `0x11` | `PTY_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][raw_bytes]`（终端按键输入） |
 | `0x12` | `PTY_FENCED_WRITE` | Client → Server | `[u16 BE sid_len][sid_utf8][i32 BE expected_fg_pgid][raw_bytes]`（**前台进程组围栏写入**） |
 | `0x13` | `PTY_FLOW` | Client → Server | `[u16 BE sid_len][sid_utf8][u8 action: 0=pause, 1=resume]`（背压流控，服务端自带 5s 超时防死锁） |
@@ -193,7 +195,7 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 - 状态与备注动作：
   - `create` / `edit`：新建或编辑内容。选择 Bot、计划日期或截止日期不派发。`launchSafetyMode` 可选，缺省使用目标 Bot 默认，显式模式仅覆盖本次新会话，目标不支持时提示重选。
   - `link` / `unlink`：手动单向关联或解绑已有会话书签（支持本机与跨机项目对话、Bot 对话、Worker 与持久终端）；`link` 绝不向目标会话发送消息，`unlink` 仅移除书签引用、绝不关闭或删除原会话。
-  - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。已绑定会话不自动投递，目标离线等待，结果未知先核实。
+  - `start` / `take`：依赖满足的 `todo` 进入 `in_progress`。与定时、循环触发共用[启动规则](../design/features/task.md)。已绑定会话不自动投递，目标离线等待。纯计算节点启动结果未知时保持 `in_progress`，重启后仅按预留号查询。见[节点入口和核实语义](nodes.md#跨主机委派启动)。
   - `backlog` / `reopen`：`backlog` 退回 `todo` 并清空会话关联；正常已完成任务的 `reopen`（含撤销勾选）完整保留全部 `sessionIds` 并在有关联会话且无阻塞时恢复为 `in_progress`；存在 `launchError` 时的 `reopen` 仅清除失败的首条自动派发会话并保留手动追加的其余书签。
   - `complete` / `cancel`：将任务直接标记为 `done` 或 `cancelled`（若该任务由 `after_completion` 循环母版派生，同时按母版 `afterDays` 与 `timeZone` 排定母版下一周期）。
   - `comment`：追加个人备注到 `history`，不触发任何会话消息。

@@ -133,6 +133,11 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       { timeout: 8000 }
     )
 
+    // Ledger exchange stays internal even after both sides opt in.
+    await expect(b.call('node.call', {
+      nodeId: a.nodeId, input: { op: 'taskSync', versionVector: {} }
+    })).rejects.toThrow()
+
     // Disconnect A, then enable bidirectional syncTasks between B <-> C -> A's task relays through B to C!
     await a.close()
     await vi.waitFor(
@@ -177,6 +182,18 @@ it('relays roaming task ledger across A <-> B <-> C, purges mixed data without t
       { timeout: 8000 }
     )
     expect((await a.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)).some((t) => t.id === taskA.id)).toBe(true)
+
+    // A peer rejection must survive the encrypted response and stop scheduler retries.
+    const refused = await b.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, {
+      action: 'create', fields: { title: 'Missing Bot', assigneeBotId: `@${a.nodeId}/bot_missing` }
+    })
+    await b.call(RPC_METHOD.TASK_CHANGE, { action: 'start', id: refused.id })
+    await vi.waitFor(async () => {
+      const tasks = await b.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+      expect(tasks.find(t => t.id === refused.id)).toMatchObject({
+        status: 'todo', launchError: expect.stringContaining('未找到指定 Bot')
+      })
+    }, { timeout: 8000 })
 
     // Idempotent reservedSessionId on pure-compute-node Bot delegate start
     const bot = await a.call<BotRecord>('bot.create', { name: 'Runner', agentKind: 'delegation-fixture' })

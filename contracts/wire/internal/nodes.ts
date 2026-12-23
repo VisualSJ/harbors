@@ -231,6 +231,7 @@ export const NodeProgress = z.object({
 })
 export type NodeProgress = z.infer<typeof NodeProgress>
 export const NodeDelegateResult = z.object({
+  sessionState: z.enum(['missing', 'archived', 'present']).optional(),
   sessionId: id,
   botId: id,
   title: z.string(),

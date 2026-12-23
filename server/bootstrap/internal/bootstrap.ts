@@ -4,13 +4,13 @@ import { createResources, normalizeResourceRoots, parseEnvResourceRoots } from '
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
-import { createNodes, type RemoteBrowserDispatcherBridge } from '../../nodes/index.js'
+import { DelegateStartRejected, createNodes, type RemoteBrowserDispatcherBridge } from '../../nodes/index.js'
 import { createPluginSlots } from './plugin-slots.js'
 import { createAutostartManager } from './autostart.js'
 import { createBotInstructionSyncController } from './bot-sync.js'
 import { runReplyOnlyAdapterTurn } from './evolution-runner.js'
 import { createBusinessControl, validateBusinessSelection } from './business-control.js'
-import { createBusinessPlugins } from './business-plugins.js'
+import { createBusinessPlugins, remoteTaskLaunch } from './business-plugins.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
@@ -601,6 +601,14 @@ export async function startHarborDaemon(
           kickoff: () => agentSupervisor.sendTurn(sessionId, prompt)
         }
       },
+      async probeRemoteConversation(hostId, botId, reservedSessionId) {
+        const result = await nodes.callPeer(hostId, {
+          op: 'delegate', action: 'status', sessionId: reservedSessionId, botId, afterSeq: 0,
+          origin: { botId: 'harbor-task', sessionId: reservedSessionId }
+        }) as NodeDelegateResult
+        if (result.sessionState === 'missing' || (!result.sessionState && result.status === 'failed')) return null
+        return remoteTaskLaunch(result, reservedSessionId, botId)
+      },
       async startRemoteConversation(hostId, botId, reservedSessionId, title, prompt, options) {
         const current = nodes.nodeStatus()
         const peer = current?.peers.find((p) => p.nodeId === hostId)
@@ -622,12 +630,12 @@ export async function startHarborDaemon(
             sessionId: reservedSessionId
           }
         }, { personalTask: options?.personalOwner === true }).catch(error => {
-          if (options?.nativeLaunchMode) {
-            throw Error(`目标主机未能使用原厂启动模式；旧版本可能不支持，请更新目标主机或重新选择。${error instanceof Error ? error.message : String(error)}`)
+          if (options?.nativeLaunchMode && error instanceof DelegateStartRejected) {
+            throw new DelegateStartRejected(`目标主机未能使用原厂启动模式；旧版本可能不支持，请更新目标主机或重新选择。${error.message}`)
           }
           throw error
         })) as NodeDelegateResult
-        return { sessionId: res.sessionId, hostName: peer.alias || peer.name || hostId.slice(0, 8) }
+        return { ...remoteTaskLaunch(res, reservedSessionId, botId), hostName: peer.alias || peer.name || hostId.slice(0, 8) }
       }
     },
     hasLiveExecution: () => sessionService.listSessions().some(s =>

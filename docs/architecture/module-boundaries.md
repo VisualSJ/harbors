@@ -74,16 +74,16 @@ tests/unit/<layer>/<module-name>/  # 独立单元测试
 
 ## 4. 各层级内部逻辑模块与单向 DAG 清单
 
-规则约定：只允许较高 Level 单向依赖较低 Level；同一 Level 的平铺模块之间默认禁止互相引用。
+较高 Level 才能依赖较低 Level，同级默认隔离，独立扩展另受专门规则约束。目录树中的 `->` 表示允许的依赖方向，仍须满足模块隔离规则。下表另列本次检查得到的实际静态导入。
 
 ### 4.1 `contracts/`（L0 契约层）
 ```text
 contracts/
 ├── primitives/          # [Level 0] 基础 ID、错误码、Result、时间戳
 ├── events/              # [Level 1] TerminalEvent / AgentEvent / WorkspaceEvent -> primitives
-├── compat/              # 协议协商、能力交集、安全下限与相邻代转换链
+├── compat/              # [Level 0] 协议协商、能力交集、安全下限与相邻代转换链
 ├── ports/               # [Level 2] IPtyRuntime / IProcessHostClient / IAgentRegistry / IStorage -> primitives, events
-├── wire/                # [Level 2] JSON-RPC Schema / Binary Frame / Capabilities -> primitives, events
+├── wire/                # [Level 2] JSON-RPC Schema / Binary Frame / Capabilities -> primitives, events, compat
 └── index.ts
 ```
 
@@ -134,7 +134,7 @@ core/
 ├── workspace/           # [Level 1] Git Worktree 创建、Hooks 与四重防误删状态机 -> storage, event-bus
 ├── session/             # [Level 1] 持久会话、能力复核与归档，通过注入的 Runtime 调用执行层
 ├── agent-supervisor/    # [Level 2] 双轨 Agent 生命周期协调、休眠唤醒与摘要等待 -> session, event-bus
-├── worker/              # [Level 2] 派发、续派、结果通知与并发控制 -> session, event-bus
+├── worker/              # [Level 2] 派发、续派、结果通知与并发控制 -> session, event-bus, storage, workspace
 ├── task/                # [独立扩展] 个人任务看板：任务文档、依赖图、周期规则与操作历史（零会话/Bot/Worker 依赖）
 ├── evolution/           # [独立扩展] Bot 记忆后台提炼：0 Token 信号筛选、replyOnly 提取与 Checkbox CAS 候选写入（零核心子模块依赖）
 ├── bot/                 # [Level 3] 多 Bot 实体、SOUL/MEMORY 文件同步与对话创建 -> session
@@ -191,14 +191,38 @@ frontend/
 ├── plugin-runtime/      # [Level 2] 前端签名插件发布加载与版本管理面板 -> design-system, plugin-api
 ├── workbench/           # [Level 2] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system, plugin-api
 ├── feature-terminal/    # [Level 2] xterm.js 终端视图 -> design-system, state-terminals
-├── feature-agent-chat/  # [Level 2] 原生 Agent / Bot 聊天视图 -> design-system, state-agents, markdown-renderer
-├── feature-task/        # [Level 2] 独立可选任务看板（清单、三栏看板、层级、循环规则与只读对话镜像）-> design-system, state-tasks, markdown-renderer
+├── feature-agent-chat/  # [Level 3] 原生 Agent / Bot 聊天视图 -> design-system, state-agents, state-resources, state-settings, markdown-renderer, agent-ui
+├── feature-task/        # [Level 2] 独立可选任务看板（清单、三栏看板、层级、循环规则与只读对话镜像）-> design-system, state-tasks, markdown-renderer, plugin-api
 ├── feature-developer/   # [Level 2] 目标主机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
 ├── feature-settings/    # [Level 3] 设置中心与运行默认值 -> plugin-api, state-*, agent-ui, design-system
-├── feature-bot/         # [Level 3] Bot 侧栏、资料与会话操作 -> plugin-api, state-bots, agent-ui, design-system
-├── app-shell/           # [Level 4] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-*, state-*
+├── feature-bot/         # [Level 3] Bot 侧栏、资料与会话操作 -> plugin-api, state-bots, state-agents, state-settings, agent-ui, design-system
+├── app-shell/           # [Level 4] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-agent-chat, feature-bot, feature-settings, agent-ui, design-system, plugin-api, protocol-client, state-agents, state-bots, state-settings, state-terminals, state-workspaces
 ├── main.tsx             # [Level 5] 内置插件清单与 React 组合入口
 └── index.ts
+```
+
+#### 静态依赖核对
+
+以 `pnpm exec depcruise --config .dependency-cruiser.cjs -T json contracts core frontend` 的 `source` 和 `dependencies[].resolved` 为准，按包内一级目录去重，排除自身、包入口和第三方库。下表限定在本次核对的模块。各行实际导入减允许依赖均为空。所有 `feature-*` 之间保持隔离，任务页由 `main.tsx` 装配。
+
+| 模块 | 实际导入 | 允许但当前未导入 |
+| --- | --- | --- |
+| contracts/wire | compat、events、primitives | 无 |
+| contracts/compat | 无 | 无 |
+| core/workspace | event-bus | storage |
+| core/worker | 无 | session、event-bus、storage、workspace |
+| frontend/feature-agent-chat | agent-ui、design-system、markdown-renderer、state-agents、state-resources、state-settings | 无 |
+| frontend/feature-task | design-system、markdown-renderer、plugin-api、state-tasks | 无 |
+| frontend/feature-bot | agent-ui、design-system、plugin-api、state-agents、state-bots、state-settings | 无 |
+
+Core 的层级表与独立扩展登记见[依赖门禁](../../.dependency-cruiser.cjs)。新增模块必须先登记。下图虚线表示运行时注入或回调，不能据此添加静态导入。
+
+```mermaid
+flowchart LR
+  Bootstrap[server/bootstrap] -. 注入任务服务 .-> Plugins[业务插件组合器]
+  Bootstrap -. 注入 Bot 启动与状态查询 .-> Plugins
+  Main[frontend/main.tsx] -. 注册任务页 .-> Shell[工作台宿主]
+  Shell -. 导航回调 .-> Task[任务页]
 ```
 
 #### 内置工作台插件

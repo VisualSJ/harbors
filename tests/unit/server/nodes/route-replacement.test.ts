@@ -48,6 +48,22 @@ it('keeps the workbench channel and selects the replacement when the only Hub ro
     expect(openWorkbench).toHaveBeenCalledOnce()
     expect(close).not.toHaveBeenCalled()
 
+    const local = { id: 'local', sendEvent: () => true, sendPtyData: () => true }
+    const browser = { ...local, deviceId: 'phone', multiHost: true }
+    const sync = { op: 'taskSync', versionVector: {} } as const
+    for (const nodeId of [id, nodes.nodeStatus().nodeId]) {
+      await expect(nodes.request('node.call', { nodeId, input: sync }, local)).rejects.toThrow('仅限内部')
+      await expect(nodes.request('node.call', { nodeId, input: sync }, browser)).rejects.toThrow()
+    }
+    await expect(nodes.callPeer(id, sync)).rejects.toThrow('未开启')
+    const task = { op: 'task', command: { action: 'create', fields: { title: 'Test' } } }
+    await expect(nodes.request('node.call', { nodeId: id, input: task }, browser)).rejects.toThrow('远程工作台')
+    await expect(nodes.request('node.call', { nodeId: id, input: task }, local)).resolves.toBe(true)
+    await expect(nodes.request('node.call', { nodeId: id, input: request }, browser)).resolves.toEqual({ result: 'new' })
+    for (const method of ['device.rename', 'node.call']) {
+      await expect(nodes.request('node.call', { nodeId: id, input: { ...request, method } }, browser)).rejects.toThrow()
+    }
+
     replacement.close()
     expect(close).toHaveBeenCalledOnce()
     await expect(callbacks.onExecuteRequest(id, request)).rejects.toThrow('未授权工作台控制')

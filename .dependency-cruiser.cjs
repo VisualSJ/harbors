@@ -1,3 +1,18 @@
+const { readdirSync } = require('node:fs')
+const { join } = require('node:path')
+
+const coreLevels = [
+  ['event-bus', 'storage'],
+  ['workspace', 'session'],
+  ['agent-supervisor', 'worker'],
+  ['bot']
+]
+const registered = new Set([...coreLevels.flat(), 'task', 'evolution'])
+for (const entry of readdirSync(join(__dirname, 'core'), { withFileTypes: true })) {
+  if (entry.isDirectory() && !['dist', 'dist-types', 'node_modules'].includes(entry.name) &&
+      !registered.has(entry.name)) throw Error('Unregistered core module: ' + entry.name)
+}
+
 /** @type {import('dependency-cruiser').IConfiguration} */
 module.exports = {
   forbidden: [
@@ -113,7 +128,7 @@ module.exports = {
       name: 'contracts-primitives-leaf',
       severity: 'error',
       from: { path: '^contracts/primitives/' },
-      to: { path: '^contracts/(events|ports|wire)/' }
+      to: { path: '^contracts/(compat|events|ports|wire)/' }
     },
     {
       name: 'contracts-events-no-upward',
@@ -167,30 +182,15 @@ module.exports = {
     },
 
     // 10. core/ 内部单向 DAG
-    {
-      name: 'core-level0-isolated',
+    ...coreLevels.map((modules, level) => ({
+      name: `core-level${level}-isolated`,
       severity: 'error',
-      from: { path: '^core/(event-bus|storage)/' },
+      from: { path: `^core/(${modules.join('|')})/` },
       to: {
-        path: '^core/(event-bus|storage|workspace|session|agent-supervisor|bot)/',
+        path: `^core/(${coreLevels.slice(level).flat().join('|')})/`,
         pathNot: '^core/$1/'
       }
-    },
-    {
-      name: 'core-level1-isolated',
-      severity: 'error',
-      from: { path: '^core/(workspace|session)/' },
-      to: {
-        path: '^core/(workspace|session|agent-supervisor|bot)/',
-        pathNot: '^core/$1/'
-      }
-    },
-    {
-      name: 'core-level2-isolated',
-      severity: 'error',
-      from: { path: '^core/agent-supervisor/' },
-      to: { path: '^core/bot/' }
-    },
+    })),
 
     {
       name: 'core-task-isolated',

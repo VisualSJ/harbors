@@ -1,3 +1,6 @@
+import { DelegateStartRejected } from '../../../../server/nodes/index.js'
+import { remoteTaskLaunch } from '../../../../server/bootstrap/internal/business-plugins.js'
+import { NodeDelegateResult } from '@harbor/contracts'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
 import { startWsTransport } from '../../../../server/transport-ws/index.js'
@@ -33,8 +36,7 @@ import { createBusinessPlugins, type TaskBotLauncher } from '../../../../server/
 import { createPluginSlots } from '../../../../server/bootstrap/internal/plugin-slots.js'
 import type { BusinessId } from '../../../../server/bootstrap/internal/business-runtime.js'
 
-function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher) {
-  const dir = mkdtempSync(join(tmpdir(), 'hb-business-'))
+function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher, dir = mkdtempSync(join(tmpdir(), 'hb-business-'))) {
   const path = join(dir, 'state.db')
   const storage = createSqliteStorage(path)
   const eventBus = createEventBus()
@@ -77,15 +79,21 @@ function fixture(enabled: BusinessId[], taskLauncher?: TaskBotLauncher) {
     },
     enabled
   )
-  onTestFinished(() => {
+  let closed = false
+  function shutdown() {
+    if (closed) return
+    closed = true
     host.close()
     releases.close()
     tasks.close()
     workers.close()
     storage.close()
+  }
+  onTestFinished(() => {
+    shutdown()
     rmSync(dir, { recursive: true, force: true })
   })
-  return { dir, host, tasks, workers, eventBus, hasLiveExecution, scheduler, reports, send, releases, bots }
+  return { shutdown, dir, host, tasks, workers, eventBus, hasLiveExecution, scheduler, reports, send, releases, bots }
 }
 
 for (const task of [false, true])
@@ -646,7 +654,7 @@ it('forwards launchSafetyMode on remote Bot launch and records launchFailed to s
   const remoteHost = 'a'.repeat(64)
   const startRemoteConversation = vi
     .fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>()
-    .mockRejectedValueOnce(new Error('remote bot unavailable'))
+    .mockRejectedValueOnce(new DelegateStartRejected('remote bot unavailable'))
     .mockResolvedValueOnce({ sessionId: 'remote-sess-1', hostName: 'BuildBox' })
 
   const { host, tasks } = fixture(['task', 'bot'], {
@@ -756,4 +764,95 @@ it('blocks managed Bot and Worker callers from invoking task.* RPC methods at th
   })
   expect(changeRes.error?.code).toBe('UNAUTHORIZED')
   expect(tasks.list()).toHaveLength(0)
+})
+
+it.each(['active', 'archived'])('reopens the source journal and only probes a lost start reply (%s)', async management => {
+  const hostId = 'a'.repeat(64)
+  const caller = { nodeId: 'b'.repeat(64) }
+  let child: SessionRecord | undefined
+  const createStructuredAgent = vi.fn(async ({ reservedSessionId, delegatedFrom }) => {
+    child = { sessionId: reservedSessionId, botId: 'B', title: 'Audit', delegatedFrom,
+      management, status: 'waiting_input' } as SessionRecord
+    return { ok: true, value: child }
+  })
+  const target = nodeResources({
+    available: (id: string) => id === 'bot',
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex' }) },
+    sessionService: { getSession: () => child },
+    agentSupervisor: { createStructuredAgent, readLatestSummary: () => ({ ok: false }) }
+  } as unknown as Parameters<typeof nodeResources>[0])
+  const startRemoteConversation = vi.fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>(
+    async (_, botId, reservedSessionId, title, prompt) => {
+      await target({ op: 'delegate', action: 'start', botId, reservedSessionId, title, prompt,
+        origin: { botId: 'harbor-task', sessionId: reservedSessionId } }, caller)
+      throw Error('connection lost after create')
+    })
+  const probeRemoteConversation = vi.fn<NonNullable<TaskBotLauncher['probeRemoteConversation']>>(
+    async (_, botId, sessionId) => {
+      const result = NodeDelegateResult.parse(await target({ op: 'delegate', action: 'status',
+        botId, sessionId, afterSeq: 0, origin: { botId: 'harbor-task', sessionId } }, caller))
+      return remoteTaskLaunch(result, sessionId, botId)
+    })
+  const launcher: TaskBotLauncher = {
+    localNodeId: () => caller.nodeId, isPeerOnline: () => true, hasBot: () => false,
+    isSessionRunning: () => false, startConversation: async () => null,
+    startRemoteConversation, probeRemoteConversation
+  }
+  const source = fixture(['task'], launcher)
+  const task = source.tasks.command({ action: 'create', fields: { title: 'Audit', assigneeBotId: `@${hostId}/B` } })
+  source.tasks.command({ action: 'start', id: task.id })
+  source.host.tick()
+  await vi.waitFor(() => expect(createStructuredAgent).toHaveBeenCalledOnce())
+  await new Promise(resolve => setImmediate(resolve))
+  expect(source.tasks.list()[0]?.status).toBe('in_progress')
+  source.shutdown()
+  // A transient miss after restart is not evidence that the original request failed.
+  probeRemoteConversation.mockResolvedValueOnce(null)
+  const uncertain = fixture(['task'], launcher, source.dir)
+  uncertain.host.tick()
+  await new Promise(resolve => setImmediate(resolve))
+  uncertain.host.tick()
+  expect(probeRemoteConversation).toHaveBeenCalledOnce()
+  expect(uncertain.tasks.list()[0]).toMatchObject({ status: 'in_progress' })
+  uncertain.shutdown()
+  const restored = fixture(['task'], launcher, source.dir)
+  restored.host.tick()
+  const sid = `@${hostId}/${child!.sessionId}`
+  await vi.waitFor(() => expect(restored.tasks.list()[0]).toMatchObject({
+    status: 'in_progress', sessionId: sid,
+    sessionRefs: { [sid]: { lastState: management === 'archived' ? 'exited' : 'waiting_input' } }
+  }))
+  restored.host.tick()
+  expect(startRemoteConversation).toHaveBeenCalledOnce()
+  expect(createStructuredAgent).toHaveBeenCalledOnce()
+  expect(probeRemoteConversation).toHaveBeenCalledTimes(2)
+})
+
+it('keeps ambiguous legacy failures, missing sessions and mismatched identities unverified', () => {
+  const old = NodeDelegateResult.parse({ sessionId: 's', botId: 'b', title: 't', beforeSeq: 0, status: 'failed' })
+  expect(() => remoteTaskLaunch(old, 's', 'b')).toThrow()
+  expect(() => remoteTaskLaunch({ ...old, sessionState: 'missing' }, 's', 'b')).toThrow()
+  expect(() => remoteTaskLaunch({ ...old, status: 'running' }, 's', 'other')).toThrow()
+  expect(remoteTaskLaunch({ ...old, sessionState: 'present' }, 's', 'b').lastState).toBe('error')
+})
+
+it('waits for local Bot capability and leaves ledger peer launches to the destination', async () => {
+  const peer = 'a'.repeat(64)
+  const startConversation = vi.fn(async () => ({ sessionId: 'local', kickoff: async () => ok(undefined) }))
+  const startRemoteConversation = vi.fn(async () => null)
+  const { tasks, host } = fixture(['task'], {
+    localNodeId: () => 'b'.repeat(64), isLedgerPeer: id => id === peer, isPeerOnline: () => true,
+    hasBot: () => true, isSessionRunning: () => false, startConversation, startRemoteConversation
+  })
+  for (const id of ['localBot', `@${peer}/remoteBot`]) {
+    const task = tasks.command({ action: 'create', fields: { title: id, assigneeBotId: id } })
+    tasks.command({ action: 'start', id: task.id })
+  }
+  host.tick()
+  expect(startConversation).not.toHaveBeenCalled()
+  host.setEnabled('bot', true)
+  host.tick()
+  await vi.waitFor(() => expect(tasks.list().some(task => task.sessionId === 'local')).toBe(true))
+  expect(startConversation).toHaveBeenCalledOnce()
+  expect(startRemoteConversation).not.toHaveBeenCalled()
 })

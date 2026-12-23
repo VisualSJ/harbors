@@ -1,4 +1,5 @@
 import { it, expect, vi, onTestFinished } from 'vitest'
+import { DelegateStartRejected } from '../../../../server/nodes/index.js'
 import { createTaskService } from '@harbor/core'
 import { nodeResources } from '../../../../server/bootstrap/internal/node-resources.js'
 import { createUncertainBackoff } from '../../../../server/bootstrap/internal/remote-reconcile.js'
@@ -41,7 +42,7 @@ it('forwards native turns with workerContext and mutates remote personal tasks',
     })
   )
 
-  await run({ op: 'task', command: { action: 'create', fields: { title: 'Remote item' } } })
+  await expect(run({ op: 'task', command: { action: 'create', fields: { title: 'Remote item' } } })).resolves.toBe(true)
   expect(tasks.list()).toMatchObject([{ title: 'Remote item', status: 'todo' }])
 })
 
@@ -55,7 +56,7 @@ it('never starts the same reserved remote session twice and rejects another orig
   const run = nodeResources({
     botService: { get: () => ({ botId: 'B', agentKind: 'codex' }) },
     sessionService: { getSession: vi.fn().mockReturnValueOnce(undefined).mockReturnValue(session) },
-    agentSupervisor: { createStructuredAgent }
+    agentSupervisor: { createStructuredAgent, readLatestSummary: () => ({ ok: false }) }
   } as unknown as Parameters<typeof nodeResources>[0])
   const first = run(input, caller)
   await expect(run(input, caller)).rejects.toThrow('正在启动')
@@ -230,4 +231,59 @@ it('applies capped exponential backoff for uncertain follow-up polling and clear
 
   backoff.prune(new Set())
   expect(backoff.shouldSkip('d2')).toBe(false)
+})
+
+it('distinguishes explicit rejection from failure after publication and probes without resending', async () => {
+  const caller = { nodeId: 'host' }
+  const sessionId = 'sess_task_check'
+  const origin = { botId: 'harbor-task', sessionId }
+  const start = { op: 'delegate', action: 'start', reservedSessionId: sessionId, botId: 'B', prompt: 'test', origin } as const
+  const probe = { op: 'delegate', action: 'status', sessionId, botId: 'B', origin, afterSeq: 0 } as const
+  const session = { sessionId, botId: 'B', title: 'Test', status: 'error', management: 'active',
+    delegatedFrom: { ...origin, hostId: caller.nodeId } }
+  let published = false
+  const createStructuredAgent = vi.fn().mockImplementation(async () => {
+    published = createStructuredAgent.mock.calls.length === 2
+    return { ok: false, error: { code: 'UNAVAILABLE', message: 'unavailable' } }
+  })
+  const run = nodeResources({
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex' }) },
+    sessionService: { getSession: () => published ? session : undefined },
+    agentSupervisor: { createStructuredAgent, readLatestSummary: () => ({ ok: false }) }
+  } as unknown as Parameters<typeof nodeResources>[0])
+  await expect(run(start, caller)).rejects.toBeInstanceOf(DelegateStartRejected)
+  await expect(run(probe, caller)).resolves.toMatchObject({ status: 'failed', sessionState: 'missing' })
+  await expect(run(start, caller)).rejects.not.toBeInstanceOf(DelegateStartRejected)
+  for (const management of ['active', 'archived']) {
+    session.management = management
+    const status = await run(probe, caller)
+    expect(status).toMatchObject({ status: 'failed', sessionState: management === 'active' ? 'present' : 'archived' })
+    await expect(run(start, caller)).resolves.toEqual(status)
+    await expect(run(probe, { nodeId: 'other' })).rejects.toThrow('无权')
+    await expect(run({ ...probe, origin: { ...origin, sessionId: 'other' } }, caller)).rejects.toThrow('无权')
+  }
+  expect(createStructuredAgent).toHaveBeenCalledTimes(2)
+})
+
+it('returns a ledger delta and wakes scheduling only after commit without importing execution rights', async () => {
+  const from = 'a'.repeat(64)
+  const to = 'b'.repeat(64)
+  const source = createTaskService(':memory:', { nodeId: from })
+  const target = createTaskService(':memory:', { nodeId: to })
+  onTestFinished(() => { source.close(); target.close() })
+  const task = source.command({ action: 'create', fields: { title: 'Shared', assigneeBotId: `@${to}/B` } })
+  source.command({ action: 'start', id: task.id })
+  const onTaskSynced = vi.fn(() => {
+    expect(target.list()[0]).toMatchObject({ id: task.id, assigneeBotId: 'B', status: 'in_progress' })
+    expect(target.list()[0]?.executionGrant).toBeUndefined()
+    expect(target.readyForBot()).toEqual([])
+  })
+  const run = nodeResources({ tasks: target, onTaskSynced } as unknown as Parameters<typeof nodeResources>[0])
+  const delta = source.exportSyncDelta({}, 500)
+  const request = { op: 'taskSync', versionVector: delta.versionVector, mutations: delta.mutations } as const
+  const caller = { nodeId: from, peerGrant: { grant: 'write', syncTasks: true } } as const
+  await expect(run(request, { nodeId: from, peerGrant: { grant: 'write' } })).rejects.toThrow('未开启')
+  await expect(run(request, caller)).resolves.toMatchObject({ versionVector: delta.versionVector, mutations: [] })
+  await run(request, caller)
+  expect(onTaskSynced).toHaveBeenCalledOnce()
 })
