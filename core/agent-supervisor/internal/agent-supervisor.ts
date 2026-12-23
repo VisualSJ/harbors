@@ -322,9 +322,8 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
 
       const effectiveLaunchSafety: PermissionTier | undefined = nativeLaunchMode || runtimeNativeMode || input.fallbackUnsupportedSafetyToDefault
         ? undefined : explicitSafety ?? botPolicyTier ?? defaults.safetyMode
-      const persistedSafetyMode: PermissionTier | undefined = !isManagedBotOrChild
-        ? effectiveLaunchSafety
-        : explicitSafety
+      // Capture defaults once. Later edits to Bot defaults belong to future sessions.
+      const persistedSafetyMode = effectiveLaunchSafety
 
       const preSpawnCapCheck = checkAdapterSafetyCapabilities(
         adapter.safetyCapabilities,
@@ -644,6 +643,13 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
       value: string
     ): Promise<Result<readonly AgentConfigOption[]>> {
       return sessionService.withRuntimeUse(sessionId, async () => {
+        // Consult only a locally available catalog. Never hold a stale session
+        // snapshot across this read or trigger network discovery during edits.
+        const before = sessionService.getSession(sessionId)
+        const available = configId === 'model' && before?.status === 'dormant' &&
+          before.launch?.effort && before.agentKind && !before.externalSessionId
+          ? await agentRegistry.getAdapter(before.agentKind)?.listModels?.(false).catch(() => undefined)
+          : undefined
         const initialRecord = sessionService.getSession(sessionId)
         if (initialRecord?.sideOfSessionId && configId === 'mode') {
           const requestedTier = normalizePermissionTier(value, initialRecord.agentKind)
@@ -708,8 +714,12 @@ export function createAgentSupervisor(options: AgentSupervisorOptions): IAgentSu
             }
             if (configId === 'model') {
               const model = value === 'cli-default' || !value.trim() ? undefined : value.trim()
+              const previous = current.launch?.effort
+              const compatible = current.agentKind === before?.agentKind && previous &&
+                available?.some(entry => entry.name === model && entry.levels.includes(previous))
+              const effort = model && (model === current.launch?.model || compatible) ? previous : undefined
               const updated = sessionService.updateAgentState(sessionId, {
-                launch: { ...current.launch, model, effort: undefined }
+                launch: { ...current.launch, model, effort }
               })
               return updated.ok ? ok([]) : updated
             }

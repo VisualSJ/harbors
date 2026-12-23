@@ -12,9 +12,17 @@ export function createSettingsHandlers({ deps }: DispatcherContext): RpcMethodTa
   const { defaults, botService, agentSupervisor, eventBus, securityAudit } = deps
   const options = async (kind?: string) => await deps.modelOptions?.(kind) ?? []
   return {
-    [RPC_METHOD.SETTINGS_READ]: async ({ id }) => {
+    [RPC_METHOD.SETTINGS_READ]: async ({ id, params }) => {
       if (!defaults) return rpcErr(id, createHarborError('UNAVAILABLE', 'Settings unavailable'))
+      const discover = (params as { discoverModels?: string } | undefined)?.discoverModels
       const modelOptions = await options()
+      if (discover) {
+        const index = modelOptions.findIndex(item => item.kind === discover && item.onDemand && item.input === 'catalog')
+        if (index >= 0 && !modelOptions[index]!.models.length) {
+          const found = (await options(discover)).find(item => item.kind === discover)
+          if (found) modelOptions[index] = found
+        }
+      }
       const codex = modelOptions.find(option => option.kind === 'codex')?.models ?? []
       return rpcOk(id, { codex, modelOptions, rows: defaults.list() })
     },

@@ -1,3 +1,4 @@
+import { useModelCatalog } from '../../state-settings/index.js'
 import { useContext, useEffect, useState } from 'react'
 import {
   enginePermissionChoices,
@@ -50,6 +51,9 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const [saved, setSaved] = useState(false)
   const [modeChangeNotice, setModeChangeNotice] = useState(false)
   useEffect(() => status(!!draft, busy), [status, draft, busy])
+  const current = draft ?? data?.rows.find(row => row.scope === scope && row.id === rowTarget)
+  const currentAgent = current?.values.agent ?? bot?.agentKind ?? data?.rows.find(row => row.scope === 'global')?.values.agent ?? pickDefaultCatalogEntry(agents)?.kind
+  const catalogState = useModelCatalog(host, data?.modelOptions?.find(item => item.kind === currentAgent))
   if (!data) return error ? <Banner variant="danger" action={<Button onClick={reload}>{t('prefs.retry')}</Button>}>{error}</Banner>
     : <p role="status">{t('workbench.loading')}</p>
   const rows = data.rows
@@ -67,7 +71,7 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
   const agent = resolved.agent ?? pickDefaultCatalogEntry(agents)?.kind
   const effective = resolveDefaults(layers, { ...context, selected: agent })
   const model = values.modelAgent === agent ? values.model : undefined
-  const option = modelOptions(data, agent)
+  const option = catalogState.option?.kind === agent ? catalogState.option : modelOptions(data, agent)
   const levels = option?.models.find(m => m.name === model)?.levels ?? []
   const source = (name?: keyof typeof label) => name ? t(label[name]) : t('prefs.factory')
   const selectedAdapter = agents.find(item => item.kind === agent)
@@ -150,13 +154,17 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
           options={[{ label: fallback, value: inherit }, ...option.models.map(m => ({ label: m.name, value: m.name }))]}
           onValueChange={v => update(v === inherit
             ? { agent: values.agent, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode }
-            : { agent: values.agent, modelAgent: agent, model: v, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode })} />
+            : { agent: values.agent, modelAgent: agent, model: v,
+                effort: values.effort && option.models.find(m => m.name === v)?.levels.includes(values.effort) ? values.effort : undefined,
+                safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode })} />
           : <Input value={model ?? ''} disabled={busy} placeholder={fallback} maxLength={128}
             onChange={e => update(e.target.value
               ? { agent: values.agent, modelAgent: agent, model: e.target.value, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode }
               : { agent: values.agent, safetyMode: values.safetyMode, nativeLaunchMode: values.nativeLaunchMode })} />}
       </Field>}
-    {option?.input === 'catalog' && !option.models.length && <p>{t('prefs.never')}</p>}
+    {catalogState.loading && <p role="status">{t('chat.loadingModels')}</p>}
+    {catalogState.failed && <Banner variant="danger" action={<Button onClick={catalogState.reload}>{t('prefs.retry')}</Button>}>{t('chat.modelsFailed')}</Banner>}
+    {option?.input === 'catalog' && !option.models.length && !catalogState.loading && !catalogState.failed && <p>{t('prefs.never')}</p>}
     {option?.input === 'catalog' && levels.length > 0 && <Field label={t('prefs.effort')}>
       <Select value={values.effort ?? inherit} disabled={busy}
         options={[{ label: t('prefs.auto'), value: inherit }, ...levels.map(value => ({ value, label: value }))]}

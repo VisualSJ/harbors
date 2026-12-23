@@ -19,6 +19,7 @@ import { DaemonAutostartParamsSchema, RPC_METHOD, type DaemonAutostartResult, ty
 export interface AgentModelOptions {
   kind: string
   input: 'text' | 'catalog'
+  onDemand?: boolean
   models: { name: string; levels: string[] }[]
 }
 
@@ -39,7 +40,7 @@ const schemas = {
     action: z.enum(['read', 'save', 'delete', 'search']),
     text: z.string().max(131072).optional(), version: z.string().length(64).optional()
   }).strict().refine(p => p.action !== 'save' || p.text !== undefined),
-  'settings.read': z.object({}).strict(),
+  'settings.read': z.object({ discoverModels: token.optional() }).strict(),
   'settings.save': z.object({
     scope: z.enum(['global', 'bot']), id: z.string().max(256),
     version: z.number().int().nonnegative().safe(),

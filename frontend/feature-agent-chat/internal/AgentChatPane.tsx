@@ -1,3 +1,4 @@
+import { useModelCatalog } from '../../state-settings/index.js'
 import {
   enginePermissionChoices,
   normalizePermissionTier,
@@ -54,6 +55,7 @@ export interface CreateSideChatInput {
 }
 
 export interface AgentChatPaneProps {
+  readonly onProjectStarted?: (record: SessionRecord) => void
   readonly runDefaults?: { model?: string; effort?: string; safetyMode?: PermissionTier }
   readonly remoteCatalog?: readonly AgentCatalogEntry[]
   readonly modelOptions?: readonly AgentModelOptions[]
@@ -95,6 +97,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
 function SessionChat({
   runDefaults,
+  onProjectStarted,
   remoteCatalog,
   modelOptions,
   sessionId,
@@ -186,6 +189,10 @@ function SessionChat({
     if (sessionId && visible) return useAgentsStore.getState().retainHistory(sessionId, 'live')
   }, [sessionId, visible])
 
+  const launchCatalog = useModelCatalog(resourceHost(sessionId ?? ''),
+    visible && !hostOffline && record?.status === 'dormant' && !record.externalSessionId && !record.resumable
+      ? modelOptions?.find(item => item.kind === record.agentKind) : undefined)
+
   if (!sessionId) {
     return (
       <Panel title={t('chat.title')}>
@@ -271,7 +278,7 @@ function SessionChat({
   const submitPrompt = async (rawText: string, attachments: readonly ChatAttachmentRef[] = [], insert = false) => {
     const formatted = formatPromptWithQuotes(rawText, quotes)
     const text = formatted.trim()
-    if (!visible || (!text && !attachments.length) || busy || isExited || queue.busy) return
+    if (!visible || updatingConfig || (!text && !attachments.length) || busy || isExited || queue.busy) return
     const send = async () => {
       if (enqueue) {
         if (await queue.update(insert ? 'insert' : 'add', { content: text, attachments })) {
@@ -284,6 +291,7 @@ function SessionChat({
       } else if (canSend && !insert) {
         pinToBottom()
         if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) {
+          if (firstTurn && record) onProjectStarted?.(record)
           setQuotes([])
           sent(rawText)
         }
@@ -326,11 +334,11 @@ function SessionChat({
     const model =
       modelVal && modelVal !== 'cli-default'
         ? modelVal
-        : (record?.launch?.model ?? runDefaults?.model)
+        : (record?.launch?.model)
     const effort =
       effortVal && effortVal !== 'cli-default'
         ? effortVal
-        : (record?.launch?.effort ?? runDefaults?.effort)
+        : (record?.launch?.effort)
     return {
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {})
@@ -458,7 +466,6 @@ function SessionChat({
 
   const fallbackSafetyTier: PermissionTier =
     normalizePermissionTier(record?.launch?.safetyMode, activeKind) ??
-    runDefaults?.safetyMode ??
     'default'
 
   const synthesizedModeOption: AgentConfigOption = {
@@ -474,7 +481,7 @@ function SessionChat({
   const liveConfigOptions = agentSession?.configOptions ?? []
 
   const preLaunchOptions: AgentConfigOption[] = []
-  if (firstTurn && turns.length === 0 && liveConfigOptions.length === 0) {
+  if (firstTurn) {
     const isProjectChat = !record?.botId && !record?.createdByBotId && !record?.delegatedFrom
     const structuredEntries = effectiveCatalog.filter((entry) => entry.supportsStructured && entry.installed)
     if (isProjectChat && structuredEntries.length > 0) {
@@ -503,7 +510,7 @@ function SessionChat({
         ]
       })
     }
-    const modelSpec = activeKind ? modelOptions?.find((m) => m.kind === activeKind) : undefined
+    const modelSpec = launchCatalog.option ?? (activeKind ? modelOptions?.find((m) => m.kind === activeKind) : undefined)
     if (modelSpec && modelSpec.input === 'catalog' && modelSpec.models.length > 0) {
       const currentModel = record?.launch?.model || 'cli-default'
       preLaunchOptions.push({
@@ -518,7 +525,7 @@ function SessionChat({
         ]
       })
       const matchedModel =
-        modelSpec.models.find((m) => m.name === record?.launch?.model) ?? modelSpec.models[0]
+        modelSpec.models.find((m) => m.name === record?.launch?.model) ?? (modelSpec.onDemand ? undefined : modelSpec.models[0])
       if (matchedModel && matchedModel.levels.length > 0) {
         preLaunchOptions.push({
           id: 'thought_level',
@@ -537,7 +544,7 @@ function SessionChat({
       preLaunchOptions.push(synthesizedModeOption)
     }
   }
-  const effectiveConfigOptions = liveConfigOptions.length > 0 ? liveConfigOptions : preLaunchOptions
+  const effectiveConfigOptions = firstTurn ? preLaunchOptions : liveConfigOptions
 
   return (
     <Panel
@@ -756,6 +763,8 @@ function SessionChat({
           </button>
         </div>
 
+        {firstTurn && launchCatalog.loading && <span role="status">{t('chat.loadingModels')}</span>}
+        {firstTurn && launchCatalog.failed && <Banner variant="danger" action={<Button onClick={launchCatalog.reload}>{t('prefs.retry')}</Button>}>{t('chat.modelsFailed')}</Banner>}
         {isStructured ? (
           <ComposerDock
             queue={queue}

@@ -556,6 +556,7 @@ export function ComposerDock({
     (visible &&
       (enqueue ? canQueue : canSend) &&
       !busy &&
+      !updatingConfig &&
       !queue?.busy &&
       !isExited &&
       !warning &&
