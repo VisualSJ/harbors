@@ -292,9 +292,18 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         return rpcOk(id, await deps.readResource(params as import('@harbor/contracts').RequestParams<'resource.read'>))
       } catch (error) {
         const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
-        return rpcErr(id, createHarborError(missing ? 'NOT_FOUND' : 'UNAVAILABLE',
-          missing ? '原文件不存在，且没有留存副本' : error instanceof Error && error.name === 'ResourceError'
-            ? error.message : '资源不可用或不在允许读取的范围内'))
+        const isResourceError = error instanceof Error && error.name === 'ResourceError'
+        const resourceError = isResourceError
+          ? (error as Error & { resourceCode?: string; details?: Record<string, unknown> })
+          : undefined
+        const code =
+          missing || resourceError?.resourceCode === 'NOT_FOUND' ? 'NOT_FOUND' : 'UNAVAILABLE'
+        const message = missing
+          ? '原文件不存在，且没有留存副本'
+          : resourceError
+            ? resourceError.message
+            : '资源不可用或不在允许读取的范围内'
+        return rpcErr(id, createHarborError(code, message, resourceError?.details))
       }
     },
     [RPC_METHOD.TASK_LIST]: ({ id, params }) => rpcOk(id, (ctx.deps.tasks?.list() ?? []).map(t =>

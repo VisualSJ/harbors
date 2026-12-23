@@ -28,4 +28,16 @@ export {
   sanitizeLogArg,
   sanitizeLogLine
 } from './internal/redaction.js'
-export { canOpenResource, bareResource, inlineDestination } from './internal/resource-links.js'
+export {
+  BLOCKED_LOCAL_OPEN_EXT_RE,
+  VIDEO_MIME_BY_EXT,
+  bareResource,
+  canOpenResource,
+  inlineDestination,
+  isBlockedLocalOpenPath,
+  isSensitiveResourcePath,
+  isVideoResource,
+  videoMimeForPath,
+  type ResourceErrorCode,
+  type ResourceMediaKind
+} from './internal/resource-links.js'

@@ -62,8 +62,8 @@ it('consolidates Devices & Connections into the 2-section Hub & Trust page and o
   const desktopCtx = { remote: false, multiHost: false, canManageLan: true, hasPluginActions: false }
   const mobileSections = availableSettings(settingsPlugin.settings, mobileCtx)
   const desktopSections = availableSettings(settingsPlugin.settings, desktopCtx)
-  expect(mobileSections.map((s) => s.id)).toEqual(['appearance', 'adapters', 'connection'])
-  expect(desktopSections.map((s) => s.id)).toEqual(['appearance', 'adapters', 'connection'])
+  expect(mobileSections.map((s) => s.id)).toEqual(['appearance', 'adapters', 'resources', 'connection'])
+  expect(desktopSections.map((s) => s.id)).toEqual(['appearance', 'adapters', 'resources', 'connection'])
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const root = createRoot(document.body.appendChild(document.createElement('div')))

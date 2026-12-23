@@ -120,6 +120,29 @@ function forwardAttachment(req: IncomingMessage, res: ServerResponse, target: UR
   req.pipe(upstream)
 }
 
+function forwardLocalResource(req: IncomingMessage, res: ServerResponse, target: URL, token: string) {
+  const url = new URL('/api/local-resource', target)
+  url.protocol = 'http:'
+  const headers: Record<string, string> = { Authorization: 'Bearer ' + token }
+  if (typeof req.headers['content-type'] === 'string') {
+    headers['content-type'] = req.headers['content-type']
+  }
+  const upstream = request(url, { method: 'POST', headers }, reply => {
+    if (reply.headers['content-type']) {
+      res.setHeader('content-type', reply.headers['content-type'])
+    }
+    res.writeHead(reply.statusCode ?? 502)
+    reply.on('error', () => res.destroy())
+    reply.pipe(res)
+  })
+  upstream.on('error', () => {
+    if (!res.headersSent) res.writeHead(502).end()
+    else res.destroy()
+  })
+  res.on('close', () => upstream.destroy())
+  req.pipe(upstream)
+}
+
 async function openBrowser(url: string) {
   await promisify(execFile)(process.platform === 'darwin' ? 'open' : 'xdg-open', [url])
 }
@@ -264,6 +287,11 @@ export async function runWorkbench(
         void servePlugins(req, res, session, control).catch(() => res.writeHead(502).end())
         return
       }
+      if (path === '/api/local-resource') {
+        if (!safeEqual(req.headers.authorization, 'Bearer ' + session)) return void res.writeHead(401).end()
+        if (req.method !== 'POST') return void res.writeHead(405).end()
+        return forwardLocalResource(req, res, backend.target, backend.token)
+      }
       if (/^\/api\/sessions\/[\w-]{1,128}\/attachments(?:\/[\w-]{1,128})?$/.test(path)) {
         if (!safeEqual(req.headers.authorization, 'Bearer ' + session)) return void res.writeHead(401).end()
         if (req.method !== 'GET' && req.method !== 'POST') return void res.writeHead(405).end()
@@ -291,6 +319,7 @@ export async function runWorkbench(
           "manifest-src 'self'",
           "style-src 'self' 'unsafe-inline'",
           "img-src 'self' data: blob:",
+          "media-src 'self' blob:",
           "font-src 'self' data:",
           "connect-src 'self' ws://" + host,
           "script-src 'self'"

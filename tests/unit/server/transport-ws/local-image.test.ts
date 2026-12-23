@@ -50,6 +50,52 @@ describe('ws-transport local image preview endpoint', () => {
     expect(calls).toEqual(['reveal:./模型 (1).glb'])
   })
 
+  it('returns structured JSON error details and proper HTTP status from /api/local-resource', async () => {
+    const token = 'local-actions-err-token-123456789'
+    const result = await startWsTransport({
+      host: '127.0.0.1', port: 0, token,
+      localResourceAction: async (query) => {
+        if (query.path.includes('missing')) {
+          throw Object.assign(Error('原文件不存在，请检查文件是否已被移动或删除'), {
+            name: 'ResourceError',
+            resourceCode: 'NOT_FOUND'
+          })
+        }
+        throw Object.assign(Error('出于安全限制，不允许直接用默认应用打开可执行文件、脚本或安装包'), {
+          name: 'ResourceError',
+          resourceCode: 'BLOCKED_OPEN'
+        })
+      },
+      handler: { async onRpcRequest(_conn, req) { return { id: req.id, result: {} } } }
+    })
+    if (!result.ok) throw Error('server failed to start')
+    server = result.value
+    const endpoint = 'http://127.0.0.1:' + server.port + '/api/local-resource'
+    const headers = { Authorization: 'Bearer ' + token }
+
+    const missingRes = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams({ sessionId: 's', turnId: 't', action: 'reveal', path: './missing.mp4' })
+    })
+    expect(missingRes.status).toBe(404)
+    expect(await missingRes.json()).toEqual({
+      error: '原文件不存在，请检查文件是否已被移动或删除',
+      code: 'NOT_FOUND'
+    })
+
+    const blockedRes = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams({ sessionId: 's', turnId: 't', action: 'open', path: './run.sh' })
+    })
+    expect(blockedRes.status).toBe(403)
+    expect(await blockedRes.json()).toEqual({
+      error: '出于安全限制，不允许直接用默认应用打开可执行文件、脚本或安装包',
+      code: 'BLOCKED_OPEN'
+    })
+  })
+
   it('requires Authorization Bearer header (rejects ?token=), confines reads via realpath, sandboxes SVG, and serves allowed PNG bytes safely', async () => {
     tempDir = mkdtempSync(path.join(tmpdir(), 'harbor-img-test-'))
     const workspaceDir = path.join(tempDir, 'workspace')

@@ -49,7 +49,8 @@ const schemas = {
       agent: token.optional(), modelAgent: token.optional(), model: token.optional(),
       effort: z.string().regex(/^[a-z_]{1,32}$/).optional(),
       safetyMode: z.enum(['plan', 'default', 'accept-edits', 'auto', 'bypass']).optional(),
-      nativeLaunchMode: z.object({ agent: token, value: token }).strict().optional()
+      nativeLaunchMode: z.object({ agent: token, value: token }).strict().optional(),
+      resourceRoots: z.array(z.string().trim().min(1).max(4096)).max(64).optional()
     }).strict()
   }).strict(),
   'workspace.directories': z.object({
@@ -95,7 +96,14 @@ export interface RequestResults {
     codex: { name: string; levels: string[] }[]
     modelOptions?: AgentModelOptions[]
   }
-  'resource.read': { data: string; size: number; revision: string; mime: string; name: string }
+  'resource.read': {
+    data: string
+    size: number
+    revision: string
+    mime: string
+    name: string
+    kind?: 'image' | 'video' | 'text' | 'binary'
+  }
   'settings.save': DefaultsRow
   'workspace.directories': {
     path: string

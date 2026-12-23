@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createResources } from './resources.js'
+import { createResources, normalizeResourceRoots, parseEnvResourceRoots } from './resources.js'
 import { openNodeWorkbench, transferAttachmentChunk, type AttachmentUploadState } from './node-workbench.js'
 import { nodeResources } from './node-resources.js'
 import { createUncertainBackoff } from './remote-reconcile.js'
@@ -15,7 +15,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { chmod, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   createAgentPluginManager,
@@ -947,12 +947,20 @@ export async function startHarborDaemon(
       nodes.publish('catalog')
     }, 250)
   }
+  function resolveAllResourceRoots(): string[] {
+    const globalRow = storage.defaults.list().find((r) => r.scope === 'global' && r.id === '')
+    return normalizeResourceRoots([
+      ...workspaceService.list().filter((w) => w.workspaceId !== '__harbor_bots__').map((w) => w.path),
+      ...botService.list().map((b) => b.homePath),
+      join(paths.dataDir, 'chat-attachments'),
+      join(paths.dataDir, 'conversation-assets'),
+      ...(globalRow?.values.resourceRoots ?? []),
+      ...parseEnvResourceRoots(process.env.HARBOR_RESOURCE_ROOTS)
+    ])
+  }
   const resources = createResources({
     dir: join(paths.dataDir, 'conversation-assets'),
-    roots: () => [
-      ...workspaceService.list().filter(w=>w.workspaceId !== '__harbor_bots__').map(w=>w.path),
-      ...(process.env.HARBOR_RESOURCE_ROOTS ?? '').split(delimiter).filter(isAbsolute)
-    ],
+    roots: resolveAllResourceRoots,
     blockedPorts: () => {
       const ports: Array<number | string> = [4310, 4311, ...nodes.listeningPorts()]
       if (wsServer?.port) ports.push(wsServer.port)
@@ -1329,18 +1337,13 @@ export async function startHarborDaemon(
     const wsRes = await startWsTransport({
       attachments: storage.attachments,
       localResourceAction: async (query, action) => {
-        if (process.platform !== 'darwin') throw Error('Unsupported platform')
+        if (process.platform !== 'darwin') {
+          throw Object.assign(Error('当前平台暂不支持此本机文件操作'), { name: 'ResourceError', resourceCode: 'UNSUPPORTED_TYPE' })
+        }
         const file = await resources.localFile({ ...query, offset: 0 }, action)
         await promisify(execFile)('/usr/bin/open', action === 'reveal' ? ['-R', file] : [file], { timeout: 10000 })
       },
-      getLocalImageRoots: () => [
-        ...workspaceService
-          .list()
-          .filter((w) => w.workspaceId !== '__harbor_bots__')
-          .map((w) => w.path),
-        join(paths.dataDir, 'chat-attachments'),
-        join(paths.dataDir, 'conversation-assets')
-      ],
+      getLocalImageRoots: resolveAllResourceRoots,
       host: wsHost,
       port: wsPort,
       allowedOrigins,

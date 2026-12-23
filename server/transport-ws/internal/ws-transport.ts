@@ -139,7 +139,10 @@ function normalizeLocalImagePath(rawPath: string): string | null {
 }
 
 function isPathInsideRoot(rootDir: string, targetPath: string): boolean {
-  const rel = path.relative(rootDir, targetPath)
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32'
+  const a = caseInsensitive ? rootDir.toLowerCase() : rootDir
+  const b = caseInsensitive ? targetPath.toLowerCase() : targetPath
+  const rel = path.relative(a, b)
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
 
@@ -521,11 +524,28 @@ export async function startWsTransport(
         }
         const data = new URLSearchParams(Buffer.concat(bytes).toString())
         const action = data.get('action'), sessionId = data.get('sessionId'), turnId = data.get('turnId'), path = data.get('path')
-        if ((action !== 'open' && action !== 'reveal') || !sessionId || !turnId || !path)
-          return void res.writeHead(400).end()
+        if ((action !== 'open' && action !== 'reveal') || !sessionId || !turnId || !path) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: '缺少必要的文件操作参数' }))
+          return
+        }
         await run({sessionId, turnId, path, parent: data.get('parent') || undefined}, action)
         res.writeHead(204).end()
-      })().catch(() => res.writeHead(403).end())
+      })().catch((error: unknown) => {
+        const errObj = error as { name?: string; message?: string; code?: string; resourceCode?: string }
+        const isNotFound = errObj?.code === 'ENOENT' || errObj?.resourceCode === 'NOT_FOUND'
+        const status = isNotFound ? 404 : 403
+        const message =
+          errObj?.name === 'ResourceError' && errObj.message
+            ? errObj.message
+            : isNotFound
+              ? '原文件不存在，请检查文件是否已被移动或删除'
+              : '无法打开原文件，请检查文件是否存在、磁盘挂载和目录授权。'
+        if (!res.headersSent) {
+          res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
+          res.end(JSON.stringify({ error: message, ...(errObj?.resourceCode ? { code: errObj.resourceCode } : {}) }))
+        }
+      })
       return
     }
     if (req.url?.startsWith('/api/sessions/')) {
