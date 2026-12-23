@@ -24,7 +24,9 @@ export function SessionGroupAction({ rows, action, name, busy, canMutate, run }:
   const eligible = new Set(ids)
   const current = sharedProtocolClient.getConnectionSnapshot()
   const cancel = () => setPending(null)
-  const label = t(action === 'archive' ? 'session.archiveAll' : 'session.deleteAll')
+  const label = ids.length
+    ? t(action === 'archive' ? 'session.archiveAllCount' : 'session.deleteAllCount', { count: ids.length })
+    : t(action === 'archive' ? 'session.archiveAll' : 'session.deleteAll')
   const Icon = action === 'archive' ? ArchiveIcon : TrashIcon
   return (
     <>
