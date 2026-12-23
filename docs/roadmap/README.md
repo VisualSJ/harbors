@@ -13,7 +13,7 @@
 | :--- | :--- | :--- |
 | **[milestones.md](./milestones.md)** | 宏观分阶段交付目标与完成定义（Phase 0 – Phase 3） | [演进路线与里程碑](./milestones.md) |
 | **[backlog.md](./backlog.md)** | 日常收集的**零散产品需求（`P-xxx`）与技术需求（`T-xxx`）**统一入口与分流账本 | [产品与技术需求池](./backlog.md) |
-| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | 暂无在途方案（新建请复制 [TEMPLATE.md](./specs/TEMPLATE.md)） |
+| **`specs/`** | 跨模块、改协议或改状态机的**在途方案设计稿** | [P-017 任务中心与多会话工作空间](./specs/2026-12-task-workspace.md) · [方案模板](./specs/TEMPLATE.md) |
 | **`archive/`** | 已完成方案、历史讨论与阶段审核（含未通过的审核） | 见下方归档列表 |
 
 ### 已归档历史记录（`archive/`）
