@@ -218,6 +218,11 @@ v1 增量 RPC 使用原有鉴权、Unix Socket 和 WebSocket 通道，受本机 
 
 ### 运行默认值的兼容扩展
 
+普通 `settings.read {}` 不启动 AGY 网络查询。执行主机声明 Antigravity 的 `modelOptions.input` 为 `catalog`、`onDemand: true` 且目录为空时，可按需发送 `settings.read { discoverModels: "antigravity" }`。响应结构不变。旧主机声明 `text` 或缺失此项时不发送扩展参数。空目录不代表引擎拒绝所有模型，用户可重试或使用引擎默认。适配器将 CLI 模型变体转换为 ACP 的 `model` 与 `thought_level`，启动后以实际握手结果校验。
+
+会话创建时保存解析后的启动选择。底栏通过 `agent.setConfig` 更新该会话，运行时由 `agent.subscribe` 与 `config.updated` 同步。认证暂不可用返回 `UNAVAILABLE`，恢复时保留原外部会话关联。
+
+
 `settings.read` 返回两级运行默认配置 `rows`（仅包含 `scope: 'global' | 'bot'`，平滑忽略旧库遗留的 `workspace` / `worker` 行；`values` 支持 `agent`、`modelAgent`、`model`、`effort` 与目标引擎支持的原厂权限模式 `safetyMode`）、`codex` 与可选的 `modelOptions` 数组。每项包含 `kind`、`input`（text 或 catalog）、`models`（每项含 name 和 levels）。空数组表示没有支持模型设置的适配器。只有字段缺失时客户端才回退到旧版内置选项。目录模式必须匹配模型及对应的推理强度，文本模式不允许指定推理强度。`settings.save` 接受 `scope: 'global' | 'bot'`（本机桌面、已配对手机与已配对的跨机工作台均可修改 `global` 与 `bot` 范围，仅受管 Agent 子进程禁止调用），版本 CAS 检查不变；两级默认配置仅作新建会话初始带出值，不锁定已有会话底栏切换。`agent.catalog` 可返回 `modelInput` 和 `descriptionZh`。详见 [ADR-0014](../adr/ADR-0014-settings-center.md) 与[插件与模块边界规范](../architecture/plugin-boundaries.md)。
 
 ## daemon.plugins

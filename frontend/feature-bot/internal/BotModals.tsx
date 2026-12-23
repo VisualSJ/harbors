@@ -1,3 +1,4 @@
+import { useModelCatalog } from '../../state-settings/index.js'
 import type {
   AgentModelOptions,
   AgentCatalogEntry,
@@ -65,7 +66,7 @@ export function CreateBotModal({
 
   const selectedBotAgentEntry = pickDefaultCatalogEntry(structuredCatalog, pickedBotAgent ?? preferred)
   const botAgentKindInput = selectedBotAgentEntry?.kind ?? preferred ?? 'codex'
-  const options = models?.find((m) => m.kind === botAgentKindInput)
+  const { option: options, loading, failed, reload } = useModelCatalog(host ?? '', open ? models?.find(m => m.kind === botAgentKindInput) : undefined)
   const canCreateBot =
     botNameInput.trim().length > 0 && !creatingBot
 
@@ -165,6 +166,8 @@ export function CreateBotModal({
         />
       </Field>
 
+      {loading && <span role="status">{t('chat.loadingModels')}</span>}
+      {failed && <p>{t('chat.modelsFailed')} <button type="button" onClick={reload}>{t('prefs.retry')}</button></p>}
       {options && (
         <Field label="模型">
           {options.input === 'catalog' ? (

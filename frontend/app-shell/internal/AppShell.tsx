@@ -1,3 +1,4 @@
+import { lastProjectLaunch, rememberProjectLaunch } from './project-launch.js'
 import { usePageHistory } from './page-history.js'
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
@@ -734,13 +735,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       const hasTargetDefaults = !targetHost || targetHost === settingsHost
       const targetCatalog = targetHost && targetHost === settingsHost ? remoteDefaults.catalog : catalog
       const targetRows = targetHost ? (targetHost === settingsHost ? remoteDefaults.data?.rows ?? [] : []) : rows
-      const globalPref = resolveDefaults(targetRows, {})
-      const launch = resolveInstantProjectLaunch(targetCatalog, {
-        agent: globalPref.agent,
-        model: globalPref.model,
-        effort: globalPref.effort,
-        safetyMode: globalPref.safetyMode
-      })
+      const previous = hasTargetDefaults ? lastProjectLaunch(req.targetId, targetCatalog) : undefined
+      const globalPref = resolveDefaults(targetRows, { selected: previous?.agent })
+      const launch = resolveInstantProjectLaunch(targetCatalog, { ...globalPref, ...previous })
       const created = await useAgentsStore.getState().createAgent({
         workspaceId: req.targetId,
         agentKind: launch?.agentKind ?? 'codex',
@@ -1172,13 +1169,9 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const hasTargetDefaults = !targetHost || targetHost === settingsHost
     const targetCatalog = targetHost && targetHost === settingsHost ? remoteDefaults.catalog : catalog
     const targetRows = targetHost ? (targetHost === settingsHost ? remoteDefaults.data?.rows ?? [] : []) : rows
-    const globalPref = resolveDefaults(targetRows, {})
-    const launch = resolveInstantProjectLaunch(targetCatalog, {
-      agent: globalPref.agent,
-      model: globalPref.model,
-      effort: globalPref.effort,
-      safetyMode: globalPref.safetyMode
-    })
+    const previous = hasTargetDefaults ? lastProjectLaunch(target, targetCatalog) : undefined
+    const globalPref = resolveDefaults(targetRows, { selected: previous?.agent })
+    const launch = resolveInstantProjectLaunch(targetCatalog, { ...globalPref, ...previous })
     const created = await useAgentsStore.getState().createAgent({
       workspaceId: target,
       agentKind: launch?.agentKind ?? 'codex',
@@ -1733,6 +1726,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         remoteCatalog: host ? (host === settingsHost ? remoteDefaults.catalog : undefined) : undefined,
         modelOptions: snapshot ? snapshot.modelOptions : undefined,
         sessionTitle: session?.title,
+        onProjectStarted: rememberProjectLaunch,
         workspaceName: ws && ws.name + (host ? ' · ' + hostLabel(sessionId) : ''),
         resolveLocalImageUrl: host || hubRemote ? undefined : resolveLocalImageUrl,
         loadLocalImageUrl: host || hubRemote ? undefined : loadLocalImageUrl,

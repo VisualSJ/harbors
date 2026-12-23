@@ -474,14 +474,14 @@ export function createAgentPluginManager(options: AgentPluginManagerOptions): IA
   }
 }
 
-async function readCatalog(adapter: IAgentAdapter): Promise<AgentModelOptions['models']> {
+async function readCatalog(adapter: IAgentAdapter, discover: boolean): Promise<AgentModelOptions['models']> {
   if (!adapter.listModels) return []
   let timeout: NodeJS.Timeout | undefined
   try {
     const models = await Promise.race([
-      adapter.listModels(),
+      adapter.listModels(discover),
       new Promise<[]>((resolve) => {
-        timeout = setTimeout(() => resolve([]), 2000)
+        timeout = setTimeout(() => resolve([]), discover ? 16000 : 2000)
       })
     ])
     const result: AgentModelOptions['models'] = []
@@ -514,8 +514,8 @@ export async function readModelOptions(
     if (!supportsStructured || (modelInput !== 'text' && modelInput !== 'catalog')) continue
     const adapter = registry.getAdapter(kind)
     if (!adapter) continue
-    const catalog = modelInput === 'catalog' ? readCatalog(adapter) : Promise.resolve([])
-    options.push(catalog.then((models) => ({ kind, input: modelInput, models })))
+    const catalog = modelInput === 'catalog' ? readCatalog(adapter, selected === kind && adapter.modelsOnDemand === true) : Promise.resolve([])
+    options.push(catalog.then((models) => ({ kind, input: modelInput, models, ...(adapter.modelsOnDemand && { onDemand: true }) })))
   }
   return Promise.all(options)
 }

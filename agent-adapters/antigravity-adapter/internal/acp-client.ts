@@ -11,6 +11,7 @@ import {
   encodeAntigravityJsonRpcRequest,
   type JsonRpcId
 } from './parser.js'
+import { tokenRefreshNetworkFailure } from './auth-failure.js'
 import { formatExitSuffix, type ManagedAntigravityProcess } from './process.js'
 
 const MAX_STARTUP_STDERR_BYTES = 4096
@@ -300,6 +301,7 @@ export async function performAcpHandshake(
   transport: AcpRpcTransport,
   options: StructuredAgentSpawnOptions
 ): Promise<Result<AcpHandshakeResult>> {
+  const started = Date.now()
   const initRes = await transport.sendStartupRpc(
     1,
     'initialize',
@@ -346,6 +348,13 @@ export async function performAcpHandshake(
     await proc.terminate()
     const errorMessage =
       asString(sessionNewError.message) ?? 'Failed to start Antigravity conversation'
+    if (sessionNewError.code === -32000 || /authentication required/i.test(errorMessage)) {
+      if (!options.commandOverride && !options.argsOverride && await tokenRefreshNetworkFailure(proc.pid, started)) {
+        return err(createHarborError('UNAVAILABLE', 'Antigravity 刷新登录凭证时网络连接失败，请检查网络或代理后重试。'))
+      }
+      return err(createHarborError('UNAVAILABLE',
+        'Antigravity 认证失败。请检查网络或代理后重试，若登录已失效，请运行 agy acp --login。'))
+    }
     if (resumeId && resumeId.length > 0) {
       return err(
         createHarborError(

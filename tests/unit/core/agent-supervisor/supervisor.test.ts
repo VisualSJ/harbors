@@ -355,7 +355,7 @@ function gate() {
 }
 
 // Keep retired listeners callable to simulate messages already queued in the adapter.
-function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = false, supportsMode = false, storage = createTestStorage() } = {}) {
+function createRuntimeFixture({ defaults = undefined as import('@harbor/contracts').DefaultsStore | undefined, resume = true, idleMs = 0, exitOnSubscribe = false, supportsMode = false, storage = createTestStorage() } = {}) {
   const eventBus = createEventBus()
   const ptyRuntime = createPtyStub()
   const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
@@ -376,6 +376,7 @@ function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = fal
     ...createAgentRegistryStub(),
     getAdapter: () => ({
       kind: 'fixture',
+      listModels: async () => [{ name: 'second', levels: ['high'] }],
       supportsStructured: true,
       manifest: {
         kind: 'fixture', displayName: 'fixture', description: 'offline', defaultCommand: 'fixture',
@@ -439,7 +440,7 @@ function createRuntimeFixture({ resume = true, idleMs = 0, exitOnSubscribe = fal
     })
   }
   const supervisor = createAgentSupervisor({
-    storage, eventBus, sessionService, ptyRuntime, agentRegistry, idleHibernateMs: idleMs
+    storage, eventBus, sessionService, ptyRuntime, agentRegistry, defaults, idleHibernateMs: idleMs
   })
   const unload = sessionService.registerRuntime({
     kind: 'structured',
@@ -968,6 +969,29 @@ it('stops before sending when a resumed engine cannot restore explicit effort ov
     expect(result).toMatchObject({ ok: false, error: { code: 'CONFLICT' } })
     expect(calls).not.toContain('send')
     expect(sessionService.getSession(id)?.status).toBe('dormant')
+  } finally {
+    await supervisor.dispose()
+    sessionService.dispose()
+  }
+})
+
+it('snapshots Bot defaults on creation and keeps only compatible thinking levels on first-turn model changes', async () => {
+  const values = { agent: 'fixture', modelAgent: 'fixture', model: 'first', effort: 'high', safetyMode: 'plan' as const }
+  const { supervisor, sessionService, params } = createRuntimeFixture({
+    defaults: { list: () => [{ scope: 'bot', id: 'b', version: 1, values }], save: () => false }
+  })
+  try {
+    const created = await supervisor.createStructuredAgent({ ...params, botId: 'b', lazy: true })
+    if (!created.ok) throw new Error(created.error.message)
+    const id = created.value.sessionId
+    Object.assign(values, { model: 'changed', safetyMode: 'auto' })
+    expect(sessionService.getSession(id)?.launch).toMatchObject({ model: 'first', effort: 'high', safetyMode: 'plan' })
+    expect((await supervisor.setConfigOption(id, 'model', 'second')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch?.effort).toBe('high')
+    expect((await supervisor.setConfigOption(id, 'model', 'cli-default')).ok).toBe(true)
+    expect(sessionService.getSession(id)?.launch?.effort).toBeUndefined()
+    expect(sessionService.getSession(id)?.launch?.model).toBeUndefined()
+    expect(values.model).toBe('changed')
   } finally {
     await supervisor.dispose()
     sessionService.dispose()

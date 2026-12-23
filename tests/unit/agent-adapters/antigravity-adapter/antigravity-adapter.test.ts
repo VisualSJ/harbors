@@ -867,3 +867,33 @@ rl.on('line', line => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+it('lists AGY model families without treating unrelated suffixes as thinking levels', async () => {
+  const { parseAgyModels } = await import('../../../../agent-adapters/antigravity-adapter/internal/models.js')
+  expect(parseAgyModels([
+    'Fetching available models...', 'gemini-4-neon-high\tGemini Neon (High)',
+    'gemini-4-neon-low\tGemini Neon (Low)', 'gemini-4-neon-low\tGemini Neon (Low)',
+    'orchestrator-neon\tOrchestrator (Neon)', 'standalone-high\tStandalone'
+  ].join('\r\n'))).toEqual([
+    { name: 'gemini-4-neon', levels: ['low', 'high'] },
+    { name: 'orchestrator-neon', levels: [] }, { name: 'standalone-high', levels: [] }
+  ])
+  const adapter = createAntigravityAdapter()
+  expect(adapter.manifest?.modelInput).toBe('catalog')
+  expect(await adapter.listModels?.(false)).toEqual([])
+})
+
+it('keeps a resumable conversation available after temporary AGY authentication failure', async () => {
+  const script = `
+    const rl = require('node:readline').createInterface({ input: process.stdin })
+    rl.on('line', line => {
+      const { method, id } = JSON.parse(line)
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, ...(method === 'initialize'
+        ? { result: { protocolVersion: 1 } } : { error: { code: -32000, message: 'Authentication required' } }) }))
+    })`
+  const result = await createAntigravityAdapter().spawnStructured({
+    sessionId: 'resume-test', workspaceId: 'w', cwd: process.cwd(), resumeExternalSessionId: 'existing',
+    commandOverride: process.execPath, argsOverride: ['-e', script]
+  })
+  expect(result).toMatchObject({ ok: false, error: { code: 'UNAVAILABLE' } })
+})

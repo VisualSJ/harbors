@@ -137,7 +137,7 @@ export function createHibernateWakeController(deps: HibernateWakeDeps): Hibernat
 
     const resumePromise = (async (): Promise<Result<ActiveStructuredHandle>> => {
       // Snapshot previously selected config values before spawning the fresh process
-      const priorConfigOptions = getSavedConfig(sessionId)
+      const priorConfigOptions = fresh ? [] : getSavedConfig(sessionId)
       const savedConfigSelections = new Map<string, string>()
       for (const opt of priorConfigOptions) {
         savedConfigSelections.set(opt.id, opt.currentValue)

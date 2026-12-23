@@ -594,3 +594,23 @@ it('locks SelectionQuoteToolbar snapshot across pointerdown/selectionchange and 
     container.remove()
   }
 })
+
+it('offers AGY model, effort, permissions and attachments before the first Bot turn', async () => {
+  const session: SessionRecord = {
+    title: 'AGY', cwd: '/repo', cols: 80, rows: 24, createdAtMs: 1, updatedAtMs: 1, agentMode: 'structured',
+    sessionId: 'agy-first', workspaceId: 'w', agentKind: 'antigravity', botId: 'bot',
+    runtimeKind: 'structured', status: 'dormant', capabilities: ['send', 'configure'],
+    attachmentCapabilities: { images: true, files: true },
+    launch: { model: 'gemini-4-neon', effort: 'high', safetyMode: 'bypass' }
+  }
+  useAgentsStore.setState({ retainHistory: () => () => {}, chatAttachmentsSupported: true })
+  await act(async () => root.render(<TooltipProvider>
+    <AgentChatPane sessionId={session.sessionId} record={session}
+      modelOptions={[{ kind: 'antigravity', input: 'catalog', models: [{ name: 'gemini-4-neon', levels: ['low', 'high'] }] }]} />
+  </TooltipProvider>))
+  act(() => document.querySelector('textarea')?.focus())
+  expect(document.body.textContent).toContain('gemini-4-neon')
+  expect(document.body.textContent).toContain('Turbo')
+  expect(document.querySelectorAll('.hb-chat__config-select--model, .hb-chat__config-select--compact').length).toBe(3)
+  expect(document.querySelector<HTMLInputElement>('input[type="file"]')?.accept).toContain('image/png')
+})

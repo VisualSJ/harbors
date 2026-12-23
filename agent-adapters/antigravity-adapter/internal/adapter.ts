@@ -8,6 +8,7 @@ import {
   type StructuredAgentAttachOptions,
   type StructuredAgentSpawnOptions
 } from '@harbor/contracts'
+import { createAgyModelReader } from './models.js'
 import { createAcpRpcTransport, performAcpHandshake } from './acp-client.js'
 import { listAntigravityExternalSessions } from './external-discovery.js'
 import { attachAntigravityProcess, spawnAntigravityProcess } from './process.js'
@@ -20,7 +21,7 @@ const ANTIGRAVITY_MANIFEST: AgentAdapterManifest = {
   descriptionZh: 'Google 编程助手，支持多轮对话和工具审批',
   description: 'Interactive coding agent by Google with tool approvals and multi-turn chat',
   defaultCommand: 'agy',
-  modelInput: 'text',
+  modelInput: 'catalog',
   supportsStructured: true,
   supportsPty: true,
   supportsConfig: true,
@@ -56,6 +57,8 @@ export function createAntigravityAdapter(): IAgentAdapter {
     supportsStructured: true,
     safetyCapabilities: { enforce: true, supportedModes: ['plan', 'default', 'accept-edits', 'auto', 'bypass'] },
     manifest: ANTIGRAVITY_MANIFEST,
+    modelsOnDemand: true,
+    listModels: createAgyModelReader(),
 
     async spawnStructured(
       options: StructuredAgentSpawnOptions

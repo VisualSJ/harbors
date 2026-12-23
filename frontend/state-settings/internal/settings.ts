@@ -135,3 +135,29 @@ export function modelOptions(data: Snapshot, kind?: string) {
   if (kind === 'codex') return { input: 'catalog', models: data.codex }
   if (kind === 'claude' || kind === 'antigravity') return { input: 'text', models: [] }
 }
+
+// Older daemons do not advertise onDemand and must not receive the extended request.
+export function useModelCatalog(host: string, spec?: NonNullable<Snapshot['modelOptions']>[number]) {
+  const [result, setResult] = useState<{ host: string; kind: string; option: typeof spec }>()
+  const [retry, setRetry] = useState(0)
+  const discover = spec?.onDemand && spec.input === 'catalog' && !spec.models.length ? spec.kind : undefined
+  useEffect(() => {
+    setResult(undefined)
+    if (!discover) return
+    const abort = new AbortController()
+    void client.callHost<Snapshot>(host, 'settings.read', { discoverModels: discover }, 20000,
+      { signal: abort.signal }).then(response => {
+      if (abort.signal.aborted) return
+      const option = response.ok ? response.value.modelOptions?.find(item => item.kind === discover) : undefined
+      setResult({ host, kind: discover, option })
+    })
+    return () => abort.abort()
+  }, [host, discover, retry])
+  const loaded = !!discover && result?.host === host && result.kind === discover
+  return {
+    option: loaded ? result.option ?? spec : spec,
+    loading: discover && !loaded,
+    failed: loaded && !result.option?.models.length,
+    reload: () => setRetry(n => n + 1)
+  }
+}

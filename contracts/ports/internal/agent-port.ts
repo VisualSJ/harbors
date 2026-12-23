@@ -117,7 +117,9 @@ export interface IAgentAdapter {
   readonly safetyCapabilities?: AdapterSafetyCapabilities
   /** Native modes the adapter guarantees it can apply before the first turn. */
   readonly nativeLaunchModes?: readonly import('../../events/index.js').AgentConfigChoice[]
-  listModels?(): Promise<readonly { name: string; levels: readonly string[] }[]>
+  readonly modelsOnDemand?: boolean
+  /** Network-backed discovery requires an explicit request. Otherwise return local or cached data. */
+  listModels?(discover?: boolean): Promise<readonly { name: string; levels: readonly string[] }[]>
   resolveBinary?(env?: Readonly<Record<string, string | undefined>>): Promise<string | null>
   getQuota?(options?: AgentQuotaQueryOptions): Promise<Result<AgentQuotaSnapshot>>
   spawnStructured(options: StructuredAgentSpawnOptions): Promise<Result<IStructuredAgentSession>>
