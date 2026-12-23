@@ -17,7 +17,7 @@ import {
   type PageShellSlots
 } from '../../plugin-api/index.js'
 import {
-  Banner, Button, Panel, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
+  Button, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
   PlusIcon, SettingsIcon,
   TooltipProvider,
   claimOverlayFrameForNavigation,
@@ -81,6 +81,7 @@ import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
+  BotEmptyState,
   BrowserSavedHostsSection,
   ConnectionActions,
   LeftSidebarToggle,
@@ -1839,7 +1840,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const conversationTargetBot = conversationBot ? botsById.get(conversationBot) : undefined
 
   // Keep connection controls outside the inert sidebar during sign-in.
-  const hasTabBar = Boolean(activePage) || tools.hasSelection
+  const hasTabBar = Boolean(activePage) || tools.hasSelection || Boolean(selectedResource)
   const inlineNavigation = Boolean(connectionKey) && (!collapsed || compact || hasTabBar)
   const brand = <SidebarBrand collapsed={overlaySessions ? !narrowFullSidebar : collapsed}>{leftToggle}</SidebarBrand>
   const openConnection = () => openSettings({ section: 'connection' })
@@ -2046,34 +2047,36 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                     {tools.panel}
                     {!activePage && !tools.hasSelection && <>
                 <div className="hb-session-area__empty">
-                {activeBotId ?
-                <Panel title={activeBot?.name} actions={overlaySessions ? mobileNavTrigger : (!sessionsOpen && desktopNavTrigger)}>
-                  {isHostOffline(activeBotId) && (
-                    <Banner layout="strip" variant="info">
-                      {t('nodes.hostOfflineReadonly')}
-                    </Banner>
-                  )}
-                  <Button variant="primary" disabled={!canMutateHost(activeBotId)} onClick={() => { void handleNewBotChat(activeBotId) }}>
-                    <PlusIcon size={14} />{t('bot.newChat')}
-                  </Button>
-                </Panel> :
-                <WorkspaceEmptyState
-                  sidebarToggle={selectedResource && (overlaySessions ? mobileNavTrigger : (!sessionsOpen && desktopNavTrigger))}
-                  hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
-                  hasWorkspaces={workspaces.length > 0}
-                  activeWorkspace={activeWorkspace}
-                  hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
-                  connected={conn.state === 'connected'}
-                  hasConnectionKey={Boolean(connectionKey)}
-                  supportsStructured={tools.supports('structured')}
-                  supportsPty={tools.supports('pty')}
-                  onOpenProject={handleOpenProjectModal}
-                  onCreateBot={handleOpenCreateBotModal}
-                  onAddAgent={() => { void handleNewProjectChat() }}
-                  onAddTerminal={() => void handleNewTerminal()}
-                  onImportExternal={() => handleOpenImportExternal()}
-                />
-                }
+                {activeBotId ? (
+                  <BotEmptyState
+                    bot={activeBot}
+                    hostLabel={resourceLabel?.(activeBotId)}
+                    leading={overlaySessions ? mobileNavTrigger : desktopNavTrigger}
+                    hideTitle={overlaySessions}
+                    hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
+                    hostOffline={isHostOffline(activeBotId)}
+                    canCreate={canMutateHost(activeBotId) && tools.supports('structured')}
+                    onNewChat={() => { void handleNewBotChat(activeBotId) }}
+                  />
+                ) : (
+                  <WorkspaceEmptyState
+                    sidebarToggle={selectedResource && (overlaySessions ? mobileNavTrigger : desktopNavTrigger)}
+                    hideTitle={overlaySessions}
+                    hasSessions={!!pickerRows && pickerRows.chats.length + pickerRows.workers.length > 0}
+                    hasWorkspaces={workspaces.length > 0}
+                    activeWorkspace={activeWorkspace}
+                    hostOffline={!canMutateHost(activeWorkspace?.workspaceId)}
+                    connected={conn.state === 'connected'}
+                    hasConnectionKey={Boolean(connectionKey)}
+                    supportsStructured={tools.supports('structured')}
+                    supportsPty={tools.supports('pty')}
+                    onOpenProject={handleOpenProjectModal}
+                    onCreateBot={handleOpenCreateBotModal}
+                    onAddAgent={() => { void handleNewProjectChat() }}
+                    onAddTerminal={() => void handleNewTerminal()}
+                    onImportExternal={() => handleOpenImportExternal()}
+                  />
+                )}
                 </div>
 
               </>}

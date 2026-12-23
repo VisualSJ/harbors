@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { t, type TranslatorFn } from '../../../../frontend/design-system/index.js'
 import { connected, connectionLabel } from '../../../../frontend/app-shell/internal/Nodes.js'
 import { retainedOffline } from '../../../../frontend/app-shell/internal/NodeWorkbench.js'
-import { WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
+import { BotEmptyState, WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/index.js'
 
 const zh: TranslatorFn = (key, params) => t(key, params, 'zh')
@@ -60,6 +60,33 @@ it('shows an in-panel read-only notice and disables writes when viewing an offli
   )
   expect(emptyHtml).toContain(t('nodes.hostOfflineReadonly'))
   expect(emptyHtml).toContain('disabled=""')
+  expect(emptyHtml).toContain('hb-dock-bar')
+  expect(emptyHtml).toContain('hb-welcome')
+
+  const botEmptyHtml = renderToStaticMarkup(
+    <BotEmptyState
+      bot={{
+        botId: 'node-b:bot-1',
+        name: 'RemoteBot',
+        purpose: 'Cross-repo planner',
+        agentKind: 'claude',
+        homePath: '/srv/bots/bot-1',
+        createdAtMs: 1,
+        updatedAtMs: 1
+      }}
+      hostLabel="Node B"
+      leading={<button type="button">nav</button>}
+      hostOffline={true}
+      canCreate={false}
+      onNewChat={() => {}}
+    />
+  )
+  expect(botEmptyHtml).toContain(t('nodes.hostOfflineReadonly'))
+  expect(botEmptyHtml).toContain('disabled=""')
+  expect(botEmptyHtml).toContain('hb-dock-bar')
+  expect(botEmptyHtml).toContain('hb-dock-bar__leading')
+  expect(botEmptyHtml).toContain('hb-welcome')
+  expect(botEmptyHtml).toContain('Cross-repo planner')
 
   const chatHtml = renderToStaticMarkup(
     <AgentChatPane

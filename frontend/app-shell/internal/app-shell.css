@@ -647,6 +647,12 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
   min-width: 0;
   flex: 1;
 }
+.hb-session-area__empty {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
 .hb-workspace-body[data-focus='true'] > .hb-sidebar {
   margin-left: calc(-1 * var(--sidebar-width));
   border-right-width: 0;
