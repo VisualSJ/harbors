@@ -738,8 +738,8 @@ export function WorkerMascotPerch({
                         attentionKind === 'failed'
                           ? 'error'
                           : tier === 'attention'
-                            ? 'warn'
-                            : item.archived
+                            ? 'warn hb-worker-popover__dot--pulse'
+                            : item.archived || item.status === 'dormant' || item.status === 'exited'
                               ? 'muted'
                               : 'done'
                       }`}

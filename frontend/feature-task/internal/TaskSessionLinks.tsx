@@ -124,18 +124,17 @@ export function TaskSessionLinkPopover({
             filtered.map((s) => {
               const checked = linkedSet.has(s.id)
               const isLiveTerminal = s.kind === 'terminal' && (s.mirror.state === 'running' || s.mirror.state === 'idle')
+              const isDormant = Boolean(s.dormant || (s.mirror.state as string) === 'dormant')
               const tone =
-                s.mirror.state === 'waiting_approval'
+                s.mirror.state === 'waiting_approval' || s.mirror.state === 'waiting_input'
                   ? 'warning'
                   : s.mirror.state === 'error'
                     ? 'error'
-                    : s.mirror.state === 'waiting_input'
-                      ? 'waiting'
-                      : s.mirror.state === 'running' && !isLiveTerminal
-                        ? 'running'
-                        : isLiveTerminal || s.mirror.state === 'exited'
-                          ? 'muted'
-                          : 'idle'
+                    : s.mirror.state === 'running' && !isLiveTerminal
+                      ? 'running'
+                      : isLiveTerminal || s.mirror.state === 'exited' || isDormant
+                        ? 'muted'
+                        : 'idle'
               const statusText = isLiveTerminal
                 ? l('终端', 'Terminal')
                 : mirrorStateLabel(s.mirror.state, locale)

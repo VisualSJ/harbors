@@ -59,21 +59,39 @@ export function projectSessionsByWorkspace(sessions: readonly SessionRecord[]) {
     else byWorkspace.set(session.workspaceId, [session])
   }
   return new Map(
-    Array.from(byWorkspace, ([id, rows]) => [
-      id,
-      {
-        running: rows.some((s) => s.status === 'running' && s.management !== 'archived'),
-        pending: rows.reduce((count, session) => count + sessionAttentionCount(session), 0),
-        exited: rows
-          .filter(
-            (session) =>
-              session.status === 'exited' &&
-              session.management !== 'archived' &&
-              session.capabilities?.includes('archive')
+    Array.from(byWorkspace, ([id, rows]) => {
+      const activeRows = rows.filter((s) => s.management !== 'archived')
+      const pending = rows.reduce((count, session) => count + sessionAttentionCount(session), 0)
+      const attention =
+        pending > 0 ||
+        activeRows.some((s) => {
+          const st = s.execution?.status ?? s.status
+          return (
+            st === 'waiting_approval' ||
+            st === 'waiting_input' ||
+            s.dispatchStatus === 'waiting_input'
           )
-          .map((session) => session.sessionId)
-      }
-    ])
+        })
+      const running = activeRows.some((s) => (s.execution?.status ?? s.status) === 'running')
+      const error = activeRows.some((s) => (s.execution?.status ?? s.status) === 'error')
+      return [
+        id,
+        {
+          running,
+          pending,
+          attention,
+          error,
+          exited: rows
+            .filter(
+              (session) =>
+                session.status === 'exited' &&
+                session.management !== 'archived' &&
+                session.capabilities?.includes('archive')
+            )
+            .map((session) => session.sessionId)
+        }
+      ]
+    })
   )
 }
 
@@ -203,6 +221,8 @@ export function ProjectTree(props: ProjectTreeProps) {
                   .join(' · ')}
                 running={rows?.running}
                 pending={rows?.pending}
+                attention={rows?.attention}
+                error={rows?.error}
                 items={items}
                 iconPickerOpen={iconPickerWorkspaceId === id}
                 onIconPickerOpenChange={(open) => setIconPickerWorkspaceId(open ? id : null)}
@@ -225,6 +245,8 @@ export function ProjectRow({
   active,
   running,
   pending,
+  attention,
+  error,
   items,
   iconPickerOpen,
   onIconPickerOpenChange,
@@ -238,6 +260,8 @@ export function ProjectRow({
   active?: boolean
   running?: boolean
   pending?: number
+  attention?: boolean
+  error?: boolean
   items: DropdownMenuItemSpec[]
   iconPickerOpen?: boolean
   onIconPickerOpenChange?: (open: boolean) => void
@@ -248,8 +272,16 @@ export function ProjectRow({
   const more = t('sidebar.more', { name })
   const changeIconLabel = t('scopeIcon.changeAria', { name })
   const glyph = <ScopeIcon kind="project" icon={icon} seed={name} size={15} />
+  const hasAttention = Boolean(attention || (pending && pending > 0))
+  const statusDot = hasAttention
+    ? { tone: 'warning' as const, pulse: true }
+    : running
+      ? { tone: 'running' as const, pulse: true }
+      : error
+        ? { tone: 'error' as const, pulse: false }
+        : {}
   const iconNode = (
-    <StatusIcon tone={running ? 'running' : undefined}>
+    <StatusIcon {...statusDot}>
       {onChangeIcon ? (
         <ScopeIconPicker
           kind="project"

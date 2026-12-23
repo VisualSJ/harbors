@@ -396,40 +396,44 @@ export function NodePanel() {
               <strong>{t('nodes.local')}</strong>
               {status.name} · {short(nodeId)}
             </span>
-            <StatusDot tone="running" />
+            <StatusDot tone="idle" />
             {t('nodes.online')}
           </div>
 
-          {peers.map((p) => (
-            <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
-              <ServerIcon size={20} />
-              <span className="hb-node-info">
-                <strong>{p.name || p.alias || t('nodes.remote')}</strong>
-                {connectionHint(p, t)}
-              </span>
-              {p.online && (p.candidateHubCount ?? 0) > 1 && (
-                <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
-              )}
-              {isPeerReadOnly(p) && (
-                <Badge variant="neutral" data-testid="peer-readonly-badge">
-                  {t('nodes.readonlyBadge')}
-                </Badge>
-              )}
-              <StatusDot
-                tone={
-                  p.linkState === 'auth_failed'
-                    ? 'error'
-                    : p.linkState === 'pending_sas' || p.linkState === 'handshaking'
-                      ? 'warning'
-                      : connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
-                        ? 'running'
-                        : 'muted'
-                }
-              />
-              {connectionLabel(p, t)}
-              <ChevronRightIcon size={16} />
-            </button>
-          ))}
+          {peers.map((p) => {
+            const peerPending = p.linkState === 'pending_sas' || p.linkState === 'handshaking'
+            return (
+              <button className="hb-node-device" key={p.nodeId} onClick={() => openDevice(p)}>
+                <ServerIcon size={20} />
+                <span className="hb-node-info">
+                  <strong>{p.name || p.alias || t('nodes.remote')}</strong>
+                  {connectionHint(p, t)}
+                </span>
+                {p.online && (p.candidateHubCount ?? 0) > 1 && (
+                  <Badge variant="neutral">{t('hub.backupRoutes', { count: p.candidateHubCount ?? 0 })}</Badge>
+                )}
+                {isPeerReadOnly(p) && (
+                  <Badge variant="neutral" data-testid="peer-readonly-badge">
+                    {t('nodes.readonlyBadge')}
+                  </Badge>
+                )}
+                <StatusDot
+                  tone={
+                    p.linkState === 'auth_failed'
+                      ? 'error'
+                      : peerPending
+                        ? 'warning'
+                        : connected(p) || (p.online && p.supportsControl && p.allowWorkbench)
+                          ? 'idle'
+                          : 'muted'
+                  }
+                  pulse={peerPending}
+                />
+                {connectionLabel(p, t)}
+                <ChevronRightIcon size={16} />
+              </button>
+            )
+          })}
 
           {status.outgoingPairings && status.outgoingPairings.length > 0 && (
             <section className="hb-nodes-settings" aria-live="polite" data-testid="outgoing-pairings">

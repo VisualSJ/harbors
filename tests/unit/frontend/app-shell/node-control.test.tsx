@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { t, type TranslatorFn } from '../../../../frontend/design-system/index.js'
 import { connected, connectionLabel } from '../../../../frontend/app-shell/internal/Nodes.js'
-import { retainedOffline } from '../../../../frontend/app-shell/internal/NodeWorkbench.js'
+import { NodeStatusMenu, retainedOffline } from '../../../../frontend/app-shell/internal/NodeWorkbench.js'
+import { connectionTone } from '../../../../frontend/app-shell/internal/shell-status.js'
 import { BotEmptyState, WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/index.js'
 
@@ -110,4 +111,69 @@ it('shows an in-panel read-only notice and disables writes when viewing an offli
     />
   )
   expect(chatHtml).toContain(t('nodes.hostOfflineReadonly'))
+})
+
+it('aligns network and multi-host node status dots to 4-color × pulse/static rules', () => {
+  expect(connectionTone('connected', zh)).toMatchObject({ tone: 'idle', pulse: false })
+  expect(connectionTone('connecting', zh)).toMatchObject({ tone: 'running', pulse: true })
+  expect(connectionTone('authenticating', zh)).toMatchObject({ tone: 'running', pulse: true })
+  expect(connectionTone('reconnecting', zh)).toMatchObject({ tone: 'warning', pulse: true })
+  expect(connectionTone('host_offline', zh)).toMatchObject({ tone: 'warning', pulse: false })
+  expect(connectionTone('auth_failed', zh)).toMatchObject({ tone: 'error', pulse: false })
+  expect(connectionTone('disconnected', zh)).toMatchObject({ tone: 'muted', pulse: false })
+
+  const baseStatus: import('@harbor/contracts').NodeStatus = {
+    nodeId: 'local-1',
+    name: 'Studio',
+    pairingVersion: 3,
+    enabled: true,
+    discovery: false,
+    port: 4312,
+    hosts: [],
+    nearby: [],
+    peers: []
+  }
+
+  const onlineHtml = renderToStaticMarkup(
+    <NodeStatusMenu
+      status={baseStatus}
+      items={{}}
+      connState="connected"
+      onOpenConnection={() => {}}
+    />
+  )
+  expect(onlineHtml).toContain('hb-status-dot--idle')
+  expect(onlineHtml).not.toContain('hb-status-dot--pulse')
+
+  const authConnectingHtml = renderToStaticMarkup(
+    <NodeStatusMenu
+      status={baseStatus}
+      items={{}}
+      connState="authenticating"
+      onOpenConnection={() => {}}
+    />
+  )
+  expect(authConnectingHtml).toContain('hb-status-dot--running hb-status-dot--pulse')
+
+  const peerPendingHtml = renderToStaticMarkup(
+    <NodeStatusMenu
+      status={{
+        ...baseStatus,
+        peers: [
+          {
+            nodeId: 'peer-1',
+            name: 'Mac-mini',
+            online: true,
+            supportsControl: true,
+            workbench: false,
+            linkState: 'pending_sas'
+          }
+        ]
+      }}
+      items={{}}
+      connState="connected"
+      onOpenConnection={() => {}}
+    />
+  )
+  expect(peerPendingHtml).toContain('hb-status-dot--warning hb-status-dot--pulse')
 })

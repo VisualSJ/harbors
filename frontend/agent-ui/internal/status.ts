@@ -20,14 +20,13 @@ export function agentStatusIndicator(status: AgentStatus): {
     case 'running':
       return { tone: 'running', pulse: true }
     case 'waiting_approval':
-      return { tone: 'warning', pulse: true }
     case 'waiting_input':
-      return { tone: 'waiting', pulse: false }
+      return { tone: 'warning', pulse: true }
     case 'error':
       return { tone: 'error', pulse: false }
+    case 'dormant':
     case 'exited':
       return { tone: 'muted', pulse: false }
-    case 'dormant':
     case 'idle':
     default:
       return { tone: 'idle', pulse: false }

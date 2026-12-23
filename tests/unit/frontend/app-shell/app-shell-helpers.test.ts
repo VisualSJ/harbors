@@ -170,6 +170,24 @@ describe('Bot sidebar status', () => {
       expect(botConversationStatus(chats.reverse())).toBe(expected)
     })
     expect(botConversationStatus([{ status: 'running', pendingApprovalCount: 1 }])).toBe('waiting_approval')
+    expect(
+      deriveBotRailStatus([
+        {
+          sessionId: 'chat-input',
+          workspaceId: '__harbor_bots__',
+          botId: 'bot-1',
+          cwd: '/tmp',
+          title: 'Needs Reply',
+          agentMode: 'structured',
+          agentKind: 'codex',
+          status: 'waiting_input',
+          cols: 80,
+          rows: 24,
+          createdAtMs: 1,
+          updatedAtMs: 2
+        }
+      ])
+    ).toEqual({ pending: true, running: false })
   })
 
   it('deduplicates parent execution.pendingApprovalCount against child Worker pendingApprovalCount (fixes LeftSidebarToggle double-count bug)', () => {

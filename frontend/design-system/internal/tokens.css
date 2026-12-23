@@ -34,11 +34,11 @@
   --logo-gradient: linear-gradient(135deg, #38bdf8 0%, #2c7be5 100%);
   --logo-fg: #09131d;
 
-  /* 6-state Agent status dots */
+  /* 4-color × pulse/static Agent & system status dots (Green / Amber / Red / Gray) */
   --status-idle: #34d399;
-  --status-running: #38bdf8;
+  --status-running: #34d399;
   --status-warning: #f59e0b;
-  --status-waiting: #a78bfa;
+  --status-waiting: #f59e0b;
   --status-error: #f87171;
   --status-muted: #6c7b93;
 
@@ -128,7 +128,7 @@
   --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(153, 167, 189, 0.24);
   --chat-workblock-guide: rgba(255, 255, 255, 0.11);
-  --chat-workblock-spinner-track: rgba(56, 189, 248, 0.24);
+  --chat-workblock-spinner-track: rgba(52, 211, 153, 0.24);
   --chat-workblock-fade-mask: linear-gradient(to bottom, rgba(0, 0, 0, 0.36) 0px, #000000 18px);
 
   /* Peeking Worker Mascot semantic tokens (Harbor Dark) */
@@ -141,15 +141,15 @@
   --mascot-idle-bubble-bg: rgba(48, 48, 56, 0.58);
   --mascot-idle-bubble-border: rgba(255, 255, 255, 0.14);
 
-  --mascot-run-head: rgba(28, 44, 62, 0.9);
-  --mascot-run-paw: #1e344b;
-  --mascot-run-visor: rgba(12, 20, 30, 0.85);
-  --mascot-run-stroke: var(--info-fg);
+  --mascot-run-head: rgba(22, 48, 39, 0.9);
+  --mascot-run-paw: #1a3b30;
+  --mascot-run-visor: rgba(10, 24, 19, 0.85);
+  --mascot-run-stroke: var(--success-fg);
   --mascot-run-signal: var(--status-running);
   --mascot-run-eye: var(--status-running);
-  --mascot-run-halo: rgba(56, 189, 248, 0.26);
-  --mascot-run-bubble-bg: rgba(24, 48, 68, 0.74);
-  --mascot-run-bubble-border: rgba(56, 189, 248, 0.42);
+  --mascot-run-halo: rgba(52, 211, 153, 0.28);
+  --mascot-run-bubble-bg: rgba(20, 52, 41, 0.78);
+  --mascot-run-bubble-border: rgba(52, 211, 153, 0.42);
 
   --mascot-warn-head: rgba(56, 40, 18, 0.92);
   --mascot-warn-paw: #463216;
@@ -182,7 +182,7 @@
 }
 
 [data-theme='warm'] {
-  color-scheme: light;
+  color-scheme: light only;
 
   /* Pearl */
   --bg-app: #eceef2;
@@ -216,11 +216,11 @@
   --logo-gradient: linear-gradient(135deg, #27857d 0%, #175957 100%);
   --logo-fg: #fdfbf5;
 
-  /* 6-state Agent status dots */
+  /* 4-color × pulse/static Agent & system status dots (Green / Amber / Red / Gray) */
   --status-idle: #2d7a47;
-  --status-running: #1f6f8b;
+  --status-running: #2d7a47;
   --status-warning: #b86b09;
-  --status-waiting: #6d4c9f;
+  --status-waiting: #b86b09;
   --status-error: #b83227;
   --status-muted: #857b6d;
 
@@ -283,7 +283,7 @@
   --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(87, 79, 69, 0.22);
   --chat-workblock-guide: rgba(25, 25, 29, 0.13);
-  --chat-workblock-spinner-track: rgba(31, 111, 139, 0.22);
+  --chat-workblock-spinner-track: rgba(45, 122, 71, 0.22);
   --chat-workblock-fade-mask: linear-gradient(to bottom, rgba(0, 0, 0, 0.36) 0px, #000000 18px);
 
   /* Peeking Worker Mascot semantic tokens (Harbor Warm / Pearl) */
@@ -296,15 +296,15 @@
   --mascot-idle-bubble-bg: rgba(244, 245, 248, 0.84);
   --mascot-idle-bubble-border: rgba(25, 25, 29, 0.14);
 
-  --mascot-run-head: rgba(226, 243, 250, 0.94);
-  --mascot-run-paw: #d3ebf5;
-  --mascot-run-visor: rgba(18, 42, 56, 0.86);
+  --mascot-run-head: rgba(225, 245, 233, 0.94);
+  --mascot-run-paw: #cdebd8;
+  --mascot-run-visor: rgba(16, 44, 28, 0.86);
   --mascot-run-stroke: var(--status-running);
   --mascot-run-signal: var(--status-running);
-  --mascot-run-eye: #56ccf8;
-  --mascot-run-halo: rgba(31, 111, 139, 0.22);
-  --mascot-run-bubble-bg: rgba(232, 246, 251, 0.92);
-  --mascot-run-bubble-border: rgba(31, 111, 139, 0.36);
+  --mascot-run-eye: #4ce09b;
+  --mascot-run-halo: rgba(45, 122, 71, 0.22);
+  --mascot-run-bubble-bg: rgba(231, 247, 237, 0.92);
+  --mascot-run-bubble-border: rgba(45, 122, 71, 0.36);
 
   --mascot-warn-head: rgba(255, 244, 224, 0.95);
   --mascot-warn-paw: #fae3ba;

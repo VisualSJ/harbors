@@ -961,6 +961,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               : (wsName ?? '')
         const title = s.title?.trim() || (kind === 'terminal' ? 'Terminal' : scopeName || s.sessionId)
         const mirror = resolveTaskSessionMirror(s.sessionId) ?? { state: 'idle' as const }
+        const dormant = (s.execution?.status ?? s.status) === 'dormant'
         return [
           {
             id: s.sessionId,
@@ -969,7 +970,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             scopeName,
             kind,
             updatedAtMs: s.updatedAtMs ?? s.createdAtMs ?? 0,
-            mirror
+            mirror,
+            ...(dormant ? { dormant: true } : {})
           }
         ]
       })
@@ -1499,7 +1501,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       getWorkspaceStatus={(wsId) => {
         const stat = projectRailStats.get(wsId)
         return {
-          pending: Boolean(stat && stat.pending > 0),
+          pending: Boolean(stat && (stat.attention || stat.pending > 0)),
           running: Boolean(stat?.running)
         }
       }}

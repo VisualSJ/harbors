@@ -225,7 +225,7 @@
 .hb-worker-mascot__bubble--running {
   background: var(--mascot-run-bubble-bg);
   border: 1px solid var(--mascot-run-bubble-border);
-  color: var(--info-fg);
+  color: var(--success-fg);
   font-weight: 500;
 }
 
@@ -393,7 +393,7 @@
 }
 
 .hb-worker-popover__stat--run {
-  color: var(--info-fg);
+  color: var(--success-fg);
   font-weight: 500;
 }
 
@@ -481,6 +481,10 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-warning) 24%, transparent);
 }
 
+.hb-worker-popover__dot--pulse {
+  animation: hb-pulse var(--motion-pulse) ease-in-out infinite;
+}
+
 .hb-worker-popover__dot--error {
   background: var(--status-error);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-error) 24%, transparent);
@@ -534,9 +538,9 @@
 }
 
 .hb-worker-popover__pill--run {
-  background: var(--info-bg);
-  border: 1px solid var(--info-border);
-  color: var(--info-fg);
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  color: var(--success-fg);
 }
 
 .hb-worker-popover__pill--current {
@@ -788,7 +792,8 @@
   .hb-worker-popover__more-chevron {
     transition: none;
   }
-  .hb-worker-mascot__spinner {
+  .hb-worker-mascot__spinner,
+  .hb-worker-popover__dot--pulse {
     animation: none;
   }
 }

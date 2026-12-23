@@ -69,13 +69,11 @@ function statusToTone(status: AgentStatus): { readonly tone: StatusDotTone; read
     case 'running':
       return { tone: 'running', pulse: true }
     case 'waiting_approval':
-      return { tone: 'warning', pulse: true }
     case 'waiting_input':
-      return { tone: 'waiting', pulse: false }
-    case 'dormant':
-      return { tone: 'idle', pulse: false }
+      return { tone: 'warning', pulse: true }
     case 'error':
       return { tone: 'error', pulse: false }
+    case 'dormant':
     case 'exited':
       return { tone: 'muted', pulse: false }
     case 'idle':

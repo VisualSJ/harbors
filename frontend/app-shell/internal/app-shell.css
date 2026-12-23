@@ -897,14 +897,21 @@ button.hb-sidebar__heading:hover { color: var(--text-primary); }
   width: 6px;
   height: 6px;
   border-radius: var(--radius-pill);
-  background: var(--accent-fg);
+  background: var(--status-running);
   box-shadow: 0 0 0 1.5px var(--bg-sidebar);
 }
 .hb-rail-btn__dot[data-tone='warning'] {
   background: var(--status-warning);
+  animation: hb-pulse var(--motion-pulse) ease-in-out infinite;
 }
 .hb-rail-btn__dot[data-tone='running'] {
   background: var(--status-running);
+  animation: hb-pulse var(--motion-pulse) ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hb-rail-btn__dot {
+    animation: none;
+  }
 }
 
 .hb-rail-brand-btn {

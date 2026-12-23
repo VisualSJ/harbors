@@ -250,6 +250,9 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
     expect(items[0]!.textContent).toMatch(/Approval 1|待授权 1/)
     expect(items[0]!.textContent).toContain('harbors')
     expect(items[0]!.textContent).toContain('AGY')
+    expect(items[0]!.querySelector('.hb-worker-popover__dot--warn.hb-worker-popover__dot--pulse')).not.toBeNull()
+    // Dormant completed worker uses muted gray dot
+    expect(items[2]!.querySelector('.hb-worker-popover__dot--muted')).not.toBeNull()
 
     expect(items[1]!.textContent).toContain('Cross-host 1-hop QA')
     expect(items[1]!.textContent).toMatch(/Current|当前/)

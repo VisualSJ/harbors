@@ -1422,7 +1422,7 @@ function TaskDependenciesSection({
                 }}
               >
                 <span className="task-session-item__top">
-                  <StatusDot tone={tone} />
+                  <StatusDot tone={tone} pulse={tone === 'running'} />
                   <span
                     className="task-session-item__name"
                     data-done={isDone || undefined}
@@ -1812,7 +1812,7 @@ function TaskDependencyPopover({
                   </span>
                   <span className="task-session-picker__main">
                     <span className="task-session-picker__row1">
-                      <StatusDot tone={tone} />
+                      <StatusDot tone={tone} pulse={tone === 'running'} />
                       <span className="task-session-picker__title">{item.title}</span>
                     </span>
                     <span className="task-session-picker__meta">

@@ -38,16 +38,17 @@ export function mapStatus(
 } {
   switch (status) {
     case 'running':
-      return { tone: 'running', badge: 'info', pulse: true, label: t('status.running') }
+      return { tone: 'running', badge: 'success', pulse: true, label: t('status.running') }
     case 'waiting_approval':
       return { tone: 'warning', badge: 'warning', pulse: true, label: t('status.waitingApproval') }
     case 'waiting_input':
-      return { tone: 'waiting', badge: 'accent', pulse: false, label: t('status.waitingInput') }
+      return { tone: 'warning', badge: 'warning', pulse: true, label: t('status.waitingInput') }
     case 'error':
       return { tone: 'error', badge: 'danger', pulse: false, label: t('status.error') }
+    case 'dormant':
+      return { tone: 'muted', badge: 'neutral', pulse: false, label: t('status.idle') }
     case 'exited':
       return { tone: 'muted', badge: 'neutral', pulse: false, label: t('status.exited') }
-    case 'dormant':
     case 'idle':
     default:
       return { tone: 'idle', badge: 'success', pulse: false, label: t('status.idle') }

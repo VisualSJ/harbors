@@ -195,7 +195,20 @@ export function deriveBotRailStatus(
 ): { readonly pending: boolean; readonly running: boolean } {
   const activeChats = chats.filter((s) => s.management !== 'archived')
   const activeWorkers = outboundWorkers.filter((s) => s.management !== 'archived')
-  const pending = computeTotalAttentionCount([...activeChats, ...activeWorkers], localNodeId) > 0
+  const hasWaitingInput =
+    activeChats.some(
+      (s) =>
+        (s.execution?.status ?? s.status) === 'waiting_input' ||
+        s.dispatchStatus === 'waiting_input'
+    ) ||
+    activeWorkers.some(
+      (s) =>
+        (s.execution?.status ?? s.status) === 'waiting_input' ||
+        s.dispatchStatus === 'waiting_input'
+    )
+  const pending =
+    computeTotalAttentionCount([...activeChats, ...activeWorkers], localNodeId) > 0 ||
+    hasWaitingInput
   const running =
     activeChats.some((s) => (s.execution?.status ?? s.status) === 'running') ||
     activeWorkers.some((s) => (s.execution?.status ?? s.status) === 'running')
