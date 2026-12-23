@@ -769,6 +769,7 @@
 
 .hb-popover__content {
   padding: 10px;
+  max-height: min(var(--radix-popover-content-available-height, 75dvh), 480px);
 }
 
 .hb-radix-select__item,
