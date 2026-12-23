@@ -428,7 +428,21 @@ export class HarborProtocolClient {
 
   async localResource(params: Record<string, string>) {
     if (!this.canUseFinder()) throw Error('Local macOS only')
-    await daemonFetch(this.getConfig(), '/api/local-resource', { method: 'POST', body: new URLSearchParams(params) })
+    try {
+      await daemonFetch(this.getConfig(), '/api/local-resource', { method: 'POST', body: new URLSearchParams(params) })
+    } catch (error) {
+      if (error instanceof Response) {
+        let message = ''
+        try {
+          const data = (await error.json()) as { error?: unknown }
+          if (typeof data?.error === 'string' && data.error.trim()) message = data.error.trim()
+        } catch {
+          // Non-JSON error body
+        }
+        throw Error(message || `请求失败 (${error.status})`)
+      }
+      throw error
+    }
   }
 
   getConfig(): ProtocolClientConfig {

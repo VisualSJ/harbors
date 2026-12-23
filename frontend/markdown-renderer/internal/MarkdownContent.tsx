@@ -1,4 +1,4 @@
-import { bareResource, canOpenResource } from '@harbor/contracts'
+import { bareResource, canOpenResource, isVideoResource, type ResourceMediaKind } from '@harbor/contracts'
 import './markdown.css'
 import { createContext, Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Button, CopyButton, Modal, useI18n, useOverlayHistory, useT } from '../../design-system/index.js'
@@ -37,6 +37,28 @@ interface LightboxImage {
   readonly pathLabel: string
 }
 
+function parentDirOf(filePath: string): string {
+  const clean = filePath.replace(/\/+$/, '')
+  const idx = clean.lastIndexOf('/')
+  return idx > 0 ? clean.slice(0, idx) : ''
+}
+
+function readErrorMeta(error: unknown, fallback: string): {
+  readonly message: string
+  readonly code?: string
+  readonly suggestedRoot?: string
+} {
+  if (error instanceof Error) {
+    const meta = error as Error & { code?: unknown; suggestedRoot?: unknown }
+    return {
+      message: error.message || fallback,
+      code: typeof meta.code === 'string' ? meta.code : undefined,
+      suggestedRoot: typeof meta.suggestedRoot === 'string' ? meta.suggestedRoot : undefined
+    }
+  }
+  return { message: fallback }
+}
+
 function useResolvedImageSource(
   rawSrc: string,
   resolveLocalImageUrl?: (localPath: string) => string | null,
@@ -48,6 +70,8 @@ function useResolvedImageSource(
   readonly loading: boolean
   readonly failed: boolean
   readonly reason?: string
+  readonly errorCode?: string
+  readonly suggestedRoot?: string
 } {
   const loadLocalImageUrl = useContext(LocalImageLoader)
   const autoRenderable = isAutoRenderableImageSrc(rawSrc)
@@ -68,6 +92,8 @@ function useResolvedImageSource(
     readonly loading: boolean
     readonly failed: boolean
     readonly reason?: string
+    readonly errorCode?: string
+    readonly suggestedRoot?: string
   }>({ key: '', url: null, loading: false, failed: false })
 
   useEffect(() => {
@@ -95,7 +121,16 @@ function useResolvedImageSource(
       })
       .catch((e) => {
         if (!controller.signal.aborted) {
-          setAsyncState({ key: localPath, url: null, loading: false, failed: true, reason: e.message })
+          const meta = readErrorMeta(e, '')
+          setAsyncState({
+            key: localPath,
+            url: null,
+            loading: false,
+            failed: true,
+            reason: meta.message,
+            errorCode: meta.code,
+            suggestedRoot: meta.suggestedRoot
+          })
         }
       })
     return () => {
@@ -122,6 +157,8 @@ function useResolvedImageSource(
     pathLabel,
     loading: asyncState.loading,
     reason: asyncState.reason,
+    errorCode: asyncState.errorCode,
+    suggestedRoot: asyncState.suggestedRoot,
     failed: asyncState.failed
   }
 }
@@ -209,17 +246,22 @@ function ImagePreviewCard({
   readonly onZoom: (item: LightboxImage) => void
 }) {
   const t = useT()
+  const { locale } = useI18n()
+  const zh = locale === 'zh'
   const [attempt, setAttempt] = useState(0)
   const [imgError, setImgError] = useState(false)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [authError, setAuthError] = useState('')
   const reader = useContext(ResourceContext)
   const enabled = useContext(ImageLoading) || (!!reader && !!extractLocalFilePath(image.src))
-  const { url, localPath, pathLabel, loading, failed, reason } = useResolvedImageSource(
+  const { url, localPath, pathLabel, loading, failed, reason, errorCode, suggestedRoot } = useResolvedImageSource(
     image.src,
     resolveLocalImageUrl,
     attempt
   )
   useEffect(() => {
     setImgError(false)
+    setAuthError('')
   }, [url])
 
   if (!enabled) return <span>{image.alt || pathLabel}</span>
@@ -234,13 +276,41 @@ function ImagePreviewCard({
   }
 
   if (!url || failed || imgError) {
+    const targetDir = suggestedRoot || (localPath?.startsWith('/') ? parentDirOf(localPath) : '')
+    const canAuthorize = !reader?.forward && !!reader?.authorizeRoot && errorCode === 'UNAUTHORIZED_ROOT' && !!targetDir
     return (
       <div className="hb-md__img-fallback" role="status">
-        {reason || t('chat.imagePreviewError', { path: pathLabel })}
-        {localPath && reader && <>
-          <Button size="sm" onClick={() => { setImgError(false); setAttempt(n => n + 1) }}>{t('workbench.retry')}</Button>
-          <FileActions path={localPath} />
-        </>}
+        <div>{reason || t('chat.imagePreviewError', { path: pathLabel })}</div>
+        {authError && <small role="alert">{authError}</small>}
+        {localPath && reader && (
+          <div className="hb-md__error-actions">
+            {canAuthorize && (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={authorizing}
+                title={targetDir}
+                onClick={() => {
+                  if (!reader.authorizeRoot || !targetDir) return
+                  setAuthorizing(true)
+                  setAuthError('')
+                  void reader
+                    .authorizeRoot(targetDir)
+                    .then(() => {
+                      setImgError(false)
+                      setAttempt((n) => n + 1)
+                    })
+                    .catch((e) => setAuthError(readErrorMeta(e, zh ? '授权目录失败' : 'Failed to authorize folder').message))
+                    .finally(() => setAuthorizing(false))
+                }}
+              >
+                {zh ? '授权此目录并重试' : 'Authorize folder & retry'}
+              </Button>
+            )}
+            <Button size="sm" disabled={authorizing} onClick={() => { setImgError(false); setAttempt(n => n + 1) }}>{t('workbench.retry')}</Button>
+            <FileActions path={localPath} />
+          </div>
+        )}
       </div>
     )
   }
@@ -598,13 +668,30 @@ function ImageLightboxModal({
   readonly onClose: () => void
 }) {
   const t = useT()
+  const { locale } = useI18n()
+  const zh = locale === 'zh'
+  const reader = useContext(ResourceContext)
+  const [attempt, setAttempt] = useState(0)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [authError, setAuthError] = useState('')
   useOverlayHistory(lightboxImage !== null, () => {
     onClose()
     return true
   })
   const rawSrc = lightboxImage?.localPath ?? lightboxImage?.url ?? ''
-  const { url, loading, failed, reason } = useResolvedImageSource(rawSrc, resolveLocalImageUrl)
+  useEffect(() => {
+    setAuthError('')
+  }, [rawSrc])
+  const { url, loading, failed, reason, errorCode, suggestedRoot } = useResolvedImageSource(
+    rawSrc,
+    resolveLocalImageUrl,
+    attempt
+  )
   const resolvedUrl = lightboxImage ? (lightboxImage.url ?? url) : null
+  const targetDir =
+    suggestedRoot || (lightboxImage?.localPath?.startsWith('/') ? parentDirOf(lightboxImage.localPath) : '')
+  const canAuthorize =
+    !reader?.forward && !!reader?.authorizeRoot && errorCode === 'UNAUTHORIZED_ROOT' && !!targetDir
 
   return (
     <Modal
@@ -642,7 +729,35 @@ function ImageLightboxModal({
           </div>
         ) : !resolvedUrl || failed ? (
           <div className="hb-md__img-fallback" role="status">
-            {reason || t('chat.imagePreviewError', { path: lightboxImage.pathLabel })}
+            <div>{reason || t('chat.imagePreviewError', { path: lightboxImage.pathLabel })}</div>
+            {authError && <small role="alert">{authError}</small>}
+            <div className="hb-md__error-actions">
+              {canAuthorize && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={authorizing}
+                  title={targetDir}
+                  onClick={() => {
+                    if (!reader?.authorizeRoot || !targetDir) return
+                    setAuthorizing(true)
+                    setAuthError('')
+                    void reader
+                      .authorizeRoot(targetDir)
+                      .then(() => setAttempt((n) => n + 1))
+                      .catch((e) =>
+                        setAuthError(readErrorMeta(e, zh ? '授权目录失败' : 'Failed to authorize folder').message)
+                      )
+                      .finally(() => setAuthorizing(false))
+                  }}
+                >
+                  {zh ? '授权此目录并重试' : 'Authorize folder & retry'}
+                </Button>
+              )}
+              <Button size="sm" disabled={authorizing} onClick={() => setAttempt((n) => n + 1)}>
+                {t('workbench.retry')}
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="hb-md__lightbox-stage">
@@ -674,8 +789,10 @@ export function MarkdownContent({
         if (!blob.type.startsWith('image/')) return null
         return URL.createObjectURL(blob)
       } catch (error) {
-        if (!reader.forward && path.startsWith('/') && loadLegacy && !signal.aborted)
-          return loadLegacy(path, signal)
+        if (!reader.forward && path.startsWith('/') && loadLegacy && !signal.aborted) {
+          const fallbackUrl = await loadLegacy(path, signal)
+          if (fallbackUrl) return fallbackUrl
+        }
         throw error
       }
     }
@@ -714,8 +831,14 @@ export function MarkdownContent({
 
 interface Reader {
   localAction?: (path: string, action: 'open' | 'reveal', parent?: string) => Promise<void>
+  authorizeRoot?: (dir: string) => Promise<void>
   forward: boolean
-  load: (path: string, signal: AbortSignal, parent?: string) => Promise<{ blob: Blob; name: string }>
+  load: (
+    path: string,
+    signal: AbortSignal,
+    parent?: string,
+    onProgress?: (loaded: number, total: number) => void
+  ) => Promise<{ blob: Blob; name: string; kind?: ResourceMediaKind }>
 }
 export const ResourceContext = createContext<Reader | undefined>(undefined)
 const ParentFile = createContext<string | undefined>(undefined)
@@ -749,21 +872,26 @@ function FileActions({ path }: { path: string }) {
   const { locale } = useI18n()
   const zh = locale === 'zh'
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
   const local = !reader?.forward && reader?.localAction
   async function run(action: 'open' | 'reveal') {
     if (!local || busy) return
-    setFailed(false)
+    setErrorMessage('')
     setBusy(true)
     try { await local(path, action, parent) }
-    catch { setFailed(true) }
+    catch (e) {
+      const fallback = zh
+        ? '无法打开原文件，请检查文件是否存在、磁盘挂载和目录授权。'
+        : 'Check the original file, mounted volume and folder access.'
+      setErrorMessage(readErrorMeta(e, fallback).message)
+    }
     finally { setBusy(false) }
   }
   return <div className="hb-md__actions">
     <CopyButton text={path} label={zh ? '复制路径' : 'Copy path'} size="sm" />
     {local && <Button size="sm" disabled={busy} onClick={() => void run('reveal')}>{zh ? '在访达中显示' : 'Show in Finder'}</Button>}
     {local && canOpenResource(path) && <Button size="sm" disabled={busy} onClick={() => void run('open')}>{zh ? '用默认应用打开' : 'Open with default app'}</Button>}
-    {failed && <small role="alert">{zh ? '无法打开原文件，请检查文件是否存在、磁盘挂载和目录授权。' : 'Check the original file, mounted volume and folder access.'}</small>}
+    {errorMessage && <small role="alert">{errorMessage}</small>}
   </div>
 }
 
@@ -773,8 +901,12 @@ export function ResourceLink({ path, children }: { path: string; children: React
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
   const [open, setOpen] = useState(false)
-  const [error, setError] = useState('')
-  const [file, setFile] = useState<{ url: string; name: string; content?: string; size: number }>()
+  const [loadError, setLoadError] = useState<{ message: string; code?: string; suggestedRoot?: string } | null>(null)
+  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null)
+  const [authorizing, setAuthorizing] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [videoFailed, setVideoFailed] = useState(false)
+  const [file, setFile] = useState<{ url: string; name: string; content?: string; size: number; isVideo?: boolean }>()
   const [actionsOnly, setActionsOnly] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const web = isLoopback(path)
@@ -783,19 +915,27 @@ export function ResourceLink({ path, children }: { path: string; children: React
     const controller = new AbortController()
     const signal = controller.signal
     let url = ''
-    setError('')
+    setLoadError(null)
+    setAuthError('')
+    setProgress(null)
+    setVideoFailed(false)
     setFile(undefined)
     void resources
-      .load(path, signal, parent)
-      .then(async ({ blob, name }) => {
+      .load(path, signal, parent, (loaded, total) => {
+        if (!signal.aborted) setProgress({ loaded, total })
+      })
+      .then(async ({ blob, name, kind }) => {
+        const isVideo = !web && (kind === 'video' || blob.type.startsWith('video/') || isVideoResource(name || path))
         const content =
-          web || (blob.type === 'text/plain' && blob.size <= 2 * 1024 * 1024) ? await blob.text() : undefined
+          web || (!isVideo && blob.type === 'text/plain' && blob.size <= 2 * 1024 * 1024)
+            ? await blob.text()
+            : undefined
         if (signal.aborted) return
         if (!web) url = URL.createObjectURL(blob)
-        setFile({ url, name, content, size: blob.size })
+        setFile({ url, name, content, size: blob.size, isVideo })
       })
       .catch((e) => {
-        if (!signal.aborted) setError(e.message || l('无法读取文件', 'File unavailable'))
+        if (!signal.aborted) setLoadError(readErrorMeta(e, l('无法读取文件', 'File unavailable')))
       })
     return () => {
       controller.abort()
@@ -814,6 +954,13 @@ export function ResourceLink({ path, children }: { path: string; children: React
         {children}
       </code>
     )
+  const targetDir = loadError?.suggestedRoot || (path.startsWith('/') ? parentDirOf(path) : '')
+  const canAuthorize =
+    !resources.forward && !!resources.authorizeRoot && loadError?.code === 'UNAUTHORIZED_ROOT' && !!targetDir
+  const progressLabel =
+    progress && progress.total > 0
+      ? ` ${(progress.loaded / 1024 / 1024).toFixed(1)} / ${(progress.total / 1024 / 1024).toFixed(1)} MiB (${Math.min(100, Math.round((progress.loaded / progress.total) * 100))}%)`
+      : ''
   return (
     <>
       <button type="button" className="hb-md__file-link" title={path}
@@ -848,10 +995,39 @@ export function ResourceLink({ path, children }: { path: string; children: React
           {!web && <FileActions path={path} />}
           {actionsOnly ? (
             <Button onClick={() => setActionsOnly(false)}>{l('预览和下载', 'Preview and download')}</Button>
-          ) : error ? (
-            <><p role="alert">{error}</p><Button onClick={() => setAttempt(n => n + 1)}>{l('重试', 'Retry')}</Button></>
+          ) : loadError ? (
+            <>
+              <p role="alert">{loadError.message}</p>
+              {authError && <p role="alert">{authError}</p>}
+              <div className="hb-md__error-actions">
+                {canAuthorize && (
+                  <Button
+                    variant="primary"
+                    disabled={authorizing}
+                    title={targetDir}
+                    onClick={() => {
+                      if (!resources.authorizeRoot || !targetDir) return
+                      setAuthorizing(true)
+                      setAuthError('')
+                      void resources
+                        .authorizeRoot(targetDir)
+                        .then(() => setAttempt((n) => n + 1))
+                        .catch((e) =>
+                          setAuthError(readErrorMeta(e, l('授权目录失败', 'Failed to authorize folder')).message)
+                        )
+                        .finally(() => setAuthorizing(false))
+                    }}
+                  >
+                    {l('授权此目录并重试', 'Authorize folder & retry')}
+                  </Button>
+                )}
+                <Button disabled={authorizing} onClick={() => setAttempt(n => n + 1)}>
+                  {l('重试', 'Retry')}
+                </Button>
+              </div>
+            </>
           ) : !file ? (
-            <p role="status">{l('正在从原设备读取…', 'Loading from source…')}</p>
+            <p role="status">{l('正在从原设备读取…', 'Loading from source…')}{progressLabel}</p>
           ) : web ? (
             <>
               <iframe
@@ -868,6 +1044,27 @@ export function ResourceLink({ path, children }: { path: string; children: React
                 )}
               </small>
             </>
+          ) : file.isVideo ? (
+            videoFailed ? (
+              <p role="status">
+                {l(
+                  '当前浏览器暂无法直接播放该视频，请下载后查看或使用默认应用打开。',
+                  'Your browser cannot play this video directly. Download it or open with the default app.'
+                )}{' '}
+                · {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB
+              </p>
+            ) : (
+              <div className="hb-md__video-stage">
+                <video
+                  className="hb-md__video"
+                  src={file.url}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  onError={() => setVideoFailed(true)}
+                />
+              </div>
+            )
           ) : file.content === undefined ? (
             <p>
               {l('暂不支持内联预览，可下载后查看', 'Download to view this file')} · {file.name} · {(file.size / 1024 / 1024).toFixed(2)} MiB

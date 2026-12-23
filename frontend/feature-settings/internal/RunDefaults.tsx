@@ -86,13 +86,15 @@ export function RunPage({ scope, target, status, drafts }: SettingsPageProps & {
     setFailure('')
     setSaved(false)
     const { agent, modelAgent, model, effort, safetyMode, nativeLaunchMode } = nextValues
+    const preservedRoots = scope === 'global' ? editing.values.resourceRoots : undefined
     const cleaned: RunDefaults = {
       ...(agent ? { agent } : {}),
       ...(modelAgent ? { modelAgent } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(safetyMode ? { safetyMode } : {}),
-      ...(nativeLaunchMode ? { nativeLaunchMode } : {})
+      ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
+      ...(preservedRoots?.length ? { resourceRoots: preservedRoots } : {})
     }
     const next = { ...editing, values: cleaned }
     drafts?.set(key, next)

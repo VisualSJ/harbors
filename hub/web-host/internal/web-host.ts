@@ -99,6 +99,7 @@ function applySecurityHeaders(
       "manifest-src 'self'",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
+      "media-src 'self' blob:",
       "font-src 'self' data:",
       buildConnectSrc(req, isTls),
       "script-src 'self'"

@@ -1,11 +1,16 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import type { AgentEventEnvelope, SessionRecord } from '@harbor/contracts'
-import { createResources } from '../../../../server/bootstrap/internal/resources.js'
+import {
+  createResources,
+  normalizeResourceRoots,
+  parseEnvResourceRoots,
+  type ResourceError
+} from '../../../../server/bootstrap/internal/resources.js'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'hb-res-'))
@@ -202,4 +207,247 @@ it('keeps external URLs out of the resource quota and reports directory restrict
   set(Array.from({length: 260}, (_, i) => '[site](https://example.com/' + i + ') ').join('') + './ok.txt /Volumes/ExampleAssets/sample.glb')
   expect((await load('./ok.txt')).size).toBe(2)
   await expect(load('/Volumes/ExampleAssets/sample.glb')).rejects.toThrow(/目录未授权/)
+})
+
+it('normalizes and expands resource roots from settings and HARBOR_RESOURCE_ROOTS', () => {
+  const home = '/Users/tester'
+  expect(
+    normalizeResourceRoots(['  ~/assets ', '/opt/media/', '~/assets/', 'relative/bad', '', '/', '/opt/media'], home)
+  ).toEqual(['/Users/tester/assets', '/opt/media'])
+  expect(parseEnvResourceRoots(' ~/a : /tmp/b : relative : ~/a ', home)).toEqual(['/Users/tester/a', '/tmp/b'])
+})
+
+it('authorizes session cwd (e.g. independent worktree) per-session while isolating other sessions', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hb-res-cwd-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const projectDir = join(root, 'main-project')
+  const worktreeDir = join(root, 'harbors-bot-empty-alignment')
+  const outsideDir = join(root, 'unrelated')
+  for (const dir of [projectDir, join(worktreeDir, 'screenshots'), outsideDir]) {
+    mkdirSync(dir, { recursive: true })
+  }
+  const shot = join(worktreeDir, 'screenshots', 'before.png')
+  const other = join(outsideDir, 'clip.mp4')
+  writeFileSync(shot, 'png-bytes')
+  writeFileSync(other, 'mp4-bytes')
+
+  const reader = createResources({
+    dir: join(root, 'data'),
+    roots: () => [projectDir],
+    session: (id) =>
+      id === 's-wt'
+        ? ({ cwd: worktreeDir } as SessionRecord)
+        : id === 's-main'
+          ? ({ cwd: projectDir } as SessionRecord)
+          : undefined,
+    history: (id) => [
+      {
+        sessionId: id,
+        event: {
+          type: 'message.delta',
+          turnId: 't',
+          messageId: 'm',
+          role: 'assistant',
+          delta: `${shot} ${other}`
+        }
+      } as AgentEventEnvelope
+    ]
+  })
+
+  // Worktree session can read its own cwd screenshot even though worktreeDir is not in roots()
+  expect((await reader.load({ sessionId: 's-wt', turnId: 't', path: shot, offset: 0 })).mime).toBe('image/png')
+  // Another session running in projectDir cannot read worktreeDir
+  await expect(reader.load({ sessionId: 's-main', turnId: 't', path: shot, offset: 0 })).rejects.toMatchObject({
+    name: 'ResourceError',
+    resourceCode: 'UNAUTHORIZED_ROOT',
+    details: { resourceCode: 'UNAUTHORIZED_ROOT', suggestedRoot: join(worktreeDir, 'screenshots') }
+  })
+  // Unrelated directory still fails with UNAUTHORIZED_ROOT and suggestedRoot
+  await expect(reader.load({ sessionId: 's-wt', turnId: 't', path: other, offset: 0 })).rejects.toMatchObject({
+    name: 'ResourceError',
+    resourceCode: 'UNAUTHORIZED_ROOT',
+    details: { resourceCode: 'UNAUTHORIZED_ROOT', suggestedRoot: outsideDir }
+  })
+})
+
+it('allows benign dot directories (.worktrees, .output) and internal symlinks while blocking sensitive files and symlink escapes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hb-res-dots-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const realWorkspace = join(root, 'real-ws')
+  const aliasWorkspace = join(root, 'alias-ws')
+  const outsideDir = join(root, 'outside')
+  for (const dir of [
+    join(realWorkspace, '.worktrees', 'feat'),
+    join(realWorkspace, '.output'),
+    join(realWorkspace, '.ssh'),
+    join(realWorkspace, '.git'),
+    join(realWorkspace, '.aws'),
+    outsideDir
+  ]) {
+    mkdirSync(dir, { recursive: true })
+  }
+  symlinkSync(realWorkspace, aliasWorkspace)
+
+  const okWorktreeFile = join(realWorkspace, '.worktrees', 'feat', 'report.md')
+  const okOutputFile = join(realWorkspace, '.output', 'demo.mp4')
+  const internalLink = join(realWorkspace, 'alias-report.md')
+  const escapeLink = join(realWorkspace, 'escape.txt')
+  const sshKey = join(realWorkspace, '.ssh', 'id_rsa')
+  const envFile = join(realWorkspace, '.env.local')
+  const gitConfig = join(realWorkspace, '.git', 'config')
+  const awsCreds = join(realWorkspace, '.aws', 'credentials')
+  const npmrc = join(realWorkspace, '.npmrc')
+
+  writeFileSync(okWorktreeFile, '# ok')
+  writeFileSync(okOutputFile, 'video-bytes')
+  writeFileSync(join(outsideDir, 'outside-note.txt'), 'nope')
+  symlinkSync(okWorktreeFile, internalLink)
+  symlinkSync(join(outsideDir, 'outside-note.txt'), escapeLink)
+  writeFileSync(sshKey, 'PRIVATE')
+  writeFileSync(envFile, 'API_KEY=1')
+  writeFileSync(gitConfig, '[core]')
+  writeFileSync(awsCreds, 'aws_secret')
+  writeFileSync(npmrc, '//registry/:_authToken=1')
+
+  const refs = [
+    okWorktreeFile,
+    okOutputFile,
+    internalLink,
+    escapeLink,
+    sshKey,
+    envFile,
+    gitConfig,
+    awsCreds,
+    npmrc,
+    join(aliasWorkspace, '.output', 'demo.mp4')
+  ]
+  const reader = createResources({
+    dir: join(root, 'data'),
+    roots: () => [aliasWorkspace],
+    session: (id) => (id === 's' ? ({ cwd: realWorkspace } as SessionRecord) : undefined),
+    history: () => [
+      {
+        sessionId: 's',
+        event: {
+          type: 'message.delta',
+          turnId: 't',
+          messageId: 'm',
+          role: 'assistant',
+          delta: refs.map((p) => `[f](${p})`).join(' ')
+        }
+      } as AgentEventEnvelope
+    ]
+  })
+  const load = (p: string) => reader.load({ sessionId: 's', turnId: 't', path: p, offset: 0 })
+
+  // Benign dot dirs + root symlink alias + internal symlink inside authorized root succeed
+  expect((await load(okWorktreeFile)).kind).toBe('text')
+  expect((await load(okOutputFile)).kind).toBe('video')
+  expect((await load(join(aliasWorkspace, '.output', 'demo.mp4'))).mime).toBe('video/mp4')
+  expect((await load(internalLink)).kind).toBe('text')
+
+  // Symlink escaping outside authorized root is explicitly classified as SYMLINK_ESCAPE
+  await expect(load(escapeLink)).rejects.toMatchObject({
+    name: 'ResourceError',
+    resourceCode: 'SYMLINK_ESCAPE'
+  })
+
+  // High-risk sensitive dotfiles and configs are explicitly classified as SENSITIVE_FILE
+  for (const sensitive of [sshKey, envFile, gitConfig, awsCreds, npmrc]) {
+    await expect(load(sensitive)).rejects.toMatchObject({
+      name: 'ResourceError',
+      resourceCode: 'SENSITIVE_FILE'
+    } satisfies Partial<ResourceError>)
+  }
+})
+
+it('decouples local reveal/open from roots() while blocking executables, app bundles, sensitive files and symlinks', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hb-res-local-'))
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const workspace = join(root, 'ws')
+  const outside = join(root, 'external-exports')
+  const appBundle = join(outside, 'Evil.app')
+  mkdirSync(workspace, { recursive: true })
+  mkdirSync(appBundle, { recursive: true })
+
+  const externalVideo = join(outside, 'A.mp4')
+  const externalCmd = join(outside, 'run.command')
+  const externalDmg = join(outside, 'installer.dmg')
+  const externalEnv = join(outside, '.env')
+  const externalExecUnknown = join(outside, 'custom-tool.foo')
+  const externalLink = join(outside, 'link.mp4')
+  const missingFile = join(outside, 'missing.mp4')
+
+  writeFileSync(externalVideo, 'mp4')
+  writeFileSync(externalCmd, '#!/bin/sh\necho hi')
+  writeFileSync(externalDmg, 'dmg')
+  writeFileSync(externalEnv, 'SECRET=1')
+  writeFileSync(externalExecUnknown, '#!/bin/sh\necho hi')
+  chmodSync(externalExecUnknown, 0o755)
+  symlinkSync(externalVideo, externalLink)
+
+  const allPaths = [
+    externalVideo,
+    externalCmd,
+    externalDmg,
+    externalEnv,
+    externalExecUnknown,
+    externalLink,
+    appBundle,
+    missingFile
+  ]
+  const reader = createResources({
+    dir: join(root, 'data'),
+    roots: () => [workspace],
+    session: (id) => (id === 's' ? ({ cwd: workspace } as SessionRecord) : undefined),
+    history: () => [
+      {
+        sessionId: 's',
+        event: {
+          type: 'message.delta',
+          turnId: 't',
+          messageId: 'm',
+          role: 'assistant',
+          delta: allPaths.map((p) => `[f](${p})`).join(' ')
+        }
+      } as AgentEventEnvelope
+    ]
+  })
+  const q = (p: string) => ({ sessionId: 's', turnId: 't', path: p, offset: 0 })
+
+  // Remote/preview read is still rejected because outside is not in roots()
+  await expect(reader.load(q(externalVideo))).rejects.toMatchObject({ resourceCode: 'UNAUTHORIZED_ROOT' })
+
+  // Local reveal & safe open succeed even though outside is not in roots()
+  expect(await reader.localFile(q(externalVideo), 'reveal')).toBe(externalVideo)
+  expect(await reader.localFile(q(externalVideo), 'open')).toBe(externalVideo)
+  expect(await reader.localFile(q(externalCmd), 'reveal')).toBe(externalCmd)
+
+  // Local open strictly blocks executables, scripts, installers, .app bundles, sensitive files, and +x unknown files
+  await expect(reader.localFile(q(externalCmd), 'open')).rejects.toMatchObject({ resourceCode: 'BLOCKED_OPEN' })
+  await expect(reader.localFile(q(externalDmg), 'open')).rejects.toMatchObject({ resourceCode: 'BLOCKED_OPEN' })
+  await expect(reader.localFile(q(appBundle), 'open')).rejects.toMatchObject({ resourceCode: 'BLOCKED_OPEN' })
+  await expect(reader.localFile(q(externalExecUnknown), 'open')).rejects.toMatchObject({ resourceCode: 'BLOCKED_OPEN' })
+  await expect(reader.localFile(q(externalEnv), 'open')).rejects.toMatchObject({ resourceCode: 'SENSITIVE_FILE' })
+
+  // Symlinks and missing files are clearly classified
+  await expect(reader.localFile(q(externalLink), 'reveal')).rejects.toMatchObject({ resourceCode: 'SYMLINK_ESCAPE' })
+  await expect(reader.localFile(q(missingFile), 'reveal')).rejects.toMatchObject({ resourceCode: 'NOT_FOUND' })
+})
+
+it('returns video mime types and kind="video" for supported video formats (.mp4, .webm, .mov, .m4v)', async () => {
+  const { cwd, set, load } = fixture()
+  const samples: Array<[string, string]> = [
+    ['clip.mp4', 'video/mp4'],
+    ['clip.webm', 'video/webm'],
+    ['clip.mov', 'video/quicktime'],
+    ['clip.m4v', 'video/mp4']
+  ]
+  for (const [name] of samples) writeFileSync(join(cwd, name), 'video-payload')
+  set(samples.map(([name]) => `[v](./${name})`).join(' '))
+  for (const [name, expectedMime] of samples) {
+    const chunk = await load('./' + name)
+    expect(chunk.mime).toBe(expectedMime)
+    expect(chunk.kind).toBe('video')
+  }
 })

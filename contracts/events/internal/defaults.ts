@@ -100,6 +100,7 @@ export interface RunDefaults {
   effort?: string
   safetyMode?: PermissionTier
   nativeLaunchMode?: { agent: string; value: string }
+  resourceRoots?: string[]
 }
 export type DefaultScope = 'global' | 'bot'
 export interface DefaultsTarget { scope: DefaultScope; id: string }

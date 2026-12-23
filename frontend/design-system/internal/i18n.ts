@@ -692,6 +692,16 @@ export const EN_MESSAGES = {
   'prefs.adaptersRemove': 'Remove',
   'prefs.adaptersParentDir': 'Up one level',
   'prefs.adaptersUseCurrentDir': 'Select current folder',
+  'prefs.resourceRoots': 'Authorized folders',
+  'prefs.resourceRootsDesc':
+    'Extra folders authorized for file previews and downloads beyond added projects, Bots, and the active session working directory. Persisted across daemon restarts and autostart.',
+  'prefs.resourceRootsPlaceholder': '~/Documents/assets or /Volumes/Media/exports',
+  'prefs.resourceRootsAdd': 'Add folder',
+  'prefs.resourceRootsEmpty': 'No extra folders configured yet.',
+  'prefs.resourceRootsRemove': 'Remove',
+  'prefs.resourceRootsEnvHint':
+    'Environment variable HARBOR_RESOURCE_ROOTS (if set at daemon startup) is merged automatically.',
+  'prefs.resourceRootsInvalidPath': 'Enter an absolute path or a path starting with ~/.',
   'prefs.project': 'Project defaults',
   'memory.project': 'Project memory',
   'memory.bot': 'Bot notes',
@@ -1865,6 +1875,16 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'prefs.adaptersRemove': '移除',
   'prefs.adaptersParentDir': '返回上级目录',
   'prefs.adaptersUseCurrentDir': '使用当前目录',
+  'prefs.resourceRoots': '授权目录',
+  'prefs.resourceRootsDesc':
+    '除已添加项目、Bot 主目录和当前会话工作目录外，额外允许预览和下载的资源根目录。配置会持久化保存，开机自启与重启后持续生效。',
+  'prefs.resourceRootsPlaceholder': '~/Documents/assets 或 /Volumes/Media/exports',
+  'prefs.resourceRootsAdd': '添加目录',
+  'prefs.resourceRootsEmpty': '暂未配置额外的授权目录。',
+  'prefs.resourceRootsRemove': '移除',
+  'prefs.resourceRootsEnvHint':
+    '若启动服务时设置了 HARBOR_RESOURCE_ROOTS 环境变量，会自动与此处的持久化列表合并生效。',
+  'prefs.resourceRootsInvalidPath': '请输入绝对路径或以 ~/ 开头的目录路径。',
   'prefs.project': '项目默认配置',
   'memory.project': '项目记忆',
   'memory.bot': 'Bot 主题记忆',
