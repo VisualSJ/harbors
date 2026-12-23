@@ -18,6 +18,10 @@ export type TaskCommandActor =
       readonly hostId?: string
       readonly canExecute?: boolean
     }
+  | {
+      readonly kind: 'managed_session'
+      readonly sessionId: string
+    }
 
 export interface IssueTaskGrantOptions {
   readonly actor: TaskCommandActor
@@ -82,6 +86,7 @@ export function normalizeTaskActor(actor?: TaskCommandActor): TaskCommandActor {
 
 export function canActorExecuteTask(actor: TaskCommandActor): boolean {
   if (actor.kind === 'local_admin') return true
+  if (actor.kind === 'managed_session') return false
   return actor.canExecute !== false
 }
 

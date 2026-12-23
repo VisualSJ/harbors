@@ -506,8 +506,14 @@ export async function startHarborDaemon(
       }
     }
   })
+  let taskPluginAvailable = () => false
   const slots = createPluginSlots(paths.configDir, paths.dbPath, {
-    storage, eventBus, sessionService, botsRootDir: paths.botsDir, pending: new Map()
+    storage,
+    eventBus,
+    sessionService,
+    botsRootDir: paths.botsDir,
+    pending: new Map(),
+    isTaskPluginEnabled: () => taskPluginAvailable()
   }, agentRegistry, { securityAudit })
   const { tasks, bots: botService, releases } = slots
   workers.onChange(id => {
@@ -516,7 +522,6 @@ export async function startHarborDaemon(
   })
   await releases.restore()
   botSync.attachBotService(botService)
-  await botSync.syncAllExistingBots()
   function readSessionPreview(sessionId: string): string | undefined {
     if (resourceHost(sessionId)) return undefined
     const page = storage.readAgentHistory(sessionId, { limit: 64, maxBytes: 32 * 1024 })
@@ -647,9 +652,14 @@ export async function startHarborDaemon(
       session: id => sessionService.getSession(id),
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }
-  }, enabled), notifyNodes)
+  }, enabled), () => {
+    notifyNodes()
+    void botSync.syncAllExistingBots()
+  })
   const business = control.runtime
   const { notifications, tick, available, admit } = business
+  taskPluginAvailable = () => available('task')
+  await botSync.syncAllExistingBots()
   const syncingTaskPeers = new Set<string>()
   const dirtyTaskPeers = new Set<string>()
   let taskSyncDebounce: ReturnType<typeof setTimeout> | undefined
@@ -1087,12 +1097,15 @@ export async function startHarborDaemon(
   }, 3600000)
   managedTokenRenewTimer.unref()
   const taskTimer = setInterval(() => {
-    if (available('task') && nodes.connected()) {
+    if (available('task')) {
       const versions = tasks.list().map(t => t.id + ':' + t.version).join(',')
       if (versions !== taskVersions) {
         taskVersions = versions
-        nodes.publish('tasks')
-        scheduleTaskSync()
+        eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })
+        if (nodes.connected()) {
+          nodes.publish('tasks')
+          scheduleTaskSync()
+        }
       }
     }
     void reconcileRemoteDispatches()
@@ -1173,6 +1186,7 @@ export async function startHarborDaemon(
     tasks,
     onTasksChanged: () => {
       tick()
+      eventBus.publish({ kind: 'node', payload: { type: 'node.changed', topic: 'tasks' } })
       nodes.publish('tasks')
       scheduleTaskSync()
     },

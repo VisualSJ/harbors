@@ -29,21 +29,28 @@ const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord =
 })
 
 describe('CLI personal task list filtering and status formatting', () => {
-  let prevBotEnv: string | undefined
-  let prevWorkerEnv: string | undefined
+  const managedEnvKeys = [
+    'HARBOR_MANAGED_AGENT',
+    'HARBOR_MANAGED_TOKEN',
+    'HARBOR_SESSION_ID',
+    'HARBOR_BOT_SESSION_ID',
+    'HARBOR_BOT_ID',
+    'HARBOR_WORKER_OWNER'
+  ] as const
+  const savedEnv: Partial<Record<(typeof managedEnvKeys)[number], string>> = {}
 
   beforeEach(() => {
-    prevBotEnv = process.env.HARBOR_BOT_ID
-    prevWorkerEnv = process.env.HARBOR_WORKER_OWNER
-    delete process.env.HARBOR_BOT_ID
-    delete process.env.HARBOR_WORKER_OWNER
+    for (const key of managedEnvKeys) {
+      savedEnv[key] = process.env[key]
+      delete process.env[key]
+    }
   })
 
   afterEach(() => {
-    if (prevBotEnv === undefined) delete process.env.HARBOR_BOT_ID
-    else process.env.HARBOR_BOT_ID = prevBotEnv
-    if (prevWorkerEnv === undefined) delete process.env.HARBOR_WORKER_OWNER
-    else process.env.HARBOR_WORKER_OWNER = prevWorkerEnv
+    for (const key of managedEnvKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = savedEnv[key]
+    }
   })
 
   it('formats 4 personal task states clearly', () => {
@@ -105,9 +112,21 @@ describe('CLI personal task list filtering and status formatting', () => {
     const prevBot = process.env.HARBOR_BOT_ID
     process.env.HARBOR_BOT_ID = 'bot_1'
     try {
-      const fromBot = await runTask({ subcommand: 'list', positionals: [], flags: {} })
-      expect(fromBot.exitCode).toBe(2)
-      expect('error' in fromBot ? fromBot.error?.message : '').toContain('Bots and Workers')
+      const fromBotCreate = await runTask({
+        subcommand: 'create',
+        positionals: [],
+        flags: { title: 'Should fail' }
+      })
+      expect(fromBotCreate.exitCode).toBe(2)
+      expect('error' in fromBotCreate ? fromBotCreate.error?.message : '').toContain('Managed sessions')
+
+      const fromBotEditDesc = await runTask({
+        subcommand: 'edit',
+        positionals: ['t1'],
+        flags: { title: 'ok', description: 'forbidden' }
+      })
+      expect(fromBotEditDesc.exitCode).toBe(2)
+      expect('error' in fromBotEditDesc ? fromBotEditDesc.error?.message : '').toContain('--description')
     } finally {
       if (prevBot === undefined) delete process.env.HARBOR_BOT_ID
       else process.env.HARBOR_BOT_ID = prevBot

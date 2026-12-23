@@ -2,7 +2,7 @@
 
 清单判定、视图布局与交互定义见[任务看板设计](../../design/features/task.md)。
 
-任务看板是 Harbors 架在核心之上的独立可选扩展：既可作为纯粹的个人待办看板管理日期规划、父子拆解与前置依赖，也可**将一个或多个已有的项目对话、Bot 对话、Worker 或持久终端作为“活书签”单向绑定到任务上统一追踪**，或在主机启用了 Bot 时**可选将未关联会话的任务指派给任一已配对主机的 Bot，启动后新建普通原生对话跟进**（零任务命令注入、零会话锁、无顶部状态横幅干扰），由人在看板打勾完成。停用 `task` 插件后，多机工作台、项目、Bot 与原生 Agent 对话零残留正常运行。
+任务看板是 Harbors 架在核心之上的独立可选扩展：既可作为纯粹的个人待办看板管理日期规划、父子拆解与前置依赖，也可**将一个或多个已有的项目对话、Bot 对话、Worker 或持久终端作为“活书签”单向绑定到任务上统一追踪**，或在主机启用了 Bot 时**可选将未关联会话的任务指派给任一已配对主机的 Bot，启动后新建普通原生对话跟进**（零会话锁、无顶部状态横幅干扰；启用任务插件时已绑定的受管会话仅可查询自身绑定任务、按需改标题或追加备注，不可改变状态或操作其他任务），由人在看板打勾完成。停用 `task` 插件后，多机工作台、项目、Bot 与原生 Agent 对话零残留正常运行。
 
 ---
 
@@ -64,14 +64,20 @@
 
 ## 4. `harbor task` 与开机自启命令行速查
 
-所有 `harbor task` 子命令仅限用户侧 CLI 调用（Bot 与 Worker 环境调用会被拒绝），均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
+用户侧 CLI 可调用全部 `harbor task` 子命令；受管会话（Bot、Worker、受管项目会话）仅在任务插件启用时放行**已绑定到当前会话的任务**的只读查询（`current` / `list` / `get`）、修改标题（`rename` / `edit --title`）与追加备注（`note` / `comment`），且当当前会话仅绑定 1 条未归档任务时可省略 `<id>` 自动定位，其余子命令、其他字段与未绑定任务一律拒绝。所有命令均支持 `--json` 与 `--home <path>`；任务 `<id>` 同时支持完整 `TaskUid`、4~8 位唯一短前缀（如 `a7f3`）以及本机存量旧整数别名：
 
 ```sh
-# 1. 查询与筛选
+# 1. 查询与筛选（受管会话下仅返回绑定到当前会话的任务）
 harbor task list [--all] [--status <todo|in_progress|done|cancelled>]
-harbor task get <idOrShortPrefix>
+harbor task current
+harbor task get [idOrShortPrefix]
 
-# 2. 创建、编辑（可选 --bot 指派本机或 @<host>/<botId> / --session 绑定跨机会话）与导入 GitHub Issue
+# 2. 改标题与追加备注（人类与已绑定受管会话均可用；受管会话单绑定任务可省 id）
+harbor task rename [a7f3] --title "新的任务标题"
+harbor task note [a7f3] --note "已完成初稿核对"
+harbor task note "已完成初稿核对"   # 受管会话单绑定任务简写
+
+# 3. 创建、编辑（可选 --bot 指派本机或 @<host>/<botId> / --session 绑定跨机会话）与导入 GitHub Issue
 harbor task create --title "整理发布清单" --planned 2026-12-18 --priority 1 --tags release,docs
 harbor task create --title "审查鉴权刷新边界" --description "梳理异常分支并给出修复建议" --bot <botIdOrRemoteRef>
 harbor task edit a7f3 --due 2026-12-20T18:00:00+08:00 --acceptance "核对构建产物\n更新变更日志"
@@ -79,7 +85,7 @@ harbor task link a7f3 --session <sessionIdOrRemoteRef>
 harbor task unlink a7f3 --session <sessionIdOrRemoteRef>
 harbor task import https://github.com/OWNER/REPO/issues/42
 
-# 3. 直接状态流转与个人备注
+# 4. 直接状态流转与个人备注
 harbor task start a7f3
 harbor task comment a7f3 --note "已完成初稿核对"
 harbor task backlog a7f3
@@ -87,7 +93,7 @@ harbor task complete a7f3
 harbor task reopen a7f3
 harbor task cancel a7f3
 
-# 4. 自然日历循环规则、完成后间隔重复、立即试跑与本机开机自启
+# 5. 自然日历循环规则、完成后间隔重复、立即试跑与本机开机自启
 harbor task schedule b9c1 --every weekdays --time 09:00 --on-miss remind --safety plan
 harbor task schedule b9c1 --every weekly --days 1,5 --time 10:00
 harbor task schedule b9c1 --every monthly --day-of-month last --time 09:30

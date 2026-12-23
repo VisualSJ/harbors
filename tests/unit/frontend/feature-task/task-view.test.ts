@@ -4,6 +4,7 @@ import {
   checklistCounts,
   duplicateTaskFields,
   defaultRecurrenceForPreset,
+  formatTaskHistoryAuthor,
   taskReauthMessage,
   parseChecklist,
   serializeChecklist,
@@ -102,4 +103,43 @@ it('duplicates native mode without copying execution state and preserves explici
   }
   const revoked = { authorizationStatus: 'authorization_revoked' } as TaskRecord['executionGrant']
   expect(taskReauthMessage({ executionGrant: revoked })).toContain('本人重新授权')
+})
+
+it('formats session:<id> history authors from live sessions, snapshots, bot fallback, or graceful generic label', () => {
+  const task = makeTask('t1', {
+    assigneeBotId: 'bot_1',
+    sessionIds: ['sess_live', 'sess_snap', 'sess_unknown'],
+    sessionRefs: {
+      sess_snap: { scopeName: 'Frontend', title: 'Refactor panel', kind: 'project', lastState: 'idle' }
+    }
+  })
+  const sessionsById = new Map([
+    [
+      'sess_live',
+      {
+        id: 'sess_live',
+        host: '',
+        title: 'Debug auth',
+        scopeName: 'Steward',
+        kind: 'bot' as const,
+        updatedAtMs: 1,
+        mirror: { state: 'running' as const }
+      }
+    ]
+  ])
+
+  expect(formatTaskHistoryAuthor('user', task, { locale: 'zh' })).toEqual({ label: '我', isSession: false })
+  expect(formatTaskHistoryAuthor('system', task, { locale: 'en' })).toEqual({ label: 'System', isSession: false })
+  expect(
+    formatTaskHistoryAuthor('session:sess_live', task, { sessionsById, locale: 'zh' })
+  ).toEqual({ label: '会话 · Steward · Debug auth', isSession: true, sessionId: 'sess_live' })
+  expect(
+    formatTaskHistoryAuthor('session:sess_snap', task, { sessionsById, locale: 'zh' })
+  ).toEqual({ label: '会话 · Frontend · Refactor panel', isSession: true, sessionId: 'sess_snap' })
+  expect(
+    formatTaskHistoryAuthor('session:sess_unknown', task, { sessionsById, locale: 'zh' })
+  ).toEqual({ label: '会话', isSession: true, sessionId: 'sess_unknown' })
+  expect(
+    formatTaskHistoryAuthor('session:sess_unknown', task, { sessionsById, locale: 'en' })
+  ).toEqual({ label: 'Session', isSession: true, sessionId: 'sess_unknown' })
 })

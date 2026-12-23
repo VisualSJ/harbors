@@ -750,12 +750,15 @@ it('blocks managed Bot and Worker callers from invoking task.* RPC methods at th
   }
   rpc.handler.onConnect(managedConn)
 
+  const unbound = tasks.command({ action: 'create', fields: { title: 'Personal unbound task' } })
+
   const listRes = await rpc.handler.onRpcRequest(managedConn, {
     id: 't1',
     method: RPC_METHOD.TASK_LIST,
     params: {}
   })
-  expect(listRes.error?.code).toBe('UNAUTHORIZED')
+  expect(listRes.error).toBeUndefined()
+  expect(listRes.result).toEqual([])
 
   const changeRes = await rpc.handler.onRpcRequest(managedConn, {
     id: 't2',
@@ -763,7 +766,21 @@ it('blocks managed Bot and Worker callers from invoking task.* RPC methods at th
     params: { action: 'create', fields: { title: 'Unauthorized bot task' } }
   })
   expect(changeRes.error?.code).toBe('UNAUTHORIZED')
-  expect(tasks.list()).toHaveLength(0)
+
+  const touchUnbound = await rpc.handler.onRpcRequest(managedConn, {
+    id: 't3',
+    method: RPC_METHOD.TASK_CHANGE,
+    params: { action: 'comment', id: unbound.id, note: 'Should be denied' }
+  })
+  expect(touchUnbound.error?.code).toBe('UNAUTHORIZED')
+
+  const syncLogRes = await rpc.handler.onRpcRequest(managedConn, {
+    id: 't4',
+    method: RPC_METHOD.TASK_SYNC_LOG,
+    params: {}
+  })
+  expect(syncLogRes.error?.code).toBe('UNAUTHORIZED')
+  expect(tasks.list()).toHaveLength(1)
 })
 
 it.each(['active', 'archived'])('reopens the source journal and only probes a lost start reply (%s)', async management => {

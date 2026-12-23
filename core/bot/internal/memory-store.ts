@@ -29,6 +29,7 @@ export interface BotMemoryStoreOptions {
   readonly maxIndexedNotes?: number
   readonly memoryMaxLines?: number
   readonly memoryMaxChars?: number
+  readonly isTaskPluginEnabled?: () => boolean
 }
 
 export interface ScannedNotesResult {
@@ -200,7 +201,8 @@ export async function scanMemoryNotes(
 
 async function computeSyncFingerprint(
   bot: Pick<BotRecord, 'botId' | 'name' | 'purpose' | 'homePath'>,
-  globalInstructionsPath: string
+  globalInstructionsPath: string,
+  taskPluginEnabled: boolean
 ): Promise<string> {
   const memoryDir = path.join(bot.homePath, 'memory')
   const [soulStamp, memoryStamp, globalStamp, memoryDirStamp, ...instructionStamps] =
@@ -230,6 +232,7 @@ async function computeSyncFingerprint(
   return JSON.stringify([
     bot.name,
     bot.purpose,
+    taskPluginEnabled,
     soulStamp,
     memoryStamp,
     globalStamp,
@@ -243,6 +246,7 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
   const maxIndexedNotes = options.maxIndexedNotes ?? DEFAULT_MAX_INDEXED_NOTES
   const memoryMaxLines = options.memoryMaxLines ?? DEFAULT_MEMORY_MAX_LINES
   const memoryMaxChars = options.memoryMaxChars ?? DEFAULT_MEMORY_MAX_CHARS
+  const taskPluginEnabled = () => Boolean(options.isTaskPluginEnabled?.())
 
   const lastSyncByBot = new Map<
     BotId,
@@ -259,6 +263,7 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
     },
     legacyDocs?: Partial<Record<InstructionFileName, string>>
   ): Promise<readonly InstructionFileName[]> {
+    const enabledTask = taskPluginEnabled()
     const docs = buildLayeredInstructionFiles({
       botId: bot.botId,
       name: bot.name,
@@ -269,7 +274,8 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
       noteSummaries: sources.notes.noteSummaries,
       totalNoteCount: sources.notes.totalNoteCount,
       memoryMaxLines,
-      memoryMaxChars
+      memoryMaxChars,
+      taskPluginEnabled: enabledTask
     })
 
     const overridden: InstructionFileName[] = []
@@ -289,7 +295,7 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
       await writeFileAtomic(filePath, desired)
     }
 
-    const postFingerprint = await computeSyncFingerprint(bot, options.globalInstructionsPath)
+    const postFingerprint = await computeSyncFingerprint(bot, options.globalInstructionsPath, enabledTask)
     lastSyncByBot.set(bot.botId, {
       fingerprint: postFingerprint,
       overriddenInstructionFiles: overridden
@@ -329,7 +335,11 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
       if (syncOptions?.onlyIfModified) {
         const cached = lastSyncByBot.get(bot.botId)
         if (cached) {
-          const currentFingerprint = await computeSyncFingerprint(bot, options.globalInstructionsPath)
+          const currentFingerprint = await computeSyncFingerprint(
+            bot,
+            options.globalInstructionsPath,
+            taskPluginEnabled()
+          )
           if (currentFingerprint === cached.fingerprint) {
             return {
               skipped: true,
@@ -406,7 +416,8 @@ export function createBotMemoryStore(options: BotMemoryStoreOptions): BotMemoryS
         noteSummaries: before.notes.noteSummaries,
         totalNoteCount: before.notes.totalNoteCount,
         memoryMaxLines,
-        memoryMaxChars
+        memoryMaxChars,
+        taskPluginEnabled: taskPluginEnabled()
       })
 
       if (input.soulMarkdown !== undefined) {

@@ -228,12 +228,50 @@ function checkCapabilitiesAgainstRule(
   return deny('POLICY_MISSING', `Incomplete capability rule for action: ${action}`)
 }
 
+function isManagedAgentAllowedTaskChange(params?: Readonly<Record<string, unknown>>): boolean {
+  if (!params || typeof params !== 'object') return false
+  if (params.action === 'comment') return true
+  if (params.action !== 'edit') return false
+  if (
+    params.at !== undefined ||
+    params.minutes !== undefined ||
+    params.recurrence !== undefined ||
+    params.keepCurrentInstance !== undefined ||
+    params.runNowSafetyMode !== undefined ||
+    params.runNowNativeLaunchMode !== undefined
+  ) {
+    return false
+  }
+  const rawFields = params.fields
+  if (!rawFields || typeof rawFields !== 'object' || Array.isArray(rawFields)) return false
+  const fields = rawFields as Record<string, unknown>
+  const presentKeys = Object.keys(fields).filter((k) => fields[k] !== undefined)
+  return (
+    presentKeys.length === 1 &&
+    presentKeys[0] === 'title' &&
+    typeof fields.title === 'string' &&
+    fields.title.trim().length > 0
+  )
+}
+
 function authorizeManagedAgent(ctx: AuthzContext, effectiveRule: AuthzActionRule): AuthzDecision {
   const { subject, action, params, resource } = ctx
   if (subject.kind !== 'managed_agent') return deny('MANAGED_AGENT_DENIED', 'Invalid managed agent subject')
 
+  if (action.startsWith('task.')) {
+    if (!subject.sessionId?.trim()) {
+      return deny('MANAGED_AGENT_DENIED', 'Managed agent lacks verified session identity for task access')
+    }
+    if (action === RPC_METHOD.TASK_LIST) {
+      return allow('Managed agent may list tasks bound to its own session')
+    }
+    if (action === RPC_METHOD.TASK_CHANGE && isManagedAgentAllowedTaskChange(params)) {
+      return allow('Managed agent may rename title or add comment on tasks bound to its own session')
+    }
+    return deny('MANAGED_AGENT_DENIED', `Managed agent cannot invoke ${action}`)
+  }
+
   if (
-    action.startsWith('task.') ||
     action.startsWith('daemon.') ||
     action.startsWith('hub.') ||
     action.startsWith('lan.') ||

@@ -381,3 +381,65 @@ it('manages one-way multi-session bookmarks, preserves them on reopen undo, and 
     tasks.close()
   }
 })
+
+it('preserves session:<id> history authors, logs old -> new rename trails, and gates Bot task instructions behind taskPluginEnabled', () => {
+  const withTaskPlugin = buildLayeredInstructionFiles({
+    botId: 'bot_1',
+    name: 'Steward',
+    soulMarkdown: '# Soul',
+    memoryMarkdown: '# Memory',
+    taskPluginEnabled: true
+  })
+  expect(withTaskPlugin['AGENTS.md']).toContain('harbor task current --json')
+  expect(withTaskPlugin['AGENTS.md']).toContain('harbor task rename')
+  expect(withTaskPlugin['AGENTS.md']).toContain('harbor task note')
+  expect(withTaskPlugin['AGENTS.md']).toContain('Never rename a task title proactively')
+
+  const tasks = createTaskService(':memory:')
+  try {
+    const created = tasks.command({
+      action: 'create',
+      fields: { title: 'Initial Title', assigneeBotId: 'bot_1' },
+      at: Date.now() + 60_000
+    })
+    expect(created.executionGrant?.authorizationStatus).toBe('active')
+
+    // Managed session can append comment without invalidating grant
+    const commented = tasks.command(
+      { action: 'comment', id: created.id, note: 'Session note summary' },
+      { kind: 'managed_session', sessionId: 'sess_abc' }
+    )
+    expect(commented.history.at(-1)).toMatchObject({
+      action: 'comment',
+      author: 'session:sess_abc',
+      note: 'Session note summary'
+    })
+    expect(commented.executionGrant?.authorizationStatus).toBe('active')
+
+    // Managed session rename records old -> new trail, preserves session author, and invalidates active grant
+    const renamed = tasks.command(
+      { action: 'edit', id: created.id, fields: { title: 'Refined Title' }, note: '按用户要求重命名' },
+      { kind: 'managed_session', sessionId: 'sess_abc' }
+    )
+    expect(renamed.title).toBe('Refined Title')
+    expect(renamed.history.at(-1)).toMatchObject({
+      action: 'edit',
+      author: 'session:sess_abc',
+      note: '标题：Initial Title → Refined Title\n按用户要求重命名'
+    })
+    expect(renamed.executionGrant?.authorizationStatus).toBe('invalidated')
+
+    // Managed session is blocked from editing non-title fields or changing status
+    expect(() =>
+      tasks.command(
+        { action: 'edit', id: created.id, fields: { description: 'hijack' } },
+        { kind: 'managed_session', sessionId: 'sess_abc' }
+      )
+    ).toThrow('受管会话仅允许修改任务标题')
+    expect(() =>
+      tasks.command({ action: 'complete', id: created.id }, { kind: 'managed_session', sessionId: 'sess_abc' })
+    ).toThrow('受管会话仅允许修改任务标题或添加备注')
+  } finally {
+    tasks.close()
+  }
+})

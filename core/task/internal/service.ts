@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import {
   advanceHlcWithRemote,
+  formatTaskSessionAuthor,
   hostKey,
   nextHlc,
   resourceHost,
@@ -299,6 +300,7 @@ export function createTaskService(
     for (let i = prevLen; i < next.history.length; i++) {
       const entry = next.history[i]!
       if (entry.action === 'comment' || entry.action === 'create' || entry.action === 'complete' ||
+          (entry.action === 'edit' && entry.note.trim().length > 0) ||
           entry.action === 'reopen' || entry.action === 'cancel' || entry.action === 'archive' ||
           entry.action === 'restore' || entry.action === 'trigger' || entry.action === 'link' ||
           entry.action === 'unlink' || entry.action === 'start' || entry.action === 'take' ||
@@ -566,6 +568,32 @@ export function createTaskService(
 
   function command(input: TaskCommand, rawActor?: TaskCommandActor): TaskRecord {
     const actor = normalizeTaskActor(rawActor)
+    const historyAuthor =
+      actor.kind === 'managed_session' ? formatTaskSessionAuthor(actor.sessionId) : 'user'
+    if (actor.kind === 'managed_session') {
+      if (input.action === 'comment') {
+        // Allowed for managed sessions (further validated below)
+      } else if (input.action === 'edit') {
+        const fieldKeys = Object.keys(input.fields ?? {}).filter(
+          (k) => (input.fields as Record<string, unknown>)[k] !== undefined
+        )
+        const titleOnly =
+          fieldKeys.length === 1 &&
+          fieldKeys[0] === 'title' &&
+          typeof input.fields?.title === 'string' &&
+          input.fields.title.trim().length > 0
+        const hasExtraSchedule =
+          input.at !== undefined ||
+          input.minutes !== undefined ||
+          input.recurrence !== undefined ||
+          input.keepCurrentInstance !== undefined
+        if (!titleOnly || hasExtraSchedule) {
+          throw Error('受管会话仅允许修改任务标题')
+        }
+      } else {
+        throw Error('受管会话仅允许修改任务标题或添加备注')
+      }
+    }
     if (input.runNowSafetyMode !== undefined && input.action !== 'runNow') throw Error('本次运行模式仅适用于立即运行')
     if (input.runNowNativeLaunchMode && (input.action !== 'runNow' || input.runNowSafetyMode !== undefined)) throw Error('请选择一种本次运行模式')
     const note = input.note?.trim() ?? ''
@@ -777,7 +805,10 @@ export function createTaskService(
           }
           log(task, 'grant_invalidated', '任务内容或排期已变更，原执行授权已失效，需重新批准', 'system', undefined, nowMs)
         }
-        log(task, 'edit', note, 'user', undefined, nowMs)
+        const renameNote =
+          task.title !== prevSnap.title ? `标题：${prevSnap.title} → ${task.title}` : ''
+        const editNote = renameNote && note ? `${renameNote}\n${note}` : renameNote || note
+        log(task, 'edit', editNote, historyAuthor, undefined, nowMs)
         break
       }
       case 'start':
@@ -992,7 +1023,7 @@ export function createTaskService(
       case 'comment': {
         assertUnarchived(task)
         if (!note) throw Error('备注内容不能为空')
-        log(task, 'comment', note, 'user', undefined, now())
+        log(task, 'comment', note, historyAuthor, undefined, now())
         break
       }
       case 'schedule': {

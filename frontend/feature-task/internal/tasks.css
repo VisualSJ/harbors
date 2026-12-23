@@ -3468,6 +3468,36 @@ button.task-bot-pill[data-heat='danger']:hover {
   padding-top: 6px;
 }
 
+.task-author-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--accent-fg);
+  font-size: var(--font-size-meta);
+  font-weight: 500;
+  line-height: 1.45;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.task-inline-notes-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.task-inline-notes-preview__text {
+  color: var(--text-primary);
+  font-size: var(--font-size-body);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Hover-Reveal Row Quick Actions on Kanban / Board ---------- */
 .task-row__quick-actions {
   display: inline-flex;

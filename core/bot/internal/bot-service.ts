@@ -30,6 +30,7 @@ export interface BotServiceOptions {
   readonly maxIndexedNotes?: number
   readonly memoryMaxLines?: number
   readonly memoryMaxChars?: number
+  readonly isTaskPluginEnabled?: () => boolean
 }
 
 export type {
@@ -50,7 +51,8 @@ export function createBotService(options: BotServiceOptions): IBotService {
     globalInstructionsPath,
     maxIndexedNotes: options.maxIndexedNotes,
     memoryMaxLines: options.memoryMaxLines,
-    memoryMaxChars: options.memoryMaxChars
+    memoryMaxChars: options.memoryMaxChars,
+    isTaskPluginEnabled: options.isTaskPluginEnabled
   })
 
   const storeUpsert = (bot: BotRecord): void => {

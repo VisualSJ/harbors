@@ -35,8 +35,62 @@ export function filterTaskList(
   )
 }
 
+const MANAGED_ALLOWED_SUBCOMMANDS = new Set([
+  'current',
+  'list',
+  'get',
+  'rename',
+  'edit',
+  'note',
+  'comment'
+])
+
+const MANAGED_RENAME_ALLOWED_FLAGS = new Set(['title', 'note', 'task-version', 'json', 'home'])
+
+export function isManagedTaskEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(
+    env.HARBOR_MANAGED_AGENT === '1' ||
+      env.HARBOR_MANAGED_TOKEN !== undefined ||
+      env.HARBOR_SESSION_ID?.trim() ||
+      env.HARBOR_BOT_SESSION_ID?.trim() ||
+      env.HARBOR_BOT_ID?.trim() ||
+      env.HARBOR_WORKER_OWNER?.trim()
+  )
+}
+
 export function formatTaskListLine(t: Pick<TaskRecord, 'id' | 'priority' | 'status' | 'title'>): string {
   return '#' + t.id + '  P' + t.priority + '  ' + formatTaskStatus(t) + '  ' + t.title
+}
+
+export function formatTaskDetail(t: TaskRecord): string {
+  const lines: string[] = [formatTaskListLine(t)]
+  if (t.description.trim()) {
+    lines.push('', 'Description:', t.description.trim())
+  }
+  if (t.acceptance.trim()) {
+    lines.push('', 'Checklist:', t.acceptance.trim())
+  }
+  const linked = t.sessionIds?.length ? t.sessionIds : t.sessionId ? [t.sessionId] : []
+  if (linked.length > 0) {
+    lines.push('', 'Linked sessions:')
+    for (const sid of linked) {
+      const snap = t.sessionRefs?.[sid]
+      const mirror = t.sessionMirrors?.[sid] ?? (sid === t.sessionId ? t.sessionMirror : undefined)
+      const label = [snap?.scopeName, snap?.title].filter(Boolean).join(' · ') || sid
+      const state = mirror?.state ?? snap?.lastState ?? 'idle'
+      const preview = mirror?.preview ? ` — ${mirror.preview}` : ''
+      lines.push(`- ${label} [${state}]${preview}`)
+    }
+  }
+  const notes = (t.history ?? []).filter((h) => h.action === 'comment' || (h.action === 'edit' && h.note.trim()))
+  if (notes.length > 0) {
+    lines.push('', 'Notes & history:')
+    for (const entry of notes.slice(-10)) {
+      const ts = new Date(entry.time).toISOString()
+      lines.push(`- [${ts}] (${entry.author}) ${entry.note}`)
+    }
+  }
+  return lines.join('\n')
 }
 
 function matchTaskRef(rows: readonly TaskRecord[], ref?: string): TaskRecord | undefined {
@@ -145,8 +199,51 @@ export async function runTask(
     error: createHarborError('INVALID_ARGUMENT', message)
   })
   if ('project' in input.flags) return invalid('Tasks do not take --project.')
-  if (process.env.HARBOR_BOT_ID || process.env.HARBOR_WORKER_OWNER)
-    return invalid('Bots and Workers do not manage personal tasks')
+  const managed = isManagedTaskEnv()
+  if (managed && !MANAGED_ALLOWED_SUBCOMMANDS.has(sub)) {
+    return invalid(
+      'Managed sessions can only inspect bound tasks (current/list/get), rename title (rename/edit --title), or add notes (note/comment).'
+    )
+  }
+
+  if (sub === 'current' && !managed) {
+    return invalid('harbor task current is only available inside a managed session; use harbor task list instead')
+  }
+
+  if (sub === 'rename' || (managed && sub === 'edit')) {
+    const forbiddenFlag = Object.keys(input.flags).find((k) => !MANAGED_RENAME_ALLOWED_FLAGS.has(k))
+    if (forbiddenFlag) {
+      return invalid(
+        managed
+          ? `Managed sessions can only rename task title with --title (unsupported flag --${forbiddenFlag})`
+          : `harbor task rename only accepts --title (unsupported flag --${forbiddenFlag})`
+      )
+    }
+    if (!flag('title')?.trim()) {
+      return invalid('Use --title <title> to rename a task')
+    }
+  }
+
+  let explicitTargetRef = arg?.trim() || undefined
+  let resolvedNote = flag('note')
+  if (sub === 'note' || sub === 'comment') {
+    if (resolvedNote === undefined && sub === 'note') {
+      if (input.positionals.length === 1) {
+        if (managed) {
+          explicitTargetRef = undefined
+          resolvedNote = input.positionals[0]
+        } else {
+          return invalid('Use harbor task note <id> --note <text> (or harbor task note <id> <text>)')
+        }
+      } else if (input.positionals.length >= 2) {
+        explicitTargetRef = input.positionals[0]?.trim() || undefined
+        resolvedNote = input.positionals.slice(1).join(' ')
+      }
+    }
+    if (!resolvedNote?.trim()) {
+      return invalid('Use --note <text> to add a task note')
+    }
+  }
 
   if (sub === 'sync-log') {
     const client = await connectRpcClient({ harborHome: input.harborHome })
@@ -277,7 +374,7 @@ export async function runTask(
       return invalid('Cannot read issue. Check gh installation, authentication and URL.')
     }
   }
-  const read = sub === 'list' || sub === 'get'
+  const read = sub === 'list' || sub === 'get' || sub === 'current'
   if (sub === 'list') {
     const statusFilter = flag('status')
     if (statusFilter !== undefined && !TaskStatusSchema.safeParse(statusFilter).success)
@@ -288,31 +385,112 @@ export async function runTask(
       ? parseCliRecurrence(flag, native, sub === 'create' || sub === 'edit')
       : { ok: true as const }
   if (!recParsed.ok) return invalid(recParsed.message)
-  const action = sub === 'import' ? 'create' : sub === 'run-now' ? 'runNow' : sub === 'confirm-missed' ? 'confirmMissedRun' : sub
-  const parsed = TaskCommandSchema.safeParse({
+  const action =
+    sub === 'import'
+      ? 'create'
+      : sub === 'rename'
+        ? 'edit'
+        : sub === 'note'
+          ? 'comment'
+          : sub === 'run-now'
+            ? 'runNow'
+            : sub === 'confirm-missed'
+              ? 'confirmMissedRun'
+              : sub
+  const needsImplicitResolve =
+    managed &&
+    !explicitTargetRef &&
+    (sub === 'get' || sub === 'rename' || sub === 'edit' || sub === 'note' || sub === 'comment')
+  if (!read && !needsImplicitResolve && sub !== 'create' && sub !== 'import' && !explicitTargetRef) {
+    return invalid('Please specify a task <id>')
+  }
+  const baseCommandPayload = {
     action,
-    id: arg && sub !== 'import' ? arg.trim() : undefined,
+    ...(explicitTargetRef && sub !== 'import' ? { id: explicitTargetRef } : {}),
     ...(sub === 'run-now' && native ? { runNowNativeLaunchMode: native } : {}),
     ...(sub === 'run-now' && flag('safety') !== undefined ? { runNowSafetyMode: flag('safety') || null } : {}),
     ...(Object.keys(fields).length ? { fields } : {}),
     ...(sub === 'link' || sub === 'unlink' ? { sessionId: flag('session') } : {}),
-    note: flag('note'),
+    note: resolvedNote,
     version: flag('task-version') ? Number(flag('task-version')) : undefined,
     at: flag('at') ? Date.parse(flag('at')!) : undefined,
     minutes: flag('minutes') ? Number(flag('minutes')) : undefined,
     ...(recParsed.recurrence ? { recurrence: recParsed.recurrence } : {})
-  })
-  if (!read && !parsed.success)
+  }
+  const preParsed = !read && !needsImplicitResolve ? TaskCommandSchema.safeParse(baseCommandPayload) : undefined
+  if (preParsed && !preParsed.success)
     return invalid('Invalid task command or fields. See harbor --help')
   const client = await connectRpcClient({ harborHome: input.harborHome })
   if (!client.ok) return { exitCode: 1, error: client.error }
   try {
+    const resolveManagedSingleTask = async (): Promise<
+      | { readonly ok: true; readonly task: TaskRecord }
+      | { readonly ok: false; readonly result: { exitCode: number; error: ReturnType<typeof createHarborError> } }
+    > => {
+      const listed = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
+      if (!listed.ok) return { ok: false, result: { exitCode: 1, error: listed.error } }
+      const active = filterTaskList(listed.value, { all: Boolean(input.flags.all) })
+      if (active.length === 0) {
+        return {
+          ok: false,
+          result: {
+            exitCode: 1,
+            error: createHarborError('NOT_FOUND', '当前会话未绑定任何任务（No task is linked to the current session）')
+          }
+        }
+      }
+      if (active.length > 1) {
+        return {
+          ok: false,
+          result: invalid(
+            '当前会话绑定了多个任务，请显式指定任务 ID：\n' +
+              active.map(formatTaskListLine).join('\n')
+          )
+        }
+      }
+      return { ok: true, task: active[0]! }
+    }
+
     if (read) {
       const result = await client.value.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
       if (!result.ok) return { exitCode: 1, error: result.error }
+      if (sub === 'current') {
+        const active = filterTaskList(result.value, { all: Boolean(input.flags.all) })
+        if (active.length === 0) {
+          return {
+            exitCode: 1,
+            error: createHarborError('NOT_FOUND', '当前会话未绑定任何任务（No task is linked to the current session）')
+          }
+        }
+        if (active.length === 1) {
+          return { exitCode: 0, data: active[0]!, text: formatTaskDetail(active[0]!) }
+        }
+        return {
+          exitCode: 0,
+          data: active,
+          text: active.map(formatTaskDetail).join('\n\n---\n\n')
+        }
+      }
       if (sub === 'get') {
-        const task = matchTaskRef(result.value, arg)
-        return task ? { exitCode: 0, data: task } : invalid('Task not found')
+        if (!explicitTargetRef) {
+          if (!managed) return invalid('Task not found')
+          const active = filterTaskList(result.value, { all: Boolean(input.flags.all) })
+          if (active.length === 0) {
+            return {
+              exitCode: 1,
+              error: createHarborError('NOT_FOUND', '当前会话未绑定任何任务（No task is linked to the current session）')
+            }
+          }
+          if (active.length > 1) {
+            return invalid(
+              '当前会话绑定了多个任务，请显式指定任务 ID：\n' +
+                active.map(formatTaskListLine).join('\n')
+            )
+          }
+          return { exitCode: 0, data: active[0]!, text: formatTaskDetail(active[0]!) }
+        }
+        const task = matchTaskRef(result.value, explicitTargetRef)
+        return task ? { exitCode: 0, data: task, text: formatTaskDetail(task) } : invalid('Task not found')
       }
       const data = filterTaskList(result.value, {
         all: Boolean(input.flags.all),
@@ -324,7 +502,17 @@ export async function runTask(
         text: data.map(formatTaskListLine).join('\n')
       }
     }
-    const res = await client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, parsed.data!)
+
+    let commandPayload = baseCommandPayload
+    if (needsImplicitResolve) {
+      const resolved = await resolveManagedSingleTask()
+      if (!resolved.ok) return resolved.result
+      commandPayload = { ...baseCommandPayload, id: resolved.task.id }
+    }
+    const parsed = TaskCommandSchema.safeParse(commandPayload)
+    if (!parsed.success)
+      return invalid('Invalid task command or fields. See harbor --help')
+    const res = await client.value.call<TaskRecord>(RPC_METHOD.TASK_CHANGE, parsed.data)
     return res.ok ? { exitCode: 0, data: res.value } : { exitCode: 1, error: res.error }
   } finally {
     await client.value.close()

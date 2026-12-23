@@ -507,3 +507,77 @@ describe('TaskDetail secondary activity & relations sheet', () => {
     ])
   })
 })
+
+describe('Session-authored task notes and rename audit rendering', () => {
+  it('renders session:<id> author pill with resolved session label and rename trail in TaskDetail and standalone TaskInlineEditCard', () => {
+    const task = makeTask('t-sess', {
+      title: 'Refined Task Name',
+      sessionIds: ['sess_a'],
+      sessionRefs: {
+        sess_a: { scopeName: 'Steward', title: 'Audit', kind: 'bot', lastState: 'running' }
+      },
+      history: [
+        { time: 1700000000000, action: 'create', note: '', author: 'user' },
+        {
+          time: 1700000001000,
+          action: 'edit',
+          note: '标题：Old Task Name → Refined Task Name',
+          author: 'session:sess_a'
+        },
+        {
+          time: 1700000002000,
+          action: 'comment',
+          note: '已完成根因分析',
+          author: 'session:sess_a'
+        },
+        {
+          time: 1700000003000,
+          action: 'comment',
+          note: '来自已解绑会话的备注',
+          author: 'session:sess_removed'
+        }
+      ]
+    })
+
+    const detailHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskDetail
+          task={task}
+          rows={[task]}
+          progress={new Map()}
+          busy={false}
+          error=""
+          note=""
+          onNoteChange={vi.fn()}
+          onViewTask={vi.fn()}
+          onCommand={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    const historyHtml = detailHtml.slice(detailHtml.indexOf('task-history'))
+    expect(historyHtml).toContain('task-author-pill')
+    expect(historyHtml).toContain('data-author-kind="session"')
+    expect(historyHtml).toMatch(/会话 · Steward · Audit|Session · Steward · Audit/)
+    expect(historyHtml).toContain('标题：Old Task Name → Refined Task Name')
+    expect(historyHtml).toContain('已完成根因分析')
+    expect(historyHtml).not.toContain('session:sess_a')
+    expect(historyHtml).not.toContain('session:sess_removed')
+
+    const inlineHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <TaskInlineEditCard
+          task={task}
+          today="2026-12-24"
+          onToggleComplete={vi.fn()}
+          onSaveFields={vi.fn(async () => true)}
+          onCommand={vi.fn()}
+          onCollapse={vi.fn()}
+        />
+      </TooltipProvider>
+    )
+    expect(inlineHtml).toContain('task-inline-notes-preview')
+    expect(inlineHtml).toContain('已完成根因分析')
+    expect(inlineHtml).toContain('来自已解绑会话的备注')
+    expect(inlineHtml).toContain('task-author-pill')
+  })
+})

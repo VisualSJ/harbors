@@ -18,6 +18,7 @@ export interface InstructionBuildInput {
   readonly totalNoteCount?: number
   readonly memoryMaxLines?: number
   readonly memoryMaxChars?: number
+  readonly taskPluginEnabled?: boolean
 }
 
 export interface BuiltInstructionFiles {
@@ -186,7 +187,12 @@ export function sanitizeInlineHeading(raw: string): string {
   return `${escaped.slice(0, 119).trimEnd()}…`
 }
 
-function buildPlatformProtocolSection(name: string, botId: string, purpose?: string): InstructionSection {
+function buildPlatformProtocolSection(
+  name: string,
+  botId: string,
+  purpose?: string,
+  taskPluginEnabled = false
+): InstructionSection {
   const cleanName = sanitizeInlineHeading(name) || botId
   const cleanPurpose = purpose ? sanitizeInlineHeading(purpose) : ''
   const lines = [
@@ -227,6 +233,19 @@ function buildPlatformProtocolSection(name: string, botId: string, purpose?: str
     '- When a dispatch notification reports `interrupted` (manually stopped by the user), stop and wait for the user\'s next instruction — do not automatically retry or re-dispatch the assignment.',
     '- If a target project directory contains uncommitted changes or conflicts not expected by this conversation, remind the user and ask for confirmation in chat before overwriting.'
   )
+  if (taskPluginEnabled) {
+    lines.push(
+      '',
+      '### Linked Task Title & Notes',
+      '```sh',
+      'harbor task current --json',
+      "harbor task rename [id] --title '<newTitle>' --json",
+      "harbor task note [id] --note '<summary>' --json",
+      '```',
+      '- Never rename a task title proactively; only call `harbor task rename` when the user explicitly asks to rename it in chat.',
+      '- Avoid spamming step-by-step progress notes; only call `harbor task note` when the user asks to add a note or when an async/scheduled task finishes with a brief conclusion.'
+    )
+  }
   return { id: 'platform-protocol', content: lines.join('\n') }
 }
 
@@ -329,7 +348,12 @@ function buildGeminiAddendum(name: string, botId: string): string {
 }
 
 export function buildLayeredInstructionFiles(input: InstructionBuildInput): BuiltInstructionFiles {
-  const protocolSection = buildPlatformProtocolSection(input.name, input.botId, input.purpose)
+  const protocolSection = buildPlatformProtocolSection(
+    input.name,
+    input.botId,
+    input.purpose,
+    Boolean(input.taskPluginEnabled)
+  )
   const claudeSection = buildClaudeAdaptationSection()
   const globalSection = buildGlobalSection(input.globalMarkdown)
   const soulSection = buildSoulSection(input.soulMarkdown)

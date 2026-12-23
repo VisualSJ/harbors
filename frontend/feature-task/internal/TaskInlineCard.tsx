@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   isRecurringSchedule,
+  taskOperation,
   type PermissionTier,
   type TaskCommand,
   type TaskRecurrence,
@@ -38,6 +39,8 @@ import {
   formatMissedTime,
   formatShortDay,
   formatShortDue,
+  formatTaskDate,
+  formatTaskHistoryAuthor,
   parseChecklist,
   resolveLinkedSessions,
   safetyModeShortLabel,
@@ -727,7 +730,7 @@ export function TaskInlineEditCard({
   onOpenDependency,
   onStartAddSubtask,
   onStartAddNote,
-  onOpenActivity: _onOpenActivity,
+  onOpenActivity,
   onAddSubtask: _onAddSubtask,
   onDuplicate: _onDuplicate,
   onCollapse
@@ -1347,6 +1350,54 @@ export function TaskInlineEditCard({
             onBlurSave={() => void flushTextIfChanged()}
           />
         )}
+
+        {hasNotesSection === undefined && !onStartAddNote && (() => {
+          const inlineNotes = task.history
+            .flatMap((event, index) => {
+              const entry = taskOperation(event)
+              return entry && entry.action === 'comment' && entry.note.trim() ? [{ entry, index }] : []
+            })
+            .reverse()
+          if (inlineNotes.length === 0) return null
+          return (
+            <section className="task-inline-notes-preview" aria-label={l('最近备注', 'Recent notes')}>
+              <div className="task-session-list__head">
+                <span className="task-session-list__title">
+                  <span>{l('备注', 'Notes')}</span>
+                  <b>{inlineNotes.length}</b>
+                </span>
+                {onOpenActivity && (
+                  <button
+                    type="button"
+                    className="task-session-list__add"
+                    onClick={onOpenActivity}
+                  >
+                    <span>{l('查看全部动态…', 'All activity…')}</span>
+                  </button>
+                )}
+              </div>
+              <div className="task-comments-list">
+                {inlineNotes.slice(0, 3).map(({ entry, index }) => {
+                  const authorInfo = formatTaskHistoryAuthor(entry.author, task, { sessionsById, botName, locale })
+                  return (
+                    <div key={index} className="task-comment-card">
+                      <div className="task-comment-card__meta">
+                        <strong
+                          className={authorInfo.isSession ? 'task-author-pill' : undefined}
+                          data-author-kind={authorInfo.isSession ? 'session' : undefined}
+                        >
+                          {authorInfo.label}
+                        </strong>
+                        <small>{formatTaskDate(entry.time, locale)}</small>
+                      </div>
+                      <p className="task-inline-notes-preview__text">{entry.note}</p>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )
+        })()}
       </div>
     </div>
   )
