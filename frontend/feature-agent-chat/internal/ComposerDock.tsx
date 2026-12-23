@@ -7,7 +7,7 @@ import {
   type AgentConfigOption,
   type WorkspaceMentionEntry
 } from '@harbor/contracts'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Badge,
   Banner,
@@ -55,6 +55,7 @@ import {
   isImeComposing,
   stepPromptHistory,
   toFileMentionItems,
+  useTouchComposerMode,
   type BotContextMentionTarget,
   type ComposerAutocompleteItem,
   type PromptHistoryNavState
@@ -188,14 +189,23 @@ function ComposerConfigBar({
   )
 }
 
-export function shouldSubmitComposerKey(event: {
-  readonly key: string
-  readonly shiftKey: boolean
-  readonly keyCode?: number
-  readonly isComposing?: boolean
-  readonly nativeEvent?: { readonly isComposing?: boolean; readonly keyCode?: number }
-}): boolean {
-  return event.key === 'Enter' && !event.shiftKey && !isImeComposing(event)
+export function shouldSubmitComposerKey(
+  event: {
+    readonly key: string
+    readonly shiftKey: boolean
+    readonly ctrlKey?: boolean
+    readonly metaKey?: boolean
+    readonly keyCode?: number
+    readonly isComposing?: boolean
+    readonly nativeEvent?: { readonly isComposing?: boolean; readonly keyCode?: number }
+  },
+  options?: { readonly touchMode?: boolean }
+): boolean {
+  if (event.key !== 'Enter' || isImeComposing(event)) return false
+  if (options?.touchMode) {
+    return !event.shiftKey && Boolean(event.metaKey || event.ctrlKey)
+  }
+  return !event.shiftKey
 }
 
 export interface ComposerDockProps {
@@ -252,6 +262,7 @@ export interface ComposerDockProps {
   readonly sideChatEnabled?: boolean
   readonly minimalSideChat?: boolean
   readonly onSideChatCommand?: (command: 'btw' | 'side', question: string) => void
+  readonly composerPerch?: ReactNode
 }
 
 export function ComposerDock({
@@ -304,9 +315,11 @@ export function ComposerDock({
   focusSignal,
   sideChatEnabled = false,
   minimalSideChat = false,
-  onSideChatCommand
+  onSideChatCommand,
+  composerPerch
 }: ComposerDockProps) {
   const t = useT()
+  const touchComposerMode = useTouchComposerMode()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [configOpen, setConfigOpen] = useState(false)
   const handleConfigChange = (configId: string, value: string) => onConfigChange(configId, value)
@@ -804,9 +817,9 @@ export function ComposerDock({
       }
     }
 
-    if (shouldSubmitComposerKey(event)) {
+    if (shouldSubmitComposerKey(event, { touchMode: touchComposerMode })) {
       event.preventDefault()
-      submit(!!running && (event.metaKey || event.ctrlKey))
+      submit(!touchComposerMode && !!running && (event.metaKey || event.ctrlKey))
     }
   }
 
@@ -910,7 +923,13 @@ export function ComposerDock({
         ) : null}
 
         {queue && <QueueStrip control={queue} insert={canInsert} />}
-        <div className="hb-chat__composer-wrap">
+        <div
+          className={`hb-chat__composer-wrap${
+            !minimalSideChat && composerPerch ? ' hb-chat__composer-wrap--with-perch' : ''
+          }`}
+          data-autocomplete-open={isMenuOpen || undefined}
+        >
+          {!minimalSideChat && composerPerch ? composerPerch : null}
           {isMenuOpen ? (
             <div
               className="hb-chat__autocomplete"
@@ -1043,7 +1062,7 @@ export function ComposerDock({
               <textarea
                 ref={textareaRef}
                 rows={1}
-                enterKeyHint="send"
+                enterKeyHint={touchComposerMode ? 'enter' : 'send'}
                 className="hb-chat__textarea"
                 placeholder={ghostSuggestion ? '' : placeholder}
                 aria-label={hint ?? placeholder}

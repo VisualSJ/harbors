@@ -1342,6 +1342,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   gap: 2px;
   max-height: 260px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .task-session-picker__empty {
@@ -1504,6 +1505,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   width: 248px;
   max-height: min(460px, calc(100dvh - 28px));
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -1831,6 +1833,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
 }
@@ -2362,6 +2365,7 @@ button.task-bot-pill[data-heat='danger']:hover {
   margin: 0;
   max-height: 52dvh;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .task-sync-log__item {

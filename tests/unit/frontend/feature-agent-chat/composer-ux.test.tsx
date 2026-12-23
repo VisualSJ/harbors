@@ -13,11 +13,13 @@ import {
   type ComposerDockProps
 } from '../../../../frontend/feature-agent-chat/internal/ComposerDock.js'
 import {
+  TOUCH_COMPOSER_MEDIA_QUERY,
   applyAutocompleteSelection,
   cycleNextPermissionMode,
   deriveGhostSuggestion,
   detectComposerTrigger,
   filterComposerCommands,
+  isTouchComposerEnvironment,
   stepPromptHistory
 } from '../../../../frontend/feature-agent-chat/internal/composer-ux.js'
 
@@ -389,5 +391,110 @@ describe('T-012 Native Composer UX four-piece suite', () => {
     keyDown(textarea, { key: 'Escape' })
     expect(onStop).toHaveBeenCalledTimes(1)
     expect(currentDraft).toBe('keep this draft safe')
+  })
+
+  it('switches enterKeyHint to "enter" and lets plain Enter insert newline in touch mode while preserving autocomplete Enter, Cmd/Ctrl+Enter, and send button', () => {
+    expect(isTouchComposerEnvironment(null)).toBe(false)
+    expect(isTouchComposerEnvironment({})).toBe(false)
+    expect(
+      isTouchComposerEnvironment({
+        matchMedia: (q) => ({ matches: q === TOUCH_COMPOSER_MEDIA_QUERY })
+      })
+    ).toBe(true)
+
+    let matches = false
+    const listeners = new Set<() => void>()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      media: query,
+      get matches() {
+        return query === TOUCH_COMPOSER_MEDIA_QUERY ? matches : false
+      },
+      addEventListener: (_type: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: () => void) => listeners.delete(fn)
+    }))
+
+    const onSubmit = vi.fn()
+    const commands: readonly AgentComposerCommand[] = [
+      { name: 'compact', trigger: '/', kind: 'command', description: 'Compact context' }
+    ]
+
+    function TouchHarness() {
+      const [draft, setDraft] = useState('line 1')
+      return (
+        <ComposerDock
+          visible
+          focused
+          draft={draft}
+          placeholder="Ask..."
+          busy={false}
+          canSend
+          canInterrupt={false}
+          canConfigure
+          canApprove
+          isExited={false}
+          updatingConfig={false}
+          configOptions={MODE_OPTIONS}
+          availableCommands={commands}
+          agentModeLabel="claude"
+          pendingApprovals={[]}
+          sessionError={null}
+          outcomeUnknown={false}
+          statusErrorReason={null}
+          onDraftChange={setDraft}
+          onSubmit={onSubmit}
+          onStop={() => {}}
+          onApprove={() => {}}
+          onConfigChange={() => {}}
+          onDismissError={() => {}}
+        />
+      )
+    }
+
+    act(() => {
+      root.render(<TouchHarness />)
+    })
+
+    const textarea = hostEl.querySelector<HTMLTextAreaElement>('textarea.hb-chat__textarea')!
+    expect(textarea.getAttribute('enterkeyhint')).toBe('send')
+
+    // Desktop mode: plain Enter submits
+    const desktopEnter = keyDown(textarea, { key: 'Enter' })
+    expect(desktopEnter.defaultPrevented).toBe(true)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // Dynamically switch media query to touch mode (mobile / coarse pointer)
+    onSubmit.mockClear()
+    act(() => {
+      matches = true
+      for (const fn of listeners) fn()
+    })
+    expect(textarea.getAttribute('enterkeyhint')).toBe('enter')
+
+    // Touch mode: plain Enter does NOT preventDefault or submit (lets soft keyboard insert \n)
+    const touchPlainEnter = keyDown(textarea, { key: 'Enter' })
+    expect(touchPlainEnter.defaultPrevented).toBe(false)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Touch mode: / autocomplete menu Enter STILL completes command normally!
+    setInputValue(textarea, '/co')
+    expect(hostEl.querySelector('.hb-chat__autocomplete')).toBeTruthy()
+    const autocompleteEnter = keyDown(textarea, { key: 'Enter' })
+    expect(autocompleteEnter.defaultPrevented).toBe(true)
+    expect(textarea.value).toBe('/compact ')
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Touch mode: external physical keyboard Cmd+Enter / Ctrl+Enter submits!
+    setInputValue(textarea, 'multi\nline message')
+    const cmdEnter = keyDown(textarea, { key: 'Enter', metaKey: true })
+    expect(cmdEnter.defaultPrevented).toBe(true)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenLastCalledWith('multi\nline message', [], false)
+
+    // Touch mode: clicking the right Send button submits normally
+    const sendBtn = hostEl.querySelector<HTMLButtonElement>('.hb-chat__primary-btn--send')!
+    act(() => {
+      sendBtn.click()
+    })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
   })
 })

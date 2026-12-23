@@ -259,5 +259,6 @@ it('syncs theme-color meta from --bg-app token without hardcoded colors and ship
   expect(indexHtml).toContain('apple-mobile-web-app-capable')
 
   const tokensCss = readFileSync(resolve(process.cwd(), 'frontend/design-system/internal/tokens.css'), 'utf8')
-  expect(tokensCss).toContain('overscroll-behavior-x: none;')
+  expect(tokensCss).toContain('overscroll-behavior: none;')
+  expect(tokensCss).toContain('overflow: hidden;')
 })

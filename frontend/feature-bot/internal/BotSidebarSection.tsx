@@ -24,7 +24,7 @@ export interface BotSidebarSectionProps {
   readonly hostLabel?: (id: string) => string
   readonly bots: readonly BotRecord[]
   readonly selectedId: string | null
-  readonly managedCountByBot: ReadonlyMap<string, number>
+  readonly managedCountByBot?: ReadonlyMap<string, number>
   readonly canCreateBot: boolean
   readonly supportsStructured: boolean
   readonly conversations: (botId: string) => readonly SessionRecord[]
@@ -40,7 +40,6 @@ export function BotSidebarSection({
   hostLabel,
   bots,
   selectedId,
-  managedCountByBot,
   canCreateBot,
   supportsStructured,
   conversations,
@@ -84,15 +83,8 @@ export function BotSidebarSection({
             bots.map((bot) => {
               const botChats = conversations(bot.botId)
               const status = botConversationStatus(botChats)
-              const managedCount = managedCountByBot.get(bot.botId) ?? 0
               const pending = botChats.reduce((n, s) => n + sessionAttentionCount(s), 0)
-              const botSubtitle =
-                managedCount > 0
-                  ? t('sidebar.botManagedCount', {
-                      chats: botChats.length,
-                      count: managedCount
-                    })
-                  : t('sidebar.botSubtitleIdle', { chats: botChats.length })
+              const resolvedHost = hostLabel?.(bot.botId)
 
               const items: DropdownMenuItemSpec[] = [
                 {
@@ -133,6 +125,7 @@ export function BotSidebarSection({
                   name={bot.name}
                   icon={bot.icon}
                   description={bot.purpose}
+                  agentKind={bot.agentKind}
                   status={status}
                   active={selectedId === bot.botId}
                   disabled={!supportsStructured}
@@ -140,11 +133,10 @@ export function BotSidebarSection({
                   onIconPickerOpenChange={(open) => setIconPickerBotId(open ? bot.botId : null)}
                   onChangeIcon={onChangeIcon ? (nextIcon) => onChangeIcon(bot, nextIcon) : undefined}
                   onSelect={() => onSelectBot(bot.botId)}
-                  host={hostLabel?.(bot.botId)}
-                  hostTitle={hostLabel?.(bot.botId)}
+                  host={resolvedHost}
+                  hostTitle={resolvedHost}
                   items={items}
                   pending={pending}
-                  subtitle={botSubtitle}
                 />
               )
             })

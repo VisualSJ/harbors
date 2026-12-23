@@ -12,7 +12,12 @@ import {
   useI18n,
   type DropdownMenuItemSpec
 } from '../../design-system/index.js'
-import { delegationOrigin, formatRelativeTime, formatSessionSubtitle } from './app-shell-helpers.js'
+import {
+  delegationOrigin,
+  formatParentActiveWorkerSummary,
+  formatRelativeTime,
+  formatSessionSubtitle
+} from './app-shell-helpers.js'
 import { agentStatusIndicator, agentStatusLabel, sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 
 export interface ProjectSessionRowProps {
@@ -25,6 +30,7 @@ export interface ProjectSessionRowProps {
   readonly nowMs: number
   readonly sessionsById: ReadonlyMap<string, SessionRecord>
   readonly botsById: ReadonlyMap<string, BotRecord>
+  readonly childWorkers?: readonly SessionRecord[]
   readonly onSelect: (sessionId: string) => void
   readonly pinned?: boolean
   readonly pinItem?: DropdownMenuItemSpec
@@ -42,6 +48,7 @@ export function ProjectSessionRow({
   nowMs,
   sessionsById,
   botsById,
+  childWorkers,
   onSelect,
   pinned,
   pinItem,
@@ -97,6 +104,10 @@ export function ProjectSessionRow({
     t('sidebar.createdByBotTooltip', {
       name: [parentBotLabel, origin ? origin.title : undefined].filter(Boolean).join(' · ')
     })
+  const activeWorkerSummary =
+    !archived && childWorkers && childWorkers.length > 0
+      ? formatParentActiveWorkerSummary(childWorkers, t)
+      : undefined
 
   const menuItems: DropdownMenuItemSpec[] = []
   if (!archived && pinItem) {
@@ -123,7 +134,9 @@ export function ProjectSessionRow({
         type="button"
         className="hb-sidebar__item"
         aria-current={active || undefined}
-        title={[sessionTitle, context ?? subtitle, source].filter(Boolean).join(' · ')}
+        title={[sessionTitle, activeWorkerSummary?.text ?? context ?? subtitle, source]
+          .filter(Boolean)
+          .join(' · ')}
         disabled={!archived && !available}
         onClick={() => archived ? onInspect(session.sessionId) : onSelect(session.sessionId)}
       >
@@ -141,6 +154,13 @@ export function ProjectSessionRow({
               )}
               <span className="hb-sidebar__item-time hb-tabular">{relativeTime}</span>
             </div>
+            {activeWorkerSummary && (
+              <span
+                className={`hb-sidebar__item-sub hb-sidebar__item-sub--${activeWorkerSummary.tone}`}
+              >
+                {activeWorkerSummary.text}
+              </span>
+            )}
             {context && <span className="hb-sidebar__item-sub">{context}</span>}
             {terminalHint && <span className="hb-sidebar__item-sub">{terminalHint}</span>}
             {source && <span className="hb-sidebar__item-sub">{source}</span>}

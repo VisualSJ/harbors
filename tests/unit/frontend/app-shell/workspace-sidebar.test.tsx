@@ -72,8 +72,16 @@ it('keeps collapsed finished and archived rows hidden without a local SessionPic
   expect(document.body.textContent).not.toContain('Match')
 })
 
-it('keeps waiting workers visible and nests siblings once with no segmented host filter', () => {
-  const chats = [{ sessionId: 'a', title: 'Parent' }]
+it('omits child workers and segmented host filters from Bot SessionPicker while keeping incoming delegated main chats visible', () => {
+  const chats = [
+    { sessionId: 'a', title: 'Parent' },
+    {
+      sessionId: 'inbound',
+      title: 'Inbound 1-hop Chat',
+      botId: 'bot-cur',
+      delegatedFrom: { botId: 'bot-other', sessionId: 'p-other' }
+    }
+  ]
   const workers = [
     { sessionId: 'b', title: 'Build', createdBySessionId: 'a', status: 'running' },
     { sessionId: 'c', title: 'Approve', createdBySessionId: 'a', status: 'waiting_approval' }
@@ -88,10 +96,11 @@ it('keeps waiting workers visible and nests siblings once with no segmented host
       />
     )
   )
-  expect(document.querySelector('.hb-worker-children')?.textContent).toContain('Build')
-  expect(document.querySelector('.hb-worker-children')?.textContent).not.toContain('Approve')
-  expect(document.body.textContent.match(/Build/g)).toHaveLength(1)
-  expect(document.body.textContent.indexOf('Approve')).toBeLessThan(document.body.textContent.indexOf('Parent'))
+  expect(document.querySelector('.hb-worker-children')).toBeNull()
+  expect(document.body.textContent).toContain('Parent')
+  expect(document.body.textContent).toContain('Inbound 1-hop Chat')
+  expect(document.body.textContent).not.toContain('Build')
+  expect(document.body.textContent).not.toContain('Approve')
   expect(document.querySelector('input[type="search"]')).toBeNull()
   expect(document.querySelector('.hb-segmented')).toBeNull()
 })
@@ -313,12 +322,19 @@ it('toggles the project list independently of the add action', () => {
   expect(list.hidden).toBe(false)
 })
 
-it('renders group actions on Older, standalone Completed Delegations, and Archived (never on nested Bot delegations) without expanding folds', () => {
+it('renders group actions on Older and Archived in Bot scope (with zero completed-delegations group) and on Completed Delegations in Project scope without expanding folds', () => {
   const run = vi.fn()
   const completed = Array.from({ length: 12 }, (_, i) => ({
     sessionId: 'done-' + i, title: 'Done', status: 'exited', createdBySessionId: 'parent'
   }))
-  const orphanDelegation = {
+  const orphanDelegation: {
+    sessionId: string
+    title: string
+    status?: string
+    createdByBotId?: string
+    createdBySessionId?: string
+    updatedAtMs?: number
+  } = {
     sessionId: 'orphan-done', title: 'Orphan Done', status: 'exited', createdByBotId: 'bot-1'
   }
   act(() => root.render(
@@ -335,15 +351,34 @@ it('renders group actions on Older, standalone Completed Delegations, and Archiv
       )}
     />
   ))
-  expect(document.querySelector('.hb-worker-completed-header button[data-group]')).toBeNull()
-  const groups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
-  expect(groups.length).toBe(3)
-  act(() => groups.forEach(button => button.click()))
-  expect(run).toHaveBeenCalledTimes(3)
+  expect(document.querySelector('.hb-worker-completed-header')).toBeNull()
+  const botGroups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
+  expect(botGroups.length).toBe(2)
+  act(() => botGroups.forEach(button => button.click()))
+  expect(run).toHaveBeenCalledTimes(2)
   expect(run).toHaveBeenCalledWith('archive', ['older'])
-  expect(run).toHaveBeenCalledWith('archive', ['orphan-done'])
   expect(run).toHaveBeenCalledWith('delete', ['archived'])
   expect(document.querySelector('button[aria-expanded="true"]')).toBeNull()
+
+  // Project scope still renders standalone Completed Delegations group action
+  run.mockClear()
+  act(() => root.render(
+    <SessionPicker
+      chats={[{ sessionId: 'proj-chat', title: 'Project Chat' }]}
+      workers={[orphanDelegation]}
+      archived={[]}
+      render={row => <span>{row.title}</span>}
+      groupAction={(rows, action) => (
+        <button data-group={rows[0]?.sessionId} onClick={() => run(action, rows.map(row => row.sessionId))}>
+          {action}
+        </button>
+      )}
+    />
+  ))
+  const projGroups = document.querySelectorAll<HTMLButtonElement>('button[data-group]')
+  expect(projGroups.length).toBe(1)
+  act(() => projGroups[0]!.click())
+  expect(run).toHaveBeenCalledWith('archive', ['orphan-done'])
 })
 
 it('archives eligible standalone completed delegations immediately in project view with eligible count label', async () => {

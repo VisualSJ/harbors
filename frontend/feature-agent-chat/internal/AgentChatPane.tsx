@@ -68,6 +68,7 @@ export interface AgentChatPaneProps {
   readonly sessionSubtitle?: string
   readonly workspaceName?: string
   readonly extraHeaderActions?: ReactNode
+  readonly composerPerch?: ReactNode
   readonly emptyDescription?: string
   readonly starterPromptKeys?: readonly I18nKey[]
   readonly resolveLocalImageUrl?: (localPath: string) => string | null
@@ -109,6 +110,7 @@ function SessionChat({
   sessionSubtitle,
   workspaceName,
   extraHeaderActions,
+  composerPerch,
   emptyDescription,
   starterPromptKeys = STARTER_PROMPT_KEYS,
   resolveLocalImageUrl,
@@ -829,6 +831,7 @@ function SessionChat({
             focusSignal={focusSignal}
             sideChatEnabled={sideChatSupported}
             onSideChatCommand={handleSideChatCommand}
+            composerPerch={composerPerch}
           />
         ) : null}
       </div>

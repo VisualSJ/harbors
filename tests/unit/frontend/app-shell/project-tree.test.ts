@@ -124,16 +124,17 @@ describe('project session tree', () => {
     expect(html).not.toContain('hb-disclosure')
   })
 
-  it('limits the picker to the selected project or Bot and includes archived sessions once', () => {
+  it('limits the picker to the selected project or Bot (excluding outbound Workers from Bot picker) and includes archived sessions once', () => {
     const main = { ...shell, sessionId: 'main', workspaceId: 'internal', botId: 'bot' }
     const chat = { ...main, sessionId: 'chat' }
+    const archivedBotChat = { ...main, sessionId: 'archived-bot', management: 'archived' as const }
     const worker = { ...shell, sessionId: 'worker', createdByBotId: 'bot', createdBySessionId: 'chat' }
     const other = { ...worker, sessionId: 'other', workspaceId: 'b', createdBySessionId: 'main' }
     const archived = { ...worker, sessionId: 'archived', management: 'archived' as const }
     const peer = { ...worker, sessionId: 'mini/worker', createdByBotId: 'mini/bot', workspaceId: 'mini/a' }
-    const rows = [chat, shell, worker, other, main, archived, peer]
+    const rows = [chat, shell, worker, other, main, archivedBotChat, archived, peer]
     expect(sessionsForPicker(rows, { botId: 'bot' })).toEqual({
-      chats: [chat, main], workers: [worker, other], archived: [archived]
+      chats: [chat, main], workers: [], archived: [archivedBotChat]
     })
     expect(sessionsForPicker(rows, alpha)).toEqual({
       chats: [shell], workers: [worker], archived: [archived]

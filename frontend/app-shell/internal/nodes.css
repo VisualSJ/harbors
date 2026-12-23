@@ -30,6 +30,7 @@
   white-space: pre-wrap;
   max-height: 240px;
   overflow: auto;
+  overscroll-behavior-y: contain;
 }
 .hb-nodes .hb-btn {
   max-width: 100%;
@@ -93,6 +94,7 @@ div.hb-node-device { cursor: default; }
 .hb-popover__content.hb-node-status {
   max-height: min(460px, var(--radix-popover-content-available-height, 75vh));
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 .hb-node-connections__actions .hb-btn { flex: 1; }
 .hb-node-connections {
@@ -117,6 +119,7 @@ div.hb-node-device { cursor: default; }
 .hb-node-content {
   padding: 16px 18px 4px;
   overflow: auto;
+  overscroll-behavior-y: contain;
 }
 .hb-node-invite {
   display: grid;

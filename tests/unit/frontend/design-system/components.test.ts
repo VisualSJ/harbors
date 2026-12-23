@@ -95,4 +95,84 @@ describe('design-system primitive helpers', () => {
     }
     expect(offenders).toEqual([])
   })
+
+  it('locks root pull-to-refresh overscroll, contains vertical scrollers, blocks scrim touch bleed, and never blocks content touch-action', () => {
+    const feRoot = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
+    const tokensCss = readFileSync(path.join(feRoot, 'design-system/internal/tokens.css'), 'utf8')
+    const primitivesCss = readFileSync(
+      path.join(feRoot, 'design-system/internal/primitives.css'),
+      'utf8'
+    )
+    const appShellCss = readFileSync(path.join(feRoot, 'app-shell/internal/app-shell.css'), 'utf8')
+    const lanCss = readFileSync(path.join(feRoot, 'app-shell/internal/lan.css'), 'utf8')
+    const agentChatCss = readFileSync(
+      path.join(feRoot, 'feature-agent-chat/internal/agent-chat.css'),
+      'utf8'
+    )
+    const terminalCss = readFileSync(
+      path.join(feRoot, 'feature-terminal/internal/terminal.css'),
+      'utf8'
+    )
+
+    const rootRule = tokensCss.match(/html,\s*body,\s*#root\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(rootRule).toContain('overscroll-behavior: none;')
+    expect(rootRule).toContain('overflow: hidden;')
+
+    const shellRule = appShellCss.match(/\.hb-shell\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(shellRule).toContain('overscroll-behavior: none;')
+
+    // Internal vertical scroll containers contain overscroll-y
+    expect(agentChatCss).toMatch(/\.hb-chat__feed\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(agentChatCss).toMatch(/\.hb-chat__approval-preview\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(agentChatCss).toMatch(/\.hb-turn-queue\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(agentChatCss).toMatch(/\.hb-chat__autocomplete\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(agentChatCss).toMatch(/\.hb-chat__textarea\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(appShellCss).toMatch(/\.hb-rail-scroll\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(appShellCss).toMatch(/\.hb-sidebar__list\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(lanCss).toMatch(/\.hb-pair\s*\{[^}]*overscroll-behavior:\s*contain;/)
+    expect(primitivesCss).toMatch(/\.hb-modal__body\s*\{[^}]*overscroll-behavior-y:\s*contain;/)
+    expect(terminalCss).toMatch(
+      /\.hb-terminal\s+\.xterm\s+\.xterm-viewport\s*\{[^}]*overscroll-behavior-y:\s*contain;/
+    )
+    expect(terminalCss).toMatch(
+      /\.hb-terminal__canvas\[data-readonly="true"\]\s*\{[^}]*overscroll-behavior-y:\s*contain;/
+    )
+
+    // Pure backdrop scrims block touch bleed-through
+    expect(primitivesCss).toMatch(/\.hb-modal-backdrop\s*\{[^}]*touch-action:\s*none;/)
+    expect(appShellCss).toMatch(/\.hb-session-scrim\s*\{[^}]*touch-action:\s*none;/)
+    expect(appShellCss).toMatch(/\.hb-sidebar-scrim\s*\{[^}]*touch-action:\s*none;/)
+    expect(agentChatCss).toMatch(/\.hb-side-drawer__backdrop\s*\{[^}]*touch-action:\s*none;/)
+
+    // Content containers must NOT disable touch-action
+    const feedRule = agentChatCss.match(/\.hb-chat__feed\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(feedRule).not.toContain('touch-action: none')
+  })
+
+  it('defines dual-theme --mascot-* tokens in tokens.css and forbids hardcoded color literals in feature-bot', () => {
+    const feRoot = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
+    const tokensCss = readFileSync(path.join(feRoot, 'design-system/internal/tokens.css'), 'utf8')
+    const [darkSection = '', warmSection = ''] = tokensCss.split("[data-theme='warm']")
+
+    for (const token of [
+      '--mascot-idle-head',
+      '--mascot-run-head',
+      '--mascot-warn-head',
+      '--mascot-error-head',
+      '--mascot-child-head'
+    ]) {
+      expect(darkSection).toContain(token)
+      expect(warmSection).toContain(token)
+    }
+
+    for (const rel of [
+      'feature-bot/internal/bot.css',
+      'feature-bot/internal/BotManagedPopover.tsx',
+      'feature-bot/internal/BotRow.tsx'
+    ]) {
+      const content = readFileSync(path.join(feRoot, rel), 'utf8')
+      expect(content, rel).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
+      expect(content, rel).not.toMatch(/\brgba?\(/)
+    }
+  })
 })

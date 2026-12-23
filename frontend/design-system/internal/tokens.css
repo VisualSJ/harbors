@@ -127,6 +127,55 @@
   --chat-composer-shadow: 0 10px 28px rgba(4, 7, 12, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(153, 167, 189, 0.24);
+
+  /* Peeking Worker Mascot semantic tokens (Harbor Dark) */
+  --mascot-idle-head: rgba(44, 44, 52, 0.88);
+  --mascot-idle-paw: #3a3a44;
+  --mascot-idle-visor: rgba(20, 20, 25, 0.78);
+  --mascot-idle-stroke: #c3c3ca;
+  --mascot-idle-ear: #9898a3;
+  --mascot-idle-eye: #d4d4dc;
+  --mascot-idle-bubble-bg: rgba(48, 48, 56, 0.58);
+  --mascot-idle-bubble-border: rgba(255, 255, 255, 0.14);
+
+  --mascot-run-head: rgba(28, 44, 62, 0.9);
+  --mascot-run-paw: #1e344b;
+  --mascot-run-visor: rgba(12, 20, 30, 0.85);
+  --mascot-run-stroke: var(--info-fg);
+  --mascot-run-signal: var(--status-running);
+  --mascot-run-eye: var(--status-running);
+  --mascot-run-halo: rgba(56, 189, 248, 0.26);
+  --mascot-run-bubble-bg: rgba(24, 48, 68, 0.74);
+  --mascot-run-bubble-border: rgba(56, 189, 248, 0.42);
+
+  --mascot-warn-head: rgba(56, 40, 18, 0.92);
+  --mascot-warn-paw: #463216;
+  --mascot-warn-visor: rgba(24, 16, 8, 0.86);
+  --mascot-warn-stroke: var(--warning-fg);
+  --mascot-warn-signal: var(--status-warning);
+  --mascot-warn-eye: var(--warning-fg);
+  --mascot-warn-halo: rgba(245, 158, 11, 0.3);
+  --mascot-warn-bubble-bg: rgba(66, 44, 14, 0.86);
+  --mascot-warn-bubble-border: rgba(245, 158, 11, 0.55);
+
+  --mascot-error-head: rgba(58, 26, 28, 0.92);
+  --mascot-error-paw: #4a2023;
+  --mascot-error-visor: rgba(24, 10, 12, 0.86);
+  --mascot-error-stroke: var(--danger-fg);
+  --mascot-error-signal: var(--status-error);
+  --mascot-error-eye: var(--danger-fg);
+  --mascot-error-halo: rgba(248, 113, 113, 0.28);
+  --mascot-error-bubble-bg: rgba(64, 24, 26, 0.86);
+  --mascot-error-bubble-border: rgba(248, 113, 113, 0.5);
+
+  --mascot-child-head: rgba(34, 46, 66, 0.9);
+  --mascot-child-paw: #283852;
+  --mascot-child-visor: rgba(14, 20, 30, 0.84);
+  --mascot-child-stroke: var(--accent-fg);
+  --mascot-child-eye: var(--accent-fg);
+  --mascot-child-halo: rgba(117, 184, 255, 0.28);
+  --mascot-child-bubble-bg: rgba(34, 48, 72, 0.76);
+  --mascot-child-bubble-border: rgba(137, 194, 255, 0.38);
 }
 
 [data-theme='warm'] {
@@ -230,6 +279,55 @@
   --chat-composer-shadow: 0 8px 24px rgba(31, 27, 22, 0.08), 0 1px 2px rgba(31, 27, 22, 0.05);
   --chat-jump-bg: var(--bg-elevated);
   --chat-jump-border: rgba(87, 79, 69, 0.22);
+
+  /* Peeking Worker Mascot semantic tokens (Harbor Warm / Pearl) */
+  --mascot-idle-head: rgba(242, 244, 248, 0.92);
+  --mascot-idle-paw: #e6e8ef;
+  --mascot-idle-visor: rgba(41, 44, 54, 0.82);
+  --mascot-idle-stroke: #6e707a;
+  --mascot-idle-ear: #888a96;
+  --mascot-idle-eye: #e7e9f0;
+  --mascot-idle-bubble-bg: rgba(244, 245, 248, 0.84);
+  --mascot-idle-bubble-border: rgba(25, 25, 29, 0.14);
+
+  --mascot-run-head: rgba(226, 243, 250, 0.94);
+  --mascot-run-paw: #d3ebf5;
+  --mascot-run-visor: rgba(18, 42, 56, 0.86);
+  --mascot-run-stroke: var(--status-running);
+  --mascot-run-signal: var(--status-running);
+  --mascot-run-eye: #56ccf8;
+  --mascot-run-halo: rgba(31, 111, 139, 0.22);
+  --mascot-run-bubble-bg: rgba(232, 246, 251, 0.92);
+  --mascot-run-bubble-border: rgba(31, 111, 139, 0.36);
+
+  --mascot-warn-head: rgba(255, 244, 224, 0.95);
+  --mascot-warn-paw: #fae3ba;
+  --mascot-warn-visor: rgba(48, 30, 10, 0.88);
+  --mascot-warn-stroke: var(--status-warning);
+  --mascot-warn-signal: var(--status-warning);
+  --mascot-warn-eye: #fbbf24;
+  --mascot-warn-halo: rgba(184, 107, 9, 0.24);
+  --mascot-warn-bubble-bg: rgba(255, 246, 229, 0.94);
+  --mascot-warn-bubble-border: rgba(184, 107, 9, 0.42);
+
+  --mascot-error-head: rgba(254, 235, 234, 0.95);
+  --mascot-error-paw: #fad4d1;
+  --mascot-error-visor: rgba(48, 16, 16, 0.88);
+  --mascot-error-stroke: var(--status-error);
+  --mascot-error-signal: var(--status-error);
+  --mascot-error-eye: #fca5a5;
+  --mascot-error-halo: rgba(184, 50, 39, 0.22);
+  --mascot-error-bubble-bg: rgba(254, 238, 237, 0.94);
+  --mascot-error-bubble-border: rgba(184, 50, 39, 0.38);
+
+  --mascot-child-head: rgba(230, 241, 255, 0.94);
+  --mascot-child-paw: #d4e5fc;
+  --mascot-child-visor: rgba(18, 34, 58, 0.86);
+  --mascot-child-stroke: var(--accent-fg);
+  --mascot-child-eye: #89c2ff;
+  --mascot-child-halo: rgba(0, 103, 220, 0.2);
+  --mascot-child-bubble-bg: rgba(234, 243, 255, 0.92);
+  --mascot-child-bubble-border: rgba(0, 92, 191, 0.32);
 }
 
 *,
@@ -245,7 +343,8 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
-  overscroll-behavior-x: none;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-app);
   color: var(--text-primary);
   font-family: var(--font-sans);
@@ -626,6 +725,7 @@ body,
   min-height: 0;
   min-width: 0;
   overflow: auto;
+  overscroll-behavior-y: contain;
 }
 
 .hb-panel__body--padded {

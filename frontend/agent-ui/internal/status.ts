@@ -34,6 +34,27 @@ export function agentStatusIndicator(status: AgentStatus): {
   }
 }
 
+export function formatAgentShortLabel(agentKind?: string | null): string | undefined {
+  const raw = agentKind?.trim()
+  if (!raw) return undefined
+  switch (raw.toLowerCase()) {
+    case 'antigravity':
+    case 'agy':
+      return 'AGY'
+    case 'codex':
+      return 'Codex'
+    case 'claude':
+    case 'claude-code':
+      return 'Claude'
+    case 'acp':
+      return 'ACP'
+    case 'generic':
+      return 'CLI'
+    default:
+      return raw === raw.toLowerCase() ? raw.charAt(0).toUpperCase() + raw.slice(1) : raw
+  }
+}
+
 export function agentStatusLabel(status: AgentStatus, t: TranslatorFn): string {
   switch (status) {
     case 'running':

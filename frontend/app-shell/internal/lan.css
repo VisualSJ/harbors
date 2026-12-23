@@ -7,6 +7,7 @@
   padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
     max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   overflow: auto;
+  overscroll-behavior: contain;
   background: var(--surface-halo), var(--bg-app);
 }
 
@@ -84,6 +85,7 @@
   gap: 10px;
   max-height: min(52dvh, 360px);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .hb-pair__host-card {

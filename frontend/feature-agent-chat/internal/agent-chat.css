@@ -31,6 +31,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 24px 20px 28px;
   display: flex;
   flex-direction: column;
@@ -220,6 +221,7 @@
 .hb-chat-reasoning__content {
   max-height: 260px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 2px 0 2px 10px;
   border-left: 1px solid var(--border-subtle);
   color: var(--chat-fg-faint);
@@ -377,6 +379,7 @@
 .hb-chat-tool__pre--output {
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   color: var(--chat-fg-faint);
 }
 
@@ -673,6 +676,8 @@
 
 .hb-side-drawer__backdrop {
   display: none;
+  touch-action: none;
+  overscroll-behavior: none;
 }
 
 .hb-side-drawer {
@@ -1052,6 +1057,7 @@
   margin: 0;
   max-height: 160px;
   overflow: auto;
+  overscroll-behavior-y: contain;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--chat-code-surface);
@@ -1156,6 +1162,8 @@
 }
 
 .hb-chat__composer-card {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1206,6 +1214,7 @@
   max-height: 180px;
   resize: none;
   overflow-y: hidden;
+  overscroll-behavior-y: contain;
   padding: 4px 6px;
   border: 0;
   background: transparent;
@@ -1228,6 +1237,7 @@
 .hb-turn-queue {
   max-height: min(28vh, 240px);
   overflow: auto;
+  overscroll-behavior-y: contain;
   padding: 6px 10px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -1254,6 +1264,7 @@
 .hb-queue-line textarea {
   white-space: pre-wrap;
   overflow: auto;
+  overscroll-behavior-y: contain;
   font: inherit;
   color: var(--text-primary);
   background: var(--bg-input);
@@ -1497,6 +1508,7 @@
   .hb-chat__dock {
     max-height: 75%;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     padding: 4px 8px max(6px, env(safe-area-inset-bottom));
   }
   .hb-chat__approval-card { padding: 7px 8px; gap: 6px; }
@@ -1698,6 +1710,10 @@
   flex-direction: column;
 }
 
+.hb-chat__composer-wrap--with-perch {
+  margin-top: 18px;
+}
+
 .hb-chat__autocomplete {
   position: absolute;
   left: 0;
@@ -1706,6 +1722,7 @@
   z-index: 30;
   max-height: min(260px, 40dvh);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 4px;
   display: flex;
   flex-direction: column;
