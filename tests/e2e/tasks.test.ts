@@ -76,7 +76,7 @@ it('manages the personal task kanban lifecycle through real CLI, daemon and pers
   }
 })
 
-it('spawns personal to-do items from recurring task rules via the daemon scheduler without Bot involvement', async () => {
+it('activates personal recurring tasks in-place via the daemon scheduler without Bot involvement', async () => {
   const harborHome = await mkdtemp(join(tmpdir(), 'hb-recur-'))
   const daemon = await startHarborDaemon({ harborHome, wsPort: 0, wsHost: '127.0.0.1' })
   try {
@@ -96,14 +96,16 @@ it('spawns personal to-do items from recurring task rules via the daemon schedul
         async () => {
           const list = await rpc.call<TaskRecord[]>(RPC_METHOD.TASK_LIST)
           if (!list.ok) throw Error(list.error.message)
-          expect(list.value).toHaveLength(2)
-          const spawned = list.value.find((t) => t.id !== rule.value.id)
-          expect(spawned).toMatchObject({
+          expect(list.value).toHaveLength(1)
+          const active = list.value[0]!
+          expect(active).toMatchObject({
+            id: rule.value.id,
             title: 'Weekly inbox zero',
             status: 'todo',
-            author: `schedule ${rule.value.id}`,
             tags: ['routine']
           })
+          expect(active.activeCycleRunId).toBeDefined()
+          expect(active.runs?.length).toBeGreaterThanOrEqual(1)
         },
         { timeout: 6_500, interval: 200 }
       )

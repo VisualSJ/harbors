@@ -39,7 +39,10 @@ const BOOLEAN_FLAGS = new Set([
   'preserve',
   'all',
   'link',
-  'reload'
+  'reload',
+  'scheduled',
+  'recurring',
+  'end-recurrence'
 ])
 
 const COMMAND_ALIASES: Readonly<Record<string, CommandGroup>> = {

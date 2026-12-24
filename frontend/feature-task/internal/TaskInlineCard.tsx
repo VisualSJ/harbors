@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   isRecurringSchedule,
+  resourceHost,
   taskOperation,
+  type DaemonAutostartResult,
   type PermissionTier,
   type TaskCommand,
   type TaskRecurrence,
   type TaskRecord,
+  type TaskSchedule,
   type TaskSessionMirror
 } from '@harbor/contracts'
 import {
@@ -15,13 +18,16 @@ import {
   Button,
   CalendarIcon,
   CheckIcon,
+  ClockIcon,
   CloseIcon,
   FileTextIcon,
   FlagIcon,
   LayersIcon,
+  PauseIcon,
   PlayIcon,
   PlusIcon,
   Popover,
+  RepeatIcon,
   SearchIcon,
   Select,
   ShieldIcon,
@@ -33,10 +39,13 @@ import {
   useI18n
 } from '../../design-system/index.js'
 import { DueDatePopover, PlannedDatePopover } from './TaskDatePopover.js'
+import { TaskSchedulePopover, type ScheduleDraftValue } from './TaskSchedulePopover.js'
 import { TaskLinkedSessionsList, type TaskSessionCreateTarget } from './TaskSessionLinks.js'
 import {
   canEditTask,
   formatMissedTime,
+  formatScheduleCompactBadge,
+  formatScheduleNextRun,
   formatShortDay,
   formatShortDue,
   formatTaskDate,
@@ -82,6 +91,11 @@ export interface InlineCreateInitial {
   readonly parent?: string | null
 }
 
+export interface CreateScheduleInput {
+  readonly at?: number
+  readonly recurrence?: TaskRecurrence
+}
+
 export function TaskInlineCreateCard({
   initial,
   today,
@@ -94,6 +108,8 @@ export function TaskInlineCreateCard({
   hostOptions,
   selectedHost = '',
   onHostChange,
+  autostartState,
+  onOpenSettings,
   busy,
   error,
   onTitleChange,
@@ -113,22 +129,24 @@ export function TaskInlineCreateCard({
   hostOptions?: readonly { value: string; label: string; disabled?: boolean }[]
   selectedHost?: string
   onHostChange?: (host: string) => void
+  autostartState?: DaemonAutostartResult | null
+  onOpenSettings?: (section: string) => void
   busy?: boolean
   error?: string
   onTitleChange?: (title: string) => void
   onCreate: (
     fields: NonNullable<TaskCommand['fields']>,
     keepOpen: boolean,
-    recurrence?: TaskRecurrence
+    schedule?: CreateScheduleInput
   ) => Promise<boolean>
   onCreateAndStart?: (
     fields: NonNullable<TaskCommand['fields']>,
-    recurrence?: TaskRecurrence
+    schedule?: CreateScheduleInput
   ) => Promise<boolean>
   onCreateAndOpenSession?: (
     fields: NonNullable<TaskCommand['fields']>,
     newSession: { readonly targetType: 'bot' | 'project' | 'terminal'; readonly targetId: string },
-    recurrence?: TaskRecurrence
+    schedule?: CreateScheduleInput
   ) => Promise<boolean>
   onCancel: () => void
 }) {
@@ -155,10 +173,18 @@ export function TaskInlineCreateCard({
     readonly targetId: string
   } | null>(null)
   const [priority, setPriority] = useState<number>(initial.priority ?? 2)
-  const [recurrence, setRecurrence] = useState<TaskRecurrence | undefined>(undefined)
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraftValue>({ tier: 'none' })
   const [tagOpen, setTagOpen] = useState(false)
   const [botOpen, setBotOpen] = useState(false)
   const [safetyOpen, setSafetyOpen] = useState(false)
+
+  const isRecurringDraft = scheduleDraft.tier === 'recurring'
+  const draftTaskSchedule: TaskSchedule | undefined =
+    scheduleDraft.tier === 'once'
+      ? { at: scheduleDraft.at }
+      : scheduleDraft.tier === 'recurring'
+        ? { at: Date.now() + 60_000, recurrence: scheduleDraft.recurrence }
+        : undefined
 
   const effectiveSessionsById = useMemo(
     () => sessionsById ?? new Map(sessions.map((s) => [s.id, s])),
@@ -169,6 +195,14 @@ export function TaskInlineCreateCard({
     titleRef.current?.focus()
   }, [])
 
+  function handleScheduleChange(next: ScheduleDraftValue) {
+    setScheduleDraft(next)
+    if (next.tier === 'recurring') {
+      setDue(null)
+      setDepends([])
+    }
+  }
+
   function buildFields(clean: string): NonNullable<TaskCommand['fields']> {
     const nonEmptyItems = items.filter((it) => it.text.trim().length > 0)
     return {
@@ -176,9 +210,9 @@ export function TaskInlineCreateCard({
       description: description.trim(),
       acceptance: serializeChecklist(nonEmptyItems),
       planned,
-      due,
+      due: isRecurringDraft ? null : due,
       tags,
-      ...(depends.length ? { depends } : {}),
+      ...(!isRecurringDraft && depends.length ? { depends } : {}),
       assigneeBotId,
       ...(assigneeBotId && launchSafetyMode?.startsWith('@native:')
         ? {
@@ -192,18 +226,20 @@ export function TaskInlineCreateCard({
           : {}),
       ...(sessionIds.length ? { sessionIds } : {}),
       priority,
-      parent: initial.parent ?? null
+      parent: isRecurringDraft ? null : (initial.parent ?? null)
     }
   }
 
-  function buildSchedule(fields: NonNullable<TaskCommand['fields']>): TaskRecurrence | undefined {
-    return (
-      recurrence && {
-        ...recurrence,
+  function buildSchedule(fields: NonNullable<TaskCommand['fields']>): CreateScheduleInput | undefined {
+    if (scheduleDraft.tier === 'none') return undefined
+    if (scheduleDraft.tier === 'once') return { at: scheduleDraft.at }
+    return {
+      recurrence: {
+        ...scheduleDraft.recurrence,
         ...(fields.nativeLaunchMode ? { nativeLaunchMode: fields.nativeLaunchMode } : {}),
         ...(fields.launchSafetyMode ? { launchSafetyMode: fields.launchSafetyMode } : {})
       }
-    )
+    }
   }
 
   async function submitWithNewSession(target: {
@@ -221,7 +257,7 @@ export function TaskInlineCreateCard({
     if (!clean || busy) return
     const fields = buildFields(clean)
     const schedule = buildSchedule(fields)
-    if (!keepOpen && pendingNewSession && onCreateAndOpenSession && !recurrence) {
+    if (!keepOpen && pendingNewSession && onCreateAndOpenSession) {
       await onCreateAndOpenSession(fields, pendingNewSession, schedule)
       return
     }
@@ -241,19 +277,23 @@ export function TaskInlineCreateCard({
       setDepends([])
       setSessionIds([])
       setPendingNewSession(null)
-      setRecurrence(undefined)
+      setScheduleDraft({ tier: 'none' })
       titleRef.current?.focus()
     }
   }
 
-  const dueInfo = due != null ? formatShortDue(due, today, locale) : undefined
+  const dueInfo = !isRecurringDraft && due != null ? formatShortDue(due, today, locale) : undefined
+  const scheduleBadge = draftTaskSchedule ? formatScheduleCompactBadge(draftTaskSchedule, today, locale) : undefined
   const assignedBot = assigneeBotId ? assignees.find((a) => a.id === assigneeBotId)?.name ?? assigneeBotId : undefined
+  const isRemoteAssignee = Boolean(assigneeBotId && resourceHost(assigneeBotId))
   const mergedTags = Array.from(new Set([...knownTags, ...tags]))
   const descriptionLinks = extractDescriptionLinks(description)
-  const showBotSelector = Boolean((recurrence || assigneeBotId) && (assignees.length > 0 || assigneeBotId))
+  const showBotSelector = Boolean(
+    (scheduleDraft.tier !== 'none' || assigneeBotId) && (assignees.length > 0 || assigneeBotId)
+  )
   const hasChecklistSection = showChecklist || items.length > 0
-  const hasDependsSection = depends.length > 0
-  const canPickDepends = candidateBlockers.length > 0
+  const hasDependsSection = !isRecurringDraft && depends.length > 0
+  const canPickDepends = !isRecurringDraft && !initial.parent && candidateBlockers.length > 0
   const showCreateProgressiveBar = !hasChecklistSection || (!hasDependsSection && canPickDepends)
   const candidateMap = useMemo(() => new Map(candidateBlockers.map((c) => [c.id, c])), [candidateBlockers])
   const resolvedDraftSessions = useMemo(
@@ -329,14 +369,11 @@ export function TaskInlineCreateCard({
             value={planned}
             today={today}
             tooltip={l('计划日期', 'Planned day')}
-            recurrence={recurrence}
-            hasBot={Boolean(assigneeBotId)}
-            onSelectRecurrence={setRecurrence}
             trigger={
               <button
                 type="button"
                 className="task-attr-chip"
-                data-active={!!planned || !!recurrence || undefined}
+                data-active={!!planned || undefined}
                 data-today={planned === today || undefined}
                 aria-label={l('计划日期', 'Planned day')}
               >
@@ -345,30 +382,57 @@ export function TaskInlineCreateCard({
                 ) : (
                   <CalendarIcon size={13} />
                 )}
-                <span>{planned ? formatShortDay(planned, today, locale) : l('计划日期', 'Schedule')}</span>
+                <span>{planned ? formatShortDay(planned, today, locale) : l('计划日期', 'Planned')}</span>
               </button>
             }
             onSelect={setPlanned}
           />
 
-          <DueDatePopover
-            value={due}
-            today={today}
-            tooltip={l('截止日期', 'Deadline')}
-            trigger={
-              <button
-                type="button"
-                className="task-attr-chip"
-                data-active={due != null || undefined}
-                data-urgent={dueInfo?.urgent || undefined}
-                aria-label={l('截止日期', 'Deadline')}
-              >
-                <FlagIcon size={13} />
-                <span>{dueInfo ? dueInfo.label : l('截止日期', 'Deadline')}</span>
-              </button>
-            }
-            onSelect={setDue}
-          />
+          {!isRecurringDraft && (
+            <DueDatePopover
+              value={due}
+              today={today}
+              tooltip={l('截止日期', 'Deadline')}
+              trigger={
+                <button
+                  type="button"
+                  className="task-attr-chip"
+                  data-active={due != null || undefined}
+                  data-urgent={dueInfo?.urgent || undefined}
+                  aria-label={l('截止日期', 'Deadline')}
+                >
+                  <FlagIcon size={13} />
+                  <span>{dueInfo ? dueInfo.label : l('截止日期', 'Deadline')}</span>
+                </button>
+              }
+              onSelect={setDue}
+            />
+          )}
+
+          {!initial.parent && (
+            <TaskSchedulePopover
+              schedule={draftTaskSchedule}
+              today={today}
+              hasBot={Boolean(assigneeBotId)}
+              isRemoteBot={isRemoteAssignee}
+              busy={busy}
+              autostartState={autostartState}
+              onOpenSettings={onOpenSettings}
+              tooltip={l('定时触发（不定时 / 单次 / 循环）', 'Schedule trigger (None / One-time / Recurring)')}
+              trigger={
+                <button
+                  type="button"
+                  className="task-attr-chip"
+                  data-active={scheduleDraft.tier !== 'none' || undefined}
+                  aria-label={l('定时触发', 'Schedule trigger')}
+                >
+                  {isRecurringDraft ? <RepeatIcon size={13} /> : <ClockIcon size={13} />}
+                  <span>{scheduleBadge ?? l('定时触发', 'Trigger')}</span>
+                </button>
+              }
+              onChange={handleScheduleChange}
+            />
+          )}
 
           <button
             type="button"
@@ -470,12 +534,12 @@ export function TaskInlineCreateCard({
             </Popover>
           )}
 
-          {assigneeBotId && sessionIds.length === 0 && (
+          {assigneeBotId && (
             <Popover
               open={safetyOpen}
               onOpenChange={setSafetyOpen}
               className="task-bot-popover"
-              tooltip={l('启动权限档位', 'Launch permission')}
+              tooltip={l('启动权限档位（模型与思考强度默认继承 Bot）', 'Launch permission (model & effort inherit Bot)')}
               trigger={
                 <button
                   type="button"
@@ -588,16 +652,24 @@ export function TaskInlineCreateCard({
           </div>
         )}
 
-        {!recurrence && (
-          <TaskLinkedSessionsList
-            items={resolvedDraftSessions}
-            sessions={sessions}
-            linkedIds={sessionIds}
-            bots={assignees}
-            workspaces={workspaces}
-            pendingNewSession={pendingNewSessionView}
-            editable={!busy}
-            busy={busy}
+        {isRecurringDraft && (
+          <p className="task-recurring-guidance">
+            {l(
+              '循环任务不支持固定截止日、独立子任务与前置依赖，可使用内置检查清单（每期自动重置勾选）。',
+              'Recurring tasks do not use fixed deadlines, subtasks, or dependencies. Use the built-in Checklist instead (resets each cycle).'
+            )}
+          </p>
+        )}
+
+        <TaskLinkedSessionsList
+          items={resolvedDraftSessions}
+          sessions={sessions}
+          linkedIds={sessionIds}
+          bots={assignees}
+          workspaces={workspaces}
+          pendingNewSession={pendingNewSessionView}
+          editable={!busy}
+          busy={busy}
             onCreateSession={
               onCreateAndOpenSession
                 ? (targetType, targetId) => {
@@ -613,7 +685,6 @@ export function TaskInlineCreateCard({
             onLink={(sid) => setSessionIds((prev) => (prev.includes(sid) ? prev : [...prev, sid]))}
             onUnlink={(sid) => setSessionIds((prev) => prev.filter((id) => id !== sid))}
           />
-        )}
 
         {hasDependsSection && (
           <TaskDependenciesSection
@@ -645,7 +716,7 @@ export function TaskInlineCreateCard({
           <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
             {l('取消', 'Cancel')}
           </Button>
-          {assigneeBotId && !recurrence && !pendingNewSession && sessionIds.length === 0 && onCreateAndStart && (
+          {assigneeBotId && scheduleDraft.tier === 'none' && !pendingNewSession && sessionIds.length === 0 && onCreateAndStart && (
             <Tooltip content={l('保存并立即启动 Bot 发送完整任务信息', 'Save and launch Bot immediately')}>
               <Button
                 size="sm"
@@ -659,7 +730,7 @@ export function TaskInlineCreateCard({
             </Tooltip>
           )}
           <Button size="sm" variant="primary" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
-            {pendingNewSession && !recurrence
+            {pendingNewSession
               ? l('添加并打开会话', 'Add & Open Session')
               : l('添加', 'Add')}
           </Button>
@@ -713,7 +784,8 @@ export function TaskInlineEditCard({
   hasSubtasksSection,
   hasNotesSection,
   knownTags = [],
-  sourceRuleRecurrence,
+  autostartState,
+  onOpenSettings,
   botName,
   mirror,
   resolveSessionMirror,
@@ -747,7 +819,8 @@ export function TaskInlineEditCard({
   hasSubtasksSection?: boolean
   hasNotesSection?: boolean
   knownTags?: readonly string[]
-  sourceRuleRecurrence?: TaskRecurrence
+  autostartState?: DaemonAutostartResult | null
+  onOpenSettings?: (section: string) => void
   botName?: (botId: string) => string | undefined
   mirror?: TaskSessionMirror
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
@@ -856,18 +929,30 @@ export function TaskInlineEditCard({
 
   const isDone = task.status === 'done' || task.status === 'cancelled'
   const isRule = isRecurringSchedule(task.schedule)
-  const dueInfo = task.due != null ? formatShortDue(task.due, today, locale) : undefined
+  const dueInfo = !isRule && task.due != null ? formatShortDue(task.due, today, locale) : undefined
+  const scheduleBadge = task.schedule ? formatScheduleCompactBadge(task.schedule, today, locale) : undefined
+  const nextRun = task.schedule ? formatScheduleNextRun(task.schedule, locale) : undefined
   const assignedLabel = task.assigneeBotId ? (botName?.(task.assigneeBotId) ?? task.assigneeBotId) : undefined
+  const isRemoteAssignee = Boolean(task.assigneeBotId && resourceHost(task.assigneeBotId))
   const mergedTags = Array.from(new Set([...knownTags, ...task.tags]))
   const linkedIds = taskSessionIds(task)
+  const canChangeBot =
+    linkedIds.length === 0 || (isRule && task.status === 'todo' && !task.activeCycleRunId)
   const resolvedSessions = resolveLinkedSessions(task, {
     sessionsById,
     resolveMirror: resolveSessionMirror ?? (mirror ? () => mirror : undefined),
     botName,
     locale
   })
-  const willLaunchBot = Boolean(task.assigneeBotId && linkedIds.length === 0)
+  const willLaunchBot = Boolean(task.assigneeBotId && (linkedIds.length === 0 || isRule))
   const descriptionLinks = extractDescriptionLinks(description)
+  const checkTooltip = isDone
+    ? l('重新打开', 'Reopen')
+    : blocked
+      ? l('等待前置任务完成', 'Waiting on prerequisites')
+      : isRule
+        ? l('完成本期', 'Complete this cycle')
+        : l('标记完成', 'Mark done')
 
   return (
     <div
@@ -888,9 +973,17 @@ export function TaskInlineEditCard({
         <Banner variant="warning">
           {formatMissedTime(task.missedScheduleAtMs, locale)}{' '}
           {editable && (
-            <Button size="sm" variant="primary" disabled={busy || blocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
-              {l('立即运行', 'Run now')}
-            </Button>
+            <Tooltip
+              content={
+                blocked
+                  ? l('等待前置依赖完成后可运行', 'Waiting on prerequisites')
+                  : l('立即补跑该期定时任务', 'Run missed schedule now')
+              }
+            >
+              <Button size="sm" variant="primary" disabled={busy || blocked} onClick={() => void commandWithFlush('confirmMissedRun')}>
+                {l('立即运行', 'Run now')}
+              </Button>
+            </Tooltip>
           )}
         </Banner>
       )}
@@ -906,29 +999,19 @@ export function TaskInlineEditCard({
       )}
 
       <div className="task-inline-card__head">
-        {!isRule && (
-          <Tooltip
-            content={
-              isDone
-                ? l('重新打开', 'Reopen')
-                : blocked
-                  ? l('等待前置任务完成', 'Waiting on prerequisites')
-                  : l('标记完成', 'Mark done')
-            }
+        <Tooltip content={checkTooltip}>
+          <button
+            type="button"
+            className="task-checkbox"
+            data-checked={isDone || undefined}
+            data-blocked={(!isDone && blocked) || undefined}
+            disabled={!editable || (!isDone && blocked)}
+            aria-label={checkTooltip + ' ' + task.title}
+            onClick={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })}
           >
-            <button
-              type="button"
-              className="task-checkbox"
-              data-checked={isDone || undefined}
-              data-blocked={(!isDone && blocked) || undefined}
-              disabled={!editable || (!isDone && blocked)}
-              aria-label={(isDone ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + task.title}
-              onClick={() => void flushTextIfChanged().then(saved => { if (saved) onToggleComplete() })}
-            >
-              {isDone && <CheckIcon size={11} strokeWidth={3} />}
-            </button>
-          </Tooltip>
-        )}
+            {isDone && <CheckIcon size={11} strokeWidth={3} />}
+          </button>
+        </Tooltip>
         <textarea rows={1}
           className="task-inline-card__title"
           aria-label={l('任务标题', 'Task title')}
@@ -955,15 +1038,6 @@ export function TaskInlineEditCard({
             today={today}
             disabled={!editable}
             tooltip={l('计划日期', 'Planned day')}
-            recurrence={task.schedule?.recurrence ?? sourceRuleRecurrence}
-            hasBot={Boolean(task.assigneeBotId)}
-            onSelectRecurrence={(nextRec) => {
-              if (nextRec) {
-                void commandWithFlush('schedule', { recurrence: nextRec, keepCurrentInstance: !isRule })
-              } else if (task.schedule || task.sourceRuleId) {
-                void commandWithFlush('unschedule', { keepCurrentInstance: !isRule })
-              }
-            }}
             trigger={
               <button
                 type="button"
@@ -978,32 +1052,87 @@ export function TaskInlineEditCard({
                 ) : (
                   <CalendarIcon size={13} />
                 )}
-                <span>{task.planned ? formatShortDay(task.planned, today, locale) : l('计划日期', 'Schedule')}</span>
+                <span>{task.planned ? formatShortDay(task.planned, today, locale) : l('计划日期', 'Planned')}</span>
               </button>
             }
             onSelect={(planned) => void saveFieldsWithFlush({ planned })}
           />
 
-          <DueDatePopover
-            value={task.due}
-            today={today}
-            disabled={!editable}
-            tooltip={l('截止日期', 'Deadline')}
-            trigger={
-              <button
-                type="button"
-                className="task-attr-chip"
-                disabled={!editable}
-                data-active={task.due != null || undefined}
-                data-urgent={dueInfo?.urgent || undefined}
-                aria-label={l('截止日期', 'Deadline')}
-              >
-                <FlagIcon size={13} />
-                <span>{dueInfo ? dueInfo.label : l('截止日期', 'Deadline')}</span>
-              </button>
-            }
-            onSelect={(due) => void saveFieldsWithFlush({ due })}
-          />
+          {!isRule && (
+            <DueDatePopover
+              value={task.due}
+              today={today}
+              disabled={!editable}
+              tooltip={l('截止日期', 'Deadline')}
+              trigger={
+                <button
+                  type="button"
+                  className="task-attr-chip"
+                  disabled={!editable}
+                  data-active={task.due != null || undefined}
+                  data-urgent={dueInfo?.urgent || undefined}
+                  aria-label={l('截止日期', 'Deadline')}
+                >
+                  <FlagIcon size={13} />
+                  <span>{dueInfo ? dueInfo.label : l('截止日期', 'Deadline')}</span>
+                </button>
+              }
+              onSelect={(due) => void saveFieldsWithFlush({ due })}
+            />
+          )}
+
+          {!task.parent && (
+            <TaskSchedulePopover
+              schedule={task.schedule}
+              today={today}
+              hasBot={Boolean(task.assigneeBotId)}
+              isRemoteBot={isRemoteAssignee}
+              disabled={!editable}
+              busy={busy}
+              blocked={blocked}
+              autostartState={autostartState}
+              onOpenSettings={onOpenSettings}
+              tooltip={l('定时触发（不定时 / 单次 / 循环）', 'Schedule trigger (None / One-time / Recurring)')}
+              trigger={
+                <button
+                  type="button"
+                  className="task-attr-chip"
+                  disabled={!editable}
+                  data-active={!!task.schedule || undefined}
+                  data-paused={task.schedule?.paused || undefined}
+                  aria-label={l('定时触发', 'Schedule trigger')}
+                >
+                  {task.schedule?.paused ? (
+                    <PauseIcon size={12} />
+                  ) : isRule ? (
+                    <RepeatIcon size={13} />
+                  ) : (
+                    <ClockIcon size={13} />
+                  )}
+                  <span>
+                    {task.schedule?.paused
+                      ? `${l('已暂停', 'Paused')} · ${scheduleBadge}`
+                      : scheduleBadge ?? l('定时触发', 'Trigger')}
+                  </span>
+                </button>
+              }
+              onChange={(next) => {
+                if (next.tier === 'none') {
+                  void commandWithFlush('unschedule')
+                } else if (next.tier === 'once') {
+                  void commandWithFlush('schedule', { at: next.at })
+                } else {
+                  void commandWithFlush('schedule', { recurrence: next.recurrence })
+                }
+              }}
+              onRunNow={task.schedule ? () => void commandWithFlush('runNow') : undefined}
+              onTogglePause={
+                task.schedule
+                  ? (paused) => void commandWithFlush(paused ? 'pause' : 'resume')
+                  : undefined
+              }
+            />
+          )}
 
           {editable ? (
             <button
@@ -1066,7 +1195,7 @@ export function TaskInlineEditCard({
             </Popover>
           )}
 
-          {linkedIds.length === 0 && Boolean(task.assigneeBotId || task.schedule) && (assignees.length > 0 || !!task.assigneeBotId) &&
+          {canChangeBot && Boolean(task.assigneeBotId || task.schedule) && (assignees.length > 0 || !!task.assigneeBotId) &&
             (!editable ? (
               assignedLabel ? (
                 <span className="task-attr-chip" data-active="true">
@@ -1123,12 +1252,12 @@ export function TaskInlineEditCard({
               </Popover>
             ))}
 
-          {!isRule && !!task.assigneeBotId && linkedIds.length === 0 && editable && (
+          {!!task.assigneeBotId && editable && (
             <Popover
               open={safetyOpen}
               onOpenChange={setSafetyOpen}
               className="task-bot-popover"
-              tooltip={l('启动权限档位', 'Launch permission')}
+              tooltip={l('启动权限档位（模型与思考强度默认继承 Bot）', 'Launch permission (model & effort inherit Bot)')}
               trigger={
                 <button
                   type="button"
@@ -1185,7 +1314,7 @@ export function TaskInlineEditCard({
               {l('保存修改', 'Save changes')}
             </Button>
           )}
-          {editable && !isRule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
+          {editable && !task.schedule && task.status === 'todo' && !task.launchError && task.missedScheduleAtMs === undefined && (
             <div className="task-inline-card__start">
               <Tooltip
                 content={
@@ -1207,6 +1336,67 @@ export function TaskInlineEditCard({
             </div>
           )}
         </div>
+
+        {task.schedule && nextRun && (
+          <div className="task-schedule-strip" data-paused={task.schedule.paused || undefined}>
+            <span className="task-schedule-strip__info">
+              {task.schedule.paused ? (
+                <PauseIcon size={12} aria-hidden />
+              ) : isRule ? (
+                <RepeatIcon size={12} aria-hidden />
+              ) : (
+                <ClockIcon size={12} aria-hidden />
+              )}
+              <span>
+                {task.schedule.paused
+                  ? l('定时已暂停', 'Schedule paused')
+                  : l(`下次触发：${nextRun.label}`, `Next run: ${nextRun.label}`)}
+                {nextRun.timeZoneHint ? ` (${nextRun.timeZoneHint})` : ''}
+              </span>
+            </span>
+            {editable && (
+              <span className="task-schedule-strip__actions">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || blocked}
+                  onClick={() => void commandWithFlush('runNow')}
+                >
+                  <PlayIcon size={11} aria-hidden />
+                  {l('立即运行一次', 'Run now')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void commandWithFlush(task.schedule?.paused ? 'resume' : 'pause')}
+                >
+                  {task.schedule.paused ? <PlayIcon size={11} aria-hidden /> : <PauseIcon size={11} aria-hidden />}
+                  {task.schedule.paused ? l('恢复', 'Resume') : l('暂停', 'Pause')}
+                </Button>
+              </span>
+            )}
+          </div>
+        )}
+
+        {task.schedule && !task.schedule.paused && autostartState && !autostartState.enabled && (
+          <div className="task-autostart-tip" role="note">
+            <span>
+              {autostartState.state === 'error'
+                ? l('本机开机自启异常，关机后可能错过后台定时。', 'Autostart error — scheduled runs may miss after reboot.')
+                : l('本机未开启开机自启，后台停止期间的定时将在下次启动时按错过策略处理。', 'Login autostart is off; due runs follow missed policy on next launch.')}
+            </span>
+            {onOpenSettings && autostartState.supported && (
+              <button
+                type="button"
+                className="task-schedule-popover__link"
+                onClick={() => onOpenSettings('general')}
+              >
+                {l('前往设置开启', 'Enable in settings')}
+              </button>
+            )}
+          </div>
+        )}
 
         <textarea
           ref={notesRef}

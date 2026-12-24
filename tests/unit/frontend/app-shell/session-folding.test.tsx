@@ -399,3 +399,25 @@ it('renders TurnView workerNotice as a clickable jump button to open historical 
   act(() => noticeBtn.click())
   expect(onOpenWorker).toHaveBeenCalledTimes(1)
 })
+
+it('auto-folds finished automated task Bot sessions into Older while keeping running or attention-needed ones visible', () => {
+  const nowMs = 10_000_000_000
+  const freshTs = nowMs - 30_000
+  const chats = [
+    { sessionId: 'manual-chat', title: 'Manual Bot Chat', status: 'idle', updatedAtMs: freshTs },
+    { sessionId: 'auto-idle', title: 'Daily Digest · 09:00', status: 'idle', updatedAtMs: freshTs, launch: { automated: true } },
+    { sessionId: 'auto-dormant', title: 'Daily Digest · 08:00', status: 'dormant', updatedAtMs: freshTs, launch: { automated: true } },
+    { sessionId: 'auto-running', title: 'Hourly Audit · 10:00', status: 'running', updatedAtMs: freshTs, launch: { automated: true } },
+    { sessionId: 'auto-approval', title: 'Deploy Check · 10:00', status: 'waiting_approval', pendingApprovalCount: 1, updatedAtMs: freshTs, launch: { automated: true } },
+    { sessionId: 'auto-error', title: 'Broken Job · 10:00', status: 'error', updatedAtMs: freshTs, launch: { automated: true } }
+  ]
+
+  const grouped = pickerGroups(chats, [], [], [], { nowMs })
+  const byKey = new Map(grouped.map((g) => [g.key, g.rows.map((r) => r.sessionId)]))
+
+  expect(byKey.get('tools.waiting')).toEqual(expect.arrayContaining(['auto-approval', 'auto-error']))
+  expect(byKey.get('tools.sessions')).toEqual(expect.arrayContaining(['manual-chat', 'auto-running']))
+  expect(byKey.get('tools.sessions')).not.toContain('auto-idle')
+  expect(byKey.get('tools.sessions')).not.toContain('auto-dormant')
+  expect(byKey.get('tools.older')).toEqual(expect.arrayContaining(['auto-idle', 'auto-dormant']))
+})

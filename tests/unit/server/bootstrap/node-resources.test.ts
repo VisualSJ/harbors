@@ -111,16 +111,42 @@ it('uses the target Bot default for ordinary cross-host delegation', async () =>
   expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'bypass' }))
 })
 
-it('retains task authorization checks for remote task delegation', async () => {
-  const createStructuredAgent = vi.fn()
+it('blocks nativeLaunchMode injection from non-task delegation while honoring task launch modes for paired harbor-task callers', async () => {
+  const createStructuredAgent = vi.fn().mockResolvedValue({
+    ok: true, value: { sessionId: 'child', botId: 'B', title: 'test' }
+  })
   const run = nodeResources({
-    botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'bypass', homePath: '/tmp/b' }) },
+    botService: { get: () => ({ botId: 'B', agentKind: 'codex', safetyMode: 'default', homePath: '/tmp/b' }) },
     sessionService: { getSession: () => undefined },
     agentSupervisor: { createStructuredAgent }
   } as unknown as Parameters<typeof nodeResources>[0])
-  await expect(run({ op: 'delegate', action: 'start', botId: 'B', prompt: 'test',
-    origin: { sessionId: 'task', botId: 'harbor-task' } }, { nodeId: 'host' })).rejects.toThrow()
+  await expect(
+    run(
+      {
+        op: 'delegate',
+        action: 'start',
+        botId: 'B',
+        prompt: 'test',
+        nativeLaunchMode: { agent: 'codex', value: 'full-auto' },
+        origin: { sessionId: 'parent', botId: 'A' }
+      },
+      { nodeId: 'host' }
+    )
+  ).rejects.toThrow('仅任务委派支持指定原厂启动模式')
   expect(createStructuredAgent).not.toHaveBeenCalled()
+
+  await run(
+    {
+      op: 'delegate',
+      action: 'start',
+      botId: 'B',
+      prompt: 'test',
+      safetyMode: 'auto',
+      origin: { sessionId: 'task', botId: 'harbor-task' }
+    },
+    { nodeId: 'host' }
+  )
+  expect(createStructuredAgent).toHaveBeenCalledWith(expect.objectContaining({ defaultSafetyMode: 'auto' }))
 })
 
 
@@ -265,7 +291,7 @@ it('distinguishes explicit rejection from failure after publication and probes w
   expect(createStructuredAgent).toHaveBeenCalledTimes(2)
 })
 
-it('returns a ledger delta and wakes scheduling only after commit without importing execution rights', async () => {
+it('returns a ledger delta and wakes local Bot scheduling after commit on the owning ledger peer', async () => {
   const from = 'a'.repeat(64)
   const to = 'b'.repeat(64)
   const source = createTaskService(':memory:', { nodeId: from })
@@ -276,7 +302,7 @@ it('returns a ledger delta and wakes scheduling only after commit without import
   const onTaskSynced = vi.fn(() => {
     expect(target.list()[0]).toMatchObject({ id: task.id, assigneeBotId: 'B', status: 'in_progress' })
     expect(target.list()[0]?.executionGrant).toBeUndefined()
-    expect(target.readyForBot()).toEqual([])
+    expect(target.readyForBot().map((t) => t.id)).toEqual([task.id])
   })
   const run = nodeResources({ tasks: target, onTaskSynced } as unknown as Parameters<typeof nodeResources>[0])
   const delta = source.exportSyncDelta({}, 500)

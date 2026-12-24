@@ -7,35 +7,38 @@ import { sharedProtocolClient as client } from '../../../../frontend/protocol-cl
 import { TaskCenter } from '../../../../frontend/feature-task/internal/TaskCenter.js'
 import { localDay } from '../../../../frontend/feature-task/internal/task-planning.js'
 
-async function openRecurringOverview(el: HTMLElement) {
-  await act(async () => {
-    el.querySelector<HTMLButtonElement>('[data-fold="recurring"] .task-tree__fold-toggle')!.click()
-  })
-}
+const makeTask = (id: string, overrides: Partial<TaskRecord> = {}): TaskRecord => ({
+  id,
+  title: `Task ${id}`,
+  description: '',
+  acceptance: '',
+  priority: 2,
+  tags: [],
+  parent: null,
+  depends: [],
+  planned: null,
+  due: null,
+  source: '',
+  version: 1,
+  status: 'todo',
+  archived: false,
+  created: Date.now() - 10_000,
+  author: 'user',
+  history: [],
+  ...overrides
+})
 
-it('renders inline calendar recurring rules, autostart reminder banner, run-now, and missed-run confirm button', async () => {
+it('sorts Scheduled section (missed/error first -> active asc -> paused last), keeps active personal recurring in To Do, and supports run history + cycle undo', async () => {
   const now = Date.now()
   const today = localDay()
-  const rule: TaskRecord = {
-    id: 'rule-1',
+
+  const missedBot = makeTask('t-missed', {
     title: 'Weekday briefing',
-    description: 'Summarize open PRs',
-    acceptance: '- [ ] Check CI',
-    priority: 2,
-    tags: [],
-    parent: null,
-    depends: [],
-    planned: null,
-    due: null,
-    source: '',
     assigneeBotId: 'bot-rd',
-    version: 1,
-    status: 'todo',
-    archived: false,
-    created: now - 10_000,
-    author: 'user',
+    launchSafetyMode: 'plan',
+    missedScheduleAtMs: now - 3_600_000,
     schedule: {
-      at: now + 86_400_000,
+      at: now + 72_000_000,
       recurrence: {
         mode: 'calendar',
         frequency: 'weekdays',
@@ -44,47 +47,43 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
         launchSafetyMode: 'plan'
       }
     },
-    executionGrant: {
-      grantId: 'grant-rule-1',
-      grantedBy: { kind: 'local_admin' },
-      grantScope: 'persistent_automation',
-      taskContentHash: 'a'.repeat(64),
-      targetHost: '',
-      assigneeBotId: 'bot-rd',
-      maxSafetyMode: 'plan',
-      allowSchedule: true,
-      allowMissedCatchUp: false,
-      grantedAtMs: now - 10_000,
-      authorizationStatus: 'active'
-    },
-    history: []
-  }
-  const missedInstance: TaskRecord = {
-    id: 'rec-rule-1-2026-12-19T09-00',
-    sourceRuleId: 'rule-1',
-    title: 'Weekday briefing',
-    description: '',
-    acceptance: '- [ ] Check CI',
-    priority: 2,
-    tags: [],
-    parent: null,
-    depends: [],
+    runs: Array.from({ length: 6 }, (_, i) => ({
+      runId: `slot-${i + 1}`,
+      triggeredAtMs: now - (6 - i) * 86_400_000,
+      status: i === 5 ? ('failed' as const) : ('done' as const),
+      ...(i === 5 ? { error: 'timeout' } : {}),
+      sessionId: `sess-run-${i + 1}`
+    }))
+  })
+
+  const soonerOneShot = makeTask('t-once', {
+    title: 'Evening deploy',
+    schedule: { at: now + 3_600_000 }
+  })
+
+  const pausedRec = makeTask('t-paused', {
+    title: 'Paused cleanup',
+    schedule: {
+      at: now + 1_800_000,
+      paused: true,
+      recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00' }
+    }
+  })
+
+  const activePersonalCycle = makeTask('t-personal-active', {
+    title: 'Daily standup note',
     planned: today,
-    due: null,
-    source: '',
-    assigneeBotId: 'bot-rd',
-    launchSafetyMode: 'plan',
-    missedScheduleAtMs: now - 3_600_000,
-    version: 1,
-    status: 'todo',
-    archived: false,
-    created: now - 1_000,
-    author: 'schedule rule-1',
-    history: []
-  }
+    activeCycleRunId: 'slot-today',
+    schedule: {
+      at: now + 86_400_000,
+      recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00' }
+    },
+    runs: [{ runId: 'slot-today', triggeredAtMs: now - 1000, status: 'todo' }]
+  })
 
   const actions: unknown[] = []
   const openedSettings: string[] = []
+  const openedSessions: string[] = []
 
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
@@ -98,12 +97,12 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
     }
     return { ok: true, value: {} }
   })
-  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args) => {
-    if (method === 'task.list') {
-      return { ok: true, value: [structuredClone(rule), structuredClone(missedInstance)] }
-    }
+  const rows = [missedBot, soonerOneShot, pausedRec, activePersonalCycle]
+  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args: any) => {
+    if (method === 'task.list') return { ok: true, value: structuredClone(rows) }
     actions.push(args)
-    return { ok: true, value: structuredClone(missedInstance) }
+    const found = rows.find((r) => r.id === args?.id) ?? missedBot
+    return { ok: true, value: { ...structuredClone(found), version: found.version + 1 } }
   })
 
   const el = document.body.appendChild(document.createElement('div'))
@@ -122,82 +121,63 @@ it('renders inline calendar recurring rules, autostart reminder banner, run-now,
         active
         assignees={[{ id: 'bot-rd', name: 'RD Bot', host: '' }]}
         onOpenSettings={(section) => openedSettings.push(section)}
+        onOpenSession={(sid) => {
+          openedSessions.push(sid)
+          return { status: 'opened' }
+        }}
       />
     )
   )
 
-  // In Today list, auto-selected missed instance displays missed time + one-click Run now button calling confirmMissedRun
+  // Scheduled section order: missed/error first (t-missed), then active by schedule.at asc (t-once), then paused last (t-paused)
+  const upcomingIds = [...el.querySelectorAll('[data-group="upcoming"] [data-task-id]')].map((n) =>
+    n.getAttribute('data-task-id')
+  )
+  expect(upcomingIds).toEqual([':t-missed', ':t-once', ':t-paused'])
+  expect(el.querySelector('[data-group="upcoming"] .task-tree__item[data-paused="true"]')).not.toBeNull()
+
+  // Active personal recurring cycle lives in To Do with a repeat icon
+  const todoIds = [...el.querySelectorAll('[data-group="todo"] [data-task-id]')].map((n) =>
+    n.getAttribute('data-task-id')
+  )
+  expect(todoIds).toEqual([':t-personal-active'])
+  expect(el.querySelector('[data-group="todo"] .task-tree__sched[data-recurring="true"]')).not.toBeNull()
+
+  // Auto-selected t-missed shows missed banner, autostart gentle tip, schedule strip, and Run history (6) capped at 5
   expect(el.textContent).toMatch(/错过 .* 预定运行|Missed .* run/)
-  const confirmBtn = [...el.querySelectorAll('button')].find((b) =>
+  expect(el.querySelector('.task-autostart-tip')).not.toBeNull()
+  const settingsBtn = el.querySelector<HTMLButtonElement>('.task-autostart-tip button')!
+  await act(async () => settingsBtn.click())
+  expect(openedSettings).toEqual(['general'])
+
+  // Confirm missed run button dispatches confirmMissedRun
+  const confirmBtn = [...el.querySelectorAll<HTMLButtonElement>('.hb-banner button')].find((b) =>
     /立即运行|Run now/.test(b.textContent || '')
   )!
   await act(async () => confirmBtn.click())
-  expect(actions[0]).toMatchObject({ action: 'confirmMissedRun', id: missedInstance.id })
+  expect(actions[0]).toMatchObject({ action: 'confirmMissedRun', id: 't-missed' })
 
-  // Expand bottom Recurring fold and open Recurring overview
-  await openRecurringOverview(el)
-  await act(async () => {})
+  // Run history shows 5 latest runs + "Show 1 more" button, and clicking session jumps directly to historical Bot session
+  expect(el.querySelectorAll('.task-run-row')).toHaveLength(5)
+  const moreRunsBtn = el.querySelector<HTMLButtonElement>('.task-runs-more')!
+  await act(async () => moreRunsBtn.click())
+  expect(el.querySelectorAll('.task-run-row')).toHaveLength(6)
+  const firstRunSessionBtn = el.querySelector<HTMLButtonElement>('.task-run-row__session')!
+  await act(async () => firstRunSessionBtn.click())
+  expect(openedSessions).toEqual(['sess-run-6'])
 
-  expect(el.querySelector('.task-tree__rule')?.textContent).toContain('Weekday briefing')
-  expect(el.textContent).toMatch(/每个工作日 09:00|Weekdays 09:00/)
-  expect(el.textContent).toMatch(/等待当前一期完成后继续|Waiting for current run to finish/)
-  expect(el.textContent).toContain('RD Bot · plan')
-
-  // Gentle autostart banner opens settings -> connection
-  const openSettingsBtn = [...el.querySelectorAll('button')].find((b) =>
-    /去设置开启|Open settings/.test(b.textContent || '')
+  // Ticking checkbox on recurring personal task sends complete, shows cycle-complete Toast with Undo -> sends reopen
+  const personalCheck = el.querySelector<HTMLButtonElement>(
+    '[data-group="todo"] .task-checkbox'
   )!
-  await act(async () => openSettingsBtn.click())
-  expect(openedSettings).toEqual(['connection'])
-
-  // Rule row inline run-now triggers runNow
-  const runNowRuleBtn = [...el.querySelectorAll<HTMLButtonElement>('.recurring-rule button')].find((b) =>
-    /立即运行|Run now/.test(b.textContent || '')
-  )!
-  await act(async () => runNowRuleBtn.click())
-  expect(actions[1]).toMatchObject({ action: 'runNow', id: rule.id })
-
-  // Clicking rule in left tree bottom fold directly opens inline rule editor (no modal!)
-  await act(async () => el.querySelector<HTMLButtonElement>('[data-fold="recurring"] .task-tree__rule')!.click())
-  expect(el.querySelector('.recurring-inline-card')).not.toBeNull()
-  expect(el.querySelector('.hb-modal.task-schedule')).toBeNull()
+  await act(async () => personalCheck.click())
+  expect(actions.at(-1)).toMatchObject({ action: 'complete', id: 't-personal-active' })
+  expect(el.querySelector('.task-undo-toast')?.textContent).toMatch(/已完成本期|Completed this cycle/)
+  await act(async () => el.querySelector<HTMLButtonElement>('.task-undo-toast button')!.click())
+  expect(actions.at(-1)).toMatchObject({ action: 'reopen', id: 't-personal-active' })
 })
 
-it('shows re-authorization badge and triggers resume when a Bot recurring rule lacks an active executionGrant', async () => {
-  const now = Date.now()
-  const rule: TaskRecord = {
-    id: 'rule-legacy',
-    title: 'Legacy digest',
-    description: '',
-    acceptance: '',
-    priority: 2,
-    tags: [],
-    parent: null,
-    depends: [],
-    planned: null,
-    due: null,
-    source: '',
-    assigneeBotId: 'bot-rd',
-    version: 3,
-    status: 'todo',
-    archived: false,
-    created: now - 10_000,
-    author: 'user',
-    schedule: {
-      at: now + 86_400_000,
-      paused: true,
-      recurrence: {
-        mode: 'calendar',
-        frequency: 'weekdays',
-        timeOfDay: '09:00',
-        missedPolicy: 'remind_only',
-        launchSafetyMode: 'plan'
-      }
-    },
-    history: []
-  }
-
-  const actions: unknown[] = []
+it('exposes launch safety selector when creating a recurring Bot task and omits fixed deadline', async () => {
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
   vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
@@ -205,11 +185,7 @@ it('shows re-authorization badge and triggers resume when a Bot recurring rule l
     return () => {}
   })
   vi.spyOn(client, 'call').mockResolvedValue({ ok: true, value: { supported: true, enabled: true, platform: 'darwin' } })
-  vi.spyOn(client, 'callHost').mockImplementation(async (_host, method, args) => {
-    if (method === 'task.list') return { ok: true, value: [structuredClone(rule)] }
-    actions.push(args)
-    return { ok: true, value: structuredClone(rule) }
-  })
+  vi.spyOn(client, 'callHost').mockResolvedValue({ ok: true, value: [] })
 
   const el = document.body.appendChild(document.createElement('div'))
   const root = createRoot(el)
@@ -222,14 +198,58 @@ it('shows re-authorization badge and triggers resume when a Bot recurring rule l
   })
 
   await act(async () =>
-    root.render(<TaskCenter active assignees={[{ id: 'bot-rd', name: 'RD Bot', host: '' }]} />)
+    root.render(
+      <TaskCenter
+        active
+        assignees={[{ id: 'bot-rd', name: 'RD Bot', host: '', agentKind: 'claude' }]}
+      />
+    )
   )
-  await openRecurringOverview(el)
-  await act(async () => {})
 
-  expect(el.querySelector('[data-testid="recurring-reauth-badge"]')).not.toBeNull()
-  const btn = el.querySelector<HTMLButtonElement>('[data-testid="recurring-reauth-btn"]')!
-  expect(btn).not.toBeNull()
-  await act(async () => btn.click())
-  expect(actions[0]).toMatchObject({ action: 'resume', id: 'rule-legacy', version: 3 })
+  // Open create card
+  await act(async () => {
+    el.querySelector<HTMLButtonElement>(
+      '.task-sidebar__header-actions button[aria-label*="新建"], .task-sidebar__header-actions button[aria-label*="New"]'
+    )!.click()
+  })
+
+  // Open Schedule popover, switch to Recurring, apply -> deadline chip hidden, Assign Bot chip appears
+  const schedChip = el.querySelector<HTMLButtonElement>(
+    '.task-inline-card--create button[aria-label*="定时触发"], .task-inline-card--create button[aria-label*="Schedule trigger"]'
+  )!
+  await act(async () => schedChip.click())
+  const recurringSegment = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="task-schedule-popover"] button')].find((b) =>
+    /循环定时|Recurring/.test(b.textContent || '')
+  )!
+  await act(async () => recurringSegment.click())
+  const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-schedule-popover__footer button')].find((b) =>
+    /确定|Apply/.test(b.textContent || '')
+  )!
+  await act(async () => {
+    applyBtn.click()
+  })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-testid="task-schedule-popover"]')).toBeNull()
+    expect(document.activeElement).toBe(schedChip)
+  })
+
+  expect(
+    el.querySelector('.task-inline-card--create button[aria-label*="截止日期"], .task-inline-card--create button[aria-label*="Deadline"]')
+  ).toBeNull()
+
+  // Select Bot on the recurring task -> Launch permission chip appears cleanly!
+  const botChip = el.querySelector<HTMLButtonElement>('.task-inline-card--create button[aria-label*="指派 Bot"], .task-inline-card--create button[aria-label*="Assign Bot"]')
+  expect(botChip).not.toBeNull()
+  await act(async () => {
+    botChip!.click()
+  })
+  expect(botChip!.getAttribute('aria-expanded')).toBe('true')
+  const rdBotOption = [...document.querySelectorAll<HTMLButtonElement>('.task-popover-preset')].find((b) =>
+    b.textContent?.includes('RD Bot')
+  )
+  expect(rdBotOption).toBeDefined()
+  await act(async () => rdBotOption!.click())
+  expect(
+    el.querySelector('.task-inline-card--create button[aria-label*="权限"], .task-inline-card--create button[aria-label*="permission" i]')
+  ).not.toBeNull()
 })

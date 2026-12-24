@@ -1,19 +1,15 @@
 import { useState, type ReactNode } from 'react'
-import type { TaskRecurrence } from '@harbor/contracts'
 import {
   CalendarIcon,
   ChevronRightIcon,
   CloseIcon,
   FlagIcon,
   Popover,
-  RepeatIcon,
-  Select,
   StarIcon,
   Tooltip,
   useI18n
 } from '../../design-system/index.js'
 import { localDay } from './task-planning.js'
-import { defaultRecurrenceForPreset } from './task-view.js'
 
 function parseDayParts(dayStr?: string | null): { year: number; month: number; day: number } {
   if (dayStr) {
@@ -59,10 +55,7 @@ export function PlannedDatePopover({
   disabled,
   tooltip,
   trigger,
-  onSelect,
-  recurrence,
-  hasBot = false,
-  onSelectRecurrence
+  onSelect
 }: {
   value?: string | null
   today: string
@@ -70,9 +63,6 @@ export function PlannedDatePopover({
   tooltip?: ReactNode
   trigger: ReactNode
   onSelect: (next: string | null) => void
-  recurrence?: TaskRecurrence
-  hasBot?: boolean
-  onSelectRecurrence?: (next: TaskRecurrence | undefined) => void
 }) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
@@ -186,39 +176,6 @@ export function PlannedDatePopover({
           ))}
         </div>
       </div>
-
-      {onSelectRecurrence && (
-        <div className="task-popover-repeat">
-          <span className="task-popover-repeat__label">
-            <RepeatIcon size={12} aria-hidden />
-            {l('重复', 'Repeat')}
-          </span>
-          <Select
-            ariaLabel={l('重复规则', 'Repeat rule')}
-            value={
-              !recurrence
-                ? 'none'
-                : recurrence.mode === 'after_completion'
-                  ? 'after_7d'
-                  : recurrence.frequency ?? 'daily'
-            }
-            options={[
-              { value: 'none', label: l('不重复', 'Never') },
-              { value: 'daily', label: l('每天', 'Daily') },
-              { value: 'weekdays', label: l('每个工作日', 'Weekdays') },
-              { value: 'weekly', label: l('每周', 'Weekly') },
-              { value: 'monthly', label: l('每月', 'Monthly') },
-              { value: 'after_7d', label: l('完成后隔 7 天', '7d after done') }
-            ]}
-            onValueChange={(preset) => {
-              onSelectRecurrence(
-                preset === 'none' ? undefined : defaultRecurrenceForPreset(preset, hasBot, recurrence?.timeOfDay ?? '09:00', value || today, recurrence)
-              )
-              setOpen(false)
-            }}
-          />
-        </div>
-      )}
 
       {value && (
         <button type="button" className="task-popover-clear" onClick={() => choose(null)}>

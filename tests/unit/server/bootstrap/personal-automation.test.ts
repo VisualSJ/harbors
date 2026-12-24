@@ -4,13 +4,15 @@ import { createTaskService } from '@harbor/core'
 import { createBusinessPlugins } from '../../../../server/bootstrap/internal/business-plugins.js'
 import { createWorkerHarness } from '../rpc-dispatcher/worker-harness.js'
 
-it('executes the next personal recurrence after the trusted creating device is revoked', async () => {
+it('executes personal recurring Bot tasks in-place, auto-finishes calendar runs, and hibernates automated sessions', async () => {
   let now = Date.UTC(2026, 11, 20, 8)
   const tasks = createTaskService(':memory:', { nodeId: 'a'.repeat(64), now: () => now })
   onTestFinished(() => tasks.close())
   const h = createWorkerHarness(tasks)
   const bot = await h.botService.create({ name: 'Scheduled', agentKind: 'claude' })
   if (!bot.ok) throw Error(bot.error.message)
+  const hibernated: string[] = []
+  let sessionIdle = false
   const runtime = createBusinessPlugins({
     tasks, ...h.business, hasLiveExecution: () => false,
     queue: {
@@ -20,7 +22,11 @@ it('executes the next personal recurrence after the trusted creating device is r
     },
     taskLauncher: {
       hasBot: id => !!h.botService.get(id),
-      isSessionRunning: id => h.sessionService.getSession(id)?.status === 'running',
+      isSessionRunning: id => !sessionIdle && h.sessionService.getSession(id)?.status === 'running',
+      isSessionIdleAfterTurn: () => sessionIdle,
+      hibernateSession: (id) => {
+        hibernated.push(id)
+      },
       async startConversation(id, title, prompt, options) {
         const created = await h.botService.createSession(id, title, options)
         if (!created.ok) throw Error(created.error.message)
@@ -44,17 +50,32 @@ it('executes the next personal recurrence after the trusted creating device is r
     }
   })
   expect(result.error).toBeUndefined()
-  const rule = tasks.list()[0]!
-  expect(rule.executionGrant?.personalOwner).toBe(true)
+  const task = tasks.list()[0]!
+  expect(task.executionGrant).toBeUndefined()
+  // Revoking / disconnecting the creating device never pauses personal automation
   h.dispatcher.handler.onDisconnect(phone)
-  tasks.revokeTaskGrantsForDevice(phone.deviceId)
   runtime.tick()
   expect(h.turns).toEqual([])
   now += 3600000
   runtime.tick()
   await vi.waitFor(() => expect(h.turns).toHaveLength(1))
-  const runs = tasks.list().filter(t => t.sourceRuleId === rule.id)
-  expect(runs).toMatchObject([{ status: 'in_progress', sessionId: h.turns[0]!.sessionId }])
+  expect(tasks.list()).toHaveLength(1)
+  const running = tasks.list()[0]!
+  expect(running).toMatchObject({ id: task.id, status: 'in_progress', sessionId: h.turns[0]!.sessionId })
+  expect(running.runs).toHaveLength(1)
+  expect(running.runs?.[0]).toMatchObject({ status: 'running', sessionId: h.turns[0]!.sessionId })
   expect(h.turns[0]!.content).toContain('Daily audit')
-  expect(h.sessionService.getSession(h.turns[0]!.sessionId)?.botId).toBe(bot.value.botId)
+  const createdSession = h.sessionService.getSession(h.turns[0]!.sessionId)
+  expect(createdSession?.botId).toBe(bot.value.botId)
+  expect(createdSession?.launch?.automated).toBe(true)
+  expect(createdSession?.title).toContain('Daily audit · 12-20 09:00')
+
+  // Once the calendar Bot finishes its turn and returns to idle, the cycle auto-finishes & hibernates
+  sessionIdle = true
+  runtime.tick()
+  const settled = tasks.list()[0]!
+  expect(settled.status).toBe('todo')
+  expect(settled.activeCycleRunId).toBeUndefined()
+  expect(settled.runs?.[0]?.status).toBe('done')
+  expect(hibernated).toEqual([h.turns[0]!.sessionId])
 })

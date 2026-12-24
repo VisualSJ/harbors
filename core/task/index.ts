@@ -12,21 +12,8 @@ export {
   type TaskPromptContext
 } from './internal/domain.js'
 export {
-  canActorExecuteTask,
-  computeTaskContentHash,
-  issueTaskExecutionGrant,
-  normalizeTaskActor,
-  requestedTaskSafetyMode,
-  verifyTaskExecutionGrant,
-  type IssueTaskGrantOptions,
-  type TaskCommandActor,
-  type TaskGrantVerificationFailureCode,
-  type TaskGrantVerificationResult,
-  type VerifyTaskGrantOptions
-} from './internal/grant.js'
-export {
   createTaskService,
-  type RevokeDeviceGrantsResult,
+  type TaskCommandActor,
   type TaskServiceOptions,
   type TaskSyncApplyResult
 } from './internal/service.js'
@@ -39,6 +26,7 @@ export {
   daysInMonth,
   effectiveDayOfMonth,
   effectiveMissedPolicy,
+  formatScheduledRunLabel,
   getZonedParts,
   isRecurringSchedule,
   latestDueCalendarOccurrence,

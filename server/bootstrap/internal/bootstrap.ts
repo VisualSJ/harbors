@@ -23,7 +23,6 @@ import {
   createAgentRegistry
 } from '@harbor/agent-adapters'
 import {
-  normalizePermissionTier,
   onHostId,
   PROTOCOL_VERSION,
   resolveDefaults,
@@ -567,25 +566,25 @@ export async function startHarborDaemon(
         return peer?.alias || peer?.name || hostId.slice(0, 8)
       },
       hasBot: botId => Boolean(botService.get(botId)),
-      resolveBotSafetyCeiling: (botId) => {
-        const bot = botService.get(botId)
-        const resolved = resolveDefaults(storage.defaults.list(), {
-          botId,
-          botAgent: bot?.agentKind,
-          botSafetyMode: bot?.safetyMode
-        })
-        return (
-          resolved.safetyMode ??
-          normalizePermissionTier(bot?.safetyMode, resolved.agent ?? bot?.agentKind) ??
-          'default'
-        )
-      },
       isSessionRunning: sessionId => {
         if (resourceHost(sessionId)) return false
         const s = sessionService.getSession(sessionId)
         if (!s || s.management === 'archived') return false
         if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
         return s.status === 'running'
+      },
+      isSessionIdleAfterTurn: sessionId => {
+        if (resourceHost(sessionId)) return false
+        const s = sessionService.getSession(sessionId)
+        if (!s || s.management === 'archived') return false
+        if (s.status !== 'idle') return false
+        if (agentSupervisor.pendingApprovalCount(sessionId) > 0) return false
+        const finished = storage.latestAgentEvent(sessionId, 'turn.finished')?.event
+        return finished?.type === 'turn.finished' && finished.outcome === 'completed'
+      },
+      hibernateSession: sessionId => {
+        if (resourceHost(sessionId)) return
+        return sessionService.hibernateSession(sessionId).then(() => undefined, () => undefined)
       },
       readSessionPreview,
       async cleanupSession(sessionId) {
@@ -596,8 +595,13 @@ export async function startHarborDaemon(
         const created = await botService.createSession(
           botId,
           title,
-          options ? { ...(options.safetyMode ? { safetyMode: options.safetyMode } : {}),
-            ...(options.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {}) } : undefined
+          options
+            ? {
+                ...(options.safetyMode ? { safetyMode: options.safetyMode } : {}),
+                ...(options.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {}),
+                ...(options.automated ? { automated: true } : {})
+              }
+            : undefined
         )
         if (!created.ok) throw Error(created.error.message)
         const { sessionId } = created.value
@@ -742,14 +746,8 @@ export async function startHarborDaemon(
     join(paths.dataDir, 'devices.db'),
     publishHubChanged,
     (deviceId) => {
-      tasks.revokeTaskGrantsForDevice(deviceId)
       nodes.disconnectDevice(deviceId)
     }
-  )
-  tasks.setDevicePermissionChecker(
-    (deviceId) =>
-      !securityAudit.isDeviceRevoked(deviceId) &&
-      deviceRegistry.capabilities(deviceId).taskExecute === true
   )
 
   const nodes = createNodes({
@@ -765,12 +763,6 @@ export async function startHarborDaemon(
     securityAudit,
     getBrowserBridge: () => browserBridge,
     onHubChanged: publishHubChanged,
-    onDeviceRevoked: (deviceId) => {
-      tasks.revokeTaskGrantsForDevice(deviceId)
-    },
-    onDeviceTaskExecuteRevoked: (deviceId) => {
-      tasks.revokeTaskGrantsForDevice(deviceId)
-    },
     execute: nodeResources({
       admit,
       available,
@@ -813,6 +805,13 @@ export async function startHarborDaemon(
         }
       ),
     getLocalTaskCount: () => (available('task') ? tasks.list().length : 0)
+  })
+  tasks.setPeerChecks({
+    isLedgerPeer: (hostId) => nodes.isLedgerPeer(hostId),
+    isPeerOnline: (hostId) => {
+      const peer = nodes.nodeStatus()?.peers.find((p) => p.nodeId === hostId)
+      return Boolean(peer && !peer.paused && peer.online && peer.workbench)
+    }
   })
   let reconcilingRemote = false
   const uncertainBackoff = createUncertainBackoff()

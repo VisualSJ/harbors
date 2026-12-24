@@ -24,6 +24,7 @@ import { ok, type IAgentRegistry, type SessionRecord } from '@harbor/contracts'
 import {
   createEventBus,
   createSqliteStorage,
+  createTaskService,
   createWorkerService,
   type BotServiceOptions,
   type IAgentSupervisor
@@ -872,4 +873,77 @@ it('waits for local Bot capability and leaves ledger peer launches to the destin
   await vi.waitFor(() => expect(tasks.list().some(task => task.sessionId === 'local')).toBe(true))
   expect(startConversation).toHaveBeenCalledOnce()
   expect(startRemoteConversation).not.toHaveBeenCalled()
+})
+
+it('uses per-run reservedSessionId for cross-host recurring runs so cycle 2 never collides with cycle 1', async () => {
+  const peer = 'c'.repeat(64)
+  let clock = Date.UTC(2026, 6, 1, 9, 0, 0)
+  const reservedIds: string[] = []
+  const startRemoteConversation = vi.fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>(
+    async (_hostId, _botId, reservedSessionId) => {
+      reservedIds.push(reservedSessionId)
+      return { sessionId: reservedSessionId, lastState: 'idle' }
+    }
+  )
+  const dir = mkdtempSync(join(tmpdir(), 'harbor-rec-remote-'))
+  const tasks = createTaskService(join(dir, 'tasks.db'), { nodeId: 'd'.repeat(64), now: () => clock })
+  const eventBus = createEventBus()
+  const workers = createWorkerService(join(dir, 'workers.db'), eventBus)
+  const host = createBusinessPlugins(
+    {
+      tasks,
+      workers,
+      eventBus,
+      hasLiveExecution: () => false,
+      taskLauncher: {
+        localNodeId: () => 'd'.repeat(64),
+        isLedgerPeer: () => false,
+        isPeerOnline: () => true,
+        hasBot: () => false,
+        isSessionRunning: () => false,
+        startConversation: async () => null,
+        startRemoteConversation
+      },
+      queue: {
+        path: join(dir, 'queue.db'),
+        storage: { readAgentHistory: () => ({ events: [], hasMore: false }) } as never,
+        session: () => undefined,
+        send: async () => ok(undefined)
+      }
+    },
+    ['task']
+  )
+  onTestFinished(() => {
+    host.close()
+    tasks.close()
+    workers.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const task = tasks.command({
+    action: 'create',
+    fields: { title: 'Remote nightly', assigneeBotId: `@${peer}/bot-r` },
+    at: clock,
+    recurrence: {
+      mode: 'calendar',
+      frequency: 'daily',
+      interval: 1,
+      timeOfDay: '09:00',
+      timeZone: 'UTC',
+      missedPolicy: 'catch_up_once'
+    }
+  })
+
+  // Cycle 1
+  host.tick()
+  await vi.waitFor(() => expect(reservedIds).toHaveLength(1))
+  await vi.waitFor(() => expect(tasks.list()[0]?.status).toBe('todo'))
+
+  // Cycle 2 on next day gets a distinct per-run reservedSessionId!
+  clock += 24 * 3_600_000
+  host.tick()
+  await vi.waitFor(() => expect(reservedIds).toHaveLength(2))
+  expect(reservedIds[0]).toBe(`sess_task_${task.id}_slot-2026-07-01T09-00`)
+  expect(reservedIds[1]).toBe(`sess_task_${task.id}_slot-2026-07-02T09-00`)
+  expect(reservedIds[0]).not.toBe(reservedIds[1])
 })

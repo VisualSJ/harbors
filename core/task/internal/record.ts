@@ -2,14 +2,16 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import {
   formatHlc,
-  TaskExecutionGrantSchema,
+  TaskRunRecordSchema,
   taskIdPrefix,
   taskOperation,
-  type TaskExecutionGrant,
+  type TaskCycleUndoSnapshot,
   type TaskMergeBatch,
   type TaskMergeCycleFix,
   type TaskMutation,
+  type TaskPendingLaunchOverride,
   type TaskRecord,
+  type TaskRunRecord,
   type TaskSessionSnapshot,
   type TaskStatus,
   type TaskSyncPeerState,
@@ -108,10 +110,29 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     typeof t.dispatchRequestedAtMs === 'number' && Number.isFinite(t.dispatchRequestedAtMs)
       ? t.dispatchRequestedAtMs
       : undefined
-  let executionGrant: TaskExecutionGrant | undefined
-  if (t.executionGrant && typeof t.executionGrant === 'object') {
-    const parsedGrant = TaskExecutionGrantSchema.safeParse(t.executionGrant)
-    if (parsedGrant.success) executionGrant = parsedGrant.data
+  const activeCycleRunId =
+    typeof t.activeCycleRunId === 'string' && t.activeCycleRunId.trim()
+      ? t.activeCycleRunId.trim()
+      : undefined
+  const activeLaunchId =
+    typeof t.activeLaunchId === 'string' && t.activeLaunchId.trim()
+      ? t.activeLaunchId.trim()
+      : undefined
+  const pendingLaunchOverride =
+    t.pendingLaunchOverride && typeof t.pendingLaunchOverride === 'object' && !Array.isArray(t.pendingLaunchOverride)
+      ? (t.pendingLaunchOverride as TaskPendingLaunchOverride)
+      : undefined
+  const lastCompletedCycle =
+    t.lastCompletedCycle && typeof t.lastCompletedCycle === 'object' && !Array.isArray(t.lastCompletedCycle)
+      ? (t.lastCompletedCycle as TaskCycleUndoSnapshot)
+      : undefined
+  const runs: TaskRunRecord[] = []
+  if (Array.isArray(t.runs)) {
+    for (const rawRun of t.runs) {
+      const parsedRun = TaskRunRecordSchema.safeParse(rawRun)
+      if (parsedRun.success) runs.push(parsedRun.data)
+    }
+    runs.sort((a, b) => b.triggeredAtMs - a.triggeredAtMs || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0))
   }
   return {
     id,
@@ -124,7 +145,11 @@ export function taskDocument(rawInput: TaskRecord): TaskRecord {
     ...(nativeLaunchMode ? { nativeLaunchMode } : {}),
     ...(launchSessionId ? { launchSessionId } : {}),
     ...(dispatchRequestedAtMs !== undefined ? { dispatchRequestedAtMs } : {}),
-    ...(executionGrant ? { executionGrant } : {}),
+    ...(activeCycleRunId ? { activeCycleRunId } : {}),
+    ...(activeLaunchId ? { activeLaunchId } : {}),
+    ...(pendingLaunchOverride ? { pendingLaunchOverride } : {}),
+    ...(lastCompletedCycle ? { lastCompletedCycle } : {}),
+    ...(runs.length > 0 ? { runs } : {}),
     title: typeof t.title === 'string' ? t.title : '',
     description: typeof t.description === 'string' ? t.description : '',
     acceptance: typeof t.acceptance === 'string' ? t.acceptance : '',
@@ -281,6 +306,10 @@ const SCALAR_FIELDS = [
   'nativeLaunchMode',
   'launchSessionId',
   'dispatchRequestedAtMs',
+  'activeCycleRunId',
+  'activeLaunchId',
+  'pendingLaunchOverride',
+  'lastCompletedCycle',
   'schedule',
   'created',
   'author',

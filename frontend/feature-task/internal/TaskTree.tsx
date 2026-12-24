@@ -6,8 +6,9 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   FlagIcon,
-  PlusIcon,
+  PauseIcon,
   RepeatIcon,
   StatusDot,
   StatusIcon,
@@ -21,14 +22,15 @@ import { taskKey, type taskRelations } from './task-planning.js'
 import {
   canEditTask,
   descendantAttention,
-  formatRecurrenceSummary,
+  formatScheduleCompactBadge,
   formatShortDay,
   formatShortDue,
+  isActivePersonalRecurringCycle,
+  isUpcomingScheduledTask,
   newestTaskFirst,
   resolveLinkedSessions,
   sessionTargets,
   summarizeTaskSessions,
-  taskNeedsReauthorization,
   type TaskLinkedSessionOption
 } from './task-view.js'
 
@@ -75,6 +77,23 @@ function compareDeadlineMs(a: HostedTask, b: HostedTask): number {
   return ta < tb ? -1 : 1
 }
 
+function sortUpcomingScheduled(rows: readonly HostedTask[]): HostedTask[] {
+  const bucketOf = (t: HostedTask) => {
+    if (t.missedScheduleAtMs !== undefined || Boolean(t.launchError)) return 0
+    if (t.schedule?.paused) return 2
+    return 1
+  }
+  return [...rows].sort((a, b) => {
+    const ba = bucketOf(a)
+    const bb = bucketOf(b)
+    if (ba !== bb) return ba - bb
+    const atA = a.schedule?.at ?? Number.POSITIVE_INFINITY
+    const atB = b.schedule?.at ?? Number.POSITIVE_INFINITY
+    if (atA !== atB) return atA - atB
+    return newestTaskFirst(a, b)
+  })
+}
+
 export function sortOpenRootTasks(
   roots: readonly HostedTask[],
   today: string,
@@ -86,14 +105,21 @@ export function sortOpenRootTasks(
     readonly attention: ReturnType<typeof descendantAttention>
     readonly sortMode?: TaskSortMode
   }
-): { readonly inProgress: HostedTask[]; readonly todo: HostedTask[] } {
+): {
+  readonly inProgress: HostedTask[]
+  readonly upcoming: HostedTask[]
+  readonly todo: HostedTask[]
+} {
   const mode = options.sortMode ?? 'smart'
   const rawInProgress = roots.filter((t) => t.status === 'in_progress')
-  const rawTodo = roots.filter((t) => t.status === 'todo')
+  const rawUpcoming = roots.filter((t) => isUpcomingScheduledTask(t))
+  const rawTodo = roots.filter((t) => t.status === 'todo' && !isUpcomingScheduledTask(t))
+  const upcoming = sortUpcomingScheduled(rawUpcoming)
 
   if (mode === 'created') {
     return {
       inProgress: [...rawInProgress].sort(newestTaskFirst),
+      upcoming,
       todo: [...rawTodo].sort(newestTaskFirst)
     }
   }
@@ -103,6 +129,7 @@ export function sortOpenRootTasks(
       a.priority - b.priority || compareDeadlineMs(a, b) || newestTaskFirst(a, b)
     return {
       inProgress: [...rawInProgress].sort(byPriority),
+      upcoming,
       todo: [...rawTodo].sort(byPriority)
     }
   }
@@ -112,6 +139,7 @@ export function sortOpenRootTasks(
       compareDeadlineMs(a, b) || a.priority - b.priority || newestTaskFirst(a, b)
     return {
       inProgress: [...rawInProgress].sort(byDue),
+      upcoming,
       todo: [...rawTodo].sort(byDue)
     }
   }
@@ -125,7 +153,7 @@ export function sortOpenRootTasks(
   )
 
   const urgencyBucket = (t: HostedTask) => {
-    if (t.missedScheduleAtMs !== undefined) return 0
+    if (t.missedScheduleAtMs !== undefined || Boolean(t.launchError)) return 0
     if (t.due != null && formatShortDue(t.due, today, options.locale).urgent) return 1
     if (t.planned && t.planned <= today) return 2
     if (t.priority <= 1) return 3
@@ -142,23 +170,20 @@ export function sortOpenRootTasks(
     return a.priority - b.priority || newestTaskFirst(a, b)
   })
 
-  return { inProgress, todo }
+  return { inProgress, upcoming, todo }
 }
 
 export interface TaskTreeProps {
   readonly allRows: readonly HostedTask[]
   readonly inProgressRoots: readonly HostedTask[]
+  readonly upcomingRoots: readonly HostedTask[]
   readonly todoRoots: readonly HostedTask[]
   readonly closedRoots: readonly HostedTask[]
   readonly archivedRoots: readonly HostedTask[]
-  readonly rules: readonly HostedTask[]
   readonly today: string
   readonly searching: boolean
-  readonly showRecurring: boolean
   readonly showArchived?: boolean
-  readonly activeRuleId?: string
   readonly creatingDraftTitle?: string
-  readonly creatingRule?: boolean
   readonly busy?: boolean
   readonly relations: ReturnType<typeof taskRelations>
   readonly progress: ReadonlyMap<string, { done: number; total: number }>
@@ -175,25 +200,19 @@ export interface TaskTreeProps {
   readonly onOpen: (task: HostedTask, sessionId?: string) => void
   readonly onComplete: (task: HostedTask) => void
   readonly onReopen: (task: HostedTask) => void
-  readonly onSelectRule?: (rule: HostedTask) => void
-  readonly onOpenRecurring?: () => void
-  readonly onCreateRule?: () => void
 }
 
 export function TaskTree({
   allRows,
   inProgressRoots,
+  upcomingRoots,
   todoRoots,
   closedRoots,
   archivedRoots,
-  rules,
   today,
   searching,
-  showRecurring,
   showArchived = false,
-  activeRuleId,
   creatingDraftTitle,
-  creatingRule,
   busy,
   relations,
   progress,
@@ -209,45 +228,55 @@ export function TaskTree({
   onFocusDraft,
   onOpen,
   onComplete,
-  onReopen,
-  onSelectRule,
-  onOpenRecurring,
-  onCreateRule
+  onReopen
 }: TaskTreeProps) {
   const { locale } = useI18n()
   const l = (zh: string, en: string) => (locale === 'zh' ? zh : en)
 
-  const [recurringOpen, setRecurringOpen] = useState(false)
+  const [inProgressOpen, setInProgressOpen] = useState(true)
+  const [upcomingOpen, setUpcomingOpen] = useState(true)
+  const [todoOpen, setTodoOpen] = useState(true)
   const [completedOpen, setCompletedOpen] = useState(false)
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [completedLimit, setCompletedLimit] = useState(FOLDED_PAGE_STEP)
   const [archivedLimit, setArchivedLimit] = useState(FOLDED_PAGE_STEP)
 
   const selectedTask =
-    selection && creatingDraftTitle === undefined && !creatingRule
+    selection && creatingDraftTitle === undefined
       ? allRows.find((r) => r.id === selection.id && (r.host ?? '') === selection.host)
       : undefined
   const selectedPath = selectedTask ? taskPath(allRows, selectedTask) : []
   const selectedRoot = selectedPath[0]
 
-  // Auto-open bottom collapsible section if user navigated to an item inside it (e.g. via search, request, or Back).
-  useLayoutEffect(() => {
-    if (showRecurring || creatingRule) setRecurringOpen(true)
-  }, [showRecurring, creatingRule])
-
   useLayoutEffect(() => {
     if (showArchived) setArchivedOpen(true)
   }, [showArchived])
 
+  // Auto-open any collapsed section when selection navigates to a task inside it
   useLayoutEffect(() => {
     if (!selectedRoot) return
-    if (selectedRoot.archived) setArchivedOpen(true)
-    else if (selectedRoot.status === 'done' || selectedRoot.status === 'cancelled') setCompletedOpen(true)
-  }, [selectedRoot?.id, selectedRoot?.archived, selectedRoot?.status])
+    if (selectedRoot.archived) {
+      setArchivedOpen(true)
+    } else if (selectedRoot.status === 'done' || selectedRoot.status === 'cancelled') {
+      setCompletedOpen(true)
+    } else if (selectedRoot.status === 'in_progress') {
+      setInProgressOpen(true)
+    } else if (isUpcomingScheduledTask(selectedRoot)) {
+      setUpcomingOpen(true)
+    } else {
+      setTodoOpen(true)
+    }
+  }, [
+    selectedRoot?.id,
+    selectedRoot?.archived,
+    selectedRoot?.status,
+    selectedRoot?.schedule,
+    selectedRoot?.activeCycleRunId
+  ])
 
   const childrenByParent = new Map<string, HostedTask[]>()
   for (const row of allRows) {
-    if (!row.parent || isRecurringSchedule(row.schedule)) continue
+    if (!row.parent) continue
     const parentKey = taskKey(row, row.parent)
     const group = childrenByParent.get(parentKey) ?? []
     group.push(row)
@@ -265,8 +294,6 @@ export function TaskTree({
     return resolved.map((item) => {
       const isActive =
         creatingDraftTitle === undefined &&
-        !creatingRule &&
-        !showRecurring &&
         selection?.id === owner.id &&
         (selection?.host ?? '') === (owner.host ?? '') &&
         selection?.sessionId === item.id
@@ -316,11 +343,17 @@ export function TaskTree({
     })
   }
 
-  function renderTaskNode(row: HostedTask, ancestors: Set<string>, includeArchivedChildren = false): ReactNode {
+  function renderTaskNode(
+    row: HostedTask,
+    ancestors: Set<string>,
+    options: { readonly includeArchivedChildren?: boolean; readonly inUpcoming?: boolean } = {}
+  ): ReactNode {
     const key = taskKey(row)
     if (ancestors.has(key)) return null
     const nextAncestors = new Set(ancestors).add(key)
-    const nested = (childrenByParent.get(key) ?? []).filter((c) => includeArchivedChildren || !c.archived)
+    const nested = (childrenByParent.get(key) ?? []).filter(
+      (c) => options.includeArchivedChildren || !c.archived
+    )
     const sessionNodes = renderSessionLinks(row)
     const hasBranch = sessionNodes.length > 0 || nested.length > 0
 
@@ -334,12 +367,13 @@ export function TaskTree({
 
     const waiting = relations.waiting.get(key)
     const isBlocked = Boolean(waiting?.size)
-    const writable = canChange(row) && canEditTask(row) && !isRecurringSchedule(row.schedule)
-    const canToggleCheck = (row.status === 'done' || row.status === 'cancelled') ? writable : writable && !isBlocked
+    const isRecurring = isRecurringSchedule(row.schedule)
+    const isActivePersonalCycle = isActivePersonalRecurringCycle(row)
+    const isPaused = Boolean(row.schedule?.paused && !isClosed)
+    const writable = canChange(row) && canEditTask(row)
+    const canToggleCheck = row.status === 'done' || row.status === 'cancelled' ? writable : writable && !isBlocked
     const isSelected =
       creatingDraftTitle === undefined &&
-      !creatingRule &&
-      !showRecurring &&
       selection?.id === row.id &&
       (selection?.host ?? '') === (row.host ?? '') &&
       !selection?.sessionId
@@ -347,10 +381,20 @@ export function TaskTree({
     const count = row.host ? progressByHost?.get(row.host)?.get(row.id) : progress.get(row.id)
     const dueInfo = row.due != null ? formatShortDue(row.due, today, locale) : undefined
     const plannedLabel =
-      !isClosed && row.status === 'todo' && row.planned
+      !isClosed && !options.inUpcoming && row.status === 'todo' && row.planned
         ? formatShortDay(row.planned <= today ? today : row.planned, today, locale)
         : undefined
     const isChecked = row.status === 'done' || row.status === 'cancelled'
+    const scheduleBadge =
+      !isClosed && row.schedule ? formatScheduleCompactBadge(row.schedule, today, locale) : undefined
+
+    const checkTooltip = !isChecked && isBlocked
+      ? l('等待前置任务完成', 'Waiting on prerequisites')
+      : isChecked
+        ? l('重新打开', 'Reopen')
+        : isRecurring
+          ? l('完成本期', 'Complete this cycle')
+          : l('标记完成', 'Mark done')
 
     return (
       <div key={key} className="task-tree__node" data-status={row.status}>
@@ -358,23 +402,16 @@ export function TaskTree({
           className="task-tree__item"
           data-active={isSelected || undefined}
           data-status={row.status}
+          data-paused={isPaused || undefined}
         >
-          <Tooltip
-            content={
-              !isChecked && isBlocked
-                ? l('等待前置任务完成', 'Waiting on prerequisites')
-                : isChecked
-                  ? l('重新打开', 'Reopen')
-                  : l('标记完成', 'Mark done')
-            }
-          >
+          <Tooltip content={checkTooltip}>
             <button
               type="button"
               className="task-checkbox"
               data-checked={isChecked || undefined}
               data-blocked={(!isChecked && isBlocked) || undefined}
               disabled={Boolean(busy) || !canToggleCheck}
-              aria-label={(isChecked ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + row.title}
+              aria-label={checkTooltip + ' ' + row.title}
               onClick={(e) => {
                 e.stopPropagation()
                 if (isChecked) onReopen(row)
@@ -399,8 +436,42 @@ export function TaskTree({
               {!isClosed && row.priority <= 1 && (
                 <small className="task-tree__p1" aria-label={l('重要', 'Important')}>!</small>
               )}
-              {!isClosed && row.missedScheduleAtMs !== undefined && <StatusDot tone="warning" />}
-              {dueInfo?.urgent && !isClosed ? (
+              {!isClosed && row.launchError && <StatusDot tone="error" />}
+              {!isClosed && row.missedScheduleAtMs !== undefined && !row.launchError && (
+                <StatusDot tone="warning" />
+              )}
+              {isPaused ? (
+                <small className="task-tree__sched" data-paused="true">
+                  <PauseIcon size={10} aria-hidden />
+                  <span>{l('已暂停', 'Paused')}</span>
+                </small>
+              ) : options.inUpcoming && scheduleBadge ? (
+                <small
+                  className="task-tree__sched"
+                  data-recurring={isRecurring || undefined}
+                  title={scheduleBadge}
+                >
+                  {isRecurring ? <RepeatIcon size={10} aria-hidden /> : <ClockIcon size={10} aria-hidden />}
+                  <span>{scheduleBadge}</span>
+                </small>
+              ) : isActivePersonalCycle ? (
+                <small
+                  className="task-tree__sched"
+                  data-recurring="true"
+                  title={scheduleBadge ?? l('循环任务当期待办，打勾后进入下一期', 'Active recurring cycle')}
+                >
+                  <RepeatIcon size={10} aria-hidden />
+                </small>
+              ) : !isClosed && isRecurring && row.status === 'in_progress' ? (
+                <small
+                  className="task-tree__sched"
+                  data-recurring="true"
+                  title={scheduleBadge}
+                >
+                  <RepeatIcon size={10} aria-hidden />
+                </small>
+              ) : null}
+              {!options.inUpcoming && dueInfo?.urgent && !isClosed ? (
                 <FlagIcon size={11} fill="currentColor" className="task-icon--urgent" aria-hidden />
               ) : plannedLabel ? (
                 <small
@@ -425,25 +496,24 @@ export function TaskTree({
         {hasBranch && (
           <div className="task-tree__children">
             {sessionNodes}
-            {nested.map((child) => renderTaskNode(child, nextAncestors, includeArchivedChildren))}
+            {nested.map((child) => renderTaskNode(child, nextAncestors, options))}
           </div>
         )}
       </div>
     )
   }
 
-  const hasOpenTasks = inProgressRoots.length > 0 || todoRoots.length > 0
+  const hasOpenTasks = inProgressRoots.length > 0 || upcomingRoots.length > 0 || todoRoots.length > 0
   const hasAnyContent =
     hasOpenTasks ||
-    rules.length > 0 ||
     closedRoots.length > 0 ||
     archivedRoots.length > 0 ||
-    creatingDraftTitle !== undefined ||
-    Boolean(creatingRule)
+    creatingDraftTitle !== undefined
 
-  const showRecurringGroup = rules.length > 0 || showRecurring || Boolean(creatingRule)
   const showArchivedGroup = archivedRoots.length > 0 && (showArchived || Boolean(selectedRoot?.archived))
-  const isRecurringExpanded = searching || recurringOpen
+  const isInProgressExpanded = searching || inProgressOpen
+  const isUpcomingExpanded = searching || upcomingOpen
+  const isTodoExpanded = searching || todoOpen
   const isCompletedExpanded = searching || completedOpen
   const isArchivedExpanded = searching || archivedOpen
 
@@ -451,13 +521,11 @@ export function TaskTree({
     <nav className="task-tree" aria-label={l('任务与会话清单', 'Tasks and sessions')}>
       {error && <p role="alert">{error}</p>}
 
-      {(creatingDraftTitle !== undefined || creatingRule) && (
+      {creatingDraftTitle !== undefined && (
         <button type="button" className="task-tree__draft" aria-current="true" onClick={onFocusDraft}>
           <span className="task-checkbox task-checkbox--draft" aria-hidden />
           <span className="task-tree__draft-title">
-            {creatingRule
-              ? l('新建循环规则…', 'New recurring rule…')
-              : creatingDraftTitle?.trim() || l('新建待办…', 'New To-Do…')}
+            {creatingDraftTitle?.trim() || l('新建待办…', 'New To-Do…')}
           </span>
           <small className="task-tree__draft-badge">{l('编辑中', 'Draft')}</small>
         </button>
@@ -469,93 +537,55 @@ export function TaskTree({
         <>
           {inProgressRoots.length > 0 && (
             <div className="task-tree__group" data-group="in_progress">
-              <div className="task-tree__group-title">
+              <button
+                type="button"
+                className="task-tree__group-title task-tree__group-toggle"
+                aria-expanded={isInProgressExpanded}
+                onClick={() => setInProgressOpen((v) => !v)}
+              >
+                {isInProgressExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
                 <span>{l('进行中', 'In progress')}</span>
                 <small>{inProgressRoots.length}</small>
-              </div>
-              {inProgressRoots.map((row) => renderTaskNode(row, new Set()))}
+              </button>
+              {isInProgressExpanded && inProgressRoots.map((row) => renderTaskNode(row, new Set()))}
+            </div>
+          )}
+
+          {upcomingRoots.length > 0 && (
+            <div className="task-tree__group" data-group="upcoming">
+              <button
+                type="button"
+                className="task-tree__group-title task-tree__group-toggle"
+                aria-expanded={isUpcomingExpanded}
+                onClick={() => setUpcomingOpen((v) => !v)}
+              >
+                {isUpcomingExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
+                <span>{l('即将执行', 'Scheduled')}</span>
+                <small>{upcomingRoots.length}</small>
+              </button>
+              {isUpcomingExpanded &&
+                upcomingRoots.map((row) => renderTaskNode(row, new Set(), { inUpcoming: true }))}
             </div>
           )}
 
           {todoRoots.length > 0 && (
             <div className="task-tree__group" data-group="todo">
-              <div className="task-tree__group-title">
+              <button
+                type="button"
+                className="task-tree__group-title task-tree__group-toggle"
+                aria-expanded={isTodoExpanded}
+                onClick={() => setTodoOpen((v) => !v)}
+              >
+                {isTodoExpanded ? <ChevronDownIcon size={12} aria-hidden /> : <ChevronRightIcon size={12} aria-hidden />}
                 <span>{l('待办', 'To do')}</span>
                 <small>{todoRoots.length}</small>
-              </div>
-              {todoRoots.map((row) => renderTaskNode(row, new Set()))}
+              </button>
+              {isTodoExpanded && todoRoots.map((row) => renderTaskNode(row, new Set()))}
             </div>
           )}
 
-          {(showRecurringGroup || closedRoots.length > 0 || showArchivedGroup) && (
+          {(closedRoots.length > 0 || showArchivedGroup) && (
             <div className="task-tree__folds">
-              {showRecurringGroup && (
-                <div className="task-tree__fold-section" data-fold="recurring">
-                  <div className="task-tree__fold-head">
-                    <button
-                      type="button"
-                      className="task-tree__fold-toggle"
-                      aria-expanded={isRecurringExpanded}
-                      onClick={() => {
-                        const next = !isRecurringExpanded
-                        setRecurringOpen(next)
-                        if (next) onOpenRecurring?.()
-                      }}
-                    >
-                      {isRecurringExpanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
-                      <span>{l('循环任务', 'Recurring')}</span>
-                      {rules.length > 0 && <small>{rules.length}</small>}
-                    </button>
-                    {onCreateRule && (
-                      <Tooltip content={l('新建循环规则', 'New recurring rule')}>
-                        <button
-                          type="button"
-                          className="task-tree__fold-action"
-                          aria-label={l('新建循环规则', 'New recurring rule')}
-                          onClick={() => {
-                            setRecurringOpen(true)
-                            onCreateRule()
-                          }}
-                        >
-                          <PlusIcon size={13} aria-hidden />
-                        </button>
-                      </Tooltip>
-                    )}
-                  </div>
-                  {isRecurringExpanded && (
-                    <div className="task-tree__fold-body">
-                      {rules.length === 0 ? (
-                        <small className="task-tree__fold-empty">{l('暂无循环规则', 'No recurring rules')}</small>
-                      ) : (
-                        rules.map((rule) => {
-                          const needsReauth = taskNeedsReauthorization(rule)
-                          const isRuleActive = showRecurring && !creatingRule && (activeRuleId ? activeRuleId === rule.id : true)
-                          return (
-                            <button
-                              type="button"
-                              key={taskKey(rule)}
-                              className="task-tree__rule"
-                              aria-current={isRuleActive && activeRuleId === rule.id ? 'page' : undefined}
-                              onClick={() => onSelectRule?.(rule)}
-                            >
-                              <RepeatIcon size={13} className="recurring-inline-card__icon" aria-hidden />
-                              <span className="task-tree__rule-copy">
-                                <span className="task-tree__title">{rule.title}</span>
-                                <small className="task-tree__rule-sub">
-                                  {formatRecurrenceSummary(rule.schedule, locale)}
-                                  {rule.schedule?.paused ? ` · ${l('已暂停', 'Paused')}` : ''}
-                                </small>
-                              </span>
-                              {needsReauth && <StatusDot tone="warning" pulse />}
-                            </button>
-                          )
-                        })
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
               {closedRoots.length > 0 && (
                 <div className="task-tree__fold-section" data-fold="completed">
                   <div className="task-tree__fold-head">
@@ -604,7 +634,7 @@ export function TaskTree({
                   {isArchivedExpanded && (
                     <div className="task-tree__fold-body">
                       {archivedRoots.slice(0, searching ? archivedRoots.length : archivedLimit).map((row) =>
-                        renderTaskNode(row, new Set(), true)
+                        renderTaskNode(row, new Set(), { includeArchivedChildren: true })
                       )}
                       {!searching && archivedRoots.length > archivedLimit && (
                         <button

@@ -5,7 +5,6 @@ import {
   canEditTask,
   descendantAttention,
   lanes,
-  recurringRuleId,
   resolveLinkedSessions,
   statusLabel,
   summarizeTaskSessions,
@@ -78,11 +77,15 @@ it('excludes cancelled children from progress and counts archived completions', 
   expect(taskView(rows, '#1', '').progress.get('1')).toEqual({ done: 1, total: 2 })
 })
 
-it('separates recurring rules and historical runs while retaining one-off reminders', () => {
-  expect(recurringRuleId(task(1, { schedule: { at: 100, minutes: 20, paused: true } }))).toBe('1')
-  expect(recurringRuleId(task(2, { author: 'schedule #1' }))).toBe('1')
-  expect(recurringRuleId(task(3, { schedule: { at: 100 } }))).toBeUndefined()
-  expect(recurringRuleId(task(4, { title: 'schedule #1' }))).toBeUndefined()
+it('includes recurring tasks as first-class active scheduled tasks in taskView', () => {
+  const rows = [
+    task(1, { schedule: { at: 100, minutes: 20, paused: true } }),
+    task(2, { schedule: { at: 200 } }),
+    task(3)
+  ]
+  const view = taskView(rows, '', 'scheduled')
+  expect(view.visible.map((t) => t.id)).toEqual(['2', '1'])
+  expect(view.views.all.map((t) => t.id)).toEqual(['1', '2', '3'])
 })
 
 it('keeps equal task numbers visible and counts children only on their own host', () => {
@@ -133,13 +136,13 @@ it('keeps personal planning separate from deadlines, schedules and recurring rul
   expect(ids('today')).toEqual(['7', '5', '3', '10', '1'])
   expect(viewOf('today').views.todayUrgent.map((t) => t.id)).toEqual(['3', '5'])
   expect(ids('upcoming')).toEqual(['2'])
-  expect(ids('anytime')).toEqual(['7', '5', '4', '3', '2', '10', '1'])
+  expect(ids('anytime')).toEqual(['7', '6', '5', '4', '3', '2', '10', '1'])
   expect(ids('logbook')).toEqual(['8'])
   expect(ids('overduePlan')).toEqual(['3'])
   expect(ids('due')).toEqual(['5'])
   expect(ids('inbox')).toEqual(['4'])
   expect(ids('working')).toEqual(['10'])
-  expect(ids('ready').sort()).toEqual(['1', '3', '4', '5', '7'])
+  expect(ids('ready').sort()).toEqual(['1', '3', '4', '5', '6', '7'])
   expect(taskView(rows, '', 'today', '2026-12-18').visible.map((t) => t.id)).toEqual(['7', '5', '3', '2', '10', '1'])
 })
 

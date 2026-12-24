@@ -242,7 +242,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     }
   }
 
-  it('scopes task.list strictly to bound sessions, returns full history, and enforces title-only edit + note with session author & grant invalidation', async () => {
+  it('scopes task.list strictly to bound sessions, returns full history, and enforces title-only edit + note with session author', async () => {
     const { tasks, dispatcher, setTaskPluginEnabled, getNotifications } = setupHarness()
 
     const boundTask = tasks.command({
@@ -304,7 +304,7 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
     expect(foundBound.sessionMirrors).toBeDefined()
     expect(foundBound.sessionRefs?.sess_peer?.scopeName).toBe('Frontend')
 
-    // 2. Adding a note stamps author as session:<managedSessionId> and keeps active executionGrant intact
+    // 2. Adding a note stamps author as session:<managedSessionId>
     const noteRes = await dispatcher.handler.onRpcRequest(managedConn, {
       id: 'req-2',
       method: RPC_METHOD.TASK_CHANGE,
@@ -317,9 +317,8 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       author: 'session:sess_bound',
       note: '已定位根因并验证单测'
     })
-    expect(noted.executionGrant?.authorizationStatus).toBe('active')
 
-    // 3. Renaming title records old -> new audit trail, stamps session author, and preserves grant invalidation
+    // 3. Renaming title records old -> new audit trail and stamps session author
     const renameRes = await dispatcher.handler.onRpcRequest(managedConn, {
       id: 'req-3',
       method: RPC_METHOD.TASK_CHANGE,
@@ -333,8 +332,6 @@ describe('Managed session controlled task access (RPC Dispatcher + TaskService)'
       author: 'session:sess_bound',
       note: '标题：Original Task Title → Clarified Task Title'
     })
-    expect(renamed.executionGrant?.authorizationStatus).toBe('invalidated')
-    expect(renamed.history.some((h) => h.action === 'grant_invalidated')).toBe(true)
     expect(getNotifications()).toBe(2)
 
     // 4. Attempting to touch unbound task (by full id or short prefix) is UNAUTHORIZED

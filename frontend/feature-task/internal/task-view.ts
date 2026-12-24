@@ -7,6 +7,7 @@ import {
   type PermissionTier,
   type TaskRecurrence,
   type TaskRecord,
+  type TaskRunRecord,
   type TaskSchedule,
   type TaskSessionMirror,
   type TaskStatus
@@ -28,10 +29,90 @@ export const TASK_LAUNCH_SAFETY_OPTIONS: readonly {
 ]
 
 export function duplicateTaskFields(task: TaskRecord) {
-  const { title, description, acceptance, planned, due, tags, assigneeBotId, launchSafetyMode,
-    nativeLaunchMode, priority } = task
-  return { title, description, acceptance, planned, due, tags, assigneeBotId, launchSafetyMode,
-    nativeLaunchMode, priority }
+  const {
+    title,
+    description,
+    acceptance,
+    planned,
+    due,
+    tags,
+    assigneeBotId,
+    launchSafetyMode,
+    nativeLaunchMode,
+    priority
+  } = task
+  return {
+    title,
+    description,
+    acceptance,
+    planned,
+    due,
+    tags: [...tags],
+    assigneeBotId,
+    launchSafetyMode,
+    nativeLaunchMode,
+    priority
+  }
+}
+
+export function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
+export function isActivePersonalRecurringCycle(
+  task: Pick<TaskRecord, 'status' | 'schedule' | 'assigneeBotId' | 'activeCycleRunId'>
+): boolean {
+  return Boolean(
+    task.status === 'todo' &&
+      isRecurringSchedule(task.schedule) &&
+      !task.assigneeBotId &&
+      task.activeCycleRunId
+  )
+}
+
+export function isUpcomingScheduledTask(
+  task: Pick<TaskRecord, 'status' | 'schedule' | 'assigneeBotId' | 'activeCycleRunId'>
+): boolean {
+  return Boolean(task.status === 'todo' && task.schedule && !isActivePersonalRecurringCycle(task))
+}
+
+export function runStatusLabel(status: TaskRunRecord['status'], locale: 'zh' | 'en'): string {
+  switch (status) {
+    case 'running':
+      return locale === 'zh' ? '运行中' : 'Running'
+    case 'done':
+      return locale === 'zh' ? '已完成' : 'Done'
+    case 'todo':
+      return locale === 'zh' ? '待打卡' : 'Pending'
+    case 'failed':
+      return locale === 'zh' ? '失败' : 'Failed'
+    case 'cancelled':
+      return locale === 'zh' ? '已取消' : 'Cancelled'
+    case 'skipped':
+      return locale === 'zh' ? '已跳过' : 'Skipped'
+  }
+}
+
+export function runStatusTone(
+  status: TaskRunRecord['status']
+): 'running' | 'warning' | 'error' | 'muted' | 'idle' {
+  switch (status) {
+    case 'running':
+      return 'running'
+    case 'failed':
+      return 'error'
+    case 'todo':
+      return 'warning'
+    case 'done':
+      return 'idle'
+    case 'cancelled':
+    case 'skipped':
+      return 'muted'
+  }
 }
 
 export function taskLaunchSafetyOptions(assignee?: { readonly agentKind?: string | null; readonly supportedSafetyModes?: readonly PermissionTier[]; readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[] }) {
@@ -50,33 +131,6 @@ export function safetyModeShortLabel(mode?: PermissionTier | null, locale: 'zh' 
   const found = TASK_LAUNCH_SAFETY_OPTIONS.find((opt) => opt.value === (mode ?? 'inherit'))
   if (!found) return mode ?? (locale === 'zh' ? '继承权限' : 'Inherit')
   return locale === 'zh' ? found.shortZh : found.shortEn
-}
-
-export function taskNeedsReauthorization(
-  task: Pick<TaskRecord, 'assigneeBotId' | 'executionGrant' | 'schedule'>
-): boolean {
-  if (!task.assigneeBotId || !task.schedule) return false
-  return !task.executionGrant || task.executionGrant.authorizationStatus !== 'active'
-}
-
-export function taskReauthMessage(
-  task: Pick<TaskRecord, 'executionGrant'>,
-  locale: 'zh' | 'en' = 'zh'
-): string {
-  const status = task.executionGrant?.authorizationStatus
-  if (status === 'authorization_revoked') {
-    return locale === 'zh'
-      ? '原授权已被撤销，需本人重新授权后恢复自动执行'
-      : 'Authorization was revoked. Re-authorize to resume automatic runs.'
-  }
-  if (status === 'invalidated') {
-    return locale === 'zh'
-      ? '任务内容或配置已变更，原授权已失效，需重新授权'
-      : 'Task content changed and the previous grant was invalidated. Re-authorize to resume.'
-  }
-  return locale === 'zh'
-    ? '缺少有效执行授权，已暂停自动触发，请重新授权'
-    : 'Missing execution grant; automatic runs are paused until re-authorized.'
 }
 
 export const lanes = {
@@ -621,6 +675,87 @@ export function formatRecurrenceSummary(
   return locale === 'zh' ? `每 ${interval} 天 ${time}` : `Every ${interval} days ${time}`
 }
 
+export function formatScheduleCompactBadge(
+  schedule: TaskSchedule,
+  today: string,
+  locale: 'zh' | 'en'
+): string {
+  if (isRecurringSchedule(schedule)) {
+    const rec = schedule.recurrence
+    if (!rec) {
+      return locale === 'zh' ? `每 ${schedule.minutes} 分钟` : `Every ${schedule.minutes}m`
+    }
+    const time = rec.timeOfDay || '09:00'
+    if (rec.mode === 'after_completion') {
+      const n = rec.afterDays ?? 1
+      return locale === 'zh' ? `完成后 ${n} 天` : `${n}d after done`
+    }
+    const freq = rec.frequency ?? 'daily'
+    if (freq === 'custom_minutes') {
+      const mins = rec.minutes ?? schedule.minutes ?? 60
+      return locale === 'zh' ? `每 ${mins} 分钟` : `Every ${mins}m`
+    }
+    if (freq === 'weekdays') {
+      return locale === 'zh' ? `工作日 ${time}` : `Weekdays ${time}`
+    }
+    if (freq === 'weekly') {
+      const zhNames = ['', '一', '二', '三', '四', '五', '六', '日']
+      const enNames = ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+      const days = [...(rec.daysOfWeek ?? [1])].sort((a, b) => a - b)
+      const label =
+        locale === 'zh'
+          ? `每周${days.map((d) => zhNames[d] ?? d).join('、')}`
+          : `Weekly ${days.map((d) => enNames[d] ?? d).join(',')}`
+      return `${label} ${time}`
+    }
+    if (freq === 'monthly') {
+      const dom = rec.dayOfMonth ?? 1
+      if (dom === 'last') {
+        return locale === 'zh' ? `月末 ${time}` : `Month end ${time}`
+      }
+      return locale === 'zh' ? `每月 ${dom} 号 ${time}` : `Day ${dom} ${time}`
+    }
+    const interval = rec.interval ?? 1
+    if (interval === 1) {
+      return locale === 'zh' ? `每天 ${time}` : `Daily ${time}`
+    }
+    return locale === 'zh' ? `每 ${interval} 天 ${time}` : `Every ${interval}d ${time}`
+  }
+
+  const d = new Date(schedule.at)
+  const dayStr = localDay(d)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${formatShortDay(dayStr, today, locale)} ${hh}:${mm}`
+}
+
+export function formatScheduleNextRun(
+  schedule: TaskSchedule,
+  locale: 'zh' | 'en'
+): { readonly label: string; readonly timeZoneHint?: string } {
+  const tz = schedule.recurrence?.timeZone
+  const localTz = browserTimeZone()
+  const useTz = tz && tz.trim() ? tz.trim() : undefined
+  try {
+    const d = new Date(schedule.at)
+    const label = d.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', {
+      ...(useTz ? { timeZone: useTz } : {}),
+      year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    })
+    return {
+      label,
+      ...(useTz && useTz !== localTz ? { timeZoneHint: useTz } : {})
+    }
+  } catch {
+    return { label: formatTaskDate(schedule.at, locale) }
+  }
+}
+
 export function defaultRecurrenceForPreset(
   preset: string,
   hasBot: boolean,
@@ -634,13 +769,7 @@ export function defaultRecurrenceForPreset(
   const baseMissed = previous?.missedPolicy ?? (hasBot ? 'remind_only' : 'catch_up_once')
   const launch = hasBot && previous?.nativeLaunchMode ? { nativeLaunchMode: previous.nativeLaunchMode }
     : hasBot && previous?.launchSafetyMode ? { launchSafetyMode: previous.launchSafetyMode } : {}
-  const timeZone = (() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-    } catch {
-      return 'UTC'
-    }
-  })()
+  const timeZone = previous?.timeZone || browserTimeZone()
   if (preset === 'daily') {
     return { mode: 'calendar', frequency: 'daily', interval: 1, timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
@@ -657,28 +786,6 @@ export function defaultRecurrenceForPreset(
     return { mode: 'after_completion', afterDays: 7, timeOfDay, timeZone, missedPolicy: baseMissed, ...launch }
   }
   return undefined
-}
-
-export function hasActiveRuleInstance(
-  rows: readonly Pick<TaskRecord, 'sourceRuleId' | 'author' | 'archived' | 'status'>[],
-  ruleId: string
-): boolean {
-  return rows.some(
-    (t) =>
-      !t.archived &&
-      (t.status === 'todo' || t.status === 'in_progress') &&
-      (t.sourceRuleId === ruleId || (!t.sourceRuleId && t.author === `schedule ${ruleId}`))
-  )
-}
-
-// Existing runs carry sourceRuleId or the scheduler's author, including runs whose rule was removed.
-export function recurringRuleId(
-  t: Pick<TaskRecord, 'id' | 'author' | 'schedule' | 'sourceRuleId'>
-): string | undefined {
-  if (isRecurringSchedule(t.schedule)) return String(t.id)
-  if (t.sourceRuleId) return String(t.sourceRuleId)
-  const match = /^schedule (?:#([1-9]\d*)|([A-Za-z0-9_-]+))$/.exec(t.author)
-  return match?.[1] ?? match?.[2] ?? undefined
 }
 
 export function upcomingDayOf(t: Pick<TaskRecord, 'planned' | 'due' | 'schedule'>, today: string): string | undefined {
@@ -723,13 +830,12 @@ export function taskView(
       .includes(term)
   })
   const active = matches.filter((t) => !t.archived)
-  const personalActive = active.filter((t) => !isRecurringSchedule(t.schedule))
-  const inProgress = personalActive.filter((t) => t.status === 'in_progress')
-  const todo = personalActive.filter((t) => t.status === 'todo')
-  const closed = personalActive.filter((t) => t.status === 'done' || t.status === 'cancelled')
+  const inProgress = active.filter((t) => t.status === 'in_progress')
+  const todo = active.filter((t) => t.status === 'todo')
+  const closed = active.filter((t) => t.status === 'done' || t.status === 'cancelled')
   const scheduled = active.filter((t) => !!t.schedule)
   const archive = matches.filter((t) => t.archived)
-  const open = personalActive.filter((t) => t.status !== 'done' && t.status !== 'cancelled')
+  const open = active.filter((t) => t.status !== 'done' && t.status !== 'cancelled')
 
   const isDueTodayOrOverdue = (t: TaskRecord) => t.due != null && localDay(new Date(t.due)) <= today
   const isOverduePlan = (t: TaskRecord) => Boolean(t.planned && t.planned < today)
@@ -758,7 +864,7 @@ export function taskView(
   }
   const views = {
     ...planning,
-    all: personalActive,
+    all: active,
     inProgress,
     todo,
     closed,
@@ -779,8 +885,8 @@ export function taskView(
   const visible = Object.hasOwn(filters, filter)
     ? [...filters[filter]!]
     : filter
-      ? personalActive.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
-      : [...personalActive]
+      ? active.filter((t) => t.status === (filter === 'completed' ? 'done' : filter))
+      : [...active]
   if (filter === 'ready') {
     visible.sort((a, b) => a.priority - b.priority || (a.due ?? Infinity) - (b.due ?? Infinity) || newestTaskFirst(a, b))
   } else if (filter === 'upcoming') {

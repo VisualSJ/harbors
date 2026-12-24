@@ -4,8 +4,11 @@ import {
   checklistCounts,
   duplicateTaskFields,
   defaultRecurrenceForPreset,
+  formatScheduleCompactBadge,
+  formatScheduleNextRun,
   formatTaskHistoryAuthor,
-  taskReauthMessage,
+  isActivePersonalRecurringCycle,
+  isUpcomingScheduledTask,
   parseChecklist,
   serializeChecklist,
   taskMarkdown,
@@ -85,14 +88,26 @@ it('offers only modes supported by the selected engine', () => {
   expect(taskLaunchSafetyOptions({ agentKind: 'antigravity', supportedSafetyModes: ['bypass'] }).at(-1)?.en).toBe('Turbo')
 })
 
-it('duplicates native mode without copying execution state and preserves explicit presets', () => {
+it('duplicates native mode without copying schedule, runs, or execution state and classifies upcoming vs active personal cycles', () => {
   const nativeLaunchMode = { agent: 'custom', value: 'fast' }
   const fields = duplicateTaskFields(makeTask('a', {
-    status: 'done', assigneeBotId: 'bot', sessionIds: ['session'], nativeLaunchMode
+    status: 'done',
+    assigneeBotId: 'bot',
+    sessionIds: ['session'],
+    nativeLaunchMode,
+    schedule: { at: 123456, recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00' } },
+    activeCycleRunId: 'slot-1',
+    launchError: 'boom',
+    runs: [{ runId: 'slot-1', triggeredAtMs: 100, status: 'done' }]
   }))
   expect(fields).toMatchObject({ assigneeBotId: 'bot', nativeLaunchMode })
   expect(fields).not.toHaveProperty('sessionIds')
   expect(fields).not.toHaveProperty('status')
+  expect(fields).not.toHaveProperty('schedule')
+  expect(fields).not.toHaveProperty('runs')
+  expect(fields).not.toHaveProperty('activeCycleRunId')
+  expect(fields).not.toHaveProperty('launchError')
+
   for (const preset of ['daily', 'weekdays', 'weekly', 'monthly', 'after_7d']) {
     const rule = defaultRecurrenceForPreset(preset, true)!
     expect(rule.launchSafetyMode).toBeUndefined()
@@ -101,8 +116,24 @@ it('duplicates native mode without copying execution state and preserves explici
     expect(change({ ...rule, nativeLaunchMode })?.nativeLaunchMode).toEqual(nativeLaunchMode)
     expect(change({ ...rule, launchSafetyMode: 'plan' })?.launchSafetyMode).toBe('plan')
   }
-  const revoked = { authorizationStatus: 'authorization_revoked' } as TaskRecord['executionGrant']
-  expect(taskReauthMessage({ executionGrant: revoked })).toContain('本人重新授权')
+
+  // Unified classification: waiting scheduled tasks -> upcoming; active personal recurring cycle -> todo
+  const waitingRec = makeTask('r1', {
+    status: 'todo',
+    schedule: { at: Date.UTC(2026, 6, 1, 1, 0), recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:00', timeZone: 'Asia/Shanghai' } }
+  })
+  expect(isUpcomingScheduledTask(waitingRec)).toBe(true)
+  expect(isActivePersonalRecurringCycle(waitingRec)).toBe(false)
+  expect(formatScheduleCompactBadge(waitingRec.schedule!, '2026-07-01', 'zh')).toBe('每天 09:00')
+  expect(formatScheduleNextRun(waitingRec.schedule!, 'zh').label).toBeTruthy()
+
+  const activePersonal = makeTask('r2', {
+    status: 'todo',
+    activeCycleRunId: 'slot-2026-07-01T09-00',
+    schedule: { at: Date.UTC(2026, 6, 2, 1, 0), recurrence: { mode: 'calendar', frequency: 'weekdays', timeOfDay: '09:00' } }
+  })
+  expect(isActivePersonalRecurringCycle(activePersonal)).toBe(true)
+  expect(isUpcomingScheduledTask(activePersonal)).toBe(false)
 })
 
 it('formats session:<id> history authors from live sessions, snapshots, bot fallback, or graceful generic label', () => {

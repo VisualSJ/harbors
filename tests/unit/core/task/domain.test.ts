@@ -98,6 +98,7 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
   })
   expect(taskDocument({ ...base, author: 'system' }).author).toBe('system')
   expect(taskDocument({ ...base, author: 'schedule #2' }).author).toBe('schedule #2')
+  // Legacy executionGrant fields in old SQLite rows are silently dropped without crashing
   expect(
     taskDocument({
       ...base,
@@ -114,8 +115,8 @@ it('normalizes legacy records and persists task documents in SQLite', () => {
         grantedAtMs: 1000,
         authorizationStatus: 'active'
       }
-    }).executionGrant?.grantId
-  ).toBe('grant_1')
+    }).executionGrant
+  ).toBeUndefined()
   expect(
     taskDocument({
       ...base,
@@ -382,4 +383,40 @@ it('discards malformed native launch settings when reading a task', () => {
     const record = { ...task, nativeLaunchMode } as unknown as TaskRecord
     expect(taskDocument(record).nativeLaunchMode).toBeUndefined()
   }
+})
+
+it('normalizes legacy sourceRuleId, pendingLaunchOverride, and runs sorting/filtering in taskDocument', () => {
+  const base = add([], '1', { title: 'Scheduled' }, 'user')
+
+  const normalized = taskDocument({
+    ...base,
+    sourceRuleId: 'legacy-rule-1',
+    pendingLaunchOverride: { launchSafetyMode: 'plan' },
+    runs: [
+      { runId: 'slot-a', triggeredAtMs: 2000, status: 'done' },
+      { runId: 'slot-c', triggeredAtMs: 2000, status: 'failed', error: 'err' },
+      { runId: 'slot-b', triggeredAtMs: 2000, status: 'done' },
+      { runId: 'slot-b', triggeredAtMs: 2000, status: 'done' },
+      { runId: 'slot-old', triggeredAtMs: 1000, status: 'done' },
+      { invalid: true }
+    ]
+  } as unknown as TaskRecord)
+
+  expect(normalized.sourceRuleId).toBe('legacy-rule-1')
+  expect(normalized.pendingLaunchOverride).toEqual({ launchSafetyMode: 'plan' })
+  expect(normalized.runs?.map((r) => `${r.runId}@${r.triggeredAtMs}`)).toEqual([
+    'slot-c@2000',
+    'slot-b@2000',
+    'slot-b@2000',
+    'slot-a@2000',
+    'slot-old@1000'
+  ])
+
+  // Array or primitive pendingLaunchOverride is discarded safely
+  expect(
+    taskDocument({
+      ...base,
+      pendingLaunchOverride: ['not-an-object'] as unknown as TaskRecord['pendingLaunchOverride']
+    }).pendingLaunchOverride
+  ).toBeUndefined()
 })

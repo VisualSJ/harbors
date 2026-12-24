@@ -191,7 +191,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       t.assigneeBotId &&
       !t.archived &&
       t.status === 'in_progress' &&
-      (sessionIds.length === 0 || t.dispatchRequestedAtMs !== undefined) &&
+      (t.activeLaunchId !== undefined || sessionIds.length === 0 || t.dispatchRequestedAtMs !== undefined) &&
       !t.launchError
     ) {
       const botHost = resourceHost(t.assigneeBotId)
@@ -243,6 +243,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       params.minutes !== undefined ||
       params.recurrence !== undefined ||
       params.keepCurrentInstance !== undefined ||
+      params.endRecurrence !== undefined ||
       params.runNowSafetyMode !== undefined ||
       params.runNowNativeLaunchMode !== undefined
     ) {
@@ -404,16 +405,8 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
           return rpcErr(id, createHarborError('INVALID_ARGUMENT', error instanceof Error ? error.message : '任务操作失败'))
         }
       }
-      const actor =
-        endpoint(conn) === 'device' && conn.fullTrust !== true
-          ? {
-              kind: 'remote_device' as const,
-              deviceId: conn.deviceId ?? conn.id,
-              canExecute: conn.deviceCapabilities?.taskExecute === true
-            }
-          : { kind: 'local_admin' as const }
       try {
-        const updated = ctx.deps.tasks.command(parsed.data, actor)
+        const updated = ctx.deps.tasks.command(parsed.data, { kind: 'user' })
         ctx.deps.onTasksChanged?.()
         return rpcOk(id, projectTask(updated, false))
       } catch (error) {

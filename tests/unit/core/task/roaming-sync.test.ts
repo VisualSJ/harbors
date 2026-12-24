@@ -214,12 +214,12 @@ it('deterministically breaks offline concurrent dependency cycles so both replic
   }
 })
 
-it('derives deterministic recurring slot UIDs so two offline replicas never spawn duplicate instances', () => {
+it('derives deterministic in-place runIds in runs OR-Set so two offline replicas merge idempotently without duplicates', () => {
   const start = 10_000_000
   const a = createTaskService(':memory:', { nodeId: NODE_A, now: () => start })
   const b = createTaskService(':memory:', { nodeId: NODE_B, now: () => start })
   try {
-    const rule = a.command({
+    const task = a.command({
       action: 'create',
       fields: { title: 'Daily standup' },
       at: start + 60_000,
@@ -231,12 +231,76 @@ it('derives deterministic recurring slot UIDs so two offline replicas never spaw
     b.tick(start + 60_000 + 5_000)
     syncBoth(a, b)
 
-    const instancesA = a.list().filter((t) => !t.schedule?.minutes)
-    const instancesB = b.list().filter((t) => !t.schedule?.minutes)
-    expect(instancesA).toHaveLength(1)
-    expect(instancesB).toHaveLength(1)
-    expect(instancesA[0]!.id).toBe(`rec-${rule.id}-0`)
-    expect(instancesB[0]!.id).toBe(`rec-${rule.id}-0`)
+    expect(a.list()).toHaveLength(1)
+    expect(b.list()).toHaveLength(1)
+    const taskA = a.list()[0]!
+    const taskB = b.list()[0]!
+    expect(taskA.id).toBe(task.id)
+    expect(taskA.runs).toHaveLength(1)
+    expect(taskB.runs).toHaveLength(1)
+    expect(taskA.runs?.[0]?.runId).toBe('slot-0')
+    expect(taskB.runs?.[0]?.runId).toBe('slot-0')
+    expect(taskA.activeCycleRunId).toBe('slot-0')
+    expect(taskB.activeCycleRunId).toBe('slot-0')
+  } finally {
+    a.close()
+    b.close()
+  }
+})
+
+it('skips tick on non-owning ledger peer for peer-owned Bot recurring tasks while owning host triggers locally', () => {
+  let clock = Date.UTC(2026, 6, 1, 8, 0, 0)
+  const a = createTaskService(':memory:', {
+    nodeId: NODE_A,
+    now: () => clock,
+    isLedgerPeer: (hostId) => hostId === NODE_B,
+    isPeerOnline: () => true
+  })
+  const b = createTaskService(':memory:', {
+    nodeId: NODE_B,
+    now: () => clock,
+    isLedgerPeer: (hostId) => hostId === NODE_A,
+    isPeerOnline: () => true
+  })
+  try {
+    // Created on A, assigned to Bot living on ledger peer B
+    const task = a.command({
+      action: 'create',
+      fields: { title: 'Peer B daily report', assigneeBotId: `@${NODE_B}/bot-b` },
+      recurrence: {
+        mode: 'calendar',
+        frequency: 'daily',
+        interval: 1,
+        timeOfDay: '09:00',
+        timeZone: 'UTC',
+        missedPolicy: 'catch_up_once'
+      }
+    })
+    const initialAt = task.schedule!.at
+    syncBoth(a, b)
+
+    // At 09:00, A ticks first — must completely skip (no schedule advance, no run, no status change)
+    clock = initialAt
+    a.tick(clock)
+    const onA = a.list().find((t) => t.id === task.id)!
+    expect(onA.status).toBe('todo')
+    expect(onA.schedule!.at).toBe(initialAt)
+    expect(onA.runs ?? []).toHaveLength(0)
+
+    // B owns bot-b locally — B triggers in-place and readies local Bot dispatch
+    b.tick(clock)
+    const onB = b.list().find((t) => t.id === task.id)!
+    expect(onB.status).toBe('in_progress')
+    expect(onB.assigneeBotId).toBe('bot-b')
+    expect(onB.runs).toHaveLength(1)
+    expect(b.readyForBot().map((t) => t.id)).toContain(task.id)
+    b.linkSession(task.id, onB.version, 'sess-b-1', undefined, 'bot-b', onB.activeLaunchId)
+
+    // Sync back to A — A sees the run with qualified sessionId `@NODE_B/sess-b-1`
+    syncBoth(a, b)
+    const syncedA = a.list().find((t) => t.id === task.id)!
+    expect(syncedA.runs).toHaveLength(1)
+    expect(syncedA.runs?.[0]?.sessionId).toBe(`@${NODE_B}/sess-b-1`)
   } finally {
     a.close()
     b.close()
