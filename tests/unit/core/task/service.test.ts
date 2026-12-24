@@ -54,15 +54,43 @@ it('manages the personal task lifecycle, blockers, comments, archive and guarded
     expect(() => tasks.command({ action: 'edit', id: main.id, fields: { title: 'Blocked' } })).toThrow(
       '已归档任务不可直接修改'
     )
+    // Archiving parent cascades to unarchived descendants
+    expect(tasks.list().find((t) => t.id === sub.id)?.archived).toBe(true)
+
+    // External depends reference outside the subtree blocks cascade permanent deletion
+    const downstream = tasks.command({
+      action: 'create',
+      fields: { title: 'Downstream consumer', depends: [sub.id] }
+    })
     expect(() => tasks.command({ action: 'delete', id: main.id })).toThrow('请先解除指向该任务的子任务或前置依赖引用')
 
-    tasks.command({ action: 'edit', id: sub.id, fields: { parent: null } })
-    tasks.command({ action: 'delete', id: main.id })
-    expect(tasks.list().map((t) => t.id)).toEqual([dep.id, sub.id])
+    // Restoring only child blocks deleting archived parent until child is re-archived or detached
+    tasks.command({ action: 'edit', id: downstream.id, fields: { depends: [] } })
+    tasks.command({ action: 'restore', id: sub.id })
+    expect(tasks.list().find((t) => t.id === sub.id)?.archived).toBe(false)
+    expect(() => tasks.command({ action: 'delete', id: main.id })).toThrow('请先归档全部子任务')
 
+    // Restoring archived parent cascades restore to archived descendants; archiving parent cascades archive
     tasks.command({ action: 'archive', id: sub.id })
-    const restored = tasks.command({ action: 'restore', id: sub.id })
-    expect(restored.archived).toBe(false)
+    const restoredParent = tasks.command({ action: 'restore', id: main.id })
+    expect(restoredParent.archived).toBe(false)
+    expect(tasks.list().find((t) => t.id === sub.id)?.archived).toBe(false)
+
+    // Archived open subtask no longer blocks parent from completing
+    const openSub = tasks.command({
+      action: 'create',
+      fields: { title: 'Deferred subtask', parent: main.id }
+    })
+    tasks.command({ action: 'reopen', id: main.id })
+    expect(() => tasks.command({ action: 'complete', id: main.id })).toThrow('请先完成未结束的子任务或前置依赖')
+    tasks.command({ action: 'archive', id: openSub.id })
+    expect(tasks.command({ action: 'complete', id: main.id }).status).toBe('done')
+
+    // Archiving parent cascades to remaining unarchived descendants, and deleting parent deletes entire subtree bottom-up
+    tasks.command({ action: 'archive', id: main.id })
+    expect(tasks.list().find((t) => t.id === sub.id)?.archived).toBe(true)
+    tasks.command({ action: 'delete', id: main.id })
+    expect(tasks.list().map((t) => t.id)).toEqual([dep.id, downstream.id])
   } finally {
     tasks.close()
   }

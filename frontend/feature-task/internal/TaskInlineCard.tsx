@@ -64,6 +64,8 @@ import {
 export interface TaskAssigneeChoice {
   readonly id: string
   readonly name: string
+  readonly icon?: string | null
+  readonly seed?: string
   readonly agentKind?: string | null
   readonly supportedSafetyModes?: readonly PermissionTier[]
   readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]

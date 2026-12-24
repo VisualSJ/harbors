@@ -404,6 +404,7 @@ export interface TaskRecord extends TaskFields {
   status: TaskStatus
   archived: boolean
   created: number
+  updatedAt?: number
   author: string
   sessionIds?: string[]
   sessionId?: string

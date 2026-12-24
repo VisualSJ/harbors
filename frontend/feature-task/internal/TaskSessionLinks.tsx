@@ -1,16 +1,14 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowUpIcon,
-  BotIcon,
-  ChatIcon,
   CheckIcon,
   CloseIcon,
-  FolderIcon,
   LinkIcon,
   PlusIcon,
   Popover,
+  ScopeIcon,
   SearchIcon,
-  StatusDot,
+  SessionKindIcon,
   StatusIcon,
   TerminalIcon,
   Tooltip,
@@ -25,6 +23,8 @@ import {
 export interface TaskSessionCreateTarget {
   readonly id: string
   readonly name: string
+  readonly icon?: string | null
+  readonly seed?: string
 }
 
 function stripInlineMarkdown(raw: string): string {
@@ -37,12 +37,6 @@ function stripInlineMarkdown(raw: string): string {
     .replace(/(^|\s)[#>-]+\s+/g, '$1')
     .replace(/\s+/g, ' ')
     .trim()
-}
-
-function kindIcon(kind: TaskLinkedSessionOption['kind']) {
-  if (kind === 'bot') return <BotIcon size={12} aria-hidden />
-  if (kind === 'terminal') return <TerminalIcon size={12} aria-hidden />
-  return <ChatIcon size={12} aria-hidden />
 }
 
 function kindLabel(kind: TaskLinkedSessionOption['kind'], locale: 'zh' | 'en') {
@@ -153,11 +147,12 @@ export function TaskSessionLinkPopover({
                   </span>
                   <span className="task-session-picker__main">
                     <span className="task-session-picker__row1">
-                      <StatusDot tone={tone} pulse={tone === 'running' || tone === 'warning'} />
+                      <StatusIcon tone={tone} pulse={tone === 'running' || tone === 'warning'} title={statusText}>
+                        <SessionKindIcon kind={s.kind} size={15} />
+                      </StatusIcon>
                       <span className="task-session-picker__title">{s.title}</span>
                     </span>
                     <span className="task-session-picker__meta">
-                      {kindIcon(s.kind)}
                       <span>
                         {[s.scopeName || kindLabel(s.kind, locale), statusText].filter(Boolean).join(' · ')}
                       </span>
@@ -257,7 +252,7 @@ export function TaskNewSessionPopover({
                         onStart('bot', bot.id)
                       }}
                     >
-                      <BotIcon size={13} aria-hidden />
+                      <ScopeIcon kind="bot" icon={bot.icon} seed={bot.seed ?? bot.name} size={14} />
                       <span className="task-session-picker__title">{bot.name}</span>
                       <small className="task-new-session__action">{l('新建对话', 'New chat')}</small>
                     </button>
@@ -277,7 +272,7 @@ export function TaskNewSessionPopover({
                           onStart('project', ws.id)
                         }}
                       >
-                        <FolderIcon size={13} aria-hidden />
+                        <ScopeIcon kind="project" icon={ws.icon} seed={ws.seed ?? ws.name} size={14} />
                         <span className="task-session-picker__title">{ws.name}</span>
                         <small className="task-new-session__action">{l('新建对话', 'New chat')}</small>
                       </button>
@@ -399,7 +394,9 @@ export function TaskLinkedSessionsList({
             <div className="task-session-item" data-pending-new="true">
               <div className="task-session-item__main">
                 <span className="task-session-item__top">
-                  <span className="task-session-item__kind">{kindIcon(pendingNewSession.kind)}</span>
+                  <span className="task-session-item__kind">
+                    <SessionKindIcon kind={pendingNewSession.kind} size={15} />
+                  </span>
                   <span className="task-session-item__name">{pendingNewSession.label}</span>
                   <span className="task-session-item__state">
                     {pendingNewSession.kind === 'terminal'
@@ -445,7 +442,7 @@ export function TaskLinkedSessionsList({
                 >
                   <span className="task-session-item__top">
                     <StatusIcon tone={item.tone} pulse={item.pulse} title={item.stateText}>
-                      {kindIcon(item.kind)}
+                      <SessionKindIcon kind={item.kind} size={15} />
                     </StatusIcon>
                     <span className="task-session-item__name" title={displayHead}>
                       {displayHead}

@@ -26,9 +26,10 @@ import {
   ArchiveIcon,
   Banner,
   BoardIcon,
-  BotIcon,
   Button,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CloseIcon,
   ConfirmDialog,
   Disclosure,
@@ -39,8 +40,10 @@ import {
   PlusIcon,
   RotateCcwIcon,
   SearchIcon,
+  SessionKindIcon,
   SortIcon,
   StatusDot,
+  StatusIcon,
   TaskIcon,
   Tooltip,
   TooltipProvider,
@@ -53,7 +56,19 @@ import {
 } from '../../design-system/index.js'
 import { MarkdownContent } from '../../markdown-renderer/index.js'
 import { type HostedTask, tasks as taskApi, useTaskList } from '../../state-tasks/index.js'
-import { localDay, taskKey } from './task-planning.js'
+import {
+  canPermanentlyDeleteTask,
+  collectHostSubtree,
+  localDay,
+  taskKey
+} from './task-planning.js'
+import {
+  DEFAULT_ARCHIVE_VIEW_STATE,
+  TaskArchiveView,
+  belongsToOpenUnarchivedParent,
+  type ArchiveSegment,
+  type TaskArchiveViewState
+} from './TaskArchiveView.js'
 import { TaskTree, sortOpenRootTasks, taskPath, type TaskSortMode } from './TaskTree.js'
 import { TaskBoard } from './TaskBoard.js'
 import { TaskSyncLogDrawer } from './TaskSyncLogDrawer.js'
@@ -71,8 +86,10 @@ import {
   duplicateTaskFields,
   formatTaskDate,
   formatTaskHistoryAuthor,
+  matchesTaskSearch,
   needsAttention,
   newestTaskFirst,
+  recentlyUpdatedTaskFirst,
   runStatusLabel,
   runStatusTone,
   sessionTargets,
@@ -82,6 +99,8 @@ import {
   taskView,
   type TaskLinkedSessionOption
 } from './task-view.js'
+
+type TaskLayoutMode = 'list' | 'board' | 'archive'
 
 function readSelection(key?: string) {
   if (!key) return
@@ -97,7 +116,9 @@ function readSelection(key?: string) {
             ? String(saved.selected)
             : undefined,
       host: id(saved.selectedHost),
-      layout: saved.layout === 'board' ? 'board' : 'list',
+      layout: (
+        saved.layout === 'board' ? 'board' : saved.layout === 'archive' ? 'archive' : 'list'
+      ) as TaskLayoutMode,
       sort: (
         saved.sort === 'priority' || saved.sort === 'due' || saved.sort === 'created'
           ? saved.sort
@@ -176,6 +197,7 @@ export interface Props {
     readonly id: string
     readonly name: string
     readonly host: string
+    readonly icon?: string | null
     readonly agentKind?: string | null
     readonly supportedSafetyModes?: readonly import('@harbor/contracts').PermissionTier[]
     readonly nativeLaunchModes?: readonly import('@harbor/contracts').AgentConfigChoice[]
@@ -184,6 +206,7 @@ export interface Props {
     readonly id: string
     readonly name: string
     readonly host: string
+    readonly icon?: string | null
   }[]
   sessions?: readonly TaskLinkedSessionOption[]
   onOpenSession?: (sessionId: string) => OpenSessionOutcome | void
@@ -272,8 +295,12 @@ export function TaskCenter({
 
   const [query, search] = useReleaseState('query', '')
   const [searchOpen, setSearchOpen] = useState(false)
-  const [showArchived, setShowArchived] = useState(false)
-  const [layout, setLayout] = useReleaseState('layout', saved?.layout ?? 'list')
+  const [archiveViewState, setArchiveViewState] = useState<TaskArchiveViewState>(DEFAULT_ARCHIVE_VIEW_STATE)
+  const [returnToArchive, setReturnToArchive] = useState(false)
+  const returnToArchiveRef = useRef(returnToArchive)
+  returnToArchiveRef.current = returnToArchive
+  const [expandedDetailSubtasks, setExpandedDetailSubtasks] = useState<ReadonlySet<string>>(() => new Set())
+  const [layout, setLayout] = useReleaseState<TaskLayoutMode>('layout', saved?.layout ?? 'list')
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   const [sortMode, setSortMode] = useReleaseState<TaskSortMode>('sort', saved?.sort ?? 'smart')
@@ -370,6 +397,7 @@ export function TaskCenter({
     () =>
       assignees.map((a) => ({
         ...a,
+        seed: a.name,
         name: hasPeers && a.host ? `${a.name} · ${hostName(a.host)}` : a.name
       })),
     [assignees, hasPeers, hosts, localName]
@@ -378,6 +406,7 @@ export function TaskCenter({
     () =>
       workspaces.map((w) => ({
         ...w,
+        seed: w.name,
         name: hasPeers && w.host ? `${w.name} · ${hostName(w.host)}` : w.name
       })),
     [workspaces, hasPeers, hosts, localName]
@@ -553,7 +582,9 @@ export function TaskCenter({
     }
   }, [active, storageKey, selection?.id, selection?.host, layout, sortMode])
 
-  const workingCount = allRows.filter((row) => !row.archived && row.status === 'in_progress').length
+  const workingCount = allRows.filter(
+    (row) => !row.archived && !isRecurringSchedule(row.schedule) && row.status === 'in_progress'
+  ).length
   useEffect(() => {
     if (active && loaded) onAttentionChange?.(workingCount)
   }, [active, loaded, workingCount, onAttentionChange])
@@ -578,13 +609,86 @@ export function TaskCenter({
       : ''
 
   const { views, progress, progressByHost, relations } = taskView(allRows, query, 'anytime', today)
+  const lowerQuery = query.trim().toLowerCase()
+  const hasCriteria = lowerQuery.length > 0
+
+  const matchedKeys = useMemo(
+    () =>
+      hasCriteria
+        ? new Set(allRows.filter((r) => matchesTaskSearch(r, lowerQuery)).map((r) => taskKey(r)))
+        : undefined,
+    [allRows, hasCriteria, lowerQuery]
+  )
+
+  const allStandaloneClosed = useMemo(
+    () =>
+      allRows.filter(
+        (r) =>
+          !r.archived &&
+          (r.status === 'done' || r.status === 'cancelled') &&
+          !belongsToOpenUnarchivedParent(r, relations.byKey)
+      ),
+    [allRows, relations.byKey]
+  )
+  const allStandaloneClosedKeys = useMemo(
+    () => new Set(allStandaloneClosed.map((r) => taskKey(r))),
+    [allStandaloneClosed]
+  )
+  const allClosedRoots = useMemo(
+    () =>
+      allStandaloneClosed
+        .filter((r) => !r.parent || !allStandaloneClosedKeys.has(taskKey(r, r.parent)))
+        .sort(recentlyUpdatedTaskFirst),
+    [allStandaloneClosed, allStandaloneClosedKeys]
+  )
+  const allArchived = useMemo(() => allRows.filter((r) => r.archived), [allRows])
+  const allArchivedKeys = useMemo(() => new Set(allArchived.map((r) => taskKey(r))), [allArchived])
+  const allArchivedRoots = useMemo(
+    () =>
+      allArchived
+        .filter((r) => !r.parent || !allArchivedKeys.has(taskKey(r, r.parent)))
+        .sort(recentlyUpdatedTaskFirst),
+    [allArchived, allArchivedKeys]
+  )
+  const matchedArchiveCount = useMemo(() => {
+    if (!hasCriteria) return 0
+    let count = 0
+    for (const r of allStandaloneClosed) {
+      if (matchesTaskSearch(r, lowerQuery)) count++
+    }
+    for (const r of allArchived) {
+      if (matchesTaskSearch(r, lowerQuery)) count++
+    }
+    return count
+  }, [hasCriteria, lowerQuery, allStandaloneClosed, allArchived])
 
   const mirrorOptions = { sessionsById, resolveMirror: resolveSessionMirror, botName, locale }
   const attention = descendantAttention(relations.byKey, mirrorOptions)
 
   // Build unified three-section open roots (In progress -> Scheduled -> To do)
-  const openKeys = new Set(views.anytime.map((t) => taskKey(t)))
-  const openRootsRaw = views.anytime.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
+  const openCandidates = [...views.anytime]
+  const openKeys = new Set(openCandidates.map((t) => taskKey(t)))
+  if (hasCriteria) {
+    for (const row of allRows) {
+      if (row.archived || (row.status !== 'done' && row.status !== 'cancelled')) continue
+      if (!matchesTaskSearch(row, lowerQuery)) continue
+      let pid = row.parent
+      const seen = new Set([taskKey(row)])
+      while (pid) {
+        const pKey = taskKey(row, pid)
+        if (seen.has(pKey)) break
+        seen.add(pKey)
+        const p = relations.byKey.get(pKey)
+        if (!p || p.archived) break
+        if ((p.status === 'todo' || p.status === 'in_progress') && !openKeys.has(pKey)) {
+          openKeys.add(pKey)
+          openCandidates.push(p)
+        }
+        pid = p.parent
+      }
+    }
+  }
+  const openRootsRaw = openCandidates.filter((t) => !t.parent || !openKeys.has(taskKey(t, t.parent)))
   const {
     inProgress: inProgressRoots,
     upcoming: upcomingRoots,
@@ -596,22 +700,23 @@ export function TaskCenter({
   })
   const orderedOpenRoots = [...inProgressRoots, ...upcomingRoots, ...todoRoots]
 
-  const closedKeys = new Set(views.logbook.map((t) => taskKey(t)))
-  const closedRoots = views.logbook
+  const standaloneLogbook = views.logbook.filter((t) => !belongsToOpenUnarchivedParent(t, relations.byKey))
+  const closedKeys = new Set(standaloneLogbook.map((t) => taskKey(t)))
+  const closedRoots = standaloneLogbook
     .filter((t) => !t.parent || !closedKeys.has(taskKey(t, t.parent)))
-    .sort(newestTaskFirst)
+    .sort(recentlyUpdatedTaskFirst)
 
   const archivedKeys = new Set(views.archive.map((t) => taskKey(t)))
   const archivedRoots = views.archive
     .filter((t) => !t.parent || !archivedKeys.has(taskKey(t, t.parent)))
-    .sort(newestTaskFirst)
+    .sort(recentlyUpdatedTaskFirst)
 
   const openRootsRef = useRef(orderedOpenRoots)
   openRootsRef.current = orderedOpenRoots
-  const closedRootsRef = useRef(closedRoots)
-  closedRootsRef.current = closedRoots
-  const archivedRootsRef = useRef(archivedRoots)
-  archivedRootsRef.current = archivedRoots
+  const closedRootsRef = useRef(allClosedRoots)
+  closedRootsRef.current = allClosedRoots
+  const archivedRootsRef = useRef(allArchivedRoots)
+  archivedRootsRef.current = allArchivedRoots
 
   const boardVisible = [...views.anytime, ...views.logbook.slice(0, 30)]
 
@@ -626,7 +731,7 @@ export function TaskCenter({
   selectedKeyRef.current = selected ? taskKey(selected) : null
 
   const effectiveSelection: PageSelection | undefined =
-    isCreateCanvas || layout === 'board'
+    isCreateCanvas || layout === 'board' || layout === 'archive'
       ? undefined
       : selection ?? (selected ? { id: selected.id, host: selected.host ?? '' } : undefined)
 
@@ -685,18 +790,44 @@ export function TaskCenter({
   const clearSelectionRef = useRef(clearSelection)
   clearSelectionRef.current = clearSelection
 
+  function openArchiveView(options?: { segment?: ArchiveSegment; transferSearch?: boolean }) {
+    setNavigationError('')
+    setViewingCreate(false)
+    setReturnToArchive(false)
+    if (selection?.sessionId) clearSelection(true)
+    const transferredQuery = options?.transferSearch ? query.trim() : ''
+    setArchiveViewState((prev) => {
+      const nextSegment: ArchiveSegment =
+        options?.segment ??
+        (transferredQuery
+          ? 'all'
+          : allClosedRoots.length === 0 && allArchivedRoots.length > 0 && prev.segment === 'unarchived'
+            ? 'archived'
+            : prev.segment)
+      return {
+        ...prev,
+        segment: nextSegment,
+        ...(transferredQuery ? { query: transferredQuery } : {})
+      }
+    })
+    setLayout('archive')
+    shellSlots?.onNavigate?.()
+  }
+
   function openTask(
     row: HostedTask,
     sessionId?: string,
-    options?: { replace?: boolean; waitIfPending?: boolean }
+    options?: { replace?: boolean; waitIfPending?: boolean; fromArchive?: boolean }
   ) {
     setNavigationError('')
     setViewingCreate(false)
-    if (!row.archived) setShowArchived(false)
+    if (options?.fromArchive !== undefined) {
+      setReturnToArchive(options.fromArchive)
+    }
     if (!draftTitlePreview.trim()) {
       setCreating(null)
     }
-    if (layout === 'board') {
+    if (layout === 'board' || layout === 'archive') {
       setLayout('list')
     }
     if (sessionId) {
@@ -849,14 +980,23 @@ export function TaskCenter({
   async function mutateTaskRecord(
     _host: string,
     command: TaskCommand,
-    options?: { confirmed?: boolean; target?: HostedTask }
+    options?: { confirmed?: boolean; target?: HostedTask; skipAdvance?: boolean }
   ): Promise<TaskRecord | null> {
     if (!mounted.current) return null
     const target = options?.target
     if (!options?.confirmed && target && (command.action === 'cancel' || command.action === 'delete')) {
+      const delDescCount =
+        command.action === 'delete'
+          ? Math.max(0, collectHostSubtree(allRowsRef.current, target).length - 1)
+          : 0
       const message =
         command.action === 'delete'
-          ? l('永久删除后不可恢复，确认删除这条已归档任务？', 'Permanently delete this archived task? This cannot be undone.')
+          ? delDescCount > 0
+            ? l(
+                `永久删除后不可恢复，确认删除这条已归档任务及其下属 ${delDescCount} 项子任务？`,
+                `Permanently delete this archived task and its ${delDescCount} subtask(s)? This cannot be undone.`
+              )
+            : l('永久删除后不可恢复，确认删除这条已归档任务？', 'Permanently delete this archived task? This cannot be undone.')
           : l('确定取消这项任务？', 'Cancel this task?')
       confirm({ task: target, message, action: command.action, extra: command })
       return null
@@ -898,9 +1038,14 @@ export function TaskCenter({
       }
       if (enrichedCommand.action === 'delete' && enrichedCommand.id !== undefined) {
         const deletedId = String(enrichedCommand.id)
-        const removedRow = allRowsRef.current.find((r) => String(r.id) === deletedId)
-        allRowsRef.current = allRowsRef.current.filter((r) => String(r.id) !== deletedId)
-        if (removedRow) {
+        const removedRoot = allRowsRef.current.find((r) => String(r.id) === deletedId)
+        const deletedSubtree = removedRoot ? collectHostSubtree(allRowsRef.current, removedRoot) : []
+        const deletedIdSet = new Set(
+          deletedSubtree.length ? deletedSubtree.map((r) => String(r.id)) : [deletedId]
+        )
+        const removedRows = allRowsRef.current.filter((r) => deletedIdSet.has(String(r.id)))
+        allRowsRef.current = allRowsRef.current.filter((r) => !deletedIdSet.has(String(r.id)))
+        for (const removedRow of removedRows) {
           const oldIds = removedRow.sessionIds?.length
             ? removedRow.sessionIds
             : removedRow.sessionId
@@ -913,8 +1058,21 @@ export function TaskCenter({
             if (!stillLinked) onSessionPrefillRef.current?.(sid, null)
           }
         }
-        removeTask(targetHost, enrichedCommand.id)
-        advanceFromBucket('archived', deletedId, targetHost)
+        for (const id of deletedIdSet) {
+          removeTask(targetHost, id)
+        }
+        if (!options?.skipAdvance) {
+          if (
+            returnToArchiveRef.current &&
+            currentSelection.current?.id &&
+            deletedIdSet.has(String(currentSelection.current.id))
+          ) {
+            setReturnToArchive(false)
+            setLayout('archive')
+          } else {
+            advanceFromBucket('archived', deletedId, targetHost)
+          }
+        }
       } else {
         const updated = { ...res.value, id: String(res.value.id) }
         const idx = allRowsRef.current.findIndex((r) => String(r.id) === updated.id)
@@ -923,6 +1081,28 @@ export function TaskCenter({
             ? allRowsRef.current.map((r, i) => (i === idx ? updated : r))
             : [updated, ...allRowsRef.current]
         applyTask(targetHost, res.value)
+
+        if (enrichedCommand.action === 'archive' || enrichedCommand.action === 'restore') {
+          const nextArchived = enrichedCommand.action === 'archive'
+          const subtree = collectHostSubtree(allRowsRef.current, updated)
+          const cascadeTime = updated.updatedAt ?? Date.now()
+          const cascadedMap = new Map<string, HostedTask>()
+          for (const desc of subtree) {
+            if (String(desc.id) === updated.id || desc.archived === nextArchived) continue
+            const nextDesc: HostedTask = {
+              ...desc,
+              archived: nextArchived,
+              updatedAt: cascadeTime,
+              version: desc.version + 1
+            }
+            cascadedMap.set(String(desc.id), nextDesc)
+            applyTask(targetHost, nextDesc)
+          }
+          if (cascadedMap.size > 0) {
+            allRowsRef.current = allRowsRef.current.map((r) => cascadedMap.get(String(r.id)) ?? r)
+          }
+        }
+
         if (enrichedCommand.action === 'unlink' && enrichedCommand.sessionId) {
           const sid = enrichedCommand.sessionId
           const stillLinked = allRowsRef.current.some((r) =>
@@ -932,21 +1112,23 @@ export function TaskCenter({
         }
         syncLinkedSessionPrefills(updated)
 
-        const isRoot = !updated.parent
-        if (
-          isRoot &&
-          (enrichedCommand.action === 'complete' || enrichedCommand.action === 'cancel') &&
-          (updated.status === 'done' || updated.status === 'cancelled')
-        ) {
-          advanceFromBucket('open', updated.id, targetHost)
-        } else if (enrichedCommand.action === 'archive') {
-          const sourceBucket =
-            latestForId && (latestForId.status === 'done' || latestForId.status === 'cancelled')
-              ? 'closed'
-              : 'open'
-          advanceFromBucket(sourceBucket, updated.id, targetHost)
-        } else if (enrichedCommand.action === 'restore') {
-          advanceFromBucket('archived', updated.id, targetHost)
+        if (!options?.skipAdvance && !returnToArchiveRef.current) {
+          const isRoot = !updated.parent
+          if (
+            isRoot &&
+            (enrichedCommand.action === 'complete' || enrichedCommand.action === 'cancel') &&
+            (updated.status === 'done' || updated.status === 'cancelled')
+          ) {
+            advanceFromBucket('open', updated.id, targetHost)
+          } else if (enrichedCommand.action === 'archive') {
+            const sourceBucket =
+              latestForId && (latestForId.status === 'done' || latestForId.status === 'cancelled')
+                ? 'closed'
+                : 'open'
+            advanceFromBucket(sourceBucket, updated.id, targetHost)
+          } else if (enrichedCommand.action === 'restore') {
+            advanceFromBucket('archived', updated.id, targetHost)
+          }
         }
       }
       if (currentSelection.current === selection) void refresh(targetHost)
@@ -957,10 +1139,28 @@ export function TaskCenter({
     }
   }
 
+  async function runBatchCommands(
+    targets: readonly HostedTask[],
+    action: 'archive' | 'restore' | 'delete'
+  ) {
+    for (const item of targets) {
+      if (!mounted.current) return
+      const latest =
+        allRowsRef.current.find(
+          (r) => String(r.id) === String(item.id) && (r.host ?? '') === (item.host ?? '')
+        ) ?? item
+      await mutateTaskRecord(
+        latest.host ?? '',
+        { action, id: latest.id, version: latest.version },
+        { confirmed: true, skipAdvance: true }
+      )
+    }
+  }
+
   async function mutateTask(
     host: string,
     command: TaskCommand,
-    options?: { confirmed?: boolean; target?: HostedTask }
+    options?: { confirmed?: boolean; target?: HostedTask; skipAdvance?: boolean }
   ): Promise<boolean> {
     return (await mutateTaskRecord(host, command, options)) !== null
   }
@@ -1120,7 +1320,6 @@ export function TaskCenter({
     [allRows, creating]
   )
 
-  const hasCriteria = Boolean(query.trim())
   const emptyTitle = hasCriteria ? l('没有匹配的任务', 'No matching tasks') : l('暂无待办任务', 'No open tasks')
 
   const overflowMenuItems: DropdownMenuItemSpec[] = [
@@ -1137,10 +1336,11 @@ export function TaskCenter({
     {
       id: 'layout-detail',
       label:
-        layout !== 'board'
+        layout === 'list'
           ? '✓ ' + l('任务与详情视图', 'Tasks & detail')
           : l('任务与详情视图', 'Tasks & detail'),
       onSelect: () => {
+        setReturnToArchive(false)
         setLayout('list')
       }
     },
@@ -1153,29 +1353,23 @@ export function TaskCenter({
       onSelect: () => {
         if (selection?.sessionId) clearSelection(true)
         setViewingCreate(false)
+        setReturnToArchive(false)
         setLayout('board')
       }
     },
-    ...(archivedRoots.length > 0 || showArchived
+    ...(allArchivedRoots.length > 0 || allClosedRoots.length > 0 || layout === 'archive'
       ? [
           {
             id: 'archived',
-            label: showArchived ? '✓ ' + l('已归档任务', 'Archived tasks') : l('已归档任务…', 'Archived tasks…'),
-            onSelect: () => {
-              const next = !showArchived
-              setShowArchived(next)
-              if (next && archivedRoots[0]) {
-                openTask(archivedRoots[0])
-                setShowArchived(true)
-              } else if (!next && selected?.archived) {
-                if (orderedOpenRoots[0]) openTask(orderedOpenRoots[0])
-                else clearSelection()
-              }
-            }
+            label:
+              layout === 'archive' && archiveViewState.segment === 'archived'
+                ? '✓ ' + l('已归档任务', 'Archived tasks')
+                : l('已归档任务…', 'Archived tasks…'),
+            onSelect: () => openArchiveView({ segment: 'archived' })
           }
         ]
       : []),
-    ...(selected && !isCreateCanvas && layout !== 'board' && !stale(selected.host ?? '')
+    ...(selected && !isCreateCanvas && layout === 'list' && !stale(selected.host ?? '')
       ? [
           ...(!selected.archived && selected.schedule
             ? [
@@ -1343,6 +1537,7 @@ export function TaskCenter({
             const next = isCreateCanvas ? 'board' : layout === 'board' ? 'list' : 'board'
             if (next === 'board' && selection?.sessionId) clearSelection(true)
             setViewingCreate(false)
+            setReturnToArchive(false)
             setLayout(next)
             shellSlots?.onNavigate?.()
           }}
@@ -1420,7 +1615,12 @@ export function TaskCenter({
         archivedRoots={archivedRoots}
         today={today}
         searching={hasCriteria}
-        showArchived={showArchived}
+        matchedKeys={matchedKeys}
+        archiveActive={layout === 'archive' && !isCreateCanvas}
+        closedUnarchivedRootCount={allClosedRoots.length}
+        archivedRootCount={allArchivedRoots.length}
+        matchedArchiveCount={matchedArchiveCount}
+        archiveReadOnly={stale('')}
         creatingDraftTitle={isCreateCanvas ? draftTitlePreview : undefined}
         busy={pendingKeys.size > 0}
         relations={relations}
@@ -1437,11 +1637,13 @@ export function TaskCenter({
         onFocusDraft={() => {
           document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')?.focus()
         }}
-        onOpen={(row, sid) => openTask(row, sid)}
+        onOpen={(row, sid) => openTask(row, sid, { fromArchive: false })}
         onComplete={(row) => void handleCompleteWithUndo(row)}
         onReopen={(row) => {
           void mutateTask(row.host ?? '', { action: 'reopen', id: row.id, version: row.version })
         }}
+        onOpenArchiveView={() => openArchiveView({ transferSearch: hasCriteria && matchedArchiveCount > 0 })}
+        onArchiveAllClosed={() => void runBatchCommands(allClosedRoots, 'archive')}
       />
     </div>
   )
@@ -1486,6 +1688,31 @@ export function TaskCenter({
       <BoardIcon size={15} aria-hidden />
       <span>{l('看板总览', 'Board overview')}</span>
     </span>
+  ) : layout === 'archive' ? (
+    <span className="task-topbar-title">
+      <ArchiveIcon size={15} aria-hidden />
+      <span>{l('已结束与归档', 'Closed & Archived')}</span>
+    </span>
+  ) : returnToArchive ? (
+    <div className="task-path">
+      <button
+        type="button"
+        className="task-path__back"
+        data-return-archive="true"
+        onClick={() => {
+          setReturnToArchive(false)
+          setLayout('archive')
+        }}
+      >
+        ← <span>{l('返回已结束与归档', 'Closed & Archived')}</span>
+      </button>
+      {selected && (
+        <span className="task-path__crumb">
+          <span className="task-path__sep" aria-hidden>›</span>
+          <span className="task-path__current">{selected.title}</span>
+        </span>
+      )}
+    </div>
   ) : selected && path.length > 1 ? (
     <div className="task-path">
       {path.slice(0, -1).map((ancestor) => (
@@ -1508,21 +1735,23 @@ export function TaskCenter({
     </span>
   )
 
-  const selectedReferenced =
-    !!selected &&
-    allRows.some(
-      (t) =>
-        (t.host ?? '') === (selected.host ?? '') &&
-        t.id !== selected.id &&
-        (t.parent === selected.id || t.depends.includes(selected.id))
-    )
+  const selectedDeleteInfo = selected
+    ? canPermanentlyDeleteTask(allRows, selected)
+    : { allowed: false, descendantCount: 0 }
 
   const topbarRight = !selection?.sessionId ? (
     <div className="task-topbar-actions">
       {isCreateCanvas ? (
         <small className="task-topbar-hint">{l('Enter 创建 · ⌘Enter 连建 · Esc 取消', 'Enter add · ⌘Enter next · Esc cancel')}</small>
-      ) : layout === 'board' ? (
-        <Button size="sm" variant="secondary" onClick={() => setLayout('list')}>
+      ) : layout === 'board' || layout === 'archive' ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            setReturnToArchive(false)
+            setLayout('list')
+          }}
+        >
           {l('返回详情视图', 'Detail view')}
         </Button>
       ) : selected && !stale(selected.host ?? '') ? (
@@ -1543,7 +1772,7 @@ export function TaskCenter({
               >
                 {l('恢复任务', 'Restore')}
               </Button>
-              {!selectedReferenced && (
+              {selectedDeleteInfo.allowed && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -1743,7 +1972,9 @@ export function TaskCenter({
                   data-task-target={'attention:' + item.id}
                   onClick={() => openTask(item.owner, item.id)}
                 >
-                  <StatusDot tone={item.tone} pulse={item.pulse} />
+                  <StatusIcon tone={item.tone} pulse={item.pulse} title={item.stateText}>
+                    <SessionKindIcon kind={item.kind} size={15} />
+                  </StatusIcon>
                   <span>{targetLabel(item)}</span>
                 </button>
               ))}
@@ -1751,7 +1982,65 @@ export function TaskCenter({
           </section>
         )}
 
-        {hasSubtasksSection && (
+        {hasSubtasksSection && (() => {
+          const openChildren = children.filter((c) => c.status !== 'done' && c.status !== 'cancelled')
+          const closedChildren = children.filter((c) => c.status === 'done' || c.status === 'cancelled')
+          const isDetailClosedOpen = expandedDetailSubtasks.has(taskKey(row))
+          const renderSubtaskRow = (child: HostedTask) => {
+            const childClosed = child.status === 'done' || child.status === 'cancelled'
+            const childKey = taskKey(child)
+            const childBlocked = Boolean(relations.waiting.get(childKey)?.size)
+            const childSummary = summarizeTaskSessions(child, mirrorOptions, attention.get(childKey))
+            return (
+              <div key={child.id} className="task-subtask-row" data-status={child.status}>
+                <button
+                  type="button"
+                  className="task-checkbox"
+                  data-checked={childClosed || undefined}
+                  data-blocked={(!childClosed && childBlocked) || undefined}
+                  disabled={!editable || (!childClosed && childBlocked) || pendingKeys.has(childKey)}
+                  aria-label={(childClosed ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + child.title}
+                  onClick={() => {
+                    if (childClosed) {
+                      void mutateTask(child.host ?? '', { action: 'reopen', id: child.id, version: child.version })
+                    } else {
+                      void handleCompleteWithUndo(child)
+                    }
+                  }}
+                >
+                  {childClosed && <CheckIcon size={11} strokeWidth={3} />}
+                </button>
+
+                <button
+                  type="button"
+                  className="task-subtask-row__title"
+                  data-task-target={'child:' + child.id}
+                  onClick={() => openTask(child)}
+                >
+                  {child.title}
+                </button>
+
+                {childSummary && (
+                  <button
+                    type="button"
+                    className="task-bot-pill"
+                    data-heat={childSummary.heat}
+                    onClick={() => {
+                      if (childSummary.directSessionId) {
+                        openTask(childSummary.directOwner ?? child, childSummary.directSessionId)
+                      } else {
+                        openTask(child)
+                      }
+                    }}
+                  >
+                    <StatusDot tone={childSummary.tone} pulse={childSummary.pulse} />
+                    <span>{childSummary.label}</span>
+                  </button>
+                )}
+              </div>
+            )
+          }
+          return (
           <section className="task-subtasks-section" aria-label={l('子任务', 'Subtasks')}>
             <div className="task-session-list__head">
               <span className="task-session-list__title">
@@ -1779,60 +2068,7 @@ export function TaskCenter({
             </div>
 
             <div className="task-subtasks-list">
-              {children.map((child) => {
-                const childClosed = child.status === 'done' || child.status === 'cancelled'
-                const childKey = taskKey(child)
-                const childBlocked = Boolean(relations.waiting.get(childKey)?.size)
-                const childSummary = summarizeTaskSessions(child, mirrorOptions, attention.get(childKey))
-                return (
-                  <div key={child.id} className="task-subtask-row" data-status={child.status}>
-                    <button
-                      type="button"
-                      className="task-checkbox"
-                      data-checked={childClosed || undefined}
-                      data-blocked={(!childClosed && childBlocked) || undefined}
-                      disabled={!editable || (!childClosed && childBlocked) || pendingKeys.has(childKey)}
-                      aria-label={(childClosed ? l('重新打开', 'Reopen') : l('标记完成', 'Mark done')) + ' ' + child.title}
-                      onClick={() => {
-                        if (childClosed) {
-                          void mutateTask(child.host ?? '', { action: 'reopen', id: child.id, version: child.version })
-                        } else {
-                          void handleCompleteWithUndo(child)
-                        }
-                      }}
-                    >
-                      {childClosed && <CheckIcon size={11} strokeWidth={3} />}
-                    </button>
-
-                    <button
-                      type="button"
-                      className="task-subtask-row__title"
-                      data-task-target={'child:' + child.id}
-                      onClick={() => openTask(child)}
-                    >
-                      {child.title}
-                    </button>
-
-                    {childSummary && (
-                      <button
-                        type="button"
-                        className="task-bot-pill"
-                        data-heat={childSummary.heat}
-                        onClick={() => {
-                          if (childSummary.directSessionId) {
-                            openTask(childSummary.directOwner ?? child, childSummary.directSessionId)
-                          } else {
-                            openTask(child)
-                          }
-                        }}
-                      >
-                        <StatusDot tone={childSummary.tone} pulse={childSummary.pulse} />
-                        <span>{childSummary.label}</span>
-                      </button>
-                    )}
-                  </div>
-                )
-              })}
+              {openChildren.map(renderSubtaskRow)}
 
               {editable && addingSubtask && (
                 <form
@@ -1892,9 +2128,43 @@ export function TaskCenter({
                   />
                 </form>
               )}
+
+              {closedChildren.length > 0 && (
+                <div className="task-subtasks-closed">
+                  <button
+                    type="button"
+                    className="task-subtasks-closed-toggle"
+                    aria-expanded={isDetailClosedOpen}
+                    onClick={() => {
+                      const k = taskKey(row)
+                      setExpandedDetailSubtasks((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(k)) next.delete(k)
+                        else next.add(k)
+                        return next
+                      })
+                    }}
+                  >
+                    {isDetailClosedOpen ? (
+                      <ChevronDownIcon size={12} aria-hidden />
+                    ) : (
+                      <ChevronRightIcon size={12} aria-hidden />
+                    )}
+                    <span>
+                      {l(`已结束子任务 (${closedChildren.length})`, `Closed subtasks (${closedChildren.length})`)}
+                    </span>
+                  </button>
+                  {isDetailClosedOpen && (
+                    <div className="task-subtasks-closed-list">
+                      {closedChildren.map(renderSubtaskRow)}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
-        )}
+          )
+        })()}
 
         {sortedRuns.length > 0 && (
           <section className="task-runs-section" aria-label={l('历次运行', 'Run history')}>
@@ -1930,7 +2200,14 @@ export function TaskCenter({
                           className="task-run-row__session"
                           onClick={() => openTask(row, run.sessionId)}
                         >
-                          <BotIcon size={12} aria-hidden />
+                          <SessionKindIcon
+                            kind={
+                              sessionMeta?.kind ??
+                              (run.sessionId ? row.sessionRefs?.[run.sessionId]?.kind : undefined) ??
+                              'bot'
+                            }
+                            size={13}
+                          />
                           <span>{sessionLabel}</span>
                         </button>
                       )}
@@ -2173,8 +2450,10 @@ export function TaskCenter({
                       setCreating(null)
                       setViewingCreate(false)
                       setDraftTitlePreview('')
-                      if (layoutRef.current !== 'board') {
-                        openTaskRef.current({ ...created, id: String(created.id), host: '' })
+                      if (layoutRef.current !== 'board' && layoutRef.current !== 'archive') {
+                        openTaskRef.current({ ...created, id: String(created.id), host: '' }, undefined, {
+                          fromArchive: false
+                        })
                       }
                     } else {
                       setDraftTitlePreview('')
@@ -2203,8 +2482,10 @@ export function TaskCenter({
                       version: created.version
                     })
                     const finalRecord = started ?? created
-                    if (layoutRef.current !== 'board') {
-                      openTaskRef.current({ ...finalRecord, id: String(finalRecord.id), host: '' })
+                    if (layoutRef.current !== 'board' && layoutRef.current !== 'archive') {
+                      openTaskRef.current({ ...finalRecord, id: String(finalRecord.id), host: '' }, undefined, {
+                        fromArchive: false
+                      })
                     }
                     return true
                   }}
@@ -2227,8 +2508,10 @@ export function TaskCenter({
                             setCreating(null)
                             setViewingCreate(false)
                             setDraftTitlePreview('')
-                            if (layoutRef.current !== 'board') {
-                              openTaskRef.current({ ...created, id: String(created.id), host: '' })
+                            if (layoutRef.current !== 'board' && layoutRef.current !== 'archive') {
+                              openTaskRef.current({ ...created, id: String(created.id), host: '' }, undefined, {
+                                fromArchive: false
+                              })
                             }
                           } else {
                             setDraftTitlePreview('')
@@ -2337,8 +2620,53 @@ export function TaskCenter({
                 hostBadge={hosts.length ? hostBadge : undefined}
                 onSelect={(id, host) => {
                   const row = relations.byKey.get(host + ':' + id)
-                  if (row) openTask(row)
+                  if (row) openTask(row, undefined, { fromArchive: false })
                 }}
+              />
+            ) : layout === 'archive' ? (
+              <TaskArchiveView
+                allRows={allRows}
+                state={archiveViewState}
+                onStateChange={(patch) => setArchiveViewState((prev) => ({ ...prev, ...patch }))}
+                progress={progress}
+                progressByHost={progressByHost}
+                botName={botName}
+                hostBadge={hosts.length ? hostBadge : undefined}
+                readOnly={(host) => stale(host)}
+                busy={pendingKeys.size > 0}
+                onOpenTask={(row) => openTask(row, undefined, { fromArchive: true })}
+                onReopen={(row) =>
+                  void mutateTask(
+                    row.host ?? '',
+                    { action: 'reopen', id: row.id, version: row.version },
+                    { skipAdvance: true }
+                  )
+                }
+                onArchive={(row) =>
+                  void mutateTask(
+                    row.host ?? '',
+                    { action: 'archive', id: row.id, version: row.version },
+                    { skipAdvance: true }
+                  )
+                }
+                onRestore={(row) =>
+                  void mutateTask(
+                    row.host ?? '',
+                    { action: 'restore', id: row.id, version: row.version },
+                    { skipAdvance: true }
+                  )
+                }
+                onDelete={(row) =>
+                  void mutateTask(
+                    row.host ?? '',
+                    { action: 'delete', id: row.id, version: row.version },
+                    { target: row, skipAdvance: true }
+                  )
+                }
+                onArchiveAllUnarchived={() => void runBatchCommands(allClosedRoots, 'archive')}
+                onBatchArchive={(roots) => void runBatchCommands(roots, 'archive')}
+                onBatchRestore={(roots) => void runBatchCommands(roots, 'restore')}
+                onBatchDelete={(orderedRoots) => void runBatchCommands(orderedRoots, 'delete')}
               />
             ) : selected ? (
               renderTaskDetailCanvas(selected)
@@ -2429,7 +2757,11 @@ export function TaskCenter({
                   id: pending.task.id,
                   version: pending.task.version
                 },
-                { confirmed: true, target: pending.task }
+                {
+                  confirmed: true,
+                  target: pending.task,
+                  skipAdvance: layoutRef.current === 'archive'
+                }
               )
             }}
           >

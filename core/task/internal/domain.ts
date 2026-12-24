@@ -217,7 +217,10 @@ export function findAndBreakCycles(
 
 export function blockers(rows: TaskRecord[], t: TaskRecord) {
   return rows.filter(
-    (x) => (t.depends.includes(x.id) || (x.parent === t.id && x.status !== 'cancelled')) && x.status !== 'done'
+    (x) =>
+      !x.archived &&
+      (t.depends.includes(x.id) || (x.parent === t.id && x.status !== 'cancelled')) &&
+      x.status !== 'done'
   )
 }
 

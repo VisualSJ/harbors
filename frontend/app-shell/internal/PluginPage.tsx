@@ -38,12 +38,14 @@ export interface PageAssigneeOption {
   readonly id: string
   readonly name: string
   readonly host: string
+  readonly icon?: string | null
 }
 
 export interface PageWorkspaceOption {
   readonly id: string
   readonly name: string
   readonly host: string
+  readonly icon?: string | null
 }
 
 export interface PageCreateSessionRequest {

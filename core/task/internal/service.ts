@@ -433,21 +433,49 @@ export function createTaskService(
     }
   }
 
+  function collectSubtreePostOrder(list: readonly TaskRecord[], rootId: string): TaskRecord[] {
+    const childrenByParent = new Map<string, TaskRecord[]>()
+    for (const item of list) {
+      if (!item.parent) continue
+      const group = childrenByParent.get(item.parent) ?? []
+      group.push(item)
+      childrenByParent.set(item.parent, group)
+    }
+    const visited = new Set<string>()
+    const postOrder: TaskRecord[] = []
+    function visit(nodeId: string) {
+      if (visited.has(nodeId)) return
+      visited.add(nodeId)
+      for (const child of childrenByParent.get(nodeId) ?? []) {
+        visit(child.id)
+      }
+      const node = list.find((item) => item.id === nodeId)
+      if (node) postOrder.push(node)
+    }
+    visit(rootId)
+    return postOrder
+  }
+
   function commitLocal(
     mutated: readonly { prev?: TaskRecord; next: TaskRecord }[],
-    deleted?: TaskRecord
+    deleted?: TaskRecord | readonly TaskRecord[]
   ) {
+    const deletedList: readonly TaskRecord[] = !deleted
+      ? []
+      : Array.isArray(deleted)
+        ? deleted
+        : [deleted as TaskRecord]
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const item of mutated) {
         recordTaskDiff(item.prev, item.next)
         repo.save(item.next)
       }
-      if (deleted) {
+      for (const item of deletedList) {
         const hlc = nextLocalHlc()
-        recordMutation(deleted.id, 'task_delete', '', { deletedHlc: hlc }, hlc)
-        const existingRow = repo.getRow(deleted.id)
-        const tombstoned = { ...deleted, deletedHlc: hlc }
+        recordMutation(item.id, 'task_delete', '', { deletedHlc: hlc }, hlc)
+        const existingRow = repo.getRow(item.id)
+        const tombstoned = { ...item, deletedHlc: hlc }
         repo.save(tombstoned, { deletedHlc: hlc, restoreHlc: existingRow?.restoreHlc ?? null })
       }
       db.exec('COMMIT')
@@ -751,10 +779,21 @@ export function createTaskService(
 
     if (input.action === 'delete') {
       if (!current.archived) throw Error('请先归档任务，再执行永久删除')
-      if (rows.some((t) => t.id !== current.id && (t.parent === current.id || t.depends.includes(current.id)))) {
+      const subtree = collectSubtreePostOrder(rows, current.id)
+      if (subtree.some((t) => !t.archived)) {
+        throw Error('请先归档全部子任务，再执行永久删除')
+      }
+      const subtreeIds = new Set(subtree.map((t) => t.id))
+      if (
+        rows.some(
+          (t) =>
+            !subtreeIds.has(t.id) &&
+            ((t.parent !== null && subtreeIds.has(t.parent)) || t.depends.some((dep) => subtreeIds.has(dep)))
+        )
+      ) {
         throw Error('请先解除指向该任务的子任务或前置依赖引用')
       }
-      commitLocal([], current)
+      commitLocal([], subtree)
       return structuredClone(current)
     }
 
@@ -811,20 +850,52 @@ export function createTaskService(
 
     switch (input.action) {
       case 'archive': {
-        if (task.archived) return structuredClone(task)
-        task.archived = true
-        delete task.lastCompletedCycle
-        log(task, 'archive', note, 'user', undefined, now())
+        const nowMs = now()
+        const subtree = collectSubtreePostOrder(rows, task.id)
+        const unarchivedDescendants = subtree.filter((node) => node.id !== task.id && !node.archived)
+        if (task.archived && unarchivedDescendants.length === 0) return structuredClone(task)
+        if (!task.archived) {
+          task.archived = true
+          delete task.lastCompletedCycle
+          log(task, 'archive', note, 'user', undefined, nowMs)
+        }
+        for (const desc of unarchivedDescendants) {
+          const prevDesc = structuredClone(desc)
+          const nextDesc = structuredClone(desc)
+          nextDesc.archived = true
+          delete nextDesc.lastCompletedCycle
+          log(nextDesc, 'archive', note, 'user', undefined, nowMs)
+          extraMutated.push({ prev: prevDesc, next: nextDesc })
+        }
         break
       }
       case 'restore': {
-        if (!task.archived) return structuredClone(task)
         const nowMs = now()
-        task.archived = false
-        if (task.schedule && !task.schedule.paused && isRecurringSchedule(task.schedule) && task.schedule.at <= nowMs) {
-          task.schedule = advanceRecurringToFuture(task.schedule, Boolean(task.assigneeBotId), nowMs)
+        const subtree = collectSubtreePostOrder(rows, task.id)
+        const archivedDescendants = subtree.filter((node) => node.id !== task.id && node.archived)
+        if (!task.archived && archivedDescendants.length === 0) return structuredClone(task)
+        if (task.archived) {
+          task.archived = false
+          if (task.schedule && !task.schedule.paused && isRecurringSchedule(task.schedule) && task.schedule.at <= nowMs) {
+            task.schedule = advanceRecurringToFuture(task.schedule, Boolean(task.assigneeBotId), nowMs)
+          }
+          log(task, 'restore', note, 'user', undefined, nowMs)
         }
-        log(task, 'restore', note, 'user', undefined, nowMs)
+        for (const desc of archivedDescendants) {
+          const prevDesc = structuredClone(desc)
+          const nextDesc = structuredClone(desc)
+          nextDesc.archived = false
+          if (
+            nextDesc.schedule &&
+            !nextDesc.schedule.paused &&
+            isRecurringSchedule(nextDesc.schedule) &&
+            nextDesc.schedule.at <= nowMs
+          ) {
+            nextDesc.schedule = advanceRecurringToFuture(nextDesc.schedule, Boolean(nextDesc.assigneeBotId), nowMs)
+          }
+          log(nextDesc, 'restore', note, 'user', undefined, nowMs)
+          extraMutated.push({ prev: prevDesc, next: nextDesc })
+        }
         break
       }
       case 'edit': {

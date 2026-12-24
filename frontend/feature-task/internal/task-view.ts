@@ -181,9 +181,29 @@ export function newestTaskFirst(a: TaskRecord, b: TaskRecord) {
   return b.created - a.created || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
 }
 
+export function taskLastUpdatedMs(task: Pick<TaskRecord, 'created' | 'updatedAt' | 'history'>): number {
+  return task.updatedAt ?? task.history.at(-1)?.time ?? task.created
+}
+
+export function recentlyUpdatedTaskFirst(a: TaskRecord, b: TaskRecord) {
+  return taskLastUpdatedMs(b) - taskLastUpdatedMs(a) || newestTaskFirst(a, b)
+}
+
+export function matchesTaskSearch(
+  t: Pick<TaskRecord, 'id' | 'legacyLocalId' | 'title' | 'description' | 'acceptance' | 'tags'>,
+  lowerTerm: string
+): boolean {
+  if (!lowerTerm) return true
+  return ['#' + t.id, t.legacyLocalId ? '#' + t.legacyLocalId : '', t.title, t.description, t.acceptance, ...t.tags]
+    .join(' ')
+    .toLowerCase()
+    .includes(lowerTerm)
+}
+
 export function dependenciesOf(rows: readonly TaskRecord[], task: TaskRecord) {
   return rows.filter(
     (r) =>
+      !r.archived &&
       r.status !== 'done' &&
       (task.depends.includes(r.id) || (r.parent === task.id && r.status !== 'cancelled'))
   )
@@ -397,7 +417,7 @@ export function needsAttention(item: ResolvedLinkedSession) {
 export function descendantAttention(byKey: ReadonlyMap<string, SessionOwner>, options: MirrorOptions) {
   const index = new Map<string, SessionTarget[]>()
   for (const owner of byKey.values()) {
-    if (!owner.parent || !taskSessionIds(owner).length) continue
+    if (!owner.parent || owner.archived || !taskSessionIds(owner).length) continue
     const pending = resolveLinkedSessions(owner, options)
       .filter(needsAttention)
       .map(item => ({ ...item, owner }))
@@ -824,10 +844,7 @@ export function taskView(
       if (t.status === 'done') count.done++
       counts.set(t.parent, count)
     }
-    return ['#' + t.id, t.legacyLocalId ? '#' + t.legacyLocalId : '', t.title, t.description, t.acceptance, ...t.tags]
-      .join(' ')
-      .toLowerCase()
-      .includes(term)
+    return matchesTaskSearch(t, term)
   })
   const active = matches.filter((t) => !t.archived)
   const inProgress = active.filter((t) => t.status === 'in_progress')
