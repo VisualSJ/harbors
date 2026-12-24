@@ -1044,6 +1044,8 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-session-item {
+  --task-item-base: var(--bg-panel);
+  --status-icon-surface: var(--task-item-base);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1053,24 +1055,29 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-session-item[data-heat='warning'] {
+  --status-icon-surface: color-mix(in srgb, var(--status-warning) 14%, var(--task-item-base));
   background: var(--warning-bg);
   border-color: var(--warning-border);
 }
 
 .task-session-item[data-heat='danger'] {
+  --status-icon-surface: color-mix(in srgb, var(--status-error) 14%, var(--task-item-base));
   background: var(--danger-bg);
   border-color: var(--danger-border);
 }
 
 .task-session-item:hover {
+  --status-icon-surface: var(--bg-hover);
   background: var(--bg-hover);
 }
 
 .task-session-item[data-heat='warning']:hover {
+  --status-icon-surface: color-mix(in srgb, var(--status-warning) 22%, var(--task-item-base));
   background: var(--warning-bg-hover);
 }
 
 .task-session-item[data-heat='danger']:hover {
+  --status-icon-surface: color-mix(in srgb, var(--status-error) 23%, var(--task-item-base));
   background: var(--danger-bg-hover);
 }
 
@@ -3091,6 +3098,7 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .task-tree__session[aria-current='page'] {
+  --status-icon-surface: var(--bg-active);
   background: var(--bg-active);
   border-color: var(--border-default);
   color: var(--text-primary);
@@ -3099,10 +3107,23 @@ button.task-bot-pill[data-heat='danger']:hover {
 
 .task-tree__session .hb-status-icon {
   flex: none;
+}
+
+.task-tree__session .hb-status-icon:not(
+  [data-tone='running'],
+  [data-tone='warning'],
+  [data-tone='waiting'],
+  [data-tone='error']
+) {
   color: var(--text-muted);
 }
 
-.task-tree__session[aria-current='page'] .hb-status-icon {
+.task-tree__session[aria-current='page'] .hb-status-icon:not(
+  [data-tone='running'],
+  [data-tone='warning'],
+  [data-tone='waiting'],
+  [data-tone='error']
+) {
   color: var(--text-secondary);
 }
 
@@ -3275,6 +3296,7 @@ button.task-bot-pill[data-heat='danger']:hover {
 }
 
 .recurring-inline-card .task-session-item {
+  --task-item-base: var(--bg-subtle);
   padding-inline-end: 6px;
   border-color: var(--border-subtle);
   background: var(--bg-subtle);
@@ -3311,6 +3333,7 @@ button.task-bot-pill[data-heat='danger']:hover {
 
 .task-editor .task-session-item,
 .task-create-canvas .task-session-item {
+  --task-item-base: var(--bg-subtle);
   padding-inline-end: 6px;
   border-color: var(--border-subtle);
   background: var(--bg-subtle);

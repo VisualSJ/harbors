@@ -29,6 +29,7 @@ import {
   selectHubTarget,
   sharedProtocolClient as client,
   workbenchGrantKey,
+  type ConnectOptions,
   type ConnectionSnapshot,
   type StoredTargetBinding
 } from '../../protocol-client/index.js'
@@ -62,7 +63,7 @@ export {
 }
 
 export const connectionService = {
-  connect: () => client.connect(),
+  connect: (options?: ConnectOptions) => client.connect(options),
   disconnect: () => client.disconnect(),
   probe: (timeoutMs = 5000) => client.probe(timeoutMs),
   getConnectionSnapshot: () => client.getConnectionSnapshot(),

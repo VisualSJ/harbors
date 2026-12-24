@@ -324,16 +324,18 @@ export function useSessionQueue(sessionId: string | null, visible: boolean, runn
   const [queue, setQueue] = useState<Snapshot>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
   const writing = useRef(false)
+  useEffect(() => client.onConnectionState((snap) => setConnState(snap.state)), [])
   function apply(value: Snapshot) {
     setQueue(prev => prev && prev.version > value.version ? prev : value)
   }
   useEffect(() => {
-    if (!visible || !sessionId) return
+    if (!visible || !sessionId || connState !== 'connected') return
     let disposed = false
     let fetching = false
     async function refresh() {
-      if (fetching || writing.current) return
+      if (fetching || writing.current || client.getConnectionSnapshot().state !== 'connected') return
       fetching = true
       const result = await client.call<Snapshot>(RPC_METHOD.AGENT_QUEUE, { sessionId, action: 'list' })
       fetching = false
@@ -342,7 +344,7 @@ export function useSessionQueue(sessionId: string | null, visible: boolean, runn
     void refresh()
     const timer = setInterval(refresh, 2000)
     return () => { disposed = true; clearInterval(timer) }
-  }, [sessionId, visible, running])
+  }, [sessionId, visible, running, connState])
   async function update(action: string, params: Record<string, unknown> = {}) {
     if (!sessionId || !queue || writing.current) return false
     writing.current = true

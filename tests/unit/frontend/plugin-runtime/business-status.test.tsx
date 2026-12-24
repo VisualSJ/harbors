@@ -127,3 +127,81 @@ it('sends versioned controls only to the selected host without fetching its code
     vi.unstubAllGlobals()
   }
 })
+
+it('pauses /api/plugins polling while disconnected or hidden and immediately fetches once upon recovering connected state', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers()
+  const local = document.createElement('meta')
+  local.name = 'harbor-local'
+  document.head.appendChild(local)
+  sessionStorage.setItem('harbor.local', 'synthetic')
+
+  let state = 'disconnected'
+  const listeners = new Set<(snap: { readonly state: string }) => void>()
+  const emit = (next: string) => {
+    state = next
+    for (const l of [...listeners]) l({ state: next })
+  }
+  const connection = {
+    getConnectionSnapshot: () => ({ state }),
+    onConnectionState: (listener: (snap: { readonly state: string }) => void) => {
+      listeners.add(listener)
+      listener({ state })
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+  }
+
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => [{ id: 'task', revision: 'builtin', rollback: false }]
+  })
+  vi.stubGlobal('fetch', fetch)
+
+  onTestFinished(() => {
+    // Replace active polling with an unattached connection and restore globals
+    startReleases({}, { getConnectionSnapshot: () => ({ state: 'disconnected' }), onConnectionState: () => () => {} })
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    local.remove()
+    sessionStorage.clear()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  await act(async () => {
+    startReleases({}, connection)
+  })
+  // Disconnected initially -> zero fetches even after 6s
+  expect(fetch).toHaveBeenCalledTimes(0)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(6_000)
+  })
+  expect(fetch).toHaveBeenCalledTimes(0)
+
+  // Recovering to 'connected' immediately fetches once without waiting 3s
+  await act(async () => {
+    emit('connected')
+  })
+  expect(fetch).toHaveBeenCalledTimes(1)
+
+  // Hidden tab pauses periodic polling
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(6_000)
+  })
+  expect(fetch).toHaveBeenCalledTimes(1)
+
+  // Disconnecting while visible pauses periodic polling, and reconnecting immediately fetches again
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  await act(async () => {
+    emit('reconnecting')
+    await vi.advanceTimersByTimeAsync(6_000)
+  })
+  expect(fetch).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    emit('connected')
+  })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})

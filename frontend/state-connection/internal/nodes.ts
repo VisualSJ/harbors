@@ -86,20 +86,25 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
   const [status, setStatus] = useState<NodeStatus>()
   const [error, setError] = useState('')
   const [refresh, reload] = useState(0)
+  const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
+
+  useEffect(() => client.onConnectionState((snap) => setConnState(snap.state)), [])
 
   useEffect(() => {
     setStatus(undefined)
     setError('')
   }, [connection])
 
+  const isConnected = connState === 'connected'
+
   useEffect(() => {
-    if (!connection) return
+    if (!connection || !isConnected) return
     let disposed = false
     let dirty = true
     let running = false
 
     async function update() {
-      if (running) return
+      if (running || client.getConnectionSnapshot().state !== 'connected') return
       running = true
       dirty = false
       try {
@@ -110,7 +115,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
           setError('')
         }
       } catch (e) {
-        if (!disposed) {
+        if (!disposed && client.getConnectionSnapshot().state === 'connected') {
           // Do not keep serving stale "N online" counts when node.status fails.
           setStatus(undefined)
           setError(errorMessage(e))
@@ -136,7 +141,7 @@ export function useNodes(connection: string, reconnectEpoch = 0, targetHost = ''
       off()
       clearInterval(timer)
     }
-  }, [connection, refresh, reconnectEpoch, targetHost])
+  }, [connection, isConnected, refresh, reconnectEpoch, targetHost])
 
   return {
     targetHost,

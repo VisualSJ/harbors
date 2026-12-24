@@ -1,16 +1,15 @@
 import { resourceHost, type BotRecord, type SessionRecord } from '@harbor/contracts'
 import {
   Badge,
-  BotIcon,
-  ChatIcon,
   DropdownMenu,
   FileTextIcon,
   MoreIcon,
   PinIcon,
+  SessionKindIcon,
   StatusIcon,
-  TerminalIcon,
   useI18n,
-  type DropdownMenuItemSpec
+  type DropdownMenuItemSpec,
+  type SessionKind
 } from '../../design-system/index.js'
 import {
   delegationOrigin,
@@ -60,11 +59,14 @@ export function ProjectSessionRow({
   const status = session.execution?.status ?? session.status
   const isExited = status === 'exited'
   const delegator = delegationOrigin(session, localNodeId)
-  const Icon = delegator
-    ? BotIcon
-    : sessionPurpose(session) === 'terminal'
-      ? TerminalIcon
-      : ChatIcon
+  const sessionIconKind: SessionKind =
+    sessionPurpose(session) === 'terminal'
+      ? 'terminal'
+      : delegator
+        ? 'worker'
+        : session.botId
+          ? 'bot'
+          : 'project'
   const dot = agentStatusIndicator(status)
   const statusTitle = agentStatusLabel(status, t)
   const pendingCount = sessionAttentionCount(session)
@@ -142,7 +144,7 @@ export function ProjectSessionRow({
       >
         <div className="hb-sidebar__item-main">
           <StatusIcon {...dot} title={statusTitle}>
-            <Icon size={16} aria-hidden />
+            <SessionKindIcon kind={sessionIconKind} size={16} />
           </StatusIcon>
           <div className="hb-sidebar__item-text">
             <div className="hb-sidebar__item-title-row">

@@ -5,12 +5,14 @@ import {
   Banner,
   BotIcon,
   Button,
+  ChatIcon,
   EmptyState,
   FolderIcon,
   SidebarIcon,
   StatusDot,
   TerminalIcon,
-  useI18n
+  useI18n,
+  type StatusDotTone
 } from '../../design-system/index.js'
 import {
   sharedProtocolClient,
@@ -74,6 +76,7 @@ export interface ShellBannersProps {
   readonly terminalError: string | null
   readonly bulkFailure: number
   readonly onOpenConnection: () => void
+  readonly onReconnect?: () => void
   readonly onClearTerminalError: () => void
   readonly onClearBulkFailure: () => void
 }
@@ -87,44 +90,57 @@ export function ShellBanners({
   terminalError,
   bulkFailure,
   onOpenConnection,
+  onReconnect,
   onClearTerminalError,
   onClearBulkFailure
 }: ShellBannersProps) {
   const { t } = useI18n()
   const hasSession = Boolean(connectionKey)
+  const triggerReconnect = () => {
+    if (onReconnect) onReconnect()
+    else void sharedProtocolClient.connect({ manual: true, reconnecting: hasSession })
+  }
+  const isFatalConnError = Boolean(
+    conn.revoked ||
+      conn.authFailed ||
+      conn.versionMismatch ||
+      conn.compatError ||
+      conn.state === 'revoked' ||
+      conn.state === 'auth_failed'
+  )
 
   const connMessage =
     conn.versionMismatch
       ? conn.error
         ? `${t('conn.versionMismatch')} (${t('conn.versionMismatchDetail', { detail: conn.error })})`
         : t('conn.versionMismatch')
-      : conn.state === 'revoked'
+      : conn.revoked || conn.state === 'revoked'
         ? t('conn.revokedHint')
         : conn.state === 'host_offline'
           ? t('conn.hostOfflineHint')
-          : conn.state === 'auth_failed'
+          : conn.authFailed || conn.state === 'auth_failed'
             ? t('conn.authFailedHint')
             : conn.state === 'unknown'
               ? t('conn.unknownHint')
               : conn.needsLaunch
                 ? t('conn.launch')
-                : conn.state === 'connecting' || conn.state === 'authenticating'
+                : !hasSession && (conn.state === 'connecting' || conn.state === 'authenticating')
                   ? t('conn.connecting')
                   : t(remote ? 'lan.reconnecting' : 'conn.retrying')
-  const connBannerVariant =
-    conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
-      ? 'danger'
-      : 'warning'
-  const connDotTone =
-    conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
-      ? 'error'
-      : conn.state === 'connecting' || conn.state === 'authenticating'
-        ? 'running'
-        : conn.state === 'unknown' || conn.state === 'disconnected'
-          ? 'muted'
-          : 'warning'
+  const connBannerVariant = isFatalConnError ? 'danger' : 'warning'
+  const connDotTone: StatusDotTone = isFatalConnError
+    ? 'error'
+    : !hasSession && (conn.state === 'connecting' || conn.state === 'authenticating')
+      ? 'running'
+      : conn.state === 'unknown'
+        ? 'muted'
+        : 'warning'
   const connPulse =
-    conn.state === 'connecting' || conn.state === 'authenticating' || conn.state === 'reconnecting'
+    !isFatalConnError &&
+    conn.state !== 'host_offline' &&
+    conn.state !== 'unknown' &&
+    !conn.needsLaunch &&
+    !conn.lanStopped
 
   return (
     <>
@@ -166,11 +182,11 @@ export function ShellBanners({
               <Button size="sm" variant="secondary" onClick={onOpenConnection}>
                 {t('conn.settings')}
               </Button>
-              {conn.state !== 'revoked' && (
+              {!conn.revoked && conn.state !== 'revoked' && (
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => void sharedProtocolClient.connect()}
+                  onClick={triggerReconnect}
                 >
                   {t('conn.reconnect')}
                 </Button>
@@ -189,11 +205,11 @@ export function ShellBanners({
         >
           <StatusDot tone={connDotTone} pulse={connPulse} />
           <span>{connMessage}</span>
-          {!remote && conn.state !== 'revoked' && (
+          {!remote && !conn.revoked && conn.state !== 'revoked' && (
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => void sharedProtocolClient.connect()}
+              onClick={triggerReconnect}
             >
               {t('conn.reconnect')}
             </Button>
@@ -210,7 +226,7 @@ export function ShellBanners({
               size="sm"
               onClick={() => {
                 if (remote) sharedProtocolClient.disconnect()
-                else void sharedProtocolClient.connect()
+                else triggerReconnect()
               }}
             >
               {t('conn.reconnect')}
@@ -363,7 +379,7 @@ export function WorkspaceEmptyState({
                 }
                 onClick={onAddAgent}
               >
-                <BotIcon size={18} aria-hidden /> {t('sidebar.addAgent')}
+                <ChatIcon size={18} aria-hidden /> {t('sidebar.addAgent')}
               </Button>
               <Button
                 size="sm"

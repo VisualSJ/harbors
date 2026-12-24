@@ -6,14 +6,26 @@ import {
   SearchIcon,
   SettingsIcon,
   SidebarIcon,
+  StatusIcon,
   Tooltip,
-  useI18n
+  useI18n,
+  type StatusDotTone
 } from '../../design-system/index.js'
 import { HarborMark } from './shell-status.js'
 
 export interface ScopeRailItemStatus {
   readonly pending?: boolean
   readonly running?: boolean
+  readonly error?: boolean
+}
+
+function resolveRailStatusDot(
+  stat: ScopeRailItemStatus
+): { readonly tone?: StatusDotTone; readonly pulse?: boolean } {
+  if (stat.pending) return { tone: 'warning', pulse: true }
+  if (stat.running) return { tone: 'running', pulse: true }
+  if (stat.error) return { tone: 'error', pulse: false }
+  return {}
 }
 
 export interface ScopeRailProps {
@@ -98,6 +110,7 @@ export function ScopeRail({
             {bots.map((bot) => {
               const isSelected = !activePageActive && activeBotId === bot.botId
               const stat = getBotStatus(bot.botId)
+              const dot = resolveRailStatusDot(stat)
               const host = hostLabel?.(bot.botId)
               const tooltip = host ? `${bot.name} · ${host}` : bot.name
               return (
@@ -109,14 +122,9 @@ export function ScopeRail({
                     aria-label={bot.name}
                     onClick={() => onSelectBot(bot.botId, isSelected)}
                   >
-                    <span className="hb-rail-btn__icon">
+                    <StatusIcon {...dot}>
                       <ScopeIcon kind="bot" icon={bot.icon} seed={bot.name || bot.botId} size={17} />
-                      {stat.pending ? (
-                        <span className="hb-rail-btn__dot" data-tone="warning" aria-hidden />
-                      ) : stat.running ? (
-                        <span className="hb-rail-btn__dot" data-tone="running" aria-hidden />
-                      ) : null}
-                    </span>
+                    </StatusIcon>
                   </button>
                 </Tooltip>
               )
@@ -132,6 +140,7 @@ export function ScopeRail({
             {workspaces.map((ws) => {
               const isSelected = !activePageActive && !activeBotId && activeWorkspaceId === ws.workspaceId
               const stat = getWorkspaceStatus(ws.workspaceId)
+              const dot = resolveRailStatusDot(stat)
               const host = hostLabel?.(ws.workspaceId)
               const tooltip = host ? `${ws.name} · ${host}` : ws.name
               return (
@@ -143,14 +152,9 @@ export function ScopeRail({
                     aria-label={ws.name}
                     onClick={() => onSelectWorkspace(ws.workspaceId, isSelected)}
                   >
-                    <span className="hb-rail-btn__icon">
+                    <StatusIcon {...dot}>
                       <ScopeIcon kind="project" icon={ws.icon} seed={ws.name || ws.workspaceId} size={17} />
-                      {stat.pending ? (
-                        <span className="hb-rail-btn__dot" data-tone="warning" aria-hidden />
-                      ) : stat.running ? (
-                        <span className="hb-rail-btn__dot" data-tone="running" aria-hidden />
-                      ) : null}
-                    </span>
+                    </StatusIcon>
                   </button>
                 </Tooltip>
               )

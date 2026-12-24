@@ -12,7 +12,7 @@ it('renders a single current-view header bar without static wireframe icons or t
       tabLeading={<button>Show sidebar</button>}
       title={id => id === 'home' ? 'Home' : title}
       subtitle={id => id === 'chat' ? 'Harbors · main' : undefined}
-      statusDot={() => ({ tone: 'running', pulse: true, icon: 'chat' })}
+      statusDot={() => ({ tone: 'running', pulse: true })}
       renderPanel={() => null}
     />
   )
@@ -33,7 +33,7 @@ it('renders a single current-view header bar without static wireframe icons or t
       layout={place(emptyLayout(), 'chat')}
       onChange={() => {}}
       title={() => 'Idle chat'}
-      statusDot={() => ({ tone: 'idle', pulse: false, icon: 'chat', label: 'Idle' })}
+      statusDot={() => ({ tone: 'idle', pulse: false, label: 'Idle' })}
       renderPanel={() => null}
     />
   )
@@ -45,7 +45,7 @@ it('renders a single current-view header bar without static wireframe icons or t
       layout={place(emptyLayout(), 'term')}
       onChange={() => {}}
       title={() => 'Old shell'}
-      statusDot={() => ({ tone: 'muted', pulse: false, icon: 'terminal', label: 'Exited' })}
+      statusDot={() => ({ tone: 'muted', pulse: false, label: 'Exited' })}
       renderPanel={() => null}
     />
   )

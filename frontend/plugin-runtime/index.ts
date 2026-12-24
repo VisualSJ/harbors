@@ -1,1 +1,1 @@
-export { startReleases, ReleaseSettings } from './internal/releases.js'
+export { startReleases, ReleaseSettings, type ReleaseConnectionSource } from './internal/releases.js'

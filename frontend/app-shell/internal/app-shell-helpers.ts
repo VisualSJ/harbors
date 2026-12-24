@@ -1,6 +1,7 @@
 import { sessionAttentionCount, sessionPurpose } from '../../agent-ui/index.js'
 import { hostKey, resourceHost, type AgentCatalogEntry, type AgentStatus, type SessionRecord } from '@harbor/contracts'
 import { formatRelativeTime, t, type HarborLocale, type TranslatorFn } from '../../design-system/index.js'
+import type { ConnectionSnapshot } from '../../protocol-client/index.js'
 
 export { formatRelativeTime }
 const INSTALL_CMD_PATTERN = /^(npm|pnpm|yarn|brew|pip|pipx|cargo|curl|npx|uv|go|bun|gh)\s/i
@@ -173,11 +174,44 @@ export function computeTotalAttentionCount(
   return ownTotal + unrepresentedExcess
 }
 
+export const RECONNECT_NOTICE_DELAY_MS = 2_000
+export const RECONNECT_INITIAL_DELAY_MS = 1_000
+export const RECONNECT_MAX_DELAY_MS = 30_000
+export const RECONNECT_BACKGROUND_MAX_DELAY_MS = 60_000
+export const RECONNECT_JITTER_RATIO = 0.2
+export const RECONNECT_STABLE_RESET_MS = 3_000
+export const RECONNECT_TRIGGER_COOLDOWN_MS = 1_000
+
+export function computeReconnectBackoffMs(
+  attempt: number,
+  random: () => number = Math.random,
+  maxDelayMs = RECONNECT_MAX_DELAY_MS
+): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt))
+  const base = Math.min(maxDelayMs, RECONNECT_INITIAL_DELAY_MS * 2 ** safeAttempt)
+  const clampedRandom = Math.min(1, Math.max(0, random()))
+  const jitterFactor = 1 + (clampedRandom * 2 - 1) * RECONNECT_JITTER_RATIO
+  return Math.round(base * jitterFactor)
+}
+
+export function isUnrecoverableConnectionError(conn: ConnectionSnapshot): boolean {
+  return Boolean(
+    conn.needsLaunch ||
+      conn.revoked ||
+      conn.lanStopped ||
+      conn.authFailed ||
+      conn.versionMismatch ||
+      conn.compatError ||
+      conn.state === 'revoked' ||
+      conn.state === 'auth_failed'
+  )
+}
+
 export function deriveBotRailStatus(
   chats: readonly SessionRecord[],
   outboundWorkers: readonly SessionRecord[] = [],
   localNodeId?: string
-): { readonly pending: boolean; readonly running: boolean } {
+): { readonly pending: boolean; readonly running: boolean; readonly error: boolean } {
   const activeChats = chats.filter((s) => s.management !== 'archived')
   const activeWorkers = outboundWorkers.filter((s) => s.management !== 'archived')
   const hasWaitingInput =
@@ -197,7 +231,14 @@ export function deriveBotRailStatus(
   const running =
     activeChats.some((s) => (s.execution?.status ?? s.status) === 'running') ||
     activeWorkers.some((s) => (s.execution?.status ?? s.status) === 'running')
-  return { pending, running }
+  const error =
+    activeChats.some((s) => (s.execution?.status ?? s.status) === 'error') ||
+    activeWorkers.some(
+      (s) =>
+        (s.execution?.status ?? s.status) === 'error' ||
+        s.dispatchStatus === 'failed'
+    )
+  return { pending, running, error }
 }
 
 export function formatParentActiveWorkerSummary(

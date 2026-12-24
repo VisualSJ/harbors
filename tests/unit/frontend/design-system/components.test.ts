@@ -283,4 +283,80 @@ describe('design-system primitive helpers', () => {
     expect(coarseMediaMatch).not.toBeNull()
     expect(materialsCss.indexOf(coarseMediaMatch![0])).toBeGreaterThan(desktopMenuItemIdx)
   })
+
+  it('tints StatusIcon only in running/warning/error states, preserves neutral icon color in idle/muted, protects primary buttons, and aligns --status-icon-surface', async () => {
+    const feRoot = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
+    const tokensCss = readFileSync(path.join(feRoot, 'design-system/internal/tokens.css'), 'utf8')
+    const appShellCss = readFileSync(path.join(feRoot, 'app-shell/internal/app-shell.css'), 'utf8')
+    const tasksCss = readFileSync(path.join(feRoot, 'feature-task/internal/tasks.css'), 'utf8')
+    const { ChatIcon, SessionKindIcon, StatusIcon } = await import(
+      '../../../../frontend/design-system/index.js'
+    )
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+
+    const runningHtml = renderToStaticMarkup(
+      createElement(StatusIcon, {
+        tone: 'running',
+        pulse: true,
+        title: 'Running',
+        children: createElement(ChatIcon, { size: 16 })
+      })
+    )
+    expect(runningHtml).toContain('data-tone="running"')
+    expect(runningHtml).toContain('data-tint="true"')
+    expect(runningHtml).toContain('hb-status-dot--running hb-status-dot--pulse')
+
+    const untintedHtml = renderToStaticMarkup(
+      createElement(StatusIcon, {
+        tone: 'running',
+        tintIcon: false,
+        children: createElement(ChatIcon, { size: 16 })
+      })
+    )
+    expect(untintedHtml).toContain('data-tone="running"')
+    expect(untintedHtml).not.toContain('data-tint=')
+
+    const emptyHtml = renderToStaticMarkup(
+      createElement(StatusIcon, { children: createElement(ChatIcon, { size: 16 }) })
+    )
+    expect(emptyHtml).not.toContain('data-tone=')
+    expect(emptyHtml).not.toContain('hb-status-dot')
+
+    // Three-state tinting in tokens.css; idle and muted must NOT set color
+    expect(tokensCss).toMatch(
+      /\.hb-status-icon\[data-tint='true'\]\[data-tone='running'\]\s*\{\s*color:\s*var\(--success-fg\);/
+    )
+    expect(tokensCss).toMatch(
+      /\.hb-status-icon\[data-tint='true'\]:is\(\[data-tone='warning'\],\s*\[data-tone='waiting'\]\)\s*\{\s*color:\s*var\(--warning-fg\);/
+    )
+    expect(tokensCss).toMatch(
+      /\.hb-status-icon\[data-tint='true'\]\[data-tone='error'\]\s*\{\s*color:\s*var\(--danger-fg\);/
+    )
+    expect(tokensCss).not.toMatch(/\.hb-status-icon[^\n{]*data-tone=['"]idle['"]/)
+    expect(tokensCss).not.toMatch(/\.hb-status-icon[^\n{]*data-tone=['"]muted['"]/)
+    expect(tokensCss).toMatch(/\.hb-btn--primary\s+\.hb-status-icon[\s\S]*?color:\s*inherit;/)
+
+    // Surface ring matching across workspace sidebar, active row, and task session items
+    expect(appShellCss).toMatch(
+      /\.hb-workspace-sidebar\s*\{[^}]*--status-icon-surface:\s*var\(--bg-subtle\);/
+    )
+    expect(appShellCss).toMatch(
+      /\.hb-sidebar__row--active\s*\{[^}]*--status-icon-surface:\s*var\(--bg-active\);/
+    )
+    expect(tasksCss).toMatch(/\.task-session-item\s*\{[^}]*--task-item-base:\s*var\(--bg-panel\);/)
+    expect(tasksCss).toMatch(/\.task-session-item\[data-heat='warning'\]\s*\{[^}]*--status-icon-surface:/)
+    expect(tasksCss).toMatch(/\.task-session-item\[data-heat='danger'\]\s*\{[^}]*--status-icon-surface:/)
+
+    // SessionKindIcon zero-contract presentation mapping
+    const renderKind = (kind: 'chat' | 'bot' | 'project' | 'worker' | 'terminal', size = 16) =>
+      renderToStaticMarkup(createElement(SessionKindIcon, { kind, size }))
+    expect(renderKind('terminal', 16)).toContain('lucide-terminal')
+    expect(renderKind('terminal', 16)).toContain('width="16"')
+    expect(renderKind('worker', 15)).toContain('lucide-bot')
+    expect(renderKind('worker', 15)).toContain('width="15"')
+    for (const chatKind of ['chat', 'bot', 'project'] as const) {
+      expect(renderKind(chatKind, 16)).toContain('lucide-message-square')
+    }
+  })
 })

@@ -79,6 +79,12 @@ export interface ProtocolClientConfig {
   readonly relayCapabilityRequirements?: Readonly<Record<string, readonly string[]>>
 }
 
+export interface ConnectOptions extends Partial<ProtocolClientConfig> {
+  readonly reconnecting?: boolean
+  readonly force?: boolean
+  readonly manual?: boolean
+}
+
 export interface HarborHostBridge {
   readonly kind?: string
   readonly getConnectionConfig?: () => Partial<ProtocolClientConfig> | null
@@ -390,11 +396,13 @@ export class HarborProtocolClient {
   private readonly compatSteps: readonly CompatStep<any, any>[]
   private readonly decoder = new FrameDecoder()
   private cancelConnect?: () => void
+  private inFlightConnect: Promise<Result<ConnectionSnapshot>> | null = null
   private nextRpcId = 1
   private readonly pending = new Map<string, PendingRpc>()
   private readonly ptyListeners = new Set<(msg: PtyDataMessage) => void>()
   private readonly eventListeners = new Set<(event: ServerEvent) => void>()
   private readonly stateListeners = new Set<(snapshot: ConnectionSnapshot) => void>()
+  private readonly manualConnectListeners = new Set<() => void>()
   private snapshot: ConnectionSnapshot
 
   constructor(initialConfig?: Partial<ProtocolClientConfig>) {
@@ -453,22 +461,65 @@ export class HarborProtocolClient {
     return this.snapshot
   }
 
-  async connect(override?: Partial<ProtocolClientConfig>): Promise<Result<ConnectionSnapshot>> {
+  onManualConnect(listener: () => void): () => void {
+    this.manualConnectListeners.add(listener)
+    return () => {
+      this.manualConnectListeners.delete(listener)
+    }
+  }
+
+  async connect(override?: ConnectOptions): Promise<Result<ConnectionSnapshot>> {
     const hubMode = isHubClient()
+    const isReconnecting = override?.reconnecting === true
+    const hasConfigOverride = Boolean(
+      override &&
+        (override.wsUrl !== undefined ||
+          override.token !== undefined ||
+          override.protocolVersion !== undefined ||
+          override.compatSteps !== undefined ||
+          override.localBuildId !== undefined ||
+          override.relayCapabilityRequirements !== undefined)
+    )
+    let nextConfig = this.config
     if (hubMode) {
-      this.config = readInitialConnectionConfig()
+      nextConfig = readInitialConnectionConfig()
     } else if (isLanClient()) {
-      this.config = readInitialConnectionConfig()
+      nextConfig = readInitialConnectionConfig()
       if (location.protocol !== 'https:' || !window.isSecureContext) {
         return err(createHarborError('UNAUTHORIZED', 'Trusted HTTPS required'))
       }
     } else if (workbenchMeta()) {
-      this.config = readInitialConnectionConfig()
-    } else if (override) {
-      this.config = {
+      nextConfig = readInitialConnectionConfig()
+    } else if (hasConfigOverride && override) {
+      nextConfig = {
+        ...this.config,
         wsUrl: override.wsUrl?.trim() || this.config.wsUrl,
-        token: override.token ?? this.config.token
+        token: override.token ?? this.config.token,
+        ...(override.protocolVersion !== undefined ? { protocolVersion: override.protocolVersion } : {}),
+        ...(override.compatSteps !== undefined ? { compatSteps: override.compatSteps } : {}),
+        ...(override.localBuildId !== undefined ? { localBuildId: override.localBuildId } : {}),
+        ...(override.relayCapabilityRequirements !== undefined
+          ? { relayCapabilityRequirements: override.relayCapabilityRequirements }
+          : {})
       }
+    }
+
+    if (override?.manual) {
+      for (const listener of [...this.manualConnectListeners]) {
+        if (this.manualConnectListeners.has(listener)) {
+          notify(listener as (value: undefined) => void, undefined, 'connection')
+        }
+      }
+    }
+
+    const configChanged =
+      nextConfig.wsUrl !== this.config.wsUrl || nextConfig.token !== this.config.token
+    if (this.inFlightConnect && !configChanged && !override?.force) {
+      return this.inFlightConnect
+    }
+
+    this.config = nextConfig
+    if (!hubMode && !isLanClient() && !workbenchMeta() && hasConfigOverride) {
       saveConnectionConfig(this.config)
     }
 
@@ -529,34 +580,42 @@ export class HarborProtocolClient {
     ws.binaryType = 'arraybuffer'
     this.socket = ws
 
-    return new Promise<Result<ConnectionSnapshot>>((resolve) => {
-      // Before onopen there is no pending hello RPC to reject. Own the
-      // connection attempt until it settles, including replacement and teardown.
-      const cancel = () => settle(err(createHarborError('UNAVAILABLE', 'Connection closed')))
-      const settle = (result: Result<ConnectionSnapshot>) => {
-        if (this.cancelConnect !== cancel) return
-        this.cancelConnect = undefined
-        clearTimeout(openTimer)
-        resolve(result)
-      }
-      const openTimer = setTimeout(() => {
-        if (this.socket !== ws) return
-        const error = createHarborError('TIMEOUT', 'WebSocket connection timed out')
-        settle(err(error))
-        this.closeSocket(false)
-        this.updateSnapshot({ state: 'error', wsUrl: this.config.wsUrl, error: error.message, serverInfo: null })
-      }, DEFAULT_RPC_TIMEOUT_MS)
-      this.cancelConnect = cancel
+    let resolveAttempt!: (result: Result<ConnectionSnapshot>) => void
+    const attempt = new Promise<Result<ConnectionSnapshot>>((res) => {
+      resolveAttempt = res
+    })
+    this.inFlightConnect = attempt
 
-      ws.onopen = () => {
-        if (this.socket !== ws) return
-        clearTimeout(openTimer)
-        this.updateSnapshot({
-          state: 'authenticating',
-          wsUrl: this.config.wsUrl,
-          error: null,
-          serverInfo: null
-        })
+    // Before onopen there is no pending hello RPC to reject. Own the
+    // connection attempt until it settles, including replacement and teardown.
+    const cancel = () => settle(err(createHarborError('UNAVAILABLE', 'Connection closed')))
+    const settle = (result: Result<ConnectionSnapshot>) => {
+      if (this.cancelConnect !== cancel) return
+      this.cancelConnect = undefined
+      if (this.inFlightConnect === attempt) {
+        this.inFlightConnect = null
+      }
+      clearTimeout(openTimer)
+      resolveAttempt(result)
+    }
+    const openTimer = setTimeout(() => {
+      if (this.socket !== ws) return
+      const error = createHarborError('TIMEOUT', 'WebSocket connection timed out')
+      settle(err(error))
+      this.closeSocket(false)
+      this.updateSnapshot({ state: 'error', wsUrl: this.config.wsUrl, error: error.message, serverInfo: null })
+    }, DEFAULT_RPC_TIMEOUT_MS)
+    this.cancelConnect = cancel
+
+    ws.onopen = () => {
+      if (this.socket !== ws) return
+      clearTimeout(openTimer)
+      this.updateSnapshot({
+        state: isReconnecting ? 'reconnecting' : 'authenticating',
+        wsUrl: this.config.wsUrl,
+        error: null,
+        serverInfo: null
+      })
 
         if (this.socket !== ws) return
         const localBuildId = normalizeBuildId(this.config.localBuildId) ?? readLocalBuildId()
@@ -767,15 +826,16 @@ export class HarborProtocolClient {
 
       // Listeners may synchronously cancel or replace this connection.
       this.updateSnapshot({
-        state: 'connecting',
+        state: isReconnecting ? 'reconnecting' : 'connecting',
         wsUrl: this.config.wsUrl,
         error: null,
         compatError: null,
         buildMismatch: false,
         serverInfo: null
       })
-    })
-  }
+
+      return attempt
+    }
 
   get chatAttachmentsSupported(): boolean {
     return this.snapshot.state === 'connected' && this.snapshot.serverInfo?.chatAttachments === true
@@ -1240,6 +1300,7 @@ export class HarborProtocolClient {
   private closeSocket(emitDisconnected: boolean, error?: HarborError): void {
     const prev = this.socket
     this.socket = null
+    this.inFlightConnect = null
     this.cancelConnect?.()
     this.decoder.reset()
     this.rejectAllPending(error ?? createHarborError('UNAVAILABLE', 'Connection closed'))

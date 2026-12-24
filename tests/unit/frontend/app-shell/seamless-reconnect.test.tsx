@@ -3,10 +3,12 @@ import { taskPlugin } from '../../../../frontend/feature-task/index.js'
 import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { hostKey, ok, RPC_METHOD, type BotRecord, type SessionRecord, type WorkspaceInfo } from '@harbor/contracts'
+import { createHarborError, err, hostKey, ok, RPC_METHOD, type BotRecord, type SessionRecord, type WorkspaceInfo } from '@harbor/contracts'
 import { AppShell, type ShellPlugin } from '../../../../frontend/app-shell/index.js'
+import { ShellBanners } from '../../../../frontend/app-shell/internal/ShellChrome.js'
+import { DeveloperTools } from '../../../../frontend/feature-developer/index.js'
 import { sharedProtocolClient, type ConnectionSnapshot } from '../../../../frontend/protocol-client/index.js'
-import { useAgentsStore } from '../../../../frontend/state-agents/index.js'
+import { useAgentsStore, useSessionQueue } from '../../../../frontend/state-agents/index.js'
 import { useBotsStore } from '../../../../frontend/state-bots/index.js'
 import { useTerminalsStore } from '../../../../frontend/state-terminals/index.js'
 import { useWorkspacesStore } from '../../../../frontend/state-workspaces/index.js'
@@ -105,11 +107,33 @@ function setupShellFixture() {
         canManageLocal: false
       })
     }
+    if (method === 'node.status') {
+      return ok({
+        enabled: false,
+        nodeId: 'local',
+        name: 'Local',
+        pairingVersion: 3,
+        discovery: false,
+        port: 4310,
+        hosts: [],
+        nearby: [],
+        peers: []
+      })
+    }
     return ok({})
   })
-  vi.spyOn(sharedProtocolClient, 'request').mockResolvedValue(
-    ok({ rows: [], codex: [], modelOptions: [] } as never)
-  )
+  vi.spyOn(sharedProtocolClient, 'request').mockImplementation(async (method) => {
+    if (method === 'hub.status') {
+      return ok({
+        allowLan: false,
+        allowOfficial: false,
+        officialOnline: false,
+        pending: [],
+        upstreams: []
+      } as never)
+    }
+    return ok({ rows: [], codex: [], modelOptions: [] } as never)
+  })
 
   return { emitSnapshot, connectSpy, disconnectSpy, probeSpy }
 }
@@ -128,7 +152,7 @@ afterEach(() => {
 })
 
 describe('AppShell seamless reconnect', () => {
-  it('keeps main interactive, preserves mounted PluginPage and activePage, delays weak reconnect pill by 1.5s, and resets only on daemon bootId change', async () => {
+  it('keeps main interactive, preserves mounted PluginPage and activePage, delays weak reconnect pill by 2.0s without resetting on intermediate state changes, and resets only on daemon bootId change', async () => {
     const { emitSnapshot, connectSpy } = setupShellFixture()
 
     let pageMountCount = 0
@@ -198,23 +222,36 @@ describe('AppShell seamless reconnect', () => {
         })
       })
 
-      // Immediately after disconnect: main is NOT inert, plugin page stays mounted & visible, NO reconnect notice yet (< 1.5s)
+      // Immediately after disconnect: main is NOT inert, plugin page stays mounted & visible, NO reconnect notice yet (< 2.0s)
       expect(main.hasAttribute('inert')).toBe(false)
       expect(pageMountCount).toBe(1)
       expect(container.querySelector('.hb-page-frame')?.hasAttribute('hidden')).toBe(false)
       expect(container.querySelector('[data-testid="reconnect-notice"]')).toBeNull()
 
-      // At 1499ms: still silent!
+      // Intermediate reconnecting/error transitions before 2.0s must NOT reset the 2.0s timer
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1_499)
+        await vi.advanceTimersByTimeAsync(1_200)
+      })
+      act(() => {
+        emitSnapshot({
+          state: 'error',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: 'Unable to connect',
+          serverInfo: null
+        })
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(799)
       })
       expect(container.querySelector('[data-testid="reconnect-notice"]')).toBeNull()
 
-      // At 1500ms: non-intrusive weak reconnect pill appears
+      // At 2000ms: non-intrusive weak reconnect pill appears with stable warning pulse dot
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1)
       })
-      expect(container.querySelector('[data-testid="reconnect-notice"]')).not.toBeNull()
+      const pill = container.querySelector('[data-testid="reconnect-notice"]')!
+      expect(pill).not.toBeNull()
+      expect(pill.querySelector('.hb-status-dot--warning.hb-status-dot--pulse')).not.toBeNull()
 
       // 3. Reconnect to the SAME daemon (same BOOT_1)
       await act(async () => {
@@ -303,6 +340,283 @@ describe('AppShell seamless reconnect', () => {
       'sess-local',
       remoteSessionId
     ])
+  })
+
+  it('applies exponential backoff, anti-flicker warning state, 1s manual/wake cooldown, 3s stability reset, fatal circuit-breaker, and disconnected polling pause', async () => {
+    const { emitSnapshot, connectSpy } = setupShellFixture()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5) // deterministic 0% jitter: 1s -> 2s -> 4s -> 8s
+
+    let devReads = 0
+    let queueProbeMounted = false
+    function PollingProbe() {
+      queueProbeMounted = true
+      useSessionQueue('sess-local', true, true)
+      return (
+        <DeveloperTools
+          visible
+          connected={sharedProtocolClient.getConnectionSnapshot().state === 'connected'}
+          connectionKey={BOOT_1}
+          readClient={() => ({ cursor: 0, dropped: 0, hasMore: false, records: [] })}
+          readServer={async () => {
+            devReads += 1
+            return ok({
+              cursor: 0,
+              dropped: 0,
+              hasMore: false,
+              records: [],
+              runtime: { connections: 1, sessions: 1, subscriptions: 0 }
+            })
+          }}
+        />
+      )
+    }
+
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <>
+            <AppShell plugins={[taskPlugin]} />
+            <PollingProbe />
+          </>
+        )
+      })
+
+      await act(async () => {
+        emitSnapshot({
+          state: 'connected',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: null,
+          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+        })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(queueProbeMounted).toBe(true)
+
+      // Open task page so useTaskList is active alongside useNodes, useSessionQueue, DeveloperTools
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('.task-entry')?.click()
+      })
+
+      // Fail subsequent reconnect attempts to trace exponential backoff & UI stability
+      connectSpy.mockClear()
+      connectSpy.mockImplementation(async () => {
+        emitSnapshot({
+          state: 'error',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: 'ECONNREFUSED',
+          serverInfo: null
+        })
+        return err(createHarborError('UNAVAILABLE', 'ECONNREFUSED'))
+      })
+
+      act(() => {
+        emitSnapshot({
+          state: 'disconnected',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: null,
+          serverInfo: null
+        })
+      })
+
+      // Record RPC/read counts right after disconnect so we can verify zero periodic polling while disconnected
+      const callSpy = vi.mocked(sharedProtocolClient.call)
+      const callHostSpy = vi.spyOn(sharedProtocolClient, 'callHost').mockResolvedValue(ok([]))
+      callSpy.mockClear()
+      callHostSpy.mockClear()
+      const devReadsAtDisconnect = devReads
+
+      // Attempt 1 at 1000ms (not at 999ms)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(999)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(0)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(1)
+      expect(connectSpy).toHaveBeenLastCalledWith({ reconnecting: true })
+
+      // Attempt 2 at +2000ms (total 3000ms -> pill is visible and steady in warning pulse, NEVER red error dot!)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_999)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(1)
+      const pill = container.querySelector('[data-testid="reconnect-notice"]')!
+      expect(pill).not.toBeNull()
+      expect(pill.querySelector('.hb-status-dot--warning.hb-status-dot--pulse')).not.toBeNull()
+      expect(pill.querySelector('.hb-status-dot--error')).toBeNull()
+      expect(pill.querySelector('.hb-status-dot--running')).toBeNull()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(2)
+      // Even immediately after connect() rejected with state='error', anti-flicker keeps warning pulse dot!
+      expect(pill.querySelector('.hb-status-dot--warning.hb-status-dot--pulse')).not.toBeNull()
+      expect(pill.querySelector('.hb-status-dot--error')).toBeNull()
+
+      // Attempt 3 at +4000ms (not at +3999ms)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_999)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(3)
+
+      // Zero background polling for task.list, node.status, agent.queue, and DeveloperTools while disconnected!
+      expect(callHostSpy).not.toHaveBeenCalled()
+      expect(
+        callSpy.mock.calls.filter(([m]) => m === 'node.status' || m === RPC_METHOD.AGENT_QUEUE)
+      ).toEqual([])
+      expect(devReads).toBe(devReadsAtDisconnect)
+
+      // Hidden tab pauses background backoff timers
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(3)
+
+      // Returning to foreground triggers immediate reconnect & throttles duplicate online/click bursts within 1000ms
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('online'))
+        pill.querySelector<HTMLButtonElement>('button')?.click()
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(4)
+
+      // Because wake reset backoff, next retry after failure is +2000ms (attempt 1), NOT +16000ms!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(5)
+
+      // Short flapping connection (< 3000ms) does NOT reset backoff counter (next delay is 4000ms, not 1000ms)
+      await act(async () => {
+        emitSnapshot({
+          state: 'connected',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: null,
+          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+        })
+        await vi.advanceTimersByTimeAsync(1_500)
+      })
+      connectSpy.mockClear()
+      act(() => {
+        emitSnapshot({
+          state: 'disconnected',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: null,
+          serverInfo: null
+        })
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_999)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(0)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(1)
+
+      // Stable connection (>= 3000ms) DOES reset backoff counter back to 1000ms!
+      await act(async () => {
+        emitSnapshot({
+          state: 'connected',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: null,
+          serverInfo: { authenticated: true, bootId: BOOT_1, canManageLan: true }
+        })
+        await vi.advanceTimersByTimeAsync(3_000)
+      })
+      connectSpy.mockClear()
+      act(() => {
+        emitSnapshot({
+          state: 'disconnected',
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: null,
+          serverInfo: null
+        })
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(1)
+
+      // Unrecoverable error (authFailed / versionMismatch) trips circuit-breaker and stops auto-reconnect
+      connectSpy.mockClear()
+      act(() => {
+        emitSnapshot({
+          state: 'auth_failed',
+          authFailed: true,
+          wsUrl: 'ws://127.0.0.1:4311/ws',
+          error: 'Invalid token',
+          serverInfo: null
+        })
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
+      expect(connectSpy).toHaveBeenCalledTimes(0)
+
+      // !hasSession banner keeps warning variant for transient errors and danger only for fatal auth/version/revoked
+      const bannerHost = document.body.appendChild(document.createElement('div'))
+      const bannerRoot = createRoot(bannerHost)
+      act(() => {
+        bannerRoot.render(
+          <ShellBanners
+            remote={false}
+            conn={{ state: 'error', wsUrl: 'ws://127.0.0.1:4311/ws', error: 'ECONNREFUSED', serverInfo: null }}
+            connectionKey=""
+            syncFailed={false}
+            terminalError={null}
+            bulkFailure={0}
+            onOpenConnection={() => {}}
+            onClearTerminalError={() => {}}
+            onClearBulkFailure={() => {}}
+          />
+        )
+      })
+      expect(bannerHost.querySelector('.hb-banner--warning')).not.toBeNull()
+      expect(bannerHost.querySelector('.hb-banner--danger')).toBeNull()
+
+      act(() => {
+        bannerRoot.render(
+          <ShellBanners
+            remote={false}
+            conn={{
+              state: 'error',
+              versionMismatch: true,
+              wsUrl: 'ws://127.0.0.1:4311/ws',
+              error: 'Unsupported protocolVersion',
+              serverInfo: null
+            }}
+            connectionKey=""
+            syncFailed={false}
+            terminalError={null}
+            bulkFailure={0}
+            onOpenConnection={() => {}}
+            onClearTerminalError={() => {}}
+            onClearBulkFailure={() => {}}
+          />
+        )
+      })
+      expect(bannerHost.querySelector('.hb-banner--danger')).not.toBeNull()
+      act(() => bannerRoot.unmount())
+      bannerHost.remove()
+    } finally {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+      act(() => root.unmount())
+    }
   })
 })
 

@@ -1,4 +1,6 @@
 import type { AgentCatalogEntry, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { agentStatusIndicator, agentStatusLabel, groupWorkers } from '../../../../frontend/agent-ui/index.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -8,6 +10,7 @@ import { pickerGroups, sessionsForPicker } from '../../../../frontend/app-shell/
 import { formatParentActiveWorkerSummary } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
 import { ProjectRow, ProjectTree, projectMenu, projectSessionsByWorkspace } from '../../../../frontend/app-shell/internal/ProjectTree.js'
+import { WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 
 const alpha: WorkspaceInfo = {
   workspaceId: 'a', path: '/a', repoPath: '/a', name: 'Alpha', branch: 'main',
@@ -279,5 +282,147 @@ describe('project session tree', () => {
     }))
     expect(html).toContain('Detected CLI · claude')
     expect(html).not.toContain('Hibernated')
+  })
+
+  it('aligns ProjectRow with BotRow two-line left-aligned host badge layout and unifies New Chat & SessionKindIcon mappings', () => {
+    // 1. Single-host ProjectRow (empty/whitespace host): omits .hb-project__meta and empty dropdown menu
+    const singleHostHtml = renderToStaticMarkup(
+      createElement(TooltipProvider, {
+        children: createElement(ProjectRow, {
+          name: 'Harbors',
+          host: '   ',
+          pending: 3,
+          items: [],
+          onChangeIcon: vi.fn(),
+          onSelect: vi.fn()
+        })
+      })
+    )
+    expect(singleHostHtml).toContain('hb-sidebar__item-main')
+    expect(singleHostHtml).toContain('hb-sidebar__item-text')
+    expect(singleHostHtml).toContain('hb-sidebar__item-title-row hb-project__title-row')
+    expect(singleHostHtml).not.toContain('hb-project__meta')
+    expect(singleHostHtml).not.toContain('hb-node-label')
+    expect(singleHostHtml).not.toContain('aria-haspopup="menu"')
+    expect(singleHostHtml).toContain('hb-sidebar__icon-trigger')
+
+    // Disabled row (!onSelect) disables avatar picker trigger button
+    const disabledRowHtml = renderToStaticMarkup(
+      createElement(TooltipProvider, {
+        children: createElement(ProjectRow, {
+          name: 'ReadonlyRepo',
+          items: [],
+          onChangeIcon: vi.fn()
+        })
+      })
+    )
+    expect(disabledRowHtml).not.toContain('hb-sidebar__icon-trigger')
+
+    // 2. Multi-host ProjectRow: renders left-aligned HostLabel inside second-line .hb-project__meta and complements hover title
+    const multiHostHtml = renderToStaticMarkup(
+      createElement(TooltipProvider, {
+        children: createElement(ProjectRow, {
+          name: 'Harbors',
+          host: 'Mac-mini',
+          hostTone: 2,
+          description: 'Harbors · main · /srv/harbors',
+          items: [{ id: 'unpin', label: 'Unpin', onSelect: vi.fn() }],
+          onSelect: vi.fn()
+        })
+      })
+    )
+    expect(multiHostHtml).toContain('title="Harbors · main · /srv/harbors · Mac-mini"')
+    const metaMatch = multiHostHtml.match(
+      /<span class="hb-project__meta">([\s\S]*?)<\/span><\/div><\/div><\/button>/
+    )
+    expect(metaMatch).not.toBeNull()
+    expect(metaMatch![1]).toContain('hb-node-label')
+    expect(metaMatch![1]).toContain('data-host-tone="2"')
+    expect(metaMatch![1]).toContain('>Mac-mini</small>')
+    expect(multiHostHtml).toContain('aria-haspopup="menu"')
+
+    // 3. CSS guards: no margin-left: auto on .hb-project .hb-node-label, no padding-block: 4px clamp, scoped title flex
+    const css = readFileSync(
+      path.resolve(process.cwd(), 'frontend/app-shell/internal/app-shell.css'),
+      'utf8'
+    )
+    expect(css).not.toMatch(/\.hb-project\s+\.hb-node-label\s*\{\s*margin-left:\s*auto;/)
+    const projectItemRule = css.match(/\.hb-project\s+\.hb-sidebar__item\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(projectItemRule).toContain('min-height: 36px;')
+    expect(projectItemRule).not.toContain('padding-block: 4px')
+    expect(css).toMatch(
+      /\.hb-project__title-row\s+\.hb-sidebar__item-title\s*\{\s*flex:\s*1;\s*min-width:\s*0;\s*\}/
+    )
+
+    // 4. Unified New Chat (ChatIcon) & Import CLI (DownloadIcon) across projectMenu and WorkspaceEmptyState
+    const menuItems = projectMenu(
+      'a',
+      {
+        canCreateAgent: true,
+        canCreateTerminal: true,
+        onAgent: vi.fn(),
+        onTerminal: vi.fn(),
+        onImportExternal: vi.fn()
+      },
+      t
+    )
+    const agentIconHtml = renderToStaticMarkup(menuItems.find((i) => i.id === 'agent')!.icon as never)
+    const importIconHtml = renderToStaticMarkup(
+      menuItems.find((i) => i.id === 'import-external')!.icon as never
+    )
+    expect(agentIconHtml).toContain('lucide-message-square')
+    expect(importIconHtml).toContain('lucide-download')
+
+    const emptyWorkspaceHtml = renderToStaticMarkup(
+      createElement(WorkspaceEmptyState, {
+        hasWorkspaces: true,
+        activeWorkspace: alpha,
+        connected: true,
+        hasConnectionKey: true,
+        supportsStructured: true,
+        supportsPty: true,
+        onOpenProject: vi.fn(),
+        onCreateBot: vi.fn(),
+        onAddAgent: vi.fn(),
+        onAddTerminal: vi.fn()
+      })
+    )
+    expect(emptyWorkspaceHtml).toContain('lucide-message-square')
+
+    // 5. ProjectSessionRow uses SessionKindIcon (ChatIcon for native chat, BotIcon for delegated worker)
+    const nativeChat: SessionRecord = {
+      ...shell,
+      sessionId: 'chat-a',
+      sessionKind: 'agent',
+      runtimeKind: 'structured',
+      agentMode: 'structured',
+      agentKind: 'codex',
+      status: 'running'
+    }
+    const delegatedWorker: SessionRecord = {
+      ...nativeChat,
+      sessionId: 'worker-a',
+      createdByBotId: 'bot-1'
+    }
+    const renderRow = (s: SessionRecord) =>
+      renderToStaticMarkup(
+        createElement(TooltipProvider, {
+          children: createElement(ProjectSessionRow, {
+            session: s,
+            active: false,
+            available: true,
+            nowMs: 1000,
+            sessionsById: new Map([[s.sessionId, s]]),
+            botsById: new Map(),
+            onSelect: vi.fn(),
+            onInspect: vi.fn()
+          })
+        })
+      )
+    const chatRowHtml = renderRow(nativeChat)
+    const workerRowHtml = renderRow(delegatedWorker)
+    expect(chatRowHtml).toContain('lucide-message-square')
+    expect(chatRowHtml).toContain('data-tone="running"')
+    expect(workerRowHtml).toContain('lucide-bot')
   })
 })

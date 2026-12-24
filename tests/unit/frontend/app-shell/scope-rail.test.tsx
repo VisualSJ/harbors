@@ -174,4 +174,49 @@ describe('ScopeRail and clickable scope row icons', () => {
     expect(baseRule).not.toMatch(/flex:\s*0\s+0\s+54px/)
     expect(css).toMatch(/\.hb-sidebar\[data-compact='true'\]\s*>\s*\.hb-scope-rail\s*\{[^}]*flex:\s*1\s+1\s+auto/)
   })
+
+  it('supports running, warning, and error StatusIcon states on ScopeRail while keeping idle items untinted without dots', () => {
+    act(() => {
+      root.render(
+        <TooltipProvider>
+          <ScopeRail
+            bots={[
+              bots[0]!,
+              { ...bots[0]!, botId: 'bot-idle', name: 'Idle Bot' }
+            ]}
+            showBots
+            workspaces={workspaces}
+            activePageActive={false}
+            activeBotId={null}
+            activeWorkspaceId={null}
+            getBotStatus={(id) => (id === 'bot-1' ? { error: true } : {})}
+            getWorkspaceStatus={() => ({ running: true })}
+            onExpandSidebar={() => {}}
+            onSearch={() => {}}
+            onSelectBot={() => {}}
+            onSelectWorkspace={() => {}}
+            onOpenSettings={() => {}}
+          />
+        </TooltipProvider>
+      )
+    })
+
+    const errBotBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Very Long Architecture Bot Name"]'
+    )!
+    const idleBotBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Idle Bot"]')!
+    const runWsBtn = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Super Long Project Workspace Name"]'
+    )!
+
+    expect(errBotBtn.querySelector('.hb-status-icon')?.getAttribute('data-tone')).toBe('error')
+    expect(errBotBtn.querySelector('.hb-status-dot--error')).not.toBeNull()
+    expect(errBotBtn.querySelector('.hb-status-dot--pulse')).toBeNull()
+
+    expect(idleBotBtn.querySelector('.hb-status-icon')?.getAttribute('data-tone')).toBeNull()
+    expect(idleBotBtn.querySelector('.hb-status-dot')).toBeNull()
+
+    expect(runWsBtn.querySelector('.hb-status-icon')?.getAttribute('data-tone')).toBe('running')
+    expect(runWsBtn.querySelector('.hb-status-dot--running.hb-status-dot--pulse')).not.toBeNull()
+  })
 })
