@@ -511,7 +511,7 @@ export function TaskSchedulePopover({
                 className="task-schedule-popover__link"
                 onClick={() => {
                   setOpen(false)
-                  onOpenSettings('general')
+                  onOpenSettings('autostart')
                 }}
               >
                 {l('去设置', 'Settings')}

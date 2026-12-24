@@ -104,7 +104,7 @@ describe('design-system primitive helpers', () => {
       'utf8'
     )
     const appShellCss = readFileSync(path.join(feRoot, 'app-shell/internal/app-shell.css'), 'utf8')
-    const lanCss = readFileSync(path.join(feRoot, 'app-shell/internal/lan.css'), 'utf8')
+    const lanCss = readFileSync(path.join(feRoot, 'feature-connection/internal/lan.css'), 'utf8')
     const agentChatCss = readFileSync(
       path.join(feRoot, 'feature-agent-chat/internal/agent-chat.css'),
       'utf8'

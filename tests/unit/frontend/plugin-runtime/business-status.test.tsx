@@ -2,6 +2,8 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { it, expect, vi, onTestFinished } from 'vitest'
+import type { PluginStatus } from '@harbor/contracts'
+import { WorkbenchPluginActionsContext } from '../../../../frontend/plugin-api/index.js'
 import { startReleases, ReleaseSettings } from '../../../../frontend/plugin-runtime/index.js'
 
 it('distinguishes a legacy host, disabled, enabled and offline and shows the toggle only for negotiated business status', async () => {
@@ -22,15 +24,30 @@ it('distinguishes a legacy host, disabled, enabled and offline and shows the tog
     vi.useRealTimers()
     vi.unstubAllGlobals()
   })
-  await act(async () => root.render(<ReleaseSettings/>))
-  const reply = (enabled?: boolean) => fetch.mockResolvedValueOnce({
-    ok: true, json: async () => [{ ...row, business: enabled === undefined ? undefined :
-      { version: 1, generation: 'g', enabled, execution: null } }]
-  })
+  await act(async () => root.render(<ReleaseSettings />))
+  const reply = (enabled?: boolean) =>
+    fetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [
+        {
+          ...row,
+          business:
+            enabled === undefined
+              ? undefined
+              : { version: 1, generation: 'g', enabled, execution: null }
+        }
+      ]
+    })
   reply()
-  await act(async () => { startReleases({}) })
+  await act(async () => {
+    startReleases({})
+  })
   expect(document.body.textContent).toMatch(/旧宿主|Legacy host/)
   expect(document.querySelectorAll('button')).toHaveLength(2)
+  // Uses standard .hb-pref-row rather than sticky .hb-pref-actions inside mapped rows
+  expect(document.querySelector('.hb-pref-row')).not.toBeNull()
+  expect(document.querySelector('.hb-pref-actions')).toBeNull()
+
   for (const enabled of [false, true]) {
     reply(enabled)
     await act(async () => vi.advanceTimersByTimeAsync(3000))
@@ -47,21 +64,62 @@ it('distinguishes a legacy host, disabled, enabled and offline and shows the tog
   }
 })
 
-it('sends versioned controls only to the selected host without fetching its code', async () => {
+it('sends versioned controls only to the selected host without fetching its code, reports busy status, and renders session module debug toggles', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn())
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   const revision = '76ae0937-f84c-4eb6-93d1-e5782c614fed'
-  const manage = vi.fn().mockResolvedValue([{ id: 'bot', revision, rollback: true,
-    backend: { version: '1.2.3', hash: 'abc' } }])
-  try {
-    await act(async () => root.render(<ReleaseSettings manage={manage} host="studio" />))
-    expect(container.textContent).toContain('1.2.3')
-    for (const [index, action] of ['restart', 'rollback'].entries()) {
-      await act(async () => container.querySelectorAll('button')[index + 1]!.click())
-      expect(manage).toHaveBeenCalledWith('studio', { action, id: 'bot', revision })
+  let resolveRestart!: (rows: PluginStatus[]) => void
+  const manage = vi.fn().mockImplementation(async (_host: string, params: Record<string, unknown>) => {
+    if (params.action === 'restart') {
+      return new Promise<PluginStatus[]>((resolve) => {
+        resolveRestart = resolve
+      })
     }
+    return [{ id: 'bot', revision, rollback: true, backend: { version: '1.2.3', hash: 'abc' } }]
+  })
+  const statusSpy = vi.fn()
+  const toggleChat = vi.fn()
+
+  try {
+    await act(async () =>
+      root.render(
+        <WorkbenchPluginActionsContext.Provider
+          value={{
+            actions: [{ id: 'harbor.chat', label: 'Disable Agent Chat', onSelect: toggleChat }],
+            disabled: false
+          }}
+        >
+          <ReleaseSettings manage={manage} host="studio" status={statusSpy} />
+        </WorkbenchPluginActionsContext.Provider>
+      )
+    )
+    expect(container.textContent).toContain('1.2.3')
+    expect(container.querySelector('.hb-pref-actions')).toBeNull()
+    expect(container.querySelector('[data-testid="session-module-toggles"]')).not.toBeNull()
+
+    // Trigger restart -> reports status(false, true) while busy
+    act(() => container.querySelectorAll('button')[1]!.click())
+    expect(manage).toHaveBeenCalledWith('studio', { action: 'restart', id: 'bot', revision })
+    expect(statusSpy).toHaveBeenLastCalledWith(false, true)
+
+    await act(async () => {
+      resolveRestart([{ id: 'bot', revision, rollback: true, backend: { version: '1.2.3', hash: 'abc' } }])
+      await Promise.resolve()
+    })
+    expect(statusSpy).toHaveBeenLastCalledWith(false, false)
+
+    // Rollback
+    await act(async () => container.querySelectorAll('button')[2]!.click())
+    expect(manage).toHaveBeenCalledWith('studio', { action: 'rollback', id: 'bot', revision })
+
+    // Session-level frontend module debug toggle
+    const debugBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="session-module-toggles"] button'
+    )!
+    act(() => debugBtn.click())
+    expect(toggleChat).toHaveBeenCalledTimes(1)
     expect(fetch).not.toHaveBeenCalled()
   } finally {
     act(() => root.unmount())

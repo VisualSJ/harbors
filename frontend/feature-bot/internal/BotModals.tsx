@@ -169,22 +169,22 @@ export function CreateBotModal({
       {loading && <span role="status">{t('chat.loadingModels')}</span>}
       {failed && <p>{t('chat.modelsFailed')} <button type="button" onClick={reload}>{t('prefs.retry')}</button></p>}
       {options && (
-        <Field label="模型">
+        <Field label={t('botModal.modelLabel')}>
           {options.input === 'catalog' ? (
             <Select
-              ariaLabel="模型"
+              ariaLabel={t('botModal.modelLabel')}
               value={model || '__default'}
               onValueChange={(v) => setModel(v === '__default' ? '' : v)}
               options={[
-                { value: '__default', label: '主机默认模型' },
+                { value: '__default', label: t('botModal.hostDefaultModel') },
                 ...options.models.map((m) => ({ value: m.name, label: m.name }))
               ]}
             />
           ) : (
             <Input
-              aria-label="模型"
+              aria-label={t('botModal.modelLabel')}
               value={model}
-              placeholder="主机默认模型"
+              placeholder={t('botModal.hostDefaultModel')}
               onChange={(e) => setModel(e.target.value)}
             />
           )}

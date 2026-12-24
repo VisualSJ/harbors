@@ -1,3 +1,4 @@
+import { pickDefaultCatalogEntry } from '../../../../frontend/agent-ui/index.js'
 import { botConversationStatus } from '../../../../frontend/feature-bot/index.js'
 import type { AgentCatalogEntry, SessionRecord } from '@harbor/contracts'
 import { describe, expect, it } from 'vitest'
@@ -9,7 +10,6 @@ import {
   formatSessionSubtitle,
   groupSessions,
   isInstallCommandHint,
-  pickDefaultCatalogEntry,
   resolveDefaultAgentMode
 } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 

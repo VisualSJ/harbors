@@ -11,11 +11,11 @@ import {
   Panel,
   StatusDot,
   useHarborTheme,
-  useTerminalPreferences,
   useT,
   type StatusDotTone,
   type TranslatorFn
 } from '../../design-system/index.js'
+import { useTerminalPreferences } from './terminal-preferences.js'
 import {
   subscribePtyChunks,
   useTerminalsStore

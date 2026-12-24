@@ -1374,7 +1374,7 @@ export function TaskInlineEditCard({
               <button
                 type="button"
                 className="task-schedule-popover__link"
-                onClick={() => onOpenSettings('general')}
+                onClick={() => onOpenSettings('autostart')}
               >
                 {l('前往设置开启', 'Enable in settings')}
               </button>

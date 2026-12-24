@@ -36,7 +36,7 @@ it('removes manual Start Worker UI from AppShell, AgentLauncher, and BotHeaderAc
     'utf8'
   )
   const launcherSrc = readFileSync(
-    resolve(process.cwd(), 'frontend/app-shell/internal/AgentLauncher.tsx'),
+    resolve(process.cwd(), 'frontend/feature-agent/internal/AgentLauncher.tsx'),
     'utf8'
   )
   const popoverSrc = readFileSync(

@@ -1,4 +1,12 @@
-export type { SettingField, SettingSection, SettingsPageProps } from './internal/settings.js'
+export type {
+  SettingAlias,
+  SettingField,
+  SettingSection,
+  SettingTargetKind,
+  SettingsContext,
+  SettingsLocation,
+  SettingsPageProps
+} from './internal/settings.js'
 export {
   settingsRoute, requestRoutes, topicOwners, validOpened, validWorkspaceEvent,
   type Method, type Topic, type Requests, type Events, type SettingsTarget, type WorkspaceTarget, type Opened
@@ -14,6 +22,27 @@ export {
   type PageSelection,
   type PageShellSlots
 } from './internal/page-slots.js'
+export {
+  SessionHostStatusContext,
+  SessionPresentation,
+  WorkbenchPluginActionsContext,
+  type BotContextMentionTarget,
+  type ChatSessionPresentation,
+  type CreateSideChatInput,
+  type ShellBotEmptyStateContext,
+  type ShellChromeWidget,
+  type ShellComposerPerchContext,
+  type ShellComposerPerchItem,
+  type ShellHostOption,
+  type ShellOverlay,
+  type ShellOverlayContext,
+  type ShellSessionDetailContext,
+  type ShellSessionDetailSection,
+  type ShellSidebarContext,
+  type ShellSidebarSection,
+  type ShellWidgetContext,
+  type WorkbenchPluginAction
+} from './internal/shell-slots.js'
 
 export interface PeerHost {
   offline?: boolean

@@ -1,0 +1,754 @@
+import {
+  HUB_SECRET_MIN_LENGTH,
+  type DaemonAutostartResult,
+  type HubUpstreamStatus,
+  type HubVisibility
+} from '@harbor/contracts'
+import { useEffect, useRef, useState } from 'react'
+import {
+  Badge,
+  Banner,
+  Button,
+  ConfirmDialog,
+  CopyButton,
+  Disclosure,
+  Field,
+  Input,
+  PlusIcon,
+  Select,
+  useT
+} from '../../design-system/index.js'
+import {
+  connectionService,
+  type ConnectionSnapshot,
+  type HubStatusController
+} from '../../state-connection/index.js'
+import { describeHubLinkState } from './connection-helpers.js'
+import { PairQrCard } from './PairQrCard.js'
+
+export function DaemonAutostartSection({
+  conn,
+  host = '',
+  onBusyChange
+}: {
+  readonly conn: ConnectionSnapshot
+  readonly host?: string
+  readonly onBusyChange?: (busy: boolean) => void
+}) {
+  const t = useT()
+  const connected = conn.state === 'connected'
+  const connBusy =
+    conn.state === 'connecting' ||
+    conn.state === 'authenticating' ||
+    conn.state === 'reconnecting'
+  const connBadgeVariant: 'success' | 'warning' | 'danger' | 'neutral' =
+    connected
+      ? 'success'
+      : conn.state === 'error' || conn.state === 'revoked' || conn.state === 'auth_failed'
+        ? 'danger'
+        : conn.state === 'unknown'
+          ? 'neutral'
+          : 'warning'
+  const connBadgeLabel =
+    connected
+      ? t('conn.connected')
+      : conn.state === 'reconnecting'
+        ? t('conn.reconnecting')
+        : connBusy
+          ? t('conn.connecting')
+          : conn.state === 'host_offline'
+            ? t('conn.hostOffline')
+            : conn.state === 'revoked'
+              ? t('conn.revoked')
+              : conn.state === 'auth_failed'
+                ? t('conn.authFailed')
+                : conn.state === 'error'
+                  ? t('conn.error')
+                  : conn.state === 'unknown'
+                    ? t('conn.unknown')
+                    : t('conn.disconnected')
+  const connHintKey =
+    conn.state === 'revoked'
+      ? 'conn.revokedHint'
+      : conn.state === 'host_offline'
+        ? 'conn.hostOfflineHint'
+        : conn.state === 'auth_failed'
+          ? 'conn.authFailedHint'
+          : conn.state === 'unknown'
+            ? 'conn.unknownHint'
+            : conn.needsLaunch
+              ? 'conn.launch'
+              : 'conn.retrying'
+
+  const [autostart, setAutostart] = useState<DaemonAutostartResult | null>(null)
+  const [autostartBusy, setAutostartBusy] = useState(false)
+  const [autostartError, setAutostartError] = useState('')
+  const mountedRef = useRef(true)
+  const seqRef = useRef(0)
+  const hostRef = useRef(host)
+  hostRef.current = host
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    onBusyChange?.(autostartBusy)
+  }, [autostartBusy, onBusyChange])
+
+  useEffect(() => {
+    const reqId = ++seqRef.current
+    const targetHost = host
+    setAutostartBusy(false)
+    setAutostartError('')
+    if (!connected) {
+      setAutostart(null)
+      return
+    }
+    setAutostart(null)
+    void connectionService.autostart('status', targetHost).then((res) => {
+      if (!mountedRef.current || reqId !== seqRef.current || hostRef.current !== targetHost) return
+      if (res.ok) {
+        setAutostart(res.value)
+        setAutostartError('')
+      } else {
+        setAutostartError(res.error.message)
+      }
+    })
+  }, [connected, host])
+
+  async function toggleAutostart() {
+    if (!autostart?.supported || autostartBusy) return
+    const targetHost = host
+    const nextAction = autostart.enabled ? 'disable' : 'enable'
+    const reqId = ++seqRef.current
+    setAutostartBusy(true)
+    setAutostartError('')
+    try {
+      const res = await connectionService.autostart(nextAction, targetHost)
+      if (!mountedRef.current || reqId !== seqRef.current || hostRef.current !== targetHost) return
+      if (res.ok) setAutostart(res.value)
+      else setAutostartError(res.error.message)
+    } finally {
+      if (mountedRef.current && reqId === seqRef.current && hostRef.current === targetHost) {
+        setAutostartBusy(false)
+      }
+    }
+  }
+
+  return (
+    <section className="hb-pref-section">
+      <div className="hb-lan-row">
+        <strong>{t('conn.local')}</strong>
+        <Badge variant={connBadgeVariant} data-testid="connection-state-badge">
+          {connBadgeLabel}
+        </Badge>
+        {!connected && !connBusy && conn.state !== 'revoked' && (
+          <Button size="sm" onClick={() => void connectionService.connect()}>
+            {t('conn.reconnect')}
+          </Button>
+        )}
+      </div>
+      {!connected && !connBusy && (
+        conn.versionMismatch ? (
+          <Banner variant="danger" data-testid="connection-version-mismatch-banner">
+            {t('conn.versionMismatch')}
+            {conn.error && (
+              <>
+                {' '}
+                <small>{t('conn.versionMismatchDetail', { detail: conn.error })}</small>
+              </>
+            )}
+          </Banner>
+        ) : (
+          <Banner variant={connBadgeVariant === 'danger' ? 'danger' : 'warning'}>
+            {t(connHintKey)}
+          </Banner>
+        )
+      )}
+      {connected && (
+        <div className="hb-lan-card hb-lan-row" data-autostart-card="true">
+          <div className="hb-lan-stack">
+            <strong>{t('conn.autostart.label')}</strong>
+            <small>
+              {autostart && !autostart.supported
+                ? t('conn.autostart.unsupported')
+                : t('conn.autostart.hint')}
+            </small>
+            {autostart?.servicePath && <small><code>{autostart.servicePath}</code></small>}
+          </div>
+          {autostart && (
+            <Badge
+              variant={
+                autostart.state === 'error'
+                  ? 'danger'
+                  : autostart.state === 'unknown'
+                    ? 'neutral'
+                    : autostart.enabled
+                      ? 'success'
+                      : 'neutral'
+              }
+              data-testid="autostart-state-badge"
+            >
+              {autostart.state === 'error'
+                ? t('conn.autostart.error')
+                : autostart.state === 'unknown'
+                  ? t('conn.autostart.unknown')
+                  : t(autostart.enabled ? 'conn.autostart.enabled' : 'conn.autostart.disabled')}
+            </Badge>
+          )}
+          {autostart?.supported && (
+            <Button
+              size="sm"
+              variant={autostart.enabled ? 'secondary' : 'primary'}
+              disabled={autostartBusy}
+              onClick={() => void toggleAutostart()}
+            >
+              {t(autostart.enabled ? 'conn.autostart.disable' : 'conn.autostart.enable')}
+            </Button>
+          )}
+        </div>
+      )}
+      {autostartError && <Banner variant="danger">{autostartError}</Banner>}
+      {(autostart?.lastError || autostart?.reason) && autostart.supported && (
+        <Banner variant={autostart.state === 'error' ? 'danger' : 'warning'}>
+          {autostart.lastError || autostart.reason}
+        </Banner>
+      )}
+    </section>
+  )
+}
+
+export function AccessSettingsTab({
+  conn,
+  controller,
+  host = '',
+  onReviewPendingSas,
+  onStateChange
+}: {
+  readonly conn: ConnectionSnapshot
+  readonly remote?: boolean
+  readonly controller: HubStatusController
+  readonly host?: string
+  readonly onReviewPendingSas?: () => void
+  readonly onStateChange?: (dirty: boolean, busy: boolean) => void
+}) {
+  const t = useT()
+  const { status, activeInvite, error, busy, runManage, refreshInvite } = controller
+  const [autostartBusy, setAutostartBusy] = useState(false)
+  const [addingHub, setAddingHub] = useState(false)
+  const [hubName, setHubName] = useState('')
+  const [hubUrl, setHubUrl] = useState('')
+  const [hubSecret, setHubSecret] = useState('')
+  const [hubVis, setHubVis] = useState<HubVisibility>('paired_only')
+  const [confirmRemoveHub, setConfirmRemoveHub] = useState<HubUpstreamStatus | null>(null)
+  const [pairWebDraft, setPairWebDraft] = useState('')
+  const [pairWebSaved, setPairWebSaved] = useState(false)
+  const mountedRef = useRef(true)
+  const hostRef = useRef(host)
+  hostRef.current = host
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    setPairWebSaved(false)
+    setConfirmRemoveHub(null)
+  }, [host])
+
+  const savedPairWebUrl = status?.pairWebBaseUrl ?? ''
+  useEffect(() => {
+    setPairWebDraft(savedPairWebUrl)
+  }, [host, savedPairWebUrl])
+
+  const pairWebDirty = Boolean(status) && pairWebDraft.trim() !== savedPairWebUrl.trim()
+  useEffect(() => {
+    onStateChange?.(pairWebDirty, busy || autostartBusy)
+  }, [pairWebDirty, busy, autostartBusy, onStateChange])
+
+  const cleanSecret = hubSecret.trim()
+  const secretTooShort = cleanSecret.length > 0 && cleanSecret.length < HUB_SECRET_MIN_LENGTH
+  const pendingCount = status?.pending.length ?? 0
+
+  async function handleSavePairWeb(nextUrl: string | null) {
+    const targetHost = host
+    setPairWebSaved(false)
+    const ok = await runManage({
+      action: 'setPairWebBaseUrl',
+      url: nextUrl
+    })
+    if (!mountedRef.current || hostRef.current !== targetHost) return
+    if (ok) {
+      if (nextUrl === null) setPairWebDraft('')
+      setPairWebSaved(true)
+    }
+  }
+
+  async function handleAddHub() {
+    if (!hubName.trim() || !hubUrl.trim() || secretTooShort) return
+    const targetHost = host
+    const ok = await runManage({
+      action: 'addUpstream',
+      name: hubName.trim(),
+      url: hubUrl.trim(),
+      ...(cleanSecret ? { secret: cleanSecret } : {}),
+      visibility: cleanSecret ? hubVis : 'paired_only'
+    })
+    if (!mountedRef.current || hostRef.current !== targetHost) return
+    if (ok) {
+      setHubName('')
+      setHubUrl('')
+      setHubSecret('')
+      setHubVis('paired_only')
+      setAddingHub(false)
+    }
+  }
+
+  return (
+    <div className="hb-pref-form">
+      {pendingCount > 0 && (
+        <Banner
+          variant="warning"
+          data-testid="hub-pending-sas-banner"
+          action={
+            onReviewPendingSas ? (
+              <Button size="sm" variant="primary" onClick={onReviewPendingSas}>
+                {t('hub.pendingBannerAction')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {t('hub.pendingBannerNotice', { count: pendingCount })}
+        </Banner>
+      )}
+
+      <DaemonAutostartSection
+        key={host}
+        conn={conn}
+        host={host}
+        onBusyChange={setAutostartBusy}
+      />
+
+      {error && <Banner variant="danger">{error}</Banner>}
+      {status?.securityPersistenceDegraded && (
+        <Banner variant="danger" data-testid="hub-persistence-degraded-banner">
+          <strong>{t('hub.persistenceDegradedTitle')}</strong>{' '}
+          {status.securityPersistenceWarning || t('hub.persistenceDegradedDesc')}
+        </Banner>
+      )}
+      {status?.restoreError && <Banner variant="warning">{status.restoreError}</Banner>}
+      {status?.pairWebUrlWarning && (
+        <Banner variant="warning" data-testid="hub-pair-web-warning-banner">
+          {status.pairWebUrlWarning}
+        </Banner>
+      )}
+
+      <article className="hb-pref-card" data-testid="hub-pair-web-card">
+        <div className="hb-pref-card__header">
+          <div className="hb-pref-card__title-group">
+            <span className="hb-pref-card__title">{t('hub.pairWebTitle')}</span>
+            {pairWebSaved && !pairWebDirty && (
+              <span className="hb-pref-saved-status" role="status" data-testid="pair-web-saved">
+                {t('common.saved')}
+              </span>
+            )}
+          </div>
+        </div>
+        <p className="hb-pref-card__desc">{t('hub.pairWebDesc')}</p>
+        <div className="hb-pref-card__header">
+          <Input
+            value={pairWebDraft}
+            placeholder={t('hub.pairWebPlaceholder')}
+            onChange={(e) => {
+              setPairWebDraft(e.target.value)
+              setPairWebSaved(false)
+            }}
+            data-testid="hub-pair-web-input"
+          />
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={busy || !status || !pairWebDirty}
+            onClick={() => void handleSavePairWeb(pairWebDraft.trim() || null)}
+          >
+            {t('hub.pairWebSave')}
+          </Button>
+          {status?.pairWebBaseUrl && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void handleSavePairWeb(null)}
+            >
+              {t('hub.pairWebClear')}
+            </Button>
+          )}
+        </div>
+      </article>
+
+      <article className="hb-pref-card" data-testid="hub-lan-card">
+        <div className="hb-pref-card__header">
+          <div className="hb-pref-card__title-group">
+            <span className="hb-pref-card__title">{t('hub.lanTitle')}</span>
+            {(() => {
+              const badge = describeHubLinkState(status?.lanLinkState, {
+                loaded: Boolean(status),
+                enabled: Boolean(status?.allowLan),
+                online: Boolean(status?.allowLan),
+                disabledKey: 'hub.lanOff',
+                t
+              })
+              return (
+                <Badge variant={badge.variant} data-testid="hub-lan-state-badge">
+                  {badge.label}
+                </Badge>
+              )
+            })()}
+          </div>
+          <Button
+            size="sm"
+            variant={status?.allowLan ? 'secondary' : 'primary'}
+            disabled={busy || !status || status.lanLinkState === 'unknown'}
+            onClick={() => void runManage({ action: 'setLan', enabled: !status?.allowLan })}
+          >
+            {t(status?.allowLan ? 'hub.lanDisable' : 'hub.lanEnable')}
+          </Button>
+        </div>
+        <p className="hb-pref-card__desc">{t('hub.lanDesc')}</p>
+        {status?.lanLastError && !status.allowLan && (
+          <small className="hb-pref-card__desc">{status.lanLastError}</small>
+        )}
+
+        {status?.allowLan && (
+          <>
+            {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl) ? (
+              <PairQrCard
+                url={activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl!}
+                expiresAtMs={
+                  activeInvite?.hubId === 'lan'
+                    ? activeInvite.expiresAtMs
+                    : status.lanInviteExpiresAtMs
+                }
+                serverTimeMs={
+                  activeInvite?.hubId === 'lan' ? activeInvite.serverTimeMs : status.serverTimeMs
+                }
+                busy={busy}
+                onRefresh={() => refreshInvite('lan')}
+              />
+            ) : null}
+            <div className="hb-pref-card__header">
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void runManage({ action: 'createInvite', hubId: 'lan', kind: 'device' })}
+              >
+                {(activeInvite?.hubId === 'lan' ? activeInvite.url : status.lanInviteUrl)
+                  ? t('hub.refreshInvite')
+                  : t('hub.generateInvite')}
+              </Button>
+            </div>
+            {status.lanWsUrl && (
+              <Disclosure summary={t('hub.peerHubInfo')}>
+                <div className="hb-pref-card__code">
+                  <span className="hb-pref-card__code-label">WS</span>
+                  <code>{status.lanWsUrl}</code>
+                  <CopyButton text={status.lanWsUrl} />
+                </div>
+                <small className="hb-pref-card__desc">{t('hub.secretStoredInFile')}</small>
+              </Disclosure>
+            )}
+          </>
+        )}
+      </article>
+
+      <article className="hb-pref-card" data-testid="hub-official-card">
+        <div className="hb-pref-card__header">
+          <div className="hb-pref-card__title-group">
+            <span className="hb-pref-card__title">{t('hub.officialTitle')}</span>
+            {(() => {
+              const badge = describeHubLinkState(status?.officialLinkState, {
+                loaded: Boolean(status),
+                enabled: Boolean(status?.allowOfficial),
+                online: Boolean(status?.officialOnline),
+                rttMs: status?.officialRttMs,
+                disabledKey: 'hub.lanOff',
+                t
+              })
+              return (
+                <Badge variant={badge.variant} data-testid="hub-official-state-badge">
+                  {badge.label}
+                </Badge>
+              )
+            })()}
+            <Badge variant="neutral">{t('hub.publicModeBadge')}</Badge>
+          </div>
+          <Button
+            size="sm"
+            variant={status?.allowOfficial ? 'secondary' : 'primary'}
+            disabled={busy || !status}
+            onClick={() =>
+              void runManage({ action: 'setOfficial', enabled: !status?.allowOfficial })
+            }
+          >
+            {t(status?.allowOfficial ? 'hub.officialDisable' : 'hub.officialEnable')}
+          </Button>
+        </div>
+        <p className="hb-pref-card__desc">{t('hub.officialDesc')}</p>
+        <div className="hb-pref-card__meta">{status?.officialUrl ?? 'wss://relay.itharbors.com/ws'}</div>
+
+        {status?.allowOfficial && status.officialLastError && !status.officialOnline && (
+          <small className="hb-pref-card__desc">{status.officialLastError}</small>
+        )}
+
+        {status?.allowOfficial && status.officialOnline && (
+          <>
+            {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl) ? (
+              <PairQrCard
+                url={
+                  activeInvite?.hubId === 'official'
+                    ? activeInvite.url
+                    : status.officialInviteUrl!
+                }
+                expiresAtMs={
+                  activeInvite?.hubId === 'official'
+                    ? activeInvite.expiresAtMs
+                    : status.officialInviteExpiresAtMs
+                }
+                serverTimeMs={
+                  activeInvite?.hubId === 'official'
+                    ? activeInvite.serverTimeMs
+                    : status.serverTimeMs
+                }
+                warning={
+                  activeInvite?.hubId === 'official'
+                    ? activeInvite.pairWebWarning
+                    : status.pairWebUrlWarning
+                }
+                busy={busy}
+                onRefresh={() => refreshInvite('official')}
+              />
+            ) : null}
+            <div className="hb-pref-card__header">
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void runManage({ action: 'createInvite', hubId: 'official', kind: 'device' })
+                }
+              >
+                {(activeInvite?.hubId === 'official' ? activeInvite.url : status.officialInviteUrl)
+                  ? t('hub.refreshInvite')
+                  : t('hub.generateInvite')}
+              </Button>
+            </div>
+          </>
+        )}
+      </article>
+
+      <section className="hb-pref-section" data-testid="hub-upstreams-section">
+        <div className="hb-pref-card__header">
+          <div>
+            <h4 className="hb-pref-section__title">{t('hub.upstreamsTitle')}</h4>
+            <p>{t('hub.upstreamsDesc')}</p>
+          </div>
+          <Button
+            size="sm"
+            variant={addingHub ? 'secondary' : 'primary'}
+            disabled={busy}
+            onClick={() => setAddingHub((v) => !v)}
+          >
+            <PlusIcon size={14} aria-hidden />
+            {t('hub.addHub')}
+          </Button>
+        </div>
+
+        {addingHub && (
+          <div className="hb-pref-card" data-testid="hub-add-form">
+            <div className="hb-settings-grid">
+              <Field label={t('hub.hubName')} htmlFor="hb-new-hub-name">
+                <Input
+                  id="hb-new-hub-name"
+                  value={hubName}
+                  placeholder="Home NAS / Cloud Hub"
+                  onChange={(e) => setHubName(e.target.value)}
+                />
+              </Field>
+              <Field label={t('hub.hubUrl')} htmlFor="hb-new-hub-url">
+                <Input
+                  id="hb-new-hub-url"
+                  value={hubUrl}
+                  placeholder="wss://hub.example.com/ws"
+                  onChange={(e) => setHubUrl(e.target.value)}
+                />
+              </Field>
+              <Field label={t('hub.hubSecret')} htmlFor="hb-new-hub-secret">
+                <Input
+                  id="hb-new-hub-secret"
+                  type="password"
+                  value={hubSecret}
+                  placeholder={t('hub.hubSecretPlaceholder')}
+                  aria-invalid={secretTooShort || undefined}
+                  onChange={(e) => setHubSecret(e.target.value)}
+                />
+              </Field>
+              <Field label={t('hub.visibility')} htmlFor="hb-new-hub-vis">
+                <Select
+                  id="hb-new-hub-vis"
+                  value={cleanSecret ? hubVis : 'paired_only'}
+                  disabled={!cleanSecret}
+                  onValueChange={(v) => setHubVis(v as HubVisibility)}
+                  options={[
+                    { value: 'paired_only', label: t('hub.visPaired') },
+                    { value: 'discoverable', label: t('hub.visDiscoverable') }
+                  ]}
+                />
+              </Field>
+            </div>
+            {secretTooShort && (
+              <p
+                className="hb-pref-validation-error"
+                role="alert"
+                data-testid="hub-secret-length-error"
+              >
+                {t('hub.hubSecretTooShort', { min: HUB_SECRET_MIN_LENGTH })}
+              </p>
+            )}
+            <div className="hb-pref-card__actions">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy || !hubName.trim() || !hubUrl.trim() || secretTooShort}
+                onClick={() => void handleAddHub()}
+              >
+                {t('hub.saveHub')}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setAddingHub(false)}>
+                {t('common.cancel')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {activeInvite && activeInvite.hubId !== 'lan' && activeInvite.hubId !== 'official' && (
+          <PairQrCard
+            url={activeInvite.url}
+            expiresAtMs={activeInvite.expiresAtMs}
+            serverTimeMs={activeInvite.serverTimeMs}
+            title={`${activeInvite.hubName} · ${t('hub.remoteInvite')}`}
+            warning={activeInvite.pairWebWarning ?? status?.pairWebUrlWarning}
+            busy={busy}
+            onRefresh={() => refreshInvite(activeInvite.hubId)}
+          />
+        )}
+
+        {(status?.upstreams.length ?? 0) === 0 ? (
+          <div className="hb-pref-empty">{t('hub.noUpstreams')}</div>
+        ) : (
+          <div className="hb-pref-section">
+            {status?.upstreams.map((u) => (
+              <article key={u.hubId} className="hb-pref-card" data-hub-id={u.hubId}>
+                <div className="hb-pref-card__header">
+                  <div className="hb-pref-card__title-group">
+                    <span className="hb-pref-card__title">{u.name}</span>
+                    {(() => {
+                      const badge = describeHubLinkState(u.linkState, {
+                        loaded: true,
+                        enabled: u.enabled,
+                        online: u.online,
+                        rttMs: u.rttMs,
+                        disabledKey: 'hub.paused',
+                        t
+                      })
+                      return (
+                        <Badge
+                          variant={badge.variant}
+                          data-testid={`hub-upstream-state-${u.hubId}`}
+                        >
+                          {badge.label}
+                        </Badge>
+                      )
+                    })()}
+                    <Badge variant="neutral">
+                      {u.isPublic
+                        ? t('hub.publicModeBadge')
+                        : t(
+                            u.visibility === 'discoverable'
+                              ? 'hub.visDiscoverable'
+                              : 'hub.visPaired'
+                          )}
+                    </Badge>
+                  </div>
+                  <div className="hb-pref-card__actions">
+                    {u.online && u.enabled && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() => void runManage({ action: 'createInvite', hubId: u.hubId })}
+                      >
+                        {t('hub.remoteInvite')}
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() =>
+                        void runManage({
+                          action: 'updateUpstream',
+                          hubId: u.hubId,
+                          enabled: !u.enabled
+                        })
+                      }
+                    >
+                      {t(u.enabled ? 'hub.pause' : 'hub.resume')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      data-testid={`hub-upstream-remove-${u.hubId}`}
+                      onClick={() => setConfirmRemoveHub(u)}
+                    >
+                      {t('hub.remove')}
+                    </Button>
+                  </div>
+                </div>
+                <div className="hb-pref-card__meta">{u.url}</div>
+                {u.lastError && !u.online && u.enabled && (
+                  <small className="hb-pref-card__desc">{u.lastError}</small>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+
+        {confirmRemoveHub && (
+          <ConfirmDialog
+            title={t('hub.confirmRemoveTitle')}
+            confirmLabel={t('hub.remove')}
+            onClose={() => setConfirmRemoveHub(null)}
+            onConfirm={() => {
+              const target = confirmRemoveHub
+              setConfirmRemoveHub(null)
+              void runManage({ action: 'removeUpstream', hubId: target.hubId })
+            }}
+          >
+            <p className="hb-confirm-copy">
+              {t('hub.confirmRemoveDesc', { name: confirmRemoveHub.name, url: confirmRemoveHub.url })}
+            </p>
+          </ConfirmDialog>
+        )}
+      </section>
+    </div>
+  )
+}
+
+export { AccessSettingsTab as HubGatewaySection }

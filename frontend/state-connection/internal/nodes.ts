@@ -1,0 +1,412 @@
+import { createContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  hostKey,
+  resourceHost,
+  type BotRecord,
+  type NodeStatus,
+  type SessionRecord,
+  type WorkspaceInfo
+} from '@harbor/contracts'
+import { sharedProtocolClient as client } from '../../protocol-client/index.js'
+import { connectionService } from './rpc.js'
+
+export type NodePeer = NodeStatus['peers'][number]
+
+export interface ConnectionPeerHost {
+  readonly id: string
+  readonly name: string
+  readonly offline?: boolean
+}
+
+export interface NodeCatalog {
+  bots: BotRecord[]
+  workspaces: WorkspaceInfo[]
+  sessions: SessionRecord[]
+}
+
+export interface NodeCatalogEntry {
+  readonly catalog?: NodeCatalog
+  readonly error?: string
+}
+
+export interface NodeCatalogOverlay {
+  readonly bots: Map<string, BotRecord>
+  readonly workspaces: Map<string, WorkspaceInfo>
+  readonly sessions: Map<string, SessionRecord | null>
+}
+
+export type NodeCatalogSessionOverlayEvent =
+  | { readonly type: 'upsert'; readonly session: SessionRecord }
+  | { readonly type: 'remove'; readonly sessionId: string }
+
+export interface NodeCatalogBridge {
+  readonly subscribeBotUpdated?: (listener: (bot: BotRecord) => void) => () => void
+  readonly subscribeWorkspaceUpdated?: (listener: (workspace: WorkspaceInfo) => void) => () => void
+  readonly subscribeSessionEvent?: (
+    listener: (event: NodeCatalogSessionOverlayEvent) => void
+  ) => () => void
+  readonly onSessionsChanged?: (
+    incoming: readonly SessionRecord[],
+    context: {
+      readonly status: NodeStatus | undefined
+      readonly connection: string
+      readonly items: Readonly<Record<string, NodeCatalogEntry>>
+    }
+  ) => void
+}
+
+export function connected(p: NodePeer): boolean {
+  const isOnline = p.linkState ? p.linkState === 'connected' : p.online
+  return isOnline && !p.paused && p.supportsControl && p.workbench === true
+}
+
+export function isPeerReadOnly(p: NodePeer): boolean {
+  return p.peerGrant === 'read'
+}
+
+export function retainedOffline(p: NodePeer): boolean {
+  return !p.online && !p.paused && p.workbench === true
+}
+
+export function peerName(p: NodePeer): string {
+  return p.name || p.alias || '远程设备'
+}
+
+export const short = (id: string) => id.slice(0, 12)
+
+export function defaultHostStorageKey(nodeId: string): string {
+  return 'harbor.defaultHost.' + nodeId
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : 'Device request failed'
+}
+
+export function useNodes(connection: string, reconnectEpoch = 0, targetHost = '') {
+  const [status, setStatus] = useState<NodeStatus>()
+  const [error, setError] = useState('')
+  const [refresh, reload] = useState(0)
+
+  useEffect(() => {
+    setStatus(undefined)
+    setError('')
+  }, [connection])
+
+  useEffect(() => {
+    if (!connection) return
+    let disposed = false
+    let dirty = true
+    let running = false
+
+    async function update() {
+      if (running) return
+      running = true
+      dirty = false
+      try {
+        const result = await connectionService.nodeStatus(targetHost)
+        if (!result.ok) throw Error(result.error.message)
+        if (!disposed) {
+          setStatus(result.value)
+          setError('')
+        }
+      } catch (e) {
+        if (!disposed) {
+          // Do not keep serving stale "N online" counts when node.status fails.
+          setStatus(undefined)
+          setError(errorMessage(e))
+        }
+      } finally {
+        running = false
+      }
+    }
+
+    void update()
+    const off = connectionService.onNodeCatalogInvalidated(() => {
+      dirty = true
+    })
+    let ticks = 0
+    const timer = setInterval(() => {
+      if (dirty || ++ticks >= 60) {
+        ticks = 0
+        void update()
+      }
+    }, 500)
+    return () => {
+      disposed = true
+      off()
+      clearInterval(timer)
+    }
+  }, [connection, refresh, reconnectEpoch, targetHost])
+
+  return {
+    targetHost,
+    status: connection && !error ? status : undefined,
+    error,
+    linkState: !connection
+      ? ('disabled' as const)
+      : error || status?.linkState === 'unknown'
+        ? ('unknown' as const)
+        : (status?.linkState ?? 'unknown'),
+    preferred: status?.enabled
+      ? (status.defaultHost ?? localStorage.getItem(defaultHostStorageKey(status.nodeId)) ?? '')
+      : '',
+    changed: (next: NodeStatus) => {
+      setStatus(next)
+      setError('')
+      reload((n) => n + 1)
+    }
+  }
+}
+
+export type NodesController = ReturnType<typeof useNodes>
+export const NodesContext = createContext<NodesController | null>(null)
+
+async function readCatalog(peer: NodePeer): Promise<NodeCatalog> {
+  const id = peer.nodeId
+  const [bots, workspaces, sessions] = await Promise.all([
+    client.callHost<BotRecord[]>(id, 'bot.list'),
+    client.callHost<WorkspaceInfo[]>(id, 'workspace.list'),
+    client.callHost<SessionRecord[]>(id, 'session.list', { includeArchived: true })
+  ])
+  if (!bots.ok) throw Error(bots.error.message)
+  if (!workspaces.ok) throw Error(workspaces.error.message)
+  if (!sessions.ok) throw Error(sessions.error.message)
+  if (
+    !Array.isArray(bots.value) ||
+    !Array.isArray(workspaces.value) ||
+    !Array.isArray(sessions.value) ||
+    bots.value.some((b) => resourceHost(b.botId) !== id || typeof b.name !== 'string') ||
+    workspaces.value.some(
+      (w) => resourceHost(w.workspaceId) !== id || typeof w.name !== 'string'
+    ) ||
+    sessions.value.some(
+      (s) => resourceHost(s.sessionId) !== id || resourceHost(s.workspaceId) !== id
+    )
+  ) {
+    throw Error('设备返回的数据无效')
+  }
+  return {
+    bots: bots.value,
+    workspaces: workspaces.value.filter((w) => w.workspaceId !== hostKey(id, '__harbor_bots__')),
+    sessions: sessions.value
+  }
+}
+
+function upsertById<T>(list: readonly T[], item: T, getId: (value: T) => string): T[] {
+  const id = getId(item)
+  const index = list.findIndex((existing) => getId(existing) === id)
+  if (index === -1) return [...list, item]
+  return list.map((existing, idx) => (idx === index ? item : existing))
+}
+
+export function mergeCatalogWithOverlay(
+  catalog: NodeCatalog,
+  overlay: NodeCatalogOverlay
+): NodeCatalog {
+  let bots = [...catalog.bots]
+  for (const bot of overlay.bots.values()) {
+    bots = upsertById(bots, bot, (item) => item.botId)
+  }
+  let workspaces = [...catalog.workspaces]
+  for (const workspace of overlay.workspaces.values()) {
+    workspaces = upsertById(workspaces, workspace, (item) => item.workspaceId)
+  }
+  let sessions = [...catalog.sessions]
+  for (const [sessionId, session] of overlay.sessions) {
+    if (session === null) {
+      sessions = sessions.filter((item) => item.sessionId !== sessionId)
+    } else {
+      sessions = upsertById(sessions, session, (item) => item.sessionId)
+    }
+  }
+  return { bots, workspaces, sessions }
+}
+
+export function useNodeCatalog(
+  status: NodeStatus | undefined,
+  connection: string,
+  reconnectEpoch = 0,
+  bridge?: NodeCatalogBridge
+) {
+  const [items, setItems] = useState<Record<string, NodeCatalogEntry>>({})
+  const bridgeRef = useRef(bridge)
+  bridgeRef.current = bridge
+  const requests = useRef(
+    new Map<
+      string,
+      {
+        dirty: boolean
+        overlay: NodeCatalogOverlay
+      }
+    >()
+  )
+
+  useEffect(() => {
+    setItems({})
+    requests.current.clear()
+    return () => requests.current.clear()
+  }, [connection])
+
+  useEffect(() => {
+    const currentBridge = bridgeRef.current
+    const unsubBot = currentBridge?.subscribeBotUpdated?.((bot) => {
+      const host = resourceHost(bot.botId)
+      if (!host) return
+      const inFlight = requests.current.get(host)
+      if (inFlight) inFlight.overlay.bots.set(bot.botId, bot)
+      setItems((old) => {
+        const entry = old[host]
+        const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
+        return {
+          ...old,
+          [host]: {
+            ...entry,
+            catalog: {
+              ...base,
+              bots: upsertById(base.bots, bot, (item) => item.botId)
+            }
+          }
+        }
+      })
+    })
+    const unsubWs = currentBridge?.subscribeWorkspaceUpdated?.((workspace) => {
+      const host = resourceHost(workspace.workspaceId)
+      if (!host) return
+      const inFlight = requests.current.get(host)
+      if (inFlight) inFlight.overlay.workspaces.set(workspace.workspaceId, workspace)
+      setItems((old) => {
+        const entry = old[host]
+        const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
+        return {
+          ...old,
+          [host]: {
+            ...entry,
+            catalog: {
+              ...base,
+              workspaces: upsertById(base.workspaces, workspace, (item) => item.workspaceId)
+            }
+          }
+        }
+      })
+    })
+    const unsubSession = currentBridge?.subscribeSessionEvent?.((event) => {
+      const sessionId = event.type === 'upsert' ? event.session.sessionId : event.sessionId
+      const host = resourceHost(sessionId)
+      if (!host) return
+      const inFlight = requests.current.get(host)
+      if (inFlight) {
+        inFlight.overlay.sessions.set(sessionId, event.type === 'upsert' ? event.session : null)
+      }
+      setItems((old) => {
+        const entry = old[host]
+        if (!entry?.catalog && event.type === 'remove') return old
+        const base = entry?.catalog ?? { bots: [], workspaces: [], sessions: [] }
+        const nextSessions =
+          event.type === 'remove'
+            ? base.sessions.filter((item) => item.sessionId !== sessionId)
+            : upsertById(base.sessions, event.session, (item) => item.sessionId)
+        return {
+          ...old,
+          [host]: {
+            ...entry,
+            catalog: {
+              ...base,
+              sessions: nextSessions
+            }
+          }
+        }
+      })
+    })
+    return () => {
+      unsubBot?.()
+      unsubWs?.()
+      unsubSession?.()
+    }
+  }, [
+    bridge?.subscribeBotUpdated,
+    bridge?.subscribeWorkspaceUpdated,
+    bridge?.subscribeSessionEvent
+  ])
+
+  useEffect(() => {
+    const allowed =
+      connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+        ? status.peers.filter(connected)
+        : []
+    const retained = new Set(
+      (connection && status?.enabled && (status.pairingVersion === 2 || status.pairingVersion === 3)
+        ? status.peers
+        : []
+      )
+        .filter((p) => connected(p) || retainedOffline(p))
+        .map((p) => p.nodeId)
+    )
+    const current = requests.current
+    const ids = new Set(allowed.map((p) => p.nodeId))
+    for (const id of current.keys()) if (!ids.has(id)) current.delete(id)
+    setItems((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => retained.has(id))))
+    for (const p of allowed) {
+      const id = p.nodeId
+      const prev = current.get(id)
+      if (prev) {
+        prev.dirty = true
+        continue
+      }
+      const r: { dirty: boolean; overlay: NodeCatalogOverlay } = {
+        dirty: false,
+        overlay: { bots: new Map(), workspaces: new Map(), sessions: new Map() }
+      }
+      current.set(id, r)
+      async function update() {
+        do {
+          r.dirty = false
+          r.overlay = { bots: new Map(), workspaces: new Map(), sessions: new Map() }
+          let entry: NodeCatalogEntry
+          try {
+            const fetched = await readCatalog(p)
+            entry = { catalog: mergeCatalogWithOverlay(fetched, r.overlay) }
+          } catch (e) {
+            entry = { error: errorMessage(e) }
+          }
+          if (current.get(id) !== r) return
+          setItems((old) => ({
+            ...old,
+            [id]: entry.error ? { ...old[id], error: entry.error } : entry
+          }))
+        } while (r.dirty)
+        current.delete(id)
+      }
+      void update()
+    }
+  }, [status, connection, reconnectEpoch])
+
+  const catalog = useMemo(() => {
+    const hosts: ConnectionPeerHost[] = []
+    const bots: BotRecord[] = [],
+      workspaces: WorkspaceInfo[] = [],
+      sessions: SessionRecord[] = []
+    for (const p of status?.enabled && connection ? status.peers : []) {
+      if (!connected(p) && !retainedOffline(p)) continue
+      const data = items[p.nodeId]?.catalog
+      if (connected(p)) hosts.push({ id: p.nodeId, name: peerName(p) })
+      if (data) {
+        bots.push(...data.bots)
+        workspaces.push(...data.workspaces)
+        sessions.push(...data.sessions)
+      }
+    }
+    const peerHosts = [...hosts]
+    if (status?.enabled && connection) {
+      for (const p of status.peers) {
+        if (!p.online && !p.paused) peerHosts.push({ id: p.nodeId, name: peerName(p), offline: true })
+      }
+    }
+    return { hosts, peerHosts, bots, workspaces, sessions }
+  }, [items, status, connection])
+
+  useEffect(() => {
+    bridgeRef.current?.onSessionsChanged?.(catalog.sessions, { status, connection, items })
+  }, [catalog.sessions])
+
+  return { ...catalog, items }
+}

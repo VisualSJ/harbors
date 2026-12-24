@@ -144,9 +144,21 @@ interface Snapshot {
   readonly layout: Layout
 }
 
+function settingAliasId(alias: NonNullable<SettingSection['aliases']>[number]) {
+  return typeof alias === 'string' ? alias : alias.id
+}
+
 function ids(plugin: WorkbenchPlugin) {
   const extra = Object.keys(plugin.handlers ?? {}).filter(key => !plugin.panels.some(p => p.commandId === key))
-  return [plugin.id, ...(plugin.settings ?? []).map(s => 'settings/' + s.id), ...plugin.panels.flatMap(p => [p.id, p.commandId, p.menu.id]), ...extra]
+  return [
+    plugin.id,
+    ...(plugin.settings ?? []).flatMap(s => [
+      'settings/' + s.id,
+      ...(s.aliases ?? []).map(a => 'settings/' + settingAliasId(a))
+    ]),
+    ...plugin.panels.flatMap(p => [p.id, p.commandId, p.menu.id]),
+    ...extra
+  ]
 }
 
 function matches(ref: Pick<PanelRef, 'workspaceId' | 'sessionId'>, resource: Resource) {
@@ -173,7 +185,9 @@ export class WorkbenchHost {
   private readonly router = new MessageRouter({
     settings: (source, target) => {
       const plugin = this.snapshot.owners.find(o => o.plugin === source.manifest)?.plugin
-      const section = plugin?.settings?.find(s => s.id === target.section)
+      const section = plugin?.settings?.find(
+        s => s.id === target.section || s.aliases?.some(a => settingAliasId(a) === target.section)
+      )
       return !!section && (!section.localOnly || this.trustedLocal) && (!!section.offline || this.online)
     },
     connection: () => this.online ? this.connection.signal : undefined,
@@ -289,6 +303,7 @@ export class WorkbenchHost {
       }
       for (const section of plugin.settings ?? []) {
         if (!section.id.trim() || (!section.Page && !section.useFields)) throw new Error('Invalid settings section')
+        if (section.aliases?.some(alias => !settingAliasId(alias).trim())) throw new Error('Invalid settings alias')
       }
       if (invalid !== undefined || new Set(keys).size !== keys.length) {
         throw new Error('Invalid or duplicate contribution ID: ' + (invalid ?? plugin.id))

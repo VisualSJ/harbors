@@ -42,9 +42,11 @@ import {
   saveStoredHubTarget,
   type SocketLike
 } from '../../frontend/protocol-client/internal/hub-e2ee.js'
-import { retainedOffline } from '../../frontend/app-shell/internal/NodeWorkbench.js'
-import { connectionTone } from '../../frontend/app-shell/internal/shell-status.js'
-import { describeHubLinkState } from '../../frontend/feature-settings/internal/LanManager.js'
+import { retainedOffline } from '../../frontend/state-connection/index.js'
+import {
+  connectionTone,
+  describeHubLinkState
+} from '../../frontend/feature-connection/index.js'
 import { useTerminalsStore } from '../../frontend/state-terminals/internal/store.js'
 import type { SessionRecord } from '@harbor/contracts'
 

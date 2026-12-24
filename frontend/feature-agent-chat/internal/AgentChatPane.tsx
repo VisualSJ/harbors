@@ -5,16 +5,17 @@ import {
   resourceHost
 } from '@harbor/contracts'
 import type {
-  AgentCatalogEntry,
   AgentConfigOption,
-  AgentKind,
-  AgentModelOptions,
   AgentStatus,
   PermissionTier,
   SessionId,
   SessionRecord
 } from '@harbor/contracts'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
+import type {
+  ChatSessionPresentation,
+  CreateSideChatInput
+} from '../../plugin-api/index.js'
 import {
   Badge,
   Banner,
@@ -39,7 +40,7 @@ import {
 } from '../../state-agents/index.js'
 import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
-import { isImeComposing, type BotContextMentionTarget } from './composer-ux.js'
+import { isImeComposing } from './composer-ux.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
 import { SideChatDrawer } from './SideChatDrawer.js'
 import { TurnView, type MessageQuotePayload } from './TurnView.js'
@@ -53,43 +54,10 @@ import {
 import { useChatScroll } from './use-chat-scroll.js'
 import './agent-chat.css'
 
-export interface CreateSideChatInput {
-  readonly parentSessionId: SessionId
-  readonly title?: string
-  readonly agentKind?: AgentKind
-  readonly model?: string
-  readonly effort?: string
-}
+export type { CreateSideChatInput }
 
-export interface AgentChatPaneProps {
-  readonly onProjectStarted?: (record: SessionRecord) => void
-  readonly runDefaults?: { model?: string; effort?: string; safetyMode?: PermissionTier }
-  readonly remoteCatalog?: readonly AgentCatalogEntry[]
-  readonly modelOptions?: readonly AgentModelOptions[]
+export interface AgentChatPaneProps extends ChatSessionPresentation {
   readonly sessionId: SessionId | null
-  readonly hostOffline?: boolean
-  readonly visible?: boolean
-  readonly focused?: boolean
-  readonly record?: SessionRecord
-  readonly sessionTitle?: string
-  readonly sessionSubtitle?: string
-  readonly workspaceName?: string
-  readonly extraHeaderActions?: ReactNode
-  readonly composerPerch?: ReactNode
-  readonly emptyDescription?: string
-  readonly starterPromptKeys?: readonly I18nKey[]
-  readonly resolveLocalImageUrl?: (localPath: string) => string | null
-  readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
-  readonly workerAction?: (worker: string) => (() => void) | undefined
-  readonly onContinueInterrupted?: (resumeChat: () => void) => void
-  readonly onLaunchAgent?: () => void
-  readonly onImportExternal?: () => void
-  readonly botMentionTargets?: readonly BotContextMentionTarget[]
-  readonly sideSessions?: readonly SessionRecord[]
-  readonly onCreateSideChat?: (input: CreateSideChatInput) => Promise<SessionRecord | null>
-  readonly onPromoteSideChat?: (sideSessionId: SessionId) => Promise<void>
-  readonly onDeleteSideChat?: (sideSessionId: SessionId) => Promise<void>
-  readonly onArchiveSideChat?: (sideSessionId: SessionId) => Promise<void>
 }
 
 const STARTER_PROMPT_KEYS: readonly I18nKey[] = [

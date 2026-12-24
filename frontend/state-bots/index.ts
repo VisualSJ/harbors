@@ -1,3 +1,4 @@
+export { botService } from './internal/rpc.js'
 export {
   subscribeRemoteBotUpdated,
   useBotsStore,

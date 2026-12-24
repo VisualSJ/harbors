@@ -1,5 +1,6 @@
 import type { Terminal } from '@xterm/xterm'
-import { getTerminalTheme, type HarborTheme, type TerminalPreferences } from '../../design-system/index.js'
+import { getTerminalTheme, type HarborTheme } from '../../design-system/index.js'
+import type { TerminalPreferences } from './terminal-preferences.js'
 
 export function terminalAppearance({ fontFamily, fontSize, palette }: TerminalPreferences, theme: HarborTheme) {
   return { fontFamily, fontSize, theme: getTerminalTheme(palette === 'auto' ? theme : palette) }

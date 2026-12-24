@@ -101,8 +101,11 @@ export interface AgentsState extends AgentHistoryActions {
   readonly externalWorkspaceId: WorkspaceId | null
   readonly externalSessions: readonly ExternalAgentSessionSummary[]
   readonly loadingExternal: boolean
+  readonly importModalWorkspaceId: WorkspaceId | null
   readonly error: string | null
 
+  openExternalImport: (workspaceId: WorkspaceId) => void
+  closeExternalImport: () => void
   loadCatalog: () => Promise<void>
   loadPlugins: (
     host?: string,
@@ -240,12 +243,19 @@ const initialState = {
   externalWorkspaceId: null as WorkspaceId | null,
   externalSessions: [] as readonly ExternalAgentSessionSummary[],
   loadingExternal: false,
+  importModalWorkspaceId: null as WorkspaceId | null,
   error: null as string | null
 }
 
 export const useAgentsStore = create<AgentsState>((set, get) => ({
   ...initialState,
   chatAttachmentsSupported: sharedProtocolClient.chatAttachmentsSupported,
+  openExternalImport: (workspaceId) => {
+    set({ error: null, importModalWorkspaceId: workspaceId })
+  },
+  closeExternalImport: () => {
+    set({ importModalWorkspaceId: null })
+  },
   uploadAttachment: (id, file, signal) => sharedProtocolClient.uploadChatAttachment(id, file, { signal }),
   loadAttachmentBlob: (id, attachmentId, signal) => sharedProtocolClient.fetchChatAttachment(id, attachmentId, { signal }),
 

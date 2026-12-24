@@ -179,7 +179,8 @@ frontend/
 ├── design-system/       # [Level 0] 无业务基础 UI 组件与样式 Token（唯一允许引用 radix-ui / lucide-react）
 ├── protocol-client/     # [Level 0] 回环 WS 与统一 Hub E2EE 通道（#pair + 6 位 SAS 握手、AEAD 帧编解码、构建哈希清单校验）-> contracts
 ├── plugin-api/          # [Level 1] 本地消息契约、校验器与设置贡献类型 -> design-system
-├── state-settings/      # [Level 1] 默认值、连接与 LAN 管理请求 -> protocol-client
+├── state-connection/    # [Level 1] 连接状态、自启、Hub 网关、配对门禁与多机节点目录 -> protocol-client
+├── state-settings/      # [Level 1] 运行默认值（settings.read/save/discoverModels）与通用设置资源上下文 -> protocol-client
 ├── state-workspaces/    # [Level 1] 项目列表、注册、创建、修改、移除和目录查询 -> protocol-client
 ├── state-terminals/     # [Level 1] 会话列表、管理操作、PTY 序号与控制权 -> protocol-client
 ├── state-agents/        # [Level 1] 按需历史、AgentEvent 流与审批状态 -> protocol-client
@@ -187,16 +188,18 @@ frontend/
 ├── state-tasks/         # [Level 1] 个人任务看板列表查询与变更请求 -> protocol-client
 ├── state-bots/          # [Level 1] 多 Bot 实体与 SOUL.md/MEMORY.md 长期记忆 Store -> protocol-client
 ├── state-resources/     # [Level 1] 绑定来源主机的会话附件分块流式读取 -> protocol-client
-├── agent-ui/            # [Level 2] Agent 选择与状态展示 -> state-agents, design-system
-├── plugin-runtime/      # [Level 2] 前端签名插件发布加载与版本管理面板 -> design-system, plugin-api
+├── agent-ui/            # [Level 2] Agent 选择、运行默认值表单与状态展示 -> state-agents, design-system
+├── plugin-runtime/      # [Level 2] 前端签名插件发布加载与扩展版本管理面板 -> design-system, plugin-api
 ├── workbench/           # [Level 2] 插件宿主、定向请求、订阅、实例表和布局恢复 -> design-system, plugin-api
-├── feature-terminal/    # [Level 2] xterm.js 终端视图 -> design-system, state-terminals
-├── feature-agent-chat/  # [Level 3] 原生 Agent / Bot 聊天视图 -> design-system, state-agents, state-resources, state-settings, markdown-renderer, agent-ui
+├── feature-settings/    # [Level 2] 纯设置中心框架（导航、搜索、草稿守卫、多目标与多 Tab 承载）-> design-system, plugin-api
+├── feature-terminal/    # [Level 2] xterm.js 终端视图与终端偏好设置 -> design-system, plugin-api, state-terminals
+├── feature-agent-chat/  # [Level 3] 原生 Agent / Bot 聊天视图 -> design-system, plugin-api, state-agents, state-resources, state-settings, markdown-renderer, agent-ui
 ├── feature-task/        # [Level 2] 独立可选任务看板（清单、三栏看板、层级、循环规则与只读对话镜像）-> design-system, state-tasks, markdown-renderer, plugin-api
 ├── feature-developer/   # [Level 2] 目标主机只读诊断和调用链视图，组合入口注入读取函数 -> design-system
-├── feature-settings/    # [Level 3] 设置中心与运行默认值 -> plugin-api, state-*, agent-ui, design-system
-├── feature-bot/         # [Level 3] Bot 侧栏、资料与会话操作 -> plugin-api, state-bots, state-agents, state-settings, agent-ui, design-system
-├── app-shell/           # [Level 4] 工作台导航、资源校验与会话展示上下文 -> workbench, feature-agent-chat, feature-bot, feature-settings, agent-ui, design-system, plugin-api, protocol-client, state-agents, state-bots, state-settings, state-terminals, state-workspaces
+├── feature-agent/       # [Level 3] Agent 全局默认、适配器管理、授权目录与配额菜单插件 -> plugin-api, state-agents, state-workspaces, state-settings, agent-ui, design-system
+├── feature-bot/         # [Level 3] Bot 侧栏、资料、人设、记忆、默认设置与会话操作插件 -> plugin-api, state-bots, state-agents, state-settings, agent-ui, design-system
+├── feature-connection/  # [Level 3] 启动前门禁、顶栏/窄轨连接挂件与三子页连接/多机/设备管理插件 -> plugin-api, state-connection, design-system
+├── app-shell/           # [Level 4] 工作台导航、插件槽位承载、资源校验与会话展示上下文（严禁依赖任何业务 feature-*）-> workbench, feature-settings, agent-ui, design-system, plugin-api, protocol-client, state-agents, state-bots, state-connection, state-settings, state-terminals, state-workspaces
 ├── main.tsx             # [Level 5] 内置插件清单与 React 组合入口
 └── index.ts
 ```
@@ -211,9 +214,13 @@ frontend/
 | contracts/compat | 无 | 无 |
 | core/workspace | event-bus | storage |
 | core/worker | 无 | session、event-bus、storage、workspace |
-| frontend/feature-agent-chat | agent-ui、design-system、markdown-renderer、state-agents、state-resources、state-settings | 无 |
+| frontend/feature-settings | design-system、plugin-api | 无 |
+| frontend/feature-connection | design-system、plugin-api、state-connection | 无 |
+| frontend/feature-agent | agent-ui、design-system、plugin-api、state-agents、state-settings、state-workspaces | 无 |
+| frontend/feature-agent-chat | agent-ui、design-system、markdown-renderer、plugin-api、state-agents、state-resources、state-settings | 无 |
 | frontend/feature-task | design-system、markdown-renderer、plugin-api、state-tasks | 无 |
 | frontend/feature-bot | agent-ui、design-system、plugin-api、state-agents、state-bots、state-settings | 无 |
+| frontend/app-shell | agent-ui、design-system、feature-settings、plugin-api、protocol-client、state-agents、state-bots、state-connection、state-settings、state-terminals、state-workspaces、workbench | 无 |
 
 Core 的层级表与独立扩展登记见[依赖门禁](../../.dependency-cruiser.cjs)。新增模块必须先登记。下图虚线表示运行时注入或回调，不能据此添加静态导入。
 
@@ -229,7 +236,7 @@ flowchart LR
 
 新增与变更必须遵守[插件与模块边界规范](./plugin-boundaries.md)。
 
-`frontend/main.tsx` 注册内置插件，按需加载公开入口。工作台宿主管理实例、命令、校验和订阅。设置由 `SettingSection` 贡献，任务页由 `ShellPlugin.page` 贡献。跨模块操作经公开状态层或组合入口注入的回调完成。详见[插件边界](plugin-boundaries.md)与[接入指南](../guides/contributing/adding-a-module.md)。
+`frontend/main.tsx` 注册内置插件，按需加载公开入口。工作台宿主管理实例、命令、校验和订阅。设置分区由各插件通过 `SettingSection` 贡献（`feature-settings` 仅提供纯框架容器），全屏扩展页由 `ShellPlugin.page` 贡献，左栏业务分组、顶栏/底栏状态挂件、全局业务弹窗与会话详情扩展段分别通过 `ShellPlugin` 的 `sidebar`、`chromeWidgets`、`overlays`、`sessionDetails` 标准槽位贡献。跨模块操作经公开状态层、`plugin-api` 契约上下文或组合入口注入的回调完成。详见[插件边界](plugin-boundaries.md)与[接入指南](../guides/contributing/adding-a-module.md)。
 
 布局与导航按浏览器标签页和后端 `bootId` 隔离。恢复前检查当前资源，远端项等待对应主机目录；已移除的资源过滤掉。表单草稿、搜索正文和个人备注不写入导航记录。停用视图只清理本地资源。交互见[工作台](../design/workbench.md)。
 
@@ -246,6 +253,7 @@ flowchart LR
 | `isolated-layers-only-contracts`、`hub-only-contracts` | `pty`、`agent-adapters`、`hub`、`core`、`cli`、`frontend` 之间的违规互引，以及确保 `hub/` 仅依赖 `contracts/`（仅 `server/` 可内嵌引用 `hub/`） |
 | `agents-adapters-isolated` | 适配器互引 |
 | `frontend-features-isolated`、`frontend-states-isolated` | 同级业务模块互引、业务视图直连协议实现等违规引用 |
+| `frontend-settings-framework-pure`、`frontend-shell-no-domain-features` | 守护 `feature-settings` 仅依赖 `design-system` 与 `plugin-api`（100% 纯框架），并阻断 `app-shell` 静态导入任何业务 `feature-*` 插件 |
 | `task-no-orchestration-implementation`、`orchestration-no-core-barrel`、`core-task-isolated` | 禁止 `core/task` 与会话、Bot、Worker 互引及从 Core 聚合入口绕行 |
 | `core-evolution-isolated`、`evolution-no-core-implementation` | 禁止 `core/evolution` 与 `core/` 其余子模块互引，所有读写与提取能力仅由 `server/bootstrap` 组合根注入 |
 | `task-ui-no-orchestration-implementation`、`frontend-task-composition-only` | 任务与聊天、Bot 的视图和状态不得相互导入 |
