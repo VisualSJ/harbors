@@ -34,27 +34,58 @@ export function DraftChip({ item, onRemove, onRetry }: {
   onRetry?: () => void
 }) {
   const t = useT()
+  const [open, setOpen] = useState(false)
+  useOverlayHistory(open, () => {
+    setOpen(false)
+    return true
+  })
   const pathOnly = item.meta?.kind === 'file' &&
     (item.meta.mimeType === 'application/pdf' || item.meta.size > CHAT_ATTACHMENT_LIMITS.inlineText)
   const url = useBlobUrl(item.image ? item.file : undefined)
-  return (
-    <div className="hb-chat__chip" data-status={item.status}>
-      {url ? <img alt="" src={url} /> : <FileTextIcon size={18} />}
+  useEffect(() => {
+    if (!url && open) setOpen(false)
+  }, [url, open])
+  const info = (
+    <>
+      {url ? <img alt={item.file.name} src={url} /> : <FileTextIcon size={18} />}
       <span>
         <strong title={item.file.name}>{item.file.name}</strong>
         {item.status === 'ready' ? sizeLabel(item.file.size)
           : t(item.status === 'error' ? uploadError(item.httpStatus) : 'chat.uploading')}
         {pathOnly && ' · ' + t('chat.attachmentPath')}
       </span>
-      {item.status === 'error' && onRetry && (
-        <button type="button" aria-label={t('chat.retryUpload')} onClick={onRetry}>
-          <RotateCcwIcon size={16} />
+    </>
+  )
+  return (
+    <>
+      <div className="hb-chat__chip" data-status={item.status}>
+        {url ? (
+          <button
+            type="button"
+            className="hb-chat__chip-preview"
+            title={t('chat.previewImage')}
+            onClick={() => setOpen(true)}
+          >
+            {info}
+          </button>
+        ) : (
+          info
+        )}
+        {item.status === 'error' && onRetry && (
+          <button type="button" aria-label={t('chat.retryUpload')} onClick={onRetry}>
+            <RotateCcwIcon size={16} />
+          </button>
+        )}
+        <button type="button" aria-label={t('common.remove')} onClick={onRemove}>
+          <CloseIcon size={16} />
         </button>
+      </div>
+      {url && (
+        <Modal size="lg" title={item.file.name} open={open} onClose={() => setOpen(false)}>
+          <img className="hb-chat__preview" src={url} alt={item.file.name} />
+        </Modal>
       )}
-      <button type="button" aria-label={t('common.remove')} onClick={onRemove}>
-        <CloseIcon size={16} />
-      </button>
-    </div>
+    </>
   )
 }
 

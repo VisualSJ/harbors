@@ -244,4 +244,43 @@ describe('design-system primitive helpers', () => {
     expect(offlinePill).toContain('data-offline="true"')
     expect(offlinePill).not.toContain('data-host-tone')
   })
+
+  it('binds DropdownMenu max-height to its own Radix available-height variable and keeps desktop menu items compact (34px) while scaling coarse/mobile targets (42px)', () => {
+    const feRoot = fileURLToPath(new URL('../../../../frontend/', import.meta.url))
+    const primitivesCss = readFileSync(
+      path.join(feRoot, 'design-system/internal/primitives.css'),
+      'utf8'
+    )
+    const materialsCss = readFileSync(
+      path.join(feRoot, 'design-system/internal/materials.css'),
+      'utf8'
+    )
+
+    // Shared overlay group must NOT force --radix-select-content-available-height onto .hb-menu__content
+    const sharedOverlayBlock =
+      primitivesCss.match(
+        /\.hb-radix-select__content,\s*\.hb-menu__content,\s*\.hb-popover__content\s*\{[^}]*\}/
+      )?.[0] ?? ''
+    expect(sharedOverlayBlock).not.toContain('--radix-select-content-available-height')
+
+    expect(primitivesCss).toMatch(
+      /\.hb-radix-select__content\s*\{\s*max-height:\s*min\(var\(--radix-select-content-available-height,/
+    )
+    expect(primitivesCss).toMatch(
+      /\.hb-menu__content\s*\{\s*max-height:\s*min\(var\(--radix-dropdown-menu-content-available-height,\s*calc\(100dvh\s*-\s*32px\)\),\s*calc\(100dvh\s*-\s*32px\)\);/
+    )
+
+    // Desktop fine-pointer .hb-menu__item uses compact 34px min-height, and coarse/narrow media query comes AFTER it
+    const desktopMenuItemIdx = materialsCss.search(
+      /\.hb-menu__item\s*\{\s*align-items:\s*center;\s*min-height:\s*34px;/
+    )
+    expect(desktopMenuItemIdx).toBeGreaterThan(-1)
+    expect(materialsCss).not.toContain('min-height: 40px;')
+
+    const coarseMediaMatch = materialsCss.match(
+      /@media\s*\(pointer:\s*coarse\),\s*\(max-width:\s*720px\)\s*\{\s*\.hb-menu__item,\s*\.hb-radix-select__item\s*\{\s*min-height:\s*42px;\s*\}\s*\}/
+    )
+    expect(coarseMediaMatch).not.toBeNull()
+    expect(materialsCss.indexOf(coarseMediaMatch![0])).toBeGreaterThan(desktopMenuItemIdx)
+  })
 })

@@ -193,11 +193,11 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         await Promise.resolve()
       })
 
-      // Must NOT show the yellow "会话不可用" warning banner
+      // Must NOT show warning banner and must stay on task detail without auto-jumping into session or implicit start
       expect(document.body.textContent).not.toMatch(/会话不可用|Session unavailable/)
-      expect(latestPageSession).toBe('sess_bot_new_1')
+      expect(latestPageSession).toBeUndefined()
 
-      // Must persist sessionSnapshot on link command
+      // Must persist sessionSnapshot on link command and NEVER fire an implicit start command
       expect(linkCommands).toHaveLength(1)
       expect(linkCommands[0]).toMatchObject({
         sessionId: 'sess_bot_new_1',
@@ -209,6 +209,7 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
         })
       })
       expect(db.list()[0]?.id).toBe(createdTask.id)
+      expect(db.list()[0]?.history.map((h) => h.action)).toEqual(['create', 'link'])
     } finally {
       act(() => root.unmount())
       db.close()
@@ -546,15 +547,14 @@ describe('TaskCenter async session navigation & snapshot integrity', () => {
       expect(createAndStartBtn).toBeTruthy()
       await act(async () => createAndStartBtn!.click())
 
-      // Session has NOT arrived yet -> must be pending, zero warning banners!
+      // Stays in TaskCenter without auto-jumping into firstSession even after WS session.created arrives
       expect(document.body.textContent).not.toMatch(/会话不可用|Session unavailable/)
       expect(latestPageSession).toBeUndefined()
 
-      // Now late WS session.created arrives -> automatically opens!
       await act(async () => {
         deliverLateSession()
       })
-      expect(latestPageSession).toBe('sess_bot_started_1')
+      expect(latestPageSession).toBeUndefined()
       expect(document.body.textContent).not.toMatch(/会话不可用|Session unavailable/)
     } finally {
       act(() => root.unmount())

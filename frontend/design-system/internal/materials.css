@@ -169,10 +169,6 @@
   .hb-modal:not(.hb-modal--security) .hb-modal__header {
     padding: 10px 14px;
   }
-  .hb-menu__item,
-  .hb-radix-select__item {
-    min-height: 42px;
-  }
   .hb-modal.hb-prefs:not(.hb-tasks) {
     border-radius: 0;
   }
@@ -194,12 +190,18 @@
 }
 .hb-menu__item {
   align-items: center;
-  min-height: 40px;
+  min-height: 34px;
   padding-inline: 14px;
   font-weight: 500;
 }
 .hb-menu__item:not(.hb-menu__item--danger) .hb-menu__item-label {
   color: var(--text-primary);
+}
+@media (pointer: coarse), (max-width: 720px) {
+  .hb-menu__item,
+  .hb-radix-select__item {
+    min-height: 42px;
+  }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
   .hb-modal,

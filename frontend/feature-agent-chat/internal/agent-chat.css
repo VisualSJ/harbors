@@ -1863,7 +1863,24 @@
   border-radius: var(--radius-sm);
 }
 
-.hb-chat__chip button {
+.hb-chat__chip-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 4px 2px 2px;
+  margin: -2px 0 -2px -2px;
+  color: inherit;
+  border: none;
+  background: none;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  line-height: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.hb-chat__chip > button:not(.hb-chat__chip-preview) {
   display: grid;
   place-items: center;
   width: 30px;
@@ -2066,7 +2083,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .hb-chat__chip button { width: 42px; height: 42px; }
+  .hb-chat__chip > button:not(.hb-chat__chip-preview) { width: 42px; height: 42px; }
   .hb-chat__config-btn { position: relative; }
   .hb-chat__config-btn::after {
     content: '';

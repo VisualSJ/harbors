@@ -222,3 +222,49 @@ it('keeps drafts separate across sessions and clears only acknowledged text', as
   await pane(true, 'draft1')
   expect(input().value).toBe('')
 })
+
+it('opens large image preview modal from pending DraftChip without affecting text draft or sibling retry/remove buttons', async () => {
+  await pane()
+  const input = () => document.querySelector('textarea')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input(), 'Keep my draft')
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  // Image draft chip exposes preview button with chat.previewImage title
+  await transfer('change', screenshot)
+  const previewBtn = find('.hb-chat__chip-preview')
+  expect(previewBtn).not.toBeNull()
+  expect(previewBtn.getAttribute('title')).toBe('Enlarge image')
+  expect(document.querySelector('.hb-chat__preview')).toBeNull()
+
+  // Clicking preview area opens Modal with full preview image
+  await act(async () => previewBtn.click())
+  const previewImg = document.querySelector<HTMLImageElement>('.hb-chat__preview')!
+  expect(previewImg).not.toBeNull()
+  expect(previewImg.getAttribute('src')).toBe('blob:preview')
+  expect(previewImg.getAttribute('alt')).toBe('shot.png')
+  expect(document.querySelector('.hb-modal--lg')?.textContent).toContain('shot.png')
+
+  // Closing preview modal via Escape keeps draft text and pending attachment intact
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  expect(document.querySelector('.hb-chat__preview')).toBeNull()
+  expect(input().value).toBe('Keep my draft')
+  expect(find('.hb-chat__chip-preview')).not.toBeNull()
+
+  // Non-image file chip does NOT render image preview button, and remove button stays independent
+  upload.mockResolvedValueOnce({ ok: true, value: file })
+  await transfer('change', new File(['# doc'], file.name, { type: file.mimeType }))
+  const chips = [...document.querySelectorAll('.hb-chat__chip')]
+  expect(chips).toHaveLength(2)
+  expect(chips[1]!.querySelector('.hb-chat__chip-preview')).toBeNull()
+
+  await act(async () => {
+    chips[0]!.querySelector<HTMLButtonElement>('[aria-label="Remove"]')!.click()
+  })
+  expect(document.querySelector('.hb-chat__preview')).toBeNull()
+  expect(document.querySelectorAll('.hb-chat__chip')).toHaveLength(1)
+  expect(input().value).toBe('Keep my draft')
+})

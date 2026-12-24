@@ -78,7 +78,6 @@ import {
   summarizeTaskSessions,
   targetLabel,
   taskMarkdown,
-  taskSessionIds,
   taskView,
   type TaskLinkedSessionOption
 } from './task-view.js'
@@ -193,6 +192,7 @@ export interface Props {
     readonly title: string
     readonly prefillPrompt?: string
   }) => Promise<Result<SessionRecord>>
+  onSessionPrefill?: (sessionId: string, prompt: string | null, options?: { readonly consume?: boolean }) => void
   onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
@@ -211,6 +211,7 @@ export function TaskCenter({
   sessions = [],
   onOpenSession,
   onCreateSession,
+  onSessionPrefill,
   onOpenSettings,
   resolveSessionMirror
 }: Props) {
@@ -272,6 +273,8 @@ export function TaskCenter({
   const [searchOpen, setSearchOpen] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [layout, setLayout] = useReleaseState('layout', saved?.layout ?? 'list')
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
   const [sortMode, setSortMode] = useReleaseState<TaskSortMode>('sort', saved?.sort ?? 'smart')
   const [lastRequest, rememberRequest] = useReleaseState<typeof request>('lastRequest', undefined)
 
@@ -426,6 +429,32 @@ export function TaskCenter({
   navigationRef.current = navigation
   const onOpenSessionRef = useRef(onOpenSession)
   onOpenSessionRef.current = onOpenSession
+  const onSessionPrefillRef = useRef(onSessionPrefill)
+  onSessionPrefillRef.current = onSessionPrefill
+  const resolveSessionMirrorRef = useRef(resolveSessionMirror)
+  resolveSessionMirrorRef.current = resolveSessionMirror
+
+  function computeTaskPrefillPrompt(target: HostedTask): string {
+    const ctx = buildTaskPromptContext(allRowsRef.current, target, (sid) => {
+      const live = resolveSessionMirrorRef.current?.(sid)?.preview
+      if (live) return live
+      return sessionsRef.current.find((s) => s.id === sid)?.mirror.preview
+    })
+    return formatTaskPrompt(target, ctx)
+  }
+
+  function syncLinkedSessionPrefills(target: HostedTask) {
+    const notify = onSessionPrefillRef.current
+    if (!notify) return
+    const ids = target.sessionIds?.length ? target.sessionIds : target.sessionId ? [target.sessionId] : []
+    if (!ids.length) return
+    const prompt = computeTaskPrefillPrompt(target)
+    for (const sid of ids) {
+      const kind = sessionsRef.current.find((s) => s.id === sid)?.kind ?? target.sessionRefs?.[sid]?.kind
+      if (kind === 'terminal') continue
+      notify(sid, prompt)
+    }
+  }
 
   const buildSessionSnapshot = (sid: string, record?: SessionRecord) => {
     const meta = sessionsRef.current.find((s) => s.id === sid)
@@ -653,6 +682,14 @@ export function TaskCenter({
     if (layout === 'board') {
       setLayout('list')
     }
+    if (sessionId) {
+      const latestRow =
+        allRowsRef.current.find((r) => String(r.id) === String(row.id) && (r.host ?? '') === (row.host ?? '')) ?? row
+      const kind = sessionsRef.current.find((s) => s.id === sessionId)?.kind ?? latestRow.sessionRefs?.[sessionId]?.kind
+      if (kind !== 'terminal') {
+        onSessionPrefillRef.current?.(sessionId, computeTaskPrefillPrompt(latestRow))
+      }
+    }
     const target: PageSelection = { id: row.id, host: row.host ?? '', sessionId }
     const nav = navigationRef.current
     if (nav) {
@@ -714,7 +751,6 @@ export function TaskCenter({
     }
     setError('', ':create')
     if (selection?.sessionId) clearSelection(true)
-    if (layout === 'board') setLayout('list')
     setCreating(initial)
     setCreateSeq((n) => n + 1)
     setDraftTitlePreview(initial.title ?? '')
@@ -729,7 +765,6 @@ export function TaskCenter({
     }
     setError('', ':create')
     if (selection?.sessionId) clearSelection(true)
-    if (layout === 'board') setLayout('list')
     if (creating) {
       setViewingCreate(true)
       queueMicrotask(() => {
@@ -846,7 +881,21 @@ export function TaskCenter({
       }
       if (enrichedCommand.action === 'delete' && enrichedCommand.id !== undefined) {
         const deletedId = String(enrichedCommand.id)
+        const removedRow = allRowsRef.current.find((r) => String(r.id) === deletedId)
         allRowsRef.current = allRowsRef.current.filter((r) => String(r.id) !== deletedId)
+        if (removedRow) {
+          const oldIds = removedRow.sessionIds?.length
+            ? removedRow.sessionIds
+            : removedRow.sessionId
+              ? [removedRow.sessionId]
+              : []
+          for (const sid of oldIds) {
+            const stillLinked = allRowsRef.current.some((r) =>
+              (r.sessionIds?.length ? r.sessionIds : r.sessionId ? [r.sessionId] : []).includes(sid)
+            )
+            if (!stillLinked) onSessionPrefillRef.current?.(sid, null)
+          }
+        }
         removeTask(targetHost, enrichedCommand.id)
         advanceFromBucket('archived', deletedId, targetHost)
       } else {
@@ -857,6 +906,14 @@ export function TaskCenter({
             ? allRowsRef.current.map((r, i) => (i === idx ? updated : r))
             : [updated, ...allRowsRef.current]
         applyTask(targetHost, res.value)
+        if (enrichedCommand.action === 'unlink' && enrichedCommand.sessionId) {
+          const sid = enrichedCommand.sessionId
+          const stillLinked = allRowsRef.current.some((r) =>
+            (r.sessionIds?.length ? r.sessionIds : r.sessionId ? [r.sessionId] : []).includes(sid)
+          )
+          if (!stillLinked) onSessionPrefillRef.current?.(sid, null)
+        }
+        syncLinkedSessionPrefills(updated)
 
         const isRoot = !updated.parent
         if (
@@ -899,12 +956,7 @@ export function TaskCenter({
     if (!mounted.current || !onCreateSession) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
-    const ctx = buildTaskPromptContext(allRowsRef.current, latest, (sid) => {
-      const live = resolveSessionMirror?.(sid)?.preview
-      if (live) return live
-      return sessionsById.get(sid)?.mirror.preview
-    })
-    const prefillPrompt = targetType !== 'terminal' ? formatTaskPrompt(latest, ctx) : undefined
+    const prefillPrompt = targetType !== 'terminal' ? computeTaskPrefillPrompt(latest) : undefined
     setError('', String(taskId))
     const createdResult = await onCreateSession({
       targetType,
@@ -922,43 +974,20 @@ export function TaskCenter({
     const sessionSnapshot = buildSessionSnapshot(newSessionId, createdSession)
 
     const host = latest.host ?? ''
-    const linked = await mutateTaskRecord(host, {
+    await mutateTaskRecord(host, {
       action: 'link',
       id: latest.id,
       version: latest.version,
       sessionId: newSessionId,
       ...(sessionSnapshot ? { sessionSnapshot } : {})
     })
-    let finalTask = linked ?? latest
-    const blockers = dependenciesOf(
-      allRowsRef.current.filter((r) => (r.host ?? '') === host),
-      finalTask
-    )
-    if (finalTask.status === 'todo' && blockers.length === 0) {
-      const started = await mutateTaskRecord(host, {
-        action: 'start',
-        id: finalTask.id,
-        version: finalTask.version
-      })
-      if (started) finalTask = started
-    }
-    if (mounted.current) {
-      openTaskRef.current({ ...finalTask, id: String(finalTask.id), host }, newSessionId, {
-        waitIfPending: true
-      })
-    }
   }
 
   async function handleSendTaskToSession(taskId: string, sessionId: string) {
     if (!mounted.current) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
-    const ctx = buildTaskPromptContext(allRowsRef.current, latest, (sid) => {
-      const live = resolveSessionMirror?.(sid)?.preview
-      if (live) return live
-      return sessionsById.get(sid)?.mirror.preview
-    })
-    const prompt = formatTaskPrompt(latest, ctx)
+    const prompt = computeTaskPrefillPrompt(latest)
     setError('', String(taskId))
     const res = await taskApi.sendToSession(sessionId, prompt)
     if (!mounted.current) return
@@ -966,6 +995,7 @@ export function TaskCenter({
       setError(res.error.message, String(taskId))
       return
     }
+    onSessionPrefillRef.current?.(sessionId, prompt, { consume: true })
     if (sendTimerRef.current) window.clearTimeout(sendTimerRef.current)
     setSendToast(l('已将任务内容发送到会话', 'Sent task details to session'))
     sendTimerRef.current = window.setTimeout(() => setSendToast(null), 3500)
@@ -1285,14 +1315,14 @@ export function TaskCenter({
           <SearchIcon size={15} aria-hidden />
         </Button>
       </Tooltip>
-      <Tooltip content={layout === 'board' ? l('返回任务详情', 'Back to task detail') : l('看板总览', 'Board overview')}>
+      <Tooltip content={layout === 'board' && !isCreateCanvas ? l('返回任务详情', 'Back to task detail') : l('看板总览', 'Board overview')}>
         <Button
           size="sm"
           variant="ghost"
-          data-active={layout === 'board' || undefined}
+          data-active={(layout === 'board' && !isCreateCanvas) || undefined}
           aria-label={l('看板视图', 'Board view')}
           onClick={() => {
-            const next = layout === 'board' ? 'list' : 'board'
+            const next = isCreateCanvas ? 'board' : layout === 'board' ? 'list' : 'board'
             if (next === 'board' && selection?.sessionId) clearSelection(true)
             setViewingCreate(false)
             setLayout(next)
@@ -2125,7 +2155,9 @@ export function TaskCenter({
                       setCreating(null)
                       setViewingCreate(false)
                       setDraftTitlePreview('')
-                      openTaskRef.current({ ...created, id: String(created.id), host: '' })
+                      if (layoutRef.current !== 'board') {
+                        openTaskRef.current({ ...created, id: String(created.id), host: '' })
+                      }
                     } else {
                       setDraftTitlePreview('')
                     }
@@ -2153,15 +2185,14 @@ export function TaskCenter({
                       version: created.version
                     })
                     const finalRecord = started ?? created
-                    const firstSession = taskSessionIds(finalRecord)[0]
-                    openTaskRef.current({ ...finalRecord, id: String(finalRecord.id), host: '' }, firstSession, {
-                      waitIfPending: Boolean(firstSession)
-                    })
+                    if (layoutRef.current !== 'board') {
+                      openTaskRef.current({ ...finalRecord, id: String(finalRecord.id), host: '' })
+                    }
                     return true
                   }}
-                  onCreateAndOpenSession={
+                  onCreateWithNewSession={
                     onCreateSession
-                      ? async (fields, newSession, schedule) => {
+                      ? async (fields, newSession, keepOpen, schedule) => {
                           const sessionRefs: Record<string, NonNullable<ReturnType<typeof buildSessionSnapshot>>> = {}
                           for (const sid of fields.sessionIds ?? []) {
                             const snap = buildSessionSnapshot(sid)
@@ -2174,9 +2205,16 @@ export function TaskCenter({
                             ...(schedule?.recurrence ? { recurrence: schedule.recurrence } : {})
                           })
                           if (!created) return false
-                          setCreating(null)
-                          setViewingCreate(false)
-                          setDraftTitlePreview('')
+                          if (!keepOpen) {
+                            setCreating(null)
+                            setViewingCreate(false)
+                            setDraftTitlePreview('')
+                            if (layoutRef.current !== 'board') {
+                              openTaskRef.current({ ...created, id: String(created.id), host: '' })
+                            }
+                          } else {
+                            setDraftTitlePreview('')
+                          }
                           await handleStartNewSessionForTask(
                             String(created.id),
                             newSession.targetType,

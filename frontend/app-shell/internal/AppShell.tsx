@@ -48,7 +48,12 @@ import {
   sharedProtocolClient,
   type ConnectionSnapshot
 } from '../../protocol-client/index.js'
-import { removeTextDraft, seedTextDraft, useAgentsStore } from '../../state-agents/index.js'
+import {
+  consumeSessionTaskPrefill,
+  removeTextDraft,
+  setSessionTaskPrefill,
+  useAgentsStore
+} from '../../state-agents/index.js'
 import { QuotaMenu, type QuotaHostOption } from '../../agent-ui/index.js'
 import { useBotsStore } from '../../state-bots/index.js'
 import { dispatchPtyData, useTerminalsStore } from '../../state-terminals/index.js'
@@ -856,7 +861,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
             useBotsStore.getState().error || (locale === 'zh' ? '创建 Bot 会话失败' : 'Failed to create Bot session')
           )
         }
-        if (req.prefillPrompt) seedTextDraft(created.sessionId, req.prefillPrompt)
+        if (req.prefillPrompt) setSessionTaskPrefill(created.sessionId, req.prefillPrompt)
         useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session: created })
         return ok(created)
       }
@@ -907,7 +912,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           useAgentsStore.getState().error || (locale === 'zh' ? '创建项目会话失败' : 'Failed to create project session')
         )
       }
-      if (req.prefillPrompt) seedTextDraft(created.sessionId, req.prefillPrompt)
+      if (req.prefillPrompt) setSessionTaskPrefill(created.sessionId, req.prefillPrompt)
       useTerminalsStore.getState().applySessionEvent({ type: 'session.created', session: created })
       return ok(created)
     },
@@ -925,6 +930,16 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       catalog,
       rows
     ]
+  )
+  const handleSessionTaskPrefill = useCallback(
+    (sessionId: string, prompt: string | null, options?: { readonly consume?: boolean }) => {
+      if (options?.consume) {
+        consumeSessionTaskPrefill(sessionId, prompt ?? undefined)
+      } else {
+        setSessionTaskPrefill(sessionId, prompt)
+      }
+    },
+    []
   )
   const resolveTaskSessionMirror = useCallback(
     (sessionId: string): TaskSessionMirror | undefined => {
@@ -2249,6 +2264,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                         sessions={taskSessions}
                         onOpenSession={handleSelectSession}
                         onCreateSession={handleCreateTaskSession}
+                        onSessionPrefill={handleSessionTaskPrefill}
                         onOpenSettings={(section) => openSettings({ section })}
                         resolveSessionMirror={resolveTaskSessionMirror}
                         request={activePage === plugin ? pageRequest : undefined} />)}

@@ -115,7 +115,7 @@ export function TaskInlineCreateCard({
   onTitleChange,
   onCreate,
   onCreateAndStart,
-  onCreateAndOpenSession,
+  onCreateWithNewSession,
   onCancel
 }: {
   initial: InlineCreateInitial
@@ -143,9 +143,10 @@ export function TaskInlineCreateCard({
     fields: NonNullable<TaskCommand['fields']>,
     schedule?: CreateScheduleInput
   ) => Promise<boolean>
-  onCreateAndOpenSession?: (
+  onCreateWithNewSession?: (
     fields: NonNullable<TaskCommand['fields']>,
     newSession: { readonly targetType: 'bot' | 'project' | 'terminal'; readonly targetId: string },
+    keepOpen: boolean,
     schedule?: CreateScheduleInput
   ) => Promise<boolean>
   onCancel: () => void
@@ -242,30 +243,19 @@ export function TaskInlineCreateCard({
     }
   }
 
-  async function submitWithNewSession(target: {
-    readonly targetType: 'bot' | 'project' | 'terminal'
-    readonly targetId: string
-  }) {
-    const clean = title.trim()
-    if (!clean || busy || !onCreateAndOpenSession) return
-    const fields = buildFields(clean)
-    await onCreateAndOpenSession(fields, target, buildSchedule(fields))
-  }
-
   async function submit(keepOpen: boolean, startImmediately = false) {
     const clean = title.trim()
     if (!clean || busy) return
     const fields = buildFields(clean)
     const schedule = buildSchedule(fields)
-    if (!keepOpen && pendingNewSession && onCreateAndOpenSession) {
-      await onCreateAndOpenSession(fields, pendingNewSession, schedule)
-      return
-    }
     if (startImmediately && onCreateAndStart) {
       await onCreateAndStart(fields, schedule)
       return
     }
-    const ok = await onCreate(fields, keepOpen, schedule)
+    const ok =
+      pendingNewSession && onCreateWithNewSession
+        ? await onCreateWithNewSession(fields, pendingNewSession, keepOpen, schedule)
+        : await onCreate(fields, keepOpen, schedule)
     if (ok && keepOpen) {
       setTitle('')
       onTitleChange?.('')
@@ -671,14 +661,10 @@ export function TaskInlineCreateCard({
           editable={!busy}
           busy={busy}
             onCreateSession={
-              onCreateAndOpenSession
+              onCreateWithNewSession
                 ? (targetType, targetId) => {
-                    if (title.trim()) {
-                      void submitWithNewSession({ targetType, targetId })
-                    } else {
-                      setPendingNewSession({ targetType, targetId })
-                      titleRef.current?.focus()
-                    }
+                    setPendingNewSession({ targetType, targetId })
+                    if (!title.trim()) titleRef.current?.focus()
                   }
                 : undefined
             }
@@ -730,9 +716,7 @@ export function TaskInlineCreateCard({
             </Tooltip>
           )}
           <Button size="sm" variant="primary" disabled={busy || !title.trim()} onClick={() => void submit(false)}>
-            {pendingNewSession
-              ? l('添加并打开会话', 'Add & Open Session')
-              : l('添加', 'Add')}
+            {l('添加', 'Add')}
           </Button>
         </div>
       </div>

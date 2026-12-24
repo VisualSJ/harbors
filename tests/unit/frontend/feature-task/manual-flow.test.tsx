@@ -372,7 +372,7 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
     projectOption.click()
   })
 
-  // Pre-fills prompt into new session draft without auto-sending a turn, links session, moves todo -> in_progress, and opens session
+  // Creates & links session WITHOUT auto-starting the task or auto-jumping out of TaskCenter
   expect(sendTurnSpy).not.toHaveBeenCalled()
   expect(createSessionRequests).toHaveLength(1)
   expect(createSessionRequests[0]).toMatchObject({
@@ -384,10 +384,10 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
   expect(createSessionRequests[0].prefillPrompt).toContain('https://bytedance.my.larkoffice.com/base/VIjIbkKx8aVUHcs1')
   expect(db.list()[0]).toMatchObject({
     id: created.id,
-    status: 'in_progress',
     sessionIds: ['sess_new_proj_1']
   })
-  expect(openedSessions).toEqual(['sess_new_proj_1'])
+  expect(db.list()[0]?.history.map((h) => h.action)).not.toContain('start')
+  expect(openedSessions).toEqual([])
 
   // Plain unassigned tasks do not show a competing "Assign Bot" button or legacy secondary right drawer
   expect(document.querySelector('button[aria-label="指派 Bot"], button[aria-label="Assign Bot"]')).toBeNull()
@@ -422,7 +422,7 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
   })
   expect(document.querySelector('.task-inline-card--create .task-deps-section')).toBeNull()
 
-  // Fill title + notes in Create view and click "+ New session" -> creates task, pre-fills prompt, links & opens Bot chat!
+  // Fill title + notes in Create view and click "+ New session" -> only stages pendingNewSession without premature submit or "Add & Open Session" label
   const createTitle = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
   const createNotes = document.querySelector<HTMLTextAreaElement>('.task-inline-card--create .task-inline-card__notes')!
   await act(async () => {
@@ -444,6 +444,19 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
     botOption.click()
   })
 
+  // Picking "+ New session" in create card does NOT prematurely submit; stages pending row & keeps button as "添加 / Add"
+  expect(createSessionRequests).toHaveLength(1)
+  expect(document.querySelector('.task-inline-card--create [data-pending-new="true"]')).not.toBeNull()
+  expect(document.querySelector('.task-inline-card--create')?.textContent).not.toMatch(/添加并打开会话|Add & Open Session|Will open/)
+  const submitCreateBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-create-footer button')].find((b) =>
+    /^(添加|Add)$/.test((b.textContent ?? '').trim())
+  )!
+  expect(submitCreateBtn).toBeTruthy()
+
+  await act(async () => {
+    submitCreateBtn.click()
+  })
+
   expect(createSessionRequests).toHaveLength(2)
   expect(createSessionRequests[1]).toMatchObject({
     targetType: 'bot',
@@ -453,9 +466,10 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
   })
   const createdPromo = db.list().find((t) => t.title === 'Draft 1.0 promo script')
   expect(createdPromo).toMatchObject({
-    status: 'in_progress',
     sessionIds: ['sess_new_proj_1']
   })
+  expect(createdPromo?.history.map((h) => h.action)).toEqual(['create', 'link'])
+  expect(openedSessions).toEqual([])
 
   // Stash an unsaved create draft, navigate to an existing task, and duplicate it -> fresh create card mounts with duplicated title
   await act(async () => {
@@ -492,6 +506,24 @@ it('starts a new Bot or Project session from Task Detail with task prompt pre-fi
   await act(async () => {
     document.querySelector<HTMLButtonElement>('button[aria-label="看板视图"], button[aria-label="Board view"]')!.click()
   })
+  expect(document.querySelector('.task-board')?.getAttribute('data-list')).toBe('false')
+
+  // Creating a task while in 3-lane Board view returns directly to Board view without forcing detail or chat jump
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="新建任务"], button[aria-label="New task"]')!.click()
+  })
+  const boardCreateTitle = document.querySelector<HTMLInputElement>('.task-inline-card--create .task-inline-card__title')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(boardCreateTitle), 'value')!.set!.call(
+      boardCreateTitle,
+      'Created from Kanban'
+    )
+    boardCreateTitle.dispatchEvent(new Event('input', { bubbles: true }))
+    boardCreateTitle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(document.querySelector('.task-board')?.getAttribute('data-list')).toBe('false')
+  expect(document.querySelector('.task-board')?.textContent).toContain('Created from Kanban')
+  expect(openedSessions).toEqual([])
   const targetBoardRow = [...document.querySelectorAll<HTMLElement>('.task-row')].find((el) =>
     el.textContent?.includes('Draft 1.0 promo script')
   )!

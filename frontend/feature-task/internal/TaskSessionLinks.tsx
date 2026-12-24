@@ -213,7 +213,7 @@ export function TaskNewSessionPopover({
         if (!next) setQuery('')
       }}
       className="task-session-popover"
-      tooltip={l('新建会话并预填任务内容', 'Start a new session with task details pre-filled')}
+      tooltip={l('新建会话并关联到当前任务', 'Create a new session linked to this task')}
       trigger={
         <button
           type="button"
@@ -403,8 +403,8 @@ export function TaskLinkedSessionsList({
                   <span className="task-session-item__name">{pendingNewSession.label}</span>
                   <span className="task-session-item__state">
                     {pendingNewSession.kind === 'terminal'
-                      ? l('创建后新建终端', 'Will open terminal')
-                      : l('创建后新建对话并预填', 'Will open chat & pre-fill')}
+                      ? l('保存后新建并关联终端', 'Create & link terminal on save')
+                      : l('保存后新建并关联对话', 'Create & link chat on save')}
                   </span>
                 </span>
               </div>

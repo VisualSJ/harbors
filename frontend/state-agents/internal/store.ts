@@ -1,4 +1,4 @@
-import { removeTextDraft } from './composer.js'
+import { acknowledgeSentDraft, cancelDraftSend, removeTextDraft } from './composer.js'
 import { resourceHost } from '@harbor/contracts'
 import {
   RPC_METHOD,
@@ -476,7 +476,10 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
   },
 
   sendTurn: async (sessionId, content, options) => {
-    if (removed.has(sessionId) || get().busyBySession[sessionId]) return false
+    if (removed.has(sessionId) || get().busyBySession[sessionId]) {
+      if (!options?.interrupt) cancelDraftSend(sessionId)
+      return false
+    }
     const current = generation
     const trace = clientTrace(options?.parent)
     const name = RPC_METHOD.AGENT_SEND_TURN
@@ -487,8 +490,12 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       error: null
     }))
     const res = await sharedProtocolClient.sendAgentTurn(sessionId, content, { ...options, parent: trace })
-    if (generation !== current || removed.has(sessionId)) return false
+    if (generation !== current || removed.has(sessionId)) {
+      if (!options?.interrupt) cancelDraftSend(sessionId)
+      return false
+    }
     if (!res.ok) {
+      if (!options?.interrupt) cancelDraftSend(sessionId)
       set((state) => ({
         busyBySession: { ...state.busyBySession, [sessionId]: false },
         error: res.error.message,
@@ -499,6 +506,9 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
         outcome: res.error.code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'error'
       })
       return false
+    }
+    if (!options?.interrupt) {
+      acknowledgeSentDraft(sessionId, content)
     }
     set(state => {
       const drafts = state.draftsBySession

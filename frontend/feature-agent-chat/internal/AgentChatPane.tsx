@@ -29,7 +29,14 @@ import {
   type I18nKey
 } from '../../design-system/index.js'
 import { formatRejectedAdapterOptions } from '../../agent-ui/index.js'
-import { useAgentsStore, useTextDraft, useSessionQueue, type ChatAttachmentRef } from '../../state-agents/index.js'
+import {
+  beginDraftSend,
+  cancelDraftSend,
+  useAgentsStore,
+  useSessionQueue,
+  useTextDraft,
+  type ChatAttachmentRef
+} from '../../state-agents/index.js'
 import { ArrowDownIcon, mapStatus, SparkIcon } from './chat-helpers.js'
 import { ComposerDock } from './ComposerDock.js'
 import { isImeComposing, type BotContextMentionTarget } from './composer-ux.js'
@@ -124,7 +131,29 @@ function SessionChat({
   workerAction, onLaunchAgent, onImportExternal, onContinueInterrupted
 }: AgentChatPaneProps) {
   const t = useT()
-  const { text: draft, change: setDraft, sent } = useTextDraft(sessionId, visible)
+  const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
+  const prefillStatus: AgentStatus = record?.capabilities
+    ? record.status
+    : (agentSession?.status ?? record?.status ?? 'idle')
+  const prefillTurnsCount = agentSession?.turns.length ?? 0
+  const allowTaskPrefill =
+    Boolean(sessionId) &&
+    prefillStatus === 'dormant' &&
+    agentSession?.status !== 'running' &&
+    !record?.externalSessionId &&
+    !record?.resumable &&
+    prefillTurnsCount === 0
+  const invalidateTaskPrefill =
+    Boolean(sessionId) &&
+    (prefillTurnsCount > 0 ||
+      Boolean(record?.externalSessionId) ||
+      Boolean(record?.resumable) ||
+      prefillStatus === 'running' ||
+      agentSession?.status === 'running')
+  const { text: draft, change: setDraft, sent } = useTextDraft(sessionId, visible, {
+    allowTaskPrefill,
+    invalidateTaskPrefill
+  })
   const [quotes, setQuotes] = useState<readonly ChatQuoteItem[]>([])
   const [focusSignal, setFocusSignal] = useState(0)
   const [sideOpen, setSideOpen] = useState(false)
@@ -157,7 +186,6 @@ function SessionChat({
     }
   }, [sideSessions.length, createdSideSession])
 
-  const agentSession = useAgentsStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const busy = useAgentsStore((s) => (sessionId ? Boolean(s.busyBySession[sessionId]) : false))
   const updatingConfig = useAgentsStore((s) =>
     sessionId ? Boolean(s.updatingConfigBySession[sessionId]) : false
@@ -292,10 +320,13 @@ function SessionChat({
         }
       } else if (canSend && !insert) {
         pinToBottom()
+        beginDraftSend(sessionId, rawText)
         if (await sendTurn(sessionId, text, attachments.length ? { attachments } : undefined)) {
           if (firstTurn && record) onProjectStarted?.(record)
           setQuotes([])
           sent(rawText)
+        } else {
+          cancelDraftSend(sessionId)
         }
       }
     }

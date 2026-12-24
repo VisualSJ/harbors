@@ -47,6 +47,7 @@ interface PageProps {
   sessions?: readonly PageSessionOption[]
   onOpenSession?: (sessionId: string) => OpenSessionOutcome | void
   onCreateSession?: (request: PageCreateSessionRequest) => Promise<Result<SessionRecord>>
+  onSessionPrefill?: (sessionId: string, prompt: string | null, options?: { readonly consume?: boolean }) => void
   onOpenSettings?: (section: string) => void
   resolveSessionMirror?: (sessionId: string) => TaskSessionMirror | undefined
 }
