@@ -1,7 +1,7 @@
 import { RPC_METHOD, type LanAccess, type Result } from '@harbor/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionSnapshot, lanAccess } from '../../../../frontend/protocol-client/index.js'
-import { watchLanAccess, type PairingState } from '../../../../frontend/app-shell/internal/lan-connection.js'
+import { watchLanAccess, type PairingState } from '../../../../frontend/state-connection/internal/lan-connection.js'
 
 function fixture() {
   vi.useFakeTimers()

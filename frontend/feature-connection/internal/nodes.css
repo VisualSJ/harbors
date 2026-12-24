@@ -173,3 +173,28 @@ div.hb-node-device { cursor: default; }
   cursor: pointer;
   color: var(--text-secondary);
 }
+
+.hb-expiry-field {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-control);
+}
+
+.hb-input.hb-expiry-input {
+  width: 112px;
+  flex: 0 0 auto;
+}
+
+p.hb-pref-validation-error {
+  margin: 0;
+  color: var(--danger-fg);
+  font-size: var(--font-size-control);
+}
+
+.hb-pref-saved-status {
+  color: var(--accent-fg);
+  font-size: var(--font-size-control);
+}

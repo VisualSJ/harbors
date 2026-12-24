@@ -6,7 +6,7 @@ import { shared } from '../vitest.config.js'
 
 const sources = [
   'server/auth/internal/auth.ts',
-  'frontend/app-shell/internal/lan-connection.ts',
+  'frontend/state-connection/internal/lan-connection.ts',
   'frontend/protocol-client/internal/host.ts',
   'core/workspace/internal/directories.ts',
   'server/rpc-dispatcher/internal/terminal-control.ts',

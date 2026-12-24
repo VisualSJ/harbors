@@ -27,12 +27,13 @@ export interface SettingsPageProps {
   tab?: string
   close: () => void
   status: (dirty: boolean, busy: boolean, dirtyTabs?: readonly string[]) => void
+  onSelectTab?: (tab: string) => void
 }
 export interface SettingsContext {
   remote: boolean
   multiHost: boolean
   canManageLan: boolean
-  hasPluginActions: boolean
+  hasPluginActions?: boolean
 }
 export interface SettingSection {
   id: string

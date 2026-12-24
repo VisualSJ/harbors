@@ -1,6 +1,3 @@
-import type { StatusDotTone, TranslatorFn } from '../../design-system/index.js'
-import type { ConnectionSnapshot } from '../../protocol-client/index.js'
-
 export function HarborMark({ size = 16 }: { readonly size?: number }) {
   return (
     <svg
@@ -28,36 +25,4 @@ export function HarborMark({ size = 16 }: { readonly size?: number }) {
       />
     </svg>
   )
-}
-
-export function connectionTone(
-  state: ConnectionSnapshot['state'],
-  t: TranslatorFn
-): {
-  readonly tone: StatusDotTone
-  readonly pulse: boolean
-  readonly label: string
-} {
-  switch (state) {
-    case 'connected':
-      return { tone: 'idle', pulse: false, label: t('conn.connected') }
-    case 'connecting':
-    case 'authenticating':
-      return { tone: 'running', pulse: true, label: t('conn.connecting') }
-    case 'reconnecting':
-      return { tone: 'warning', pulse: true, label: t('conn.reconnecting') }
-    case 'host_offline':
-      return { tone: 'warning', pulse: false, label: t('conn.hostOffline') }
-    case 'revoked':
-      return { tone: 'error', pulse: false, label: t('conn.revoked') }
-    case 'auth_failed':
-      return { tone: 'error', pulse: false, label: t('conn.authFailed') }
-    case 'unknown':
-      return { tone: 'muted', pulse: false, label: t('conn.unknown') }
-    case 'error':
-      return { tone: 'error', pulse: false, label: t('conn.error') }
-    case 'disconnected':
-    default:
-      return { tone: 'muted', pulse: false, label: t('conn.disconnected') }
-  }
 }

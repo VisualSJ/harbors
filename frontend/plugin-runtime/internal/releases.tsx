@@ -3,20 +3,33 @@ import * as jsx from 'react/jsx-runtime'
 import type { PluginId, PluginStatus } from '@harbor/contracts'
 import * as api from '../../plugin-api/index.js'
 import * as design from '../../design-system/index.js'
+
 const entries: Partial<Record<PluginId, string[]>> = {
-  chat: ['AgentChatPane'], task: ['TaskCenter', 'TaskEntry'],
-  bot: ['BotHeaderActions', 'CreateBotModal', 'NewBotConversationModal', 'RemoveBotModal', 'BotProfile', 'BotSidebarSection']
+  chat: ['AgentChatPane'],
+  task: ['TaskCenter', 'TaskEntry'],
+  bot: [
+    'BotHeaderActions',
+    'CreateBotModal',
+    'NewBotConversationModal',
+    'RemoveBotModal',
+    'BotProfile',
+    'BotSidebarSection'
+  ]
 }
 const host = globalThis as typeof globalThis & { __harborCandidate?: Record<string, unknown> }
 const loaded = new Map<PluginId, { generation: string; style: HTMLStyleElement }>()
 const listeners = new Set<() => void>()
 let snapshot: PluginStatus[] = []
-let error = ''
+let errorCode: '' | 'offline' | 'changeFailed' | 'updateFailed' = ''
+let errorPluginId = ''
 let polling = false
 const deferred = () => document.querySelector('[role="dialog"], [data-plugin-busy="true"]')
 const rejected = new Set<string>()
 
-export async function verifyPluginCssIntegrity(css: unknown, expectedIntegrity?: string): Promise<string> {
+export async function verifyPluginCssIntegrity(
+  css: unknown,
+  expectedIntegrity?: string
+): Promise<string> {
   if (typeof css !== 'string') {
     throw Error('Invalid plugin CSS payload')
   }
@@ -80,7 +93,9 @@ export async function loadPluginRelease(status: PluginStatus) {
       script.onerror = () => reject(Error('Cannot load ' + id))
       document.head.append(script)
     })
-  } finally { script.remove() }
+  } finally {
+    script.remove()
+  }
   const views = host.__harborCandidate as Record<string, unknown> | undefined
   host.__harborCandidate = undefined
   let failed = false
@@ -93,12 +108,12 @@ export async function loadPluginRelease(status: PluginStatus) {
       api.replaceViews(id)
     }
     rejected.add(frontend!.generation)
-    const current = snapshot.find(item => item.id === id)
+    const current = snapshot.find((item) => item.id === id)
     if (current?.rollback && current.revision === revision) {
       void request('/rollback/' + id + '/' + revision, 'POST').catch(() => {})
     }
   }
-  if (!views || !entries[id]?.every(name => typeof views[name] === 'function')) {
+  if (!views || !entries[id]?.every((name) => typeof views[name] === 'function')) {
     fail()
     throw Error('Invalid plugin exports: ' + id)
   }
@@ -117,14 +132,23 @@ async function refresh() {
   polling = true
   try {
     snapshot = await request()
-    error = ''
+    errorCode = ''
+    errorPluginId = ''
     // Script evaluation shares a single temporary export slot. Load in order.
     for (const item of snapshot) {
       if (deferred()) break
-      try { await loadPluginRelease(item) } catch { error = 'Update failed: ' + item.id }
+      try {
+        await loadPluginRelease(item)
+      } catch {
+        errorCode = 'updateFailed'
+        errorPluginId = item.id
+      }
     }
-  } catch { snapshot = []; error = 'Plugin service unavailable' }
-  finally {
+  } catch {
+    snapshot = []
+    errorCode = 'offline'
+    errorPluginId = ''
+  } finally {
     polling = false
     for (const listener of listeners) listener()
   }
@@ -132,10 +156,15 @@ async function refresh() {
 
 export function startReleases(shared: Record<string, unknown>) {
   if (!document.querySelector('meta[name="harbor-local"]')) return false
-  Object.assign(host, { __harborSDK: Object.freeze({
-    react: React, 'react/jsx-runtime': jsx, 'design-system': design,
-    'plugin-api': { useReleaseState: api.useReleaseState }, ...shared
-  }) })
+  Object.assign(host, {
+    __harborSDK: Object.freeze({
+      react: React,
+      'react/jsx-runtime': jsx,
+      'design-system': design,
+      'plugin-api': { useReleaseState: api.useReleaseState },
+      ...shared
+    })
+  })
   const poll = () => {
     if (sessionStorage.getItem('harbor.local')) void refresh()
   }
@@ -144,98 +173,236 @@ export function startReleases(shared: Record<string, unknown>) {
   return true
 }
 
-interface ReleaseSettingsProps {
-  host?: string
-  manage?: (host: string, params: Record<string, unknown>) => Promise<PluginStatus[]>
+export interface ReleaseSettingsProps {
+  readonly host?: string
+  readonly manage?: (host: string, params: Record<string, unknown>) => Promise<PluginStatus[]>
+  readonly status?: (dirty: boolean, busy: boolean, dirtyTabs?: readonly string[]) => void
 }
 
-export function ReleaseSettings({ host = '', manage }: ReleaseSettingsProps) {
-  const zh = design.useI18n().locale === 'zh'
-  const [, render] = React.useReducer(n => n + 1, 0)
+export function ReleaseSettings({ host = '', manage, status }: ReleaseSettingsProps) {
+  const t = design.useT()
+  const { actions: sessionActions, disabled: sessionActionsDisabled } = React.useContext(
+    api.WorkbenchPluginActionsContext
+  )
+  const [, render] = React.useReducer((n) => n + 1, 0)
   const [busy, setBusy] = React.useState(false)
   const [rows, setRows] = React.useState<PluginStatus[]>([])
-  const [failure, setFailure] = React.useState('')
+  const [failureKey, setFailureKey] = React.useState<'' | 'plugins.readFailed' | 'plugins.changeFailed'>('')
+  const mountedRef = React.useRef(true)
+  const hostRef = React.useRef(host)
+  hostRef.current = host
   const revision = React.useRef(0)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  React.useEffect(() => {
+    status?.(false, busy)
+  }, [busy, status])
+
   const readStatus = React.useCallback(async () => {
     if (!manage) return
+    const targetHost = host
     const version = ++revision.current
     try {
-      const result = await manage(host, { action: 'status', businessVersion: 1 })
-      if (version === revision.current) {
-        setRows(result)
-        setFailure('')
+      const result = await manage(targetHost, { action: 'status', businessVersion: 1 })
+      if (!mountedRef.current || version !== revision.current || hostRef.current !== targetHost) {
+        return
       }
+      setRows(result)
+      setFailureKey('')
     } catch {
-      if (version === revision.current) {
-        setRows([])
-        setFailure(zh ? '无法读取插件版本，请检查目标主机连接和管理功能支持情况。' : 'Cannot read versions. Check the target connection and support for plugin management.')
+      if (!mountedRef.current || version !== revision.current || hostRef.current !== targetHost) {
+        return
       }
+      setRows([])
+      setFailureKey('plugins.readFailed')
     }
-  }, [host, manage, zh])
+  }, [host, manage])
+
   React.useEffect(() => {
+    setRows([])
+    setFailureKey('')
+    setBusy(false)
     if (manage) {
       void readStatus()
-      return () => { revision.current++ }
+      return () => {
+        revision.current++
+      }
     }
     listeners.add(render)
-    return () => { listeners.delete(render) }
-  }, [manage, readStatus])
-  const message = manage ? failure : error
+    return () => {
+      listeners.delete(render)
+    }
+  }, [host, manage, readStatus])
+
+  const message = manage
+    ? failureKey
+      ? t(failureKey)
+      : ''
+    : errorCode === 'offline'
+      ? t('plugins.offline')
+      : errorCode === 'changeFailed'
+        ? t('plugins.changeFailed')
+        : errorCode === 'updateFailed'
+          ? `Update failed: ${errorPluginId}`
+          : ''
+
   async function change(item: PluginStatus, action: 'restart' | 'rollback' | 'setEnabled') {
     const business = action === 'setEnabled' ? item.business : undefined
     if (action === 'setEnabled' && !business) return
+    const targetHost = host
+    const version = ++revision.current
     setBusy(true)
     try {
       if (manage) {
-        await manage(host, {
-          action, id: item.id, revision: item.revision,
-          ...(business ? { businessVersion: 1, generation: business.generation, enabled: !business.enabled } : {})
+        await manage(targetHost, {
+          action,
+          id: item.id,
+          revision: item.revision,
+          ...(business
+            ? {
+                businessVersion: 1,
+                generation: business.generation,
+                enabled: !business.enabled
+              }
+            : {})
         })
-        await readStatus()
+        if (!mountedRef.current || version !== revision.current || hostRef.current !== targetHost) {
+          return
+        }
+        const next = await manage(targetHost, { action: 'status', businessVersion: 1 })
+        if (!mountedRef.current || version !== revision.current || hostRef.current !== targetHost) {
+          return
+        }
+        setRows(next)
+        setFailureKey('')
       } else {
         const path = business
-          ? '/business/' + item.id + '/' + item.revision + '/' + business.generation + '/' + (business.enabled ? 'disable' : 'enable')
+          ? '/business/' +
+            item.id +
+            '/' +
+            item.revision +
+            '/' +
+            business.generation +
+            '/' +
+            (business.enabled ? 'disable' : 'enable')
           : '/' + action + '/' + item.id + '/' + item.revision
         await request(path, 'POST')
         await refresh()
       }
     } catch {
-      const text = zh ? '操作失败，请刷新后重试' : 'Change failed. Refresh and try again.'
-      if (manage) setFailure(text)
-      else error = text
+      if (manage) {
+        if (mountedRef.current && version === revision.current && hostRef.current === targetHost) {
+          setFailureKey('plugins.changeFailed')
+        }
+      } else {
+        errorCode = 'changeFailed'
+      }
+    } finally {
+      if (mountedRef.current && (!manage || (version === revision.current && hostRef.current === targetHost))) {
+        setBusy(false)
+      }
     }
-    finally { setBusy(false) }
   }
-  const builtin = zh ? '内置' : 'Built-in'
-  return <section className="hb-pref-form">
-    {manage && <design.Button disabled={busy} onClick={() => void readStatus()}>{zh ? '刷新版本' : 'Refresh versions'}</design.Button>}
-    {manage ? <p>{zh ? '操作将应用于所选主机，回滚会恢复上次发布前的前后端版本。' :
-      'Changes apply to the selected host. Rollback restores the previous release.'}</p> : <p>{zh ? '关闭设置后应用界面更新。回滚会同时恢复上次发布前的前后端版本。' :
-      'View updates apply after closing Settings. Rollback restores both sides of the previous release.'}</p>}
-    {message && <design.Banner variant="warning">{message === 'Plugin service unavailable'
-      ? (zh ? '插件服务离线，状态未知' : 'Plugin service offline · unknown') : message}</design.Banner>}
-    {(manage ? rows : snapshot).map(item => <div key={item.id} className="hb-pref-actions">
-      <strong>{item.id}</strong>
-      {(item.id === 'task' || item.id === 'bot') && <span>
-        {!item.business ? (zh ? '旧宿主，状态未知' : 'Legacy host · unknown')
-          : item.business.version !== 1 || typeof item.business.enabled !== 'boolean'
-            ? (zh ? '状态未知' : 'Unknown')
-            : item.business.enabled ? (zh ? '已启用' : 'Enabled') : (zh ? '已停用' : 'Disabled')}
-      </span>}
-      {(item.id === 'task' || item.id === 'bot') && item.business?.version === 1 &&
-        typeof item.business.enabled === 'boolean' && item.business.generation && (
-        <design.Button disabled={busy} onClick={() => void change(item, 'setEnabled')}>
-          {item.business.enabled ? (zh ? '停用' : 'Disable') : (zh ? '启用' : 'Enable')}
-        </design.Button>
+
+  const builtin = t('plugins.builtin')
+  const list = manage ? rows : snapshot
+
+  return (
+    <section className="hb-pref-form">
+      {manage && (
+        <div className="hb-pref-card__actions">
+          <design.Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void readStatus()}
+          >
+            {t('plugins.refresh')}
+          </design.Button>
+        </div>
       )}
-      <span>{zh ? '前端' : 'UI'} {item.frontend?.version ?? builtin}</span>
-      <span>{zh ? '后端' : 'Server'} {item.backend?.version ?? builtin}</span>
-      <design.Button disabled={busy || (!item.frontend && !item.backend)} onClick={() => void change(item, 'restart')}>
-        {zh ? '重启' : 'Restart'}
-      </design.Button>
-      <design.Button disabled={busy || !item.rollback} onClick={() => void change(item, 'rollback')}>
-        {zh ? '回滚' : 'Rollback'}
-      </design.Button>
-    </div>)}
-  </section>
+      <p>{t(manage ? 'plugins.remoteHint' : 'plugins.localHint')}</p>
+      {message && <design.Banner variant="warning">{message}</design.Banner>}
+      {list.map((item) => (
+        <div key={item.id} className="hb-pref-row" data-testid={`release-row-${item.id}`}>
+          <div className="hb-pref-row__meta">
+            <strong>{item.id}</strong>
+            {(item.id === 'task' || item.id === 'bot') && (
+              <design.Badge
+                variant={
+                  item.business?.version === 1 && typeof item.business.enabled === 'boolean'
+                    ? item.business.enabled
+                      ? 'success'
+                      : 'neutral'
+                    : 'warning'
+                }
+              >
+                {!item.business
+                  ? t('plugins.legacyHost')
+                  : item.business.version !== 1 || typeof item.business.enabled !== 'boolean'
+                    ? t('plugins.statusUnknown')
+                    : t(item.business.enabled ? 'plugins.enabled' : 'plugins.disabled')}
+              </design.Badge>
+            )}
+            <span>{t('plugins.frontendVersion', { version: item.frontend?.version ?? builtin })}</span>
+            <span>{t('plugins.backendVersion', { version: item.backend?.version ?? builtin })}</span>
+          </div>
+          <div className="hb-pref-row__actions">
+            {(item.id === 'task' || item.id === 'bot') &&
+              item.business?.version === 1 &&
+              typeof item.business.enabled === 'boolean' &&
+              item.business.generation && (
+                <design.Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void change(item, 'setEnabled')}
+                >
+                  {t(item.business.enabled ? 'plugins.disable' : 'plugins.enable')}
+                </design.Button>
+              )}
+            <design.Button
+              size="sm"
+              disabled={busy || (!item.frontend && !item.backend)}
+              onClick={() => void change(item, 'restart')}
+            >
+              {t('plugins.restart')}
+            </design.Button>
+            <design.Button
+              size="sm"
+              disabled={busy || !item.rollback}
+              onClick={() => void change(item, 'rollback')}
+            >
+              {t('plugins.rollback')}
+            </design.Button>
+          </div>
+        </div>
+      ))}
+
+      {sessionActions.length > 0 && (
+        <div className="hb-pref-section" data-testid="session-module-toggles">
+          <h4 className="hb-pref-section__title">{t('plugins.sessionModulesTitle')}</h4>
+          <p className="hb-pref-card__desc">{t('plugins.sessionModulesHint')}</p>
+          <div className="hb-pref-card__actions">
+            {sessionActions.map((action) => (
+              <design.Button
+                key={action.id}
+                size="sm"
+                variant="secondary"
+                disabled={busy || sessionActionsDisabled}
+                onClick={action.onSelect}
+              >
+                {action.label}
+              </design.Button>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  )
 }

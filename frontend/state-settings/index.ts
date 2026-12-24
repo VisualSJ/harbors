@@ -7,4 +7,3 @@ export {
   modelOptions,
   type SettingsOpenSessionOutcome
 } from './internal/settings.js'
-export type { ConnectionSnapshot } from '../protocol-client/index.js'

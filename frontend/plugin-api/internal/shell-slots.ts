@@ -124,3 +124,14 @@ export interface ShellBotEmptyStateContext {
 export const SessionHostStatusContext = createContext<
   (sessionId: string) => { readonly hostOffline?: boolean }
 >(() => ({}))
+
+export interface WorkbenchPluginAction {
+  readonly id: string
+  readonly label: string
+  readonly onSelect: () => void
+}
+
+export const WorkbenchPluginActionsContext = createContext<{
+  readonly actions: readonly WorkbenchPluginAction[]
+  readonly disabled: boolean
+}>({ actions: [], disabled: false })

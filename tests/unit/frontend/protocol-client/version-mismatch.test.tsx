@@ -25,8 +25,10 @@ import {
   resetHubClientMemoryForTests
 } from '../../../../frontend/protocol-client/index.js'
 import { hubBrowserAccess } from '../../../../frontend/protocol-client/internal/hub-e2ee.js'
-import { LanGate } from '../../../../frontend/app-shell/internal/LanGate.js'
-import { ConnectionPage } from '../../../../frontend/feature-settings/internal/ConnectionModal.js'
+import {
+  DaemonAutostartSection as ConnectionPage,
+  LanGate
+} from '../../../../frontend/feature-connection/index.js'
 
 const ZH_EXPECTED = '当前网页端与目标电脑协议版本不一致，请更新较旧一端后重试'
 

@@ -8,7 +8,7 @@ import {
   nodeIdFromPublicKey,
   randomHex
 } from '@harbor/contracts'
-import { LanGate } from '../../frontend/app-shell/internal/LanGate.js'
+import { LanGate } from '../../frontend/feature-connection/index.js'
 import {
   listAuthorizedRelays,
   resetHubClientMemoryForTests,

@@ -15,12 +15,12 @@ import {
   addAuthorizedRelay,
   assertRelayAuthorized,
   cancelActiveHubPairing,
+  connectionService,
   consumePairFragmentFromLocation,
   getBrowserIdentityStorageInfo,
   isHubClient,
   isLanClient,
   isStandaloneRelayMode,
-  lanAccess,
   listAuthorizedRelays,
   listStoredHubTargets,
   normalizeRelayWsUrl,
@@ -31,23 +31,14 @@ import {
   requestHubHostPicker,
   resolveHubEndpointConfig,
   selectHubTarget,
-  sharedProtocolClient
-} from '../../protocol-client/index.js'
-import { useAgentsStore } from '../../state-agents/index.js'
-import { useBotsStore } from '../../state-bots/index.js'
-import { useTerminalsStore } from '../../state-terminals/index.js'
-import { useWorkspacesStore } from '../../state-workspaces/index.js'
-import { watchLanAccess, type PairingState } from './lan-connection.js'
+  useConnectionSnapshot,
+  workbenchGrantKey,
+  type PairingState
+} from '../../state-connection/index.js'
+import { LocalBrowser } from './LocalBrowser.js'
 import './lan.css'
 
 export const HARBORS_OFFICIAL_SITE_URL = 'https://itharbors.github.io/'
-
-function forgetDeviceState() {
-  useAgentsStore.getState().reset()
-  useBotsStore.getState().reset()
-  useTerminalsStore.getState().reset()
-  useWorkspacesStore.getState().reset()
-}
 
 function StandaloneRelayManager() {
   const t = useT()
@@ -187,38 +178,66 @@ function StandaloneRelayManager() {
   )
 }
 
-export function LanGate({ children }: { children: ReactNode }) {
-  if (!isLanClient()) return children
-  return <DevicePairing>{children}</DevicePairing>
+function LocalGate({ children }: { readonly children: ReactNode }) {
+  const conn = useConnectionSnapshot()
+  const grantKey = workbenchGrantKey()
+
+  useEffect(() => {
+    if (!grantKey || !conn.needsLaunch) return
+    const renew = (event: StorageEvent) => {
+      if (event.key === grantKey && event.newValue) void connectionService.connect()
+    }
+    window.addEventListener('storage', renew)
+    return () => window.removeEventListener('storage', renew)
+  }, [grantKey, conn.needsLaunch])
+
+  if (conn.needsLaunch && grantKey) return <LocalBrowser />
+  return children
 }
 
-function DevicePairing({ children }: { children: ReactNode }) {
+export function LanGate({
+  children,
+  onReset
+}: {
+  readonly children: ReactNode
+  readonly onReset?: () => void
+}) {
+  if (!isLanClient()) return <LocalGate>{children}</LocalGate>
+  return <DevicePairing onReset={onReset}>{children}</DevicePairing>
+}
+
+function DevicePairing({
+  children,
+  onReset
+}: {
+  readonly children: ReactNode
+  readonly onReset?: () => void
+}) {
   const t = useT()
+  const onResetRef = useRef(onReset)
+  onResetRef.current = onReset
   const [, bumpHubTargets] = useState(0)
   const [relayAuthorizedNotice, setRelayAuthorizedNotice] = useState(false)
   const hubMode = isHubClient()
   const standaloneMode = isStandaloneRelayMode()
-  // Isomorphic application-layer E2EE (@noble Ed25519 + X25519 + ChaCha20-Poly1305)
-  // works identically over plain LAN HTTP (http://192.168.x.x) and public HTTPS!
   const cryptoAvailable = hubMode
     ? typeof globalThis.crypto?.getRandomValues === 'function'
     : location.protocol === 'https:' && window.isSecureContext && !!window.crypto?.randomUUID
   const storageInfo = hubMode ? getBrowserIdentityStorageInfo() : null
   const isInsecureLan = hubMode && storageInfo?.storage === 'insecure-lan'
 
-  const [{ access, requesting, failed, error: pairingError, versionMismatch, ended, stopped }, setPairing] = useState<PairingState>({})
+  const [{ access, requesting, failed, error: pairingError, versionMismatch, ended, stopped }, setPairing] =
+    useState<PairingState>({})
   const [name, setName] = useState(
     () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/i)?.[0] ?? 'Browser'
   )
-  const connection = useRef<ReturnType<typeof watchLanAccess> | null>(null)
+  const connection = useRef<ReturnType<typeof connectionService.watchAccess> | null>(null)
 
   useEffect(() => {
     consumePairFragmentFromLocation()
     const unsubTargets = onHubTargetsChanged(() => bumpHubTargets((n) => n + 1))
     const unsubRelays = onRelayAllowlistChanged(() => bumpHubTargets((n) => n + 1))
     const onHashChange = () => {
-      // Ignore normal workbench route hashes (#/project/..., #/bot/..., #/plugin/...)
-      // so browser back/forward never triggers pairing re-checks or disconnects.
       if (!location.hash.includes('pair=')) return
       consumePairFragmentFromLocation()
       bumpHubTargets((n) => n + 1)
@@ -247,17 +266,17 @@ function DevicePairing({ children }: { children: ReactNode }) {
   useEffect(() => {
     setPairing({})
     if (!cryptoAvailable || !activeTargetKey || relayBlocked) {
-      sharedProtocolClient.disconnect()
-      forgetDeviceState()
+      connectionService.disconnect()
+      onResetRef.current?.()
       return
     }
-    const session = watchLanAccess(sharedProtocolClient, lanAccess, setPairing, forgetDeviceState)
+    const session = connectionService.watchAccess(setPairing, () => onResetRef.current?.())
     connection.current = session
     const resume = () => {
       if (location.hash.includes('pair=')) consumePairFragmentFromLocation()
       if (!document.hidden) session.resume()
     }
-    const offline = () => sharedProtocolClient.disconnect()
+    const offline = () => connectionService.disconnect()
     window.addEventListener('online', resume)
     window.addEventListener('offline', offline)
     window.addEventListener('pageshow', resume)
@@ -266,7 +285,7 @@ function DevicePairing({ children }: { children: ReactNode }) {
       window.removeEventListener('online', resume)
       window.removeEventListener('offline', offline)
       window.removeEventListener('pageshow', resume)
-      document.removeEventListener('visibilitychange', resume)
+      window.removeEventListener('visibilitychange', resume)
       session.dispose()
       connection.current = null
     }

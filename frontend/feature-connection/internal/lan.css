@@ -35,9 +35,7 @@
   letter-spacing: -.025em;
 }
 
-.hb-pair__panel p,
-.hb-lan-manager p,
-.hb-lan-manager h3 {
+.hb-pair__panel p {
   margin: 0;
 }
 
@@ -188,28 +186,7 @@
   background: var(--accent-soft);
 }
 
-.hb-lan-manager .hb-modal__body {
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-}
-
 .hb-lan-notice:empty { display: none; }
-
-.hb-lan-manager h3 {
-  font-size: 14px;
-  color: var(--text-primary);
-}
-
-.hb-lan-manager code {
-  color: var(--text-primary);
-  font: 12px/1.5 var(--font-mono);
-  user-select: all;
-}
-
-.hb-lan-manager small {
-  color: var(--text-muted);
-  font-size: 12px;
-}
 
 .hb-lan-stack {
   display: grid;
@@ -298,4 +275,27 @@
 .hb-relay-form {
   display: grid;
   gap: 10px;
+}
+
+.hb-invite-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hb-lan-address--expired {
+  border-color: var(--border-subtle);
+}
+.hb-lan-qr--expired {
+  opacity: 0.32;
+  filter: grayscale(1);
+  pointer-events: none;
+}
+.hb-invite-expired-hint {
+  color: var(--danger-fg, var(--text-secondary));
+  font-size: var(--font-size-control);
+}
+.hb-invite-scope-hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-meta);
 }

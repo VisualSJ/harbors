@@ -148,7 +148,7 @@ it('sorts Scheduled section (missed/error first -> active asc -> paused last), k
   expect(el.querySelector('.task-autostart-tip')).not.toBeNull()
   const settingsBtn = el.querySelector<HTMLButtonElement>('.task-autostart-tip button')!
   await act(async () => settingsBtn.click())
-  expect(openedSettings).toEqual(['general'])
+  expect(openedSettings).toEqual(['autostart'])
 
   // Confirm missed run button dispatches confirmMissedRun
   const confirmBtn = [...el.querySelectorAll<HTMLButtonElement>('.hb-banner button')].find((b) =>
@@ -178,13 +178,14 @@ it('sorts Scheduled section (missed/error first -> active asc -> paused last), k
 })
 
 it('exposes launch safety selector when creating a recurring Bot task and omits fixed deadline', async () => {
+  const createOpenedSettings: string[] = []
   const connectedSnap = { state: 'connected' as const, wsUrl: '', error: null, serverInfo: null }
   vi.spyOn(client, 'getConnectionSnapshot').mockReturnValue(connectedSnap)
   vi.spyOn(client, 'onConnectionState').mockImplementation((cb) => {
     cb(connectedSnap)
     return () => {}
   })
-  vi.spyOn(client, 'call').mockResolvedValue({ ok: true, value: { supported: true, enabled: true, platform: 'darwin' } })
+  vi.spyOn(client, 'call').mockResolvedValue({ ok: true, value: { supported: true, enabled: false, platform: 'darwin' } })
   vi.spyOn(client, 'callHost').mockResolvedValue({ ok: true, value: [] })
 
   const el = document.body.appendChild(document.createElement('div'))
@@ -201,6 +202,7 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
     root.render(
       <TaskCenter
         active
+        onOpenSettings={(section) => createOpenedSettings.push(section)}
         assignees={[{ id: 'bot-rd', name: 'RD Bot', host: '', agentKind: 'claude' }]}
       />
     )
@@ -222,6 +224,19 @@ it('exposes launch safety selector when creating a recurring Bot task and omits 
     /循环定时|Recurring/.test(b.textContent || '')
   )!
   await act(async () => recurringSegment.click())
+  const popoverSettingsBtn = document.querySelector<HTMLButtonElement>(
+    '[data-testid="task-schedule-popover"] .task-schedule-popover__autostart button'
+  )!
+  expect(popoverSettingsBtn).not.toBeNull()
+  await act(async () => popoverSettingsBtn.click())
+  expect(createOpenedSettings).toEqual(['autostart'])
+
+  // Reopen schedule popover and apply recurring schedule
+  await act(async () => schedChip.click())
+  const recurringSegmentAgain = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="task-schedule-popover"] button')].find((b) =>
+    /循环定时|Recurring/.test(b.textContent || '')
+  )!
+  await act(async () => recurringSegmentAgain.click())
   const applyBtn = [...document.querySelectorAll<HTMLButtonElement>('.task-schedule-popover__footer button')].find((b) =>
     /确定|Apply/.test(b.textContent || '')
   )!

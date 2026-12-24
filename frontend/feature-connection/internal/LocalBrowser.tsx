@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Banner, Button, LocaleToggle, ShieldIcon, ThemeToggle, useT } from '../../design-system/index.js'
-import { authorizeLocalBrowser, sharedProtocolClient } from '../../protocol-client/index.js'
+import { authorizeLocalBrowser, connectionService } from '../../state-connection/index.js'
 
 type Access = Awaited<ReturnType<typeof authorizeLocalBrowser>> | 'checking' | 'waiting'
 
@@ -20,7 +20,7 @@ export function LocalBrowser() {
     setAccess(confirm ? 'waiting' : 'checking')
     const result = await authorizeLocalBrowser(controller.signal, value).catch(() => 'unavailable' as const)
     if (controller.signal.aborted) return
-    if (result === 'approved') void sharedProtocolClient.connect()
+    if (result === 'approved') void connectionService.connect()
     else setAccess(result)
   }
 

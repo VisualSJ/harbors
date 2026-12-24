@@ -1,9 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { t, type TranslatorFn } from '../../../../frontend/design-system/index.js'
-import { connected, connectionLabel } from '../../../../frontend/app-shell/internal/Nodes.js'
-import { NodeStatusMenu, retainedOffline } from '../../../../frontend/app-shell/internal/NodeWorkbench.js'
-import { connectionTone } from '../../../../frontend/app-shell/internal/shell-status.js'
+import { connected, retainedOffline } from '../../../../frontend/state-connection/index.js'
+import {
+  NodeStatusMenu,
+  connectionLabel,
+  connectionTone
+} from '../../../../frontend/feature-connection/index.js'
 import { WorkspaceEmptyState } from '../../../../frontend/app-shell/internal/ShellChrome.js'
 import { BotEmptyState } from '../../../../frontend/feature-bot/index.js'
 import { AgentChatPane } from '../../../../frontend/feature-agent-chat/index.js'

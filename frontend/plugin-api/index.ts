@@ -23,6 +23,7 @@ export {
 } from './internal/page-slots.js'
 export {
   SessionHostStatusContext,
+  WorkbenchPluginActionsContext,
   type ShellBotEmptyStateContext,
   type ShellChromeWidget,
   type ShellComposerPerchContext,
@@ -34,7 +35,8 @@ export {
   type ShellSessionDetailSection,
   type ShellSidebarContext,
   type ShellSidebarSection,
-  type ShellWidgetContext
+  type ShellWidgetContext,
+  type WorkbenchPluginAction
 } from './internal/shell-slots.js'
 
 export interface PeerHost {

@@ -23,7 +23,6 @@ export const SettingsResources = createContext<{
   bots: readonly BotRecord[]
   projects: readonly WorkspaceInfo[]
   hostLabel: (id: string) => string
-  hosts?: readonly { readonly id: string; readonly name: string }[]
   openSession?: (sessionId: string) => SettingsOpenSessionOutcome | void
 } | null>(null)
 
@@ -40,11 +39,7 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
     setData(undefined)
     setError('')
     if (!connection) return
-    return client.onServerEvent((event) => {
-      if (!host && event.kind === 'settings') reload()
-      if (host && event.kind === 'node' && (!event.payload.host || event.payload.host === host) &&
-          (!event.payload.topic || event.payload.topic === 'settings')) reload()
-    })
+    return settings.onSettingsChanged(reload, host)
   }, [connection, host, reload])
   useEffect(() => {
     if (!connection) return
@@ -55,9 +50,7 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
         .then((r) => {
           if (!abort.signal.aborted && r.ok) setCatalog(r.value)
         })
-    const read = host
-      ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, { signal: abort.signal })
-      : client.request('settings.read', {}, { signal: abort.signal })
+    const read = settings.read(host, abort.signal)
     void read.then((result) => {
       if (abort.signal.aborted) return
       if (result.ok) {
@@ -83,6 +76,10 @@ export function useDefaults(connection: string, host = '', reconnectEpoch = 0) {
 export const DefaultsContext = createContext<ReturnType<typeof useDefaults> | null>(null)
 
 export const settings = {
+  read: (host = '', signal?: AbortSignal) =>
+    host
+      ? client.callHost<Snapshot>(host, 'settings.read', {}, undefined, signal ? { signal } : undefined)
+      : client.request('settings.read', {}, signal ? { signal } : undefined),
   save: (row: DefaultsRow, explicitHost?: string, options?: { readonly confirmDangerousBypass?: boolean }) => {
     const host = explicitHost || resourceHost(row.id)
     const payload = {
@@ -93,6 +90,18 @@ export const settings = {
       ? client.callHost<DefaultsRow>(host, 'settings.save', { ...payload, id: row.id ? onHostId(host, row.id) : '' })
       : client.request('settings.save', payload)
   },
+  onSettingsChanged: (refresh: () => void, host = '') =>
+    client.onServerEvent((event) => {
+      if (!host && event.kind === 'settings') refresh()
+      if (
+        host &&
+        event.kind === 'node' &&
+        (!event.payload.host || event.payload.host === host) &&
+        (!event.payload.topic || event.payload.topic === 'settings')
+      ) {
+        refresh()
+      }
+    }),
   discoverModels: async (
     host: string,
     kind: string,
@@ -106,17 +115,7 @@ export const settings = {
       signal ? { signal } : undefined
     )
     return response.ok ? response.value.modelOptions?.find((item) => item.kind === kind) : undefined
-  },
-  connect: () => client.connect(),
-  autostart: (action: 'status' | 'enable' | 'disable', host = '') =>
-    host ? client.callHost<RequestResults['daemon.autostart']>(host, 'daemon.autostart', { action }) : client.request('daemon.autostart', { action }),
-  hubStatus: (host = '') => host ? client.callHost<RequestResults['hub.status']>(host, 'hub.status', {}) : client.request('hub.status', {}),
-  hubManage: (input: import('@harbor/contracts').RequestParams<'hub.manage'>, host = '') =>
-    host ? client.callHost<RequestResults['hub.manage']>(host, 'hub.manage', input) : client.request('hub.manage', input),
-  onHubChanged: (refresh: () => void, host = '') =>
-    client.onServerEvent((event) => {
-      if ((!host && event.kind === 'hub') || (host && event.kind === 'node' && event.payload.host === host && (!event.payload.topic || event.payload.topic === 'settings'))) refresh()
-    })
+  }
 }
 
 // Older daemons only return a Codex catalog.

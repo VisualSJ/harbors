@@ -15,7 +15,7 @@ import {
   randomHex,
   signE2eeTranscript
 } from '@harbor/contracts'
-import { HARBORS_OFFICIAL_SITE_URL, LanGate } from '../../../../frontend/app-shell/internal/LanGate.js'
+import { HARBORS_OFFICIAL_SITE_URL, LanGate } from '../../../../frontend/feature-connection/index.js'
 import {
   resetHubClientMemoryForTests,
   resolveHubEndpointConfig,
@@ -62,7 +62,6 @@ it('renders the GitHub.io welcome guide window instead of a dead-end request-acc
     const cta = container.querySelector<HTMLAnchorElement>('[data-testid="hub-welcome-cta"]')
     expect(cta).not.toBeNull()
     expect(cta?.getAttribute('href')).toBe(HARBORS_OFFICIAL_SITE_URL)
-    // Must not render any request-access form input, QR code, or open a useless WebSocket
     expect(container.querySelector('form')).toBeNull()
     expect(container.querySelector('#hb-lan-name')).toBeNull()
     expect(wsSpy).not.toHaveBeenCalled()
@@ -90,11 +89,9 @@ it('shows the explicit host selector when multiple paired hosts exist and lets t
     lastConnectedAtMs: 2_000,
     name: 'Dev Server'
   })
-  // Simulate opening a fresh tab where no host has been picked in sessionStorage yet
   sessionStorage.clear()
   resetHubClientMemoryForTests()
 
-  // Stub WebSocket so clicking Connect doesn't reach out to network during unit test
   vi.stubGlobal(
     'WebSocket',
     class FakeWs {
@@ -119,7 +116,6 @@ it('shows the explicit host selector when multiple paired hosts exist and lets t
     expect(picker?.textContent).toContain('Studio Mac')
     expect(picker?.textContent).toContain('Dev Server')
 
-    // Removing both hosts transitions cleanly back to the GitHub.io welcome window
     const cardA = container.querySelector(`[data-testid="hub-host-option-${nodeA.slice(0, 12)}"]`)
     const forgetBtnA = cardA?.querySelectorAll('button')[0]
     act(() => forgetBtnA?.click())
@@ -182,7 +178,6 @@ it('selects the chosen host when clicking Connect in the host picker and enters 
       targetName: 'Host Alpha'
     })
 
-    // Navigating to a fresh #pair link immediately targets the invited node in 'pair' mode
     const nodeC = nodeIdFromPublicKey(generateEd25519KeyPair().publicKey)
     const pairUrl = buildPairUrl({
       baseUrl: 'https://relay.itharbors.com',
@@ -322,20 +317,17 @@ it('renders a stable expired-link screen (without unpaired form, unavailable ret
       await vi.advanceTimersByTimeAsync(10)
     })
 
-    // Shows stable expired-link notice; does NOT show request-access form, unavailable retry banner, or welcome gate
     expect(container.querySelector('[data-testid="hub-pair-expired"]')).not.toBeNull()
     expect(container.querySelector('#hb-lan-name')).toBeNull()
     expect(container.querySelector('[data-testid="hub-welcome-gate"]')).toBeNull()
     expect(openedSockets).toHaveLength(1)
 
-    // Advancing timers must NOT enter a retry loop
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000)
     })
     expect(openedSockets).toHaveLength(1)
     expect(container.querySelector('[data-testid="hub-pair-expired"]')).not.toBeNull()
 
-    // Explicitly clicking Back clears the stale ticket and returns to the welcome screen
     const backBtn = container.querySelector<HTMLButtonElement>('[data-testid="hub-pair-expired"] button')
     expect(backBtn).not.toBeNull()
     act(() => backBtn?.click())
@@ -618,8 +610,8 @@ it('lets an already-paired device open an old #pair link and seamlessly enter th
                 type: 'hub.relay',
                 fromId: targetNodeId,
                 toId: this.clientId,
-                channelId,
-                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false }
+                payload: { kind: 'e2ee.state', state: 'authorized', multiHost: false },
+                channelId
               })
             })
           })

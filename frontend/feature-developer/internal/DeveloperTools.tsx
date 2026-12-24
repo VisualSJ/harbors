@@ -1,6 +1,6 @@
 import type { DiagnosticPage, DiagnosticsSnapshot, Result } from '@harbor/contracts'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Badge, Banner, Button, CpuIcon, Input, Panel, SegmentedControl, useT } from '../../design-system/index.js'
+import { Badge, Banner, Button, CpuIcon, Input, Panel, SegmentedControl, Select, useT } from '../../design-system/index.js'
 import { failed, matches, mergeRows, stats, type Row } from './feed.js'
 import './developer.css'
 
@@ -11,6 +11,10 @@ interface Inspection {
 interface Props {
   readonly visible: boolean
   readonly connectionKey: string
+  readonly host?: string
+  readonly hosts?: readonly { readonly id: string; readonly name: string }[]
+  readonly offline?: boolean
+  readonly onHostChange?: (host: string) => void
   readonly inspect?: () => Inspection
   readonly readClient: (after: number) => DiagnosticPage
   readonly readServer: (after: number, signal: AbortSignal) => Promise<Result<DiagnosticsSnapshot>>
@@ -153,14 +157,27 @@ export function DeveloperTools(props: Props) {
   }
   const filtered = useMemo(() => rows.filter(row =>
     (!failures || failed(row)) && matches(row, query)), [rows, query, failures])
+  const showHostSelect = Boolean(props.onHostChange && props.hosts && (props.hosts.length > 1 || props.offline))
   return <Panel title={<span className="hb-dev__title"><CpuIcon size={15} /> {t('dev.title')}</span>}
     actions={<>
+      {showHostSelect && props.hosts && props.onHostChange && (
+        <Select
+          ariaLabel={t('prefs.targetHost')}
+          value={props.host || 'local'}
+          options={[
+            ...props.hosts.map(item => ({ value: item.id || 'local', label: item.name })),
+            ...(props.offline && props.host ? [{ value: props.host, label: t('prefs.offline'), disabled: true }] : [])
+          ]}
+          onValueChange={key => props.onHostChange?.(key === 'local' ? '' : key)}
+        />
+      )}
       <Button size="sm" variant="ghost" aria-pressed={paused} onClick={() => setPaused(!paused)}>
         {t(paused ? 'dev.resume' : 'dev.pause')}
       </Button>
       <Button size="sm" variant="ghost" onClick={clear}>{t('dev.clear')}</Button>
     </>}>
     <div className="hb-dev">
+      {props.offline ? <Banner variant="warning">{t('prefs.offline')}</Banner> : <>
       <div className="hb-dev__bar">
         <SegmentedControl
           size="sm"
@@ -199,6 +216,7 @@ export function DeveloperTools(props: Props) {
         </div>
       </>}
       <div className="hb-dev__note">{t('dev.privacy')}</div>
+      </>}
     </div>
   </Panel>
 }

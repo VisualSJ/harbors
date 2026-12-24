@@ -1,5 +1,6 @@
 import * as agents from './state-agents/index.js'
 import * as bots from './state-bots/index.js'
+import * as connection from './state-connection/index.js'
 import * as settingsState from './state-settings/index.js'
 import * as tasks from './state-tasks/index.js'
 import * as terminals from './state-terminals/index.js'
@@ -8,23 +9,21 @@ import * as agentUi from './agent-ui/index.js'
 
 import { startReleases, ReleaseSettings } from './plugin-runtime/index.js'
 import { liveView } from './plugin-api/index.js'
-import { StrictMode, useContext, useState, type ReactNode } from 'react'
+import { StrictMode, useContext, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { agentPlugin } from './feature-agent/index.js'
 import { botPlugin } from './feature-bot/index.js'
+import { connectionPlugin, LanGate } from './feature-connection/index.js'
 import { settingsPlugin } from './feature-settings/index.js'
 import { terminalPlugin } from './feature-terminal/index.js'
 import {
-  nodesPlugin,
   AppShell,
-  ManagementHosts,
-  LanGate,
   SessionPresentation,
+  workbenchPlugin,
   type ShellPlugin
 } from './app-shell/index.js'
 import {
-  Select,
-  useT,
+  BoxIcon,
   CpuIcon,
   BotIcon,
   initLocale,
@@ -34,18 +33,11 @@ import { RPC_METHOD, type DiagnosticsSnapshot, type PluginStatus } from '@harbor
 import { isLanClient, clientDiagnostics, sharedProtocolClient } from './protocol-client/index.js'
 import { taskPlugin } from './feature-task/index.js'
 
-function ManagementTarget({ children }: { children: (host: string) => ReactNode }) {
-  const hosts = useContext(ManagementHosts)
-  const [host, setHost] = useState('')
-  const t = useT()
-  const offline = !!host && !hosts.some(item => item.id === host)
-  return <>
-    <Select ariaLabel={t('prefs.targetHost')} value={host || 'local'}
-      options={[...hosts.map(item => ({ value: item.id || 'local', label: item.name })),
-        ...(offline ? [{ value: host, label: t('prefs.offline'), disabled: true }] : [])]}
-      onValueChange={key => setHost(key === 'local' ? '' : key)} />
-    {offline ? <p>{t('prefs.offline')}</p> : children(host)}
-  </>
+function resetClientStores() {
+  agents.useAgentsStore.getState().reset()
+  bots.useBotsStore.getState().reset()
+  terminals.useTerminalsStore.getState().reset()
+  workspaces.useWorkspacesStore.getState().reset()
 }
 
 async function manageRelease(host: string, params: Record<string, unknown>) {
@@ -58,22 +50,40 @@ const localReleases = startReleases({
   'agent-ui': agentUi,
   'state-agents': agents,
   'state-bots': bots,
+  'state-connection': connection,
   'state-settings': settingsState,
   'state-tasks': tasks,
   'state-terminals': terminals,
   'state-workspaces': workspaces
 })
+
 const plugins: readonly ShellPlugin[] = [
   {
-    id: 'harbor.releases', label: 'plugins.title', required: true, panels: [],
-    settings: [{ id: 'releases', label: 'plugins.title', group: 'service',
-      navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 20 }, Page: () => (
-        <ManagementTarget>{host => <ReleaseSettings key={host} host={host}
-          manage={host || !localReleases ? manageRelease : undefined} />}</ManagementTarget>
-      ) }]
+    id: 'harbor.releases',
+    label: 'plugins.title',
+    required: true,
+    panels: [],
+    settings: [{
+      id: 'releases',
+      aliases: ['plugins'],
+      label: 'plugins.title',
+      group: 'service',
+      target: 'host',
+      keywords: 'plugin release version rollback extension 插件 扩展 版本 回滚 调试',
+      navigation: { group: { label: 'prefs.advanced', order: 50 }, order: 20, icon: BoxIcon },
+      Page: ({ target, status }) => (
+        <ReleaseSettings
+          key={target}
+          host={target}
+          status={status}
+          manage={target || !localReleases ? manageRelease : undefined}
+        />
+      )
+    }]
   },
   settingsPlugin,
-  nodesPlugin,
+  workbenchPlugin,
+  connectionPlugin,
   botPlugin,
   taskPlugin,
   agentPlugin,
@@ -101,14 +111,27 @@ const plugins: readonly ShellPlugin[] = [
       menu: { id: 'developer.tools', label: 'dev.title', icon: <CpuIcon size={15} aria-hidden /> },
       load: async () => {
         const { DeveloperTools } = await import('./feature-developer/index.js')
-        return ({ visible, inspect, connectionKey }) => (
-          <ManagementTarget>{host => <DeveloperTools key={host} visible={visible}
-            inspect={inspect} connectionKey={connectionKey}
-            readClient={after => clientDiagnostics.read({ after, limit: 500 })}
-            readServer={(after, signal) => sharedProtocolClient.callHost<DiagnosticsSnapshot>(
-              host, RPC_METHOD.DIAGNOSTICS_READ, { after, limit: 500 }, 5000, { signal }
-            )} />}</ManagementTarget>
-        )
+        return function DeveloperPanel({ visible, inspect, connectionKey }) {
+          const hosts = connection.useWritableHostOptions()
+          const [host, setHost] = useState('')
+          const offline = Boolean(host && !hosts.some(item => item.id === host))
+          return (
+            <DeveloperTools
+              key={host}
+              visible={visible && !offline}
+              inspect={inspect}
+              connectionKey={connectionKey}
+              host={host}
+              hosts={hosts}
+              offline={offline}
+              onHostChange={setHost}
+              readClient={after => clientDiagnostics.read({ after, limit: 500 })}
+              readServer={(after, signal) => sharedProtocolClient.callHost<DiagnosticsSnapshot>(
+                host, RPC_METHOD.DIAGNOSTICS_READ, { after, limit: 500 }, 5000, { signal }
+              )}
+            />
+          )
+        }
       }
     }]
   }
@@ -136,7 +159,7 @@ const container = document.getElementById('root')
 if (container) {
   createRoot(container).render(
     <StrictMode>
-      <LanGate>
+      <LanGate onReset={resetClientStores}>
         <AppShell plugins={plugins} />
       </LanGate>
     </StrictMode>

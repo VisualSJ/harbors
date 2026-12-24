@@ -4,9 +4,6 @@ import { useSessionNavigation } from './session-navigation.js'
 import { WorkspaceSearch } from './WorkspaceSearch.js'
 import { readNavigation, saveNavigation } from './navigation.js'
 import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRoute } from './hash-route.js'
-import { NodePanel, TargetNodesPanel, NodesContext, useNodes } from './Nodes.js'
-import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
-import { LocalBrowser } from './LocalBrowser.js'
 import {
   createHarborError,
   err,
@@ -18,10 +15,11 @@ import {
   truncateUtf16Safe
 } from '@harbor/contracts'
 import type { AgentCatalogEntry, BotRecord, Result, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
-import { createContext, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
+import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import {
   PageShellSlotsContext,
   SessionHostStatusContext,
+  WorkbenchPluginActionsContext,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
   type PageShellSlots,
@@ -29,7 +27,7 @@ import {
   type ShellHostOption
 } from '../../plugin-api/index.js'
 import {
-  Button, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
+  Button, Field, Select, SearchIcon, SidebarIcon, ColumnResize, DropdownMenu, MenuIcon,
   PlusIcon, SettingsIcon, PluginBoundary,
   TooltipProvider,
   allocateHostTones,
@@ -50,25 +48,29 @@ import {
   isHubClient,
   isLanClient,
   listStoredHubTargets,
-  onHubTargetsChanged,
-  removeStoredHubTarget,
-  requestHubHostPicker,
   resolveHubEndpointConfig,
   saveStoredHubTarget,
-  selectHubTarget,
   workbenchGrantKey,
   sharedProtocolClient,
   type ConnectionSnapshot
 } from '../../protocol-client/index.js'
+import {
+  NodesContext,
+  publishConnectionRuntime,
+  resetConnectionRuntime,
+  useNodeCatalog,
+  useNodes,
+  type NodeCatalogBridge
+} from '../../state-connection/index.js'
 import {
   consumeSessionTaskPrefill,
   removeTextDraft,
   setSessionTaskPrefill,
   useAgentsStore
 } from '../../state-agents/index.js'
-import { useBotsStore } from '../../state-bots/index.js'
-import { dispatchPtyData, useTerminalsStore } from '../../state-terminals/index.js'
-import { useWorkspacesStore } from '../../state-workspaces/index.js'
+import { subscribeRemoteBotUpdated, useBotsStore } from '../../state-bots/index.js'
+import { dispatchPtyData, subscribeRemoteSessionEvent, useTerminalsStore } from '../../state-terminals/index.js'
+import { subscribeRemoteWorkspaceUpdated, useWorkspacesStore } from '../../state-workspaces/index.js'
 import {
   layoutStorageKey, loadLayout,
   useWorkbench,
@@ -97,10 +99,7 @@ import { SessionDetails } from './SessionDetails.js'
 import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
-  BrowserSavedHostsSection,
-  ConnectionActions,
   LeftSidebarToggle,
-  RemoteHubHostMenu,
   ShellBanners,
   SidebarBrand,
   WorkspaceEmptyState
@@ -121,8 +120,6 @@ const RECONNECT_NOTICE_DELAY_MS = 1_500
 
 const botScope = (id: string) => 'bot:' + id
 const projectScope = (id: string) => 'project:' + id
-
-export const ManagementHosts = createContext<readonly { id: string; name: string }[]>([])
 
 export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlugin[] }) {
   const { t, locale } = useI18n()
@@ -153,12 +150,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const canManageLan = activeServerInfo?.canManageLan === true
   const nodes = useNodes(multiHost || (!remote && canManageLan) ? daemonIdentity : '', reconnectEpoch)
   const hubRemote = isHubClient()
-  const [, bumpHubTargets] = useState(0)
-  useEffect(() => {
-    if (!hubRemote) return
-    return onHubTargetsChanged(() => bumpHubTargets((n) => n + 1))
-  }, [hubRemote])
-  const savedHubTargets = hubRemote ? listStoredHubTargets() : []
   const currentHubNodeId = hubRemote ? resolveHubEndpointConfig().targetNodeId : null
   useEffect(() => {
     if (!hubRemote || !currentHubNodeId || !nodes.status?.name) return
@@ -167,7 +158,38 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       saveStoredHubTarget({ ...existing, name: nodes.status.name })
     }
   }, [hubRemote, currentHubNodeId, nodes.status?.name])
-  const network = useNodeCatalog(nodes.status, daemonIdentity, reconnectEpoch)
+  const catalogBridge = useMemo<NodeCatalogBridge>(() => ({
+    subscribeBotUpdated: subscribeRemoteBotUpdated,
+    subscribeWorkspaceUpdated: subscribeRemoteWorkspaceUpdated,
+    subscribeSessionEvent: subscribeRemoteSessionEvent,
+    onSessionsChanged: (incoming, { status, connection, items }) => {
+      const store = useTerminalsStore.getState()
+      const previous = store.sessions.filter((s) => resourceHost(s.sessionId))
+      if (!incoming.length && !previous.length && !status) return
+      const ids = new Set(incoming.map((s) => s.sessionId))
+      const agents = useAgentsStore.getState()
+      if (status && connection) {
+        for (const id of Object.keys(agents.bySession)) {
+          const host = resourceHost(id)
+          if (!host || ids.has(id)) continue
+          const peer = status.peers.find((p) => p.nodeId === host)
+          if (
+            !status.enabled ||
+            !peer ||
+            peer.paused ||
+            (peer.online && (!peer.workbench || items[host]?.catalog))
+          ) {
+            agents.removeAgentSession(id)
+          }
+        }
+      }
+      useTerminalsStore.setState({
+        sessions: [...store.sessions.filter((s) => !resourceHost(s.sessionId)), ...incoming]
+      })
+      agents.seedFromSessions(incoming)
+    }
+  }), [])
+  const network = useNodeCatalog(nodes.status, daemonIdentity, reconnectEpoch, catalogBridge)
   const [creationHost,setCreationHost] = useState('')
   const localName = nodes.status?.name || t('sidebar.localHost')
   const localHostId = nodes.status?.nodeId || currentHubNodeId || 'local'
@@ -500,11 +522,22 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [catalog]
   )
   const writableHosts = network.hosts
-  const hostField = <div className="hb-nodes-row">{t('botModal.hostLabel')}
-    <Select ariaLabel={t('botModal.hostLabel')} value={creationHost||'local'} onValueChange={v=>setCreationHost(v==='local'?'':v)}
-      options={[{value:'local',label:localName},...writableHosts.map(h=>({value:h.id,label:h.name})),
-        ...(creationHost&&!writableHosts.some(h=>h.id===creationHost)?[{value:creationHost,label:t('botModal.hostUnavailable'),disabled:true}]:[])]}/>
-  </div>
+  const hostField = (
+    <Field label={t('botModal.hostLabel')}>
+      <Select
+        ariaLabel={t('botModal.hostLabel')}
+        value={creationHost || 'local'}
+        onValueChange={v => setCreationHost(v === 'local' ? '' : v)}
+        options={[
+          { value: 'local', label: localName },
+          ...writableHosts.map(h => ({ value: h.id, label: h.name })),
+          ...(creationHost && !writableHosts.some(h => h.id === creationHost)
+            ? [{ value: creationHost, label: t('botModal.hostUnavailable'), disabled: true }]
+            : [])
+        ]}
+      />
+    </Field>
+  )
   const defaultCreation = nodes.preferred
   const projectSessions = useMemo(
     () =>
@@ -1510,31 +1543,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     resourceHost(activeWorkspaceId) ||
     ''
 
-  const compactNodeStatus = !(hubRemote && savedHubTargets.length >= 2) && nodes.status?.enabled && connectionKey ? (
-    <NodeStatusMenu status={nodes.status} items={network.items} compact onOpenConnection={() => {
-      if (overlaySessions) {
-        setNarrowFullSidebar(false)
-        setSessionsOpen(false)
-      }
-      openSettings({ section: 'connection' })
-    }} />
-  ) : hubRemote && savedHubTargets.length >= 2 && connectionKey ? (
-    <RemoteHubHostMenu
-      targets={savedHubTargets}
-      currentNodeId={currentHubNodeId}
-      compact
-      onSelectHost={(nodeId) => selectHubTarget(nodeId)}
-      onSwitchHost={() => requestHubHostPicker()}
-      onOpenConnection={() => {
-        if (overlaySessions) {
-          setNarrowFullSidebar(false)
-          setSessionsOpen(false)
-        }
-        openSettings({ section: 'connection' })
-      }}
-    />
-  ) : undefined
-
   const scopeRail = (
     <ScopeRail
       bots={bots}
@@ -1555,7 +1563,6 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
       }}
       pluginEntries={renderPluginEntries(true)}
-      statusAction={compactNodeStatus}
       extraFooterActions={pluginFooterWidgets.length > 0 ? pluginFooterWidgets.map(widget => (
         <PluginBoundary key={widget.id} fallback={null}>
           {widget.render({
@@ -2088,36 +2095,43 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
   const openConnection = () => openSettings({ section: 'connection' })
   // Never mask a disconnected/failed connection as 'connected' (M3).
   const displayConn: ConnectionSnapshot = { ...conn, serverInfo: activeServerInfo }
-  const connectionActions = (
-    <ConnectionActions onOpenPhone={() => openSettings({section:'phone'})} remote={remote} conn={displayConn} onOpenConnection={openConnection}
-      extraActions={pluginTopbarWidgets.length > 0 ? pluginTopbarWidgets.map(widget => (
-        <PluginBoundary key={widget.id} fallback={null}>
-          {widget.render({
-            compact: false,
-            connected: conn.state === 'connected',
-            connectionKey,
-            remote,
-            localName,
-            activeHost: activeQuotaHost,
-            hosts: quotaHosts,
-            openSettings
-          })}
-        </PluginBoundary>
-      )) : undefined}
-      deviceMenu={!(hubRemote && savedHubTargets.length >= 2) && nodes.status?.enabled ? (
-        <NodeStatusMenu status={nodes.status} items={network.items} connState={displayConn.state} onOpenConnection={openConnection} />
-      ) : hubRemote && savedHubTargets.length >= 2 ? (
-        <RemoteHubHostMenu
-          targets={savedHubTargets}
-          currentNodeId={currentHubNodeId}
-          connState={displayConn.state}
-          onSelectHost={(nodeId) => selectHubTarget(nodeId)}
-          onSwitchHost={() => requestHubHostPicker()}
-          onOpenConnection={openConnection}
-        />
-      ) : undefined}
-    />
-  )
+  useLayoutEffect(() => {
+    publishConnectionRuntime({
+      conn: displayConn,
+      remote,
+      canManageLan,
+      multiHost,
+      connectionKey,
+      localName,
+      writableHosts,
+      nodes,
+      catalogItems: network.items
+    })
+  })
+  useEffect(() => () => resetConnectionRuntime(), [])
+
+  const renderTopbarActions = (closeSidebarOnOpen: boolean) =>
+    pluginTopbarWidgets.length > 0 ? (
+      <div className="hb-topbar__right">
+        {pluginTopbarWidgets.map(widget => (
+          <PluginBoundary key={widget.id} fallback={null}>
+            {widget.render({
+              compact: false,
+              connected: conn.state === 'connected',
+              connectionKey,
+              remote,
+              localName,
+              activeHost: activeQuotaHost,
+              hosts: quotaHosts,
+              openSettings: location => {
+                if (closeSidebarOnOpen) setNarrowFullSidebar(false)
+                openSettings(location)
+              }
+            })}
+          </PluginBoundary>
+        ))}
+      </div>
+    ) : null
   const localConnected = conn.state === 'connected'
   const botEmptyPlugin = activeShellPlugins.find((p) => p.renderBotEmptyState)
   const resolveSessionHostStatus = useCallback(
@@ -2172,14 +2186,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     return isHostOffline(id) ? t('search.offlineReadonly') : undefined
   }
 
-  if (!remote && conn.needsLaunch && workbenchGrantKey()) return <LocalBrowser />
-
   return (
-    <ManagementHosts.Provider value={[{ id: '', name: localName }, ...writableHosts]}>
     <TooltipProvider>
       <div className="hb-shell">
         <header className="hb-topbar" inert={inlineNavigation} aria-hidden={inlineNavigation} data-folded={inlineNavigation}>
-          {brand}{connectionActions}
+          {brand}{renderTopbarActions(false)}
         </header>
         <ShellBanners
           remote={remote}
@@ -2278,7 +2289,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
                       })}
                     </PluginBoundary>
                   ))}
-                  {connectionKey && connectionActions}
+                  {connectionKey && renderTopbarActions(true)}
                 </div>
               </>
             )}
@@ -2456,37 +2467,17 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
           )
         })()}
 
-        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, hosts: writableHosts.length > 0 ? [{ id: '', name: localName }, ...writableHosts] : undefined, openSession: (sessionId) => {
+        {settings && <NodesContext.Provider value={nodes}><SettingsResources.Provider value={{bots, projects:workspaces, hostLabel, openSession: (sessionId) => {
           const outcome = handleSelectSession(sessionId)
           if (outcome.status === 'unavailable') return outcome
           clearBotError()
           setSettingsDirty(false)
           openSettings(null)
           return outcome
-        }}}><DefaultsContext.Provider value={defaults}>
+        }}}><DefaultsContext.Provider value={defaults}><WorkbenchPluginActionsContext.Provider value={{ actions: tools.pluginActions, disabled: settingsDirty }}>
           <settingsPlugin.Center initial={settings} onLocation={openSettings} onDirtyChange={setSettingsDirty} sections={sections}
-            pluginActions={tools.pluginActions} workbenchActions={tools.workbenchActions}
-            conn={conn} remote={remote} canManageLan={canManageLan}
-            nodesPanel={<NodePanel />}
-            renderTargetNodesPanel={(host) => <TargetNodesPanel key={host} host={host} connected={conn.state === 'connected'} />}
-            remoteHostsPanel={hubRemote ? (
-              <BrowserSavedHostsSection
-                targets={savedHubTargets}
-                currentNodeId={currentHubNodeId}
-                onSelectHost={(nodeId) => {
-                  openSettings(null)
-                  selectHubTarget(nodeId)
-                }}
-                onSwitchHost={() => {
-                  openSettings(null)
-                  requestHubHostPicker()
-                }}
-                onForgetHost={(nodeId) => {
-                  if (nodeId === currentHubNodeId) openSettings(null)
-                  removeStoredHubTarget(nodeId)
-                }}
-              />
-            ) : undefined}
+            workbenchActions={tools.workbenchActions}
+            conn={conn}
             sources={{
               bot: { placeholder: 'prefs.chooseBot', current: activeBotId ?? undefined,
                 options: bots.map(b => ({ value: b.botId, label: hasConfiguredPeers ? b.name + ' · ' + hostLabel(b.botId) : b.name })) },
@@ -2498,7 +2489,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
               }
             }}
             onClose={() => { clearBotError(); setSettingsDirty(false); openSettings(null) }} />
-        </DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
+        </WorkbenchPluginActionsContext.Provider></DefaultsContext.Provider></SettingsResources.Provider></NodesContext.Provider>}
 
         <AddProjectModal key={creationHost} host={creationHost} hostField={hostField}
           open={showWsModal}
@@ -2549,6 +2540,5 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         </DefaultsContext.Provider>
       </div>
     </TooltipProvider>
-    </ManagementHosts.Provider>
   )
 }
