@@ -69,6 +69,35 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
   const { workers, agentSupervisor, sessionService, botService } = ctx.deps
   const { withApprovals } = ctx
 
+  async function projectRemoteDelegatedSession(d: WorkerDispatch): Promise<SessionRecord> {
+    const remoteHost = resourceHost(d.workerSessionId)
+    if (remoteHost && d.finishedAtMs !== null && d.status === 'failed' && ctx.deps.delegatePeer) {
+      const afterSeq = d.endSeq ?? d.startSeq ?? d.beforeSeq
+      try {
+        const probe = await ctx.deps.delegatePeer(remoteHost, {
+          action: 'status',
+          sessionId: onHostId(remoteHost, d.workerSessionId),
+          afterSeq
+        })
+        if (probe.status === 'waiting_approval' || probe.status === 'waiting_input') {
+          workers?.noteRemoteRecovery?.(d.workerSessionId, d.dispatchId, probe.status)
+        } else if (
+          probe.status === 'completed' &&
+          typeof probe.endSeq === 'number' &&
+          probe.endSeq > afterSeq
+        ) {
+          workers?.noteRemoteRecovery?.(d.workerSessionId, d.dispatchId, 'completed')
+        } else if (probe.status === 'failed') {
+          workers?.noteRemoteRecovery?.(d.workerSessionId, d.dispatchId, null)
+        }
+      } catch {
+        // Keep cached or recorded dispatch status when peer is temporarily unreachable.
+      }
+    }
+    const effective = workers?.effectiveStatus?.(d.workerSessionId, undefined, d) ?? d.status
+    return synthesizeRemoteDelegatedSession(effective === d.status ? d : { ...d, status: effective })
+  }
+
   async function handle(call: RpcCallContext) {
     const { params, id, method, conn } = call
     const invalid = (message: string) => rpcErr(id, createHarborError('INVALID_ARGUMENT', message))
@@ -126,10 +155,12 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
         }))
       const remoteItems = requestedWorkspace
         ? []
-        : workers.remoteByParent(parent, requestedBotId).map((d) => ({
-            session: synthesizeRemoteDelegatedSession(d),
-            latest: d
-          }))
+        : await Promise.all(
+            workers.remoteByParent(parent, requestedBotId).map(async (d) => ({
+              session: await projectRemoteDelegatedSession(d),
+              latest: d
+            }))
+          )
       return rpcOk(id, [...remoteItems, ...localItems])
     }
 
@@ -398,7 +429,7 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       if (method === RPC_METHOD.WORKER_GET) {
         await ctx.deps.reconcileRemote?.(latest.dispatchId)
         const refreshed = workers.latest(worker) ?? latest
-        return rpcOk(id, { session: synthesizeRemoteDelegatedSession(refreshed), latest: refreshed })
+        return rpcOk(id, { session: await projectRemoteDelegatedSession(refreshed), latest: refreshed })
       }
       if (method === RPC_METHOD.WORKER_DISPATCHES) {
         return rpcOk(id, workers.list(worker))
@@ -567,7 +598,8 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       ctx.deps.eventBus.publish({ kind: 'session', payload: { type: 'session.updated', session } })
       return rpcOk(id, workers.get(d.dispatchId))
     }
-    if (method === RPC_METHOD.WORKER_GET) return rpcOk(id, { session, latest: workers.latest(worker) })
+    if (method === RPC_METHOD.WORKER_GET)
+      return rpcOk(id, { session: withApprovals(session), latest: workers.latest(worker) })
     if (method === RPC_METHOD.WORKER_DISPATCHES) return rpcOk(id, workers.list(worker))
     if (!session.createdBySessionId) return invalid('No originating conversation')
     return agents[RPC_METHOD.AGENT_SEND_TURN]!({

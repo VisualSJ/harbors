@@ -70,14 +70,21 @@ function isTerminalRow(row: PickerRow): boolean {
 
 function needsAttention(row: PickerRow): boolean {
   const state = row.execution?.status ?? row.status ?? ''
-  return Boolean(
+  if (
     row.execution?.pendingApprovalCount ||
-      row.pendingApprovalCount ||
-      ['waiting_input', 'waiting_approval', 'error', 'pending', 'failed'].includes(state) ||
-      ['pending', 'waiting_input', 'waiting_approval', 'failed', 'uncertain'].includes(
-        row.dispatchStatus ?? ''
-      )
-  )
+    row.pendingApprovalCount ||
+    ['waiting_input', 'waiting_approval', 'error', 'pending', 'failed'].includes(state)
+  ) {
+    return true
+  }
+  if (
+    ['pending', 'waiting_input', 'waiting_approval', 'uncertain'].includes(
+      row.dispatchStatus ?? ''
+    )
+  ) {
+    return true
+  }
+  return state !== 'running' && row.dispatchStatus === 'failed'
 }
 
 export function isWorkerActive(row: PickerRow, _activeId?: string): boolean {

@@ -236,10 +236,13 @@ export function formatParentActiveWorkerSummary(
       w.dispatchStatus === 'uncertain'
     ) {
       inputCount += 1
-    } else if (status === 'error' || w.dispatchStatus === 'failed') {
+    } else if (status === 'error') {
+      failedCount += 1
+    } else if (status === 'running') {
+      runningCount += 1
+    } else if (w.dispatchStatus === 'failed') {
       failedCount += 1
     } else if (
-      status === 'running' ||
       w.dispatchStatus === 'running' ||
       w.dispatchStatus === 'pending'
     ) {

@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../../../../frontend/design-system/index.js'
 import {
   WorkerMascotPerch,
+  classifyWorkerItem,
   sortWorkersForPopover,
   type WorkerMascotItem
 } from '../../../../frontend/feature-bot/internal/BotManagedPopover.js'
@@ -279,5 +282,118 @@ describe('WorkerMascotPerch 4 visual states & floating Worker list popover', () 
       parentBar.click()
     })
     expect(onOpenSession).toHaveBeenCalledWith('parent-main')
+  })
+
+  it('prioritizes live running status over historical failed dispatchStatus while keeping error status as failed', () => {
+    const recovering = makeWorker('w-recovering', {
+      status: 'running',
+      dispatchStatus: 'failed',
+      updatedAtMs: 900
+    })
+    expect(classifyWorkerItem(recovering)).toEqual({
+      item: recovering,
+      tier: 'running',
+      attentionKind: null,
+      approvalCount: 0
+    })
+
+    const stillBroken = makeWorker('w-error', {
+      status: 'error',
+      dispatchStatus: 'failed',
+      updatedAtMs: 950
+    })
+    expect(classifyWorkerItem(stillBroken)).toEqual({
+      item: stillBroken,
+      tier: 'attention',
+      attentionKind: 'failed',
+      approvalCount: 0
+    })
+
+    act(() => {
+      root.render(
+        <TooltipProvider>
+          <WorkerMascotPerch
+            workers={[recovering]}
+            currentSessionId="parent-main"
+            onOpenSession={() => {}}
+          />
+        </TooltipProvider>
+      )
+    })
+    const perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
+    expect(perch.dataset.mascotState).toBe('running')
+    expect(perch.textContent).toMatch(/1 running|1 运行中/)
+  })
+
+  it('isolates head-lift SVG group from stationary paws and bubble with generous unclipped halo headroom', () => {
+    act(() => {
+      root.render(
+        <TooltipProvider>
+          <WorkerMascotPerch
+            workers={[
+              makeWorker('w-err-1', { status: 'error', dispatchStatus: 'failed' }),
+              makeWorker('w-err-2', { status: 'dormant', dispatchStatus: 'failed' })
+            ]}
+            currentSessionId="parent-main"
+            onOpenSession={() => {}}
+          />
+        </TooltipProvider>
+      )
+    })
+
+    const perch = document.querySelector<HTMLButtonElement>('.hb-worker-perch')!
+    expect(perch.dataset.mascotState).toBe('error')
+
+    const svg = perch.querySelector<SVGSVGElement>('svg.hb-worker-mascot__svg')!
+    const [minX, minY, width, height] = (svg.getAttribute('viewBox') ?? '')
+      .split(/\s+/)
+      .map(Number)
+    expect(minX).toBeLessThanOrEqual(-12)
+    expect(minY).toBeLessThanOrEqual(-18)
+    expect(width).toBeGreaterThanOrEqual(64)
+    expect(height).toBeGreaterThanOrEqual(50)
+
+    const headGroup = svg.querySelector<SVGGElement>('g.hb-worker-mascot__head-group')!
+    const pawsGroup = svg.querySelector<SVGGElement>('g.hb-worker-mascot__paws')!
+    const bubble = perch.querySelector<HTMLElement>('.hb-worker-mascot__bubble')!
+    expect(headGroup).not.toBeNull()
+    expect(pawsGroup).not.toBeNull()
+    expect(headGroup.contains(pawsGroup)).toBe(false)
+    expect(headGroup.contains(bubble)).toBe(false)
+    expect(headGroup.querySelector('.hb-worker-mascot__antenna-halo')).not.toBeNull()
+    expect(headGroup.querySelector('.hb-worker-mascot__antenna-tip')).not.toBeNull()
+    expect(headGroup.querySelectorAll('.hb-worker-mascot__ear')).toHaveLength(2)
+    expect(headGroup.querySelectorAll('.hb-worker-mascot__eye')).toHaveLength(2)
+    expect(pawsGroup.querySelectorAll('.hb-worker-mascot__paw')).toHaveLength(2)
+
+    // Head shell extends below y=23 border skirt so lifting -2.5px leaves zero gap above paws/border
+    const headPath = headGroup.querySelector('path.hb-worker-mascot__head')?.getAttribute('d') ?? ''
+    expect(headPath).toContain('V26.2H8')
+    const clipRect = svg.querySelector('clipPath rect')!
+    expect(Number(clipRect.getAttribute('y'))).toBeLessThanOrEqual(-18)
+    expect(
+      Number(clipRect.getAttribute('y')) + Number(clipRect.getAttribute('height'))
+    ).toBeCloseTo(23.8, 1)
+
+    const botCss = readFileSync(
+      resolve(process.cwd(), 'frontend/feature-bot/internal/bot.css'),
+      'utf8'
+    )
+    const chatCss = readFileSync(
+      resolve(process.cwd(), 'frontend/feature-agent-chat/internal/agent-chat.css'),
+      'utf8'
+    )
+    // Hover rule on .hb-worker-perch itself must not translate the whole button/bubble/paws
+    const perchHoverBlock = botCss.match(
+      /\.hb-worker-perch:hover,\s*\.hb-worker-perch:focus-visible,\s*\.hb-worker-perch--open,\s*\.hb-worker-perch\[data-state='open'\]\s*\{([^}]*)\}/
+    )?.[1]
+    expect(perchHoverBlock).toBeDefined()
+    expect(perchHoverBlock).not.toContain('transform:')
+    // Drop-shadow sits on .hb-worker-mascot__svg (decoupled from bubble backdrop-filter), and head-group lifts
+    expect(botCss).toMatch(/\.hb-worker-perch--error\s+\.hb-worker-mascot__svg\s*\{[^}]*drop-shadow/)
+    expect(botCss).toMatch(
+      /\.hb-worker-perch:hover\s+\.hb-worker-mascot__head-group[\s\S]*?\{[^}]*translateY\(-2\.5px\)/
+    )
+    expect(chatCss).toMatch(/\.hb-chat__dock\s*\{[^}]*z-index:\s*2;[^}]*overflow:\s*visible;/)
   })
 })

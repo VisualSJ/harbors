@@ -68,6 +68,9 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         ? agentSupervisor.pendingApprovalCount(session.sessionId)
         : 0
     const latest = session.createdByBotId ? deps.workers?.latest(session.sessionId) : undefined
+    const dispatchStatus = latest
+      ? (deps.workers?.effectiveStatus?.(session.sessionId, session.status, latest) ?? latest.status)
+      : undefined
     let execution = session.botId && session.management !== 'archived'
       ? deps.workers?.execution(session, id => agentSupervisor.pendingApprovalCount(id))
       : undefined
@@ -111,7 +114,13 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     const capabilities = count || execution?.pendingWork || (execution?.pendingApprovalCount ?? 0) > 0
       ? session.capabilities?.filter(action => action !== 'archive')
       : session.capabilities
-    return { ...session, capabilities, execution, pendingApprovalCount: count, ...(latest ? { dispatchStatus: latest.status } : {}) }
+    return {
+      ...session,
+      capabilities,
+      execution,
+      pendingApprovalCount: count,
+      ...(dispatchStatus ? { dispatchStatus } : {})
+    }
   }
 
   const connections = new Map<string, ConnectionState>()

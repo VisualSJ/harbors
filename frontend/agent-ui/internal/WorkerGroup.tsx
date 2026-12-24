@@ -17,8 +17,8 @@ export function groupWorkers(sessions: readonly SessionRecord[]) {
   }
   const priority = (s: SessionRecord) =>
     ['waiting_input', 'waiting_approval', 'error'].includes(s.status) ||
-    s.dispatchStatus === 'failed' ||
-    s.dispatchStatus === 'uncertain'
+    s.dispatchStatus === 'uncertain' ||
+    (s.status !== 'running' && s.dispatchStatus === 'failed')
       ? 0
       : s.status === 'running'
         ? 1

@@ -790,6 +790,7 @@ export async function startHarborDaemon(
       if (!topic || topic === 'tasks') scheduleTaskSync(host)
       clearUncertainBackoff(host)
       void reconcileRemoteDispatches()
+      if (!topic || topic === 'catalog') void refreshRecoveredRemoteDispatches(host)
     },
     openWorkbench: (nodeId, send, viaPhone, initialAuthz) =>
       openNodeWorkbench(
@@ -818,6 +819,44 @@ export async function startHarborDaemon(
   const uncertainBackoff = createUncertainBackoff()
   function clearUncertainBackoff(hostId?: string) {
     uncertainBackoff.clear(hostId)
+  }
+  async function refreshRecoveredRemoteDispatches(targetHost?: string) {
+    if (!available('bot')) return
+    const candidates = workers
+      .remoteByParent()
+      .filter(
+        (d) =>
+          d.finishedAtMs !== null &&
+          d.status === 'failed' &&
+          (!targetHost || resourceHost(d.workerSessionId) === targetHost)
+      )
+    if (!candidates.length) return
+    const currentNodes = nodes.nodeStatus()
+    if (!currentNodes?.enabled) return
+    for (const d of candidates) {
+      const hostId = resourceHost(d.workerSessionId)
+      if (!hostId) continue
+      const peer = currentNodes.peers.find((p) => p.nodeId === hostId)
+      if (!peer || !peer.online || peer.paused || !peer.workbench) continue
+      const afterSeq = d.endSeq ?? d.startSeq ?? d.beforeSeq
+      try {
+        const res = (await nodes.callPeer(hostId, {
+          op: 'delegate',
+          action: 'status',
+          sessionId: onHostId(hostId, d.workerSessionId),
+          afterSeq
+        })) as NodeDelegateResult
+        if (res.status === 'waiting_approval' || res.status === 'waiting_input') {
+          workers.noteRemoteRecovery(d.workerSessionId, d.dispatchId, res.status)
+        } else if (res.status === 'completed' && typeof res.endSeq === 'number' && res.endSeq > afterSeq) {
+          workers.noteRemoteRecovery(d.workerSessionId, d.dispatchId, 'completed')
+        } else if (res.status === 'failed') {
+          workers.noteRemoteRecovery(d.workerSessionId, d.dispatchId, null)
+        }
+      } catch {
+        // Ignore transient peer status failures during background recovery refresh.
+      }
+    }
   }
   async function reconcileRemoteDispatches(targetDispatchId?: string, force = false) {
     if (!available('bot')) return

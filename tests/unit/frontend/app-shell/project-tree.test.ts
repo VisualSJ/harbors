@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { t, TooltipProvider } from '../../../../frontend/design-system/index.js'
 import { pickerGroups, sessionsForPicker } from '../../../../frontend/app-shell/internal/SessionPicker.js'
+import { formatParentActiveWorkerSummary } from '../../../../frontend/app-shell/internal/app-shell-helpers.js'
 import { ProjectSessionRow } from '../../../../frontend/app-shell/internal/ProjectSessionRow.js'
 import { ProjectRow, ProjectTree, projectMenu, projectSessionsByWorkspace } from '../../../../frontend/app-shell/internal/ProjectTree.js'
 
@@ -80,6 +81,55 @@ describe('project session tree', () => {
     const waiting={...ended,status:'waiting_input' as const}
     expect(groupWorkers([ended,failed,waiting,shell,{...base,management:'archived'}]))
       .toEqual({active:[failed,waiting],finished:[ended]})
+  })
+
+  it('treats manually resumed running workers with historical failed dispatchStatus as running across picker, WorkerGroup, and parent summary', () => {
+    const nowMs = 100_000_000
+    const recoveringWorker: SessionRecord = {
+      ...shell,
+      sessionId: 'w-recovering',
+      sessionKind: 'agent',
+      runtimeKind: 'structured',
+      agentMode: 'structured',
+      agentKind: 'codex',
+      createdByBotId: 'bot-owner',
+      createdBySessionId: 'parent-1',
+      status: 'running',
+      dispatchStatus: 'failed',
+      updatedAtMs: nowMs - 1_000
+    }
+    const errorWorker: SessionRecord = {
+      ...recoveringWorker,
+      sessionId: 'w-still-failed',
+      status: 'error',
+      dispatchStatus: 'failed',
+      updatedAtMs: nowMs - 2_000
+    }
+
+    // 1) SessionPicker places recovering running Worker into active sessions instead of waiting/failed
+    const groups = pickerGroups([], [recoveringWorker, errorWorker], [], [], { nowMs })
+    expect(groups.find((g) => g.key === 'tools.waiting')?.rows.map((r) => r.sessionId)).toEqual([
+      'w-still-failed'
+    ])
+    expect(groups.find((g) => g.key === 'tools.sessions')?.rows.map((r) => r.sessionId)).toEqual([
+      'w-recovering'
+    ])
+
+    // 2) WorkerGroup orders genuinely failed/error ahead of actively running recovery
+    expect(groupWorkers([recoveringWorker, errorWorker]).active.map((s) => s.sessionId)).toEqual([
+      'w-still-failed',
+      'w-recovering'
+    ])
+
+    // 3) Parent sidebar summary reports running instead of failed once the failed Worker is running
+    expect(formatParentActiveWorkerSummary([recoveringWorker], t)).toEqual({
+      text: t('worker.parentSubRunning', { count: 1 }),
+      tone: 'running'
+    })
+    expect(formatParentActiveWorkerSummary([errorWorker], t)).toEqual({
+      text: t('worker.summaryFailed', { count: 1 }),
+      tone: 'danger'
+    })
   })
 
   it('routes each menu action to its own project, includes copy-path, and omits removed project settings', () => {

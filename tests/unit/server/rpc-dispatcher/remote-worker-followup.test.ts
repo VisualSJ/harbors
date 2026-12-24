@@ -223,3 +223,76 @@ it('normalizes worker.start title safely and rejects oversized cross-host prompt
   expect(tooLongSend).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } })
   expect(delegatePeer).not.toHaveBeenCalled()
 })
+
+it('projects remote manual recovery in worker.get, worker.list, and workers.context while preserving closed failed audit rows', async () => {
+  const delegatePeer = vi.fn()
+  const { workers, remoteSessionId, workerId, call } = makeRemoteWorkerContext(delegatePeer)
+
+  const failed = workers.start({
+    workerSessionId: workerId,
+    parentSessionId: 'parent_1',
+    botId: 'bot_alpha',
+    requestId: 'req_remote_fail',
+    title: 'Remote release check',
+    beforeSeq: 2,
+    source: 'bot'
+  })
+  workers.syncRemote(failed.dispatchId, {
+    status: 'failed',
+    endSeq: 5,
+    errorMessage: 'remote build failed'
+  })
+  workers.outbox.consume(failed.dispatchId, Number.MAX_SAFE_INTEGER)
+
+  // Before any new completed turn after seq 5, fallback statusOf "running" without endSeq does NOT falsely clear failed
+  delegatePeer.mockResolvedValueOnce({
+    sessionId: remoteSessionId,
+    botId: 'bot_beta',
+    title: 'Remote release check',
+    beforeSeq: 5,
+    status: 'running'
+  })
+  const beforeRecovery = await call(RPC_METHOD.WORKER_GET, { sessionId: workerId })
+  expect(beforeRecovery).toMatchObject({
+    result: {
+      session: { sessionId: workerId, status: 'error', dispatchStatus: 'failed' },
+      latest: { dispatchId: failed.dispatchId, status: 'failed' }
+    }
+  })
+
+  // After a manual recovery turn completes on the remote peer (endSeq 9 > 5), worker.get & worker.list project completed
+  delegatePeer.mockResolvedValueOnce({
+    sessionId: remoteSessionId,
+    botId: 'bot_beta',
+    title: 'Remote release check',
+    beforeSeq: 5,
+    endSeq: 9,
+    status: 'completed'
+  })
+  const afterRecovery = await call(RPC_METHOD.WORKER_GET, { sessionId: workerId })
+  expect(afterRecovery).toMatchObject({
+    result: {
+      session: { sessionId: workerId, status: 'idle', dispatchStatus: 'completed' },
+      latest: { dispatchId: failed.dispatchId, status: 'failed', endSeq: 5 }
+    }
+  })
+  expect(workers.context('parent_1')).toContain('"status":"completed"')
+
+  delegatePeer.mockResolvedValueOnce({
+    sessionId: remoteSessionId,
+    botId: 'bot_beta',
+    title: 'Remote release check',
+    beforeSeq: 5,
+    endSeq: 9,
+    status: 'completed'
+  })
+  const listed = await call(RPC_METHOD.WORKER_LIST, { parentSessionId: 'parent_1' })
+  expect(listed).toMatchObject({
+    result: [
+      {
+        session: { sessionId: workerId, status: 'idle', dispatchStatus: 'completed' },
+        latest: { dispatchId: failed.dispatchId, status: 'failed' }
+      }
+    ]
+  })
+})
