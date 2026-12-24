@@ -216,15 +216,21 @@ function buildAcpSession(
     }
   >()
 
+  let statusEpoch = 0
   const emitEvent = (event: AgentEvent): void => {
     if (event.type === 'config.updated') {
       latestConfigOptions = event.options
       syncMeta()
     }
     if (event.type === 'approval.requested' || event.type === 'turn.finished') {
+      statusEpoch += 1
       syncMeta()
     }
+    if (event.type === 'agent.exited') {
+      statusEpoch += 1
+    }
     if (event.type === 'session.status') {
+      statusEpoch += 1
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
       if (normalized === null) {
         return
@@ -425,6 +431,7 @@ function buildAcpSession(
           ? { outcome: { outcome: 'selected', optionId: 'allow_once' } }
           : { outcome: { outcome: 'cancelled' }, ...(reason !== undefined ? { reason } : {}) }
 
+      const epochBeforeWrite = statusEpoch
       const writeRes = await proc.write(encodeJsonRpcResponse(rpcId, resultPayload))
       if (!writeRes.ok) {
         return writeRes
@@ -435,11 +442,13 @@ function buildAcpSession(
         decision,
         resolvedBy: 'user'
       })
-      emitEvent({
-        type: 'session.status',
-        status: decision === 'allow' ? 'running' : 'idle',
-        ...(reason !== undefined ? { reason } : {})
-      })
+      if (statusEpoch === epochBeforeWrite) {
+        emitEvent({
+          type: 'session.status',
+          status: decision === 'allow' ? 'running' : 'idle',
+          ...(reason !== undefined ? { reason } : {})
+        })
+      }
       return ok(undefined)
     },
 

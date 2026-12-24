@@ -125,6 +125,7 @@ export async function createAntigravitySession(
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exitEmitted = false
   let sendingTurn = false
+  let statusEpoch = 0
   const rawInitialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
   const remoteModeOpt = rawInitialConfigOptions.find((o) => o.id === 'mode')
   let remoteModeChoices: readonly AgentConfigChoice[] = remoteModeOpt?.options ?? []
@@ -221,9 +222,14 @@ export async function createAntigravitySession(
       syncMeta()
     }
     if (event.type === 'approval.requested' || event.type === 'turn.finished') {
+      statusEpoch += 1
       syncMeta()
     }
+    if (event.type === 'agent.exited') {
+      statusEpoch += 1
+    }
     if (event.type === 'session.status') {
+      statusEpoch += 1
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
       if (normalized === null) {
         return
@@ -463,6 +469,7 @@ export async function createAntigravitySession(
           ? { outcome: { outcome: 'selected', optionId: pending.allowOptionId } }
           : { outcome: { outcome: 'cancelled' }, ...(reason !== undefined ? { reason } : {}) }
 
+      const epochBeforeWrite = statusEpoch
       const writeRes = await proc.write(
         encodeAntigravityJsonRpcResponse(pending.rpcId, resultPayload)
       )
@@ -475,11 +482,13 @@ export async function createAntigravitySession(
         decision,
         resolvedBy: 'user'
       })
-      emitEvent({
-        type: 'session.status',
-        status: decision === 'allow' ? 'running' : 'idle',
-        ...(reason !== undefined ? { reason } : {})
-      })
+      if (statusEpoch === epochBeforeWrite) {
+        emitEvent({
+          type: 'session.status',
+          status: decision === 'allow' ? 'running' : 'idle',
+          ...(reason !== undefined ? { reason } : {})
+        })
+      }
       return ok(undefined)
     },
 

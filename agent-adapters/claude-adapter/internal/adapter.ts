@@ -294,12 +294,14 @@ function createClaudeSession(
     )
   }
 
+  let statusEpoch = 0
   const emitEvent = (event: AgentEvent): void => {
     if (event.type === 'agent.session_bound') {
       externalSessionId = event.externalSessionId
       syncMeta()
     }
     if (event.type === 'approval.requested') {
+      statusEpoch += 1
       pendingApprovalIds.add(event.requestId)
       syncMeta()
     }
@@ -307,10 +309,15 @@ function createClaudeSession(
       pendingApprovalIds.delete(event.requestId)
     }
     if (event.type === 'turn.finished') {
+      statusEpoch += 1
       pendingApprovalIds.clear()
       syncMeta()
     }
+    if (event.type === 'agent.exited') {
+      statusEpoch += 1
+    }
     if (event.type === 'session.status') {
+      statusEpoch += 1
       const normalized = normalizeStatusTransition(currentStatus, event.status, event.reason)
       if (normalized === null) {
         return
@@ -574,6 +581,7 @@ function createClaudeSession(
       if (exited || proc.isExited()) {
         return err(createHarborError('CONFLICT', 'Claude session has already exited'))
       }
+      const epochBeforeWrite = statusEpoch
       const writeRes = await writeJsonLine(proc, {
         type: 'control_response',
         response: {
@@ -594,11 +602,13 @@ function createClaudeSession(
         decision,
         resolvedBy: 'user'
       })
-      emitEvent({
-        type: 'session.status',
-        status: decision === 'allow' ? 'running' : 'idle',
-        ...(reason !== undefined ? { reason } : {})
-      })
+      if (statusEpoch === epochBeforeWrite) {
+        emitEvent({
+          type: 'session.status',
+          status: decision === 'allow' ? 'running' : 'idle',
+          ...(reason !== undefined ? { reason } : {})
+        })
+      }
       return ok(undefined)
     },
 
