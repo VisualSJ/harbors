@@ -1,6 +1,16 @@
 import { createContext, type ReactNode } from 'react'
-import type { AgentStatus, BotRecord, SessionRecord, WorkspaceInfo } from '@harbor/contracts'
-import type { HostBadgeMeta } from '../../design-system/index.js'
+import type {
+  AgentCatalogEntry,
+  AgentKind,
+  AgentModelOptions,
+  AgentStatus,
+  BotRecord,
+  PermissionTier,
+  SessionId,
+  SessionRecord,
+  WorkspaceInfo
+} from '@harbor/contracts'
+import type { HostBadgeMeta, I18nKey } from '../../design-system/index.js'
 import type { SettingsLocation } from './settings.js'
 
 export interface ShellHostOption {
@@ -135,3 +145,54 @@ export const WorkbenchPluginActionsContext = createContext<{
   readonly actions: readonly WorkbenchPluginAction[]
   readonly disabled: boolean
 }>({ actions: [], disabled: false })
+
+export interface BotContextMentionTarget {
+  readonly kind: 'project' | 'bot'
+  readonly id: string
+  readonly name: string
+  readonly detail?: string
+  readonly path?: string
+}
+
+export interface CreateSideChatInput {
+  readonly parentSessionId: SessionId
+  readonly title?: string
+  readonly agentKind?: AgentKind
+  readonly model?: string
+  readonly effort?: string
+}
+
+export interface ChatSessionPresentation {
+  readonly onProjectStarted?: (record: SessionRecord) => void
+  readonly runDefaults?: { model?: string; effort?: string; safetyMode?: PermissionTier }
+  readonly remoteCatalog?: readonly AgentCatalogEntry[]
+  readonly modelOptions?: readonly AgentModelOptions[]
+  readonly hostOffline?: boolean
+  readonly visible?: boolean
+  readonly focused?: boolean
+  readonly record?: SessionRecord
+  readonly sessionTitle?: string
+  readonly sessionSubtitle?: string
+  readonly workspaceName?: string
+  readonly extraHeaderActions?: ReactNode
+  readonly composerPerch?: ReactNode
+  readonly emptyDescription?: string
+  readonly starterPromptKeys?: readonly I18nKey[]
+  readonly resolveLocalImageUrl?: (localPath: string) => string | null
+  readonly loadLocalImageUrl?: (localPath: string, signal: AbortSignal) => Promise<string | null>
+  readonly workerAction?: (worker: string) => (() => void) | undefined
+  readonly onContinueInterrupted?: (resumeChat: () => void) => void
+  readonly onLaunchAgent?: () => void
+  readonly onImportExternal?: () => void
+  readonly botMentionTargets?: readonly BotContextMentionTarget[]
+  readonly sideSessions?: readonly SessionRecord[]
+  readonly onCreateSideChat?: (input: CreateSideChatInput) => Promise<SessionRecord | null>
+  readonly onPromoteSideChat?: (sideSessionId: SessionId) => Promise<void>
+  readonly onDeleteSideChat?: (sideSessionId: SessionId) => Promise<void>
+  readonly onArchiveSideChat?: (sideSessionId: SessionId) => Promise<void>
+}
+
+// Shell actions and captions are resolved for the bound session, never for the focused tab.
+export const SessionPresentation = createContext<(id: string) => Partial<ChatSessionPresentation>>(
+  () => ({})
+)

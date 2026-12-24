@@ -1,5 +1,5 @@
 export { AppShell } from './internal/AppShell.js'
-export { SessionPresentation } from './internal/session-presentation.js'
+export { SessionPresentation } from '../plugin-api/index.js'
 export { AppearancePage, workbenchPlugin } from './internal/workbench-plugin.js'
 export type {
   ShellBotEmptyStateContext,

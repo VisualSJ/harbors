@@ -55,8 +55,7 @@ export function settingsGroups(sections: readonly SettingSection[], t: (key: I18
     const group = section.navigation?.group.label ?? advanced.label
     if (!groups.has(group)) groups.set(group, [])
     for (const link of settingsLinks(section)) {
-      const terms = [section.id, t(group), t(link.label), t(section.label), section.keywords,
-        section.group === 'runtime' ? '模型 推理 model reasoning Agent' : '']
+      const terms = [section.id, t(group), t(link.label), t(section.label), section.keywords]
       if (terms.join(' ').toLowerCase().includes(query)) groups.get(group)!.push({ section, ...link })
     }
   }

@@ -8,6 +8,7 @@ import {
   RefreshIcon,
   Select,
   StatusIcon,
+  t as translate,
   useI18n,
   type HarborLocale,
   type StatusDotTone,
@@ -79,14 +80,17 @@ export function formatRelativeDuration(diffMs: number, locale: HarborLocale): st
   const days = Math.floor(totalMins / 1440)
   const hours = Math.floor((totalMins % 1440) / 60)
   const mins = totalMins % 60
-  if (locale === 'zh') {
-    if (days > 0) return hours > 0 ? `${days}天${hours}小时` : `${days}天`
-    if (hours > 0) return mins > 0 ? `${hours}小时${mins}分` : `${hours}小时`
-    return `${mins}分钟`
+  if (days > 0) {
+    return hours > 0
+      ? translate('quota.durationDaysHours', { days, hours }, locale)
+      : translate('quota.durationDays', { days }, locale)
   }
-  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`
-  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
-  return `${mins}m`
+  if (hours > 0) {
+    return mins > 0
+      ? translate('quota.durationHoursMins', { hours, mins }, locale)
+      : translate('quota.durationHours', { hours }, locale)
+  }
+  return translate('quota.durationMins', { mins }, locale)
 }
 
 function formatResetLabel(

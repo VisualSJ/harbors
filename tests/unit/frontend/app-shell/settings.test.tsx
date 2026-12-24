@@ -11,7 +11,7 @@ import { NodesContext, publishConnectionRuntime, resetConnectionRuntime } from '
 import type { SettingSection } from '../../../../frontend/plugin-api/index.js'
 
 it('keeps full Bot settings parity on mobile, deduplicates memory into unified bot(tab="memory"), and preserves bot-notes alias', () => {
-  const mobileSingleHost = { remote: true, multiHost: false, canManageLan: false, hasPluginActions: true }
+  const mobileSingleHost = { remote: true }
   const sections = [
     ...workbenchPlugin.settings,
     ...connectionPlugin.settings,
@@ -87,9 +87,9 @@ it('keeps full Bot settings parity on mobile, deduplicates memory into unified b
   }
 })
 
-it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) and resolves autostart/phone/nodes/devices aliases on desktop and mobile', () => {
-  const mobileCtx = { remote: true, multiHost: false, canManageLan: false, hasPluginActions: false }
-  const desktopCtx = { remote: false, multiHost: false, canManageLan: true, hasPluginActions: false }
+it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) and resolves autostart/phone/nodes/devices aliases on desktop and mobile', async () => {
+  const mobileCtx = { remote: true }
+  const desktopCtx = { remote: false }
   const sections = [...workbenchPlugin.settings, ...connectionPlugin.settings]
   const mobileSections = availableSettings(sections, mobileCtx)
   const desktopSections = availableSettings(sections, desktopCtx)
@@ -138,7 +138,7 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
 
   try {
     // 1. 'nodes' alias jumps directly to the Multi-host mesh tab
-    act(() =>
+    await act(async () => {
       root.render(
         <NodesContext.Provider
           value={{
@@ -159,14 +159,15 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
           />
         </NodesContext.Provider>
       )
-    )
+      await Promise.resolve()
+    })
     const page = () => document.querySelector('.hb-pref-page:not([hidden])')!
     expect(page().querySelector('[data-testid="connection-tab-nodes"]')?.hasAttribute('hidden')).toBe(false)
     expect(page().querySelector('[data-testid="connection-tab-access"]')?.hasAttribute('hidden')).toBe(true)
     expect(page().querySelector('[data-testid="nodes-panel"]')).not.toBeNull()
 
     // 2. 'autostart' alias jumps directly to the Access & autostart tab
-    act(() =>
+    await act(async () => {
       root.render(
         <settingsPlugin.Center
           sections={desktopSections}
@@ -176,14 +177,15 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
           sources={hostSources}
         />
       )
-    )
+      await Promise.resolve()
+    })
     expect(page().querySelector('[data-testid="connection-tab-access"]')?.hasAttribute('hidden')).toBe(false)
     expect(page().querySelector('[data-testid="hub-lan-card"]')).not.toBeNull()
     expect(page().querySelector('[data-testid="hub-official-card"]')).not.toBeNull()
     expect(page().querySelector('[data-testid="hub-upstreams-section"]')).not.toBeNull()
 
     // 3. 'devices' alias jumps directly to the Authorized devices tab
-    act(() =>
+    await act(async () => {
       root.render(
         <settingsPlugin.Center
           sections={desktopSections}
@@ -193,7 +195,8 @@ it('splits Devices & Connections into 3 focused tabs (access, nodes, devices) an
           sources={hostSources}
         />
       )
-    )
+      await Promise.resolve()
+    })
     expect(page().querySelector('[data-testid="connection-tab-devices"]')?.hasAttribute('hidden')).toBe(false)
     expect(page().querySelector('[data-testid="hub-authorized-browsers"]')).not.toBeNull()
   } finally {

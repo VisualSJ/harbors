@@ -270,8 +270,8 @@ export const botPlugin = {
       group: 'runtime',
       label: 'prefs.botRun',
       target: 'bot',
-      primary: true,
       navigation: { label: 'prefs.botRunLabel', group, order: 30, icon: CpuIcon },
+      keywords: 'model reasoning effort permission safety default Agent Bot 模型 推理 思考 权限 默认',
       Page: BotRunPage
     }
   ] satisfies SettingSection[],

@@ -388,9 +388,12 @@ module.exports = {
       name: 'frontend-shell-no-domain-features',
       severity: 'error',
       comment:
-        'frontend/app-shell/ must not statically import domain feature plugins (bot, agent, terminal, connection, developer, task).',
+        'frontend/app-shell/ must not statically import any domain feature-* plugin (bot, agent, agent-chat, terminal, connection, developer, task); only feature-settings framework is allowed.',
       from: { path: '^frontend/app-shell/' },
-      to: { path: '^frontend/feature-(agent|bot|connection|developer|task|terminal)/' }
+      to: {
+        path: '^frontend/feature-(agent|agent-chat|bot|connection|developer|task|terminal|[^/]+)/',
+        pathNot: '^frontend/feature-settings/'
+      }
     },
     {
       name: 'frontend-features-isolated',

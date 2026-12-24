@@ -6,6 +6,7 @@ import { workbenchPlugin } from '../../../../frontend/app-shell/index.js'
 import { t } from '../../../../frontend/design-system/index.js'
 import type { SettingSection } from '../../../../frontend/plugin-api/index.js'
 import { agentPlugin } from '../../../../frontend/feature-agent/index.js'
+import { botPlugin } from '../../../../frontend/feature-bot/index.js'
 import { connectionPlugin } from '../../../../frontend/feature-connection/index.js'
 import { settingsPlugin } from '../../../../frontend/feature-settings/index.js'
 import { terminalPlugin } from '../../../../frontend/feature-terminal/index.js'
@@ -15,7 +16,7 @@ import {
   settingsGroups
 } from '../../../../frontend/feature-settings/internal/navigation.js'
 
-const local = { remote: false, multiHost: false, hasPluginActions: true, canManageLan: true }
+const local = { remote: false }
 const group = { label: 'nav.tasks', order: 25 } as const
 const review: SettingSection = {
   id: 'review',
@@ -99,6 +100,26 @@ it('keeps settingsPlugin 100% pure (zero business sections) while each domain pl
     section: 'connection',
     tab: 'devices'
   })
+
+  // Domain search terms live in domain plugins' own keywords, never hardcoded in feature-settings
+  const customRuntime: SettingSection = {
+    id: 'custom-rt',
+    label: 'settings.appearance',
+    group: 'runtime',
+    Page: () => null
+  }
+  expect(settingsGroups([customRuntime], t, 'reasoning').get('prefs.advanced') ?? []).toHaveLength(0)
+  const domainRuntime = [...agentPlugin.settings, ...botPlugin.settings]
+  expect(
+    settingsGroups(domainRuntime, t, 'reasoning')
+      .get('prefs.agentGroup')
+      ?.map((e) => e.section.id)
+  ).toContain('global')
+  expect(
+    settingsGroups(domainRuntime, t, '模型')
+      .get('sidebar.bots')
+      ?.map((e) => e.section.id)
+  ).toContain('bot-run')
 })
 
 it('opens a contributed tab, drops disabled pages and restores a single entry on re-enable', () => {

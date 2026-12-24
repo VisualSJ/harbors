@@ -7,16 +7,11 @@ import {
   type AgentConfigOption,
   type WorkspaceMentionEntry
 } from '@harbor/contracts'
+import type { BotContextMentionTarget } from '../../plugin-api/index.js'
 import type { TranslatorFn } from '../../design-system/index.js'
 import type { AgentTurnModel } from '../../state-agents/index.js'
 
-export interface BotContextMentionTarget {
-  readonly kind: 'project' | 'bot'
-  readonly id: string
-  readonly name: string
-  readonly detail?: string
-  readonly path?: string
-}
+export type { BotContextMentionTarget }
 
 export type ComposerAutocompleteItem =
   | {

@@ -34,7 +34,7 @@ export function WorkerGroup({
   sessions: readonly SessionRecord[]
   render: (s: SessionRecord) => ReactNode
 }) {
-  const { locale } = useI18n()
+  const { t } = useI18n()
   const { active, finished } = groupWorkers(sessions)
   return (
     <>
@@ -42,7 +42,7 @@ export function WorkerGroup({
       {!!finished.length && (
         <Disclosure
           className="hb-session-group"
-          summary={locale === 'zh' ? '已结束' : 'Finished'}
+          summary={t('tools.finished')}
           trailing={finished.length}
         >
           {finished.map(render)}

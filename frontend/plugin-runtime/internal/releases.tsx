@@ -249,7 +249,7 @@ export function ReleaseSettings({ host = '', manage, status }: ReleaseSettingsPr
       : errorCode === 'changeFailed'
         ? t('plugins.changeFailed')
         : errorCode === 'updateFailed'
-          ? `Update failed: ${errorPluginId}`
+          ? t('plugins.updateFailed', { id: errorPluginId })
           : ''
 
   async function change(item: PluginStatus, action: 'restart' | 'rollback' | 'setEnabled') {

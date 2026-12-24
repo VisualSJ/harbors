@@ -30,10 +30,7 @@ export interface SettingsPageProps {
   onSelectTab?: (tab: string) => void
 }
 export interface SettingsContext {
-  remote: boolean
-  multiHost: boolean
-  canManageLan: boolean
-  hasPluginActions?: boolean
+  readonly remote: boolean
 }
 export interface SettingSection {
   id: string
@@ -42,7 +39,6 @@ export interface SettingSection {
   keywords?: string
   aliases?: readonly SettingAlias[]
   target?: SettingTargetKind
-  primary?: boolean
   navigation?: {
     group: { label: I18nKey; order: number }
     order: number

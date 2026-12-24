@@ -19,7 +19,9 @@ import { useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, use
 import {
   PageShellSlotsContext,
   SessionHostStatusContext,
+  SessionPresentation,
   WorkbenchPluginActionsContext,
+  type ChatSessionPresentation,
   type OpenSessionOutcome,
   type OpenSessionUnavailableReason,
   type PageShellSlots,
@@ -40,7 +42,6 @@ import {
   type HostBadgeMeta,
   type I18nKey
 } from '../../design-system/index.js'
-import type { AgentChatPaneProps } from '../../feature-agent-chat/index.js'
 import {
   buildLocalImagePreviewUrl,
   clientDiagnostics,
@@ -96,7 +97,6 @@ import { ProjectSessionRow } from './ProjectSessionRow.js'
 import { ProjectTree, projectMenu, projectSessionsByWorkspace } from './ProjectTree.js'
 import { ScopeRail } from './ScopeRail.js'
 import { SessionDetails } from './SessionDetails.js'
-import { SessionPresentation } from './session-presentation.js'
 import { applySessionFact, reconcileAgentSessions } from './session-sync.js'
 import {
   LeftSidebarToggle,
@@ -203,7 +203,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [localHostId, nodes.status?.peers, network.peerHosts]
   )
   const hostLabel = (id:string) => resourceHost(id)
-    ? network.peerHosts.find(h=>h.id===resourceHost(id))?.name ?? '远程 · 离线' : localName
+    ? network.peerHosts.find(h=>h.id===resourceHost(id))?.name ?? t('sidebar.remoteOffline') : localName
   const hostBadge = useCallback(
     (id?: string | null): HostBadgeMeta => {
       const remoteId =
@@ -221,12 +221,12 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       const offline = Boolean(peer?.offline || !network.hosts.some((h) => h.id === remoteId))
       return {
         hostId: remoteId,
-        name: peer?.name ?? '远程 · 离线',
+        name: peer?.name ?? t('sidebar.remoteOffline'),
         tone: resolveHostTone(remoteId, hostToneMap),
         offline
       }
     },
-    [localHostId, localName, hostToneMap, conn.state, network.peerHosts, network.hosts]
+    [localHostId, localName, hostToneMap, conn.state, network.peerHosts, network.hosts, t]
   )
   const isHostOffline = useCallback((id?: string | null) => {
     const h = resourceHost(id)
@@ -867,25 +867,25 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         message: string
       ): Result<SessionRecord> => err(createHarborError(code, message))
       if (!connectionKey) {
-        return fail('UNAVAILABLE', locale === 'zh' ? '当前未连接到主机' : 'Not connected to host')
+        return fail('UNAVAILABLE', t('pageSession.notConnected'))
       }
       if (isHostOffline(req.targetId)) {
-        return fail('UNAVAILABLE', locale === 'zh' ? '目标主机离线，无法新建会话' : 'Target host is offline')
+        return fail('UNAVAILABLE', t('pageSession.hostOffline'))
       }
       const cleanTitle = truncateUtf16Safe(req.title.trim(), MAX_SESSION_TITLE_LENGTH)
       if (req.targetType === 'bot') {
         if (!botsById.has(req.targetId)) {
-          return fail('NOT_FOUND', locale === 'zh' ? '目标 Bot 不存在或不可用' : 'Target Bot is unavailable')
+          return fail('NOT_FOUND', t('pageSession.botUnavailable'))
         }
         if (!tools.supports('structured')) {
-          return fail('UNAVAILABLE', locale === 'zh' ? '当前环境不支持新建对话' : 'Structured chat is unavailable')
+          return fail('UNAVAILABLE', t('pageSession.chatUnavailable'))
         }
         clearBotError()
         const created = await useBotsStore.getState().createConversation(req.targetId, cleanTitle)
         if (!created) {
           return fail(
             'INTERNAL',
-            useBotsStore.getState().error || (locale === 'zh' ? '创建 Bot 会话失败' : 'Failed to create Bot session')
+            useBotsStore.getState().error || t('pageSession.createBotChatFailed')
           )
         }
         if (req.prefillPrompt) setSessionTaskPrefill(created.sessionId, req.prefillPrompt)
@@ -893,11 +893,11 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         return ok(created)
       }
       if (!workspacesById.has(req.targetId)) {
-        return fail('NOT_FOUND', locale === 'zh' ? '目标项目不存在或不可用' : 'Target project is unavailable')
+        return fail('NOT_FOUND', t('pageSession.projectUnavailable'))
       }
       if (req.targetType === 'terminal') {
         if (!tools.supports('pty')) {
-          return fail('UNAVAILABLE', locale === 'zh' ? '当前环境不支持新建终端' : 'Terminal is unavailable')
+          return fail('UNAVAILABLE', t('pageSession.terminalUnavailable'))
         }
         const created = await createTerminal({
           workspaceId: req.targetId,
@@ -906,13 +906,13 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         if (!created) {
           return fail(
             'INTERNAL',
-            useTerminalsStore.getState().error || (locale === 'zh' ? '创建终端失败' : 'Failed to create terminal')
+            useTerminalsStore.getState().error || t('pageSession.createTerminalFailed')
           )
         }
         return ok(created)
       }
       if (!tools.supports('structured')) {
-        return fail('UNAVAILABLE', locale === 'zh' ? '当前环境不支持新建对话' : 'Structured chat is unavailable')
+        return fail('UNAVAILABLE', t('pageSession.chatUnavailable'))
       }
       useAgentsStore.getState().clearError()
       const targetHost = resourceHost(req.targetId)
@@ -936,7 +936,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       if (!created) {
         return fail(
           'INTERNAL',
-          useAgentsStore.getState().error || (locale === 'zh' ? '创建项目会话失败' : 'Failed to create project session')
+          useAgentsStore.getState().error || t('pageSession.createProjectChatFailed')
         )
       }
       if (req.prefillPrompt) setSessionTaskPrefill(created.sessionId, req.prefillPrompt)
@@ -945,7 +945,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     },
     [
       connectionKey,
-      locale,
+      t,
       isHostOffline,
       botsById,
       workspacesById,
@@ -1467,10 +1467,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     }
   }
 
-  const sections = availableSettings(tools.settings, {
-    remote, multiHost, canManageLan,
-    hasPluginActions: tools.pluginActions.length > 0
-  })
+  const sections = availableSettings(tools.settings, { remote })
 
   const pluginSidebarSections = useMemo(
     () => activeShellPlugins.flatMap(plugin => plugin.sidebar ?? []).sort((a, b) => a.order - b.order),
@@ -1857,7 +1854,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     [hubRemote, conn.wsUrl, conn.state]
   )
 
-  const presentation = (sessionId: string): Partial<AgentChatPaneProps> => {
+  const presentation = (sessionId: string): Partial<ChatSessionPresentation> => {
     const selectedBot = botsBySession.get(sessionId)
     const session = sessionsById.get(sessionId)
     const host=resourceHost(sessionId)
@@ -1872,7 +1869,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
     const sideSessions = sessions
       .filter((s) => s.sideOfSessionId === sessionId && s.management !== 'archived')
       .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
-    const sideChatProps: Partial<AgentChatPaneProps> =
+    const sideChatProps: Partial<ChatSessionPresentation> =
       session && !session.sideOfSessionId
         ? {
             sideSessions,
@@ -1964,7 +1961,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       }
     }
 
-    let composerPerch: AgentChatPaneProps['composerPerch']
+    let composerPerch: ChatSessionPresentation['composerPerch']
     const perchPlugin = activeShellPlugins.find((p) => p.renderComposerPerch)
     if (session && !session.sideOfSessionId && perchPlugin?.renderComposerPerch) {
       const ownChildWorkers = workersByParentSessionId.get(sessionId) ?? []

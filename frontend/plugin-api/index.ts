@@ -3,6 +3,7 @@ export type {
   SettingField,
   SettingSection,
   SettingTargetKind,
+  SettingsContext,
   SettingsLocation,
   SettingsPageProps
 } from './internal/settings.js'
@@ -23,7 +24,11 @@ export {
 } from './internal/page-slots.js'
 export {
   SessionHostStatusContext,
+  SessionPresentation,
   WorkbenchPluginActionsContext,
+  type BotContextMentionTarget,
+  type ChatSessionPresentation,
+  type CreateSideChatInput,
   type ShellBotEmptyStateContext,
   type ShellChromeWidget,
   type ShellComposerPerchContext,

@@ -271,7 +271,7 @@ function SettingsCenter({
     kind &&
       source &&
       targets.length > 0 &&
-      !(targets.length <= 1 && (source.hideWhenSingle ?? kind === 'host'))
+      !(targets.length <= 1 && source.hideWhenSingle)
   )
   useEffect(() => {
     if (!definition) return
@@ -355,10 +355,10 @@ function SettingsCenter({
       footer={
         confirm ? (
           <>
-            <span>{t('bot.confirmDiscard')}</span>
-            <Button onClick={() => setConfirm(false)}>{t('bot.keepEditing')}</Button>
+            <span>{t('prefs.confirmDiscard')}</span>
+            <Button onClick={() => setConfirm(false)}>{t('prefs.keepEditing')}</Button>
             <Button variant="danger" disabled={busy} onClick={onClose}>
-              {t('bot.discard')}
+              {t('prefs.discard')}
             </Button>
           </>
         ) : undefined

@@ -80,6 +80,7 @@ export const agentPlugin = {
       target: 'host',
       label: 'prefs.global',
       navigation: { group: agentGroup, order: 10, icon: CpuIcon },
+      keywords: 'model reasoning effort permission safety default Agent 模型 推理 思考 权限 默认',
       Page: GlobalRunPage
     },
     {
