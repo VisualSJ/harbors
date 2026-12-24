@@ -2,6 +2,7 @@ import {
   createHarborError,
   isPermissionTier,
   isScopeIconKey,
+  MAX_SESSION_TITLE_LENGTH,
   RPC_METHOD,
   type AgentKind,
   type BotRecord
@@ -32,14 +33,20 @@ export function createBotHandlers(ctx: DispatcherContext): RpcMethodTable {
 
     [RPC_METHOD.BOT_CREATE_SESSION]: async ({ id, params }) => {
       const botId = asNonEmptyString(params.botId)
-      const title = asOptionalString(params.title)
+      const title = asOptionalString(params.title)?.trim()
       if (!botService) {
         return rpcErr(id, createHarborError('UNAVAILABLE', 'Bot service unavailable'))
       }
-      if (!botId || (title && title.length > 120)) {
+      if (!botId) {
+        return rpcErr(id, createHarborError('INVALID_ARGUMENT', 'botId is required'))
+      }
+      if (title && title.length > MAX_SESSION_TITLE_LENGTH) {
         return rpcErr(
           id,
-          createHarborError('INVALID_ARGUMENT', 'Invalid Bot or conversation title')
+          createHarborError(
+            'INVALID_ARGUMENT',
+            `Conversation title must not exceed ${MAX_SESSION_TITLE_LENGTH} characters`
+          )
         )
       }
       const sideOfSessionId = asNonEmptyString(params.sideOfSessionId)

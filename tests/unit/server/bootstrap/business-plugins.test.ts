@@ -947,3 +947,120 @@ it('uses per-run reservedSessionId for cross-host recurring runs so cycle 2 neve
   expect(reservedIds[1]).toBe(`sess_task_${task.id}_slot-2026-07-02T09-00`)
   expect(reservedIds[0]).not.toBe(reservedIds[1])
 })
+
+it('clamps surrogate-straddling titles (single & recurring), oversized cross-host prompts, and long hostName snapshots', async () => {
+  const { buildTaskSessionTitle } = await import('../../../../server/bootstrap/internal/business-plugins.js')
+  const { NodeOperation, TaskSessionSnapshotSchema } = await import('@harbor/contracts')
+  const hasLoneSurrogate = (s: string) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)
+
+  const singleTitle = buildTaskSessionTitle({
+    title: `${'门'.repeat(118)}🚀单次任务长标题测试后缀`,
+    runs: undefined,
+    schedule: undefined
+  })
+  expect(singleTitle.length).toBeLessThanOrEqual(120)
+  expect(hasLoneSurrogate(singleTitle)).toBe(false)
+
+  // Recurring suffix is 14 chars (" · MM-DD HH:mm"), maxBase = 106 -> straddle emoji at index 104..105
+  const cycleTitle = buildTaskSessionTitle({
+    title: `${'周'.repeat(104)}🚀周期任务长标题测试后缀`,
+    activeCycleRunId: 'slot-1',
+    runs: [{ runId: 'slot-1', triggeredAtMs: Date.UTC(2026, 11, 24, 9, 30), status: 'running' }],
+    schedule: {
+      at: Date.UTC(2026, 11, 24, 9, 30),
+      recurrence: { mode: 'calendar', frequency: 'daily', timeOfDay: '09:30', timeZone: 'UTC' }
+    }
+  })
+  expect(cycleTitle.length).toBeLessThanOrEqual(120)
+  expect(cycleTitle).toContain(' · 12-24 09:30')
+  expect(hasLoneSurrogate(cycleTitle)).toBe(false)
+
+  const peer = 'f'.repeat(64)
+  let capturedCall: { title: string; prompt: string } | undefined
+  const startRemoteConversation = vi.fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>(
+    async (_hostId, _botId, reservedSessionId, title, prompt) => {
+      capturedCall = { title, prompt }
+      // Verify the payload actually satisfies NodeOperation(op: 'delegate')!
+      expect(
+        NodeOperation.safeParse({
+          op: 'delegate',
+          action: 'start',
+          reservedSessionId,
+          botId: 'bot-r',
+          title,
+          prompt,
+          origin: { botId: 'harbor-task', sessionId: reservedSessionId }
+        }).success
+      ).toBe(true)
+      return {
+        sessionId: reservedSessionId,
+        hostName: '远端超长主机名称'.repeat(18),
+        lastState: 'running'
+      }
+    }
+  )
+
+  const dir = mkdtempSync(join(tmpdir(), 'harbor-clamp-remote-'))
+  const tasks = createTaskService(join(dir, 'tasks.db'), { nodeId: '1'.repeat(64) })
+  const eventBus = createEventBus()
+  const workers = createWorkerService(join(dir, 'workers.db'), eventBus)
+  const host = createBusinessPlugins(
+    {
+      tasks,
+      workers,
+      eventBus,
+      hasLiveExecution: () => false,
+      taskLauncher: {
+        localNodeId: () => '1'.repeat(64),
+        isLedgerPeer: () => false,
+        isPeerOnline: () => true,
+        hasBot: () => false,
+        isSessionRunning: () => false,
+        startConversation: async () => null,
+        startRemoteConversation
+      },
+      queue: {
+        path: join(dir, 'queue.db'),
+        storage: { readAgentHistory: () => ({ events: [], hasMore: false }) } as never,
+        session: () => undefined,
+        send: async () => ok(undefined)
+      }
+    },
+    ['task']
+  )
+  onTestFinished(() => {
+    host.close()
+    tasks.close()
+    workers.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const created = tasks.command({
+    action: 'create',
+    fields: {
+      title: `打通生产门禁：Studio 改为消费统一契约包 ${'🚀门禁校验'.repeat(24)}`.slice(0, 156),
+      description: '详细背景说明🚀'.repeat(1800),
+      acceptance: '- [ ] 检查项🚀\n'.repeat(1100),
+      assigneeBotId: `@${peer}/bot-r`
+    }
+  })
+  tasks.command({ action: 'start', id: created.id, version: created.version })
+  host.tick()
+
+  await vi.waitFor(() => expect(capturedCall).toBeDefined())
+  expect(capturedCall!.title.length).toBeLessThanOrEqual(120)
+  expect(hasLoneSurrogate(capturedCall!.title)).toBe(false)
+  expect(capturedCall!.prompt.length).toBeLessThanOrEqual(16_000)
+  expect(hasLoneSurrogate(capturedCall!.prompt)).toBe(false)
+
+  await vi.waitFor(() => {
+    const row = tasks.list()[0]
+    expect(row?.sessionIds?.length).toBe(1)
+    const sid = row!.sessionIds![0]!
+    const snap = row!.sessionRefs?.[sid]
+    expect(snap).toBeDefined()
+    expect(TaskSessionSnapshotSchema.safeParse(snap).success).toBe(true)
+    expect(snap!.hostName!.length).toBeLessThanOrEqual(120)
+  })
+})

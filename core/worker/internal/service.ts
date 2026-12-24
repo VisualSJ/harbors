@@ -1,7 +1,15 @@
 import { createOutbox } from './outbox.js'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import type { AgentEvent, DispatchStatus, IEventBus, SessionRecord, SessionExecution, WorkerDispatch } from '@harbor/contracts'
+import {
+  sliceUtf16Safe,
+  type AgentEvent,
+  type DispatchStatus,
+  type IEventBus,
+  type SessionRecord,
+  type SessionExecution,
+  type WorkerDispatch
+} from '@harbor/contracts'
 
 const columns = `dispatch_id dispatchId, worker_session_id workerSessionId, parent_session_id parentSessionId,
  bot_id botId, previous_dispatch_id previousDispatchId,
@@ -115,7 +123,7 @@ export function createWorkerService(
         a.botId,
         a.requestId,
         a.source,
-        a.title.trim().slice(0, 160),
+        sliceUtf16Safe(a.title.trim(), 160),
         a.beforeSeq,
         Date.now(),
         a.workerSessionId

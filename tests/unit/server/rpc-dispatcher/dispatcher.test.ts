@@ -647,3 +647,82 @@ it('resolves session-owned attachments and references only successful turns', as
   expect((await decide('acp', 'allow', 'one')).error).toBeUndefined()
   expect(approve).toHaveBeenCalledWith('acp', 'one', 'allow', undefined)
 })
+
+it('reports distinct errors for missing botId vs >120-char title in bot.createSession and normalizes session titles for rename', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harbor-bot-title-'))
+  const storage = createSqliteStorage(join(dir, 'state.db'))
+  const eventBus = createEventBus()
+  const ptyRuntime = createPtyStub()
+  const sessionService = createSessionService({ storage, eventBus, ptyRuntime })
+  const botService = createBotService({
+    storage,
+    sessionService,
+    eventBus,
+    botsRootDir: join(dir, 'bots')
+  })
+  const createdBot = await botService.create({ name: 'ReleaseBot', agentKind: 'codex' })
+  expect(createdBot.ok).toBe(true)
+  const botId = createdBot.ok ? createdBot.value.botId : ''
+
+  const dispatcher = createRpcDispatcher({
+    botService,
+    eventBus,
+    ptyRuntime,
+    sessionService,
+    agentSupervisor: { pendingApprovalCount: () => 0 } as unknown as IAgentSupervisor,
+    workspaceService: {} as IWorkspaceService,
+    getMetadata: () => {
+      throw new Error()
+    },
+    onShutdown: () => {}
+  })
+  const client = createConnection('bot-title-client')
+  dispatcher.handler.onConnect(client)
+  onTestFinished(() => {
+    dispatcher.dispose()
+    sessionService.dispose()
+    storage.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const missingBot = await dispatcher.handler.onRpcRequest(client, {
+    id: 'missing-bot',
+    method: RPC_METHOD.BOT_CREATE_SESSION,
+    params: { botId: '   ', title: 'Valid title' }
+  })
+  expect(missingBot.error).toMatchObject({
+    code: 'INVALID_ARGUMENT',
+    message: 'botId is required'
+  })
+
+  const longTitle = await dispatcher.handler.onRpcRequest(client, {
+    id: 'long-title',
+    method: RPC_METHOD.BOT_CREATE_SESSION,
+    params: { botId, title: '门'.repeat(121) }
+  })
+  expect(longTitle.error).toMatchObject({
+    code: 'INVALID_ARGUMENT',
+    message: 'Conversation title must not exceed 120 characters'
+  })
+
+  // Whitespace-padded 120-char title passes cleanly after trim
+  const paddedOk = await dispatcher.handler.onRpcRequest(client, {
+    id: 'padded-ok',
+    method: RPC_METHOD.BOT_CREATE_SESSION,
+    params: { botId, title: `  ${'门'.repeat(120)}  ` }
+  })
+  expect(paddedOk.error).toBeUndefined()
+
+  // Direct sessionService creation clamps >120-char surrogate-straddling titles so rename stays valid
+  const directAgent = sessionService.createAgentSessionRecord({
+    workspaceId: 'ws_1',
+    cwd: dir,
+    agentMode: 'structured',
+    agentKind: 'codex',
+    title: `${'甲'.repeat(118)}🚀超长标题`
+  })
+  expect(directAgent.title.length).toBeLessThanOrEqual(120)
+  expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(directAgent.title)).toBe(false)
+  const renamed = await sessionService.renameSession(directAgent.sessionId, directAgent.title)
+  expect(renamed.ok).toBe(true)
+})

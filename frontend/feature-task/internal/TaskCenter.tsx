@@ -5,6 +5,7 @@ import {
   isRecurringSchedule,
   resourceHost,
   taskOperation,
+  truncateUtf16Safe,
   type DaemonAutostartResult,
   type Result,
   type SessionRecord,
@@ -434,13 +435,22 @@ export function TaskCenter({
   const resolveSessionMirrorRef = useRef(resolveSessionMirror)
   resolveSessionMirrorRef.current = resolveSessionMirror
 
-  function computeTaskPrefillPrompt(target: HostedTask): string {
-    const ctx = buildTaskPromptContext(allRowsRef.current, target, (sid) => {
-      const live = resolveSessionMirrorRef.current?.(sid)?.preview
-      if (live) return live
-      return sessionsRef.current.find((s) => s.id === sid)?.mirror.preview
-    })
-    return formatTaskPrompt(target, ctx)
+  function computeTaskPrefillPrompt(target: HostedTask, targetResourceId?: string): string {
+    const isCrossHost =
+      targetResourceId !== undefined && resourceHost(targetResourceId) !== (target.host ?? '')
+    const ctx = buildTaskPromptContext(
+      allRowsRef.current,
+      target,
+      isCrossHost
+        ? undefined
+        : (sid) => {
+            const live = resolveSessionMirrorRef.current?.(sid)?.preview
+            if (live) return live
+            return sessionsRef.current.find((s) => s.id === sid)?.mirror.preview
+          },
+      { isCrossHost, shareSessionPreviews: !isCrossHost }
+    )
+    return formatTaskPrompt(target, ctx, { isCrossHost })
   }
 
   function syncLinkedSessionPrefills(target: HostedTask) {
@@ -448,24 +458,29 @@ export function TaskCenter({
     if (!notify) return
     const ids = target.sessionIds?.length ? target.sessionIds : target.sessionId ? [target.sessionId] : []
     if (!ids.length) return
-    const prompt = computeTaskPrefillPrompt(target)
     for (const sid of ids) {
       const kind = sessionsRef.current.find((s) => s.id === sid)?.kind ?? target.sessionRefs?.[sid]?.kind
       if (kind === 'terminal') continue
-      notify(sid, prompt)
+      notify(sid, computeTaskPrefillPrompt(target, sid))
     }
+  }
+
+  const clampSnapshotField = (val: string | undefined, maxLen: number) => {
+    const trimmed = val?.trim()
+    return trimmed ? truncateUtf16Safe(trimmed, maxLen) : undefined
   }
 
   const buildSessionSnapshot = (sid: string, record?: SessionRecord) => {
     const meta = sessionsRef.current.find((s) => s.id === sid)
     if (meta) {
+      const rawHostName = meta.host
+        ? (hostsRef.current.find((h) => h.id === meta.host)?.name ?? l('离线', 'Offline'))
+        : (localNameRef.current ?? undefined)
       return {
         hostId: meta.host || undefined,
-        hostName: meta.host
-          ? (hostsRef.current.find((h) => h.id === meta.host)?.name ?? l('离线', 'Offline'))
-          : (localNameRef.current ?? undefined),
-        scopeName: meta.scopeName || undefined,
-        title: meta.title || undefined,
+        hostName: clampSnapshotField(rawHostName, 120),
+        scopeName: clampSnapshotField(meta.scopeName, 160),
+        title: clampSnapshotField(meta.title, 240),
         kind: meta.kind,
         lastState: meta.mirror.state
       }
@@ -507,13 +522,15 @@ export function TaskCenter({
               : rawStatus === 'exited' || record.management === 'archived'
                 ? 'exited'
                 : 'idle'
+    const rawHostName = hostId
+      ? (hostsRef.current.find((h) => h.id === hostId)?.name ?? l('离线', 'Offline'))
+      : (localNameRef.current ?? undefined)
+    const rawTitle = record.title?.trim() || (kind === 'terminal' ? 'Terminal' : scopeName || record.sessionId)
     return {
       hostId,
-      hostName: hostId
-        ? (hostsRef.current.find((h) => h.id === hostId)?.name ?? l('离线', 'Offline'))
-        : (localNameRef.current ?? undefined),
-      scopeName: scopeName || undefined,
-      title: record.title?.trim() || (kind === 'terminal' ? 'Terminal' : scopeName || record.sessionId),
+      hostName: clampSnapshotField(rawHostName, 120),
+      scopeName: clampSnapshotField(scopeName ?? undefined, 160),
+      title: clampSnapshotField(rawTitle, 240),
       kind,
       lastState
     }
@@ -687,7 +704,7 @@ export function TaskCenter({
         allRowsRef.current.find((r) => String(r.id) === String(row.id) && (r.host ?? '') === (row.host ?? '')) ?? row
       const kind = sessionsRef.current.find((s) => s.id === sessionId)?.kind ?? latestRow.sessionRefs?.[sessionId]?.kind
       if (kind !== 'terminal') {
-        onSessionPrefillRef.current?.(sessionId, computeTaskPrefillPrompt(latestRow))
+        onSessionPrefillRef.current?.(sessionId, computeTaskPrefillPrompt(latestRow, sessionId))
       }
     }
     const target: PageSelection = { id: row.id, host: row.host ?? '', sessionId }
@@ -956,7 +973,8 @@ export function TaskCenter({
     if (!mounted.current || !onCreateSession) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
-    const prefillPrompt = targetType !== 'terminal' ? computeTaskPrefillPrompt(latest) : undefined
+    const prefillPrompt =
+      targetType !== 'terminal' ? computeTaskPrefillPrompt(latest, targetId) : undefined
     setError('', String(taskId))
     const createdResult = await onCreateSession({
       targetType,
@@ -987,7 +1005,7 @@ export function TaskCenter({
     if (!mounted.current) return
     const latest = allRowsRef.current.find((r) => String(r.id) === String(taskId))
     if (!latest) return
-    const prompt = computeTaskPrefillPrompt(latest)
+    const prompt = computeTaskPrefillPrompt(latest, sessionId)
     setError('', String(taskId))
     const res = await taskApi.sendToSession(sessionId, prompt)
     if (!mounted.current) return

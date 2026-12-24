@@ -34,6 +34,78 @@ it('routes a worker to its owner and rejects mixed local and remote resource IDs
   expect(() => hostParams(host, { ...input, workspaceId: 'work' })).toThrow()
   expect(() => hostParams(host, { ...input, createdBySessionId: hostKey(other, 'bot') })).toThrow()
   expect(targetHost({ sessionId: 'local', content: hostKey(host, 'bot') })).toBe('')
+  expect(targetHost({ action: 'link', id: 't1', sessionId: hostKey(host, 's1') }, 'task.change')).toBe('')
+  expect(targetHost({ selected: hostKey(host, 't1') }, 'task.list')).toBe('')
+})
+
+it('preserves third-party cross-host references on task.change without double-prefixing replies', () => {
+  const converted = hostParams(
+    host,
+    {
+      action: 'create',
+      sessionId: hostKey(other, 's-other'),
+      fields: {
+        title: 'Cross-host task',
+        assigneeBotId: hostKey(other, 'bot-other'),
+        sessionIds: [hostKey(host, 's-local'), hostKey(other, 's-other')],
+        sessionRefs: {
+          [hostKey(host, 's-local')]: { title: 'On host' },
+          [hostKey(other, 's-other')]: { title: 'On other' }
+        }
+      }
+    },
+    'task.change'
+  )
+  expect(converted).toEqual({
+    action: 'create',
+    sessionId: hostKey(other, 's-other'),
+    fields: {
+      title: 'Cross-host task',
+      assigneeBotId: hostKey(other, 'bot-other'),
+      sessionIds: ['s-local', hostKey(other, 's-other')],
+      sessionRefs: {
+        's-local': { title: 'On host' },
+        [hostKey(other, 's-other')]: { title: 'On other' }
+      }
+    }
+  })
+
+  const reply = hostReply(host, {
+    assigneeBotId: hostKey(other, 'bot-other'),
+    launchSessionId: 's-launch',
+    workerSessionId: hostKey(other, 'w-other'),
+    sessionIds: ['s-local', hostKey(other, 's-other')],
+    sessionMirrors: {
+      's-local': { state: 'running' },
+      [hostKey(other, 's-other')]: { state: 'idle' }
+    },
+    sessionRefs: {
+      's-local': { title: 'Local' },
+      [hostKey(other, 's-other')]: { title: 'Other' }
+    },
+    runs: [
+      { runId: 'r1', triggeredAtMs: 1, status: 'done', sessionId: 's-local' },
+      { runId: 'r2', triggeredAtMs: 2, status: 'done', sessionId: hostKey(other, 's-other') }
+    ]
+  })
+  expect(reply).toEqual({
+    assigneeBotId: hostKey(other, 'bot-other'),
+    launchSessionId: hostKey(host, 's-launch'),
+    workerSessionId: hostKey(other, 'w-other'),
+    sessionIds: [hostKey(host, 's-local'), hostKey(other, 's-other')],
+    sessionMirrors: {
+      [hostKey(host, 's-local')]: { state: 'running' },
+      [hostKey(other, 's-other')]: { state: 'idle' }
+    },
+    sessionRefs: {
+      [hostKey(host, 's-local')]: { title: 'Local' },
+      [hostKey(other, 's-other')]: { title: 'Other' }
+    },
+    runs: [
+      { runId: 'r1', triggeredAtMs: 1, status: 'done', sessionId: hostKey(host, 's-local') },
+      { runId: 'r2', triggeredAtMs: 2, status: 'done', sessionId: hostKey(other, 's-other') }
+    ]
+  })
 })
 
 it('qualifies session and bot references while preserving tool arguments and prompts', () => {

@@ -887,14 +887,14 @@ export class HarborProtocolClient {
   }
 
   async callHost<T>(host:string, method:string, params?:unknown, timeoutMs?:number, options?:RpcCallOptions):Promise<Result<T>> {
-    if(!host) return this.call<T>(method,params,timeoutMs,options)
+    if(!host) return this.callDirect<T>(method,params,timeoutMs,options)
     let input
     try {
-      input={op:'workbench',method,params:hostParams(host,params)}
+      input={op:'workbench',method,params:hostParams(host,params,method)}
     } catch {
       return err(createHarborError('INVALID_ARGUMENT','不能跨主机操作资源'))
     }
-    const reply = await this.call<RpcResponse>('node.call',{nodeId:host,input},timeoutMs??policy(method)?.timeoutMs, options)
+    const reply = await this.callDirect<RpcResponse>('node.call',{nodeId:host,input},timeoutMs??policy(method)?.timeoutMs, options)
     if(!reply.ok)return reply
     if(reply.value?.error)return err(reply.value.error)
     if(!reply.value || !('result' in reply.value))return err(createHarborError('UNAVAILABLE','无效的主机响应'))
@@ -907,8 +907,17 @@ export class HarborProtocolClient {
     timeoutMs = policy(method)?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
     options?: RpcCallOptions
   ): Promise<Result<TResult>> {
-    const host = targetHost(params)
+    const host = targetHost(params, method)
     if (host) return this.callHost<TResult>(host, method, params, timeoutMs, options)
+    return this.callDirect<TResult>(method, params, timeoutMs, options)
+  }
+
+  private async callDirect<TResult = unknown>(
+    method: RpcMethod | string,
+    params?: unknown,
+    timeoutMs = policy(method)?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS,
+    options?: RpcCallOptions
+  ): Promise<Result<TResult>> {
     const socket = this.socket
     const retry = options?.retry && policy(method)?.readonly && method !== RPC_METHOD.DIAGNOSTICS_READ
     const parent = options?.parent ?? (retry ? clientTrace() : undefined)

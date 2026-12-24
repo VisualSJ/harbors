@@ -29,6 +29,7 @@ import {
   resourceHost,
   sanitizeLogArg,
   sanitizeLogLine,
+  truncateUtf16Safe,
   type DaemonPidMetadata,
   type NodeDelegateResult,
   type NodeSnapshot
@@ -633,7 +634,7 @@ export async function startHarborDaemon(
           ...(options?.nativeLaunchMode ? { nativeLaunchMode: options.nativeLaunchMode } : {}),
           origin: {
             hostId: current.nodeId,
-            ...(current.name ? { hostName: current.name } : {}),
+            ...(current.name?.trim() ? { hostName: truncateUtf16Safe(current.name.trim(), 160) } : {}),
             botId: 'harbor-task',
             botName: 'Tasks',
             sessionId: reservedSessionId
@@ -941,8 +942,13 @@ export async function startHarborDaemon(
     const origin = input.origin
       ? {
           ...input.origin,
+          ...(input.origin.botName?.trim()
+            ? { botName: truncateUtf16Safe(input.origin.botName.trim(), 160) }
+            : {}),
           hostId: currentNodes.nodeId,
-          ...(currentNodes.name ? { hostName: currentNodes.name } : {})
+          ...(currentNodes.name?.trim()
+            ? { hostName: truncateUtf16Safe(currentNodes.name.trim(), 160) }
+            : {})
         }
       : undefined
     const res = (await nodes.callPeer(peer.nodeId, {

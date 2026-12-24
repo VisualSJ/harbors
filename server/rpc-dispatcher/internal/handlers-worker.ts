@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto'
 import {
   createHarborError,
   hostKey,
+  MAX_DELEGATE_PROMPT_LENGTH,
+  MAX_SESSION_TITLE_LENGTH,
   onHostId,
   resolveBotDelegation,
   resourceHost,
   RPC_METHOD,
+  truncateUtf16Safe,
   type SessionRecord,
   type WorkerDispatch
 } from '@harbor/contracts'
@@ -262,7 +265,8 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       const embeddedHost = resourceHost(targetBotRaw)
       const targetHost = explicitHost || embeddedHost
       const cleanTargetBot = embeddedHost ? onHostId(embeddedHost, targetBotRaw) : targetBotRaw
-      const title = asOptionalString(params.title)
+      const rawTitle = asOptionalString(params.title)?.trim()
+      const title = rawTitle ? truncateUtf16Safe(rawTitle, MAX_SESSION_TITLE_LENGTH) : undefined
       const parentBot = botService?.get(parentSession.botId)
 
       if (!targetHost) {
@@ -334,6 +338,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
 
       if (!ctx.deps.delegatePeer || !ctx.deps.resolvePeerHost) {
         return rpcErr(id, createHarborError('UNAVAILABLE', 'Cross-host delegation unavailable'))
+      }
+      if (initialPrompt.trim().length > MAX_DELEGATE_PROMPT_LENGTH) {
+        return invalid(`Cross-host delegation prompt must not exceed ${MAX_DELEGATE_PROMPT_LENGTH} characters`)
       }
       const reservedSessionId = 'sess_' + randomUUID()
       let dispatch: WorkerDispatch
@@ -451,6 +458,9 @@ export function createWorkerHandlers(ctx: DispatcherContext, agents: RpcMethodTa
       }
       const content = asNonEmptyString(params.content)
       if (!content) return invalid('Content required')
+      if (content.trim().length > MAX_DELEGATE_PROMPT_LENGTH) {
+        return invalid(`Cross-host delegation prompt must not exceed ${MAX_DELEGATE_PROMPT_LENGTH} characters`)
+      }
       if (!source) {
         // Human direct send without source does not create a parent-reporting dispatch.
         try {
