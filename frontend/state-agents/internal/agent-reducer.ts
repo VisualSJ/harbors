@@ -57,6 +57,7 @@ export interface AgentTurnUsage {
 
 export interface AgentTurnModel {
   readonly turnId: TurnId
+  readonly clientMessageId?: string
   readonly attachments?: readonly ChatAttachmentMeta[]
   readonly userPrompt?: string
   readonly workerNotice?: WorkerNotice
@@ -269,6 +270,9 @@ export function reduceAgentEvent(
         ...(base.suggestedPrompt !== undefined ? { suggestedPrompt: undefined } : {}),
         turns: updateTurn(clearAllTurnRetries(base.turns), ev.turnId, envelope.timestampMs, (turn) => ({
           ...clearTurnRetry(turn),
+          ...(ev.clientMessageId ?? turn.clientMessageId
+            ? { clientMessageId: ev.clientMessageId ?? turn.clientMessageId }
+            : {}),
           attachments: ev.attachments ?? turn.attachments,
           userPrompt: ev.userPrompt ?? turn.userPrompt,
           workerNotice: ev.workerNotice ?? turn.workerNotice,

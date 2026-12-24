@@ -163,6 +163,8 @@ describe('replyOnly isolation across all 4 structured adapters', () => {
           const msg = JSON.parse(line)
           if (msg.method === 'initialize') {
             process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }) + '\\n')
+          } else if (msg.method === 'session/new') {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'acp-ro-1' } }) + '\\n')
           } else if (msg.method === 'session/prompt') {
             process.stdout.write(JSON.stringify({
               jsonrpc: '2.0',

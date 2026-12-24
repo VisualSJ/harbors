@@ -19,13 +19,14 @@ import {
   useT
 } from '../../design-system/index.js'
 import {
+  mergeRestoredDraftText,
   useAgentsStore,
   useSessionQueue,
   type ChatAttachmentRef
 } from '../../state-agents/index.js'
 import { ComposerDock } from './ComposerDock.js'
 import { SelectionQuoteToolbar } from './SelectionQuoteToolbar.js'
-import { TurnView, type MessageQuotePayload } from './TurnView.js'
+import { OptimisticTurnView, TurnView, type MessageQuotePayload } from './TurnView.js'
 import {
   hasTurnSubstantiveProgress,
   mapStatus,
@@ -51,7 +52,11 @@ export interface SideChatDrawerProps {
   readonly onAddQuote: (payload: MessageQuotePayload) => void
   readonly onRemoveQuote: (quoteId: string) => void
   readonly onQuoteToMain: (payload: MessageQuotePayload) => void
-  readonly onSubmit: (rawText: string, attachments?: readonly ChatAttachmentRef[], insert?: boolean) => Promise<void>
+  readonly onSubmit: (
+    rawText: string,
+    attachments?: readonly ChatAttachmentRef[],
+    insert?: boolean
+  ) => Promise<void>
   readonly onPromote: (sideSessionId: SessionId) => Promise<void>
   readonly onClear?: (sideSessionId: SessionId) => Promise<void>
 }
@@ -94,6 +99,9 @@ export function SideChatDrawer({
   const history = useAgentsStore((s) =>
     activeSideId ? s.historyBySession[activeSideId] : undefined
   )
+  const optimisticItems = useAgentsStore((s) =>
+    activeSideId ? s.optimisticBySession[activeSideId] : undefined
+  )
   const sendTurn = useAgentsStore((s) => s.sendTurn)
   const approve = useAgentsStore((s) => s.approve)
   const clearSessionError = useAgentsStore((s) => s.clearSessionError)
@@ -116,16 +124,23 @@ export function SideChatDrawer({
       : (agentSession?.status ?? 'idle')
     : 'idle'
   const isRunning = Boolean(activeSideId && status === 'running')
+  const isWaitingApproval = Boolean(activeSideId && status === 'waiting_approval')
   const isExited = Boolean(activeSideId && status === 'exited')
+  const optimisticTurns = (optimisticItems ?? []).filter((it) => it.placement === 'turn')
+  const optimisticQueued = (optimisticItems ?? []).filter((it) => it.placement === 'queue')
+  const hasStartingOptimisticTurn = optimisticTurns.some((it) => it.status === 'sending')
+  const hiddenQueueClientIds = new Set(optimisticTurns.map((it) => it.clientMessageId))
   const queue = useSessionQueue(
     activeSideId,
     open && !hostOffline && Boolean(activeSideId) && activeRecord?.management !== 'archived',
-    isRunning
+    isRunning || isWaitingApproval
   )
   const enqueue =
     Boolean(activeSideId) &&
     !hostOffline &&
     (isRunning ||
+      isWaitingApproval ||
+      hasStartingOptimisticTurn ||
       (Boolean(queue.queue?.items.length) && !queue.queue?.paused && status !== 'waiting_input'))
 
   const capabilities = activeRecord?.capabilities
@@ -249,7 +264,7 @@ export function SideChatDrawer({
                 </>
               ) : null}
 
-              {turns.length === 0 ? (
+              {turns.length === 0 && optimisticTurns.length === 0 ? (
                 <EmptyState
                   compact
                   title={t('chat.sideChatEmptyTitle')}
@@ -305,6 +320,25 @@ export function SideChatDrawer({
                   />
                 ))
               )}
+              {activeSideId &&
+                optimisticTurns.map((opt) => (
+                  <OptimisticTurnView
+                    key={opt.clientMessageId}
+                    item={opt}
+                    waking={status === 'dormant'}
+                    onRetry={(cid) =>
+                      void useAgentsStore.getState().retryOptimisticMessage(activeSideId, cid)
+                    }
+                    onWithdraw={(cid) => {
+                      const removedItem = useAgentsStore
+                        .getState()
+                        .withdrawOptimisticMessage(activeSideId, cid, { skipDraftRestore: true })
+                      if (removedItem?.rawText) {
+                        onDraftChange(mergeRestoredDraftText(draft, removedItem.rawText))
+                      }
+                    }}
+                  />
+                ))}
             </div>
           </div>
 
@@ -320,8 +354,35 @@ export function SideChatDrawer({
         <div className="hb-side-drawer__composer">
           <ComposerDock
             queue={activeSideId ? queue : undefined}
+            hiddenQueueClientIds={hiddenQueueClientIds}
+            optimisticQueueItems={optimisticQueued}
+            onWithdrawQueuedText={(restored) => {
+              onDraftChange(mergeRestoredDraftText(draft, restored))
+            }}
+            onRetryOptimistic={
+              activeSideId
+                ? (cid) => void useAgentsStore.getState().retryOptimisticMessage(activeSideId, cid)
+                : undefined
+            }
+            onWithdrawOptimistic={
+              activeSideId
+                ? (cid) => {
+                    const removedItem = useAgentsStore
+                      .getState()
+                      .withdrawOptimisticMessage(activeSideId, cid, { skipDraftRestore: true })
+                    if (removedItem?.rawText) {
+                      onDraftChange(mergeRestoredDraftText(draft, removedItem.rawText))
+                    }
+                  }
+                : undefined
+            }
+            onDismissOptimistic={
+              activeSideId
+                ? (cid) => useAgentsStore.getState().dismissOptimisticMessage(activeSideId, cid)
+                : undefined
+            }
             enqueue={enqueue}
-            running={isRunning}
+            running={isRunning || isWaitingApproval}
             sessionId={activeSideId ?? undefined}
             workspaceId={activeRecord?.workspaceId ?? parentRecord?.workspaceId}
             agentKind={activeKind}
@@ -365,7 +426,9 @@ export function SideChatDrawer({
               turns
             )}
             onDraftChange={onDraftChange}
-            onSubmit={(text, attachments, insert) => void handleSideSubmit(text, attachments, insert)}
+            onSubmit={(text, attachments, insert) =>
+              void handleSideSubmit(text, attachments, insert)
+            }
             onStop={() => void handleStop()}
             onApprove={(requestId, decision) => {
               if (activeSideId && open && canApprove) void approve(activeSideId, requestId, decision)

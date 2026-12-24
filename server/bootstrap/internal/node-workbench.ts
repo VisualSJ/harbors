@@ -194,7 +194,7 @@ export function openNodeWorkbench(
     },
     sendFrame: () => false,
     sendEvent(event) {
-      if (['agent', 'agent.historyGap', 'terminal', 'quota'].includes(event.kind) || (conn.fullTrust && ['hub', 'lan', 'node', 'settings'].includes(event.kind))) send(event)
+      if (['agent', 'agent.historyGap', 'terminal', 'quota', 'session', 'queue'].includes(event.kind) || (conn.fullTrust && ['hub', 'lan', 'node', 'settings'].includes(event.kind))) send(event)
       return true
     },
     sendPtyData(sessionId, seq, fgPgid, data) {

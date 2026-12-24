@@ -46,6 +46,7 @@ interface CodexPrompt {
   content: string
   stdin: string
   attachments?: readonly ResolvedChatAttachment[]
+  clientMessageId?: string
 }
 
 interface Execution {
@@ -203,10 +204,14 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       done,
       started: promptStarted,
       interrupted: false,
-      async begin({ content, stdin, attachments }) {
+      async begin({ content, stdin, attachments, clientMessageId }) {
         run.started = true
         syncMeta()
-        events.emit({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
+        events.emit({
+          type: 'turn.started',
+          turnId,
+          ...publicTurn(content, attachments, clientMessageId)
+        })
         events.emit({ type: 'session.status', status: 'running' })
         let result: Result<void>
         try {
@@ -303,7 +308,12 @@ function createCodexSessionHandle(init: CodexControllerInit) {
     }
   }
 
-  async function launch(content?: string, attachments: readonly ResolvedChatAttachment[] = [], readOnly = false): Promise<Result<void>> {
+  async function launch(
+    content?: string,
+    attachments: readonly ResolvedChatAttachment[] = [],
+    readOnly = false,
+    clientMessageId?: string
+  ): Promise<Result<void>> {
     launching = true
     try {
       const images: string[] = []
@@ -323,7 +333,12 @@ function createCodexSessionHandle(init: CodexControllerInit) {
             images.push(attachment.path)
           }
         }
-        prompt = { content, stdin: parts.join('\n\n'), attachments }
+        prompt = {
+          content,
+          stdin: parts.join('\n\n'),
+          attachments,
+          ...(clientMessageId ? { clientMessageId } : {})
+        }
         if (active) {
           return await active.begin(prompt)
         }
@@ -415,7 +430,7 @@ function createCodexSessionHandle(init: CodexControllerInit) {
       if (!content.trim() && !request?.attachments?.length) return err(createHarborError('INVALID_ARGUMENT', 'A prompt is required'))
       if (launching || active?.started) return conflict('Codex is already running a turn')
       if (request?.readOnly && init.argsOverride) return conflict('Custom Codex arguments cannot enforce read-only mode')
-      return launch(content, request?.attachments, request?.readOnly)
+      return launch(content, request?.attachments, request?.readOnly, request?.clientMessageId)
     },
     async resolveApproval() {
       return conflict('Codex exec cannot answer interactive approvals')

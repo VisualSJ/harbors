@@ -324,7 +324,10 @@ export function parseClaudeStreamMessage(
       const messageObj = asRecord(msg.message)
       const content = messageObj?.content ?? msg.content
       if (Array.isArray(content)) {
-        return parseContentBlocks(content, nextMessageId(state), state)
+        const toolResults = content.filter((item) => asRecord(item)?.type === 'tool_result')
+        if (toolResults.length > 0) {
+          return parseContentBlocks(toolResults, nextMessageId(state), state)
+        }
       }
       return []
     }

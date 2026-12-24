@@ -3,6 +3,7 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   renameSync, rmSync, unlinkSync, writeFileSync
 } from 'node:fs'
+import { open as openAsync, rename as renameAsync, unlink as unlinkAsync } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import {
@@ -118,6 +119,59 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string, queued
     } catch { return }
   }
 
+  function readMeta(session: string, id: string): ChatAttachmentMeta | undefined {
+    if (!safeId.test(session) || !safeId.test(id)) return
+    const row = lookup.get(session, id)
+    if (!row) return
+    const kind = row.kind === 'image' ? 'image' : row.kind === 'file' ? 'file' : undefined
+    const size = typeof row.size === 'number' ? row.size : Number(row.size)
+    if (!kind || !Number.isSafeInteger(size) || size <= 0 || size > limits.file) return
+    try {
+      const path = join(directory(session, false), id)
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const stat = fstatSync(fd)
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size !== size) return
+        return {
+          id,
+          name: String(row.name),
+          mimeType: String(row.mime_type),
+          size,
+          kind
+        }
+      } finally {
+        closeSync(fd)
+      }
+    } catch {
+      return
+    }
+  }
+
+  function explainFailure(session: string, ids: readonly string[]): 'missing' | 'in_use' | 'limit_exceeded' | 'invalid' {
+    if (!isActive(session) || ids.length > limits.count || new Set(ids).size !== ids.length) return 'invalid'
+    let total = 0
+    for (const id of ids) {
+      if (!safeId.test(id)) return 'invalid'
+      if (pending.has(id)) return 'in_use'
+      const meta = readMeta(session, id)
+      if (!meta) return 'missing'
+      total += meta.size
+      if (total > limits.total) return 'limit_exceeded'
+    }
+    return 'missing'
+  }
+
+  function finishBatch(session: string, ids: readonly string[], sent: boolean) {
+    for (const id of ids) pending.delete(id)
+    for (const id of ids) {
+      if (sent) mark.run(Date.now(), session, id)
+      else if (lookup.get(session, id)?.referenced_at_ms === null) {
+        try { rmSync(join(inputDirectory(session, false), id), { force: true }) }
+        catch { console.warn('Could not clean unused chat input', id) }
+      }
+    }
+  }
+
   // Keep an old upload alive while the adapter is accepting its turn.
   function acquire(session: string, ids: readonly string[]) {
     if (!isActive(session) || ids.length > limits.count || new Set(ids).size !== ids.length) return
@@ -148,15 +202,90 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string, queued
     return {
       attachments,
       finish(sent: boolean) {
-        for (const id of ids) pending.delete(id)
-        for (const id of ids) {
-          if (sent) mark.run(Date.now(), session, id)
-          else if (lookup.get(session, id)?.referenced_at_ms === null) {
-            try { rmSync(join(inputDirectory(session, false), id), { force: true }) }
-            catch { console.warn('Could not clean unused chat input', id) }
+        finishBatch(session, ids, sent)
+      }
+    }
+  }
+
+  async function acquireAsync(session: string, ids: readonly string[]) {
+    if (!isActive(session) || ids.length > limits.count || new Set(ids).size !== ids.length) return
+    const rows: { id: string; name: string; mimeType: string; size: number; kind: 'image' | 'file'; sha256: string }[] = []
+    let total = 0
+    for (const id of ids) {
+      if (!safeId.test(id) || pending.has(id)) return
+      const row = lookup.get(session, id)
+      if (!row) return
+      const size = typeof row.size === 'number' ? row.size : Number(row.size)
+      const kind = row.kind === 'image' ? 'image' : row.kind === 'file' ? 'file' : undefined
+      if (!kind || !Number.isSafeInteger(size) || size <= 0 || size > limits.file) return
+      if ((total += size) > limits.total) return
+      rows.push({
+        id,
+        name: String(row.name),
+        mimeType: String(row.mime_type),
+        size,
+        kind,
+        sha256: String(row.sha256)
+      })
+    }
+    for (const id of ids) pending.add(id)
+    try {
+      const archiveDir = directory(session, false)
+      const dir = inputDirectory(session)
+      const attachments: ResolvedChatAttachment[] = []
+      for (const row of rows) {
+        const srcPath = join(archiveDir, row.id)
+        const fh = await openAsync(srcPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        let bytes: Buffer
+        try {
+          const stat = await fh.stat()
+          if (!stat.isFile() || stat.nlink !== 1 || stat.size !== row.size) {
+            for (const id of ids) pending.delete(id)
+            return
           }
+          bytes = await fh.readFile()
+        } finally {
+          await fh.close()
+        }
+        if (digest(bytes) !== row.sha256) {
+          for (const id of ids) pending.delete(id)
+          return
+        }
+        const destPath = join(dir, row.id)
+        const tempPath = join(dir, randomUUID())
+        const outFh = await openAsync(tempPath, 'wx', 0o400)
+        try {
+          await outFh.writeFile(bytes)
+        } catch (err) {
+          await outFh.close().catch(() => {})
+          await unlinkAsync(tempPath).catch(() => {})
+          throw err
+        }
+        await outFh.close()
+        try {
+          await renameAsync(tempPath, destPath)
+        } catch (err) {
+          await unlinkAsync(tempPath).catch(() => {})
+          throw err
+        }
+        attachments.push({
+          id: row.id,
+          name: row.name,
+          mimeType: row.mimeType,
+          size: row.size,
+          kind: row.kind,
+          path: destPath
+        })
+      }
+      return {
+        attachments,
+        finish(sent: boolean) {
+          finishBatch(session, ids, sent)
         }
       }
+    } catch {
+      for (const id of ids) pending.delete(id)
+      return
     }
   }
 
@@ -191,5 +320,5 @@ export function createChatAttachments(db: DatabaseSync, dataDir?: string, queued
     }
   }
 
-  return { directory, inputDirectory, isActive, save, read, acquire, cleanup, removeDirectory }
+  return { directory, inputDirectory, isActive, save, read, readMeta, explainFailure, acquire, acquireAsync, cleanup, removeDirectory }
 }

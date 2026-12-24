@@ -12,7 +12,12 @@ import {
   useT,
   type HarborLocale
 } from '../../design-system/index.js'
-import type { AgentMessageModel, AgentToolCallModel, AgentTurnModel } from '../../state-agents/index.js'
+import type {
+  AgentMessageModel,
+  AgentToolCallModel,
+  AgentTurnModel,
+  OptimisticSubmission
+} from '../../state-agents/index.js'
 import {
   MarkdownContent,
   MessageText,
@@ -726,5 +731,102 @@ export function TurnView({
     </article>
     </ResourceContext.Provider>
     </UnifiedPreviewProvider>
+  )
+}
+
+export function OptimisticTurnView({
+  item,
+  waking = false,
+  onRetry,
+  onWithdraw
+}: {
+  readonly item: OptimisticSubmission
+  readonly waking?: boolean
+  readonly onRetry: (clientMessageId: string) => void
+  readonly onWithdraw: (clientMessageId: string) => void
+}) {
+  const t = useT()
+  const parsedPrompt = item.content ? parseUserPromptDisplay(item.content) : null
+  const isFailed = item.status === 'failed'
+
+  return (
+    <article
+      data-optimistic-turn={item.clientMessageId}
+      data-optimistic-status={item.status}
+      className="hb-chat__turn hb-chat__turn--optimistic"
+    >
+      {item.content || item.attachments.length ? (
+        <div className="hb-chat__user-turn">
+          <div className="hb-chat__user-bubble">
+            {parsedPrompt?.hasSideContext ? (
+              <div className="hb-chat__side-context-badge" title={parsedPrompt.sideContextText}>
+                <Badge variant="neutral">{t('chat.sideContextAttached')}</Badge>
+              </div>
+            ) : null}
+            {parsedPrompt && parsedPrompt.quotes.length > 0 ? (
+              <div className="hb-chat__quote-cards" aria-label={t('chat.quotedExcerptLabel')}>
+                {parsedPrompt.quotes.map((quote, qIdx) => (
+                  <div key={qIdx} className="hb-chat__quote-card">
+                    <div className="hb-chat__quote-card-head">
+                      <QuoteIcon size={11} aria-hidden />
+                      <span>{t('chat.quotedExcerptLabel')}</span>
+                      {quote.lang ? <Badge variant="neutral">{quote.lang}</Badge> : null}
+                    </div>
+                    {quote.lang ? (
+                      <pre className="hb-chat__quote-card-code">
+                        <code className={`language-${quote.lang}`}>{quote.text}</code>
+                      </pre>
+                    ) : (
+                      <div className="hb-chat__quote-card-text">{quote.text}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {parsedPrompt && parsedPrompt.body ? (
+              <div className="hb-chat__user-body">
+                <MessageText text={parsedPrompt.body} />
+              </div>
+            ) : null}
+            {item.attachments.length ? (
+              <div className="hb-chat__attachments">
+                {item.attachments.map((att) => (
+                  <TurnAttachment key={att.id} sessionId={item.sessionId} item={att} />
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {isFailed ? (
+        <div className="hb-chat__optimistic-failure" role="alert">
+          <div className="hb-chat__turn-error">
+            {item.errorMessage || t('chat.optimisticFailed')}
+          </div>
+          <div className="hb-chat__optimistic-actions">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onRetry(item.clientMessageId)}
+            >
+              {t('chat.retry')}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => onWithdraw(item.clientMessageId)}
+            >
+              {t('chat.returnToInput')}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="hb-chat__working" role="status" aria-live="polite">
+          <span className="hb-chat-tool__spinner" aria-hidden="true" />
+          <span>{t(waking ? 'chat.optimisticWaking' : 'chat.optimisticSending')}</span>
+        </div>
+      )}
+    </article>
   )
 }

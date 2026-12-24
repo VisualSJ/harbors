@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { RPC_METHOD, type SessionQueue } from '@harbor/contracts'
+import { RPC_METHOD, randomUuid, type SessionQueueSnapshot } from '@harbor/contracts'
 import { sharedProtocolClient as client } from '../../protocol-client/index.js'
 
 function storageScope() {
@@ -53,8 +53,10 @@ function writeStoredPrefill(pKey: string, value: StoredPrefill | null) {
 
 interface MountedDraftController {
   readonly getEffectiveText: () => string
+  readonly clearVisibleForOptimisticSend: (original: string) => void
   readonly clearAfterSend: (original: string) => void
   readonly clearMatchingLegacyDraft: (candidates: readonly string[]) => void
+  readonly appendRestoredText: (restoredText: string) => void
   readonly syncPrefill: () => void
 }
 
@@ -62,6 +64,26 @@ const pending = new Map<string, () => void>()
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 const controllers = new Map<string, Set<MountedDraftController>>()
 const inFlightDrafts = new Map<string, string>()
+const optimisticallyCleared = new Set<string>()
+const queueListeners = new Set<(sessionId: string, snapshot: SessionQueueSnapshot) => void>()
+
+export function subscribeQueueSnapshots(
+  listener: (sessionId: string, snapshot: SessionQueueSnapshot) => void
+): () => void {
+  queueListeners.add(listener)
+  return () => {
+    queueListeners.delete(listener)
+  }
+}
+
+export function publishQueueSnapshotToListeners(
+  sessionId: string,
+  snapshot: SessionQueueSnapshot
+): void {
+  for (const listener of queueListeners) {
+    listener(sessionId, snapshot)
+  }
+}
 
 function cancelPendingSave(dKey: string) {
   const timer = timers.get(dKey)
@@ -76,6 +98,35 @@ function notifyControllers(dKey: string, fn: (ctrl: MountedDraftController) => v
   const set = controllers.get(dKey)
   if (!set) return
   for (const ctrl of set) fn(ctrl)
+}
+
+export function mergeRestoredDraftText(existing: string, restoredText: string): string {
+  const cleanRestored = restoredText
+  if (!cleanRestored) return existing
+  if (!existing.trim()) return cleanRestored
+  if (existing.trim() === cleanRestored.trim()) return existing
+  return existing.endsWith('\n') ? `${existing}${cleanRestored}` : `${existing}\n\n${cleanRestored}`
+}
+
+export function appendSessionDraftText(id: string, restoredText: string): void {
+  if (!id || !restoredText) return
+  inFlightDrafts.delete(id)
+  optimisticallyCleared.delete(id)
+  const dKey = draftKey(id)
+  const active = controllers.get(dKey)
+  if (active && active.size > 0) {
+    for (const ctrl of active) {
+      ctrl.appendRestoredText(restoredText)
+    }
+    return
+  }
+  pending.get(dKey)?.()
+  cancelPendingSave(dKey)
+  try {
+    const stored = localStorage.getItem(dKey) ?? ''
+    const merged = mergeRestoredDraftText(stored, restoredText)
+    if (merged) localStorage.setItem(dKey, merged)
+  } catch {}
 }
 
 export function setSessionTaskPrefill(id: string, value: string | null) {
@@ -137,20 +188,36 @@ export function consumeSessionTaskPrefill(id: string, candidatePrompt?: string) 
   })
 }
 
-export function beginDraftSend(id: string, rawText: string) {
+export function beginDraftSend(id: string, rawText: string, clearVisibleNow = false) {
   if (!id) return
   inFlightDrafts.set(id, rawText)
+  if (clearVisibleNow) {
+    const dKey = draftKey(id)
+    // Flush rawText to localStorage as crash/unmount write-ahead backup until RPC ACK,
+    // while clearing the mounted visible composer immediately at 0ms!
+    pending.get(dKey)?.()
+    cancelPendingSave(dKey)
+    if (rawText) {
+      try {
+        localStorage.setItem(dKey, rawText)
+      } catch {}
+    }
+    optimisticallyCleared.add(id)
+    notifyControllers(dKey, (ctrl) => ctrl.clearVisibleForOptimisticSend(rawText))
+  }
 }
 
 export function cancelDraftSend(id: string) {
   if (!id) return
   inFlightDrafts.delete(id)
+  optimisticallyCleared.delete(id)
 }
 
 export function acknowledgeSentDraft(id: string, fallbackContent: string) {
   if (!id) return
   const submitted = inFlightDrafts.get(id) ?? fallbackContent
   inFlightDrafts.delete(id)
+  optimisticallyCleared.delete(id)
   const dKey = draftKey(id)
   consumeSessionTaskPrefill(id, submitted)
   const active = controllers.get(dKey)
@@ -174,6 +241,7 @@ export function acknowledgeSentDraft(id: string, fallbackContent: string) {
 export function removeTextDraft(id: string) {
   if (!id) return
   inFlightDrafts.delete(id)
+  optimisticallyCleared.delete(id)
   const dKey = draftKey(id)
   const pKey = prefillKey(id)
   cancelPendingSave(dKey)
@@ -194,6 +262,7 @@ export function useTextDraft(id: string | null, visible: boolean, options?: UseT
   const [prefill, setPrefill] = useState<StoredPrefill | null>(() => readStoredPrefill(pKey))
   const [manualText, setManualText] = useState<string | null>(() => {
     if (!dKey) return null
+    if (id && optimisticallyCleared.has(id)) return ''
     try {
       const raw = localStorage.getItem(dKey)
       if (!raw) return null
@@ -255,9 +324,18 @@ export function useTextDraft(id: string | null, visible: boolean, options?: UseT
     if (!dKey) return
     const ctrl: MountedDraftController = {
       getEffectiveText: () => effectiveRef.current,
+      clearVisibleForOptimisticSend: () => {
+        manualRef.current = ''
+        effectiveRef.current = ''
+        setManualText('')
+      },
       clearAfterSend: (original: string) => {
         const cur = effectiveRef.current
-        if (cur !== original && cur.trim() !== original.trim()) return
+        if (cur !== '' && cur !== original && cur.trim() !== original.trim()) {
+          // User already started typing their next draft while original was in flight — keep new draft!
+          setPrefill(readStoredPrefill(pKey))
+          return
+        }
         persistManualDraft(null, true)
         setPrefill(readStoredPrefill(pKey))
       },
@@ -268,6 +346,11 @@ export function useTextDraft(id: string | null, visible: boolean, options?: UseT
         if (candidates.includes(curManual.trim())) {
           persistManualDraft(null, true)
         }
+      },
+      appendRestoredText: (restoredText: string) => {
+        const next = mergeRestoredDraftText(effectiveRef.current, restoredText)
+        effectiveRef.current = next
+        persistManualDraft(next || null, true)
       },
       syncPrefill: () => {
         setPrefill(readStoredPrefill(pKey))
@@ -295,6 +378,7 @@ export function useTextDraft(id: string | null, visible: boolean, options?: UseT
   }, [id, options?.invalidateTaskPrefill])
 
   function change(value: string) {
+    if (id) optimisticallyCleared.delete(id)
     effectiveRef.current = value
     if (!value) {
       if (id && prefillRef.current?.prompt && !prefillRef.current.consumed) {
@@ -315,61 +399,118 @@ export function useTextDraft(id: string | null, visible: boolean, options?: UseT
   return { text, change, sent }
 }
 
-type Snapshot = SessionQueue & { turn: number }
-export function useSessionQueue(sessionId: string | null, visible: boolean, running: boolean) {
-  const [queue, setQueue] = useState<Snapshot>()
+export function useSessionQueue(sessionId: string | null, visible: boolean, _running: boolean) {
+  const [queue, setQueue] = useState<SessionQueueSnapshot>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
   const writing = useRef(false)
   const generation = useRef(0)
+  const queueRef = useRef<SessionQueueSnapshot | undefined>(undefined)
+
   useLayoutEffect(() => {
     writing.current = false
+    queueRef.current = undefined
     setQueue(undefined)
     setBusy(false)
     setError('')
-    return () => { generation.current++ }
+    return () => {
+      generation.current++
+    }
   }, [sessionId])
+
   useEffect(() => client.onConnectionState((snap) => setConnState(snap.state)), [])
-  function apply(value: Snapshot) {
-    setQueue(prev => prev && prev.version > value.version ? prev : value)
+
+  function apply(value: SessionQueueSnapshot, publish = true) {
+    const prev = queueRef.current
+    if (prev && prev.version > value.version) return
+    queueRef.current = value
+    setQueue(value)
+    if (publish && sessionId) {
+      publishQueueSnapshotToListeners(sessionId, value)
+    }
   }
+
+  useEffect(() => {
+    if (!sessionId) return
+    const unsubStore = subscribeQueueSnapshots((sid, snap) => {
+      if (sid === sessionId) apply(snap, false)
+    })
+    const unsubServer =
+      typeof client.onServerEvent === 'function'
+        ? client.onServerEvent((event) => {
+            if (event.kind === 'queue' && event.payload.sessionId === sessionId) {
+              apply(event.payload.queue, false)
+            }
+          })
+        : undefined
+    return () => {
+      unsubStore()
+      unsubServer?.()
+    }
+  }, [sessionId])
+
   useEffect(() => {
     if (!visible || !sessionId || connState !== 'connected') return
     let disposed = false
-    let fetching = false
     const owner = generation.current
-    async function refresh() {
-      if (fetching || writing.current || client.getConnectionSnapshot().state !== 'connected') return
-      fetching = true
-      const result = await client.call<Snapshot>(RPC_METHOD.AGENT_QUEUE, { sessionId, action: 'list' })
-      fetching = false
-      if (!disposed && generation.current === owner && result.ok) apply(result.value)
+    void (async () => {
+      if (writing.current || client.getConnectionSnapshot().state !== 'connected') return
+      const result = await client.call<SessionQueueSnapshot>(RPC_METHOD.AGENT_QUEUE, {
+        sessionId,
+        action: 'list'
+      })
+      if (!disposed && generation.current === owner && result.ok) {
+        apply(result.value)
+      }
+    })()
+    return () => {
+      disposed = true
     }
-    void refresh()
-    const timer = setInterval(refresh, 2000)
-    return () => { disposed = true; clearInterval(timer) }
-  }, [sessionId, visible, running, connState])
+  }, [sessionId, visible, connState])
+
   async function update(action: string, params: Record<string, unknown> = {}) {
-    if (!sessionId || !queue || writing.current) return false
+    if (!sessionId) return false
+    const currentQueue = queueRef.current
+    const isAdd = action === 'add' || action === 'submit'
+    if (!isAdd && (!currentQueue || writing.current)) return false
     const owner = generation.current
-    writing.current = true
-    setBusy(true)
+    if (!isAdd) {
+      writing.current = true
+      setBusy(true)
+    }
     setError('')
     try {
-      const result = await client.call<Snapshot>(RPC_METHOD.AGENT_QUEUE, {
-        sessionId, action, version: queue.version, turn: queue.turn, ...params
-      })
+      const payload: Record<string, unknown> = {
+        sessionId,
+        action,
+        version: currentQueue?.version ?? 0,
+        ...(currentQueue?.turn !== undefined ? { turn: currentQueue.turn } : {}),
+        ...(isAdd && params.clientMessageId === undefined ? { clientMessageId: randomUuid() } : {}),
+        ...params
+      }
+      const result = await client.call<SessionQueueSnapshot>(RPC_METHOD.AGENT_QUEUE, payload)
       if (generation.current !== owner) return false
-      if (!result.ok) { setError(result.error.message); return false }
+      if (!result.ok) {
+        setError(result.error.message)
+        return false
+      }
       apply(result.value)
       return true
     } finally {
-      if (generation.current === owner) {
+      if (!isAdd && generation.current === owner) {
         writing.current = false
         setBusy(false)
       }
     }
   }
-  return { queue, update, busy, error, dismiss: () => setError('') }
+
+  return {
+    queue,
+    update,
+    applySnapshot: (snap: SessionQueueSnapshot) => apply(snap),
+    busy,
+    error,
+    dismiss: () => setError('')
+  }
 }

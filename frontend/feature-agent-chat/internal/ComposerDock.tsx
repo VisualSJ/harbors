@@ -34,6 +34,7 @@ import {
   type AgentApprovalModel,
   type AgentTurnModel,
   type ChatAttachmentRef,
+  type OptimisticSubmission,
   type SessionAttachmentCapabilities
 } from '../../state-agents/index.js'
 import { ApprovalDock } from './ApprovalDock.js'
@@ -242,6 +243,12 @@ export function shouldSubmitComposerKey(
 
 export interface ComposerDockProps {
   readonly queue?: QueueControl
+  readonly hiddenQueueClientIds?: ReadonlySet<string>
+  readonly optimisticQueueItems?: readonly OptimisticSubmission[]
+  readonly onWithdrawQueuedText?: (text: string) => void
+  readonly onRetryOptimistic?: (clientMessageId: string) => void
+  readonly onWithdrawOptimistic?: (clientMessageId: string) => void
+  readonly onDismissOptimistic?: (clientMessageId: string) => void
   readonly running?: boolean
   readonly enqueue?: boolean
   readonly sessionId?: string
@@ -281,7 +288,11 @@ export interface ComposerDockProps {
   readonly outcomeUnknown: boolean
   readonly statusErrorReason: string | null
   readonly onDraftChange: (value: string) => void
-  readonly onSubmit: (rawText: string, attachments?: readonly ChatAttachmentRef[], insert?: boolean) => void
+  readonly onSubmit: (
+    rawText: string,
+    attachments?: readonly ChatAttachmentRef[],
+    insert?: boolean
+  ) => void
   readonly onStop: () => void
   readonly onApprove: (requestId: string, decision: 'allow' | 'deny') => void
   readonly onResetConfig?: () => Promise<void>
@@ -317,7 +328,15 @@ export function ComposerDock({
   visible,
   focused,
   draft,
-  queue, running, enqueue,
+  queue,
+  hiddenQueueClientIds,
+  optimisticQueueItems,
+  onWithdrawQueuedText,
+  onRetryOptimistic,
+  onWithdrawOptimistic,
+  onDismissOptimistic,
+  running,
+  enqueue,
   modeKey,
   placeholder,
   hint,
@@ -592,8 +611,8 @@ export function ComposerDock({
   const drafts = useAgentsStore(s => sessionId ? s.draftsBySession[sessionId] : undefined) ?? []
   const caps = supported && sessionId && (attachmentCapabilities?.images || attachmentCapabilities?.files)
     ? attachmentCapabilities : undefined
-  const canQueue = !!enqueue && !!queue?.queue
-  const canInsert = canQueue && !!running && canInterrupt && !queue?.queue?.paused && !pendingApprovals.length
+  const canQueue = Boolean(enqueue && !hostOffline && !isExited)
+  const canInsert = canQueue && Boolean(running) && Boolean(queue?.queue) && canInterrupt && !queue?.queue?.paused && !pendingApprovals.length
   const canAttach = !!caps && visible && !isExited && (canSend || canInterrupt || canQueue)
   const incompatible = drafts.find(d => !(d.image ? caps?.images : caps?.files))
   const warning = incompatible ? t(incompatible.image ? 'chat.noImages' : 'chat.noFiles') : rejection
@@ -606,9 +625,7 @@ export function ComposerDock({
     canSubmitSideCommand ||
     (visible &&
       (enqueue ? canQueue : canSend) &&
-      !busy &&
       !updatingConfig &&
-      !queue?.busy &&
       !isExited &&
       !warning &&
       (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
@@ -620,10 +637,14 @@ export function ComposerDock({
       onSideChatCommand(sideCommandMatch.command, sideCommandMatch.question)
       return
     }
-    if (!canSubmit || (insert && !canInsert)) return
+    if (!canSubmit || (insert && (queue?.busy || !canInsert))) return
     setHistoryNav({ index: null, stashedDraft: '' })
     setDismissedTriggerKey(null)
-    onSubmit(draft, drafts.map(d => ({ id: d.meta!.id })), insert)
+    onSubmit(
+      draft,
+      drafts.map((d) => ({ id: d.meta!.id })),
+      insert
+    )
   }
 
   const addFiles = (files: File[]) => {
@@ -862,7 +883,7 @@ export function ComposerDock({
     }
   }
 
-  const disabled = busy || !canSend || isExited
+  const disabled = isExited || hostOffline || (!canSend && !canQueue)
   useEffect(() => {
     if (!autoFocus || !visible || !focused || disabled) return
     textareaRef.current?.focus()
@@ -976,7 +997,20 @@ export function ComposerDock({
           </Banner>
         ) : null}
 
-        {queue && <QueueStrip control={queue} insert={canInsert} />}
+        {queue && (
+          <QueueStrip
+            control={queue}
+            insert={canInsert}
+            hiddenClientMessageIds={hiddenQueueClientIds}
+            optimisticItems={optimisticQueueItems}
+            onWithdrawServerItem={
+              onWithdrawQueuedText ? (item) => onWithdrawQueuedText(item.content) : undefined
+            }
+            onRetryOptimistic={onRetryOptimistic}
+            onWithdrawOptimistic={onWithdrawOptimistic}
+            onDismissOptimistic={onDismissOptimistic}
+          />
+        )}
         <div
           className={`hb-chat__composer-wrap${
             !minimalSideChat && composerPerch ? ' hb-chat__composer-wrap--with-perch' : ''
@@ -1137,7 +1171,7 @@ export function ComposerDock({
                   onDraftChange(e.target.value)
                 }}
                 onKeyDown={handleKeyDown}
-                disabled={isExited || (!canSend && !running && !canInterrupt)}
+                disabled={isExited || hostOffline || (!canSend && !canQueue && !running && !canInterrupt)}
               />
               {ghostSuggestion ? (
                 <div className="hb-chat__ghost-layer">
@@ -1178,7 +1212,7 @@ export function ComposerDock({
                     {compactModeLabel}
                   </button>
                 ) : null}
-                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0))) && (
+                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
                   <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     className="hb-chat__primary-btn hb-chat__primary-btn--send"
@@ -1285,10 +1319,10 @@ export function ComposerDock({
 
             {isComposerExpanded ? (
               <div className="hb-chat__composer-actions">
-                {canInsert && (!!draft.trim() || drafts.length > 0) &&
-                  <Button variant="ghost" size="sm" disabled={!canSubmit} title={t('chat.insertHint')}
+                {canInsert && (!!draft.trim() || drafts.length > 0 || quotes.length > 0) &&
+                  <Button variant="ghost" size="sm" disabled={!canSubmit || Boolean(queue?.busy)} title={t('chat.insertHint')}
                     onClick={() => submit(true)}>{t('chat.insert')}</Button>}
-                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0))) && (
+                {((canSend && !enqueue) || (canQueue && (!!draft.trim() || drafts.length > 0 || quotes.length > 0))) && (
                   <button type="button" title={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     aria-label={t(enqueue ? 'chat.enqueue' : 'chat.send')}
                     className="hb-chat__primary-btn hb-chat__primary-btn--send"

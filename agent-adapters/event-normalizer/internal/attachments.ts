@@ -17,10 +17,16 @@ export function toPublicAttachments(attachments: readonly ResolvedChatAttachment
   return attachments.map(({ id, name, mimeType, size, kind }) => ({ id, name, mimeType, size, kind }))
 }
 
-export function publicTurn(content: string, attachments?: readonly ResolvedChatAttachment[]) {
-  return attachments?.length
-    ? { userPrompt: content, attachments: toPublicAttachments(attachments) }
-    : { userPrompt: content }
+export function publicTurn(
+  content: string,
+  attachments?: readonly ResolvedChatAttachment[],
+  clientMessageId?: string
+) {
+  return {
+    userPrompt: content,
+    ...(attachments?.length ? { attachments: toPublicAttachments(attachments) } : {}),
+    ...(clientMessageId ? { clientMessageId } : {})
+  }
 }
 
 // Publish the start before writing: a fast CLI can respond during the write.

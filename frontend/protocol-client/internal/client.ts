@@ -843,11 +843,17 @@ export class HarborProtocolClient {
 
   sendAgentTurn(sessionId: SessionId, content: string, options?: {
     interrupt?: boolean
+    enqueue?: boolean
+    clientMessageId?: string
     attachments?: readonly ChatAttachmentRef[]
     parent?: TraceContext
   }) {
     return this.call(RPC_METHOD.AGENT_SEND_TURN, {
-      sessionId, content, interrupt: options?.interrupt,
+      sessionId,
+      content,
+      ...(options?.interrupt !== undefined ? { interrupt: options.interrupt } : {}),
+      ...(options?.enqueue ? { enqueue: true } : {}),
+      ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       ...(options?.attachments?.length ? { attachments: options.attachments.map(({ id }) => ({ id })) } : {})
     }, undefined, { parent: options?.parent })
   }

@@ -1,9 +1,17 @@
-import { acknowledgeSentDraft, cancelDraftSend, removeTextDraft } from './composer.js'
-import { resourceHost } from '@harbor/contracts'
+import {
+  acknowledgeSentDraft,
+  appendSessionDraftText,
+  beginDraftSend,
+  cancelDraftSend,
+  publishQueueSnapshotToListeners,
+  removeTextDraft
+} from './composer.js'
+import { randomUuid, resourceHost } from '@harbor/contracts'
 import {
   RPC_METHOD,
   type ChatAttachmentMeta,
   type ChatAttachmentRef,
+  type SessionQueueSnapshot,
   type AgentCatalogEntry,
   type AgentComposerCommand,
   type AgentConfigOption,
@@ -79,11 +87,26 @@ export interface HostPluginsState {
   readonly fetchedAtMs?: number
 }
 
+export interface OptimisticSubmission {
+  readonly clientMessageId: string
+  readonly sessionId: SessionId
+  readonly rawText: string
+  readonly content: string
+  readonly attachments: readonly ChatAttachmentMeta[]
+  readonly placement: 'turn' | 'queue'
+  readonly status: 'sending' | 'failed'
+  readonly errorMessage?: string
+  readonly beforeSeq: number
+  readonly createdAtMs: number
+}
+
 let nextAttachmentKey = 0
 
 export interface AgentsState extends AgentHistoryActions {
   readonly chatAttachmentsSupported: boolean
   readonly draftsBySession: Readonly<Record<SessionId, readonly DraftAttachment[]>>
+  readonly optimisticBySession: Readonly<Record<SessionId, readonly OptimisticSubmission[]>>
+  readonly queuesBySession: Readonly<Record<SessionId, SessionQueueSnapshot>>
   uploadAttachment: (id: SessionId, file: File, signal?: AbortSignal) => ReturnType<typeof sharedProtocolClient.uploadChatAttachment>
   loadAttachmentBlob: (id: SessionId, attachmentId: string, signal?: AbortSignal) => ReturnType<typeof sharedProtocolClient.fetchChatAttachment>
   queueAttachment: (id: SessionId, file: File, image: boolean, retryKey?: number) => Promise<void>
@@ -139,8 +162,31 @@ export interface AgentsState extends AgentHistoryActions {
   sendTurn: (
     sessionId: SessionId,
     content: string,
-    options?: { readonly attachments?: readonly ChatAttachmentRef[]; readonly interrupt?: boolean; readonly parent?: TraceContext }
+    options?: {
+      readonly attachments?: readonly ChatAttachmentRef[]
+      readonly interrupt?: boolean
+      readonly enqueue?: boolean
+      readonly clientMessageId?: string
+      readonly parent?: TraceContext
+    }
   ) => Promise<boolean>
+  applyQueueSnapshot: (sessionId: SessionId, snapshot: SessionQueueSnapshot) => void
+  submitOptimisticMessage: (input: {
+    readonly sessionId: SessionId
+    readonly rawText: string
+    readonly content: string
+    readonly attachments?: readonly ChatAttachmentMeta[]
+    readonly placement: 'turn' | 'queue'
+    readonly clientMessageId?: string
+    readonly skipDraftClear?: boolean
+  }) => Promise<boolean>
+  retryOptimisticMessage: (sessionId: SessionId, clientMessageId: string) => Promise<boolean>
+  withdrawOptimisticMessage: (
+    sessionId: SessionId,
+    clientMessageId: string,
+    options?: { readonly skipDraftRestore?: boolean }
+  ) => OptimisticSubmission | undefined
+  dismissOptimisticMessage: (sessionId: SessionId, clientMessageId: string) => void
   approve: (
     sessionId: SessionId,
     requestId: RequestId,
@@ -194,13 +240,92 @@ let catalogRequest = 0
 let externalListRequest = 0
 const quotaRequestsByHost = new Map<string, number>()
 const pluginRequestsByHost = new Map<string, number>()
+function reconcileOptimisticWithModel(
+  items: readonly OptimisticSubmission[] | undefined,
+  model: AgentSessionModel | undefined
+): readonly OptimisticSubmission[] | undefined {
+  if (!items?.length || !model?.turns.length) return items
+  const matchedClientIds = new Set<string>()
+  for (const turn of model.turns) {
+    if (turn.clientMessageId) matchedClientIds.add(turn.clientMessageId)
+  }
+  const claimedFallbackTurnIds = new Set<string>()
+  let changed = false
+  const remaining = items.filter((opt) => {
+    if (matchedClientIds.has(opt.clientMessageId)) {
+      changed = true
+      return false
+    }
+    if (model.lastSeq > opt.beforeSeq) {
+      const targetPrompt = opt.content.trim()
+      const legacyTurn = model.turns.find(
+        (turn) =>
+          !turn.clientMessageId &&
+          !claimedFallbackTurnIds.has(turn.turnId) &&
+          (turn.userPrompt ?? '').trim() === targetPrompt &&
+          (turn.attachments?.length ?? 0) === opt.attachments.length
+      )
+      if (legacyTurn) {
+        claimedFallbackTurnIds.add(legacyTurn.turnId)
+        changed = true
+        return false
+      }
+    }
+    return true
+  })
+  return changed ? remaining : items
+}
+
+function reconcileOptimisticWithQueue(
+  items: readonly OptimisticSubmission[] | undefined,
+  snapshot: SessionQueueSnapshot
+): readonly OptimisticSubmission[] | undefined {
+  if (!items?.length) return items
+  const head = snapshot.items[0]
+  const queuedClientIds = new Set<string>()
+  for (const qItem of snapshot.items) {
+    if (qItem.clientMessageId) queuedClientIds.add(qItem.clientMessageId)
+  }
+  let changed = false
+  const remaining = items.filter((opt) => {
+    if (!queuedClientIds.has(opt.clientMessageId)) return true
+    if (opt.placement === 'queue') {
+      changed = true
+      return false
+    }
+    // For placement === 'turn': keep the steady chat-feed bubble while it is actively sending as head;
+    // if the queue paused (e.g. wakeup failed) or another item is ahead of it, hand ownership to QueueStrip!
+    const isActivelySendingAsHead =
+      !snapshot.paused &&
+      Boolean(head && head.clientMessageId === opt.clientMessageId && snapshot.sending === head.id)
+    if (!isActivelySendingAsHead) {
+      changed = true
+      return false
+    }
+    return true
+  })
+  return changed ? remaining : items
+}
+
 const history = createAgentHistory({
   current: id => useAgentsStore.getState().bySession[id],
   removed: id => removed.has(id),
-  publish: (id, view, model) => useAgentsStore.setState(state => ({
-    historyBySession: { ...state.historyBySession, [id]: view },
-    ...(model ? { bySession: { ...state.bySession, [id]: model } } : {})
-  }))
+  publish: (id, view, model) => useAgentsStore.setState(state => {
+    const prevOpt = state.optimisticBySession[id]
+    const nextOpt = model ? reconcileOptimisticWithModel(prevOpt, model) : prevOpt
+    let optimisticPatch: Partial<Pick<AgentsState, 'optimisticBySession'>> | undefined
+    if (nextOpt !== prevOpt) {
+      const copy = { ...state.optimisticBySession }
+      if (nextOpt && nextOpt.length > 0) copy[id] = nextOpt
+      else delete copy[id]
+      optimisticPatch = { optimisticBySession: copy }
+    }
+    return {
+      historyBySession: { ...state.historyBySession, [id]: view },
+      ...(model ? { bySession: { ...state.bySession, [id]: model } } : {}),
+      ...optimisticPatch
+    }
+  })
 })
 
 function seedModel(session: SessionRecord, existing?: AgentSessionModel): AgentSessionModel {
@@ -230,6 +355,8 @@ function operationStatus(state: AgentsState, id: SessionId, error?: HarborError)
 
 const initialState = {
   draftsBySession: {} as AgentsState['draftsBySession'],
+  optimisticBySession: {} as AgentsState['optimisticBySession'],
+  queuesBySession: {} as AgentsState['queuesBySession'],
   historyBySession: {} as Readonly<Record<SessionId, AgentHistoryState>>,
   bySession: {} as Readonly<Record<SessionId, AgentSessionModel>>,
   busyBySession: {} as Readonly<Record<SessionId, boolean>>,
@@ -406,6 +533,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     set((state) => {
       if (
         !(sessionId in state.draftsBySession) &&
+        !(sessionId in state.optimisticBySession) &&
+        !(sessionId in state.queuesBySession) &&
         !(sessionId in state.historyBySession) &&
         !(sessionId in state.bySession) &&
         !(sessionId in state.busyBySession) &&
@@ -417,6 +546,10 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       }
       const draftsBySession = { ...state.draftsBySession }
       delete draftsBySession[sessionId]
+      const optimisticBySession = { ...state.optimisticBySession }
+      delete optimisticBySession[sessionId]
+      const queuesBySession = { ...state.queuesBySession }
+      delete queuesBySession[sessionId]
       const nextHistory = { ...state.historyBySession }
       delete nextHistory[sessionId]
       const nextBySession = { ...state.bySession }
@@ -431,6 +564,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       delete nextUnknown[sessionId]
       return {
         draftsBySession,
+        optimisticBySession,
+        queuesBySession,
         historyBySession: nextHistory,
         bySession: nextBySession,
         busyBySession: nextBusy,
@@ -483,6 +618,217 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
     // even though its history cursor is still zero.
     if (!get().bySession[session.sessionId]) get().seedFromSession(session)
     return session
+  },
+
+  applyQueueSnapshot: (sessionId, snapshot) => {
+    if (removed.has(sessionId)) return
+    set((state) => {
+      const prevQueue = state.queuesBySession[sessionId]
+      if (prevQueue && prevQueue.version > snapshot.version) return state
+      const prevOpt = state.optimisticBySession[sessionId]
+      const nextOpt = reconcileOptimisticWithQueue(prevOpt, snapshot)
+      let optimisticPatch: Partial<Pick<AgentsState, 'optimisticBySession'>> | undefined
+      if (nextOpt !== prevOpt) {
+        const copy = { ...state.optimisticBySession }
+        if (nextOpt && nextOpt.length > 0) copy[sessionId] = nextOpt
+        else delete copy[sessionId]
+        optimisticPatch = { optimisticBySession: copy }
+      }
+      return {
+        queuesBySession: { ...state.queuesBySession, [sessionId]: snapshot },
+        ...optimisticPatch
+      }
+    })
+    publishQueueSnapshotToListeners(sessionId, snapshot)
+  },
+
+  submitOptimisticMessage: async (input) => {
+    const { sessionId, rawText, content, placement } = input
+    if (removed.has(sessionId)) return false
+    const currentGen = generation
+    const clientMessageId = input.clientMessageId ?? randomUuid()
+    const attachments = input.attachments ?? []
+    const refs: readonly ChatAttachmentRef[] = attachments.map(({ id }) => ({ id }))
+    const beforeSeq = get().bySession[sessionId]?.lastSeq ?? 0
+    const trace = clientTrace()
+    const rpcName = placement === 'queue' ? RPC_METHOD.AGENT_QUEUE : RPC_METHOD.AGENT_SEND_TURN
+    recordClientDiagnostic({
+      trace,
+      name: rpcName,
+      sessionId,
+      phase: 'request',
+      source: 'state',
+      target: 'client'
+    })
+
+    if (!input.skipDraftClear) {
+      beginDraftSend(sessionId, rawText, true)
+    }
+
+    set((state) => {
+      const existingList = state.optimisticBySession[sessionId] ?? []
+      const retryIdx = existingList.findIndex((it) => it.clientMessageId === clientMessageId)
+      const entry: OptimisticSubmission = {
+        clientMessageId,
+        sessionId,
+        rawText,
+        content,
+        attachments,
+        placement,
+        status: 'sending',
+        beforeSeq: retryIdx !== -1 ? existingList[retryIdx]!.beforeSeq : beforeSeq,
+        createdAtMs: retryIdx !== -1 ? existingList[retryIdx]!.createdAtMs : Date.now()
+      }
+      const nextList =
+        retryIdx !== -1
+          ? existingList.map((it, i) => (i === retryIdx ? entry : it))
+          : [...existingList, entry]
+      // Immediately clear only the submitted ready attachment chips at 0ms.
+      const drafts = state.draftsBySession
+      const remainingDrafts = refs.length
+        ? drafts[sessionId]?.filter((d) => !refs.some((ref) => ref.id === d.meta?.id))
+        : undefined
+      return {
+        optimisticBySession: { ...state.optimisticBySession, [sessionId]: nextList },
+        draftsBySession: remainingDrafts ? { ...drafts, [sessionId]: remainingDrafts } : drafts,
+        ...operationStatus(state, sessionId),
+        error: null
+      }
+    })
+
+    const res =
+      placement === 'queue'
+        ? await sharedProtocolClient.call<SessionQueueSnapshot>(
+            RPC_METHOD.AGENT_QUEUE,
+            {
+              sessionId,
+              action: 'add',
+              content,
+              clientMessageId,
+              version: get().queuesBySession[sessionId]?.version ?? 0,
+              ...(refs.length ? { attachments: refs } : {})
+            },
+            undefined,
+            { parent: trace }
+          )
+        : await sharedProtocolClient.sendAgentTurn(sessionId, content, {
+            ...(refs.length ? { attachments: refs } : {}),
+            clientMessageId,
+            enqueue: true,
+            parent: trace
+          })
+
+    if (generation !== currentGen || removed.has(sessionId)) {
+      if (!input.skipDraftClear) cancelDraftSend(sessionId)
+      return false
+    }
+
+    if (!res.ok) {
+      if (!input.skipDraftClear) cancelDraftSend(sessionId)
+      set((state) => {
+        const list = state.optimisticBySession[sessionId]
+        if (!list?.some((it) => it.clientMessageId === clientMessageId)) {
+          return state
+        }
+        return {
+          optimisticBySession: {
+            ...state.optimisticBySession,
+            [sessionId]: list.map((it) =>
+              it.clientMessageId === clientMessageId
+                ? { ...it, status: 'failed' as const, errorMessage: res.error.message }
+                : it
+            )
+          }
+        }
+      })
+      recordClientDiagnostic({
+        trace,
+        name: rpcName,
+        sessionId,
+        phase: 'failed',
+        source: 'client',
+        target: 'state',
+        code: res.error.code,
+        outcome: res.error.code === 'OUTCOME_UNKNOWN' ? 'unknown' : 'error'
+      })
+      return false
+    }
+
+    if (!input.skipDraftClear) {
+      acknowledgeSentDraft(sessionId, rawText)
+    }
+
+    const rawVal = res.value as
+      | (SessionQueueSnapshot & { readonly queue?: undefined })
+      | { readonly queue?: SessionQueueSnapshot }
+      | undefined
+    const returnedQueue: SessionQueueSnapshot | undefined =
+      rawVal && 'queue' in rawVal && rawVal.queue
+        ? rawVal.queue
+        : rawVal && 'items' in rawVal && Array.isArray(rawVal.items) && typeof rawVal.version === 'number'
+          ? (rawVal as SessionQueueSnapshot)
+          : undefined
+    if (returnedQueue) {
+      get().applyQueueSnapshot(sessionId, returnedQueue)
+    }
+    // Re-check against any turn.started that arrived while the RPC was in flight.
+    set((state) => {
+      const prevOpt = state.optimisticBySession[sessionId]
+      const nextOpt = reconcileOptimisticWithModel(prevOpt, state.bySession[sessionId])
+      if (nextOpt === prevOpt) return state
+      const copy = { ...state.optimisticBySession }
+      if (nextOpt && nextOpt.length > 0) copy[sessionId] = nextOpt
+      else delete copy[sessionId]
+      return { optimisticBySession: copy }
+    })
+
+    recordClientDiagnostic({
+      trace,
+      name: rpcName,
+      sessionId,
+      phase: 'completed',
+      source: 'client',
+      target: 'state',
+      outcome: 'ok'
+    })
+    return true
+  },
+
+  retryOptimisticMessage: async (sessionId, clientMessageId) => {
+    const item = get().optimisticBySession[sessionId]?.find(
+      (it) => it.clientMessageId === clientMessageId
+    )
+    if (!item || item.status !== 'failed') return false
+    return get().submitOptimisticMessage({
+      sessionId,
+      rawText: item.rawText,
+      content: item.content,
+      attachments: item.attachments,
+      placement: item.placement,
+      clientMessageId: item.clientMessageId,
+      skipDraftClear: true
+    })
+  },
+
+  withdrawOptimisticMessage: (sessionId, clientMessageId, options) => {
+    const list = get().optimisticBySession[sessionId]
+    const item = list?.find((it) => it.clientMessageId === clientMessageId)
+    if (!item) return undefined
+    const remaining = list!.filter((it) => it.clientMessageId !== clientMessageId)
+    set((state) => {
+      const copy = { ...state.optimisticBySession }
+      if (remaining.length > 0) copy[sessionId] = remaining
+      else delete copy[sessionId]
+      return { optimisticBySession: copy }
+    })
+    if (!options?.skipDraftRestore && item.rawText) {
+      appendSessionDraftText(sessionId, item.rawText)
+    }
+    return item
+  },
+
+  dismissOptimisticMessage: (sessionId, clientMessageId) => {
+    get().withdrawOptimisticMessage(sessionId, clientMessageId, { skipDraftRestore: true })
   },
 
   sendTurn: async (sessionId, content, options) => {

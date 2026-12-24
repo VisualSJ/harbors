@@ -124,6 +124,7 @@ export async function createAntigravitySession(
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exitEmitted = false
+  let sendingTurn = false
   const rawInitialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
   const remoteModeOpt = rawInitialConfigOptions.find((o) => o.id === 'mode')
   let remoteModeChoices: readonly AgentConfigChoice[] = remoteModeOpt?.options ?? []
@@ -385,42 +386,54 @@ export async function createAntigravitySession(
         )
       }
 
-      const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
-      if (!prompt.ok) return prompt
+      if (sendingTurn) {
+        return err(createHarborError('CONFLICT', 'Antigravity session is already sending a turn'))
+      }
+      sendingTurn = true
+      try {
+        const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
+        if (!prompt.ok) return prompt
 
-      if (turnOptions?.interrupt) {
-        const cancelRes = await proc.write(
-          encodeAntigravityJsonRpcNotification('session/cancel', {
-            sessionId: acpSessionId
-          })
-        )
-        if (!cancelRes.ok) {
-          return cancelRes
+        if (turnOptions?.interrupt) {
+          const cancelRes = await proc.write(
+            encodeAntigravityJsonRpcNotification('session/cancel', {
+              sessionId: acpSessionId
+            })
+          )
+          if (!cancelRes.ok) {
+            return cancelRes
+          }
         }
-      }
 
-      turnCounter += 1
-      const turnId = `turn-${turnCounter}`
-      state.turnId = turnId
-      resetActiveMessageStreams(state)
-      rpcIdCounter += 1
-      const reqId = rpcIdCounter
-      state.pendingPromptTurns.set(reqId, turnId)
-      syncMeta()
-
-      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
-      emitEvent({ type: 'session.status', status: 'running' })
-
-      const frame = encodeAntigravityJsonRpcRequest(reqId, 'session/prompt', {
-        sessionId: acpSessionId,
-        prompt: prompt.value
-      })
-      const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
-      if (!writeRes.ok) {
-        state.pendingPromptTurns.delete(reqId)
+        turnCounter += 1
+        const turnId = `turn-${turnCounter}`
+        state.turnId = turnId
+        resetActiveMessageStreams(state)
+        rpcIdCounter += 1
+        const reqId = rpcIdCounter
+        state.pendingPromptTurns.set(reqId, turnId)
         syncMeta()
+
+        emitEvent({
+          type: 'turn.started',
+          turnId,
+          ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+        })
+        emitEvent({ type: 'session.status', status: 'running' })
+
+        const frame = encodeAntigravityJsonRpcRequest(reqId, 'session/prompt', {
+          sessionId: acpSessionId,
+          prompt: prompt.value
+        })
+        const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
+        if (!writeRes.ok) {
+          state.pendingPromptTurns.delete(reqId)
+          syncMeta()
+        }
+        return writeRes
+      } finally {
+        sendingTurn = false
       }
-      return writeRes
     },
 
     async resolveApproval(

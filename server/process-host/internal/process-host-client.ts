@@ -408,10 +408,28 @@ export async function connectProcessHost(
         if (disposed || socket.destroyed || !socket.writable) {
           return err(createHarborError('UNAVAILABLE', 'process-host client is closed'))
         }
-        // Pipe stdin is a byte stream. Enqueue the complete write synchronously so
-        // a concurrent control message cannot split a JSON line between chunks.
+        if (handle.info.kind === 'pipe') {
+          const rpcChunk = 4 * 1024 * 1024
+          for (let offset = 0; offset < data.length || (offset === 0 && data.length === 0); offset += rpcChunk) {
+            const slice = data.subarray(offset, offset + rpcChunk)
+            const res = await rpc<void>(HOST_METHOD.WRITE, {
+              sessionId,
+              dataBase64: Buffer.from(slice).toString('base64')
+            })
+            if (!res.ok) {
+              if (res.error.code === 'NOT_FOUND' && res.error.message.includes('Unknown process-host method')) {
+                break
+              }
+              return res
+            }
+            if (offset + rpcChunk >= data.length) {
+              return ok(undefined)
+            }
+          }
+        }
+        // Fallback / PTY stream write: enqueue complete frame synchronously.
         const limit = MAX_FRAME_PAYLOAD_BYTES - 2 - Buffer.byteLength(sessionId)
-        const chunkSize = info.kind === 'pipe' ? limit : Math.max(data.length, 1)
+        const chunkSize = handle.info.kind === 'pipe' ? limit : Math.max(data.length, 1)
         for (let offset = 0; offset < data.length; offset += chunkSize) {
           const payload = encodeHostWritePayload(sessionId, data.subarray(offset, offset + chunkSize))
           const frame = encodeFrame(FRAME_KIND.PTY_WRITE, payload)

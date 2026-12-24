@@ -94,7 +94,8 @@ export function hostReply(host: string, value: unknown): unknown {
     'runs',
     'snapshot',
     'control',
-    'page'
+    'page',
+    'queue'
   ]) {
     if (row[field] && typeof row[field] === 'object') row[field] = hostReply(host, row[field])
   }

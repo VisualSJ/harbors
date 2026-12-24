@@ -361,7 +361,11 @@ export async function startHarborDaemon(
     processHost,
     harborHome: paths.harborHome,
     harborBinDir: paths.binDir,
-    beforeSessionSpawn: botSync.beforeSessionSpawn
+    beforeSessionSpawn: botSync.beforeSessionSpawn,
+    hasQueuedWork: (sessionId) => {
+      const q = storage.queues.get(sessionId)
+      return Boolean(!q.paused && (q.sending || q.items.length > 0))
+    }
   })
   sessionService.registerRuntime({
     kind: 'structured',
@@ -642,6 +646,10 @@ export async function startHarborDaemon(
     queue: {
       path: paths.dbPath, storage,
       session: id => sessionService.getSession(id),
+      paused: parent => {
+        const q = storage.queues.get(parent)
+        return Boolean(q.paused || q.sending || q.items.length > 0)
+      },
       send: (id, text, options) => agentSupervisor.sendTurn(id, text, options)
     }
   }, enabled), () => {

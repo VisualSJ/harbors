@@ -93,7 +93,7 @@ session.archived 和 session.restored 广播携带 session，session.removed 携
 - `agent.commands`：`{ sessionId?, workspaceId?, agentKind? }` → 返回 `{ commands: AgentComposerCommand[] }`，聚合目标主机已缓存的引擎协议可用命令（如 ACP/Antigravity `available_commands_update`、Claude `init` 的 `slash_commands / skills`）与当前工作区/用户目录扫描到的自定义命令、技能（`SKILL.md`）及 Codex 提示词模板（`~/.codex/prompts/*.md`），并统一过滤 `/exit`、`/quit`、`/logout`、`/keybindings`、`/statusline`、`/resume`、`/config`、`/vim` 等纯 TUI 控制命令，供空白懒启动会话与已运行会话零等待呼出 `/`（及 Codex `$`）自动补全菜单。运行期子进程上报命令变更时透出 `commands.updated` 事件；`turn.finished` 可选携带 `suggestedPrompt` 供输入框零成本幽灵建议优先展示。
 - `workspace.files`：`{ workspaceId?, sessionId?, query?, limit? }` → 受控检索目标主机上已登记项目工作区（或会话 `cwd`）下的相对文件与目录列表 `{ entries: WorkspaceMentionEntry[] }`（优先走 `git ls-files -co --exclude-standard`，非 Git 目录回退有界遍历，自动剔除 `.git`、`node_modules`、`dist`、`coverage`、`.worktrees` 等目录并防越界路径穿越），驱动项目会话与项目 Worker 会话的 `@` 上下文引用补全。
 - `agent.create`：`{ workspaceId, agentKind, mode: 'structured' | 'pty', initialPrompt?, model?, effort?, defaultSafetyMode?, lazy?, sideOfSessionId?, commandOverride?, argsOverride? }`（传入 `sideOfSessionId` 时创建挂在目标主会话名下的单流附属旁路只读问答，校验父会话活跃且非嵌套附属会话，强制以 `plan` 只读档位锁定初始化；附属旁路会话不出现在左侧常规主列表与全局搜索列表中）
-- `agent.sendTurn`：`{ sessionId, content, interrupt?, attachments?: readonly { id: string }[] }`（若目标会话处于 `dormant` 休眠态，服务端自动以 Single-Flight 锁按 `externalSessionId` 无感唤醒并回放配置后发送；当目标会话存在在途 Worker 派发单时，带非空 `content` 的 `interrupt` 或待发队列消息延续同一在途派发单待最终轮次完成后回传父会话，纯停止 `interrupt: true, content: ""` 则将该在途派发单结单为 `interrupted` 并向父 Bot 会话投递人工中断通知）。
+- `agent.sendTurn`：`{ sessionId, content, interrupt?, enqueue?, clientMessageId?, attachments?: readonly { id: string }[] }`（工作台消息发送携带 `enqueue: true` 与 `clientMessageId`，服务端完成轻量校验、`clientMessageId` 幂等去重与附件元数据校验后立即持久化写入 `session_queues` 并毫秒级返回最新队列快照 + 广播 `kind: 'queue'` 实时事件，由后台单会话互斥协程事件驱动唤醒 `dormant` / 可恢复无进程 `error` 会话并串行投递；未传 `enqueue: true` 的 CLI / 直调 RPC 保持同步投递语义；当目标会话存在在途 Worker 派发单时，带非空 `content` 的 `interrupt` 或待发队列消息延续同一在途派发单待最终轮次完成后回传父会话，纯停止 `interrupt: true, content: ""` 则将该在途派发单结单为 `interrupted` 并向父 Bot 会话投递人工中断通知）。
 - `agent.approve`：`{ sessionId, requestId, decision: 'allow' | 'deny', reason? }`（仅限真实人工工作台或人工终端调用；所有受管 Agent 子进程调用一律返回 `UNAUTHORIZED`）。
 - `agent.setConfig`：`{ sessionId, configId, value }` → 实时调整模型、思考强度/快速模式及目标引擎支持的原厂执行权限模式（例如 `plan | default | accept-edits | auto | bypass`；任何已授权设备在任何正式基础会话底栏均可自由切换；未调 `session.promoteSideChat` 升格的 `sideOfSessionId` 附属旁路会话锁定 `plan` 只读，拒绝切换至其他权限档位；受管 Agent 子进程无权自调此接口）。
 - `agent.hibernate`：`{ sessionId }` → 主动释放空闲结构化会话的后台子进程并转入 `dormant` 休眠可续聊态。
@@ -302,8 +302,8 @@ daemon 首次打开已有数据库时新增 `chat_attachments` 表及 `sessions.
 
 ### 会话消息队列
 
-工作台通过 WebSocket 调用 `agent.queue`，按 `sessionId` 路由到所属节点。动作 `list` 返回 `version`、当前轮次起始序号 `turn`、`items`，以及可选的 `paused` 和 `sending`。写操作必须携带读到的版本，冲突后重新读取。
+工作台通过 WebSocket 调用 `agent.queue`，按 `sessionId` 路由到所属节点；服务端及跨主机工作台桥接在队列每次变更时实时推送 `ServerEvent`（`kind: 'queue'`，`payload: { type: 'queue.updated', sessionId, queue }`）。动作 `list` 返回 `version`、当前轮次起始序号 `turn`、`items`（每项含 `id`、`content`、`attachments` 及可选幂等键 `clientMessageId`，单条上限 512 KiB、单会话总计上限 2 MiB），以及可选的 `paused` 和 `sending`。修改既有条目或调整状态须携带读到的版本，冲突后重新读取；新消息追加（`add`）支持在队首唤醒/投递期间并发入队并按 `clientMessageId` 幂等去重。
 
-- `add` 追加正文和本会话附件引用。`edit`、`delete`、`move` 用消息 `id` 定位，移动目标 `to` 从零开始。
+- `add` 追加正文、本会话附件引用与可选 `clientMessageId`。`edit`、`delete`、`move` 用消息 `id` 定位，移动目标 `to` 从零开始。
 - `insert` 携带 `turn`，将新消息或指定队列项移至队首并请求中断。确认当前轮次结束后再发送，入队成功只表示消息已保存。
-- `pause` 暂停后续发送，`resume` 恢复队列发送。送达未知时先核对历史，避免重复操作。
+- `pause` 暂停后续发送，`resume` 恢复队列发送（对崩溃遗留未闭合轮次记录 `acceptedUnknownSeq` 放行消费，不抑制后续新失败轮次的自动暂停）。投递失败时保留队首消息并置 `paused: 'failed'`，绝不静默丢弃。

@@ -275,6 +275,7 @@ function createClaudeSession(
       : 'default')
   const pendingApprovalIds = new Set<RequestId>()
   let exited = false
+  let sendingTurn = false
 
   const syncMeta = (ackSeq?: number): void => {
     proc.updateMeta(
@@ -520,37 +521,49 @@ function createClaudeSession(
         })
       }
 
-      let message: string | object[] = content
-      if (attachments.length) {
-        const items = await readAttachments(attachments)
-        if (!items.ok) return items
-        message = items.value.map(item => item.type === 'image'
-          ? { type: 'image', source: { type: 'base64', media_type: item.attachment.mimeType, data: item.data } }
-          : { type: 'text', text: attachmentText(item, 'Read') })
-        message.push({ type: 'text', text: content.trim() ? content : attachmentPrompt })
+      if (sendingTurn) {
+        return err(createHarborError('CONFLICT', 'Claude session is already sending a turn'))
       }
-
-      if (turnOptions?.interrupt) {
-        const interruptRes = await writeJsonLine(proc, {
-          type: 'control_request',
-          request: { subtype: 'interrupt' }
-        })
-        if (!interruptRes.ok) {
-          return interruptRes
+      sendingTurn = true
+      try {
+        let message: string | object[] = content
+        if (attachments.length) {
+          const items = await readAttachments(attachments)
+          if (!items.ok) return items
+          message = items.value.map(item => item.type === 'image'
+            ? { type: 'image', source: { type: 'base64', media_type: item.attachment.mimeType, data: item.data } }
+            : { type: 'text', text: attachmentText(item, 'Read') })
+          message.push({ type: 'text', text: content.trim() ? content : attachmentPrompt })
         }
+
+        if (turnOptions?.interrupt) {
+          const interruptRes = await writeJsonLine(proc, {
+            type: 'control_request',
+            request: { subtype: 'interrupt' }
+          })
+          if (!interruptRes.ok) {
+            return interruptRes
+          }
+        }
+
+        turnCounter += 1
+        const turnId = `turn-${turnCounter}`
+        parserState.turnId = turnId
+        syncMeta()
+        emitEvent({
+          type: 'turn.started',
+          turnId,
+          ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+        })
+        emitEvent({ type: 'session.status', status: 'running' })
+
+        return await writeTurn(() => writeJsonLine(proc, {
+          type: 'user',
+          message: { role: 'user', content: message }
+        }), emitEvent, turnId)
+      } finally {
+        sendingTurn = false
       }
-
-      turnCounter += 1
-      const turnId = `turn-${turnCounter}`
-      parserState.turnId = turnId
-      syncMeta()
-      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
-      emitEvent({ type: 'session.status', status: 'running' })
-
-      return writeTurn(() => writeJsonLine(proc, {
-        type: 'user',
-        message: { role: 'user', content: message }
-      }), emitEvent, turnId)
     },
 
     async resolveApproval(

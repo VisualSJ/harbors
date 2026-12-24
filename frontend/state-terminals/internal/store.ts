@@ -475,14 +475,74 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     const ev = envelope.event
     if (ev.type !== 'agent.detected' && ev.type !== 'agent.session_bound' &&
         ev.type !== 'session.status' && ev.type !== 'approval.requested' &&
+        ev.type !== 'approval.resolved' &&
         ev.type !== 'turn.started' && ev.type !== 'turn.finished' && ev.type !== 'agent.exited') return
     const isRemote = Boolean(resourceHost(envelope.sessionId))
     let remoteUpdated: SessionRecord | null = null
+    const patchRemoteCaps = (
+      target: SessionRecord,
+      nextStatus: SessionRecord['status'],
+      pendingApprovals = target.pendingApprovalCount ?? 0
+    ): Partial<SessionRecord> => {
+      if (!isRemote || !target.capabilities) return {}
+      const activity: SessionRecord['activity'] =
+        nextStatus === 'running' || nextStatus === 'waiting_approval' || nextStatus === 'waiting_input'
+          ? nextStatus
+          : 'idle'
+      const runtimeState: SessionRecord['runtimeState'] =
+        nextStatus === 'exited' || nextStatus === 'dormant'
+          ? nextStatus
+          : nextStatus === 'error'
+            ? 'failed'
+            : 'online'
+      const set = new Set(target.capabilities)
+      set.add('rename')
+      if (nextStatus === 'exited') {
+        set.delete('send')
+        set.delete('stop')
+        set.delete('interrupt')
+        set.delete('approve')
+        set.delete('hibernate')
+        set.add('archive')
+      } else if (nextStatus === 'running') {
+        set.delete('send')
+        set.delete('approve')
+        set.delete('archive')
+        set.delete('hibernate')
+        set.add('stop')
+        if (target.agentMode === 'structured') set.add('interrupt')
+      } else if (nextStatus === 'waiting_approval') {
+        set.delete('send')
+        set.delete('archive')
+        set.delete('hibernate')
+        set.add('stop')
+        set.add('approve')
+        if (target.agentMode === 'structured') set.add('interrupt')
+      } else {
+        set.delete('approve')
+        set.delete('interrupt')
+        if (target.agentMode === 'structured') {
+          if (nextStatus !== 'error' || target.resumable || !target.externalSessionId) {
+            set.add('send')
+          }
+        }
+        if (nextStatus === 'dormant') {
+          set.delete('stop')
+          set.delete('hibernate')
+          set.add('archive')
+        }
+      }
+      return {
+        activity,
+        runtimeState,
+        pendingApprovalCount: Math.max(0, pendingApprovals),
+        capabilities: [...set]
+      }
+    }
     set((state) => {
       const target = state.sessions.find((s) => s.sessionId === envelope.sessionId)
       // Modern local servers publish authoritative runtime and capability updates.
-      // Cross-host peer streams do not push session.updated, so remote sessions
-      // apply live streaming turn/status hints directly.
+      // Cross-host peer streams apply live streaming turn/status/capability hints immediately.
       if (!target || target.management === 'archived' || (target.capabilities && !isRemote)) return state
 
       let updated: SessionRecord | null = null
@@ -491,6 +551,7 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
           ...target,
           agentKind: ev.agentKind,
           agentMode: ev.mode,
+          ...(ev.attachmentCapabilities ? { attachmentCapabilities: ev.attachmentCapabilities } : {}),
           updatedAtMs: envelope.timestampMs
         }
       } else if (ev.type === 'agent.session_bound') {
@@ -502,35 +563,66 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
           updatedAtMs: envelope.timestampMs
         }
       } else if (ev.type === 'session.status') {
+        const nextApprovals =
+          ev.status === 'dormant' || ev.status === 'exited'
+            ? 0
+            : (target.pendingApprovalCount ?? 0)
         updated = {
           ...target,
           status: ev.status,
+          ...patchRemoteCaps(target, ev.status, nextApprovals),
           updatedAtMs: envelope.timestampMs
         }
       } else if (ev.type === 'approval.requested') {
+        const nextApprovals = (target.pendingApprovalCount ?? 0) + 1
         updated = {
           ...target,
           status: 'waiting_approval',
+          ...patchRemoteCaps(target, 'waiting_approval', nextApprovals),
+          updatedAtMs: envelope.timestampMs
+        }
+      } else if (ev.type === 'approval.resolved') {
+        const nextApprovals = Math.max(0, (target.pendingApprovalCount ?? 1) - 1)
+        const nextStatus: SessionRecord['status'] =
+          nextApprovals > 0
+            ? 'waiting_approval'
+            : ev.decision === 'allow'
+              ? 'running'
+              : 'idle'
+        updated = {
+          ...target,
+          status: nextStatus,
+          ...patchRemoteCaps(target, nextStatus, nextApprovals),
           updatedAtMs: envelope.timestampMs
         }
       } else if (ev.type === 'turn.started') {
         updated = {
           ...target,
           status: 'running',
+          ...patchRemoteCaps(target, 'running', target.pendingApprovalCount ?? 0),
           updatedAtMs: envelope.timestampMs
         }
       } else if (ev.type === 'turn.finished') {
+        const nextStatus: SessionRecord['status'] = ev.outcome === 'failed' ? 'error' : 'idle'
         updated = {
           ...target,
-          status: ev.outcome === 'failed' ? 'error' : 'idle',
+          status: nextStatus,
+          ...patchRemoteCaps(target, nextStatus, 0),
           updatedAtMs: envelope.timestampMs
         }
       } else if (ev.type === 'agent.exited' && ev.confirmed) {
+        const nextStatus: SessionRecord['status'] =
+          target.agentMode === 'structured'
+            ? target.resumable
+              ? 'dormant'
+              : 'exited'
+            : 'idle'
         updated = {
           ...target,
-          status: target.agentMode === 'structured' ? 'exited' : 'idle',
+          status: nextStatus,
           agentMode: target.agentMode === 'pty' ? 'none' : target.agentMode,
           agentKind: target.agentMode === 'pty' ? null : target.agentKind,
+          ...patchRemoteCaps(target, nextStatus, 0),
           updatedAtMs: envelope.timestampMs
         }
       }

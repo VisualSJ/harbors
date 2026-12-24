@@ -492,6 +492,8 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
         }
       } else if (event.kind === 'agent.historyGap') {
         useAgentsStore.getState().notifyHistoryGap(event.payload.sessionId, event.payload.seq)
+      } else if (event.kind === 'queue') {
+        useAgentsStore.getState().applyQueueSnapshot(event.payload.sessionId, event.payload.queue)
       } else if (event.kind === 'quota') {
         useAgentsStore.getState().applyQuotaEvent(event.payload)
       } else if (event.kind === 'agent') {

@@ -27,6 +27,7 @@ import {
   createBufferedEventEmitter,
   createLineParser,
   formatExitSuffix,
+  normalizeAcpAvailableCommands,
   normalizeAcpConfigOptions,
   normalizeStatusTransition,
   spawnPipeProcess,
@@ -44,6 +45,7 @@ import {
 
 const MAX_STARTUP_STDERR_BYTES = 4096
 const INITIALIZE_TIMEOUT_MS = 8000
+const SESSION_START_TIMEOUT_MS = 60_000
 
 const ACP_MANIFEST: AgentAdapterManifest = {
   kind: 'acp',
@@ -65,6 +67,7 @@ function buildAcpSession(
   sessionId: SessionId,
   options?: {
     readonly agentKind?: import('@harbor/contracts').AgentKind
+    readonly supportsResume?: boolean
     readonly reattachFrom?: HostedProcessInfo
     readonly skipStartupHandshake?: boolean
     readonly replyOnly?: boolean
@@ -93,12 +96,14 @@ function buildAcpSession(
 
   const emitter = createBufferedEventEmitter<AgentEvent>()
   const state = createAcpProtocolState(reattach?.meta.turnId ?? 'acp-turn-1')
-  let rpcIdCounter = reattach?.meta.rpcIdCounter ?? 1
+  let acpSessionId: string = reattach?.meta.externalSessionId ?? sessionId
+  let rpcIdCounter = reattach?.meta.rpcIdCounter ?? 2
   let promptCapabilities = acpPromptCapabilities(custom)
   let turnCounter = typeof custom?.turnCounter === 'number' ? custom.turnCounter : 0
   let currentStatus: AgentStatus =
     typeof custom?.status === 'string' ? (custom.status as AgentStatus) : 'idle'
   let exitEmitted = false
+  let sendingTurn = false
   let latestConfigOptions: readonly AgentConfigOption[] =
     Array.isArray(reattach?.meta.configOptions)
       ? (reattach!.meta.configOptions as readonly AgentConfigOption[])
@@ -134,6 +139,7 @@ function buildAcpSession(
       {
         kind: 'pipe',
         agentKind,
+        externalSessionId: acpSessionId,
         turnId: state.turnId,
         rpcIdCounter,
         pendingApprovals: Object.fromEntries(state.pendingPermissions.entries()),
@@ -347,42 +353,54 @@ function buildAcpSession(
       const attachments = turnOptions?.attachments ?? []
       if (turnOptions?.interrupt && !attachments.length && content.trim() === '') {
         return proc.write(
-          encodeJsonRpcNotification('session/cancel', { sessionId })
+          encodeJsonRpcNotification('session/cancel', { sessionId: acpSessionId })
         )
       }
-      const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
-      if (!prompt.ok) return prompt
+      if (sendingTurn) {
+        return err(createHarborError('CONFLICT', 'ACP session is already sending a turn'))
+      }
+      sendingTurn = true
+      try {
+        const prompt = await buildAcpPrompt(content, attachments, promptCapabilities)
+        if (!prompt.ok) return prompt
 
-      if (turnOptions?.interrupt) {
-        const cancelRes = await proc.write(
-          encodeJsonRpcNotification('session/cancel', { sessionId })
-        )
-        if (!cancelRes.ok) {
-          return cancelRes
+        if (turnOptions?.interrupt) {
+          const cancelRes = await proc.write(
+            encodeJsonRpcNotification('session/cancel', { sessionId: acpSessionId })
+          )
+          if (!cancelRes.ok) {
+            return cancelRes
+          }
         }
-      }
 
-      turnCounter += 1
-      const turnId = `acp-turn-${turnCounter}`
-      state.turnId = turnId
-      rpcIdCounter += 1
-      const reqId = rpcIdCounter
-      state.pendingPromptTurns.set(reqId, turnId)
-      syncMeta()
-
-      emitEvent({ type: 'turn.started', turnId, ...publicTurn(content, attachments) })
-      emitEvent({ type: 'session.status', status: 'running' })
-
-      const frame = encodeJsonRpcRequest(reqId, 'session/prompt', {
-        sessionId,
-        prompt: prompt.value
-      })
-      const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
-      if (!writeRes.ok) {
-        state.pendingPromptTurns.delete(reqId)
+        turnCounter += 1
+        const turnId = `acp-turn-${turnCounter}`
+        state.turnId = turnId
+        rpcIdCounter += 1
+        const reqId = rpcIdCounter
+        state.pendingPromptTurns.set(reqId, turnId)
         syncMeta()
+
+        emitEvent({
+          type: 'turn.started',
+          turnId,
+          ...publicTurn(content, attachments, turnOptions?.clientMessageId)
+        })
+        emitEvent({ type: 'session.status', status: 'running' })
+
+        const frame = encodeJsonRpcRequest(reqId, 'session/prompt', {
+          sessionId: acpSessionId,
+          prompt: prompt.value
+        })
+        const writeRes = await writeTurn(() => proc.write(frame), emitEvent, turnId)
+        if (!writeRes.ok) {
+          state.pendingPromptTurns.delete(reqId)
+          syncMeta()
+        }
+        return writeRes
+      } finally {
+        sendingTurn = false
       }
-      return writeRes
     },
 
     async resolveApproval(
@@ -472,7 +490,7 @@ function buildAcpSession(
         })
 
         const frame = encodeJsonRpcRequest(reqId, 'session/set_config_option', {
-          sessionId,
+          sessionId: acpSessionId,
           configId,
           value: wireValue
         })
@@ -577,64 +595,74 @@ function buildAcpSession(
       )
     }
 
-    const initRes = exited
-      ? buildEarlyExitError()
-      : await new Promise<Result<Record<string, unknown>>>((resolve) => {
-          let settled = false
-          const finish = (result: Result<Record<string, unknown>>): void => {
-            if (settled) return
-            settled = true
-            clearTimeout(timer)
-            pendingStartupRpc.delete(1)
-            resolve(result)
-          }
+    const sendStartupRpc = (
+      id: number,
+      method: string,
+      params: Record<string, unknown>,
+      timeoutMs: number
+    ): Promise<Result<Record<string, unknown>>> =>
+      exited
+        ? Promise.resolve(buildEarlyExitError())
+        : new Promise<Result<Record<string, unknown>>>((resolve) => {
+            let settled = false
+            const finish = (result: Result<Record<string, unknown>>): void => {
+              if (settled) return
+              settled = true
+              clearTimeout(timer)
+              pendingStartupRpc.delete(id)
+              resolve(result)
+            }
 
-          pendingStartupRpc.set(1, (msg) => {
-            finish(ok(msg))
-          })
+            pendingStartupRpc.set(id, (msg) => {
+              finish(ok(msg))
+            })
 
-          const timer = setTimeout(() => {
-            const stderrText = getStartupStderr()
-            const detail = stderrText.length > 0 ? ` (stderr: ${stderrText})` : ''
-            finish(
-              err(
-                createHarborError(
-                  'UNAVAILABLE',
-                  `ACP initialize timed out after ${INITIALIZE_TIMEOUT_MS}ms${detail}`
+            const timer = setTimeout(() => {
+              const stderrText = getStartupStderr()
+              const detail = stderrText.length > 0 ? ` (stderr: ${stderrText})` : ''
+              finish(
+                err(
+                  createHarborError(
+                    'UNAVAILABLE',
+                    `ACP ${method} timed out after ${timeoutMs}ms${detail}`
+                  )
                 )
               )
-            )
-          }, INITIALIZE_TIMEOUT_MS)
-          timer.unref()
+            }, timeoutMs)
+            timer.unref()
 
-          void proc.exitPromise.then(() => {
-            finish(buildEarlyExitError())
-          })
+            void proc.exitPromise.then(() => {
+              finish(buildEarlyExitError())
+            })
 
-          const frame = encodeJsonRpcRequest(1, 'initialize', {
-            protocolVersion: 1,
-            clientCapabilities: {}
-          })
-          void proc.write(frame).then((writeRes) => {
-            if (!writeRes.ok && !settled) {
-              const grace = setTimeout(() => {
-                if (exited) {
-                  finish(buildEarlyExitError())
-                } else {
-                  finish(
-                    err(
-                      createHarborError(
-                        'UNAVAILABLE',
-                        `Failed sending ACP initialize: ${writeRes.error.message}`
+            const frame = encodeJsonRpcRequest(id, method, params)
+            void proc.write(frame).then((writeRes) => {
+              if (!writeRes.ok && !settled) {
+                const grace = setTimeout(() => {
+                  if (exited) {
+                    finish(buildEarlyExitError())
+                  } else {
+                    finish(
+                      err(
+                        createHarborError(
+                          'UNAVAILABLE',
+                          `Failed sending ACP ${method}: ${writeRes.error.message}`
+                        )
                       )
                     )
-                  )
-                }
-              }, 150)
-              grace.unref()
-            }
+                  }
+                }, 150)
+                grace.unref()
+              }
+            })
           })
-        })
+
+    const initRes = await sendStartupRpc(
+      1,
+      'initialize',
+      { protocolVersion: 1, clientCapabilities: {} },
+      INITIALIZE_TIMEOUT_MS
+    )
 
     if (!initRes.ok) {
       await proc.terminate()
@@ -649,6 +677,55 @@ function buildAcpSession(
       )
     }
 
+    const resumeId = spawnOptions.resumeExternalSessionId?.trim()
+    const sessionMethod =
+      resumeId && resumeId.length > 0
+        ? spawnOptions.resumeMode === 'load'
+          ? 'session/load'
+          : 'session/resume'
+        : 'session/new'
+    const sessionParams: Record<string, unknown> =
+      resumeId && resumeId.length > 0
+        ? { sessionId: resumeId, cwd: spawnOptions.cwd, mcpServers: [] }
+        : { cwd: spawnOptions.cwd, mcpServers: [] }
+
+    const sessionStartRes = await sendStartupRpc(
+      2,
+      sessionMethod,
+      sessionParams,
+      SESSION_START_TIMEOUT_MS
+    )
+    if (!sessionStartRes.ok) {
+      await proc.terminate()
+      return sessionStartRes
+    }
+    const sessionStartErr = asRecord(sessionStartRes.value.error)
+    let sessionNewResult: Record<string, unknown> | null = null
+    let boundExternalId: string | undefined
+    if (sessionStartErr !== null) {
+      // Stateless minimal ACP shims may return JSON-RPC -32601 Method not found for session/new.
+      if (sessionStartErr.code !== -32601 || (resumeId && resumeId.length > 0)) {
+        await proc.terminate()
+        const errorMessage =
+          asString(sessionStartErr.message) ?? `ACP ${sessionMethod} failed`
+        return err(
+          createHarborError(
+            resumeId && resumeId.length > 0 ? 'NOT_FOUND' : 'UNAVAILABLE',
+            `ACP ${sessionMethod} failed: ${errorMessage}`
+          )
+        )
+      }
+    } else {
+      sessionNewResult = asRecord(sessionStartRes.value.result)
+      boundExternalId =
+        asString(sessionNewResult?.sessionId) ??
+        asString(sessionNewResult?.session_id) ??
+        (resumeId && resumeId.length > 0 ? resumeId : undefined)
+      if (boundExternalId && boundExternalId.length > 0) {
+        acpSessionId = boundExternalId
+      }
+    }
+
     promptCapabilities = acpPromptCapabilities(asRecord(initRes.value.result)?.agentCapabilities)
     startupPhase = false
     emitEvent({
@@ -659,6 +736,27 @@ function buildAcpSession(
       confidence: 1,
       detectedBy: 'adapter'
     })
+    if (boundExternalId && boundExternalId.length > 0) {
+      emitEvent({
+        type: 'agent.session_bound',
+        externalSessionId: boundExternalId,
+        resumable: options?.supportsResume === true
+      })
+    }
+    const initialConfigOptions = normalizeAcpConfigOptions(sessionNewResult)
+    if (initialConfigOptions.length > 0) {
+      emitEvent({
+        type: 'config.updated',
+        options: initialConfigOptions
+      })
+    }
+    const initialCommands = normalizeAcpAvailableCommands(sessionNewResult)
+    if (initialCommands.length > 0) {
+      emitEvent({
+        type: 'commands.updated',
+        commands: initialCommands
+      })
+    }
     syncMeta()
 
     for (const buffered of earlyRuntimeMessages.splice(0, earlyRuntimeMessages.length)) {
@@ -723,6 +821,7 @@ export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentA
 
       const { runStartupAndBind } = buildAcpSession(spawned.value, options.sessionId, {
         agentKind: kind,
+        supportsResume: manifest.supportsResume === true,
         replyOnly: options.replyOnly
       })
       return runStartupAndBind(options)
@@ -741,6 +840,7 @@ export function createAcpAdapter(customManifest?: AgentAdapterManifest): IAgentA
       const proc = wrapHostedPipeProcess(attached.value, options.processHost)
       const { session } = buildAcpSession(proc, options.hostedProcess.sessionId, {
         agentKind: kind,
+        supportsResume: manifest.supportsResume === true,
         reattachFrom: attached.value.info,
         skipStartupHandshake: true
       })

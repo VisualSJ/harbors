@@ -63,6 +63,7 @@ export interface AgentSupervisorOptions {
   readonly harborBinDir?: string
   readonly turnContext?: (sessionId: string, content: string) => string
   readonly beforeSessionSpawn?: (session: SessionRecord) => Promise<void>
+  readonly hasQueuedWork?: (sessionId: SessionId) => boolean
   readonly rateLimitRetry?: RateLimitRetryOptions
 }
 
@@ -132,6 +133,7 @@ export interface IAgentSupervisor {
     content: string,
     options?: {
       readonly attachments?: readonly ResolvedChatAttachment[]
+      readonly clientMessageId?: string
       readonly readOnly?: boolean
       readonly beforeSend?: () => boolean
       readonly userMessage?: boolean

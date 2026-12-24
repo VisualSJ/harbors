@@ -515,4 +515,108 @@ export function createAdapter(ctx) {
     expect(registry.getAdapter('aider-pty')).toBeUndefined()
     expect(existsSync(ptyDir)).toBe(false)
   })
+
+  it('synthesizes fallback turn.started with clientMessageId when a custom plugin omits turn.started and deduplicates delayed plugin echo', async () => {
+    const root = await makeTempDir('hb-p013-fallback-turn-')
+    const pkgDir = path.join(root, 'minimal-plugin')
+    await mkdir(pkgDir, { recursive: true })
+
+    await writeFile(
+      path.join(pkgDir, 'adapter.json'),
+      JSON.stringify({
+        id: 'minimal-plugin',
+        displayName: 'Minimal Plugin',
+        version: '1.0.0',
+        adapterApiVersion: '1.0',
+        minHarborVersion: '0.1.0',
+        description: 'Omits turn.started on sendTurn',
+        driver: 'custom',
+        entry: './index.mjs',
+        defaultCommand: 'sh',
+        supportsStructured: true,
+        supportsPty: false
+      }),
+      'utf8'
+    )
+
+    await writeFile(
+      path.join(pkgDir, 'index.mjs'),
+      `
+export function createAdapter() {
+  return {
+    async spawnStructured(options) {
+      return {
+        ok: true,
+        value: {
+          async sendTurn(prompt) {
+            setTimeout(() => {
+              options.onEvent({ type: 'turn.started', turnId: 'late-plugin-turn', userPrompt: prompt })
+              options.onEvent({ type: 'assistant.delta', turnId: 'late-plugin-turn', text: 'reply:' + prompt })
+              options.onEvent({ type: 'turn.finished', turnId: 'late-plugin-turn', outcome: 'completed' })
+            }, 10)
+            return { ok: true, value: undefined }
+          },
+          async dispose() {}
+        }
+      }
+    }
+  }
+}
+`,
+      'utf8'
+    )
+
+    const trustedPluginsPath = path.join(root, 'trusted-plugins.json')
+    const manifestRaw = await readFile(path.join(pkgDir, 'adapter.json'), 'utf8')
+    const entryBytes = await readFile(path.join(pkgDir, 'index.mjs'))
+    await writeTrustedPluginsFileAtomic(trustedPluginsPath, {
+      'minimal-plugin': {
+        sha256: computeFolderPluginSha256(manifestRaw, entryBytes),
+        source: 'managed'
+      }
+    })
+
+    const registry = createAgentRegistry()
+    const manager = createAgentPluginManager({
+      registry,
+      agentsDir: root,
+      linksFilePath: path.join(root, 'agent-links.json'),
+      trustedPluginsPath,
+      importModule: nativeEsmImport
+    })
+    const snap = await manager.snapshot(true)
+    expect(snap.rejected).toEqual([])
+    const adapter = registry.getAdapter('minimal-plugin')!
+    const spawned = await adapter.spawnStructured({
+      sessionId: 'sess-min-1',
+      workspaceId: 'ws-1',
+      cwd: root
+    })
+    expect(spawned.ok).toBe(true)
+    if (!spawned.ok) return
+
+    const events: Array<{ type: string; turnId?: string; clientMessageId?: string }> = []
+    spawned.value.onEvent((ev: unknown) => events.push(ev as (typeof events)[number]))
+
+    const sendRes = await spawned.value.sendTurn('hello plugin', {
+      clientMessageId: 'cm-plugin-1'
+    })
+    expect(sendRes.ok).toBe(true)
+
+    // Fallback turn.started emitted synchronously before sendTurn returned
+    expect(events[0]).toMatchObject({
+      type: 'turn.started',
+      userPrompt: 'hello plugin',
+      clientMessageId: 'cm-plugin-1'
+    })
+
+    await new Promise((r) => setTimeout(r, 40))
+    // Delayed turn.started from plugin was deduplicated and aliased to host turnId!
+    const startedEvents = events.filter((e) => e.type === 'turn.started')
+    expect(startedEvents).toHaveLength(1)
+    const hostTurnId = startedEvents[0]!.turnId
+    expect(events.find((e) => e.type === 'message.delta')?.turnId).toBe(hostTurnId)
+    expect(events.find((e) => e.type === 'turn.finished')?.turnId).toBe(hostTurnId)
+    await spawned.value.stop()
+  })
 })

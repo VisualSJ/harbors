@@ -28,7 +28,7 @@
 | `agent.detected` | `attachmentCapabilities?: SessionAttachmentCapabilities`、`agentKind: AgentKind`、`mode: 'structured' \| 'pty'`、`confidence: number`、`detectedBy: 'adapter' \| 'process' \| 'hook'` |
 | `agent.exited` | `agentKind: AgentKind`、`exitCode: number \| null`、`confirmed: boolean` |
 | `session.status` | `status: AgentStatus`、`reason?: string`、`retry?: AgentTurnRetryInfo` |
-| `turn.started` | `attachments?: readonly ChatAttachmentMeta[]`、`turnId: TurnId`、`userPrompt?: string`、`workerNotice?: WorkerNotice`、`decisionMessage?: string`、`decisionScope?: readonly string[]` |
+| `turn.started` | `attachments?: readonly ChatAttachmentMeta[]`、`turnId: TurnId`、`clientMessageId?: string`、`userPrompt?: string`、`workerNotice?: WorkerNotice`、`decisionMessage?: string`、`decisionScope?: readonly string[]` |
 | `message.delta` | `turnId: TurnId`、`messageId: string`、`role: 'assistant' \| 'thinking' \| 'system'`、`delta: string` |
 | `tool.started` | `turnId: TurnId`、`toolCallId: string`、`toolName: string`、`toolKind?: string`、`input: unknown` |
 | `tool.finished` | `turnId: TurnId`、`toolCallId: string`、`ok: boolean`、`outputSummary: string`、`durationMs?: number` |

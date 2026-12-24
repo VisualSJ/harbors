@@ -39,7 +39,22 @@ import {
 const SENSITIVE_OVERRIDE_ENV_RE =
   /^(PATH|LD_|DYLD_|NODE_OPTIONS|HARBOR_|HOME|SHELL|SSH_|AWS_|ANTHROPIC_|OPENAI_|GOOGLE_|GEMINI_|GH_|GITHUB_|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|.*_(TOKEN|KEY|SECRET|PASSWORD|COOKIE))$/i
 
-export function createAgentHandlers(ctx: DispatcherContext) {
+export function createAgentHandlers(
+  ctx: DispatcherContext,
+  queueHooks?: {
+    enqueue(input: {
+      readonly id: string
+      readonly sessionId: string
+      readonly content: string
+      readonly attachments: unknown
+      readonly clientMessageId?: string
+      readonly conn?: RpcCallContext['conn']
+    }):
+      | { readonly ok: true; readonly snapshot: import('@harbor/contracts').SessionQueueSnapshot; readonly duplicate: boolean }
+      | { readonly ok: false; readonly response: import('@harbor/contracts').RpcResponse }
+    publishSnapshot(sessionId: string): void
+  }
+) {
   const { workspaceService, sessionService, agentSupervisor, botService } = ctx.deps
   const { withApprovals, denied } = ctx
 
@@ -117,6 +132,8 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         return rpcErr(id, createHarborError('CONFLICT', 'Only the originating Bot conversation may dispatch'))
     }
     const interrupt = asOptionalBoolean(params.interrupt)
+    const enqueueRequested = asOptionalBoolean(params.enqueue) === true
+    const clientMessageId = asNonEmptyString(params.clientMessageId)
     const refs = params.attachments === undefined ? [] : params.attachments
     const invalid = (message: string) => rpcErr(id, createHarborError('INVALID_ARGUMENT', message))
     if (
@@ -137,6 +154,37 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         )
       }
     }
+    if (
+      enqueueRequested &&
+      !interrupt &&
+      !source &&
+      !beforeSend &&
+      frontend &&
+      conn &&
+      ctx.deps.queues &&
+      ctx.deps.queueTurn &&
+      queueHooks
+    ) {
+      const beforeSeq = agentSupervisor.lastAgentSeq?.(sessionId) ?? 0
+      const enqueued = queueHooks.enqueue({
+        id,
+        sessionId,
+        content,
+        attachments: refs,
+        clientMessageId,
+        conn
+      })
+      if (!enqueued.ok) return enqueued.response
+      return rpcOk(id, {
+        sessionId,
+        sent: true,
+        queued: true,
+        ...(enqueued.duplicate ? { duplicate: true } : {}),
+        ...(clientMessageId ? { clientMessageId } : {}),
+        beforeSeq,
+        queue: enqueued.snapshot
+      })
+    }
     const parent = worker?.createdBySessionId
     if (!stopping && source && parent && workers) {
       const prior = workers.prior(parent, asNonEmptyString(params.requestId) ?? id)
@@ -153,6 +201,7 @@ export function createAgentHandlers(ctx: DispatcherContext) {
     }
     const rejected = denied(id, sessionId, interrupt ? 'interrupt' : 'send')
     if (rejected) return rejected
+    const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
     const store = ctx.deps.queues
     if (stopping && conn && store) {
       const q = store.get(sessionId)
@@ -160,19 +209,28 @@ export function createAgentHandlers(ctx: DispatcherContext) {
       delete q.insertSeq
       if (q.items.length && !q.paused) q.paused = 'stopped'
       store.put(sessionId, q)
+      queueHooks?.publishSnapshot(sessionId)
     }
-    const beforeSeq = agentSupervisor.lastAgentSeq(sessionId)
     const chat =
       worker?.botId &&
       !source &&
       frontend
+    const attIds = refs.map((ref) => ref.id)
     const batch = refs.length
-      ? ctx.deps.attachments?.acquire(
-          sessionId,
-          refs.map((ref) => ref.id)
-        )
+      ? ctx.deps.attachments?.acquireAsync
+        ? await ctx.deps.attachments.acquireAsync(sessionId, attIds)
+        : ctx.deps.attachments?.acquire(sessionId, attIds)
       : undefined
-    if (refs.length && !batch) return invalid('Invalid or unavailable attachments, or total exceeds 20 MiB')
+    if (refs.length && !batch) {
+      const reason = ctx.deps.attachments?.explainFailure?.(sessionId, attIds)
+      return invalid(
+        reason === 'missing'
+          ? '附件已过期或不存在，请重新上传后再发送'
+          : reason === 'limit_exceeded'
+            ? '附件总大小超过 20 MiB 限制'
+            : 'Invalid or unavailable attachments, or total exceeds 20 MiB'
+      )
+    }
     let res
     let dispatch: WorkerDispatch | undefined
     try {
@@ -198,8 +256,14 @@ export function createAgentHandlers(ctx: DispatcherContext) {
         agentSupervisor.sendTurn(
           sessionId,
           content,
-          beforeSend || batch || workerContext || interrupt !== undefined
-            ? { beforeSend, interrupt, workerContext, attachments: batch?.attachments }
+          beforeSend || batch || workerContext || interrupt !== undefined || clientMessageId !== undefined
+            ? {
+                beforeSend,
+                interrupt,
+                workerContext,
+                attachments: batch?.attachments,
+                ...(clientMessageId ? { clientMessageId } : {})
+              }
             : undefined
         )
       )

@@ -350,8 +350,14 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
     detach
   }
 
-  const { methods: agents, queued } = createAgentHandlers(ctx)
-  const queue = createQueueHandler(ctx, queued)
+  let queue!: ReturnType<typeof createQueueHandler>
+  const { methods: agents, queued } = createAgentHandlers(ctx, {
+    enqueue: (input) => queue.enqueueMessage(input),
+    publishSnapshot: (sid) => {
+      queue.publishSnapshot(sid)
+    }
+  })
+  queue = createQueueHandler(ctx, queued)
   const methods: RpcMethodTable = {
     [RPC_METHOD.AGENT_QUEUE]: queue.handle,
     ...createSettingsHandlers(ctx),
@@ -659,7 +665,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
       return true
     }
     if (conn.deviceCapabilities && endpoint(conn) !== 'device') {
-      if (eventKind === 'agent' || eventKind === 'agent.historyGap' || eventKind === 'session' || eventKind === 'bot' || eventKind === 'workspace' || eventKind === 'quota') {
+      if (eventKind === 'agent' || eventKind === 'agent.historyGap' || eventKind === 'session' || eventKind === 'queue' || eventKind === 'bot' || eventKind === 'workspace' || eventKind === 'quota') {
         if (conn.deviceCapabilities.workspaceRead !== true) return false
       }
       if (eventKind === 'terminal') {
@@ -725,7 +731,7 @@ export function createRpcDispatcher(deps: RpcDispatcherDeps): RpcDispatcher {
         payload: { ...event.payload, session: withApprovals(event.payload.session) }
       }
     }
-    if (event.kind === 'settings' || event.kind === 'workspace' || event.kind === 'session' || event.kind === 'bot' || event.kind === 'quota') {
+    if (event.kind === 'settings' || event.kind === 'workspace' || event.kind === 'session' || event.kind === 'queue' || event.kind === 'bot' || event.kind === 'quota') {
       for (const state of connections.values()) {
         if (event.kind === 'session') {
           const fact = event.payload
