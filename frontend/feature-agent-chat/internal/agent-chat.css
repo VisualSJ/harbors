@@ -1125,6 +1125,9 @@
 
 /* Joined Bottom Dock (Approval Security Card + Floating Composer) */
 .hb-chat__dock {
+  position: relative;
+  z-index: 2;
+  overflow: visible;
   flex-shrink: 0;
   padding: 6px 20px 16px;
   background: var(--chat-canvas);
@@ -1915,6 +1918,7 @@
 
 .hb-chat__composer-wrap {
   position: relative;
+  overflow: visible;
   display: flex;
   flex-direction: column;
 }

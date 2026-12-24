@@ -1,4 +1,8 @@
-import { expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { expect, it, onTestFinished } from 'vitest'
 import { createEventBus } from '../../../../core/event-bus/index.js'
 import { createWorkerService } from '../../../../core/worker/index.js'
 import type { AgentEvent } from '@harbor/contracts'
@@ -239,6 +243,156 @@ it('handles manual intervention three-state closure: follow-up continues, pure i
     emit(12, { type: 'turn.finished', turnId: 't5', outcome: 'interrupted' })
     expect(workers.get(d2.dispatchId)?.status).toBe('interrupted')
     expect(workers.outbox.due()).toMatchObject([{ dispatchId: d2.dispatchId, seq: 12, outcome: 'interrupted' }])
+  } finally {
+    workers.close()
+  }
+})
+
+it('projects effectiveStatus across post-failure manual recovery (running -> completed -> second failed) without mutating audit rows or waking parent Bot', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harbor-worker-recovery-'))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+  const dbPath = join(dir, 'state.db')
+  const seedDb = new DatabaseSync(dbPath)
+  seedDb.exec(`
+    CREATE TABLE sessions (
+      session_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      agent_kind TEXT,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL,
+      resumable INTEGER NOT NULL DEFAULT 1,
+      created_by_session_id TEXT,
+      management TEXT NOT NULL DEFAULT 'active',
+      agent_mode TEXT NOT NULL DEFAULT 'structured',
+      updated_at_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE agent_events (
+      session_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      timestamp_ms INTEGER NOT NULL,
+      event_json TEXT NOT NULL,
+      PRIMARY KEY (session_id, seq)
+    );
+  `)
+  seedDb
+    .prepare(
+      `INSERT INTO sessions (session_id, workspace_id, agent_kind, title, status, resumable, created_by_session_id, updated_at_ms)
+       VALUES ('w', 'ws_1', 'codex', 'Worker Fix', 'running', 1, 'p', 100)`
+    )
+    .run()
+  const insertEvent = (seq: number, event: AgentEvent) => {
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.prepare(
+        'INSERT INTO agent_events (session_id, seq, timestamp_ms, event_json) VALUES (?, ?, ?, ?)'
+      ).run('w', seq, seq * 10, JSON.stringify(event))
+    } finally {
+      db.close()
+    }
+  }
+  const updateRuntime = (status: string, updatedAtMs: number) => {
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.prepare('UPDATE sessions SET status=?, updated_at_ms=? WHERE session_id=?').run(
+        status,
+        updatedAtMs,
+        'w'
+      )
+    } finally {
+      db.close()
+    }
+  }
+  seedDb.close()
+
+  const bus = createEventBus()
+  const workers = createWorkerService(dbPath, bus)
+  const publish = (seq: number, event: AgentEvent) => {
+    insertEvent(seq, event)
+    bus.publish({
+      kind: 'agent',
+      payload: { sessionId: 'w', workspaceId: 'ws_1', seq, timestampMs: seq * 10, event }
+    })
+  }
+  try {
+    const d = workers.start({
+      workerSessionId: 'w',
+      parentSessionId: 'p',
+      botId: 'bot_1',
+      title: 'Fix release gate',
+      requestId: 'req_fail_1',
+      source: 'bot',
+      beforeSeq: 0
+    })
+    publish(1, { type: 'turn.started', turnId: 't_dispatch' })
+    updateRuntime('error', 200)
+    publish(2, {
+      type: 'turn.finished',
+      turnId: 't_dispatch',
+      outcome: 'failed',
+      errorMessage: 'quota exceeded'
+    })
+
+    expect(workers.get(d.dispatchId)?.status).toBe('failed')
+    expect(workers.outbox.due()).toHaveLength(1)
+    workers.outbox.consume(d.dispatchId, 2)
+    expect(workers.effectiveStatus('w', 'error')).toBe('failed')
+    expect(workers.context('p')).toContain('"status":"failed"')
+
+    // 1) User manually resumes Worker: live status becomes running -> effectiveStatus projects running
+    updateRuntime('running', 300)
+    publish(3, { type: 'turn.started', turnId: 't_manual_1' })
+    expect(workers.effectiveStatus('w', 'running')).toBe('running')
+    expect(workers.latest('w')?.status).toBe('failed')
+    expect(workers.outbox.due()).toEqual([])
+
+    // 2) Manual turn finishes in SQLite BEFORE agent event fires on eventBus (event-bridge commit order)
+    insertEvent(4, { type: 'turn.finished', turnId: 't_manual_1', outcome: 'completed' })
+    updateRuntime('idle', 400)
+    expect(workers.effectiveStatus('w', 'idle')).toBe('completed')
+    bus.publish({
+      kind: 'agent',
+      payload: {
+        sessionId: 'w',
+        workspaceId: 'ws_1',
+        seq: 4,
+        timestampMs: 40,
+        event: { type: 'turn.finished', turnId: 't_manual_1', outcome: 'completed' }
+      }
+    })
+    expect(workers.effectiveStatus('w', 'idle')).toBe('completed')
+    expect(workers.context('p')).toContain('"status":"completed"')
+    expect(workers.context('p')).not.toContain('"status":"failed"')
+    // Audit row & outbox remain strictly untouched
+    expect(workers.latest('w')).toMatchObject({
+      dispatchId: d.dispatchId,
+      status: 'failed',
+      endSeq: 2
+    })
+    expect(workers.outbox.due()).toEqual([])
+
+    // 3) Persisted recovery survives daemon restart
+    const restarted = createWorkerService(dbPath, createEventBus())
+    try {
+      expect(restarted.effectiveStatus('w', 'dormant')).toBe('completed')
+      expect(restarted.context('p')).toContain('"status":"completed"')
+    } finally {
+      restarted.close()
+    }
+
+    // 4) A subsequent manual turn that fails reverts effectiveStatus back to failed
+    updateRuntime('running', 500)
+    publish(5, { type: 'turn.started', turnId: 't_manual_2' })
+    expect(workers.effectiveStatus('w', 'running')).toBe('running')
+    updateRuntime('error', 600)
+    publish(6, {
+      type: 'turn.finished',
+      turnId: 't_manual_2',
+      outcome: 'failed',
+      errorMessage: 'broken again'
+    })
+    expect(workers.effectiveStatus('w', 'error')).toBe('failed')
+    expect(workers.context('p')).toContain('"status":"failed"')
+    expect(workers.outbox.due()).toEqual([])
   } finally {
     workers.close()
   }

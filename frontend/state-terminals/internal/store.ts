@@ -476,11 +476,14 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
     if (ev.type !== 'agent.detected' && ev.type !== 'agent.session_bound' &&
         ev.type !== 'session.status' && ev.type !== 'approval.requested' &&
         ev.type !== 'turn.started' && ev.type !== 'turn.finished' && ev.type !== 'agent.exited') return
+    const isRemote = Boolean(resourceHost(envelope.sessionId))
+    let remoteUpdated: SessionRecord | null = null
     set((state) => {
       const target = state.sessions.find((s) => s.sessionId === envelope.sessionId)
-      // Modern servers publish authoritative runtime and capability updates.
-      // Legacy agent hints may describe a past turn, not the current runtime.
-      if (!target || target.management === 'archived' || target.capabilities) return state
+      // Modern local servers publish authoritative runtime and capability updates.
+      // Cross-host peer streams do not push session.updated, so remote sessions
+      // apply live streaming turn/status hints directly.
+      if (!target || target.management === 'archived' || (target.capabilities && !isRemote)) return state
 
       let updated: SessionRecord | null = null
       if (ev.type === 'agent.detected') {
@@ -534,10 +537,14 @@ export const useTerminalsStore = create<TerminalsState>((set, get) => ({
 
       if (!updated) return state
       pendingList?.set(updated.sessionId, updated)
+      if (isRemote) remoteUpdated = updated
       return {
         sessions: state.sessions.map((s) => (s.sessionId === envelope.sessionId ? updated : s))
       }
     })
+    if (remoteUpdated) {
+      notifyRemoteSessionEvent({ type: 'upsert', session: remoteUpdated })
+    }
   },
 
   clearError: () => set({ error: null }),

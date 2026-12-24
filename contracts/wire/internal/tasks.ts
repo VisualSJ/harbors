@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { PermissionTier } from '../../events/index.js'
-import { redactSensitiveText } from '../../primitives/index.js'
+import { redactSensitiveText, truncateUtf16Safe } from '../../primitives/index.js'
 
 export const TaskUidSchema = z.string().trim().min(1).max(128)
 export type TaskUid = z.infer<typeof TaskUidSchema>
@@ -791,16 +791,52 @@ export function buildTaskPromptContext(
   }
 }
 
+export interface TaskPromptFormatOptions extends Pick<TaskPromptBuildOptions, 'isCrossHost'> {
+  readonly maxLength?: number
+}
+
+const CROSS_HOST_NOTE_ITEM_CAP = 1_200
+
+function assembleTaskPromptSections(parts: {
+  readonly titleText: string
+  readonly metaBlock: string
+  readonly descBody: string
+  readonly accBody: string
+  readonly commentsBody: string
+  readonly relationLines: readonly string[]
+}): string {
+  if (
+    !parts.descBody &&
+    !parts.accBody &&
+    !parts.metaBlock &&
+    !parts.commentsBody &&
+    parts.relationLines.length === 0
+  ) {
+    return parts.titleText
+  }
+  const sections: string[] = [`# ${parts.titleText}`]
+  if (parts.metaBlock) sections.push(parts.metaBlock)
+  if (parts.descBody) sections.push(`## 任务描述\n\n${parts.descBody}`)
+  if (parts.accBody) sections.push(`## 验收标准\n\n${parts.accBody}`)
+  if (parts.commentsBody) sections.push(`## 补充备注\n\n${parts.commentsBody}`)
+  if (parts.relationLines.length > 0) sections.push(`## 上下文关系\n\n${parts.relationLines.join('\n')}`)
+  return sections.join('\n\n')
+}
+
 export function formatTaskPrompt(
   task: Pick<TaskRecord, 'title' | 'description' | 'acceptance'> &
     Partial<Pick<TaskRecord, 'priority' | 'planned' | 'due' | 'tags' | 'source' | 'history'>>,
   context?: TaskPromptContext,
-  options?: Pick<TaskPromptBuildOptions, 'isCrossHost'>
+  options?: TaskPromptFormatOptions
 ): string {
   const isCrossHost = options?.isCrossHost === true
+  const maxLength =
+    options?.maxLength !== undefined && Number.isFinite(options.maxLength) && options.maxLength > 0
+      ? Math.floor(options.maxLength)
+      : undefined
   const titleText = task.title.trim()
-  const descText = task.description.trim()
-  const accText = task.acceptance.trim()
+  let descBody = task.description.trim()
+  let accBody = task.acceptance.trim()
   const plannedText = typeof task.planned === 'string' ? task.planned.trim() : ''
   const hasDue = typeof task.due === 'number' && Number.isFinite(task.due)
   const tags = (task.tags ?? []).map((t) => t.trim()).filter(Boolean)
@@ -819,14 +855,16 @@ export function formatTaskPrompt(
   if (tags.length > 0) metaLines.push(`- 标签：${tags.join(', ')}`)
   if (sourceText) metaLines.push(`- 来源：${sourceText}`)
   if (sourceRuleTitle) metaLines.push(`- 周期规则：${sourceRuleTitle}`)
+  let metaBlock = metaLines.join('\n')
 
   const comments = (task.history ?? [])
     .map((entry, idx) => ({ entry, idx }))
     .filter(({ entry }) => entry.action === 'comment' && entry.author !== 'system' && entry.note.trim().length > 0)
     .sort((a, b) => a.entry.time - b.entry.time || a.idx - b.idx)
     .map(({ entry }) => entry.note.trim())
+  let commentsBody = comments.length > 0 ? comments.map((c) => `- ${c}`).join('\n') : ''
 
-  const relationLines: string[] = []
+  let relationLines: string[] = []
   if (context?.parent?.title.trim()) {
     relationLines.push(`- 所属父任务：${context.parent.title.trim()}`)
   }
@@ -842,51 +880,121 @@ export function formatTaskPrompt(
     relationLines.push('- 前置任务：')
     for (const d of validDeps) {
       const base = `  - [${formatPromptStatus(d.status)}] ${d.title.trim()}`
-      if (d.completionNote?.trim()) {
+      const rawCompNote = d.completionNote?.trim()
+      const compNote =
+        rawCompNote && maxLength !== undefined
+          ? truncateUtf16Safe(rawCompNote, CROSS_HOST_NOTE_ITEM_CAP)
+          : rawCompNote
+      if (compNote) {
         if (isCrossHost) {
           relationLines.push(base)
-          relationLines.push(`    - 完成说明：\n${wrapCrossHostContextBlock('completionNote', d.completionNote.trim())}`)
+          relationLines.push(`    - 完成说明：\n${wrapCrossHostContextBlock('completionNote', compNote)}`)
         } else {
-          relationLines.push(`${base} — ${d.completionNote.trim()}`)
+          relationLines.push(`${base} — ${compNote}`)
         }
       } else {
         relationLines.push(base)
       }
-      if (d.sessionPreview?.trim()) {
+      const rawPreview = d.sessionPreview?.trim()
+      const preview =
+        rawPreview && maxLength !== undefined
+          ? truncateUtf16Safe(rawPreview, CROSS_HOST_NOTE_ITEM_CAP)
+          : rawPreview
+      if (preview) {
         if (isCrossHost) {
-          relationLines.push(`    - 关联会话摘要：\n${wrapCrossHostContextBlock('sessionPreview', d.sessionPreview.trim())}`)
+          relationLines.push(`    - 关联会话摘要：\n${wrapCrossHostContextBlock('sessionPreview', preview)}`)
         } else {
-          relationLines.push(`    - 关联会话摘要：${d.sessionPreview.trim()}`)
+          relationLines.push(`    - 关联会话摘要：${preview}`)
         }
       }
     }
   }
 
-  if (
-    !descText &&
-    !accText &&
-    metaLines.length === 0 &&
-    comments.length === 0 &&
-    relationLines.length === 0
-  ) {
-    return titleText
+  let prompt = assembleTaskPromptSections({
+    titleText,
+    metaBlock,
+    descBody,
+    accBody,
+    commentsBody,
+    relationLines
+  })
+  if (maxLength === undefined || prompt.length <= maxLength) {
+    return prompt
   }
 
-  const sections: string[] = [`# ${titleText}`]
-  if (metaLines.length > 0) {
-    sections.push(metaLines.join('\n'))
+  // Step 1: Trim supplementary comments first.
+  if (commentsBody) {
+    const over = prompt.length - maxLength
+    const target = commentsBody.length - over - 8
+    commentsBody = target > 16 ? truncateUtf16Safe(commentsBody, target, '\n…') : ''
+    prompt = assembleTaskPromptSections({ titleText, metaBlock, descBody, accBody, commentsBody, relationLines })
+    if (prompt.length <= maxLength) return prompt
   }
-  if (descText) {
-    sections.push(`## 任务描述\n\n${descText}`)
+
+  // Step 2: Drop whole trailing relation items if relation section alone exceeds 25% of budget
+  // (never slicing mid-item, so CROSS_HOST_BOUNDARY_BEGIN/END pairs stay balanced).
+  const relationCap = Math.max(256, Math.floor(maxLength * 0.25))
+  while (relationLines.length > 1 && relationLines.join('\n').length > relationCap && prompt.length > maxLength) {
+    relationLines = relationLines.slice(0, -1)
+    prompt = assembleTaskPromptSections({
+      titleText,
+      metaBlock,
+      descBody,
+      accBody,
+      commentsBody,
+      relationLines: [...relationLines, '  - …']
+    })
   }
-  if (accText) {
-    sections.push(`## 验收标准\n\n${accText}`)
+  if (relationLines.length > 0 && relationLines.join('\n').length > relationCap) {
+    relationLines = [...relationLines, '  - …']
   }
-  if (comments.length > 0) {
-    sections.push(`## 补充备注\n\n${comments.map((c) => `- ${c}`).join('\n')}`)
+  if (prompt.length <= maxLength) return prompt
+
+  // Step 3: Proportionally clamp description and acceptance bodies.
+  if (descBody || accBody) {
+    const skeletonLen = assembleTaskPromptSections({
+      titleText,
+      metaBlock,
+      descBody: descBody ? 'x' : '',
+      accBody: accBody ? 'x' : '',
+      commentsBody,
+      relationLines
+    }).length - (descBody ? 1 : 0) - (accBody ? 1 : 0)
+    const available = Math.max(0, maxLength - skeletonLen)
+    if (descBody && accBody) {
+      const total = descBody.length + accBody.length
+      let descCap = Math.floor((available * descBody.length) / total)
+      let accCap = available - descCap
+      const minShare = Math.min(240, Math.floor(available / 2))
+      if (descBody.length > minShare && descCap < minShare) {
+        descCap = minShare
+        accCap = available - descCap
+      } else if (accBody.length > minShare && accCap < minShare) {
+        accCap = minShare
+        descCap = available - accCap
+      }
+      descBody = descCap > 0 ? truncateUtf16Safe(descBody, descCap, '…') : ''
+      accBody = accCap > 0 ? truncateUtf16Safe(accBody, accCap, '…') : ''
+    } else if (descBody) {
+      descBody = available > 0 ? truncateUtf16Safe(descBody, available, '…') : ''
+    } else {
+      accBody = available > 0 ? truncateUtf16Safe(accBody, available, '…') : ''
+    }
+    prompt = assembleTaskPromptSections({ titleText, metaBlock, descBody, accBody, commentsBody, relationLines })
+    if (prompt.length <= maxLength) return prompt
   }
-  if (relationLines.length > 0) {
-    sections.push(`## 上下文关系\n\n${relationLines.join('\n')}`)
+
+  // Step 4: Drop whole trailing relation items completely before any raw fallback so boundary pairs never break.
+  while (relationLines.length > 0 && prompt.length > maxLength) {
+    relationLines = relationLines.slice(0, -1)
+    prompt = assembleTaskPromptSections({ titleText, metaBlock, descBody, accBody, commentsBody, relationLines })
   }
-  return sections.join('\n\n')
+  if (prompt.length <= maxLength) return prompt
+
+  if (metaBlock) {
+    metaBlock = ''
+    prompt = assembleTaskPromptSections({ titleText, metaBlock, descBody, accBody, commentsBody, relationLines })
+    if (prompt.length <= maxLength) return prompt
+  }
+  return truncateUtf16Safe(prompt, maxLength)
 }

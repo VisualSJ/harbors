@@ -2,7 +2,7 @@ import {
   builtInSessionTypes, createLifecycle, stateFor, type SessionLifecycle, type SessionTypeDefinition
 } from './lifecycle.js'
 import { randomUUID } from 'node:crypto'
-import { createHarborError, err, ok } from '@harbor/contracts'
+import { createHarborError, err, MAX_SESSION_TITLE_LENGTH, ok, truncateUtf16Safe } from '@harbor/contracts'
 import type {
   AgentEventEnvelope,
   AgentKind,
@@ -220,7 +220,10 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         runtimeState: live ? 'online' : 'exited',
         workspaceId: input.workspaceId,
         cwd: created.value.cwd || input.cwd,
-        title: input.title?.trim() || created.value.title || 'Terminal',
+        title: truncateUtf16Safe(
+          input.title?.trim() || created.value.title?.trim() || 'Terminal',
+          MAX_SESSION_TITLE_LENGTH
+        ),
         agentMode: input.agentKind ? 'pty' : 'none',
         agentKind: input.agentKind ?? null,
         createdBySessionId: input.createdBySessionId ?? null,
@@ -244,7 +247,10 @@ export function createSessionService(options: SessionServiceOptions): ISessionSe
         sessionId: input.sessionId ?? `sess_${randomUUID()}`,
         workspaceId: input.workspaceId,
         cwd: input.cwd,
-        title: input.title?.trim() || (input.agentKind ? `${input.agentKind} agent` : 'Agent'),
+        title: truncateUtf16Safe(
+          input.title?.trim() || (input.agentKind ? `${input.agentKind} agent` : 'Agent'),
+          MAX_SESSION_TITLE_LENGTH
+        ),
         agentMode: input.agentMode,
         agentKind: input.agentKind,
         launch: input.launch,

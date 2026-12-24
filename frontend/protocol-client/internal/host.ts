@@ -5,6 +5,7 @@ const references = [
   'sessionId',
   'botId',
   'assigneeBotId',
+  'launchSessionId',
   'mainSessionId',
   'createdBySessionId',
   'createdByBotId',
@@ -13,8 +14,20 @@ const references = [
   'parentSessionId'
 ]
 
-export function targetHost(params: unknown) {
-  if (!params || typeof params !== 'object') return ''
+const localLedgerMethods = new Set(['task.list', 'task.change'])
+
+function paramOnHost(host: string, id: string, allowCrossHost: boolean) {
+  return allowCrossHost && Boolean(resourceHost(id)) && resourceHost(id) !== host
+    ? id
+    : onHostId(host, id)
+}
+
+function qualifyOnHost(host: string, id: string) {
+  return resourceHost(id) ? id : hostKey(host, id)
+}
+
+export function targetHost(params: unknown, method = '') {
+  if (localLedgerMethods.has(method) || !params || typeof params !== 'object') return ''
   for (const field of references) {
     const id = (params as Record<string, unknown>)[field]
     if (typeof id === 'string' && resourceHost(id)) return resourceHost(id)
@@ -22,20 +35,29 @@ export function targetHost(params: unknown) {
   return ''
 }
 
-export function hostParams(host: string, params: unknown) {
+export function hostParams(host: string, params: unknown, method = '') {
+  const allowCrossHost = method === 'task.change'
   const result = { ...(params as Record<string, unknown>) }
   for (const field of references) {
     const id = result[field]
-    if (typeof id === 'string') result[field] = onHostId(host, id)
+    if (typeof id === 'string') result[field] = paramOnHost(host, id, allowCrossHost)
   }
   if (result.fields && typeof result.fields === 'object') {
     const fields = { ...(result.fields as Record<string, unknown>) }
     for (const field of references) {
       const id = fields[field]
-      if (typeof id === 'string') fields[field] = onHostId(host, id)
+      if (typeof id === 'string') fields[field] = paramOnHost(host, id, allowCrossHost)
     }
     if (Array.isArray(fields.sessionIds)) {
-      fields.sessionIds = fields.sessionIds.map((id) => onHostId(host, String(id)))
+      fields.sessionIds = fields.sessionIds.map((id) => paramOnHost(host, String(id), allowCrossHost))
+    }
+    if (fields.sessionRefs && typeof fields.sessionRefs === 'object') {
+      fields.sessionRefs = Object.fromEntries(
+        Object.entries(fields.sessionRefs as Record<string, unknown>).map(([k, v]) => [
+          paramOnHost(host, k, allowCrossHost),
+          v
+        ])
+      )
     }
     result.fields = fields
   }
@@ -49,15 +71,17 @@ export function hostReply(host: string, value: unknown): unknown {
   const row = { ...(value as Record<string, unknown>) }
   for (const field of references) {
     const id = row[field]
-    if (typeof id === 'string') row[field] = hostKey(host, id)
+    if (typeof id === 'string') row[field] = qualifyOnHost(host, id)
   }
   if (Array.isArray(row.sessionIds)) {
-    row.sessionIds = row.sessionIds.map((id) => hostKey(host, String(id)))
+    row.sessionIds = row.sessionIds.map((id) => qualifyOnHost(host, String(id)))
   }
-  if (row.sessionMirrors && typeof row.sessionMirrors === 'object') {
-    row.sessionMirrors = Object.fromEntries(
-      Object.entries(row.sessionMirrors as Record<string, unknown>).map(([k, v]) => [hostKey(host, k), v])
-    )
+  for (const mapField of ['sessionMirrors', 'sessionRefs'] as const) {
+    if (row[mapField] && typeof row[mapField] === 'object') {
+      row[mapField] = Object.fromEntries(
+        Object.entries(row[mapField] as Record<string, unknown>).map(([k, v]) => [qualifyOnHost(host, k), v])
+      )
+    }
   }
   for (const field of [
     'execution',
@@ -67,6 +91,7 @@ export function hostReply(host: string, value: unknown): unknown {
     'workspace',
     'events',
     'pendingApprovals',
+    'runs',
     'snapshot',
     'control',
     'page'

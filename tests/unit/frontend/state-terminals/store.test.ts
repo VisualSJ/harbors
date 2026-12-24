@@ -1,7 +1,12 @@
 import { ok, RPC_METHOD, type Result, type SessionRecord } from '@harbor/contracts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sharedProtocolClient } from '../../../../frontend/protocol-client/index.js'
-import { dispatchPtyData, subscribePtyChunks, useTerminalsStore } from '../../../../frontend/state-terminals/index.js'
+import {
+  dispatchPtyData,
+  subscribePtyChunks,
+  subscribeRemoteSessionEvent,
+  useTerminalsStore
+} from '../../../../frontend/state-terminals/index.js'
 
 const SESSION_A: SessionRecord = {
   sessionId: 'sess-a',
@@ -371,5 +376,79 @@ describe('LAN terminal views', () => {
     expect(write).not.toHaveBeenCalled()
     expect(rpc).toHaveBeenCalledTimes(3)
     expect(useTerminalsStore.getState().controlBySession[sessionId]).toEqual(initial)
+  })
+})
+
+describe('cross-host streaming agent session hints', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    useTerminalsStore.getState().reset()
+  })
+
+  it('updates cross-host sessions with capabilities from live turn/status events and notifies remote catalog subscribers while keeping local capability sessions server-authoritative', () => {
+    const store = useTerminalsStore.getState()
+    const peerHost = 'd'.repeat(64)
+    const remoteSession: SessionRecord = {
+      ...SESSION_A,
+      sessionId: `@${peerHost}/sess_remote_1`,
+      workspaceId: `@${peerHost}/ws_remote`,
+      status: 'error',
+      capabilities: ['rename', 'send'],
+      updatedAtMs: 1_000
+    }
+    const localSession: SessionRecord = {
+      ...SESSION_A,
+      sessionId: 'sess_local_1',
+      status: 'idle',
+      capabilities: ['rename', 'send'],
+      updatedAtMs: 1_000
+    }
+    store.applySessionEvent({ type: 'session.created', session: remoteSession })
+    store.applySessionEvent({ type: 'session.created', session: localSession })
+
+    const remoteEvents: Array<{ type: string; session?: SessionRecord }> = []
+    const unsub = subscribeRemoteSessionEvent((ev) => {
+      remoteEvents.push(ev.type === 'upsert' ? { type: ev.type, session: ev.session } : { type: ev.type })
+    })
+
+    try {
+      // Local session with capabilities ignores hint (waits for authoritative session.updated)
+      store.applyAgentSessionHint({
+        sessionId: localSession.sessionId,
+        workspaceId: localSession.workspaceId,
+        seq: 1,
+        timestampMs: 2_000,
+        event: { type: 'turn.started', turnId: 't_local' }
+      })
+      expect(
+        useTerminalsStore.getState().sessions.find((s) => s.sessionId === localSession.sessionId)?.status
+      ).toBe('idle')
+
+      // Cross-host session immediately reflects turn.started -> running and turn.finished -> idle
+      store.applyAgentSessionHint({
+        sessionId: remoteSession.sessionId,
+        workspaceId: remoteSession.workspaceId,
+        seq: 10,
+        timestampMs: 3_000,
+        event: { type: 'turn.started', turnId: 't_remote_recover' }
+      })
+      expect(
+        useTerminalsStore.getState().sessions.find((s) => s.sessionId === remoteSession.sessionId)
+      ).toMatchObject({ status: 'running', updatedAtMs: 3_000 })
+
+      store.applyAgentSessionHint({
+        sessionId: remoteSession.sessionId,
+        workspaceId: remoteSession.workspaceId,
+        seq: 11,
+        timestampMs: 4_000,
+        event: { type: 'turn.finished', turnId: 't_remote_recover', outcome: 'completed' }
+      })
+      expect(
+        useTerminalsStore.getState().sessions.find((s) => s.sessionId === remoteSession.sessionId)
+      ).toMatchObject({ status: 'idle', updatedAtMs: 4_000 })
+      expect(remoteEvents.map((e) => e.session?.status)).toEqual(['running', 'idle'])
+    } finally {
+      unsub()
+    }
   })
 })

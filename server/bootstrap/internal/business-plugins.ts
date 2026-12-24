@@ -3,10 +3,14 @@ import { createUncertainBackoff } from './remote-reconcile.js'
 import {
   hostKey,
   isRecurringSchedule,
+  MAX_DELEGATE_PROMPT_LENGTH,
+  MAX_SESSION_TITLE_LENGTH,
   onHostId,
   resourceHost,
   sanitizeLogArg,
+  sliceUtf16Safe,
   taskReservedSessionId,
+  truncateUtf16Safe,
   type IEventBus,
   type NodeDelegateResult,
   type PermissionTier,
@@ -103,14 +107,19 @@ function resolveTaskLaunchModes(task: TaskRecord): {
   return safetyMode ? { safetyMode } : {}
 }
 
-function buildTaskSessionTitle(task: TaskRecord): string {
-  if (!task.activeCycleRunId) return task.title.slice(0, 120)
+export function buildTaskSessionTitle(
+  task: Pick<TaskRecord, 'title' | 'activeCycleRunId' | 'runs' | 'schedule'>
+): string {
+  const baseTitle = task.title.trim()
+  if (!task.activeCycleRunId) return truncateUtf16Safe(baseTitle, MAX_SESSION_TITLE_LENGTH)
   const run = task.runs?.find((r) => r.runId === task.activeCycleRunId)
   const ts = run?.triggeredAtMs ?? run?.scheduledAtMs ?? Date.now()
   const label = formatScheduledRunLabel(ts, task.schedule?.recurrence?.timeZone)
   const suffix = ` · ${label}`
-  const maxBase = Math.max(1, 120 - suffix.length)
-  return `${task.title.slice(0, maxBase)}${suffix}`
+  const maxBase = Math.max(0, MAX_SESSION_TITLE_LENGTH - suffix.length)
+  return maxBase > 0
+    ? `${truncateUtf16Safe(baseTitle, maxBase)}${suffix}`
+    : sliceUtf16Safe(suffix.trim(), MAX_SESSION_TITLE_LENGTH)
 }
 
 interface Services {
@@ -234,7 +243,10 @@ export function createBusinessPlugins(
         } else if (taskLauncher.isLedgerPeer?.(targetHost) || !taskLauncher.startRemoteConversation) continue
         launchingTasks.add(ready.id)
         activeRunning++
-        const prompt = formatTaskPrompt(ready, promptContext, { isCrossHost: true })
+        const prompt = formatTaskPrompt(ready, promptContext, {
+          isCrossHost: true,
+          maxLength: MAX_DELEGATE_PROMPT_LENGTH
+        })
         const rawBotId = onHostId(targetHost, ready.assigneeBotId)
         const launchOptions = {
           ...(resolvedModes.safetyMode ? { safetyMode: resolvedModes.safetyMode } : {}),
@@ -260,9 +272,10 @@ export function createBusinessPlugins(
               else backoff.recordRunning(ready.id, targetHost)
               return
             }
+            const rawHostName = (started.hostName ?? taskLauncher.peerName?.(targetHost))?.trim()
             const snapshot: TaskSessionSnapshot = {
               hostId: targetHost,
-              hostName: started.hostName ?? taskLauncher.peerName?.(targetHost),
+              ...(rawHostName ? { hostName: truncateUtf16Safe(rawHostName, 120) } : {}),
               title,
               kind: 'bot',
               lastState: started.lastState ?? 'running'

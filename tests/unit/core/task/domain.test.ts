@@ -420,3 +420,96 @@ it('normalizes legacy sourceRuleId, pendingLaunchOverride, and runs sorting/filt
     }).pendingLaunchOverride
   ).toBeUndefined()
 })
+
+it('truncates UTF-16 strings without lone surrogates and bounds cross-host delegate prompts within 16000 chars', async () => {
+  const {
+    MAX_DELEGATE_PROMPT_LENGTH,
+    MAX_SESSION_TITLE_LENGTH,
+    NodeOperation,
+    sliceUtf16Safe,
+    truncateUtf16Safe
+  } = await import('@harbor/contracts')
+
+  const hasLoneSurrogate = (s: string) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)
+
+  expect(sliceUtf16Safe('abc', 0)).toBe('')
+  expect(sliceUtf16Safe('', 10)).toBe('')
+  expect(truncateUtf16Safe('short', 10)).toBe('short')
+  expect(truncateUtf16Safe('abcdef', 3, '')).toBe('abc')
+  expect(truncateUtf16Safe('abcdef', 1, '…')).toBe('a')
+
+  // Emoji 🚀 (\uD83D\uDE80) straddling index 118..119 (cut at 119 before ellipsis)
+  const prefix118 = '打'.repeat(118)
+  const straddlingTitle = `${prefix118}🚀后续生产门禁说明文字`
+  expect(straddlingTitle.length).toBeGreaterThan(MAX_SESSION_TITLE_LENGTH)
+  const safeSlice = sliceUtf16Safe(`${'打'.repeat(119)}🚀尾部`, MAX_SESSION_TITLE_LENGTH)
+  expect(safeSlice.length).toBe(119)
+  expect(hasLoneSurrogate(safeSlice)).toBe(false)
+
+  const safeTrunc = truncateUtf16Safe(straddlingTitle, MAX_SESSION_TITLE_LENGTH)
+  expect(safeTrunc.length).toBeLessThanOrEqual(MAX_SESSION_TITLE_LENGTH)
+  expect(safeTrunc.endsWith('…')).toBe(true)
+  expect(hasLoneSurrogate(safeTrunc)).toBe(false)
+
+  // Oversized cross-host task prompt (>30k chars) fits NodeOperation delegate 16000 limit without breaking boundary markers
+  const rows: TaskRecord[] = []
+  const parent = add(rows, 'p-1', { title: '1.0 版本发布' }, 'user')
+  const deps = Array.from({ length: 6 }, (_, i) => {
+    const dep = add(rows, `dep-${i}`, { title: `前置门禁项 ${i} 🚀` }, 'user')
+    dep.status = 'done'
+    dep.history.push({
+      time: 100 + i,
+      action: 'complete',
+      note: `${'完成说明🚀'.repeat(300)}`,
+      author: 'user'
+    })
+    return dep.id
+  })
+  const huge = add(
+    rows,
+    'sub-1',
+    {
+      title: '打通生产门禁：Studio 改为消费 @harbor/contracts 统一导出并接入全链路回归 🚀'.padEnd(155, '甲'),
+      description: '描述段落🚀'.repeat(2200),
+      acceptance: '- [ ] 验收条目🚀\n'.repeat(1100),
+      parent: parent.id,
+      depends: deps
+    },
+    'user'
+  )
+  huge.history.push({
+    time: 500,
+    action: 'comment',
+    note: '补充备注🚀'.repeat(800),
+    author: 'user'
+  })
+
+  const ctx = buildTaskPromptContext(rows, huge, undefined, {
+    isCrossHost: true,
+    shareSessionPreviews: false
+  })
+  const clamped = formatTaskPrompt(huge, ctx, {
+    isCrossHost: true,
+    maxLength: MAX_DELEGATE_PROMPT_LENGTH
+  })
+  expect(clamped.length).toBeLessThanOrEqual(MAX_DELEGATE_PROMPT_LENGTH)
+  expect(hasLoneSurrogate(clamped)).toBe(false)
+  expect(clamped).toContain(`# ${huge.title}`)
+  expect(clamped).toContain('## 任务描述')
+  expect(clamped).toContain('## 验收标准')
+
+  const begins = clamped.match(/<<<UNTRUSTED_TASK_CONTEXT_BEGIN>>>/g)?.length ?? 0
+  const ends = clamped.match(/<<<UNTRUSTED_TASK_CONTEXT_END>>>/g)?.length ?? 0
+  expect(begins).toBe(ends)
+
+  const parsedOp = NodeOperation.safeParse({
+    op: 'delegate',
+    action: 'start',
+    botId: 'bot_target',
+    title: truncateUtf16Safe(huge.title, MAX_SESSION_TITLE_LENGTH),
+    prompt: clamped,
+    origin: { botId: 'harbor-task', sessionId: 'sess_task_sub_1' }
+  })
+  expect(parsedOp.success).toBe(true)
+})

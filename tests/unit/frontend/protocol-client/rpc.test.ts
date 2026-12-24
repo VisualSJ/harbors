@@ -261,3 +261,81 @@ it.each([
   expect(Socket.active.requests.map(request => request.method)).toEqual(['hello'])
   client.disconnect()
 })
+
+it('routes remote bot.createSession via node.call while keeping local task.change(link) on the connected host', async () => {
+  const peer = 'e'.repeat(64)
+  const { client, ws } = await connected()
+
+  const createCall = client.call(RPC_METHOD.BOT_CREATE_SESSION, {
+    botId: `@${peer}/bot_remote`,
+    title: 'Remote subtask'
+  })
+  expect(ws.requests[0]).toMatchObject({
+    method: 'node.call',
+    params: {
+      nodeId: peer,
+      input: {
+        op: 'workbench',
+        method: 'bot.createSession',
+        params: { botId: 'bot_remote', title: 'Remote subtask' }
+      }
+    }
+  })
+  ws.reply(ws.requests[0]!, {
+    id: 'remote-1',
+    result: {
+      sessionId: 'sess_remote_1',
+      workspaceId: '__harbor_bots__',
+      botId: 'bot_remote',
+      title: 'Remote subtask'
+    }
+  })
+  const created = await createCall
+  expect(created).toEqual({
+    ok: true,
+    value: {
+      sessionId: `@${peer}/sess_remote_1`,
+      workspaceId: `@${peer}/__harbor_bots__`,
+      botId: `@${peer}/bot_remote`,
+      title: 'Remote subtask'
+    }
+  })
+
+  const linkViaCallHost = client.callHost('', RPC_METHOD.TASK_CHANGE, {
+    action: 'link',
+    id: 't_local_1',
+    version: 1,
+    sessionId: `@${peer}/sess_remote_1`
+  })
+  expect(ws.requests[1]).toMatchObject({
+    method: 'task.change',
+    params: {
+      action: 'link',
+      id: 't_local_1',
+      version: 1,
+      sessionId: `@${peer}/sess_remote_1`
+    }
+  })
+  ws.reply(ws.requests[1]!, { id: 't_local_1', sessionIds: [`@${peer}/sess_remote_1`] })
+  expect((await linkViaCallHost).ok).toBe(true)
+
+  const linkViaCall = client.call(RPC_METHOD.TASK_CHANGE, {
+    action: 'unlink',
+    id: 't_local_1',
+    version: 2,
+    sessionId: `@${peer}/sess_remote_1`
+  })
+  expect(ws.requests[2]).toMatchObject({
+    method: 'task.change',
+    params: {
+      action: 'unlink',
+      id: 't_local_1',
+      version: 2,
+      sessionId: `@${peer}/sess_remote_1`
+    }
+  })
+  ws.reply(ws.requests[2]!, { id: 't_local_1', sessionIds: [] })
+  expect((await linkViaCall).ok).toBe(true)
+
+  client.disconnect()
+})

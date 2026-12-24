@@ -41,3 +41,9 @@ export {
   type ResourceErrorCode,
   type ResourceMediaKind
 } from './internal/resource-links.js'
+export {
+  MAX_DELEGATE_PROMPT_LENGTH,
+  MAX_SESSION_TITLE_LENGTH,
+  sliceUtf16Safe,
+  truncateUtf16Safe
+} from './internal/utf16.js'

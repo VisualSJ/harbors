@@ -7,7 +7,16 @@ import { buildDocumentTitle, formatRouteHash, parseRouteHash, type WorkbenchRout
 import { NodePanel, TargetNodesPanel, NodesContext, useNodes } from './Nodes.js'
 import { useNodeCatalog, NodeStatusMenu } from './NodeWorkbench.js'
 import { LocalBrowser } from './LocalBrowser.js'
-import { createHarborError, err, hostKey, ok, resourceHost, resolveDefaults } from '@harbor/contracts'
+import {
+  createHarborError,
+  err,
+  hostKey,
+  MAX_SESSION_TITLE_LENGTH,
+  ok,
+  resourceHost,
+  resolveDefaults,
+  truncateUtf16Safe
+} from '@harbor/contracts'
 import type { AgentCatalogEntry, BotRecord, Result, SessionRecord, TaskSessionMirror, WorkspaceInfo } from '@harbor/contracts'
 import { createContext, useCallback, useEffect, useMemo, useLayoutEffect, useRef, useState, useTransition } from 'react'
 import {
@@ -845,7 +854,7 @@ export function AppShell({ plugins = NO_PLUGINS }: { plugins?: readonly ShellPlu
       if (isHostOffline(req.targetId)) {
         return fail('UNAVAILABLE', locale === 'zh' ? '目标主机离线，无法新建会话' : 'Target host is offline')
       }
-      const cleanTitle = req.title.trim()
+      const cleanTitle = truncateUtf16Safe(req.title.trim(), MAX_SESSION_TITLE_LENGTH)
       if (req.targetType === 'bot') {
         if (!botsById.has(req.targetId)) {
           return fail('NOT_FOUND', locale === 'zh' ? '目标 Bot 不存在或不可用' : 'Target Bot is unavailable')
