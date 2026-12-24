@@ -124,6 +124,10 @@ export interface TaskCycleUndoSnapshot {
   readonly prevStatus: TaskStatus
   readonly prevAcceptance: string
   readonly prevScheduleAt: number
+  readonly prevMissedAt?: number
+  readonly prevLaunchId?: string
+  readonly prevOverride?: TaskPendingLaunchOverride
+  readonly prevDispatchAt?: number
   readonly prevPlanned: string | null
   readonly prevSessionId?: string
   readonly completedAtMs: number

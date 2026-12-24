@@ -234,6 +234,12 @@ describe('CLI personal task list filtering and status formatting', () => {
     expect(badTz.exitCode).toBe(2)
     expect('error' in badTz ? badTz.error?.message : '').toContain('--timezone')
 
+    for (const key of ['timezone', 'tz']) {
+      const result = await runTask({
+        subcommand: 'run-now', positionals: ['rule-1'], flags: { [key]: 'Asia/Shanghai' }
+      })
+      expect(result.exitCode).toBe(2)
+    }
     const tzWithoutEvery = await runTask({
       subcommand: 'schedule',
       positionals: ['rule-1'],

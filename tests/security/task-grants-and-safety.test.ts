@@ -722,12 +722,14 @@ describe('M2.4 SEC-10 & #84: Safety arbitration, adapter capability verification
     expect(manualRun.id).toBe(recTask.id)
     expect(manualRun.pendingLaunchOverride).toEqual({ safetyMode: 'bypass' })
     expect(manualRun.schedule?.recurrence?.launchSafetyMode).toBe('plan')
-    const inheritedRun = tasks.command({ action: 'runNow', id: manualRun.id, version: manualRun.version, runNowSafetyMode: null })
+    const firstDone = tasks.command({ action: 'complete', id: manualRun.id, version: manualRun.version })
+    const inheritedRun = tasks.command({ action: 'runNow', id: manualRun.id, version: firstDone.version, runNowSafetyMode: null })
     expect(inheritedRun.pendingLaunchOverride).toEqual({ mode: 'inherit' })
+    const secondDone = tasks.command({ action: 'complete', id: inheritedRun.id, version: inheritedRun.version })
     const nativeRun = tasks.command({
       action: 'runNow',
       id: inheritedRun.id,
-      version: inheritedRun.version,
+      version: secondDone.version,
       runNowNativeLaunchMode: { agent: 'custom', value: 'native-special' }
     })
     expect(nativeRun.pendingLaunchOverride).toEqual({ nativeLaunchMode: { agent: 'custom', value: 'native-special' } })

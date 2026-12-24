@@ -93,6 +93,14 @@ it('persists normalized global resourceRoots, rejects invalid or bot-scoped root
   })
   expect(badPath.error?.code).toBe('INVALID_ARGUMENT')
 
+  for (const path of ['/', '/tmp/..', 'C:\\']) {
+    const root = await dispatcher.handler.onRpcRequest(localUi, {
+      id: 'root', method: RPC_METHOD.SETTINGS_SAVE,
+      params: { scope: 'global', id: '', version: 1, values: { resourceRoots: [path] } }
+    })
+    expect(root.error?.code).toBe('INVALID_ARGUMENT')
+  }
+
   // 4. Reject bot-scoped resourceRoots
   const botScope = await dispatcher.handler.onRpcRequest(localUi, {
     id: 's3',

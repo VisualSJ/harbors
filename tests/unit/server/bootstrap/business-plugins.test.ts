@@ -1076,3 +1076,40 @@ it('clamps surrogate-straddling titles (single & recurring), oversized cross-hos
     expect(snap!.hostName!.length).toBeLessThanOrEqual(120)
   })
 })
+
+it('checks an already linked remote cycle without starting it again', async () => {
+  const startRemoteConversation = vi.fn<NonNullable<TaskBotLauncher['startRemoteConversation']>>(
+    async (_h, _b, sid) => ({ sessionId: sid, lastState: 'running' })
+  )
+  const probe = vi.fn(async (_host: string, _bot: string, sid: string) => ({
+    sessionId: sid,
+    lastState: 'idle' as const
+  }))
+  const { host, tasks } = fixture(['task', 'bot'], {
+    localNodeId: () => 'b'.repeat(64),
+    isLedgerPeer: () => false,
+    isPeerOnline: () => true,
+    hasBot: () => false,
+    isSessionRunning: () => false,
+    startConversation: async () => null,
+    startRemoteConversation,
+    probeRemoteConversation: probe
+  })
+  tasks.command({
+    action: 'create',
+    fields: { title: 'probe', assigneeBotId: '@' + 'a'.repeat(64) + '/B' },
+    at: Date.now() - 1000,
+    minutes: 60
+  })
+  host.tick()
+  await vi.waitFor(() => expect(tasks.list()[0]?.launchSessionId).toBeTruthy())
+  for (let i = 0; i < 4; i++) {
+    host.tick()
+    await new Promise((r) => setImmediate(r))
+  }
+  expect(startRemoteConversation).toHaveBeenCalledOnce()
+  expect(probe).toHaveBeenCalledOnce()
+  const done = tasks.list()[0]!
+  expect(done.sessionRefs?.[done.launchSessionId!]?.lastState).toBe('idle')
+  expect(tasks.list()[0]?.runs?.[0]?.status).toBe('done')
+})

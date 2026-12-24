@@ -73,6 +73,9 @@ jobs:
       - name: Verify version alignment & protocol compat chain (ADR-0020)
         run: pnpm check:compat
 
+      - name: Check frontend async state and session navigation
+        run: pnpm check:frontend-async
+
       - name: Run Vitest suite
         run: pnpm test
 

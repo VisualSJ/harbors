@@ -665,7 +665,7 @@ export const EN_MESSAGES = {
   'prefs.resourceRootsRemove': 'Remove',
   'prefs.resourceRootsEnvHint':
     'Environment variable HARBOR_RESOURCE_ROOTS (if set at daemon startup) is merged automatically.',
-  'prefs.resourceRootsInvalidPath': 'Enter an absolute path or a path starting with ~/.',
+  'prefs.resourceRootsInvalidPath': 'Enter an absolute path or a path starting with ~/. Filesystem roots are not allowed.',
   'prefs.project': 'Project defaults',
   'memory.file': 'Markdown file',
   'memory.add': 'New topic',
@@ -1855,7 +1855,7 @@ export const ZH_MESSAGES: Readonly<Record<I18nKey, string>> = {
   'prefs.resourceRootsRemove': '移除',
   'prefs.resourceRootsEnvHint':
     '若启动服务时设置了 HARBOR_RESOURCE_ROOTS 环境变量，会自动与此处的持久化列表合并生效。',
-  'prefs.resourceRootsInvalidPath': '请输入绝对路径或以 ~/ 开头的目录路径。',
+  'prefs.resourceRootsInvalidPath': '请输入绝对路径或以 ~/ 开头的目录路径，不能授权文件系统根目录。',
   'prefs.project': '项目默认配置',
   'memory.file': 'Markdown 文件',
   'memory.add': '新建主题',

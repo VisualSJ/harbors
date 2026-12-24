@@ -806,6 +806,9 @@ export function createTaskService(
       assertUnarchived(task)
       if (!task.schedule) throw Error('只有定时或循环任务支持立即运行一次')
       const nowMs = now()
+      if (task.status === 'in_progress' || task.activeCycleRunId || task.missedScheduleAtMs !== undefined) {
+        throw Error('请先处理当前期次，再立即运行')
+      }
       const today = rulePlannedDay(nowMs, task.schedule)
       const manualRunId = `manual-${nowMs.toString(36)}-${(++uidSeq).toString(36)}`
       task.acceptance = resetChecklistChecks(task.acceptance)
@@ -874,6 +877,8 @@ export function createTaskService(
         const subtree = collectSubtreePostOrder(rows, task.id)
         const archivedDescendants = subtree.filter((node) => node.id !== task.id && node.archived)
         if (!task.archived && archivedDescendants.length === 0) return structuredClone(task)
+        // Check all relationships before mutating any node in the restored tree.
+        for (const node of subtree) assertRecurringGraphConstraints(candidate, node)
         if (task.archived) {
           task.archived = false
           if (task.schedule && !task.schedule.paused && isRecurringSchedule(task.schedule) && task.schedule.at <= nowMs) {
@@ -1037,6 +1042,10 @@ export function createTaskService(
           }
           task.status = snap.prevStatus
           task.activeCycleRunId = snap.runId
+          if (snap.prevMissedAt !== undefined) task.missedScheduleAtMs = snap.prevMissedAt
+          if (snap.prevLaunchId && !existingRun?.sessionId) task.activeLaunchId = snap.prevLaunchId
+          if (snap.prevOverride) task.pendingLaunchOverride = snap.prevOverride
+          if (snap.prevDispatchAt !== undefined) task.dispatchRequestedAtMs = snap.prevDispatchAt
           task.acceptance = snap.prevAcceptance
           task.planned = snap.prevPlanned
           if (task.schedule) {
@@ -1180,6 +1189,10 @@ export function createTaskService(
             prevStatus: prevSnap.status,
             prevAcceptance: prevSnap.acceptance,
             prevScheduleAt: prevSnap.schedule!.at,
+            ...(prevSnap.missedScheduleAtMs !== undefined ? { prevMissedAt: prevSnap.missedScheduleAtMs } : {}),
+            ...(prevSnap.activeLaunchId ? { prevLaunchId: prevSnap.activeLaunchId } : {}),
+            ...(prevSnap.pendingLaunchOverride ? { prevOverride: prevSnap.pendingLaunchOverride } : {}),
+            ...(prevSnap.dispatchRequestedAtMs !== undefined ? { prevDispatchAt: prevSnap.dispatchRequestedAtMs } : {}),
             prevPlanned: prevSnap.planned ?? null,
             ...(prevSnap.launchSessionId ? { prevSessionId: prevSnap.launchSessionId } : {}),
             completedAtMs: doneAt
@@ -1290,7 +1303,10 @@ export function createTaskService(
           throw Error('请指定有效的计划触发时间')
         }
         const nowMs = now()
-        const nextSched = buildSchedule(input, Boolean(task.assigneeBotId), nowMs, task.schedule)
+        // schedule replaces the rule. edit can still move only its next occurrence.
+        const nextSched = input.at !== undefined && !input.recurrence && input.minutes === undefined
+          ? { at: input.at, ...(task.schedule?.paused ? { paused: true } : {}) }
+          : buildSchedule(input, Boolean(task.assigneeBotId), nowMs, task.schedule)
         task.schedule = nextSched
         if (isRecurringSchedule(task.schedule)) {
           task.due = null
@@ -1462,7 +1478,9 @@ export function createTaskService(
           effectiveRec,
           anchor
         )
-        const runId = `slot-${slotKey}`
+        // A relative slot number repeats when the interval anchor changes.
+        const interval = effectiveRec.frequency === 'custom_minutes'
+        const runId = interval ? `interval-${occMs}` : `slot-${slotKey}`
 
         // Hard guardrail 1: Forbid overlap — never start a 2nd cycle while active.
         if (hasOpenCycle) {
@@ -1476,7 +1494,9 @@ export function createTaskService(
 
         // Hard guardrail 2: Coalesce missed runs to at most 1 latest occurrence + 7-day stale cutoff.
         task.schedule = { ...sched, anchor, at: nextAtMs }
-        if (existingRunIds.has(runId)) {
+        if (existingRunIds.has(runId) || (interval && task.runs?.some(r =>
+          r.runId.startsWith('slot-') && r.scheduledAtMs === occMs
+        ))) {
           task.version++
           mutated.push({ prev: prevTask, next: task })
           continue
@@ -1721,6 +1741,10 @@ export function createTaskService(
     delete next.activeLaunchId
     delete next.pendingLaunchOverride
     delete next.dispatchRequestedAtMs
+    const snapshot = next.sessionRefs?.[sessionId]
+    if (resourceHost(sessionId) && snapshot) {
+      next.sessionRefs = { ...next.sessionRefs, [sessionId]: { ...snapshot, lastState: 'idle' } }
+    }
     log(next, 'complete', '自动化周期运行已完成', 'system', undefined, doneAt)
     commitLocal([{ prev: prevSnap, next }])
     return structuredClone(rows.find((r) => r.id === next.id)!)

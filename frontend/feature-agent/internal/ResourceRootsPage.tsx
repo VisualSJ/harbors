@@ -7,7 +7,7 @@ import './agent.css'
 
 function isValidRootInput(raw: string): boolean {
   const trimmed = raw.trim()
-  if (!trimmed || trimmed.includes('\0')) return false
+  if (!trimmed || trimmed.includes('\0') || /^(?:[A-Za-z]:)?[\\/]+$/.test(trimmed)) return false
   return (
     trimmed.startsWith('/') ||
     trimmed === '~' ||

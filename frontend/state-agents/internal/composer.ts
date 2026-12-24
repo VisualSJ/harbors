@@ -326,6 +326,14 @@ export function useSessionQueue(sessionId: string | null, visible: boolean, runn
   const [error, setError] = useState('')
   const [connState, setConnState] = useState(() => client.getConnectionSnapshot().state)
   const writing = useRef(false)
+  const generation = useRef(0)
+  useLayoutEffect(() => {
+    writing.current = false
+    setQueue(undefined)
+    setBusy(false)
+    setError('')
+    return () => { generation.current++ }
+  }, [sessionId])
   useEffect(() => client.onConnectionState((snap) => setConnState(snap.state)), [])
   function apply(value: Snapshot) {
     setQueue(prev => prev && prev.version > value.version ? prev : value)
@@ -334,12 +342,13 @@ export function useSessionQueue(sessionId: string | null, visible: boolean, runn
     if (!visible || !sessionId || connState !== 'connected') return
     let disposed = false
     let fetching = false
+    const owner = generation.current
     async function refresh() {
       if (fetching || writing.current || client.getConnectionSnapshot().state !== 'connected') return
       fetching = true
       const result = await client.call<Snapshot>(RPC_METHOD.AGENT_QUEUE, { sessionId, action: 'list' })
       fetching = false
-      if (!disposed && result.ok) apply(result.value)
+      if (!disposed && generation.current === owner && result.ok) apply(result.value)
     }
     void refresh()
     const timer = setInterval(refresh, 2000)
@@ -347,6 +356,7 @@ export function useSessionQueue(sessionId: string | null, visible: boolean, runn
   }, [sessionId, visible, running, connState])
   async function update(action: string, params: Record<string, unknown> = {}) {
     if (!sessionId || !queue || writing.current) return false
+    const owner = generation.current
     writing.current = true
     setBusy(true)
     setError('')
@@ -354,12 +364,15 @@ export function useSessionQueue(sessionId: string | null, visible: boolean, runn
       const result = await client.call<Snapshot>(RPC_METHOD.AGENT_QUEUE, {
         sessionId, action, version: queue.version, turn: queue.turn, ...params
       })
+      if (generation.current !== owner) return false
       if (!result.ok) { setError(result.error.message); return false }
       apply(result.value)
       return true
     } finally {
-      writing.current = false
-      setBusy(false)
+      if (generation.current === owner) {
+        writing.current = false
+        setBusy(false)
+      }
     }
   }
   return { queue, update, busy, error, dismiss: () => setError('') }
